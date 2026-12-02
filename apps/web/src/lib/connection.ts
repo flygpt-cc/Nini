@@ -14,6 +14,8 @@
 
 import { NiniClient, normalizePairingCode } from '@nini/sdk-ts';
 
+import { t } from './i18n';
+
 export interface DirectConfig {
   mode: 'direct';
   baseUrl: string;
@@ -37,7 +39,10 @@ export const RELAY_CODE_LENGTH = 10;
 
 /** The console refuses to render files above this size (relay frames allow 8 MiB). */
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
-export const FILE_TOO_LARGE_HINT = '文件过大，请用 CLI 查看';
+/** Read through `t()` on every call so a language switch applies immediately. */
+export function fileTooLargeHint(): string {
+  return t('file.tooLargeHint');
+}
 
 const STORAGE_KEY = 'nini.web.connection';
 // Crockford Base32 without the letters that are never emitted (I, L, O, U).

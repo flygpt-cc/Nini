@@ -12,12 +12,15 @@ import {
   type ConnectionConfig,
   type ConnectionMode,
 } from '../lib/api';
+import { connectErrorCopy } from '../lib/errorCopy';
+import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 
 export function ConnectPage() {
   const navigate = useNavigate();
   const status = useStore((state) => state.status);
   const error = useStore((state) => state.error);
+  const errorCode = useStore((state) => state.errorCode);
   const connectLive = useStore((state) => state.connectLive);
   const connectMock = useStore((state) => state.connectMock);
 
@@ -46,13 +49,11 @@ export function ConnectPage() {
         : { mode: 'direct', baseUrl: baseUrl.trim(), token: token.trim() };
     if (config.mode === 'relay') {
       if (!config.relayUrl) {
-        setFormError('请填写 relay 地址，例如 wss://relay.example.com');
+        setFormError(t('connect.error.relayUrlRequired'));
         return;
       }
       if (!isRelayCode(config.code)) {
-        setFormError(
-          '配对码是 10 位（形如 XXXXX-XXXXX，Crockford 字母数字）；service 侧执行 nini pair 获取',
-        );
+        setFormError(t('error.invalidCode.body'));
         return;
       }
     }
@@ -69,18 +70,23 @@ export function ConnectPage() {
     navigate('/?mock=1', { replace: true });
   };
 
+  const copy = error ? connectErrorCopy(error, errorCode) : null;
+  // The store's synthetic invalid-token message *is* the body copy, so it must
+  // not be repeated as a diagnostic line.
+  const rawDetail = error && copy && error !== copy.body ? error : '';
+
   return (
     <div className="connect">
       <div className="connect-card">
         <div className="connect-brand">
           <span className="logo-mark">n</span>
           <div>
-            <h1>Nini 控制台</h1>
-            <p className="muted">远程连接你的 coding agent 服务</p>
+            <h1>{t('connect.title')}</h1>
+            <p className="muted">{t('connect.subtitle')}</p>
           </div>
         </div>
 
-        <div className="mode-switch" role="tablist" aria-label="连接方式">
+        <div className="mode-switch" role="tablist" aria-label={t('connect.mode')}>
           <button
             type="button"
             role="tab"
@@ -91,7 +97,7 @@ export function ConnectPage() {
               setFormError('');
             }}
           >
-            直连
+            {t('connect.mode.direct')}
           </button>
           <button
             type="button"
@@ -103,7 +109,7 @@ export function ConnectPage() {
               setFormError('');
             }}
           >
-            中继（NAT 穿透）
+            {t('connect.mode.relay')}
           </button>
         </div>
 
@@ -111,7 +117,7 @@ export function ConnectPage() {
           {mode === 'direct' ? (
             <>
               <label className="field">
-                <span>Service 地址</span>
+                <span>{t('connect.field.baseUrl')}</span>
                 <input
                   name="baseUrl"
                   value={baseUrl}
@@ -120,31 +126,29 @@ export function ConnectPage() {
                   spellCheck={false}
                   autoComplete="off"
                 />
-                <small>
-                  Vite dev 下可留空走同源代理（/api、/ws、/health 已转发到 127.0.0.1:4096）
-                </small>
+                <small>{t('connect.field.baseUrlHint')}</small>
               </label>
 
               <label className="field">
-                <span>Token</span>
+                <span>{t('connect.field.token')}</span>
                 <input
                   name="token"
                   value={token}
                   onChange={(event) => setToken(event.target.value)}
-                  placeholder="~/.nini/token 的内容"
+                  placeholder={t('connect.field.tokenPlaceholder')}
                   type="password"
                   spellCheck={false}
                   autoComplete="off"
                 />
                 <small>
-                  读取方式：<code>cat ~/.nini/token</code>
+                  {t('connect.field.tokenHint')} <code>cat ~/.nini/token</code>
                 </small>
               </label>
             </>
           ) : (
             <>
               <label className="field">
-                <span>Relay 地址</span>
+                <span>{t('connect.field.relayUrl')}</span>
                 <input
                   name="relayUrl"
                   value={relayUrl}
@@ -153,13 +157,11 @@ export function ConnectPage() {
                   spellCheck={false}
                   autoComplete="off"
                 />
-                <small>
-                  relay 的根地址，客户端会自动接 /v1/client?h=…；http(s) 会被换成 ws(s)。
-                </small>
+                <small>{t('connect.field.relayUrlHint')}</small>
               </label>
 
               <label className="field">
-                <span>配对码</span>
+                <span>{t('connect.field.code')}</span>
                 <input
                   name="code"
                   value={code}
@@ -171,31 +173,47 @@ export function ConnectPage() {
                   spellCheck={false}
                 />
                 <small>
-                  在 service 所在机器执行 <code>nini pair</code> 取 10 位码（形如 XXXXX-XXXXX），300
-                  秒内有效；旧的 6 位数字码仍可用。配对链路端到端加密， relay 只看到密文。
+                  {t('connect.field.codeHint.before')}
+                  <code>nini pair</code>
+                  {t('connect.field.codeHint.after')}
                 </small>
               </label>
             </>
           )}
 
           <button type="submit" className="btn primary block" disabled={busy !== null}>
-            {busy === 'live' ? '连接中…' : mode === 'relay' ? '通过中继连接' : '连接'}
+            {busy === 'live'
+              ? t('connect.submit.busy')
+              : mode === 'relay'
+                ? t('connect.submit.relay')
+                : t('connect.submit')}
           </button>
         </form>
 
-        {(formError || error) && (
+        {formError && (
           <p className="connect-error" role="alert">
-            {formError || `连接失败：${error}`}
+            {formError}
+          </p>
+        )}
+        {!formError && copy && (
+          <p className="connect-error" role="alert">
+            {copy.title}：{copy.body}
+            {rawDetail ? (
+              <>
+                <br />
+                <span className="muted small">{rawDetail}</span>
+              </>
+            ) : null}
           </p>
         )}
         {status === 'connecting' && (
           <p className="muted">
-            {mode === 'relay' ? '正在连接 relay 并等待机器路由…' : '正在校验 /health 与 /api/info…'}
+            {mode === 'relay' ? t('connect.status.relay') : t('connect.status.direct')}
           </p>
         )}
 
         <div className="connect-divider">
-          <span>或者</span>
+          <span>{t('connect.or')}</span>
         </div>
 
         <button
@@ -204,11 +222,9 @@ export function ConnectPage() {
           disabled={busy !== null}
           onClick={() => void enterMock()}
         >
-          {busy === 'mock' ? '准备假数据…' : '进入 Mock 演示（无需后端）'}
+          {busy === 'mock' ? t('connect.mock.busy') : t('connect.mock.enter')}
         </button>
-        <p className="muted small">
-          演示模式提供假会话、流式回复、工具卡片、权限弹窗、文件与 diff、可交互终端。
-        </p>
+        <p className="muted small">{t('onboard.mock.hint')}</p>
       </div>
     </div>
   );

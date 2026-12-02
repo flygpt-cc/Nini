@@ -25,6 +25,8 @@
  * ```
  */
 
+import { t } from '../i18n';
+
 export interface LocalNotice {
   title: string;
   body: string;
@@ -49,8 +51,9 @@ export function notifyPermissionPending(count: number): boolean {
   if (!notifier || count <= 0) return false;
   try {
     notifier({
-      title: 'Nini 需要你的确认',
-      body: count > 1 ? `${count} 个操作在等你审批` : '有一个操作在等你审批',
+      title: t('mobile.notify.permission.title'),
+      body:
+        count > 1 ? t('notify.permission.multi', { count }) : t('mobile.notify.permission.single'),
     });
     return true;
   } catch {

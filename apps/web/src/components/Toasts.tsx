@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import clsx from 'clsx';
 
+import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 import type { Toast } from '../store/events';
 
@@ -24,7 +25,7 @@ function ToastItem({ item, dismiss }: { item: Toast; dismiss: (id: number) => vo
         type="button"
         className="toast-close"
         onClick={() => dismiss(item.id)}
-        aria-label="关闭提示"
+        aria-label={t('toast.close')}
       >
         ×
       </button>

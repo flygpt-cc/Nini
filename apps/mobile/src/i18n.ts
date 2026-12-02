@@ -1,0 +1,1653 @@
+/**
+ * App copy (i18n) — every user-visible string goes through `t()`.
+ *
+ * Follows the system language (English phone → English, everything else → Chinese).
+ * `NINI_UI_LANG=zh|en` (node/tests) and `setLang()` (runtime) override it.
+ * Dependency-free on purpose: the node tests compile it with `tsc` and assert the
+ * wording.
+ *
+ * Keys and both languages are copied 1:1 from `docs/brand/COPY.md`; the
+ * `Extra` keys at the end cover chrome the copy table does not name yet (field
+ * labels, panel hints, status words). Never rename a key — edit the values.
+ */
+
+export type Lang = 'zh' | 'en';
+
+interface Entry {
+  zh: string;
+  en: string;
+}
+
+/** Stable key → { zh, en }. */
+export const MESSAGES: Record<string, Entry> = {
+  'action.send': {
+    zh: '发送',
+    en: 'Send',
+  },
+  'action.stop': {
+    zh: '停止',
+    en: 'Stop',
+  },
+  'action.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'action.reconnect': {
+    zh: '重新连接',
+    en: 'Reconnect',
+  },
+  'action.disconnect': {
+    zh: '断开连接',
+    en: 'Disconnect',
+  },
+  'action.cancel': {
+    zh: '取消',
+    en: 'Cancel',
+  },
+  'action.confirm': {
+    zh: '确认',
+    en: 'Confirm',
+  },
+  'action.close': {
+    zh: '关闭',
+    en: 'Close',
+  },
+  'action.create': {
+    zh: '创建',
+    en: 'Create',
+  },
+  'action.newSession': {
+    zh: '新建会话',
+    en: 'New session',
+  },
+  'action.refresh': {
+    zh: '刷新',
+    en: 'Refresh',
+  },
+  'action.save': {
+    zh: '保存',
+    en: 'Save',
+  },
+  'action.dismiss': {
+    zh: '知道了',
+    en: 'Got it',
+  },
+  'action.copy': {
+    zh: '复制',
+    en: 'Copy',
+  },
+  'action.import': {
+    zh: '导入',
+    en: 'Import',
+  },
+  'action.scan': {
+    zh: '扫描',
+    en: 'Scan',
+  },
+  'action.pair': {
+    zh: '配对',
+    en: 'Pair',
+  },
+  'action.openSettings': {
+    zh: '打开系统设置',
+    en: 'Open System Settings',
+  },
+  'action.learnMore': {
+    zh: '查看文档',
+    en: 'Read the docs',
+  },
+  'empty.sessions.title': {
+    zh: '暂无会话',
+    en: 'No sessions yet',
+  },
+  'empty.sessions.body': {
+    zh: '新建一个会话开始对话。',
+    en: 'Create a session to start.',
+  },
+  'empty.chat.title': {
+    zh: '还没有选中的会话',
+    en: 'No session selected',
+  },
+  'empty.chat.body': {
+    zh: '在左侧新建一个会话开始对话。',
+    en: 'Create one in the sidebar to start.',
+  },
+  'empty.messages': {
+    zh: '还没有消息，发一条试试。',
+    en: 'No messages yet — send one.',
+  },
+  'empty.files.title': {
+    zh: '工作区为空',
+    en: 'This workspace is empty',
+  },
+  'empty.files.body': {
+    zh: '让 agent 读一个文件，或把文件放进工作区。',
+    en: 'Ask the agent to read a file, or add files to the workspace.',
+  },
+  'empty.models.title': {
+    zh: '还没有可选的模型',
+    en: 'No models configured',
+  },
+  'empty.models.body': {
+    zh: '运行 `nini provider import opencode` 导入，或编辑 `~/.nini/providers.json`。',
+    en: 'Run `nini provider import opencode`, or edit `~/.nini/providers.json`.',
+  },
+  'empty.models.search': {
+    zh: '没有匹配「{query}」的模型。',
+    en: 'No model matches “{query}”.',
+  },
+  'empty.connectors.title': {
+    zh: '还没有连接器',
+    en: 'No connectors yet',
+  },
+  'empty.connectors.body': {
+    zh: '用下方模板或「添加」写入 `mcp.json`。',
+    en: 'Use a template below, or “Add” to write into `mcp.json`.',
+  },
+  'empty.connectors.tools': {
+    zh: '该连接器没有暴露工具。',
+    en: 'This connector exposes no tools.',
+  },
+  'empty.history.loading': {
+    zh: '载入更早的消息…',
+    en: 'Loading earlier messages…',
+  },
+  'empty.mobile.sessions': {
+    zh: '还没有会话。点右上角「+ 新建」创建一个。',
+    en: 'No sessions yet. Tap “+ New” in the top right.',
+  },
+  'empty.mobile.files': {
+    zh: '目录为空',
+    en: 'This folder is empty',
+  },
+  'approval.eyebrow': {
+    zh: '需要你的批准 · 本回合第 {n} 个审批',
+    en: 'Approval needed · request {n} this turn',
+  },
+  'approval.titleFallback': {
+    zh: '该操作需要你的确认',
+    en: 'This action needs your approval',
+  },
+  'approval.meta.session': {
+    zh: '会话 {session}',
+    en: 'Session {session}',
+  },
+  'approval.params': {
+    zh: '参数',
+    en: 'Arguments',
+  },
+  'approval.params.empty': {
+    zh: '（无参数）',
+    en: '(no arguments)',
+  },
+  'approval.scope.once.label': {
+    zh: '允许',
+    en: 'Allow',
+  },
+  'approval.scope.once.sub': {
+    zh: '只批这一次',
+    en: 'This call only',
+  },
+  'approval.deny.label': {
+    zh: '拒绝',
+    en: 'Deny',
+  },
+  'approval.scope.turn.label': {
+    zh: '本轮都允许',
+    en: 'Allow this turn',
+  },
+  'approval.scope.turn.sub': {
+    zh: '本回合后续 {tool} 不再询问',
+    en: 'No more {tool} prompts this turn',
+  },
+  'approval.scope.turnAll.label': {
+    zh: '本轮全部允许',
+    en: 'Allow everything this turn',
+  },
+  'approval.scope.turnAll.sub': {
+    zh: '本回合所有工具都不再询问',
+    en: 'No tool prompts for the rest of this turn',
+  },
+  'approval.scope.session.label': {
+    zh: '本会话都允许',
+    en: 'Allow this session',
+  },
+  'approval.scope.session.sub': {
+    zh: '本会话内 {tool} 都不再询问',
+    en: 'No more {tool} prompts in this session',
+  },
+  'approval.more': {
+    zh: '更多授权',
+    en: 'More options',
+  },
+  'approval.hint': {
+    zh: '「本轮」到本回合结束；选更长的授权后，同类请求不再弹窗，只在消息流里留一行记录。',
+    en: '“This turn” ends when the turn ends. Longer grants stop the prompts and leave a single line in the transcript.',
+  },
+  'approval.misclick': {
+    zh: '选错范围？「本轮」在本回合结束时失效；「本会话」持续到会话删除或 service 重启。当前没有单独的撤销入口。',
+    en: 'Picked the wrong scope? “This turn” expires when the turn ends; “this session” lasts until the session is deleted or the daemon restarts. There is no separate revoke control yet.',
+  },
+  'approval.reopen': {
+    zh: '审批 · {n}',
+    en: 'Approval · {n}',
+  },
+  'approval.submitted': {
+    zh: '已提交，等待 service 确认…',
+    en: 'Sent — waiting for the daemon…',
+  },
+  'approval.policyNotice': {
+    zh: '已按本轮授权放行 {tool}',
+    en: "Allowed {tool} under this turn's grant",
+  },
+  'approval.policyNotice.session': {
+    zh: '已按本会话授权放行 {tool}',
+    en: "Allowed {tool} under this session's grant",
+  },
+  'approval.by': {
+    zh: '由 {by} 批准',
+    en: 'Approved by {by}',
+  },
+  'approval.timeout': {
+    zh: '系统超时拒绝',
+    en: 'Timed out and denied by the system',
+  },
+  'approval.denyHint': {
+    zh: '拒绝只影响这一次请求；agent 会收到拒绝结果。',
+    en: 'Denying affects this request only; the agent receives the denial.',
+  },
+  'approval.closeHint': {
+    zh: '关闭不会替你决定；请求仍在等待。',
+    en: 'Closing does not decide; the request is still waiting.',
+  },
+  'error.unauthorized.title': {
+    zh: '连接被拒绝',
+    en: 'Connection refused',
+  },
+  'error.unauthorized.body': {
+    zh: 'Token 无效或已被轮换。在 service 机器上运行 `nini token` 查看当前 token。',
+    en: 'The token is invalid or was rotated. Run `nini token` on the daemon machine to read the current one.',
+  },
+  'error.connect.title': {
+    zh: '连接失败',
+    en: 'Connection failed',
+  },
+  'error.connect.body': {
+    zh: '检查 service 地址、端口和 token；本机可先运行 `nini status`。',
+    en: 'Check the address, port and token; on the same machine, run `nini status` first.',
+  },
+  'error.relayOffline.title': {
+    zh: '中继离线',
+    en: 'Relay offline',
+  },
+  'error.relayOffline.body': {
+    zh: 'service 没有连上 relay。确认它已启动并配置了 `NINI_RELAY_URL`。',
+    en: 'The daemon is not connected to the relay. Check that it is running with `NINI_RELAY_URL` set.',
+  },
+  'error.invalidCode.title': {
+    zh: '配对码无效',
+    en: 'Invalid pairing code',
+  },
+  'error.invalidCode.body': {
+    zh: '配对码是 10 位（形如 `XXXXX-XXXXX`），默认 300 s 有效。运行 `nini pair` 重新取码。',
+    en: 'Codes are 10 characters (for example `XXXXX-XXXXX`) and valid for 300 s by default. Run `nini pair` again.',
+  },
+  'error.invalidToken.title': {
+    zh: '重连凭据失效',
+    en: 'Reconnect token expired',
+  },
+  'error.invalidToken.body': {
+    zh: '重连令牌过期，或机器已轮换 key。请用配对码重新配对。',
+    en: 'The client token expired, or the machine key rotated. Pair again with a code.',
+  },
+  'error.rateLimited.title': {
+    zh: '请求过多',
+    en: 'Too many requests',
+  },
+  'error.rateLimited.body': {
+    zh: 'relay 每分钟连接次数超限，请稍后再试。',
+    en: "The relay's per-minute connection limit was hit. Try again shortly.",
+  },
+  'error.maxIterations.title': {
+    zh: '工具轮次用尽',
+    en: 'Tool rounds exhausted',
+  },
+  'error.maxIterations.body': {
+    zh: '本回合已跑满 {n} 个工具轮次。继续发送一条消息即可续跑。',
+    en: 'This turn used all {n} tool rounds. Send another message to continue.',
+  },
+  'error.contextTruncated.title': {
+    zh: '上下文已截断',
+    en: 'Context truncated',
+  },
+  'error.contextTruncated.body': {
+    zh: '只发送了最近的对话窗口；更早的内容没有发给模型。',
+    en: 'Only the recent context window was sent; earlier content was not given to the model.',
+  },
+  'error.fileTooLarge.title': {
+    zh: '文件太大',
+    en: 'File too large',
+  },
+  'error.fileTooLarge.body': {
+    zh: '超过 2 MiB 的文件不在浏览器里渲染，请用 CLI 或桌面端打开。',
+    en: 'Files over 2 MiB are not rendered in the browser. Open them with the CLI or desktop app.',
+  },
+  'error.conflict.title': {
+    zh: '文件已被修改',
+    en: 'File changed',
+  },
+  'error.conflict.body': {
+    zh: '保存前文件在别处被改过。重新加载后再保存。',
+    en: 'The file changed elsewhere before saving. Reload, then save.',
+  },
+  'error.rpcDisconnected.title': {
+    zh: '连接中断',
+    en: 'Connection dropped',
+  },
+  'error.rpcDisconnected.body': {
+    zh: '中继连接断开，未完成的请求已取消。重连后可以重试。',
+    en: 'The relay link dropped and pending requests were cancelled. Retry after reconnecting.',
+  },
+  'error.e2eFailed.title': {
+    zh: '加密握手失败',
+    en: 'Encryption handshake failed',
+  },
+  'error.e2eFailed.body': {
+    zh: '配对码不匹配或密文被篡改。请重新配对。',
+    en: 'The code did not match or the ciphertext was tampered with. Pair again.',
+  },
+  'error.permissionDenied.title': {
+    zh: '缺少系统权限',
+    en: 'Missing system permission',
+  },
+  'error.permissionDenied.body': {
+    zh: 'computer-use 需要「辅助功能」或「屏幕录制」权限。在系统设置里授权后重启宿主 App。',
+    en: 'computer-use needs Accessibility or Screen Recording. Grant it in System Settings, then restart the host app.',
+  },
+  'error.unsupportedService.title': {
+    zh: 'service 版本过旧',
+    en: 'Daemon too old',
+  },
+  'error.unsupportedService.body': {
+    zh: '这个功能需要更新的 nini-service。升级后重试。',
+    en: 'This feature needs a newer nini-service. Upgrade it and retry.',
+  },
+  'onboard.firstRun.title': {
+    zh: '先连上一台机器',
+    en: 'Connect a machine first',
+  },
+  'onboard.firstRun.body': {
+    zh: 'Nini 不托管你的会话；它连接你机器上的 `nini-service`。',
+    en: 'Nini does not host your sessions; it connects to `nini-service` on your machine.',
+  },
+  'onboard.direct.title': {
+    zh: '直连（本机 / 同网段 / VPN）',
+    en: 'Direct (local / LAN / VPN)',
+  },
+  'onboard.direct.body': {
+    zh: '填 service 地址和 `~/.nini/token` 的内容。',
+    en: 'Enter the daemon URL and the contents of `~/.nini/token`.',
+  },
+  'onboard.relay.title': {
+    zh: '中继（NAT 后也能连）',
+    en: 'Relay (works behind NAT)',
+  },
+  'onboard.relay.step1': {
+    zh: '在 service 机器运行 `nini pair`，得到 10 位配对码。',
+    en: 'Run `nini pair` on the daemon machine to get a 10-character code.',
+  },
+  'onboard.relay.step2': {
+    zh: '填 relay 地址和配对码；默认 300 s 内有效。',
+    en: 'Enter the relay URL and the code; it is valid for 300 s by default.',
+  },
+  'onboard.relay.step3': {
+    zh: '连上后客户端会保存重连凭据，断线自动续传。',
+    en: 'After connecting, the client keeps a reconnect token and resumes automatically.',
+  },
+  'onboard.noModel.title': {
+    zh: '还没有真实模型',
+    en: 'No real model yet',
+  },
+  'onboard.noModel.body': {
+    zh: '当前是 echo 演示，不会真正推理。导入 provider 或填 `~/.nini/providers.json`。',
+    en: 'This is the echo demo; it does not reason. Import a provider or edit `~/.nini/providers.json`.',
+  },
+  'onboard.import.title': {
+    zh: '从 opencode 导入',
+    en: 'Import from opencode',
+  },
+  'onboard.import.body': {
+    zh: '会话、MCP 连接器与默认模型可以一起导入；重复导入不会产生重复数据。',
+    en: 'Sessions, MCP connectors and the default model can be imported together; re-importing creates no duplicates.',
+  },
+  'onboard.import.keys': {
+    zh: '密钥不会导入。导入后请自己配置 key。',
+    en: 'Keys are not imported. Configure them yourself after importing.',
+  },
+  'onboard.tui.title': {
+    zh: '在终端里工作',
+    en: 'Work in the terminal',
+  },
+  'onboard.tui.body': {
+    zh: '直接运行 `nini` 打开 TUI；键位与 opencode 对齐，可在 `~/.nini/config.toml` 改。',
+    en: 'Run `nini` to open the TUI. Keys follow opencode and can be changed in `~/.nini/config.toml`.',
+  },
+  'onboard.mock.hint': {
+    zh: '演示模式提供假会话、流式回复、工具卡片、权限弹窗、文件与 diff；不连接真实 service。',
+    en: 'Demo mode provides fake sessions, streaming, tool cards, approvals and files; it does not connect to a real daemon.',
+  },
+  'onboard.mobile.demo': {
+    zh: '离线演示只用于商店审核与体验，不会连接你的机器。',
+    en: 'The offline demo is for store review and trials; it does not connect to your machine.',
+  },
+  'notify.permission.title': {
+    zh: 'Nini 需要你审批',
+    en: 'Nini needs your approval',
+  },
+  'notify.permission.body': {
+    zh: '{tool} 正在等待你的决定。',
+    en: '{tool} is waiting for your decision.',
+  },
+  'notify.permission.multi': {
+    zh: '{count} 个操作在等你审批',
+    en: '{count} actions are waiting for your approval',
+  },
+  'notify.turn.title': {
+    zh: '回合完成',
+    en: 'Turn complete',
+  },
+  'notify.turn.body': {
+    zh: 'Nini 已完成一个回合，点击回到控制台。',
+    en: 'Nini finished a turn. Click to return to the console.',
+  },
+  'notify.background.title': {
+    zh: '后台已暂停',
+    en: 'Paused in background',
+  },
+  'notify.background.body': {
+    zh: '为省电，App 在后台断开事件流；回到前台会从上次 `seq` 续传。',
+    en: 'To save power, the app drops the event stream in the background and resumes from the last `seq` when you return.',
+  },
+  'status.connection.idle': {
+    zh: '未连接',
+    en: 'Not connected',
+  },
+  'status.connection.connecting': {
+    zh: '连接中',
+    en: 'Connecting',
+  },
+  'status.connection.connected': {
+    zh: '已连接',
+    en: 'Connected',
+  },
+  'status.connection.reconnecting': {
+    zh: '重连中',
+    en: 'Reconnecting',
+  },
+  'status.connection.disconnected': {
+    zh: '已断开',
+    en: 'Disconnected',
+  },
+  'status.connection.error': {
+    zh: '连接失败',
+    en: 'Connection failed',
+  },
+  'status.session.idle': {
+    zh: '空闲',
+    en: 'Idle',
+  },
+  'status.session.running': {
+    zh: '运行中',
+    en: 'Running',
+  },
+  'status.session.error': {
+    zh: '错误',
+    en: 'Error',
+  },
+  'status.needsApproval': {
+    zh: '等待审批',
+    en: 'Needs approval',
+  },
+  'status.modelEcho': {
+    zh: '演示模型（无真实推理）',
+    en: 'Demo model (no real inference)',
+  },
+  'status.relayBadge': {
+    zh: '中继 · {machine}',
+    en: 'Relay · {machine}',
+  },
+  'status.transport.direct': {
+    zh: '直连 · HTTP',
+    en: 'Direct · HTTP',
+  },
+  'status.transport.relay': {
+    zh: '中继 · WS RPC',
+    en: 'Relay · WS RPC',
+  },
+  'status.reconnectBanner': {
+    zh: '连接中断，正在重连…',
+    en: 'Connection lost. Reconnecting…',
+  },
+  'status.offlineComposer': {
+    zh: '连接已断开，恢复后再发送',
+    en: 'Disconnected. Reconnect to send.',
+  },
+  'files.title': {
+    zh: '文件',
+    en: 'Files',
+  },
+  'files.previewHint': {
+    zh: '点击文件打开只读预览；编辑页支持 hash 校验保存与未提交 diff。',
+    en: 'Click a file for a read-only preview; the editor saves with a hash check and shows the uncommitted diff.',
+  },
+  'files.saveConflict': {
+    zh: '文件已在别处修改，未保存。',
+    en: 'The file changed elsewhere; nothing was saved.',
+  },
+  'files.saved': {
+    zh: '已保存',
+    en: 'Saved',
+  },
+  'terminal.title': {
+    zh: '终端',
+    en: 'Terminal',
+  },
+  'terminal.closed': {
+    zh: '终端已关闭（退出码 {code}）',
+    en: 'Terminal closed (exit {code})',
+  },
+  'terminal.limit': {
+    zh: '最多同时开 4 个终端。',
+    en: 'Up to 4 terminals per connection.',
+  },
+  'terminal.unavailable': {
+    zh: '终端连接已断开，请重新打开。',
+    en: 'The terminal disconnected. Reopen the panel.',
+  },
+  'import.scan.title': {
+    zh: '扫描 opencode 库',
+    en: 'Scan the opencode database',
+  },
+  'import.scan.body': {
+    zh: '只读打开 `~/.local/share/opencode/opencode.db`，不复制、不修改。',
+    en: 'Opens `~/.local/share/opencode/opencode.db` read-only; nothing is copied or modified.',
+  },
+  'import.select.title': {
+    zh: '勾选要导入的会话',
+    en: 'Choose sessions to import',
+  },
+  'import.progress': {
+    zh: '已处理 {sessions} 个会话 · {messages} 条消息',
+    en: '{sessions} sessions · {messages} messages processed',
+  },
+  'import.done.title': {
+    zh: '导入完成',
+    en: 'Import complete',
+  },
+  'import.done.idempotent': {
+    zh: '没有新增数据：上次导入的内容已经在库里。',
+    en: 'Nothing new: the previous import is already in the database.',
+  },
+  'import.error.unsupported': {
+    zh: 'service 版本不支持导入，请升级。',
+    en: 'This daemon version does not support import. Upgrade it.',
+  },
+  'tui.help.title': {
+    zh: '快捷键',
+    en: 'Shortcuts',
+  },
+  'tui.commandPalette': {
+    zh: '命令面板',
+    en: 'Command palette',
+  },
+  'tui.empty.transcript': {
+    zh: '还没有消息，输入后回车发送。',
+    en: 'No messages yet. Type and press Enter.',
+  },
+  'tui.status.disconnected': {
+    zh: '未连接 service（运行 `nini serve`）',
+    en: 'Not connected to the daemon (run `nini serve`)',
+  },
+  'tui.approval.hint': {
+    zh: '`y` 允许 · `a` 本会话允许 · `n` 拒绝',
+    en: '`y` allow · `a` allow this session · `n` deny',
+  },
+  'tui.stub.diff': {
+    zh: 'diff 视图尚未实现，请用 Web 或桌面端。',
+    en: 'The diff view is not implemented here. Use the web or desktop console.',
+  },
+  'tui.stub.terminal': {
+    zh: '内嵌终端尚未实现，请用 Web 或桌面端。',
+    en: 'The embedded terminal is not implemented here. Use the web or desktop console.',
+  },
+  'composer.hint': {
+    zh: 'Enter 发送 · Shift+Enter 换行',
+    en: 'Enter to send · Shift+Enter for a new line',
+  },
+  'composer.placeholder': {
+    zh: '描述你想让 agent 做的事…（mock 模式下提到「删除」会触发权限请求）',
+    en: 'Describe what you want the agent to do… (in mock mode, mentioning “delete” opens an approval)',
+  },
+  'composer.placeholder.noSession': {
+    zh: '先选择或新建一个会话',
+    en: 'Pick or create a session first',
+  },
+  'chat.role.user': {
+    zh: '你',
+    en: 'You',
+  },
+  'chat.role.system': {
+    zh: '系统',
+    en: 'System',
+  },
+  'chat.reasoning': {
+    zh: '思考过程',
+    en: 'Reasoning',
+  },
+  'chat.thinking': {
+    zh: '思考中…',
+    en: 'Thinking…',
+  },
+  'chat.generating': {
+    zh: '正在生成',
+    en: 'Generating',
+  },
+  'chat.attachment': {
+    zh: '附件 {path}',
+    en: 'Attachment {path}',
+  },
+  'chat.jump.aria': {
+    zh: '回到底部',
+    en: 'Back to bottom',
+  },
+  'chat.jump.aria.new': {
+    zh: '回到底部（有新消息）',
+    en: 'Back to bottom (new messages)',
+  },
+  'session.title': {
+    zh: '会话',
+    en: 'Sessions',
+  },
+  'session.collapse': {
+    zh: '收起会话列表',
+    en: 'Hide the session list',
+  },
+  'session.newTitle': {
+    zh: '会话标题（可留空）',
+    en: 'Session title (optional)',
+  },
+  'session.delete': {
+    zh: '删除会话',
+    en: 'Delete session',
+  },
+  'session.deleteConfirm': {
+    zh: '删除会话「{title}」？',
+    en: 'Delete the session “{title}”?',
+  },
+  'session.loadMore': {
+    zh: '加载更多',
+    en: 'Load more',
+  },
+  'app.noSession': {
+    zh: '未选择会话',
+    en: 'No session selected',
+  },
+  'app.openSessions': {
+    zh: '打开会话列表',
+    en: 'Open the session list',
+  },
+  'app.filesTerminal': {
+    zh: '文件与终端',
+    en: 'Files and terminal',
+  },
+  'app.mockBadgeTitle': {
+    zh: '内置假数据，不连接后端',
+    en: 'Built-in fake data; no backend connection',
+  },
+  'app.relayBadgeTitle': {
+    zh: '事件流与全部 REST 调用都经 relay 桥接',
+    en: 'The event stream and every REST call are bridged through the relay',
+  },
+  'app.relayPending': {
+    zh: '配对中',
+    en: 'Pairing',
+  },
+  'app.relayAlert.before': {
+    zh: '中继连接已断开{detail}。重试会自动重连；如果配对码已过期，请回 service 侧重新 ',
+    en: 'The relay link dropped{detail}. Retries reconnect automatically; if the code expired, run ',
+  },
+  'app.relayAlert.after': {
+    zh: '。',
+    en: ' on the service machine.',
+  },
+  'app.relayAlert.detail': {
+    zh: '：{detail}',
+    en: ': {detail}',
+  },
+  'app.repair': {
+    zh: '重新配对',
+    en: 'Pair again',
+  },
+  'app.collapsePanel': {
+    zh: '收起面板',
+    en: 'Hide panel',
+  },
+  'app.disconnectShort': {
+    zh: '断开',
+    en: 'Disconnect',
+  },
+  'app.connecting.mock': {
+    zh: '准备 mock 数据…',
+    en: 'Preparing mock data…',
+  },
+  'app.connecting.restore': {
+    zh: '恢复上次连接…',
+    en: 'Restoring the last connection…',
+  },
+  'app.panelFiles': {
+    zh: '文件',
+    en: 'Files',
+  },
+  'app.panelTerminal': {
+    zh: '终端',
+    en: 'Terminal',
+  },
+  'connect.title': {
+    zh: 'Nini 控制台',
+    en: 'Nini console',
+  },
+  'connect.subtitle': {
+    zh: '远程连接你的 coding agent 服务',
+    en: 'Connect to your coding agent service remotely',
+  },
+  'connect.mode': {
+    zh: '连接方式',
+    en: 'Connection mode',
+  },
+  'connect.mode.direct': {
+    zh: '直连',
+    en: 'Direct',
+  },
+  'connect.mode.relay': {
+    zh: '中继（NAT 穿透）',
+    en: 'Relay (NAT traversal)',
+  },
+  'connect.field.baseUrl': {
+    zh: 'Service 地址',
+    en: 'Service URL',
+  },
+  'connect.field.baseUrlHint': {
+    zh: 'Vite dev 下可留空走同源代理（/api、/ws、/health 已转发到 127.0.0.1:4096）',
+    en: 'In Vite dev you can leave this empty to use the same-origin proxy (/api, /ws and /health are forwarded to 127.0.0.1:4096).',
+  },
+  'connect.field.token': {
+    zh: 'Token',
+    en: 'Token',
+  },
+  'connect.field.tokenPlaceholder': {
+    zh: '~/.nini/token 的内容',
+    en: 'contents of ~/.nini/token',
+  },
+  'connect.field.tokenHint': {
+    zh: '读取方式：',
+    en: 'Read it with',
+  },
+  'connect.field.relayUrl': {
+    zh: 'Relay 地址',
+    en: 'Relay URL',
+  },
+  'connect.field.relayUrlHint': {
+    zh: 'relay 的根地址，客户端会自动接 /v1/client?h=…；http(s) 会被换成 ws(s)。',
+    en: 'The relay root URL; the client appends /v1/client?h=… automatically and rewrites http(s) to ws(s).',
+  },
+  'connect.field.code': {
+    zh: '配对码',
+    en: 'Pairing code',
+  },
+  'connect.field.codeHint.before': {
+    zh: '在 service 所在机器执行 ',
+    en: 'Run ',
+  },
+  'connect.field.codeHint.after': {
+    zh: ' 取 10 位码（形如 XXXXX-XXXXX），300 秒内有效；旧的 6 位数字码仍可用。配对链路端到端加密，relay 只看到密文。',
+    en: ' on the service machine to get a 10-character code (like XXXXX-XXXXX), valid for 300 s; the legacy 6-digit code still works. The pairing link is end-to-end encrypted and the relay only sees ciphertext.',
+  },
+  'connect.submit': {
+    zh: '连接',
+    en: 'Connect',
+  },
+  'connect.submit.relay': {
+    zh: '通过中继连接',
+    en: 'Connect through relay',
+  },
+  'connect.submit.busy': {
+    zh: '连接中…',
+    en: 'Connecting…',
+  },
+  'connect.status.relay': {
+    zh: '正在连接 relay 并等待机器路由…',
+    en: 'Connecting to the relay and waiting for the machine route…',
+  },
+  'connect.status.direct': {
+    zh: '正在校验 /health 与 /api/info…',
+    en: 'Checking /health and /api/info…',
+  },
+  'connect.or': {
+    zh: '或者',
+    en: 'or',
+  },
+  'connect.mock.enter': {
+    zh: '进入 Mock 演示（无需后端）',
+    en: 'Open the mock demo (no backend)',
+  },
+  'connect.mock.busy': {
+    zh: '准备假数据…',
+    en: 'Preparing fake data…',
+  },
+  'connect.error.relayUrlRequired': {
+    zh: '请填写 relay 地址，例如 wss://relay.example.com',
+    en: 'Enter a relay URL, for example wss://relay.example.com',
+  },
+  'connect.error.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'file.empty.title': {
+    zh: '工作区为空',
+    en: 'This workspace is empty',
+  },
+  'file.loading': {
+    zh: '加载中…',
+    en: 'Loading…',
+  },
+  'file.treeError': {
+    zh: '读取文件树失败：{message}',
+    en: 'Could not read the file tree: {message}',
+  },
+  'file.refresh': {
+    zh: '刷新文件树',
+    en: 'Refresh the file tree',
+  },
+  'file.back': {
+    zh: '返回文件树',
+    en: 'Back to the file tree',
+  },
+  'file.tabs.preview': {
+    zh: '预览',
+    en: 'Preview',
+  },
+  'file.tabs.edit': {
+    zh: '编辑',
+    en: 'Edit',
+  },
+  'file.reload': {
+    zh: '重新加载',
+    en: 'Reload',
+  },
+  'file.saved': {
+    zh: '已保存（hash 已更新）',
+    en: 'Saved (hash updated)',
+  },
+  'file.saveFailed': {
+    zh: '保存失败：{message}',
+    en: 'Save failed: {message}',
+  },
+  'file.diffFailed': {
+    zh: '读取 diff 失败：{message}',
+    en: 'Could not read the diff: {message}',
+  },
+  'file.diff.empty': {
+    zh: '没有未提交的改动。',
+    en: 'No uncommitted changes.',
+  },
+  'file.meta': {
+    zh: '{chars} 字符 · hash {hash}',
+    en: '{chars} characters · hash {hash}',
+  },
+  'file.tooLarge': {
+    zh: '{hint}（{size} MiB > 2 MiB 上限）',
+    en: '{hint} ({size} MiB > the 2 MiB limit)',
+  },
+  'terminal.connecting': {
+    zh: '连接终端…',
+    en: 'Connecting the terminal…',
+  },
+  'terminal.ready': {
+    zh: '终端已连接',
+    en: 'Terminal connected',
+  },
+  'terminal.disconnected': {
+    zh: '终端已断开',
+    en: 'Terminal disconnected',
+  },
+  'terminal.error': {
+    zh: '终端不可用',
+    en: 'Terminal unavailable',
+  },
+  'terminal.clear': {
+    zh: '清屏',
+    en: 'Clear screen',
+  },
+  'terminal.reconnect': {
+    zh: '重连终端',
+    en: 'Reconnect the terminal',
+  },
+  'terminal.exit': {
+    zh: 'pty 进程已退出（code={code}）',
+    en: 'The pty process exited (code={code})',
+  },
+  'terminal.dropped': {
+    zh: 'pty 连接已断开',
+    en: 'The pty link dropped',
+  },
+  'model.choose': {
+    zh: '选择模型',
+    en: 'Choose a model',
+  },
+  'model.none': {
+    zh: '未配置',
+    en: 'Not configured',
+  },
+  'model.currentAria': {
+    zh: '当前模型：{model}，点击切换',
+    en: 'Current model: {model}. Click to switch',
+  },
+  'model.envSuffix': {
+    zh: '环境变量',
+    en: 'Environment variable',
+  },
+  'model.demoTag': {
+    zh: '演示',
+    en: 'Demo',
+  },
+  'model.search': {
+    zh: '搜索模型 / provider…',
+    en: 'Search models / providers…',
+  },
+  'model.searchAria': {
+    zh: '搜索模型',
+    en: 'Search models',
+  },
+  'model.keys': {
+    zh: 'Enter 选择 · Esc 关闭',
+    en: 'Enter to pick · Esc to close',
+  },
+  'model.loading': {
+    zh: '正在读取模型目录…',
+    en: 'Loading the model catalogue…',
+  },
+  'model.switching': {
+    zh: '切换中…',
+    en: 'Switching…',
+  },
+  'model.reasoning': {
+    zh: '推理',
+    en: 'reasoning',
+  },
+  'model.noKey': {
+    zh: '未配置 key',
+    en: 'No key configured',
+  },
+  'model.noKeyTitle': {
+    zh: 'providers.json 里没有 key，也没有约定环境变量',
+    en: 'No key in providers.json and no matching environment variable',
+  },
+  'model.noCatalogue': {
+    zh: '当前 service 未提供模型目录（{error}）。',
+    en: 'This service does not expose a model catalogue ({error}).',
+  },
+  'model.upgrade.before': {
+    zh: '升级 service 或运行 ',
+    en: 'Upgrade the service, or run ',
+  },
+  'model.upgrade.after': {
+    zh: '。',
+    en: '.',
+  },
+  'model.importHint.before': {
+    zh: '运行 ',
+    en: 'Run ',
+  },
+  'model.importHint.middle': {
+    zh: ' 导入，或编辑 ',
+    en: ' to import, or edit ',
+  },
+  'model.importHint.after': {
+    zh: '。',
+    en: '.',
+  },
+  'model.importProvider.before': {
+    zh: '运行 ',
+    en: 'Run ',
+  },
+  'model.importProvider.after': {
+    zh: ' 导入 provider。',
+    en: ' to import a provider.',
+  },
+  'model.unset': {
+    zh: '（未设置）',
+    en: '(not set)',
+  },
+  'model.footerNote': {
+    zh: '凭据只报告 has_key，永不返回给客户端',
+    en: 'Credentials are only reported as has_key and never returned to the client',
+  },
+  'model.envNote.before': {
+    zh: '当前由 ',
+    en: 'Overridden by ',
+  },
+  'model.envNote.after': {
+    zh: ' 覆盖；选中后会写入 providers.json 并立即生效，但重启后环境变量仍优先。',
+    en: '; picking a model writes providers.json and applies immediately, but the environment still wins after a restart.',
+  },
+  'model.echoTitle': {
+    zh: '还没有真实模型',
+    en: 'No real model yet',
+  },
+  'model.echo.body': {
+    zh: '当前是 echo 演示，不会真正推理。',
+    en: 'This is the echo demo; it does not reason.',
+  },
+  'tool.waiting': {
+    zh: '等待',
+    en: 'Waiting',
+  },
+  'tool.done': {
+    zh: '完成',
+    en: 'Done',
+  },
+  'tool.failed': {
+    zh: '失败',
+    en: 'Failed',
+  },
+  'tool.input': {
+    zh: '输入',
+    en: 'Input',
+  },
+  'tool.error': {
+    zh: '错误',
+    en: 'Error',
+  },
+  'tool.output': {
+    zh: '输出',
+    en: 'Output',
+  },
+  'tool.empty': {
+    zh: '暂无输出',
+    en: 'No output yet',
+  },
+  'toast.close': {
+    zh: '关闭提示',
+    en: 'Dismiss',
+  },
+  'status.aria': {
+    zh: '连接状态：{label}{seq}',
+    en: 'Connection status: {label}{seq}',
+  },
+  'status.aria.seq': {
+    zh: '，seq {seq}',
+    en: ', seq {seq}',
+  },
+  'approval.turnCount': {
+    zh: '本回合第 {n} 个审批',
+    en: 'request {n} this turn',
+  },
+  'approval.aria.open': {
+    zh: '打开待审批的权限请求',
+    en: 'Open the pending approval',
+  },
+  'approval.menu': {
+    zh: '更长的授权范围',
+    en: 'Longer approval scopes',
+  },
+  'approval.denyTitle': {
+    zh: '拒绝这一次（n）',
+    en: 'Deny this call (n)',
+  },
+  'approval.allowTitle': {
+    zh: '只允许这一次（y）',
+    en: 'Allow this call only (y)',
+  },
+  'approval.turnTitle': {
+    zh: '本回合后续 {tool} 的请求不再询问（t）',
+    en: 'No more {tool} prompts this turn (t)',
+  },
+  'approval.turnAllTitle': {
+    zh: '本回合所有工具的请求都不再询问（A）',
+    en: 'No tool prompts for the rest of this turn (A)',
+  },
+  'approval.sessionTitle': {
+    zh: '本会话内 {tool} 的请求都不再询问',
+    en: 'No more {tool} prompts in this session',
+  },
+  'approval.params.session': {
+    zh: '会话 {session}',
+    en: 'Session {session}',
+  },
+  'error.unknown': {
+    zh: '未知审批方',
+    en: 'Unknown approver',
+  },
+  'error.network': {
+    zh: '网络不可达',
+    en: 'Network unreachable',
+  },
+  'error.generic': {
+    zh: '连接失败',
+    en: 'Connection failed',
+  },
+  'status.connection.online': {
+    zh: '在线',
+    en: 'Online',
+  },
+  'status.connection.offline': {
+    zh: '离线',
+    en: 'Offline',
+  },
+  'chat.role.assistant': {
+    zh: 'Nini',
+    en: 'Nini',
+  },
+  'common.loading': {
+    zh: '加载中…',
+    en: 'Loading…',
+  },
+  'time.justNow': {
+    zh: '刚刚',
+    en: 'just now',
+  },
+  'time.minutes': {
+    zh: '{n} 分钟前',
+    en: '{n} min ago',
+  },
+  'time.hours': {
+    zh: '{n} 小时前',
+    en: '{n} h ago',
+  },
+  'time.days': {
+    zh: '{n} 天前',
+    en: '{n} d ago',
+  },
+  'file.tooLargeHint': {
+    zh: '文件过大，请用 CLI 查看',
+    en: 'File too large — open it with the CLI',
+  },
+  'approval.policyNotice.once': {
+    zh: '已按授权放行 {tool}',
+    en: 'Allowed {tool}',
+  },
+  'approval.toolAll': {
+    zh: '全部工具',
+    en: 'all tools',
+  },
+  'approval.toolFallback': {
+    zh: '该操作',
+    en: 'this action',
+  },
+  'permission.verdict.allow': {
+    zh: '{by} 允许',
+    en: '{by} allowed',
+  },
+  'permission.verdict.deny': {
+    zh: '{by} 拒绝',
+    en: '{by} denied',
+  },
+  'permission.by.system': {
+    zh: '系统',
+    en: 'System',
+  },
+  'permission.system.allow': {
+    zh: '系统允许',
+    en: 'Allowed by the system',
+  },
+  'permission.system.deny': {
+    zh: '系统拒绝',
+    en: 'Denied by the system',
+  },
+  'permission.system.clientLost': {
+    zh: '系统拒绝（客户端已断开）',
+    en: 'Denied by the system (client disconnected)',
+  },
+  'permission.system.policy': {
+    zh: '系统拒绝（策略）',
+    en: 'Denied by the system (policy)',
+  },
+  'permission.record': {
+    zh: '权限「{name}」{verdict}',
+    en: 'Permission “{name}” {verdict}',
+  },
+  'permission.nameFallback': {
+    zh: '该操作',
+    en: 'this action',
+  },
+  'mobile.subtitle': {
+    zh: '远程控制你的 coding agent',
+    en: 'Control your coding agent remotely',
+  },
+  'mobile.mode.direct': {
+    zh: '直连 service',
+    en: 'Direct service',
+  },
+  'mobile.mode.relay': {
+    zh: 'relay 配对',
+    en: 'Relay pairing',
+  },
+  'mobile.field.baseUrlHint': {
+    zh: '模拟器可直接用 http://127.0.0.1:4096；真机填 Mac 的局域网 IP。',
+    en: "The simulator can use http://127.0.0.1:4096; on a real phone use the Mac's LAN IP.",
+  },
+  'mobile.field.tokenHint': {
+    zh: '来自服务端 ~/.nini/token（32 字节 urlsafe）。',
+    en: 'From ~/.nini/token on the service (32 url-safe bytes).',
+  },
+  'mobile.field.codeLabel': {
+    zh: '配对码（10 位）',
+    en: 'Pairing code (10 characters)',
+  },
+  'mobile.field.codeHint': {
+    zh: '在电脑上运行 `nini pair` 获取（10 位，300s 内有效；旧 6 位码仍可用）。',
+    en: 'Run `nini pair` on the computer to get one (10 characters, valid for 300 s; the legacy 6-digit code still works).',
+  },
+  'mobile.notice.relay': {
+    zh: 'relay 模式可写且端到端加密（契约 v1.2 §15 / v1.3 §17）：事件走 WS 推送，REST 调用自动降级为 WS RPC，relay 只转发密文。',
+    en: 'Relay mode is writable and end-to-end encrypted (contract v1.2 §15 / v1.3 §17): events arrive over the WS, REST calls fall back to WS RPC, and the relay only forwards ciphertext.',
+  },
+  'mobile.connect': {
+    zh: '连接',
+    en: 'Connect',
+  },
+  'mobile.footer': {
+    zh: 'Nini protocol v1 · 所有状态由 service 持有',
+    en: 'Nini protocol v1 · all state lives in the service',
+  },
+  'mobile.demo.cardTitle': {
+    zh: 'Try the demo',
+    en: 'Try the demo',
+  },
+  'mobile.demo.cardBody': {
+    zh: 'Walk through a scripted session with streamed text, a tool call, an approval and a file preview. No network, no account, no daemon.',
+    en: 'Walk through a scripted session with streamed text, a tool call, an approval and a file preview. No network, no account, no daemon.',
+  },
+  'mobile.tokenRequired': {
+    zh: '请填写 service 的 token（cat ~/.nini/token）',
+    en: 'Enter the service token (cat ~/.nini/token)',
+  },
+  'mobile.relayUrlInvalid': {
+    zh: 'relay 地址需以 wss:// 或 https:// 开头',
+    en: 'The relay URL must start with wss:// or https://',
+  },
+  'mobile.codeInvalid': {
+    zh: '配对码是 10 位（形如 XXXXX-XXXXX，nini pair 输出）',
+    en: 'Codes are 10 characters (like XXXXX-XXXXX, printed by nini pair)',
+  },
+  'mobile.sessions.new': {
+    zh: '+ 新建',
+    en: '+ New',
+  },
+  'mobile.sessions.relayHint': {
+    zh: 'relay 模式：事件走 WS 推送，新建 / 删除 / 发消息 / 审批全部经 WS RPC 转发（契约 v1.2 §15）。',
+    en: 'Relay mode: events are pushed over the WS; create, delete, send and approve all go through WS RPC (contract v1.2 §15).',
+  },
+  'mobile.sessions.waiting.title': {
+    zh: '等待连接',
+    en: 'Waiting for connection',
+  },
+  'mobile.sessions.waiting.body': {
+    zh: '连接就绪后会拉取会话列表，事件也会实时推送。',
+    en: 'Once connected, the session list loads and events stream in live.',
+  },
+  'empty.mobile.sessions.body': {
+    zh: '点右上角「+ 新建」创建一个。',
+    en: 'Tap “+ New” in the top right to create one.',
+  },
+  'mobile.chat.back': {
+    zh: '‹ 会话',
+    en: '‹ Sessions',
+  },
+  'mobile.chat.syncing': {
+    zh: '会话同步中',
+    en: 'Syncing the session',
+  },
+  'mobile.chat.protocolTooNew': {
+    zh: '服务端协议版本高于客户端（v > 1），请升级 App 后再写入。',
+    en: 'The service protocol is newer than this app (v > 1). Upgrade the app before writing.',
+  },
+  'mobile.chat.relayHint': {
+    zh: 'relay 模式：发送 / 停止 / 审批经 WS RPC 发出（30s 无响应会提示可重试）。',
+    en: 'Relay mode: send, stop and approve go out over WS RPC (a 30 s silence is reported as retryable).',
+  },
+  'mobile.chat.input': {
+    zh: '给 agent 发消息…',
+    en: 'Message the agent…',
+  },
+  'mobile.chat.inputOffline': {
+    zh: '连接就绪后可发送',
+    en: 'You can send once connected',
+  },
+  'mobile.chat.jump': {
+    zh: '回到底部',
+    en: 'Back to bottom',
+  },
+  'mobile.chat.waitReady': {
+    zh: '等待连接就绪…',
+    en: 'Waiting for the connection…',
+  },
+  'mobile.chat.assistant': {
+    zh: 'assistant',
+    en: 'assistant',
+  },
+  'mobile.files.title': {
+    zh: '文件（只读）',
+    en: 'Files (read-only)',
+  },
+  'mobile.files.up': {
+    zh: '上一级',
+    en: 'Up one level',
+  },
+  'mobile.files.protocolTooNew': {
+    zh: '协议版本高于客户端，已禁止写入。',
+    en: 'The protocol is newer than this client; writing is disabled.',
+  },
+  'mobile.files.waitReady': {
+    zh: '连接就绪后加载目录。',
+    en: 'The folder loads once connected.',
+  },
+  'mobile.files.relayHint': {
+    zh: 'relay 模式：文件读取经 WS RPC（只读）。',
+    en: 'Relay mode: files are read over WS RPC (read-only).',
+  },
+  'mobile.files.noData': {
+    zh: '无数据',
+    en: 'No data',
+  },
+  'mobile.files.tooLarge': {
+    zh: '文件过大（{size} KiB），请用 CLI 查看',
+    en: 'File too large ({size} KiB) — open it with the CLI',
+  },
+  'mobile.files.loadingFailed': {
+    zh: '目录加载失败',
+    en: 'Could not load the folder',
+  },
+  'mobile.modelSheet.close': {
+    zh: '关闭模型选择',
+    en: 'Close the model picker',
+  },
+  'mobile.modelSheet.title': {
+    zh: '选择模型',
+    en: 'Choose a model',
+  },
+  'mobile.modelSheet.closeShort': {
+    zh: '关闭',
+    en: 'Close',
+  },
+  'mobile.modelSheet.noteEcho': {
+    zh: '未配置真实模型，当前为 echo 演示。',
+    en: 'No real model configured; this is the echo demo.',
+  },
+  'mobile.modelSheet.noteImport': {
+    zh: '运行 nini provider import opencode 导入 provider。',
+    en: 'Run nini provider import opencode to import a provider.',
+  },
+  'mobile.modelSheet.empty': {
+    zh: '还没有可选的模型。',
+    en: 'No models configured.',
+  },
+  'mobile.modelSheet.empty.body': {
+    zh: '运行 nini provider import opencode 导入，或编辑 ~/.nini/providers.json。',
+    en: 'Run nini provider import opencode, or edit ~/.nini/providers.json.',
+  },
+  'mobile.modelSheet.noMatch': {
+    zh: '没有匹配「{query}」的模型。',
+    en: 'No model matches “{query}”.',
+  },
+  'mobile.modelSheet.noCatalogue': {
+    zh: '当前 service 未提供模型目录（{error}）。',
+    en: 'This service does not expose a model catalogue ({error}).',
+  },
+  'mobile.modelSheet.upgrade': {
+    zh: '升级 service 或运行 nini provider import opencode。',
+    en: 'Upgrade the service, or run nini provider import opencode.',
+  },
+  'mobile.modelSheet.refresh': {
+    zh: '刷新目录',
+    en: 'Refresh the catalogue',
+  },
+  'mobile.modelSheet.credentials': {
+    zh: '凭据只报告 has_key，永不返回',
+    en: 'Credentials are only reported as has_key, never returned',
+  },
+  'mobile.modelChip.none': {
+    zh: '模型',
+    en: 'Model',
+  },
+  'mobile.tool.input': {
+    zh: '输入',
+    en: 'Input',
+  },
+  'mobile.tool.output': {
+    zh: '输出',
+    en: 'Output',
+  },
+  'mobile.tool.empty': {
+    zh: '暂无内容',
+    en: 'Nothing here',
+  },
+  'mobile.tool.truncated': {
+    zh: '… (已截断)',
+    en: '… (truncated)',
+  },
+  'mobile.tool.waiting': {
+    zh: '等待',
+    en: 'Waiting',
+  },
+  'mobile.tool.done': {
+    zh: '完成',
+    en: 'Done',
+  },
+  'mobile.tool.denied': {
+    zh: '拒绝',
+    en: 'Denied',
+  },
+  'mobile.retryable': {
+    zh: '可重试',
+    en: 'Retryable',
+  },
+  'mobile.approval.badge': {
+    zh: '审批',
+    en: 'Approval',
+  },
+  'mobile.approval.hint': {
+    zh: '「本轮」到本回合结束；更长授权后同类请求不再弹窗。',
+    en: '“This turn” ends when the turn does; longer grants stop the prompts.',
+  },
+  'mobile.approval.more': {
+    zh: '更多',
+    en: 'More',
+  },
+  'mobile.approval.turnSub': {
+    zh: '后续 {tool} 不再询问',
+    en: 'No more {tool} prompts',
+  },
+  'mobile.approval.sessionSub': {
+    zh: '本会话内 {tool} 都不再询问',
+    en: 'No more {tool} prompts this session',
+  },
+  'mobile.notify.permission.title': {
+    zh: 'Nini 需要你的确认',
+    en: 'Nini needs your confirmation',
+  },
+  'mobile.notify.permission.single': {
+    zh: '有一个操作在等你审批',
+    en: 'An action is waiting for your approval',
+  },
+  'mobile.phase.background': {
+    zh: '应用在后台，连接与定时器已暂停',
+    en: 'The app is in the background; the connection and timers are paused',
+  },
+  'mobile.phase.resume': {
+    zh: '回到前台，从 seq {seq} 续传',
+    en: 'Back in the foreground; resuming from seq {seq}',
+  },
+  'mobile.error.notConnected.newSession': {
+    zh: '未连接 service，无法新建会话',
+    en: 'Not connected to the service; cannot create a session',
+  },
+  'mobile.error.notConnected.prompt': {
+    zh: '未连接 service，无法发送消息',
+    en: 'Not connected to the service; cannot send a message',
+  },
+  'mobile.error.notConnected.abort': {
+    zh: '未连接 service，无法停止回合',
+    en: 'Not connected to the service; cannot stop the turn',
+  },
+  'mobile.error.notConnected.permission': {
+    zh: '未连接 service，无法审批',
+    en: 'Not connected to the service; cannot approve',
+  },
+  'mobile.error.providerHook': {
+    zh: 'useStore 必须在 <StoreProvider> 内使用',
+    en: 'useStore must be used inside <StoreProvider>',
+  },
+  'mobile.error.unknown': {
+    zh: '未知错误',
+    en: 'Unknown error',
+  },
+  'mobile.error.demoModelSwitch': {
+    zh: 'demo 模式不能切换真实模型',
+    en: 'The demo cannot switch to a real model',
+  },
+  'mobile.transport.demo': {
+    zh: 'demo · no service',
+    en: 'demo · no service',
+  },
+  'mobile.config.demo': {
+    zh: 'Demo · no service',
+    en: 'Demo · no service',
+  },
+  'mobile.config.relayCode': {
+    zh: '{relayUrl} · 配对码 {code}',
+    en: '{relayUrl} · code {code}',
+  },
+  'mobile.preview.toolCalls': {
+    zh: '⚙ {count} 次工具调用',
+    en: '⚙ {count} tool calls',
+  },
+  'mobile.permission.system.timeout': {
+    zh: '系统超时，已自动拒绝该操作',
+    en: 'The system timed out and denied the action',
+  },
+  'mobile.permission.system.clientLost': {
+    zh: '审批端已断开，系统已拒绝该操作',
+    en: 'The approver disconnected, so the system denied it',
+  },
+  'mobile.permission.system.policy': {
+    zh: '策略不允许，系统已拒绝该操作',
+    en: 'Policy does not allow it, so the system denied it',
+  },
+  'mobile.permission.system.default': {
+    zh: '系统已处理该审批',
+    en: 'The system handled the approval',
+  },
+};
+
+/** Overrides: setLang() at runtime -> NINI_UI_LANG (node/tests) -> system -> zh. */
+let active: Lang | null = null;
+const listeners = new Set<() => void>();
+const warned = new Set<string>();
+
+function isLang(value: unknown): value is Lang {
+  return value === 'zh' || value === 'en';
+}
+
+function readEnv(): Lang | null {
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+    ?.env;
+  const raw = env?.NINI_UI_LANG;
+  return isLang(raw) ? raw : null;
+}
+
+/**
+ * Chinese unless the phone itself is set to English (matches the web rule). Only
+ * a React Native runtime reports a device locale: node (the unit tests) has a
+ * `navigator` but no `navigator.product`, so it stays on Chinese.
+ */
+function readSystem(): Lang | null {
+  const nav = (globalThis as { navigator?: { product?: string } }).navigator;
+  if (nav?.product !== 'ReactNative') return null;
+  try {
+    const locale = new Intl.DateTimeFormat().resolvedOptions().locale;
+    if (!locale) return null;
+    return /^en\b/i.test(locale) ? 'en' : 'zh';
+  } catch {
+    return null;
+  }
+}
+
+export function resolveLang(): Lang {
+  return readEnv() ?? readSystem() ?? 'zh';
+}
+
+export function getLang(): Lang {
+  if (active === null) active = resolveLang();
+  return active;
+}
+
+/** Pin a language for this process/session (`null` = follow the system again). */
+export function setLang(lang: Lang | null): void {
+  active = lang ?? resolveLang();
+  for (const listener of listeners) listener();
+}
+
+export function subscribeLang(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function isDev(): boolean {
+  const dev = (globalThis as { __DEV__?: boolean }).__DEV__;
+  if (typeof dev === 'boolean') return dev;
+  const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
+    ?.env;
+  return env?.NODE_ENV !== 'production';
+}
+
+/** `{name}` placeholders; unknown ones are left untouched (visible in review). */
+export function interpolate(template: string, params?: Record<string, string | number>): string {
+  if (!params) return template;
+  return template.replace(/\{(\w+)\}/g, (whole, name: string) =>
+    params[name] === undefined ? whole : String(params[name]),
+  );
+}
+
+export function translate(
+  messages: Record<string, Entry>,
+  lang: Lang,
+  key: string,
+  params?: Record<string, string | number>,
+): string {
+  const entry = messages[key];
+  if (!entry) return key;
+  return interpolate(entry[lang] ?? entry.zh, params);
+}
+
+export function t(key: string, params?: Record<string, string | number>): string {
+  const entry = MESSAGES[key];
+  if (!entry) {
+    if (isDev() && !warned.has(key)) {
+      warned.add(key);
+      console.warn(`[i18n] missing key: ${key}`);
+    }
+    return key;
+  }
+  const lang = getLang();
+  if (!entry[lang]) {
+    if (isDev() && !warned.has(key)) {
+      warned.add(key);
+      console.warn(`[i18n] missing ${lang} value, falling back to zh: ${key}`);
+    }
+    return interpolate(entry.zh, params);
+  }
+  return interpolate(entry[lang], params);
+}

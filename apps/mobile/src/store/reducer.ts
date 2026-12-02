@@ -21,6 +21,7 @@ import type {
   ToolState,
 } from '../api/types';
 import { PROTOCOL_VERSION } from '../api/types';
+import { t } from '../i18n';
 import { policyPermissionText, systemPermissionText } from './permission';
 import type {
   ErrorPayload,
@@ -331,7 +332,7 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
         ...base,
         lastError: {
           code: typeof data.code === 'string' ? data.code : 'error',
-          message: typeof data.message === 'string' ? data.message : '未知错误',
+          message: typeof data.message === 'string' ? data.message : t('mobile.error.unknown'),
           ts: event.ts,
         },
       };

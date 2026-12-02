@@ -1,15 +1,16 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { ConnectionPhase } from '../api/types';
+import { t } from '../i18n';
 import { colors, mono, radius, spacing } from '../theme';
 
-const META: Record<ConnectionPhase, { label: string; color: string }> = {
-  idle: { label: '未连接', color: colors.faint },
-  connecting: { label: '连接中', color: colors.warn },
-  online: { label: '在线', color: colors.mint },
-  reconnecting: { label: '重连中', color: colors.warn },
-  offline: { label: '离线', color: colors.faint },
-  error: { label: '连接失败', color: colors.error },
+const META: Record<ConnectionPhase, { labelKey: string; color: string }> = {
+  idle: { labelKey: 'status.connection.idle', color: colors.faint },
+  connecting: { labelKey: 'status.connection.connecting', color: colors.warn },
+  online: { labelKey: 'status.connection.online', color: colors.mint },
+  reconnecting: { labelKey: 'status.connection.reconnecting', color: colors.warn },
+  offline: { labelKey: 'status.connection.offline', color: colors.faint },
+  error: { labelKey: 'status.connection.error', color: colors.error },
 };
 
 export interface ConnectionBarProps {
@@ -38,16 +39,17 @@ export function ConnectionBar({
   onPress,
 }: ConnectionBarProps) {
   const meta = META[phase];
+  const label = t(meta.labelKey);
   const subtitle = [serverName, configLabel].filter(Boolean).join(' · ');
   const transportLabel =
     transport === 'relay'
-      ? 'relay · WS RPC'
+      ? t('status.transport.relay')
       : transport === 'direct'
-        ? '直连 · HTTP'
+        ? t('status.transport.direct')
         : transport === 'mock'
-          ? 'demo · no service'
+          ? t('mobile.transport.demo')
           : null;
-  const shortModel = model ? (model.split('/').pop() ?? model) : '模型';
+  const shortModel = model ? (model.split('/').pop() ?? model) : t('mobile.modelChip.none');
   return (
     <Pressable
       onPress={onPress}
@@ -57,7 +59,7 @@ export function ConnectionBar({
       <View style={[styles.dot, { backgroundColor: meta.color }]} />
       <View style={styles.texts}>
         <View style={styles.line}>
-          <Text style={styles.label}>{meta.label}</Text>
+          <Text style={styles.label}>{label}</Text>
           {transportLabel ? <Text style={styles.transport}>{transportLabel}</Text> : null}
           {subtitle ? (
             <Text style={styles.subtitle} numberOfLines={1}>
@@ -76,13 +78,15 @@ export function ConnectionBar({
           onPress={onPressModel}
           hitSlop={10}
           accessibilityRole="button"
-          accessibilityLabel={`当前模型 ${model ?? '未配置'}，点击切换`}
+          accessibilityLabel={t('model.currentAria', { model: model ?? t('model.none') })}
           style={({ pressed }) => [styles.modelChip, pressed && styles.modelChipPressed]}
         >
           <Text style={styles.modelName} numberOfLines={1}>
             {shortModel}
           </Text>
-          {modelSource === 'echo' ? <Text style={styles.modelDemo}>演示</Text> : null}
+          {modelSource === 'echo' ? (
+            <Text style={styles.modelDemo}>{t('model.demoTag')}</Text>
+          ) : null}
           <Text style={styles.modelCaret}>▾</Text>
         </Pressable>
       ) : null}

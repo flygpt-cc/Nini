@@ -201,6 +201,11 @@ export async function startChrome() {
       '--disable-renderer-backgrounding',
       '--disable-dev-shm-usage',
       '--window-size=1360,900',
+      // The console follows navigator.language (default zh). Pin it so the
+      // assertions do not depend on the machine's UI language; the English
+      // screenshots use `?lang=en` instead.
+      '--lang=zh-CN',
+      '--accept-lang=zh-CN,zh',
       `--remote-debugging-port=${port}`,
       `--user-data-dir=${userDataDir}`,
       'about:blank',

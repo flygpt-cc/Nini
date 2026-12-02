@@ -20,6 +20,7 @@ import {
 } from 'react-native';
 
 import type { ProviderInfo, ProviderModelInfo } from '../api/types';
+import { t } from '../i18n';
 import { colors, mono, radius, spacing } from '../theme';
 
 export interface ModelSheetProps {
@@ -92,20 +93,28 @@ export function ModelSheet({
 
   return (
     <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
-      <Pressable style={styles.backdrop} onPress={onClose} accessibilityLabel="关闭模型选择" />
+      <Pressable
+        style={styles.backdrop}
+        onPress={onClose}
+        accessibilityLabel={t('mobile.modelSheet.close')}
+      />
       <View style={styles.sheet} accessibilityViewIsModal>
         <View style={styles.grab} />
         <View style={styles.head}>
-          <Text style={styles.title}>选择模型</Text>
+          <Text style={styles.title}>{t('mobile.modelSheet.title')}</Text>
           <Text style={styles.subtitle} numberOfLines={1}>
-            {model ? model : '未配置'} ·{' '}
+            {model ? model : t('model.none')} ·{' '}
             {modelSource === 'echo'
-              ? '演示'
+              ? t('model.demoTag')
               : modelSource === 'file' && !currentRef
-                ? '环境变量'
+                ? t('model.envSuffix')
                 : modelSource}
           </Text>
-          <Pressable onPress={onClose} hitSlop={12} accessibilityLabel="关闭">
+          <Pressable
+            onPress={onClose}
+            hitSlop={12}
+            accessibilityLabel={t('mobile.modelSheet.closeShort')}
+          >
             <Text style={styles.close}>×</Text>
           </Pressable>
         </View>
@@ -114,7 +123,7 @@ export function ModelSheet({
           style={styles.search}
           value={query}
           onChangeText={setQuery}
-          placeholder="搜索模型 / provider…"
+          placeholder={t('model.search')}
           placeholderTextColor={colors.faint}
           autoCapitalize="none"
           autoCorrect={false}
@@ -123,8 +132,8 @@ export function ModelSheet({
 
         {isEcho && (
           <View style={styles.note}>
-            <Text style={styles.noteText}>未配置真实模型，当前为 echo 演示。</Text>
-            <Text style={styles.noteHint}>运行 nini provider import opencode 导入 provider。</Text>
+            <Text style={styles.noteText}>{t('mobile.modelSheet.noteEcho')}</Text>
+            <Text style={styles.noteHint}>{t('mobile.modelSheet.noteImport')}</Text>
           </View>
         )}
 
@@ -132,33 +141,31 @@ export function ModelSheet({
           {!providers && (
             <View style={styles.empty}>
               <ActivityIndicator color={colors.muted} />
-              <Text style={styles.emptyText}>正在读取模型目录…</Text>
+              <Text style={styles.emptyText}>{t('model.loading')}</Text>
             </View>
           )}
 
           {providers && providersError && (
             <View style={styles.empty}>
               <Text style={styles.emptyText}>
-                当前 service 未提供模型目录（{providersError}）。
+                {t('mobile.modelSheet.noCatalogue', { error: providersError })}
               </Text>
-              <Text style={styles.noteHint}>
-                升级 service 或运行 nini provider import opencode。
-              </Text>
+              <Text style={styles.noteHint}>{t('mobile.modelSheet.upgrade')}</Text>
             </View>
           )}
 
           {providers && !providersError && !hasAnyModel && (
             <View style={styles.empty}>
-              <Text style={styles.emptyText}>还没有可选的模型。</Text>
-              <Text style={styles.noteHint}>
-                运行 nini provider import opencode 导入，或编辑 ~/.nini/providers.json。
-              </Text>
+              <Text style={styles.emptyText}>{t('empty.models.title')}</Text>
+              <Text style={styles.noteHint}>{t('empty.models.body')}</Text>
             </View>
           )}
 
           {providers && hasAnyModel && groups.length === 0 && (
             <View style={styles.empty}>
-              <Text style={styles.emptyText}>没有匹配「{query.trim()}」的模型。</Text>
+              <Text style={styles.emptyText}>
+                {t('empty.models.search', { query: query.trim() })}
+              </Text>
             </View>
           )}
 
@@ -167,7 +174,7 @@ export function ModelSheet({
               <View style={styles.groupHead}>
                 <Text style={styles.groupName}>{provider.name}</Text>
                 <Text style={styles.groupId}>{provider.id}</Text>
-                {!provider.has_key && <Text style={styles.groupWarn}>未配置 key</Text>}
+                {!provider.has_key && <Text style={styles.groupWarn}>{t('model.noKey')}</Text>}
               </View>
               {models.map((item) => {
                 const ref = `${provider.id}/${item.id}`;
@@ -196,7 +203,7 @@ export function ModelSheet({
                     </View>
                     <Text style={styles.rowMeta}>
                       {saving === ref
-                        ? '切换中…'
+                        ? t('model.switching')
                         : `${formatTokens(item.context)} · ${formatTokens(item.output)}`}
                     </Text>
                   </Pressable>
@@ -208,9 +215,9 @@ export function ModelSheet({
 
         <View style={styles.foot}>
           <Pressable onPress={onReload} hitSlop={8}>
-            <Text style={styles.footAction}>刷新目录</Text>
+            <Text style={styles.footAction}>{t('mobile.modelSheet.refresh')}</Text>
           </Pressable>
-          <Text style={styles.footHint}>凭据只报告 has_key，永不返回</Text>
+          <Text style={styles.footHint}>{t('mobile.modelSheet.credentials')}</Text>
         </View>
       </View>
     </Modal>

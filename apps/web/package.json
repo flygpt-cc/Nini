@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "tsc --noEmit && node scripts/store-reducer.test.mjs && node scripts/permission-scope.test.mjs && node scripts/request-hygiene.test.mjs",
+    "test": "tsc --noEmit && node scripts/i18n.test.mjs && node scripts/error-copy.test.mjs && node scripts/store-reducer.test.mjs && node scripts/permission-scope.test.mjs && node scripts/permission-label.test.mjs && node scripts/request-hygiene.test.mjs",
     "test:hygiene": "node scripts/request-hygiene.test.mjs",
     "e2e:hygiene": "node scripts/e2e-request-hygiene.mjs"
   },

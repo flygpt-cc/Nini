@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 
 import { prettyJSON } from '../lib/format';
+import { t } from '../lib/i18n';
 import {
   permissionKeyAction,
   turnApprovalLabel,
@@ -108,9 +109,9 @@ export function PermissionModal() {
         type="button"
         className="permission-reopen"
         onClick={() => setHidden(false)}
-        aria-label="打开待审批的权限请求"
+        aria-label={t('approval.aria.open')}
       >
-        审批 · {turnApprovalLabel(turnCount)}
+        {t('approval.reopen', { n: turnApprovalLabel(turnCount) })}
       </button>
     );
   }
@@ -123,14 +124,18 @@ export function PermissionModal() {
       aria-labelledby="permission-title"
     >
       <div className="modal">
-        <div className="modal-eyebrow">需要你的批准 · {turnApprovalLabel(turnCount)}</div>
-        <h2 id="permission-title">{request.title}</h2>
+        <div className="modal-eyebrow">{t('approval.eyebrow', { n: turnCount })}</div>
+        <h2 id="permission-title">{request.title || t('approval.titleFallback')}</h2>
         <div className="modal-meta">
           <span className="tag">{request.tool}</span>
-          <span className="muted">会话 {request.session || '—'}</span>
+          <span className="muted">
+            {t('approval.params.session', { session: request.session || '—' })}
+          </span>
         </div>
-        <div className="modal-label">参数</div>
-        <pre className="modal-payload">{prettyJSON(request.payload) || '（无参数）'}</pre>
+        <div className="modal-label">{t('approval.params')}</div>
+        <pre className="modal-payload">
+          {prettyJSON(request.payload) || t('approval.params.empty')}
+        </pre>
 
         <div className="modal-actions">
           <button
@@ -138,18 +143,18 @@ export function PermissionModal() {
             className="btn ghost"
             disabled={disabled}
             onClick={deny}
-            title="拒绝这一次（n）"
+            title={t('approval.denyTitle')}
           >
-            拒绝 <kbd>n</kbd>
+            {t('approval.deny.label')} <kbd>n</kbd>
           </button>
           <button
             type="button"
             className="btn primary"
             disabled={disabled}
             onClick={allowOnce}
-            title="只允许这一次（y）"
+            title={t('approval.allowTitle')}
           >
-            允许 <kbd>y</kbd>
+            {t('approval.scope.once.label')} <kbd>y</kbd>
           </button>
         </div>
 
@@ -159,10 +164,10 @@ export function PermissionModal() {
             className="btn outline scope-turn"
             disabled={disabled}
             onClick={allowTurn}
-            title={`本回合后续 ${tool} 的请求不再询问（t）`}
+            title={t('approval.turnTitle', { tool })}
           >
-            本轮都允许
-            <span className="scope-sub">后续 {tool} 不再询问</span>
+            {t('approval.scope.turn.label')}
+            <span className="scope-sub">{t('approval.scope.turn.sub', { tool })}</span>
             <kbd>t</kbd>
           </button>
           <button
@@ -173,22 +178,22 @@ export function PermissionModal() {
             aria-haspopup="menu"
             onClick={() => setMenuOpen((open) => !open)}
           >
-            更多授权 {menuOpen ? '▴' : '▾'}
+            {t('approval.more')} {menuOpen ? '▴' : '▾'}
           </button>
         </div>
 
         {menuOpen && (
-          <div className="modal-menu" role="menu" aria-label="更长的授权范围">
+          <div className="modal-menu" role="menu" aria-label={t('approval.menu')}>
             <button
               type="button"
               role="menuitem"
               className="btn scope-all"
               disabled={disabled}
               onClick={allowTurnAll}
-              title="本回合所有工具的请求都不再询问（A）"
+              title={t('approval.turnAllTitle')}
             >
-              <span className="scope-name">本轮全部允许</span>
-              <span className="scope-sub">本回合所有工具都不再询问</span>
+              <span className="scope-name">{t('approval.scope.turnAll.label')}</span>
+              <span className="scope-sub">{t('approval.scope.turnAll.sub')}</span>
               <kbd>A</kbd>
             </button>
             <button
@@ -197,18 +202,16 @@ export function PermissionModal() {
               className="btn scope-session"
               disabled={disabled}
               onClick={allowSession}
-              title={`本会话内 ${tool} 的请求都不再询问`}
+              title={t('approval.sessionTitle', { tool })}
             >
-              <span className="scope-name">本会话都允许</span>
-              <span className="scope-sub">本会话内 {tool} 都不再询问</span>
+              <span className="scope-name">{t('approval.scope.session.label')}</span>
+              <span className="scope-sub">{t('approval.scope.session.sub', { tool })}</span>
             </button>
           </div>
         )}
 
         <p className="modal-hint">
-          {submitted
-            ? '已提交，等待 service 确认…'
-            : '「本轮」指到本回合结束为止；选更长的授权后，同类请求不会再弹窗，只在消息流里留一行记录。'}
+          {submitted ? t('approval.submitted') : `${t('approval.hint')} ${t('approval.misclick')}`}
         </p>
       </div>
     </div>

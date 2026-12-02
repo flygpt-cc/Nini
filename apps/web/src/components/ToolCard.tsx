@@ -2,13 +2,14 @@ import clsx from 'clsx';
 import { useState } from 'react';
 
 import { prettyJSON } from '../lib/format';
+import { t } from '../lib/i18n';
 import type { ToolPart, ToolStatus } from '../lib/types';
 
-const LABELS: Record<ToolStatus, string> = {
-  pending: '等待',
-  running: '运行中',
-  done: '完成',
-  error: '失败',
+const LABEL_KEY: Record<ToolStatus, string> = {
+  pending: 'tool.waiting',
+  running: 'status.session.running',
+  done: 'tool.done',
+  error: 'tool.failed',
 };
 
 export function ToolCard({ part }: { part: ToolPart }) {
@@ -33,7 +34,7 @@ export function ToolCard({ part }: { part: ToolPart }) {
         </span>
         <span className="tool-name">{part.tool}</span>
         <span className={clsx('tool-status', `is-${part.state.status}`)}>
-          {LABELS[part.state.status]}
+          {t(LABEL_KEY[part.state.status])}
         </span>
         {part.state.duration_ms !== undefined && (
           <span className="tool-duration">{part.state.duration_ms}ms</span>
@@ -43,23 +44,23 @@ export function ToolCard({ part }: { part: ToolPart }) {
         <div className="tool-body">
           {input && (
             <>
-              <div className="tool-label">输入</div>
+              <div className="tool-label">{t('tool.input')}</div>
               <pre>{input}</pre>
             </>
           )}
           {part.state.error && (
             <>
-              <div className="tool-label">错误</div>
+              <div className="tool-label">{t('tool.error')}</div>
               <pre className="is-error">{part.state.error}</pre>
             </>
           )}
           {output && (
             <>
-              <div className="tool-label">输出</div>
+              <div className="tool-label">{t('tool.output')}</div>
               <pre>{output}</pre>
             </>
           )}
-          {!hasBody && <div className="muted small">暂无输出</div>}
+          {!hasBody && <div className="muted small">{t('tool.empty')}</div>}
         </div>
       )}
     </div>

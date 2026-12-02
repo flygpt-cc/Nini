@@ -32,6 +32,7 @@ import type {
   TransportKind,
 } from '@nini/sdk-ts';
 
+import { t } from '../i18n';
 import {
   DEMO_SESSION_ID,
   DEMO_WORKSPACE,
@@ -175,7 +176,7 @@ export class DemoTransport implements Transport {
       return [];
     }
     if (method === 'PUT' && pathname === '/api/providers/default') {
-      throw new Error('demo 模式不能切换真实模型');
+      throw new Error(t('mobile.error.demoModelSwitch'));
     }
     if (method === 'GET' && pathname === '/api/sessions') {
       return { items: [this.session] };

@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { Part } from '../api/types';
+import { t } from '../i18n';
 import { colors, mono, radius, spacing } from '../theme';
 
 function pretty(value: unknown): string {
@@ -12,17 +13,19 @@ function pretty(value: unknown): string {
   } catch {
     text = String(value);
   }
-  if (text.length > 2000) return `${text.slice(0, 2000)}\n… (已截断)`;
+  if (text.length > 2000) return `${text.slice(0, 2000)}\n${t('mobile.tool.truncated')}`;
   return text;
 }
 
 /** v1.1 §12: tool.result.status ∈ pending|running|completed|error|denied. */
 function statusMeta(status: string): { label: string; color: string } {
-  if (status === 'pending') return { label: '等待', color: colors.faint };
-  if (status === 'running') return { label: '运行中', color: colors.warn };
-  if (status === 'completed' || status === 'done') return { label: '完成', color: colors.text };
-  if (status === 'error' || status === 'failed') return { label: '失败', color: colors.error };
-  if (status === 'denied') return { label: '拒绝', color: colors.error };
+  if (status === 'pending') return { label: t('mobile.tool.waiting'), color: colors.faint };
+  if (status === 'running') return { label: t('status.session.running'), color: colors.warn };
+  if (status === 'completed' || status === 'done')
+    return { label: t('mobile.tool.done'), color: colors.text };
+  if (status === 'error' || status === 'failed')
+    return { label: t('tool.failed'), color: colors.error };
+  if (status === 'denied') return { label: t('mobile.tool.denied'), color: colors.error };
   return { label: status, color: colors.faint };
 }
 
@@ -65,7 +68,7 @@ export function ToolCard({ part }: { part: Part }) {
         <View style={styles.body}>
           {input ? (
             <>
-              <Text style={styles.sectionLabel}>输入</Text>
+              <Text style={styles.sectionLabel}>{t('mobile.tool.input')}</Text>
               <ScrollView
                 horizontal
                 style={styles.codeBox}
@@ -77,7 +80,7 @@ export function ToolCard({ part }: { part: Part }) {
           ) : null}
           {output ? (
             <>
-              <Text style={styles.sectionLabel}>输出</Text>
+              <Text style={styles.sectionLabel}>{t('mobile.tool.output')}</Text>
               <ScrollView
                 horizontal
                 style={styles.codeBox}
@@ -87,7 +90,7 @@ export function ToolCard({ part }: { part: Part }) {
               </ScrollView>
             </>
           ) : null}
-          {!input && !output ? <Text style={styles.empty}>暂无内容</Text> : null}
+          {!input && !output ? <Text style={styles.empty}>{t('mobile.tool.empty')}</Text> : null}
         </View>
       ) : null}
     </View>

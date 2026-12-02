@@ -13,6 +13,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { normalizePairingCode } from '@nini/sdk-ts';
 
+import { t } from '../i18n';
+
 export type ConnectionConfig =
   | { mode: 'direct'; baseUrl: string; token: string }
   | { mode: 'relay'; relayUrl: string; code: string; clientToken?: string }
@@ -93,7 +95,10 @@ export async function clearConnection(): Promise<void> {
 
 /** Human readable summary for the connection header. */
 export function describeConfig(config: ConnectionConfig): string {
-  if (config.mode === 'demo') return 'Demo · no service';
+  if (config.mode === 'demo') return t('mobile.config.demo');
   if (config.mode === 'direct') return config.baseUrl;
-  return `${config.relayUrl} · 配对码 ${formatRelayCode(config.code)}`;
+  return t('mobile.config.relayCode', {
+    relayUrl: config.relayUrl,
+    code: formatRelayCode(config.code),
+  });
 }

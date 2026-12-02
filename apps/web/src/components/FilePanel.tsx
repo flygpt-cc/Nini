@@ -2,8 +2,9 @@ import clsx from 'clsx';
 import { parsePatch } from 'diff';
 import { useCallback, useEffect, useState } from 'react';
 
-import { MAX_FILE_BYTES, FILE_TOO_LARGE_HINT, NiniApiError, isAbortError } from '../lib/api';
+import { MAX_FILE_BYTES, NiniApiError, fileTooLargeHint, isAbortError } from '../lib/api';
 import { errorText } from '../lib/format';
+import { t } from '../lib/i18n';
 import { parseTree } from '../lib/parse';
 import type { FileNode } from '../lib/types';
 import { useStore } from '../store/useStore';
@@ -19,7 +20,7 @@ function lineClass(line: string): string {
 }
 
 function DiffView({ patch }: { patch: string }) {
-  if (!patch.trim()) return <p className="muted small">没有未提交的改动。</p>;
+  if (!patch.trim()) return <p className="muted small">{t('file.diff.empty')}</p>;
   let files: ReturnType<typeof parsePatch>;
   try {
     files = parsePatch(patch);
@@ -72,7 +73,10 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
           throw new NiniApiError(
             413,
             'file_too_large',
-            `${FILE_TOO_LARGE_HINT}（${(bytes / 1024 / 1024).toFixed(1)} MiB > 2 MiB 上限）`,
+            t('file.tooLarge', {
+              hint: fileTooLargeHint(),
+              size: (bytes / 1024 / 1024).toFixed(1),
+            }),
           );
         }
         setContent(file.content);
@@ -102,7 +106,7 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
       setDiff(diff.diff);
       setMode('diff');
     } catch (error) {
-      setNotice({ kind: 'err', text: `读取 diff 失败：${errorText(error)}` });
+      setNotice({ kind: 'err', text: t('file.diffFailed', { message: errorText(error) }) });
     }
   };
 
@@ -116,15 +120,12 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
       });
       setContent(draft);
       if (result.hash) setHash(result.hash);
-      setNotice({ kind: 'ok', text: '已保存（hash 已更新）' });
+      setNotice({ kind: 'ok', text: t('files.saved') });
     } catch (error) {
       if (error instanceof NiniApiError && error.status === 409) {
-        setNotice({
-          kind: 'err',
-          text: '保存冲突：编辑期间该文件已被改动（expected_hash 不匹配）。请「重新加载」后再改。',
-        });
+        setNotice({ kind: 'err', text: t('files.saveConflict') });
       } else {
-        setNotice({ kind: 'err', text: `保存失败：${errorText(error)}` });
+        setNotice({ kind: 'err', text: t('file.saveFailed', { message: errorText(error) }) });
       }
     }
   };
@@ -134,7 +135,7 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
   return (
     <div className="file-editor">
       <div className="file-toolbar">
-        <button type="button" className="icon-btn" onClick={onClose} title="返回文件树">
+        <button type="button" className="icon-btn" onClick={onClose} title={t('file.back')}>
           ←
         </button>
         <span className="file-path" title={path}>
@@ -150,12 +151,16 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
             className={clsx('tab', mode === item && 'is-active')}
             onClick={() => (item === 'diff' ? void openDiff() : setMode(item))}
           >
-            {item === 'preview' ? '预览' : item === 'edit' ? '编辑' : 'Diff'}
+            {item === 'preview'
+              ? t('file.tabs.preview')
+              : item === 'edit'
+                ? t('file.tabs.edit')
+                : 'Diff'}
           </button>
         ))}
         <span className="spacer" />
         <button type="button" className="btn small" onClick={() => void load()}>
-          重新加载
+          {t('file.reload')}
         </button>
         <button
           type="button"
@@ -163,7 +168,8 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
           disabled={!dirty}
           onClick={() => void save()}
         >
-          保存{dirty ? ' •' : ''}
+          {t('action.save')}
+          {dirty ? ' •' : ''}
         </button>
       </div>
 
@@ -174,7 +180,7 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
       )}
 
       <div className="file-body">
-        {loading && <p className="muted small">加载中…</p>}
+        {loading && <p className="muted small">{t('file.loading')}</p>}
         {!loading && mode === 'preview' && <pre className="file-preview">{content ?? ''}</pre>}
         {!loading && mode === 'edit' && (
           <textarea
@@ -189,7 +195,7 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
 
       {content !== null && (
         <div className="file-foot muted small">
-          {content.length} 字符 · hash {hash || '—'}
+          {t('file.meta', { chars: content.length, hash: hash || '—' })}
         </div>
       )}
     </div>
@@ -301,20 +307,20 @@ export function FilePanel() {
   return (
     <div className="file-panel">
       <div className="panel-head">
-        <span>文件</span>
+        <span>{t('files.title')}</span>
         <button
           type="button"
           className="icon-btn"
-          title="刷新文件树"
+          title={t('file.refresh')}
           onClick={() => setReload((v) => v + 1)}
         >
           ⟳
         </button>
       </div>
-      {error && <div className="banner is-error">读取文件树失败：{error}</div>}
-      {nodes === null && !error && <p className="muted small">加载中…</p>}
+      {error && <div className="banner is-error">{t('file.treeError', { message: error })}</div>}
+      {nodes === null && !error && <p className="muted small">{t('file.loading')}</p>}
       {nodes !== null && nodes.length === 0 && !error && (
-        <p className="muted small">工作区为空。</p>
+        <p className="muted small">{t('empty.files.title')}</p>
       )}
       {nodes !== null && nodes.length > 0 && (
         <ul className="tree root">
@@ -323,9 +329,7 @@ export function FilePanel() {
           ))}
         </ul>
       )}
-      <p className="panel-foot muted small">
-        点击文件打开只读预览；编辑页支持 hash 校验保存与未提交 diff。
-      </p>
+      <p className="panel-foot muted small">{t('files.previewHint')}</p>
     </div>
   );
 }

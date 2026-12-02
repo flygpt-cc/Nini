@@ -1,3 +1,5 @@
+import { t } from './i18n';
+
 /**
  * Approval scopes (contract §23) — the console-side rules for *what* the UI is
  * allowed to send to `POST /api/permissions/{id}`.
@@ -78,14 +80,14 @@ export function permissionKeyAction(key: string, shiftKey = false): PermissionKe
 
 /** 「已按本轮授权放行 bash」 — the quiet inline record of a policy approval. */
 export function policyNoticeText(tool: string | undefined, scope: PermissionScope): string {
-  const name = tool === ALL_TOOLS ? '全部工具' : tool || '该操作';
-  if (scope === 'session') return `已按本会话授权放行 ${name}`;
-  if (scope === 'turn') return `已按本轮授权放行 ${name}`;
-  return `已按授权放行 ${name}`;
+  const name = tool === ALL_TOOLS ? t('approval.toolAll') : tool || t('approval.toolFallback');
+  if (scope === 'session') return t('approval.policyNotice.session', { tool: name });
+  if (scope === 'turn') return t('approval.policyNotice', { tool: name });
+  return t('approval.policyNotice.once', { tool: name });
 }
 
 /** 「本回合第 N 个审批」 (N = 1 for the first request of a turn). */
 export function turnApprovalLabel(count: number): string {
   const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;
-  return `本回合第 ${n} 个审批`;
+  return t('approval.turnCount', { n });
 }

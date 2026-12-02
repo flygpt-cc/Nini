@@ -6,15 +6,16 @@ import { useEffect, useRef, useState } from 'react';
 
 import type { PtyHandle } from '../lib/api';
 import { errorText } from '../lib/format';
+import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 
 type PtyStatus = 'connecting' | 'ready' | 'disconnected' | 'error';
 
-const STATUS_LABEL: Record<PtyStatus, string> = {
-  connecting: '连接终端…',
-  ready: '终端已连接',
-  disconnected: '终端已断开',
-  error: '终端不可用',
+const STATUS_KEY: Record<PtyStatus, string> = {
+  connecting: 'terminal.connecting',
+  ready: 'terminal.ready',
+  disconnected: 'terminal.disconnected',
+  error: 'terminal.error',
 };
 
 export function TerminalPanel() {
@@ -76,9 +77,9 @@ export function TerminalPanel() {
         });
         handle.onExit((code) => {
           if (disposed) return;
-          term.write(`\r\n[进程退出 code=${code}]\r\n`);
+          term.write(`\r\n${t('terminal.closed', { code })}\r\n`);
           setStatus('disconnected');
-          setMessage(`pty 进程已退出（code=${code}）`);
+          setMessage(t('terminal.closed', { code }));
         });
         handle.onStatus((value, detail) => {
           if (disposed) return;
@@ -87,7 +88,7 @@ export function TerminalPanel() {
             setMessage('');
           } else {
             setStatus('disconnected');
-            setMessage(detail ?? 'pty 连接已断开');
+            setMessage(detail ?? t('terminal.unavailable'));
           }
         });
         ptyRef.current = handle;
@@ -123,13 +124,13 @@ export function TerminalPanel() {
   return (
     <div className="terminal-panel">
       <div className="panel-head">
-        <span>终端</span>
-        <span className={clsx('term-status', `is-${status}`)}>{STATUS_LABEL[status]}</span>
+        <span>{t('terminal.title')}</span>
+        <span className={clsx('term-status', `is-${status}`)}>{t(STATUS_KEY[status])}</span>
         <span className="spacer" />
         <button
           type="button"
           className="icon-btn"
-          title="清屏"
+          title={t('terminal.clear')}
           onClick={() => termRef.current?.clear()}
           disabled={status !== 'ready'}
         >
@@ -138,7 +139,7 @@ export function TerminalPanel() {
         <button
           type="button"
           className="icon-btn"
-          title="重连终端"
+          title={t('terminal.reconnect')}
           onClick={() => setEpoch((value) => value + 1)}
         >
           ⟳
@@ -148,7 +149,7 @@ export function TerminalPanel() {
         <div className="term-host" ref={hostRef} />
         {status !== 'ready' && (
           <div className="term-overlay">
-            <p>{STATUS_LABEL[status]}</p>
+            <p>{t(STATUS_KEY[status])}</p>
             {message && <p className="muted small">{message}</p>}
             {status !== 'connecting' && (
               <button
@@ -156,7 +157,7 @@ export function TerminalPanel() {
                 className="btn small"
                 onClick={() => setEpoch((value) => value + 1)}
               >
-                重新连接
+                {t('action.reconnect')}
               </button>
             )}
           </div>

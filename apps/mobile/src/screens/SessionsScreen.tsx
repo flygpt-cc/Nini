@@ -11,6 +11,7 @@ import {
 
 import type { Session } from '../api/types';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { formatStamp, sessionStatusLabel, sortedSessions } from '../store/selectors';
 import { colors, radius, spacing } from '../theme';
@@ -93,13 +94,13 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
   return (
     <View style={styles.flex}>
       <View style={styles.toolbar}>
-        <Text style={styles.toolbarTitle}>会话</Text>
+        <Text style={styles.toolbarTitle}>{t('session.title')}</Text>
         <View style={styles.toolbarActions}>
           <Pressable
             onPress={onOpenFiles}
             style={({ pressed }) => [styles.toolButton, pressed ? styles.toolButtonPressed : null]}
           >
-            <Text style={styles.toolButtonText}>文件</Text>
+            <Text style={styles.toolButtonText}>{t('files.title')}</Text>
           </Pressable>
           <Pressable
             onPress={onCreate}
@@ -113,17 +114,14 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
             {creating ? (
               <ActivityIndicator color={colors.onPrimary} size="small" />
             ) : (
-              <Text style={styles.newButtonText}>+ 新建</Text>
+              <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
             )}
           </Pressable>
         </View>
       </View>
 
       {transport === 'relay' ? (
-        <Text style={styles.relayHint}>
-          relay 模式：事件走 WS 推送，新建 / 删除 / 发消息 / 审批全部经 WS RPC 转发（契约 v1.2
-          §15）。
-        </Text>
+        <Text style={styles.relayHint}>{t('mobile.sessions.relayHint')}</Text>
       ) : null}
 
       {state.lastError ? (
@@ -158,11 +156,11 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
         }
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyTitle}>{writable ? '还没有会话' : '等待连接'}</Text>
+            <Text style={styles.emptyTitle}>
+              {writable ? t('empty.sessions.title') : t('mobile.sessions.waiting.title')}
+            </Text>
             <Text style={styles.emptyText}>
-              {writable
-                ? '点右上角「+ 新建」创建一个会话。'
-                : '连接就绪后会拉取会话列表，事件也会实时推送。'}
+              {writable ? t('empty.mobile.sessions.body') : t('mobile.sessions.waiting.body')}
             </Text>
           </View>
         }
@@ -172,7 +170,7 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
         onPress={() => void disconnect()}
         style={({ pressed }) => [styles.disconnect, pressed ? styles.toolButtonPressed : null]}
       >
-        <Text style={styles.disconnectText}>断开连接</Text>
+        <Text style={styles.disconnectText}>{t('action.disconnect')}</Text>
       </Pressable>
     </View>
   );

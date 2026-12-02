@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { PermissionDecision, PermissionRequest } from '../api/types';
+import { t } from '../i18n';
 import { colors, radius, spacing } from '../theme';
 
 /** Contract §23 approval lifetimes. */
@@ -96,7 +97,7 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
     <View style={[styles.wrap, hot ? styles.wrapHot : null]}>
       <View style={styles.headerRow}>
         <View style={styles.badge}>
-          <Text style={styles.badgeText}>审批</Text>
+          <Text style={styles.badgeText}>{t('mobile.approval.badge')}</Text>
         </View>
         <Text style={styles.tool} numberOfLines={1}>
           {request.tool}
@@ -104,7 +105,7 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
         {requests.length > 1 ? <Text style={styles.count}>+{requests.length - 1}</Text> : null}
       </View>
       <Text style={styles.title} numberOfLines={3}>
-        {request.title || '该操作需要你的确认'}
+        {request.title || t('approval.titleFallback')}
       </Text>
 
       <View style={styles.actions}>
@@ -117,7 +118,7 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
           {busy === 'deny' ? (
             <ActivityIndicator color={colors.error} />
           ) : (
-            <Text style={styles.denyText}>拒绝</Text>
+            <Text style={styles.denyText}>{t('approval.deny.label')}</Text>
           )}
         </Pressable>
         <Pressable
@@ -129,7 +130,7 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
           {busy === 'allow' ? (
             <ActivityIndicator color={colors.onPrimary} />
           ) : (
-            <Text style={styles.allowText}>允许</Text>
+            <Text style={styles.allowText}>{t('approval.scope.once.label')}</Text>
           )}
         </Pressable>
       </View>
@@ -141,9 +142,9 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
           accessibilityRole="button"
           style={({ pressed }) => [styles.button, styles.turn, pressed ? styles.pressed : null]}
         >
-          <Text style={styles.turnText}>本轮都允许</Text>
+          <Text style={styles.turnText}>{t('approval.scope.turn.label')}</Text>
           <Text style={styles.sub} numberOfLines={1}>
-            后续 {request.tool} 不再询问
+            {t('mobile.approval.turnSub', { tool: request.tool })}
           </Text>
         </Pressable>
         <Pressable
@@ -153,7 +154,9 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
           accessibilityState={{ expanded: menuOpen }}
           style={({ pressed }) => [styles.more, pressed ? styles.pressed : null]}
         >
-          <Text style={styles.moreText}>更多 {menuOpen ? '▴' : '▾'}</Text>
+          <Text style={styles.moreText}>
+            {t('mobile.approval.more')} {menuOpen ? '▴' : '▾'}
+          </Text>
         </Pressable>
       </View>
 
@@ -165,8 +168,8 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
             accessibilityRole="button"
             style={({ pressed }) => [styles.menuItem, pressed ? styles.pressed : null]}
           >
-            <Text style={styles.menuName}>本轮全部允许</Text>
-            <Text style={styles.menuSub}>本回合所有工具都不再询问</Text>
+            <Text style={styles.menuName}>{t('approval.scope.turnAll.label')}</Text>
+            <Text style={styles.menuSub}>{t('approval.scope.turnAll.sub')}</Text>
           </Pressable>
           <Pressable
             onPress={allowSession}
@@ -174,13 +177,15 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
             accessibilityRole="button"
             style={({ pressed }) => [styles.menuItem, pressed ? styles.pressed : null]}
           >
-            <Text style={styles.menuName}>本会话都允许</Text>
-            <Text style={styles.menuSub}>本会话内 {request.tool} 都不再询问</Text>
+            <Text style={styles.menuName}>{t('approval.scope.session.label')}</Text>
+            <Text style={styles.menuSub}>
+              {t('mobile.approval.sessionSub', { tool: request.tool })}
+            </Text>
           </Pressable>
         </View>
       ) : null}
 
-      <Text style={styles.hint}>「本轮」到本回合结束；更长授权后同类请求不再弹窗。</Text>
+      <Text style={styles.hint}>{t('mobile.approval.hint')}</Text>
     </View>
   );
 }

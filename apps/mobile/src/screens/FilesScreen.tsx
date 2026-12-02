@@ -11,6 +11,7 @@ import {
 } from 'react-native';
 
 import type { FileContent, FileEntry } from '../api/types';
+import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { colors, mono, radius, spacing } from '../theme';
 
@@ -84,14 +85,14 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
       if (!api) return;
       setError(null);
       if (typeof entry.size === 'number' && entry.size > FILE_PREVIEW_MAX_BYTES) {
-        setError(`文件过大（${Math.round(entry.size / 1024)} KiB），请用 CLI 查看`);
+        setError(t('mobile.files.tooLarge', { size: Math.round(entry.size / 1024) }));
         return;
       }
       try {
         const content = await api.fileContent(entry.path);
         const bytes = utf8ByteLength(content.content);
         if (bytes > FILE_PREVIEW_MAX_BYTES) {
-          throw new Error(`文件过大（${Math.round(bytes / 1024)} KiB），请用 CLI 查看`);
+          throw new Error(t('mobile.files.tooLarge', { size: Math.round(bytes / 1024) }));
         }
         setPreview(content);
       } catch (cause) {
@@ -113,10 +114,10 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
           hitSlop={12}
           style={({ pressed }) => (pressed ? styles.pressed : null)}
         >
-          <Text style={styles.back}>‹ 会话</Text>
+          <Text style={styles.back}>{t('mobile.chat.back')}</Text>
         </Pressable>
         <Text style={styles.title} numberOfLines={1}>
-          文件（只读）
+          {t('mobile.files.title')}
         </Text>
       </View>
 
@@ -130,7 +131,7 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
             pressed ? styles.pressed : null,
           ]}
         >
-          <Text style={styles.upText}>上一级</Text>
+          <Text style={styles.upText}>{t('mobile.files.up')}</Text>
         </Pressable>
         <Text style={styles.path} numberOfLines={1}>
           {path}
@@ -139,11 +140,11 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
       </View>
 
       {state.protocolTooNew ? (
-        <Text style={styles.notice}>协议版本高于客户端，已禁止写入。</Text>
+        <Text style={styles.notice}>{t('mobile.files.protocolTooNew')}</Text>
       ) : null}
-      {!ready ? <Text style={styles.notice}>连接就绪后加载目录。</Text> : null}
+      {!ready ? <Text style={styles.notice}>{t('mobile.files.waitReady')}</Text> : null}
       {transport === 'relay' ? (
-        <Text style={styles.relayHint}>relay 模式：文件读取经 WS RPC（只读）。</Text>
+        <Text style={styles.relayHint}>{t('mobile.files.relayHint')}</Text>
       ) : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
@@ -165,7 +166,13 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
           </Pressable>
         )}
         ListEmptyComponent={
-          <Text style={styles.empty}>{loading ? '加载中…' : ready ? '目录为空' : '无数据'}</Text>
+          <Text style={styles.empty}>
+            {loading
+              ? t('common.loading')
+              : ready
+                ? t('empty.mobile.files')
+                : t('mobile.files.noData')}
+          </Text>
         }
       />
 
@@ -186,7 +193,7 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
                 hitSlop={10}
                 style={({ pressed }) => (pressed ? styles.pressed : null)}
               >
-                <Text style={styles.close}>关闭</Text>
+                <Text style={styles.close}>{t('action.close')}</Text>
               </Pressable>
             </View>
             <ScrollView style={styles.modalBody} contentContainerStyle={styles.modalBodyInner}>

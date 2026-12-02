@@ -1,6 +1,7 @@
 import { StyleSheet, Text, View } from 'react-native';
 
 import type { Part } from '../api/types';
+import { t } from '../i18n';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
 import { colors, radius, spacing } from '../theme';
@@ -17,7 +18,7 @@ function TextPart({ part }: { part: Part }) {
 function ReasoningPart({ part }: { part: Part }) {
   return (
     <View style={styles.reasoning}>
-      <Text style={styles.reasoningLabel}>推理</Text>
+      <Text style={styles.reasoningLabel}>{t('model.reasoning')}</Text>
       <Text style={styles.reasoningText} selectable>
         {part.text ?? ''}
       </Text>
@@ -43,7 +44,9 @@ export function MessageBubble({ message }: { message: MessageView }) {
     <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
       <View style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble]}>
         <View style={styles.metaRow}>
-          <Text style={styles.role}>{isUser ? '你' : 'assistant'}</Text>
+          <Text style={styles.role}>
+            {isUser ? t('chat.role.user') : t('mobile.chat.assistant')}
+          </Text>
           <Text style={styles.time}>{formatStamp(message.created_at)}</Text>
         </View>
         {message.parts.map((part) => {
@@ -53,7 +56,7 @@ export function MessageBubble({ message }: { message: MessageView }) {
             return (
               <View key={part.id} style={styles.fileChip}>
                 <Text style={styles.fileText} numberOfLines={1}>
-                  {part.text || '文件'}
+                  {part.text || t('files.title')}
                 </Text>
               </View>
             );

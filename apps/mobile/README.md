@@ -132,6 +132,32 @@ v1.3 §21），以及一个内存假文件树和文件预览。顶部固定显�
   时间轴，断言四类事件，并把 `fetch` / `WebSocket` 换成抛错桩后断言调用数为 0）。
 - 审核员操作说明与截图：`docs/store/demo-mode.md`、`docs/store/assets/demo-mode/`。
 
+## 文案与 i18n
+
+界面文案统一走 `src/i18n.ts` 的 `t(key, params?)`，与 Web 端同一份接口、同一套 key：
+
+- **key 真源**：`docs/brand/COPY.md` 的 150 条（zh / en 成对）原样落在 `MESSAGES` 里；表格没
+  覆盖的界面骨架（字段名、状态词、面板提示）追加在文件末尾，同样用 `t()` 取。
+- **语言**：默认跟随系统——设备语言是英文（`Intl` 解析出的 locale 以 `en` 开头）就显示英文，
+  其余一律中文。`setLang('zh' | 'en')` 可运行时切换，`NINI_UI_LANG=zh|en` 供 node 测试固定语言。
+  只有 React Native 运行时（`navigator.product === 'ReactNative'`）才读设备语言，所以 node 里
+  默认是中文，措辞类单测不会随机器语言漂移。
+- **占位符**：数字与工具名参数化，`t('notify.permission.multi', { count })`、
+  `t('approval.scope.session.sub', { tool })`，不拼字符串。
+- **缺失回退**：当前语言缺值 → 回退中文；整个 key 不存在 → 返回 key 本身并（dev 下）打一次
+  `console.warn`。
+- **边界**：`i18n.ts` 没有任何 import，node 的 type stripping 可直接跑 `scripts/i18n.test.mjs`；
+  `store/permission.ts`、`reducer.ts` 这类被测试引用的模块，测试会先用 `tsc` 编到临时目录。
+
+```bash
+node apps/mobile/scripts/i18n.test.mjs   # 缺失 key / 插值 / zh↔en 切换
+# 英文空状态截图：apps/mobile/screenshots/i18n-sessions-empty-en.png（模拟器系统语言 en_US）
+```
+
+演示脚本（`src/demo/timeline.ts`）里的假对话内容属于内容数据，不翻译、不纳入 i18n；
+`src/api/network-policy.ts` 的明文 http 校验提示也保留中文（该文件被 node 测试直接 import，
+不能引入扩展名依赖）。
+
 ## 本地验证
 
 ```bash

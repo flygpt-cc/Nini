@@ -16,6 +16,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import { formatTokens } from '../lib/format';
+import { t } from '../lib/i18n';
 import type { ProviderInfo, ProviderModelInfo } from '../lib/types';
 import { useStore } from '../store/useStore';
 
@@ -55,7 +56,7 @@ export function ModelPicker() {
   // `provider_from_env` reports an env-resolved model with `provider_id=null`;
   // a real file selection always carries the provider id. Treat that as env.
   const isEnv = source === 'env' || (source === 'file' && Boolean(model) && !server?.provider_id);
-  const shortName = model ? (model.split('/').pop() ?? model) : '选择模型';
+  const shortName = model ? (model.split('/').pop() ?? model) : t('model.choose');
 
   const currentRef = useMemo(() => {
     if (source !== 'file' || !server?.provider_id || !model) return null;
@@ -158,11 +159,11 @@ export function ModelPicker() {
         className={clsx('model-trigger', isEcho && 'is-echo')}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-label={`当前模型：${model ?? '未配置'}，点击切换`}
+        aria-label={t('model.currentAria', { model: model ?? t('model.none') })}
         title={
           model
-            ? `${currentRef ?? model}${isEcho ? ' · 演示模型（echo）' : isEnv ? ' · 环境变量' : ''}`
-            : '选择模型'
+            ? `${currentRef ?? model}${isEcho ? ` · ${t('status.modelEcho')}` : isEnv ? ` · ${t('model.envSuffix')}` : ''}`
+            : t('model.choose')
         }
         onClick={() => (open ? closePanel() : openPanel())}
       >
@@ -170,67 +171,75 @@ export function ModelPicker() {
           ◆
         </span>
         <span className="model-trigger-name">{shortName}</span>
-        {isEcho && <span className="model-tag">演示</span>}
+        {isEcho && <span className="model-tag">{t('model.demoTag')}</span>}
         <span className="model-trigger-caret" aria-hidden="true">
           ▾
         </span>
       </button>
 
       {open && (
-        <div className="model-pop" role="dialog" aria-label="模型选择">
+        <div className="model-pop" role="dialog" aria-label={t('model.choose')}>
           <div className="model-pop-head">
             <input
               ref={inputRef}
               className="model-search"
               type="search"
-              placeholder="搜索模型 / provider…"
+              placeholder={t('model.search')}
               value={query}
               onChange={(event) => setQuery(event.target.value)}
               onKeyDown={onSearchKey}
-              aria-label="搜索模型"
+              aria-label={t('model.searchAria')}
             />
-            <span className="model-pop-hint">Enter 选择 · Esc 关闭</span>
+            <span className="model-pop-hint">{t('model.keys')}</span>
           </div>
 
           {isEcho && (
             <div className="model-note" role="status">
-              未配置真实模型，当前为 echo 演示。
+              {t('model.echoTitle')}
               <div className="model-note-hint">
-                运行 <code>nini provider import opencode</code> 导入 provider，或编辑{' '}
-                <code>~/.nini/providers.json</code>。
+                {t('model.echo.body')}
+                {t('model.importProvider.before')}
+                <code>nini provider import opencode</code>
+                {t('model.importProvider.after')}
               </div>
             </div>
           )}
 
           {isEnv && (
             <div className="model-note" role="status">
-              当前由 <code>NINI_BASE_URL / NINI_API_KEY / NINI_MODEL</code> 覆盖；选中后会写入
-              providers.json 并立即生效，但重启后环境变量仍优先。
+              {t('model.envNote.before')}
+              <code>NINI_BASE_URL / NINI_API_KEY / NINI_MODEL</code>
+              {t('model.envNote.after')}
             </div>
           )}
 
           <div className="model-pop-body">
-            {!pickable && <p className="model-empty">正在读取模型目录…</p>}
+            {!pickable && <p className="model-empty">{t('model.loading')}</p>}
 
             {pickable && providersError && (
               <p className="model-empty">
-                当前 service 未提供模型目录（{providersError}）。
+                {t('model.noCatalogue', { error: providersError })}
                 <br />
-                升级 service 或运行 <code>nini provider import opencode</code>。
+                {t('model.upgrade.before')}
+                <code>nini provider import opencode</code>
+                {t('model.upgrade.after')}
               </p>
             )}
 
             {pickable && !providersError && !hasAnyModel && (
               <p className="model-empty">
-                还没有可选的模型。
+                {t('empty.models.title')}
                 <br />
-                运行 <code>nini provider import opencode</code> 导入，或编辑{' '}
-                <code>~/.nini/providers.json</code>。
+                {t('model.importHint.before')}
+                <code>nini provider import opencode</code>
+                {t('model.importHint.middle')}
+                <code>~/.nini/providers.json</code>
+                {t('model.importHint.after')}
               </p>
             )}
 
             {pickable && hasAnyModel && groups.length === 0 && (
-              <p className="model-empty">没有匹配「{query.trim()}」的模型。</p>
+              <p className="model-empty">{t('empty.models.search', { query: query.trim() })}</p>
             )}
 
             {groups.map(({ provider, models }) => (
@@ -239,11 +248,8 @@ export function ModelPicker() {
                   <span className="model-group-name">{provider.name}</span>
                   <span className="model-group-id">{provider.id}</span>
                   {!provider.has_key && (
-                    <span
-                      className="model-group-warn"
-                      title="providers.json 里没有 key，也没有约定环境变量"
-                    >
-                      未配置 key
+                    <span className="model-group-warn" title={t('model.noKeyTitle')}>
+                      {t('model.noKey')}
                     </span>
                   )}
                 </header>
@@ -269,9 +275,9 @@ export function ModelPicker() {
                       </span>
                       <span className="model-row-meta">
                         {saving === ref
-                          ? '切换中…'
+                          ? t('model.switching')
                           : `${formatTokens(item.context)} ctx · ${formatTokens(item.output)} out${
-                              item.reasoning ? ' · 推理' : ''
+                              item.reasoning ? ` · ${t('model.reasoning')}` : ''
                             }`}
                       </span>
                     </button>
@@ -283,9 +289,9 @@ export function ModelPicker() {
 
           <footer className="model-pop-foot">
             <span>
-              default: <code>{providersDefault ?? '（未设置）'}</code>
+              default: <code>{providersDefault ?? t('model.unset')}</code>
             </span>
-            <span className="model-pop-hint">凭据只报告 has_key，永不返回给客户端</span>
+            <span className="model-pop-hint">{t('model.footerNote')}</span>
           </footer>
         </div>
       )}

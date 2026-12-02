@@ -30,6 +30,7 @@ import type {
 } from '../api/types';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
+import { t } from '../i18n';
 import { notifyPermissionPending } from '../notify/local';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
@@ -235,7 +236,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     streamRef.current?.abort();
     streamRef.current = null;
     apiRef.current?.suspend();
-    handlePhase('offline', '应用在后台，连接与定时器已暂停');
+    handlePhase('offline', t('mobile.phase.background'));
     if (__DEV__) console.log('[nini] background · stats', requestStats());
   }, [handlePhase]);
 
@@ -244,7 +245,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     pausedRef.current = false;
     const client = apiRef.current;
     if (!client) return;
-    handlePhase('reconnecting', `回到前台，从 seq ${seqRef.current} 续传`);
+    handlePhase('reconnecting', t('mobile.phase.resume', { seq: seqRef.current }));
     startEvents(client);
     if (__DEV__) console.log('[nini] foreground · stats', requestStats());
   }, [handlePhase, startEvents]);
@@ -357,7 +358,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
           },
           onInvalidToken: () => {
             void clearClientToken();
-            handlePhase('error', '重连令牌已失效（过期或机器重启），请用配对码重新配对');
+            handlePhase('error', t('error.invalidToken.body'));
           },
         });
       }
@@ -433,7 +434,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const createSession = useCallback(async () => {
     const http = apiRef.current;
     if (!http) {
-      reportError('sessions', new Error('未连接 service，无法新建会话'));
+      reportError('sessions', new Error(t('mobile.error.notConnected.newSession')));
       return null;
     }
     try {
@@ -553,7 +554,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (sessionId: string, text: string) => {
       const http = apiRef.current;
       if (!http) {
-        reportError('prompt', new Error('未连接 service，无法发送消息'));
+        reportError('prompt', new Error(t('mobile.error.notConnected.prompt')));
         return false;
       }
       try {
@@ -572,7 +573,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (sessionId: string) => {
       const http = apiRef.current;
       if (!http) {
-        reportError('abort', new Error('未连接 service，无法停止回合'));
+        reportError('abort', new Error(t('mobile.error.notConnected.abort')));
         return false;
       }
       try {
@@ -595,7 +596,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     ) => {
       const http = apiRef.current;
       if (!http) {
-        reportError('permission', new Error('未连接 service，无法审批'));
+        reportError('permission', new Error(t('mobile.error.notConnected.permission')));
         return false;
       }
       try {
@@ -747,6 +748,6 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
 export function useStore(): StoreValue {
   const value = useContext(StoreContext);
-  if (!value) throw new Error('useStore 必须在 <StoreProvider> 内使用');
+  if (!value) throw new Error(t('mobile.error.providerHook'));
   return value;
 }

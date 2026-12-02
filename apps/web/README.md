@@ -121,6 +121,34 @@ E2E_VIEWPORTS=390,1440 E2E_VIEWPORTS_SHOTS=430,768 node ...       # 额外只出
 # 截图：apps/web/screenshots/responsive-<width>.png（手机另有 -drawer / -sheet / -permission）
 ```
 
+### 文案与 i18n
+
+界面文案统一走 `src/lib/i18n.ts` 的 `t(key, params?)`，没有引入任何依赖：
+
+- **key 真源**：`docs/brand/COPY.md` 的 150 条（zh / en 成对）按原 key 名原样落进 `MESSAGES`；
+  表格没覆盖的界面骨架（字段名、面板提示、状态词、时间）追加在文件末尾，仍用 `t()` 取，
+  所以「哪里显示什么字」只有一处。
+- **语言**：默认中文。`navigator.language` 以 `en` 开头 → 英文；`?lang=en|zh` 与
+  `localStorage['nini.web.lang']` 可覆盖（截图 / 手动切换用）。运行时切换走 `setLang()`，
+  `App.tsx` 用 `useLang()` 订阅后整棵树重渲染。
+- **占位符**：数字与专有名词一律参数化，`t('approval.eyebrow', { n: 3 })`、
+  `t('empty.models.search', { query })`，不拼字符串。
+- **缺失回退**：当前语言缺值 → 回退中文；整个 key 不存在 → 返回 key 本身，并在 dev
+  （`setDev(import.meta.env.DEV)`，`main.tsx` 里钉的）打一次 `console.warn`。
+- **模块边界**：`i18n.ts` 只用 `globalThis`，不碰 React / Vite 专有 API，所以 node 的
+  type stripping 测试能直接 import（`scripts/i18n.test.mjs`）。`permission.ts`、`errorCopy.ts`
+  这类被测试直接引用的模块依赖它时，测试用 `scripts/lib/compile-ts.mjs` 先 `tsc` 到临时目录。
+
+```bash
+node apps/web/scripts/i18n.test.mjs          # 缺失 key / 插值 / zh↔en 切换
+node apps/web/scripts/error-copy.test.mjs    # 401 / invalid_code / invalid_token / relay 离线分类
+node apps/web/scripts/capture-i18n-shots.mjs # 空状态 + 审批弹窗截图（真 service + mock）
+```
+
+审批弹窗、空状态、顶栏 / 状态条、文件与终端面板、连接页错误都用 COPY 的 key；连接失败的
+分类在 `src/lib/errorCopy.ts`（原始报错仍以小字保留，便于排查）。e2e 的 Chrome 以
+`--lang=zh-CN` 启动（`scripts/lib/e2e-harness.mjs`），断言不随机器语言漂移。
+
 ### 配色（2026-12-02 品牌更新：纯黑 + 冷白，零点缀色）
 
 | token                                      | 值                                | 用途                         |
@@ -228,6 +256,9 @@ src/
     parse.ts              契约 payload 的容错解析
     types.ts              协议类型 mirror（1:1 契约 v1.1）
     format.ts             时间/JSON 小工具
+    i18n.ts               文案表（COPY.md 的 key）+ t() / 语言解析（无依赖）
+    useLang.ts            React 订阅：切换语言后重渲染整棵树
+    errorCopy.ts          连接失败 → error.* 文案（401 / invalid_code / invalid_token / relay）
     diff.d.ts             diff@7 的本地类型垫片（无 @types/diff）
   store/
     events.ts             事件 reducer（幂等、按 id upsert）+ 历史合并
@@ -237,7 +268,11 @@ scripts/
   e2e-direct-web.mjs      直连（REST+WS 假 service）与 mock 回归
   e2e-real-service.mjs    真 service（直连 + 经 relay）+ 真写工具/权限/文件/PTY
   e2e-responsive.mjs      390/430/768/1024/1440 五视口响应式回归（零横向溢出 + 抽屉/底部面板/权限卡片）
+  i18n.test.mjs           缺失 key 回退 / 参数插值 / zh↔en 切换
+  error-copy.test.mjs     连接失败分类（401 / invalid_code / invalid_token / relay 离线）
+  capture-i18n-shots.mjs  空状态（真 service）+ 审批弹窗（mock）截图
   lib/e2e-harness.mjs     静态服务 / Chrome CDP / 断言脚手架
+  lib/compile-ts.mjs      把 TS 入口 tsc 到临时目录，供 node 测试 import
 ```
 
 ## 开发与验收

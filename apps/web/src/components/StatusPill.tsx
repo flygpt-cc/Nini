@@ -1,14 +1,15 @@
 import clsx from 'clsx';
 
+import { t } from '../lib/i18n';
 import type { ConnState } from '../lib/types';
 
-const LABELS: Record<ConnState, string> = {
-  idle: '未连接',
-  connecting: '连接中',
-  connected: '已连接',
-  reconnecting: '重连中',
-  disconnected: '已断开',
-  error: '连接失败',
+const LABEL_KEY: Record<ConnState, string> = {
+  idle: 'status.connection.idle',
+  connecting: 'status.connection.connecting',
+  connected: 'status.connection.connected',
+  reconnecting: 'status.connection.reconnecting',
+  disconnected: 'status.connection.disconnected',
+  error: 'status.connection.error',
 };
 
 export function StatusPill({
@@ -20,15 +21,19 @@ export function StatusPill({
   seq: number;
   detail?: string;
 }) {
+  const label = t(LABEL_KEY[status]);
   return (
     <div
       className={clsx('pill', `pill-${status}`)}
-      title={detail ?? LABELS[status]}
+      title={detail ?? label}
       role="status"
-      aria-label={`连接状态：${LABELS[status]}${seq ? `，seq ${seq}` : ''}`}
+      aria-label={t('status.aria', {
+        label,
+        seq: seq ? t('status.aria.seq', { seq }) : '',
+      })}
     >
       <span className="pill-dot" aria-hidden="true" />
-      <span className="pill-label">{LABELS[status]}</span>
+      <span className="pill-label">{label}</span>
       <span className="pill-seq">seq {seq}</span>
     </div>
   );

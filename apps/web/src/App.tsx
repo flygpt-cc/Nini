@@ -4,6 +4,8 @@ import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-r
 import { AppLayout } from './components/AppLayout';
 import { ConnectPage } from './components/ConnectPage';
 import { loadConnection } from './lib/api';
+import { t } from './lib/i18n';
+import { useLang } from './lib/useLang';
 import { useStore } from './store/useStore';
 
 function Connecting({ label }: { label: string }) {
@@ -51,12 +53,15 @@ function Shell() {
   // tearing it down would remount the terminal PTY and refetch every panel on
   // each rebuild.
   if (!transport || status === 'idle' || (status === 'connecting' && !booted)) {
-    return <Connecting label={mock ? '准备 mock 数据…' : '恢复上次连接…'} />;
+    return <Connecting label={mock ? t('app.connecting.mock') : t('app.connecting.restore')} />;
   }
   return <AppLayout />;
 }
 
 export default function App() {
+  // Language is resolved once (`navigator.language`, `?lang=`, stored choice);
+  // subscribing here re-renders the whole console if it is switched at runtime.
+  useLang();
   return (
     <BrowserRouter>
       <Routes>

@@ -10,17 +10,19 @@
  * (`apps/mobile/scripts/permission-timeout.test.mjs`).
  */
 
+import { t } from '../i18n';
+
 /** `reason` → user-facing sentence. */
 export function systemPermissionText(reason?: string): string {
   switch (reason) {
     case 'timeout':
-      return '系统超时，已自动拒绝该操作';
+      return t('mobile.permission.system.timeout');
     case 'client_lost':
-      return '审批端已断开，系统已拒绝该操作';
+      return t('mobile.permission.system.clientLost');
     case 'policy':
-      return '策略不允许，系统已拒绝该操作';
+      return t('mobile.permission.system.policy');
     default:
-      return '系统已处理该审批';
+      return t('mobile.permission.system.default');
   }
 }
 
@@ -37,8 +39,8 @@ export function isSystemDecision(by?: string): boolean {
  *   「已按本轮授权放行 bash」 / 「已按本会话授权放行 bash」
  */
 export function policyPermissionText(tool?: string, scope?: string): string {
-  const name = tool === '*' ? '全部工具' : tool || '该操作';
-  if (scope === 'session') return `已按本会话授权放行 ${name}`;
-  if (scope === 'turn') return `已按本轮授权放行 ${name}`;
-  return `已按授权放行 ${name}`;
+  const name = tool === '*' ? t('approval.toolAll') : tool || t('approval.toolFallback');
+  if (scope === 'session') return t('approval.policyNotice.session', { tool: name });
+  if (scope === 'turn') return t('approval.policyNotice', { tool: name });
+  return t('approval.policyNotice.once', { tool: name });
 }

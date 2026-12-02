@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 
+import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 
 export function Composer() {
@@ -54,9 +55,9 @@ export function Composer() {
         placeholder={
           session
             ? connected
-              ? '描述你想让 agent 做的事…（mock 模式下提到「删除」会触发权限请求）'
-              : '连接已断开，恢复后再发送'
-            : '先选择或新建一个会话'
+              ? t('composer.placeholder')
+              : t('status.offlineComposer')
+            : t('composer.placeholder.noSession')
         }
         disabled={!session || !connected}
         onChange={(event) => setText(event.target.value)}
@@ -68,10 +69,10 @@ export function Composer() {
         }}
       />
       <div className="composer-actions">
-        <span className="muted small">Enter 发送 · Shift+Enter 换行</span>
+        <span className="muted small">{t('composer.hint')}</span>
         {running ? (
           <button type="button" className="btn danger" onClick={() => void abort()}>
-            停止
+            {t('action.stop')}
           </button>
         ) : (
           <button
@@ -80,7 +81,7 @@ export function Composer() {
             disabled={!canSend}
             onClick={() => void submit()}
           >
-            发送
+            {t('action.send')}
           </button>
         )}
       </div>

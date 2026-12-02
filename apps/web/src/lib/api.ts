@@ -26,12 +26,12 @@ export {
 export {
   DEFAULT_BASE_URL,
   DEFAULT_RELAY_URL,
-  FILE_TOO_LARGE_HINT,
   MAX_FILE_BYTES,
   RELAY_CODE_LENGTH,
   clearClientToken,
   clearConnection,
   createClient,
+  fileTooLargeHint,
   formatRelayCode,
   isRelayCode,
   loadConnection,

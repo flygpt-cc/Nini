@@ -3,6 +3,7 @@
  */
 
 import type { PermissionRequest, Session } from '../api/types';
+import { t } from '../i18n';
 import type { ChatState, MessageView } from './reducer';
 
 function timestamp(session: Session): number {
@@ -30,9 +31,9 @@ export function permissionsFor(state: ChatState, sessionId: string | null): Perm
 }
 
 export function sessionStatusLabel(status: Session['status']): string {
-  if (status === 'running') return '运行中';
-  if (status === 'error') return '错误';
-  return '空闲';
+  if (status === 'running') return t('status.session.running');
+  if (status === 'error') return t('status.session.error');
+  return t('status.session.idle');
 }
 
 function pad(value: number): string {
@@ -59,6 +60,6 @@ export function messagePreview(message: MessageView): string {
     .trim();
   if (text) return text;
   const tools = message.parts.filter((part) => part.type === 'tool').length;
-  if (tools > 0) return `⚙ ${tools} 次工具调用`;
+  if (tools > 0) return t('mobile.preview.toolCalls', { count: tools });
   return '';
 }

@@ -1,16 +1,18 @@
 /** Small presentational helpers shared by the views. */
 
+import { t } from './i18n';
+
 export function timeAgo(iso: string): string {
   const timestamp = Date.parse(iso);
   if (Number.isNaN(timestamp)) return '';
   const seconds = Math.max(0, Math.round((Date.now() - timestamp) / 1000));
-  if (seconds < 60) return '刚刚';
+  if (seconds < 60) return t('time.justNow');
   const minutes = Math.round(seconds / 60);
-  if (minutes < 60) return `${minutes} 分钟前`;
+  if (minutes < 60) return t('time.minutes', { n: minutes });
   const hours = Math.round(minutes / 60);
-  if (hours < 24) return `${hours} 小时前`;
+  if (hours < 24) return t('time.hours', { n: hours });
   const days = Math.round(hours / 24);
-  if (days < 30) return `${days} 天前`;
+  if (days < 30) return t('time.days', { n: days });
   return new Date(timestamp).toLocaleDateString();
 }
 

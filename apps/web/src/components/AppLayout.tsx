@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
+import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { FilePanel } from './FilePanel';
@@ -144,30 +145,30 @@ export function AppLayout() {
         <button
           type="button"
           className="topbar-menu"
-          aria-label="打开会话列表"
+          aria-label={t('app.openSessions')}
           aria-expanded={drawerOpen}
-          title="会话列表"
+          title={t('app.openSessions')}
           onClick={() => setDrawerOpen(true)}
         >
           <span aria-hidden="true">☰</span>
           <span className="topbar-menu-label" aria-hidden="true">
-            会话
+            {t('session.title')}
           </span>
         </button>
-        <span className="topbar-title" title={activeSession?.title ?? '会话列表'}>
-          {activeSession?.title ?? '未选择会话'}
+        <span className="topbar-title" title={activeSession?.title ?? t('app.openSessions')}>
+          {activeSession?.title ?? t('app.noSession')}
         </span>
-        <div className="workspace" title={server?.workspace ?? '未连接'}>
+        <div className="workspace" title={server?.workspace ?? t('status.connection.idle')}>
           {server?.workspace ?? '—'}
         </div>
         <ModelPicker />
-        <div className="topbar-panel-btns" role="group" aria-label="文件与终端">
+        <div className="topbar-panel-btns" role="group" aria-label={t('app.filesTerminal')}>
           <button
             type="button"
             className="panel-btn"
-            aria-label="文件"
+            aria-label={t('files.title')}
             aria-pressed={panel === 'files'}
-            title="文件"
+            title={t('files.title')}
             onClick={() => openPanel('files')}
           >
             <span aria-hidden="true">▤</span>
@@ -175,9 +176,9 @@ export function AppLayout() {
           <button
             type="button"
             className="panel-btn"
-            aria-label="终端"
+            aria-label={t('terminal.title')}
             aria-pressed={panel === 'terminal'}
-            title="终端"
+            title={t('terminal.title')}
             onClick={() => openPanel('terminal')}
           >
             <span aria-hidden="true" className="panel-btn-glyph">
@@ -187,13 +188,13 @@ export function AppLayout() {
         </div>
         <div className="topbar-right">
           {mode === 'mock' && (
-            <span className="badge" title="内置假数据，不连接后端">
+            <span className="badge" title={t('app.mockBadgeTitle')}>
               mock
             </span>
           )}
           {connectionMode === 'relay' && (
-            <span className="badge badge-relay" title="事件流与全部 REST 调用都经 relay 桥接">
-              中继 · {relayMachine ?? '配对中'}
+            <span className="badge badge-relay" title={t('app.relayBadgeTitle')}>
+              {t('status.relayBadge', { machine: relayMachine ?? t('app.relayPending') })}
             </span>
           )}
           <StatusPill status={status} seq={lastSeq} detail={statusDetail} />
@@ -203,14 +204,14 @@ export function AppLayout() {
               className={clsx('seg-btn', panel === 'files' && 'is-active')}
               onClick={() => openPanel('files')}
             >
-              文件
+              {t('files.title')}
             </button>
             <button
               type="button"
               className={clsx('seg-btn', panel === 'terminal' && 'is-active')}
               onClick={() => openPanel('terminal')}
             >
-              终端
+              {t('terminal.title')}
             </button>
           </div>
           <button
@@ -221,7 +222,7 @@ export function AppLayout() {
               navigate('/connect', { replace: true });
             }}
           >
-            断开
+            {t('app.disconnectShort')}
           </button>
         </div>
       </header>
@@ -229,8 +230,11 @@ export function AppLayout() {
       {relayBroken && (
         <div className="relay-alert" role="alert">
           <span>
-            中继连接已断开{statusDetail ? `：${statusDetail}` : ''}
-            。重试会自动重连；如果配对码已过期， 请回 service 侧重新 <code>nini pair</code>。
+            {t('app.relayAlert.before', {
+              detail: statusDetail ? t('app.relayAlert.detail', { detail: statusDetail }) : '',
+            })}
+            <code>nini pair</code>
+            {t('app.relayAlert.after')}
           </span>
           <button
             type="button"
@@ -240,7 +244,7 @@ export function AppLayout() {
               navigate('/connect', { replace: true });
             }}
           >
-            重新配对
+            {t('app.repair')}
           </button>
         </div>
       )}
@@ -253,7 +257,10 @@ export function AppLayout() {
             onClick={() => setDrawerOpen(false)}
           />
         )}
-        <aside className={clsx('sessions', drawerOpen && 'is-open')} aria-label="会话列表">
+        <aside
+          className={clsx('sessions', drawerOpen && 'is-open')}
+          aria-label={t('app.openSessions')}
+        >
           <SessionList onPick={() => setDrawerOpen(false)} onClose={() => setDrawerOpen(false)} />
         </aside>
         <main className="chat-col">
@@ -262,7 +269,10 @@ export function AppLayout() {
         {panel !== null && (
           <>
             <div className="sheet-scrim" aria-hidden="true" onClick={closePanel} />
-            <aside className={clsx('right-panel', closing && 'is-closing')} aria-label="文件与终端">
+            <aside
+              className={clsx('right-panel', closing && 'is-closing')}
+              aria-label={t('app.filesTerminal')}
+            >
               <div className="sheet-grab" aria-hidden="true">
                 <span className="sheet-grab-bar" />
               </div>
@@ -274,7 +284,7 @@ export function AppLayout() {
                   className={clsx('tab', panel === 'files' && 'is-active')}
                   onClick={() => selectPanel('files')}
                 >
-                  文件
+                  {t('files.title')}
                 </button>
                 <button
                   type="button"
@@ -283,14 +293,14 @@ export function AppLayout() {
                   className={clsx('tab', panel === 'terminal' && 'is-active')}
                   onClick={() => selectPanel('terminal')}
                 >
-                  终端
+                  {t('terminal.title')}
                 </button>
                 <span className="spacer" />
                 <button
                   type="button"
                   className="icon-btn sheet-close"
-                  title="收起面板"
-                  aria-label="收起面板"
+                  title={t('app.collapsePanel')}
+                  aria-label={t('app.collapsePanel')}
                   onClick={closePanel}
                 >
                   ×

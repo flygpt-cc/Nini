@@ -15,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
+import { t } from '../i18n';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
@@ -147,7 +148,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
           hitSlop={12}
           style={({ pressed }) => (pressed ? styles.pressed : null)}
         >
-          <Text style={styles.back}>‹ 会话</Text>
+          <Text style={styles.back}>{t('mobile.chat.back')}</Text>
         </Pressable>
         <View style={styles.headerTexts}>
           <Text style={styles.title} numberOfLines={1}>
@@ -156,7 +157,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
           <Text style={styles.subtitle} numberOfLines={1}>
             {session
               ? `${sessionStatusLabel(session.status)}${session.model ? ` · ${session.model}` : ''}`
-              : '会话同步中'}
+              : t('mobile.chat.syncing')}
           </Text>
         </View>
         {running ? (
@@ -168,7 +169,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
             {aborting ? (
               <ActivityIndicator size="small" color={colors.error} />
             ) : (
-              <Text style={styles.stopText}>停止</Text>
+              <Text style={styles.stopText}>{t('action.stop')}</Text>
             )}
           </Pressable>
         ) : null}
@@ -183,9 +184,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         />
       ) : null}
       {state.protocolTooNew ? (
-        <Text style={styles.protocolNotice}>
-          服务端协议版本高于客户端（v &gt; 1），请升级 App 后再写入。
-        </Text>
+        <Text style={styles.protocolNotice}>{t('mobile.chat.protocolTooNew')}</Text>
       ) : null}
       {state.lastNotice ? (
         <Pressable onPress={clearNotice} style={styles.systemNotice}>
@@ -216,14 +215,14 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
             history?.loading ? (
               <View style={styles.pagingHint}>
                 <ActivityIndicator size="small" color={colors.muted} />
-                <Text style={styles.emptyText}>载入更早的消息…</Text>
+                <Text style={styles.emptyText}>{t('empty.history.loading')}</Text>
               </View>
             ) : undefined
           }
           ListEmptyComponent={
             <View style={styles.empty}>
               <Text style={styles.emptyText}>
-                {ready ? '还没有消息，发一条试试。' : '等待连接就绪…'}
+                {ready ? t('empty.messages') : t('mobile.chat.waitReady')}
               </Text>
             </View>
           }
@@ -234,7 +233,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         >
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel="回到底部"
+            accessibilityLabel={t('mobile.chat.jump')}
             onPress={() => scrollToLatest(true)}
             style={({ pressed }) => [styles.jumpButton, pressed ? styles.pressed : null]}
           >
@@ -246,9 +245,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
       <PermissionBar requests={permissions} onResolve={resolvePermission} flash={permissionFlash} />
 
       {transport === 'relay' ? (
-        <Text style={styles.relayHint}>
-          relay 模式：发送 / 停止 / 审批经 WS RPC 发出（30s 无响应会提示可重试）。
-        </Text>
+        <Text style={styles.relayHint}>{t('mobile.chat.relayHint')}</Text>
       ) : null}
 
       <View
@@ -265,7 +262,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         <TextInput
           value={text}
           onChangeText={setText}
-          placeholder={ready ? '给 agent 发消息…' : '连接就绪后可发送'}
+          placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
           placeholderTextColor={colors.faint}
           editable={ready}
           multiline
@@ -285,7 +282,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
           {sending ? (
             <ActivityIndicator size="small" color={colors.onPrimary} />
           ) : (
-            <Text style={styles.sendText}>发送</Text>
+            <Text style={styles.sendText}>{t('action.send')}</Text>
           )}
         </Pressable>
       </View>

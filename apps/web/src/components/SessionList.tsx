@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { useMemo, useState } from 'react';
 
 import { timeAgo } from '../lib/format';
+import { t } from '../lib/i18n';
 import type { Session } from '../lib/types';
 import { useStore } from '../store/useStore';
 
@@ -46,12 +47,12 @@ export function SessionList({
   return (
     <div className="session-list">
       <div className="session-list-head">
-        <span>会话</span>
+        <span>{t('session.title')}</span>
         <span className="spacer" />
         <button
           type="button"
           className="icon-btn"
-          title="新建会话"
+          title={t('action.newSession')}
           disabled={!connected}
           onClick={() => setCreating((value) => !value)}
         >
@@ -61,8 +62,8 @@ export function SessionList({
           <button
             type="button"
             className="icon-btn session-drawer-close"
-            title="收起会话列表"
-            aria-label="收起会话列表"
+            title={t('session.collapse')}
+            aria-label={t('session.collapse')}
             onClick={onClose}
           >
             ×
@@ -75,7 +76,7 @@ export function SessionList({
           <input
             autoFocus
             value={title}
-            placeholder="会话标题（可留空）"
+            placeholder={t('session.newTitle')}
             onChange={(event) => setTitle(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter') void create();
@@ -83,7 +84,7 @@ export function SessionList({
             }}
           />
           <button type="button" className="btn small primary" onClick={() => void create()}>
-            创建
+            {t('action.create')}
           </button>
         </div>
       )}
@@ -119,9 +120,9 @@ export function SessionList({
             <button
               type="button"
               className="session-delete"
-              title="删除会话"
+              title={t('session.delete')}
               onClick={() => {
-                if (window.confirm(`删除会话「${session.title}」？`))
+                if (window.confirm(t('session.deleteConfirm', { title: session.title })))
                   void deleteSession(session.id);
               }}
             >
@@ -129,7 +130,9 @@ export function SessionList({
             </button>
           </li>
         ))}
-        {sorted.length === 0 && <li className="muted small empty-hint">暂无会话</li>}
+        {sorted.length === 0 && (
+          <li className="muted small empty-hint">{t('empty.sessions.title')}</li>
+        )}
         {hasMore && (
           <li className="session-more">
             <button
@@ -139,7 +142,7 @@ export function SessionList({
               onClick={() => void loadMoreSessions()}
               data-testid="session-more"
             >
-              {loadingMore ? '加载中…' : '加载更多'}
+              {loadingMore ? t('common.loading') : t('session.loadMore')}
             </button>
           </li>
         )}

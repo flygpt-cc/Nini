@@ -4,24 +4,33 @@
  *
  *   node apps/web/scripts/permission-label.test.mjs
  *
- * The label helpers are dependency-free TypeScript, so node's built-in type
- * stripping can import them directly (no build step / no bundler). The full
- * reducer path is asserted separately in the browser by
- * `e2e-direct-web.mjs` (a fake service emits a real `permission.resolved`
- * with `by:"system", reason:"timeout"` and the toast is checked).
+ * `lib/permission.ts` only depends on `lib/i18n.ts`, both dependency-free
+ * TypeScript — but their relative imports are extensionless, so both entries are
+ * emitted with the workspace `tsc` first (see `lib/compile-ts.mjs`). The full
+ * reducer path is asserted separately in the browser by `e2e-direct-web.mjs`
+ * (a fake service emits a real `permission.resolved` with
+ * `by:"system", reason:"timeout"` and the toast is checked).
  */
 
 import assert from 'node:assert/strict';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 
-const here = path.dirname(fileURLToPath(import.meta.url));
-const libDir = path.resolve(here, '..', 'src', 'lib');
+import { compileForNode, webDir } from './lib/compile-ts.mjs';
 
-const { decidedByLabel, permissionRecordText, permissionVerdict } = await import(
-  pathToFileURL(path.join(libDir, 'permission.ts')).href
+const here = path.dirname(fileURLToPath(import.meta.url));
+void here;
+
+const build = await compileForNode(
+  [path.join(webDir, 'src/lib/permission.ts'), path.join(webDir, 'src/lib/i18n.ts')],
+  'nini-label-',
 );
+const { decidedByLabel, permissionRecordText, permissionVerdict } =
+  await build.load('lib/permission.js');
+const { setLang } = await build.load('lib/i18n.js');
+
+test.after(() => build.cleanup());
 
 test('system timeout reads as 系统超时拒绝 and never as a cli approval', () => {
   const verdict = permissionVerdict('system', 'deny', 'timeout');
@@ -50,4 +59,18 @@ test('other system reasons stay distinguishable', () => {
 test('missing by falls back to 未知审批方 instead of inventing cli', () => {
   assert.equal(decidedByLabel(undefined), '未知审批方');
   assert.equal(permissionVerdict(undefined, 'deny'), '未知审批方 拒绝');
+});
+
+test('the same verdicts read in English after a language switch', () => {
+  setLang('en');
+  assert.equal(
+    permissionVerdict('system', 'deny', 'timeout'),
+    'Timed out and denied by the system',
+  );
+  assert.equal(permissionVerdict('web', 'allow'), 'web allowed');
+  assert.equal(
+    permissionRecordText('删除 tmp', 'web', 'allow'),
+    'Permission “删除 tmp” web allowed',
+  );
+  setLang('zh');
 });

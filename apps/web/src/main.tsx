@@ -3,12 +3,17 @@ import { createRoot } from 'react-dom/client';
 
 import App from './App';
 import './index.css';
+import { setDev } from './lib/i18n';
 import { useStore } from './store/useStore';
 
 const root = document.getElementById('root');
 if (!root) {
   throw new Error('Missing #root element');
 }
+
+// Dev-only copy warnings for missing keys (Vite owns `import.meta.env`; the
+// i18n module stays free of it so node tests can import the same file).
+setDev(import.meta.env.DEV);
 
 // Dev-only handle so E2E drivers can assert store-level invariants (seq dedupe,
 // snapshot hydration) without reaching into React internals.

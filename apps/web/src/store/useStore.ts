@@ -21,6 +21,7 @@ import {
   type EventOptions,
   type RelayHooks,
 } from '../lib/api';
+import { t } from '../lib/i18n';
 import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
@@ -66,6 +67,8 @@ export interface WebStore extends DataState {
   status: ConnState;
   statusDetail?: string;
   error?: string;
+  /** Stable error code (`unauthorized`, `invalid_code`, …) for copy lookup. */
+  errorCode?: string;
   /**
    * True once the first bootstrap finished. `connecting` before that is a cold
    * start (spinner); a later one is a reconnect/rebuild and must not tear the
@@ -131,6 +134,11 @@ export interface WebStore extends DataState {
 
   notify(text: string, kind?: ToastKind): void;
   dismissToast(id: number): void;
+}
+
+function errorCodeOf(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && code ? code : undefined;
 }
 
 function errorMessage(error: unknown): string {
@@ -500,6 +508,7 @@ export const useStore = create<WebStore>()((set, get) => {
           ? '连接 relay 并校验 /api/info'
           : '连接 service 并校验 /api/info',
       error: undefined,
+      errorCode: undefined,
       server: undefined,
       relayMachine: undefined,
       lastSeq: 0,
@@ -572,6 +581,7 @@ export const useStore = create<WebStore>()((set, get) => {
         connectionMode: null,
         status: 'error',
         error: message,
+        errorCode: errorCodeOf(error),
         statusDetail: message,
       });
     }
@@ -619,7 +629,7 @@ export const useStore = create<WebStore>()((set, get) => {
         },
         onInvalidToken: () => {
           clearClientToken();
-          set({ error: '重连令牌已失效（过期或机器重启），请用配对码重新配对' });
+          set({ error: t('error.invalidToken.body'), errorCode: 'invalid_token' });
         },
       };
       await bootstrap(createClient(config, relayHooks), 'live', config.mode, hooks);

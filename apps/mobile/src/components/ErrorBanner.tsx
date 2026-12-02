@@ -1,5 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { t } from '../i18n';
 import { colors, radius, spacing } from '../theme';
 
 export interface ErrorBannerProps {
@@ -17,7 +18,7 @@ export function ErrorBanner({ message, code, retryable, onDismiss }: ErrorBanner
       <View style={styles.texts}>
         <View style={styles.metaRow}>
           {code ? <Text style={styles.code}>{code}</Text> : null}
-          {retryable ? <Text style={styles.retry}>可重试</Text> : null}
+          {retryable ? <Text style={styles.retry}>{t('mobile.retryable')}</Text> : null}
         </View>
         <Text style={styles.message} numberOfLines={4}>
           {message}
