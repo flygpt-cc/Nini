@@ -43,6 +43,8 @@ export function AppLayout() {
   const connectionMode = useStore((state) => state.connectionMode);
   const relayMachine = useStore((state) => state.relayMachine);
   const disconnect = useStore((state) => state.disconnect);
+  const watchVisibility = useStore((state) => state.watchVisibility);
+  const visible = useStore((state) => state.visible);
   const activeSession = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
@@ -55,6 +57,8 @@ export function AppLayout() {
   );
   const [closing, setClosing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  /** Terminal is mounted on first open and kept (see the right-body comment). */
+  const [terminalMounted, setTerminalMounted] = useState(false);
   const isPhone = useMediaQuery(PHONE_QUERY);
   const closeTimer = useRef<number | null>(null);
 
@@ -92,12 +96,20 @@ export function AppLayout() {
     [],
   );
 
+  // Background = silence: close the WS, drop in-flight reads, pause CSS
+  // animations/timers. Foreground reconnects from `lastSeq` and refreshes the
+  // two visible panels. Installed here because the console is the only screen
+  // that owns a live connection.
+  useEffect(() => watchVisibility(), [watchVisibility]);
+
   const openPanel = (next: Panel) => {
     cancelClose();
+    if (next === 'terminal') setTerminalMounted(true);
     setPanel((current) => (current === next ? null : next));
   };
   const selectPanel = (next: Panel) => {
     cancelClose();
+    if (next === 'terminal') setTerminalMounted(true);
     setPanel(next);
   };
 
@@ -119,7 +131,11 @@ export function AppLayout() {
     connectionMode === 'relay' && (status === 'error' || status === 'disconnected');
 
   return (
-    <div className={clsx('shell', panel !== null && 'has-panel')} data-panel={panel ?? 'none'}>
+    <div
+      className={clsx('shell', panel !== null && 'has-panel')}
+      data-panel={panel ?? 'none'}
+      data-visibility={visible ? 'visible' : 'hidden'}
+    >
       <header className="topbar">
         <div className="brand">
           <span className="logo-mark sm">n</span>
@@ -285,7 +301,10 @@ export function AppLayout() {
                   <FilePanel />
                 </div>
                 <div className={clsx('pane', panel !== 'terminal' && 'is-hidden')}>
-                  <TerminalPanel />
+                  {/* Sticky lazy mount: the terminal is created the first time
+                      the user opens it (no PTY/WS on cold load) and then kept,
+                      so switching tabs does not tear down the xterm/PTY. */}
+                  {terminalMounted && <TerminalPanel />}
                 </div>
               </div>
             </aside>

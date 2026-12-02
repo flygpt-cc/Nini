@@ -18,6 +18,7 @@
 import { NiniApiError, messageForError } from './errors.js';
 import { HttpTransport, type HttpTransportOptions } from './http-transport.js';
 import { RelayTransport, type RelayTransportOptions } from './relay-transport.js';
+import type { RequestOptions } from './request-cache.js';
 import { isRetrySafe, retryOnTimeout } from './retry.js';
 import type { EventOptions, PtyHandle, PtyOptions, Transport, TransportKind } from './transport.js';
 import type {
@@ -169,33 +170,54 @@ export class NiniClient {
     this.transport.close();
   }
 
+  /**
+   * Background silence: close the event socket and its timers, keeping the
+   * transport usable so a later `events(lastSeq)` resumes with `since`.
+   * (iOS/Android background, browser `visibilitychange` → hidden.)
+   */
+  suspend(): void {
+    this.transport.suspend();
+  }
+
   /* ---------------------------- REST (contract §3) ---------------------------- */
 
   /** `GET /health` — no auth. Relay mode derives liveness from `/api/info`. */
-  async health(): Promise<HealthResponse> {
+  async health(options?: RequestOptions): Promise<HealthResponse> {
     if (this.transport.kind === 'relay') {
-      const info = await this.info();
+      const info = await this.info(options);
       return {
         ok: true,
         name: typeof info.name === 'string' ? info.name : 'nini',
         version: typeof info.version === 'string' ? info.version : '0.0.0',
       };
     }
-    return this.transport.request<HealthResponse>('GET', '/health');
+    return this.transport.request<HealthResponse>('GET', '/health', undefined, options);
   }
 
-  /** `GET /api/info`. */
-  async info(): Promise<ServerInfo> {
-    const info = await this.transport.request<ServerInfo>('GET', '/api/info');
+  /** `GET /api/info`. Cached for 5 s (`cache:false` to force a fresh read). */
+  async info(options?: RequestOptions): Promise<ServerInfo> {
+    const info = await this.transport.request<ServerInfo>('GET', '/api/info', undefined, options);
     if (typeof info.protocol === 'number') this.serverProtocol = info.protocol;
     return info;
   }
 
-  /** `GET /api/sessions?limit=` — returns `items[]` (v1 bare array still accepted). */
-  async listSessions(limit = 50): Promise<Session[]> {
+  /**
+   * `GET /api/sessions?limit=&before=` — returns `items[]` (v1 bare array still
+   * accepted). `before` is the `updated_at` of the last session already loaded
+   * (newest-first list). Cached for 3 s.
+   */
+  async listSessions(
+    limit = 50,
+    before?: string | null,
+    options?: RequestOptions,
+  ): Promise<Session[]> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (before) query.set('before', before);
     const body = await this.transport.request<Items<Session> | Session[]>(
       'GET',
-      `/api/sessions?limit=${limit}`,
+      `/api/sessions?${query.toString()}`,
+      undefined,
+      options,
     );
     return unwrapItems<Session>(body);
   }
@@ -213,8 +235,13 @@ export class NiniClient {
   }
 
   /** `GET /api/sessions/{id}`. */
-  getSession(sessionId: string): Promise<Session> {
-    return this.transport.request<Session>('GET', `/api/sessions/${encodeSegment(sessionId)}`);
+  getSession(sessionId: string, options?: RequestOptions): Promise<Session> {
+    return this.transport.request<Session>(
+      'GET',
+      `/api/sessions/${encodeSegment(sessionId)}`,
+      undefined,
+      options,
+    );
   }
 
   /** `DELETE /api/sessions/{id}`. */
@@ -227,10 +254,12 @@ export class NiniClient {
    * `GET /api/sessions/{id}/messages?limit=` — history with `parts` (v1.1 §11.1).
    * Prefer {@link snapshot} on cold start: one request instead of two.
    */
-  async listMessages(sessionId: string, limit = 200): Promise<Message[]> {
+  async listMessages(sessionId: string, limit = 200, options?: RequestOptions): Promise<Message[]> {
     const body = await this.transport.request<Items<Message> | Message[]>(
       'GET',
       `/api/sessions/${encodeSegment(sessionId)}/messages?limit=${limit}`,
+      undefined,
+      options,
     );
     return unwrapItems<Message>(body);
   }
@@ -238,11 +267,14 @@ export class NiniClient {
   /**
    * `GET /api/sessions/{id}/snapshot` (v1.1 §11.2) — session + messages(with parts)
    * + `last_seq`. Cold start: call this, then `events(snapshot.last_seq)`.
+   * Cached for 3 s so a StrictMode double mount costs one request.
    */
-  snapshot(sessionId: string): Promise<SessionSnapshot> {
+  snapshot(sessionId: string, options?: RequestOptions): Promise<SessionSnapshot> {
     return this.transport.request<SessionSnapshot>(
       'GET',
       `/api/sessions/${encodeSegment(sessionId)}/snapshot`,
+      undefined,
+      options,
     );
   }
 
@@ -305,23 +337,27 @@ export class NiniClient {
     return isRetrySafe('POST', path, body) ? retryOnTimeout(send) : send();
   }
 
-  /** `GET /api/files/tree?path=.&depth=2`. */
-  async fileTree(query: FileTreeQuery | string = {}): Promise<FileTree> {
+  /** `GET /api/files/tree?path=.&depth=2`. Cached for 3 s. */
+  async fileTree(query: FileTreeQuery | string = {}, options?: RequestOptions): Promise<FileTree> {
     const normalized: FileTreeQuery = typeof query === 'string' ? { path: query } : query;
     const path = normalized.path ?? '.';
     const depth = normalized.depth ?? 2;
     const raw = await this.transport.request<unknown>(
       'GET',
       `/api/files/tree?path=${encodeURIComponent(path)}&depth=${depth}`,
+      undefined,
+      options,
     );
     return normalizeFileTree(raw, path, depth);
   }
 
   /** `GET /api/files/content?path=`. */
-  fileContent(path: string): Promise<FileContent> {
+  fileContent(path: string, options?: RequestOptions): Promise<FileContent> {
     return this.transport.request<FileContent>(
       'GET',
       `/api/files/content?path=${encodeURIComponent(path)}`,
+      undefined,
+      options,
     );
   }
 
@@ -334,10 +370,12 @@ export class NiniClient {
   }
 
   /** `GET /api/files/diff?path=` (empty diff when git is unavailable). */
-  async fileDiff(path: string): Promise<FileDiff> {
+  async fileDiff(path: string, options?: RequestOptions): Promise<FileDiff> {
     const raw = await this.transport.request<unknown>(
       'GET',
       `/api/files/diff?path=${encodeURIComponent(path)}`,
+      undefined,
+      options,
     );
     return normalizeFileDiff(raw, path);
   }

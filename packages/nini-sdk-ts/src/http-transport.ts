@@ -12,6 +12,8 @@ import {
   type FetchLike,
   type WebSocketCtor,
 } from './platform.js';
+import { RequestAbortedError, RequestCoalescer, type RequestOptions } from './request-cache.js';
+import { bumpStat } from './stats.js';
 import type {
   ConnState,
   EventOptions,
@@ -33,11 +35,14 @@ export interface HttpTransportOptions {
   maxReconnectDelayMs?: number;
   connectTimeoutMs?: number;
   pingIntervalMs?: number;
+  /** Per-request deadline; a timed-out GET is retried once with the same params. */
+  requestTimeoutMs?: number;
 }
 
 const DEFAULT_BACKOFF = [1000, 2000, 4000, 8000, 16000, 30000];
 const DEFAULT_CONNECT_TIMEOUT_MS = 10_000;
 const DEFAULT_PING_MS = 25_000;
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Contract §7: never crash on a v>1 service, just refuse to write. */
 function checkProtocol(hello: ServerHelloData, options: EventOptions): void {
@@ -74,8 +79,10 @@ export class HttpTransport implements Transport {
   private readonly maxReconnectDelayMs: number;
   private readonly connectTimeoutMs: number;
   private readonly pingIntervalMs: number;
+  private readonly requestTimeoutMs: number;
   private channel: HttpEventChannel | null = null;
   private readonly ptys = new Set<HttpPtyHandle>();
+  private readonly coalescer = new RequestCoalescer();
   private closed = false;
 
   constructor(options: HttpTransportOptions) {
@@ -86,12 +93,50 @@ export class HttpTransport implements Transport {
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 30_000;
     this.connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_TIMEOUT_MS;
     this.pingIntervalMs = options.pingIntervalMs ?? DEFAULT_PING_MS;
+    this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
   }
 
-  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** One request, subject to the in-flight merge / GET cache / abort rules. */
+  async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    options?: RequestOptions,
+  ): Promise<T> {
+    return await this.coalescer.run<T>(
+      method,
+      path,
+      body,
+      options,
+      (signal) => this.send<T>(method, path, body, signal),
+      { retry: true },
+    );
+  }
+
+  /** The actual fetch. Split out so the coalescer can pass its own signal. */
+  private async send<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    signal: AbortSignal,
+  ): Promise<T> {
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (this.token) headers.authorization = `Bearer ${this.token}`;
+
+    // A hung request would otherwise sit in the merge forever, and the retry
+    // path could never see a `timeout`. `AbortSignal.timeout` is not present in
+    // React Native, so link a manual timer to the caller's signal.
+    const controller = new AbortController();
+    const timer =
+      this.requestTimeoutMs > 0
+        ? setTimeout(() => controller.abort(), this.requestTimeoutMs)
+        : null;
+    // Node timers keep the process alive; browsers return a number (no unref).
+    (timer as unknown as { unref?: () => void } | null)?.unref?.();
+    const onCallerAbort = (): void => controller.abort();
+    if (signal.aborted) controller.abort();
+    else signal.addEventListener('abort', onCallerAbort, { once: true });
 
     let response: Response;
     try {
@@ -99,13 +144,25 @@ export class HttpTransport implements Transport {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
+        signal: controller.signal,
       });
     } catch (error) {
+      if (signal.aborted) throw new RequestAbortedError();
+      if (controller.signal.aborted) {
+        throw new NiniApiError(
+          0,
+          'timeout',
+          `${method} ${path} 超时（${Math.round(this.requestTimeoutMs / 1000)}s 无响应）`,
+        );
+      }
       throw new NiniApiError(
         0,
         'network_error',
         error instanceof Error ? error.message : String(error),
       );
+    } finally {
+      if (timer) clearTimeout(timer);
+      signal.removeEventListener('abort', onCallerAbort);
     }
 
     if (!response.ok) throw await responseError(response);
@@ -126,6 +183,8 @@ export class HttpTransport implements Transport {
   }
 
   events(since = 0, options: EventOptions = {}): AsyncIterable<EventEnvelope> {
+    // One socket, always: a second subscription replaces the first instead of
+    // opening a rival stream. (The console calls this once per connection.)
     this.channel?.close();
     const channel = new HttpEventChannel(
       this.webSocketImpl,
@@ -139,6 +198,16 @@ export class HttpTransport implements Transport {
     );
     this.channel = channel;
     return channel;
+  }
+
+  /**
+   * Background silence: close the WS and stop reconnect timers, but keep the
+   * transport usable so `events(since)` re-attaches on foreground. In-flight
+   * REST calls are *not* aborted (a caller owns its signal).
+   */
+  suspend(): void {
+    this.channel?.close();
+    this.channel = null;
   }
 
   /** Duplicate frames dropped by the live event channel (diagnostics + tests). */
@@ -179,6 +248,7 @@ export class HttpTransport implements Transport {
     this.closed = true;
     this.channel?.close();
     this.channel = null;
+    this.coalescer.clear();
     for (const handle of [...this.ptys]) handle.close();
     this.ptys.clear();
   }
@@ -285,6 +355,7 @@ class HttpEventChannel implements AsyncIterable<EventEnvelope> {
     this.status(this.attempt === 0 ? 'connecting' : 'reconnecting');
 
     const url = this.replaceSince(this.url, this.lastSeq);
+    bumpStat('wsConnects');
     let socket: WebSocket;
     try {
       socket = new this.WebSocketImpl(url);

@@ -132,6 +132,18 @@ export class DemoTransport implements Transport {
     waiter?.(null);
   }
 
+  /**
+   * Background silence for the scripted demo: stop scheduled turns, keep the
+   * transport usable so the walkthrough can resume where the user left it.
+   */
+  suspend(): void {
+    for (const handle of this.timers) this.timer.clearTimeout(handle);
+    this.timers.clear();
+    const waiter = this.waiter;
+    this.waiter = null;
+    waiter?.(null);
+  }
+
   /* ------------------------------------------------------------- local routing */
 
   private async route(method: string, rawPath: string, body: unknown): Promise<unknown> {

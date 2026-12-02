@@ -20,6 +20,8 @@ import { AsyncQueue } from './async-queue.js';
 import { E2ESession, normalizePairingCode } from './e2e.js';
 import { NiniApiError, rpcResultError } from './errors.js';
 import { defaultWebSocket, globalLocation, type WebSocketCtor } from './platform.js';
+import { RequestAbortedError, RequestCoalescer, type RequestOptions } from './request-cache.js';
+import { bumpStat } from './stats.js';
 import type { EventOptions, PtyHandle, PtyOptions, PtyStatus, Transport } from './transport.js';
 import type { EventEnvelope, ServerHelloData } from './types.js';
 import { PROTOCOL_VERSION } from './types.js';
@@ -176,6 +178,8 @@ interface PendingRpc {
   resolve(value: unknown): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
+  /** Remove the caller's abort listener once the RPC settles either way. */
+  cleanup?(): void;
 }
 
 export class RelayTransport implements Transport {
@@ -246,6 +250,9 @@ export class RelayTransport implements Transport {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
+  private readonly coalescer = new RequestCoalescer();
+  /** Backgrounded: no socket, no reconnect timer until `events()` asks again. */
+  private suspended = false;
 
   constructor(options: RelayTransportOptions) {
     this.relayUrl = options.relayUrl;
@@ -267,7 +274,29 @@ export class RelayTransport implements Transport {
 
   /* -------------------------------- RPC (§15) ------------------------------- */
 
-  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  async request<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    options?: RequestOptions,
+  ): Promise<T> {
+    return await this.coalescer.run<T>(
+      method,
+      path,
+      body,
+      options,
+      (signal) => this.sendRpc<T>(method, path, body, signal),
+      { retry: true },
+    );
+  }
+
+  /** One `rpc` frame; the coalescer owns merge / cache / abort bookkeeping. */
+  private async sendRpc<T>(
+    method: string,
+    path: string,
+    body: unknown,
+    signal: AbortSignal,
+  ): Promise<T> {
     if (!path.startsWith('/api/')) {
       throw new NiniApiError(
         400,
@@ -293,6 +322,7 @@ export class RelayTransport implements Transport {
     }
 
     await this.ready();
+    if (signal.aborted) throw new RequestAbortedError();
     const id = `rpc_${Date.now().toString(36)}_${(this.rpcSeq += 1).toString(36)}`;
     const frame: Record<string, unknown> = { type: 'rpc', id, method, path };
     if (body !== undefined) frame.body = body;
@@ -300,6 +330,7 @@ export class RelayTransport implements Transport {
     return await new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        cleanup();
         reject(
           new NiniApiError(
             504,
@@ -308,16 +339,26 @@ export class RelayTransport implements Transport {
           ),
         );
       }, this.rpcTimeoutMs);
+      const onAbort = (): void => {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        cleanup();
+        reject(new RequestAbortedError());
+      };
+      const cleanup = (): void => signal.removeEventListener('abort', onAbort);
+      signal.addEventListener('abort', onAbort, { once: true });
       this.pending.set(id, {
         method,
         path,
         resolve: resolve as (value: unknown) => void,
         reject,
         timer,
+        cleanup,
       });
       if (!this.sendBusiness(frame)) {
         clearTimeout(timer);
         this.pending.delete(id);
+        cleanup();
         reject(
           new NiniApiError(
             503,
@@ -335,6 +376,13 @@ export class RelayTransport implements Transport {
     if (since > this.lastSeq) this.lastSeq = since;
     this.options = options;
     this.streaming = true;
+    if (this.suspended) {
+      // Foreground resume: re-dial the bridge. `sendResume(lastSeq)` runs once
+      // the route is back, so the service replays only what we missed.
+      this.suspended = false;
+      this.attempt = 0;
+      this.connect();
+    }
     const queue = new AsyncQueue<EventEnvelope>();
     this.queue = queue;
     const onAbort = (): void => {
@@ -506,6 +554,7 @@ export class RelayTransport implements Transport {
   close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.suspended = false;
     this.stopTimers();
     this.clearReconnect();
     this.resetE2E(new NiniApiError(503, 'rpc_disconnected', '中继连接已关闭'));
@@ -527,10 +576,40 @@ export class RelayTransport implements Transport {
     this.socket = null;
   }
 
+  /**
+   * Background silence (§ battery): drop the bridged socket and every timer, but
+   * keep the pairing config so a later `events(since)` re-dials and resumes.
+   * Pending RPCs are rejected — the app is not sending anything in the
+   * background, so there is nobody to answer them.
+   */
+  suspend(): void {
+    if (this.closed || this.suspended) return;
+    this.suspended = true;
+    this.streaming = false;
+    this.stopTimers();
+    this.clearReconnect();
+    this.resetE2E(new NiniApiError(503, 'rpc_suspended', '应用在后台，连接已暂停'));
+    this.rejectPending(new NiniApiError(503, 'rpc_suspended', '应用在后台，连接已暂停'));
+    this.buffered = [];
+    this.queue?.finish();
+    this.queue = null;
+    this.ch = null;
+    this.options.onStatus?.('disconnected', '已切到后台，连接已暂停');
+    const socket = this.socket;
+    // Null the field *before* closing so the close handler does not schedule a
+    // reconnect (`if (this.socket !== socket) return`).
+    this.socket = null;
+    try {
+      socket?.close();
+    } catch {
+      /* ignore */
+    }
+  }
+
   /* ------------------------------- connection ------------------------------- */
 
   private connect(): void {
-    if (this.closed || this.fatal) return;
+    if (this.closed || this.fatal || this.suspended) return;
     if (!this.WebSocketImpl) {
       this.fail('当前运行时不支持 WebSocket，无法连接中继');
       return;
@@ -539,6 +618,7 @@ export class RelayTransport implements Transport {
       this.attempt === 0 ? 'connecting' : 'reconnecting',
       this.attempt === 0 ? undefined : `重连中继（第 ${this.attempt + 1} 次）…`,
     );
+    bumpStat('wsConnects');
     let socket: WebSocket;
     try {
       socket = new this.WebSocketImpl(this.url);
@@ -938,6 +1018,7 @@ export class RelayTransport implements Transport {
     if (!entry) return; // late reply after timeout — drop it
     this.pending.delete(id);
     clearTimeout(entry.timer);
+    entry.cleanup?.();
     const status = typeof message.status === 'number' ? message.status : 200;
     if (status >= 200 && status < 300) {
       entry.resolve(message.body);
@@ -1129,6 +1210,7 @@ export class RelayTransport implements Transport {
     this.pending.clear();
     for (const entry of entries) {
       clearTimeout(entry.timer);
+      entry.cleanup?.();
       entry.reject(error);
     }
   }

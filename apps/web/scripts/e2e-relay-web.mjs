@@ -586,17 +586,13 @@ async function runScenario({ runner, page, service }) {
   );
   runner.check('lastSeq 已推进（事件被应用）', seqBefore > 0, `seq=${seqBefore}`);
 
-  // -- terminal works through the relay (§18) ----------------------------
+  // -- terminal works through the relay (§18), opened on demand ----------
+  // No prefetch: the console must not allocate a shell for a panel nobody
+  // opened. The PTY appears only after the user clicks 终端.
   runner.check(
-    '控制台加载后终端就在中继上开了 PTY',
-    service.ptyOpens.length >= 1,
+    '未打开终端面板时不预取 PTY（0 次 pty.open）',
+    service.ptyOpens.length === 0,
     `opens=${JSON.stringify(service.ptyOpens)}`,
-  );
-  const firstPty = service.ptyOpens[0];
-  runner.check(
-    'pty.open 携带 cols/rows（终端尺寸来自 xterm）',
-    firstPty && firstPty.cols > 0 && firstPty.rows > 0,
-    JSON.stringify(firstPty),
   );
 
   await evaluate(`(() => {
@@ -609,6 +605,17 @@ async function runScenario({ runner, page, service }) {
     '终端面板在中继模式下连接到 shell',
     `document.querySelector('.term-status')?.textContent === '终端已连接'`,
     15000,
+  );
+  runner.check(
+    '打开终端面板后在中继上开 PTY',
+    service.ptyOpens.length >= 1,
+    `opens=${JSON.stringify(service.ptyOpens)}`,
+  );
+  const firstPty = service.ptyOpens[0];
+  runner.check(
+    'pty.open 携带 cols/rows（终端尺寸来自 xterm）',
+    firstPty && firstPty.cols > 0 && firstPty.rows > 0,
+    JSON.stringify(firstPty),
   );
   await must(
     '终端渲染了 shell 输出的提示符',

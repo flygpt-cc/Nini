@@ -56,6 +56,7 @@ execFileSync(
     'node',
     '--ignoreDeprecations',
     '6.0',
+    '--ignoreConfig',
     '--target',
     'es2022',
     '--lib',

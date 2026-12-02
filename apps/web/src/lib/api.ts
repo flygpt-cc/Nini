@@ -9,12 +9,16 @@
 export {
   NiniClient,
   NiniApiError,
+  isAbortError,
   messageForError,
   PROTOCOL_VERSION,
+  requestStats,
   type ConnState,
   type EventOptions,
   type PtyHandle,
   type PtyStatus,
+  type RequestOptions,
+  type RequestStats,
   type Transport,
   type TransportKind,
 } from '@nini/sdk-ts';

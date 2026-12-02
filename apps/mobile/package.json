@@ -6,7 +6,10 @@
   "scripts": {
     "start": "expo start",
     "android": "expo run:android",
-    "ios": "expo run:ios"
+    "ios": "expo run:ios",
+    "test": "tsc --noEmit && node scripts/appstate-lifecycle.test.mjs && node scripts/crypto-polyfill.test.mjs && node scripts/demo-mode.test.mjs && node scripts/permission-timeout.test.mjs && node scripts/relay-rpc.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "test:lifecycle": "node scripts/appstate-lifecycle.test.mjs"
   },
   "dependencies": {
     "@react-native-async-storage/async-storage": "2.2.0",

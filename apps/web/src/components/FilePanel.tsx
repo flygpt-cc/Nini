@@ -2,7 +2,7 @@ import clsx from 'clsx';
 import { parsePatch } from 'diff';
 import { useCallback, useEffect, useState } from 'react';
 
-import { MAX_FILE_BYTES, FILE_TOO_LARGE_HINT, NiniApiError } from '../lib/api';
+import { MAX_FILE_BYTES, FILE_TOO_LARGE_HINT, NiniApiError, isAbortError } from '../lib/api';
 import { errorText } from '../lib/format';
 import { parseTree } from '../lib/parse';
 import type { FileNode } from '../lib/types';
@@ -60,32 +60,39 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
   const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [loading, setLoading] = useState(true);
 
-  const load = useCallback(async () => {
-    if (!transport) return;
-    setLoading(true);
-    setNotice(null);
-    try {
-      const file = await transport.fileContent(path);
-      const bytes = new TextEncoder().encode(file.content).length;
-      if (bytes > MAX_FILE_BYTES) {
-        throw new NiniApiError(
-          413,
-          'file_too_large',
-          `${FILE_TOO_LARGE_HINT}（${(bytes / 1024 / 1024).toFixed(1)} MiB > 2 MiB 上限）`,
-        );
+  const load = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!transport) return;
+      setLoading(true);
+      setNotice(null);
+      try {
+        const file = await transport.fileContent(path, { signal });
+        const bytes = new TextEncoder().encode(file.content).length;
+        if (bytes > MAX_FILE_BYTES) {
+          throw new NiniApiError(
+            413,
+            'file_too_large',
+            `${FILE_TOO_LARGE_HINT}（${(bytes / 1024 / 1024).toFixed(1)} MiB > 2 MiB 上限）`,
+          );
+        }
+        setContent(file.content);
+        setDraft(file.content);
+        setHash(file.hash);
+      } catch (error) {
+        if (isAbortError(error)) return;
+        setNotice({ kind: 'err', text: errorText(error) });
+      } finally {
+        setLoading(false);
       }
-      setContent(file.content);
-      setDraft(file.content);
-      setHash(file.hash);
-    } catch (error) {
-      setNotice({ kind: 'err', text: errorText(error) });
-    } finally {
-      setLoading(false);
-    }
-  }, [transport, path]);
+    },
+    [transport, path],
+  );
 
+  // Leaving the file (or switching to another one) cancels its read.
   useEffect(() => {
-    void load();
+    const controller = new AbortController();
+    void load(controller.signal);
+    return () => controller.abort();
   }, [load]);
 
   const openDiff = async () => {
@@ -200,7 +207,10 @@ function TreeEntry({
 }) {
   const transport = useStore((state) => state.transport);
   const [expanded, setExpanded] = useState(false);
-  const [children, setChildren] = useState<FileNode[] | null>(node.children ?? null);
+  // `parseTree` fills `children: []` for every directory, so an empty array is
+  // "not loaded yet", not "empty": treat it as null and fetch on first expand.
+  const initialChildren = node.children && node.children.length > 0 ? node.children : null;
+  const [children, setChildren] = useState<FileNode[] | null>(initialChildren);
   const [loading, setLoading] = useState(false);
 
   const toggle = async () => {
@@ -259,6 +269,7 @@ export function FilePanel() {
   useEffect(() => {
     if (!transport) return;
     let cancelled = false;
+    const controller = new AbortController();
     setError(null);
     // `file.changed` is a watcher firehose (an agent's writes plus the service's
     // own db/log churn can emit dozens per second). Refresh once per quiet
@@ -266,12 +277,14 @@ export function FilePanel() {
     const timer = setTimeout(
       () => {
         transport
-          .fileTree({ path: '.', depth: 2 })
+          // Depth 1: no prefetch. A directory's children load when the user
+          // expands it, and only the paths they actually open cost a request.
+          .fileTree({ path: '.', depth: 1 }, { signal: controller.signal })
           .then((result) => {
             if (!cancelled) setNodes(parseTree(result));
           })
           .catch((cause: unknown) => {
-            if (!cancelled) setError(errorText(cause));
+            if (!cancelled && !isAbortError(cause)) setError(errorText(cause));
           });
       },
       fileVersion === 0 ? 0 : 500,
@@ -279,6 +292,7 @@ export function FilePanel() {
     return () => {
       cancelled = true;
       clearTimeout(timer);
+      controller.abort();
     };
   }, [transport, fileVersion, reload]);
 

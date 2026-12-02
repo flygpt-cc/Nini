@@ -382,23 +382,31 @@ async function phoneScenario({ runner, page, viewport, base }) {
   await checkTouchTargets(runner, page, `${label} 面板内`);
   await shoot(page, `responsive-${width}-sheet.png`);
 
-  // 文件 → 终端：切换不卸载（同一个 xterm host DOM 节点）
-  await page.evaluate(`(() => {
-    window.__termHost = document.querySelector('.terminal-panel .term-host');
-    return Boolean(window.__termHost);
-  })()`);
+  // 文件 → 终端：首次打开才挂载，之后切换不卸载（同一个 xterm host DOM 节点）
   await page.evaluate(clickByText('.right-tabs .tab', '终端'));
   await must(
     `${label} 终端页签可切换`,
     `(() => {
       const t = document.querySelector('.terminal-panel');
       const f = document.querySelector('.file-panel');
-      if (!t || !f) return false;
-      const vis = (el) => el.getBoundingClientRect().height > 0;
+      if (!t) return false;
+      const vis = (el) => Boolean(el) && el.getBoundingClientRect().height > 0;
       return vis(t) && !vis(f);
     })()`,
     5000,
   );
+  runner.check(
+    `${label} 终端首次打开才挂载（此前无 .terminal-panel）`,
+    await page.evaluate(`Boolean(document.querySelector('.terminal-panel .term-host'))`),
+  );
+  await page.evaluate(`(() => {
+    window.__termHost = document.querySelector('.terminal-panel .term-host');
+    return Boolean(window.__termHost);
+  })()`);
+  // 切回文件再切回终端：同一个 xterm host 节点必须还在（不重开 PTY）
+  await page.evaluate(clickByText('.right-tabs .tab', '文件'));
+  await page.evaluate(clickByText('.right-tabs .tab', '终端'));
+  await must(`${label} 切回文件再回来`, `!!document.querySelector('.terminal-panel')`, 3000);
   runner.check(
     `${label} 文件/终端切换不卸载终端`,
     await page.evaluate(

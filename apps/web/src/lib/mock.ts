@@ -523,6 +523,14 @@ export class MockTransport implements Transport {
     this.ptys.clear();
   }
 
+  /** Background silence: stop the mock heartbeat, keep the mock connectable. */
+  suspend(): void {
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+    for (const listener of this.listeners) listener.finish();
+    this.listeners.clear();
+  }
+
   /* -------------------------------------------------------------- sessions */
 
   private createSession(input: { title?: string; cwd?: string; model?: string }): Session {

@@ -2443,3 +2443,18 @@ textarea {
     animation: none;
   }
 }
+
+/* ---------------------------------------------------------------------------
+ * Background silence (`visibilitychange` → hidden)
+ *
+ * The store already closes the WS and aborts in-flight reads; this stops the
+ * remaining local work — CSS keyframes, transitions and the blinking caret —
+ * so a backgrounded tab costs no compositor frames. Local state is untouched,
+ * so the first foreground paint is identical to what the user left.
+ * ------------------------------------------------------------------------- */
+html.nini-bg *,
+html.nini-bg *::before,
+html.nini-bg *::after {
+  animation-play-state: paused !important;
+  transition: none !important;
+}

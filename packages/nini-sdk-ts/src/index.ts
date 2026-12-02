@@ -18,6 +18,16 @@ export {
 export { HttpTransport, type HttpTransportOptions } from './http-transport.js';
 export { E2EError, E2ESession, normalizePairingCode } from './e2e.js';
 export {
+  cacheTtlFor,
+  isAbortError,
+  requestKey,
+  RequestAbortedError,
+  RequestCoalescer,
+  type CoalesceOptions,
+  type RequestOptions,
+} from './request-cache.js';
+export { bumpStat, requestStats, resetRequestStats, type RequestStats } from './stats.js';
+export {
   isRetrySafe,
   isTimeoutLike,
   RETRY_POLICY,

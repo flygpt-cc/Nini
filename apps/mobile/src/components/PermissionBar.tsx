@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { PermissionDecision, PermissionRequest } from '../api/types';
@@ -7,12 +7,26 @@ import { colors, radius, spacing } from '../theme';
 export interface PermissionBarProps {
   requests: PermissionRequest[];
   onResolve(requestId: string, decision: PermissionDecision): Promise<boolean>;
+  /**
+   * Bumped by the store when the app returns to the foreground with a pending
+   * request. V1 has no push channel, so this pulse is the "notice" the user gets.
+   */
+  flash?: number;
 }
 
 /** Bottom sheet style confirmation bar for `permission.requested`. */
-export function PermissionBar({ requests, onResolve }: PermissionBarProps) {
+export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarProps) {
   const [busy, setBusy] = useState<PermissionDecision | null>(null);
+  const [hot, setHot] = useState(false);
   const request = requests[requests.length - 1];
+
+  // Foreground resume with a pending request: 2s highlight, then settle back.
+  useEffect(() => {
+    if (!flash) return;
+    setHot(true);
+    const timer = setTimeout(() => setHot(false), 2000);
+    return () => clearTimeout(timer);
+  }, [flash]);
 
   if (!request) return null;
 
@@ -26,7 +40,7 @@ export function PermissionBar({ requests, onResolve }: PermissionBarProps) {
   };
 
   return (
-    <View style={styles.wrap}>
+    <View style={[styles.wrap, hot ? styles.wrapHot : null]}>
       <View style={styles.headerRow}>
         <View style={styles.badge}>
           <Text style={styles.badgeText}>审批</Text>
@@ -68,6 +82,10 @@ export function PermissionBar({ requests, onResolve }: PermissionBarProps) {
 }
 
 const styles = StyleSheet.create({
+  wrapHot: {
+    borderColor: colors.warn,
+    borderWidth: 2,
+  },
   wrap: {
     marginHorizontal: spacing.md,
     marginBottom: spacing.sm,

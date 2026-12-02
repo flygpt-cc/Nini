@@ -4,7 +4,8 @@
  * through the same SDK client here.
  */
 
-import { NiniClient, type ConnState } from '@nini/sdk-ts';
+import { NiniClient, isAbortError, requestStats, type ConnState } from '@nini/sdk-ts';
+import { AppState } from 'react-native';
 import {
   createContext,
   useCallback,
@@ -29,11 +30,15 @@ import type {
 } from '../api/types';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
+import { notifyPermissionPending } from '../notify/local';
+import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
 
 /** Messages fetched per request: the newest page on open, one older page per pull. */
 const PAGE_SIZE = 50;
+/** Session list: 30 rows on first paint, 30 more when the list reaches the end. */
+const SESSION_PAGE = 30;
 
 interface MessagePage {
   items?: Message[];
@@ -106,10 +111,17 @@ export interface StoreValue {
   setDefaultModel(ref: string): Promise<boolean>;
   connect(config: ConnectionConfig): Promise<void>;
   disconnect(): Promise<void>;
-  refreshSessions(): Promise<boolean>;
+  /** `fresh` bypasses the SDK's 3 s GET cache (foreground resume). */
+  refreshSessions(options?: { fresh?: boolean }): Promise<boolean>;
+  /** Older page of the session list (30 at a time, cursor = oldest `updated_at`). */
+  loadMoreSessions(): Promise<number>;
+  /** True while older sessions remain to be pulled. */
+  sessionHasMore: boolean;
+  /** Bumped when the app comes back to the foreground with a pending permission. */
+  permissionFlash: number;
   createSession(): Promise<string | null>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
-  openSession(sessionId: string): Promise<boolean>;
+  openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
   loadOlder(sessionId: string): Promise<number>;
   sendPrompt(sessionId: string, text: string): Promise<boolean>;
@@ -138,10 +150,23 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [providersError, setProvidersError] = useState<string | undefined>(undefined);
   // Bumped after a resync snapshot so open screens re-pull history.
   const [epoch, setEpoch] = useState(0);
+  const [sessionHasMore, setSessionHasMore] = useState(false);
+  // Foreground + pending permission: highlight the bar (no APNs in V1).
+  const [permissionFlash, setPermissionFlash] = useState(0);
 
   const apiRef = useRef<NiniClient | null>(null);
   const streamRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
+  /** Conversation currently on screen (refreshed on foreground). */
+  const openSessionRef = useRef<string | null>(null);
+  /** Session-list cursor + in-flight guard for `loadMoreSessions`. */
+  const sessionCursorRef = useRef<string | null>(null);
+  const sessionHasMoreRef = useRef(false);
+  const loadingMoreRef = useRef(false);
+  /** Backgrounded: no new request may start until the app is active again. */
+  const pausedRef = useRef(false);
+  /** Requests started by the background guard (for diagnostics/tests). */
+  const canRequest = () => !pausedRef.current;
 
   const reportError = useCallback((code: string, error: unknown) => {
     dispatch({
@@ -182,12 +207,38 @@ export function StoreProvider({ children }: PropsWithChildren) {
         try {
           for await (const event of iterable) handleEvent(event);
         } catch (error) {
+          // A background pause aborts the stream on purpose: not an error.
+          if (isAbortError(error)) return;
           reportError('stream', error);
         }
       })();
     },
     [handleEvent, handlePhase, reportError],
   );
+
+  /**
+   * Background: kill the socket/timers and mark the store paused so a stray
+   * effect cannot start a request. Local state stays exactly as it was.
+   */
+  const pauseForBackground = useCallback(() => {
+    if (pausedRef.current) return;
+    pausedRef.current = true;
+    streamRef.current?.abort();
+    streamRef.current = null;
+    apiRef.current?.suspend();
+    handlePhase('offline', '应用在后台，连接与定时器已暂停');
+    if (__DEV__) console.log('[nini] background · stats', requestStats());
+  }, [handlePhase]);
+
+  /** Foreground: re-attach from `seqRef` (the last applied seq) — no gaps. */
+  const resumeFromBackground = useCallback(() => {
+    pausedRef.current = false;
+    const client = apiRef.current;
+    if (!client) return;
+    handlePhase('reconnecting', `回到前台，从 seq ${seqRef.current} 续传`);
+    startEvents(client);
+    if (__DEV__) console.log('[nini] foreground · stats', requestStats());
+  }, [handlePhase, startEvents]);
 
   const tearDown = useCallback(() => {
     streamRef.current?.abort();
@@ -202,6 +253,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setProviders(null);
     setProvidersError(undefined);
     seqRef.current = 0;
+    openSessionRef.current = null;
+    sessionCursorRef.current = null;
+    sessionHasMoreRef.current = false;
+    setSessionHasMore(false);
+    pausedRef.current = false;
   }, []);
 
   /** Read the model from `/api/info`; older services just leave echo in place. */
@@ -314,16 +370,54 @@ export function StoreProvider({ children }: PropsWithChildren) {
     await clearConnection();
   }, [tearDown]);
 
-  const refreshSessions = useCallback(async () => {
+  const refreshSessions = useCallback(
+    async (options?: { fresh?: boolean }) => {
+      const http = apiRef.current;
+      if (!http || !canRequest()) return false;
+      try {
+        const sessions = await http.listSessions(SESSION_PAGE, null, {
+          cache: options?.fresh ? false : undefined,
+        });
+        if (apiRef.current !== http) return false;
+        dispatch({ type: 'sessions', sessions });
+        const more = sessions.length >= SESSION_PAGE;
+        sessionHasMoreRef.current = more;
+        sessionCursorRef.current = sessions.length
+          ? (sessions[sessions.length - 1].updated_at ?? null)
+          : null;
+        setSessionHasMore(more);
+        return true;
+      } catch (error) {
+        if (errorCode(error) === 'aborted') return false;
+        reportError('sessions', error);
+        return false;
+      }
+    },
+    [reportError],
+  );
+
+  /** Next page of sessions. A page with no new ids means the end (no looping). */
+  const loadMoreSessions = useCallback(async () => {
     const http = apiRef.current;
-    if (!http) return false;
+    if (!http || !canRequest()) return 0;
+    if (!sessionHasMoreRef.current || loadingMoreRef.current) return 0;
+    loadingMoreRef.current = true;
     try {
-      const sessions = await http.listSessions(50);
-      dispatch({ type: 'sessions', sessions });
-      return true;
+      const page = await http.listSessions(SESSION_PAGE, sessionCursorRef.current);
+      if (apiRef.current !== http) return 0;
+      const known = new Set(Object.keys(stateRef.current.sessions));
+      const fresh = page.filter((session) => !known.has(session.id));
+      if (fresh.length > 0) dispatch({ type: 'sessions', sessions: fresh });
+      const more = fresh.length > 0 && page.length >= SESSION_PAGE;
+      sessionHasMoreRef.current = more;
+      sessionCursorRef.current = fresh.length ? (fresh[fresh.length - 1].updated_at ?? null) : null;
+      setSessionHasMore(more);
+      return fresh.length;
     } catch (error) {
-      reportError('sessions', error);
-      return false;
+      if (errorCode(error) !== 'aborted') reportError('sessions', error);
+      return 0;
+    } finally {
+      loadingMoreRef.current = false;
     }
   }, [reportError]);
 
@@ -344,15 +438,19 @@ export function StoreProvider({ children }: PropsWithChildren) {
   }, [reportError]);
 
   const openSession = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, options?: { fresh?: boolean }) => {
       const http = apiRef.current;
-      if (!http) return false;
+      openSessionRef.current = sessionId;
+      // Backgrounded: remember the intent, fetch when the user can see it.
+      if (!http || !canRequest()) return false;
       try {
         // One page, not the whole session: a 665-message conversation must not
         // be shipped over the wire (or mounted) before the first frame.
         const raw = await http.transport.request<SessionSnapshot>(
           'GET',
           `/api/sessions/${encodeURIComponent(sessionId)}/snapshot?limit=${PAGE_SIZE}`,
+          undefined,
+          { cache: options?.fresh ? false : undefined },
         );
         const snapshot = raw;
         // Advance the resume cursor before applying, so a reconnect uses
@@ -368,6 +466,37 @@ export function StoreProvider({ children }: PropsWithChildren) {
     [reportError],
   );
 
+  /* App lifecycle: background = silent, foreground = resume from `seqRef`. */
+  useEffect(() => {
+    const bridge = createLifecycleBridge(
+      {
+        cursor: () => seqRef.current,
+        pause: pauseForBackground,
+        resume: resumeFromBackground,
+        refreshTail: async () => {
+          // Two visible things: the session list and the open conversation's
+          // tail. Both are `fresh`: a 3 s-old cache hit is not a refresh.
+          await refreshSessions({ fresh: true });
+          const open = openSessionRef.current;
+          if (open && canRequest()) await openSession(open, { fresh: true });
+        },
+        onForeground: () => {
+          const pending = stateRef.current.permissions.length;
+          if (pending === 0) return;
+          // V1 has no APNs: highlight on foreground (+ local notification only
+          // when expo-notifications was wired — see src/notify/local.ts).
+          setPermissionFlash((value) => value + 1);
+          notifyPermissionPending(pending);
+        },
+        log: __DEV__
+          ? (message, detail) => console.log('[nini]', message, detail ?? '')
+          : undefined,
+      },
+      AppState,
+    );
+    return () => bridge.dispose();
+  }, [openSession, pauseForBackground, refreshSessions, resumeFromBackground]);
+
   /** Paging guard: one in-flight request per session, keyed by id. */
   const pagingRef = useRef<Set<string>>(new Set());
   /** Latest reducer state for callbacks that must not be re-created each render. */
@@ -378,7 +507,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (sessionId: string) => {
       const http = apiRef.current;
       const entry = stateRef.current.history[sessionId];
-      if (!http || !entry?.hasMore || pagingRef.current.has(sessionId)) return 0;
+      if (!http || !canRequest() || !entry?.hasMore || pagingRef.current.has(sessionId)) return 0;
       const firstId = stateRef.current.messages[sessionId]?.[0]?.id;
       const cursor = entry.oldestSeq ?? firstId;
       if (cursor === null || cursor === undefined) return 0;
@@ -541,6 +670,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       connect,
       disconnect,
       refreshSessions,
+      loadMoreSessions,
+      sessionHasMore,
+      permissionFlash,
       createSession,
       openSession,
       loadOlder,
@@ -569,6 +701,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       connect,
       disconnect,
       refreshSessions,
+      loadMoreSessions,
+      sessionHasMore,
+      permissionFlash,
       createSession,
       openSession,
       loadOlder,

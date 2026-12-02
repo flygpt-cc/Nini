@@ -13,6 +13,8 @@ import {
   NiniClient,
   clearClientToken,
   createClient,
+  isAbortError,
+  requestStats,
   saveConnection,
   type ConnectionConfig,
   type ConnectionMode,
@@ -68,10 +70,27 @@ export interface WebStore extends DataState {
    * console down (that would remount the terminal, refetch the tree, …).
    */
   booted: boolean;
+  /** Page visibility. `false` means: no WS, no timers, no new requests. */
+  visible: boolean;
+  /** Session list paging: first page is 30 rows, older pages load on scroll. */
+  sessionHasMore: boolean;
+  /** Cursor for the next page: the oldest loaded `updated_at`. */
+  sessionCursor: string | null;
+  loadingMoreSessions: boolean;
 
   connectLive(config: ConnectionConfig): Promise<void>;
   connectMock(): Promise<void>;
   disconnect(): void;
+
+  /**
+   * Install the `visibilitychange` bridge once (idempotent; returns a teardown
+   * that is safe to call from a StrictMode effect cleanup).
+   */
+  watchVisibility(): () => void;
+  /** Hidden: close the WS, abort in-flight reads, keep local state. */
+  pauseForBackground(): void;
+  /** Visible: reconnect from `lastSeq` and refresh the two visible panels. */
+  resumeFromForeground(): Promise<void>;
 
   /** Provider catalogue for the model picker; `null` until first loaded. */
   providers: ProviderCatalogue['providers'] | null;
@@ -84,7 +103,10 @@ export interface WebStore extends DataState {
   setDefaultModel(ref: string): Promise<boolean>;
 
   selectSession(id: string): Promise<void>;
-  refreshSessions(): Promise<void>;
+  /** `cache:false` forces a fresh page (foreground resume). */
+  refreshSessions(options?: { cache?: boolean }): Promise<void>;
+  /** Next page of the session list (30 at a time, cursor = oldest `updated_at`). */
+  loadMoreSessions(): Promise<void>;
   newSession(title?: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
   /** Pull the page of messages just before what is loaded (scroll-up paging). */
@@ -121,6 +143,34 @@ function indexSessions(sessions: Session[]): {
   return { sessions: map, sessionOrder: order };
 }
 
+/**
+ * `window.__niniStats` — the verification hook (`e2e-request-hygiene.mjs` reads
+ * it, and so can the devtools console). Read-only getters over the SDK counters,
+ * so it can never drift from what the transports actually did.
+ */
+function exposeStats(): void {
+  if (typeof window === 'undefined') return;
+  const target = window as unknown as { __niniStats?: Record<string, unknown> };
+  if (target.__niniStats) return;
+  target.__niniStats = {
+    get requests() {
+      return requestStats().requests;
+    },
+    get deduped() {
+      return requestStats().deduped;
+    },
+    get cached() {
+      return requestStats().cached;
+    },
+    get aborted() {
+      return requestStats().aborted;
+    },
+    get wsConnects() {
+      return requestStats().wsConnects;
+    },
+  };
+}
+
 const emptyData: Omit<DataState, 'lastSeq'> = {
   sessions: {},
   sessionOrder: [],
@@ -144,6 +194,29 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
  */
 const INITIAL_PAGE = 50;
 const OLDER_PAGE = 50;
+/** Session list: 30 rows on first paint, 30 more per scroll-to-bottom. */
+const SESSION_PAGE = 30;
+
+/**
+ * Abortable request group. `abortAll()` is what "page hidden" and "disconnect"
+ * use: no in-flight read keeps running for a page nobody is looking at.
+ */
+class Inflight {
+  private readonly controllers = new Set<AbortController>();
+
+  run<T>(task: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    const controller = new AbortController();
+    this.controllers.add(controller);
+    return task(controller.signal).finally(() => {
+      this.controllers.delete(controller);
+    });
+  }
+
+  abortAll(): void {
+    for (const controller of this.controllers) controller.abort();
+    this.controllers.clear();
+  }
+}
 
 interface SnapshotPage {
   snapshot: SessionSnapshot | null;
@@ -159,10 +232,14 @@ async function fetchSnapshotPage(
   transport: NiniClient,
   sessionId: string,
   limit: number,
+  options: { signal?: AbortSignal; cache?: boolean } = {},
 ): Promise<SnapshotPage> {
   const raw = await transport.transport.request<unknown>(
     'GET',
     `/api/sessions/${encodeURIComponent(sessionId)}/snapshot?limit=${limit}`,
+    undefined,
+    // A foreground refresh must be fresh, not a 3 s-old cache hit.
+    { signal: options.signal, cache: options.cache },
   );
   const snapshot = parseSnapshot(raw);
   return {
@@ -256,6 +333,43 @@ export const useStore = create<WebStore>()((set, get) => {
   let resyncing = false;
   /** Timestamps of recent rebuilds; a service that keeps demanding one gets backed off. */
   let resyncStamps: number[] = [];
+  /** Every read that a page-hidden / disconnect / session-switch must abort. */
+  const requests = new Inflight();
+  /** Hooks from the active connection, reused when the stream is re-attached. */
+  let streamHooks: StreamHooks = {};
+  let visibilityWatching = false;
+
+  /**
+   * Refresh only the open conversation's newest page (foreground resume). It
+   * merges — it never drops history already loaded by scrolling up.
+   */
+  const refreshActiveTail = async (): Promise<void> => {
+    const state = get();
+    const transport = state.transport;
+    const id = state.activeSessionId;
+    if (!transport || !id || !state.historyLoaded[id]) return;
+    try {
+      const page = await requests.run((signal) =>
+        fetchSnapshotPage(transport, id, INITIAL_PAGE, { signal, cache: false }),
+      );
+      const snapshot = page.snapshot;
+      if (!snapshot || get().transport !== transport) return;
+      set((current) => {
+        const local = current.sessions[snapshot.session.id];
+        return {
+          ...mergeHistory(current, id, snapshot.messages, snapshot.parts),
+          sessions: {
+            ...current.sessions,
+            [snapshot.session.id]:
+              local && local.updated_at > snapshot.session.updated_at ? local : snapshot.session,
+          },
+          history: { ...current.history, [id]: page.history },
+        };
+      });
+    } catch (error) {
+      if (!isAbortError(error)) get().notify(`刷新会话失败：${errorMessage(error)}`, 'error');
+    }
+  };
 
   const cancelFlush = (): void => {
     if (flushTimer !== null) clearTimeout(flushTimer);
@@ -294,7 +408,7 @@ export const useStore = create<WebStore>()((set, get) => {
 
   /**
    * Pump the SDK's async event stream into the store. The AbortController is
-   * the console's detach handle: relay keeps the bridge, direct closes the WS.
+   * the console's detach handle: relay closes the bridge, direct closes the WS.
    */
   const startEvents = (client: NiniClient, since: number, hooks: StreamHooks): StreamHandle => {
     const controller = new AbortController();
@@ -307,6 +421,8 @@ export const useStore = create<WebStore>()((set, get) => {
       try {
         for await (const event of iterable) get().handleEvent(event);
       } catch (error) {
+        // An abort is us detaching (hidden page, session switch), not a fault.
+        if (isAbortError(error)) return;
         get().notify(`事件流中断：${errorMessage(error)}`, 'error');
       }
     })();
@@ -314,11 +430,11 @@ export const useStore = create<WebStore>()((set, get) => {
   };
 
   /** Snapshot-first hydration (contract v1.1 §11.2); older services fall back to messages. */
-  const hydrate = async (id: string): Promise<Partial<WebStore>> => {
+  const hydrate = async (id: string, signal?: AbortSignal): Promise<Partial<WebStore>> => {
     const transport = get().transport;
     if (!transport) return {};
     try {
-      const page = await fetchSnapshotPage(transport, id, INITIAL_PAGE);
+      const page = await fetchSnapshotPage(transport, id, INITIAL_PAGE, { signal });
       if (!page.snapshot)
         throw new NiniApiError(500, 'bad_payload', 'service 返回了无法解析的快照');
       return {
@@ -327,8 +443,11 @@ export const useStore = create<WebStore>()((set, get) => {
         historyLoaded: { ...get().historyLoaded, [id]: true },
         history: { ...get().history, [id]: page.history },
       };
-    } catch {
-      const page = parseMessagePage({ messages: await transport.listMessages(id) });
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      const page = parseMessagePage({
+        messages: await transport.listMessages(id, 200, { signal }),
+      });
       return {
         ...mergeHistory(get(), id, page.messages, page.parts),
         historyLoaded: { ...get().historyLoaded, [id]: true },
@@ -348,7 +467,9 @@ export const useStore = create<WebStore>()((set, get) => {
   ): Promise<void> => {
     get().stream?.close();
     get().transport?.close();
+    requests.abortAll();
     cancelFlush();
+    streamHooks = hooks;
     set({
       transport,
       mode,
@@ -356,8 +477,13 @@ export const useStore = create<WebStore>()((set, get) => {
       stream: null,
       status: 'connecting',
       booted: false,
+      // A connect always reflects the real page state: a console restored into a
+      // hidden tab must not open a socket it would immediately suspend.
+      visible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
       statusDetail:
-        connectionMode === 'relay' ? '连接 relay 并校验 /api/info' : '校验 /health 与 /api/info',
+        connectionMode === 'relay'
+          ? '连接 relay 并校验 /api/info'
+          : '连接 service 并校验 /api/info',
       error: undefined,
       server: undefined,
       relayMachine: undefined,
@@ -365,21 +491,39 @@ export const useStore = create<WebStore>()((set, get) => {
       providers: null,
       providersDefault: null,
       providersError: undefined,
+      sessionHasMore: false,
+      sessionCursor: null,
+      loadingMoreSessions: false,
       ...emptyData,
     });
     try {
-      const health = await transport.health();
-      if (!health.ok) throw new Error(`${health.name} 报告自身不健康`);
-      const info = await transport.info();
-      const sessions = await transport.listSessions();
+      // `/api/info` is the reachability *and* auth probe: a separate `/health`
+      // would be a second request saying the same thing (and relay maps health
+      // to info anyway). One info, one session page, one snapshot, one WS.
+      const info = await requests.run(() => transport.info());
+      if (get().transport !== transport) return;
+      const sessions = await requests.run(() => transport.listSessions(SESSION_PAGE));
+      if (get().transport !== transport) return;
       const { sessions: index, sessionOrder } = indexSessions(sessions);
       const activeSessionId = sessionOrder[0];
-      set({ server: info, sessions: index, sessionOrder, activeSessionId });
+      const cursor =
+        sessionOrder.length > 0 ? (index[sessionOrder.at(-1) ?? '']?.updated_at ?? null) : null;
+      set({
+        server: info,
+        sessions: index,
+        sessionOrder,
+        activeSessionId,
+        sessionHasMore: sessions.length >= SESSION_PAGE,
+        sessionCursor: cursor,
+      });
 
       // Cold start: snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
       if (activeSessionId) {
-        const page = await fetchSnapshotPage(transport, activeSessionId, INITIAL_PAGE);
+        const page = await requests.run((signal) =>
+          fetchSnapshotPage(transport, activeSessionId, INITIAL_PAGE, { signal }),
+        );
+        if (get().transport !== transport) return;
         if (page.snapshot) {
           const snapshot = page.snapshot;
           since = snapshot.last_seq;
@@ -391,10 +535,11 @@ export const useStore = create<WebStore>()((set, get) => {
             history: { ...state.history, [activeSessionId]: page.history },
           }));
         } else {
-          set(await hydrate(activeSessionId));
+          set(await requests.run((signal) => hydrate(activeSessionId, signal)));
           get().notify('service 未提供 snapshot，已回退到消息列表接口', 'info');
         }
       }
+      if (get().transport !== transport) return;
       set({
         stream: startEvents(transport, since, hooks),
         status: 'connected',
@@ -402,6 +547,7 @@ export const useStore = create<WebStore>()((set, get) => {
         booted: true,
       });
     } catch (error) {
+      if (isAbortError(error)) return;
       const message = errorMessage(error);
       transport.close();
       set({
@@ -425,6 +571,10 @@ export const useStore = create<WebStore>()((set, get) => {
     connectionMode: null,
     status: 'idle',
     booted: false,
+    visible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
+    sessionHasMore: false,
+    sessionCursor: null,
+    loadingMoreSessions: false,
     providers: null,
     providersDefault: null,
 
@@ -476,6 +626,7 @@ export const useStore = create<WebStore>()((set, get) => {
     disconnect: () => {
       get().stream?.close();
       get().transport?.close();
+      requests.abortAll();
       cancelFlush();
       set({
         transport: null,
@@ -490,17 +641,81 @@ export const useStore = create<WebStore>()((set, get) => {
         providers: null,
         providersDefault: null,
         providersError: undefined,
+        sessionHasMore: false,
+        sessionCursor: null,
+        loadingMoreSessions: false,
         ...emptyData,
       });
+    },
+
+    /* ----------------------------- visibility ----------------------------- */
+
+    watchVisibility: () => {
+      if (typeof document === 'undefined') return () => {};
+      // `window.__niniStats` is the verification hook (CDP / devtools): read-only
+      // getters over the SDK counters, so it never drifts from reality.
+      exposeStats();
+      if (visibilityWatching) return () => {};
+      visibilityWatching = true;
+      const onChange = (): void => {
+        if (document.visibilityState === 'hidden') get().pauseForBackground();
+        else void get().resumeFromForeground();
+      };
+      document.addEventListener('visibilitychange', onChange);
+      // Sync once on mount: a console restored in a hidden tab must stay silent.
+      if (document.visibilityState === 'hidden') get().pauseForBackground();
+      return () => {
+        document.removeEventListener('visibilitychange', onChange);
+        visibilityWatching = false;
+      };
+    },
+
+    pauseForBackground: () => {
+      if (!get().visible) return;
+      const state = get();
+      set({ visible: false, statusDetail: '页面在后台，连接与定时器已暂停' });
+      if (typeof document !== 'undefined') document.documentElement.classList.add('nini-bg');
+      // No WS, no timers, no in-flight read: the page is not visible, so nobody
+      // can consume the answer. Local state stays exactly as it was.
+      requests.abortAll();
+      const stream = state.stream;
+      set({ stream: null });
+      stream?.close();
+      state.transport?.suspend();
+      if (state.transport) {
+        set({ status: 'reconnecting', statusDetail: '页面在后台，连接已暂停' });
+      }
+    },
+
+    resumeFromForeground: async () => {
+      if (get().visible) return;
+      set({ visible: true });
+      if (typeof document !== 'undefined') document.documentElement.classList.remove('nini-bg');
+      const state = get();
+      const transport = state.transport;
+      if (!transport) return;
+      // Re-attach the stream from the cursor we already applied: the service
+      // replays only what was missed, and the reducer drops any overlap by seq.
+      if (!state.stream) {
+        set({
+          status: 'reconnecting',
+          statusDetail: `回到前台，从 seq ${state.lastSeq} 续传`,
+          stream: startEvents(transport, state.lastSeq, streamHooks),
+        });
+      }
+      // Two visible areas, two refreshes: the session list and the open
+      // conversation's tail. The snapshot is paged, never the whole history.
+      await Promise.allSettled([get().refreshSessions({ cache: false }), refreshActiveTail()]);
     },
 
     loadProviders: async () => {
       const transport = get().transport;
       if (!transport) return;
       try {
-        const catalogue = await transport.transport.request<ProviderCatalogue>(
-          'GET',
-          '/api/providers',
+        const catalogue = await requests.run((signal) =>
+          transport.transport.request<ProviderCatalogue>('GET', '/api/providers', undefined, {
+            signal,
+          }),
         );
         set({
           providers: Array.isArray(catalogue.providers) ? catalogue.providers : [],
@@ -508,6 +723,7 @@ export const useStore = create<WebStore>()((set, get) => {
           providersError: undefined,
         });
       } catch (error) {
+        if (isAbortError(error)) return;
         // An old service (404) is not fatal: the panel explains it instead.
         set({ providers: [], providersError: errorMessage(error) });
       }
@@ -543,27 +759,100 @@ export const useStore = create<WebStore>()((set, get) => {
 
     selectSession: async (id) => {
       if (!get().sessions[id]) return;
+      const previous = get().activeSessionId;
       set({ activeSessionId: id });
-      const { transport, historyLoaded } = get();
+      const { transport, historyLoaded, visible } = get();
       if (!transport || historyLoaded[id]) return;
+      // Switching sessions cancels the read that belonged to the old one.
+      if (previous && previous !== id) requests.abortAll();
       set({ historyLoaded: { ...get().historyLoaded, [id]: true } });
+      // Hidden page: remember the intent, fetch when the user can see it.
+      if (!visible) return;
       try {
-        set(await hydrate(id));
+        set(await requests.run((signal) => hydrate(id, signal)));
       } catch (error) {
+        if (isAbortError(error)) return;
         set({ historyLoaded: { ...get().historyLoaded, [id]: false } });
         get().notify(`加载会话失败：${errorMessage(error)}`, 'error');
       }
     },
 
-    refreshSessions: async () => {
+    refreshSessions: async (options) => {
       const transport = get().transport;
       if (!transport) return;
       try {
-        const sessions = await transport.listSessions();
+        const sessions = await requests.run((signal) =>
+          transport.listSessions(SESSION_PAGE, null, { signal, cache: options?.cache }),
+        );
+        if (get().transport !== transport) return;
         const { sessions: index, sessionOrder } = indexSessions(sessions);
-        set({ sessions: index, sessionOrder });
+        // A refresh is a *merge*, not a reset: a session created by an event
+        // while the read was in flight (or a newer title from the event stream)
+        // must not be rolled back by a response that started earlier.
+        set((current) => {
+          const pageIds = new Set(sessionOrder);
+          const merged: Record<string, Session> = {};
+          for (const [id, session] of Object.entries(index)) {
+            const local = current.sessions[id];
+            merged[id] = local && local.updated_at > session.updated_at ? local : session;
+          }
+          for (const [id, session] of Object.entries(current.sessions)) {
+            if (!merged[id]) merged[id] = session;
+          }
+          const head = sessionOrder[0];
+          const headAt = head ? (merged[head]?.updated_at ?? '') : '';
+          const locals = current.sessionOrder.filter((id) => !pageIds.has(id) && merged[id]);
+          const newer = locals.filter((id) => headAt && (merged[id]?.updated_at ?? '') >= headAt);
+          const older = locals.filter((id) => !newer.includes(id));
+          const order = [...newer, ...sessionOrder, ...older];
+          const active = current.activeSessionId;
+          return {
+            sessions: merged,
+            sessionOrder: order,
+            activeSessionId: active && merged[active] ? active : order[0],
+            sessionHasMore: sessions.length >= SESSION_PAGE,
+            sessionCursor:
+              sessionOrder.length > 0
+                ? (index[sessionOrder[sessionOrder.length - 1]]?.updated_at ?? null)
+                : null,
+          };
+        });
       } catch (error) {
+        if (isAbortError(error)) return;
         get().notify(`刷新会话失败：${errorMessage(error)}`, 'error');
+      }
+    },
+
+    loadMoreSessions: async () => {
+      const state = get();
+      const transport = state.transport;
+      if (!transport || !state.sessionHasMore || state.loadingMoreSessions || !state.visible)
+        return;
+      const cursor = state.sessionCursor;
+      set({ loadingMoreSessions: true });
+      try {
+        const page = await requests.run((signal) =>
+          transport.listSessions(SESSION_PAGE, cursor, { signal }),
+        );
+        if (get().transport !== transport) return;
+        const { sessions: index, sessionOrder: incoming } = indexSessions(page);
+        const known = new Set(get().sessionOrder);
+        const fresh = incoming.filter((id) => !known.has(id));
+        // A service that ignores `before` answers with the same page; treat a
+        // page with nothing new as the end instead of looping forever.
+        set((current) => ({
+          sessions: { ...current.sessions, ...index },
+          sessionOrder: [...current.sessionOrder, ...fresh],
+          loadingMoreSessions: false,
+          sessionHasMore: fresh.length > 0 && page.length >= SESSION_PAGE,
+          sessionCursor: fresh.length
+            ? (index[fresh[fresh.length - 1]]?.updated_at ?? current.sessionCursor)
+            : null,
+        }));
+      } catch (error) {
+        set({ loadingMoreSessions: false });
+        if (isAbortError(error)) return;
+        get().notify(`加载更多会话失败：${errorMessage(error)}`, 'error');
       }
     },
 
@@ -608,16 +897,21 @@ export const useStore = create<WebStore>()((set, get) => {
       const page = state.history[sessionId];
       const order = state.messages[sessionId] ?? [];
       if (!transport || !page?.hasMore || page.loading || order.length === 0) return 0;
+      if (!state.visible) return 0;
       const cursor = page.oldestSeq ?? order[0];
       set({
         history: { ...get().history, [sessionId]: { ...page, loading: true } },
       });
       try {
-        const raw = await transport.transport.request<unknown>(
-          'GET',
-          `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${OLDER_PAGE}&before=${encodeURIComponent(
-            String(cursor),
-          )}`,
+        const raw = await requests.run((signal) =>
+          transport.transport.request<unknown>(
+            'GET',
+            `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${OLDER_PAGE}&before=${encodeURIComponent(
+              String(cursor),
+            )}`,
+            undefined,
+            { signal },
+          ),
         );
         // A stale transport (user reconnected / switched machines) must not
         // splice another server's history into this one.
@@ -641,6 +935,7 @@ export const useStore = create<WebStore>()((set, get) => {
             [sessionId]: { ...page, loading: false },
           },
         }));
+        if (isAbortError(error)) return 0;
         get().notify(`加载更早的消息失败：${errorMessage(error)}`, 'error');
         return 0;
       }
@@ -731,16 +1026,33 @@ export const useStore = create<WebStore>()((set, get) => {
         permissions: [],
       });
       try {
-        const sessions = await transport.listSessions();
+        const sessions = await requests.run((signal) =>
+          transport.listSessions(SESSION_PAGE, null, { signal }),
+        );
+        if (get().transport !== transport) return;
         const { sessions: index, sessionOrder } = indexSessions(sessions);
         const current = get().activeSessionId;
         const active = current && index[current] ? current : sessionOrder[0];
-        set({ sessions: index, sessionOrder, activeSessionId: active });
+        set({
+          sessions: index,
+          sessionOrder,
+          activeSessionId: active,
+          sessionHasMore: sessions.length >= SESSION_PAGE,
+          sessionCursor:
+            sessionOrder.length > 0
+              ? (index[sessionOrder[sessionOrder.length - 1]]?.updated_at ?? null)
+              : null,
+        });
 
         let since = 0;
         let historyLoaded: Record<string, boolean> = {};
         if (active) {
-          const page = await fetchSnapshotPage(transport, active, INITIAL_PAGE);
+          const page = await requests.run((signal) =>
+            // Never a cache hit: re-anchoring the cursor on a snapshot taken
+            // before the gap would ask for a replay that is already out of range.
+            fetchSnapshotPage(transport, active, INITIAL_PAGE, { signal, cache: false }),
+          );
+          if (get().transport !== transport) return;
           if (page.snapshot) {
             const snapshot = page.snapshot;
             since = snapshot.last_seq;
@@ -753,13 +1065,6 @@ export const useStore = create<WebStore>()((set, get) => {
             }));
           }
         }
-        const hooks: StreamHooks = {
-          onMachine: (machine) => set({ relayMachine: machine }),
-          onFatal: (message) => {
-            set({ status: 'error', statusDetail: message, error: message });
-            get().notify(`中继断开：${message}`, 'error');
-          },
-        };
         // The user may have disconnected (or opened another connection) while
         // the rebuild was in flight; never resurrect a stale transport.
         if (get().transport !== transport) return;
@@ -776,13 +1081,14 @@ export const useStore = create<WebStore>()((set, get) => {
         // Re-anchor the cursor on the snapshot: if the snapshot was missing the
         // old `lastSeq` would silently drop every replayed event.
         set({
-          stream: startEvents(transport, since, hooks),
+          stream: startEvents(transport, since, streamHooks),
           status: 'connected',
           statusDetail: undefined,
           lastSeq: since,
           historyLoaded,
         });
       } catch (error) {
+        if (isAbortError(error)) return;
         const message = errorMessage(error);
         // The stream is gone and was not rebuilt: say so instead of pretending
         // to be connected while no events arrive.

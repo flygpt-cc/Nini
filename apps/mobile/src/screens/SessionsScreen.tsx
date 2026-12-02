@@ -33,6 +33,8 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
     canUseRest,
     transport,
     refreshSessions,
+    loadMoreSessions,
+    sessionHasMore,
     createSession,
     disconnect,
     clearError,
@@ -137,6 +139,14 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
         data={sessions}
         keyExtractor={(item) => item.id}
         renderItem={renderItem}
+        // Only a user scroll to the end pulls the next page; nothing prefetches.
+        onEndReached={sessionHasMore ? () => void loadMoreSessions() : undefined}
+        onEndReachedThreshold={0.4}
+        ListFooterComponent={
+          sessionHasMore ? (
+            <ActivityIndicator color={colors.muted} style={styles.footer} />
+          ) : undefined
+        }
         contentContainerStyle={sessions.length === 0 ? styles.emptyContainer : styles.listContainer}
         refreshControl={
           <RefreshControl
@@ -171,6 +181,9 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
 const styles = StyleSheet.create({
   flex: {
     flex: 1,
+  },
+  footer: {
+    paddingVertical: spacing.md,
   },
   toolbar: {
     flexDirection: 'row',

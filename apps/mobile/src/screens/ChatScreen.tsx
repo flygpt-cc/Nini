@@ -36,6 +36,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
     transport,
     openSession,
     loadOlder,
+    permissionFlash,
     sendPrompt,
     abort,
     resolvePermission,
@@ -73,6 +74,12 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
   const scrollToLatest = useCallback((animated: boolean) => {
     listRef.current?.scrollToOffset({ offset: 0, animated });
   }, []);
+
+  // Background = no animation frames. Stop the jump-button timing when the app
+  // leaves `online` (AppState pause); local state is kept for the return.
+  useEffect(() => {
+    if (phase !== 'online') jumpOpacity.stopAnimation();
+  }, [phase, jumpOpacity]);
 
   const setJumpVisible = useCallback(
     (visible: boolean) => {
@@ -235,7 +242,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         </Animated.View>
       </View>
 
-      <PermissionBar requests={permissions} onResolve={resolvePermission} />
+      <PermissionBar requests={permissions} onResolve={resolvePermission} flash={permissionFlash} />
 
       {transport === 'relay' ? (
         <Text style={styles.relayHint}>

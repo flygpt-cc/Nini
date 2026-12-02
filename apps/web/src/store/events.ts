@@ -66,6 +66,21 @@ export interface DataState {
   toasts: Toast[];
 }
 
+/**
+ * Frames whose `seq` is the *current maximum pointer*, not a durable position
+ * (contract §4, mirrored from the SDK's `SEQ_SHARED_FRAMES`). Advancing the
+ * cursor from one of these would silently drop every replayed event between the
+ * old cursor and the pointer — e.g. a reconnect whose `server.hello` carries the
+ * live max seq would swallow the replay it just asked for.
+ */
+const SEQ_POINTER_FRAMES: ReadonlySet<string> = new Set([
+  'server.hello',
+  'server.heartbeat',
+  'ack',
+  'error',
+  'resync.required',
+]);
+
 let toastSeq = 0;
 
 /** Decided permission records kept for the toast/history view (pending ones are never dropped). */
@@ -473,7 +488,9 @@ export function applyEvents(state: DataState, events: NiniEvent[]): BatchResult 
       Object.assign(draft, next);
       Object.assign(patch, next);
     }
-    draft.lastSeq = Math.max(draft.lastSeq, seq ?? 0);
+    if (seq !== undefined && !SEQ_POINTER_FRAMES.has(event.type)) {
+      draft.lastSeq = Math.max(draft.lastSeq, seq);
+    }
   }
 
   if (draft.lastSeq !== state.lastSeq) patch.lastSeq = draft.lastSeq;

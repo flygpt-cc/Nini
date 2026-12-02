@@ -20,6 +20,9 @@ export function SessionList({
   const selectSession = useStore((state) => state.selectSession);
   const newSession = useStore((state) => state.newSession);
   const deleteSession = useStore((state) => state.deleteSession);
+  const loadMoreSessions = useStore((state) => state.loadMoreSessions);
+  const hasMore = useStore((state) => state.sessionHasMore);
+  const loadingMore = useStore((state) => state.loadingMoreSessions);
   const connected = useStore((state) => state.status === 'connected');
 
   const [creating, setCreating] = useState(false);
@@ -85,7 +88,18 @@ export function SessionList({
         </div>
       )}
 
-      <ul className="session-items">
+      <ul
+        className="session-items"
+        onScroll={(event) => {
+          const element = event.currentTarget;
+          // Only a user scroll at the bottom pulls the next page; nothing
+          // loads ahead of time.
+          if (!hasMore || loadingMore) return;
+          if (element.scrollTop + element.clientHeight >= element.scrollHeight - 24) {
+            void loadMoreSessions();
+          }
+        }}
+      >
         {sorted.map((session) => (
           <li key={session.id}>
             <button
@@ -116,6 +130,19 @@ export function SessionList({
           </li>
         ))}
         {sorted.length === 0 && <li className="muted small empty-hint">暂无会话</li>}
+        {hasMore && (
+          <li className="session-more">
+            <button
+              type="button"
+              className="btn small ghost"
+              disabled={loadingMore}
+              onClick={() => void loadMoreSessions()}
+              data-testid="session-more"
+            >
+              {loadingMore ? '加载中…' : '加载更多'}
+            </button>
+          </li>
+        )}
       </ul>
     </div>
   );

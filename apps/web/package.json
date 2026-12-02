@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "tsc --noEmit"
+    "test": "tsc --noEmit && node scripts/store-reducer.test.mjs && node scripts/request-hygiene.test.mjs",
+    "test:hygiene": "node scripts/request-hygiene.test.mjs",
+    "e2e:hygiene": "node scripts/e2e-request-hygiene.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

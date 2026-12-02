@@ -7,7 +7,10 @@
  * know which mode they are in.
  */
 
+import type { RequestOptions } from './request-cache.js';
 import type { EventEnvelope, ServerHelloData } from './types.js';
+
+export type { RequestOptions } from './request-cache.js';
 
 export type TransportKind = 'direct' | 'relay' | 'mock';
 
@@ -49,10 +52,21 @@ export interface PtyHandle {
 
 export interface Transport {
   readonly kind: TransportKind;
-  /** Direct mode: HTTP. Relay mode: one `rpc` frame on the bridged WS. */
-  request<T>(method: string, path: string, body?: unknown): Promise<T>;
+  /**
+   * Direct mode: HTTP. Relay mode: one `rpc` frame on the bridged WS.
+   *
+   * `options.signal` cancels the call; `options.cache === false` opts out of the
+   * in-flight merge and the short-TTL GET cache (see `request-cache.ts`).
+   */
+  request<T>(method: string, path: string, body?: unknown, options?: RequestOptions): Promise<T>;
   /** Event stream; auto reconnect + `since` replay. */
   events(since?: number, options?: EventOptions): AsyncIterable<EventEnvelope>;
+  /**
+   * Close the sockets (WS + event stream) but keep the transport usable: a later
+   * `events(since)` reconnects. Used when the page/app goes to the background —
+   * silence on battery, not a teardown. REST keeps working if a caller needs it.
+   */
+  suspend(): void;
   /**
    * Direct: `POST /api/pty` + `WS /api/pty/{id}` (kept: attach gives a snapshot).
    * Relay: `pty.*` control frames on the bridged WS, output via `pty.data`

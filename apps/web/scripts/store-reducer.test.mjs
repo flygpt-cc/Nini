@@ -58,6 +58,8 @@ execFileSync(
     '--noCheck',
     '--ignoreDeprecations',
     '6.0',
+    // TS >= 6 refuses to mix a discovered tsconfig.json with explicit files.
+    '--ignoreConfig',
   ],
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
