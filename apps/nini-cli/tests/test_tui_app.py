@@ -1,0 +1,657 @@
+"""Headless interaction tests for the Nini TUI (Textual ``run_test`` + pilot)."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from typing import Any
+
+import pytest
+from nini_cli.tui.app import NiniTUIApp
+from nini_cli.tui.widgets import (
+    CommandPaletteScreen,
+    FilesScreen,
+    HelpScreen,
+    SessionsScreen,
+)
+
+pytestmark = pytest.mark.asyncio
+
+SESSION: dict[str, Any] = {
+    "id": "ses_1",
+    "title": "Today",
+    "status": "idle",
+    "model": "echo",
+    "cwd": "/tmp/nini-ws",
+    "created_at": "2026-12-02T09:00:00Z",
+    "updated_at": "2026-12-02T10:00:00Z",
+}
+
+
+def text_part(pid: str, mid: str, text: str) -> dict[str, Any]:
+    return {"id": pid, "message_id": mid, "type": "text", "text": text}
+
+
+def history() -> list[dict[str, Any]]:
+    return [
+        {
+            "id": "m_old_user",
+            "session": "ses_1",
+            "role": "user",
+            "created_at": "2026-12-02T10:00:00Z",
+            "parts": [text_part("p_old_user", "m_old_user", "hello from before")],
+        },
+        {
+            "id": "m_old_assistant",
+            "session": "ses_1",
+            "role": "assistant",
+            "created_at": "2026-12-02T10:00:01Z",
+            "parts": [text_part("p_old_assistant", "m_old_assistant", "ready when you are")],
+        },
+    ]
+
+
+class FakeClient:
+    """Protocol double: queue-driven event stream + recorder for writes."""
+
+    def __init__(
+        self,
+        *,
+        sessions: list[dict[str, Any]] | None = None,
+        messages: list[dict[str, Any]] | None = None,
+        last_seq: int = 3,
+        paired: int = 0,
+        auto_reply: bool = True,
+    ) -> None:
+        self.sessions = [dict(item) for item in (sessions or [SESSION])]
+        self.messages = messages if messages is not None else history()
+        self._seq = last_seq
+        self._message_no = 0
+        self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.prompts: list[tuple[str, str]] = []
+        self.aborts: list[str] = []
+        self.resolved: list[tuple[str, str]] = []
+        self.created: list[str | None] = []
+        self.since_calls: list[int] = []
+        self.paired = paired
+        self.auto_reply = auto_reply
+        self.down = False
+
+    # -- event helpers ---------------------------------------------------
+    def make(self, type_: str, data: dict[str, Any], session: str = "ses_1") -> dict[str, Any]:
+        self._seq += 1
+        return {
+            "v": 1,
+            "seq": self._seq,
+            "ts": "2026-12-02T10:00:02.000Z",
+            "type": type_,
+            "session": session,
+            "data": data,
+        }
+
+    def push(self, *events: dict[str, Any]) -> None:
+        for event in events:
+            self.queue.put_nowait(event)
+
+    def assistant_stream(
+        self,
+        chunks: list[str],
+        *,
+        mid: str = "m_reply",
+        pid: str = "p_reply",
+        complete: bool = False,
+    ) -> list[dict[str, Any]]:
+        events = [
+            self.make(
+                "message.created",
+                {"message": {"id": mid, "session": "ses_1", "role": "assistant"}},
+            ),
+            self.make("part.updated", {"message_id": mid, "part": text_part(pid, mid, "")}),
+        ]
+        for chunk in chunks:
+            events.append(
+                self.make("part.delta", {"message_id": mid, "part_id": pid, "delta": chunk})
+            )
+        if complete:
+            events.append(
+                self.make(
+                    "message.completed",
+                    {"message_id": mid, "usage": {"input_tokens": 3, "output_tokens": 7}},
+                )
+            )
+        return events
+
+    # -- protocol --------------------------------------------------------
+    async def info(self) -> dict[str, Any]:
+        return {"workspace": "/tmp/nini-ws", "protocol": 1, "version": "test"}
+
+    async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        return [dict(item) for item in self.sessions]
+
+    async def create_session(self, title: str | None = None) -> dict[str, Any]:
+        self.created.append(title)
+        session = {
+            "id": f"ses_new{len(self.created)}",
+            "title": title or "New session",
+            "status": "idle",
+            "model": "echo",
+            "updated_at": "2026-12-02T11:00:00Z",
+        }
+        self.sessions.insert(0, session)
+        return dict(session)
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        session = next((item for item in self.sessions if item["id"] == session_id), None)
+        if session is None:
+            raise RuntimeError(f"unknown session {session_id}")
+        messages = self.messages if session_id == "ses_1" else []
+        return {
+            "session": dict(session),
+            "messages": [dict(item) for item in messages],
+            "last_seq": self._seq,
+        }
+
+    async def prompt(self, session_id: str, text: str) -> str:
+        self.prompts.append((session_id, text))
+        if self.auto_reply:
+            self._message_no += 1
+            user_mid = f"m_user_{self._message_no}"
+            self.push(
+                self.make(
+                    "message.created",
+                    {"message": {"id": user_mid, "session": session_id, "role": "user"}},
+                ),
+                self.make(
+                    "part.updated",
+                    {"message_id": user_mid, "part": text_part(f"p_{user_mid}", user_mid, text)},
+                ),
+            )
+            self.push(
+                *self.assistant_stream(
+                    ["nini ", "echo: ", text],
+                    mid=f"m_reply_{self._message_no}",
+                    pid=f"p_reply_{self._message_no}",
+                    complete=True,
+                )
+            )
+        return "m_user"
+
+    async def abort(self, session_id: str) -> None:
+        self.aborts.append(session_id)
+
+    async def resolve_permission(self, request_id: str, decision: str) -> None:
+        self.resolved.append((request_id, decision))
+
+    async def relay_status(self) -> dict[str, Any]:
+        return {"paired_clients": self.paired}
+
+    async def files_tree(self, path: str = ".", depth: int = 1) -> Any:
+        return {
+            "children": [
+                {"name": "src", "path": "src", "type": "dir", "children": []},
+                {"name": "README.md", "path": "README.md", "type": "file"},
+            ]
+        }
+
+    async def aclose(self) -> None:
+        return None
+
+    def events(self, since: int = 0, *, reconnect: bool = True) -> AsyncIterator[dict[str, Any]]:
+        return self._events(since)
+
+    async def _events(self, since: int) -> AsyncIterator[dict[str, Any]]:
+        self.since_calls.append(since)
+        yield {
+            "v": 1,
+            "seq": 0,
+            "ts": "2026-12-02T10:00:00.000Z",
+            "type": "server.hello",
+            "session": None,
+            "data": {"workspace": "/tmp/nini-ws", "protocol": 1},
+        }
+        while True:
+            if self.down:
+                raise RuntimeError("fake socket dropped")
+            try:
+                event = await asyncio.wait_for(self.queue.get(), 0.02)
+            except TimeoutError:
+                continue
+            yield event
+
+
+@asynccontextmanager
+async def tui(client: FakeClient, size: tuple[int, int] = (110, 34)) -> AsyncIterator[Any]:
+    app = NiniTUIApp(client=client, reconnect_initial=0.05, flush_interval=0.02)
+    async with app.run_test(size=size) as pilot:
+        await app.wait_bootstrap()
+        await pilot.pause()
+        yield app, pilot
+
+
+async def settle(pilot: Any, delay: float = 0.15) -> None:
+    await asyncio.sleep(delay)
+    await pilot.pause()
+
+
+def transcript_text(app: NiniTUIApp, lines: int = 30) -> str:
+    return app.transcript.visible_text(lines)
+
+
+# --------------------------------------------------------------------- startup
+async def test_startup_renders_three_zones() -> None:
+    fake = FakeClient(paired=2)
+    async with tui(fake) as (app, pilot):
+        status = app.status_bar.plain_text
+        assert "Nini" in status
+        assert "/tmp/nini-ws" in status
+        assert "echo" in status
+        assert "已连接" in status
+        assert "seq 3" in status
+
+        assert app.sidebar.titles == ["Today"]
+        assert app.sidebar.clients_text == "⌁ 3 客户端（远程 2）"
+        assert app.status_bar.region.height == 1
+        assert app.sidebar.region.width >= 28
+
+        text = transcript_text(app)
+        assert "hello from before" in text
+        assert "ready when you are" in text
+        assert app.transcript.region.height > 10
+
+
+# ------------------------------------------------------------------- prompting
+async def test_enter_sends_and_streams_reply() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("h", "i")
+        await pilot.press("enter")
+        await settle(pilot, 0.25)
+
+        assert fake.prompts == [("ses_1", "hi")]
+        assert app.prompt.text == ""
+        text = transcript_text(app, 40)
+        assert "hi" in text
+        assert "nini echo: hi" in text
+
+
+async def test_shift_enter_inserts_newline_without_sending() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("a")
+        await pilot.press("shift+enter")
+        await pilot.press("b")
+        await pilot.pause()
+        assert app.prompt.text == "a\nb"
+        assert fake.prompts == []
+
+
+async def test_streaming_deltas_accumulate_incrementally() -> None:
+    fake = FakeClient(auto_reply=False)
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("h", "i", "enter")
+        first = fake.assistant_stream(["Hel"])
+        fake.push(*first)
+        await settle(pilot, 0.12)
+        assert "Hel" in transcript_text(app)
+        assert "Hello" not in transcript_text(app)
+
+        fake.push(*fake.assistant_stream(["lo"])[2:])  # one more delta, same part id
+        await settle(pilot, 0.12)
+        assert "Hello" in transcript_text(app)
+
+
+async def test_tool_card_is_collapsible_and_shows_result() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        fake.push(
+            fake.make(
+                "message.created",
+                {"message": {"id": "m_tool", "session": "ses_1", "role": "assistant"}},
+            ),
+            fake.make(
+                "tool.call",
+                {
+                    "message_id": "m_tool",
+                    "part_id": "t1",
+                    "tool": "bash",
+                    "input": {"command": "ls -la"},
+                },
+            ),
+        )
+        await settle(pilot)
+        text = transcript_text(app, 40)
+        assert "bash" in text
+        assert "ls -la" in text
+        assert "running" in text
+
+        fake.push(
+            fake.make(
+                "tool.result",
+                {
+                    "message_id": "m_tool",
+                    "part_id": "t1",
+                    "status": "completed",
+                    "output": "line one\nline two\nline three\nline four",
+                    "duration_ms": 12,
+                },
+            )
+        )
+        await settle(pilot)
+        collapsed = transcript_text(app, 40)
+        assert "completed" in collapsed
+        assert "12ms" in collapsed
+        assert "line three" not in collapsed
+
+        await pilot.press("ctrl+t")
+        await settle(pilot, 0.08)
+        expanded = transcript_text(app, 60)
+        assert "line three" in expanded
+
+
+# ----------------------------------------------------------------- permissions
+async def test_permission_y_allows() -> None:
+    fake = FakeClient()
+    request = {
+        "id": "perm_1",
+        "session": "ses_1",
+        "tool": "bash",
+        "title": "Run ls",
+        "payload": {"command": "ls"},
+    }
+    async with tui(fake) as (app, pilot):
+        fake.push(fake.make("permission.requested", {"request": request}))
+        await settle(pilot)
+        assert app.approval.display is True
+        assert app.approval.has_focus
+        assert "bash" in app.approval.plain_text
+
+        await pilot.press("y")
+        await settle(pilot)
+        assert fake.resolved == [("perm_1", "allow")]
+        assert app.approval.display is False
+        assert app.prompt.has_focus
+
+
+async def test_permission_n_denies() -> None:
+    fake = FakeClient()
+    request = {
+        "id": "perm_2",
+        "session": "ses_1",
+        "tool": "edit",
+        "payload": {"path": "a.py"},
+    }
+    async with tui(fake) as (app, pilot):
+        fake.push(fake.make("permission.requested", {"request": request}))
+        await settle(pilot)
+        await pilot.press("n")
+        await settle(pilot)
+        assert fake.resolved == [("perm_2", "deny")]
+        assert app.approval.display is False
+
+
+async def test_permission_a_remembers_tool_for_the_session() -> None:
+    fake = FakeClient()
+    first = {
+        "id": "perm_3",
+        "session": "ses_1",
+        "tool": "bash",
+        "payload": {"command": "ls"},
+    }
+    second = {
+        "id": "perm_4",
+        "session": "ses_1",
+        "tool": "bash",
+        "payload": {"command": "pwd"},
+    }
+    async with tui(fake) as (app, pilot):
+        fake.push(fake.make("permission.requested", {"request": first}))
+        await settle(pilot)
+        await pilot.press("a")
+        await settle(pilot)
+        assert ("perm_3", "allow") in fake.resolved
+
+        fake.push(fake.make("permission.requested", {"request": second}))
+        await settle(pilot)
+        assert ("perm_4", "allow") in fake.resolved
+        assert app.approval.display is False
+
+
+# -------------------------------------------------------------------- sessions
+async def test_ctrl_n_creates_and_switches_session() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        await pilot.press("ctrl+n")
+        await settle(pilot, 0.25)
+        assert fake.created == ["New session"]
+        assert app.store.active_session == "ses_new1"
+        assert "New session" in app.sidebar.titles
+
+
+async def test_slash_new_command_creates_session() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        app.prompt.load_text("/new")
+        await pilot.press("enter")
+        await settle(pilot, 0.25)
+        assert fake.created == ["New session"]
+
+
+async def test_sessions_command_opens_picker() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        await pilot.press("ctrl+k")
+        await pilot.pause()
+        await pilot.press("s", "e")
+        await pilot.pause()
+        await pilot.press("enter")
+        await settle(pilot, 0.2)
+        assert isinstance(app.screen, SessionsScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, SessionsScreen)
+
+
+# --------------------------------------------------------------------- sidebar
+async def test_ctrl_b_toggles_sidebar() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        assert app.sidebar.display is True
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert app.sidebar.display is False
+        await pilot.press("ctrl+b")
+        await pilot.pause()
+        assert app.sidebar.display is True
+
+
+# --------------------------------------------------------------------- palette
+async def test_command_palette_filters_and_runs() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        await pilot.press("ctrl+k")
+        await pilot.pause()
+        assert isinstance(app.screen, CommandPaletteScreen)
+        await pilot.press("m", "o")
+        await pilot.pause()
+        assert app.screen._shown[0].name == "model"
+        await pilot.press("enter")
+        await settle(pilot, 0.2)
+        assert not isinstance(app.screen, CommandPaletteScreen)
+        assert "当前模型" in transcript_text(app)
+
+
+async def test_slash_opens_command_palette() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("/")
+        await pilot.pause()
+        assert isinstance(app.screen, CommandPaletteScreen)
+        assert app.prompt.text == ""
+
+
+async def test_files_command_opens_tree_and_mcp_explains_itself() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        app.prompt.load_text("/files")
+        await pilot.press("enter")
+        await settle(pilot, 0.2)
+        assert isinstance(app.screen, FilesScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+
+        app.prompt.load_text("/mcp")
+        await pilot.press("enter")
+        await settle(pilot, 0.2)
+        assert "MCP 管理尚未在 TUI 内实现" in transcript_text(app)
+
+
+async def test_unknown_slash_command_is_a_notice_not_a_crash() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        app.prompt.load_text("/wild")
+        await pilot.press("enter")
+        await settle(pilot, 0.2)
+        assert "未知命令 /wild" in transcript_text(app)
+
+
+# ------------------------------------------------------------- reconnect/dedupe
+async def test_disconnect_shows_reconnecting_and_replay_dedupes() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        events = fake.assistant_stream(["abc"])
+        fake.push(*events)
+        await settle(pilot, 0.15)
+        assert "abc" in transcript_text(app)
+
+        repeat = list(events) + [
+            fake.make(
+                "part.delta",
+                {"message_id": "m_reply", "part_id": "p_reply", "delta": "def"},
+            )
+        ]
+        fake.down = True
+        await settle(pilot, 0.2)
+        assert app.connection == "reconnecting"
+        assert "重连中" in app.status_bar.plain_text
+
+        fake.down = False
+        fake.push(*repeat)
+        await settle(pilot, 0.4)
+        text = transcript_text(app, 50)
+        assert "abcdef" in text
+        assert text.count("abc") == 1
+        assert app.connection == "connected"
+
+
+async def test_resync_required_rebuilds_from_snapshot() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        fake.push(*fake.assistant_stream(["temporary"]))
+        await settle(pilot, 0.15)
+        assert "temporary" in transcript_text(app)
+
+        fake.messages = [
+            {
+                "id": "m_rebuilt",
+                "session": "ses_1",
+                "role": "assistant",
+                "created_at": "2026-12-02T10:05:00Z",
+                "parts": [text_part("p_rebuilt", "m_rebuilt", "rebuilt from snapshot")],
+            }
+        ]
+        fake.push(
+            {
+                "v": 1,
+                "seq": fake._seq + 1,
+                "ts": "2026-12-02T10:05:00.000Z",
+                "type": "resync.required",
+                "session": None,
+                "data": {"since": 0, "latest": fake._seq + 1},
+            }
+        )
+        await settle(pilot, 0.3)
+        text = transcript_text(app)
+        assert "rebuilt from snapshot" in text
+        assert "temporary" not in text
+
+
+async def test_duplicate_seq_frames_do_not_duplicate_text() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        events = fake.assistant_stream(["zzdup"])
+        fake.push(*events)
+        fake.push(*events)  # same seq: must be dropped
+        await settle(pilot, 0.2)
+        text = transcript_text(app)
+        assert text.count("zzdup") == 1
+
+
+# ------------------------------------------------------------------------ keys
+async def test_question_mark_opens_help_and_escape_closes_it() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("?")
+        await pilot.pause()
+        assert isinstance(app.screen, HelpScreen)
+        await pilot.press("escape")
+        await pilot.pause()
+        assert not isinstance(app.screen, HelpScreen)
+
+
+async def test_ctrl_c_stops_running_turn() -> None:
+    fake = FakeClient(auto_reply=False)
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("g", "o", "enter")
+        await settle(pilot, 0.15)
+        assert app.store.turn_running is True
+
+        await pilot.press("ctrl+c")
+        await settle(pilot, 0.2)
+        assert fake.aborts == ["ses_1"]
+        assert app.store.turn_running is False
+        assert "已停止当前回合" in transcript_text(app)
+
+
+async def test_ctrl_c_on_empty_prompt_exits() -> None:
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        await pilot.press("ctrl+c")
+        await pilot.pause()
+        assert app._exiting is True
+
+
+# ------------------------------------------------------------- large transcript
+async def test_thousand_messages_start_under_two_seconds_and_virtualise() -> None:
+    messages = [
+        {
+            "id": f"m{index}",
+            "session": "ses_1",
+            "role": "user" if index % 2 == 0 else "assistant",
+            "created_at": "2026-12-02T10:00:00Z",
+            "parts": [
+                text_part(f"p{index}", f"m{index}", f"message {index} " + "lorem ipsum " * 4)
+            ],
+        }
+        for index in range(1000)
+    ]
+    fake = FakeClient(messages=messages, last_seq=5)
+    started = time.monotonic()
+    async with tui(fake) as (app, pilot):
+        elapsed = time.monotonic() - started
+        assert elapsed < 2.0, f"startup took {elapsed:.2f}s"
+        assert app.transcript.total_lines > 2000
+        # Only the viewport blocks materialise Strips; the rest are heights.
+        assert app.transcript.rendered_lines < app.transcript.total_lines // 10
+        assert app.transcript.region.height < 40
+

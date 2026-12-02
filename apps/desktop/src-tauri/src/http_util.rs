@@ -19,11 +19,24 @@ pub fn request(
     token: Option<&str>,
     body: Option<&str>,
 ) -> std::io::Result<(u16, String)> {
+    request_with_timeout(port, method, path, token, body, DEFAULT_TIMEOUT)
+}
+
+/// Same as [`request`] with an explicit read timeout — an opencode import can
+/// legitimately run for a minute, which the 5 s default would cut short.
+pub fn request_with_timeout(
+    port: u16,
+    method: &str,
+    path: &str,
+    token: Option<&str>,
+    body: Option<&str>,
+    read_timeout: Duration,
+) -> std::io::Result<(u16, String)> {
     let mut stream = TcpStream::connect_timeout(
         &SocketAddr::from(([127, 0, 0, 1], port)),
         Duration::from_millis(800),
     )?;
-    stream.set_read_timeout(Some(DEFAULT_TIMEOUT))?;
+    stream.set_read_timeout(Some(read_timeout))?;
     stream.set_write_timeout(Some(DEFAULT_TIMEOUT))?;
 
     let auth = token

@@ -1,0 +1,566 @@
+"""The TUI reducer: the single place where wire events become UI state.
+
+The dedupe rules are the same ones the web console uses
+(``apps/web/src/store/events.ts``), because both clients sit on the same
+contract:
+
+1. ``seq`` is monotonic and applied once — a replayed batch (reconnect with
+   ``?since=``, duplicated frames, overlapping snapshot) is dropped when
+   ``0 < seq <= last_seq``.  ``resync.required`` is honoured *before* that
+   check, because the whole point of the event is that the cursor is stale.
+2. Text accumulates per ``(message_id, part_id)``.  A part id reused by a
+   different message never absorbs another message's text.
+3. A ``part.updated`` snapshot never shortens text that already streamed in.
+4. Snapshots replace a session's transcript wholesale; the cursor only moves
+   forward unless the caller explicitly asks for a resync reset.
+
+No Textual import lives here on purpose: this module is testable headless and
+the pump can be reasoned about without a terminal.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from typing import Any
+
+from nini_cli.tui.models import (
+    TEXT_PART_TYPES,
+    Change,
+    MessageData,
+    PartData,
+    PermissionEntry,
+    SessionData,
+)
+
+
+def _as_dict(value: Any) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _str(value: Any, default: str = "") -> str:
+    return value if isinstance(value, str) else default
+
+
+def _duration(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    return None
+
+
+def _tool_name(part: Mapping[str, Any]) -> str:
+    """``Part.tool`` is either a name or a full tool object (both spellings ship)."""
+    tool = part.get("tool")
+    if isinstance(tool, str):
+        return tool
+    if isinstance(tool, dict):
+        return _str(tool.get("name")) or _str(tool.get("tool"))
+    return ""
+
+
+def _tool_input(part: Mapping[str, Any]) -> Any:
+    tool = part.get("tool")
+    if isinstance(tool, dict) and "input" in tool:
+        return tool.get("input")
+    state = _as_dict(part.get("state"))
+    if "input" in state:
+        return state.get("input")
+    return None
+
+
+class TuiStore:
+    """Everything the three zones render, plus the event cursor."""
+
+    def __init__(self) -> None:
+        self.last_seq: int = 0
+        self.server: dict = {}
+        self.workspace: str = ""
+        self.default_model: str = ""
+        self.sessions: dict[str, SessionData] = {}
+        self.session_order: list[str] = []
+        self.active_session: str | None = None
+        self.messages: dict[str, list[str]] = {}
+        self.message_by_id: dict[str, MessageData] = {}
+        self.parts: dict[str, PartData] = {}
+        self.part_order: dict[str, list[str]] = {}
+        self.permissions: list[PermissionEntry] = []
+        self.tokens: dict = {"input_tokens": 0, "output_tokens": 0}
+        self.turn_started: bool = False
+        self._local_seq: int = 0
+
+    # ------------------------------------------------------------------ lookup
+    @property
+    def active(self) -> SessionData | None:
+        if self.active_session is None:
+            return None
+        return self.sessions.get(self.active_session)
+
+    def active_messages(self) -> list[MessageData]:
+        if self.active_session is None:
+            return []
+        return [
+            self.message_by_id[mid]
+            for mid in self.messages.get(self.active_session, [])
+            if mid in self.message_by_id
+        ]
+
+    def parts_of(self, message: MessageData) -> list[PartData]:
+        return [self.parts[pid] for pid in message.parts if pid in self.parts]
+
+    def pending_permission(self) -> PermissionEntry | None:
+        for entry in self.permissions:
+            if not entry.decision:
+                return entry
+        return None
+
+    def model_name(self) -> str:
+        session = self.active
+        if session is not None and session.model:
+            return session.model
+        return self.default_model or "default"
+
+    @property
+    def turn_running(self) -> bool:
+        if self.turn_started:
+            return True
+        session = self.active
+        return bool(session and session.status == "running")
+
+    # ---------------------------------------------------------------- sessions
+    def set_sessions(self, raw: Iterable[Mapping[str, Any]]) -> Change:
+        parsed = [self._parse_session(item) for item in raw]
+        self.sessions = {item.id: item for item in parsed}
+        self.session_order = [item.id for item in parsed]
+        self._sort_sessions()
+        for sid in self.session_order:
+            self.messages.setdefault(sid, [])
+        return Change(sessions_changed=True)
+
+    def upsert_session(self, raw: Mapping[str, Any]) -> Change:
+        session = self._parse_session(raw)
+        if not session.id:
+            return Change()
+        existed = session.id in self.sessions
+        if not existed:
+            self.session_order.append(session.id)
+            self.messages.setdefault(session.id, [])
+        self.sessions[session.id] = session
+        self._sort_sessions()
+        return Change(sessions_changed=True)
+
+    def remove_session(self, session_id: str) -> Change:
+        self.sessions.pop(session_id, None)
+        if session_id in self.session_order:
+            self.session_order.remove(session_id)
+        for mid in self.messages.pop(session_id, []):
+            message = self.message_by_id.pop(mid, None)
+            if message is not None:
+                for pid in message.parts:
+                    self.parts.pop(pid, None)
+                self.part_order.pop(mid, None)
+        if self.active_session == session_id:
+            self.active_session = self.session_order[0] if self.session_order else None
+        return Change(structural=True, sessions_changed=True)
+
+    def _parse_session(self, raw: Mapping[str, Any]) -> SessionData:
+        return SessionData(
+            id=_str(raw.get("id")),
+            title=_str(raw.get("title"), "New session"),
+            status=_str(raw.get("status"), "idle"),
+            model=raw.get("model") if isinstance(raw.get("model"), str) else None,
+            cwd=raw.get("cwd") if isinstance(raw.get("cwd"), str) else None,
+            created_at=_str(raw.get("created_at")),
+            updated_at=_str(raw.get("updated_at")),
+        )
+
+    def _sort_sessions(self) -> None:
+        # Most recently updated first; ISO-8601 UTC strings sort lexicographically.
+        self.session_order.sort(
+            key=lambda sid: self.sessions[sid].updated_at if sid in self.sessions else "",
+            reverse=True,
+        )
+
+    # ---------------------------------------------------------------- snapshot
+    def load_snapshot(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        session_id: str | None = None,
+        reset_cursor: bool = False,
+    ) -> Change:
+        """Replace one session's transcript with ``GET /snapshot``."""
+
+        session_raw = payload.get("session")
+        session = (
+            self._parse_session(_as_dict(session_raw))
+            if isinstance(session_raw, dict)
+            else None
+        )
+        sid = (session.id if session and session.id else session_id) or self.active_session
+        if not sid:
+            return Change()
+
+        # Drop the old transcript of this session (parts included).
+        for mid in self.messages.get(sid, []):
+            old = self.message_by_id.pop(mid, None)
+            if old is not None:
+                for pid in old.parts:
+                    self.parts.pop(pid, None)
+            self.part_order.pop(mid, None)
+        self.messages[sid] = []
+
+        if session is not None and session.id:
+            if session.id not in self.sessions:
+                self.session_order.append(session.id)
+            self.sessions[session.id] = session
+            self._sort_sessions()
+
+        for raw_message in payload.get("messages") or []:
+            message = self._ingest_message(raw_message, sid)
+            if message is None:
+                continue
+            self.messages.setdefault(sid, []).append(message.id)
+            for raw_part in _as_dict(raw_message).get("parts") or []:
+                self._ingest_part(sid, message.id, raw_part, structural=True)
+
+        last_seq = payload.get("last_seq")
+        if isinstance(last_seq, int) and not isinstance(last_seq, bool):
+            self.last_seq = last_seq if reset_cursor else max(self.last_seq, last_seq)
+        return Change(structural=True, sessions_changed=session is not None)
+
+    # ------------------------------------------------------------------ events
+    def apply(self, events: Iterable[Mapping[str, Any]]) -> Change:
+        change = Change()
+        for event in events:
+            change.merge(self.apply_event(event))
+            if change.resync:
+                break
+        return change
+
+    def apply_event(self, event: Mapping[str, Any]) -> Change:
+        if not isinstance(event, Mapping):
+            return Change()
+        kind = _str(event.get("type"))
+        data = _as_dict(event.get("data"))
+        session_id = _str(event.get("session")) or None
+
+        if kind == "resync.required":
+            return Change(resync=True)
+
+        seq = event.get("seq")
+        if isinstance(seq, int) and not isinstance(seq, bool) and 0 < seq <= self.last_seq:
+            return Change()
+        change = self._dispatch(kind, data, session_id)
+        if isinstance(seq, int) and not isinstance(seq, bool):
+            self.last_seq = max(self.last_seq, seq)
+        return change
+
+    def _dispatch(self, kind: str, data: dict, session_id: str | None) -> Change:
+        if kind == "server.hello":
+            self.server = dict(data)
+            self.workspace = _str(data.get("workspace")) or self.workspace
+            protocol = data.get("protocol")
+            if isinstance(protocol, int) and protocol > 1:
+                return Change(notices=[f"服务协议 v{protocol} 高于客户端 v1，请升级 nini"])
+            return Change()
+
+        if kind in {"server.heartbeat", "server.bye"}:
+            return Change()
+
+        if kind in {"session.created", "session.updated"}:
+            raw = _as_dict(data.get("session"))
+            if not raw and session_id:
+                raw = dict(data, id=session_id)
+            return self.upsert_session(raw)
+
+        if kind == "session.deleted":
+            sid = _str(data.get("session_id")) or session_id or ""
+            return self.remove_session(sid) if sid else Change()
+
+        if kind in {"message.created", "message.updated"}:
+            raw = _as_dict(data.get("message"))
+            sid = _str(raw.get("session")) or session_id or ""
+            message = self._ingest_message(raw, sid)
+            if message is None:
+                return Change()
+            order = self.messages.setdefault(sid, [])
+            structural = False
+            if message.id not in order:
+                order.append(message.id)
+                structural = True
+            return Change(touched_messages={message.id}, structural=structural)
+
+        if kind == "message.completed":
+            mid = _str(data.get("message_id"))
+            message = self.message_by_id.get(mid)
+            if message is None:
+                return Change()
+            message.status = "completed"
+            usage = _as_dict(data.get("usage"))
+            message.usage = {
+                "input_tokens": int(usage.get("input_tokens") or 0),
+                "output_tokens": int(usage.get("output_tokens") or 0),
+            }
+            self.tokens = dict(message.usage)
+            session = self.sessions.get(message.session)
+            if session is not None:
+                session.status = "idle"
+            self.turn_started = False
+            return Change(
+                touched_messages={mid},
+                sessions_changed=session is not None,
+                usage_changed=True,
+                permissions_changed=False,
+            )
+
+        if kind == "part.updated":
+            mid = _str(data.get("message_id"))
+            part = _as_dict(data.get("part"))
+            if not part:
+                return Change()
+            pid = self._ingest_part(
+                session_id or "", mid or _str(part.get("message_id")), part
+            )
+            if pid is None:
+                return Change()
+            return Change(touched_messages={self.parts[pid].message_id})
+
+        if kind == "part.delta":
+            return self._apply_delta(data, session_id)
+
+        if kind == "tool.call":
+            return self._apply_tool_call(data, session_id)
+
+        if kind == "tool.result":
+            return self._apply_tool_result(data)
+
+        if kind == "permission.requested":
+            request = _as_dict(data.get("request")) or data
+            rid = _str(request.get("id"))
+            if not rid or any(entry.id == rid for entry in self.permissions):
+                return Change()
+            self.permissions.append(PermissionEntry(request=dict(request)))
+            return Change(permissions_changed=True)
+
+        if kind == "permission.resolved":
+            rid = _str(data.get("request_id"))
+            changed = False
+            for entry in self.permissions:
+                if entry.id == rid and not entry.decision:
+                    entry.decision = _str(data.get("decision"), "deny")
+                    entry.by = _str(data.get("by"), "system")
+                    entry.reason = _str(data.get("reason")) or None
+                    changed = True
+            if not changed:
+                return Change()
+            self._trim_permissions()
+            return Change(permissions_changed=True)
+
+        if kind == "error":
+            message = _str(data.get("message")) or "未知错误"
+            code = _str(data.get("code"))
+            return Change(notices=[f"{code}: {message}" if code else message])
+
+        # Unknown event types are ignored, never raise (contract §7).
+        return Change()
+
+    # ------------------------------------------------------------------- parts
+    def _apply_delta(self, data: dict, session_id: str | None) -> Change:
+        mid = _str(data.get("message_id"))
+        pid = _str(data.get("part_id"))
+        delta = _str(data.get("delta"))
+        if not pid or not delta:
+            return Change()
+        part = self.parts.get(pid)
+        if part is None:
+            part = PartData(id=pid, message_id=mid, type="text", text=delta)
+            self.parts[pid] = part
+            self._link_part(mid, pid, session_id)
+            return Change(touched_messages={mid}, structural=True)
+        if part.type not in TEXT_PART_TYPES:
+            return Change()
+        # A part id reused by another message must never absorb this text.
+        if mid and part.message_id and part.message_id != mid:
+            return Change()
+        part.text += delta
+        return Change(touched_messages={part.message_id})
+
+    def _apply_tool_call(self, data: dict, session_id: str | None) -> Change:
+        mid = _str(data.get("message_id"))
+        pid = _str(data.get("part_id"))
+        if not pid:
+            return Change()
+        part = self.parts.get(pid)
+        if part is None:
+            part = PartData(id=pid, message_id=mid, type="tool")
+            self.parts[pid] = part
+            self._link_part(mid, pid, session_id)
+        part.type = "tool"
+        part.tool_name = _str(data.get("tool")) or part.tool_name or "tool"
+        if "input" in data:
+            part.tool_input = data.get("input")
+        part.status = "running"
+        return Change(touched_messages={part.message_id}, structural=True)
+
+    def _apply_tool_result(self, data: dict) -> Change:
+        mid = _str(data.get("message_id"))
+        pid = _str(data.get("part_id"))
+        if not pid:
+            return Change()
+        part = self.parts.get(pid)
+        if part is None:
+            part = PartData(id=pid, message_id=mid, type="tool")
+            self.parts[pid] = part
+            self._link_part(mid, pid, None)
+        raw_status = _str(data.get("status"), "completed")
+        part.status = {
+            "error": "error",
+            "failed": "error",
+            "denied": "denied",
+            "completed": "completed",
+            "done": "completed",
+        }.get(raw_status, raw_status or "completed")
+        part.output = data.get("output")
+        part.error = _str(data.get("error")) or None
+        part.duration_ms = _duration(data.get("duration_ms"))
+        return Change(touched_messages={part.message_id})
+
+    def _ingest_message(self, raw: Mapping[str, Any], session_id: str) -> MessageData | None:
+        mid = _str(raw.get("id"))
+        if not mid:
+            return None
+        sid = _str(raw.get("session")) or session_id
+        existing = self.message_by_id.get(mid)
+        if existing is None:
+            message = MessageData(
+                id=mid,
+                session=sid,
+                role=_str(raw.get("role"), "assistant"),
+                created_at=_str(raw.get("created_at")),
+            )
+            self.message_by_id[mid] = message
+        else:
+            message = existing
+            if sid:
+                message.session = sid
+            if raw.get("role"):
+                message.role = _str(raw.get("role"), message.role)
+        return message
+
+    def _ingest_part(
+        self,
+        session_id: str,
+        message_id: str,
+        raw: Mapping[str, Any],
+        *,
+        structural: bool = False,
+    ) -> str | None:
+        pid = _str(raw.get("id"))
+        if not pid:
+            return None
+        mid = _str(raw.get("message_id")) or message_id
+        part = self.parts.get(pid)
+        if part is None:
+            part = PartData(id=pid, message_id=mid, type="text")
+            self.parts[pid] = part
+            self._link_part(mid, pid, session_id)
+        if mid:
+            part.message_id = mid
+        part.type = _str(raw.get("type"), part.type) or part.type
+
+        name = _tool_name(raw)
+        if name:
+            part.tool_name = name
+        value = _tool_input(raw)
+        if value is not None:
+            part.tool_input = value
+
+        state = raw.get("state")
+        if isinstance(state, str):
+            part.status = state
+        elif isinstance(state, dict):
+            part.status = _str(state.get("status"), part.status)
+            if "output" in state:
+                part.output = state.get("output")
+            if state.get("error"):
+                part.error = _str(state.get("error")) or part.error
+            duration = _duration(state.get("duration_ms"))
+            if duration is not None:
+                part.duration_ms = duration
+            if "input" in state and value is None:
+                part.tool_input = state.get("input")
+
+        text = raw.get("text")
+        if isinstance(text, str):
+            if part.type in TEXT_PART_TYPES:
+                # Events stream text; a shorter snapshot must not rewind it.
+                if len(text) >= len(part.text):
+                    part.text = text
+            else:
+                part.text = text
+        if structural:
+            self._link_part(mid, pid, session_id)
+        return pid
+
+    def _link_part(self, message_id: str, part_id: str, session_id: str | None) -> None:
+        if not message_id:
+            return
+        message = self.message_by_id.get(message_id)
+        if message is None:
+            message = MessageData(id=message_id, session=session_id or "")
+            self.message_by_id[message_id] = message
+            self.messages.setdefault(message.session, [])
+            if message_id not in self.messages[message.session]:
+                self.messages[message.session].append(message_id)
+        order = self.part_order.setdefault(message_id, [])
+        if part_id not in order:
+            order.append(part_id)
+        if part_id not in message.parts:
+            message.parts.append(part_id)
+
+    # ------------------------------------------------------------ permissions
+    def _trim_permissions(self) -> None:
+        pending = [entry for entry in self.permissions if not entry.decision]
+        decided = [entry for entry in self.permissions if entry.decision][-8:]
+        self.permissions = pending + decided
+
+    # ------------------------------------------------------------- local text
+    def add_system_message(self, text: str, session_id: str | None = None) -> Change:
+        """Append a CLI-local system line (command results, errors, hints)."""
+
+        sid = session_id or self.active_session
+        if not sid or not text:
+            return Change()
+        self._local_seq += 1
+        mid = f"local_{self._local_seq}"
+        pid = f"{mid}_part"
+        message = MessageData(id=mid, session=sid, role="system")
+        part = PartData(id=pid, message_id=mid, type="text", text=text)
+        self.message_by_id[mid] = message
+        self.parts[pid] = part
+        message.parts.append(pid)
+        self.part_order[mid] = [pid]
+        self.messages.setdefault(sid, []).append(mid)
+        return Change(touched_messages={mid}, structural=True)
+
+    # ------------------------------------------------------------- toggling
+    def toggle_last_card(self) -> Change:
+        """Flip the newest collapsible part (tool or reasoning) in the transcript."""
+
+        for message in reversed(self.active_messages()):
+            for part in reversed(self.parts_of(message)):
+                if part.collapsible:
+                    part.expanded = not part.expanded
+                    return Change(touched_messages={message.id})
+        return Change()
+
+    def toggle_part(self, part_id: str) -> Change:
+        part = self.parts.get(part_id)
+        if part is None or not part.collapsible:
+            return Change()
+        part.expanded = not part.expanded
+        return Change(touched_messages={part.message_id})
+
+
+__all__ = ["TuiStore"]

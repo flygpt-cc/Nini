@@ -10,6 +10,7 @@ dependencies = [
     "websockets>=13",
     "nini-client",
     "nini-protocol",
+    "textual>=0.89",
 ]
 
 [project.scripts]

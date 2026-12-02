@@ -23,6 +23,7 @@
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | ✅ `nini workspace ls/new/use/rm/current`；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
 | MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | ✅ 托盘「连接器…」= 连接器市场：列表 / 启停重启 / 工具与日志 / 模板 + JSON 校验 / 只读工具自动放行；`src-tauri/src/connectors.rs` + `connectors_ui.html`，同一份 `mcp.json` | `TODO(N24)` | `TODO(N24)` |
+| 从 opencode 导入 | ✅ `nini import opencode [--dry-run\|--since\|--session\|--no-config\|--json]`（走 `/api/import/opencode`）；`nini doctor` 显示 opencode 库与上次导入时间 | ✅ 托盘「导入 opencode…」= 扫描 / 勾选 / 导入三步窗口；`src-tauri/src/import_window.rs` + `import_ui.html`，同一组 API | `TODO(N24)` | `TODO(N24)` |
 | computer-use | ✅ `nini mcp add computer-use` | 待做（屏幕预览窗口） | ✅ 经 MCP | ✅ 经 MCP |
 | 通知 | ⚠️ 无系统通知；脚本侧用退出码与 `--json` 判定结果 | ✅ `src-tauri/src/notify.rs`：`permission.requested` / `message.completed` 系统横幅 | ⚠️ 仅页面内 `Toasts`；`TODO(N24)` 浏览器通知 | `TODO(N24)` 无推送 |
 | 自动化 | ✅ `run --json` / `--no-input` / `--yes`、退出码、管道、`nini doctor` | `TODO(N24)` ADR-0003 要求「复制等价 CLI 命令」，当前未实现 | `TODO(N24)` | `TODO(N24)` |
@@ -134,6 +135,44 @@
   路由与同一个 `mcp.json`：托盘「连接器…」打开独立窗口，列表带状态点/工具数/错误摘要/启停重启/日志，
   配置页支持常用模板与 `PUT` 校验（422 的 `message`/`warnings` 原样展示），只读工具勾选写回
   `autoApprove`。两端共用同一份文件，互不另存状态；本文件 CLI 侧命令已实测，桌面侧由桌面任务登记。
+
+### 从 opencode 导入
+
+- 分层：**解析只在 service 侧**（`nini-service` 打开 `~/.local/share/opencode/opencode.db` 只读），
+  CLI 与桌面窗口都是 `/api/import/opencode` 的薄客户端，谁也不自己读 SQLite —— 两条路径永远
+  得到相同的映射结果（映射表见 `docs/IMPORT_OPENCODE.md`）。
+- 契约（已冻结，见 `docs/IMPORT_OPENCODE.md` §5）：
+
+  | 方法 | 路径 | 说明 |
+  | --- | --- | --- |
+  | `POST` | `/api/import/opencode` | body `{dry_run?, since?, session_ids?, include_config?}` → 报告 |
+  | `GET` | `/api/import/opencode/status` | `{last_run_at, cursor, counts:{sessions,messages}}` |
+
+- 命令：
+
+  ```bash
+  nini import opencode --dry-run                  # 只扫描：会话/消息/连接器数、跳过的 remote MCP、需手动配置的模型
+  nini import opencode                            # 全量导入（幂等：重跑只更新，不新增）
+  nini import opencode --since 2026-11-01         # 只导入该日期之后的会话
+  nini import opencode --session ses_xxx -s ses_yyy   # 只导入指定会话（可重复）
+  nini import opencode --no-config                # 只导会话，不动 mcp/model
+  nini import opencode --json                     # 结构化报告（进度改走 stderr）
+  ```
+
+- 进度：导入是一个长 POST，客户端每 2 秒（TTY）／5 秒（管道）轮询 `/status` 打印
+  `已处理 N 个会话 · M 条消息`；`--json` 时进度写 stderr，stdout 只有一份 JSON。
+  `NINI_IMPORT_PROGRESS_INTERVAL=<秒>` 可覆盖节奏（QA 用）。
+- 报告：导入/更新/跳过/耗时表格 + 跳过的会话（id + 原因）+ 配置部分（已导入的 MCP、
+  跳过的 remote MCP、默认模型建议与「key 需自己配」提示）。退出码：`0` 成功（含跳过项）、
+  `1` 服务报错/连不上、`2` 参数错误或 **service 没有该路由（404/405/501 → 「service 版本不支持
+  导入，请升级」）**。
+- 幂等验收：同一条命令跑第二次应输出 `没有新增：上次导入的内容已经在库里（幂等）`。
+- `nini doctor` 增加一行 `opencode import`：`~/.local/share/opencode/opencode.db` 是否存在、
+  上次导入时间与会话/消息数（`NINI_OPENCODE_DB` 可指向别的库）；这一行只读、永远不判失败。
+- 桌面入口（`apps/desktop/src-tauri/src/import_window.rs` + `import_ui.html`）：托盘
+  「导入 opencode…」打开独立窗口，扫描 → 勾选（默认全选、可按项目路径过滤）→ 导入（进度条 +
+  实时计数）→ 报告，报告页有「再导入一次」用于现场验证幂等。窗口不读 opencode 库，
+  只调 `nini_desktop_import_scan|start|status` 转发到同一组路由。
 
 ### computer-use
 

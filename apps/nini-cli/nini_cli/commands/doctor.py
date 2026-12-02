@@ -15,7 +15,7 @@ import typer
 from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
 from nini_protocol import PROTOCOL_VERSION
 
-from nini_cli import relay_api, ui
+from nini_cli import import_api, relay_api, ui
 from nini_cli.cli_util import client_for, token_path
 from nini_cli.config import Config, ConfigError, load_config
 
@@ -63,6 +63,7 @@ async def _checks(cfg: Config) -> list[Check]:
     checks: list[Check] = [_token_check(), await _service_check(cfg), await _protocol_check(cfg)]
     checks.append(await _relay_check(cfg))
     checks.append(await _workspace_check(cfg))
+    checks.append(await _opencode_import_check(cfg))
     return checks
 
 
@@ -166,6 +167,37 @@ async def _workspace_check(cfg: Config) -> Check:
     except OSError as exc:
         return Check("workspace", False, f"{path} write test failed ({exc.__class__.__name__})")
     return Check("workspace", True, str(path))
+
+
+async def _opencode_import_check(cfg: Config) -> Check:
+    """Informational row: does an opencode database exist, when did we last import?
+
+    Never fails: "no opencode install" and "service predates the import routes"
+    are both normal, and a health check must not turn either into a red line.
+    """
+    path = import_api.opencode_db_path()
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return Check("opencode import", True, f"未发现 {path}（无历史可导入）")
+
+    state, payload = await import_api.status_probe(cfg, timeout=3.0)
+    db_cell = f"db {size // 1024} KiB"
+    if state == "unsupported":
+        return Check("opencode import", True, f"{db_cell}; service 版本不支持导入，请升级")
+    if payload is None:
+        return Check("opencode import", True, f"{db_cell}; 上次导入未知（service 未回答 status）")
+
+    last_run = payload.get("last_run_at")
+    counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}
+    sessions = counts.get("sessions", 0)
+    messages = counts.get("messages", 0)
+    when = ui.fmt_ts(last_run) if isinstance(last_run, str) and last_run else "从未导入"
+    return Check(
+        "opencode import",
+        True,
+        f"{db_cell}; 上次导入 {when} · {sessions} 会话 / {messages} 消息",
+    )
 
 
 __all__ = ["doctor"]

@@ -162,6 +162,61 @@ NINI_DESKTOP_QA_CONNECTORS=1 NINI_DESKTOP_EXIT_AFTER_SECS=34 \
 #         $T/workspaces/default/mcp.json keeps its checksum (invalid save rejected)
 ```
 
+## Import opencode
+
+Tray → **导入 opencode…** opens `import_ui.html` (label `import`, served from
+`nini-shell://localhost/import.html` by `windows.rs::serve_shell`).
+
+Three steps, one service API:
+
+1. **扫描** — `nini_desktop_import_scan` → `POST /api/import/opencode {dry_run:true}`
+   renders the counts (sessions / messages / scanned), the MCP connectors that
+   would be imported, the remote ones that cannot be (Nini V1 only speaks stdio)
+   and the model whose API key is **never** copied from `auth.json`.
+2. **勾选会话** — one row per session (title / path / updated / message count),
+   all checked by default, "全选" toggle and a project-path filter. The list comes
+   from the scan response's `sessions[]`; when a service does not return one the
+   window says so and imports everything (no per-session selection).
+3. **导入** — `nini_desktop_import_start` (ids + `since` + `include_config`), an
+   indeterminate bar while the POST runs and a 1 s poll of
+   `nini_desktop_import_status` printing `已处理 N 个会话 · M 条消息`. The report
+   shows 新增/更新/跳过/耗时 plus warnings, and **再导入一次** re-runs the same
+   selection: the second run must show 0 新增 (that is the idempotency check).
+
+The window never reads `~/.local/share/opencode/opencode.db` — parsing lives in
+`nini-service` only, so the tray window and `nini import opencode` cannot drift.
+
+Failures are rendered from the response body: a daemon without the routes
+(404/405/501) surfaces as 「service 版本不支持导入，请升级」, a 4xx/5xx shows the
+daemon's `message`/`detail` verbatim.
+
+### QA hooks
+
+| Env | Effect |
+| --- | --- |
+| `NINI_DESKTOP_OPEN_IMPORT=1` | open the import window 3 s after boot |
+| `NINI_DESKTOP_SNAPSHOT_IMPORT=<png>` | PNG of the window after the scan |
+| `NINI_DESKTOP_QA_IMPORT=1` | click-through: 扫描 → 下一步 → 下一步 → 开始导入 → 再导入一次 |
+| `NINI_DESKTOP_QA_IMPORT_WAIT=<n>` | seconds to wait after each import POST (default 20; raise it for a real 100k-message library) |
+| `NINI_DESKTOP_SNAPSHOT_IMPORT_DIR=<dir>` | write `<dir>/<step>.png` after every step (scan / next-pick / to-import / import / again) |
+| `NINI_DESKTOP_SNAPSHOT_IMPORT_DONE=<png>` | PNG after the whole scenario |
+
+```bash
+# `python3 fake_import_service.py <port> <token> <log>` implements the frozen
+# import routes (used here so the click-through is deterministic).
+T=/tmp/nini-import-try
+mkdir -p $T/workspaces/default $T/shots
+printf 'tok\n' > $T/workspaces/default/token && chmod 600 $T/workspaces/default/token
+NINI_HOME=$T NINI_PORT=45931 NINI_WORKSPACE=$PWD \
+NINI_DESKTOP_OPEN_IMPORT=1 NINI_DESKTOP_QA_IMPORT=1 NINI_DESKTOP_QA_IMPORT_WAIT=7 \
+NINI_DESKTOP_SNAPSHOT_IMPORT_DIR=$T/shots NINI_DESKTOP_EXIT_AFTER_SECS=45 \
+  apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app/Contents/MacOS/nini-desktop
+# expect: log `import POST /api/import/opencode → 200` twice + `status → 200` polls,
+#         shots/scan.png (counts + skipped MCP + model hint), shots/next-pick.png
+#         (session list), shots/import.png (+5 新增), shots/again.png (0 新增, 幂等);
+#         the fake service log shows run=1 first=True then run=2 first=False
+```
+
 ## Automated evidence
 
 | Check | Command |
@@ -178,6 +233,8 @@ NINI_DESKTOP_QA_CONNECTORS=1 NINI_DESKTOP_EXIT_AFTER_SECS=34 \
 | Connector window | `NINI_DESKTOP_OPEN_CONNECTORS=1 NINI_DESKTOP_SNAPSHOT_CONNECTORS=/tmp/connectors.png …` → PNG lists servers with state dots/tools/errors, tool checkboxes, logs and the `mcp.json` editor |
 | Connector IPC (422 / stop) | `NINI_DESKTOP_QA_CONNECTORS=1 …` → log `mcp PUT /api/mcp/config → 422 …` + `mcp POST …/stop → 200`; `md5 mcp.json` unchanged and the daemon reports `state=stopped` |
 | Connector Rust tests | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` — 11 tests, incl. `connectors::tests` (name encoding, autoApprove merge) |
+| Import window | `NINI_DESKTOP_OPEN_IMPORT=1 NINI_DESKTOP_QA_IMPORT=1 NINI_DESKTOP_SNAPSHOT_IMPORT_DIR=<dir> …` → PNGs for 扫描 / 勾选 / 首次报告 / 再导入；daemon log shows `run=1 first=True`, then `run=2 first=False` |
+| Import Rust tests | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` — 15 tests, incl. `import_window::tests` (scan/import bodies, empty selection omitted, unsupported statuses) |
 
 `NINI_DESKTOP_SNAPSHOT` uses `WKWebView.takeSnapshot` in-process, so it works
 without the Screen Recording TCC permission that blocks `screencapture` for

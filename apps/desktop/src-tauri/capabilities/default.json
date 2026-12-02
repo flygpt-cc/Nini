@@ -5,7 +5,9 @@
   "windows": [
     "main",
     "win-*",
-    "identity"
+    "identity",
+    "connectors",
+    "import"
   ],
   "permissions": [
     "core:default",

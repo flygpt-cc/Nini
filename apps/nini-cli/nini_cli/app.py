@@ -9,6 +9,7 @@ import typer
 from nini_cli import __version__
 from nini_cli.commands import attach as attach_cmd
 from nini_cli.commands import doctor as doctor_cmd
+from nini_cli.commands import import_cmd
 from nini_cli.commands import mcp as mcp_cmd
 from nini_cli.commands import pair as pair_cmd
 from nini_cli.commands import run as run_cmd
@@ -20,7 +21,7 @@ from nini_cli.commands import workspace as workspace_cmd
 
 app = typer.Typer(
     help="Nini — control your coding agent from anywhere.",
-    no_args_is_help=True,
+    no_args_is_help=False,
     add_completion=False,
     rich_markup_mode=None,
 )
@@ -32,14 +33,28 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
-@app.callback()
+@app.callback(invoke_without_command=True)
 def main(
+    ctx: typer.Context,
     version: Annotated[
         bool,
         typer.Option("--version", callback=_version_callback, is_eager=True, help="Show version."),
     ] = False,
 ) -> None:
-    """Nini command line interface."""
+    """Nini command line interface.
+
+    With no subcommand (and a real terminal) this opens the full-screen TUI.
+    """
+    if ctx.invoked_subcommand is not None:
+        return
+    import sys
+
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        typer.echo(ctx.get_help())
+        raise typer.Exit(code=2)
+    from nini_cli.tui_main import run_tui
+
+    raise typer.Exit(code=run_tui())
 
 
 app.command("serve", help="Start nini-service (foreground, or --detach).")(serve_cmd.serve)
@@ -67,6 +82,11 @@ app.add_typer(
     mcp_cmd.app,
     name="mcp",
     help="Manage MCP connectors through the running service.",
+)
+app.add_typer(
+    import_cmd.app,
+    name="import",
+    help="Import history and config from other agents (opencode).",
 )
 
 

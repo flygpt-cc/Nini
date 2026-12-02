@@ -1,0 +1,650 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nini — 导入 opencode</title>
+    <!--
+      Served by the Rust side on nini-shell://localhost/import.html
+      (see windows.rs::serve_shell). Everything goes through the
+      nini_desktop_import_* IPC commands, which forward one authenticated REST
+      call to /api/import/opencode. The page never reads opencode.db and never
+      talks to the daemon directly: the mapping lives in nini-service only.
+    -->
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #17181b;
+        --panel: #1f2126;
+        --panel-2: #26282e;
+        --line: #33363d;
+        --text: #e8eaee;
+        --muted: #9aa0aa;
+        --accent: #7aa2f7;
+        --danger: #f7768e;
+        --warn: #e0af68;
+        --ok: #9ece6a;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.5 -apple-system, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+      }
+      header h1 { font-size: 13px; font-weight: 600; margin: 0; }
+      header .spacer { flex: 1; }
+      #status { color: var(--muted); font-size: 12px; text-align: right; max-width: 460px;
+        overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #status.ok { color: var(--ok); }
+      #status.err { color: var(--danger); }
+
+      /* step rail */
+      .steps { display: flex; gap: 6px; padding: 10px 14px 0; }
+      .step {
+        flex: 1; padding: 6px 10px; border: 1px solid var(--line); border-radius: 8px;
+        color: var(--muted); background: var(--panel); font-size: 12px;
+      }
+      .step b { color: var(--text); font-weight: 600; margin-right: 6px; }
+      .step.active { border-color: var(--accent); color: var(--text); }
+      .step.done { border-color: #3f5b3a; color: var(--muted); }
+
+      main { flex: 1; min-height: 0; overflow: auto; padding: 12px 14px 18px; }
+      section { display: none; }
+      section.on { display: block; }
+
+      .card {
+        background: var(--panel); border: 1px solid var(--line); border-radius: 10px;
+        padding: 12px 14px; margin-bottom: 12px;
+      }
+      .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .6px;
+        color: var(--muted); margin: 0 0 10px; font-weight: 600; }
+      .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+      .row .spacer { flex: 1; }
+      label.inline { color: var(--muted); display: inline-flex; align-items: center; gap: 6px; }
+
+      button {
+        font: inherit; color: var(--text); background: var(--panel-2);
+        border: 1px solid var(--line); border-radius: 7px; padding: 6px 12px; cursor: pointer;
+      }
+      button:hover:not(:disabled) { border-color: var(--accent); }
+      button:disabled { opacity: .45; cursor: default; }
+      button.primary { background: #2b3d5c; border-color: #3c5b8f; }
+      button.danger { border-color: #5f3038; }
+
+      input[type="text"], input[type="date"] {
+        font: inherit; color: var(--text); background: var(--bg);
+        border: 1px solid var(--line); border-radius: 7px; padding: 5px 8px;
+      }
+      input[type="text"] { min-width: 240px; }
+
+      .stats { display: flex; gap: 10px; flex-wrap: wrap; }
+      .stat { flex: 1; min-width: 120px; background: var(--panel-2); border: 1px solid var(--line);
+        border-radius: 9px; padding: 10px 12px; }
+      .stat .k { color: var(--muted); font-size: 11px; }
+      .stat .v { font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+      .stat .v small { font-size: 12px; color: var(--muted); font-weight: 400; }
+
+      .note { color: var(--muted); font-size: 12px; }
+      .warn { color: var(--warn); }
+      .bad { color: var(--danger); }
+      .good { color: var(--ok); }
+
+      .session-list { max-height: 300px; overflow: auto; border: 1px solid var(--line);
+        border-radius: 8px; }
+      table { width: 100%; border-collapse: collapse; }
+      thead th { position: sticky; top: 0; background: var(--panel-2); color: var(--muted);
+        font-size: 11px; text-align: left; padding: 6px 8px; font-weight: 600;
+        border-bottom: 1px solid var(--line); }
+      tbody td { padding: 6px 8px; border-bottom: 1px solid #2a2c32; vertical-align: top; }
+      tbody tr:last-child td { border-bottom: none; }
+      tbody tr:hover { background: #22242a; }
+      td.title { max-width: 320px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      td.path { color: var(--muted); font-family: ui-monospace, Menlo, monospace; font-size: 11px;
+        max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      td.num { text-align: right; font-variant-numeric: tabular-nums; color: var(--muted); }
+
+      .bar { height: 8px; background: var(--panel-2); border: 1px solid var(--line);
+        border-radius: 999px; overflow: hidden; margin: 10px 0 6px; }
+      .bar > i { display: block; height: 100%; width: 0%;
+        background: linear-gradient(90deg, #4d7fd0, #7aa2f7); transition: width .4s ease; }
+      .bar.indeterminate > i { width: 35%; animation: slide 1.2s infinite ease-in-out; }
+      @keyframes slide { 0% { margin-left: -35%; } 100% { margin-left: 100%; } }
+
+      .report-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+      .kv { background: var(--panel-2); border: 1px solid var(--line); border-radius: 9px;
+        padding: 8px 10px; }
+      .kv .k { color: var(--muted); font-size: 11px; }
+      .kv .v { font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+      ul.plain { margin: 6px 0 0; padding-left: 18px; }
+      ul.plain li { margin: 2px 0; }
+      code { font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+        background: #2a2c32; padding: 1px 5px; border-radius: 4px; }
+      .banner { border-radius: 9px; padding: 10px 12px; margin-bottom: 12px; display: none; }
+      .banner.on { display: block; }
+      .banner.err { background: #3a2126; border: 1px solid #6a323c; color: #ffd9de; }
+      .banner.warn { background: #3a3320; border: 1px solid #6a5c2c; color: #ffe9b8; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>导入 opencode</h1>
+      <span class="note">从 opencode 搬会话、MCP 连接器与默认模型；重复导入不会产生重复数据。</span>
+      <span class="spacer"></span>
+      <span id="status">就绪</span>
+    </header>
+
+    <div class="steps">
+      <div class="step active" id="step-1"><b>1</b>扫描</div>
+      <div class="step" id="step-2"><b>2</b>勾选会话</div>
+      <div class="step" id="step-3"><b>3</b>导入</div>
+    </div>
+
+    <main>
+      <div class="banner" id="banner"></div>
+
+      <!-- 1. scan -->
+      <section class="on" id="panel-scan">
+        <div class="card">
+          <h2>扫描</h2>
+          <div class="row">
+            <label class="inline">从日期起 <input type="date" id="since" /></label>
+            <label class="inline">
+              <input type="checkbox" id="include-config" checked />
+              同时导入 MCP 连接器与默认模型
+            </label>
+            <span class="spacer"></span>
+            <button class="primary" id="scan-btn">扫描</button>
+          </div>
+          <p class="note" style="margin: 10px 0 0">
+            只统计，不写库。opencode 的 <code>auth.json</code> 不会被复制，模型 key 需要自己配置。
+          </p>
+        </div>
+        <div id="scan-result"></div>
+      </section>
+
+      <!-- 2. pick -->
+      <section id="panel-pick">
+        <div class="card">
+          <h2>勾选要导入的会话</h2>
+          <div class="row">
+            <label class="inline"><input type="checkbox" id="select-all" checked /> 全选</label>
+            <input type="text" id="filter" placeholder="按项目路径过滤，例如 nini / demo-project" />
+            <span class="spacer"></span>
+            <span class="note" id="selected-count">已选 0 / 0</span>
+            <button id="back-btn">上一步</button>
+            <button class="primary" id="to-import">下一步：导入</button>
+          </div>
+          <div class="session-list" style="margin-top: 10px">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width: 34px"></th>
+                  <th>标题</th>
+                  <th>路径</th>
+                  <th style="width: 110px">更新时间</th>
+                  <th style="width: 70px">消息</th>
+                </tr>
+              </thead>
+              <tbody id="sessions"></tbody>
+            </table>
+          </div>
+          <p class="note" id="pick-note" style="margin: 8px 0 0"></p>
+        </div>
+      </section>
+
+      <!-- 3. import + report -->
+      <section id="panel-import">
+        <div class="card">
+          <h2>导入</h2>
+          <div class="row">
+            <span class="note" id="import-summary">准备就绪</span>
+            <span class="spacer"></span>
+            <button id="back-pick">重新勾选</button>
+            <button class="primary" id="import-btn">开始导入</button>
+            <button id="again-btn" style="display: none">再导入一次</button>
+          </div>
+          <div class="bar" id="bar"><i></i></div>
+          <div class="note" id="progress">等待开始</div>
+        </div>
+        <div id="report"></div>
+      </section>
+    </main>
+
+    <script>
+      const $ = (id) => document.getElementById(id);
+      const invoke =
+        (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ||
+        (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke);
+      if (!invoke) {
+        $("status").textContent = "IPC 不可用（页面没有以本地来源加载）";
+        $("status").className = "err";
+      }
+
+      const state = {
+        scan: null,
+        sessions: [],
+        selected: new Set(),
+        since: null,
+        includeConfig: true,
+        poll: null,
+        startedAt: 0,
+      };
+
+      function setStatus(text, kind) {
+        const el = $("status");
+        el.textContent = text;
+        el.className = kind || "";
+      }
+
+      function banner(text, kind) {
+        const el = $("banner");
+        if (!text) {
+          el.className = "banner";
+          el.textContent = "";
+          return;
+        }
+        el.textContent = text;
+        el.className = "banner on " + (kind || "warn");
+      }
+
+      function goto(step) {
+        for (const n of [1, 2, 3]) {
+          const rail = $("step-" + n);
+          rail.className = "step" + (n === step ? " active" : n < step ? " done" : "");
+        }
+        $("panel-scan").className = step === 1 ? "on" : "";
+        $("panel-pick").className = step === 2 ? "on" : "";
+        $("panel-import").className = step === 3 ? "on" : "";
+      }
+
+      async function api(command, args) {
+        if (!invoke) throw new Error("Tauri IPC 不可用（页面没有以本地来源加载）");
+        return invoke(command, args || {});
+      }
+
+      function unsupportedMessage() {
+        return "service 版本不支持导入，请升级（需要 /api/import/opencode）。";
+      }
+
+      function bodyOf(result) {
+        // Every command answers {status, body, unsupported}; 4xx/5xx bodies are
+        // rendered verbatim so a daemon error is readable, not swallowed.
+        if (!result) throw new Error("空响应");
+        if (result.unsupported) throw new Error(unsupportedMessage());
+        if (result.status >= 400) {
+          const body = result.body || {};
+          const detail = body.message || body.detail || JSON.stringify(body);
+          throw new Error("HTTP " + result.status + "：" + detail);
+        }
+        return result.body || {};
+      }
+
+      const nf = new Intl.NumberFormat("zh-CN");
+
+      function fmtTime(value) {
+        if (!value) return "—";
+        const text = typeof value === "number" ? value : String(value);
+        const date = typeof value === "number" ? new Date(value) : new Date(text);
+        if (Number.isNaN(date.getTime())) return text.slice(0, 16);
+        const pad = (n) => String(n).padStart(2, "0");
+        return (
+          date.getFullYear() +
+          "-" + pad(date.getMonth() + 1) +
+          "-" + pad(date.getDate()) +
+          " " + pad(date.getHours()) + ":" + pad(date.getMinutes())
+        );
+      }
+
+      function shortPath(value) {
+        if (!value) return "—";
+        const parts = String(value).split("/");
+        return parts.length > 5 ? parts.slice(0, 1).concat("…", parts.slice(-3)).join("/") : value;
+      }
+
+      const SESSION_ID_KEYS = ["id", "session_id", "source_id"];
+
+      function normalizeSessions(payload) {
+        const list = Array.isArray(payload.sessions) ? payload.sessions : [];
+        return list
+          .filter((item) => item && typeof item === "object")
+          .map((item) => {
+            const id = SESSION_ID_KEYS.map((key) => item[key]).find(
+              (value) => typeof value === "string" && value
+            );
+            const messages = item.message_count ?? item.messages;
+            return {
+              id: id || "",
+              title: item.title || "(无标题)",
+              directory: item.directory || item.cwd || "",
+              updated: item.updated_at || item.created_at || item.time_updated || null,
+              messages: typeof messages === "number" ? messages : null,
+              imported: item.imported === true,
+            };
+          })
+          .filter((item) => item.id);
+      }
+
+      // ---------------------------------------------------------------- scan
+
+      async function scan() {
+        banner(null);
+        $("scan-btn").disabled = true;
+        setStatus("扫描中…");
+        const since = $("since").value || null;
+        state.since = since;
+        state.includeConfig = $("include-config").checked;
+        try {
+          const result = await api("nini_desktop_import_scan", {
+            since,
+            include_config: state.includeConfig,
+          });
+          const payload = bodyOf(result);
+          state.scan = payload;
+          state.sessions = normalizeSessions(payload);
+          state.selected = new Set(state.sessions.map((row) => row.id));
+          renderScan(payload);
+          setStatus("扫描完成", "ok");
+          goto(1);
+        } catch (error) {
+          banner(String(error.message || error), "err");
+          setStatus("扫描失败", "err");
+        } finally {
+          $("scan-btn").disabled = false;
+        }
+      }
+
+      function renderScan(payload) {
+        const sessions = payload.sessions_imported ?? 0;
+        const messages = payload.messages_imported ?? 0;
+        const config = payload.config || {};
+        const imported = Array.isArray(config.mcp_imported) ? config.mcp_imported : [];
+        const skipped = Array.isArray(config.mcp_skipped) ? config.mcp_skipped : [];
+        const warnings = Array.isArray(config.warnings) ? config.warnings : [];
+        const scanned = payload.sessions_scanned ?? state.sessions.length;
+        const model = config.model;
+
+        const parts = [];
+        parts.push('<div class="card"><h2>扫描结果（dry run）</h2><div class="stats">');
+        parts.push(
+          `<div class="stat"><div class="k">待导入会话</div><div class="v">${nf.format(
+            sessions
+          )} <small>个</small></div></div>`
+        );
+        parts.push(
+          `<div class="stat"><div class="k">消息</div><div class="v">${nf.format(messages)}</div></div>`
+        );
+        parts.push(
+          `<div class="stat"><div class="k">扫描到</div><div class="v">${nf.format(
+            scanned
+          )} <small>会话</small></div></div>`
+        );
+        parts.push(
+          `<div class="stat"><div class="k">连接器</div><div class="v">${nf.format(
+            imported.length
+          )} <small>可导入 / ${skipped.length} 跳过</small></div></div>`
+        );
+        parts.push("</div>");
+
+        if (imported.length) {
+          parts.push(`<p class="note good">将导入 MCP：${imported.map(esc).join("、")}</p>`);
+        }
+        if (skipped.length) {
+          parts.push(
+            `<p class="note warn">跳过 MCP：${skipped
+              .map(esc)
+              .join("、")} — Nini V1 只支持 stdio 连接器，需手动配置。</p>`
+          );
+        }
+        if (model) {
+          parts.push(
+            `<p class="note">默认模型建议 <code>${esc(model)}</code>；模型 key 不会从 <code>auth.json</code> 迁移，请在 <code>~/.nini/config.toml</code> 或环境变量里自行配置。</p>`
+          );
+        }
+        for (const warning of warnings) {
+          parts.push(`<p class="note warn">! ${esc(String(warning))}</p>`);
+        }
+        if (!state.sessions.length) {
+          parts.push(
+            '<p class="note warn">service 没有返回会话列表：将导入全部会话（无法按会话勾选）。</p>'
+          );
+        }
+        parts.push(
+          '<div class="row" style="margin-top: 12px">' +
+            '<span class="spacer"></span>' +
+            '<button id="next-pick" class="primary">下一步：勾选会话</button>' +
+            "</div>"
+        );
+        parts.push("</div>");
+        $("scan-result").innerHTML = parts.join("");
+        $("next-pick").addEventListener("click", () => {
+          renderSessions();
+          goto(2);
+        });
+      }
+
+      function esc(value) {
+        return String(value).replace(/[&<>"']/g, (ch) =>
+          ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]
+        );
+      }
+
+      // ---------------------------------------------------------------- pick
+
+      function renderSessions() {
+        const filter = $("filter").value.trim().toLowerCase();
+        const rows = state.sessions.filter(
+          (row) => !filter || row.directory.toLowerCase().includes(filter)
+        );
+        $("sessions").innerHTML = rows
+          .map((row) => {
+            const checked = state.selected.has(row.id) ? "checked" : "";
+            return (
+              `<tr data-id="${esc(row.id)}">` +
+              `<td><input type="checkbox" class="pick" data-id="${esc(row.id)}" ${checked} /></td>` +
+              `<td class="title" title="${esc(row.title)}">${esc(row.title)}` +
+              (row.imported ? ' <span class="note">（已导入过）</span>' : "") +
+              "</td>" +
+              `<td class="path" title="${esc(row.directory)}">${esc(shortPath(row.directory))}</td>` +
+              `<td class="note">${esc(fmtTime(row.updated))}</td>` +
+              `<td class="num">${row.messages == null ? "—" : nf.format(row.messages)}</td>` +
+              "</tr>"
+            );
+          })
+          .join("");
+        for (const box of document.querySelectorAll(".pick")) {
+          box.addEventListener("change", () => {
+            const id = box.getAttribute("data-id");
+            if (box.checked) state.selected.add(id);
+            else state.selected.delete(id);
+            updateSelected();
+          });
+        }
+        $("pick-note").textContent = state.sessions.length
+          ? `共 ${state.sessions.length} 个会话，当前筛选显示 ${rows.length} 个。`
+          : "没有可勾选的会话列表（service 未返回 sessions）。";
+        updateSelected();
+      }
+
+      function updateSelected() {
+        $("selected-count").textContent = `已选 ${state.selected.size} / ${state.sessions.length}`;
+        const all = state.sessions.length > 0 && state.selected.size === state.sessions.length;
+        $("select-all").checked = all;
+        $("to-import").disabled = state.sessions.length > 0 && state.selected.size === 0;
+      }
+
+      // -------------------------------------------------------------- import
+
+      function selectedIds() {
+        // No session list from the service → no filter at all (import everything).
+        if (!state.sessions.length) return null;
+        return Array.from(state.selected);
+      }
+
+      async function startImport() {
+        banner(null);
+        const ids = selectedIds();
+        $("import-btn").disabled = true;
+        $("again-btn").style.display = "none";
+        $("report").innerHTML = "";
+        $("bar").className = "bar indeterminate";
+        state.startedAt = Date.now();
+        $("progress").textContent = "已提交，等待 service 处理…";
+        setStatus("导入中…");
+        state.poll = window.setInterval(pollStatus, 1000);
+        try {
+          const result = await api("nini_desktop_import_start", {
+            since: state.since,
+            include_config: state.includeConfig,
+            session_ids: ids,
+          });
+          const payload = bodyOf(result);
+          renderReport(payload);
+          setStatus("导入完成", "ok");
+        } catch (error) {
+          banner(String(error.message || error), "err");
+          setStatus("导入失败", "err");
+        } finally {
+          window.clearInterval(state.poll);
+          state.poll = null;
+          $("bar").className = "bar";
+          $("bar").firstElementChild.style.width = "100%";
+          $("import-btn").disabled = false;
+          $("again-btn").style.display = "inline-block";
+        }
+      }
+
+      async function pollStatus() {
+        try {
+          const result = await api("nini_desktop_import_status");
+          if (!result || result.status >= 400) return;
+          const payload = result.body || {};
+          const counts = payload.counts || {};
+          const progress = payload.progress || {};
+          // Prefer an explicit "this run" number when the service sends one;
+          // otherwise fall back to the cumulative DB counts of the frozen shape.
+          const sessions =
+            payload.processed_sessions ?? progress.sessions ?? counts.sessions ?? 0;
+          const messages =
+            payload.processed_messages ?? progress.messages ?? counts.messages ?? 0;
+          const seconds = Math.max(Math.round((Date.now() - state.startedAt) / 1000), 1);
+          const total = state.scan ? state.scan.sessions_scanned ?? 0 : 0;
+          if (total > 0) {
+            $("bar").className = "bar";
+            $("bar").firstElementChild.style.width =
+              Math.min(99, Math.round((sessions / total) * 100)) + "%";
+          }
+          $("progress").textContent =
+            `已处理 ${nf.format(sessions)} 个会话 · ${nf.format(messages)} 条消息` +
+            `（${seconds}s）`;
+        } catch (error) {
+          /* the progress probe is best effort; the import itself keeps going */
+        }
+      }
+
+      function renderReport(payload) {
+        const config = payload.config || {};
+        const skipped = Array.isArray(payload.skipped) ? payload.skipped : [];
+        const imported = Array.isArray(config.mcp_imported) ? config.mcp_imported : [];
+        const mcpSkipped = Array.isArray(config.mcp_skipped) ? config.mcp_skipped : [];
+        const warnings = Array.isArray(config.warnings) ? config.warnings : [];
+        const newSessions = payload.sessions_imported ?? 0;
+        const updated = payload.sessions_updated ?? 0;
+        const messages = payload.messages_imported ?? 0;
+        const elapsed = payload.elapsed_ms ?? 0;
+        const seconds = (elapsed / 1000).toFixed(1);
+
+        const parts = [];
+        parts.push('<div class="card"><h2>导入报告</h2><div class="report-grid">');
+        for (const [label, value] of [
+          ["新增会话", nf.format(newSessions)],
+          ["更新会话", nf.format(updated)],
+          ["新增消息", nf.format(messages)],
+          ["新增 part", nf.format(payload.parts_imported ?? 0)],
+          ["跳过会话", nf.format(skipped.length)],
+          ["耗时", seconds + "s"],
+        ]) {
+          parts.push(`<div class="kv"><div class="k">${label}</div><div class="v">${value}</div></div>`);
+        }
+        parts.push("</div>");
+
+        if (newSessions === 0 && skipped.length === 0) {
+          parts.push(
+            '<p class="note good">没有新增数据：上次导入的内容已经在库里（幂等）。</p>'
+          );
+        }
+        if (imported.length) {
+          parts.push(`<p class="note good">已导入 MCP：${imported.map(esc).join("、")}</p>`);
+        }
+        if (mcpSkipped.length) {
+          parts.push(
+            `<p class="note warn">跳过 MCP（只支持 stdio，请手动配置）：${mcpSkipped
+              .map(esc)
+              .join("、")}</p>`
+          );
+        }
+        if (skipped.length) {
+          parts.push('<p class="note warn">跳过的会话：</p><ul class="plain">');
+          for (const item of skipped.slice(0, 20)) {
+            const id = item.session_id || item.id || "";
+            parts.push(`<li><code>${esc(String(id))}</code> — ${esc(String(item.reason || ""))}</li>`);
+          }
+          parts.push("</ul>");
+        }
+        for (const warning of warnings) {
+          parts.push(`<p class="note warn">! ${esc(String(warning))}</p>`);
+        }
+        parts.push("</div>");
+        $("report").innerHTML = parts.join("");
+        $("import-summary").textContent =
+          newSessions === 0 && updated > 0
+            ? "本次没有新增（幂等）：只更新了已有会话"
+            : `已处理 ${nf.format(newSessions)} 个新会话`;
+      }
+
+      // ------------------------------------------------------------- wiring
+
+      $("scan-btn").addEventListener("click", scan);
+      $("filter").addEventListener("input", renderSessions);
+      $("select-all").addEventListener("change", (event) => {
+        const visible = document.querySelectorAll(".pick");
+        if (event.target.checked) {
+          for (const row of state.sessions) state.selected.add(row.id);
+        } else {
+          state.selected.clear();
+        }
+        for (const box of visible) box.checked = event.target.checked;
+        updateSelected();
+      });
+      $("back-btn").addEventListener("click", () => goto(1));
+      $("to-import").addEventListener("click", () => {
+        const count = state.sessions.length ? state.selected.size : "全部";
+        $("import-summary").textContent = `将导入 ${count} 个会话`;
+        goto(3);
+      });
+      $("back-pick").addEventListener("click", () => goto(2));
+      $("import-btn").addEventListener("click", startImport);
+      $("again-btn").addEventListener("click", startImport);
+
+      // Tray re-open: the service may be on another workspace now.
+      if (window.__TAURI__ && window.__TAURI__.event) {
+        window.__TAURI__.event.listen("nini://import-refresh", () => {
+          if (state.scan) scan();
+        });
+      }
+
+      setStatus(invoke ? "就绪" : "IPC 不可用", invoke ? "" : "err");
+    </script>
+  </body>
+</html>

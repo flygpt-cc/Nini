@@ -1,0 +1,160 @@
+/* Nini TUI — brand palette: ink #0B0B10, brand #5B5BF5, ok #3DDC97, muted #8C8FA3 */
+
+Screen {
+    background: #0B0B10;
+    color: #D7D9E4;
+}
+
+StatusBar {
+    height: 1;
+    background: #12121A;
+    color: #8C8FA3;
+    padding: 0 1;
+}
+
+#work {
+    height: 1fr;
+}
+
+SessionPanel {
+    width: 30;
+    border-right: solid #262636;
+    padding: 0 1;
+    background: #0B0B10;
+}
+
+.panel-title {
+    height: 1;
+    color: #5B5BF5;
+    text-style: bold;
+}
+
+#session-list {
+    height: 1fr;
+    background: #0B0B10;
+    border: none;
+    padding: 0;
+}
+
+#session-list > .option-list--option {
+    padding: 0 1;
+}
+
+#session-list > .option-list--option-highlighted {
+    background: #1D1D33;
+}
+
+#session-footer {
+    height: 1;
+    color: #8C8FA3;
+}
+
+#chat {
+    width: 1fr;
+    background: #0B0B10;
+}
+
+TranscriptView {
+    height: 1fr;
+    background: #0B0B10;
+    padding: 0 1;
+    border: none;
+}
+
+TranscriptView:focus {
+    border: none;
+}
+
+ApprovalBar {
+    height: auto;
+    min-height: 2;
+    background: #1F1A0F;
+    color: #E8C46A;
+    border: solid #E8C46A;
+    padding: 0 1;
+    display: none;
+}
+
+PromptArea {
+    height: 3;
+    max-height: 8;
+    border: solid #5B5BF5;
+    background: #12121A;
+    padding: 0 1;
+    margin: 0 1;
+}
+
+#hint {
+    height: 1;
+    color: #8C8FA3;
+    padding: 0 2;
+}
+
+/* --- modal screens --------------------------------------------------- */
+
+CommandPaletteScreen,
+SessionsScreen,
+HelpScreen,
+FilesScreen {
+    align: center middle;
+    background: #000000 55%;
+}
+
+#palette {
+    width: 68;
+    height: auto;
+    max-height: 20;
+    background: #12121A;
+    border: tall #5B5BF5;
+    padding: 1 2;
+}
+
+#palette-query {
+    height: 1;
+    margin-bottom: 1;
+    border: none;
+    background: #12121A;
+}
+
+#palette-options {
+    height: auto;
+    max-height: 12;
+    background: #12121A;
+    border: none;
+    padding: 0;
+}
+
+#sessions-box {
+    width: 72;
+    height: auto;
+    max-height: 24;
+    background: #12121A;
+    border: tall #5B5BF5;
+    padding: 1 2;
+}
+
+#sessions-list {
+    height: auto;
+    max-height: 18;
+    background: #12121A;
+    border: none;
+    padding: 0;
+}
+
+#help-box {
+    width: 64;
+    height: auto;
+    max-height: 24;
+    background: #12121A;
+    border: tall #5B5BF5;
+    padding: 1 2;
+}
+
+#files-box {
+    width: 76;
+    height: auto;
+    max-height: 26;
+    background: #12121A;
+    border: tall #5B5BF5;
+    padding: 1 2;
+}

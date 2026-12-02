@@ -18,8 +18,10 @@ use crate::state::AppState;
 pub const SHELL_SCHEME: &str = "nini-shell";
 pub const IDENTITY_LABEL: &str = "identity";
 pub const CONNECTORS_LABEL: &str = "connectors";
+pub const IMPORT_LABEL: &str = "import";
 const IDENTITY_HTML: &[u8] = include_bytes!("identity_ui.html");
 const CONNECTORS_HTML: &[u8] = include_bytes!("connectors_ui.html");
+const IMPORT_HTML: &[u8] = include_bytes!("import_ui.html");
 
 /// Injected before any page script runs. Seeds the console's connection record
 /// with the local token so a first launch lands in the console instead of the
@@ -160,7 +162,7 @@ pub fn inject_connection(app: &AppHandle, window: &WebviewWindow) -> Result<(), 
 /// The identity editor is skipped — reloading it would drop unsaved edits.
 pub fn reconnect_all(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
-        if label == IDENTITY_LABEL || label == CONNECTORS_LABEL {
+        if label == IDENTITY_LABEL || label == CONNECTORS_LABEL || label == IMPORT_LABEL {
             continue;
         }
         if let Err(error) = inject_connection(app, &window) {
@@ -175,6 +177,7 @@ pub fn serve_shell(path: &str) -> tauri::http::Response<Vec<u8>> {
     let body: Vec<u8> = match path {
         "" | "/" | "/identity.html" | "/index.html" => IDENTITY_HTML.to_vec(),
         "/connectors.html" | "/connectors" => CONNECTORS_HTML.to_vec(),
+        "/import.html" | "/import" => IMPORT_HTML.to_vec(),
         other => format!("not found: {other}\n").into_bytes(),
     };
     let status = if body.starts_with(b"not found") {
@@ -260,6 +263,40 @@ pub fn open_connectors_window(app: &AppHandle) {
         .build();
     if let Err(error) = result {
         crate::tray::notify_error(app, "无法打开连接器窗口", &error.to_string());
+    }
+}
+
+/// Open (or focus) the opencode import window.
+///
+/// Third `nini-shell://` page: scan → pick sessions → import → report, all
+/// through `nini_desktop_import_*`, which forwards to `/api/import/opencode`.
+/// The desktop never reads `opencode.db` itself, so the CLI and this window
+/// always agree on what was imported.
+pub fn open_import_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(IMPORT_LABEL) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        // The service may have restarted on another workspace while hidden.
+        let _ = window.emit("nini://import-refresh", Value::Null);
+        return;
+    }
+    let url = format!("{SHELL_SCHEME}://localhost/import.html");
+    let parsed = match url::Url::parse(&url) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::tray::notify_error(app, "无法打开导入窗口", &error.to_string());
+            return;
+        }
+    };
+    let result = WebviewWindowBuilder::new(app, IMPORT_LABEL, WebviewUrl::CustomProtocol(parsed))
+        .title("Nini — 导入 opencode")
+        .inner_size(900.0, 760.0)
+        .min_inner_size(680.0, 560.0)
+        .center()
+        .theme(Some(tauri::Theme::Dark))
+        .build();
+    if let Err(error) = result {
+        crate::tray::notify_error(app, "无法打开导入窗口", &error.to_string());
     }
 }
 

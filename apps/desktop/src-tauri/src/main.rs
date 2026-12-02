@@ -9,6 +9,7 @@
 mod commands;
 mod connectors;
 mod http_util;
+mod import_window;
 mod notify;
 mod service;
 mod settings;
@@ -79,6 +80,9 @@ fn main() {
             connectors::nini_desktop_mcp_tools,
             connectors::nini_desktop_mcp_logs,
             connectors::nini_desktop_mcp_set_auto_approve,
+            import_window::nini_desktop_import_scan,
+            import_window::nini_desktop_import_start,
+            import_window::nini_desktop_import_status,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -202,6 +206,33 @@ fn main() {
                 });
             }
 
+            // opencode import: `NINI_DESKTOP_OPEN_IMPORT=1` opens the window at
+            // launch (tray clicks are not scriptable), `NINI_DESKTOP_SNAPSHOT_IMPORT`
+            // captures it after the scan, and `NINI_DESKTOP_QA_IMPORT=1` clicks
+            // through scan → select → import → import again (idempotency).
+            if std::env::var("NINI_DESKTOP_OPEN_IMPORT")
+                .map(|value| value == "1")
+                .unwrap_or(false)
+            {
+                let import_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    windows::open_import_window(&import_handle);
+                });
+            }
+            if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_IMPORT") {
+                spawn_snapshot(handle.clone(), windows::IMPORT_LABEL, path, 6);
+            }
+            if std::env::var("NINI_DESKTOP_QA_IMPORT")
+                .map(|value| value == "1")
+                .unwrap_or(false)
+            {
+                let qa_import = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    qa_import_scenario(qa_import).await;
+                });
+            }
+
             // Event stream → notifications (reconnects every 5 s).
             tauri::async_runtime::spawn(notify::run(handle.clone()));
 
@@ -294,6 +325,68 @@ fn main() {
             windows::show_main(handle);
         }
     });
+}
+
+/// Scripted click-through of the opencode import window: scan → 下一步 → 开始导入
+/// → 再导入一次, driven through the page's own buttons (not a private code path).
+///
+/// The window cannot report back to Rust, so the observable evidence is the
+/// daemon's request log (one scan + two imports, the second with `0` new rows)
+/// plus the two snapshots (after the scan / after the second import).
+async fn qa_import_scenario(app: AppHandle) {
+    let wait_secs = std::env::var("NINI_DESKTOP_QA_IMPORT_WAIT")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(20);
+    for _ in 0..60 {
+        if app.get_webview_window(windows::IMPORT_LABEL).is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let Some(window) = app.get_webview_window(windows::IMPORT_LABEL) else {
+        eprintln!("[nini-desktop][qa] import window missing");
+        return;
+    };
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    let steps: [(&str, &str, u64); 5] = [
+        ("scan", "document.getElementById('scan-btn')?.click()", 4),
+        ("next-pick", "document.getElementById('next-pick')?.click()", 2),
+        ("to-import", "document.getElementById('to-import')?.click()", 2),
+        ("import", "document.getElementById('import-btn')?.click()", wait_secs),
+        ("again", "document.getElementById('again-btn')?.click()", wait_secs),
+    ];
+    // Per-step evidence: with `NINI_DESKTOP_SNAPSHOT_IMPORT_DIR=<dir>` every
+    // step writes `<dir>/<step>.png`, so each screen is captured where it belongs
+    // instead of relying on a fixed delay landing on the right panel.
+    let shot_dir = std::env::var("NINI_DESKTOP_SNAPSHOT_IMPORT_DIR").ok();
+    for (label, script, wait) in steps {
+        match window.eval(script) {
+            Ok(()) => eprintln!("[nini-desktop][qa] import step `{label}` fired"),
+            Err(error) => {
+                eprintln!("[nini-desktop][qa] import step `{label}` eval failed: {error}");
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+        if let Some(dir) = &shot_dir {
+            let path = std::path::Path::new(dir).join(format!("{label}.png"));
+            match snapshot::capture(&window, &path) {
+                Ok(()) => eprintln!("[nini-desktop][qa] import step `{label}` snapshot → {}", path.display()),
+                Err(error) => eprintln!("[nini-desktop][qa] import snapshot failed: {error}"),
+            }
+        }
+    }
+
+    if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_IMPORT_DONE") {
+        if let Err(error) = snapshot::capture(&window, std::path::Path::new(&path)) {
+            eprintln!("[nini-desktop][qa] import snapshot failed: {error}");
+        } else {
+            eprintln!("[nini-desktop][qa] import snapshot → {path}");
+        }
+    }
+    eprintln!("[nini-desktop][qa] import scenario done");
 }
 
 /// Wait for `label` to exist, let the page paint, then snapshot it twice (a
