@@ -50,3 +50,7 @@ data/
 .bootstrap_tasks.py
 .bootstrap_deps.py
 .nini-task-ids.json
+
+# Expo prebuild artifacts (generated)
+apps/mobile/ios/
+apps/mobile/android/
