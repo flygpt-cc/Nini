@@ -1,0 +1,104 @@
+#!/usr/bin/env bash
+# Build the Nini iOS app and install it on a connected iPhone.
+#
+#   ./scripts/ios-device.sh                 # auto-detect the first connected iPhone
+#   ./scripts/ios-device.sh --device <udid|name>
+#   ./scripts/ios-device.sh --prebuild      # regenerate ios/ (after changing native deps)
+#   ./scripts/ios-device.sh --release
+#
+# Signing: uses the team Xcode already has (or DEVELOPMENT_TEAM / --team).
+# Free personal teams produce 7-day builds: re-run this script when it expires.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+APP_DIR="$ROOT/apps/mobile"
+DEVICE=""
+TEAM="${DEVELOPMENT_TEAM:-}"
+CONFIG="Debug"
+PREBUILD=0
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --device) DEVICE="${2:-}"; shift 2 ;;
+    --team) TEAM="${2:-}"; shift 2 ;;
+    --release) CONFIG="Release"; shift ;;
+    --prebuild) PREBUILD=1; shift ;;
+    -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+command -v xcodebuild >/dev/null || { echo "xcodebuild not found (install Xcode)" >&2; exit 1; }
+
+# --- team -------------------------------------------------------------------
+if [ -z "$TEAM" ]; then
+  TEAM=$(defaults read com.apple.dt.Xcode IDEProvisioningTeamByIdentifier 2>/dev/null \
+    | grep -m1 "teamID" | sed 's/.*= *//; s/[";]//g') || true
+fi
+[ -n "$TEAM" ] || { echo "no signing team: sign in to Xcode → Settings → Accounts, or pass --team" >&2; exit 1; }
+
+# --- device -----------------------------------------------------------------
+if [ -z "$DEVICE" ]; then
+  DEVICE=$(xcrun devicectl list devices --json-output /tmp/nini-devices.json >/dev/null 2>&1 && python3 - <<'PY'
+import json
+try:
+    data = json.load(open('/tmp/nini-devices.json'))
+except Exception:
+    raise SystemExit(0)
+devices = []
+for d in data.get('result', {}).get('devices', []):
+    conn = d.get('connectionProperties') or {}
+    # Physical devices are paired over the local network; simulators are 'sameMachine'.
+    if conn.get('transportType') != 'localNetwork':
+        continue
+    devices.append((conn.get('tunnelState') == 'connected',
+                    d.get('hardwareProperties', {}).get('udid') or d.get('identifier', '')))
+devices.sort(reverse=True)
+if devices:
+    print(devices[0][1])
+PY
+)
+fi
+[ -n "$DEVICE" ] || { echo "no connected iPhone found (plug it in, unlock, trust this Mac)" >&2; exit 1; }
+
+# --- bundle id --------------------------------------------------------------
+BUNDLE_ID=$(python3 -c "import json;print(json.load(open('$APP_DIR/app.json'))['expo'].get('ios',{}).get('bundleIdentifier',''))")
+[ -n "$BUNDLE_ID" ] || { echo "ios.bundleIdentifier missing in app.json" >&2; exit 1; }
+
+cd "$APP_DIR"
+
+if [ "$PREBUILD" = "1" ] || [ ! -d ios ]; then
+  echo "→ expo prebuild"
+  pnpm exec expo prebuild -p ios --clean
+fi
+
+echo "→ pod install"
+(cd ios && pod install >/dev/null)
+
+echo "→ xcodebuild ($CONFIG, team $TEAM, device $DEVICE)"
+xcodebuild \
+  -workspace ios/Nini.xcworkspace \
+  -scheme Nini \
+  -configuration "$CONFIG" \
+  -destination "id=$DEVICE" \
+  -allowProvisioningUpdates \
+  DEVELOPMENT_TEAM="$TEAM" \
+  -derivedDataPath ios/build \
+  build > /tmp/nini-ios-build.log 2>&1 || {
+    echo "build failed — tail of /tmp/nini-ios-build.log:" >&2
+    grep -E "error:|BUILD FAILED" /tmp/nini-ios-build.log | tail -15 >&2
+    exit 1
+  }
+
+APP_PATH=$(find ios/build/Build/Products -maxdepth 3 -name "Nini.app" | head -1)
+[ -n "$APP_PATH" ] || { echo "Nini.app not found after build" >&2; exit 1; }
+
+echo "→ install $APP_PATH"
+xcrun devicectl device install app --device "$DEVICE" "$APP_PATH" >/dev/null
+
+echo "→ launch $BUNDLE_ID"
+xcrun devicectl device process launch --device "$DEVICE" "$BUNDLE_ID" >/dev/null 2>&1 || true
+
+echo
+echo "installed $BUNDLE_ID on $DEVICE"
+echo "note: free personal teams expire after 7 days — re-run this script to renew."
