@@ -22,7 +22,7 @@
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | ✅ `nini workspace ls/new/use/rm/current`；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
-| MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | `TODO(N24)` 连接器市场 | `TODO(N24)` | `TODO(N24)` |
+| MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | ✅ 托盘「连接器…」= 连接器市场：列表 / 启停重启 / 工具与日志 / 模板 + JSON 校验 / 只读工具自动放行；`src-tauri/src/connectors.rs` + `connectors_ui.html`，同一份 `mcp.json` | `TODO(N24)` | `TODO(N24)` |
 | computer-use | `TODO(N24)` 仓库内无实现 | `TODO(N24)` | `TODO(N24)` | `TODO(N24)` |
 | 通知 | ⚠️ 无系统通知；脚本侧用退出码与 `--json` 判定结果 | ✅ `src-tauri/src/notify.rs`：`permission.requested` / `message.completed` 系统横幅 | ⚠️ 仅页面内 `Toasts`；`TODO(N24)` 浏览器通知 | `TODO(N24)` 无推送 |
 | 自动化 | ✅ `run --json` / `--no-input` / `--yes`、退出码、管道、`nini doctor` | `TODO(N24)` ADR-0003 要求「复制等价 CLI 命令」，当前未实现 | `TODO(N24)` | `TODO(N24)` |
@@ -130,8 +130,10 @@
   并 exit 2；`/servers/{name}` 返回 `code=mcp_server_not_found` → exit 1；连不上 service →
   exit 1 并提示 `nini serve --detach`。配置文件不是合法 JSON 时 `add/rm` 会拒绝改写并报错，
   避免用 CLI 覆盖掉手写注释/语法错误。
-- 桌面连接器入口（`apps/desktop/src-tauri/src/connectors.rs`）走同一组 `/api/mcp` 路由与同一个
-  `mcp.json`；本文件只把 CLI 侧已实测的命令标为 ✅，桌面侧由桌面任务自行登记。
+- 桌面连接器入口（`apps/desktop/src-tauri/src/connectors.rs` + `connectors_ui.html`）走同一组 `/api/mcp`
+  路由与同一个 `mcp.json`：托盘「连接器…」打开独立窗口，列表带状态点/工具数/错误摘要/启停重启/日志，
+  配置页支持常用模板与 `PUT` 校验（422 的 `message`/`warnings` 原样展示），只读工具勾选写回
+  `autoApprove`。两端共用同一份文件，互不另存状态；本文件 CLI 侧命令已实测，桌面侧由桌面任务登记。
 
 ### computer-use
 

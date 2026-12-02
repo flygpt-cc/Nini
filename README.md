@@ -155,7 +155,7 @@ CLI（`uv run nini …`）：
 
 ```
 apps/
-  nini-service/   FastAPI daemon（唯一状态源；/ws、RPC、PTY、files、relay 客户端）
+  nini-service/   FastAPI daemon（唯一状态源；/ws、RPC、PTY、files、relay 客户端、/api/mcp 连接器）
   nini-cli/       Typer CLI（serve/status/ls/new/run/attach/token/pair/doctor）
   nini-relay/     公网 relay（配对码哈希、通道多路复用、心跳、限流；只见密文）
   web/            React + Vite 控制台（直连 / 中继 / mock 三种传输）
@@ -190,13 +190,14 @@ Rust 侧不实现协议，只做外壳：窗口、托盘、通知、快捷键、
 | --- | --- | --- |
 | 窗口 | 1280×860、最小 960×600、深色标题栏；dev 载 `http://localhost:5173`，打包载 `apps/web/dist` | `src-tauri/src/windows.rs`、`tauri.conf.json` |
 | 本地服务 | 启动探测 `NINI_HOME/token` + `127.0.0.1:4096`；已在跑且 token 匹配就复用，否则 `nini serve --detach`（缺失时 `uv run nini serve --detach`） | `src-tauri/src/service.rs` |
-| 托盘 | 打开窗口 / ●运行中 / ○未运行 / 启动 / 停止 / 重启 / 打开日志 / 新建窗口 / 重置并连接本地服务 / 快捷键 / 开机自启 / 退出；每 5 s 探活刷新 | `src-tauri/src/tray.rs` |
+| 托盘 | 打开窗口 / ●运行中 / ○未运行 / 启动 / 停止 / 重启 / 打开日志 / 连接器… / 新建窗口 / 重置并连接本地服务 / 快捷键 / 开机自启 / 退出；每 5 s 探活刷新 | `src-tauri/src/tray.rs` |
 | 通知 | tokio-tungstenite 直连 `/ws?token=…`；`permission.requested` → 「Nini 需要你审批：<tool>」，`message.completed` 且窗口不在前台 → 「回合完成」；断线 5 s 重连 | `src-tauri/src/notify.rs` |
 | 全局快捷键 | `CmdOrCtrl+Shift+N` 唤出/聚焦窗口，托盘可关 | `src-tauri/src/tray.rs` |
 | 开机自启 | `autostart` LaunchAgent，托盘勾选，状态写回 `NINI_HOME/desktop-settings.json` | `src-tauri/src/tray.rs`、`src-tauri/src/settings.rs` |
 | 深链 | 注册 `nini://`；`nini://pair?code=…&relay=…` 聚焦窗口并派发 Tauri 事件 `nini://pair`（web 侧监听即可，当前不改 web） | `src-tauri/src/windows.rs`、`Info.plist` |
 | 多窗口 | 托盘「新建窗口」各开一个 webview，共享同一 service（label `win-N`） | `src-tauri/src/tray.rs` |
 | 拖拽 | 窗口收到文件后派发事件 `nini://files`（payload `{ paths: [...] }`） | `src-tauri/src/windows.rs` |
+| 连接器 | 托盘「连接器…」独立窗口：MCP 列表（状态点 / 工具数 / 错误）、启停重启、日志、JSON 模板 + `PUT` 校验、只读工具自动放行；全部走 `/api/mcp/**`，不另存状态 | `src-tauri/src/connectors.rs`、`src-tauri/src/connectors_ui.html`、`nini-service/nini_service/mcp_api.py` |
 | 单实例 | 第二次启动只聚焦已有窗口，并把 `nini://` 参数转交 | `src-tauri/src/main.rs` |
 
 启动 / 打包：

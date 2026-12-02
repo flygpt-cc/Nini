@@ -23,8 +23,9 @@ Environment knobs: `NINI_HOME` (the **workspace root**, not a workspace), `NINI_
 `NINI_WORKSPACE`, `NINI_BIN` (explicit `nini` binary), `NINI_REPO` (for the `uv run`
 fallback), `NINI_DESKTOP_SNAPSHOT` (write a PNG of the main webview at launch),
 `NINI_DESKTOP_OPEN_IDENTITY=1` / `NINI_DESKTOP_SNAPSHOT_IDENTITY=<png>` (open /
-capture the workspace+identity editor) and the scripted QA hooks listed under
-[Workspaces](#workspaces).
+capture the workspace+identity editor), `NINI_DESKTOP_OPEN_CONNECTORS=1` /
+`NINI_DESKTOP_SNAPSHOT_CONNECTORS=<png>` (open / capture the connector market) and
+the scripted QA hooks listed under [Workspaces](#workspaces) / [Connectors](#connectors).
 
 ## Workspaces
 
@@ -119,6 +120,48 @@ NINI_DESKTOP_QA=1 NINI_DESKTOP_DUMP_MENU=1 NINI_DESKTOP_EXIT_AFTER_SECS=40 \
 #         switch ok, save through editor ok, switch back ok
 ```
 
+## Connectors (MCP)
+
+Tray → **连接器…** opens `connectors_ui.html` (label `connectors`, also served
+from `nini-shell://localhost/connectors.html` by `windows.rs::serve_shell`).
+
+- The window is a pure REST client of the daemon: every action goes through
+  `src-tauri/src/connectors.rs`, which forwards one authenticated call to
+  `/api/mcp/**` (`http_util.rs` is a dependency-free loopback HTTP client).
+  There is no second copy of connector state on the desktop side.
+- Frame per server: name, state dot (`running` / `starting` / `error` /
+  `stopped` / `disabled`), tool count, error text, start/stop/restart, and a
+  collapsible log view (`GET .../logs?limit=50`).
+- Add/edit: a JSON editor with templates (Mem0 / filesystem / fetch / github).
+  “校验并保存” calls `PUT /api/mcp/config`; a 422 `{code,message,warnings}` is
+  rendered verbatim and the file on disk is untouched.
+- Read-only tools (`readOnlyHint`) get a checkbox; “保存自动放行” rewrites **only**
+  `mcpServers.<name>.autoApprove` (read raw → merge → PUT) so unknown fields are
+  preserved.
+- The config lives in `$NINI_HOME/mcp.json` (the **active workspace** directory,
+  `0600`) — the same file `nini mcp` edits. `NINI_MCP_CONFIG` overrides the path.
+
+### QA hooks
+
+| Env | Effect |
+| --- | --- |
+| `NINI_DESKTOP_OPEN_CONNECTORS=1` | open the connector window 3 s after boot |
+| `NINI_DESKTOP_SNAPSHOT_CONNECTORS=<png>` | PNG of the connector window |
+| `NINI_DESKTOP_QA_CONNECTORS=1` | click-through: save invalid JSON (422 path) then stop the first server |
+
+```bash
+T=/tmp/nini-connectors-try
+mkdir -p $T/workspaces/default
+printf 'token\n' > $T/workspaces/default/token && chmod 600 $T/workspaces/default/token
+NINI_HOME=$T NINI_PORT=45918 NINI_WORKSPACE=$PWD \
+NINI_DESKTOP_OPEN_CONNECTORS=1 NINI_DESKTOP_SNAPSHOT_CONNECTORS=/tmp/connectors.png \
+NINI_DESKTOP_QA_CONNECTORS=1 NINI_DESKTOP_EXIT_AFTER_SECS=34 \
+  apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app/Contents/MacOS/nini-desktop
+# expect: log `mcp PUT /api/mcp/config → 422`, `mcp POST …/stop → 200`,
+#         PNG shows the server list, the 422 message and the stopped state;
+#         $T/workspaces/default/mcp.json keeps its checksum (invalid save rejected)
+```
+
 ## Automated evidence
 
 | Check | Command |
@@ -132,6 +175,9 @@ NINI_DESKTOP_QA=1 NINI_DESKTOP_DUMP_MENU=1 NINI_DESKTOP_EXIT_AFTER_SECS=40 \
 | Tray workspace menu | `NINI_DESKTOP_DUMP_MENU=1 …` → log `工作区 > [✓ default / --- / 新建工作区… / 编辑身份…]` |
 | Migration + switch E2E | `NINI_DESKTOP_QA=1 NINI_DESKTOP_QA_KEEP=1 NINI_DESKTOP_EXIT_AFTER_SECS=45 …` → log `迁移 …`, `switch ok`, `save through editor ok`, `switch back ok`; then `ls -l $NINI_HOME/workspaces/<name>` shows `0700` dirs and `0600` files |
 | Identity window | `NINI_DESKTOP_OPEN_IDENTITY=1 NINI_DESKTOP_SNAPSHOT_IDENTITY=/tmp/identity.png …` → PNG shows the workspace list, the four tabs and the file path |
+| Connector window | `NINI_DESKTOP_OPEN_CONNECTORS=1 NINI_DESKTOP_SNAPSHOT_CONNECTORS=/tmp/connectors.png …` → PNG lists servers with state dots/tools/errors, tool checkboxes, logs and the `mcp.json` editor |
+| Connector IPC (422 / stop) | `NINI_DESKTOP_QA_CONNECTORS=1 …` → log `mcp PUT /api/mcp/config → 422 …` + `mcp POST …/stop → 200`; `md5 mcp.json` unchanged and the daemon reports `state=stopped` |
+| Connector Rust tests | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` — 11 tests, incl. `connectors::tests` (name encoding, autoApprove merge) |
 
 `NINI_DESKTOP_SNAPSHOT` uses `WKWebView.takeSnapshot` in-process, so it works
 without the Screen Recording TCC permission that blocks `screencapture` for

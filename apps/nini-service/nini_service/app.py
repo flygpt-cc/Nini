@@ -21,6 +21,8 @@ from nini_service import __version__
 from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
 from nini_service.files import FileService
+from nini_service.mcp_api import McpFacade, config_path
+from nini_service.mcp_api import router as mcp_router
 from nini_service.pty import PtyManager
 from nini_service.relay import RelayClient
 from nini_service.routes import router as api_router
@@ -64,6 +66,9 @@ def create_app(
     app.state.stream_source = stream_source
     app.state.files = FileService(settings.workspace)
     app.state.pty = PtyManager(settings.workspace, stream)
+    # Connectors are opt-in and optional: a broken mcp.json is recorded in
+    # `state.mcp.error` (surfaced via /api/info) and never blocks the daemon.
+    app.state.mcp = McpFacade(config_path(settings), runtime=runtime)
     app.state.started_at = None
     app.state.protocol_version = PROTOCOL_VERSION
     # The relay dials out (contract §14). Disabled unless a relay_url is configured.
@@ -82,6 +87,7 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
+    app.include_router(mcp_router)
     app.include_router(ws_router)
 
     @app.get("/health")
@@ -109,6 +115,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # with a core runtime the bus *is* the log and needs no relay.
         pump = asyncio.create_task(_pump_events(state))
     await state.runtime.start()
+    # Connectors start after the runtime so a slow/hanging MCP server only
+    # delays optional features; start_all() never raises.
+    await state.mcp.start()
 
     stop_watch = asyncio.Event()
     watcher: asyncio.Task[None] | None = None
@@ -132,6 +141,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await pump
         with contextlib.suppress(Exception):
             await state.pty.stop_all()
+        with contextlib.suppress(Exception):
+            await state.mcp.stop()
         with contextlib.suppress(Exception):
             await state.runtime.stop()
         with contextlib.suppress(Exception):

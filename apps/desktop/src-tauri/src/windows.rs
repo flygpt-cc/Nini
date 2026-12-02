@@ -17,7 +17,9 @@ use crate::state::AppState;
 /// Scheme of the embedded identity page (never `nini`, that is the deep link).
 pub const SHELL_SCHEME: &str = "nini-shell";
 pub const IDENTITY_LABEL: &str = "identity";
+pub const CONNECTORS_LABEL: &str = "connectors";
 const IDENTITY_HTML: &[u8] = include_bytes!("identity_ui.html");
+const CONNECTORS_HTML: &[u8] = include_bytes!("connectors_ui.html");
 
 /// Injected before any page script runs. Seeds the console's connection record
 /// with the local token so a first launch lands in the console instead of the
@@ -158,7 +160,7 @@ pub fn inject_connection(app: &AppHandle, window: &WebviewWindow) -> Result<(), 
 /// The identity editor is skipped — reloading it would drop unsaved edits.
 pub fn reconnect_all(app: &AppHandle) {
     for (label, window) in app.webview_windows() {
-        if label == IDENTITY_LABEL {
+        if label == IDENTITY_LABEL || label == CONNECTORS_LABEL {
             continue;
         }
         if let Err(error) = inject_connection(app, &window) {
@@ -172,6 +174,7 @@ pub fn reconnect_all(app: &AppHandle) {
 pub fn serve_shell(path: &str) -> tauri::http::Response<Vec<u8>> {
     let body: Vec<u8> = match path {
         "" | "/" | "/identity.html" | "/index.html" => IDENTITY_HTML.to_vec(),
+        "/connectors.html" | "/connectors" => CONNECTORS_HTML.to_vec(),
         other => format!("not found: {other}\n").into_bytes(),
     };
     let status = if body.starts_with(b"not found") {
@@ -223,6 +226,40 @@ pub fn open_identity_window(app: &AppHandle, focus: Option<&str>) {
         .build();
     if let Err(error) = result {
         crate::tray::notify_error(app, "无法打开编辑窗口", &error.to_string());
+    }
+}
+
+/// Open (or focus) the connector market window.
+///
+/// Same local-origin mechanism as the identity editor: the page is embedded in
+/// the binary and served from `nini-shell://`, so its `nini_desktop_mcp_*` IPC
+/// works without exposing any filesystem path.
+pub fn open_connectors_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(CONNECTORS_LABEL) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        // Let the page re-read the live servers (the service may have restarted
+        // on another workspace while the window was hidden).
+        let _ = window.emit("nini://connectors-refresh", Value::Null);
+        return;
+    }
+    let url = format!("{SHELL_SCHEME}://localhost/connectors.html");
+    let parsed = match url::Url::parse(&url) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::tray::notify_error(app, "无法打开连接器窗口", &error.to_string());
+            return;
+        }
+    };
+    let result = WebviewWindowBuilder::new(app, CONNECTORS_LABEL, WebviewUrl::CustomProtocol(parsed))
+        .title("Nini — 连接器")
+        .inner_size(960.0, 720.0)
+        .min_inner_size(720.0, 520.0)
+        .center()
+        .theme(Some(tauri::Theme::Dark))
+        .build();
+    if let Err(error) = result {
+        crate::tray::notify_error(app, "无法打开连接器窗口", &error.to_string());
     }
 }
 

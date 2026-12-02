@@ -39,6 +39,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let stop = MenuItem::with_id(app, "stop", "停止服务", false, None::<&str>)?;
     let restart = MenuItem::with_id(app, "restart", "重启服务", false, None::<&str>)?;
     let logs = MenuItem::with_id(app, "logs", "打开日志", true, None::<&str>)?;
+    let connectors = MenuItem::with_id(app, "connectors", "连接器…", true, None::<&str>)?;
     let new_window = MenuItem::with_id(app, "new-window", "新建窗口", true, None::<&str>)?;
     let connect_local =
         MenuItem::with_id(app, "connect-local", "重置并连接本地服务", true, None::<&str>)?;
@@ -77,6 +78,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             &stop,
             &restart,
             &logs,
+            &connectors,
             &PredefinedMenuItem::separator(app)?,
             &workspace_menu,
             &new_window,
@@ -280,6 +282,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         }
         WS_NEW => windows::open_identity_window(app, Some("new")),
         WS_EDIT => windows::open_identity_window(app, None),
+        "connectors" => windows::open_connectors_window(app),
         "shortcut" => toggle_shortcut(app),
         "autostart" => toggle_autostart(app),
         "connect-local" => connect_local(app),

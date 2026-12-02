@@ -1,0 +1,681 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nini — 连接器</title>
+    <!--
+      Served by the Rust side on nini-shell://localhost/connectors.html
+      (see windows.rs::serve_shell). Every operation goes through the
+      nini_desktop_mcp_* IPC commands, which forward one authenticated REST call
+      to the local nini-service. The page never talks to the daemon directly and
+      never touches the filesystem, so a custom-scheme origin is all it needs.
+    -->
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #17181b;
+        --panel: #1f2126;
+        --panel-2: #26282e;
+        --line: #33363d;
+        --text: #e8eaee;
+        --muted: #9aa0aa;
+        --accent: #7aa2f7;
+        --danger: #f7768e;
+        --warn: #e0af68;
+        --ok: #9ece6a;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.5 -apple-system, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+      }
+      header h1 { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+      header .spacer { flex: 1; }
+      header .path { color: var(--muted); font-size: 11px; font-family: ui-monospace, Menlo, monospace;
+        max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      #status { color: var(--muted); font-size: 12px; min-width: 90px; text-align: right; }
+      #status.ok { color: var(--ok); }
+      #status.err { color: var(--danger); }
+
+      main { flex: 1; display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+
+      aside {
+        border-right: 1px solid var(--line);
+        background: var(--panel);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      aside .aside-head {
+        display: flex; align-items: center; gap: 8px;
+        padding: 10px 12px 6px;
+      }
+      aside .aside-head h2 {
+        font-size: 11px; text-transform: uppercase; letter-spacing: .08em;
+        color: var(--muted); margin: 0; flex: 1;
+      }
+      #servers { overflow: auto; padding: 0 8px 10px; }
+      .srv {
+        display: flex; align-items: center; gap: 8px;
+        padding: 8px; border-radius: 7px; cursor: pointer;
+        border: 1px solid transparent;
+      }
+      .srv:hover { background: var(--panel-2); }
+      .srv.active { background: #2b3b57; border-color: #3b5378; }
+      .dot { width: 8px; height: 8px; border-radius: 50%; background: #555; flex: none; }
+      .dot.running { background: var(--ok); box-shadow: 0 0 0 2px rgba(158,206,106,.15); }
+      .dot.starting { background: var(--warn); }
+      .dot.error { background: var(--danger); }
+      .dot.stopped { background: #6b7280; }
+      .dot.disabled { background: #4b4f57; }
+      .srv .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .srv .count { color: var(--muted); font-size: 11px; }
+      .empty { color: var(--muted); padding: 14px 10px; text-align: center; font-size: 12px; }
+
+      section { min-width: 0; min-height: 0; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }
+      .card { background: var(--panel); border: 1px solid var(--line); border-radius: 9px; overflow: hidden; }
+      .card > .head {
+        display: flex; align-items: center; gap: 8px;
+        padding: 9px 12px; border-bottom: 1px solid var(--line); background: var(--panel-2);
+      }
+      .card > .head h3 { margin: 0; font-size: 12px; font-weight: 600; flex: 1; }
+      .card > .body { padding: 12px; }
+      .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+      .muted { color: var(--muted); }
+      .small { font-size: 11px; }
+      .mono { font-family: ui-monospace, Menlo, monospace; }
+
+      button {
+        appearance: none; border: 1px solid var(--line); background: var(--panel-2);
+        color: var(--text); border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer;
+      }
+      button:hover:not(:disabled) { border-color: #4a4f59; }
+      button.primary { background: #2f4f7f; border-color: #3b5f97; }
+      button.danger { color: var(--danger); }
+      button:disabled { opacity: .45; cursor: default; }
+      select, textarea {
+        background: #14161a; color: var(--text); border: 1px solid var(--line);
+        border-radius: 6px; padding: 6px 8px; font-size: 12px;
+      }
+      textarea { width: 100%; min-height: 190px; resize: vertical;
+        font-family: ui-monospace, Menlo, monospace; line-height: 1.45; }
+      .error-box {
+        border: 1px solid #5a2a33; background: #2a1a1e; color: #ffb4c0;
+        border-radius: 6px; padding: 8px 10px; font-size: 12px; white-space: pre-wrap;
+        margin-top: 8px; display: none;
+      }
+      .warn-box {
+        border: 1px solid #5a4a2a; background: #2a241a; color: #f0d29a;
+        border-radius: 6px; padding: 8px 10px; font-size: 12px; margin-top: 8px;
+        white-space: pre-wrap; display: none;
+      }
+      #server-meta { display: flex; gap: 18px; flex-wrap: wrap; font-size: 12px; }
+      #server-meta b { color: var(--text); font-weight: 600; }
+      #tools { display: grid; grid-template-columns: 1fr; gap: 6px; margin-top: 8px; }
+      .tool {
+        display: flex; align-items: flex-start; gap: 8px; padding: 6px 8px;
+        border: 1px solid var(--line); border-radius: 6px; background: #1a1c20;
+      }
+      .tool input { margin-top: 2px; }
+      .tool .tname { font-family: ui-monospace, Menlo, monospace; font-size: 12px; }
+      .tool .tdesc { color: var(--muted); font-size: 11px; }
+      .badge { font-size: 10px; color: var(--ok); border: 1px solid #3f5a35; background: #1d2a19;
+        border-radius: 5px; padding: 0 5px; margin-left: 6px; }
+      pre#logs {
+        margin: 0; max-height: 190px; overflow: auto; background: #121316;
+        border-radius: 6px; padding: 8px 10px; font-size: 11px; line-height: 1.45; color: #cdd3dc;
+        font-family: ui-monospace, Menlo, monospace; white-space: pre-wrap;
+      }
+      .templates { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+      .templates button { padding: 3px 8px; font-size: 11px; }
+      .hidden { display: none !important; }
+      footer { padding: 6px 14px; border-top: 1px solid var(--line); color: var(--muted);
+        font-size: 11px; display: flex; gap: 12px; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>连接器</h1>
+      <span class="path" id="cfg-path" title="">~/.nini/mcp.json</span>
+      <span class="spacer"></span>
+      <button id="reload-btn" title="重新读取配置并重启全部连接器">重载配置</button>
+      <button id="refresh-btn" class="primary" title="刷新列表">刷新</button>
+      <span id="status"></span>
+    </header>
+
+    <main>
+      <aside>
+        <div class="aside-head">
+          <h2>MCP 连接器</h2>
+          <button id="new-btn" title="在右侧配置里添加一个连接器">＋ 添加</button>
+        </div>
+        <div id="servers"></div>
+      </aside>
+
+      <section>
+        <div class="card" id="detail-card">
+          <div class="head">
+            <h3 id="detail-title">选择一个连接器</h3>
+            <span id="detail-state" class="muted small"></span>
+          </div>
+          <div class="body">
+            <div id="detail-empty" class="muted small">
+              左侧列出来自 <span class="mono" id="cfg-path-2">~/.nini/mcp.json</span> 的连接器。
+              状态点含义：<span class="mono">running</span> 运行中、
+              <span class="mono">starting</span> 启动中、
+              <span class="mono">error</span> 失败、
+              <span class="mono">stopped</span> 已停止、
+              <span class="mono">disabled</span> 已禁用。
+            </div>
+            <div id="detail-body" class="hidden">
+              <div id="server-meta"></div>
+              <div id="detail-error" class="error-box"></div>
+              <div class="row" style="margin-top:10px">
+                <button id="start-btn">启动</button>
+                <button id="stop-btn">停止</button>
+                <button id="restart-btn">重启</button>
+                <button id="tools-btn">刷新工具</button>
+              </div>
+              <h4 style="margin:16px 0 4px; font-size:12px">只读工具自动放行</h4>
+              <div class="muted small">勾选后无需逐次审批；写回配置的 <span class="mono">autoApprove</span>。</div>
+              <div id="tools-wrap">
+                <div id="tools-hint" class="muted small" style="margin-top:8px"></div>
+                <div id="tools"></div>
+                <div class="row" style="margin-top:10px">
+                  <button id="auto-save-btn" class="primary" disabled>保存自动放行</button>
+                  <span id="auto-status" class="muted small"></span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card hidden" id="logs-card">
+          <div class="head">
+            <h3>日志 <span class="muted small" id="logs-name"></span></h3>
+            <button id="logs-refresh">刷新</button>
+          </div>
+          <div class="body"><pre id="logs">（暂无输出）</pre></div>
+        </div>
+
+        <div class="card">
+          <div class="head">
+            <h3>配置 <span class="muted small mono">mcp.json</span></h3>
+            <button id="config-reload">读取磁盘</button>
+            <button id="config-save" class="primary">校验并保存</button>
+          </div>
+          <div class="body">
+            <div class="templates">
+              <span class="muted small" style="align-self:center">常用模板：</span>
+              <button data-template="empty">空白</button>
+              <button data-template="mem0">Mem0</button>
+              <button data-template="filesystem">filesystem</button>
+              <button data-template="fetch">fetch</button>
+              <button data-template="github">github</button>
+            </div>
+            <div id="config-error" class="error-box"></div>
+            <div id="config-warn" class="warn-box"></div>
+            <textarea id="editor" spellcheck="false" placeholder='{"mcpServers": {}}'></textarea>
+            <div class="row" style="margin-top:8px">
+              <span id="config-status" class="muted small"></span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer>
+      <span>保存前会调用 <span class="mono">PUT /api/mcp/config</span> 校验；错误原样显示。</span>
+      <span class="spacer" style="flex:1"></span>
+      <span id="ipc-hint" class="mono"></span>
+    </footer>
+
+    <script>
+      const invoke =
+        (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ||
+        (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke);
+
+      const TEMPLATES = {
+        empty: { mcpServers: {} },
+        mem0: {
+          mcpServers: {
+            "mem0": {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-memory"],
+              env: { MEM0_API_KEY: "${MEM0_API_KEY}" },
+              autoApprove: ["search", "get"],
+            },
+          },
+        },
+        filesystem: {
+          mcpServers: {
+            "filesystem": {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-filesystem", "~/nini"],
+              autoApprove: ["read_file", "list_directory", "search_files"],
+            },
+          },
+        },
+        fetch: {
+          mcpServers: {
+            "fetch": {
+              command: "uvx",
+              args: ["mcp-server-fetch"],
+              autoApprove: ["fetch"],
+            },
+          },
+        },
+        github: {
+          mcpServers: {
+            "github": {
+              command: "npx",
+              args: ["-y", "@modelcontextprotocol/server-github"],
+              env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}" },
+            },
+          },
+        },
+      };
+
+      const $ = (id) => document.getElementById(id);
+      let current = null;       // selected server row
+      let currentTools = [];    // tools of the selected server
+      let configRaw = "";       // last config text on disk
+      let busy = false;
+
+      function setStatus(text, kind) {
+        const el = $("status");
+        el.textContent = text || "";
+        el.className = kind || "";
+      }
+      function showError(el, message) {
+        el.textContent = message || "";
+        el.style.display = message ? "block" : "none";
+      }
+      function showWarn(el, lines) {
+        const text = (lines || []).join("\n");
+        el.textContent = text;
+        el.style.display = text ? "block" : "none";
+      }
+      function pretty(value) { return JSON.stringify(value, null, 2); }
+
+      async function api(command, args) {
+        if (!invoke) throw new Error("Tauri IPC 不可用（页面没有以本地来源加载）");
+        const result = await invoke(command, args || {});
+        return result || { status: 0, body: null };
+      }
+
+      function errorText(result) {
+        const body = result && result.body;
+        if (!body) return `HTTP ${result && result.status}`;
+        if (typeof body === "string") return body;
+        const lines = [body.message || JSON.stringify(body)];
+        if (Array.isArray(body.warnings) && body.warnings.length) {
+          lines.push("warnings:");
+          for (const warning of body.warnings) lines.push("  • " + warning);
+        }
+        return lines.join("\n");
+      }
+
+      function stateLabel(state) {
+        return {
+          running: "运行中", starting: "启动中", error: "失败",
+          stopped: "已停止", disabled: "已禁用",
+        }[state] || state || "未知";
+      }
+
+      function renderServers(items) {
+        const box = $("servers");
+        box.innerHTML = "";
+        if (!items.length) {
+          const empty = document.createElement("div");
+          empty.className = "empty";
+          empty.textContent = "还没有连接器。用下方模板或「添加」写入 mcp.json。";
+          box.appendChild(empty);
+          return;
+        }
+        for (const item of items) {
+          const row = document.createElement("div");
+          row.className = "srv" + (current && current.name === item.name ? " active" : "");
+          row.dataset.name = item.name;
+
+          const dot = document.createElement("span");
+          dot.className = "dot " + (item.state || "stopped");
+          const name = document.createElement("span");
+          name.className = "name";
+          name.textContent = item.name;
+          const count = document.createElement("span");
+          count.className = "count";
+          count.textContent = item.state === "running" ? `${item.tool_count} 个工具` : stateLabel(item.state);
+          row.append(dot, name, count);
+          row.addEventListener("click", () => selectServer(item.name));
+          box.appendChild(row);
+        }
+      }
+
+      async function loadServers(preserveSelection) {
+        const result = await api("nini_desktop_mcp_servers");
+        if (result.status !== 200) {
+          setStatus("读取失败", "err");
+          showError($("config-error"), errorText(result));
+          return [];
+        }
+        const items = (result.body && result.body.items) || [];
+        if (current) {
+          const next = items.find((item) => item.name === current.name);
+          current = next || null;
+          if (!current && !preserveSelection) hideDetail();
+        }
+        renderServers(items);
+        if (current) renderDetail(current);
+        setStatus(`已连接 · ${items.length} 个连接器`, "ok");
+        return items;
+      }
+
+      function hideDetail() {
+        $("detail-empty").classList.remove("hidden");
+        $("detail-body").classList.add("hidden");
+        $("logs-card").classList.add("hidden");
+        $("detail-title").textContent = "选择一个连接器";
+        $("detail-state").textContent = "";
+      }
+
+      function renderDetail(row) {
+        $("detail-empty").classList.add("hidden");
+        $("detail-body").classList.remove("hidden");
+        $("detail-title").textContent = row.name;
+        $("detail-state").textContent = stateLabel(row.state);
+
+        const meta = $("server-meta");
+        meta.innerHTML = "";
+        const fields = [
+          ["状态", stateLabel(row.state)],
+          ["工具", String(row.tool_count)],
+          ["PID", row.pid == null ? "—" : String(row.pid)],
+          ["重启次数", String(row.restarts)],
+          ["自动放行", row.auto_approve ? "已开启" : "未开启"],
+        ];
+        for (const [key, value] of fields) {
+          const span = document.createElement("span");
+          span.className = "muted";
+          const b = document.createElement("b");
+          b.textContent = value;
+          span.append(key + "：", b);
+          meta.appendChild(span);
+        }
+        showError($("detail-error"), row.error || "");
+        $("start-btn").disabled = busy || !["stopped", "error"].includes(row.state);
+        $("stop-btn").disabled = busy || row.state !== "running";
+        $("restart-btn").disabled = busy || row.state === "disabled";
+        $("logs-card").classList.remove("hidden");
+        $("logs-name").textContent = row.name;
+      }
+
+      async function selectServer(name) {
+        const items = await loadServers(true);
+        current = items.find((item) => item.name === name) || null;
+        renderServers(items);
+        if (!current) return;
+        renderDetail(current);
+        await Promise.all([loadTools(current), loadLogs(current)]);
+      }
+
+      async function loadTools(row) {
+        const hint = $("tools-hint");
+        const box = $("tools");
+        box.innerHTML = "";
+        currentTools = [];
+        $("auto-save-btn").disabled = true;
+        if (row.state !== "running") {
+          hint.textContent = "连接器未运行，启动后可勾选只读工具。";
+          return;
+        }
+        hint.textContent = "加载工具…";
+        const result = await api("nini_desktop_mcp_tools", { name: row.name });
+        if (result.status !== 200) {
+          hint.textContent = "";
+          showError($("detail-error"), errorText(result));
+          return;
+        }
+        const items = (result.body && result.body.items) || [];
+        currentTools = items;
+        hint.textContent = items.length ? "" : "该连接器没有暴露工具。";
+        const approved = await approvedTools(row.name);
+        for (const tool of items) {
+          if (!tool.read_only_hint) continue;
+          const label = document.createElement("label");
+          label.className = "tool";
+          const checkbox = document.createElement("input");
+          checkbox.type = "checkbox";
+          checkbox.dataset.remote = tool.remote_name;
+          checkbox.checked = approved === true || (Array.isArray(approved) && approved.includes(tool.remote_name));
+          const text = document.createElement("div");
+          const tname = document.createElement("div");
+          tname.className = "tname";
+          tname.textContent = tool.remote_name;
+          const badge = document.createElement("span");
+          badge.className = "badge";
+          badge.textContent = "只读";
+          tname.appendChild(badge);
+          const tdesc = document.createElement("div");
+          tdesc.className = "tdesc";
+          tdesc.textContent = tool.description || "";
+          text.append(tname, tdesc);
+          label.append(checkbox, text);
+          checkbox.addEventListener("change", () => {
+            $("auto-save-btn").disabled = false;
+          });
+          $("tools").appendChild(label);
+        }
+        $("auto-save-btn").disabled = false;
+      }
+
+      async function readConfig() {
+        const result = await api("nini_desktop_mcp_config_read");
+        if (result.status !== 200) {
+          showError($("config-error"), errorText(result));
+          return null;
+        }
+        const body = result.body || {};
+        configRaw = body.raw || "";
+        $("cfg-path").textContent = body.path || "~/.nini/mcp.json";
+        $("cfg-path").title = body.path || "";
+        showWarn($("config-warn"), body.warnings || []);
+        return body;
+      }
+
+      async function approvedTools(name) {
+        const body = await readConfig();
+        if (!body || !body.raw || !body.raw.trim()) return [];
+        try {
+          const root = JSON.parse(body.raw);
+          const entry = (root.mcpServers || {})[name];
+          return entry ? entry.autoApprove : [];
+        } catch (error) {
+          return [];
+        }
+      }
+
+      async function loadLogs(row) {
+        const result = await api("nini_desktop_mcp_logs", { name: row.name, limit: 50 });
+        if (result.status !== 200) {
+          $("logs").textContent = errorText(result);
+          return;
+        }
+        const lines = (result.body && result.body.lines) || [];
+        $("logs").textContent = lines.length ? lines.join("\n") : "（暂无输出）";
+      }
+
+      async function action(name, kind) {
+        if (busy) return;
+        busy = true;
+        $("start-btn").disabled = true;
+        $("stop-btn").disabled = true;
+        $("restart-btn").disabled = true;
+        $("auto-status").textContent = "执行中…";
+        try {
+          const result = await api("nini_desktop_mcp_action", { name, action: kind });
+          if (result.status !== 200) {
+            showError($("detail-error"), errorText(result));
+          } else {
+            showError($("detail-error"), "");
+          }
+          await loadServers(true);
+          if (current) {
+            renderDetail(current);
+            await loadLogs(current);
+            await loadTools(current);
+          }
+        } finally {
+          busy = false;
+          $("auto-status").textContent = "";
+          if (current) renderDetail(current);
+        }
+      }
+
+      async function saveAutoApprove() {
+        if (!current || busy) return;
+        busy = true;
+        $("auto-save-btn").disabled = true;
+        $("auto-status").textContent = "保存中…";
+        try {
+          const checked = [...document.querySelectorAll("#tools input[type=checkbox]")]
+            .filter((box) => box.checked)
+            .map((box) => box.dataset.remote);
+          const result = await api("nini_desktop_mcp_set_auto_approve", {
+            name: current.name,
+            tools: checked,
+          });
+          if (result.status !== 200) {
+            showError($("detail-error"), errorText(result));
+            $("auto-status").textContent = "保存失败";
+          } else {
+            $("auto-status").textContent = `已保存 ${checked.length} 个工具`;
+            showError($("detail-error"), "");
+            await readConfig();
+            await loadServers(true);
+          }
+        } finally {
+          busy = false;
+          if (current) renderDetail(current);
+        }
+      }
+
+      async function saveConfig() {
+        const raw = $("editor").value;
+        $("config-status").textContent = "校验中…";
+        showError($("config-error"), "");
+        showWarn($("config-warn"), []);
+        $("config-save").disabled = true;
+        try {
+          const result = await api("nini_desktop_mcp_config_write", { raw });
+          if (result.status !== 200) {
+            $("config-status").textContent = "未保存";
+            showError($("config-error"), errorText(result));
+            return;
+          }
+          const body = result.body || {};
+          $("config-status").textContent = "已保存";
+          showWarn($("config-warn"), body.warnings || []);
+          const fresh = await readConfig();
+          if (fresh) $("editor").value = fresh.raw || raw;
+          await loadServers(true);
+        } finally {
+          $("config-save").disabled = false;
+        }
+      }
+
+      async function refreshAll() {
+        $("refresh-btn").disabled = true;
+        try {
+          await loadServers(true);
+          if (current) {
+            await loadTools(current);
+            await loadLogs(current);
+          }
+        } catch (error) {
+          setStatus("不可用", "err");
+          showError($("config-error"), String(error));
+        } finally {
+          $("refresh-btn").disabled = false;
+          $("ipc-hint").textContent = invoke ? "IPC 就绪" : "IPC 不可用";
+        }
+      }
+
+      function applyTemplate(key) {
+        const template = TEMPLATES[key] || TEMPLATES.empty;
+        $("editor").value = pretty(template);
+        $("config-status").textContent = "模板已填入，请检查后保存";
+      }
+
+      $("refresh-btn").addEventListener("click", refreshAll);
+      $("reload-btn").addEventListener("click", async () => {
+        $("reload-btn").disabled = true;
+        try {
+          const result = await api("nini_desktop_mcp_reload");
+          if (result.status !== 200) showError($("config-error"), errorText(result));
+          await refreshAll();
+        } finally {
+          $("reload-btn").disabled = false;
+        }
+      });
+      $("config-reload").addEventListener("click", async () => {
+        const body = await readConfig();
+        if (body) $("editor").value = body.raw || "";
+        $("config-status").textContent = "已读取磁盘";
+      });
+      $("config-save").addEventListener("click", saveConfig);
+      $("new-btn").addEventListener("click", () => {
+        applyTemplate("filesystem");
+        $("editor").focus();
+      });
+      $("start-btn").addEventListener("click", () => current && action(current.name, "start"));
+      $("stop-btn").addEventListener("click", () => current && action(current.name, "stop"));
+      $("restart-btn").addEventListener("click", () => current && action(current.name, "restart"));
+      $("tools-btn").addEventListener("click", () => current && loadTools(current));
+      $("auto-save-btn").addEventListener("click", saveAutoApprove);
+      $("logs-refresh").addEventListener("click", () => current && loadLogs(current));
+      for (const button of document.querySelectorAll("[data-template]")) {
+        button.addEventListener("click", () => applyTemplate(button.dataset.template));
+      }
+
+      // Tray re-open / workspace switch asks the page to re-read the daemon.
+      if (window.__TAURI__ && window.__TAURI__.event) {
+        window.__TAURI__.event.listen("nini://connectors-refresh", refreshAll);
+      }
+
+      (async function boot() {
+        try {
+          if (!invoke) {
+            setStatus("IPC 不可用", "err");
+            $("ipc-hint").textContent = "IPC 不可用";
+            return;
+          }
+          await readConfig();
+          $("editor").value = configRaw || pretty(TEMPLATES.empty);
+          await refreshAll();
+          // Open on the first connector so the page is never a blank slate.
+          const first = document.querySelector(".srv");
+          if (first) await selectServer(first.dataset.name);
+        } catch (error) {
+          setStatus("初始化失败", "err");
+          $("ipc-hint").textContent = "IPC 错误";
+          showError($("config-error"), String(error && error.message ? error.message : error));
+        }
+      })();
+    </script>
+  </body>
+</html>

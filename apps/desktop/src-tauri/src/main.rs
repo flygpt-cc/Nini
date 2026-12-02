@@ -7,6 +7,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod commands;
+mod connectors;
+mod http_util;
 mod notify;
 mod service;
 mod settings;
@@ -69,6 +71,14 @@ fn main() {
             commands::nini_desktop_workspace_delete,
             commands::nini_desktop_identity_read,
             commands::nini_desktop_identity_write,
+            connectors::nini_desktop_mcp_config_read,
+            connectors::nini_desktop_mcp_config_write,
+            connectors::nini_desktop_mcp_servers,
+            connectors::nini_desktop_mcp_action,
+            connectors::nini_desktop_mcp_reload,
+            connectors::nini_desktop_mcp_tools,
+            connectors::nini_desktop_mcp_logs,
+            connectors::nini_desktop_mcp_set_auto_approve,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -139,6 +149,57 @@ fn main() {
             }
             if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_IDENTITY") {
                 spawn_snapshot(handle.clone(), windows::IDENTITY_LABEL, path, 8);
+            }
+
+            // Connector market: `NINI_DESKTOP_OPEN_CONNECTORS=1` opens the window
+            // at launch (tray clicks are not scriptable), and
+            // `NINI_DESKTOP_SNAPSHOT_CONNECTORS=<png>` captures it.
+            if std::env::var("NINI_DESKTOP_OPEN_CONNECTORS")
+                .map(|value| value == "1")
+                .unwrap_or(false)
+            {
+                let connectors_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                    windows::open_connectors_window(&connectors_handle);
+                });
+            }
+            if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_CONNECTORS") {
+                spawn_snapshot(handle.clone(), windows::CONNECTORS_LABEL, path, 9);
+            }
+            // Scripted click-through of the connector window: real page handlers
+            // (stop → invalid config save), so the IPC + UI error path is
+            // exercised end-to-end. Observable afterwards: the daemon reports
+            // `fake` as stopped and mcp.json is byte-identical.
+            if std::env::var("NINI_DESKTOP_QA_CONNECTORS")
+                .map(|value| value == "1")
+                .unwrap_or(false)
+            {
+                let qa_connectors = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    let Some(window) = qa_connectors.get_webview_window(windows::CONNECTORS_LABEL)
+                    else {
+                        eprintln!("[nini-desktop][qa] connector window missing");
+                        return;
+                    };
+                    // Invalid config first (screen shows the daemon's 422 body),
+                    // then stop the server so both code paths are hit in one run.
+                    let script = r#"(async () => {
+                        const editor = document.getElementById('editor');
+                        if (editor) editor.value = '{oops';
+                        const save = document.getElementById('config-save');
+                        if (save) save.click();
+                        await new Promise((r) => setTimeout(r, 1500));
+                        const stop = document.getElementById('stop-btn');
+                        if (stop) stop.click();
+                    })();"#;
+                    if let Err(error) = window.eval(script) {
+                        eprintln!("[nini-desktop][qa] connector eval failed: {error}");
+                    } else {
+                        eprintln!("[nini-desktop][qa] connector script fired (invalid save + stop)");
+                    }
+                });
             }
 
             // Event stream → notifications (reconnects every 5 s).

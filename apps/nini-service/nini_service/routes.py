@@ -141,8 +141,12 @@ async def info(request: Request) -> dict[str, Any]:
             "relay",
             "relay.pairing.hash",
             "relay.rotate_key",
+            "mcp",
         ],
         "runtime": request.app.state.runtime_source,
+        # Present but null when every connector loaded; a string when
+        # ~/.nini/mcp.json is unusable, so the desktop UI can point at the file.
+        "mcp_error": getattr(request.app.state.mcp, "error", None),
     }
 
 
