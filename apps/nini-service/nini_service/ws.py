@@ -2,9 +2,17 @@
 
 On connect the daemon sends `server.hello`, replays every event with
 `seq > since` (up to `REPLAY_LIMIT`, otherwise `resync.required`), then streams
-live events. Clients may send `{"type": "ping"}` and the REST-equivalent
-`{"type": "prompt", "session": ..., "text": ...}` shortcut. A 30 s heartbeat
-keeps NAT mappings alive. A client that stops reading is dropped, never awaited.
+live events. Clients may send `{"type": "ping"}`, the REST-equivalent
+`{"type": "prompt", "session": ..., "text": ...}` shortcut, or an
+`{"type": "rpc", ...}` frame (contract §15) that is dispatched into this app's own
+ASGI stack. A 30 s heartbeat keeps NAT mappings alive. A client that stops
+reading is dropped, never awaited.
+
+`serve_stream()` is the single implementation of that session: `/ws` calls it
+with the real `WebSocket`, and the relay calls it with a `RelayChannel` that
+speaks the same four methods (`send_json`, `send_text`, `receive_text`, `close`).
+That is the whole trick behind "relay sessions are just `/ws` sessions" — there
+is no second code path to keep in sync.
 """
 
 from __future__ import annotations
@@ -13,7 +21,7 @@ import asyncio
 import contextlib
 import json
 import time
-from typing import Any
+from typing import Any, Protocol
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from nini_protocol import PROTOCOL_VERSION
@@ -22,9 +30,22 @@ from nini_service import __version__
 from nini_service.bus import SlowSubscriber
 from nini_service.errors import ApiError
 from nini_service.models import envelope, iso, now
+from nini_service.rpc import handle_rpc
 from nini_service.stream import EventStream
 
 router = APIRouter()
+
+
+class SocketLike(Protocol):
+    """The four socket methods a `/ws` session needs (real WS or relay channel)."""
+
+    async def send_json(self, data: Any) -> None: ...
+
+    async def send_text(self, data: str) -> None: ...
+
+    async def receive_text(self) -> str: ...
+
+    async def close(self, code: int = 1000, reason: str = "") -> None: ...
 
 
 class SocketClosed(Exception):
@@ -34,7 +55,7 @@ class SocketClosed(Exception):
 class _Sender:
     """Single writer for a socket: nothing else calls `send_json`/`send_text`."""
 
-    def __init__(self, websocket: WebSocket) -> None:
+    def __init__(self, websocket: SocketLike) -> None:
         self.websocket = websocket
         self.queue: asyncio.Queue[tuple[str, Any] | None] = asyncio.Queue()
         self.failure: BaseException | None = None
@@ -87,10 +108,20 @@ def _hello(app_state: Any) -> dict[str, Any]:
 
 @router.websocket("/ws")
 async def ws_channel(websocket: WebSocket, since: int = 0) -> None:
-    state = websocket.app.state
-    stream: EventStream = state.stream
     await websocket.accept()
-    sender = _Sender(websocket)
+    await serve_stream(websocket, websocket.app, since)
+
+
+async def serve_stream(socket: SocketLike, app: Any, since: int = 0) -> None:
+    """One event-stream session (contract §4/§15) over any `SocketLike`.
+
+    Reached from `/ws` with a real websocket and from `relay.RelayClient` with a
+    virtual channel, so relay clients get hello/replay/heartbeat/ping/prompt/rpc
+    for free and by construction.
+    """
+    state = app.state
+    stream: EventStream = state.stream
+    sender = _Sender(socket)
     since = max(0, since)
     try:
         await sender.send(_hello(state))
@@ -98,21 +129,21 @@ async def ws_channel(websocket: WebSocket, since: int = 0) -> None:
         # in which case the client rebuilds from /snapshot and reconnects.
         for event in await stream.replay(since, stream.replay_limit):
             await sender.send(event)
-        await _supervise(websocket, state, sender)
+        await _supervise(socket, app, sender)
     except SlowSubscriber:
         with contextlib.suppress(Exception):
-            await websocket.close(code=1011, reason="client too slow")
+            await socket.close(code=1011, reason="client too slow")
     except (WebSocketDisconnect, RuntimeError, SocketClosed):
         pass
     finally:
         await sender.stop()
 
 
-async def _supervise(websocket: WebSocket, state: Any, sender: _Sender) -> None:
+async def _supervise(socket: SocketLike, app: Any, sender: _Sender) -> None:
     tasks = {
-        asyncio.create_task(_forward(sender, state.stream)),
-        asyncio.create_task(_receive(websocket, state, sender)),
-        asyncio.create_task(_heartbeat(state, sender)),
+        asyncio.create_task(_forward(sender, app.state.stream)),
+        asyncio.create_task(_receive(socket, app, sender)),
+        asyncio.create_task(_heartbeat(app.state, sender)),
     }
     try:
         done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
@@ -151,9 +182,10 @@ async def _heartbeat(state: Any, sender: _Sender) -> None:
         )
 
 
-async def _receive(websocket: WebSocket, state: Any, sender: _Sender) -> None:
+async def _receive(socket: SocketLike, app: Any, sender: _Sender) -> None:
+    state = app.state
     while True:
-        raw = await websocket.receive_text()
+        raw = await socket.receive_text()
         try:
             payload = json.loads(raw)
         except json.JSONDecodeError:
@@ -167,6 +199,9 @@ async def _receive(websocket: WebSocket, state: Any, sender: _Sender) -> None:
             await sender.send({"type": "pong", "seq": state.stream.seq})
         elif kind == "prompt":
             await _prompt(payload, state, sender)
+        elif kind == "rpc":
+            # Contract §15: the same app, the same auth, no loopback socket.
+            await sender.send(await handle_rpc(app, payload))
         else:
             await _error(sender, state, "unsupported", f"unknown frame type {kind!r}")
 

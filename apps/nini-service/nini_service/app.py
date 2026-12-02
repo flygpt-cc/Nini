@@ -22,6 +22,7 @@ from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
 from nini_service.files import FileService
 from nini_service.pty import PtyManager
+from nini_service.relay import RelayClient
 from nini_service.routes import router as api_router
 from nini_service.runtime import create_runtime
 from nini_service.security import TokenAuthMiddleware
@@ -34,6 +35,7 @@ def create_app(
     *,
     settings: Settings | None = None,
     runtime: Any | None = None,
+    relay: RelayClient | None = None,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.ensure_home()
@@ -64,6 +66,9 @@ def create_app(
     app.state.pty = PtyManager(settings.workspace, stream)
     app.state.started_at = None
     app.state.protocol_version = PROTOCOL_VERSION
+    # The relay dials out (contract §14). Disabled unless a relay_url is configured.
+    relay_client = relay if relay is not None else RelayClient(settings)
+    app.state.relay = relay_client.bind(app)
 
     install_error_handlers(app)
     # Added first => runs inside CORS, so preflight and 401s both get headers.
@@ -95,6 +100,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     settings.ensure_home()
     await stream.start()
     state.started_at = time.monotonic()
+    with contextlib.suppress(Exception):
+        await state.relay.start()
 
     pump: asyncio.Task[None] | None = None
     if isinstance(stream, LocalStream):
@@ -117,6 +124,8 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             watcher.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await watcher
+        with contextlib.suppress(Exception):
+            await state.relay.stop()
         if pump is not None:
             pump.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):

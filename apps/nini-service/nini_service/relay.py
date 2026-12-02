@@ -1,0 +1,613 @@
+"""Relay client: the daemon dials **out** so NAT-bound users are reachable (§14).
+
+The relay (`apps/nini-relay`) forwards opaque base64 frames between a machine
+(this daemon) and paired clients. This module is the machine half:
+
+* `RelayConfig` — where to connect and who we are. Env wins (`NINI_RELAY_URL`,
+  `NINI_MACHINE_ID`, `NINI_MACHINE_KEY`), then `~/.nini/machine.json`, which is
+  created on first use with a stable `machine_id` (`<hostname>-<6 chars>`) and a
+  32-byte urlsafe `machine_key`, mode 0600.
+* `RelayClient` — one long-lived connection with 1/2/4/8/16/30 s backoff that
+  *never* gives up. It answers `ping`, turns every relay `open` into a virtual
+  session and every relay `close` into that session's teardown.
+* `RelayChannel` — a `SocketLike` (see `nini_service.ws.SocketLike`) whose
+  buffered frames are `frame` payloads. `ws.serve_stream()` runs on it, so relay
+  sessions are literally `/ws` sessions: hello, `since` replay, heartbeat,
+  ping/pong, the prompt shortcut and RPC all reuse the same code.
+
+Nothing here parses events or holds business state: a dropped connection closes
+every virtual session (releasing their subscriptions) and the client keeps
+redialling.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import json
+import logging
+import os
+import secrets
+import socket
+import string
+import urllib.error
+import urllib.parse
+import urllib.request
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit, urlunsplit
+
+log = logging.getLogger("nini_service.relay")
+
+DEFAULT_BACKOFF: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
+MACHINE_KEY_BYTES = 32
+MACHINE_ID_SUFFIX = 6
+ID_ALPHABET = string.ascii_lowercase + string.digits
+AGENT_PATH = "/v1/agent"
+PAIRING_PATH = "/v1/pairing"
+# The relay caps a bridged payload at 1 MiB (base64 + envelope ≈ 1.34 MiB).
+RELAY_MAX_MESSAGE = 2 * 1024 * 1024
+# A client may open with {"type":"resume","since":n}; give it a moment to arrive
+# before replaying from 0, and never longer than this.
+DEFAULT_RESUME_GRACE = 0.1
+
+
+# --------------------------------------------------------------------- errors
+class RelayOffline(RuntimeError):
+    """The relay is disabled or not connected right now."""
+
+
+class RelayError(RuntimeError):
+    """The relay answered a machine request with an error."""
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+# --------------------------------------------------------------------- config
+def _env(environ: dict[str, str], key: str) -> str | None:
+    value = environ.get(key)
+    if value is None:
+        return None
+    value = value.strip()
+    return value or None
+
+
+def _truthy(value: Any, default: bool) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in {"1", "true", "yes", "on"}:
+            return True
+        if lowered in {"0", "false", "no", "off"}:
+            return False
+    return default
+
+
+def generate_machine_id(hostname: str | None = None) -> str:
+    raw = (hostname or socket.gethostname() or "nini").split(".")[0].lower()
+    host = "".join(char if char.isalnum() or char == "-" else "-" for char in raw).strip("-")
+    host = host or "nini"
+    suffix = "".join(secrets.choice(ID_ALPHABET) for _ in range(MACHINE_ID_SUFFIX))
+    return f"{host[:56]}-{suffix}"
+
+
+def generate_machine_key() -> str:
+    return secrets.token_urlsafe(MACHINE_KEY_BYTES)
+
+
+def normalize_agent_url(relay_url: str) -> str:
+    """Accept `wss://host`, `wss://host/v1/agent` or `wss://host/` alike."""
+    value = relay_url.strip()
+    if not value:
+        raise ValueError("relay url is empty")
+    parts = urlsplit(value)
+    if parts.scheme not in {"ws", "wss"}:
+        raise ValueError(f"relay url must be ws:// or wss://, got {parts.scheme!r}")
+    path = parts.path.rstrip("/")
+    if not path:
+        path = AGENT_PATH
+    elif not path.endswith(AGENT_PATH):
+        path = f"{path}{AGENT_PATH}"
+    return urlunsplit((parts.scheme, parts.netloc, path, "", ""))
+
+
+def http_base_of(agent_url: str) -> str:
+    parts = urlsplit(agent_url)
+    scheme = "https" if parts.scheme == "wss" else "http"
+    return urlunsplit((scheme, parts.netloc, "", "", ""))
+
+
+@dataclass(slots=True)
+class RelayConfig:
+    machine_id: str
+    machine_key: str
+    relay_url: str | None = None
+    allow: bool = True  # persisted intent, `enabled` in machine.json
+    enabled: bool = False  # computed: intent *and* a usable relay_url
+    source: str = "generated"
+
+    @property
+    def agent_url(self) -> str | None:
+        return normalize_agent_url(self.relay_url) if self.relay_url else None
+
+    @property
+    def http_base(self) -> str | None:
+        agent = self.agent_url
+        return http_base_of(agent) if agent else None
+
+    def as_file(self) -> dict[str, Any]:
+        return {
+            "relay_url": self.relay_url,
+            "machine_id": self.machine_id,
+            "machine_key": self.machine_key,
+            "enabled": self.allow,
+        }
+
+    @classmethod
+    def resolve(
+        cls,
+        home: str | Path,
+        environ: dict[str, str] | None = None,
+    ) -> RelayConfig:
+        """Read env over `machine.json`, creating (and persisting) what is missing."""
+        environ = dict(os.environ if environ is None else environ)
+        path = machine_path(home)
+        stored: dict[str, Any] = {}
+        try:
+            loaded = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                stored = loaded
+        except FileNotFoundError:
+            stored = {}
+        except (OSError, ValueError):
+            log.warning("machine.json at %s is unreadable; regenerating", path, exc_info=True)
+            stored = {}
+
+        machine_id = (
+            _env(environ, "NINI_MACHINE_ID")
+            or (stored.get("machine_id") if isinstance(stored.get("machine_id"), str) else None)
+            or generate_machine_id()
+        )
+        machine_key = (
+            _env(environ, "NINI_MACHINE_KEY")
+            or (stored.get("machine_key") if isinstance(stored.get("machine_key"), str) else None)
+            or generate_machine_key()
+        )
+        relay_url = _env(environ, "NINI_RELAY_URL") or (
+            stored.get("relay_url") if isinstance(stored.get("relay_url"), str) else None
+        )
+        enabled_flag = _truthy(stored.get("enabled", True), True)
+        env_enabled = _env(environ, "NINI_RELAY_ENABLED")
+        if env_enabled is not None:
+            enabled_flag = _truthy(env_enabled, True)
+
+        env_url = _env(environ, "NINI_RELAY_URL")
+        config = cls(
+            machine_id=machine_id,
+            machine_key=machine_key,
+            relay_url=relay_url or None,
+            allow=enabled_flag,
+            enabled=enabled_flag and bool(relay_url),
+            source="env" if env_url else ("file" if stored else "generated"),
+        )
+        complete = isinstance(stored.get("machine_id"), str) and isinstance(
+            stored.get("machine_key"), str
+        )
+        if complete:
+            with contextlib.suppress(OSError):
+                os.chmod(path, 0o600)
+        else:
+            write_machine_file(path, config)
+        return config
+
+
+def machine_path(home: str | Path) -> Path:
+    return Path(home).expanduser() / "machine.json"
+
+
+def write_machine_file(path: Path, config: RelayConfig) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    payload = json.dumps(config.as_file(), indent=2) + "\n"
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(payload)
+    os.replace(temporary, path)
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
+# ------------------------------------------------------------------- backoff
+def backoff_delay(attempt: int, backoff: tuple[float, ...] = DEFAULT_BACKOFF) -> float:
+    """1/2/4/8/16/30 s, then 30 s forever (contract §14: never give up)."""
+    if not backoff:
+        return 0.0
+    return float(backoff[min(max(attempt, 0), len(backoff) - 1)])
+
+
+# --------------------------------------------------------------- http pairing
+def _default_connect(url: str, timeout: float) -> Any:
+    import websockets
+
+    return websockets.connect(url, open_timeout=timeout, max_size=RELAY_MAX_MESSAGE)
+
+
+def post_json(url: str, payload: dict[str, Any], timeout: float = 10.0) -> tuple[int, Any]:
+    """POST JSON with stdlib only (no runtime httpx dependency), proxy-free."""
+    request = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"content-type": "application/json", "accept": "application/json"},
+        method="POST",
+    )
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            return int(response.status), _loads(response.read())
+    except urllib.error.HTTPError as exc:
+        with contextlib.suppress(Exception):
+            return int(exc.code), _loads(exc.read())
+        return int(exc.code), {}
+
+
+def _loads(raw: bytes) -> Any:
+    try:
+        return json.loads(raw or b"{}")
+    except ValueError:
+        return {}
+
+
+# -------------------------------------------------------------------- channel
+class RelayChannel:
+    """One bridged client as a `/ws`-shaped socket.
+
+    Inbound `frame` payloads land in `queue`; `receive_text()` pops them, so the
+    session logic in `nini_service.ws` never learns it is running on a relay.
+    """
+
+    def __init__(self, client: RelayClient, ch: str) -> None:
+        self.client = client
+        self.ch = ch
+        self.queue: asyncio.Queue[str | None] = asyncio.Queue()
+        self.closed = False
+        self.task: asyncio.Task[None] | None = None
+
+    async def send_json(self, data: Any) -> None:
+        await self.client.send_payload(self.ch, json.dumps(data).encode())
+
+    async def send_text(self, data: str) -> None:
+        await self.client.send_payload(self.ch, str(data).encode())
+
+    async def receive_text(self) -> str:
+        item = await self.queue.get()
+        if item is None:
+            raise RuntimeError(f"relay channel {self.ch} closed")
+        return item
+
+    async def close(self, code: int = 1000, reason: str = "") -> None:
+        await self.client.close_channel(self.ch, reason=reason)
+
+    # -- relay side ----------------------------------------------------
+    def feed(self, text: str) -> None:
+        if not self.closed:
+            self.queue.put_nowait(text)
+
+    def shutdown(self, reason: str = "") -> None:
+        if reason:
+            log.info("relay channel %s closing: %s", self.ch, reason)
+        self.closed = True
+        self.queue.put_nowait(None)
+
+    async def first_text(self, timeout: float) -> str | None:
+        """The client's opening frame, if it arrives inside `timeout`."""
+        try:
+            item = await asyncio.wait_for(self.queue.get(), timeout)
+        except TimeoutError:
+            return None
+        if item is None:
+            raise RuntimeError(f"relay channel {self.ch} closed")
+        return item
+
+    def push_back(self, text: str) -> None:
+        self.queue.put_nowait(text)
+
+
+# --------------------------------------------------------------------- client
+class RelayClient:
+    """Outbound relay connection plus the virtual sessions it carries."""
+
+    kind = "relay"
+
+    def __init__(
+        self,
+        settings: Any,
+        config: RelayConfig | None = None,
+        *,
+        app: Any | None = None,
+        connect: Callable[..., Any] | None = None,
+        pairing_post: Callable[..., tuple[int, Any]] | None = None,
+        backoff: tuple[float, ...] = DEFAULT_BACKOFF,
+        resume_grace: float = DEFAULT_RESUME_GRACE,
+        timeout: float = 10.0,
+    ) -> None:
+        self.settings = settings
+        self.config = config if config is not None else RelayConfig.resolve(settings.home)
+        self.app = app
+        self._connect = connect
+        self._pairing_post = pairing_post or post_json
+        self.backoff = tuple(backoff)
+        self.resume_grace = float(resume_grace)
+        self.timeout = float(timeout)
+        self.channels: dict[str, RelayChannel] = {}
+        self._task: asyncio.Task[None] | None = None
+        self._stop: asyncio.Event | None = None
+        self._ready: asyncio.Event | None = None
+        self._ws: Any | None = None
+        self._send_lock: asyncio.Lock | None = None
+        self._attempt = 0
+
+    # -- introspection ------------------------------------------------
+    @property
+    def enabled(self) -> bool:
+        return bool(self.config.enabled and self.config.relay_url)
+
+    @property
+    def connected(self) -> bool:
+        return self._ready is not None and self._ready.is_set()
+
+    @property
+    def paired_clients(self) -> int:
+        return len(self.channels)
+
+    @property
+    def agent_url(self) -> str | None:
+        with contextlib.suppress(ValueError):
+            return self.config.agent_url
+        return None
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "connected": self.connected,
+            "relay_url": self.agent_url,
+            "machine_id": self.config.machine_id,
+            "paired_clients": self.paired_clients,
+        }
+
+    def bind(self, app: Any) -> RelayClient:
+        self.app = app
+        return self
+
+    # -- lifecycle ----------------------------------------------------
+    async def start(self) -> None:
+        if not self.enabled or self._task is not None:
+            return
+        self._stop = asyncio.Event()
+        self._ready = asyncio.Event()
+        self._send_lock = asyncio.Lock()
+        self._task = asyncio.create_task(self._run(), name="nini-relay")
+
+    async def stop(self) -> None:
+        if self._stop is not None:
+            self._stop.set()
+        task, self._task = self._task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        await self._close_channels("shutdown")
+        self._ready = None
+
+    async def _run(self) -> None:
+        assert self._stop is not None
+        while not self._stop.is_set():
+            try:
+                await self._connect_once()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - redial on *any* failure
+                log.warning("relay connection failed: %r", exc)
+            finally:
+                await self._teardown()
+            if self._stop.is_set():
+                return
+            delay = backoff_delay(self._attempt, self.backoff)
+            self._attempt += 1
+            log.info("relay reconnect in %.1fs (attempt %d)", delay, self._attempt)
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(self._stop.wait(), delay)
+
+    async def _connect_once(self) -> None:
+        if not self.enabled:
+            return
+        url = self.agent_url
+        if url is None:
+            return
+        query = urllib.parse.urlencode(
+            {"machine": self.config.machine_id, "key": self.config.machine_key}
+        )
+        connector = self._connect
+        if connector is None:
+
+            def connector(target: str) -> Any:
+                return _default_connect(target, self.timeout)
+
+        async with connector(f"{url}?{query}") as ws:
+            self._ws = ws
+            try:
+                await self._pump(ws)
+            finally:
+                self._ws = None
+
+    async def _pump(self, ws: Any) -> None:
+        async for raw in ws:
+            if isinstance(raw, bytes | bytearray | memoryview):
+                log.debug("relay sent a binary frame; ignoring")
+                continue
+            try:
+                message = json.loads(raw)
+            except ValueError:
+                log.warning("relay control frame is not JSON; ignoring")
+                continue
+            if not isinstance(message, dict):
+                continue
+            await self._handle(message)
+
+    async def _handle(self, message: dict[str, Any]) -> None:
+        kind = message.get("t")
+        if kind == "ready":
+            self._attempt = 0
+            if self._ready is not None:
+                self._ready.set()
+            log.info("relay connected as %s at %s", self.config.machine_id, self.config.relay_url)
+        elif kind == "open":
+            await self._open_channel(str(message.get("ch") or ""))
+        elif kind == "close":
+            await self._close_channel_local(str(message.get("ch") or ""), message.get("reason"))
+        elif kind == "frame":
+            channel = self.channels.get(str(message.get("ch") or ""))
+            if channel is None:
+                return
+            try:
+                payload = base64.b64decode(str(message.get("payload") or ""), validate=True)
+            except (ValueError, TypeError):
+                log.warning("relay frame payload is not base64; dropping")
+                return
+            try:
+                channel.feed(payload.decode())
+            except UnicodeDecodeError:
+                log.warning("relay frame payload is not UTF-8; dropping")
+        elif kind == "ping":
+            await self._send({"t": "pong"})
+        elif kind == "error":
+            log.warning("relay error: %s %s", message.get("code"), message.get("message") or "")
+
+    async def _open_channel(self, ch: str) -> None:
+        if not ch:
+            return
+        if ch in self.channels:
+            # The relay reuses channel ids across reconnects; the new session wins.
+            await self._close_channel_local(ch, "reopened")
+        channel = RelayChannel(self, ch)
+        self.channels[ch] = channel
+        channel.task = asyncio.create_task(self._serve(channel), name=f"nini-relay-{ch}")
+        log.info("relay channel %s opened", ch)
+
+    async def _serve(self, channel: RelayChannel) -> None:
+        from nini_service.ws import serve_stream
+
+        try:
+            since = await self._resume_since(channel)
+            await serve_stream(channel, self.app, since)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - one bad client never kills the relay link
+            log.warning("relay channel %s session failed", channel.ch, exc_info=True)
+        finally:
+            self.channels.pop(channel.ch, None)
+            channel.shutdown()
+
+    async def _resume_since(self, channel: RelayChannel) -> int:
+        """Clients may open with `{"type":"resume","since":n}` to skip history."""
+        if self.resume_grace <= 0:
+            return 0
+        try:
+            first = await channel.first_text(self.resume_grace)
+        except RuntimeError:
+            return 0
+        if first is None:
+            return 0
+        try:
+            frame = json.loads(first)
+        except ValueError:
+            frame = None
+        if isinstance(frame, dict) and frame.get("type") in {"resume", "hello"}:
+            since = frame.get("since")
+            if isinstance(since, int) and since >= 0:
+                return since
+        channel.push_back(first)
+        return 0
+
+    async def _teardown(self) -> None:
+        if self._ready is not None:
+            self._ready.clear()
+        await self._close_channels("disconnected")
+
+    async def _close_channels(self, reason: str) -> None:
+        channels = list(self.channels.values())
+        self.channels.clear()
+        for channel in channels:
+            channel.shutdown(reason)
+        for channel in channels:
+            task = channel.task
+            if task is None or task.done():
+                continue
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+
+    async def _close_channel_local(self, ch: str, reason: Any = None) -> None:
+        channel = self.channels.pop(ch, None)
+        if channel is None:
+            return
+        channel.shutdown(str(reason or "closed"))
+        if channel.task is not None and not channel.task.done():
+            channel.task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await channel.task
+
+    # -- outbound frames ----------------------------------------------
+    async def _send(self, message: dict[str, Any]) -> None:
+        ws = self._ws
+        if ws is None:
+            raise RelayOffline("relay is not connected")
+        lock = self._send_lock
+        if lock is None:
+            await ws.send(json.dumps(message, separators=(",", ":")))
+            return
+        async with lock:
+            await ws.send(json.dumps(message, separators=(",", ":")))
+
+    async def send_payload(self, ch: str, payload: bytes) -> None:
+        await self._send(
+            {"t": "frame", "ch": ch, "payload": base64.b64encode(payload).decode("ascii")}
+        )
+
+    async def close_channel(self, ch: str, reason: str = "") -> None:
+        if ch in self.channels:
+            with contextlib.suppress(RelayOffline, OSError, RuntimeError):
+                await self._send({"t": "close", "ch": ch})
+        await self._close_channel_local(ch, reason or "closed")
+
+    # -- pairing ------------------------------------------------------
+    async def request_pair(self, ttl: float | None = None) -> dict[str, Any]:
+        """Ask the relay for a 6-digit code (contract §14 `POST /api/relay/pair`)."""
+        base = self.config.http_base
+        if not self.enabled or base is None:
+            raise RelayOffline("relay is not configured")
+        if not self.connected:
+            raise RelayOffline("relay is not connected")
+        payload: dict[str, Any] = {
+            "machine": self.config.machine_id,
+            "key": self.config.machine_key,
+        }
+        if ttl is not None:
+            payload["ttl"] = ttl
+        status, body = await asyncio.to_thread(
+            self._pairing_post, f"{base}{PAIRING_PATH}", payload, self.timeout
+        )
+        if status != 200 or not isinstance(body, dict) or not body.get("code"):
+            message = body.get("message") if isinstance(body, dict) else None
+            raise RelayError(message or f"relay refused pairing (status {status})", status=status)
+        return {
+            "code": str(body["code"]),
+            "expires_at": body.get("expires_at"),
+            "relay_url": self.agent_url,
+            "machine_id": self.config.machine_id,
+        }

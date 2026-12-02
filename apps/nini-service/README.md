@@ -43,6 +43,8 @@ is re-read when it changes, so a rotated token takes effect without a restart.
 | PUT | `/api/files/content` | `{path,content,expected_hash?}` | `{path,hash,size,created}` |
 | GET | `/api/files/diff` | `path=` | `{path,diff,is_git}` |
 | POST | `/api/pty` | `{cwd?,cols,rows}` | `{pty_id,pid,cwd,cols,rows}` |
+| POST | `/api/relay/pair` | `{ttl?}` | `{code,expires_at,relay_url,machine_id}` |
+| GET | `/api/relay/status` | – | `{enabled,connected,relay_url,machine_id,paired_clients}` |
 | WS | `/api/pty/{id}` | – | text = bytes, JSON = control |
 | WS | `/ws` | `since=<seq>&token=` | event stream |
 
@@ -71,6 +73,53 @@ server.hello  ->  replay(seq > since)  ->  live
 PTY output is also mirrored into the event stream as `pty.data` (base64) so a
 `/ws`-only client renders the terminal; child exit is `pty.exit` with `code`.
 
+## WS RPC (contract §15)
+
+A remote client that cannot reach REST (relay mode) does its writes on the same
+socket:
+
+```jsonc
+// client -> daemon
+{"type":"rpc","id":"<uuid>","method":"POST","path":"/api/sessions/ses_1/prompt","body":{"text":"hi"}}
+// daemon -> client
+{"type":"rpc.result","id":"<uuid>","status":200,"body":{"session":"...","message_id":"..."}}
+```
+
+- The frame is dispatched into **this app's own ASGI stack** (`nini_service/rpc.py`),
+  with the daemon token attached, so validation/auth/error mapping are the REST
+  ones. No loopback socket is opened and no second API exists.
+- `path` must start with `/api/`; `/api/pty` (and below) is 403 — PTY keeps its
+  own duplex websocket. `method` ∈ GET/POST/PUT/PATCH/DELETE/HEAD.
+- `body` is capped at **8 MiB**; over that the answer is `status: 413`.
+- The status is the REST status: `201` create, `404` unknown, `409` stale
+  `expected_hash`, `422` validation, `502/503` relay problems.
+- Events do **not** travel as RPC results: `part.delta`, `message.completed` etc.
+  keep streaming as normal event envelopes on the same socket.
+
+## Relay (contract §14)
+
+The daemon dials **out** to `nini-relay`, so users behind NAT are reachable.
+
+- Config is env first (`NINI_RELAY_URL`, `NINI_MACHINE_ID`, `NINI_MACHINE_KEY`,
+  `NINI_RELAY_ENABLED`), then `~/.nini/machine.json`. On first start the file is
+  created with a stable `machine_id` (`<hostname>-<6 chars>`) and a 32-byte
+  urlsafe `machine_key`, mode 0600. No `relay_url` ⇒ the relay stays disabled.
+- The client connects to `<relay_url>/v1/agent?machine=…&key=…`, waits for
+  `ready`, answers relay `ping` with `pong`, and redials with **1/2/4/8/16/30 s**
+  backoff forever. A drop closes every virtual session (and their subscriptions).
+- `POST /api/relay/pair` asks the relay for a 6-digit code
+  (`→ {code,expires_at,relay_url,machine_id}`); it answers `503 relay_offline`
+  while the link is down and `502 relay_error` if the relay refuses.
+- `GET /api/relay/status` reports `{enabled,connected,relay_url,machine_id,paired_clients}`.
+- Every relay `open` becomes a **virtual `/ws` session**: `relay.RelayChannel`
+  implements the same four socket methods as a real websocket
+  (`send_json/send_text/receive_text/close`) and `ws.serve_stream()` runs on it,
+  so hello, `since` replay, heartbeat, ping/pong, the prompt shortcut and RPC are
+  the same code paths. A client may open with `{"type":"resume","since":n}` to
+  skip history instead of replaying from 0.
+- Known gap: the relay caps a bridged payload at 1 MiB, so the effective RPC body
+  limit in relay mode is ~1 MiB even though the socket itself allows 8 MiB.
+
 ## Runtime seam
 
 `create_app()` resolves the engine in this order:
@@ -96,11 +145,14 @@ service's wire sequence, even if core returns its own.
 ## Tests
 
 ```bash
-uv run pytest apps/nini-service -q
+uv run pytest apps/nini-service -q                 # 83 tests
+uv run python apps/nini-service/scripts/e2e_relay_service.py   # real relay + service
 bash scripts/smoke_service.sh        # real daemon on :4096, falls back to a free port
 ```
 
 `tests/test_core_integration.py` runs against the real `nini_core.api.SqliteRuntime`
 (echo provider, no network); the rest of the suite uses the in-repo stub so it
 runs in milliseconds. `scripts/ws_probe.py` is the tiny WS listener the smoke
-script uses.
+script uses. `scripts/e2e_relay_service.py` starts `nini_relay` and
+`nini_service` on random 47xxx/49xxx ports, pairs, attaches through the relay and
+asserts RPC + event streaming + teardown (exit code 0 = pass).

@@ -1,0 +1,180 @@
+"""WS RPC (contract §15): dispatch into the app, 200/404/409/413/403 guards."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import websockets
+from nini_service import rpc as rpc_module
+
+
+async def recv_until(ws, predicate, timeout: float = 10.0) -> dict:
+    async with asyncio.timeout(timeout):
+        while True:
+            frame = json.loads(await ws.recv())
+            if predicate(frame):
+                return frame
+
+
+async def call_rpc(ws, frame_id: str, method: str, path: str, body=None) -> dict:
+    await ws.send(
+        json.dumps({"type": "rpc", "id": frame_id, "method": method, "path": path, "body": body})
+    )
+    return await recv_until(
+        ws, lambda frame: frame.get("type") == "rpc.result" and frame.get("id") == frame_id
+    )
+
+
+def test_rpc_create_and_read_session(live) -> None:
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+            created = await call_rpc(ws, "create", "POST", "/api/sessions", {"title": "via relay"})
+            assert created["status"] == 201, created
+            session_id = created["body"]["id"]
+            assert created["body"]["title"] == "via relay"
+
+            fetched = await call_rpc(ws, "get", "GET", f"/api/sessions/{session_id}")
+            assert fetched["status"] == 200
+            assert fetched["body"]["id"] == session_id
+
+            listed = await call_rpc(ws, "list", "GET", "/api/sessions?limit=5")
+            assert listed["status"] == 200
+            assert [item["id"] for item in listed["body"]["items"]] == [session_id]
+
+    asyncio.run(scenario())
+
+
+def test_rpc_prompt_streams_on_the_same_socket(live) -> None:
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+            created = await call_rpc(ws, "s", "POST", "/api/sessions", {"title": "rpc"})
+            session_id = created["body"]["id"]
+            prompted = await call_rpc(
+                ws,
+                "p",
+                "POST",
+                f"/api/sessions/{session_id}/prompt",
+                {"text": "hello from rpc"},
+            )
+            assert prompted["status"] == 200, prompted
+            assert prompted["body"]["message_id"]
+            completed = await recv_until(
+                ws,
+                lambda frame: (
+                    frame["type"] == "message.completed" and frame["session"] == session_id
+                ),
+            )
+            assert completed["data"]["message_id"]
+
+    asyncio.run(scenario())
+
+
+def test_rpc_unknown_session_is_404(live) -> None:
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+            result = await call_rpc(ws, "x", "GET", "/api/sessions/ses_nope")
+            assert result["status"] == 404
+            assert result["body"]["code"] == "not_found"
+
+    asyncio.run(scenario())
+
+
+def test_rpc_stale_hash_is_409(live) -> None:
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+            read = await call_rpc(ws, "r", "GET", "/api/files/content?path=hello.txt")
+            assert read["status"] == 200
+            stale = await call_rpc(
+                ws,
+                "w",
+                "PUT",
+                "/api/files/content",
+                {"path": "hello.txt", "content": "new\n", "expected_hash": "deadbeef"},
+            )
+            assert stale["status"] == 409, stale
+            assert stale["body"]["code"] == "conflict"
+
+    asyncio.run(scenario())
+
+
+def test_rpc_oversized_body_is_413(live) -> None:
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+            huge = "x" * (rpc_module.MAX_BODY_BYTES + 1)
+            result = await call_rpc(ws, "big", "POST", "/api/sessions", {"title": huge})
+            assert result["status"] == 413, result
+            assert result["body"]["code"] == "payload_too_large"
+
+    asyncio.run(scenario())
+
+
+def test_rpc_forbidden_paths_are_403(live) -> None:
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+            for index, path in enumerate(
+                ["/health", "/api/pty", "/api/pty/pty_1", "api/sessions", "/ws"]
+            ):
+                result = await call_rpc(ws, f"bad{index}", "GET", path)
+                assert result["status"] == 403, (path, result)
+                assert result["body"]["code"] == "forbidden"
+
+    asyncio.run(scenario())
+
+
+def test_rpc_rejects_bad_method_and_bad_body(live) -> None:
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+            bad_method = await call_rpc(ws, "m", "TRACE", "/api/info")
+            assert bad_method["status"] == 400, bad_method
+            assert bad_method["body"]["code"] == "bad_method"
+            await ws.send(
+                json.dumps(
+                    {"type": "rpc", "id": "b", "method": "POST", "path": "/api/info", "body": 7}
+                )
+            )
+            bad_body = await recv_until(
+                ws, lambda frame: frame["type"] == "rpc.result" and frame["id"] == "b"
+            )
+            assert bad_body["status"] == 400
+            assert bad_body["body"]["code"] == "bad_request"
+
+    asyncio.run(scenario())
+
+
+def test_rpc_without_id_gets_a_400_result(live) -> None:
+    async def scenario() -> None:
+        async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
+            await recv_until(ws, lambda frame: frame["type"] == "server.hello")
+            await ws.send(json.dumps({"type": "rpc", "method": "GET", "path": "/api/info"}))
+            result = await recv_until(ws, lambda frame: frame["type"] == "rpc.result")
+            assert result["status"] == 400
+            assert result["id"] is None
+
+    asyncio.run(scenario())
+
+
+def test_rpc_dispatch_runs_through_the_auth_middleware(app, client) -> None:
+    """The in-process dispatch carries the daemon's own token, never a bypass."""
+    from nini_service.rpc import call_asgi
+
+    assert client.get("/api/info").status_code == 200
+    status, _, _ = asyncio.run(call_asgi(app, method="GET", path="/api/info", headers=[]))
+    assert status == 401, "a request without the injected token must be refused"
+    token = app.state.token
+    status, _, _ = asyncio.run(
+        call_asgi(
+            app,
+            method="GET",
+            path="/api/info",
+            headers=[(b"authorization", f"Bearer {token}".encode())],
+        )
+    )
+    assert status == 200

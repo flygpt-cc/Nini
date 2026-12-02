@@ -10,8 +10,9 @@ from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
 
 from nini_service import __version__
-from nini_service.errors import not_found, unprocessable
+from nini_service.errors import ApiError, not_found, unprocessable
 from nini_service.models import Message, Session, dump
+from nini_service.relay import RelayError, RelayOffline
 from nini_service.runtime_stub import Runtime
 
 log = logging.getLogger("nini_service.routes")
@@ -136,6 +137,8 @@ async def info(request: Request) -> dict[str, Any]:
             "pty",
             "file.watch",
             "snapshot",
+            "rpc",
+            "relay",
         ],
         "runtime": request.app.state.runtime_source,
     }
@@ -267,3 +270,25 @@ async def create_pty(request: Request, body: PtyIn | None = None) -> dict[str, A
         "cols": handle.cols,
         "rows": handle.rows,
     }
+
+
+# --------------------------------------------------------------------- relay
+class PairIn(BaseModel):
+    ttl: float | None = Field(default=None, gt=0, le=3600)
+
+
+@router.post("/relay/pair")
+async def relay_pair(request: Request, body: PairIn | None = None) -> dict[str, Any]:
+    """Issue a 6-digit pairing code through the relay (contract §14)."""
+    relay = request.app.state.relay
+    try:
+        return await relay.request_pair(ttl=body.ttl if body else None)
+    except RelayOffline as exc:
+        raise ApiError(503, "relay_offline", str(exc)) from None
+    except RelayError as exc:
+        raise ApiError(502, "relay_error", str(exc)) from None
+
+
+@router.get("/relay/status")
+async def relay_status(request: Request) -> dict[str, Any]:
+    return request.app.state.relay.status()
