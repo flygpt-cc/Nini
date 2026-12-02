@@ -55,6 +55,10 @@ nini.flygpt.cc {
 	}
 }
 
+demo.flygpt.cc {
+	redir https://nini.flygpt.cc/?mock=1{uri} permanent
+}
+
 relay.flygpt.cc {
 	reverse_proxy 127.0.0.1:4097 {
 		flush_interval -1
