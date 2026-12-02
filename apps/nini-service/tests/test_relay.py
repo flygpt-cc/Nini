@@ -438,8 +438,9 @@ def test_reopening_the_same_channel_replaces_the_old_session(workspace, tmp_path
             first = h.relay.channels["ch_000008"]
             socket.push({"t": "open", "ch": "ch_000008"})
             await wait_until(
-                lambda: "ch_000008" in h.relay.channels
-                and h.relay.channels["ch_000008"] is not first,
+                lambda: (
+                    "ch_000008" in h.relay.channels and h.relay.channels["ch_000008"] is not first
+                ),
                 label="replacement session",
             )
             assert h.relay.paired_clients == 1

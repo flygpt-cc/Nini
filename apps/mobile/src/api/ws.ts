@@ -27,7 +27,8 @@ import { base64ToUtf8, utf8ToBase64 } from './base64';
 import { PROTOCOL_VERSION } from './types';
 import type { EventEnvelope } from './types';
 
-export type ConnectionPhase = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline' | 'error';
+export type ConnectionPhase =
+  'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline' | 'error';
 
 export type WsEndpoint =
   | { mode: 'direct'; baseUrl: string; token: string }
@@ -142,7 +143,8 @@ export class NiniSocket {
 
   /** True once the relay channel is routed / the direct socket is online. */
   isReady(): boolean {
-    if (this.endpoint.mode === 'relay') return this.phase === 'online' && this.channel !== null && this.ws !== null;
+    if (this.endpoint.mode === 'relay')
+      return this.phase === 'online' && this.channel !== null && this.ws !== null;
     return this.phase === 'online' && this.ws !== null;
   }
 
@@ -419,7 +421,10 @@ export class NiniSocket {
     if (this.stopped || this.reconnectTimer) return;
     const delay = BACKOFF_MS[Math.min(this.attempt, BACKOFF_MS.length - 1)];
     this.attempt += 1;
-    this.setPhase('reconnecting', `${detail ? `${detail} · ` : ''}${Math.round(delay / 1000)}s 后第 ${this.attempt} 次重连`);
+    this.setPhase(
+      'reconnecting',
+      `${detail ? `${detail} · ` : ''}${Math.round(delay / 1000)}s 后第 ${this.attempt} 次重连`,
+    );
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();

@@ -1,9 +1,11 @@
-.PHONY: help dev lint lint-py lint-ts format test build clean
+.PHONY: help dev lint lint-py lint-ts format test e2e e2e-web build clean
 
 help:
 	@echo "make dev    - run nini-service (:4096) and web console (:5173) together"
 	@echo "make lint   - ruff check + ruff format --check + eslint + prettier --check"
 	@echo "make test   - pytest + workspace typecheck tests"
+	@echo "make e2e    - three-end relay E2E (real service + real relay, 3 clients)"
+	@echo "make e2e-web- web console E2E against the real service (direct + relay)"
 	@echo "make build  - build web/sdk bundles and Python wheels"
 	@echo "make format - auto-format Python and TS/JSON/MD"
 	@echo "make clean  - remove build artifacts, caches and virtualenvs"
@@ -28,6 +30,12 @@ format:
 test:
 	uv run pytest -q
 	pnpm -r --if-present run test
+
+e2e:
+	uv run python scripts/e2e_three_ends.py
+
+e2e-web:
+	node apps/web/scripts/e2e-real-service.mjs
 
 build:
 	pnpm -r --if-present run build

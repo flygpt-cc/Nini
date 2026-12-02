@@ -74,14 +74,17 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
     session,
     role: ROLES.includes(role) ? role : 'assistant',
     created_at: str(r.created_at, new Date().toISOString()),
-    status: status === 'completed' || status === 'streaming' || status === 'error' ? status : undefined,
+    status:
+      status === 'completed' || status === 'streaming' || status === 'error' ? status : undefined,
     usage:
       r.usage && typeof r.usage === 'object'
         ? {
             input_tokens: num(usage.input_tokens),
             output_tokens: num(usage.output_tokens),
-            cache_read_tokens: typeof usage.cache_read_tokens === 'number' ? usage.cache_read_tokens : undefined,
-            cache_write_tokens: typeof usage.cache_write_tokens === 'number' ? usage.cache_write_tokens : undefined,
+            cache_read_tokens:
+              typeof usage.cache_read_tokens === 'number' ? usage.cache_read_tokens : undefined,
+            cache_write_tokens:
+              typeof usage.cache_write_tokens === 'number' ? usage.cache_write_tokens : undefined,
           }
         : undefined,
     parts: rawParts
@@ -183,7 +186,8 @@ function parseFileNode(raw: unknown, parentPath: string): FileNode | null {
   const name = str(r.name, path ? (path.split('/').filter(Boolean).pop() ?? path) : '');
   if (!path && !name) return null;
   const dirHint = str(r.type, str(r.kind, ''));
-  const isDir = dirHint === 'dir' || dirHint === 'directory' || r.is_dir === true || Array.isArray(r.children);
+  const isDir =
+    dirHint === 'dir' || dirHint === 'directory' || r.is_dir === true || Array.isArray(r.children);
   const nodePath = path || (parentPath ? `${parentPath}/${name}` : name);
   const children = list(r.children ?? r.entries)
     .map((child) => parseFileNode(child, nodePath))
@@ -205,7 +209,9 @@ export function sortNodes(a: FileNode, b: FileNode): number {
 
 export function parseTree(raw: unknown): FileNode[] {
   const r = rec(raw);
-  const source = Array.isArray(raw) ? raw : list(r.children ?? r.entries ?? r.tree ?? r.nodes ?? r.items);
+  const source = Array.isArray(raw)
+    ? raw
+    : list(r.children ?? r.entries ?? r.tree ?? r.nodes ?? r.items);
   return source
     .map((item) => parseFileNode(item, str(r.path)))
     .filter((node): node is FileNode => node !== null)

@@ -30,7 +30,9 @@ export interface ConnectScreenProps {
 export function ConnectScreen({ onConnected }: ConnectScreenProps) {
   const { connect, config } = useStore();
   const [mode, setMode] = useState<Mode>(config?.mode ?? 'direct');
-  const [baseUrl, setBaseUrl] = useState(config?.mode === 'direct' ? config.baseUrl : 'http://127.0.0.1:4096');
+  const [baseUrl, setBaseUrl] = useState(
+    config?.mode === 'direct' ? config.baseUrl : 'http://127.0.0.1:4096',
+  );
   const [token, setToken] = useState(config?.mode === 'direct' ? config.token : '');
   const [relayUrl, setRelayUrl] = useState(config?.mode === 'relay' ? config.relayUrl : '');
   const [code, setCode] = useState(config?.mode === 'relay' ? config.code : '');
@@ -95,7 +97,9 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
             }}
             style={[styles.segmentItem, mode === 'direct' ? styles.segmentActive : null]}
           >
-            <Text style={[styles.segmentText, mode === 'direct' ? styles.segmentTextActive : null]}>直连 service</Text>
+            <Text style={[styles.segmentText, mode === 'direct' ? styles.segmentTextActive : null]}>
+              直连 service
+            </Text>
           </Pressable>
           <Pressable
             onPress={() => {
@@ -104,7 +108,9 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
             }}
             style={[styles.segmentItem, mode === 'relay' ? styles.segmentActive : null]}
           >
-            <Text style={[styles.segmentText, mode === 'relay' ? styles.segmentTextActive : null]}>relay 配对</Text>
+            <Text style={[styles.segmentText, mode === 'relay' ? styles.segmentTextActive : null]}>
+              relay 配对
+            </Text>
           </Pressable>
         </View>
 
@@ -125,7 +131,9 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
                 keyboardType="url"
                 style={styles.input}
               />
-              <Text style={styles.hint}>模拟器可直接用 http://127.0.0.1:4096；真机填 Mac 的局域网 IP。</Text>
+              <Text style={styles.hint}>
+                模拟器可直接用 http://127.0.0.1:4096；真机填 Mac 的局域网 IP。
+              </Text>
 
               <Text style={styles.label}>Token</Text>
               <TextInput
@@ -174,7 +182,8 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
               />
               <Text style={styles.hint}>在电脑上运行 `nini pair` 获取，300s 内有效。</Text>
               <Text style={styles.notice}>
-                relay 模式可写：事件走 WS 推送，所有 REST 调用（发消息 / 审批 / 新建会话 / 文件）自动降级为 WS RPC（契约 v1.2 §15）。
+                relay 模式可写：事件走 WS 推送，所有 REST 调用（发消息 / 审批 / 新建会话 /
+                文件）自动降级为 WS RPC（契约 v1.2 §15）。
               </Text>
             </>
           )}
@@ -184,9 +193,17 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
           <Pressable
             onPress={submit}
             disabled={busy}
-            style={({ pressed }) => [styles.button, busy ? styles.buttonBusy : null, pressed ? styles.buttonPressed : null]}
+            style={({ pressed }) => [
+              styles.button,
+              busy ? styles.buttonBusy : null,
+              pressed ? styles.buttonPressed : null,
+            ]}
           >
-            {busy ? <ActivityIndicator color="#fff" /> : <Text style={styles.buttonText}>连接</Text>}
+            {busy ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text style={styles.buttonText}>连接</Text>
+            )}
           </Pressable>
         </View>
 

@@ -6,7 +6,17 @@
  * same `Transport` interface.
  */
 
-import { parseDiff, parseFileContent, parseMessagesResponse, parseServerInfo, parseSession, parseSessionList, parseSnapshot, parseTree, rec } from './parse';
+import {
+  parseDiff,
+  parseFileContent,
+  parseMessagesResponse,
+  parseServerInfo,
+  parseSession,
+  parseSessionList,
+  parseSnapshot,
+  parseTree,
+  rec,
+} from './parse';
 import {
   HttpError,
   messageForError,
@@ -103,7 +113,10 @@ export class HttpTransport implements Transport {
   }
 
   async snapshot(id: string): Promise<SessionSnapshot> {
-    const raw = await this.request<unknown>('GET', `/api/sessions/${encodeURIComponent(id)}/snapshot`);
+    const raw = await this.request<unknown>(
+      'GET',
+      `/api/sessions/${encodeURIComponent(id)}/snapshot`,
+    );
     const snapshot = parseSnapshot(raw);
     if (!snapshot) throw new HttpError(500, 'service 返回了无法解析的快照');
     return snapshot;
@@ -114,12 +127,19 @@ export class HttpTransport implements Transport {
   }
 
   async listMessages(id: string): Promise<{ messages: Message[]; parts: Part[] }> {
-    const raw = await this.request<unknown>('GET', `/api/sessions/${encodeURIComponent(id)}/messages?limit=200`);
+    const raw = await this.request<unknown>(
+      'GET',
+      `/api/sessions/${encodeURIComponent(id)}/messages?limit=200`,
+    );
     return parseMessagesResponse(raw);
   }
 
   async prompt(id: string, text: string): Promise<{ message_id: string }> {
-    const raw = await this.request<unknown>('POST', `/api/sessions/${encodeURIComponent(id)}/prompt`, { text });
+    const raw = await this.request<unknown>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(id)}/prompt`,
+      { text },
+    );
     const record = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
     return { message_id: typeof record.message_id === 'string' ? record.message_id : '' };
   }
@@ -129,7 +149,11 @@ export class HttpTransport implements Transport {
   }
 
   async resolvePermission(id: string, decision: Decision): Promise<void> {
-    await this.request<unknown>('POST', `/api/permissions/${encodeURIComponent(id)}`, { decision });
+    await this.request<unknown>('POST', `/api/permissions/${encodeURIComponent(id)}`, {
+      decision,
+      // Contract §2: `by` records *which* client approved. The console is `web`.
+      by: 'web',
+    });
   }
 
   async fileTree(path: string, depth: number): Promise<FileNode[]> {
@@ -139,7 +163,9 @@ export class HttpTransport implements Transport {
 
   async fileContent(path: string): Promise<FileContent> {
     const query = new URLSearchParams({ path });
-    return parseFileContent(await this.request<unknown>('GET', `/api/files/content?${query.toString()}`));
+    return parseFileContent(
+      await this.request<unknown>('GET', `/api/files/content?${query.toString()}`),
+    );
   }
 
   async saveFile(path: string, content: string, expectedHash?: string): Promise<{ hash: string }> {
@@ -181,7 +207,8 @@ export class HttpTransport implements Transport {
       } catch {
         payload = null;
       }
-      const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+      const record =
+        payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
       if (record && typeof record.data === 'string') {
         handlers.onOutput(decodeBase64(record.data));
         return;
@@ -201,7 +228,8 @@ export class HttpTransport implements Transport {
         if (socket.readyState === WebSocket.OPEN) socket.send(data);
       },
       resize: (cols: number, rows: number) => {
-        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ resize: { cols, rows } }));
+        if (socket.readyState === WebSocket.OPEN)
+          socket.send(JSON.stringify({ resize: { cols, rows } }));
       },
       close: () => {
         closed = true;

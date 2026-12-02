@@ -44,7 +44,8 @@ export function ToolCard({ part }: { part: Part }) {
   const meta = statusMeta(status);
   const input = pretty(state.input);
   const output = pretty(state.output);
-  const duration = typeof state.duration_ms === 'number' ? `${Math.round(state.duration_ms)}ms` : '';
+  const duration =
+    typeof state.duration_ms === 'number' ? `${Math.round(state.duration_ms)}ms` : '';
 
   return (
     <View style={styles.card}>
@@ -65,7 +66,11 @@ export function ToolCard({ part }: { part: Part }) {
           {input ? (
             <>
               <Text style={styles.sectionLabel}>输入</Text>
-              <ScrollView horizontal style={styles.codeBox} contentContainerStyle={styles.codeInner}>
+              <ScrollView
+                horizontal
+                style={styles.codeBox}
+                contentContainerStyle={styles.codeInner}
+              >
                 <Text style={styles.code}>{input}</Text>
               </ScrollView>
             </>
@@ -73,7 +78,11 @@ export function ToolCard({ part }: { part: Part }) {
           {output ? (
             <>
               <Text style={styles.sectionLabel}>输出</Text>
-              <ScrollView horizontal style={styles.codeBox} contentContainerStyle={styles.codeInner}>
+              <ScrollView
+                horizontal
+                style={styles.codeBox}
+                contentContainerStyle={styles.codeInner}
+              >
                 <Text style={styles.code}>{output}</Text>
               </ScrollView>
             </>

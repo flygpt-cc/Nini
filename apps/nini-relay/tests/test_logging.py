@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import logging
 
-from helpers import bridged, close_channel, recv_frame, recv_type, send_frame, settle
+from relay_helpers import bridged, close_channel, recv_frame, recv_type, send_frame, settle
 
 SECRET = "SUPER-SECRET-PAYLOAD-7f3a"
 
@@ -56,7 +56,7 @@ def test_lifecycle_events_are_structured_and_never_contain_payloads(client) -> N
 
 
 def test_pairing_events_hash_the_code_instead_of_logging_it(client) -> None:
-    from helpers import agent, issue_code
+    from relay_helpers import agent, issue_code
 
     collector, logger = _collect()
     try:

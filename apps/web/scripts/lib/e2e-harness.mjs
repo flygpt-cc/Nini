@@ -68,7 +68,8 @@ export function createRunner() {
   };
 }
 
-export function buildWeb({ webDir, repoRoot }) {  if (process.env.E2E_SKIP_BUILD === '1') {
+export function buildWeb({ webDir, repoRoot }) {
+  if (process.env.E2E_SKIP_BUILD === '1') {
     log('· skip build (E2E_SKIP_BUILD=1)');
     return;
   }
@@ -115,7 +116,9 @@ export async function startStaticServer({ port, distDir, handleRequest }) {
     }
     try {
       const data = await readFile(filePath);
-      res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+      res.writeHead(200, {
+        'content-type': MIME[path.extname(filePath)] || 'application/octet-stream',
+      });
       res.end(data);
     } catch {
       res.writeHead(500).end('dist missing — run pnpm -C apps/web build');
@@ -241,7 +244,8 @@ export async function openPage(cdp, url) {
   return { targetId, sessionId, evaluate, waitFor };
 }
 
-export async function captureFailure(cdp, sessionId) {  const dir = await mkdtemp(path.join(os.tmpdir(), 'nini-e2e-shot-'));
+export async function captureFailure(cdp, sessionId) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'nini-e2e-shot-'));
   const file = path.join(dir, 'failure.png');
   try {
     const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);

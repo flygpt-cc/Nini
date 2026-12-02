@@ -167,13 +167,21 @@ class FakeDirectService {
         if (message.type === 'ping') this.send(socket, { type: 'pong', seq: this.seq });
         else if (message.type === 'pong') return;
       });
-      this.send(socket, this.envelope('server.hello', null, {
-        server_id: 'srv_direct_e2e',
-        name: 'nini-direct-e2e',
-        version: '0.1.0-direct',
-        protocol: 1,
-        workspace: '/tmp/nini-direct',
-      }, 0));
+      this.send(
+        socket,
+        this.envelope(
+          'server.hello',
+          null,
+          {
+            server_id: 'srv_direct_e2e',
+            name: 'nini-direct-e2e',
+            version: '0.1.0-direct',
+            protocol: 1,
+            workspace: '/tmp/nini-direct',
+          },
+          0,
+        ),
+      );
       for (const event of this.events) {
         if (event.seq > since) this.send(socket, event);
       }
@@ -229,7 +237,13 @@ class FakeDirectService {
       part: { id: 'prt_u', message_id: 'msg_u', type: 'text', text },
     });
     this.emit('message.created', {
-      message: { id: 'msg_a', session: SESSION_ID, role: 'assistant', created_at: now, status: 'streaming' },
+      message: {
+        id: 'msg_a',
+        session: SESSION_ID,
+        role: 'assistant',
+        created_at: now,
+        status: 'streaming',
+      },
     });
     this.emit('part.delta', {
       message_id: 'msg_a',
@@ -256,7 +270,10 @@ class FakeDirectService {
       part_id: 'prt_a',
       delta: '已按授权删除 3 个临时文件。',
     });
-    this.emit('message.completed', { message_id: 'msg_a', usage: { input_tokens: 21, output_tokens: 13 } });
+    this.emit('message.completed', {
+      message_id: 'msg_a',
+      usage: { input_tokens: 21, output_tokens: 13 },
+    });
     this.emit('session.updated', {
       session: { ...SESSION, status: 'idle', updated_at: new Date().toISOString() },
     });
@@ -289,13 +306,18 @@ async function runDirectScenario({ runner, page, service, webBase }) {
     '顶栏显示服务端 workspace',
     (await evaluate(`document.body.textContent.includes('/tmp/nini-direct')`)) === true,
   );
-  runner.check('没有中继标记（直连模式）', (await evaluate(`!document.querySelector('.badge-relay')`)) === true);
+  runner.check(
+    '没有中继标记（直连模式）',
+    (await evaluate(`!document.querySelector('.badge-relay')`)) === true,
+  );
   await must('会话列表加载', `document.body.textContent.includes('Direct demo session')`);
 
   runner.check(
     'REST 请求都带了 Authorization: Bearer token',
     service.requests.filter((item) => item.path.startsWith('/api/')).length >= 3 &&
-      service.requests.filter((item) => item.path.startsWith('/api/')).every((item) => item.auth === `Bearer ${TOKEN}`),
+      service.requests
+        .filter((item) => item.path.startsWith('/api/'))
+        .every((item) => item.auth === `Bearer ${TOKEN}`),
     JSON.stringify(service.requests.slice(0, 6)),
   );
   runner.check(
@@ -307,7 +329,10 @@ async function runDirectScenario({ runner, page, service, webBase }) {
   await evaluate(setterExpression('.composer textarea', '请删除 /tmp/nini-direct 下的临时文件'));
   await must('发送按钮可用', `!document.querySelector('.composer-actions .btn.primary')?.disabled`);
   await evaluate(clickExpression('.composer-actions .btn.primary'));
-  await must('prompt 经 REST 发出并渲染用户消息', `document.body.textContent.includes('请删除 /tmp/nini-direct')`);
+  await must(
+    'prompt 经 REST 发出并渲染用户消息',
+    `document.body.textContent.includes('请删除 /tmp/nini-direct')`,
+  );
   runner.check(
     'prompt 以 REST POST 发出',
     service.requests.some(
@@ -336,7 +361,11 @@ async function runDirectScenario({ runner, page, service, webBase }) {
   const wsCountBefore = service.wsRequests.length;
   await evaluate(`window.location.reload()`);
   await sleep(500);
-  await must('刷新后自动重连（localStorage 配置生效）', `!!document.querySelector('.topbar')`, 20000);
+  await must(
+    '刷新后自动重连（localStorage 配置生效）',
+    `!!document.querySelector('.topbar')`,
+    20000,
+  );
   const reloaded = await (async () => {
     const deadline = Date.now() + 10000;
     while (Date.now() < deadline) {
@@ -361,18 +390,25 @@ async function runMockScenario({ runner, page }) {
   runner.check(
     '顶栏有 mock 标记',
     (await evaluate(`!!document.querySelector('.topbar .badge')`)) === true &&
-      (await evaluate(`document.querySelector('.topbar .badge')?.textContent || ''`)).includes('mock'),
+      (await evaluate(`document.querySelector('.topbar .badge')?.textContent || ''`)).includes(
+        'mock',
+      ),
   );
   await must('mock 会话列表渲染', `document.body.textContent.includes('重构 app 路由分发')`);
 
   await evaluate(setterExpression('.composer textarea', '请删除 tmp/build.log'));
-  await must('mock 发送按钮可用', `!document.querySelector('.composer-actions .btn.primary')?.disabled`);
+  await must(
+    'mock 发送按钮可用',
+    `!document.querySelector('.composer-actions .btn.primary')?.disabled`,
+  );
   await evaluate(clickExpression('.composer-actions .btn.primary'));
 
   await must('mock 权限弹窗出现', `!!document.querySelector('.modal-actions .btn.primary')`, 15000);
   runner.check(
     'mock 权限弹窗展示删除工具',
-    (await evaluate(`document.querySelector('.modal')?.textContent || ''`)).includes('删除文件 tmp/build.log'),
+    (await evaluate(`document.querySelector('.modal')?.textContent || ''`)).includes(
+      '删除文件 tmp/build.log',
+    ),
   );
   await evaluate(clickExpression('.modal-actions .btn.primary'));
   await must('mock 允许后弹窗关闭', `!document.querySelector('.modal-backdrop')`);
@@ -383,7 +419,9 @@ async function runMockScenario({ runner, page }) {
   );
   runner.check(
     'mock 审批人记录可见',
-    await evaluate(`document.querySelector('.toasts')?.textContent.includes('已由 web 允许') === true`),
+    await evaluate(
+      `document.querySelector('.toasts')?.textContent.includes('已由 web 允许') === true`,
+    ),
   );
 }
 
@@ -436,7 +474,11 @@ async function main() {
     } catch (error) {
       await captureFailure(state.cdp, directPage.sessionId);
       if (!(error instanceof Error && /step failed/.test(error.message))) {
-        runner.check('直连场景执行无异常', false, error instanceof Error ? error.message : String(error));
+        runner.check(
+          '直连场景执行无异常',
+          false,
+          error instanceof Error ? error.message : String(error),
+        );
       }
     }
 
@@ -446,11 +488,19 @@ async function main() {
     } catch (error) {
       await captureFailure(state.cdp, mockPage.sessionId);
       if (!(error instanceof Error && /step failed/.test(error.message))) {
-        runner.check('mock 场景执行无异常', false, error instanceof Error ? error.message : String(error));
+        runner.check(
+          'mock 场景执行无异常',
+          false,
+          error instanceof Error ? error.message : String(error),
+        );
       }
     }
   } catch (error) {
-    runner.check('环境准备（service/chrome）', false, error instanceof Error ? error.message : String(error));
+    runner.check(
+      '环境准备（service/chrome）',
+      false,
+      error instanceof Error ? error.message : String(error),
+    );
   } finally {
     await cleanup();
   }

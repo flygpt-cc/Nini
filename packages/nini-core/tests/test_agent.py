@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from helpers import event_data, event_type, seqs, types, wait_for_event, wait_until
+from core_helpers import event_data, event_type, seqs, types, wait_for_event, wait_until
 from nini_core import EchoProvider, MemoryRuntime, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.api import Runtime
 from nini_core.errors import NiniError, SessionBusy, SessionNotFound

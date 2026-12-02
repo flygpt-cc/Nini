@@ -1,0 +1,1053 @@
+#!/usr/bin/env python3
+"""Three-end interop E2E: real nini-service + real nini-relay, three relay clients.
+
+This is the proof that "remote control" actually works end to end. Nothing here
+is faked except the *model*: a tiny OpenAI-compatible SSE server (started in a
+background thread on this machine) gives the real `nini_core` runtime a
+deterministic turn, so the write tool, its permission handshake and the abort are
+all executed by production code paths.
+
+Topology (all loopback, random ports in the 47xxx range, temp dirs only)::
+
+    CLI client  ─┐
+    Web client  ─┼─ wss?/ws /v1/client?code=… ─► nini-relay ─► nini-service
+    APP client  ─┘                               (opaque frames)   (nini_core
+                                                                   runtime,
+                                                                   sqlite)
+                                                                        │
+                                                          fake OpenAI SSE model
+
+Steps (each prints its own PASS line + elapsed time):
+
+  1. spawn relay + real service (NINI_RELAY_URL points at the relay), wait /health
+  2. pair with the real `nini pair` CLI, check `/api/relay/status`
+  3. open 3 independent relay clients on the same pairing code
+  4. all three `server.hello`s are identical and their `seq` streams agree
+  5. A prompts (RPC) -> B and C receive the *same* `part.delta` stream
+  6. A prompts a `write` tool -> B approves with `by=web` -> A/C see
+     `permission.resolved`, the file really lands on disk
+  7. C aborts a slow turn -> all three see `message.completed{aborted}`, no
+     delta follows it
+  8. B disconnects, events are produced while it is away, B reconnects with
+     `resume{since}` -> 0 missing, 0 duplicate frames; final `seq` runs 1..N
+     with no gaps and is identical on all three ends
+
+Exit code 0 only when every check passed. Subprocesses are always killed.
+
+    uv run python scripts/e2e_three_ends.py
+    uv run python scripts/e2e_three_ends.py --verbose
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import base64
+import contextlib
+import json
+import os
+import random
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from types import TracebackType
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+
+try:
+    from websockets.asyncio.client import connect as ws_connect
+    from websockets.exceptions import ConnectionClosed
+except ImportError:  # pragma: no cover - only when the venv is missing deps
+    print("FATAL: websockets missing; run via `uv run python scripts/e2e_three_ends.py`")
+    raise SystemExit(2) from None
+
+# Contract §2: the 19 event types. `server.heartbeat` is deliberately *not* used
+# for sequence checks — it is ephemeral and reuses the current seq (contract §4
+# heartbeat semantics), so counting it would produce false duplicates.
+EVENT_TYPES = frozenset(
+    {
+        "server.hello",
+        "server.heartbeat",
+        "session.created",
+        "session.updated",
+        "session.deleted",
+        "message.created",
+        "message.updated",
+        "message.completed",
+        "part.updated",
+        "part.delta",
+        "tool.call",
+        "tool.result",
+        "permission.requested",
+        "permission.resolved",
+        "pty.data",
+        "pty.exit",
+        "file.changed",
+        "error",
+        "resync.required",
+    }
+)
+SEQUENCED_TYPES = EVENT_TYPES - {"server.hello", "server.heartbeat", "ack"}
+
+WRITE_PATH = "e2e-written.txt"
+WRITE_BODY = "written by the real nini write tool\n"
+SLOW_CHUNKS = 60
+SLOW_DELAY = 0.03
+
+
+# ---------------------------------------------------------------------------
+# fake model: OpenAI-compatible SSE, deterministic turns
+# ---------------------------------------------------------------------------
+
+
+def _chunk(delta: dict[str, Any], finish: str | None = None) -> dict[str, Any]:
+    return {
+        "id": "chatcmpl-nini-e2e",
+        "object": "chat.completion.chunk",
+        "created": 0,
+        "model": "nini-e2e",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}],
+    }
+
+
+def _text_deltas(text: str, size: int = 4) -> list[dict[str, Any]]:
+    pieces = [text[i : i + size] for i in range(0, len(text), size)] or [""]
+    return [_chunk({"content": piece}) for piece in pieces]
+
+
+def _last_user(messages: list[dict[str, Any]]) -> str:
+    for message in reversed(messages):
+        if message.get("role") == "user":
+            return str(message.get("content") or "")
+    return ""
+
+
+class FakeModel:
+    """Threaded SSE endpoint. `tool` turns drive the real write tool + approval."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+        self._server: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+
+    @property
+    def base_url(self) -> str:
+        assert self._server is not None
+        host, port = self._server.server_address[:2]
+        return f"http://{host}:{port}/v1"
+
+    def start(self) -> FakeModel:
+        handler = _make_handler(self)
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self._server.daemon_threads = True
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, name="nini-fake-model", daemon=True
+        )
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        if self._server is not None:
+            self._server.shutdown()
+            self._server.server_close()
+            self._server = None
+
+    def turn(self, payload: dict[str, Any]) -> tuple[list[dict[str, Any]], float]:
+        messages = payload.get("messages") or []
+        self.requests.append(payload)
+        last = messages[-1] if messages else {}
+        if last.get("role") == "tool":
+            return _text_deltas("wrote the file, done."), 0.0
+        content = _last_user(messages)
+        if "write" in content:
+            return (
+                [
+                    _chunk(
+                        {
+                            "role": "assistant",
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_e2e_write",
+                                    "type": "function",
+                                    "function": {"name": "write", "arguments": ""},
+                                }
+                            ],
+                        }
+                    ),
+                    _chunk(
+                        {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "function": {
+                                        "arguments": json.dumps(
+                                            {"path": WRITE_PATH, "content": WRITE_BODY}
+                                        )
+                                    },
+                                }
+                            ]
+                        }
+                    ),
+                    _chunk({}, "tool_calls"),
+                ],
+                0.0,
+            )
+        if "slow" in content:
+            return [_chunk({"content": "tick "}) for _ in range(SLOW_CHUNKS)], SLOW_DELAY
+        return _text_deltas(f"nini e2e: {content}"), 0.0
+
+
+def _make_handler(model: FakeModel) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *_args: Any) -> None:  # keep the run output clean
+            return
+
+        def do_POST(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
+            if self.path.rstrip("/") != "/v1/chat/completions":
+                self.send_error(404)
+                return
+            length = int(self.headers.get("content-length") or 0)
+            try:
+                payload = json.loads(self.rfile.read(length) or b"{}")
+            except ValueError:
+                self.send_error(400)
+                return
+            chunks, delay = model.turn(payload)
+            self.send_response(200)
+            self.send_header("content-type", "text/event-stream")
+            self.send_header("cache-control", "no-cache")
+            self.send_header("connection", "close")
+            self.end_headers()
+            try:
+                for chunk in chunks:
+                    self.wfile.write(f"data: {json.dumps(chunk)}\n\n".encode())
+                    self.wfile.flush()
+                    if delay:
+                        time.sleep(delay)
+                self.wfile.write(b"data: [DONE]\n\n")
+                self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                return  # the agent aborted the turn and closed the stream
+            finally:
+                self.close_connection = True
+
+    return Handler
+
+
+# ---------------------------------------------------------------------------
+# small helpers
+# ---------------------------------------------------------------------------
+
+
+def free_port(low: int, high: int) -> int:
+    for _ in range(300):
+        port = random.randint(low, high)
+        with socket.socket() as probe:
+            try:
+                probe.bind(("127.0.0.1", port))
+            except OSError:
+                continue
+        return port
+    raise RuntimeError(f"no free port in {low}-{high}")
+
+
+def _opener() -> urllib.request.OpenerDirector:
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def http_json(url: str, payload: Any = None, token: str | None = None) -> tuple[int, Any]:
+    data = json.dumps(payload).encode() if payload is not None else None
+    headers = {"content-type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    method = "POST" if data is not None else "GET"
+    request = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with _opener().open(request, timeout=5) as response:
+            return response.status, json.loads(response.read() or b"null")
+    except urllib.error.HTTPError as exc:
+        body = exc.read()
+        try:
+            return exc.code, json.loads(body or b"null")
+        except ValueError:
+            return exc.code, body.decode(errors="replace")
+
+
+async def wait_http(url: str, timeout: float = 30.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            status, _ = await asyncio.to_thread(http_json, url)
+            if status == 200:
+                return
+        except (urllib.error.URLError, OSError):
+            pass
+        await asyncio.sleep(0.1)
+    raise RuntimeError(f"{url} never became healthy")
+
+
+def spawn(module: str, args: list[str], env: dict[str, str]) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, "-m", module, *args],
+        cwd=ROOT,
+        env={**os.environ, **env},
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+
+
+def drain(process: subprocess.Popen, lines: int = 30) -> str:
+    """Terminate and return the tail of stderr (best effort, never raises)."""
+    with contextlib.suppress(Exception):
+        process.terminate()
+    try:
+        _, err = process.communicate(timeout=10)
+    except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+        process.kill()
+        _, err = process.communicate()
+    text = (err or b"").decode(errors="replace").strip().splitlines()
+    return "\n".join(text[-lines:])
+
+
+class Step:
+    """One numbered step: PASS/FAIL line with elapsed time, checks counted."""
+
+    def __init__(self, index: int, total: int, label: str, verbose: bool) -> None:
+        self.index = index
+        self.total = total
+        self.label = label
+        self.verbose = verbose
+        self.checks = 0
+        self.started = 0.0
+
+    def __enter__(self) -> Step:
+        self.started = time.perf_counter()
+        print(f"[{self.index}/{self.total}] {self.label} ", end="", flush=True)
+        return self
+
+    def check(self, name: str, ok: bool, detail: Any = None) -> None:
+        self.checks += 1
+        if ok:
+            if self.verbose:
+                print(f"\n    ok  {name}")
+            return
+        print(f"\n    FAIL  {name}" + (f"  — {detail}" if detail is not None else ""))
+        raise AssertionError(f"{self.label}: {name}" + (f" ({detail})" if detail else ""))
+
+    def note(self, message: str) -> None:
+        if self.verbose:
+            print(f"\n    ..  {message}")
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        elapsed = time.perf_counter() - self.started
+        if exc_type is None:
+            print(f"PASS  ({elapsed:.2f}s, {self.checks} checks)")
+        else:
+            print(f"FAIL  ({elapsed:.2f}s)")
+
+
+# ---------------------------------------------------------------------------
+# relay client (one per simulated end: CLI / Web / APP)
+# ---------------------------------------------------------------------------
+
+
+class End:
+    """A relay-attached client that records the event stream it observes."""
+
+    def __init__(self, name: str, url: str, code: str) -> None:
+        self.name = name
+        self.url = url
+        self.code = code
+        self.ws: Any = None
+        self.ch: str | None = None
+        self.hello: dict[str, Any] | None = None
+        self.events: list[dict[str, Any]] = []
+        self.raw_seq: list[int] = []
+        self.rpc_errors: list[dict[str, Any]] = []
+        self._reader: asyncio.Task[None] | None = None
+        self._cond = asyncio.Condition()
+        self._pending: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        self._counter = 0
+
+    # -- lifecycle ---------------------------------------------------------
+    async def connect(self, since: int | None = None) -> None:
+        self.ws = await ws_connect(
+            f"{self.url}/v1/client?code={self.code}", proxy=None, max_size=None
+        )
+        route = json.loads(await asyncio.wait_for(self.ws.recv(), 10))
+        if route.get("t") != "route":
+            raise AssertionError(f"{self.name}: unexpected first frame {route}")
+        self.ch = str(route["ch"])
+        if since is not None:
+            await self._send({"type": "resume", "since": since})
+        self._reader = asyncio.create_task(self._read(), name=f"end-{self.name}")
+
+    async def close(self) -> None:
+        if self.ws is not None:
+            with contextlib.suppress(Exception):
+                await self.ws.close()
+            self.ws = None
+        if self._reader is not None:
+            self._reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._reader
+            self._reader = None
+
+    # -- inbound -----------------------------------------------------------
+    async def _read(self) -> None:
+        assert self.ws is not None
+        try:
+            async for raw in self.ws:
+                if isinstance(raw, bytes | bytearray | memoryview):
+                    continue
+                try:
+                    message = json.loads(raw)
+                except ValueError:
+                    continue
+                kind = message.get("t")
+                if kind == "frame":
+                    if message.get("ch") != self.ch:
+                        continue
+                    with contextlib.suppress(ValueError):
+                        await self._dispatch(
+                            json.loads(base64.b64decode(str(message.get("payload") or "")))
+                        )
+                elif kind == "error":
+                    self.rpc_errors.append(message)
+                    await self._wake()
+                elif kind == "close":
+                    await self._wake()
+        except (ConnectionClosed, asyncio.CancelledError):
+            return
+
+    async def _dispatch(self, payload: dict[str, Any]) -> None:
+        kind = payload.get("type")
+        if kind == "rpc.result":
+            future = self._pending.pop(str(payload.get("id")), None)
+            if future is not None and not future.done():
+                future.set_result(payload)
+            await self._wake()
+            return
+        if kind == "pong" or kind == "ack":
+            await self._wake()
+            return
+        if kind not in EVENT_TYPES:
+            return
+        if kind == "server.hello" and self.hello is None:
+            self.hello = payload.get("data") or {}
+        self.events.append(payload)
+        seq = payload.get("seq")
+        if isinstance(seq, int):
+            self.raw_seq.append(seq)
+        await self._wake()
+
+    async def _wake(self) -> None:
+        async with self._cond:
+            self._cond.notify_all()
+
+    async def wait(self, predicate: Any, timeout: float = 25.0) -> bool:
+        deadline = time.monotonic() + timeout
+        async with self._cond:
+            while True:
+                if predicate():
+                    return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return predicate()
+                try:
+                    await asyncio.wait_for(self._cond.wait(), remaining)
+                except TimeoutError:
+                    return predicate()
+
+    async def wait_event(
+        self, kind: str, after: int = 0, where: Any = None, timeout: float = 25.0
+    ) -> dict[str, Any] | None:
+        """Wait for the first event of `kind` with `seq > after` (and `where`)."""
+
+        def find() -> dict[str, Any] | None:
+            for event in self.events:
+                if event.get("type") != kind or int(event.get("seq") or 0) <= after:
+                    continue
+                if where is None or where(event):
+                    return event
+            return None
+
+        if not await self.wait(lambda: find() is not None, timeout):
+            return None
+        return find()
+
+    # -- outbound ----------------------------------------------------------
+    async def _send(self, payload: dict[str, Any]) -> None:
+        assert self.ws is not None and self.ch is not None
+        blob = base64.b64encode(json.dumps(payload).encode()).decode()
+        await self.ws.send(json.dumps({"t": "frame", "ch": self.ch, "payload": blob}))
+
+    async def rpc(
+        self, method: str, path: str, body: Any = None, timeout: float = 30.0
+    ) -> dict[str, Any]:
+        self._counter += 1
+        request_id = f"rpc-{self.name}-{self._counter}"
+        future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        frame: dict[str, Any] = {
+            "type": "rpc",
+            "id": request_id,
+            "method": method,
+            "path": path,
+        }
+        if body is not None:
+            frame["body"] = body
+        await self._send(frame)
+        try:
+            return await asyncio.wait_for(future, timeout)
+        finally:
+            self._pending.pop(request_id, None)
+
+    # -- views -------------------------------------------------------------
+    def seqs(self) -> list[int]:
+        return [
+            int(event["seq"])
+            for event in self.events
+            if event.get("type") in SEQUENCED_TYPES and isinstance(event.get("seq"), int)
+        ]
+
+    def deltas(self, message_id: str) -> str:
+        return "".join(
+            str(event["data"].get("delta") or "")
+            for event in self.events
+            if event.get("type") == "part.delta"
+            and (event.get("data") or {}).get("message_id") == message_id
+        )
+
+    def assistant_message_after(self, index: int) -> str | None:
+        for event in self.events[index:]:
+            if event.get("type") != "message.created":
+                continue
+            message = (event.get("data") or {}).get("message") or {}
+            if message.get("role") == "assistant":
+                return str(message.get("id"))
+        return None
+
+    def find(self, kind: str, predicate: Any = None) -> list[dict[str, Any]]:
+        return [
+            event
+            for event in self.events
+            if event.get("type") == kind and (predicate is None or predicate(event))
+        ]
+
+
+# ---------------------------------------------------------------------------
+# the run
+# ---------------------------------------------------------------------------
+
+
+class Harness:
+    def __init__(self, verbose: bool) -> None:
+        self.verbose = verbose
+        self.relay: subprocess.Popen | None = None
+        self.service: subprocess.Popen | None = None
+        self.model = FakeModel()
+        self.latest_seq = 0
+
+    # -- queries -----------------------------------------------------------
+    async def snapshot_seq(self, api: str, token: str, session_id: str) -> int:
+        status, body = await asyncio.to_thread(
+            http_json, f"{api}/api/sessions/{session_id}/snapshot", None, token
+        )
+        if status != 200 or not isinstance(body, dict):
+            raise AssertionError(f"snapshot failed: {status} {body}")
+        return int(body.get("last_seq") or 0)
+
+    async def settle(self, ends: list[End], api: str, token: str, session_id: str) -> int:
+        """Wait until the service log stops growing and every end has seen it."""
+        last = -1
+        stable = 0
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            latest = await self.snapshot_seq(api, token, session_id)
+            got = [end.seqs()[-1] if end.seqs() else 0 for end in ends]
+            if latest == last and all(value >= latest for value in got):
+                stable += 1
+                if stable >= 2:
+                    self.latest_seq = latest
+                    return latest
+            else:
+                stable = 0
+            last = latest
+            await asyncio.sleep(0.12)
+        raise AssertionError(f"events never settled (latest={last}, ends={len(ends)})")
+
+    # -- cleanup -----------------------------------------------------------
+    def stop(self) -> None:
+        for process in (self.service, self.relay):
+            if process is None:
+                continue
+            with contextlib.suppress(Exception):
+                process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:  # pragma: no cover - defensive
+                process.kill()
+        self.model.stop()
+
+
+async def run(harness: Harness, steps_total: int) -> None:
+    verbose = harness.verbose
+
+    # 1 -------------------------------------------------------------------
+    relay_port = free_port(47100, 47499)
+    service_port = free_port(47500, 47999)
+    home = Path(tempfile.mkdtemp(prefix="nini-e2e3-home-"))
+    workspace = Path(tempfile.mkdtemp(prefix="nini-e2e3-ws-"))
+    (workspace / "hello.txt").write_text("hello from the three-end e2e\n", encoding="utf-8")
+    machine_id = f"e2e-three-{random.randint(100000, 999999)}"
+    model = harness.model.start()
+
+    relay_url = f"ws://127.0.0.1:{relay_port}"
+    with Step(1, steps_total, "spawn relay + real nini-service", verbose) as step:
+        harness.relay = spawn(
+            "nini_relay",
+            ["--host", "127.0.0.1", "--port", str(relay_port), "--text-logs"],
+            {"NINI_RELAY_LOG_LEVEL": "warning", "NINI_RELAY_RATE_LIMIT_PER_MIN": "600"},
+        )
+        harness.service = spawn(
+            "nini_service",
+            [
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(service_port),
+                "--home",
+                str(home),
+                "--workspace",
+                str(workspace),
+                "--no-watch",
+                "--log-level",
+                "warning",
+            ],
+            {
+                "NINI_RELAY_URL": relay_url,
+                "NINI_MACHINE_ID": machine_id,
+                "NINI_MACHINE_KEY": "e2e-three-machine-key",
+                "NINI_RUNTIME": "core",
+                "NINI_BASE_URL": model.base_url,
+                "NINI_MODEL": "nini-e2e",
+                "NINI_API_KEY": "e2e",
+                "NO_PROXY": "127.0.0.1,localhost",
+            },
+        )
+        await wait_http(f"http://127.0.0.1:{relay_port}/health")
+        await wait_http(f"http://127.0.0.1:{service_port}/health")
+        token = (home / "token").read_text(encoding="utf-8").strip()
+        api = f"http://127.0.0.1:{service_port}"
+        status, info = await asyncio.to_thread(http_json, f"{api}/api/info", None, token)
+        step.check("service /api/info 200", status == 200, f"{status} {info}")
+        step.check(
+            "runtime 是真实 nini_core（不是 stub）",
+            isinstance(info, dict) and info.get("runtime") == "nini_core",
+            info.get("runtime") if isinstance(info, dict) else info,
+        )
+        step.note(f"relay :{relay_port}  service :{service_port}  workspace {workspace}")
+        step.note(f"fake model on {model.base_url}")
+
+    # 2 -------------------------------------------------------------------
+    with Step(2, steps_total, "pair through the real `nini pair` CLI", verbose) as step:
+        code = ""
+        for _ in range(150):
+            status, body = await asyncio.to_thread(
+                http_json, f"{api}/api/relay/status", None, token
+            )
+            if status == 200 and isinstance(body, dict) and body.get("connected"):
+                break
+            await asyncio.sleep(0.1)
+        else:
+            raise AssertionError("service never connected to the relay")
+
+        env = {
+            "NINI_HOME": str(home),
+            "NINI_TOKEN": token,
+            "NINI_SERVICE_URL": api,
+            "NO_COLOR": "1",
+            "PATH": os.environ.get("PATH", ""),
+        }
+        proc = await asyncio.to_thread(
+            subprocess.run,
+            [sys.executable, "-m", "nini_cli", "pair"],
+            cwd=str(ROOT),
+            env={**os.environ, **env},
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        output = (proc.stdout or "") + (proc.stderr or "")
+        match = re.search(r"pairing code:\s*(\d{6})", output)
+        step.check("nini pair exit 0", proc.returncode == 0, output.strip()[-400:])
+        step.check("nini pair printed a 6-digit code", match is not None, output.strip()[-400:])
+        code = match.group(1) if match else ""
+        status, body = await asyncio.to_thread(http_json, f"{api}/api/relay/status", None, token)
+        step.check(
+            "relay status: connected + machine id",
+            status == 200
+            and body.get("connected") is True
+            and body.get("machine_id") == machine_id,
+            body,
+        )
+        step.note(f"pairing code {code}")
+
+    ends = {
+        "cli": End("cli", relay_url, code),
+        "web": End("web", relay_url, code),
+        "app": End("app", relay_url, code),
+    }
+
+    # 3 -------------------------------------------------------------------
+    with Step(3, steps_total, "open 3 independent relay clients (same code)", verbose) as step:
+        for end in ends.values():
+            await end.connect()
+        for end in ends.values():
+            ok = await end.wait(lambda end=end: end.hello is not None)
+            step.check(f"{end.name} client received server.hello", ok)
+            step.check(f"{end.name} relay routed to our machine", bool(end.ch))
+            step.check(
+                f"{end.name} server.hello.protocol == 1",
+                (end.hello or {}).get("protocol") == 1,
+                end.hello,
+            )
+        hellos = [json.dumps(end.hello, sort_keys=True) for end in ends.values()]
+        step.check("three server.hello payloads are identical", len(set(hellos)) == 1, hellos)
+        status, body = await asyncio.to_thread(http_json, f"{api}/api/relay/status", None, token)
+        step.check(
+            "service reports 3 paired clients",
+            status == 200 and body.get("paired_clients") == 3,
+            body,
+        )
+        step.note(f"channels: {[end.ch for end in ends.values()]}")
+
+    # 4 -------------------------------------------------------------------
+    with Step(4, steps_total, "all three see the same seq stream", verbose) as step:
+        created = await ends["cli"].rpc("POST", "/api/sessions", {"title": "three ends"})
+        step.check("A creates a session over RPC", created.get("status") == 201, created)
+        body = created.get("body") or {}
+        session_id = str(body.get("id") or "") if isinstance(body, dict) else ""
+        step.check("session id came back from the service", bool(session_id), created)
+        for end in ends.values():
+            ok = await end.wait(
+                lambda end=end: any(
+                    event.get("type") == "session.created"
+                    and (event.get("data") or {}).get("session", {}).get("id") == session_id
+                    for event in end.events
+                )
+            )
+            step.check(f"{end.name} saw session.created", ok)
+        latest = await harness.settle(list(ends.values()), api, token, session_id)
+        step.check("service log has events (last_seq > 0)", latest > 0, latest)
+        streams = {name: end.seqs() for name, end in ends.items()}
+        step.check(
+            "all three seq streams are identical",
+            streams["cli"] == streams["web"] == streams["app"],
+            {name: value[-8:] for name, value in streams.items()},
+        )
+        expected = list(range(1, len(streams["cli"]) + 1))
+        step.check(
+            "seq starts at 1 and has no gaps", streams["cli"] == expected, streams["cli"][:20]
+        )
+
+    # 5 -------------------------------------------------------------------
+    with Step(5, steps_total, "A prompts, B and C see the same deltas", verbose) as step:
+        index = {name: len(end.events) for name, end in ends.items()}
+        reply = await ends["cli"].rpc(
+            "POST", f"/api/sessions/{session_id}/prompt", {"text": "say hello to all ends"}
+        )
+        step.check("prompt RPC -> 200", reply.get("status") == 200, reply)
+        message_id = ""
+        for name, end in ends.items():
+            ok = await end.wait(
+                lambda end=end, idx=index[name]: end.assistant_message_after(idx) is not None
+            )
+            step.check(f"{name} saw the assistant message", ok)
+            ok = await end.wait(lambda end=end: end.find("message.completed") != [], timeout=25)
+            step.check(f"{name} saw message.completed", ok)
+            message_id = end.assistant_message_after(index[name]) or message_id
+        texts = {name: end.deltas(message_id) for name, end in ends.items()}
+        step.check("assistant message id agrees on all ends", message_id != "", message_id)
+        step.check(
+            "B/C receive exactly the same part.delta stream as A",
+            texts["cli"] == texts["web"] == texts["app"] and texts["cli"] != "",
+            texts,
+        )
+        step.check(
+            "streamed text matches the model reply",
+            texts["cli"] == "nini e2e: say hello to all ends",
+            texts["cli"],
+        )
+        await harness.settle(list(ends.values()), api, token, session_id)
+
+    # 6 -------------------------------------------------------------------
+    with Step(6, steps_total, "write tool needs approval; B approves, A/C see it", verbose) as step:
+        index = {name: len(end.events) for name, end in ends.items()}
+        marks = {name: (end.seqs()[-1] if end.seqs() else 0) for name, end in ends.items()}
+        reply = await ends["cli"].rpc(
+            "POST", f"/api/sessions/{session_id}/prompt", {"text": "please write the e2e file"}
+        )
+        step.check("write prompt RPC -> 200", reply.get("status") == 200, reply)
+        request_ids: dict[str, str] = {}
+        for name, end in ends.items():
+            ok = await end.wait(
+                lambda end=end, mark=marks[name]: any(
+                    event.get("type") == "permission.requested"
+                    and event.get("seq", 0) > mark
+                    and (event.get("data") or {}).get("request", {}).get("tool") == "write"
+                    for event in end.events
+                ),
+                timeout=25,
+            )
+            step.check(f"{name} received permission.requested(write)", ok)
+            for event in end.events:
+                request = (event.get("data") or {}).get("request") or {}
+                if event.get("type") == "permission.requested" and request.get("tool") == "write":
+                    request_ids[name] = str(request.get("id"))
+        step.check(
+            "all ends agree on the permission request id",
+            len(set(request_ids.values())) == 1 and bool(request_ids),
+            request_ids,
+        )
+        request_id = next(iter(request_ids.values()))
+
+        # B (the "web" end) approves over its own relay channel: by=web.
+        approved = await ends["web"].rpc(
+            "POST", f"/api/permissions/{request_id}", {"decision": "allow", "by": "web"}
+        )
+        step.check("B approves via RPC -> 200", approved.get("status") == 200, approved)
+        for name in ("cli", "web", "app"):
+            ok = await ends[name].wait(
+                lambda end=ends[name]: any(
+                    event.get("type") == "permission.resolved"
+                    and (event.get("data") or {}).get("request_id") == request_id
+                    for event in end.events
+                )
+            )
+            step.check(f"{name} saw permission.resolved", ok)
+            resolved = [
+                event
+                for event in ends[name].events
+                if event.get("type") == "permission.resolved"
+                and (event.get("data") or {}).get("request_id") == request_id
+            ][0]
+            data = resolved.get("data") or {}
+            step.check(
+                f"{name} resolved decision=allow by=web",
+                data.get("decision") == "allow" and data.get("by") == "web",
+                data,
+            )
+        tool_results: dict[str, dict[str, Any]] = {}
+        for name in ("cli", "web", "app"):
+            result = await ends[name].wait_event(
+                "tool.result",
+                after=marks[name],
+                where=lambda event: (event.get("data") or {}).get("status") == "completed",
+            )
+            step.check(f"{name} saw tool.result completed", result is not None)
+            tool_results[name] = result or {}
+        for name in ("cli", "web", "app"):
+            boundary = int(tool_results[name].get("seq") or 0)
+            finished = await ends[name].wait_event("message.completed", after=boundary)
+            step.check(f"{name} saw the turn finish after the tool result", finished is not None)
+
+        written = workspace / WRITE_PATH
+        step.check("the write tool really wrote the file", written.exists(), str(written))
+        step.check(
+            "file content matches the approved tool call",
+            written.exists() and written.read_text(encoding="utf-8") == WRITE_BODY,
+            written.read_text(encoding="utf-8") if written.exists() else "(missing)",
+        )
+        changed = await ends["app"].wait_event(
+            "file.changed", where=lambda event: (event.get("data") or {}).get("path") == WRITE_PATH
+        )
+        step.check("C saw file.changed for the new file", changed is not None, changed)
+        await harness.settle(list(ends.values()), api, token, session_id)
+
+    # 7 -------------------------------------------------------------------
+    with Step(7, steps_total, "C aborts a slow turn; all ends see it end", verbose) as step:
+        index = {name: len(end.events) for name, end in ends.items()}
+        marks = {name: (end.seqs()[-1] if end.seqs() else 0) for name, end in ends.items()}
+        reply = await ends["cli"].rpc(
+            "POST", f"/api/sessions/{session_id}/prompt", {"text": "slow turn for the abort test"}
+        )
+        step.check("slow prompt RPC -> 200", reply.get("status") == 200, reply)
+        # Wait for the stream to be visibly running before aborting.
+        ok = await ends["cli"].wait(
+            lambda: (
+                len(
+                    [
+                        event
+                        for event in ends["cli"].events[index["cli"] :]
+                        if event.get("type") == "part.delta"
+                    ]
+                )
+                >= 3
+            ),
+            timeout=20,
+        )
+        step.check("assistant started streaming (>=3 deltas)", ok)
+        aborted = await ends["app"].rpc("POST", f"/api/sessions/{session_id}/abort", {})
+        step.check("C aborts via RPC -> 200", aborted.get("status") == 200, aborted)
+        completed: dict[str, dict[str, Any]] = {}
+        for name, end in ends.items():
+            ok = await end.wait(
+                lambda end=end, mark=marks[name]: any(
+                    event.get("type") == "message.completed"
+                    and event.get("seq", 0) > mark
+                    and (event.get("data") or {}).get("aborted") is True
+                    for event in end.events
+                ),
+                timeout=25,
+            )
+            step.check(f"{name} saw message.completed(aborted=true)", ok)
+            completed[name] = [
+                event
+                for event in end.events
+                if event.get("type") == "message.completed"
+                and event.get("seq", 0) > marks[name]
+                and (event.get("data") or {}).get("aborted") is True
+            ][0]
+        await asyncio.sleep(0.8)  # anything still in flight would land now
+        for name, end in ends.items():
+            boundary = int(completed[name]["seq"])
+            late = [
+                event
+                for event in end.events
+                if event.get("type") == "part.delta" and event.get("seq", 0) > boundary
+            ]
+            step.check(f"{name} got no part.delta after the aborted completion", not late, late[:2])
+        await harness.settle(list(ends.values()), api, token, session_id)
+
+    # 8 -------------------------------------------------------------------
+    with Step(8, steps_total, "B reconnects with `since`: 0 missing, 0 duplicate", verbose) as step:
+        last_before = ends["web"].seqs()[-1]
+        web_before = ends["web"].seqs()
+        await ends["web"].close()
+        # Let the relay/service tear the virtual session down, then produce events
+        # while B is away.
+        await asyncio.sleep(0.6)
+        index = len(ends["cli"].events)
+        mark = ends["cli"].seqs()[-1]
+        reply = await ends["cli"].rpc(
+            "POST", f"/api/sessions/{session_id}/prompt", {"text": "events while B is away"}
+        )
+        step.check("prompt while B offline -> 200", reply.get("status") == 200, reply)
+        for name in ("cli", "app"):
+            ok = await ends[name].wait(
+                lambda end=ends[name]: any(
+                    event.get("type") == "message.completed" and event.get("seq", 0) > mark
+                    for event in end.events
+                ),
+                timeout=25,
+            )
+            step.check(f"{name} finished the turn while B was away", ok)
+        await harness.settle([ends["cli"], ends["app"]], api, token, session_id)
+        target = ends["cli"].seqs()[-1]
+        step.check(
+            "events were produced while B was offline",
+            target > last_before,
+            f"{last_before}->{target}",
+        )
+
+        ends["web"] = End("web", relay_url, code)
+        await ends["web"].connect(since=last_before)
+        web = ends["web"]
+        ok = await web.wait(lambda: web.seqs() and web.seqs()[-1] >= target, timeout=25)
+        step.check(
+            "B resumed and caught up to the live head",
+            ok,
+            web.seqs()[-5:] if web.seqs() else [],
+        )
+        resumed = web.seqs()
+        expected = list(range(last_before + 1, target + 1))
+        step.check("B is missing no frame (since -> head)", resumed == expected, resumed[:10])
+        step.check(
+            "B received no duplicate frame",
+            len(resumed) == len(set(resumed)),
+            [seq for seq in set(resumed) if resumed.count(seq) > 1][:5],
+        )
+
+        # Turn identity across the reconnect: the delta stream of the offline turn
+        # must be identical on B and on A/C.
+        index_cli = index
+        message_id = ends["cli"].assistant_message_after(index_cli) or ""
+        step.check("offline-turn assistant message id found", message_id != "", message_id)
+        if message_id:
+            step.check(
+                "B replayed the same delta text as A",
+                web.deltas(message_id) == ends["cli"].deltas(message_id) != "",
+                {"B": web.deltas(message_id)[:60], "A": ends["cli"].deltas(message_id)[:60]},
+            )
+
+        await harness.settle(list(ends.values()), api, token, session_id)
+        # B's two connections concatenate into one stream: 1..last_before (before
+        # the drop) + last_before+1..N (resumed). Dedupe is the client's job, and
+        # here there is nothing to dedupe because `since` worked.
+        streams = {
+            "cli": ends["cli"].seqs(),
+            "web": web_before + ends["web"].seqs(),
+            "app": ends["app"].seqs(),
+        }
+        step.check(
+            "final seq streams identical on all three ends",
+            streams["cli"] == streams["web"] == streams["app"],
+            {name: (len(value), value[-3:]) for name, value in streams.items()},
+        )
+        step.check(
+            "final stream is 1..N with no gap",
+            streams["cli"] == list(range(1, len(streams["cli"]) + 1)),
+            streams["cli"][:20],
+        )
+        step.note(f"final last_seq {harness.latest_seq}")
+
+    for end in ends.values():
+        await end.close()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Nini three-end (CLI/web/APP) relay E2E")
+    parser.add_argument("--verbose", action="store_true", help="print every check, not just steps")
+    args = parser.parse_args()
+
+    harness = Harness(verbose=args.verbose)
+    started = time.perf_counter()
+    print("nini three-end E2E — real service + real relay, 3 bridged clients")
+    try:
+        asyncio.run(run(harness, steps_total=8))
+    except Exception as exc:  # noqa: BLE001 - the point is a non-zero exit
+        print(f"\nFAIL after {time.perf_counter() - started:.1f}s: {exc!r}", file=sys.stderr)
+        if harness.relay is not None:
+            print("--- relay stderr ---\n" + drain(harness.relay), file=sys.stderr)
+        if harness.service is not None:
+            print("--- service stderr ---\n" + drain(harness.service), file=sys.stderr)
+        harness.stop()
+        return 1
+    finally:
+        with contextlib.suppress(Exception):
+            harness.stop()
+    print(f"\nOK: 8/8 steps passed in {time.perf_counter() - started:.1f}s")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

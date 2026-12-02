@@ -75,7 +75,9 @@ function Shell() {
         {screen.name === 'chat' ? (
           <ChatScreen sessionId={screen.sessionId} onBack={() => setScreen({ name: 'sessions' })} />
         ) : null}
-        {screen.name === 'files' ? <FilesScreen onBack={() => setScreen({ name: 'sessions' })} /> : null}
+        {screen.name === 'files' ? (
+          <FilesScreen onBack={() => setScreen({ name: 'sessions' })} />
+        ) : null}
       </View>
     </View>
   );

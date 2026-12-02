@@ -307,7 +307,7 @@ class MemoryRuntime:
         await self._emit("permission.requested", session_id, {"request": dump(request)})
         return request
 
-    async def resolve_permission(self, request_id: str, decision: str) -> None:
+    async def resolve_permission(self, request_id: str, decision: str, by: str = "cli") -> None:
         if decision not in {"allow", "deny"}:
             raise ValueError(f"invalid decision {decision!r}")
         request = self._permissions.get(request_id)
@@ -315,11 +315,14 @@ class MemoryRuntime:
             raise LookupError(f"unknown permission request {request_id}")
         if request_id in self._decisions:
             return  # idempotent
+        # Contract §2: `by` records which client approved (cli | web | mobile).
+        if by not in {"cli", "web", "mobile"}:
+            by = "cli"
         self._decisions[request_id] = decision
         await self._emit(
             "permission.resolved",
             request.session,
-            {"request_id": request_id, "decision": decision, "by": "cli"},
+            {"request_id": request_id, "decision": decision, "by": by},
         )
 
     # ------------------------------------------------------------------ events

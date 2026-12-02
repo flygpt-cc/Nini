@@ -22,10 +22,18 @@ export interface ConnectionBarProps {
   onPress?: () => void;
 }
 
-export function ConnectionBar({ phase, detail, serverName, configLabel, transport, onPress }: ConnectionBarProps) {
+export function ConnectionBar({
+  phase,
+  detail,
+  serverName,
+  configLabel,
+  transport,
+  onPress,
+}: ConnectionBarProps) {
   const meta = META[phase];
   const subtitle = [serverName, configLabel].filter(Boolean).join(' · ');
-  const transportLabel = transport === 'relay' ? 'relay · WS RPC' : transport === 'http' ? '直连 · HTTP' : null;
+  const transportLabel =
+    transport === 'relay' ? 'relay · WS RPC' : transport === 'http' ? '直连 · HTTP' : null;
   return (
     <Pressable
       onPress={onPress}

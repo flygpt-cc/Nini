@@ -8,7 +8,13 @@
  */
 
 import { createTwoFilesPatch } from 'diff';
-import { HttpError, type PtyHandle, type PtyHandlers, type StreamHandlers, type Transport } from './api';
+import {
+  HttpError,
+  type PtyHandle,
+  type PtyHandlers,
+  type StreamHandlers,
+  type Transport,
+} from './api';
 import type {
   ConnState,
   Decision,
@@ -55,8 +61,10 @@ function chunk(text: string): string[] {
 }
 
 const SEED_FILES: Record<string, string> = {
-  'README.md': '# nini-app\n\n演示仓库，用于 Nini 控制台的 mock 数据。\n\n## 脚本\n\n- `pnpm dev` 启动服务\n- `pnpm test` 跑单测\n',
-  'package.json': '{\n  "name": "nini-app",\n  "private": true,\n  "scripts": { "dev": "tsx src/server.ts" }\n}\n',
+  'README.md':
+    '# nini-app\n\n演示仓库，用于 Nini 控制台的 mock 数据。\n\n## 脚本\n\n- `pnpm dev` 启动服务\n- `pnpm test` 跑单测\n',
+  'package.json':
+    '{\n  "name": "nini-app",\n  "private": true,\n  "scripts": { "dev": "tsx src/server.ts" }\n}\n',
   'src/app.ts':
     'export function createApp() {\n  return {\n    handle: (path: string) => (path === "/health" ? { ok: true } : { ok: false }),\n  };\n}\n',
   'src/server.ts':
@@ -154,7 +162,9 @@ export class MockTransport implements Transport {
       { type: 'text', text: AUTH_ANSWER },
     ]);
 
-    this.seedExchange(sessionB.id, '事件重放是怎么保证三端一致的？', [{ type: 'text', text: REPLAY_ANSWER }]);
+    this.seedExchange(sessionB.id, '事件重放是怎么保证三端一致的？', [
+      { type: 'text', text: REPLAY_ANSWER },
+    ]);
   }
 
   // ---------------------------------------------------------------- fixtures
@@ -162,12 +172,19 @@ export class MockTransport implements Transport {
   private seedExchange(
     sessionId: string,
     userText: string,
-    assistant: Array<{ type: 'text'; text: string } | { type: 'tool'; tool: string; state: ToolState }>,
+    assistant: Array<
+      { type: 'text'; text: string } | { type: 'tool'; tool: string; state: ToolState }
+    >,
   ): void {
     const base = Date.now() - 600_000;
     const user = this.newMessage(sessionId, 'user', new Date(base).toISOString());
     this.addTextPart(user.id, userText);
-    const reply = this.newMessage(sessionId, 'assistant', new Date(base + 1500).toISOString(), 'completed');
+    const reply = this.newMessage(
+      sessionId,
+      'assistant',
+      new Date(base + 1500).toISOString(),
+      'completed',
+    );
     this.messages.set(reply.id, { ...reply, usage: { input_tokens: 812, output_tokens: 214 } });
     for (const block of assistant) {
       if (block.type === 'text') {
@@ -186,7 +203,12 @@ export class MockTransport implements Transport {
     }
   }
 
-  private newMessage(session: string, role: Message['role'], createdAt = now(), status?: Message['status']): Message {
+  private newMessage(
+    session: string,
+    role: Message['role'],
+    createdAt = now(),
+    status?: Message['status'],
+  ): Message {
     const message: Message = { id: uid('msg'), session, role, created_at: createdAt, status };
     this.messages.set(message.id, message);
     const order = this.messageOrder.get(session) ?? [];
@@ -343,10 +365,16 @@ export class MockTransport implements Transport {
     }
 
     if (/(删除|权限|permission|delete|approve)/i.test(input) && !isAborted()) {
-      const request = this.requestPermission(sessionId, assistant.id, 'fs.delete', '删除文件 tmp/build.log', {
-        path: 'tmp/build.log',
-        reason: '清理构建产物',
-      });
+      const request = this.requestPermission(
+        sessionId,
+        assistant.id,
+        'fs.delete',
+        '删除文件 tmp/build.log',
+        {
+          path: 'tmp/build.log',
+          reason: '清理构建产物',
+        },
+      );
       const decision = await this.waitPermission(request.id);
       if (isAborted()) {
         this.finishTurn(sessionId, assistant.id, true);
@@ -483,7 +511,12 @@ export class MockTransport implements Transport {
       for (let i = 0; i < segments.length - 1; i += 1) {
         acc += `${segments[i]}/`;
         if (!dirs.has(acc)) {
-          dirs.set(acc, { name: segments[i], path: acc.replace(/\/$/, ''), type: 'dir', children: [] });
+          dirs.set(acc, {
+            name: segments[i],
+            path: acc.replace(/\/$/, ''),
+            type: 'dir',
+            children: [],
+          });
         }
       }
       files.set(filePath, {
@@ -506,9 +539,7 @@ export class MockTransport implements Transport {
         .sort(byName);
     }
 
-    return all
-      .filter((node) => relativeDepth(node.path) === 1)
-      .sort(byName);
+    return all.filter((node) => relativeDepth(node.path) === 1).sort(byName);
   }
 
   async fileContent(path: string): Promise<FileContent> {
@@ -533,7 +564,14 @@ export class MockTransport implements Transport {
     if (original === undefined) return '';
     const current = this.files.get(path) ?? '';
     if (original === current) return '';
-    return createTwoFilesPatch(`a/${path}`, `b/${path}`, original, current, 'committed', 'working tree');
+    return createTwoFilesPatch(
+      `a/${path}`,
+      `b/${path}`,
+      original,
+      current,
+      'committed',
+      'working tree',
+    );
   }
 
   // --------------------------------------------------------------------- pty
@@ -557,7 +595,9 @@ export class MockTransport implements Transport {
     setTimeout(() => {
       if (state.handlers !== handlers) return;
       handlers.onStatus('connected');
-      handlers.onOutput(`\u001b[1mnini mock shell\u001b[0m — 输入 help 查看可用命令\r\n${state.prompt}`);
+      handlers.onOutput(
+        `\u001b[1mnini mock shell\u001b[0m — 输入 help 查看可用命令\r\n${state.prompt}`,
+      );
     }, 30);
     return {
       write: (data: string) => this.ptyInput(id, data),
@@ -631,7 +671,9 @@ export class MockTransport implements Transport {
     this.listeners.add(handlers);
     const status = (value: ConnState, detail?: string) => handlers.onStatus(value, detail);
     const heartbeat = setInterval(() => {
-      this.emit('server.heartbeat', null, { uptime_s: Math.round((Date.now() - this.startedAt) / 1000) });
+      this.emit('server.heartbeat', null, {
+        uptime_s: Math.round((Date.now() - this.startedAt) / 1000),
+      });
     }, 30_000);
     const hello = setTimeout(() => {
       status('connected');

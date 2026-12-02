@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from helpers import (
+from nini_relay.protocol import dumps, encode_payload
+from relay_helpers import (
     CLIENT_URL,
     agent,
     bridged,
@@ -14,7 +15,6 @@ from helpers import (
     settle,
     wait_until,
 )
-from nini_relay.protocol import dumps, encode_payload
 
 
 def test_route_then_bidirectional_frames(client) -> None:

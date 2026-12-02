@@ -32,7 +32,9 @@ export function ToolCard({ part }: { part: ToolPart }) {
           ⚙
         </span>
         <span className="tool-name">{part.tool}</span>
-        <span className={clsx('tool-status', `is-${part.state.status}`)}>{LABELS[part.state.status]}</span>
+        <span className={clsx('tool-status', `is-${part.state.status}`)}>
+          {LABELS[part.state.status]}
+        </span>
         {part.state.duration_ms !== undefined && (
           <span className="tool-duration">{part.state.duration_ms}ms</span>
         )}

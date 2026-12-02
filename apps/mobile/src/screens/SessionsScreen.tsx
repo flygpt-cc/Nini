@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import {
+  ActivityIndicator,
+  FlatList,
+  Pressable,
+  RefreshControl,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 
 import type { Session } from '../api/types';
 import { ErrorBanner } from '../components/ErrorBanner';
@@ -19,7 +27,16 @@ function statusColor(status: Session['status']): string {
 }
 
 export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenProps) {
-  const { state, phase, canUseRest, transport, refreshSessions, createSession, disconnect, clearError } = useStore();
+  const {
+    state,
+    phase,
+    canUseRest,
+    transport,
+    refreshSessions,
+    createSession,
+    disconnect,
+    clearError,
+  } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -91,14 +108,19 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
               pressed ? styles.toolButtonPressed : null,
             ]}
           >
-            {creating ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.newButtonText}>+ 新建</Text>}
+            {creating ? (
+              <ActivityIndicator color="#fff" size="small" />
+            ) : (
+              <Text style={styles.newButtonText}>+ 新建</Text>
+            )}
           </Pressable>
         </View>
       </View>
 
       {transport === 'relay' ? (
         <Text style={styles.relayHint}>
-          relay 模式：事件走 WS 推送，新建 / 删除 / 发消息 / 审批全部经 WS RPC 转发（契约 v1.2 §15）。
+          relay 模式：事件走 WS 推送，新建 / 删除 / 发消息 / 审批全部经 WS RPC 转发（契约 v1.2
+          §15）。
         </Text>
       ) : null}
 
@@ -128,7 +150,9 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
           <View style={styles.empty}>
             <Text style={styles.emptyTitle}>{writable ? '还没有会话' : '等待连接'}</Text>
             <Text style={styles.emptyText}>
-              {writable ? '点右上角「+ 新建」创建一个会话。' : '连接就绪后会拉取会话列表，事件也会实时推送。'}
+              {writable
+                ? '点右上角「+ 新建」创建一个会话。'
+                : '连接就绪后会拉取会话列表，事件也会实时推送。'}
             </Text>
           </View>
         }

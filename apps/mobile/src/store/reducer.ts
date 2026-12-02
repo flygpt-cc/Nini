@@ -80,7 +80,10 @@ function upsertSession(state: ChatState, session: Session): ChatState {
   return { ...state, sessions: { ...state.sessions, [session.id]: session } };
 }
 
-function findMessage(state: ChatState, messageId: string): { sessionId: string; index: number } | null {
+function findMessage(
+  state: ChatState,
+  messageId: string,
+): { sessionId: string; index: number } | null {
   for (const sessionId of Object.keys(state.messages)) {
     const list = state.messages[sessionId];
     const index = list.findIndex((message) => message.id === messageId);
@@ -123,7 +126,12 @@ function withPart(state: ChatState, messageId: string, part: Part): ChatState {
   return writeMessage(state, located.sessionId, next);
 }
 
-function appendDelta(state: ChatState, messageId: string, partId: string, delta: string): ChatState {
+function appendDelta(
+  state: ChatState,
+  messageId: string,
+  partId: string,
+  delta: string,
+): ChatState {
   const located = findMessage(state, messageId);
   if (!located) return state;
   const list = state.messages[located.sessionId];
@@ -141,7 +149,13 @@ function appendDelta(state: ChatState, messageId: string, partId: string, delta:
   return writeMessage(state, located.sessionId, next);
 }
 
-function withToolState(state: ChatState, messageId: string, partId: string, patch: ToolState, toolName?: string): ChatState {
+function withToolState(
+  state: ChatState,
+  messageId: string,
+  partId: string,
+  patch: ToolState,
+  toolName?: string,
+): ChatState {
   const located = findMessage(state, messageId);
   if (!located) return state;
   const list = state.messages[located.sessionId];
@@ -149,7 +163,13 @@ function withToolState(state: ChatState, messageId: string, partId: string, patc
   const partIndex = message.parts.findIndex((item) => item.id === partId);
   const parts = message.parts.slice();
   if (partIndex < 0) {
-    parts.push({ id: partId, message_id: messageId, type: 'tool', tool: toolName ?? 'tool', state: patch });
+    parts.push({
+      id: partId,
+      message_id: messageId,
+      type: 'tool',
+      tool: toolName ?? 'tool',
+      state: patch,
+    });
   } else {
     const current = parts[partIndex];
     parts[partIndex] = { ...current, state: { ...(current.state ?? {}), ...patch } };
@@ -287,7 +307,7 @@ function mergeMessages(state: ChatState, sessionId: string, incoming: Message[])
   const seen = new Set<string>();
   for (const message of incoming) {
     const previous = byId.get(message.id);
-    const parts = Array.isArray(message.parts) ? message.parts : previous?.parts ?? [];
+    const parts = Array.isArray(message.parts) ? message.parts : (previous?.parts ?? []);
     merged.push(previous ? { ...previous, ...message, parts } : { ...message, parts });
     seen.add(message.id);
   }
@@ -317,7 +337,10 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       // v1.1 §11: snapshot rebuilds the session and advances the WS cursor.
       const { session, messages, last_seq } = action.snapshot;
       const next = mergeMessages(upsertSession(state, session), session.id, messages);
-      const lastSeq = typeof last_seq === 'number' && last_seq > next.lastSeq ? Math.floor(last_seq) : next.lastSeq;
+      const lastSeq =
+        typeof last_seq === 'number' && last_seq > next.lastSeq
+          ? Math.floor(last_seq)
+          : next.lastSeq;
       return lastSeq === next.lastSeq ? next : { ...next, lastSeq };
     }
     case 'session-status': {

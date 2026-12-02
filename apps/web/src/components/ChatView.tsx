@@ -66,7 +66,9 @@ function MessageRow({ id }: { id: string }) {
 }
 
 export function ChatView() {
-  const session = useStore((state) => (state.activeSessionId ? state.sessions[state.activeSessionId] : undefined));
+  const session = useStore((state) =>
+    state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
+  );
   const messageIds = useStore((state) =>
     state.activeSessionId ? (state.messages[state.activeSessionId] ?? EMPTY_IDS) : EMPTY_IDS,
   );

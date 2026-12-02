@@ -3,8 +3,12 @@ import { useRef, useState } from 'react';
 import { useStore } from '../store/useStore';
 
 export function Composer() {
-  const session = useStore((state) => (state.activeSessionId ? state.sessions[state.activeSessionId] : undefined));
-  const sending = useStore((state) => (state.activeSessionId ? state.sending[state.activeSessionId] === true : false));
+  const session = useStore((state) =>
+    state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
+  );
+  const sending = useStore((state) =>
+    state.activeSessionId ? state.sending[state.activeSessionId] === true : false,
+  );
   const connected = useStore((state) => state.status === 'connected');
   const sendPrompt = useStore((state) => state.sendPrompt);
   const abort = useStore((state) => state.abort);
@@ -51,7 +55,12 @@ export function Composer() {
             停止
           </button>
         ) : (
-          <button type="button" className="btn primary" disabled={!canSend} onClick={() => void submit()}>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={!canSend}
+            onClick={() => void submit()}
+          >
             发送
           </button>
         )}

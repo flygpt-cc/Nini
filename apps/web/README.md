@@ -5,10 +5,10 @@ Nini 的远端 Web 控制台：接 `nini-service` 的 REST + WS，读同一份�
 
 两种连接模式，业务代码无感知：
 
-| 模式 | 适用 | 传输 |
-|---|---|---|
-| 直连 | 浏览器能直接访问 service（本机 / 同网段 / VPN） | REST + `/ws`（+ `/api/pty/{id}`） |
-| 中继 | service 在 NAT 后，只能主动外联 | 一条 relay WS 桥，REST 自动降级为 RPC |
+| 模式 | 适用                                            | 传输                                  |
+| ---- | ----------------------------------------------- | ------------------------------------- |
+| 直连 | 浏览器能直接访问 service（本机 / 同网段 / VPN） | REST + `/ws`（+ `/api/pty/{id}`）     |
+| 中继 | service 在 NAT 后，只能主动外联                 | 一条 relay WS 桥，REST 自动降级为 RPC |
 
 协议真源：`docs/nini/protocol/20261202-nini-contract-v1.md`（v1.2，含 §14 relay 接入与 §15 WS RPC）。
 relay 帧格式见 `apps/nini-relay/README.md`。
@@ -149,10 +149,14 @@ src/lib/
 
 ## SDK 状态
 
-`@nini/sdk-ts` 目前只有 `NiniClient` 骨架（无传输实现），所以 REST/WS/relay 客户端暂时写在
-`src/lib/{transport,http,relay}.ts`，`transport.ts` 头部标记 `TODO(N8): swap to @nini/sdk-ts`。
-`Transport` 接口刻意与预期 SDK 表面一致，后续替换只需换掉 `http.ts` / `relay.ts`
-（`src/lib/mock.ts` 实现同一接口）。
+`@nini/sdk-ts` 已经是一个可用的**直连**客户端（`NiniClient`：REST + `/ws` + 重连 + 事件
+异步迭代），但它没有 relay 桥接/RPC 能力，而控制台必须两种模式共用一套 `Transport`。
+所以 REST/WS/relay 客户端仍写在 `src/lib/{transport,http,relay}.ts`（`transport.ts` 头部保留
+`TODO(N8)`）。
+
+收敛路径：把 `RelayChannel`（桥接帧 + RPC 降级 + resume）挪进 SDK，让 `NiniClient` 支持
+`{mode: 'direct' | 'relay'}`，再把 `http.ts` / `relay.ts` 换成对 SDK 的薄适配层；
+`Transport` 接口与 `src/lib/mock.ts` 不需要改。
 
 ## 目录
 
@@ -188,6 +192,7 @@ src/
 scripts/
   e2e-relay-web.mjs       真 relay + 假 service + CDP：配对→RPC→权限→resume 重连→离线提示
   e2e-direct-web.mjs      直连（REST+WS 假 service）与 mock 回归
+  e2e-real-service.mjs    真 service（直连 + 经 relay）+ 真写工具/权限/文件/PTY
   lib/e2e-harness.mjs     静态服务 / Chrome CDP / 断言脚手架
 ```
 
@@ -201,7 +206,12 @@ pnpm -C apps/web dev              # http://localhost:5173
 # e2e（无头 Chrome + CDP，需要本机 Chrome；E2E_SKIP_BUILD=1 可复用 dist）
 node apps/web/scripts/e2e-relay-web.mjs    # 真实 nini-relay + 假 service + RPC/resume
 node apps/web/scripts/e2e-direct-web.mjs   # 直连 REST/WS 回归 + mock 回归
+node apps/web/scripts/e2e-real-service.mjs # 真 service：直连 + 中继各跑一遍（make e2e-web）
 ```
+
+`e2e-real-service.mjs` 会起真实的 `nini_service`（`nini_core` runtime + sqlite），只把**模型**
+换成本地 OpenAI 兼容 SSE（确定性回合），因此 `write` 工具、审批、文件读写、PTY 全部是生产
+代码路径；中继段再起真实 `nini_relay`，控制台的 REST 调用全部降级为 RPC。
 
 `e2e-relay-web.mjs` 会自己 `uv run nini-relay` 起一个随机端口的真 relay（约 10s 冷启动），
 假 service 只实现 WS 桥上的服务协议、**没有任何 HTTP 端口**，所以跑通即证明控制台走的是 RPC。

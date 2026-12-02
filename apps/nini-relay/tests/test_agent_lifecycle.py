@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from helpers import (
+from nini_relay.protocol import dumps
+from relay_helpers import (
     AGENT_URL,
     CLIENT_URL,
     agent,
@@ -16,7 +17,6 @@ from helpers import (
     settle,
     wait_until,
 )
-from nini_relay.protocol import dumps
 
 
 def test_duplicate_machine_id_kicks_the_old_connection(client) -> None:

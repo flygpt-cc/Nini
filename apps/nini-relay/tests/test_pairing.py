@@ -3,7 +3,7 @@ from __future__ import annotations
 import time
 from datetime import UTC, datetime
 
-from helpers import CLIENT_URL, agent, expect_error, issue_code, pair, recv
+from relay_helpers import CLIENT_URL, agent, expect_error, issue_code, pair, recv
 
 
 def test_pairing_code_is_six_digits_with_default_ttl(client) -> None:

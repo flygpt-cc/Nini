@@ -15,12 +15,7 @@
   --err: #f85149;
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --sans:
-    system-ui,
-    -apple-system,
-    'Segoe UI',
-    'PingFang SC',
-    'Hiragino Sans GB',
-    'Microsoft YaHei',
+    system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
     sans-serif;
 }
 
@@ -1349,8 +1344,7 @@ textarea {
   padding: 24px;
   background:
     radial-gradient(900px 500px at 20% -10%, rgb(31 111 235 / 14%), transparent 60%),
-    radial-gradient(700px 400px at 110% 110%, rgb(63 185 80 / 10%), transparent 60%),
-    var(--bg);
+    radial-gradient(700px 400px at 110% 110%, rgb(63 185 80 / 10%), transparent 60%), var(--bg);
 }
 
 .connect-card {

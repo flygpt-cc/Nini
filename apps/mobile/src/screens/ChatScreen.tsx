@@ -26,8 +26,18 @@ export interface ChatScreenProps {
 }
 
 export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
-  const { state, phase, epoch, canUseRest, transport, openSession, sendPrompt, abort, resolvePermission, clearError } =
-    useStore();
+  const {
+    state,
+    phase,
+    epoch,
+    canUseRest,
+    transport,
+    openSession,
+    sendPrompt,
+    abort,
+    resolvePermission,
+    clearError,
+  } = useStore();
   const session = getSession(state, sessionId);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
   const permissions = useMemo(() => permissionsFor(state, sessionId), [state, sessionId]);
@@ -75,7 +85,11 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
       keyboardVerticalOffset={0}
     >
       <View style={styles.header}>
-        <Pressable onPress={onBack} hitSlop={12} style={({ pressed }) => (pressed ? styles.pressed : null)}>
+        <Pressable
+          onPress={onBack}
+          hitSlop={12}
+          style={({ pressed }) => (pressed ? styles.pressed : null)}
+        >
           <Text style={styles.back}>‹ 会话</Text>
         </Pressable>
         <View style={styles.headerTexts}>
@@ -83,7 +97,9 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
             {session?.title || sessionId}
           </Text>
           <Text style={styles.subtitle} numberOfLines={1}>
-            {session ? `${sessionStatusLabel(session.status)}${session.model ? ` · ${session.model}` : ''}` : '会话同步中'}
+            {session
+              ? `${sessionStatusLabel(session.status)}${session.model ? ` · ${session.model}` : ''}`
+              : '会话同步中'}
           </Text>
         </View>
         {running ? (
@@ -92,7 +108,11 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
             disabled={aborting}
             style={({ pressed }) => [styles.stop, pressed ? styles.pressed : null]}
           >
-            {aborting ? <ActivityIndicator size="small" color={colors.danger} /> : <Text style={styles.stopText}>停止</Text>}
+            {aborting ? (
+              <ActivityIndicator size="small" color={colors.danger} />
+            ) : (
+              <Text style={styles.stopText}>停止</Text>
+            )}
           </Pressable>
         ) : null}
       </View>
@@ -106,7 +126,9 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         />
       ) : null}
       {state.protocolTooNew ? (
-        <Text style={styles.protocolNotice}>服务端协议版本高于客户端（v &gt; 1），请升级 App 后再写入。</Text>
+        <Text style={styles.protocolNotice}>
+          服务端协议版本高于客户端（v &gt; 1），请升级 App 后再写入。
+        </Text>
       ) : null}
 
       <FlatList
@@ -118,7 +140,9 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         onContentSizeChange={scrollToEnd}
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyText}>{ready ? '还没有消息，发一条试试。' : '等待连接就绪…'}</Text>
+            <Text style={styles.emptyText}>
+              {ready ? '还没有消息，发一条试试。' : '等待连接就绪…'}
+            </Text>
           </View>
         }
       />
@@ -150,7 +174,11 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
             pressed ? styles.pressed : null,
           ]}
         >
-          {sending ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.sendText}>发送</Text>}
+          {sending ? (
+            <ActivityIndicator size="small" color="#fff" />
+          ) : (
+            <Text style={styles.sendText}>发送</Text>
+          )}
         </Pressable>
       </View>
     </KeyboardAvoidingView>

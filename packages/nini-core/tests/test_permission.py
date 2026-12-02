@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from helpers import wait_until
+from core_helpers import wait_until
 from nini_core.permission import PermissionManager, normalize_decision
 
 pytestmark = pytest.mark.asyncio

@@ -84,7 +84,8 @@ export function SessionList() {
               className="session-delete"
               title="删除会话"
               onClick={() => {
-                if (window.confirm(`删除会话「${session.title}」？`)) void deleteSession(session.id);
+                if (window.confirm(`删除会话「${session.title}」？`))
+                  void deleteSession(session.id);
               }}
             >
               ×

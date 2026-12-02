@@ -27,7 +27,12 @@ export function PermissionModal() {
   };
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="permission-title">
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="permission-title"
+    >
       <div className="modal">
         <div className="modal-eyebrow">需要你的批准</div>
         <h2 id="permission-title">{request.title}</h2>
@@ -38,15 +43,27 @@ export function PermissionModal() {
         <div className="modal-label">参数</div>
         <pre className="modal-payload">{prettyJSON(request.payload) || '（无参数）'}</pre>
         <div className="modal-actions">
-          <button type="button" className="btn ghost" disabled={disabled} onClick={() => decide('deny')}>
+          <button
+            type="button"
+            className="btn ghost"
+            disabled={disabled}
+            onClick={() => decide('deny')}
+          >
             拒绝
           </button>
-          <button type="button" className="btn primary" disabled={disabled} onClick={() => decide('allow')}>
+          <button
+            type="button"
+            className="btn primary"
+            disabled={disabled}
+            onClick={() => decide('allow')}
+          >
             允许
           </button>
         </div>
         <p className="modal-hint">
-          {submitted ? '已提交，等待 service 确认…' : '任一端都可审批；审批人（cli / web / mobile）会记录在事件里。'}
+          {submitted
+            ? '已提交，等待 service 确认…'
+            : '任一端都可审批；审批人（cli / web / mobile）会记录在事件里。'}
         </p>
       </div>
     </div>

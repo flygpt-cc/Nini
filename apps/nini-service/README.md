@@ -25,31 +25,30 @@ is re-read when it changes, so a rotated token takes effect without a restart.
 
 ## REST
 
-| method | path | body / query | response |
-| --- | --- | --- | --- |
-| GET | `/health` | – | `{ok,name,version}` |
-| GET | `/api/info` | – | `{server_id,name,version,protocol,workspace,capabilities,runtime}` |
-| GET | `/api/sessions` | `limit=50` | `{items: Session[]}` |
-| POST | `/api/sessions` | `{title?,cwd?,model?}` | `201 Session` |
-| GET | `/api/sessions/{id}` | – | `Session` |
-| DELETE | `/api/sessions/{id}` | – | `{ok,session_id}` |
-| GET | `/api/sessions/{id}/messages` | `limit=200` | `{items: Message[]}` (with `parts`) |
-| GET | `/api/sessions/{id}/snapshot` | – | `{session, messages, last_seq}` |
-| POST | `/api/sessions/{id}/prompt` | `{text,attachments?}` | `{session,message_id}` |
-| POST | `/api/sessions/{id}/abort` | – | `{ok,session_id}` |
-| POST | `/api/permissions/{id}` | `{decision:"allow"\|"deny", by?}` | `{ok,request_id,decision}` |
-| GET | `/api/files/tree` | `path=.&depth=2` | `{path, children\|entries: FileNode[]}` |
-| GET | `/api/files/content` | `path=` | `{path,content,hash,size}` |
-| PUT | `/api/files/content` | `{path,content,expected_hash?}` | `{path,hash,size,created}` |
-| GET | `/api/files/diff` | `path=` | `{path,diff,is_git}` |
-| POST | `/api/pty` | `{cwd?,cols,rows}` | `{pty_id,pid,cwd,cols,rows}` |
-| POST | `/api/relay/pair` | `{ttl?}` | `{code,expires_at,relay_url,machine_id}` |
-| GET | `/api/relay/status` | – | `{enabled,connected,relay_url,machine_id,paired_clients}` |
-| WS | `/api/pty/{id}` | – | text = bytes, JSON = control |
-| WS | `/ws` | `since=<seq>&token=` | event stream |
+| method | path                          | body / query                      | response                                                           |
+| ------ | ----------------------------- | --------------------------------- | ------------------------------------------------------------------ |
+| GET    | `/health`                     | –                                 | `{ok,name,version}`                                                |
+| GET    | `/api/info`                   | –                                 | `{server_id,name,version,protocol,workspace,capabilities,runtime}` |
+| GET    | `/api/sessions`               | `limit=50`                        | `{items: Session[]}`                                               |
+| POST   | `/api/sessions`               | `{title?,cwd?,model?}`            | `201 Session`                                                      |
+| GET    | `/api/sessions/{id}`          | –                                 | `Session`                                                          |
+| DELETE | `/api/sessions/{id}`          | –                                 | `{ok,session_id}`                                                  |
+| GET    | `/api/sessions/{id}/messages` | `limit=200`                       | `{items: Message[]}` (with `parts`)                                |
+| GET    | `/api/sessions/{id}/snapshot` | –                                 | `{session, messages, last_seq}`                                    |
+| POST   | `/api/sessions/{id}/prompt`   | `{text,attachments?}`             | `{session,message_id}`                                             |
+| POST   | `/api/sessions/{id}/abort`    | –                                 | `{ok,session_id}`                                                  |
+| POST   | `/api/permissions/{id}`       | `{decision:"allow"\|"deny", by?}` | `{ok,request_id,decision}`                                         |
+| GET    | `/api/files/tree`             | `path=.&depth=2`                  | `{path, children\|entries: FileNode[]}`                            |
+| GET    | `/api/files/content`          | `path=`                           | `{path,content,hash,size}`                                         |
+| PUT    | `/api/files/content`          | `{path,content,expected_hash?}`   | `{path,hash,size,created}`                                         |
+| GET    | `/api/files/diff`             | `path=`                           | `{path,diff,is_git}`                                               |
+| POST   | `/api/pty`                    | `{cwd?,cols,rows}`                | `{pty_id,pid,cwd,cols,rows}`                                       |
+| POST   | `/api/relay/pair`             | `{ttl?}`                          | `{code,expires_at,relay_url,machine_id}`                           |
+| GET    | `/api/relay/status`           | –                                 | `{enabled,connected,relay_url,machine_id,paired_clients}`          |
+| WS     | `/api/pty/{id}`               | –                                 | text = bytes, JSON = control                                       |
+| WS     | `/ws`                         | `since=<seq>&token=`              | event stream                                                       |
 
-Errors are always `{"code": "...", "message": "..."}` with 401 / 403 / 404 / 409 /
-422. Path traversal (including symlinks) is 403; a stale `expected_hash` is 409
+Errors are always `{"code": "...", "message": "..."}` with 401 / 403 / 404 / 409 / 422. Path traversal (including symlinks) is 403; a stale `expected_hash` is 409
 with `details.current_hash`; non-UTF-8 or oversized files are 422.
 
 ## WebSocket

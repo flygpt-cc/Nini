@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from helpers import event_data, event_seq, event_type, seqs
+from core_helpers import event_data, event_seq, event_type, seqs
 from nini_core.bus import EventBus
 from nini_core.store import SqliteStore
 

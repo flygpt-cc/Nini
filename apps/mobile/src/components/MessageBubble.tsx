@@ -29,7 +29,9 @@ export function MessageBubble({ message }: { message: MessageView }) {
   if (message.role === 'system') {
     return (
       <View style={styles.systemRow}>
-        <Text style={styles.systemText}>{message.parts.map((part) => part.text ?? '').join(' ')}</Text>
+        <Text style={styles.systemText}>
+          {message.parts.map((part) => part.text ?? '').join(' ')}
+        </Text>
       </View>
     );
   }

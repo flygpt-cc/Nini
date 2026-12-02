@@ -104,12 +104,7 @@ export interface PermissionRequest {
 }
 
 export type ConnState =
-  | 'idle'
-  | 'connecting'
-  | 'connected'
-  | 'reconnecting'
-  | 'disconnected'
-  | 'error';
+  'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error';
 
 export type EventType =
   | 'server.hello'

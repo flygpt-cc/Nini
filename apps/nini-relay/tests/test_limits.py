@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from helpers import (
+from nini_relay.protocol import MAX_PAYLOAD_BYTES, dumps, message_guard
+from nini_relay.settings import Settings
+from relay_helpers import (
     AGENT_URL,
     bridged,
     expect_close,
@@ -13,8 +15,6 @@ from helpers import (
     recv_type,
     send_frame,
 )
-from nini_relay.protocol import MAX_PAYLOAD_BYTES, dumps, message_guard
-from nini_relay.settings import Settings
 
 # Contract §15 lets one WS RPC carry an 8 MiB body, so 8 MiB is the default cap.
 EIGHT_MIB = 8 * 1024 * 1024

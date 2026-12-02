@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from helpers import agent, issue_code, recv, settle
+from relay_helpers import agent, issue_code, recv, settle
 
 
 def test_health_shape(client) -> None:

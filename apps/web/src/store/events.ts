@@ -7,7 +7,15 @@
  * its own (upserts by id) because two transports can race.
  */
 
-import { num, parseMessage, parsePart, parsePermission, parseSession, rec, str } from '../lib/parse';
+import {
+  num,
+  parseMessage,
+  parsePart,
+  parsePermission,
+  parseSession,
+  rec,
+  str,
+} from '../lib/parse';
 import type {
   Decision,
   Message,
@@ -60,7 +68,10 @@ function withToast(state: DataState, kind: ToastKind, text: string): Partial<Dat
 function upsertMessage(state: DataState, message: Message): Partial<DataState> {
   const order = state.messages[message.session] ?? [];
   return {
-    messageById: { ...state.messageById, [message.id]: { ...state.messageById[message.id], ...message } },
+    messageById: {
+      ...state.messageById,
+      [message.id]: { ...state.messageById[message.id], ...message },
+    },
     messages: order.includes(message.id)
       ? state.messages
       : { ...state.messages, [message.session]: [...order, message.id] },
@@ -77,7 +88,11 @@ function upsertPart(state: DataState, part: Part): Partial<DataState> {
   };
 }
 
-function patchSession(state: DataState, sessionId: string, patch: Partial<Session>): Partial<DataState> {
+function patchSession(
+  state: DataState,
+  sessionId: string,
+  patch: Partial<Session>,
+): Partial<DataState> {
   const session = state.sessions[sessionId];
   if (!session) return {};
   return { sessions: { ...state.sessions, [sessionId]: { ...session, ...patch } } };
@@ -111,7 +126,10 @@ export function mergeHistory(
     const known = partById[part.id];
     // Events append deltas; a history snapshot should not overwrite a longer
     // streaming text with the shorter persisted copy.
-    if (!known || (known.type === 'text' && part.type === 'text' && part.text.length > known.text.length)) {
+    if (
+      !known ||
+      (known.type === 'text' && part.type === 'text' && part.text.length > known.text.length)
+    ) {
       partById[part.id] = part;
     }
     const list = partOrders[part.message_id] ?? state.parts[part.message_id] ?? [];
@@ -144,7 +162,10 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       };
       const patch: Partial<DataState> = { server };
       if (server.protocol > 1) {
-        Object.assign(patch, withToast(state, 'error', `service 协议 v${server.protocol} 高于客户端 v1，请升级控制台`));
+        Object.assign(
+          patch,
+          withToast(state, 'error', `service 协议 v${server.protocol} 高于客户端 v1，请升级控制台`),
+        );
       }
       return patch;
     }
@@ -194,7 +215,13 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         ...upsertMessage(state, { ...message, status: 'completed', usage: usageValue }),
         sending: { ...state.sending, [message.session]: false },
       };
-      Object.assign(patch, patchSession(state, message.session, { status: 'idle', updated_at: new Date().toISOString() }));
+      Object.assign(
+        patch,
+        patchSession(state, message.session, {
+          status: 'idle',
+          updated_at: new Date().toISOString(),
+        }),
+      );
       return patch;
     }
 
@@ -217,7 +244,9 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         return upsertPart(state, part);
       }
       if (existing.type !== 'text' && existing.type !== 'reasoning') return null;
-      return { partById: { ...state.partById, [partId]: { ...existing, text: existing.text + delta } } };
+      return {
+        partById: { ...state.partById, [partId]: { ...existing, text: existing.text + delta } },
+      };
     }
 
     case 'tool.call': {
@@ -226,13 +255,20 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       if (!partId) return null;
       const tool = str(data.tool, 'tool');
       const existing = state.partById[partId];
-      const prevState: ToolState = existing && existing.type === 'tool' ? existing.state : { status: 'running' };
+      const prevState: ToolState =
+        existing && existing.type === 'tool' ? existing.state : { status: 'running' };
       const nextState: ToolState = {
         ...prevState,
         status: 'running',
         input: data.input ?? prevState.input,
       };
-      const part: Part = { id: partId, message_id: messageId, type: 'tool', tool, state: nextState };
+      const part: Part = {
+        id: partId,
+        message_id: messageId,
+        type: 'tool',
+        tool,
+        state: nextState,
+      };
       return upsertPart(state, part);
     }
 
@@ -250,7 +286,13 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : undefined,
       };
       const tool = existing && existing.type === 'tool' ? existing.tool : 'tool';
-      return upsertPart(state, { id: partId, message_id: messageId || (existing?.message_id ?? ''), type: 'tool', tool, state: toolState });
+      return upsertPart(state, {
+        id: partId,
+        message_id: messageId || (existing?.message_id ?? ''),
+        type: 'tool',
+        tool,
+        state: toolState,
+      });
     }
 
     case 'permission.requested': {
@@ -271,7 +313,11 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       );
       return {
         permissions,
-        ...withToast(state, 'info', `权限「${entry.request.title}」已由 ${by} ${decision === 'allow' ? '允许' : '拒绝'}`),
+        ...withToast(
+          state,
+          'info',
+          `权限「${entry.request.title}」已由 ${by} ${decision === 'allow' ? '允许' : '拒绝'}`,
+        ),
       };
     }
 
@@ -281,7 +327,11 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
     case 'error': {
       const code = str(data.code);
       const message = str(data.message, '未知错误');
-      return withToast(state, code === 'aborted' ? 'info' : 'error', code === 'aborted' ? message : `${code || 'error'}: ${message}`);
+      return withToast(
+        state,
+        code === 'aborted' ? 'info' : 'error',
+        code === 'aborted' ? message : `${code || 'error'}: ${message}`,
+      );
     }
 
     case 'pty.data':

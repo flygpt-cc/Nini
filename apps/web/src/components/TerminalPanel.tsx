@@ -144,7 +144,11 @@ export function TerminalPanel() {
             <p>{STATUS_LABEL[status]}</p>
             {message && <p className="muted small">{message}</p>}
             {status !== 'connecting' && (
-              <button type="button" className="btn small" onClick={() => setEpoch((value) => value + 1)}>
+              <button
+                type="button"
+                className="btn small"
+                onClick={() => setEpoch((value) => value + 1)}
+              >
                 重新连接
               </button>
             )}

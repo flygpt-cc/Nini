@@ -136,12 +136,21 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
         <button type="button" className="btn small" onClick={() => void load()}>
           重新加载
         </button>
-        <button type="button" className="btn small primary" disabled={!dirty} onClick={() => void save()}>
+        <button
+          type="button"
+          className="btn small primary"
+          disabled={!dirty}
+          onClick={() => void save()}
+        >
           保存{dirty ? ' •' : ''}
         </button>
       </div>
 
-      {notice && <div className={clsx('banner', notice.kind === 'err' ? 'is-error' : 'is-ok')}>{notice.text}</div>}
+      {notice && (
+        <div className={clsx('banner', notice.kind === 'err' ? 'is-error' : 'is-ok')}>
+          {notice.text}
+        </div>
+      )}
 
       <div className="file-body">
         {loading && <p className="muted small">加载中…</p>}
@@ -256,13 +265,20 @@ export function FilePanel() {
     <div className="file-panel">
       <div className="panel-head">
         <span>文件</span>
-        <button type="button" className="icon-btn" title="刷新文件树" onClick={() => setReload((v) => v + 1)}>
+        <button
+          type="button"
+          className="icon-btn"
+          title="刷新文件树"
+          onClick={() => setReload((v) => v + 1)}
+        >
           ⟳
         </button>
       </div>
       {error && <div className="banner is-error">读取文件树失败：{error}</div>}
       {nodes === null && !error && <p className="muted small">加载中…</p>}
-      {nodes !== null && nodes.length === 0 && !error && <p className="muted small">工作区为空。</p>}
+      {nodes !== null && nodes.length === 0 && !error && (
+        <p className="muted small">工作区为空。</p>
+      )}
       {nodes !== null && nodes.length > 0 && (
         <ul className="tree root">
           {nodes.map((node) => (
@@ -270,7 +286,9 @@ export function FilePanel() {
           ))}
         </ul>
       )}
-      <p className="panel-foot muted small">点击文件打开只读预览；编辑页支持 hash 校验保存与未提交 diff。</p>
+      <p className="panel-foot muted small">
+        点击文件打开只读预览；编辑页支持 hash 校验保存与未提交 diff。
+      </p>
     </div>
   );
 }

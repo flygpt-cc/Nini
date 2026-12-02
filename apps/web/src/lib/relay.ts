@@ -15,7 +15,17 @@
  * relay path indistinguishable, error-wise, from HTTP calls (`HttpError`).
  */
 
-import { parseDiff, parseFileContent, parseMessagesResponse, parseServerInfo, parseSession, parseSessionList, parseSnapshot, parseTree, rec } from './parse';
+import {
+  parseDiff,
+  parseFileContent,
+  parseMessagesResponse,
+  parseServerInfo,
+  parseSession,
+  parseSessionList,
+  parseSnapshot,
+  parseTree,
+  rec,
+} from './parse';
 import {
   FILE_TOO_LARGE_HINT,
   HttpError,
@@ -60,14 +70,21 @@ const RESUME_WINDOW_MS = 100;
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000];
 
 const RELAY_ERROR_MESSAGES: Record<string, string> = {
-  invalid_code: '配对码无效或已过期（6 位数字，有效期 300s）：请回 service 侧执行 `nini pair` 重新取码',
-  machine_offline: '机器离线：service 没有连上 relay（或刚断开），请确认 service 已启动并启用 relay',
+  invalid_code:
+    '配对码无效或已过期（6 位数字，有效期 300s）：请回 service 侧执行 `nini pair` 重新取码',
+  machine_offline:
+    '机器离线：service 没有连上 relay（或刚断开），请确认 service 已启动并启用 relay',
   machine_replaced: '机器已被新的 service 连接替换，请重新配对',
   rate_limited: 'relay 限流（每分钟连接次数超限），请稍后再试',
   frame_too_big: '中继单帧超过 1 MiB 上限',
 };
 
-const FATAL_CODES = new Set(['invalid_code', 'machine_offline', 'machine_replaced', 'rate_limited']);
+const FATAL_CODES = new Set([
+  'invalid_code',
+  'machine_offline',
+  'machine_replaced',
+  'rate_limited',
+]);
 
 const CLOSE_MESSAGES: Record<number, string> = {
   4403: '机器离线（relay 4403）',
@@ -247,7 +264,9 @@ export class RelayChannel {
 
   private connect(): void {
     if (this.closed || this.fatal) return;
-    this.hooks.onNotice?.(this.attempt === 0 ? '连接中继…' : `重连中继（第 ${this.attempt + 1} 次）…`);
+    this.hooks.onNotice?.(
+      this.attempt === 0 ? '连接中继…' : `重连中继（第 ${this.attempt + 1} 次）…`,
+    );
     if (this.attempt === 0) this.handlers?.onStatus('connecting');
     let socket: WebSocket;
     try {
@@ -289,7 +308,9 @@ export class RelayChannel {
       return;
     }
     const reason = event.reason ? ` ${event.reason}` : '';
-    this.scheduleReconnect(mapped ? `${mapped}，正在重连…` : `中继断开（${event.code}${reason}），正在重连…`);
+    this.scheduleReconnect(
+      mapped ? `${mapped}，正在重连…` : `中继断开（${event.code}${reason}），正在重连…`,
+    );
   }
 
   private fail(message: string): void {
@@ -624,12 +645,16 @@ export class RelayTransport implements Transport {
   async resolvePermission(id: string, decision: Decision): Promise<void> {
     await this.channel.request<unknown>('POST', `/api/permissions/${encodeURIComponent(id)}`, {
       decision,
+      // Contract §2: `by` records *which* client approved. The console is `web`.
+      by: 'web',
     });
   }
 
   async fileTree(path: string, depth: number): Promise<FileNode[]> {
     const query = new URLSearchParams({ path, depth: String(depth) });
-    return parseTree(await this.channel.request<unknown>('GET', `/api/files/tree?${query.toString()}`));
+    return parseTree(
+      await this.channel.request<unknown>('GET', `/api/files/tree?${query.toString()}`),
+    );
   }
 
   async fileContent(path: string): Promise<FileContent> {
@@ -661,7 +686,9 @@ export class RelayTransport implements Transport {
 
   async fileDiff(path: string): Promise<string> {
     const query = new URLSearchParams({ path });
-    return parseDiff(await this.channel.request<unknown>('GET', `/api/files/diff?${query.toString()}`));
+    return parseDiff(
+      await this.channel.request<unknown>('GET', `/api/files/diff?${query.toString()}`),
+    );
   }
 
   async createPty(): Promise<{ pty_id: string }> {

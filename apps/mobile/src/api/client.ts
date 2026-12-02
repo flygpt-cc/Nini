@@ -151,13 +151,22 @@ export class HttpTransport implements ApiTransport {
       });
       const text = await response.text();
       if (!response.ok) {
-        throw new NiniHttpError(response.status, text, `${method} ${path} 失败（HTTP ${response.status}）`);
+        throw new NiniHttpError(
+          response.status,
+          text,
+          `${method} ${path} 失败（HTTP ${response.status}）`,
+        );
       }
       if (!text) return undefined as T;
       try {
         return JSON.parse(text) as T;
       } catch {
-        throw new NiniHttpError(response.status, text, `${method} ${path} 返回了非 JSON 响应`, 'bad_json');
+        throw new NiniHttpError(
+          response.status,
+          text,
+          `${method} ${path} 返回了非 JSON 响应`,
+          'bad_json',
+        );
       }
     } catch (error) {
       if (error instanceof ApiError) throw error;
@@ -208,7 +217,10 @@ function normalizePart(raw: unknown, messageId: string): Part | null {
   if (!isRecord(raw)) return null;
   const id = asString(raw.id);
   if (!id) return null;
-  const tool = typeof raw.tool === 'string' || isRecord(raw.tool) ? (raw.tool as string | Record<string, unknown>) : null;
+  const tool =
+    typeof raw.tool === 'string' || isRecord(raw.tool)
+      ? (raw.tool as string | Record<string, unknown>)
+      : null;
   const state = isRecord(raw.state) ? (raw.state as ToolState) : null;
   const text = typeof raw.text === 'string' ? raw.text : undefined;
   return {
@@ -266,7 +278,8 @@ function normalizeTreeEntry(raw: unknown): FileEntry | null {
   const path = asString(raw.path) || asString(raw.name);
   if (!path) return null;
   const rawType = asString(raw.type) || asString(raw.kind);
-  const type: FileEntry['type'] = rawType === 'dir' || rawType === 'directory' ? 'dir' : rawType === 'file' ? 'file' : 'other';
+  const type: FileEntry['type'] =
+    rawType === 'dir' || rawType === 'directory' ? 'dir' : rawType === 'file' ? 'file' : 'other';
   const name = asString(raw.name) || path.split('/').filter(Boolean).pop() || path;
   return {
     name,
@@ -284,7 +297,11 @@ export class NiniHttpClient {
     this.baseUrl = options.baseUrl;
     this.transport =
       options.transport ??
-      new HttpTransport({ baseUrl: options.baseUrl ?? '', token: options.token, timeoutMs: options.timeoutMs });
+      new HttpTransport({
+        baseUrl: options.baseUrl ?? '',
+        token: options.token,
+        timeoutMs: options.timeoutMs,
+      });
   }
 
   /** Transport identity, handy for the connection bar (`direct` vs `relay`). */
@@ -311,17 +328,28 @@ export class NiniHttpClient {
       .filter((item): item is Session => item !== null);
   }
 
-  async createSession(input: { title?: string; cwd?: string; model?: string } = {}): Promise<Session> {
+  async createSession(
+    input: { title?: string; cwd?: string; model?: string } = {},
+  ): Promise<Session> {
     const raw = await this.request<unknown>('POST', '/api/sessions', input);
     const session = normalizeSession(isRecord(raw) && isRecord(raw.session) ? raw.session : raw);
-    if (!session) throw new ApiError({ status: 0, code: 'bad_payload', message: '新建会话返回了无法解析的 Session' });
+    if (!session)
+      throw new ApiError({
+        status: 0,
+        code: 'bad_payload',
+        message: '新建会话返回了无法解析的 Session',
+      });
     return session;
   }
 
   async getSession(sessionId: string): Promise<Session> {
-    const raw = await this.request<unknown>('GET', `/api/sessions/${encodeURIComponent(sessionId)}`);
+    const raw = await this.request<unknown>(
+      'GET',
+      `/api/sessions/${encodeURIComponent(sessionId)}`,
+    );
     const session = normalizeSession(isRecord(raw) && isRecord(raw.session) ? raw.session : raw);
-    if (!session) throw new ApiError({ status: 0, code: 'bad_payload', message: '会话详情无法解析' });
+    if (!session)
+      throw new ApiError({ status: 0, code: 'bad_payload', message: '会话详情无法解析' });
     return session;
   }
 
@@ -330,14 +358,22 @@ export class NiniHttpClient {
    * `last_seq`, which is then used as the WS `since` cursor.
    */
   async snapshot(sessionId: string): Promise<SessionSnapshot> {
-    const raw = await this.request<unknown>('GET', `/api/sessions/${encodeURIComponent(sessionId)}/snapshot`);
-    if (!isRecord(raw)) throw new ApiError({ status: 0, code: 'bad_payload', message: 'snapshot 无法解析' });
+    const raw = await this.request<unknown>(
+      'GET',
+      `/api/sessions/${encodeURIComponent(sessionId)}/snapshot`,
+    );
+    if (!isRecord(raw))
+      throw new ApiError({ status: 0, code: 'bad_payload', message: 'snapshot 无法解析' });
     const session = normalizeSession(raw.session);
-    if (!session) throw new ApiError({ status: 0, code: 'bad_payload', message: 'snapshot 缺少有效 session' });
+    if (!session)
+      throw new ApiError({ status: 0, code: 'bad_payload', message: 'snapshot 缺少有效 session' });
     const messages = (Array.isArray(raw.messages) ? raw.messages : [])
       .map(normalizeMessage)
       .filter((item): item is Message => item !== null);
-    const lastSeq = typeof raw.last_seq === 'number' && Number.isFinite(raw.last_seq) ? Math.floor(raw.last_seq) : 0;
+    const lastSeq =
+      typeof raw.last_seq === 'number' && Number.isFinite(raw.last_seq)
+        ? Math.floor(raw.last_seq)
+        : 0;
     return { session, messages, last_seq: lastSeq };
   }
 
@@ -356,10 +392,14 @@ export class NiniHttpClient {
   }
 
   async prompt(sessionId: string, text: string, attachments?: Attachment[]): Promise<string> {
-    const raw = await this.request<unknown>('POST', `/api/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-      text,
-      ...(attachments && attachments.length > 0 ? { attachments } : {}),
-    });
+    const raw = await this.request<unknown>(
+      'POST',
+      `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
+      {
+        text,
+        ...(attachments && attachments.length > 0 ? { attachments } : {}),
+      },
+    );
     return isRecord(raw) ? asString(raw.message_id) : '';
   }
 
@@ -368,7 +408,11 @@ export class NiniHttpClient {
   }
 
   resolvePermission(requestId: string, decision: PermissionDecision): Promise<void> {
-    return this.request<void>('POST', `/api/permissions/${encodeURIComponent(requestId)}`, { decision });
+    // Contract §2: `by` records which client approved; the phone is `mobile`.
+    return this.request<void>('POST', `/api/permissions/${encodeURIComponent(requestId)}`, {
+      decision,
+      by: 'mobile',
+    });
   }
 
   async filesTree(path = '.', depth = 2): Promise<FileEntry[]> {
@@ -385,8 +429,12 @@ export class NiniHttpClient {
   }
 
   async fileContent(path: string): Promise<FileContent> {
-    const raw = await this.request<unknown>('GET', `/api/files/content?path=${encodeURIComponent(path)}`);
-    if (!isRecord(raw)) throw new ApiError({ status: 0, code: 'bad_payload', message: '文件内容无法解析' });
+    const raw = await this.request<unknown>(
+      'GET',
+      `/api/files/content?path=${encodeURIComponent(path)}`,
+    );
+    if (!isRecord(raw))
+      throw new ApiError({ status: 0, code: 'bad_payload', message: '文件内容无法解析' });
     const content = asString(raw.content);
     const bytes = utf8ByteLength(content);
     if (bytes > FILE_PREVIEW_MAX_BYTES) {

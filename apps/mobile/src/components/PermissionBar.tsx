@@ -45,14 +45,22 @@ export function PermissionBar({ requests, onResolve }: PermissionBarProps) {
           disabled={busy !== null}
           style={({ pressed }) => [styles.button, styles.deny, pressed ? styles.pressed : null]}
         >
-          {busy === 'deny' ? <ActivityIndicator color={colors.danger} /> : <Text style={styles.denyText}>拒绝</Text>}
+          {busy === 'deny' ? (
+            <ActivityIndicator color={colors.danger} />
+          ) : (
+            <Text style={styles.denyText}>拒绝</Text>
+          )}
         </Pressable>
         <Pressable
           onPress={() => resolve('allow')}
           disabled={busy !== null}
           style={({ pressed }) => [styles.button, styles.allow, pressed ? styles.pressed : null]}
         >
-          {busy === 'allow' ? <ActivityIndicator color="#fff" /> : <Text style={styles.allowText}>允许</Text>}
+          {busy === 'allow' ? (
+            <ActivityIndicator color="#fff" />
+          ) : (
+            <Text style={styles.allowText}>允许</Text>
+          )}
         </Pressable>
       </View>
     </View>

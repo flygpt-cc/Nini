@@ -117,7 +117,9 @@ export function ConnectPage() {
                   spellCheck={false}
                   autoComplete="off"
                 />
-                <small>Vite dev 下可留空走同源代理（/api、/ws、/health 已转发到 127.0.0.1:4096）</small>
+                <small>
+                  Vite dev 下可留空走同源代理（/api、/ws、/health 已转发到 127.0.0.1:4096）
+                </small>
               </label>
 
               <label className="field">
@@ -148,7 +150,9 @@ export function ConnectPage() {
                   spellCheck={false}
                   autoComplete="off"
                 />
-                <small>relay 的根地址，客户端会自动接 /v1/client?code=…；http(s) 会被换成 ws(s)。</small>
+                <small>
+                  relay 的根地址，客户端会自动接 /v1/client?code=…；http(s) 会被换成 ws(s)。
+                </small>
               </label>
 
               <label className="field">
@@ -156,14 +160,17 @@ export function ConnectPage() {
                 <input
                   name="code"
                   value={code}
-                  onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, RELAY_CODE_LENGTH))}
+                  onChange={(event) =>
+                    setCode(event.target.value.replace(/\D/g, '').slice(0, RELAY_CODE_LENGTH))
+                  }
                   placeholder="6 位数字"
                   inputMode="numeric"
                   autoComplete="one-time-code"
                   spellCheck={false}
                 />
                 <small>
-                  在 service 所在机器执行 <code>nini pair</code> 取码，300 秒内有效；同一台机器可被多个客户端接入。
+                  在 service 所在机器执行 <code>nini pair</code> 取码，300
+                  秒内有效；同一台机器可被多个客户端接入。
                 </small>
               </label>
             </>
@@ -189,7 +196,12 @@ export function ConnectPage() {
           <span>或者</span>
         </div>
 
-        <button type="button" className="btn block" disabled={busy !== null} onClick={() => void enterMock()}>
+        <button
+          type="button"
+          className="btn block"
+          disabled={busy !== null}
+          onClick={() => void enterMock()}
+        >
           {busy === 'mock' ? '准备假数据…' : '进入 Mock 演示（无需后端）'}
         </button>
         <p className="muted small">

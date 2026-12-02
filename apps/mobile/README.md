@@ -6,7 +6,7 @@ Nini 的移动端远端控制台：连上 `nini-service`（直连或经 `nini-re
 > 业务层（screens / store）与直连模式完全共用一套方法。
 
 - Expo SDK 58 · React Native 0.88 · React 19 · TypeScript
-- 无路由依赖（手写屏幕切换），无 SDK 依赖（`packages/nini-sdk-ts` 目前只有骨架，见 `src/api/client.ts` 头部 `TODO(N8)`）
+- 无路由依赖（手写屏幕切换）；尚未接 `@nini/sdk-ts`（SDK 已有直连 `NiniClient`，但 relay 桥接/RPC 还没并进去，见 `src/api/client.ts` 头部 `TODO(N8)`）
 
 ## 目录结构
 
@@ -49,10 +49,10 @@ xcrun simctl openurl booted 'exp://127.0.0.1:8081'
 
 连接页选「直连 service」：
 
-| 字段 | 值 |
-|---|---|
+| 字段         | 值                                                                                                  |
+| ------------ | --------------------------------------------------------------------------------------------------- |
 | Service 地址 | 模拟器：`http://127.0.0.1:4096`；真机：`http://<Mac 局域网 IP>:4096`（service 需 `--host 0.0.0.0`） |
-| Token | `cat ~/.nini/token` |
+| Token        | `cat ~/.nini/token`                                                                                 |
 
 点「连接」→ 顶部条变「在线 · <机器名>」即成功。配置写入 AsyncStorage，下次启动自动重连。
 
@@ -87,35 +87,35 @@ service → client  {"type":"rpc.result","id":"<uuid>","status":200,"body":{"mes
 
 ## 协议适配（契约 v1 + v1.1）
 
-| 契约 | 实现位置 |
-|---|---|
-| v1.2 §15 WS RPC | `src/api/rpc.ts`（`RpcClient` + `RelayTransport`）、`ws.ts#sendServiceFrame` |
-| Transport 缝（HTTP / relay） | `client.ts#ApiTransport` / `HttpTransport`；`StoreProvider.connect()` 按模式选择 |
-| 事件信封 + 单调 `seq` | `src/api/types.ts`、`src/store/reducer.ts` |
-| WS `?since=` 重放 / 断线重连 | `src/api/ws.ts`（`seqRef` 由 provider 与 reducer 同步推进） |
-| `resync.required` → snapshot 重建 | `StoreProvider`（`epoch` 自增，打开中的会话重新拉 snapshot） |
-| `GET /api/sessions/{id}/snapshot` 冷启动 | `StoreProvider.openSession()`，`last_seq` 直接作为 WS 游标 |
-| 列表 `{ items: [...] }` | `client.ts` 的 `unwrapItems`（裸数组仍兼容） |
-| `Session.cwd/model: string \| null` | `client.ts#normalizeSession`，UI 用 `—` 兜底 |
-| `Message.parts` 仅 REST 携带 | `normalizeMessage` / `reducer.mergeMessages`（WS 消息不会覆盖已有 parts） |
-| `part.delta` 流式增量 | `reducer.appendDelta`，重放去重靠 seq |
-| `tool.call` / `tool.result` | `reducer.withToolState` + `components/ToolCard.tsx` |
-| `permission.requested` / `resolved` | `components/PermissionBar.tsx` → `POST /api/permissions/{id}` |
-| `v > 1` 拒写 | reducer 置 `protocolTooNew`，聊天页与文件页显示升级提示 |
+| 契约                                     | 实现位置                                                                         |
+| ---------------------------------------- | -------------------------------------------------------------------------------- |
+| v1.2 §15 WS RPC                          | `src/api/rpc.ts`（`RpcClient` + `RelayTransport`）、`ws.ts#sendServiceFrame`     |
+| Transport 缝（HTTP / relay）             | `client.ts#ApiTransport` / `HttpTransport`；`StoreProvider.connect()` 按模式选择 |
+| 事件信封 + 单调 `seq`                    | `src/api/types.ts`、`src/store/reducer.ts`                                       |
+| WS `?since=` 重放 / 断线重连             | `src/api/ws.ts`（`seqRef` 由 provider 与 reducer 同步推进）                      |
+| `resync.required` → snapshot 重建        | `StoreProvider`（`epoch` 自增，打开中的会话重新拉 snapshot）                     |
+| `GET /api/sessions/{id}/snapshot` 冷启动 | `StoreProvider.openSession()`，`last_seq` 直接作为 WS 游标                       |
+| 列表 `{ items: [...] }`                  | `client.ts` 的 `unwrapItems`（裸数组仍兼容）                                     |
+| `Session.cwd/model: string \| null`      | `client.ts#normalizeSession`，UI 用 `—` 兜底                                     |
+| `Message.parts` 仅 REST 携带             | `normalizeMessage` / `reducer.mergeMessages`（WS 消息不会覆盖已有 parts）        |
+| `part.delta` 流式增量                    | `reducer.appendDelta`，重放去重靠 seq                                            |
+| `tool.call` / `tool.result`              | `reducer.withToolState` + `components/ToolCard.tsx`                              |
+| `permission.requested` / `resolved`      | `components/PermissionBar.tsx` → `POST /api/permissions/{id}`                    |
+| `v > 1` 拒写                             | reducer 置 `protocolTooNew`，聊天页与文件页显示升级提示                          |
 
 幂等要点：同一事件流重放两次，文本不会重复（seq 门禁）；`part.updated` 是整块替换；
 `message.completed` / `heartbeat` / `pty.*` / `file.changed` 不改变渲染状态。
 
 ## 已知限制 / 待办
 
-| 项 | 说明 |
-|---|---|
-| `@nini/sdk-ts` | 目前只有 `PROTOCOL_VERSION` 与空 `NiniClient`，且未 link 到 node_modules；N8 落地后把 `client.ts`/`ws.ts` 换成 SDK |
-| relay 上的 REST | 已由 v1.2 §15 的 WS RPC 覆盖；service 侧需实现 `type: "rpc"` 的派发（本仓库另一模块） |
-| 文件预览上限 | relay 单帧上限 8 MiB，但移动端预览仍限制 **1 MiB**（`FILE_PREVIEW_MAX_BYTES`）；超出提示「文件过大，请用 CLI 查看」，不进入预览 |
+| 项                | 说明                                                                                                                                     |
+| ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `@nini/sdk-ts`    | SDK 已是可用的直连客户端，但 relay 桥接/RPC 尚未并入；移动端保留自带 `client.ts`/`ws.ts`（`TODO(N8)`），等 SDK 支持 relay 后统一         |
+| relay 上的 REST   | 已由 v1.2 §15 的 WS RPC 覆盖；service 侧需实现 `type: "rpc"` 的派发（本仓库另一模块）                                                    |
+| 文件预览上限      | relay 单帧上限 8 MiB，但移动端预览仍限制 **1 MiB**（`FILE_PREVIEW_MAX_BYTES`）；超出提示「文件过大，请用 CLI 查看」，不进入预览          |
 | Android 明文 HTTP | 需 `usesCleartextTraffic`（expo-build-properties 插件 + 重新 prebuild）；iOS 已通过 `ios.infoPlist.NSAllowsLocalNetworking` 放开本地明文 |
-| 真机 | 未做真机验证，仅 iOS 27.2 模拟器（iPhone 18 Pro）冒烟 |
-| 未实现 | 附件上传、PTY 终端、文件编辑（只读即可）、多会话并行流（同一时刻只订阅全局事件流） |
+| 真机              | 未做真机验证，仅 iOS 27.2 模拟器（iPhone 18 Pro）冒烟                                                                                    |
+| 未实现            | 附件上传、PTY 终端、文件编辑（只读即可）、多会话并行流（同一时刻只订阅全局事件流）                                                       |
 
 ## 本地验证
 

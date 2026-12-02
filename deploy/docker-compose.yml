@@ -1,0 +1,64 @@
+# Relay deployment example.
+#
+#   cd deploy
+#   RELAY_DOMAIN=relay.example.com docker compose up -d --build
+#
+# Put a TLS terminator (Caddy / nginx / a cloud LB) in front of :4097 — the
+# relay speaks plain ws:// and expects the edge to provide wss://.
+#
+# Security posture: read-only rootfs, no capabilities, no volume, non-root user.
+# The relay never needs to write anywhere; if it crashes it is restarted and
+# clients reconnect + replay by `seq`.
+
+services:
+  relay:
+    build:
+      context: ..
+      dockerfile: deploy/relay.Dockerfile
+    image: nini-relay:0.1.0
+    container_name: nini-relay
+    restart: unless-stopped
+    ports:
+      - '4097:4097'
+    environment:
+      # see deploy/README.md for the full table
+      NINI_RELAY_HOST: 0.0.0.0
+      NINI_RELAY_PORT: '4097'
+      NINI_RELAY_LOG_LEVEL: INFO
+      NINI_RELAY_ACCESS_LOG: '0'
+      # Raise this if a single NATed machine exceeds the default 60/min.
+      NINI_RELAY_RATE_LIMIT_PER_MIN: '120'
+      # Frame cap (decoded payload). Keep the default unless an RPC body of 8 MiB
+      # is not enough; clients refuse anything above their own cap anyway.
+      NINI_RELAY_MAX_PAYLOAD: '8388608'
+      # Only enable when a *trusted* reverse proxy sets X-Forwarded-For.
+      NINI_RELAY_TRUST_PROXY: '0'
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'python',
+          '-c',
+          "import json,urllib.request;print(json.load(urllib.request.urlopen('http://127.0.0.1:4097/health'))['ok'])",
+        ]
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 5s
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # No volumes on purpose: the relay has no state and must never persist a
+    # payload. A read-only mount is the only thing this container could ever
+    # accept, e.g. a CA bundle:
+    # volumes:
+    #   - ./certs/ca.pem:/etc/ssl/certs/nini-ca.pem:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: '10m'
+        max-file: '3'

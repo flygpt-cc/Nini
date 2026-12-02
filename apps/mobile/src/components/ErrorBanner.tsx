@@ -24,7 +24,11 @@ export function ErrorBanner({ message, code, retryable, onDismiss }: ErrorBanner
         </Text>
       </View>
       {onDismiss ? (
-        <Pressable onPress={onDismiss} hitSlop={8} style={({ pressed }) => (pressed ? styles.pressed : null)}>
+        <Pressable
+          onPress={onDismiss}
+          hitSlop={8}
+          style={({ pressed }) => (pressed ? styles.pressed : null)}
+        >
           <Text style={styles.close}>✕</Text>
         </Pressable>
       ) : null}

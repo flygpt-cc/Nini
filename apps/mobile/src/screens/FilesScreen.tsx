@@ -88,7 +88,11 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
   return (
     <View style={styles.flex}>
       <View style={styles.header}>
-        <Pressable onPress={onBack} hitSlop={12} style={({ pressed }) => (pressed ? styles.pressed : null)}>
+        <Pressable
+          onPress={onBack}
+          hitSlop={12}
+          style={({ pressed }) => (pressed ? styles.pressed : null)}
+        >
           <Text style={styles.back}>‹ 会话</Text>
         </Pressable>
         <Text style={styles.title} numberOfLines={1}>
@@ -100,7 +104,11 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
         <Pressable
           onPress={goUp}
           disabled={stack.length <= 1}
-          style={({ pressed }) => [styles.upButton, stack.length <= 1 ? styles.disabled : null, pressed ? styles.pressed : null]}
+          style={({ pressed }) => [
+            styles.upButton,
+            stack.length <= 1 ? styles.disabled : null,
+            pressed ? styles.pressed : null,
+          ]}
         >
           <Text style={styles.upText}>上一级</Text>
         </Pressable>
@@ -110,9 +118,13 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
         {loading ? <ActivityIndicator size="small" color={colors.textMuted} /> : null}
       </View>
 
-      {state.protocolTooNew ? <Text style={styles.notice}>协议版本高于客户端，已禁止写入。</Text> : null}
+      {state.protocolTooNew ? (
+        <Text style={styles.notice}>协议版本高于客户端，已禁止写入。</Text>
+      ) : null}
       {!ready ? <Text style={styles.notice}>连接就绪后加载目录。</Text> : null}
-      {transport === 'relay' ? <Text style={styles.relayHint}>relay 模式：文件读取经 WS RPC（只读）。</Text> : null}
+      {transport === 'relay' ? (
+        <Text style={styles.relayHint}>relay 模式：文件读取经 WS RPC（只读）。</Text>
+      ) : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <FlatList
@@ -149,7 +161,11 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
               <Text style={styles.modalTitle} numberOfLines={1}>
                 {preview?.path ?? ''}
               </Text>
-              <Pressable onPress={() => setPreview(null)} hitSlop={10} style={({ pressed }) => (pressed ? styles.pressed : null)}>
+              <Pressable
+                onPress={() => setPreview(null)}
+                hitSlop={10}
+                style={({ pressed }) => (pressed ? styles.pressed : null)}
+              >
                 <Text style={styles.close}>关闭</Text>
               </Pressable>
             </View>

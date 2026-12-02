@@ -20,13 +20,7 @@ import {
 } from '../lib/api';
 import { MockTransport } from '../lib/mock';
 import type { ConnState, Decision, NiniEvent, Session } from '../lib/types';
-import {
-  applyEvent,
-  mergeHistory,
-  toast,
-  type DataState,
-  type ToastKind,
-} from './events';
+import { applyEvent, mergeHistory, toast, type DataState, type ToastKind } from './events';
 
 export type Mode = 'live' | 'mock';
 
@@ -67,7 +61,10 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
-function indexSessions(sessions: Session[]): { sessions: Record<string, Session>; sessionOrder: string[] } {
+function indexSessions(sessions: Session[]): {
+  sessions: Record<string, Session>;
+  sessionOrder: string[];
+} {
   const map: Record<string, Session> = {};
   const order: string[] = [];
   for (const session of sessions) {
@@ -119,7 +116,11 @@ export const useStore = create<WebStore>()((set, get) => {
     }
   };
 
-  const bootstrap = async (transport: Transport, mode: Mode, connectionMode: ConnectionMode | null): Promise<void> => {
+  const bootstrap = async (
+    transport: Transport,
+    mode: Mode,
+    connectionMode: ConnectionMode | null,
+  ): Promise<void> => {
     get().stream?.close();
     get().transport?.dispose?.();
     set({
@@ -128,7 +129,8 @@ export const useStore = create<WebStore>()((set, get) => {
       connectionMode,
       stream: null,
       status: 'connecting',
-      statusDetail: connectionMode === 'relay' ? '连接 relay 并校验 /api/info' : '校验 /health 与 /api/info',
+      statusDetail:
+        connectionMode === 'relay' ? '连接 relay 并校验 /api/info' : '校验 /health 与 /api/info',
       error: undefined,
       server: undefined,
       relayMachine: undefined,
@@ -297,7 +299,8 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!id || !transport || !trimmed) return;
       set({ sending: { ...state.sending, [id]: true } });
       const session = state.sessions[id];
-      if (session) set({ sessions: { ...state.sessions, [id]: { ...session, status: 'running' } } });
+      if (session)
+        set({ sessions: { ...state.sessions, [id]: { ...session, status: 'running' } } });
       try {
         await transport.prompt(id, trimmed);
       } catch (error) {
@@ -394,7 +397,8 @@ export const useStore = create<WebStore>()((set, get) => {
     notify: (text, kind = 'info') =>
       set((state) => ({ toasts: [...state.toasts, toast(kind, text)].slice(-4) })),
 
-    dismissToast: (id) => set((state) => ({ toasts: state.toasts.filter((item) => item.id !== id) })),
+    dismissToast: (id) =>
+      set((state) => ({ toasts: state.toasts.filter((item) => item.id !== id) })),
   };
 });
 

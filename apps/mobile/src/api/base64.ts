@@ -32,7 +32,11 @@ function toBinary(input: string): string {
     } else if (code < 0x800) {
       out += String.fromCharCode(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
     } else if (code < 0x10000) {
-      out += String.fromCharCode(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+      out += String.fromCharCode(
+        0xe0 | (code >> 12),
+        0x80 | ((code >> 6) & 0x3f),
+        0x80 | (code & 0x3f),
+      );
     } else {
       out += String.fromCharCode(
         0xf0 | (code >> 18),
@@ -56,8 +60,10 @@ function fromBinary(binary: string): string {
       i += 1;
       continue;
     }
-    let need = 0;
-    let code = 0;
+    // Both are assigned in every branch that does not `continue`, so leaving
+    // them uninitialised is deliberate (and avoids a dead store).
+    let need: number;
+    let code: number;
     if ((byte & 0xe0) === 0xc0) {
       need = 1;
       code = byte & 0x1f;

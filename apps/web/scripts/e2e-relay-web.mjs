@@ -235,7 +235,8 @@ class FakeService {
     if (method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/snapshot`) {
       return ok({ session: this.session, messages: [], parts: [], last_seq: this.seq });
     }
-    if (method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/messages`) return ok({ items: [] });
+    if (method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/messages`)
+      return ok({ items: [] });
     if (method === 'POST' && pathname === `/api/sessions/${SESSION_ID}/prompt`) {
       return ok({ message_id: 'msg_u' }, () => this.runTurn(String(body?.text ?? '')));
     }
@@ -262,12 +263,17 @@ class FakeService {
     if (method === 'GET' && pathname === '/api/files/diff') {
       return ok({ path: 'README.md', diff: '' });
     }
-    return { status: 404, body: { code: 'not_found', message: `no route for ${method} ${pathname}` } };
+    return {
+      status: 404,
+      body: { code: 'not_found', message: `no route for ${method} ${pathname}` },
+    };
   }
 
   runTurn(text) {
     const now = new Date().toISOString();
-    this.emit('session.updated', { session: { ...this.session, status: 'running', updated_at: now } });
+    this.emit('session.updated', {
+      session: { ...this.session, status: 'running', updated_at: now },
+    });
     this.emit('message.created', {
       message: { id: 'msg_u', session: SESSION_ID, role: 'user', created_at: now },
     });
@@ -276,7 +282,13 @@ class FakeService {
       part: { id: 'prt_u', message_id: 'msg_u', type: 'text', text },
     });
     this.emit('message.created', {
-      message: { id: 'msg_a', session: SESSION_ID, role: 'assistant', created_at: now, status: 'streaming' },
+      message: {
+        id: 'msg_a',
+        session: SESSION_ID,
+        role: 'assistant',
+        created_at: now,
+        status: 'streaming',
+      },
     });
     this.emit('part.delta', {
       message_id: 'msg_a',
@@ -314,7 +326,14 @@ class FakeService {
 
   emit(type, data) {
     this.seq += 1;
-    const event = { v: 1, seq: this.seq, ts: new Date().toISOString(), type, session: SESSION_ID, data };
+    const event = {
+      v: 1,
+      seq: this.seq,
+      ts: new Date().toISOString(),
+      type,
+      session: SESSION_ID,
+      data,
+    };
     this.events.push(event);
     for (const ch of this.channels.keys()) this.sendBusiness(ch, event);
     return event;
@@ -398,7 +417,10 @@ async function runScenario({ runner, page, service }) {
   const badge = await evaluate(`document.querySelector('.badge-relay')?.textContent || ''`);
   runner.check('顶栏显示「中继 · 机器名」', /中继/.test(badge) && badge.includes(MACHINE), badge);
 
-  await must('会话列表来自 RPC 列出会话', `document.body.textContent.includes('Relay demo session')`);
+  await must(
+    '会话列表来自 RPC 列出会话',
+    `document.body.textContent.includes('Relay demo session')`,
+  );
   runner.check(
     '状态条显示已连接',
     (await evaluate(`document.querySelector('.pill-label')?.textContent || ''`)) === '已连接',
@@ -411,7 +433,11 @@ async function runScenario({ runner, page, service }) {
     ),
     JSON.stringify(service.rpcCalls.map((call) => `${call.method} ${call.path}`)),
   );
-  runner.check('客户端发出了应用层 ping（中继心跳）', service.pingCount >= 1, `pings=${service.pingCount}`);
+  runner.check(
+    '客户端发出了应用层 ping（中继心跳）',
+    service.pingCount >= 1,
+    `pings=${service.pingCount}`,
+  );
   runner.check(
     '首次连接不发 resume（没有本地 lastSeq，走全量补发）',
     service.resumeSeen.length === 0,
@@ -420,7 +446,10 @@ async function runScenario({ runner, page, service }) {
 
   // -- prompt + permission over RPC --------------------------------------
   await evaluate(setterExpression('.composer textarea', '请删除 /tmp/nini-e2e 下的临时文件'));
-  await must('发送按钮可用（会话已就绪）', `!document.querySelector('.composer-actions .btn.primary')?.disabled`);
+  await must(
+    '发送按钮可用（会话已就绪）',
+    `!document.querySelector('.composer-actions .btn.primary')?.disabled`,
+  );
   await evaluate(clickExpression('.composer-actions .btn.primary'));
 
   await must(
@@ -434,7 +463,10 @@ async function runScenario({ runner, page, service }) {
     ),
   );
 
-  await must('收到 permission.requested 并弹窗', `!!document.querySelector('.modal-actions .btn.primary')`);
+  await must(
+    '收到 permission.requested 并弹窗',
+    `!!document.querySelector('.modal-actions .btn.primary')`,
+  );
   const modalText = await evaluate(`document.querySelector('.modal')?.textContent || ''`);
   runner.check(
     '权限弹窗展示工具与标题',
@@ -450,7 +482,9 @@ async function runScenario({ runner, page, service }) {
   await must('点「允许」后弹窗关闭', `!document.querySelector('.modal-backdrop')`, 10000);
   runner.check(
     '审批以 RPC POST 发出',
-    service.rpcCalls.some((call) => call.method === 'POST' && call.path === '/api/permissions/req_1'),
+    service.rpcCalls.some(
+      (call) => call.method === 'POST' && call.path === '/api/permissions/req_1',
+    ),
   );
   await must(
     'permission.resolved 到达并继续流式输出',
@@ -458,7 +492,9 @@ async function runScenario({ runner, page, service }) {
   );
   runner.check(
     'toast 标注审批人 web',
-    await evaluate(`document.querySelector('.toasts')?.textContent.includes('已由 web 允许') === true`),
+    await evaluate(
+      `document.querySelector('.toasts')?.textContent.includes('已由 web 允许') === true`,
+    ),
   );
   const seqBefore = Number(
     (await evaluate(`document.querySelector('.pill-seq')?.textContent || '0'`)).replace(/\D+/g, ''),
@@ -490,7 +526,11 @@ async function runScenario({ runner, page, service }) {
     }
     return false;
   })();
-  runner.check('中继断开后客户端自动重连（relay 重新 open 新通道）', channelBack, `opens=${service.openCount}`);
+  runner.check(
+    '中继断开后客户端自动重连（relay 重新 open 新通道）',
+    channelBack,
+    `opens=${service.openCount}`,
+  );
 
   const resume = await (async () => {
     const deadline = Date.now() + 10000;
@@ -510,7 +550,11 @@ async function runScenario({ runner, page, service }) {
     Boolean(resume) && resume.latencyMs !== null && resume.latencyMs <= 100,
     `latency=${resume?.latencyMs}ms`,
   );
-  await must('重连后状态条回到已连接', `document.querySelector('.pill-label')?.textContent === '已连接'`, 10000);
+  await must(
+    '重连后状态条回到已连接',
+    `document.querySelector('.pill-label')?.textContent === '已连接'`,
+    10000,
+  );
   const messageCount = await evaluate(`document.querySelectorAll('.msg').length`);
   runner.check('重连没有重复渲染消息', messageCount === 2, `messages=${messageCount}`);
 
@@ -518,7 +562,11 @@ async function runScenario({ runner, page, service }) {
   service.stop();
   await must('service 掉线时出现中继断开提示条', `!!document.querySelector('.relay-alert')`, 15000);
   const alertText = await evaluate(`document.querySelector('.relay-alert')?.textContent || ''`);
-  runner.check('提示条说明原因（机器离线）', /机器离线|离线|断开/.test(alertText), alertText.slice(0, 160));
+  runner.check(
+    '提示条说明原因（机器离线）',
+    /机器离线|离线|断开/.test(alertText),
+    alertText.slice(0, 160),
+  );
   runner.check(
     '状态条切到连接失败',
     (await evaluate(`document.querySelector('.pill-label')?.textContent || ''`)) === '连接失败',
@@ -562,7 +610,11 @@ async function startRelay(port) {
     ['run', 'nini-relay', '--host', '127.0.0.1', '--port', String(port), '--text-logs'],
     {
       cwd: REPO_ROOT,
-      env: { ...process.env, NINI_RELAY_RATE_LIMIT_PER_MIN: '600', NINI_RELAY_LOG_LEVEL: 'warning' },
+      env: {
+        ...process.env,
+        NINI_RELAY_RATE_LIMIT_PER_MIN: '600',
+        NINI_RELAY_LOG_LEVEL: 'warning',
+      },
       stdio: ['ignore', 'pipe', 'pipe'],
     },
   );
@@ -570,14 +622,16 @@ async function startRelay(port) {
   proc.stderr.on('data', (chunk) => output.push(chunk.toString()));
   const deadline = Date.now() + 60000;
   for (;;) {
-    if (proc.exitCode !== null) throw new Error(`relay 启动失败：\n${output.join('').slice(-1500)}`);
+    if (proc.exitCode !== null)
+      throw new Error(`relay 启动失败：\n${output.join('').slice(-1500)}`);
     try {
       const { status, body } = await httpJson(`http://127.0.0.1:${port}/health`);
       if (status === 200 && body.ok === true) return { proc, output };
     } catch {
       /* not up yet */
     }
-    if (Date.now() > deadline) throw new Error(`relay 60s 内没起来：\n${output.join('').slice(-1500)}`);
+    if (Date.now() > deadline)
+      throw new Error(`relay 60s 内没起来：\n${output.join('').slice(-1500)}`);
     await sleep(250);
   }
 }
@@ -639,21 +693,37 @@ async function main() {
     } catch (error) {
       await captureFailure(state.cdp, page.sessionId);
       if (!(error instanceof Error && /step failed/.test(error.message))) {
-        runner.check('场景执行无异常', false, error instanceof Error ? error.message : String(error));
+        runner.check(
+          '场景执行无异常',
+          false,
+          error instanceof Error ? error.message : String(error),
+        );
       }
     }
 
     const invalidPage = await openPage(state.cdp, `${webBase}/connect`);
     try {
-      await runInvalidCodeScenario({ runner, page: invalidPage, relayWsUrl: `ws://127.0.0.1:${relayPort}` });
+      await runInvalidCodeScenario({
+        runner,
+        page: invalidPage,
+        relayWsUrl: `ws://127.0.0.1:${relayPort}`,
+      });
     } catch (error) {
       await captureFailure(state.cdp, invalidPage.sessionId);
       if (!(error instanceof Error && /step failed/.test(error.message))) {
-        runner.check('错误码场景执行无异常', false, error instanceof Error ? error.message : String(error));
+        runner.check(
+          '错误码场景执行无异常',
+          false,
+          error instanceof Error ? error.message : String(error),
+        );
       }
     }
   } catch (error) {
-    runner.check('环境准备（relay/service/chrome）', false, error instanceof Error ? error.message : String(error));
+    runner.check(
+      '环境准备（relay/service/chrome）',
+      false,
+      error instanceof Error ? error.message : String(error),
+    );
   } finally {
     await cleanup();
   }

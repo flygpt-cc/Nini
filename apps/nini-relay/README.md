@@ -28,19 +28,19 @@ Env overrides: `NINI_RELAY_HOST`, `NINI_RELAY_PORT`, `NINI_RELAY_LOG_LEVEL`,
 
 Frame cap knobs:
 
-| env | default | meaning |
-|---|---|---|
-| `NINI_RELAY_MAX_PAYLOAD` | `8388608` (8 MiB) | cap on one **decoded** bridged payload — sized so a contract §15 WS RPC `body` of 8 MiB fits |
-| `NINI_RELAY_MAX_MESSAGE_BYTES` | `4/3 * max_payload + 4096` | cap on the raw JSON text frame (base64 + envelope); derived from the payload cap when unset |
+| env                            | default                    | meaning                                                                                      |
+| ------------------------------ | -------------------------- | -------------------------------------------------------------------------------------------- |
+| `NINI_RELAY_MAX_PAYLOAD`       | `8388608` (8 MiB)          | cap on one **decoded** bridged payload — sized so a contract §15 WS RPC `body` of 8 MiB fits |
+| `NINI_RELAY_MAX_MESSAGE_BYTES` | `4/3 * max_payload + 4096` | cap on the raw JSON text frame (base64 + envelope); derived from the payload cap when unset  |
 
 `NINI_RELAY_MAX_PAYLOAD_BYTES` is still read as a fallback for old deployments.
 
 ## HTTP
 
-| Method | Path | Body / query | Response |
-|---|---|---|---|
-| GET | `/health` | – | `{ok, name, version, machines, clients}` |
-| POST | `/v1/pairing` | `{machine, key, code?, ttl?}` | `{code, expires_at}` |
+| Method | Path          | Body / query                  | Response                                 |
+| ------ | ------------- | ----------------------------- | ---------------------------------------- |
+| GET    | `/health`     | –                             | `{ok, name, version, machines, clients}` |
+| POST   | `/v1/pairing` | `{machine, key, code?, ttl?}` | `{code, expires_at}`                     |
 
 `POST /v1/pairing` is called by the **machine**. `machine` must already be
 registered through `/v1/agent` (or have been registered at least once since the
@@ -86,7 +86,7 @@ relay -> client {"t":"close","ch":"ch_000001"}
 - Unknown/expired code: `{"t":"error","code":"invalid_code"}` then close `4404`.
 - Known code but machine not connected: `machine_offline` then close `4403`.
 - One pairing code can attach several clients at once (web + mobile on one code);
-  each gets its own channel. Codes are *not* single-use in V1.
+  each gets its own channel. Codes are _not_ single-use in V1.
 - Close codes: `1000` normal, `1009` frame too big, `4403` machine offline,
   `4404` invalid code, `4408` heartbeat timeout, `4411` machine gone/replaced,
   `4429` rate limited.
@@ -124,7 +124,7 @@ service                  relay                        client(web/mobile)
 
 ## Limits and safety rails
 
-- **Frame size**: **8 MiB** of *decoded* payload per frame by default
+- **Frame size**: **8 MiB** of _decoded_ payload per frame by default
   (`NINI_RELAY_MAX_PAYLOAD`, contract §15 allows an 8 MiB RPC `body`). Exactly
   8 MiB passes; 8 MiB + 1 is refused. The raw JSON text frame is capped at
   `4/3 * max_payload + 4 KiB` (`NINI_RELAY_MAX_MESSAGE_BYTES`), and uvicorn's
@@ -134,7 +134,7 @@ service                  relay                        client(web/mobile)
 - **Binary frames** are rejected (`1003`): the wire format is JSON with base64.
 - **Bad frames** (`bad_frame`, `bad_payload`, `bad_channel`, `unknown_type`) are
   reported with an `error` frame and do not kill the bridge — except oversize.
-- **Rate limit**: 60 connection attempts per IP per minute (WS upgrade *and*
+- **Rate limit**: 60 connection attempts per IP per minute (WS upgrade _and_
   `POST /v1/pairing`); over the limit the WS upgrade is refused with a real HTTP
   `429` + `Retry-After`.
 - **Machine authentication**: `machine_key` is a bearer credential. The first key
@@ -147,7 +147,14 @@ service                  relay                        client(web/mobile)
 JSON lines on stderr, one event per line, identifiers only:
 
 ```json
-{"ts":"2026-12-02T05:00:32.123Z","level":"info","event":"channel.opened","machine":"mac-1","ch":"ch_000001","client":"1.2.3.4"}
+{
+  "ts": "2026-12-02T05:00:32.123Z",
+  "level": "info",
+  "event": "channel.opened",
+  "machine": "mac-1",
+  "ch": "ch_000001",
+  "client": "1.2.3.4"
+}
 ```
 
 Events: `relay.starting`, `relay.public_bind`, `machine.connected|closed|kicked|replaced|rejected|error`,

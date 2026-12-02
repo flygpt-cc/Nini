@@ -26,7 +26,8 @@ export function AppLayout() {
   const [panel, setPanel] = useState<Panel | null>('files');
 
   const openPanel = (next: Panel) => setPanel((current) => (current === next ? null : next));
-  const relayBroken = connectionMode === 'relay' && (status === 'error' || status === 'disconnected');
+  const relayBroken =
+    connectionMode === 'relay' && (status === 'error' || status === 'disconnected');
 
   return (
     <div className={clsx('shell', panel !== null && 'has-panel')}>
@@ -39,7 +40,11 @@ export function AppLayout() {
           {server?.workspace ?? '—'}
         </div>
         <div className="topbar-right">
-          {mode === 'mock' && <span className="badge" title="内置假数据，不连接后端">mock</span>}
+          {mode === 'mock' && (
+            <span className="badge" title="内置假数据，不连接后端">
+              mock
+            </span>
+          )}
           {connectionMode === 'relay' && (
             <span className="badge badge-relay" title="事件流与全部 REST 调用都经 relay 桥接">
               中继 · {relayMachine ?? '配对中'}
@@ -78,8 +83,8 @@ export function AppLayout() {
       {relayBroken && (
         <div className="relay-alert" role="alert">
           <span>
-            中继连接已断开{statusDetail ? `：${statusDetail}` : ''}。重试会自动重连；如果配对码已过期，
-            请回 service 侧重新 <code>nini pair</code>。
+            中继连接已断开{statusDetail ? `：${statusDetail}` : ''}
+            。重试会自动重连；如果配对码已过期， 请回 service 侧重新 <code>nini pair</code>。
           </span>
           <button
             type="button"
@@ -123,7 +128,12 @@ export function AppLayout() {
                 终端
               </button>
               <span className="spacer" />
-              <button type="button" className="icon-btn" title="收起面板" onClick={() => setPanel(null)}>
+              <button
+                type="button"
+                className="icon-btn"
+                title="收起面板"
+                onClick={() => setPanel(null)}
+              >
                 ×
               </button>
             </div>
