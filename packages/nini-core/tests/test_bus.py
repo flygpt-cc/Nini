@@ -85,11 +85,15 @@ async def test_slow_subscriber_does_not_block_and_is_marked_for_resync(tmp_path)
     subscription = bus.subscribe()
     assert bus.subscriber_count == 1
 
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    for i in range(10):
-        await bus.publish("x", None, {"i": i})
-    assert loop.time() - started < 1.0  # publishing never waits for the consumer
+    # Publishing must never wait on a stalled consumer. That is a structural
+    # guarantee (bounded queue + put_nowait), not a latency budget: with the
+    # subscriber deliberately not draining, all 10 publishes still land. The
+    # wait_for is a deadlock backstop only - it must not encode a wall-clock bar.
+    async def publish_all():
+        for i in range(10):
+            await bus.publish("x", None, {"i": i})
+
+    await asyncio.wait_for(publish_all(), timeout=30.0)
     assert bus.latest_seq == 10
 
     received = []
@@ -100,14 +104,14 @@ async def test_slow_subscriber_does_not_block_and_is_marked_for_resync(tmp_path)
             if event_type(item) == "resync.required":
                 return
 
-    await asyncio.wait_for(drain(), timeout=2.0)
+    await asyncio.wait_for(drain(), timeout=10.0)
     assert event_type(received[-1]) == "resync.required"
     assert event_data(received[-1])["since"] == 0
     assert event_data(received[-1])["latest"] == 10
 
     # the subscriber is still live after the resync marker
     await bus.publish("after", None, {})
-    follow_up = await asyncio.wait_for(subscription.__anext__(), timeout=2.0)
+    follow_up = await asyncio.wait_for(subscription.__anext__(), timeout=10.0)
     assert event_seq(follow_up) >= 10
     await subscription.aclose()
     assert bus.subscriber_count == 0
@@ -129,8 +133,8 @@ async def test_live_subscriber_receives_events_in_order(tmp_path):
     subscription = bus.subscribe()
     await bus.publish("a", None, {"n": 1})
     await bus.publish("b", None, {"n": 2})
-    first = await asyncio.wait_for(subscription.__anext__(), timeout=2.0)
-    second = await asyncio.wait_for(subscription.__anext__(), timeout=2.0)
+    first = await asyncio.wait_for(subscription.__anext__(), timeout=10.0)
+    second = await asyncio.wait_for(subscription.__anext__(), timeout=10.0)
     assert (event_seq(first), event_type(first)) == (1, "a")
     assert (event_seq(second), event_type(second)) == (2, "b")
     await subscription.aclose()

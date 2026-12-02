@@ -37,7 +37,14 @@ async def recv_until(ws, predicate, timeout: float = 8.0, label: str = "frame") 
             frame = await recv_json(ws, timeout=max(0.05, remaining))
         except TimeoutError:
             break
-        seen.append(str(frame.get("type")))
+        # Keep the error code/message too: "saw ['error']" alone cannot tell a
+        # real regression from a transient pty_failed on a loaded runner.
+        data = frame.get("data") or {}
+        code = frame.get("code") or data.get("code")
+        if code:
+            seen.append(f"{frame.get('type')}:{code}:{data.get('message')}")
+        else:
+            seen.append(str(frame.get("type")))
         if predicate(frame):
             return frame
     raise AssertionError(f"timed out waiting for {label}; saw {seen[-6:]}")

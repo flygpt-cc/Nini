@@ -103,11 +103,42 @@ def test_core_runtime_serves_rest_and_ws(core_live) -> None:
     asyncio.run(scenario())
 
 
+# Overall deadline for PTY round-trips. These are deadlock backstops, not
+# latency budgets: the shell may take arbitrarily long to spawn on a loaded
+# CI box (it sources rc files), so we wait for observable transitions and only
+# fail when the whole exchange stalls.
+PTY_TIMEOUT = 30.0
+
+
+async def _recv_pty_text(ws, deadline: float) -> str:
+    """Read one frame bounded by ``deadline`` (an overall budget, not per frame)."""
+    remaining = deadline - asyncio.get_running_loop().time()
+    if remaining <= 0:
+        raise TimeoutError
+    raw = await asyncio.wait_for(ws.recv(), timeout=remaining)
+    return raw if isinstance(raw, str) else raw.decode()
+
+
+async def _wait_shell_ready(ws, *, deadline: float) -> None:
+    """Block until the shell has emitted output (prompt / attach snapshot).
+
+    This replaces a fixed ``sleep(0.3)``. "Shell printed something" is the real
+    readiness signal: an interactive shell emits its prompt once it is up, and
+    the PTY channel replays the buffered prompt as the first frame. Waiting for
+    it makes the subsequent ``printf`` deterministic instead of racing startup.
+    """
+    while True:
+        chunk = await _recv_pty_text(ws, deadline)
+        if chunk.strip():
+            return
+
+
 def test_core_runtime_accepts_pty_events(core_live) -> None:
     """PTY/file events are service-owned but must ride core's bus and seq."""
     server = core_live
 
     async def scenario() -> None:
+        loop = asyncio.get_running_loop()
         async with httpx.AsyncClient(
             base_url=server.http, headers=server.headers, timeout=30
         ) as api:
@@ -115,36 +146,46 @@ def test_core_runtime_accepts_pty_events(core_live) -> None:
         pty_id = created["pty_id"]
         url = f"{server.ws}/api/pty/{pty_id}?token={server.token}"
         async with websockets.connect(url) as ws:
-            await asyncio.sleep(0.3)
+            # Event-driven readiness, not a wall-clock sleep.
+            await _wait_shell_ready(ws, deadline=loop.time() + PTY_TIMEOUT)
+
             await ws.send("printf 'core-%s-pty\\n' ok\n")
             output = ""
-            for _ in range(80):
-                chunk = await asyncio.wait_for(ws.recv(), 5)
-                output += chunk if isinstance(chunk, str) else chunk.decode()
-                if "core-ok-pty" in output:
+            deadline = loop.time() + PTY_TIMEOUT
+            while "core-ok-pty" not in output:
+                try:
+                    output += await _recv_pty_text(ws, deadline)
+                except TimeoutError:
                     break
             assert "core-ok-pty" in output, output[-400:]
+
             await ws.send("exit\n")
             saw_exit = False
-            for _ in range(80):
-                frame = await asyncio.wait_for(ws.recv(), 5)
-                if isinstance(frame, str) and '"pty.exit"' in frame:
-                    saw_exit = True
+            deadline = loop.time() + PTY_TIMEOUT
+            while not saw_exit:
+                try:
+                    frame = await _recv_pty_text(ws, deadline)
+                except TimeoutError:
                     break
+                if '"pty.exit"' in frame:
+                    saw_exit = True
             assert saw_exit, "no pty.exit frame"
 
         async with websockets.connect(f"{server.ws}/ws?since=0&token={server.token}") as events:
-            assert json.loads(await asyncio.wait_for(events.recv(), 10))["type"] == "server.hello"
+            hello = json.loads(await asyncio.wait_for(events.recv(), PTY_TIMEOUT))
+            assert hello["type"] == "server.hello"
             exit_event = None
-            for _ in range(500):
+            seen: list[str] = []
+            deadline = loop.time() + PTY_TIMEOUT
+            while exit_event is None:
                 try:
-                    event = json.loads(await asyncio.wait_for(events.recv(), 3))
+                    event = json.loads(await _recv_pty_text(events, deadline))
                 except TimeoutError:
                     break
+                seen.append(event["type"])
                 if event["type"] == "pty.exit" and event["data"]["pty_id"] == pty_id:
                     exit_event = event
-                    break
-            assert exit_event is not None, "core bus never saw pty.exit"
+            assert exit_event is not None, f"core bus never saw pty.exit; saw {seen[-8:]}"
             assert exit_event["data"]["code"] == 0
 
     asyncio.run(scenario())

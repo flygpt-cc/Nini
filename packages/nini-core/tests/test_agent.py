@@ -5,7 +5,15 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from core_helpers import event_data, event_type, seqs, types, wait_for_event, wait_until
+from core_helpers import (
+    event_data,
+    event_seq,
+    event_type,
+    seqs,
+    types,
+    wait_for_event,
+    wait_until,
+)
 from nini_core import EchoProvider, MemoryRuntime, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.api import Runtime
 from nini_core.errors import NiniError, SessionBusy, SessionNotFound
@@ -193,6 +201,20 @@ async def test_permission_denied_tool_is_not_executed(tmp_path):
 
 
 async def test_abort_stops_streaming_turn(tmp_path):
+    """Abort is a state transition, never a race against the wall clock.
+
+    The old version asserted ``abort()`` returned in < 5s. That is a latency
+    budget, not a behaviour: on a loaded / swapping CI runner the scheduler can
+    stall the process past 5s while the engine is perfectly correct. This version
+    asserts the observable contract instead:
+
+    * the assistant turn is terminated with ``message.completed{aborted: true}``;
+    * no ``part.delta`` is published *after* that terminal event (streaming stopped);
+    * the abort really cut the 400-chunk stream short (semantic, not timing);
+    * the session broadcasts and reports ``idle`` again.
+
+    ``asyncio.wait_for`` is only a deadlock backstop; it is not a performance bar.
+    """
     runtime, _ = await make_runtime(
         tmp_path, [text_turn("y" * 400, chunk_size=1)], auto_allow=AUTO_ALL
     )
@@ -200,17 +222,52 @@ async def test_abort_stops_streaming_turn(tmp_path):
     session = await runtime.create_session()
     await runtime.prompt(session.id, "talk")
 
+    # Wait until the provider is genuinely streaming, so abort hits a live turn
+    # (this removes the "abort before the first delta" race from the test).
     await wait_for_event(runtime, "part.delta")
-    loop = asyncio.get_running_loop()
-    started = loop.time()
-    await runtime.abort(session.id)
-    assert loop.time() - started < 5.0
+
+    # Backstop only: a hung turn fails here, a slow-but-correct turn does not.
+    await asyncio.wait_for(runtime.abort(session.id), timeout=10)
+
+    # abort(wait=True) returns only after the turn task finished.
     assert runtime.agent.is_running(session.id) is False
     assert str((await runtime.get_session(session.id)).status) == "idle"
 
     events = await runtime.replay(0)
-    completed = [event_data(item) for item in events if event_type(item) == "message.completed"]
-    assert completed[-1].get("aborted") is True
+
+    # Exactly one terminal event for the assistant message, flagged aborted.
+    completed = [
+        (event_seq(item), event_data(item))
+        for item in events
+        if event_type(item) == "message.completed"
+    ]
+    assert completed, "an aborted turn must still complete its assistant message"
+    assert len(completed) == 1
+    completed_seq, completed_data = completed[0]
+    assert completed_data.get("aborted") is True
+
+    # Streaming must stop at or before the terminal event: seq is monotonic, so
+    # any later part.delta means the stream outlived the abort.
+    late_deltas = [
+        event_seq(item)
+        for item in events
+        if event_type(item) == "part.delta" and event_seq(item) > completed_seq
+    ]
+    assert late_deltas == []
+
+    # The abort cut the stream short: emitting all 400 chunks is impossible
+    # without letting the whole (4s) stream finish.
+    deltas = [item for item in events if event_type(item) == "part.delta"]
+    assert 0 < len(deltas) < 400
+
+    # The observable "back to idle" transition, not just the stored row.
+    statuses = [
+        event_data(item)["session"]["status"]
+        for item in events
+        if event_type(item) == "session.updated"
+        and event_data(item).get("session", {}).get("id") == session.id
+    ]
+    assert statuses and statuses[-1] == "idle"
     await runtime.stop()
 
 

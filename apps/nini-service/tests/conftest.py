@@ -26,6 +26,20 @@ def make_app(workspace: Path, home: Path, **overrides: Any) -> Any:
     return create_app(settings=settings, runtime=runtime)
 
 
+@pytest.fixture(autouse=True)
+def deterministic_pty_shell(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin the PTY shell so tests do not inherit the developer's shell profile.
+
+    ``PtyManager`` spawns ``$SHELL -i``. On a developer machine that is usually
+    an interactive zsh whose rc file (nvm/conda/prompt themes) can take many
+    seconds — sometimes >20s on a loaded, swapping runner — to print its first
+    prompt. PTY tests that wait for that prompt then fail for an environment
+    reason, not a service one. A minimal shell bounds startup latency and makes
+    the suite deterministic wherever it runs.
+    """
+    monkeypatch.setenv("SHELL", "/bin/sh")
+
+
 @pytest.fixture
 def workspace(tmp_path: Path) -> Path:
     root = tmp_path / "workspace"

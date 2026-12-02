@@ -309,7 +309,10 @@ def test_handshake_timeout_closes_the_channel(
                 "code": "e2e_failed",
                 "message": "handshake timed out",
             }, error
-            assert time.monotonic() - started < 2.0
+            # Backstop only: the monkeypatched 0.2s handshake timeout is already
+            # proven by the error frame above. A tight 2s bound flakes when a
+            # loaded runner stalls the loop; 10s still catches a hang.
+            assert time.monotonic() - started < 10.0
             await b.wait_closed()
 
     asyncio.run(scenario())

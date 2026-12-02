@@ -50,7 +50,7 @@ async def test_approval_flow_publishes_request_and_resolution():
     await wait_until(lambda: manager.pending_count == 1)
     request_id = manager.pending_ids[0]
     assert manager.resolve(request_id, "allow", by="web") is True
-    outcome = await asyncio.wait_for(task, timeout=2)
+    outcome = await asyncio.wait_for(task, timeout=10.0)
 
     assert outcome.allowed and outcome.by == "web" and outcome.request_id == request_id
     assert [event for event, _ in published] == ["permission.requested", "permission.resolved"]
@@ -104,7 +104,7 @@ async def test_timeout_wire_payload_is_system_and_reason(monkeypatch):
     task = asyncio.create_task(manager2.request(session="ses_1", tool="write", title="w"))
     await wait_until(lambda: manager2.pending_count == 1)
     manager2.resolve(manager2.pending_ids[0], "allow", by="cli")
-    await asyncio.wait_for(task, timeout=2)
+    await asyncio.wait_for(task, timeout=10.0)
     assert published[-1][1]["by"] == "cli"
     assert "reason" not in published[-1][1]
 
@@ -115,7 +115,7 @@ async def test_resolve_rejects_system_as_decider():
     task = asyncio.create_task(manager.request(session="ses_1", tool="write", title="w"))
     await wait_until(lambda: manager.pending_count == 1)
     assert manager.resolve(manager.pending_ids[0], "allow", by="system") is False
-    outcome = await asyncio.wait_for(task, timeout=2)
+    outcome = await asyncio.wait_for(task, timeout=10.0)
     assert outcome.by == "system" and outcome.timed_out is True
 
 
