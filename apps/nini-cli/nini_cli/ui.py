@@ -71,6 +71,12 @@ def warn(message: str) -> None:
     line(f"! {message}", style="yellow")
 
 
+def hint(message: str) -> None:
+    """Advisory line on stderr — never pollutes a ``--json`` stdout."""
+    sys.stderr.write(f"hint: {message}\n")
+    sys.stderr.flush()
+
+
 def ok(message: str) -> None:
     line(f"✓ {message}", style="green")
 
@@ -181,6 +187,7 @@ __all__ = [
     "fmt_duration",
     "fmt_ts",
     "fmt_usage",
+    "hint",
     "is_plain",
     "kv",
     "line",

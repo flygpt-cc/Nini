@@ -52,6 +52,9 @@ def main(
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
         typer.echo(ctx.get_help())
         raise typer.Exit(code=2)
+    from nini_cli.service_boot import ensure_service_or_exit
+
+    ensure_service_or_exit("nini（TUI）")
     from nini_cli.tui_main import run_tui
 
     raise typer.Exit(code=run_tui())

@@ -25,6 +25,7 @@ import typer
 from nini_cli import import_api, ui
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
+from nini_cli.service_boot import ensure_service_or_exit, start_hint
 
 APP_NAME = "import"
 OPENCODE = "opencode"
@@ -133,6 +134,10 @@ def opencode(
     json_output: Annotated[
         bool, typer.Option("--json", help="输出结构化 JSON 报告（进度改走 stderr）。")
     ] = False,
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="不自动启动 nini-service。"),
+    ] = False,
 ) -> None:
     """Import opencode sessions (and optionally MCP / model config) into Nini.
 
@@ -142,6 +147,7 @@ def opencode(
     cfg = load_cli_config()
     since_value = _validate_since(since)
     session_ids = [item.strip() for item in session if item.strip()]
+    ensure_service_or_exit("nini import opencode", no_auto_start=no_auto_start, config=cfg)
 
     def _report(report: import_api.Report) -> None:
         if json_output:
@@ -194,10 +200,7 @@ def _exit(cfg: Config, exc: Exception) -> None:
         ui.error(str(exc))
         raise typer.Exit(exc.exit_code) from exc
     ui.error(f"cannot reach {cfg.service_url}: {exc}")
-    ui.line(
-        "hint: start the service with `nini serve --detach`, or set NINI_SERVICE_URL",
-        style="dim",
-    )
+    ui.hint(start_hint())
     raise typer.Exit(1)
 
 

@@ -22,6 +22,7 @@ import typer
 from nini_cli import relay_api, ui
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
+from nini_cli.service_boot import ensure_service_or_exit, start_hint
 
 RELAY_OFFLINE_MESSAGE = (
     "service 未连接到 relay，请先配置 NINI_RELAY_URL 或在 config.toml 里设置 relay_url"
@@ -38,9 +39,14 @@ def pair(
             "--relay", help="Relay URL for the legacy /api/pair fallback (defaults to config)."
         ),
     ] = None,
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
+    ] = False,
 ) -> None:
     """Generate a pairing code through the service's relay (v1.2)."""
     cfg = load_cli_config()
+    ensure_service_or_exit("nini pair", no_auto_start=no_auto_start, config=cfg)
     raise typer.Exit(asyncio.run(_pair(cfg, relay or cfg.relay_url)))
 
 
@@ -49,6 +55,7 @@ async def _pair(cfg: Config, relay_url: str | None) -> int:
         response = await _post(cfg, "/api/relay/pair", json={})
     except httpx.HTTPError as exc:
         ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.hint(start_hint())
         return 1
 
     if response.status_code == 200:
@@ -86,6 +93,7 @@ async def _legacy_pair(cfg: Config, relay_url: str | None) -> int:
         response = await _post(cfg, "/api/pair", json={"relay_url": relay_url})
     except httpx.HTTPError as exc:
         ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.hint(start_hint())
         return 1
     if relay_api.is_missing(response):
         ui.error(UNSUPPORTED_MESSAGE)

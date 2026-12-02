@@ -12,19 +12,26 @@ from nini_cli import ui
 from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
+from nini_cli.service_boot import ensure_service_or_exit, start_hint
 
 
 def ls(
     limit: Annotated[
         int, typer.Option("--limit", "-n", min=1, max=500, help="Max sessions to list.")
     ] = 20,
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
+    ] = False,
 ) -> None:
     """List sessions (short id, title, status, message count, updated)."""
     cfg = load_cli_config()
+    ensure_service_or_exit("nini ls", no_auto_start=no_auto_start, config=cfg)
     try:
         asyncio.run(render_session_list(cfg, limit))
     except NiniConnectionError as exc:
         ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.hint(start_hint())
         raise typer.Exit(1) from exc
     except NiniClientError as exc:
         ui.error(f"failed to list sessions: {exc}")
@@ -70,13 +77,19 @@ def new(
     cwd: Annotated[
         str | None, typer.Option("--cwd", help="Working directory for the session.")
     ] = None,
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
+    ] = False,
 ) -> None:
     """Create a session and print its id."""
     cfg = load_cli_config()
+    ensure_service_or_exit("nini new", no_auto_start=no_auto_start, config=cfg)
     try:
         session = asyncio.run(create_session(cfg, title=title, model=model, cwd=cwd))
     except NiniConnectionError as exc:
         ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.hint(start_hint())
         raise typer.Exit(1) from exc
     except NiniClientError as exc:
         ui.error(f"failed to create session: {exc}")

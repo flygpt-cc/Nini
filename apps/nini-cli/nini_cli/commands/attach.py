@@ -16,6 +16,7 @@ from nini_cli.commands import sessions as sessions_cmd
 from nini_cli.config import Config
 from nini_cli.events import EventPrinter
 from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
+from nini_cli.service_boot import ensure_service_or_exit, start_hint
 from nini_cli.turn import run_turn, with_interrupt_guard
 
 PROMPT = "nini> "
@@ -46,6 +47,10 @@ def attach(
             help="Seconds to wait for a y/N/a answer before denying (0 = wait forever).",
         ),
     ] = DEFAULT_PROMPT_TIMEOUT,
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
+    ] = False,
 ) -> None:
     """Attach to a session and chat; Ctrl-C interrupts the turn, /exit leaves."""
     if yes and no_input:
@@ -53,10 +58,12 @@ def attach(
         raise typer.Exit(2)
 
     cfg = load_cli_config()
+    ensure_service_or_exit("nini attach", no_auto_start=no_auto_start, config=cfg)
     try:
         current = asyncio.run(_open(cfg, session))
     except NiniConnectionError as exc:
         ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.hint(start_hint())
         raise typer.Exit(1) from exc
     except NiniHTTPError as exc:
         if exc.status_code == 404 and session:

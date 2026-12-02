@@ -84,6 +84,8 @@ def env_for(tmp_path: Path, base: str = BASE, **extra: str) -> dict[str, str]:
         "NINI_TOKEN": "tok",
         "NO_COLOR": "1",
         "NINI_SERVICE_URL": base,
+        # Mocked routes only; auto-start has its own module of tests.
+        "NINI_NO_AUTO_START": "1",
     }
     env.update(extra)
     return env

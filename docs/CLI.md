@@ -1,7 +1,7 @@
 # CLI 与各端能力矩阵
 
 - 状态：现行（对应 ADR-0003「桌面端与 CLI 功能对等」）
-- 日期：2026-12-02
+- 日期：2026-12-03
 - 依据：代码实测（`apps/nini-cli`、`apps/web`、`apps/mobile`、`apps/desktop`、`apps/nini-service`、`packages/nini-core`）
 
 本文件登记每一项**能力**在各端是否存在可达路径。ADR-0003 的要求是「能力对等、交互不同」：
@@ -17,7 +17,7 @@
 
 | 能力 | CLI 命令 | 桌面入口（Tauri 2） | Web 控制台 | 移动端（RN） |
 | --- | --- | --- | --- | --- |
-| 会话 / 流式 | ✅ `nini ls` / `new` / `run` / `attach`；`run --json` 输出 NDJSON | ✅ 会话列表 + 对话面板（内嵌 web） | ✅ `SessionList` + `ChatView`（WS 事件流） | ✅ `SessionsScreen` + `ChatScreen`（WS 事件流） |
+| 会话 / 流式 | ✅ `nini ls` / `new` / `run` / `attach`；`run --json` 输出 NDJSON；需要服务时自动启动（`auto_start`，见下） | ✅ 会话列表 + 对话面板（内嵌 web） | ✅ `SessionList` + `ChatView`（WS 事件流） | ✅ `SessionsScreen` + `ChatScreen`（WS 事件流） |
 | 审批 | ✅ `run` / `attach` 交互式 allow/deny；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
@@ -31,10 +31,35 @@
 
 ## 逐项说明
 
+### 自动启动（auto-start）
+
+- 默认开启。需要服务的命令（`run` / `attach` / `ls` / `new` / `pair` / `import opencode`）以及直接运行
+  `nini`（TUI）在发第一个请求前先探测一次：`GET /health`（1 s 超时）→ `GET /api/info`（校验 token）。
+  - 健康且 token 有效 → 复用，不输出额外行；
+  - 端口上有 nini-service 但 token 被拒（401） → 明确报错并给排障，**不会**再起第二个 daemon；
+  - 端口被非 nini 进程占用 → 报「已被其他进程占用」，不做任何改动；
+  - 没有服务 → 自动执行 `nini serve --detach`（与手动命令同一条路径：同样的 pid 文件、日志与
+    `--workspace` 语义），最多等 15 s 变健康。成功时向 **stderr** 打一行
+    `· 已启动 nini-service（pid 1234，http://127.0.0.1:4096）`；非 TTY 也打（便于 CI 排查），
+    `--json` 的 stdout 只有 JSON，不被这行污染。
+- 并发：启动前对 `$NINI_HOME/service.lock` 取排他 `flock`，拿到锁后重新探测，所以三个命令同时冷启动
+  只会起一个 daemon。
+- **不做**自动启动：`status` / `doctor` / `serve` / `token` —— 它们在服务没起时也必须能用。
+- 关闭方式（任一即可，三者等价）：
+  - 配置：`~/.nini/config.toml` 写 `auto_start = false`
+  - 单条命令：`nini ls --no-auto-start`（`run` / `attach` / `new` / `pair` / `import opencode` 同样支持）
+  - 环境变量：`NINI_NO_AUTO_START=1 nini ls`
+  关闭后命令不探测也不启动，按原来的连接错误退出 `1`，并提示 `nini serve --detach`。
+- 启动失败会打印三步排障：端口占用（`lsof -i :<port>`）、token 不匹配（`nini token`）、日志路径
+  （`<NINI_HOME>/logs/service.log`）。
+- 边界：只对 `http://127.0.0.1` / `http://localhost` 生效 —— 远端 `service_url` 不会在本地起服务；
+  自动启动的 `--workspace` 是当前目录（与手动 `nini serve --detach` 相同）；工作区模式下
+  `NINI_HOME` 指向当前工作区目录（与 `nini workspace use --restart` 一致），不会写到根目录。
+
 ### 会话 / 流式
 
 - CLI：`nini run "<prompt>"` 单轮流式；`nini attach [session]` 进入交互式会话。`--json` 把事件流按
-  NDJSON 逐行输出，便于管道处理。
+  NDJSON 逐行输出，便于管道处理。首次使用不需要先跑 `nini serve`（见上方「自动启动」）。
 - 三端同一条 WS 事件流，事件带单调 `seq`，断线用 `since=seq` 重放。
 - 桌面端不重写协议，直接内嵌 `apps/web` 的控制台。
 

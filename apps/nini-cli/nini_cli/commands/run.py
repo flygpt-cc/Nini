@@ -15,6 +15,7 @@ from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
 from nini_cli.events import EventPrinter
 from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
+from nini_cli.service_boot import ensure_service_or_exit, start_hint
 from nini_cli.turn import run_turn, with_interrupt_guard
 
 EXIT_OK = 0
@@ -56,6 +57,10 @@ def run(
             help="Seconds to wait for a y/N/a answer before denying (0 = wait forever).",
         ),
     ] = DEFAULT_PROMPT_TIMEOUT,
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
+    ] = False,
 ) -> None:
     """Send one prompt and stream the reply.
 
@@ -69,6 +74,7 @@ def run(
         raise typer.Exit(2)
 
     cfg = load_cli_config()
+    ensure_service_or_exit("nini run", no_auto_start=no_auto_start, config=cfg)
     try:
         code = asyncio.run(
             _run(
@@ -85,6 +91,7 @@ def run(
         )
     except NiniConnectionError as exc:
         ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.hint(start_hint())
         raise typer.Exit(EXIT_CONNECTION) from exc
     except NiniHTTPError as exc:
         ui.error(f"service rejected the request: {exc}")

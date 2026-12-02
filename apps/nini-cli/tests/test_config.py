@@ -53,3 +53,21 @@ def test_wrong_type_raises(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "config.toml").write_text("service_url = 42\n", encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config()
+
+
+def test_auto_start_defaults_true(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    assert load_config().auto_start is True
+
+
+def test_auto_start_reads_toml_false(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text("auto_start = false\n", encoding="utf-8")
+    assert load_config().auto_start is False
+
+
+def test_auto_start_rejects_non_bool(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    (tmp_path / "config.toml").write_text('auto_start = "nope"\n', encoding="utf-8")
+    with pytest.raises(ConfigError):
+        load_config()

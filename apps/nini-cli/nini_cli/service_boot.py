@@ -1,0 +1,486 @@
+"""Start the local daemon on demand, so ``nini ls`` works from a cold boot.
+
+Opening a terminal and typing ``nini ls`` used to require a separate
+``nini serve`` first. This module makes the commands that need the service
+behave like the desktop shell: probe it, and when nothing is listening start
+``nini serve --detach`` and wait for it.
+
+Rules:
+
+* healthy and the token is accepted → reuse it and stay silent;
+* the port answers but the token is rejected → loud error, **never** start a
+  second daemon next to someone else's (that is the ``auth-mismatch`` case the
+  desktop reports);
+* nothing listening → start once, wait up to :data:`START_TIMEOUT_S`, print one
+  line to stderr;
+* auto-start switched off (``auto_start = false`` / ``--no-auto-start`` /
+  ``NINI_NO_AUTO_START=1``) → touch nothing; the command reports its own
+  connection error so the exit codes stay unchanged.
+
+Concurrency: every starter takes an exclusive ``flock`` on
+``$NINI_HOME/service.lock`` and re-probes after getting it, so three commands
+racing on a cold boot produce exactly one daemon.
+
+The process we spawn is `nini serve --detach`, i.e. exactly the manual path
+(arguments, pid file, log file, workspace semantics). Auto-start never signals
+a daemon it did not start.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import os
+import subprocess
+import sys
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from urllib.parse import urlsplit
+
+import httpx
+import typer
+from nini_client import NiniClient
+
+from nini_cli import ui
+from nini_cli.cli_util import service_token
+from nini_cli.config import Config, ConfigError, load_config, nini_home
+
+try:  # pragma: no cover - the CLI targets macOS/Linux
+    import fcntl
+except ImportError:  # pragma: no cover - Windows has no flock
+    fcntl = None  # type: ignore[assignment]
+
+#: How long a fresh daemon gets to answer ``/health`` + ``/api/info``.
+START_TIMEOUT_S = 15.0
+#: Probe budget per request: a cold port fails instantly, a hung one cannot
+#: stall the CLI for long.
+PROBE_TIMEOUT_S = 1.0
+#: How long a second command waits for the first one to finish starting.
+LOCK_WAIT_S = START_TIMEOUT_S + 5.0
+
+#: Service URLs we are willing to start ourselves (loopback only).
+_LOCAL_HOSTS = frozenset({"127.0.0.1", "localhost"})
+
+DisableEnv = "NINI_NO_AUTO_START"
+_FALSE_VALUES = {"", "0", "false", "no", "off"}
+
+
+class ServiceBootError(RuntimeError):
+    """A readable failure; ``hints`` is the troubleshooting block for stderr."""
+
+    exit_code = 1
+
+    def __init__(self, message: str, *, hints: list[str] | None = None) -> None:
+        super().__init__(message)
+        self.hints: list[str] = list(hints or [])
+
+
+class ServiceNotRunning(ServiceBootError):
+    """Auto-start is off (or impossible) and nothing is listening."""
+
+
+class TokenMismatch(ServiceBootError):
+    """Something listens on the port but rejects our token; do not start."""
+
+
+class ForeignService(ServiceBootError):
+    """The port is taken by a process that is not nini-service."""
+
+
+class StartFailed(ServiceBootError):
+    """``nini serve --detach`` ran but the daemon never became healthy."""
+
+
+@dataclass(frozen=True, slots=True)
+class Probe:
+    """What ``probe_service`` found: ``healthy`` / ``token_mismatch`` / ``foreign`` / ``down``."""
+
+    state: str
+    detail: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class _Target:
+    host: str
+    port: int
+    url: str
+
+
+@dataclass(slots=True)
+class _Started:
+    started: bool
+    pid: int | None = None
+    output: str = field(default="")
+
+
+# ------------------------------------------------------------------ public API
+
+
+def ensure_service(
+    reason: str = "",
+    *,
+    allow_start: bool = True,
+    config: Config | None = None,
+) -> NiniClient:
+    """Return a client for a running service, starting one when needed.
+
+    ``allow_start=False`` skips every probe and start (that is the
+    ``--no-auto-start`` / ``NINI_NO_AUTO_START`` path); the returned client is
+    unopened, so dropping it leaks nothing.
+
+    Raises :class:`ServiceBootError` subclasses for the three failure modes the
+    caller must show the user (token mismatch, foreign port, failed start).
+    """
+    cfg = config or _config()
+    base = cfg.service_url
+
+    if not allow_start:
+        return _client(base)
+
+    probe = probe_service(base)
+    if probe.state == "healthy":
+        return _client(base)
+    if probe.state == "token_mismatch":
+        raise TokenMismatch(
+            f"{_who(reason)}需要 nini-service，但 {_origin(base)} 上的服务不认当前 token"
+            f"（{probe.detail}）——不会自动再起一个",
+            hints=_troubleshooting(base, _service_home()),
+        )
+    if probe.state == "foreign":
+        raise ForeignService(
+            f"{_who(reason)}需要 nini-service，但 {_origin(base)} 已被其他进程占用"
+            f"（{probe.detail}）——未做任何改动",
+            hints=_troubleshooting(base, _service_home()),
+        )
+
+    target = _start_target(base)
+    if target is None:
+        raise ServiceNotRunning(
+            f"{_who(reason)}需要 nini-service，但 {base} 上没有服务；自动启动只支持本机地址"
+            "（127.0.0.1 / localhost），请手动运行 `nini serve --detach`",
+            hints=[f"当前 service_url：{cfg.describe_source()}"],
+        )
+
+    service_home = _service_home()
+    with _service_lock(nini_home(), wait=LOCK_WAIT_S) as acquired:
+        # Another command may have started it while we waited for the lock.
+        probe = probe_service(base)
+        if probe.state == "healthy":
+            return _client(base)
+        if probe.state == "token_mismatch":
+            raise TokenMismatch(
+                f"{_who(reason)}需要 nini-service，但 {_origin(base)} 上的服务不认当前 token"
+                f"（{probe.detail}）——不会自动再起一个",
+                hints=_troubleshooting(base, service_home),
+            )
+        if probe.state == "foreign":
+            raise ForeignService(
+                f"{_who(reason)}需要 nini-service，但 {_origin(base)} 已被其他进程占用"
+                f"（{probe.detail}）——未做任何改动",
+                hints=_troubleshooting(base, service_home),
+            )
+        if not acquired:
+            raise StartFailed(
+                f"{_who(reason)}需要 nini-service，但等待启动锁超时"
+                f"（{nini_home() / 'service.lock'}）；另一个 nini 可能卡住了",
+                hints=_troubleshooting(base, service_home),
+            )
+
+        started = _start_detached(target, service_home, reason)
+        probe = _wait_ready(base)
+        if probe.state == "token_mismatch":
+            raise TokenMismatch(
+                f"nini-service 已启动，但 {service_home / 'token'} 里的 token 不被接受"
+                f"（{probe.detail}）",
+                hints=_troubleshooting(base, service_home),
+            )
+        if probe.state != "healthy":
+            if started.started:
+                _terminate(started.pid)
+            raise StartFailed(
+                f"{_who(reason)}需要 nini-service，但它在 {START_TIMEOUT_S:g}s 内没有就绪"
+                + (f"（{probe.detail}）" if probe.detail else ""),
+                hints=_troubleshooting(base, service_home),
+            )
+
+        if started.started:
+            _announce(started.pid, base)
+        return _client(base)
+
+
+def probe_service(service_url: str, *, timeout: float = PROBE_TIMEOUT_S) -> Probe:
+    """``/health`` (open) then ``/api/info`` (token) — the two facts we need.
+
+    ``/health`` is intentionally unauthenticated (contract §5) so it tells us
+    "something answers" even when the token is wrong; ``/api/info`` then proves
+    the token. A timeout on ``/api/info`` while ``/health`` is green is treated
+    as healthy: the service is there, the command will surface the detail.
+    """
+    base = service_url.rstrip("/")
+    try:
+        health = httpx.get(f"{base}/health", timeout=timeout, trust_env=False)
+    except httpx.HTTPError:
+        return Probe("down")
+    if health.status_code != 200:
+        return Probe("foreign", f"/health → HTTP {health.status_code}")
+    try:
+        payload = health.json()
+    except ValueError:
+        payload = None
+    name = payload.get("name") if isinstance(payload, dict) else None
+    if not (name == "nini-service" or (name is None and isinstance(payload, dict))):
+        return Probe("foreign", f"/health 不是 nini-service（name={name!r}）")
+
+    token = service_token()
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        info = httpx.get(f"{base}/api/info", headers=headers, timeout=timeout, trust_env=False)
+    except httpx.HTTPError:
+        return Probe("healthy")
+    if info.status_code in {401, 403}:
+        return Probe("token_mismatch", f"/api/info → HTTP {info.status_code}")
+    return Probe("healthy")
+
+
+def auto_start_allowed(cfg: Config, *, no_auto_start: bool = False) -> bool:
+    """``--no-auto-start`` > ``NINI_NO_AUTO_START`` > ``auto_start`` in config."""
+    if no_auto_start:
+        return False
+    env = os.environ.get(DisableEnv)
+    if env is not None and env.strip().lower() not in _FALSE_VALUES:
+        return False
+    return bool(cfg.auto_start)
+
+
+def ensure_service_or_exit(
+    reason: str,
+    *,
+    no_auto_start: bool = False,
+    config: Config | None = None,
+) -> None:
+    """Command-facing wrapper: honour the switch and turn failures into exits."""
+    try:
+        cfg = config or _config()
+    except ServiceBootError as exc:
+        _report(exc)
+        raise typer.Exit(exc.exit_code) from exc
+
+    if not auto_start_allowed(cfg, no_auto_start=no_auto_start):
+        return
+    try:
+        ensure_service(reason, allow_start=True, config=cfg)
+    except ServiceBootError as exc:
+        _report(exc)
+        raise typer.Exit(exc.exit_code) from exc
+
+
+def start_hint() -> str:
+    """One-line "how do I start it" for commands that reported a dead service."""
+    return (
+        "start it with `nini serve --detach`; commands can start it for you unless "
+        f"`--no-auto-start` / {DisableEnv}=1 / `auto_start = false` turns that off"
+    )
+
+
+# ------------------------------------------------------------------- internals
+
+
+def _config() -> Config:
+    try:
+        return load_config()
+    except ConfigError as exc:
+        raise ServiceBootError(f"config error: {exc}") from exc
+
+
+def _client(base: str) -> NiniClient:
+    """Unopened client (``NiniClient`` creates its HTTP pool lazily)."""
+    return NiniClient(base, token=service_token())
+
+
+def _who(reason: str) -> str:
+    return f"{reason} " if reason else ""
+
+
+def _origin(base: str) -> str:
+    return base or "(default)"
+
+
+def _service_home() -> Path:
+    """The directory the daemon uses as ``NINI_HOME``.
+
+    In workspace mode that is ``<root>/workspaces/<active>`` (same rule as
+    ``nini status`` / ``nini token``); otherwise the root itself.
+    """
+    from nini_cli.workspace import WorkspaceStore
+
+    store = WorkspaceStore()
+    active = store.active_name()
+    if active:
+        return store.home_for(active)
+    return nini_home()
+
+
+def _start_target(service_url: str) -> _Target | None:
+    try:
+        parts = urlsplit(service_url)
+        port = parts.port
+    except ValueError:
+        return None
+    if parts.scheme != "http":
+        return None
+    host = (parts.hostname or "").lower()
+    if host not in _LOCAL_HOSTS:
+        return None
+    port = port or 80
+    return _Target(host="127.0.0.1", port=port, url=f"http://127.0.0.1:{port}")
+
+
+def _start_detached(target: _Target, home: Path, reason: str) -> _Started:
+    """Run the documented manual path: ``nini serve --detach`` (it waits itself)."""
+    argv = [
+        sys.executable,
+        "-m",
+        "nini_cli",
+        "serve",
+        "--detach",
+        "--host",
+        target.host,
+        "--port",
+        str(target.port),
+        "--workspace",
+        str(Path.cwd()),
+    ]
+    env = os.environ.copy()
+    env["NINI_HOME"] = str(home)
+    try:
+        completed = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            timeout=START_TIMEOUT_S + 20.0,
+            env=env,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise StartFailed(
+            f"{_who(reason)}无法执行 `nini serve --detach`：{exc}",
+            hints=_troubleshooting(target.url, home),
+        ) from exc
+    output = "\n".join(part.strip() for part in (completed.stdout, completed.stderr) if part)
+    if completed.returncode != 0:
+        raise StartFailed(
+            f"{_who(reason)}启动 nini-service 失败（退出码 {completed.returncode}）"
+            + (f"：\n{output}" if output else ""),
+            hints=_troubleshooting(target.url, home),
+        )
+    # `serve` exits 0 for "already running" too; then this caller did not start it.
+    already = "already running" in output
+    return _Started(started=not already, pid=_read_pid(home), output=output)
+
+
+def _wait_ready(service_url: str) -> Probe:
+    deadline = time.monotonic() + START_TIMEOUT_S
+    probe = probe_service(service_url)
+    while probe.state == "down" and time.monotonic() < deadline:
+        time.sleep(0.2)
+        probe = probe_service(service_url)
+    return probe
+
+
+def _announce(pid: int | None, service_url: str) -> None:
+    """One line, stderr only, printed on a TTY *and* a pipe (CI troubleshooting)."""
+    shown = pid if pid is not None else "?"
+    sys.stderr.write(f"· 已启动 nini-service（pid {shown}，{service_url}）\n")
+    sys.stderr.flush()
+
+
+def _report(exc: ServiceBootError) -> None:
+    ui.error(str(exc))
+    for line in exc.hints:
+        sys.stderr.write(f"  {line}\n")
+    sys.stderr.flush()
+
+
+def _troubleshooting(service_url: str, home: Path) -> list[str]:
+    port = _port_of(service_url)
+    return [
+        f"1) 端口被占用：lsof -i :{port}（换端口用 `nini serve --port <其他>` 并同步 service_url）",
+        "2) token 不匹配：`nini token`（CLI 与 service 必须读同一个 NINI_HOME/工作区）",
+        f"3) 看日志：{home / 'logs' / 'service.log'}",
+    ]
+
+
+def _port_of(service_url: str) -> str:
+    try:
+        return str(urlsplit(service_url).port or 4096)
+    except ValueError:
+        return "4096"
+
+
+def _read_pid(home: Path) -> int | None:
+    try:
+        return int((home / "service.pid").read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _terminate(pid: int | None) -> None:
+    """Stop the daemon *we* spawned when it never became healthy."""
+    if pid is None:
+        return
+    with contextlib.suppress(OSError, ProcessLookupError):
+        os.kill(pid, 15)
+
+
+@contextlib.contextmanager
+def _service_lock(home: Path, *, wait: float):
+    """Exclusive flock on ``<home>/service.lock``; yields ``False`` on timeout."""
+    try:
+        home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    except OSError:
+        pass
+    path = home / "service.lock"
+    try:
+        handle = path.open("a+")
+    except OSError:
+        yield True  # cannot lock; still better to try than to hang
+        return
+    acquired = _acquire(handle, wait)
+    try:
+        yield acquired
+    finally:
+        if acquired and fcntl is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        handle.close()
+
+
+def _acquire(handle, wait: float) -> bool:
+    if fcntl is None:  # pragma: no cover - non-POSIX
+        return True
+    deadline = time.monotonic() + max(wait, 0.0)
+    while True:
+        try:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except OSError:
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.05)
+
+
+__all__ = [
+    "DisableEnv",
+    "ForeignService",
+    "Probe",
+    "START_TIMEOUT_S",
+    "ServiceBootError",
+    "ServiceNotRunning",
+    "StartFailed",
+    "TokenMismatch",
+    "auto_start_allowed",
+    "ensure_service",
+    "ensure_service_or_exit",
+    "probe_service",
+    "start_hint",
+]

@@ -35,6 +35,10 @@ def env_for(tmp_path: Path, base: str = "https://svc.test", **extra: str) -> dic
         "NINI_TOKEN": "tok",
         "NO_COLOR": "1",
         "NINI_SERVICE_URL": base,
+        # These tests pin the HTTP contract against mocked routes; auto-start
+        # itself is covered in tests/test_service_boot.py, never by spawning a
+        # real daemon from here.
+        "NINI_NO_AUTO_START": "1",
     }
     env.update(extra)
     return env

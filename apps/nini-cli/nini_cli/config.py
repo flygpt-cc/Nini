@@ -33,6 +33,9 @@ class Config:
     default_model: str | None = None
     relay_url: str | None = None
     theme: str = "dark"
+    #: Start `nini serve --detach` from commands that need the service
+    #: (`run` / `attach` / `ls` / `new` / `pair` / `import opencode` / the TUI).
+    auto_start: bool = True
     source: Path | None = field(default=None)
 
     @property
@@ -49,6 +52,15 @@ def _string(data: dict[str, object], key: str, source: Path) -> str | None:
         return None
     if not isinstance(value, str):
         raise ConfigError(f"{source}: `{key}` must be a string")
+    return value
+
+
+def _bool(data: dict[str, object], key: str, source: Path, default: bool) -> bool:
+    value = data.get(key)
+    if value is None:
+        return default
+    if not isinstance(value, bool):
+        raise ConfigError(f"{source}: `{key}` must be true or false")
     return value
 
 
@@ -76,6 +88,7 @@ def load_config(path: str | Path | None = None) -> Config:
         theme = _string(raw, "theme", resolved)
         if theme:
             config.theme = theme
+        config.auto_start = _bool(raw, "auto_start", resolved, config.auto_start)
 
     env_url = os.environ.get("NINI_SERVICE_URL")
     if env_url:
