@@ -1,4 +1,4 @@
-.PHONY: help dev lint lint-py lint-ts format test e2e e2e-web build clean
+.PHONY: help dev lint lint-py lint-ts format test e2e e2e-web build clean desktop-dev desktop-build
 
 help:
 	@echo "make dev    - run nini-service (:4096) and web console (:5173) together"
@@ -7,6 +7,8 @@ help:
 	@echo "make e2e    - three-end relay E2E (real service + real relay, 3 clients)"
 	@echo "make e2e-web- web console E2E against the real service (direct + relay)"
 	@echo "make build  - build web/sdk bundles and Python wheels"
+	@echo "make desktop-dev   - run the Tauri desktop shell (loads the Vite dev server)"
+	@echo "make desktop-build - build Nini.app (debug, macOS) at apps/desktop/src-tauri/target/debug/bundle/macos"
 	@echo "make format - auto-format Python and TS/JSON/MD"
 	@echo "make clean  - remove build artifacts, caches and virtualenvs"
 
@@ -40,6 +42,15 @@ e2e-web:
 build:
 	pnpm -r --if-present run build
 	uv build --all-packages --out-dir dist
+
+# macOS desktop shell (Tauri 2). Cargo lives in ~/.cargo/bin, which is often
+# missing from non-login shells; prepend it for these targets only.
+desktop-dev:
+	PATH="$(HOME)/.cargo/bin:$$PATH" pnpm -C apps/desktop tauri dev
+
+desktop-build:
+	pnpm -C apps/web build
+	PATH="$(HOME)/.cargo/bin:$$PATH" pnpm -C apps/desktop tauri build --debug
 
 clean:
 	rm -rf dist .venv .pytest_cache .ruff_cache .expo

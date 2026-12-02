@@ -24,7 +24,7 @@
             │   │  nini-relay  │ :4097   事件帧 + {"type":"rpc"} 写通道（§15）
             │   │  无状态转发  │
             │   └───┬──────┬───┘
-            │       │      │ wss /v1/client?code=XXXXXX
+            │       │      │ wss /v1/client?h=<code_hash>
             │       │      ├─────────────┐
             ▼       ▼      ▼             ▼
         ┌────────┐ ┌──────────┐  ┌──────────────┐
@@ -44,7 +44,7 @@
 | 方式            | 适用                            | 传输                                                  | 怎么连                                                     |
 | --------------- | ------------------------------- | ----------------------------------------------------- | ---------------------------------------------------------- |
 | **直连**        | 本机 / 同网段 / VPN             | `http(s)` REST + `ws` `/ws`（PTY 走 `/api/pty/{id}`） | 填 service 地址 + `~/.nini/token`                          |
-| **中继**        | service 在 NAT 后，只能主动外联 | 一条 relay WS：事件帧 + `rpc` 写通道                  | service 侧 `nini pair` 取 6 位码，客户端填 relay 地址 + 码 |
+| **中继**        | service 在 NAT 后，只能主动外联 | 一条 relay WS：**端到端加密**的事件帧 + `rpc` 写通道  | service 侧 `nini pair` 取 10 位码（`XXXXX-XXXXX`），客户端填 relay 地址 + 码 |
 | **开发 / Mock** | 无后端演示 UI                   | Vite dev + 内存假 service（`?mock=1`）                | `make dev` 或 `pnpm -C apps/web dev` 后打开 `/?mock=1`     |
 
 中继模式下 REST 自动降级为 `{"type":"rpc","id","method","path","body"}`，客户端代码
@@ -127,9 +127,14 @@ CLI（`uv run nini …`）：
   拿到 token 的人就能读你的工作区、跑命令。
 - **工作区沙箱**：文件 API 与工具路径都被 `resolve()` 后限制在 workspace 内，越界 403；
   写入用 `expected_hash` 做乐观锁（409 冲突）。
-- **中继**：TLS 传输 + 6 位配对码，relay 不看 payload、不落库；**不做端到端加密**，配对码
-  **不是一次性**，`machine_key` **不会轮换**，relay 自身是**单进程内存态**。
-  这四条已知缺口与后续方案见 `docs/adr/0002-relay-security.md`。
+- **中继**：TLS + **端到端加密**（契约 v1.3 §17：X25519 + HKDF-SHA256 + AES-256-GCM，
+  relay 只见密文与 `code_hash`，握手中断一律失败、不降级）；配对码由 service 生成（10 位
+  Crockford，默认可复用），`machine_key` 可轮换（§19），重连用 relay 签发的 `client_token`
+  （§22）。relay 仍不落库、仍是**单进程内存态**。
+- **移动端随机数**：`apps/mobile/index.ts` 第一行 `import 'react-native-get-random-values'`
+  （Hermes 没有 WebCrypto）。缺该原生模块时（如 Expo Go）入口会禁用 `Math.random` 回退，
+  SDK 明确报 E2E 不可用，请用 dev build。`~/.nini/pairing.json`（0600）只存配对码的
+  sha256，用于 service 重启后的 `?ct=` 重连。
 - **帧上限**：relay 单帧 8 MiB（RPC body 8 MiB − 8 KiB 信封余量）；web 读取超过 2 MiB 的
   文件不渲染，提示用 CLI。
 
@@ -142,6 +147,7 @@ apps/
   nini-relay/     无状态公网 relay（配对码、通道多路复用、心跳、限流）
   web/            React + Vite 控制台（直连 / 中继 / mock 三种传输）
   mobile/         Expo React Native App（直连 / 中继，含 RPC 写通道）
+  desktop/        Tauri 2 macOS 壳（本地 service 管理 / 托盘 / 通知 / 快捷键 / 深链 / 多窗口）
 packages/
   nini-protocol/  pydantic 协议模型 + JSON Schema（唯一真源）
   nini-core/      agent 引擎：事件总线、sqlite store、provider、工具、权限
@@ -153,6 +159,57 @@ docs/
   adr/            架构与安全决策记录
   OPERATIONS.md   部署 relay、守护 service、日志与排障
 ```
+
+
+## 桌面端（macOS，Tauri 2）
+
+`apps/desktop` 把 `apps/web` 的控制台原样装进一个原生窗口，并补上浏览器给不了的能力。
+Rust 侧不实现协议，只做外壳：窗口、托盘、通知、快捷键、开机自启、`nini://` 深链、
+多窗口、文件拖拽、单实例；所有业务状态仍然只存在于 `nini-service`。
+
+功能与代码位置：
+
+| 能力 | 行为 | 位置 |
+| --- | --- | --- |
+| 窗口 | 1280×860、最小 960×600、深色标题栏；dev 载 `http://localhost:5173`，打包载 `apps/web/dist` | `src-tauri/src/windows.rs`、`tauri.conf.json` |
+| 本地服务 | 启动探测 `NINI_HOME/token` + `127.0.0.1:4096`；已在跑且 token 匹配就复用，否则 `nini serve --detach`（缺失时 `uv run nini serve --detach`） | `src-tauri/src/service.rs` |
+| 托盘 | 打开窗口 / ●运行中 / ○未运行 / 启动 / 停止 / 重启 / 打开日志 / 新建窗口 / 重置并连接本地服务 / 快捷键 / 开机自启 / 退出；每 5 s 探活刷新 | `src-tauri/src/tray.rs` |
+| 通知 | tokio-tungstenite 直连 `/ws?token=…`；`permission.requested` → 「Nini 需要你审批：<tool>」，`message.completed` 且窗口不在前台 → 「回合完成」；断线 5 s 重连 | `src-tauri/src/notify.rs` |
+| 全局快捷键 | `CmdOrCtrl+Shift+N` 唤出/聚焦窗口，托盘可关 | `src-tauri/src/tray.rs` |
+| 开机自启 | `autostart` LaunchAgent，托盘勾选，状态写回 `NINI_HOME/desktop-settings.json` | `src-tauri/src/tray.rs`、`src-tauri/src/settings.rs` |
+| 深链 | 注册 `nini://`；`nini://pair?code=…&relay=…` 聚焦窗口并派发 Tauri 事件 `nini://pair`（web 侧监听即可，当前不改 web） | `src-tauri/src/windows.rs`、`Info.plist` |
+| 多窗口 | 托盘「新建窗口」各开一个 webview，共享同一 service（label `win-N`） | `src-tauri/src/tray.rs` |
+| 拖拽 | 窗口收到文件后派发事件 `nini://files`（payload `{ paths: [...] }`） | `src-tauri/src/windows.rs` |
+| 单实例 | 第二次启动只聚焦已有窗口，并把 `nini://` 参数转交 | `src-tauri/src/main.rs` |
+
+启动 / 打包：
+
+```bash
+make desktop-dev      # pnpm -C apps/desktop tauri dev（自动起 Vite :5173）
+make desktop-build    # 先 pnpm -C apps/web build，再 tauri build --debug
+open apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app
+```
+
+- 首次编译需要几分钟（Rust 依赖），产物在
+  `apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app`，日志在
+  `$NINI_HOME/logs/service.log`。
+- 想在不碰本机服务的情况下试：`NINI_HOME=/tmp/nini-desktop-try NINI_PORT=4096 open -n Nini.app --env NINI_HOME=… --env NINI_PORT=…`。
+  桌面壳只在 token 匹配时复用端口上的服务，识别到别的进程占用端口或 token 不匹配会报错而不清理。
+- 验证钩子：`NINI_DESKTOP_SNAPSHOT=/tmp/nini.png` 启动时会在窗口内 `WKWebView.takeSnapshot`
+  写一张 PNG（不依赖屏幕录制权限），也提供 `nini_desktop_snapshot` 命令。
+
+已知限制：
+
+- **未签名、未公证**，首次打开需要右键 → 打开，或 `xattr -dr com.apple.quarantine Nini.app`；
+  debug 包直接 `open` 即可。
+- 通知的「点击打开窗口」受 `tauri-plugin-notification` 能力限制：点击横幅会激活 App，
+  由 `RunEvent::Reopen` 聚焦窗口；无法在 Rust 侧拿到单条通知的点击回调。
+- `nini://` scheme 只有从 `.app` 启动时才会注册到 LaunchServices；`tauri dev` 下需要显式
+  `open "nini://pair?code=…"` 才能触发同一套 `on_open_url` 逻辑（单实例转交亦然）。
+- 打包载入的是编译期嵌入的可执行文件资源（Tauri 2 的 `frontendDist` 行为），不是运行时可改的
+  `Contents/Resources` 目录；改 web 需要重新 `tauri build`。
+- 停止服务优先 `nini stop`（当前 CLI 还没有该子命令，会回退到 `service.pid` + SIGTERM/SIGKILL）；
+  没有 pid 文件却占着端口的进程一律不动。
 
 ## 验收现状（2026-12-02）
 
@@ -168,8 +225,8 @@ docs/
 | 偏差                                                     | 现状                                                                                                                                          | 计划                                                                 |
 | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | TS 类型是手抄镜像                                        | `nini-sdk-ts/types.ts`、`web/src/lib/types.ts`、`mobile/src/api/types.ts` 与 pydantic 模型对齐，但未从 JSON Schema 生成（契约 §0 期望“导出”） | 把 `packages/nini-protocol/schema/*.json` 接进代码生成，替换手抄类型 |
-| relay 无端到端加密                                       | 见 `docs/adr/0002-relay-security.md` 第一条                                                                                                   | X25519 + AEAD，`e2e:1` 帧标志向后兼容                                |
-| 配对码非一次性 / machine_key 不轮换 / relay 单进程内存态 | 同上第 2–4 条                                                                                                                                 | 见 ADR 的 follow-up 清单                                             |
+| relay 密文无帧计数器（重放）                              | relay 已只见密文（§17 X25519 + HKDF + AES-GCM，N12 完成）；同一通道内重放旧密文仍是空白                                        | AAD/计数器或按 rpc id 去重                                           |
+| 配对码默认可复用 / relay 单进程内存态                     | `machine_key` 已可轮换（§19），`client_token` 已实现（§22）；relay 仍是内存态                                    | 见 `docs/adr/0002-relay-security.md` 的 follow-up 清单                |
 | mobile / web 未接 `@nini/sdk-ts`                         | SDK 是可用直连客户端但没有 relay 桥接/RPC；两端保留自带 transport（`TODO(N8)`）                                                               | 把 relay 能力并入 SDK 后统一                                         |
 | 中继模式不支持 PTY                                       | 中继只桥一条事件通道，PTY 需要独立 WS（返回 501）                                                                                             | 用直连或 CLI                                                         |
 

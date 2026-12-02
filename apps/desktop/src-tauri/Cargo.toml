@@ -1,0 +1,55 @@
+[package]
+name = "nini-desktop"
+version = "0.1.0"
+description = "Nini desktop shell — a native macOS wrapper around the web console"
+authors = ["Nini"]
+edition = "2021"
+rust-version = "1.77"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-shell = "2"
+tauri-plugin-notification = "2"
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-deep-link = "2"
+tauri-plugin-opener = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio-tungstenite = { version = "0.24", default-features = false, features = [
+    "connect",
+    "handshake",
+] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+url = "2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = [
+    "NSWindow",
+    "NSView",
+    "NSImage",
+    "NSImageRep",
+    "NSBitmapImageRep",
+    "NSResponder",
+] }
+objc2-foundation = { version = "0.3", features = [
+    "NSString",
+    "NSData",
+    "NSDictionary",
+    "NSArray",
+] }
+objc2-web-kit = { version = "0.3", features = [
+    "WKWebView",
+    "WKSnapshotConfiguration",
+    "block2",
+] }
+block2 = "0.6"
+
+[profile.dev]
+incremental = true

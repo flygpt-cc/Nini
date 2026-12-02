@@ -1,0 +1,51 @@
+//! User-facing desktop preferences, persisted next to the service home.
+//!
+//! Only two switches exist today (global shortcut, autostart). Autostart is
+//! owned by the OS (a LaunchAgent managed by `tauri-plugin-autostart`); this
+//! file mirrors it so the tray checkbox still reflects the last decision if the
+//! plugin cannot answer (e.g. a sandboxed dev build).
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub global_shortcut: bool,
+    pub autostart: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            global_shortcut: default_true(),
+            autostart: false,
+        }
+    }
+}
+
+pub fn load(path: &Path) -> Settings {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Settings::default();
+    };
+    serde_json::from_str(&raw).unwrap_or_default()
+}
+
+pub fn save(path: &Path, settings: &Settings) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match serde_json::to_string_pretty(settings) {
+        Ok(body) => {
+            if let Err(error) = std::fs::write(path, body + "\n") {
+                eprintln!("[nini-desktop] cannot persist {}: {error}", path.display());
+            }
+        }
+        Err(error) => eprintln!("[nini-desktop] cannot serialize settings: {error}"),
+    }
+}

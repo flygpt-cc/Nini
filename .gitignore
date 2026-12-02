@@ -15,6 +15,9 @@ node_modules/
 # Vite
 apps/web/dist/
 
+# Tauri / Rust
+apps/desktop/src-tauri/target/
+
 # Expo
 .expo/
 .expo-shared/
