@@ -43,8 +43,16 @@ class PromptIn(BaseModel):
 
 
 class PermissionIn(BaseModel):
+    """Body of ``POST /api/permissions/{id}`` (contract §23).
+
+    ``scope`` is optional (default ``once``); an unknown value is rejected with
+    422 by pydantic before the runtime sees it.
+    """
+
     decision: Literal["allow", "deny"]
     by: Literal["cli", "web", "mobile"] = "cli"
+    scope: Literal["once", "turn", "session"] = "once"
+    tool: str | None = Field(default=None, max_length=200)
 
 
 class WriteFileIn(BaseModel):
@@ -143,17 +151,43 @@ def _dump_page_item(message: Message, seq: int) -> dict[str, Any]:
     return payload
 
 
-async def _resolve_permission(runtime: Runtime, request_id: str, decision: str, by: str) -> Any:
-    """Core accepts `by` (who approved); the stub's signature is the contract's.
+async def _resolve_permission(
+    runtime: Runtime,
+    request_id: str,
+    decision: str,
+    by: str,
+    scope: str = "once",
+    tool: str | None = None,
+) -> Any:
+    """Call `runtime.resolve_permission` with the kwargs it actually supports.
 
-    Returns whatever the runtime gives back: the core runtime answers with the
-    stored permission row (so the route can report the *effective* decision), a
-    v1 runtime answers with nothing.
+    Both `by` and `scope`/`tool` are additive contract extensions, so a v1 runtime
+    (or the in-memory stub) keeps working while the core runtime gets the §23
+    batch-approval arguments. Returns whatever the runtime gives back: the core
+    runtime answers with the stored permission row (so the route can report the
+    *effective* decision), a v1 runtime answers with nothing.
     """
+    params = _runtime_params(runtime.resolve_permission)
+    kwargs: dict[str, Any] = {}
+    if "by" in params:
+        kwargs["by"] = by
+    if "scope" in params:
+        kwargs["scope"] = scope
+    if "tool" in params:
+        kwargs["tool"] = tool
     try:
-        return await runtime.resolve_permission(request_id, decision, by=by)  # type: ignore[call-arg]
+        return await runtime.resolve_permission(request_id, decision, **kwargs)  # type: ignore[call-arg]
     except TypeError:
         return await runtime.resolve_permission(request_id, decision)
+
+
+@functools.cache
+def _runtime_params(func: Any) -> frozenset[str]:
+    """Accepted keyword names of a runtime method (empty when unknown)."""
+    try:
+        return frozenset(inspect.signature(func).parameters)
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return frozenset()
 
 
 @functools.cache
@@ -269,6 +303,7 @@ async def info(request: Request) -> dict[str, Any]:
             "messages",
             "events.replay",
             "permissions",
+            "permission.scope",
             "prompt.idempotency",
             "files.tree",
             "files.content",
@@ -435,18 +470,31 @@ async def resolve_permission(
     request: Request, request_id: str, body: PermissionIn
 ) -> dict[str, Any]:
     try:
-        row = await _resolve_permission(runtime_of(request), request_id, body.decision, body.by)
+        row = await _resolve_permission(
+            runtime_of(request),
+            request_id,
+            body.decision,
+            body.by,
+            body.scope,
+            body.tool,
+        )
     except (LookupError, KeyError):
         raise not_found(f"unknown permission request {request_id}") from None
     # Report what the store holds, not what this caller asked for: a duplicate
     # (or conflicting) decision must not be echoed back as if it had applied.
     effective = row if isinstance(row, dict) else {}
+    decision = effective.get("decision") or body.decision
+    # §23: the effective scope is only meaningful for an allow; a deny grants
+    # nothing, so its scope is not echoed as if it had been stored.
+    scope = body.scope if decision == "allow" else "once"
     return {
         "ok": True,
         "request_id": request_id,
-        "decision": effective.get("decision") or body.decision,
+        "decision": decision,
         "status": effective.get("status") or "resolved",
         "by": effective.get("by") or body.by,
+        "scope": scope,
+        "tool": body.tool,
     }
 
 

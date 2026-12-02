@@ -8,8 +8,9 @@ degrades to the v1 call when they are missing:
 * ``prompt(..., client_request_id=None)`` — idempotency key for
   ``POST /api/sessions/{id}/prompt`` (see `runtime.RuntimeBase.prompt`);
 * ``abort() -> bool`` — whether a turn was actually cancelled (idle ⇒ no event);
-* ``resolve_permission(..., by="cli") -> dict | None`` — the stored row, so a
-  duplicate decision answers with the *effective* state instead of an echo.
+* ``resolve_permission(..., by="cli", scope="once", tool=None) -> dict | None`` —
+  the stored row, so a duplicate decision answers with the *effective* state
+  instead of an echo; ``scope``/``tool`` implement batch approval (contract §23).
 
 Additional (non-contract) conveniences implemented by the runtimes — `latest_seq`,
 `list_parts`, `info`, `workspace` — are documented in `runtime.py`; service must
@@ -68,7 +69,12 @@ class Runtime(Protocol):
     async def abort(self, session_id: str) -> bool | None: ...
 
     async def resolve_permission(
-        self, request_id: str, decision: str, by: str = "cli"
+        self,
+        request_id: str,
+        decision: str,
+        by: str = "cli",
+        scope: str = "once",
+        tool: str | None = None,
     ) -> dict | None: ...
 
     async def replay(self, since: int, limit: int = 5000) -> list[Event]: ...

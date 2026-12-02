@@ -411,11 +411,23 @@ class MemoryRuntime:
         return request
 
     async def resolve_permission(
-        self, request_id: str, decision: str, by: str = "cli"
+        self,
+        request_id: str,
+        decision: str,
+        by: str = "cli",
+        scope: str = "once",
+        tool: str | None = None,
     ) -> dict[str, Any]:
-        """Resolve once; duplicates are no-ops that report the effective state."""
+        """Resolve once; duplicates are no-ops that report the effective state.
+
+        The stub has no agent loop, so a ``turn``/``session`` scope cannot change
+        future behaviour here — it is echoed on the event (contract §23) so the
+        API surface behaves like the core runtime.
+        """
         if decision not in {"allow", "deny"}:
             raise ValueError(f"invalid decision {decision!r}")
+        if scope not in {"once", "turn", "session"}:
+            raise ValueError(f"invalid scope {scope!r}")
         request = self._permissions.get(request_id)
         if request is None:
             raise LookupError(f"unknown permission request {request_id}")
@@ -433,11 +445,16 @@ class MemoryRuntime:
             by = "cli"
         self._decisions[request_id] = decision
         self._deciders[request_id] = by
-        await self._emit(
-            "permission.resolved",
-            request.session,
-            {"request_id": request_id, "decision": decision, "by": by},
-        )
+        payload: dict[str, Any] = {
+            "request_id": request_id,
+            "decision": decision,
+            "by": by,
+        }
+        if decision == "allow":
+            # §23: echo the granted scope (and the requested wildcard).
+            payload["scope"] = scope
+            payload["tool"] = tool or request.tool
+        await self._emit("permission.resolved", request.session, payload)
         return {
             "id": request_id,
             "session": request.session,

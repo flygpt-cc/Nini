@@ -1,13 +1,14 @@
 {
   "additionalProperties": true,
-  "description": "``permission.resolved`` — contract §21.\n\nA timeout is ``{\"decision\": \"deny\", \"by\": \"system\", \"reason\": \"timeout\"}``.",
+  "description": "``permission.resolved`` — contract §21 + §23.\n\nA timeout is ``{\"decision\": \"deny\", \"by\": \"system\", \"reason\": \"timeout\"}``.\nA policy approval is ``{\"decision\": \"allow\", \"by\": \"policy\", \"scope\": \"turn\"}``\n(no ``reason``, no client attribution).",
   "properties": {
     "by": {
       "enum": [
         "cli",
         "web",
         "mobile",
-        "system"
+        "system",
+        "policy"
       ],
       "title": "By",
       "type": "string"
@@ -40,6 +41,35 @@
     "request_id": {
       "title": "Request Id",
       "type": "string"
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "enum": [
+            "once",
+            "turn",
+            "session"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Scope"
+    },
+    "tool": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tool"
     }
   },
   "required": [

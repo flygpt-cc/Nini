@@ -22,7 +22,8 @@
       }
     },
     "android": {
-      "package": "cc.flygpt.nini"
+      "package": "cc.flygpt.nini",
+      "softwareKeyboardLayoutMode": "resize"
     },
     "androidStatusBar": {
       "barStyle": "light-content",

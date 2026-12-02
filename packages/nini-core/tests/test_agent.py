@@ -396,3 +396,45 @@ async def test_delete_session_removes_data_and_publishes_event(tmp_path):
     with pytest.raises(SessionNotFound):
         await runtime.snapshot(session.id)
     await runtime.stop()
+
+
+async def test_turn_scope_stops_repeat_approvals_within_one_turn(tmp_path):
+    """Contract §23: one `turn` answer must not be asked again in the same turn."""
+    runtime, workspace = await make_runtime(
+        tmp_path,
+        [
+            tool_turn(call("write", {"path": "a.txt", "content": "1"})),
+            tool_turn(call("write", {"path": "b.txt", "content": "2"})),
+            tool_turn(call("write", {"path": "c.txt", "content": "3"})),
+            text_turn("done"),
+        ],
+    )  # write requires approval by default
+    session = await runtime.create_session()
+    await runtime.prompt(session.id, "write three files")
+
+    await wait_for_event(runtime, "permission.requested")
+    pending = await runtime.pending_permissions(session.id)
+    assert len(pending) == 1
+    await runtime.resolve_permission(pending[0]["id"], "allow", scope="turn")
+    await wait_idle(runtime, session.id)
+
+    for name, content in (("a.txt", "1"), ("b.txt", "2"), ("c.txt", "3")):
+        assert (workspace / name).read_text() == content
+    events = await runtime.replay(0)
+    requested = [event_data(item) for item in events if event_type(item) == "permission.requested"]
+    resolved = [event_data(item) for item in events if event_type(item) == "permission.resolved"]
+    assert len(requested) == 1, "the turn scope must absorb the 2nd and 3rd write"
+    policy = [item for item in resolved if item.get("by") == "policy"]
+    assert len(policy) == 2
+    assert all(item["scope"] == "turn" and item["tool"] == "write" for item in policy)
+
+    # The grant died with the turn: the next prompt asks again.
+    runtime.provider.queue(tool_turn(call("write", {"path": "d.txt", "content": "4"})))
+    await runtime.prompt(session.id, "and one more")
+    await wait_for_event(runtime, "permission.requested", since=runtime.latest_seq)
+    second = await runtime.pending_permissions(session.id)
+    assert len(second) == 1
+    await runtime.resolve_permission(second[0]["id"], "deny")
+    await wait_idle(runtime, session.id)
+    assert not (workspace / "d.txt").exists()
+    await runtime.stop()

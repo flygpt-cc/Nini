@@ -14,7 +14,7 @@ import time
 import httpx
 import pytest
 import websockets
-from conftest import LiveServer
+from live_server import LiveServer
 from fastapi.testclient import TestClient
 from nini_service.app import create_app
 from nini_service.config import Settings

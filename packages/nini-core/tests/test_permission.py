@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 from core_helpers import wait_until
-from nini_core.permission import PermissionManager, normalize_decision
+from nini_core.permission import PermissionManager, normalize_decision, normalize_scope
 from nini_protocol import PermissionResolvedData
 
 pytestmark = pytest.mark.asyncio
@@ -151,3 +151,239 @@ async def test_cancelled_waiter_is_cleaned_up():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert manager.pending_count == 0
+
+
+# ---------------------------------------------------------------------------
+# Contract §23: approval scopes (batch approval)
+# ---------------------------------------------------------------------------
+
+
+def _manager(**kwargs):
+    """Manager with a capture bus, so tests can assert the exact event stream."""
+    published = []
+
+    async def publish(event_type, session, data):
+        published.append((event_type, data))
+        return 0
+
+    kwargs.setdefault("timeout", 5.0)
+    return PermissionManager(publish=publish, **kwargs), published
+
+
+def _types(published):
+    return [event_type for event_type, _ in published]
+
+
+async def _pending(manager, **kwargs):
+    """Start a request that needs approval; returns (task, request_id)."""
+    task = asyncio.create_task(manager.request(**kwargs))
+    await wait_until(lambda: manager.pending_count == 1)
+    return task, manager.pending_ids[0]
+
+
+async def test_session_scope_answers_later_requests_without_a_dialog():
+    manager, published = _manager()
+    task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
+    assert manager.resolve(request_id, "allow", by="cli", scope="session") is True
+    first = await asyncio.wait_for(task, timeout=10.0)
+    assert first.allowed and first.scope == "session"
+
+    # Second call for the same tool: no `permission.requested`, just a policy allow.
+    second = await manager.request(session="ses_1", tool="write", title="w")
+    assert second.allowed and second.auto and second.by == "policy"
+    assert second.scope == "session" and second.tool == "write"
+    assert _types(published) == [
+        "permission.requested",
+        "permission.resolved",
+        "permission.resolved",
+    ]
+    policy_event = published[-1][1]
+    assert policy_event["by"] == "policy"
+    assert policy_event["scope"] == "session"
+    assert policy_event["tool"] == "write"
+    assert manager.pending_count == 0
+
+    # The wire payload is the §23 shape the UIs render.
+    parsed = PermissionResolvedData.model_validate(published[1][1])
+    assert (parsed.by, parsed.effective_scope, parsed.tool) == ("cli", "session", "write")
+
+
+async def test_turn_scope_covers_the_named_tool_only():
+    manager, published = _manager()
+    task, request_id = await _pending(
+        manager, session="ses_1", tool="write", title="w", turn="turn_1"
+    )
+    manager.resolve(request_id, "allow", by="cli", scope="turn")
+    await asyncio.wait_for(task, timeout=10.0)
+    assert manager.turn_scopes("ses_1", "turn_1") == {"write"}
+
+    allowed = await manager.request(session="ses_1", tool="write", title="w", turn="turn_1")
+    assert allowed.allowed and allowed.by == "policy" and allowed.scope == "turn"
+
+    # A different tool still asks.
+    assert manager.match_scope("ses_1", "bash", "turn_1") is None
+    # …and so does the same tool for another session/turn.
+    assert manager.match_scope("ses_2", "write", "turn_1") is None
+    assert manager.match_scope("ses_1", "write", "turn_2") is None
+
+
+async def test_turn_scope_star_allows_every_tool_of_the_turn():
+    manager, _ = _manager()
+    task, request_id = await _pending(
+        manager, session="ses_1", tool="write", title="w", turn="turn_1"
+    )
+    manager.resolve(request_id, "allow", by="web", scope="turn", tool="*")
+    outcome = await asyncio.wait_for(task, timeout=10.0)
+    assert outcome.allowed and outcome.scope == "turn"
+    assert manager.turn_scopes("ses_1", "turn_1") == {"*"}
+
+    for tool in ("write", "bash", "edit"):
+        auto = await manager.request(session="ses_1", tool=tool, title=tool, turn="turn_1")
+        assert auto.allowed and auto.by == "policy" and auto.scope == "turn"
+    # Another turn starts clean.
+    assert manager.match_scope("ses_1", "write", "turn_2") is None
+
+
+async def test_turn_scope_is_dropped_when_the_turn_ends():
+    manager, published = _manager()
+    task, request_id = await _pending(
+        manager, session="ses_1", tool="write", title="w", turn="turn_1"
+    )
+    manager.resolve(request_id, "allow", by="cli", scope="turn")
+    await asyncio.wait_for(task, timeout=10.0)
+
+    manager.end_turn("ses_1", "turn_1")
+    assert manager.turn_scopes("ses_1", "turn_1") == set()
+    before = len(published)
+    again, second_id = await _pending(manager, session="ses_1", tool="write", title="w", turn="turn_1")
+    assert _types(published[before:]) == ["permission.requested"]
+    manager.resolve(second_id, "deny")
+    await asyncio.wait_for(again, timeout=10.0)
+
+
+async def test_session_scope_is_dropped_when_the_session_is_deleted():
+    manager, _ = _manager()
+    task, request_id = await _pending(manager, session="ses_1", tool="bash", title="b")
+    manager.resolve(request_id, "allow", by="cli", scope="session")
+    await asyncio.wait_for(task, timeout=10.0)
+    assert manager.session_scopes("ses_1") == {"bash"}
+
+    manager.clear_session("ses_1")
+    assert manager.session_scopes("ses_1") == set()
+    task2, request_id2 = await _pending(manager, session="ses_1", tool="bash", title="b")
+    manager.resolve(request_id2, "deny")
+    await asyncio.wait_for(task2, timeout=10.0)
+
+
+async def test_deny_never_becomes_a_standing_grant():
+    manager, published = _manager()
+    task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
+    manager.resolve(request_id, "deny", by="cli", scope="session")
+    outcome = await asyncio.wait_for(task, timeout=10.0)
+    assert outcome.decision == "deny"
+    assert manager.session_scopes("ses_1") == set()
+    assert manager.match_scope("ses_1", "write") is None
+    # The refusal is not echoed as a scope the UI could show as "allowed".
+    assert published[-1][1] == {"request_id": request_id, "decision": "deny", "by": "cli"}
+
+
+async def test_config_auto_allow_wins_over_the_scope_table():
+    manager, published = _manager()
+    manager.grant(session="ses_1", tool="read", scope="session")
+    outcome = await manager.request(session="ses_1", tool="read", title="read")
+    assert outcome.allowed and outcome.auto and outcome.request_id is None
+    assert outcome.by == "policy"
+    # The config layer answers first: no policy event either.
+    assert published == []
+
+
+async def test_once_scope_is_not_persisted():
+    manager, _ = _manager()
+    task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
+    manager.resolve(request_id, "allow", by="cli")  # scope defaults to once
+    outcome = await asyncio.wait_for(task, timeout=10.0)
+    assert outcome.scope == "once"
+    assert manager.session_scopes("ses_1") == set()
+    assert manager.match_scope("ses_1", "write") is None
+
+    again, second_id = await _pending(manager, session="ses_1", tool="write", title="w")
+    manager.resolve(second_id, "deny")
+    await asyncio.wait_for(again, timeout=10.0)
+
+
+async def test_session_wildcard_via_resolve_tool_star():
+    manager, _ = _manager()
+    task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
+    manager.resolve(request_id, "allow", by="cli", scope="session", tool="*")
+    await asyncio.wait_for(task, timeout=10.0)
+    assert manager.session_scopes("ses_1") == {"*"}
+    for tool in ("write", "edit", "bash"):
+        auto = await manager.request(session="ses_1", tool=tool, title=tool)
+        assert auto.allowed and auto.by == "policy" and auto.scope == "session"
+
+
+async def test_turn_scope_without_an_active_turn_degrades_to_once():
+    manager, published = _manager()
+    task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
+    # No `turn=` on the request (e.g. a caller that predates §23).
+    assert manager.resolve(request_id, "allow", by="cli", scope="turn") is True
+    outcome = await asyncio.wait_for(task, timeout=10.0)
+    assert outcome.allowed
+    assert outcome.scope == "once"  # not stored, so not advertised
+    assert published[-1][1]["scope"] == "once"
+    assert manager.match_scope("ses_1", "write") is None
+
+
+async def test_resolve_ignores_a_tool_that_is_not_the_requested_one():
+    manager, _ = _manager()
+    task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
+    manager.resolve(request_id, "allow", by="cli", scope="session", tool="bash")
+    await asyncio.wait_for(task, timeout=10.0)
+    # Approving `write` must never whitelist `bash`…
+    assert manager.session_scopes("ses_1") == {"write"}
+    assert manager.match_scope("ses_1", "bash") is None
+
+
+async def test_invalid_scope_is_rejected_by_normalize_and_ignored_by_resolve():
+    with pytest.raises(ValueError):
+        normalize_scope("forever")
+    assert normalize_scope(None) == "once"
+    assert normalize_scope("TURN") == "turn"
+
+    manager, _ = _manager()
+    task, request_id = await _pending(manager, session="ses_1", tool="write", title="w")
+    assert manager.resolve(request_id, "allow", by="cli", scope="forever") is True
+    outcome = await asyncio.wait_for(task, timeout=10.0)
+    assert outcome.allowed and outcome.scope == "once"
+    assert manager.match_scope("ses_1", "write") is None
+
+
+async def test_concurrent_requests_apply_their_own_scope():
+    manager, _ = _manager(timeout=2.0)
+    write = asyncio.create_task(
+        manager.request(session="ses_1", tool="write", title="one", turn="turn_1")
+    )
+    edit = asyncio.create_task(
+        manager.request(session="ses_1", tool="edit", title="two", turn="turn_1")
+    )
+    await wait_until(lambda: manager.pending_count == 2)
+    by_tool = {manager.pending_tool(rid): rid for rid in manager.pending_ids}
+    write_id, edit_id = by_tool["write"], by_tool["edit"]
+    manager.resolve(write_id, "allow", by="cli", scope="session")
+    manager.resolve(edit_id, "deny", by="cli", scope="session")
+    await asyncio.gather(write, edit)
+    assert manager.session_scopes("ses_1") == {"write"}
+    assert manager.turn_scopes("ses_1", "turn_1") == set()
+    assert manager.match_scope("ses_1", "write") == "session"
+    assert manager.match_scope("ses_1", "edit") is None
+
+
+async def test_policy_allow_is_not_attributed_to_a_client():
+    manager, published = _manager()
+    manager.grant(session="ses_1", tool="write", scope="session")
+    await manager.request(session="ses_1", tool="write", title="w")
+    event = published[-1][1]
+    assert event["by"] == "policy"
+    assert "reason" not in event
+    parsed = PermissionResolvedData.model_validate(event)
+    assert parsed.by == "policy" and parsed.effective_scope == "session"

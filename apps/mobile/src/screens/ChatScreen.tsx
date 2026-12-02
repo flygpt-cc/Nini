@@ -4,8 +4,6 @@ import {
   ActivityIndicator,
   Animated,
   FlatList,
-  KeyboardAvoidingView,
-  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -17,6 +15,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
+import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
 import { getSession, messagesFor, permissionsFor, sessionStatusLabel } from '../store/selectors';
@@ -134,12 +133,14 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
   const ready = canUseRest && phase === 'online';
   const canSend = ready && text.trim().length > 0;
 
+  // Bottom padding = real keyboard overlap (0 when hidden / floating), so the
+  // list shrinks from the bottom and the inverted FlatList stays at offset 0
+  // with the newest message directly above the composer.
+  const keyboard = useKeyboardInset();
+  const keyboardVisible = keyboard.inset > 0;
+
   return (
-    <KeyboardAvoidingView
-      style={styles.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      keyboardVerticalOffset={0}
-    >
+    <View style={[styles.flex, { paddingBottom: keyboard.inset }]}>
       <View style={styles.header}>
         <Pressable
           onPress={onBack}
@@ -250,7 +251,17 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         </Text>
       ) : null}
 
-      <View style={[styles.composer, { paddingBottom: Math.max(insets.bottom, spacing.sm) }]}>
+      <View
+        style={[
+          styles.composer,
+          {
+            // Keyboard up: the screen already carries the keyboard overlap, so
+            // only an 8pt breathing room is added. Hidden: respect the home
+            // indicator so the input never sits under it.
+            paddingBottom: keyboardVisible ? spacing.sm : Math.max(insets.bottom, spacing.sm),
+          },
+        ]}
+      >
         <TextInput
           value={text}
           onChangeText={setText}
@@ -278,7 +289,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
           )}
         </Pressable>
       </View>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

@@ -1,6 +1,6 @@
 {
   "additionalProperties": true,
-  "description": "``POST /api/permissions/{id}`` body (idempotent).",
+  "description": "``POST /api/permissions/{id}`` body (idempotent; contract §23).\n\n``scope`` defaults to ``once``; ``tool=\"*\"`` with ``scope=\"turn\"`` means\n\"every tool for the rest of this turn\".",
   "properties": {
     "decision": {
       "enum": [
@@ -9,6 +9,28 @@
       ],
       "title": "Decision",
       "type": "string"
+    },
+    "scope": {
+      "default": "once",
+      "enum": [
+        "once",
+        "turn",
+        "session"
+      ],
+      "title": "Scope",
+      "type": "string"
+    },
+    "tool": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tool"
     }
   },
   "required": [

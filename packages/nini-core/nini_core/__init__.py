@@ -25,7 +25,14 @@ from .errors import (
 )
 from .mcp import McpConfigError, McpManager, load_mcp_config
 from .memory import MemoryRuntime
-from .permission import PermissionManager, PermissionOutcome, normalize_decision
+from .permission import (
+    DEFAULT_SCOPE,
+    SCOPES,
+    PermissionManager,
+    PermissionOutcome,
+    normalize_decision,
+    normalize_scope,
+)
 from .provider import (
     Done,
     EchoProvider,
@@ -58,6 +65,7 @@ __version__ = "0.1.0"
 __all__ = [
     "AgentFailure",
     "ContextBudget",
+    "DEFAULT_SCOPE",
     "Done",
     "EchoProvider",
     "ErrorEvent",
@@ -78,6 +86,7 @@ __all__ = [
     "ProviderFailure",
     "Runtime",
     "RuntimeBase",
+    "SCOPES",
     "SessionBusy",
     "SessionNotFound",
     "SqliteRuntime",
@@ -99,6 +108,7 @@ __all__ = [
     "default_tools",
     "load_mcp_config",
     "normalize_decision",
+    "normalize_scope",
     "provider_from_env",
     "text_turn",
     "tool_turn",

@@ -1,7 +1,6 @@
 import { useState } from 'react';
 import {
   ActivityIndicator,
-  KeyboardAvoidingView,
   Platform,
   Pressable,
   ScrollView,
@@ -100,11 +99,16 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
   const touch = () => setError(null);
 
   return (
-    <KeyboardAvoidingView
-      style={styles.flex}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-    >
-      <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+    <View style={styles.flex}>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        keyboardShouldPersistTaps="handled"
+        // iOS: let UIKit inset the scroll view by the real keyboard overlap and
+        // scroll the focused field into view. This is frame-based (not a guessed
+        // height) and no-ops for a floating keyboard.
+        automaticallyAdjustKeyboardInsets={Platform.OS === 'ios'}
+        keyboardDismissMode="interactive"
+      >
         <View style={styles.hero}>
           <Text style={styles.title}>Nini</Text>
           <Text style={styles.subtitle}>远程控制你的 coding agent</Text>
@@ -270,7 +274,7 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
 
         <Text style={styles.footer}>Nini protocol v1 · 所有状态由 service 持有</Text>
       </ScrollView>
-    </KeyboardAvoidingView>
+    </View>
   );
 }
 

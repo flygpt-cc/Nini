@@ -326,6 +326,30 @@ FileDiff { path, diff }
 - 超时拒绝写作 `{decision:"deny", by:"system", reason:"timeout"}`。
 - `reason` 为可选字符串，枚举 `timeout|client_lost|policy`。
 
+## 23. 授权作用域（批量授权）
+
+`POST /api/permissions/{id}` 请求体增加可选 `scope`：
+
+```jsonc
+{"decision": "allow", "scope": "once" | "turn" | "session"}
+```
+
+| scope | 语义 |
+|---|---|
+| `once`（默认） | 只批这一次 |
+| `turn` | 本回合内，**同一工具**后续请求自动放行；回合结束（idle/abort）失效 |
+| `session` | 本会话内，同一工具自动放行；服务重启或会话删除失效 |
+
+- 还需支持 `{"decision":"allow","scope":"turn","tool":"*"}`：本回合内**所有工具**放行（UI 用「本轮全部允许」）。
+- `permission.resolved` 事件回显 `scope` 与 `tool`，便于其他端显示「本轮已全部允许」。
+- 服务端在 `permission.requested` 前先查作用域表，命中则直接放行并补发 `permission.resolved{by:"policy", scope}`，不再打扰用户。
+- `by` 枚举新增 `policy`（自动放行，非人类决策）。
+
+## 24. 工具轮次上限
+
+- 默认 `max_iterations` 从 8 提高到 **32**，环境变量 `NINI_MAX_ITERATIONS` 可覆盖。
+- 达到上限时事件为 `message.completed{error:"max_iterations", iterations:N}`，客户端应提示「工具轮次用尽，可继续发送以续跑」而不是静默停止。
+
 ## 22. 重连令牌（解决一次性码与自动重连冲突）
 
 - 首次以 `?h=<code_hash>` 路由成功时，relay 签发 32B urlsafe `client_token`，只存 `sha256(token)`，TTL 7 天，并在 `route` 帧返回：

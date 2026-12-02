@@ -33,7 +33,7 @@ from ._compat import (
     new_id,
     now,
 )
-from .agent import Agent
+from .agent import DEFAULT_MAX_ITERATIONS, Agent
 from .bus import EventBus
 from .context import (
     DEFAULT_CONTEXT_CHARS,
@@ -65,6 +65,29 @@ app killed, laptop closed) may retry for a day and still get the original
 PROMPT_KEY_MAX_LENGTH = 200
 """Reject absurd keys at the edge; anything a UUID/ULID needs fits easily."""
 
+MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
+"""Contract §24: overrides the 32 tool-round default for one environment."""
+
+
+def resolve_max_iterations(value: int | None = None) -> int:
+    """Explicit argument > ``NINI_MAX_ITERATIONS`` > :data:`DEFAULT_MAX_ITERATIONS`.
+
+    A malformed env value is logged and ignored: a typo in a shell profile must
+    not stop the daemon (or change the budget silently to something absurd).
+    """
+    if value is None:
+        raw = os.environ.get(MAX_ITERATIONS_ENV)
+        if raw is not None and str(raw).strip():
+            try:
+                value = int(str(raw).strip())
+            except ValueError:
+                log.warning("ignoring %s=%r (not an integer), using the default", MAX_ITERATIONS_ENV, raw)
+                value = None
+    if value is None:
+        return DEFAULT_MAX_ITERATIONS
+    return max(int(value), 1)
+
+
 CAPABILITIES = [
     "sessions",
     "messages",
@@ -72,6 +95,7 @@ CAPABILITIES = [
     "prompt.idempotency",
     "abort",
     "permissions",
+    "permission.scope",
     "events.replay",
     "tools",
 ]
@@ -144,7 +168,7 @@ class RuntimeBase:
         auto_allow: set[str] | frozenset[str] | None = None,
         bash_timeout: float = DEFAULT_BASH_TIMEOUT,
         max_output: int = DEFAULT_MAX_OUTPUT,
-        max_iterations: int = 8,
+        max_iterations: int | None = None,
         context_messages: int = DEFAULT_CONTEXT_MESSAGES,
         context_chars: int = DEFAULT_CONTEXT_CHARS,
         tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS,
@@ -163,6 +187,7 @@ class RuntimeBase:
         self.provider = provider if provider is not None else provider_from_env()
         self.default_model = model or getattr(self.provider, "model", None) or "echo"
         self.bus = EventBus(store, replay_limit=replay_limit, queue_size=queue_size)
+        self.max_iterations = resolve_max_iterations(max_iterations)
         self.tools = ToolRegistry(default_tools())
         self.permissions = PermissionManager(
             publish=self.bus.publish,
@@ -180,7 +205,7 @@ class RuntimeBase:
             tools=self.tools,
             model=self.default_model,
             system_prompt=system_prompt,
-            max_iterations=max_iterations,
+            max_iterations=self.max_iterations,
             bash_timeout=bash_timeout,
             max_output=max_output,
             context_messages=context_messages,
@@ -264,6 +289,8 @@ class RuntimeBase:
             # Bounded-context observability: stats of the last transcript
             # assembly plus the configured limits (`nini_core.context`).
             "context": self.agent.context_info(),
+            # Contract §24: how many tool rounds one turn gets (`NINI_MAX_ITERATIONS`).
+            "max_iterations": self.max_iterations,
         }
 
     def set_default_model(self, ref: str) -> dict[str, Any]:
@@ -370,6 +397,8 @@ class RuntimeBase:
         if row is None:
             raise SessionNotFound(session_id)
         await self.agent.abort(session_id, wait=True, timeout=5.0)
+        # Contract §23: session scopes die with the session.
+        self.permissions.clear_session(session_id)
         await self.store.delete_session(session_id)
         await self.bus.publish("session.deleted", session_id, {"session_id": session_id})
 
@@ -528,9 +557,18 @@ class RuntimeBase:
 
     # -- permissions -------------------------------------------------------
     async def resolve_permission(
-        self, request_id: str, decision: str, by: str = "cli"
+        self,
+        request_id: str,
+        decision: str,
+        by: str = "cli",
+        scope: str = "once",
+        tool: str | None = None,
     ) -> dict[str, Any]:
         """Resolve once; later calls are no-ops that report the current state.
+
+        ``scope``/``tool`` implement contract §23 batch approval: an ``allow``
+        stored with ``turn``/``session`` keeps answering later requests of the
+        same tool from the in-memory scope table. ``deny`` ignores the scope.
 
         Returns the permission row *as stored* (``status``/``decision``/``by``),
         not the requested decision — a second caller asking for `deny` after an
@@ -545,7 +583,7 @@ class RuntimeBase:
         updated = await self.store.resolve_permission(request_id, normalized, by, iso_now())
         if updated:
             # Only the winner wakes the waiter; the loser is a retry.
-            self.permissions.resolve(request_id, normalized, by)
+            self.permissions.resolve(request_id, normalized, by, scope=scope, tool=tool)
         return await self.store.get_permission(request_id) or row
 
     async def pending_permissions(self, session_id: str | None = None) -> list[dict[str, Any]]:
@@ -595,8 +633,10 @@ class SqliteRuntime(RuntimeBase):
 __all__ = [
     "CAPABILITIES",
     "DEFAULT_DB_PATH",
+    "MAX_ITERATIONS_ENV",
     "PROMPT_KEY_MAX_LENGTH",
     "PROMPT_KEY_TTL_SECONDS",
     "RuntimeBase",
     "SqliteRuntime",
+    "resolve_max_iterations",
 ]

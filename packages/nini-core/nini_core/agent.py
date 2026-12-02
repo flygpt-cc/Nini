@@ -70,6 +70,14 @@ DEFAULT_SYSTEM_PROMPT = (
 
 FILE_TOOLS = frozenset({"write", "edit"})
 
+DEFAULT_MAX_ITERATIONS = 32
+"""Contract §24: tool rounds per turn before the loop gives up.
+
+The old default (8) was low enough that ordinary multi-file work ran out and the
+turn ended mid-task with a silent stop. 32 covers a realistic refactor and is
+overridable with ``NINI_MAX_ITERATIONS``.
+"""
+
 
 def describe_call(call: ToolCall) -> str:
     """Human readable one-liner used as the permission dialog title."""
@@ -93,7 +101,7 @@ class Agent:
         tools: ToolRegistry,
         model: str | None = None,
         system_prompt: str | None = None,
-        max_iterations: int = 8,
+        max_iterations: int = DEFAULT_MAX_ITERATIONS,
         bash_timeout: float = DEFAULT_BASH_TIMEOUT,
         max_output: int = DEFAULT_MAX_OUTPUT,
         context_messages: int = DEFAULT_CONTEXT_MESSAGES,
@@ -125,6 +133,9 @@ class Agent:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._scopes: dict[str, anyio.CancelScope] = {}
         self._state: dict[str, dict[str, Any]] = {}
+        # Contract §23: the turn id scopes `turn` approvals; dropped when the
+        # turn ends (idle *or* abort).
+        self._turns: dict[str, str] = {}
 
     # -- lifecycle ---------------------------------------------------------
     def is_running(self, session_id: str) -> bool:
@@ -185,6 +196,8 @@ class Agent:
     async def _turn(self, session_id: str) -> None:
         scope = anyio.CancelScope()
         self._scopes[session_id] = scope
+        turn_id = new_id("turn")
+        self._turns[session_id] = turn_id
         try:
             with scope:
                 await self._run(session_id)
@@ -196,6 +209,10 @@ class Agent:
             log.exception("turn failed for session %s", session_id)
             await self._finish_failed(session_id, exc)
         finally:
+            # Contract §23: `turn` grants die with the turn, whether it finished
+            # normally, was aborted, or failed.
+            self.permissions.end_turn(session_id, turn_id)
+            self._turns.pop(session_id, None)
             self._scopes.pop(session_id, None)
             self._state.pop(session_id, None)
 
@@ -217,6 +234,9 @@ class Agent:
             env=self.env,
         )
 
+        last_assistant: dict[str, Any] | None = None
+        last_usage = Usage()
+        exhausted = True
         for _ in range(self.max_iterations):
             transcript = await self._transcript(session_id)
             assistant = await self._create_message(session_id, "assistant")
@@ -230,19 +250,28 @@ class Agent:
                 session_id, assistant, transcript, model
             )
             await self._flush_text(session_id, assistant, text)
+            last_assistant, last_usage = assistant, usage
             if not tool_calls:
                 await self._complete_message(session_id, assistant, text, usage)
+                exhausted = False
                 break
             await self._complete_message(session_id, assistant, text, usage, tool_calls=tool_calls)
             for call in tool_calls:
                 await self._execute_tool(session_id, assistant["id"], call, ctx)
-        else:
+
+        if exhausted and last_assistant is not None:
+            # Contract §24: an exhausted budget is reported on the message itself
+            # (`error` + `iterations`), not as a bare `error` event. Clients then
+            # say "tool rounds used up — send again to continue" instead of
+            # showing a crashed turn.
             await self.bus.publish(
-                "error",
+                "message.completed",
                 session_id,
                 {
-                    "code": "max_iterations",
-                    "message": f"stopped after {self.max_iterations} tool rounds",
+                    "message_id": last_assistant["id"],
+                    "usage": last_usage.to_dict(),
+                    "error": "max_iterations",
+                    "iterations": self.max_iterations,
                 },
             )
 
@@ -571,6 +600,7 @@ class Agent:
             title=self._approval_title(call),
             payload=call.arguments,
             message_id=message_id,
+            turn=self._turns.get(session_id),
         )
         if not outcome.allowed:
             await self._finish_tool_part(

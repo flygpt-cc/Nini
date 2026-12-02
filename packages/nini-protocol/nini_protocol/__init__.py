@@ -4,10 +4,13 @@ Contract: ``docs/nini/protocol/20261202-nini-contract-v1.md`` (v1, FROZEN).
 """
 
 from nini_protocol.models import (
+    ALL_TOOLS_SCOPE,
     CORE_MODELS,
+    DEFAULT_PERMISSION_SCOPE,
     EVENT_DATA_MODELS,
     KNOWN_EVENT_TYPES,
     PARAMETERIZED_MODELS,
+    PERMISSION_SCOPES,
     PROTOCOL_VERSION,
     Attachment,
     ClientKind,
@@ -42,6 +45,7 @@ from nini_protocol.models import (
     PermissionRequest,
     PermissionRequestedData,
     PermissionResolvedData,
+    PermissionScope,
     PromptInput,
     PromptResult,
     PtyCreateInput,
@@ -70,9 +74,13 @@ from nini_protocol.models import (
 )
 
 __all__ = [
+    "ALL_TOOLS_SCOPE",
     "CORE_MODELS",
+    "DEFAULT_PERMISSION_SCOPE",
     "EVENT_DATA_MODELS",
     "KNOWN_EVENT_TYPES",
+    "PARAMETERIZED_MODELS",
+    "PERMISSION_SCOPES",
     "PROTOCOL_VERSION",
     "Attachment",
     "ClientKind",
@@ -108,6 +116,7 @@ __all__ = [
     "PermissionRequest",
     "PermissionRequestedData",
     "PermissionResolvedData",
+    "PermissionScope",
     "PromptInput",
     "PromptResult",
     "PtyCreateInput",

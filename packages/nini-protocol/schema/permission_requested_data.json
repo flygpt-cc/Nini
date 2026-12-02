@@ -2,7 +2,7 @@
   "$defs": {
     "PermissionRequest": {
       "additionalProperties": true,
-      "description": "``PermissionRequest { id, session, message_id, tool, title, payload, ... }``.",
+      "description": "``PermissionRequest { id, session, message_id, tool, title, payload, ... }``.\n\n``scope_options`` (contract §23) is the list of scopes the requester supports,\nso a UI renders only choices the service understands. It defaults to the three\ncontract scopes and never contains anything else.",
       "properties": {
         "created_at": {
           "title": "Created At",
@@ -39,6 +39,18 @@
           "additionalProperties": true,
           "title": "Payload",
           "type": "object"
+        },
+        "scope_options": {
+          "items": {
+            "enum": [
+              "once",
+              "turn",
+              "session"
+            ],
+            "type": "string"
+          },
+          "title": "Scope Options",
+          "type": "array"
         },
         "session": {
           "title": "Session",

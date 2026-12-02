@@ -46,6 +46,7 @@ class TurnResult:
     decisions: list[dict[str, Any]] = field(default_factory=list)
     denials: int = 0
     refusals: int = 0  # the human (or Ctrl-C) said no — exit code 4 territory
+    limit_reached: bool = False  # contract §24: the tool-round budget ran out
 
 
 class PermissionDeliveryError(Exception):
@@ -166,6 +167,15 @@ async def _consume(
                 if data.get("aborted"):
                     result.status = "interrupted"
                     return
+                if data.get("error") == "max_iterations":
+                    # Contract §24: the budget ran out — say so instead of
+                    # looking like a clean stop, and let the user send again.
+                    result.limit_reached = True
+                    printer.notice(
+                        "tool rounds used up after "
+                        f"{data.get('iterations') or '?'} rounds — send another prompt to continue",
+                        style="yellow",
+                    )
                 completed = True
                 if not pending and idle:
                     result.status = "done"
@@ -237,10 +247,17 @@ async def _answer_permission(
             "decision": decision.decision,
             "source": decision.source,
             "auto": decision.auto,
+            "scope": decision.scope,
+            "scoped_tool": decision.tool,
         },
     )
     try:
-        await client.resolve_permission(request_id, decision.decision)
+        await client.resolve_permission(
+            request_id,
+            decision.decision,
+            scope=decision.scope,
+            tool=decision.tool,
+        )
     except (NiniClientError, OSError) as exc:
         raise PermissionDeliveryError(
             f"could not send the decision for permission {request_id}: {exc}"

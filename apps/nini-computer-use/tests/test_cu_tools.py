@@ -7,7 +7,7 @@ import hashlib
 import json
 
 import pytest
-from conftest import assert_private_file, png_size
+from cu_helpers import assert_private_file, png_size
 from nini_computer_use.errors import BadArguments
 
 

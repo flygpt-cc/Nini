@@ -1,12 +1,34 @@
-"""Permission policy + async approval handshake.
+"""Permission policy + async approval handshake + approval scopes (contract §23).
 
 Policy (contract v1)
 --------------------
-* ``read`` / ``grep`` / ``glob`` are auto-allowed — no event, no wait.
+* ``read`` / ``grep`` / ``glob`` are auto-allowed — no event, no wait. This is the
+  configuration layer and it wins over everything else: a tool the config already
+  allows never even consults the scope table.
 * ``write`` / ``edit`` / ``bash`` (configurable) require an explicit decision.
 * A request that is not resolved within ``timeout`` (default 120s) is **denied**.
 * ``resolve()`` is idempotent and concurrency-safe: it only wakes the exact
   waiter for ``request_id`` and never raises for unknown/expired ids.
+
+Scopes (contract §23 — batch approval, so one task stops asking ten times)
+-------------------------------------------------------------------------
+An ``allow`` may be granted for ``once`` (default), ``turn`` or ``session``:
+
+======================  ===========================================================
+``session:<ses>:<tool>``  every later request of ``<tool>`` in that session
+``session:<ses>:*``       every later request of *any* tool in that session
+``turn:<ses>:<turn>:<tool>``  … until the turn ends (idle/abort)
+``turn:<ses>:<turn>:*``       … every tool for the rest of the turn
+======================  ===========================================================
+
+The tables live **in memory only** (restart ⇒ cleared, contract §23); turn entries
+are dropped by :meth:`PermissionManager.end_turn` when the agent finishes or aborts
+a turn, session entries by :meth:`clear_session` when the session is deleted.
+
+A hit is served *before* ``permission.requested`` is published: the caller gets an
+allow outcome immediately and the bus receives
+``permission.resolved{decision:"allow", by:"policy", scope, tool}`` so the other
+clients can render "already allowed for this turn" instead of a dialog.
 """
 
 from __future__ import annotations
@@ -25,8 +47,14 @@ log = logging.getLogger("nini_core.permission")
 DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob"})
 DEFAULT_TIMEOUT = 120.0
 
+SCOPES = frozenset({"once", "turn", "session"})
+"""Contract §23: the three legal approval scopes."""
+DEFAULT_SCOPE = "once"
+ALL_TOOLS = "*"
+"""``tool="*"``: the entry covers every tool (wildcard)."""
+
 CLIENT_DECIDERS = frozenset({"cli", "web", "mobile"})
-"""Who may approve over REST/WS; ``system`` is produced internally only (§21)."""
+"""Who may approve over REST/WS; ``system``/``policy`` are produced internally (§21/§23)."""
 
 _ALLOW = {"allow", "allowed", "approve", "approved", "yes", "true", "ok"}
 _DENY = {"deny", "denied", "no", "false", "reject", "rejected", "cancel", "cancelled"}
@@ -45,6 +73,22 @@ def normalize_decision(decision: str) -> str:
     raise ValueError(f"invalid permission decision: {decision!r} (expected 'allow' or 'deny')")
 
 
+def normalize_scope(scope: str | None) -> str:
+    """Validate a scope; ``None`` means the contract default ``once``.
+
+    Raises :class:`ValueError` for anything that is not the three contract values
+    (the REST layer turns that into a 422 before it ever reaches this function).
+    """
+    if scope is None:
+        return DEFAULT_SCOPE
+    value = str(scope).strip().lower()
+    if value not in SCOPES:
+        raise ValueError(
+            f"invalid permission scope: {scope!r} (expected one of {sorted(SCOPES)})"
+        )
+    return value
+
+
 @dataclass(slots=True)
 class PermissionOutcome:
     request_id: str | None
@@ -53,10 +97,22 @@ class PermissionOutcome:
     auto: bool = False
     timed_out: bool = False
     reason: str | None = None
+    scope: str | None = None
+    tool: str | None = None
 
     @property
     def allowed(self) -> bool:
         return self.decision == "allow"
+
+
+@dataclass(slots=True)
+class _Pending:
+    """Everything needed to apply a grant when the decision arrives."""
+
+    future: asyncio.Future[tuple[str, str, str]]
+    session: str
+    tool: str
+    turn: str | None
 
 
 class PermissionManager:
@@ -74,8 +130,11 @@ class PermissionManager:
         self.persist_resolved = persist_resolved
         self.timeout = float(timeout)
         self.auto_allow = frozenset(auto_allow if auto_allow is not None else DEFAULT_AUTO_ALLOW)
-        self._pending: dict[str, asyncio.Future[tuple[str, str]]] = {}
+        self._pending: dict[str, _Pending] = {}
         self._lock = asyncio.Lock()
+        # Contract §23 scope tables (memory only).
+        self._session_scopes: dict[str, set[str]] = {}
+        self._turn_scopes: dict[tuple[str, str], set[str]] = {}
 
     # -- policy ------------------------------------------------------------
     def needs_approval(self, tool: str) -> bool:
@@ -98,6 +157,69 @@ class PermissionManager:
     def pending_ids(self) -> list[str]:
         return sorted(self._pending)
 
+    def pending_tool(self, request_id: str) -> str | None:
+        """Tool of a still-pending request (``None`` once it is resolved)."""
+        pending = self._pending.get(request_id)
+        return pending.tool if pending is not None else None
+
+    # -- scope tables ------------------------------------------------------
+    def match_scope(self, session: str, tool: str, turn: str | None = None) -> str | None:
+        """``"turn"``/``"session"`` when a standing grant covers *tool*, else ``None``.
+
+        The turn table is checked first: it is the narrower grant, and the returned
+        scope is what the ``permission.resolved`` event echoes back to the clients.
+        """
+        if turn is not None:
+            granted = self._turn_scopes.get((session, turn), frozenset())
+            if tool in granted or ALL_TOOLS in granted:
+                return "turn"
+        granted = self._session_scopes.get(session, frozenset())
+        if tool in granted or ALL_TOOLS in granted:
+            return "session"
+        return None
+
+    def grant(self, *, session: str, tool: str, scope: str, turn: str | None = None) -> bool:
+        """Record a standing grant. Returns whether it was stored.
+
+        ``turn`` grants need a turn id (a turn that already ended cannot be
+        extended), so they are dropped with a warning instead of silently
+        degrading into a session-wide approval.
+        """
+        scope = normalize_scope(scope)
+        if scope == DEFAULT_SCOPE:
+            return False
+        name = tool or ALL_TOOLS
+        if scope == "session":
+            self._session_scopes.setdefault(session, set()).add(name)
+            return True
+        if turn is None:
+            log.warning(
+                "ignoring turn-scoped permission for %s in %s: no active turn", name, session
+            )
+            return False
+        self._turn_scopes.setdefault((session, turn), set()).add(name)
+        return True
+
+    def session_scopes(self, session: str) -> set[str]:
+        """Tools (or ``"*"``) standing allowed for the rest of *session*."""
+        return set(self._session_scopes.get(session, ()))
+
+    def turn_scopes(self, session: str, turn: str) -> set[str]:
+        """Tools (or ``"*"``) standing allowed for the rest of one turn."""
+        return set(self._turn_scopes.get((session, turn), ()))
+
+    def end_turn(self, session: str, turn: str | None) -> None:
+        """Drop the turn's grants (idle/abort — contract §23)."""
+        if turn is None:
+            return
+        self._turn_scopes.pop((session, turn), None)
+
+    def clear_session(self, session: str) -> None:
+        """Drop every grant of a deleted session (session + its turns)."""
+        self._session_scopes.pop(session, None)
+        for key in [key for key in self._turn_scopes if key[0] == session]:
+            self._turn_scopes.pop(key, None)
+
     # -- request / resolve -------------------------------------------------
     async def request(
         self,
@@ -108,9 +230,37 @@ class PermissionManager:
         payload: dict[str, Any] | None = None,
         message_id: str | None = None,
         timeout: float | None = None,
+        turn: str | None = None,
     ) -> PermissionOutcome:
         if not self.needs_approval(tool):
             return PermissionOutcome(request_id=None, decision="allow", by="policy", auto=True)
+
+        # Contract §23: a standing grant is served before anyone is asked. The
+        # decision is announced on the bus so the UIs can explain *why* no dialog
+        # appeared, and it is attributed to `policy`, never to a human.
+        standing = self.match_scope(session, tool, turn)
+        if standing is not None:
+            request_id = new_id("perm")
+            if self.publish is not None:
+                await self.publish(
+                    "permission.resolved",
+                    session,
+                    {
+                        "request_id": request_id,
+                        "decision": "allow",
+                        "by": "policy",
+                        "scope": standing,
+                        "tool": tool,
+                    },
+                )
+            return PermissionOutcome(
+                request_id=request_id,
+                decision="allow",
+                by="policy",
+                auto=True,
+                scope=standing,
+                tool=tool,
+            )
 
         request_id = new_id("perm")
         effective_timeout = float(timeout if timeout is not None else self.timeout)
@@ -126,9 +276,11 @@ class PermissionManager:
             "created_at": created.isoformat(),
             "expires_at": (created + timedelta(seconds=effective_timeout)).isoformat(),
         }
-        future: asyncio.Future[tuple[str, str]] = asyncio.get_running_loop().create_future()
+        future: asyncio.Future[tuple[str, str, str]] = asyncio.get_running_loop().create_future()
         async with self._lock:
-            self._pending[request_id] = future
+            self._pending[request_id] = _Pending(
+                future=future, session=session, tool=tool, turn=turn
+            )
         try:
             if self.persist_created is not None:
                 await self.persist_created(row)
@@ -140,13 +292,13 @@ class PermissionManager:
                 )
             timed_out = False
             try:
-                decision, by = await asyncio.wait_for(future, timeout=effective_timeout)
+                decision, by, scope = await asyncio.wait_for(future, timeout=effective_timeout)
             except TimeoutError:
                 timed_out = True
                 # Contract §21: nobody approved this. Reporting it as "cli"
                 # (the local service) lied about who decided, so the timeout is
                 # attributed to the system with an explicit reason.
-                decision, by = "deny", "system"
+                decision, by, scope = "deny", "system", DEFAULT_SCOPE
             resolved_payload: dict[str, Any] = {
                 "request_id": request_id,
                 "decision": decision,
@@ -154,6 +306,11 @@ class PermissionManager:
             }
             if timed_out:
                 resolved_payload["reason"] = "timeout"
+            elif decision == "allow":
+                # §23: echo the granted scope + tool so every client can render
+                # "allowed for this turn/session" next to the tool call.
+                resolved_payload["scope"] = scope
+                resolved_payload["tool"] = tool
             if self.publish is not None:
                 await self.publish("permission.resolved", session, resolved_payload)
             if self.persist_resolved is not None:
@@ -164,17 +321,33 @@ class PermissionManager:
                 by=by,
                 timed_out=timed_out,
                 reason="timeout" if timed_out else None,
+                scope=None if timed_out else scope,
+                tool=tool,
             )
         finally:
             async with self._lock:
                 self._pending.pop(request_id, None)
 
-    def resolve(self, request_id: str, decision: str, by: str = "cli") -> bool:
-        """Wake the waiter for ``request_id``. Idempotent, never raises.
+    def resolve(
+        self,
+        request_id: str,
+        decision: str,
+        by: str = "cli",
+        scope: str = DEFAULT_SCOPE,
+        tool: str | None = None,
+    ) -> bool:
+        """Wake the waiter for ``request_id`` and remember the grant. Idempotent.
 
-        ``by`` must be a connected client (``cli|web|mobile``): ``system`` is
-        reserved for decisions the service makes by itself (contract §21), so a
-        client cannot claim to be the system.
+        ``by`` must be a connected client (``cli|web|mobile``): ``system`` and
+        ``policy`` are reserved for decisions the service makes by itself
+        (contract §21/§23), so a client cannot claim to be the system.
+
+        * ``deny`` ignores ``scope`` — a refusal never becomes a standing rule.
+        * ``scope="turn"`` needs a live turn; without one the grant is dropped
+          (the request is still answered) rather than escalated to the session.
+        * ``tool="*"`` widens the grant to every tool; any other value that is not
+          the request's own tool is ignored, so an approval for ``write`` cannot
+          quietly whitelist ``bash``.
         """
         try:
             normalized = normalize_decision(decision)
@@ -184,25 +357,52 @@ class PermissionManager:
         if by not in CLIENT_DECIDERS:
             log.warning("ignoring permission resolution with invalid by=%r (%s)", by, request_id)
             return False
-        future = self._pending.get(request_id)
-        if future is None or future.done():
+        try:
+            normalized_scope = normalize_scope(scope)
+        except ValueError:
+            log.warning("ignoring invalid scope %r for %s (using once)", scope, request_id)
+            normalized_scope = DEFAULT_SCOPE
+        pending = self._pending.get(request_id)
+        if pending is None or pending.future.done():
             return False
-        future.set_result((normalized, by))
+        if normalized == "allow" and normalized_scope != DEFAULT_SCOPE:
+            granted_tool = pending.tool
+            if tool is not None and tool != pending.tool:
+                if tool == ALL_TOOLS:
+                    granted_tool = ALL_TOOLS
+                else:
+                    log.warning(
+                        "ignoring tool=%r on %s: the request is for %r",
+                        tool,
+                        request_id,
+                        pending.tool,
+                    )
+            stored = self.grant(
+                session=pending.session,
+                tool=granted_tool,
+                scope=normalized_scope,
+                turn=pending.turn,
+            )
+            if not stored:
+                # Nothing was stored (turn already gone) — the event must say
+                # `once`, so the UI never claims a rule that does not exist.
+                normalized_scope = DEFAULT_SCOPE
+        pending.future.set_result((normalized, by, normalized_scope))
         return True
 
     def cancel(self, request_id: str) -> bool:
-        future = self._pending.get(request_id)
-        if future is None or future.done():
+        pending = self._pending.get(request_id)
+        if pending is None or pending.future.done():
             return False
-        future.cancel()
+        pending.future.cancel()
         return True
 
     async def cancel_all(self) -> None:
         async with self._lock:
-            futures = list(self._pending.values())
-        for future in futures:
-            if not future.done():
-                future.cancel()
+            pendings = list(self._pending.values())
+        for pending in pendings:
+            if not pending.future.done():
+                pending.future.cancel()
 
     @property
     def pending_count(self) -> int:
@@ -210,10 +410,14 @@ class PermissionManager:
 
 
 __all__ = [
+    "ALL_TOOLS",
     "CLIENT_DECIDERS",
     "DEFAULT_AUTO_ALLOW",
+    "DEFAULT_SCOPE",
     "DEFAULT_TIMEOUT",
+    "SCOPES",
     "PermissionManager",
     "PermissionOutcome",
     "normalize_decision",
+    "normalize_scope",
 ]

@@ -20,7 +20,32 @@
     }
   },
   "additionalProperties": true,
+  "description": "``message.completed`` — ``usage`` plus the §24 error surface.\n\n``error=\"max_iterations\"`` with ``iterations=N`` means the tool-round budget\nran out; the client should offer to continue instead of pretending the turn\nfinished cleanly.",
   "properties": {
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "iterations": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Iterations"
+    },
     "message_id": {
       "title": "Message Id",
       "type": "string"

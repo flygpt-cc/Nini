@@ -6,17 +6,30 @@ the assistant message that triggered it already completed (the agent completes
 the message, then executes the tool), so the turn must not end until the
 session is idle *and* nothing is waiting for a decision.
 
-The service only accepts ``allow`` / ``deny`` (``ResolvePermissionInput``), so
-"always allow this tool" lives in the CLI: :class:`PermissionBroker` remembers
-tool names for the rest of the command's life (a single ``run`` or one open
-``attach`` REPL).
+Batch approval (contract §23)
+-----------------------------
+One task used to ask a dozen times in a row. The prompt therefore offers a
+scope per answer, and the scope is sent to the service so the *service* keeps the
+grant (other clients see the same rules):
+
+=============================  ==========================================
+``y``                          allow this one call (``scope="once"``)
+``a``                          allow this tool for the rest of the session
+``t``                          allow this tool for the rest of this turn
+``A``                          allow **every** tool for the rest of this turn
+``N`` / ``n`` / anything else   deny
+=============================  ==========================================
+
+The letters are case-sensitive (``a`` ≠ ``A``). A local ``always`` set stays as a
+fallback for services that predate §23: if an old daemon ignores ``scope``, the
+CLI still does not ask again for that tool in this command.
 
 Decisions and where they come from:
 
 ===========  ===========================================================
 ``yes``      ``--yes``: allow everything without asking
 ``always``   earlier ``a`` answer for the same tool in this session
-``you``      the human answered ``y`` / anything else means deny
+``you``      the human answered ``y`` / ``t`` / ``A`` / anything else deny
 ``auto``     non-interactive (``--json``, ``--no-input``, no TTY): deny
 ``timeout``  nobody answered within the (default 30s) window: deny
 ``interrupt`` Ctrl-C while the prompt was up: deny, keep the client alive
@@ -35,7 +48,8 @@ from nini_cli import ui
 
 DEFAULT_PROMPT_TIMEOUT = 30.0
 PARAM_PREVIEW_CHARS = 500
-CHOICES = "[y/N/a]"
+CHOICES = "[y]允许 [a]本会话该工具 [t]本轮该工具 [A]本轮全部 [N]拒绝"
+ALL_TOOLS = "*"
 
 Reader = Callable[[str, float], Awaitable[str | None]]
 """``(prompt, timeout) -> typed line``; ``None`` means nothing arrived in time."""
@@ -47,6 +61,8 @@ class Decision:
 
     decision: str  # allow | deny
     source: str  # yes | always | you | auto | timeout | interrupt
+    scope: str = "once"  # once | turn | session (contract §23)
+    tool: str | None = None  # the granted tool; "*" = every tool this turn
 
     @property
     def allowed(self) -> bool:
@@ -122,7 +138,7 @@ class PermissionBroker:
         if self.allow_all:
             return Decision("allow", "yes")
         if tool in self.always:
-            return Decision("allow", "always")
+            return Decision("allow", "always", scope="session", tool=tool)
         if not self.interactive:
             return Decision("deny", "auto")
         return await self._ask(request, tool)
@@ -155,13 +171,20 @@ class PermissionBroker:
             self.notice(f"no answer in {self.timeout:g}s — denying {tool}")
             return Decision("deny", "timeout")
 
-        choice = (answer or "").strip().lower()
+        # Case-sensitive on purpose: `a` (this tool, this session) and `A` (every
+        # tool, this turn) are different grants, and the prompt says so.
+        choice = (answer or "").strip()
         if choice in {"a", "always", "all"}:
             self.always.add(tool)
-            return Decision("allow", "always")
+            return Decision("allow", "always", scope="session", tool=tool)
+        if choice == "t":
+            return Decision("allow", "you", scope="turn", tool=tool)
+        if choice == "A":
+            # `A`: allow every tool for the rest of this turn (contract §23).
+            return Decision("allow", "you", scope="turn", tool=ALL_TOOLS)
         if choice in {"y", "yes"}:
             return Decision("allow", "you")
-        if choice not in {"", "n", "no"}:
+        if choice not in {"", "n", "N", "no", "No", "deny"}:
             self.notice(f"unrecognised answer {choice!r} — treating it as no")
         return Decision("deny", "you")
 
@@ -190,6 +213,8 @@ def _uncancel() -> None:
 
 
 __all__ = [
+    "ALL_TOOLS",
+    "CHOICES",
     "DEFAULT_PROMPT_TIMEOUT",
     "Decision",
     "PARAM_PREVIEW_CHARS",

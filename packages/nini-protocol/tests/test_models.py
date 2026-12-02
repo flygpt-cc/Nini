@@ -319,7 +319,8 @@ def test_permission_resolved_reason_is_optional_and_typed() -> None:
 def test_client_kind_does_not_gain_system() -> None:
     """`system` is only valid as a *decider*; it is not a connectable client kind."""
     assert set(get_args(ClientKind)) == {"cli", "web", "mobile"}
-    assert set(get_args(DecidedBy)) == {"cli", "web", "mobile", "system"}
+    # §23 adds `policy`: an approval served from the scope table is not a client action.
+    assert set(get_args(DecidedBy)) == {"cli", "web", "mobile", "system", "policy"}
 
 
 def test_attachment_is_optional_rich() -> None:

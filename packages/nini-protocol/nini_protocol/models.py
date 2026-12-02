@@ -159,14 +159,22 @@ class FileNodeType(StrEnum):
 
 
 PermissionDecision = Literal["allow", "deny"]
+PermissionScope = Literal["once", "turn", "session"]
+"""How long an approval lasts (contract §23)."""
+PERMISSION_SCOPES: tuple[PermissionScope, ...] = ("once", "turn", "session")
+"""The three legal scopes, in the order a UI should render them."""
+DEFAULT_PERMISSION_SCOPE: PermissionScope = "once"
+ALL_TOOLS_SCOPE = "*"
+"""``tool="*"`` in a resolution: the scope covers *every* tool (§23)."""
 ClientKind = Literal["cli", "web", "mobile"]
 """Who is *connected* (client hello / attribution of a user action)."""
-DecidedBy = Literal["cli", "web", "mobile", "system"]
-"""``permission.resolved.by`` (contract §21): the connected clients plus ``system``.
+DecidedBy = Literal["cli", "web", "mobile", "system", "policy"]
+"""``permission.resolved.by`` (contract §21 + §23): the connected clients plus two
+server-side deciders.
 
-Timeouts are not an approval by a human or by the local CLI, so they carry
-``by="system"`` rather than being attributed to whichever client happens to be
-listening.
+* ``system`` — timeouts / lost clients (§21);
+* ``policy`` — an approval served from the scope table (§23), i.e. a decision the
+  user already made once in this turn/session; never attributed to a client.
 """
 PermissionReason = Literal["timeout", "client_lost", "policy"]
 """Optional ``permission.resolved.reason`` (contract §21)."""
@@ -281,7 +289,12 @@ class Items[T](NiniModel):
 
 
 class PermissionRequest(NiniModel):
-    """``PermissionRequest { id, session, message_id, tool, title, payload, ... }``."""
+    """``PermissionRequest { id, session, message_id, tool, title, payload, ... }``.
+
+    ``scope_options`` (contract §23) is the list of scopes the requester supports,
+    so a UI renders only choices the service understands. It defaults to the three
+    contract scopes and never contains anything else.
+    """
 
     id: str
     session: str
@@ -291,6 +304,21 @@ class PermissionRequest(NiniModel):
     payload: dict[str, Any] = Field(default_factory=dict)
     created_at: Timestamp = Field(default_factory=utcnow)
     expires_at: Timestamp | None = None
+    scope_options: list[PermissionScope] = Field(
+        default_factory=lambda: list(PERMISSION_SCOPES)
+    )
+
+    @field_validator("scope_options")
+    @classmethod
+    def _check_scope_options(cls, value: list[PermissionScope]) -> list[PermissionScope]:
+        """Reject unknown/duplicate scopes; keep the caller's order (UI order)."""
+        seen: list[PermissionScope] = []
+        for item in value:
+            if item not in PERMISSION_SCOPES:
+                raise ValueError(f"unknown permission scope: {item!r}")
+            if item not in seen:
+                seen.append(item)
+        return seen
 
 
 # ---------------------------------------------------------------------------
@@ -338,9 +366,15 @@ class PromptResult(NiniModel):
 
 
 class ResolvePermissionInput(NiniModel):
-    """``POST /api/permissions/{id}`` body (idempotent)."""
+    """``POST /api/permissions/{id}`` body (idempotent; contract §23).
+
+    ``scope`` defaults to ``once``; ``tool="*"`` with ``scope="turn"`` means
+    "every tool for the rest of this turn".
+    """
 
     decision: PermissionDecision
+    scope: PermissionScope = DEFAULT_PERMISSION_SCOPE
+    tool: str | None = None
 
 
 class FileNode(NiniModel):
@@ -446,8 +480,17 @@ class MessageUpdatedData(NiniModel):
 
 
 class MessageCompletedData(NiniModel):
+    """``message.completed`` — ``usage`` plus the §24 error surface.
+
+    ``error="max_iterations"`` with ``iterations=N`` means the tool-round budget
+    ran out; the client should offer to continue instead of pretending the turn
+    finished cleanly.
+    """
+
     message_id: str
     usage: Usage = Field(default_factory=Usage)
+    error: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    iterations: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PartUpdatedData(NiniModel):
@@ -481,9 +524,11 @@ class PermissionRequestedData(NiniModel):
 
 
 class PermissionResolvedData(NiniModel):
-    """``permission.resolved`` — contract §21.
+    """``permission.resolved`` — contract §21 + §23.
 
     A timeout is ``{"decision": "deny", "by": "system", "reason": "timeout"}``.
+    A policy approval is ``{"decision": "allow", "by": "policy", "scope": "turn"}``
+    (no ``reason``, no client attribution).
     """
 
     request_id: str
@@ -492,6 +537,15 @@ class PermissionResolvedData(NiniModel):
     # Omitted (not `null`) when the decision came from a client — a plain
     # `{decision, by}` stays byte-identical to the v1.0 wire format.
     reason: PermissionReason | None = Field(default=None, exclude_if=lambda value: value is None)
+    # §23: echo of the granted scope / tool so every client can render
+    # "allowed for this session". Absent means `once` (the pre-§23 wire shape).
+    scope: PermissionScope | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @property
+    def effective_scope(self) -> PermissionScope:
+        """The granted scope; an absent field is ``once`` (§23)."""
+        return self.scope or DEFAULT_PERMISSION_SCOPE
 
 
 class PtyDataData(NiniModel):
