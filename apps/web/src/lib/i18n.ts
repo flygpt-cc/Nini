@@ -753,12 +753,12 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Terminal',
   },
   'connect.title': {
-    zh: 'Nini 控制台',
-    en: 'Nini console',
+    zh: '先连上一台机器',
+    en: 'Connect a machine first',
   },
   'connect.subtitle': {
-    zh: '远程连接你的 coding agent 服务',
-    en: 'Connect to your coding agent service remotely',
+    zh: 'Nini 不托管你的会话；它连接你机器上的 nini-service。',
+    en: 'Nini does not host your sessions; it connects to nini-service on your machine.',
   },
   'connect.mode': {
     zh: '连接方式',
