@@ -22,8 +22,8 @@ export interface SessionsScreenProps {
 
 function statusColor(status: Session['status']): string {
   if (status === 'running') return colors.warn;
-  if (status === 'error') return colors.danger;
-  return colors.textFaint;
+  if (status === 'error') return colors.error;
+  return colors.faint;
 }
 
 export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenProps) {
@@ -109,7 +109,7 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
             ]}
           >
             {creating ? (
-              <ActivityIndicator color="#fff" size="small" />
+              <ActivityIndicator color={colors.onPrimary} size="small" />
             ) : (
               <Text style={styles.newButtonText}>+ 新建</Text>
             )}
@@ -142,7 +142,7 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
-            tintColor={colors.textMuted}
+            tintColor={colors.muted}
             enabled={writable}
           />
         }
@@ -195,7 +195,7 @@ const styles = StyleSheet.create({
     paddingVertical: 7,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.line,
   },
   toolButtonPressed: {
     opacity: 0.65,
@@ -203,7 +203,7 @@ const styles = StyleSheet.create({
   toolButtonText: {
     fontSize: 12,
     fontWeight: '600',
-    color: colors.textMuted,
+    color: colors.muted,
   },
   newButton: {
     minWidth: 72,
@@ -211,12 +211,12 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: 7,
     borderRadius: radius.md,
-    backgroundColor: colors.accent,
+    backgroundColor: colors.primary,
   },
   newButtonText: {
     fontSize: 12,
     fontWeight: '700',
-    color: '#fff',
+    color: colors.onPrimary,
   },
   disabled: {
     opacity: 0.4,
@@ -226,7 +226,7 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
     fontSize: 11,
     lineHeight: 16,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   listContainer: {
     paddingHorizontal: spacing.lg,
@@ -248,20 +248,20 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     fontSize: 12,
-    color: colors.textMuted,
+    color: colors.muted,
     textAlign: 'center',
   },
   row: {
     padding: spacing.md,
     marginBottom: spacing.sm,
     borderRadius: radius.lg,
-    backgroundColor: colors.card,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.line,
     gap: spacing.xs,
   },
   rowPressed: {
-    backgroundColor: colors.cardPressed,
+    backgroundColor: colors.selected,
   },
   rowHeader: {
     flexDirection: 'row',
@@ -296,11 +296,11 @@ const styles = StyleSheet.create({
   rowMeta: {
     flex: 1,
     fontSize: 11,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   rowTime: {
     fontSize: 10,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   disconnect: {
     alignSelf: 'center',
@@ -310,6 +310,6 @@ const styles = StyleSheet.create({
   },
   disconnectText: {
     fontSize: 12,
-    color: colors.textFaint,
+    color: colors.faint,
   },
 });

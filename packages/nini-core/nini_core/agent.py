@@ -183,6 +183,11 @@ class Agent:
             raise SessionNotFound(session_id)
         await self._set_status(session_id, "running")
         model = session.get("model") or self.model
+        # Sessions may store "provider/model"; OpenAI-compatible
+        # endpoints expect the bare model id.
+        provider_id = getattr(self.provider, "provider_id", None)
+        if model and "/" in model and provider_id and model.split("/", 1)[0] == provider_id:
+            model = model.split("/", 1)[1]
         ctx = ToolContext(
             workspace=self.workspace,
             bash_timeout=self.bash_timeout,

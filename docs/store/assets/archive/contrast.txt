@@ -1,0 +1,17 @@
+PASS   15.91:1  (>=7)  正文 text / bg
+PASS   15.00:1  (>=7)  正文 text / surface
+PASS   14.41:1  (>=7)  正文 text / elevated
+PASS   13.71:1  (>=7)  正文 text / selected
+PASS    6.08:1  (>=4.5)  次级 muted / bg
+PASS    5.73:1  (>=4.5)  次级 muted / surface
+PASS    5.24:1  (>=4.5)  次级 muted / selected
+PASS   15.91:1  (>=7)  主按钮 onPrimary / primary(bg)
+PASS    5.74:1  (>=4.5)  链接 indigoText / bg
+PASS    5.42:1  (>=4.5)  链接 indigoText / surface
+PASS    4.26:1  (>=3)  焦点边框 indigo / bg (非文本, 3:1)
+PASS    4.66:1  (>=4.5)  错误 error / surface
+PASS    8.18:1  (>=4.5)  警告 warn / surface
+PASS   11.20:1  (>=3)  状态点 mint / surface (非文本)
+PASS    2.87:1  (>=0)  三级 faint / surface (参考)
+
+ALL CHECKS PASSED

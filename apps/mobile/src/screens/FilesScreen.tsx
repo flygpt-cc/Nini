@@ -135,7 +135,7 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
         <Text style={styles.path} numberOfLines={1}>
           {path}
         </Text>
-        {loading ? <ActivityIndicator size="small" color={colors.textMuted} /> : null}
+        {loading ? <ActivityIndicator size="small" color={colors.muted} /> : null}
       </View>
 
       {state.protocolTooNew ? (
@@ -214,11 +214,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.line,
   },
   back: {
     fontSize: 14,
-    color: colors.accent,
+    color: colors.indigoText,
   },
   title: {
     fontSize: 15,
@@ -237,11 +237,11 @@ const styles = StyleSheet.create({
     paddingVertical: 5,
     borderRadius: radius.sm,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.line,
   },
   upText: {
     fontSize: 11,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   disabled: {
     opacity: 0.35,
@@ -250,7 +250,7 @@ const styles = StyleSheet.create({
     flex: 1,
     fontFamily: mono,
     fontSize: 12,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   pressed: {
     opacity: 0.65,
@@ -267,13 +267,13 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
     fontSize: 10,
     lineHeight: 15,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   error: {
     marginHorizontal: spacing.lg,
     marginBottom: spacing.xs,
     fontSize: 12,
-    color: colors.danger,
+    color: colors.error,
   },
   list: {
     paddingHorizontal: spacing.lg,
@@ -285,15 +285,15 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     paddingVertical: 11,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.line,
   },
   rowPressed: {
-    backgroundColor: colors.cardPressed,
+    backgroundColor: colors.selected,
   },
   icon: {
     width: 14,
     fontSize: 12,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   name: {
     flex: 1,
@@ -302,13 +302,13 @@ const styles = StyleSheet.create({
   },
   size: {
     fontSize: 10,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   empty: {
     marginTop: spacing.xl,
     textAlign: 'center',
     fontSize: 12,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   modalBackdrop: {
     flex: 1,
@@ -319,9 +319,9 @@ const styles = StyleSheet.create({
     maxHeight: '85%',
     borderTopLeftRadius: radius.lg,
     borderTopRightRadius: radius.lg,
-    backgroundColor: colors.card,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.line,
   },
   modalHeader: {
     flexDirection: 'row',
@@ -329,7 +329,7 @@ const styles = StyleSheet.create({
     gap: spacing.md,
     padding: spacing.md,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.line,
   },
   modalTitle: {
     flex: 1,
@@ -339,7 +339,7 @@ const styles = StyleSheet.create({
   },
   close: {
     fontSize: 13,
-    color: colors.accent,
+    color: colors.indigoText,
   },
   modalBody: {
     maxHeight: 480,
@@ -351,6 +351,6 @@ const styles = StyleSheet.create({
     fontFamily: mono,
     fontSize: 11,
     lineHeight: 17,
-    color: colors.textMuted,
+    color: colors.muted,
   },
 });

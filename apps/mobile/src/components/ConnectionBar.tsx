@@ -4,12 +4,12 @@ import type { ConnectionPhase } from '../api/types';
 import { colors, radius, spacing } from '../theme';
 
 const META: Record<ConnectionPhase, { label: string; color: string }> = {
-  idle: { label: '未连接', color: colors.textFaint },
+  idle: { label: '未连接', color: colors.faint },
   connecting: { label: '连接中', color: colors.warn },
-  online: { label: '在线', color: colors.online },
+  online: { label: '在线', color: colors.mint },
   reconnecting: { label: '重连中', color: colors.warn },
-  offline: { label: '离线', color: colors.textFaint },
-  error: { label: '连接失败', color: colors.danger },
+  offline: { label: '离线', color: colors.faint },
+  error: { label: '连接失败', color: colors.error },
 };
 
 export interface ConnectionBarProps {
@@ -49,7 +49,7 @@ export function ConnectionBar({
       <View style={[styles.dot, { backgroundColor: meta.color }]} />
       <View style={styles.texts}>
         <View style={styles.line}>
-          <Text style={[styles.label, { color: meta.color }]}>{meta.label}</Text>
+          <Text style={styles.label}>{meta.label}</Text>
           {transportLabel ? <Text style={styles.transport}>{transportLabel}</Text> : null}
           {subtitle ? (
             <Text style={styles.subtitle} numberOfLines={1}>
@@ -74,12 +74,12 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm,
-    backgroundColor: colors.bgElevated,
+    backgroundColor: colors.surface,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.line,
   },
   pressed: {
-    backgroundColor: colors.cardPressed,
+    backgroundColor: colors.selected,
   },
   dot: {
     width: 7,
@@ -98,6 +98,7 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 12,
     fontWeight: '700',
+    color: colors.text,
   },
   transport: {
     paddingHorizontal: 5,
@@ -106,16 +107,16 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     fontSize: 9,
     fontWeight: '700',
-    color: colors.textMuted,
-    backgroundColor: colors.codeBg,
+    color: colors.muted,
+    backgroundColor: colors.inlineCodeBg,
   },
   subtitle: {
     flexShrink: 1,
     fontSize: 11,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   detail: {
     fontSize: 11,
-    color: colors.textFaint,
+    color: colors.faint,
   },
 });

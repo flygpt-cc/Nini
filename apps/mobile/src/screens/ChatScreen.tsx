@@ -46,6 +46,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
+  const [inputFocused, setInputFocused] = useState(false);
   const insets = useSafeAreaInsets();
 
   // v1.1 §11: cold start loads the snapshot (messages already carry parts),
@@ -110,7 +111,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
             style={({ pressed }) => [styles.stop, pressed ? styles.pressed : null]}
           >
             {aborting ? (
-              <ActivityIndicator size="small" color={colors.danger} />
+              <ActivityIndicator size="small" color={colors.error} />
             ) : (
               <Text style={styles.stopText}>停止</Text>
             )}
@@ -167,10 +168,12 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
           value={text}
           onChangeText={setText}
           placeholder={ready ? '给 agent 发消息…' : '连接就绪后可发送'}
-          placeholderTextColor={colors.textFaint}
+          placeholderTextColor={colors.faint}
           editable={ready}
           multiline
-          style={styles.input}
+          onFocus={() => setInputFocused(true)}
+          onBlur={() => setInputFocused(false)}
+          style={[styles.input, inputFocused ? styles.inputFocused : null]}
         />
         <Pressable
           onPress={send}
@@ -182,7 +185,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
           ]}
         >
           {sending ? (
-            <ActivityIndicator size="small" color="#fff" />
+            <ActivityIndicator size="small" color={colors.onPrimary} />
           ) : (
             <Text style={styles.sendText}>发送</Text>
           )}
@@ -203,7 +206,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.lg,
     paddingVertical: spacing.sm,
     borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.border,
+    borderBottomColor: colors.line,
   },
   headerTexts: {
     flex: 1,
@@ -211,7 +214,7 @@ const styles = StyleSheet.create({
   },
   back: {
     fontSize: 14,
-    color: colors.accent,
+    color: colors.indigoText,
   },
   title: {
     fontSize: 15,
@@ -220,19 +223,19 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontSize: 11,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   stop: {
     paddingHorizontal: spacing.md,
     paddingVertical: 6,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.danger,
+    borderColor: colors.error,
   },
   stopText: {
     fontSize: 12,
     fontWeight: '700',
-    color: colors.danger,
+    color: colors.error,
   },
   pressed: {
     opacity: 0.65,
@@ -250,7 +253,7 @@ const styles = StyleSheet.create({
   },
   emptyText: {
     fontSize: 12,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   protocolNotice: {
     marginHorizontal: spacing.md,
@@ -267,7 +270,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     borderRadius: radius.md,
-    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.warn,
   },
@@ -279,14 +282,14 @@ const styles = StyleSheet.create({
   },
   systemNoticeClose: {
     fontSize: 13,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   relayHint: {
     marginHorizontal: spacing.md,
     marginBottom: spacing.xs,
     fontSize: 10,
     lineHeight: 15,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   composer: {
     flexDirection: 'row',
@@ -295,8 +298,8 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingTop: spacing.sm,
     borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.border,
-    backgroundColor: colors.bgElevated,
+    borderTopColor: colors.line,
+    backgroundColor: colors.surface,
   },
   input: {
     flex: 1,
@@ -306,18 +309,21 @@ const styles = StyleSheet.create({
     paddingTop: 10,
     paddingBottom: 10,
     borderRadius: radius.lg,
-    backgroundColor: colors.codeBg,
+    backgroundColor: colors.inlineCodeBg,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.lineStrong,
     fontSize: 14,
     lineHeight: 19,
     color: colors.text,
+  },
+  inputFocused: {
+    borderColor: colors.indigo,
   },
   send: {
     paddingHorizontal: spacing.lg,
     paddingVertical: 11,
     borderRadius: radius.lg,
-    backgroundColor: colors.accent,
+    backgroundColor: colors.primary,
   },
   sendDisabled: {
     opacity: 0.35,
@@ -325,6 +331,6 @@ const styles = StyleSheet.create({
   sendText: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#fff',
+    color: colors.onPrimary,
   },
 });

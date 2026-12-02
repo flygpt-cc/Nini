@@ -86,13 +86,15 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   userBubble: {
-    backgroundColor: colors.userBubble,
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
     borderTopRightRadius: radius.sm,
   },
   assistantBubble: {
-    backgroundColor: colors.card,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.line,
     borderTopLeftRadius: radius.sm,
   },
   metaRow: {
@@ -103,11 +105,11 @@ const styles = StyleSheet.create({
   role: {
     fontSize: 11,
     fontWeight: '700',
-    color: colors.textMuted,
+    color: colors.muted,
   },
   time: {
     fontSize: 10,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   text: {
     fontSize: 15,
@@ -116,11 +118,11 @@ const styles = StyleSheet.create({
   },
   dots: {
     fontSize: 15,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   reasoning: {
     borderLeftWidth: 2,
-    borderLeftColor: colors.border,
+    borderLeftColor: colors.lineStrong,
     paddingLeft: spacing.sm,
     gap: 2,
   },
@@ -128,12 +130,12 @@ const styles = StyleSheet.create({
     fontSize: 10,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   reasoningText: {
     fontSize: 13,
     lineHeight: 19,
-    color: colors.textMuted,
+    color: colors.muted,
     fontStyle: 'italic',
   },
   fileChip: {
@@ -141,11 +143,11 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
     borderRadius: radius.sm,
-    backgroundColor: colors.codeBg,
+    backgroundColor: colors.inlineCodeBg,
   },
   fileText: {
     fontSize: 12,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   systemRow: {
     alignItems: 'center',
@@ -154,6 +156,6 @@ const styles = StyleSheet.create({
   },
   systemText: {
     fontSize: 11,
-    color: colors.textFaint,
+    color: colors.faint,
   },
 });

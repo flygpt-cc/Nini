@@ -4,7 +4,8 @@
     "slug": "nini",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "automatic",
+    "userInterfaceStyle": "dark",
+    "backgroundColor": "#000000",
     "newArchEnabled": true,
     "platforms": ["ios", "android"],
     "ios": {
@@ -12,6 +13,7 @@
       "bundleIdentifier": "cc.flygpt.nini",
       "buildNumber": "1",
       "infoPlist": {
+        "UIUserInterfaceStyle": "Dark",
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
         },
@@ -21,6 +23,14 @@
     },
     "android": {
       "package": "cc.flygpt.nini"
+    },
+    "androidStatusBar": {
+      "barStyle": "light-content",
+      "backgroundColor": "#000000"
+    },
+    "androidNavigationBar": {
+      "barStyle": "light-content",
+      "backgroundColor": "#000000"
     },
     "plugins": ["./plugins/withNetworkSecurityConfig"],
     "extra": {

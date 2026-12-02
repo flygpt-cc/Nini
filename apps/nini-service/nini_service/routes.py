@@ -194,6 +194,13 @@ async def _snapshot_state(runtime: Runtime, session_id: str) -> tuple[Any, list[
 @router.get("/info")
 async def info(request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
+    runtime = getattr(request.app.state, "runtime", None)
+    runtime_info = {}
+    if runtime is not None and hasattr(runtime, "info"):
+        try:
+            runtime_info = runtime.info()
+        except Exception:  # a broken runtime must not break /api/info
+            runtime_info = {}
     return {
         "server_id": settings.server_id(),
         "name": settings.name,
@@ -220,6 +227,10 @@ async def info(request: Request) -> dict[str, Any]:
             "import.opencode",
         ],
         "runtime": request.app.state.runtime_source,
+        # Model the agent will use; clients label "演示模型" when source=echo.
+        "model": runtime_info.get("model"),
+        "model_source": runtime_info.get("model_source", "echo"),
+        "provider_id": runtime_info.get("provider_id"),
         # Present but null when every connector loaded; a string when
         # ~/.nini/mcp.json is unusable, so the desktop UI can point at the file.
         "mcp_error": getattr(request.app.state.mcp, "error", None),

@@ -43,7 +43,7 @@ function Shell() {
       <View style={[styles.root, styles.splash]}>
         <StatusBar style="light" />
         <Text style={styles.splashTitle}>Nini</Text>
-        <ActivityIndicator color={colors.textMuted} />
+        <ActivityIndicator color={colors.muted} />
       </View>
     );
   }

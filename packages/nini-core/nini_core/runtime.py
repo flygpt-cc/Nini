@@ -235,6 +235,7 @@ class RuntimeBase:
 
     # -- info --------------------------------------------------------------
     def info(self) -> dict[str, Any]:
+        provider = getattr(self, "provider", None)
         return {
             "server_id": self.server_id,
             "name": self.name,
@@ -242,6 +243,9 @@ class RuntimeBase:
             "protocol": 1,
             "workspace": str(self.workspace),
             "capabilities": list(CAPABILITIES),
+            "model": getattr(provider, "model", None) or self.default_model,
+            "model_source": getattr(provider, "source", "echo"),
+            "provider_id": getattr(provider, "provider_id", None),
         }
 
     @property

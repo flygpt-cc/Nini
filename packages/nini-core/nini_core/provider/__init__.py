@@ -52,15 +52,22 @@ def provider_from_env() -> Provider:
     except Exception:  # unreadable/invalid file must not stop the daemon
         resolved = None
     if resolved is not None and resolved.base_url:
-        return OpenAICompatProvider(
+        provider = OpenAICompatProvider(
             base_url=resolved.base_url,
             api_key=resolved.api_key or "",
             model=resolved.model or None,
         )
+        provider.source = "file"
+        provider.provider_id = resolved.provider_id
+        return provider
     if (
         os.environ.get("NINI_BASE_URL")
         or os.environ.get("NINI_API_KEY")
         or os.environ.get("NINI_MODEL")
     ):
-        return OpenAICompatProvider()
-    return EchoProvider()
+        provider = OpenAICompatProvider()
+        provider.source = "env"
+        return provider
+    provider = EchoProvider()
+    provider.source = "echo"
+    return provider

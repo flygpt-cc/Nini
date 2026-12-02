@@ -18,12 +18,12 @@ function pretty(value: unknown): string {
 
 /** v1.1 §12: tool.result.status ∈ pending|running|completed|error|denied. */
 function statusMeta(status: string): { label: string; color: string } {
-  if (status === 'pending') return { label: '等待', color: colors.textMuted };
+  if (status === 'pending') return { label: '等待', color: colors.faint };
   if (status === 'running') return { label: '运行中', color: colors.warn };
-  if (status === 'completed' || status === 'done') return { label: '完成', color: colors.online };
-  if (status === 'error' || status === 'failed') return { label: '失败', color: colors.danger };
-  if (status === 'denied') return { label: '拒绝', color: colors.danger };
-  return { label: status, color: colors.textMuted };
+  if (status === 'completed' || status === 'done') return { label: '完成', color: colors.text };
+  if (status === 'error' || status === 'failed') return { label: '失败', color: colors.error };
+  if (status === 'denied') return { label: '拒绝', color: colors.error };
+  return { label: status, color: colors.faint };
 }
 
 /** v1.1 §12: `Part.tool` is `string | object | null`. */
@@ -97,9 +97,9 @@ export function ToolCard({ part }: { part: Part }) {
 const styles = StyleSheet.create({
   card: {
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.line,
     borderRadius: radius.md,
-    backgroundColor: colors.bgElevated,
+    backgroundColor: colors.surface,
     overflow: 'hidden',
   },
   header: {
@@ -110,7 +110,7 @@ const styles = StyleSheet.create({
     paddingVertical: spacing.sm,
   },
   pressed: {
-    backgroundColor: colors.cardPressed,
+    backgroundColor: colors.selected,
   },
   dot: {
     width: 6,
@@ -129,12 +129,12 @@ const styles = StyleSheet.create({
   },
   duration: {
     fontSize: 10,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   chevron: {
     marginLeft: 'auto',
     fontSize: 14,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   body: {
     paddingHorizontal: spacing.md,
@@ -146,7 +146,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     textTransform: 'uppercase',
     letterSpacing: 0.5,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   codeBox: {
     maxHeight: 220,
@@ -160,10 +160,10 @@ const styles = StyleSheet.create({
     fontFamily: mono,
     fontSize: 11,
     lineHeight: 16,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   empty: {
     fontSize: 11,
-    color: colors.textFaint,
+    color: colors.faint,
   },
 });

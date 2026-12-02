@@ -46,9 +46,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: spacing.md,
     paddingVertical: spacing.sm,
     borderRadius: radius.md,
-    backgroundColor: 'rgba(239, 68, 68, 0.12)',
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.danger,
+    borderColor: colors.error,
   },
   texts: {
     flex: 1,
@@ -63,7 +63,7 @@ const styles = StyleSheet.create({
     fontSize: 10,
     fontWeight: '700',
     textTransform: 'uppercase',
-    color: colors.danger,
+    color: colors.error,
   },
   retry: {
     paddingHorizontal: 6,
@@ -72,8 +72,9 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
     fontSize: 10,
     fontWeight: '700',
-    color: '#fff',
-    backgroundColor: colors.warn,
+    color: colors.warn,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.warn,
   },
   message: {
     fontSize: 12,
@@ -82,7 +83,7 @@ const styles = StyleSheet.create({
   },
   close: {
     fontSize: 14,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   pressed: {
     opacity: 0.6,

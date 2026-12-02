@@ -40,6 +40,7 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
   const [code, setCode] = useState(config?.mode === 'relay' ? config.code : '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [focused, setFocused] = useState<string | null>(null);
 
   const submit = async () => {
     setError(null);
@@ -145,11 +146,13 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
                   touch();
                 }}
                 placeholder="http://192.168.1.10:4096"
-                placeholderTextColor={colors.textFaint}
+                placeholderTextColor={colors.faint}
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="url"
-                style={styles.input}
+                onFocus={() => setFocused('baseUrl')}
+                onBlur={() => setFocused(null)}
+                style={[styles.input, focused === 'baseUrl' ? styles.inputFocused : null]}
               />
               <Text style={styles.hint}>
                 模拟器可直接用 http://127.0.0.1:4096；真机填 Mac 的局域网 IP。
@@ -163,11 +166,13 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
                   touch();
                 }}
                 placeholder="cat ~/.nini/token"
-                placeholderTextColor={colors.textFaint}
+                placeholderTextColor={colors.faint}
                 autoCapitalize="none"
                 autoCorrect={false}
                 secureTextEntry
-                style={styles.input}
+                onFocus={() => setFocused('token')}
+                onBlur={() => setFocused(null)}
+                style={[styles.input, focused === 'token' ? styles.inputFocused : null]}
               />
               <Text style={styles.hint}>来自服务端 ~/.nini/token（32 字节 urlsafe）。</Text>
             </>
@@ -181,11 +186,13 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
                   touch();
                 }}
                 placeholder="wss://relay.example.com"
-                placeholderTextColor={colors.textFaint}
+                placeholderTextColor={colors.faint}
                 autoCapitalize="none"
                 autoCorrect={false}
                 keyboardType="url"
-                style={styles.input}
+                onFocus={() => setFocused('relayUrl')}
+                onBlur={() => setFocused(null)}
+                style={[styles.input, focused === 'relayUrl' ? styles.inputFocused : null]}
               />
               <Text style={styles.label}>配对码（10 位）</Text>
               <TextInput
@@ -194,13 +201,21 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
                   setCode(value.toUpperCase());
                   touch();
                 }}
-                onBlur={() => setCode((current) => formatRelayCode(current))}
+                onFocus={() => setFocused('code')}
+                onBlur={() => {
+                  setCode((current) => formatRelayCode(current));
+                  setFocused(null);
+                }}
                 placeholder="XXXXX-XXXXX"
-                placeholderTextColor={colors.textFaint}
+                placeholderTextColor={colors.faint}
                 autoCapitalize="characters"
                 autoCorrect={false}
                 maxLength={11}
-                style={[styles.input, styles.codeInput]}
+                style={[
+                  styles.input,
+                  styles.codeInput,
+                  focused === 'code' ? styles.inputFocused : null,
+                ]}
               />
               <Text style={styles.hint}>
                 在电脑上运行 `nini pair` 获取（10 位，300s 内有效；旧 6 位码仍可用）。
@@ -224,7 +239,7 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
             ]}
           >
             {busy ? (
-              <ActivityIndicator color="#fff" />
+              <ActivityIndicator color={colors.onPrimary} />
             ) : (
               <Text style={styles.buttonText}>连接</Text>
             )}
@@ -280,15 +295,15 @@ const styles = StyleSheet.create({
   },
   subtitle: {
     fontSize: 14,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   segment: {
     flexDirection: 'row',
     padding: 3,
     borderRadius: radius.md,
-    backgroundColor: colors.bgElevated,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.line,
   },
   segmentItem: {
     flex: 1,
@@ -297,23 +312,23 @@ const styles = StyleSheet.create({
     borderRadius: radius.sm,
   },
   segmentActive: {
-    backgroundColor: colors.accent,
+    backgroundColor: colors.selected,
   },
   segmentText: {
     fontSize: 13,
     fontWeight: '600',
-    color: colors.textMuted,
+    color: colors.muted,
   },
   segmentTextActive: {
-    color: '#fff',
+    color: colors.text,
   },
   card: {
     gap: spacing.sm,
     padding: spacing.lg,
     borderRadius: radius.lg,
-    backgroundColor: colors.card,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
+    borderColor: colors.line,
   },
   label: {
     marginTop: spacing.xs,
@@ -321,17 +336,20 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     textTransform: 'uppercase',
     letterSpacing: 0.6,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   input: {
     paddingHorizontal: spacing.md,
     paddingVertical: 11,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.border,
-    backgroundColor: colors.codeBg,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.inlineCodeBg,
     color: colors.text,
     fontSize: 14,
+  },
+  inputFocused: {
+    borderColor: colors.indigo,
   },
   codeInput: {
     fontFamily: mono,
@@ -341,13 +359,15 @@ const styles = StyleSheet.create({
   hint: {
     fontSize: 11,
     lineHeight: 16,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   notice: {
     marginTop: spacing.xs,
     padding: spacing.sm,
     borderRadius: radius.sm,
-    backgroundColor: 'rgba(245, 158, 11, 0.10)',
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.warn,
     fontSize: 11,
     lineHeight: 16,
     color: colors.warn,
@@ -356,7 +376,7 @@ const styles = StyleSheet.create({
     marginTop: spacing.xs,
     fontSize: 12,
     lineHeight: 17,
-    color: colors.danger,
+    color: colors.error,
   },
   button: {
     marginTop: spacing.sm,
@@ -364,26 +384,26 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingVertical: 13,
     borderRadius: radius.md,
-    backgroundColor: colors.accent,
+    backgroundColor: colors.primary,
   },
   buttonBusy: {
     opacity: 0.7,
   },
   buttonPressed: {
-    backgroundColor: colors.accentPressed,
+    opacity: 0.75,
   },
   buttonText: {
     fontSize: 15,
     fontWeight: '700',
-    color: '#fff',
+    color: colors.onPrimary,
   },
   demoCard: {
     gap: spacing.sm,
     padding: spacing.lg,
     borderRadius: radius.lg,
-    backgroundColor: colors.card,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.accent,
+    borderColor: colors.lineStrong,
   },
   demoHeader: {
     flexDirection: 'row',
@@ -400,16 +420,16 @@ const styles = StyleSheet.create({
     paddingVertical: 2,
     borderRadius: radius.sm,
     overflow: 'hidden',
-    backgroundColor: 'rgba(99, 102, 241, 0.16)',
+    backgroundColor: colors.selected,
     fontSize: 9,
     fontWeight: '800',
     letterSpacing: 0.5,
-    color: colors.accent,
+    color: colors.muted,
   },
   demoText: {
     fontSize: 11,
     lineHeight: 17,
-    color: colors.textMuted,
+    color: colors.muted,
   },
   demoButton: {
     alignItems: 'center',
@@ -417,20 +437,19 @@ const styles = StyleSheet.create({
     paddingVertical: 11,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.accent,
-    backgroundColor: 'rgba(99, 102, 241, 0.10)',
+    borderColor: colors.lineStrong,
   },
   demoButtonPressed: {
-    backgroundColor: 'rgba(99, 102, 241, 0.20)',
+    backgroundColor: colors.selected,
   },
   demoButtonText: {
     fontSize: 14,
     fontWeight: '700',
-    color: colors.accent,
+    color: colors.text,
   },
   footer: {
     textAlign: 'center',
     fontSize: 10,
-    color: colors.textFaint,
+    color: colors.faint,
   },
 });

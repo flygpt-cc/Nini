@@ -46,7 +46,7 @@ export function PermissionBar({ requests, onResolve }: PermissionBarProps) {
           style={({ pressed }) => [styles.button, styles.deny, pressed ? styles.pressed : null]}
         >
           {busy === 'deny' ? (
-            <ActivityIndicator color={colors.danger} />
+            <ActivityIndicator color={colors.error} />
           ) : (
             <Text style={styles.denyText}>拒绝</Text>
           )}
@@ -57,7 +57,7 @@ export function PermissionBar({ requests, onResolve }: PermissionBarProps) {
           style={({ pressed }) => [styles.button, styles.allow, pressed ? styles.pressed : null]}
         >
           {busy === 'allow' ? (
-            <ActivityIndicator color="#fff" />
+            <ActivityIndicator color={colors.onPrimary} />
           ) : (
             <Text style={styles.allowText}>允许</Text>
           )}
@@ -73,9 +73,9 @@ const styles = StyleSheet.create({
     marginBottom: spacing.sm,
     padding: spacing.md,
     borderRadius: radius.lg,
-    backgroundColor: colors.bgElevated,
+    backgroundColor: colors.surface,
     borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.warn,
+    borderColor: colors.lineStrong,
     gap: spacing.xs,
   },
   headerRow: {
@@ -87,7 +87,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 6,
     paddingVertical: 1,
     borderRadius: radius.sm,
-    backgroundColor: 'rgba(245, 158, 11, 0.16)',
+    backgroundColor: colors.selected,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
   },
   badgeText: {
     fontSize: 10,
@@ -98,12 +100,12 @@ const styles = StyleSheet.create({
     flexShrink: 1,
     fontSize: 12,
     fontWeight: '600',
-    color: colors.textMuted,
+    color: colors.muted,
   },
   count: {
     marginLeft: 'auto',
     fontSize: 11,
-    color: colors.textFaint,
+    color: colors.faint,
   },
   title: {
     fontSize: 13,
@@ -124,22 +126,21 @@ const styles = StyleSheet.create({
     borderWidth: StyleSheet.hairlineWidth,
   },
   deny: {
-    borderColor: colors.danger,
-    backgroundColor: 'rgba(239, 68, 68, 0.10)',
+    borderColor: colors.error,
   },
   denyText: {
     fontSize: 13,
     fontWeight: '600',
-    color: colors.danger,
+    color: colors.error,
   },
   allow: {
-    borderColor: colors.accent,
-    backgroundColor: colors.accent,
+    borderColor: colors.primary,
+    backgroundColor: colors.primary,
   },
   allowText: {
     fontSize: 13,
     fontWeight: '700',
-    color: '#fff',
+    color: colors.onPrimary,
   },
   pressed: {
     opacity: 0.75,
