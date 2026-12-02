@@ -142,6 +142,60 @@ def mock_session_run(respx_mock, base: str, prompt_id: str = "msg_user") -> None
     )
 
 
+def permission_late_events(
+    requests: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """The real agent order: the message completes, *then* the tool asks for approval.
+
+    Every permission request is followed by a ``$gate`` so the tail of the turn
+    is only sent once the CLI actually POSTed a decision.
+    """
+    requests = requests or [
+        {
+            "id": "perm_1",
+            "tool": "write",
+            "title": "write: hello.txt",
+            "payload": {"path": "hello.txt", "content": "hi"},
+        }
+    ]
+    events: list[dict[str, Any]] = []
+
+    def add(type_: str, data: dict[str, Any]) -> None:
+        events.append(event(len(events) + 1, type_, data=data))
+
+    add("message.created", {"message": {"id": "msg_a", "session": "ses_1", "role": "assistant"}})
+    add("part.delta", {"message_id": "msg_a", "part_id": "prt_1", "delta": "working"})
+    add(
+        "message.completed",
+        {"message_id": "msg_a", "usage": {"input_tokens": 3, "output_tokens": 4}},
+    )
+    for request in requests:
+        payload = {"request": {"session": "ses_1", "message_id": "msg_a", **request}}
+        add("permission.requested", payload)
+        events.append({"$gate": True})
+    add("tool.result", {"message_id": "msg_a", "part_id": "prt_tool", "status": "completed"})
+    add("message.created", {"message": {"id": "msg_b", "session": "ses_1", "role": "assistant"}})
+    add("part.delta", {"message_id": "msg_b", "part_id": "prt_2", "delta": "done"})
+    add(
+        "message.completed",
+        {"message_id": "msg_b", "usage": {"input_tokens": 3, "output_tokens": 9}},
+    )
+    add("session.updated", {"session": {"id": "ses_1", "status": "idle"}})
+    return events
+
+
+def mock_permissions(respx_mock, base: str, server, decisions: list[str], ids=None) -> None:
+    """Record each decision and release the WS script past its gate."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        decisions.append(json.loads(request.content)["decision"])
+        server.release()
+        return httpx.Response(200, json={"ok": True})
+
+    for request_id in ids or ["perm_1"]:
+        respx_mock.post(f"{base}/api/permissions/{request_id}").mock(side_effect=handler)
+
+
 # --------------------------------------------------------------------- basics
 def test_version() -> None:
     result = runner.invoke(app, ["--version"])
@@ -357,6 +411,159 @@ def test_run_asks_permission_on_tty(respx_mock, ws_server, tmp_path: Path, monke
     assert "allow (you)" in result.stdout
 
 
+def test_run_answers_permission_that_arrives_after_the_message(
+    respx_mock, ws_server, tmp_path: Path, monkeypatch
+) -> None:
+    """The agent completes the message *then* asks; the CLI must still answer it."""
+    server = ws_server(permission_late_events())
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    decisions: list[str] = []
+    mock_permissions(respx_mock, base, server, decisions)
+    monkeypatch.setattr("nini_cli.commands.run._stdin_is_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    result = runner.invoke(app, ["run", "hi", "--session", "ses_1"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert decisions == ["allow"]  # POSTed even though message.completed came first
+    assert "allow (you)" in result.stdout
+    assert "done" in result.stdout  # the turn ran to its idle end
+    assert "hello.txt" in result.stdout  # tool + params were shown before asking
+
+
+def test_run_denies_permission_that_arrives_after_the_message(
+    respx_mock, ws_server, tmp_path: Path, monkeypatch
+) -> None:
+    server = ws_server(permission_late_events())
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    decisions: list[str] = []
+    mock_permissions(respx_mock, base, server, decisions)
+    monkeypatch.setattr("nini_cli.commands.run._stdin_is_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "n")
+
+    result = runner.invoke(app, ["run", "hi", "--session", "ses_1"], env=env_for(tmp_path, base))
+    assert decisions == ["deny"]
+    assert "deny (you)" in result.stdout
+    assert result.exit_code == 4  # you refused → documented exit code
+
+
+def test_run_non_tty_skips_late_permission(respx_mock, ws_server, tmp_path: Path) -> None:
+    server = ws_server(permission_late_events())
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    decisions: list[str] = []
+    mock_permissions(respx_mock, base, server, decisions)
+
+    result = runner.invoke(app, ["run", "hi", "--session", "ses_1"], env=env_for(tmp_path, base))
+    assert decisions == ["deny"]
+    assert "skipped permission perm_1 (non-interactive)" in result.stdout
+    assert "deny (auto)" in result.stdout
+    assert result.exit_code == 0
+
+
+def test_run_no_input_never_prompts(respx_mock, ws_server, tmp_path: Path, monkeypatch) -> None:
+    server = ws_server(permission_late_events())
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    decisions: list[str] = []
+    mock_permissions(respx_mock, base, server, decisions)
+
+    def explode(prompt: str = "") -> str:  # pragma: no cover - must never be called
+        raise AssertionError("--no-input must not read stdin")
+
+    monkeypatch.setattr("nini_cli.commands.run._stdin_is_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", explode)
+
+    result = runner.invoke(
+        app, ["run", "hi", "--session", "ses_1", "--no-input"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert decisions == ["deny"]
+    assert "skipped permission perm_1 (non-interactive)" in result.stdout
+
+
+def test_run_yes_allows_everything(respx_mock, ws_server, tmp_path: Path) -> None:
+    requests = [
+        {"id": "perm_1", "tool": "write", "title": "write: a.txt", "payload": {"path": "a.txt"}},
+        {"id": "perm_2", "tool": "bash", "title": "bash: ls", "payload": {"cmd": "ls"}},
+    ]
+    server = ws_server(permission_late_events(requests))
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    decisions: list[str] = []
+    mock_permissions(respx_mock, base, server, decisions, ids=["perm_1", "perm_2"])
+
+    result = runner.invoke(
+        app, ["run", "hi", "--session", "ses_1", "--yes"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert decisions == ["allow", "allow"]
+    assert "allow (yes)" in result.stdout
+
+
+def test_run_permission_timeout_denies(
+    respx_mock, ws_server, tmp_path: Path, monkeypatch
+) -> None:
+    server = ws_server(permission_late_events())
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    decisions: list[str] = []
+    mock_permissions(respx_mock, base, server, decisions)
+    monkeypatch.setattr("nini_cli.commands.run._stdin_is_tty", lambda: True)
+
+    async def never_answered(prompt: str, timeout: float) -> str | None:
+        import asyncio
+
+        await asyncio.sleep(5)
+        return "y"
+
+    monkeypatch.setattr("nini_cli.permissions.read_answer", never_answered)
+
+    result = runner.invoke(
+        app,
+        ["run", "hi", "--session", "ses_1", "--permission-timeout", "0.05"],
+        env=env_for(tmp_path, base),
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert decisions == ["deny"]
+    assert "no answer in 0.05s" in result.stdout
+    assert "deny (timeout)" in result.stdout
+
+
+def test_run_json_auto_denies_and_emits_permission_record(
+    respx_mock, ws_server, tmp_path: Path
+) -> None:
+    server = ws_server(permission_late_events())
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    decisions: list[str] = []
+    mock_permissions(respx_mock, base, server, decisions)
+
+    result = runner.invoke(
+        app, ["run", "hi", "--session", "ses_1", "--json"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert decisions == ["deny"]
+    records = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    record = next(r for r in records if r["type"] == "nini.permission")
+    assert record["data"]["request_id"] == "perm_1"
+    assert record["data"]["decision"] == "deny"
+    assert record["data"]["source"] == "auto"
+    assert record["data"]["auto"] is True
+    assert "skipped permission" not in result.stdout  # stdout stays pure NDJSON
+    summary = next(r for r in records if r["type"] == "nini.run.summary")
+    assert summary["data"]["status"] == "done"
+
+
+def test_run_yes_and_no_input_conflict(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app, ["run", "hi", "--yes", "--no-input"], env=env_for(tmp_path, "http://127.0.0.1:1")
+    )
+    assert result.exit_code == 2
+    assert "contradict" in result.stdout + result.stderr
+
+
 def test_run_json_emits_ndjson(respx_mock, ws_server, tmp_path: Path) -> None:
     server = ws_server(turn_events())
     base = f"http://127.0.0.1:{server.port}"
@@ -455,6 +662,33 @@ def test_attach_prompts_and_streams(respx_mock, ws_server, tmp_path: Path) -> No
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "nini stub: hello" in result.stdout
     assert "tokens in 5 / out 7" in result.stdout
+
+
+def test_attach_always_allows_only_the_same_tool(respx_mock, ws_server, tmp_path: Path) -> None:
+    """``a`` answers "always" for one tool; other tools still ask, denials keep the REPL."""
+    requests = [
+        {"id": "perm_1", "tool": "write", "title": "write: a.txt", "payload": {"path": "a.txt"}},
+        {"id": "perm_2", "tool": "write", "title": "write: b.txt", "payload": {"path": "b.txt"}},
+        {"id": "perm_3", "tool": "bash", "title": "bash: ls", "payload": {"cmd": "ls"}},
+    ]
+    server = ws_server(permission_late_events(requests))
+    base = f"http://127.0.0.1:{server.port}"
+    mock_attach_open(respx_mock, base)
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": "msg_user"})
+    )
+    decisions: list[str] = []
+    mock_permissions(respx_mock, base, server, decisions, ids=["perm_1", "perm_2", "perm_3"])
+
+    result = runner.invoke(
+        app, ["attach"], input="hi\na\nn\n/exit\n", env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert decisions == ["allow", "allow", "deny"]
+    assert result.stdout.count("Allow write?") == 1  # second write reused "always"
+    assert result.stdout.count("Allow bash?") == 1  # a different tool asks again
+    assert "allow (always)" in result.stdout
+    assert "deny (you)" in result.stdout
 
 
 # --------------------------------------------------------------------- token

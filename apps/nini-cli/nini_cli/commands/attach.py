@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 from typing import Annotated, Any
 
 import typer
@@ -14,18 +15,43 @@ from nini_cli.cli_util import config as load_cli_config
 from nini_cli.commands import sessions as sessions_cmd
 from nini_cli.config import Config
 from nini_cli.events import EventPrinter
-from nini_cli.turn import ask_permission, run_turn, with_interrupt_guard
+from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
+from nini_cli.turn import run_turn, with_interrupt_guard
 
 PROMPT = "nini> "
 HELP_LINE = "commands: /new [title]  /ls  /stop  /files [path]  /exit"
+
+_BROKER: contextvars.ContextVar[PermissionBroker | None] = contextvars.ContextVar(
+    "nini_attach_permissions", default=None
+)
+"""One broker for the whole REPL: ``a`` (always) only lives as long as we attach."""
 
 
 def attach(
     session: Annotated[
         str | None, typer.Argument(help="Session id (defaults to the most recent one).")
     ] = None,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Approve every tool call without asking (use with care)."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Never prompt; deny any tool call that needs approval."),
+    ] = False,
+    permission_timeout: Annotated[
+        float,
+        typer.Option(
+            "--permission-timeout",
+            help="Seconds to wait for a y/N/a answer before denying (0 = wait forever).",
+        ),
+    ] = DEFAULT_PROMPT_TIMEOUT,
 ) -> None:
     """Attach to a session and chat; Ctrl-C interrupts the turn, /exit leaves."""
+    if yes and no_input:
+        ui.error("--yes and --no-input contradict each other")
+        raise typer.Exit(2)
+
     cfg = load_cli_config()
     try:
         current = asyncio.run(_open(cfg, session))
@@ -42,6 +68,15 @@ def attach(
         ui.error(f"cannot attach: {exc}")
         raise typer.Exit(1) from exc
 
+    # The REPL is line-driven, so approvals read from the same stdin unless the
+    # caller explicitly asked for no input.
+    _BROKER.set(
+        PermissionBroker(
+            interactive=not no_input,
+            allow_all=yes,
+            timeout=permission_timeout,
+        )
+    )
     sid = str(current.get("id") or "")
     _header(current)
     _history(cfg, sid)
@@ -110,12 +145,14 @@ def _slash(cfg: Config, line: str, sid: str) -> tuple[bool, str]:
 
 def _turn(cfg: Config, sid: str, text: str) -> None:
     printer = EventPrinter(mode="live", theme=cfg.theme)
+    broker = _BROKER.get() or PermissionBroker(interactive=True)
+    broker.notice = printer.notice  # type: ignore[method-assign]
 
     async def go():
         async with client_for(cfg) as client:
 
             async def turn():
-                return await run_turn(client, sid, text, printer, on_permission=ask_permission)
+                return await run_turn(client, sid, text, printer, permissions=broker)
 
             return await with_interrupt_guard(turn)()
 
@@ -136,6 +173,8 @@ def _turn(cfg: Config, sid: str, text: str) -> None:
     if result.status == "error":
         ui.error(result.error or "turn failed")
         return
+    if result.refusals:
+        ui.warn("permission refused — the tool call did not run")
     printer.summary(result, sid)
 
 

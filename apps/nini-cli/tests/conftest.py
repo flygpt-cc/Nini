@@ -19,6 +19,12 @@ class FakeWsServer:
     The CLI runs synchronously (``asyncio.run`` inside a command), so the server
     lives on its own thread + loop: it sends everything on connect and then waits
     until the client hangs up.
+
+    Two pseudo-events make a script controllable from the test thread:
+
+    * ``{"$gate": True}`` — hold the script until :meth:`release` is called
+      (used to send events only *after* the CLI answered a permission);
+    * ``{"$sleep": 0.2}`` — pause before the next event.
     """
 
     def __init__(self, events: Iterable[dict[str, Any]]) -> None:
@@ -28,12 +34,17 @@ class FakeWsServer:
         self._loop = asyncio.new_event_loop()
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._server: Any = None
+        self._gate: asyncio.Queue[None] = asyncio.Queue()
 
     def start(self) -> FakeWsServer:
         self._thread.start()
         if not self._ready.wait(5):
             raise RuntimeError("fake ws server did not start")
         return self
+
+    def release(self) -> None:
+        """Let the script pass the next ``{"$gate": True}`` marker (thread safe)."""
+        self._loop.call_soon_threadsafe(self._gate.put_nowait, None)
 
     def _run(self) -> None:
         asyncio.set_event_loop(self._loop)
@@ -51,6 +62,15 @@ class FakeWsServer:
     async def _handler(self, websocket: Any) -> None:
         try:
             for event in self.events:
+                if event.get("$gate"):
+                    try:
+                        await asyncio.wait_for(self._gate.get(), 5)
+                    except TimeoutError:
+                        pass  # the client never asked: fail the assertions, not the suite
+                    continue
+                if "$sleep" in event:
+                    await asyncio.sleep(float(event["$sleep"]))
+                    continue
                 await websocket.send(json.dumps(event))
             await websocket.wait_closed()
         except Exception:  # noqa: BLE001 - the test server must never crash the loop

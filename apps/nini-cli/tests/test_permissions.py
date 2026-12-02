@@ -1,0 +1,175 @@
+"""PermissionBroker: y/N/a, "always", timeouts, non-interactive and Ctrl-C.
+
+These are the parts of the approval flow that are not observable from the CLI
+surface: which source produced a decision, that ``a`` is scoped to one tool, and
+that a hung or interrupted prompt can never block the turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import pytest
+from nini_cli.permissions import (
+    PARAM_PREVIEW_CHARS,
+    Decision,
+    PermissionBroker,
+    parameter_preview,
+)
+
+pytestmark = pytest.mark.asyncio
+
+WRITE: dict[str, Any] = {
+    "id": "perm_1",
+    "session": "ses_1",
+    "message_id": "msg_a",
+    "tool": "write",
+    "title": "write: a.txt",
+    "payload": {"path": "a.txt", "content": "hi"},
+}
+BASH: dict[str, Any] = {**WRITE, "id": "perm_2", "tool": "bash", "title": "bash: ls"}
+
+
+def answers(*values: str):
+    remaining = list(values)
+    calls: list[str] = []
+
+    async def reader(prompt: str, timeout: float) -> str | None:
+        calls.append(prompt)
+        if not remaining:
+            raise AssertionError(f"unexpected prompt {prompt!r}")
+        return remaining.pop(0)
+
+    reader.calls = calls  # type: ignore[attr-defined]
+    return reader
+
+
+@pytest.fixture
+def notices() -> list[str]:
+    return []
+
+
+async def test_a_allows_only_the_same_tool(notices) -> None:
+    reader = answers("a", "y", "n")
+    broker = PermissionBroker(interactive=True, reader=reader, notice=notices.append)
+
+    first = await broker.decide(WRITE)  # "a"
+    again = await broker.decide({**WRITE, "id": "perm_9"})  # remembered, no prompt
+    other = await broker.decide(BASH)  # "y"
+    denied = await broker.decide({**BASH, "id": "perm_10"})  # "n"
+
+    assert (first.decision, first.source) == ("allow", "always")
+    assert (again.decision, again.source) == ("allow", "always")
+    assert (other.decision, other.source) == ("allow", "you")
+    assert (denied.decision, denied.source) == ("deny", "you")
+    assert broker.always == {"write"}
+    assert len(reader.calls) == 3  # the remembered tool never prompted again
+
+
+async def test_prompt_shows_tool_and_truncated_parameters(notices) -> None:
+    reader = answers("n")
+    broker = PermissionBroker(interactive=True, reader=reader, notice=notices.append)
+    huge = {**WRITE, "payload": {"path": "a.txt", "content": "x" * 900}}
+
+    await broker.decide(huge)
+
+    assert notices[0].startswith("permission requested: write")
+    preview = notices[1].strip()
+    assert len(preview) <= PARAM_PREVIEW_CHARS
+    assert preview.endswith("...")
+
+
+async def test_non_interactive_denies_without_reading(notices) -> None:
+    reader = answers()  # any read would raise
+    broker = PermissionBroker(interactive=False, reader=reader, notice=notices.append)
+
+    decision = await broker.decide(WRITE)
+
+    assert (decision.decision, decision.source) == ("deny", "auto")
+    assert decision.auto and not decision.refused
+
+
+async def test_allow_all_skips_the_prompt(notices) -> None:
+    reader = answers()
+    broker = PermissionBroker(
+        interactive=True, allow_all=True, reader=reader, notice=notices.append
+    )
+
+    assert (await broker.decide(WRITE)).source == "yes"
+    assert (await broker.decide(BASH)).source == "yes"
+
+
+async def test_silence_times_out_to_deny(notices) -> None:
+    async def silent(prompt: str, timeout: float) -> str | None:
+        await asyncio.sleep(5)  # the prompt is up, nobody types
+        return "y"
+
+    broker = PermissionBroker(interactive=True, timeout=0.05, reader=silent, notice=notices.append)
+
+    decision = await broker.decide(WRITE)
+
+    assert (decision.decision, decision.source) == ("deny", "timeout")
+    assert decision.refused is False  # a timeout is not you saying no
+    assert any("no answer in 0.05s" in line for line in notices)
+
+
+async def test_reader_timeout_is_reported_as_timeout(notices) -> None:
+    """``read_line`` returns None when its own select() expires — not an empty answer."""
+
+    async def gave_up(prompt: str, timeout: float) -> str | None:
+        return None
+
+    broker = PermissionBroker(interactive=True, timeout=5, reader=gave_up, notice=notices.append)
+
+    decision = await broker.decide(WRITE)
+
+    assert (decision.decision, decision.source) == ("deny", "timeout")
+    assert any("no answer in 5s" in line for line in notices)
+
+
+async def test_invalid_answer_denies(notices) -> None:
+    broker = PermissionBroker(interactive=True, reader=answers("maybe"), notice=notices.append)
+
+    decision = await broker.decide(WRITE)
+
+    assert (decision.decision, decision.source) == ("deny", "you")
+    assert any("unrecognised answer" in line for line in notices)
+
+
+async def test_empty_answer_denies(notices) -> None:
+    broker = PermissionBroker(interactive=True, reader=answers(""), notice=notices.append)
+    assert (await broker.decide(WRITE)).decision == "deny"
+
+
+async def test_ctrl_c_while_prompting_denies_and_survives(notices) -> None:
+    async def blocked(prompt: str, timeout: float) -> str | None:
+        await asyncio.Event().wait()  # never returns
+        return "y"  # pragma: no cover
+
+    broker = PermissionBroker(interactive=True, timeout=0, reader=blocked, notice=notices.append)
+    task = asyncio.create_task(broker.decide(WRITE))
+    await asyncio.sleep(0.05)
+    task.cancel()
+
+    decision = await task
+
+    assert (decision.decision, decision.source) == ("deny", "interrupt")
+    assert decision.refused is True
+    assert any("permission interrupted" in line for line in notices)
+    assert asyncio.current_task().cancelling() == 0  # cancellation was consumed
+
+
+async def test_parameter_preview_is_capped() -> None:
+    preview = parameter_preview({"payload": {"content": "y" * 5000}})
+    assert len(preview) == PARAM_PREVIEW_CHARS
+    assert parameter_preview({"payload": {"path": "a.txt"}}) == '{"path": "a.txt"}'
+    assert parameter_preview({}) == ""
+
+
+async def test_decision_is_frozen() -> None:
+    import dataclasses
+
+    decision = Decision("allow", "you")
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        decision.decision = "deny"  # type: ignore[misc]

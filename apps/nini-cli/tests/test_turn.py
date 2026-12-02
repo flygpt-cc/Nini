@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any
 
 import httpx
 import pytest
 from nini_cli.events import EventPrinter
+from nini_cli.permissions import PermissionBroker
 from nini_cli.turn import run_turn
 from nini_client import NiniClient
 
@@ -58,6 +60,14 @@ async def test_completed_message_ends_turn(respx_mock, ws_server) -> None:
             "session": "ses_1",
             "data": {"message_id": "msg_a", "usage": {"input_tokens": 1, "output_tokens": 2}},
         },
+        {
+            "v": 1,
+            "seq": 8,
+            "ts": "2026-12-02T00:00:00.000Z",
+            "type": "session.updated",
+            "session": "ses_1",
+            "data": {"session": {"id": "ses_1", "status": "idle"}},
+        },
     ]
     server = ws_server(events)
     base = f"http://127.0.0.1:{server.port}"
@@ -73,3 +83,136 @@ async def test_completed_message_ends_turn(respx_mock, ws_server) -> None:
 
     assert result.status == "done"
     assert result.usage == {"input_tokens": 1, "output_tokens": 2}
+
+
+async def test_permission_after_completion_keeps_the_turn_open(
+    respx_mock, ws_server
+) -> None:
+    """The reported defect: the tool asks for approval *after* message.completed."""
+    events = [
+        {
+            "v": 1,
+            "seq": 6,
+            "type": "message.created",
+            "session": "ses_1",
+            "data": {"message": {"id": "msg_a", "session": "ses_1", "role": "assistant"}},
+        },
+        {
+            "v": 1,
+            "seq": 7,
+            "type": "message.completed",
+            "session": "ses_1",
+            "data": {"message_id": "msg_a", "usage": {"input_tokens": 1, "output_tokens": 2}},
+        },
+        {
+            "v": 1,
+            "seq": 8,
+            "type": "permission.requested",
+            "session": "ses_1",
+            "data": {
+                "request": {
+                    "id": "perm_1",
+                    "session": "ses_1",
+                    "message_id": "msg_a",
+                    "tool": "write",
+                    "title": "write: a.txt",
+                    "payload": {"path": "a.txt"},
+                }
+            },
+        },
+        {"$gate": True},
+        {
+            "v": 1,
+            "seq": 9,
+            "type": "tool.result",
+            "session": "ses_1",
+            "data": {"status": "completed"},
+        },
+        {
+            "v": 1,
+            "seq": 10,
+            "type": "message.created",
+            "session": "ses_1",
+            "data": {"message": {"id": "msg_b", "session": "ses_1", "role": "assistant"}},
+        },
+        {
+            "v": 1,
+            "seq": 11,
+            "type": "message.completed",
+            "session": "ses_1",
+            "data": {"message_id": "msg_b", "usage": {"input_tokens": 1, "output_tokens": 5}},
+        },
+        {
+            "v": 1,
+            "seq": 12,
+            "type": "session.updated",
+            "session": "ses_1",
+            "data": {"session": {"id": "ses_1", "status": "idle"}},
+        },
+    ]
+    server = ws_server(events)
+    base = f"http://127.0.0.1:{server.port}"
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 5})
+    )
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": "msg_user"})
+    )
+    answered: list[str] = []
+
+    def resolve(request: httpx.Request) -> httpx.Response:
+        answered.append(json.loads(request.content)["decision"])
+        server.release()
+        return httpx.Response(200, json={"ok": True})
+
+    respx_mock.post(f"{base}/api/permissions/perm_1").mock(side_effect=resolve)
+
+    async with NiniClient(base, token="tok") as client:
+        result = await run_turn(
+            client,
+            "ses_1",
+            "hi",
+            EventPrinter(mode="live"),
+            permissions=PermissionBroker(
+                interactive=True, reader=_answer("y"), notice=lambda text: None
+            ),
+        )
+
+    assert answered == ["allow"]  # the CLI was still alive to approve
+    assert result.status == "done"
+    assert result.usage == {"input_tokens": 1, "output_tokens": 5}
+    assert result.decisions == [
+        {"request_id": "perm_1", "tool": "write", "decision": "allow", "source": "you"}
+    ]
+
+
+async def test_aborted_completion_ends_turn_without_idle(respx_mock, ws_server) -> None:
+    events = [
+        {
+            "v": 1,
+            "seq": 6,
+            "type": "message.completed",
+            "session": "ses_1",
+            "data": {"message_id": "msg_a", "aborted": True},
+        },
+    ]
+    server = ws_server(events)
+    base = f"http://127.0.0.1:{server.port}"
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 5})
+    )
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": "msg_user"})
+    )
+
+    async with NiniClient(base, token="tok") as client:
+        result = await run_turn(client, "ses_1", "hi", EventPrinter(mode="live"))
+
+    assert result.status == "interrupted"
+
+
+def _answer(value: str):
+    async def reader(prompt: str, timeout: float) -> str | None:
+        return value
+
+    return reader

@@ -1,4 +1,4 @@
-"""``nini run <prompt>`` — one non-interactive turn against the daemon."""
+"""``nini run <prompt>`` — one turn against the daemon, approvals included."""
 
 from __future__ import annotations
 
@@ -14,7 +14,14 @@ from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
 from nini_cli.events import EventPrinter
-from nini_cli.turn import ask_permission, denied_by_default, run_turn, with_interrupt_guard
+from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
+from nini_cli.turn import run_turn, with_interrupt_guard
+
+EXIT_OK = 0
+EXIT_CONNECTION = 1
+EXIT_UNKNOWN_SESSION = 3
+EXIT_REFUSED = 4
+EXIT_INTERRUPTED = 130
 
 
 def run(
@@ -34,20 +41,57 @@ def run(
             "--timeout", help="Abort if no event arrives for N seconds (0 = wait forever)."
         ),
     ] = 0.0,
+    yes: Annotated[
+        bool,
+        typer.Option("--yes", "-y", help="Approve every tool call without asking (use with care)."),
+    ] = False,
+    no_input: Annotated[
+        bool,
+        typer.Option("--no-input", help="Never prompt; deny any tool call that needs approval."),
+    ] = False,
+    permission_timeout: Annotated[
+        float,
+        typer.Option(
+            "--permission-timeout",
+            help="Seconds to wait for a y/N/a answer before denying (0 = wait forever).",
+        ),
+    ] = DEFAULT_PROMPT_TIMEOUT,
 ) -> None:
-    """Send one prompt and stream the reply (permissions are asked on a TTY)."""
+    """Send one prompt and stream the reply.
+
+    Tool calls that need approval are asked on the terminal; when there is no
+    terminal (``--json``, ``--no-input``, piped stdin) they are denied so the
+    turn always finishes. Exit codes: 0 done, 1 connection/turn error,
+    3 unknown session, 4 you refused a permission, 130 interrupted.
+    """
+    if yes and no_input:
+        ui.error("--yes and --no-input contradict each other")
+        raise typer.Exit(2)
+
     cfg = load_cli_config()
     try:
-        code = asyncio.run(_run(cfg, prompt, session, model, json_output, timeout))
+        code = asyncio.run(
+            _run(
+                cfg,
+                prompt,
+                session,
+                model,
+                json_output,
+                timeout,
+                yes=yes,
+                no_input=no_input,
+                permission_timeout=permission_timeout,
+            )
+        )
     except NiniConnectionError as exc:
         ui.error(f"cannot reach {cfg.service_url}: {exc}")
-        raise typer.Exit(1) from exc
+        raise typer.Exit(EXIT_CONNECTION) from exc
     except NiniHTTPError as exc:
         ui.error(f"service rejected the request: {exc}")
-        raise typer.Exit(1) from exc
+        raise typer.Exit(EXIT_CONNECTION) from exc
     except NiniClientError as exc:
         ui.error(f"run failed: {exc}")
-        raise typer.Exit(1) from exc
+        raise typer.Exit(EXIT_CONNECTION) from exc
     raise typer.Exit(code)
 
 
@@ -58,8 +102,12 @@ async def _run(
     model: str | None,
     json_output: bool,
     timeout: float,
+    *,
+    yes: bool = False,
+    no_input: bool = False,
+    permission_timeout: float = DEFAULT_PROMPT_TIMEOUT,
 ) -> int:
-    interactive = _stdin_is_tty() and not json_output
+    interactive = _stdin_is_tty() and not json_output and not no_input
     printer = EventPrinter(mode="json" if json_output else "live", theme=cfg.theme)
 
     async with client_for(cfg) as client:
@@ -72,7 +120,7 @@ async def _run(
         except NiniHTTPError as exc:
             if exc.status_code == 404 and session_id:
                 ui.error(f"unknown session {session_id}")
-                return 3
+                return EXIT_UNKNOWN_SESSION
             raise
         sid = str(session.get("id") or "")
 
@@ -80,10 +128,15 @@ async def _run(
             label = session.get("model") or target or "default model"
             ui.line(f"→ {sid} · {label}", style="dim")
 
-        on_permission = ask_permission if interactive else denied_by_default
+        broker = PermissionBroker(
+            interactive=interactive,
+            allow_all=yes,
+            timeout=permission_timeout,
+            notice=printer.notice,
+        )
         guarded = with_interrupt_guard(
             lambda: run_turn(
-                client, sid, prompt, printer, on_permission=on_permission, timeout=timeout
+                client, sid, prompt, printer, permissions=broker, timeout=timeout
             )
         )
         result = await guarded()
@@ -92,8 +145,14 @@ async def _run(
 
     if result.status == "error":
         ui.error(result.error or "turn failed")
-        return 1
-    return 130 if result.status == "interrupted" else 0
+        return EXIT_CONNECTION
+    if result.status == "interrupted":
+        return EXIT_INTERRUPTED
+    if result.refusals:
+        if not json_output:
+            ui.warn("permission refused — the tool call did not run")
+        return EXIT_REFUSED
+    return EXIT_OK
 
 
 def _stdin_is_tty() -> bool:

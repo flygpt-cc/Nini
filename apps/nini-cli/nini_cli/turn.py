@@ -6,8 +6,18 @@ The turn owns the whole lifecycle so both commands behave identically:
 * subscribe with ``since=last_seq`` and only then send the prompt (so nothing is
   lost between the snapshot and the subscription),
 * trace assistant messages, stream deltas, answer permission requests,
-* stop on ``message.completed`` or the session returning to ``idle``,
-* on cancellation (Ctrl-C) abort the turn on the service before returning.
+* stop only once **all** of these hold: an assistant ``message.completed`` was
+  seen, no permission request is still waiting for a decision, and the session
+  reported ``idle`` — or the service explicitly completed the message as
+  aborted,
+* on cancellation (Ctrl-C outside a permission prompt) abort the turn on the
+  service before returning.
+
+Why the triple condition: the agent publishes ``message.completed`` *before* it
+executes the tool call (``agent.py``), so a tool that needs approval emits
+``permission.requested`` after the message is already complete. Returning on
+``message.completed`` alone left the request unanswered and the next attempt hit
+``session_busy`` (ADR-0003: approval must be answerable from the CLI).
 """
 
 from __future__ import annotations
@@ -23,8 +33,7 @@ from typing import Any
 from nini_client import NiniClient, NiniClientError
 
 from nini_cli.events import EventPrinter
-
-PermissionAnswer = Callable[[dict[str, Any]], Awaitable[str | None]]
+from nini_cli.permissions import Decision, PermissionBroker
 
 
 @dataclass(slots=True)
@@ -34,6 +43,13 @@ class TurnResult:
     message_id: str | None = None
     error: str | None = None
     elapsed: float = 0.0
+    decisions: list[dict[str, Any]] = field(default_factory=list)
+    denials: int = 0
+    refusals: int = 0  # the human (or Ctrl-C) said no — exit code 4 territory
+
+
+class PermissionDeliveryError(Exception):
+    """The decision could not reach the service, so the request stays pending."""
 
 
 async def run_turn(
@@ -42,16 +58,17 @@ async def run_turn(
     text: str,
     printer: EventPrinter,
     *,
-    on_permission: PermissionAnswer | None = None,
+    permissions: PermissionBroker | None = None,
     timeout: float = 0.0,
 ) -> TurnResult:
     started = time.monotonic()
     result = TurnResult()
+    broker = permissions or PermissionBroker(interactive=False)
     try:
         snapshot = await client.snapshot(session_id)
         since = int(snapshot.get("last_seq") or 0)
         result.message_id = await client.prompt(session_id, text)
-        await _consume(client, session_id, result, printer, since, on_permission, timeout)
+        await _consume(client, session_id, result, printer, since, broker, timeout)
     except asyncio.CancelledError:
         await _abort(client, session_id)
         result.status = "interrupted"
@@ -70,12 +87,15 @@ async def _consume(
     result: TurnResult,
     printer: EventPrinter,
     since: int,
-    on_permission: PermissionAnswer | None,
+    broker: PermissionBroker,
     timeout: float,
 ) -> None:
     user_message_id = result.message_id
-    assistant: set[str] = set()
     seen_deltas: set[str] = set()
+    pending: set[str] = set()
+    answered: set[str] = set()
+    completed = False
+    idle = False
     stream = client.events(since=since)
     try:
         while True:
@@ -86,7 +106,8 @@ async def _consume(
                     event = await anext(stream)
             except StopAsyncIteration:  # pragma: no cover - generator only ends on close
                 result.status = "error"
-                result.error = "event stream closed"
+                result.error = "event stream closed before the turn finished"
+                printer.notice(result.error, style="red")
                 return
             printer.event(event)
             etype = event.get("type")
@@ -94,16 +115,9 @@ async def _consume(
             if event.get("session") not in (session_id, None):
                 continue
 
-            if etype == "message.created":
-                message = data.get("message") or {}
-                if message.get("role") == "assistant" and message.get("id"):
-                    assistant.add(message["id"])
-            elif etype == "part.delta":
-                message_id = data.get("message_id")
-                if message_id == user_message_id:
+            if etype == "part.delta":
+                if data.get("message_id") == user_message_id:
                     continue
-                if message_id:
-                    assistant.add(message_id)
                 part_id = data.get("part_id")
                 if part_id:
                     seen_deltas.add(part_id)
@@ -122,10 +136,38 @@ async def _consume(
             elif etype == "tool.result":
                 printer.tool_result(data)
             elif etype == "permission.requested":
-                await _answer_permission(client, printer, data.get("request") or {}, on_permission)
+                request = data.get("request") or {}
+                request_id = str(request.get("id") or "")
+                if request_id and request_id in answered:
+                    continue  # replayed after a resync: the decision is already sent
+                if request_id:
+                    pending.add(request_id)
+                try:
+                    decision = await _answer_permission(client, printer, request, broker)
+                except PermissionDeliveryError as exc:
+                    result.status = "error"
+                    result.error = str(exc)
+                    printer.notice(result.error, style="red")
+                    return
+                pending.discard(request_id)
+                if request_id:
+                    answered.add(request_id)
+                _record(result, request, decision)
+                # A request means the agent still has work to do: whatever
+                # completion/idle we saw belongs to the round *before* the tool.
+                completed = False
+                idle = False
+            elif etype == "permission.resolved":
+                pending.discard(str(data.get("request_id") or ""))
             elif etype == "message.completed":
-                if data.get("message_id") != user_message_id:
-                    result.usage = data.get("usage") or {}
+                if data.get("message_id") == user_message_id:
+                    continue
+                result.usage = data.get("usage") or result.usage
+                if data.get("aborted"):
+                    result.status = "interrupted"
+                    return
+                completed = True
+                if not pending and idle:
                     result.status = "done"
                     return
             elif etype == "session.updated":
@@ -137,9 +179,11 @@ async def _consume(
                     result.status = "error"
                     result.error = "session entered error state"
                     return
-                if status == "idle" and (assistant or seen_deltas):
-                    result.status = "done"
-                    return
+                if status == "idle":
+                    idle = True
+                    if completed and not pending:
+                        result.status = "done"
+                        return
             elif etype == "error":
                 result.status = "error"
                 result.error = f"{data.get('code')}: {data.get('message')}"
@@ -157,28 +201,51 @@ async def _consume(
             await stream.aclose()
 
 
+def _record(result: TurnResult, request: dict[str, Any], decision: Decision) -> None:
+    result.decisions.append(
+        {
+            "request_id": request.get("id"),
+            "tool": request.get("tool"),
+            "decision": decision.decision,
+            "source": decision.source,
+        }
+    )
+    if not decision.allowed:
+        result.denials += 1
+    if decision.refused:
+        result.refusals += 1
+
+
 async def _answer_permission(
     client: NiniClient,
     printer: EventPrinter,
     request: dict[str, Any],
-    on_permission: PermissionAnswer | None,
-) -> None:
-    request_id = request.get("id")
+    broker: PermissionBroker,
+) -> Decision:
+    request_id = str(request.get("id") or "")
     if not request_id:
-        return
-    decision = "deny"
-    auto = True
-    if on_permission is not None:
-        answer = await on_permission(request)
-        if answer in {"allow", "deny"}:
-            decision = answer
-            auto = False
-    printer.permission(request, decision, auto=auto)
-    printer.local("nini.permission", {"request_id": request_id, "decision": decision})
+        return Decision("deny", "auto")
+    decision = await broker.decide(request)
+    printer.permission(request, decision.decision, source=decision.source)
+    if decision.source == "auto":
+        printer.notice(f"skipped permission {request_id} (non-interactive)")
+    printer.local(
+        "nini.permission",
+        {
+            "request_id": request_id,
+            "tool": request.get("tool"),
+            "decision": decision.decision,
+            "source": decision.source,
+            "auto": decision.auto,
+        },
+    )
     try:
-        await client.resolve_permission(request_id, decision)
+        await client.resolve_permission(request_id, decision.decision)
     except (NiniClientError, OSError) as exc:
-        printer.notice(f"could not send permission decision: {exc}", style="yellow")
+        raise PermissionDeliveryError(
+            f"could not send the decision for permission {request_id}: {exc}"
+        ) from exc
+    return decision
 
 
 async def _abort(client: NiniClient, session_id: str) -> None:
@@ -203,23 +270,6 @@ def remove_interrupt_handler(loop: asyncio.AbstractEventLoop) -> None:
         loop.remove_signal_handler(signal.SIGINT)
 
 
-async def ask_permission(request: dict[str, Any]) -> str:
-    """Interactive y/N for a permission request (used by ``nini run`` on a TTY)."""
-    from nini_cli.cli_util import ask_yes_no
-
-    label = request.get("tool") or "tool"
-    title = request.get("title") or ""
-    question = f"Allow {label} {title}".rstrip() + "? [y/N] "
-    allowed = await asyncio.to_thread(ask_yes_no, question)
-    return "allow" if allowed else "deny"
-
-
-async def denied_by_default(request: dict[str, Any]) -> None:
-    """Non-interactive answer: no human decision, so the request is denied."""
-    del request
-    return None
-
-
 def with_interrupt_guard(fn: Callable[[], Awaitable[TurnResult]]):
     """Run ``fn`` in a task that Ctrl-C cancels (returns ``interrupted``)."""
 
@@ -240,9 +290,8 @@ def with_interrupt_guard(fn: Callable[[], Awaitable[TurnResult]]):
 
 __all__ = [
     "EventPrinter",
+    "PermissionDeliveryError",
     "TurnResult",
-    "ask_permission",
-    "denied_by_default",
     "install_interrupt_handler",
     "remove_interrupt_handler",
     "run_turn",

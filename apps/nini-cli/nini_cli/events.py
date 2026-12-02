@@ -199,15 +199,12 @@ class EventPrinter:
         ui.line(f"  · tool {status}{tail}", style="dim")
         self._line_open = False
 
-    def permission(self, request: dict[str, Any], decision: str, *, auto: bool) -> None:
+    def permission(self, request: dict[str, Any], decision: str, *, source: str = "auto") -> None:
         if not self._human:
             return
-        what = request.get("tool") or "tool"
-        title = request.get("title") or ""
-        label = f"{what} {title}".strip()
-        how = "auto" if auto else "you"
+        label = f"{request.get('tool') or 'tool'} {request.get('title') or ''}".strip()
         self._newline_if_needed()
-        ui.line(f"  · permission {label}: {decision} ({how})", style="yellow")
+        ui.line(f"  · permission {label}: {decision} ({source})", style="yellow")
         self._line_open = False
 
     def notice(self, text: str, *, style: str | None = None) -> None:
