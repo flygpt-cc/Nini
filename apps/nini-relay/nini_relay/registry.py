@@ -1,19 +1,28 @@
-"""In-memory registry of machines, pairing codes and channels.
+"""Routing state for the relay: machines, pairing codes and channels.
 
-`Registry` is the seam for a future shared store (Redis) — V1 uses
-`InMemoryRegistry` in a single process. All methods are synchronous and must be
-called from the relay's single event loop; they never await, so no locking is
-needed for bookkeeping.
+`Registry` is the seam between the relay app and its store (contract v1.3 §20).
+Two implementations ship in v1:
 
-What lives here is deliberately *routing* state only: which machine owns which
-websocket, which pairing code points at which machine, which channel joins which
-client to which machine. No business data, no payloads, no event log.
+* `InMemoryRegistry` — one process, no dependencies (default).
+* `RedisRegistry` — shared `machine -> key` and `code_hash -> machine` state in
+  Redis so several relay instances agree on who may pair. Atomic single-use
+  consumption is a Lua script (`consume_code`).
+
+Deliberately *not* shared: live websockets and channels. A bridged client can
+only travel through the process that owns the machine socket, so those maps stay
+local (see the relay README for the known horizontal-scaling gap).
+
+Pairing codes are stored **only as hashes** (contract §16): the plaintext code
+exists in exactly two places — the service that generated it and the response of
+the legacy `POST /v1/pairing` call that had to mint a 6-digit code for old
+clients. Nothing in this module can hold a plaintext code.
 """
 
 from __future__ import annotations
 
 import abc
 import asyncio
+import json
 import secrets
 import time
 from dataclasses import dataclass, field
@@ -24,17 +33,41 @@ from nini_relay.protocol import dumps
 
 
 class PairingCodeTaken(Exception):
-    """A caller-supplied `code` is already bound to another machine."""
+    """A `code_hash` is already bound to another machine."""
 
 
 @dataclass(slots=True)
-class PairingCode:
-    code: str
+class CodeEntry:
+    """One registered pairing code. `code_hash` only — never the code."""
+
+    code_hash: str
     machine_id: str
-    # `deadline` drives expiry (immune to wall-clock jumps); `expires_at` is
-    # what the API returns.
-    deadline: float
-    expires_at: datetime
+    single_use: bool = True
+    # `deadline` (monotonic) drives in-memory expiry, immune to wall-clock jumps;
+    # `expires_at` is what the API returns to the service.
+    deadline: float = 0.0
+    expires_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+    legacy: bool = False
+
+    def expired(self, now: float | None = None) -> bool:
+        return self.deadline <= (time.monotonic() if now is None else now)
+
+
+@dataclass(slots=True)
+class ClientToken:
+    """A reconnect credential: the relay stores `sha256(token)` only.
+
+    Minted on the first successful code route so an auto-reconnecting client does
+    not have to burn another single-use pairing code.
+    """
+
+    token_hash: str
+    machine_id: str
+    deadline: float = 0.0
+    expires_at: datetime = field(default_factory=lambda: datetime.now(UTC))
+
+    def expired(self, now: float | None = None) -> bool:
+        return self.deadline <= (time.monotonic() if now is None else now)
 
 
 @dataclass
@@ -92,9 +125,24 @@ class AgentConn:
 
 
 class Registry(abc.ABC):
-    """Routing state seam. Swap for Redis in V2 without touching the app layer."""
+    """Store seam.
 
-    # machines -------------------------------------------------------------
+    Store-backed calls are `async` so Redis can be driven without blocking the
+    loop. Connection and channel bookkeeping stays synchronous: it touches live
+    websockets that must be usable from `finally:` teardown paths.
+    """
+
+    # -- machines: shared store ------------------------------------------
+    @abc.abstractmethod
+    async def register_machine(self, machine_id: str, key: str) -> None: ...
+
+    @abc.abstractmethod
+    async def drop_machine(self, machine_id: str) -> bool: ...
+
+    @abc.abstractmethod
+    async def machine_key(self, machine_id: str) -> str | None: ...
+
+    # -- machines: live connections (local) ------------------------------
     @abc.abstractmethod
     def bind_agent(self, conn: AgentConn) -> AgentConn | None: ...
 
@@ -104,24 +152,45 @@ class Registry(abc.ABC):
     @abc.abstractmethod
     def get_agent(self, machine_id: str) -> AgentConn | None: ...
 
+    # -- pairing codes: shared store -------------------------------------
     @abc.abstractmethod
-    def machine_key(self, machine_id: str) -> str | None: ...
+    async def register_code(
+        self,
+        machine_id: str,
+        code_hash: str,
+        *,
+        ttl: float,
+        single_use: bool = True,
+        legacy: bool = False,
+    ) -> CodeEntry: ...
 
-    # pairing --------------------------------------------------------------
     @abc.abstractmethod
-    def issue_pairing_code(
-        self, machine_id: str, ttl: float, code: str | None = None
-    ) -> PairingCode: ...
+    async def resolve_code(self, code_hash: str) -> CodeEntry | None: ...
 
     @abc.abstractmethod
-    def resolve_code(self, code: str) -> str | None: ...
+    async def consume_code(self, code_hash: str) -> str | None: ...
 
     @abc.abstractmethod
-    def purge_expired_codes(self) -> int: ...
+    async def purge_expired_codes(self) -> int: ...
 
-    # channels -------------------------------------------------------------
+    # -- reconnect tokens: shared store ----------------------------------
     @abc.abstractmethod
-    def open_channel(self, agent: AgentConn, client: Any, client_ip: str) -> Channel: ...
+    async def register_client_token(
+        self, machine_id: str, token_hash: str, *, ttl: float
+    ) -> ClientToken: ...
+
+    @abc.abstractmethod
+    async def resolve_client_token(self, token_hash: str) -> str | None: ...
+
+    @abc.abstractmethod
+    async def revoke_client_token(self, token_hash: str) -> bool: ...
+
+    @abc.abstractmethod
+    async def revoke_machine_tokens(self, machine_id: str) -> int: ...
+
+    # -- channels (local) ------------------------------------------------
+    @abc.abstractmethod
+    def bind_channel(self, agent: AgentConn, client: Any, client_ip: str) -> Channel: ...
 
     @abc.abstractmethod
     def drop_channel(self, ch: str) -> Channel | None: ...
@@ -129,21 +198,30 @@ class Registry(abc.ABC):
     @abc.abstractmethod
     def get_channel(self, ch: str) -> Channel | None: ...
 
-    # health ---------------------------------------------------------------
+    @abc.abstractmethod
+    def channels_of(self, agent: AgentConn) -> list[Channel]: ...
+
+    # -- health -----------------------------------------------------------
     @abc.abstractmethod
     def counts(self) -> tuple[int, int]: ...
 
+    async def aclose(self) -> None:  # noqa: B027 - optional hook, memory needs no teardown
+        """Release store resources (no-op for memory)."""
 
-class InMemoryRegistry(Registry):
+    def describe(self) -> str:
+        return type(self).__name__
+
+
+class _LocalSockets:
+    """Live connection + channel bookkeeping shared by every backend."""
+
     def __init__(self) -> None:
         self._agents: dict[str, AgentConn] = {}
-        self._machine_keys: dict[str, str] = {}
-        self._codes: dict[str, PairingCode] = {}
         self._channels: dict[str, Channel] = {}
         self._ch_seq = 0
         self._conn_seq = 0
 
-    # -- machines ----------------------------------------------------------
+    # -- agents ----------------------------------------------------------
     def bind_agent(self, conn: AgentConn) -> AgentConn | None:
         self._conn_seq += 1
         conn.conn_id = f"conn-{self._conn_seq:04d}"
@@ -151,7 +229,6 @@ class InMemoryRegistry(Registry):
         if old is not None and old is not conn:
             old.closed = True  # new connection wins; old one is being kicked
         self._agents[conn.machine_id] = conn
-        self._machine_keys.setdefault(conn.machine_id, conn.key)
         return old if old is not conn else None
 
     def unbind_agent(self, conn: AgentConn) -> bool:
@@ -167,66 +244,8 @@ class InMemoryRegistry(Registry):
             return None
         return conn
 
-    def machine_key(self, machine_id: str) -> str | None:
-        return self._machine_keys.get(machine_id)
-
-    # -- pairing -----------------------------------------------------------
-    def issue_pairing_code(
-        self, machine_id: str, ttl: float, code: str | None = None
-    ) -> PairingCode:
-        self.purge_expired_codes()
-        if code is not None:
-            existing = self._codes.get(code)
-            if existing is not None and existing.machine_id != machine_id:
-                raise PairingCodeTaken(code)
-        else:
-            code = self._new_code()
-        # One live code per machine: re-requesting invalidates the old one.
-        self._revoke_machine_codes(machine_id)
-        now = time.monotonic()
-        entry = PairingCode(
-            code=code,
-            machine_id=machine_id,
-            deadline=now + ttl,
-            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
-        )
-        self._codes[code] = entry
-        return entry
-
-    def resolve_code(self, code: str) -> str | None:
-        entry = self._codes.get(code)
-        if entry is None:
-            return None
-        if entry.deadline <= time.monotonic():
-            self._codes.pop(code, None)  # lazy reclamation
-            return None
-        return entry.machine_id
-
-    def purge_expired_codes(self) -> int:
-        now = time.monotonic()
-        expired = [code for code, entry in self._codes.items() if entry.deadline <= now]
-        for code in expired:
-            self._codes.pop(code, None)
-        return len(expired)
-
-    def code_count(self) -> int:
-        return len(self._codes)
-
-    def _revoke_machine_codes(self, machine_id: str) -> int:
-        doomed = [code for code, entry in self._codes.items() if entry.machine_id == machine_id]
-        for code in doomed:
-            self._codes.pop(code, None)
-        return len(doomed)
-
-    def _new_code(self) -> str:
-        for _ in range(1000):
-            candidate = f"{secrets.randbelow(1_000_000):06d}"
-            if candidate not in self._codes:
-                return candidate
-        raise RuntimeError("pairing code space exhausted")  # pragma: no cover
-
-    # -- channels ----------------------------------------------------------
-    def open_channel(self, agent: AgentConn, client: Any, client_ip: str) -> Channel:
+    # -- channels --------------------------------------------------------
+    def bind_channel(self, agent: AgentConn, client: Any, client_ip: str) -> Channel:
         self._ch_seq += 1
         ch = f"ch_{self._ch_seq:06d}"
         channel = Channel(
@@ -256,7 +275,379 @@ class InMemoryRegistry(Registry):
     def channels_of(self, agent: AgentConn) -> list[Channel]:
         return list(agent.channels.values())
 
-    # -- health ------------------------------------------------------------
     def counts(self) -> tuple[int, int]:
         machines = sum(1 for conn in self._agents.values() if not conn.closed)
         return machines, len(self._channels)
+
+
+class InMemoryRegistry(_LocalSockets, Registry):
+    """Single-process registry: dicts behind the same interface."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._machine_keys: dict[str, str] = {}
+        self._codes: dict[str, CodeEntry] = {}  # keyed by code_hash
+        self._tokens: dict[str, ClientToken] = {}  # keyed by token_hash
+
+    # -- machines --------------------------------------------------------
+    async def register_machine(self, machine_id: str, key: str) -> None:
+        self._machine_keys[machine_id] = key
+
+    async def drop_machine(self, machine_id: str) -> bool:
+        self._machine_keys.pop(machine_id, None)
+        for digest in [h for h, e in self._codes.items() if e.machine_id == machine_id]:
+            self._codes.pop(digest, None)
+        await self.revoke_machine_tokens(machine_id)
+        return True
+
+    async def machine_key(self, machine_id: str) -> str | None:
+        return self._machine_keys.get(machine_id)
+
+    # -- pairing ---------------------------------------------------------
+    async def register_code(
+        self,
+        machine_id: str,
+        code_hash: str,
+        *,
+        ttl: float,
+        single_use: bool = True,
+        legacy: bool = False,
+    ) -> CodeEntry:
+        await self.purge_expired_codes()
+        existing = self._codes.get(code_hash)
+        if existing is not None and existing.machine_id != machine_id:
+            raise PairingCodeTaken(code_hash)
+        # One live code per machine: re-requesting invalidates the previous one.
+        self._revoke_machine_codes(machine_id)
+        now = time.monotonic()
+        entry = CodeEntry(
+            code_hash=code_hash,
+            machine_id=machine_id,
+            single_use=single_use,
+            deadline=now + ttl,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+            legacy=legacy,
+        )
+        self._codes[code_hash] = entry
+        return entry
+
+    async def resolve_code(self, code_hash: str) -> CodeEntry | None:
+        entry = self._codes.get(code_hash)
+        if entry is None:
+            return None
+        if entry.expired():
+            self._codes.pop(code_hash, None)  # lazy reclamation
+            return None
+        return entry
+
+    async def consume_code(self, code_hash: str) -> str | None:
+        entry = await self.resolve_code(code_hash)
+        if entry is None:
+            return None
+        if entry.single_use:
+            # Single-threaded event loop: pop() is the atomic consumption.
+            self._codes.pop(code_hash, None)
+        return entry.machine_id
+
+    async def purge_expired_codes(self) -> int:
+        now = time.monotonic()
+        expired = [digest for digest, entry in self._codes.items() if entry.deadline <= now]
+        for digest in expired:
+            self._codes.pop(digest, None)
+        return len(expired)
+
+    def _revoke_machine_codes(self, machine_id: str) -> int:
+        doomed = [digest for digest, entry in self._codes.items() if entry.machine_id == machine_id]
+        for digest in doomed:
+            self._codes.pop(digest, None)
+        return len(doomed)
+
+    def code_count(self) -> int:
+        return len(self._codes)
+
+    # -- reconnect tokens -------------------------------------------------
+    async def register_client_token(
+        self, machine_id: str, token_hash: str, *, ttl: float
+    ) -> ClientToken:
+        now = time.monotonic()
+        token = ClientToken(
+            token_hash=token_hash,
+            machine_id=machine_id,
+            deadline=now + ttl,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+        )
+        self._tokens[token_hash] = token
+        return token
+
+    async def resolve_client_token(self, token_hash: str) -> str | None:
+        token = self._tokens.get(token_hash)
+        if token is None:
+            return None
+        if token.expired():
+            self._tokens.pop(token_hash, None)
+            return None
+        return token.machine_id
+
+    async def revoke_client_token(self, token_hash: str) -> bool:
+        return self._tokens.pop(token_hash, None) is not None
+
+    async def revoke_machine_tokens(self, machine_id: str) -> int:
+        doomed = [h for h, t in self._tokens.items() if t.machine_id == machine_id]
+        for token_hash in doomed:
+            self._tokens.pop(token_hash, None)
+        return len(doomed)
+
+    def token_count(self) -> int:
+        return len(self._tokens)
+
+    def describe(self) -> str:
+        return "InMemoryRegistry"
+
+
+class RedisRegistry(_LocalSockets, Registry):
+    """Shared machine keys and pairing-code hashes in Redis (contract §20).
+
+    Key layout under `prefix` (default `nini:{env}:`):
+
+    * `machine:<machine_id>` — JSON `{"key": ...}`. No TTL: an offline machine
+      keeps its identity so it can reconnect (and old keys stay revoked).
+    * `code:<code_hash>` — JSON `{"machine","single_use","legacy"}` with the
+      pairing TTL. Single-use codes are claimed with `GETDEL`, which is atomic on
+      the server (contract §20 allows `SET NX`/atomic primitives, no Lua needed).
+    * `mcode:<machine_id>` — set of that machine's live code hashes, used to
+      revoke the previous code when a new one is issued.
+    * `ct:<token_hash>` — machine id, 7-day TTL: reconnect credentials.
+    * `mct:<machine_id>` — set of that machine's token hashes, for revocation.
+    """
+
+    def __init__(
+        self,
+        url: str = "redis://127.0.0.1:6379/0",
+        *,
+        prefix: str = "nini:dev:",
+        client: Any | None = None,
+    ) -> None:
+        super().__init__()
+        self.url = url
+        self.prefix = prefix
+        self._client = client
+
+    # -- plumbing --------------------------------------------------------
+    @property
+    def client(self) -> Any:
+        if self._client is None:
+            import redis.asyncio as aioredis
+
+            self._client = aioredis.from_url(
+                self.url, decode_responses=True, socket_connect_timeout=5
+            )
+        return self._client
+
+    def _k(self, suffix: str) -> str:
+        return f"{self.prefix}{suffix}"
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001 - shutdown must not raise
+                pass
+
+    def describe(self) -> str:
+        return f"RedisRegistry({self.url})"
+
+    # -- machines --------------------------------------------------------
+    async def register_machine(self, machine_id: str, key: str) -> None:
+        await self.client.set(self._k(f"machine:{machine_id}"), json.dumps({"key": key}))
+
+    async def drop_machine(self, machine_id: str) -> bool:
+        codes = await self.client.smembers(self._k(f"mcode:{machine_id}"))
+        pipe = self.client.pipeline()
+        pipe.delete(self._k(f"machine:{machine_id}"))
+        if codes:
+            pipe.delete(*[self._k(f"code:{digest}") for digest in codes])
+        pipe.delete(self._k(f"mcode:{machine_id}"))
+        await pipe.execute()
+        await self.revoke_machine_tokens(machine_id)
+        return True
+
+    async def machine_key(self, machine_id: str) -> str | None:
+        raw = await self.client.get(self._k(f"machine:{machine_id}"))
+        if not raw:
+            return None
+        try:
+            value = json.loads(raw).get("key")
+        except ValueError:  # pragma: no cover - corrupt key entry
+            return None
+        return value if isinstance(value, str) else None
+
+    # -- pairing ---------------------------------------------------------
+    async def register_code(
+        self,
+        machine_id: str,
+        code_hash: str,
+        *,
+        ttl: float,
+        single_use: bool = True,
+        legacy: bool = False,
+    ) -> CodeEntry:
+        key = self._k(f"code:{code_hash}")
+        owner = await self.resolve_code(code_hash)
+        if owner is not None and owner.machine_id != machine_id:
+            raise PairingCodeTaken(code_hash)
+
+        await self._revoke_machine_codes(machine_id)
+
+        millis = max(1, int(round(ttl * 1000)))
+        value = json.dumps(
+            {
+                "machine": machine_id,
+                "single_use": single_use,
+                "legacy": legacy,
+            }
+        )
+        pipe = self.client.pipeline()
+        pipe.set(key, value, px=millis)
+        pipe.sadd(self._k(f"mcode:{machine_id}"), code_hash)
+        pipe.pexpire(self._k(f"mcode:{machine_id}"), millis)
+        await pipe.execute()
+        return CodeEntry(
+            code_hash=code_hash,
+            machine_id=machine_id,
+            single_use=single_use,
+            deadline=time.monotonic() + ttl,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+            legacy=legacy,
+        )
+
+    async def resolve_code(self, code_hash: str) -> CodeEntry | None:
+        key = self._k(f"code:{code_hash}")
+        raw = await self.client.get(key)
+        if not raw:
+            return None
+        try:
+            value = json.loads(raw)
+        except ValueError:  # pragma: no cover - corrupt code entry
+            return None
+        ttl_ms = await self.client.pttl(key)
+        ttl = max(0.0, ttl_ms / 1000.0) if ttl_ms and ttl_ms > 0 else 0.0
+        return CodeEntry(
+            code_hash=code_hash,
+            machine_id=str(value.get("machine") or ""),
+            single_use=bool(value.get("single_use", True)),
+            deadline=time.monotonic() + ttl,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+            legacy=bool(value.get("legacy", False)),
+        )
+
+    async def consume_code(self, code_hash: str) -> str | None:
+        key = self._k(f"code:{code_hash}")
+        entry = await self.resolve_code(code_hash)
+        if entry is None:
+            return None
+        if not entry.single_use:
+            return entry.machine_id
+        # Single-use: GETDEL claims the code server-side, so two concurrent
+        # clients cannot both win (one of them gets nil).
+        claimed = await self.client.getdel(key)
+        if not claimed:
+            return None
+        try:
+            return str(json.loads(claimed).get("machine") or "")
+        except ValueError:  # pragma: no cover - corrupt code entry
+            return None
+
+    async def purge_expired_codes(self) -> int:
+        return 0  # Redis TTLs do the reclaiming
+
+    # -- reconnect tokens -------------------------------------------------
+    async def register_client_token(
+        self, machine_id: str, token_hash: str, *, ttl: float
+    ) -> ClientToken:
+        millis = max(1, int(round(ttl * 1000)))
+        key = self._k(f"ct:{token_hash}")
+        pipe = self.client.pipeline()
+        pipe.set(key, machine_id, px=millis)
+        # The index outlives individual tokens; revocation prunes dead hashes.
+        pipe.sadd(self._k(f"mct:{machine_id}"), token_hash)
+        await pipe.execute()
+        return ClientToken(
+            token_hash=token_hash,
+            machine_id=machine_id,
+            deadline=time.monotonic() + ttl,
+            expires_at=datetime.now(UTC) + timedelta(seconds=ttl),
+        )
+
+    async def resolve_client_token(self, token_hash: str) -> str | None:
+        machine = await self.client.get(self._k(f"ct:{token_hash}"))
+        return str(machine) if machine else None
+
+    async def revoke_client_token(self, token_hash: str) -> bool:
+        removed = await self.client.delete(self._k(f"ct:{token_hash}"))
+        return bool(removed)
+
+    async def revoke_machine_tokens(self, machine_id: str) -> int:
+        index = self._k(f"mct:{machine_id}")
+        hashes = await self.client.smembers(index)
+        if not hashes:
+            return 0
+        pipe = self.client.pipeline()
+        pipe.delete(*[self._k(f"ct:{digest}") for digest in hashes])
+        pipe.delete(index)
+        await pipe.execute()
+        return len(hashes)
+
+    async def _revoke_machine_codes(self, machine_id: str) -> int:
+        index = self._k(f"mcode:{machine_id}")
+        codes = await self.client.smembers(index)
+        if not codes:
+            return 0
+        pipe = self.client.pipeline()
+        pipe.delete(*[self._k(f"code:{digest}") for digest in codes])
+        pipe.delete(index)
+        await pipe.execute()
+        return len(codes)
+
+
+def build_registry(backend: str, *, redis_url: str, env: str) -> Registry:
+    """`NINI_RELAY_BACKEND=memory|redis` selector (contract §20)."""
+    backend = (backend or "memory").strip().lower()
+    if backend == "redis":
+        return RedisRegistry(redis_url, prefix=f"nini:{env}:")
+    if backend != "memory":
+        raise ValueError(f"unknown NINI_RELAY_BACKEND={backend!r} (use memory|redis)")
+    return InMemoryRegistry()
+
+
+def code_entry_json(entry: CodeEntry) -> str:
+    """Debug/serialisation helper; contains the hash only, never a code."""
+    return json.dumps(
+        {
+            "code_hash": entry.code_hash,
+            "machine_id": entry.machine_id,
+            "single_use": entry.single_use,
+            "expires_at": entry.expires_at.isoformat(),
+            "legacy": entry.legacy,
+        }
+    )
+
+
+def random_legacy_code() -> str:
+    """The v1 6-digit code, still minted for pre-v1.3 clients (§16 compat)."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+__all__ = [
+    "AgentConn",
+    "Channel",
+    "ClientToken",
+    "CodeEntry",
+    "InMemoryRegistry",
+    "PairingCodeTaken",
+    "RedisRegistry",
+    "Registry",
+    "build_registry",
+    "code_entry_json",
+    "random_legacy_code",
+]

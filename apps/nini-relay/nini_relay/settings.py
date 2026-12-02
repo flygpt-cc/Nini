@@ -41,6 +41,13 @@ class Settings:
     # Pairing codes.
     pairing_ttl: float = 300.0
     max_pairing_ttl: float = 3600.0
+    # Reconnect tokens minted on the first successful code route (7 days).
+    client_token_ttl: float = 7 * 24 * 3600.0
+    # Registry backend (contract §20): memory (single process) or redis (shared
+    # machine keys + code hashes). `env` is the redis key namespace: nini:{env}:
+    backend: str = "memory"
+    redis_url: str = "redis://127.0.0.1:6379/0"
+    env: str = "dev"
     # Frame limits. `max_payload_bytes` is the cap on one decoded bridged payload
     # (8 MiB by default so contract §15 RPC bodies fit). `max_message_bytes` caps
     # the raw JSON text frame; leave it None to derive it from the payload cap.
@@ -76,6 +83,12 @@ class Settings:
             pong_timeout=_env_float("NINI_RELAY_PONG_TIMEOUT", defaults["pong_timeout"]),
             pairing_ttl=_env_float("NINI_RELAY_PAIRING_TTL", defaults["pairing_ttl"]),
             max_pairing_ttl=_env_float("NINI_RELAY_MAX_PAIRING_TTL", defaults["max_pairing_ttl"]),
+            client_token_ttl=_env_float(
+                "NINI_RELAY_CLIENT_TOKEN_TTL", defaults["client_token_ttl"]
+            ),
+            backend=os.environ.get("NINI_RELAY_BACKEND", defaults["backend"]),
+            redis_url=os.environ.get("NINI_RELAY_REDIS_URL", defaults["redis_url"]),
+            env=os.environ.get("NINI_RELAY_ENV", defaults["env"]),
             max_payload_bytes=payload_bytes,
             max_message_bytes=_env_int(
                 "NINI_RELAY_MAX_MESSAGE_BYTES", message_guard(payload_bytes)

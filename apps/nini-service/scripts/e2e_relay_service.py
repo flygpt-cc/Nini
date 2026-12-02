@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import random
+import re
 import socket
 import subprocess
 import sys
@@ -192,7 +194,7 @@ async def run(check: list[str]) -> None:
         token = (home / "token").read_text().strip()
         api = f"http://127.0.0.1:{service_port}"
 
-        # --- pairing: 503 until the relay link is up, then a 6-digit code ------
+        # --- pairing: 503 until the relay link is up, then a 10-char code ------
         code: str | None = None
         paired: dict[str, Any] = {}
         for _ in range(150):
@@ -203,7 +205,7 @@ async def run(check: list[str]) -> None:
             if status != 503:
                 raise AssertionError(f"pair failed: {status} {body}")
             await asyncio.sleep(0.1)
-        assert code and len(code) == 6 and code.isdigit(), paired
+        assert code and re.fullmatch(r"[0-9A-Z]{5}-[0-9A-Z]{5}", code), paired
         check.append(f"pair -> code {code} (machine {paired['machine_id']})")
 
         status_body = await asyncio.to_thread(http_json, f"{api}/api/relay/status", None, token)
@@ -212,7 +214,10 @@ async def run(check: list[str]) -> None:
         check.append(f"status -> connected={status_body[1]['connected']}")
 
         # --- client attaches through the relay --------------------------------
-        client_url = f"{relay_url}/v1/client?code={code}"
+        # contract v1.3 §16: clients hash the code locally, the relay sees the hash.
+        canonical = code.replace("-", "")
+        digest = base64.urlsafe_b64encode(hashlib.sha256(canonical.encode()).digest())
+        client_url = f"{relay_url}/v1/client?h={digest.decode().rstrip('=')}"
         async with websockets.connect(client_url) as ws:
             route = json.loads(await asyncio.wait_for(ws.recv(), TIMEOUT))
             assert route.get("t") == "route", route

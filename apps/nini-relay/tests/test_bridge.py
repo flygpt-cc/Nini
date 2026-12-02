@@ -3,6 +3,7 @@ from __future__ import annotations
 from nini_relay.protocol import dumps, encode_payload
 from relay_helpers import (
     CLIENT_URL,
+    HASH_CLIENT_URL,
     agent,
     bridged,
     close_channel,
@@ -11,6 +12,7 @@ from relay_helpers import (
     recv,
     recv_frame,
     recv_type,
+    register_code,
     send_frame,
     settle,
     wait_until,
@@ -132,14 +134,15 @@ def test_channel_ids_are_allocated_per_client(client) -> None:
         settle()
 
 
-def test_two_clients_can_attach_with_one_pairing_code(client) -> None:
+def test_two_clients_can_attach_with_one_multi_use_code(client) -> None:
+    """Contract §16: `single_use=false` keeps the code valid for every client in the TTL."""
     with agent(client) as agent_ws:
-        code = issue_code(client)
-        with client.websocket_connect(CLIENT_URL.format(code=code)) as first:
+        code_hash = register_code(client, single_use=False)
+        with client.websocket_connect(HASH_CLIENT_URL.format(code_hash=code_hash)) as first:
             first_route = recv(first)
             assert recv_type(agent_ws, "open")["ch"] == first_route["ch"]
 
-            with client.websocket_connect(CLIENT_URL.format(code=code)) as second:
+            with client.websocket_connect(HASH_CLIENT_URL.format(code_hash=code_hash)) as second:
                 second_route = recv(second)
                 assert recv_type(agent_ws, "open")["ch"] == second_route["ch"]
                 assert first_route["ch"] != second_route["ch"]

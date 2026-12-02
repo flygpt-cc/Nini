@@ -35,10 +35,13 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
+
+from nini_service.pairing import display_pairing_code, generate_pairing_code, pairing_code_hash
 
 log = logging.getLogger("nini_service.relay")
 
@@ -48,6 +51,12 @@ MACHINE_ID_SUFFIX = 6
 ID_ALPHABET = string.ascii_lowercase + string.digits
 AGENT_PATH = "/v1/agent"
 PAIRING_PATH = "/v1/pairing"
+# v1.3: the service owns the code and registers only its hash.
+PAIRING_REGISTER_PATH = "/v1/pairing/register"
+# v1.3 §19: old key authenticates the swap, relay kicks the old connection (4409).
+MACHINE_ROTATE_PATH = "/v1/machine/rotate"
+# Relays older than v1.3 do not have these routes; fall back to `POST /v1/pairing`.
+MISSING_ROUTES = {404, 405, 501}
 # The relay caps a bridged payload at 1 MiB (base64 + envelope ≈ 1.34 MiB).
 RELAY_MAX_MESSAGE = 2 * 1024 * 1024
 # A client may open with {"type":"resume","since":n}; give it a moment to arrive
@@ -332,6 +341,7 @@ class RelayClient:
         app: Any | None = None,
         connect: Callable[..., Any] | None = None,
         pairing_post: Callable[..., tuple[int, Any]] | None = None,
+        control_post: Callable[..., tuple[int, Any]] | None = None,
         backoff: tuple[float, ...] = DEFAULT_BACKOFF,
         resume_grace: float = DEFAULT_RESUME_GRACE,
         timeout: float = 10.0,
@@ -341,6 +351,7 @@ class RelayClient:
         self.app = app
         self._connect = connect
         self._pairing_post = pairing_post or post_json
+        self._control_post = control_post or self._pairing_post
         self.backoff = tuple(backoff)
         self.resume_grace = float(resume_grace)
         self.timeout = float(timeout)
@@ -586,13 +597,48 @@ class RelayClient:
         await self._close_channel_local(ch, reason or "closed")
 
     # -- pairing ------------------------------------------------------
-    async def request_pair(self, ttl: float | None = None) -> dict[str, Any]:
-        """Ask the relay for a 6-digit code (contract §14 `POST /api/relay/pair`)."""
+    async def request_pair(
+        self, ttl: float | None = None, *, single_use: bool = False
+    ) -> dict[str, Any]:
+        """Mint a pairing code locally, register its hash with the relay (§16).
+
+        `single_use=False` by default at this layer: one code onboards CLI + web +
+        mobile (`nini pair` prints it once), which is how the three-end E2E works.
+        The relay's own default stays `true` when the field is omitted.
+        """
         base = self.config.http_base
         if not self.enabled or base is None:
             raise RelayOffline("relay is not configured")
         if not self.connected:
             raise RelayOffline("relay is not connected")
+
+        code = generate_pairing_code()
+        payload: dict[str, Any] = {
+            "machine": self.config.machine_id,
+            "key": self.config.machine_key,
+            "code_hash": pairing_code_hash(code),
+            "single_use": single_use,
+        }
+        if ttl is not None:
+            payload["ttl"] = ttl
+        status, body = await asyncio.to_thread(
+            self._pairing_post, f"{base}{PAIRING_REGISTER_PATH}", payload, self.timeout
+        )
+        if status in MISSING_ROUTES:
+            return await self._legacy_pair(base, ttl)
+        if status != 200:
+            message = body.get("message") if isinstance(body, dict) else None
+            raise RelayError(message or f"relay refused pairing (status {status})", status=status)
+        return {
+            "code": display_pairing_code(code),
+            "expires_at": body.get("expires_at") if isinstance(body, dict) else None,
+            "relay_url": self.agent_url,
+            "machine_id": self.config.machine_id,
+            "single_use": single_use,
+        }
+
+    async def _legacy_pair(self, base: str, ttl: float | None) -> dict[str, Any]:
+        """v1.2 relay (no `/v1/pairing/register`): let it mint the 6-digit code."""
         payload: dict[str, Any] = {
             "machine": self.config.machine_id,
             "key": self.config.machine_key,
@@ -611,3 +657,47 @@ class RelayClient:
             "relay_url": self.agent_url,
             "machine_id": self.config.machine_id,
         }
+
+    # -- key rotation --------------------------------------------------
+    async def rotate_key(self, new_key: str | None = None) -> dict[str, Any]:
+        """§19: relay authenticates the swap with the old key, then we persist + redial.
+
+        Ordering matters: the relay must accept the new key *before* we drop the
+        old one, otherwise a restart would leave this machine unable to connect.
+        """
+        if not self.enabled:
+            raise RelayOffline("relay is not enabled")
+        base = self.config.http_base
+        if base is None:
+            raise RelayOffline("relay is not configured")
+
+        old_key = self.config.machine_key
+        candidate = new_key or generate_machine_key()
+        status, body = await asyncio.to_thread(
+            self._control_post,
+            f"{base}{MACHINE_ROTATE_PATH}",
+            {
+                "machine": self.config.machine_id,
+                "old_key": old_key,
+                "new_key": candidate,
+            },
+            self.timeout,
+        )
+        if status != 200:
+            message = body.get("message") if isinstance(body, dict) else None
+            raise RelayError(message or f"relay refused rotation (status {status})", status=status)
+
+        updated = replace(self.config, machine_key=candidate)
+        write_machine_file(machine_path(self.settings.home), updated)
+        self.config = updated
+        rotated_at = datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        log.info("machine key rotated; redialling relay as %s", self.config.machine_id)
+        await self.reconnect()
+        return {"machine_key": candidate, "rotated_at": rotated_at}
+
+    async def reconnect(self) -> None:
+        """Drop the current link (if any) and dial again with the current config."""
+        stopped = self._task is not None
+        await self.stop()
+        if stopped or self.enabled:
+            await self.start()

@@ -5,6 +5,7 @@ description = "Stateless public relay for NAT traversal (skeleton)"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
+    "redis>=5",
     "uvicorn[standard]>=0.32",
     "websockets>=13",
 ]

@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 from nini_service.app import create_app
 from nini_service.config import Settings
+from nini_service.pairing import pairing_code_hash
 from nini_service.relay import (
     DEFAULT_BACKOFF,
     RelayClient,
@@ -117,10 +118,17 @@ def relay_config(**overrides: Any) -> RelayConfig:
 class Harness:
     """An app with a relay client wired to a `FakeConnector`."""
 
-    def __init__(self, app, client: RelayClient, runtime: MemoryRuntime) -> None:
+    def __init__(
+        self,
+        app,
+        client: RelayClient,
+        runtime: MemoryRuntime,
+        connector: FakeConnector | None = None,
+    ) -> None:
         self.app = app
         self.relay = client
         self.runtime = runtime
+        self.connector = connector
 
     async def api(self) -> httpx.AsyncClient:
         transport = httpx.ASGITransport(app=self.app)
@@ -139,6 +147,7 @@ async def relay_harness(
     connector: FakeConnector | None = None,
     config: RelayConfig | None = None,
     pairing_post=None,
+    control_post=None,
 ) -> Any:
     connector = connector or FakeConnector()
     settings = Settings(home=home, workspace=workspace, watch_files=False)
@@ -148,6 +157,7 @@ async def relay_harness(
         config or relay_config(),
         connect=connector,
         pairing_post=pairing_post,
+        control_post=control_post,
         backoff=(0.01, 0.02),
         resume_grace=0.05,
         timeout=2.0,
@@ -155,7 +165,7 @@ async def relay_harness(
     app = create_app(settings=settings, runtime=runtime, relay=client)
     # The real lifespan: stream, stub pump, runtime and relay start exactly once.
     async with app.router.lifespan_context(app):
-        yield Harness(app, client, runtime)
+        yield Harness(app, client, runtime, connector)
 
 
 # --------------------------------------------------------------------- config
@@ -468,13 +478,14 @@ def test_a_dropped_relay_link_closes_every_virtual_session(workspace, tmp_path) 
     asyncio.run(scenario())
 
 
-def test_pair_uses_the_relay_and_surfaces_errors(workspace, tmp_path) -> None:
+def test_pair_registers_a_code_hash_and_surfaces_errors(workspace, tmp_path) -> None:
+    """Contract v1.3 §16: the service mints the code, the relay only gets its hash."""
     calls: list[tuple[str, dict[str, Any]]] = []
 
     def fake_post(url: str, payload: dict[str, Any], timeout: float) -> tuple[int, Any]:
         calls.append((url, payload))
         if payload["machine"] == "mac-test":
-            return 200, {"code": "123456", "expires_at": "2026-12-02T05:00:00Z"}
+            return 200, {"expires_at": "2026-12-02T05:00:00Z", "single_use": False}
         return 401, {"code": "invalid_key", "message": "machine key mismatch"}
 
     async def scenario() -> None:
@@ -484,17 +495,21 @@ def test_pair_uses_the_relay_and_surfaces_errors(workspace, tmp_path) -> None:
                 paired = await api.post("/api/relay/pair")
                 offline = await api.post("/api/relay/pair", json={"ttl": 60})
             assert paired.status_code == 200, paired.text
-            assert paired.json() == {
-                "code": "123456",
-                "expires_at": "2026-12-02T05:00:00Z",
-                "relay_url": "ws://relay.test:47001/v1/agent",
-                "machine_id": "mac-test",
-            }
+            body = paired.json()
+            assert re.fullmatch(r"[0-9A-Z]{5}-[0-9A-Z]{5}", body["code"]), body["code"]
+            assert body["expires_at"] == "2026-12-02T05:00:00Z"
+            assert body["relay_url"] == "ws://relay.test:47001/v1/agent"
+            assert body["machine_id"] == "mac-test"
+            assert body["single_use"] is False, "one code onboards CLI + web + mobile"
+
+            url, payload = calls[0]
+            assert url == "http://relay.test:47001/v1/pairing/register"
+            assert payload["machine"] == "mac-test"
+            assert payload["key"] == "k" * 43
+            assert payload["single_use"] is False
+            assert payload["code_hash"] == pairing_code_hash(body["code"])
+            assert body["code"].replace("-", "") not in json.dumps(payload)
             assert offline.status_code == 200
-            assert calls[0] == (
-                "http://relay.test:47001/v1/pairing",
-                {"machine": "mac-test", "key": "k" * 43},
-            )
             assert calls[1][1]["ttl"] == 60
 
     asyncio.run(scenario())

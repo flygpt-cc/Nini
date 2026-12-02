@@ -8,9 +8,9 @@ The relay never parses a payload, never persists anything, never holds business
 state. If it restarts, clients reconnect to the service and replay from their
 last `seq` (contract §6).
 
-- Contract: `docs/nini/protocol/20261202-nini-contract-v1.md` §6
-- Owner task: N5 (`apps/nini-relay/**`)
-- Runtime deps: fastapi + uvicorn + websockets (already in the workspace)
+- Contract: `docs/nini/protocol/20261202-nini-contract-v1.md` §6, §16, §19, §20
+- Owner task: N5 (`apps/nini-relay/**`); v1.3 additions by N11
+- Runtime deps: fastapi + uvicorn + websockets (+ `redis` when the Redis backend is on)
 
 ## Run
 
@@ -22,9 +22,19 @@ uv run nini-relay --text-logs --access-log           # human logs + uvicorn acce
 
 Env overrides: `NINI_RELAY_HOST`, `NINI_RELAY_PORT`, `NINI_RELAY_LOG_LEVEL`,
 `NINI_RELAY_PING_INTERVAL`, `NINI_RELAY_PONG_TIMEOUT`, `NINI_RELAY_PAIRING_TTL`,
-`NINI_RELAY_MAX_PAIRING_TTL`, `NINI_RELAY_MAX_PAYLOAD`, `NINI_RELAY_MAX_MESSAGE_BYTES`,
-`NINI_RELAY_RATE_LIMIT_PER_MIN`, `NINI_RELAY_RATE_LIMIT_WINDOW`,
-`NINI_RELAY_TRUST_PROXY`, `NINI_RELAY_ACCESS_LOG`.
+`NINI_RELAY_MAX_PAIRING_TTL`, `NINI_RELAY_CLIENT_TOKEN_TTL`, `NINI_RELAY_BACKEND`,
+`NINI_RELAY_REDIS_URL`, `NINI_RELAY_ENV`, `NINI_RELAY_MAX_PAYLOAD`,
+`NINI_RELAY_MAX_MESSAGE_BYTES`, `NINI_RELAY_RATE_LIMIT_PER_MIN`,
+`NINI_RELAY_RATE_LIMIT_WINDOW`, `NINI_RELAY_TRUST_PROXY`, `NINI_RELAY_ACCESS_LOG`.
+
+Registry backend (contract §20):
+
+| env                      | default                      | meaning                                                 |
+| ------------------------ | ---------------------------- | ------------------------------------------------------- |
+| `NINI_RELAY_BACKEND`     | `memory`                     | `memory` (single process) or `redis` (shared state)     |
+| `NINI_RELAY_REDIS_URL`   | `redis://127.0.0.1:6379/0`   | only read when `backend=redis`                           |
+| `NINI_RELAY_ENV`         | `dev`                        | redis key prefix: `nini:{env}:`                          |
+| `NINI_RELAY_CLIENT_TOKEN_TTL` | `604800` (7 days)       | reconnect-token lifetime                                 |
 
 Frame cap knobs:
 
@@ -37,19 +47,36 @@ Frame cap knobs:
 
 ## HTTP
 
-| Method | Path          | Body / query                  | Response                                 |
-| ------ | ------------- | ----------------------------- | ---------------------------------------- |
-| GET    | `/health`     | –                             | `{ok, name, version, machines, clients}` |
-| POST   | `/v1/pairing` | `{machine, key, code?, ttl?}` | `{code, expires_at}`                     |
+| Method | Path                     | Body / query                                     | Response                                       |
+| ------ | ------------------------ | ------------------------------------------------ | ---------------------------------------------- |
+| GET    | `/health`                | –                                                | `{ok, name, version, machines, clients, backend, capabilities}` |
+| POST   | `/v1/pairing/register`   | `{machine, key, code_hash, single_use?, ttl?}`   | `{expires_at, single_use}`                     |
+| POST   | `/v1/pairing`            | `{machine, key, code?, ttl?}`                    | `{code, expires_at}` (legacy v1.2, 30 days)    |
+| POST   | `/v1/machine/rotate`     | `{machine, old_key, new_key}`                    | `{rotated, machine}`                           |
 
-`POST /v1/pairing` is called by the **machine**. `machine` must already be
-registered through `/v1/agent` (or have been registered at least once since the
-relay started) and `key` must match, otherwise `401 machine_not_registered` /
-`401 invalid_key`. `code` may pin a specific 6-digit code (409 `code_taken` if
-another machine owns it); `ttl` is seconds (default 300, max 3600). Issuing a new
-code revokes the machine's previous code.
+Pairing codes belong to the **service** (contract §16). It generates a 10-char
+Crockford Base32 code (50 bits), shows it as `XXXXX-XXXXX`, and registers
 
-Only a SHA-256 prefix of the code is logged (`code_hash`), never the code.
+```
+code_hash = base64url(sha256(utf8(canonical_code)))   // 43 chars, unpadded
+```
+
+`canonical_code` = uppercase, dashes/whitespace removed, `I`/`L`→`1`, `O`→`0`;
+see `nini_relay/pairing.py` (mirrored in `nini_service/pairing.py`, pinned by a
+test). The relay **stores nothing but the hash** — it cannot leak a usable code.
+`single_use` defaults to `true` (relay default when the field is omitted); the
+service sends `false` for one-code-onboards-three-ends pairing. `ttl` is seconds
+(default 300, max 3600); a new code revokes that machine's previous code.
+
+`POST /v1/pairing` remains for v1.2 machines for 30 days: it mints a 6-digit code,
+returns it once and stores only its hash. It is always single-use.
+
+`POST /v1/machine/rotate` authenticates with the **old** key, swaps it for the
+new one and immediately closes the old `/v1/agent` connection with `4409`
+(contract §19, no grace period). Every reconnect token of that machine dies with
+it. A `/v1/agent` connection that presents a *different* key for an existing
+`machine_id` is still refused with `401 invalid_key` — claiming a machine id is
+not enough, you need the current key (or the rotate call).
 
 ## WebSocket: machine side
 
@@ -73,23 +100,35 @@ relay -> agent  {"t":"ping"}    agent -> relay  {"t":"pong"}     // every 25s
 
 ## WebSocket: client side
 
-`WS /v1/client?code=<pairing_code>`
+`WS /v1/client?h=<code_hash>` (canonical) or `?ct=<client_token>` (reconnect).
+Legacy `?code=<code>` still works for 30 days: the relay hashes it locally and
+accepts both a 6-digit v1 code and a 10-char Crockford code.
 
 ```jsonc
-relay -> client {"t":"route","machine":"mac-1","ch":"ch_000001"}  // ch is additive (needed to address frames)
+relay -> client {"t":"route","machine":"mac-1","ch":"ch_000001","client_token":"<32B urlsafe>"}
 client -> relay {"t":"frame","ch":"ch_000001","payload":"<b64>"}
 relay -> client {"t":"frame","ch":"ch_000001","payload":"<b64>"}
 relay -> client {"t":"error","code":"machine_offline","ch":"ch_000001"}
 relay -> client {"t":"close","ch":"ch_000001"}
 ```
 
+`client_token` is only present on the first route (it is minted then); the relay
+stores `sha256(token)` and never echoes the token again.
+
 - Unknown/expired code: `{"t":"error","code":"invalid_code"}` then close `4404`.
-- Known code but machine not connected: `machine_offline` then close `4403`.
-- One pairing code can attach several clients at once (web + mobile on one code);
-  each gets its own channel. Codes are _not_ single-use in V1.
+- Known code but machine not connected: `machine_offline` then close `4403`
+  (the code is **not** consumed, so retrying works).
+- Single-use: the first successful route atomically consumes the code
+  (`consume_code`); later clients get `invalid_code`. With `single_use=false`
+  every client inside the TTL gets a channel of its own.
+- Reconnect: send `?ct=<client_token>`. It routes straight to the machine,
+  consumes nothing and does not need the pairing code to still exist. Several
+  sockets may share one token (browser tabs, phone + web); each gets its own `ch`.
+  Expired or revoked token: `{"t":"error","code":"invalid_token"}` then close `4405`.
+  Tokens die on rotate-key and when a different key claims the machine.
 - Close codes: `1000` normal, `1009` frame too big, `4403` machine offline,
-  `4404` invalid code, `4408` heartbeat timeout, `4411` machine gone/replaced,
-  `4429` rate limited.
+  `4404` invalid code, `4405` invalid token, `4408` heartbeat timeout,
+  `4411` machine gone/replaced, `4429` rate limited.
 
 ## Frame sequence (happy path + drops)
 
@@ -99,14 +138,16 @@ service                  relay                        client(web/mobile)
   |----------------------->|  accept, bind machine          |
   |<-- {"t":"ready"} ------|                                |
   |                        |                                |
-  |  POST /v1/pairing      |                                |
-  |----------------------->|  issue 6-digit code (TTL 300s) |
-  |<-- {code, expires_at}--|                                |
-  |                        |                                |
-  |                        |<------ WS /v1/client?code=123456
-  |                        |  resolve code -> machine "mac-1"|
-  |                        |  allocate ch_000001            |
-  |                        |--- {"t":"route","ch":...} ---->|
+  |  generate 10-char code |                                |
+  |  POST /v1/pairing/register {code_hash, single_use}      |
+  |----------------------->|  store hash only, TTL 300s     |
+  |<-- {expires_at} -------|                                |
+  |  `nini pair` prints XXXXX-XXXXX                         |
+  |                        |<--- WS /v1/client?h=<hash> ----|
+  |                        |  resolve hash -> machine        |
+  |                        |  allocate ch_000001, consume    |
+  |                        |  mint client_token (7d)        |
+  |                        |--- {"t":"route","ch","client_token"} -->|
   |<-- {"t":"open","ch"} --|                                |
   |                        |                                |
   |-- {"t":"frame",ch,b64}->|--- {"t":"frame",ch,b64} ---->|
@@ -134,13 +175,13 @@ service                  relay                        client(web/mobile)
 - **Binary frames** are rejected (`1003`): the wire format is JSON with base64.
 - **Bad frames** (`bad_frame`, `bad_payload`, `bad_channel`, `unknown_type`) are
   reported with an `error` frame and do not kill the bridge — except oversize.
-- **Rate limit**: 60 connection attempts per IP per minute (WS upgrade _and_
-  `POST /v1/pairing`); over the limit the WS upgrade is refused with a real HTTP
-  `429` + `Retry-After`.
+- **Rate limit**: 60 connection attempts per IP per minute (WS upgrade and every
+  machine HTTP endpoint); over the limit the WS upgrade is refused with a real
+  HTTP `429` + `Retry-After`.
 - **Machine authentication**: `machine_key` is a bearer credential. The first key
-  seen for a `machine_id` is remembered for the lifetime of the process; later
-  mismatches are refused with `401 invalid_key`. There is no key registry or
-  rotation in V1.
+  seen for a `machine_id` is registered; later mismatches are refused with
+  `401 invalid_key`. Rotation goes through `POST /v1/machine/rotate`, which is
+  authenticated by the old key (contract §19).
 
 ## Logging
 
@@ -158,7 +199,8 @@ JSON lines on stderr, one event per line, identifiers only:
 ```
 
 Events: `relay.starting`, `relay.public_bind`, `machine.connected|closed|kicked|replaced|rejected|error`,
-`machine.heartbeat_timeout`, `pairing.issued|rejected`, `channel.opened|closed|error`,
+`machine.heartbeat_timeout`, `machine.rotated|rotate_rejected`,
+`pairing.issued|registered|rejected`, `channel.opened|closed|error`,
 `client.rejected`, `conn.rate_limited`, `frame.oversize`, `relay.stopped`.
 `channel.closed` carries `frames_c2m`, `frames_m2c`, `reason`, `lifetime_s`.
 **Payload bytes and pairing codes are never logged.**
@@ -166,24 +208,32 @@ Events: `relay.starting`, `relay.public_bind`, `machine.connected|closed|kicked|
 ## Tests
 
 ```bash
-uv run pytest apps/nini-relay -q          # TestClient + real uvicorn/websockets
+uv run pytest apps/nini-relay -q          # TestClient + real uvicorn/websockets, <20s
 uv run python scripts/e2e_relay.py        # subprocess relay: 20 frames, concurrency, 8 MiB boundary
 ```
 
-`Registry` (`nini_relay/registry.py`) is the seam for a future shared store; the
-service layer only talks to the abstract interface, so swapping `InMemoryRegistry`
-for a Redis-backed implementation does not touch endpoint code.
+`Registry` (`nini_relay/registry.py`) abstracts the store (contract §20):
+`register_machine / drop_machine / register_code / resolve_code / consume_code /
+bind_channel / drop_channel`, plus reconnect tokens. Two backends ship:
+`InMemoryRegistry` and `RedisRegistry` (`NINI_RELAY_BACKEND=redis`). Both run the
+same parameterized test suite (`fakeredis`, no network). Redis keys live under
+`nini:{env}:` and single-use claim is an atomic `GETDEL` — no Lua needed.
+Live websockets/channels stay per-process (see known boundaries).
 
 ## Known boundaries (V1)
 
 - **No end-to-end encryption**: TLS at the edge + short-lived pairing code only
   (contract §6, ADR-0002 known gap). Anyone who sees a code within its TTL can
   attach to that machine — treat codes like a one-time password.
-- **No code single-use**: a code attaches any number of clients until it expires.
-- **No key rotation / no machine key registry**: first key seen wins per process;
-  restarting the relay forgets every binding.
-- **Single process, in-memory**: horizontal scaling needs a shared `Registry`;
-  otherwise two relay instances will not see each other's machines.
+- **Known horizontal-scaling gap**: machine keys, code hashes and reconnect tokens
+  *are* shared through Redis, but live sockets and channels are per process. A
+  client routed by instance B for a machine dialled into instance A currently
+  fails (`machine_offline`); real multi-instance routing needs a presence/pubsub
+  layer. With `backend=memory`, a relay restart forgets every binding and token.
+- **`?ct=` is not in the frozen contract**: v1.3 §16 only defines `?h=`, so
+  `invalid_token` / close `4405` are additive (relay-signed reconnect tokens added
+  by N11 after N14 found that a consumed single-use code locks out auto-reconnect).
+  Clients that only speak v1.3 still work (they can pair again).
 - **No message durability**: frames in flight during a drop are lost. Reconnect +
   `since=seq` replay is the service's job, not the relay's.
 - **Client liveness** relies on TCP/protocol-level pings (uvicorn) — the relay

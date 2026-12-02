@@ -17,13 +17,12 @@ implement channel and machine teardown. The exact frame order is documented in
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import json
 import logging
 import math
 import time
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -36,10 +35,22 @@ from starlette.websockets import WebSocketDisconnect
 
 from nini_relay import __version__
 from nini_relay.logging_ import LOGGER_NAME, configure_logging, log_event
+from nini_relay.pairing import (
+    CODE_CHARS,
+    CROCKFORD,
+    HASH_CHARS,
+    client_token_hash,
+    is_pairing_code_hash,
+    new_client_token,
+    normalize_pairing_code,
+    pairing_code_hash,
+)
 from nini_relay.protocol import (
     CLOSE_BAD_REQUEST,
     CLOSE_HEARTBEAT_TIMEOUT,
+    CLOSE_INTERNAL,
     CLOSE_INVALID_CODE,
+    CLOSE_INVALID_TOKEN,
     CLOSE_MACHINE_GONE,
     CLOSE_MACHINE_OFFLINE,
     CLOSE_NORMAL,
@@ -55,6 +66,7 @@ from nini_relay.protocol import (
     E_FRAME_TOO_BIG,
     E_INVALID_CODE,
     E_INVALID_KEY,
+    E_INVALID_TOKEN,
     E_MACHINE_NOT_REGISTERED,
     E_MACHINE_OFFLINE,
     E_MACHINE_REPLACED,
@@ -73,15 +85,15 @@ from nini_relay.protocol import (
     dumps,
     error,
     frame,
-    is_pairing_code,
 )
 from nini_relay.ratelimit import SlidingWindowLimiter
 from nini_relay.registry import (
     AgentConn,
     Channel,
-    InMemoryRegistry,
     PairingCodeTaken,
     Registry,
+    build_registry,
+    random_legacy_code,
 )
 from nini_relay.settings import Settings
 
@@ -96,10 +108,30 @@ class RelayContext:
 
 
 class PairingRequest(BaseModel):
+    """Legacy `POST /v1/pairing` (contract v1.2). Kept for 30 days (§16)."""
+
     machine: str = Field(min_length=1, max_length=128)
     key: str = Field(min_length=1, max_length=512)
     code: str | None = Field(default=None, pattern=r"^[0-9]{6}$")
     ttl: float | None = Field(default=None, gt=0, le=3600)
+
+
+class PairingRegister(BaseModel):
+    """`POST /v1/pairing/register` — the service owns the code, relay gets a hash."""
+
+    machine: str = Field(min_length=1, max_length=128)
+    key: str = Field(min_length=1, max_length=512)
+    code_hash: str = Field(min_length=HASH_CHARS, max_length=HASH_CHARS)
+    single_use: bool = True
+    ttl: float | None = Field(default=None, gt=0, le=3600)
+
+
+class MachineRotate(BaseModel):
+    """`POST /v1/machine/rotate` — authenticated by the *old* key (contract §19)."""
+
+    machine: str = Field(min_length=1, max_length=128)
+    old_key: str = Field(min_length=1, max_length=512)
+    new_key: str = Field(min_length=1, max_length=512)
 
 
 def create_app(settings: Settings | None = None, registry: Registry | None = None) -> FastAPI:
@@ -107,13 +139,24 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     if not logging.getLogger(LOGGER_NAME).handlers:
         configure_logging(settings.log_level)
 
+    if registry is None:
+        registry = build_registry(settings.backend, redis_url=settings.redis_url, env=settings.env)
+
     ctx = RelayContext(
         settings=settings,
-        registry=registry or InMemoryRegistry(),
+        registry=registry,
         limiter=SlidingWindowLimiter(settings.rate_limit_per_min, settings.rate_limit_window),
     )
 
-    app = FastAPI(title="nini-relay", version=__version__)
+    @asynccontextmanager
+    async def _lifespan(_: FastAPI) -> Any:
+        try:
+            yield
+        finally:
+            with suppress(Exception):
+                await ctx.registry.aclose()
+
+    app = FastAPI(title="nini-relay", version=__version__, lifespan=_lifespan)
     app.state.ctx = ctx
     app.state.settings = settings
     app.state.registry = ctx.registry
@@ -129,7 +172,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     # -- health ------------------------------------------------------------
     @app.get("/health")
     async def health() -> dict[str, Any]:
-        ctx.registry.purge_expired_codes()
+        await ctx.registry.purge_expired_codes()
         machines, clients = ctx.registry.counts()
         return {
             "ok": True,
@@ -137,55 +180,92 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             "version": __version__,
             "machines": machines,
             "clients": clients,
+            "backend": ctx.registry.describe(),
+            # E2E (contract §17) is not implemented by this relay yet.
+            "capabilities": [],
         }
 
     # -- pairing (machine side, HTTP) --------------------------------------
-    @app.post("/v1/pairing")
-    async def create_pairing(payload: PairingRequest, request: Request) -> JSONResponse:
+    @app.post("/v1/pairing/register")
+    async def register_pairing(payload: PairingRegister, request: Request) -> JSONResponse:
+        """Register a service-generated code hash (contract v1.3 §16).
+
+        The relay never receives the code, so it cannot leak it: only
+        `code_hash = base64url(sha256(utf8(canonical_code)))` is stored.
+        """
         ip = _client_ip(request, settings)
-        allowed, retry_after = ctx.limiter.allow(ip)
-        if not allowed:
+        limited = _rate_limited(ctx, ip, "pairing")
+        if limited is not None:
+            return limited
+
+        if not is_pairing_code_hash(payload.code_hash):
+            # Also catches a caller that forgot to hash (e.g. sent the 10-char code).
             log_event(
-                "conn.rate_limited",
+                "pairing.rejected",
                 level=logging.WARNING,
-                kind="pairing",
+                machine=payload.machine,
                 ip=ip,
-                retry_after=round(retry_after, 2),
+                reason=E_BAD_REQUEST,
             )
             return JSONResponse(
-                status_code=429,
-                content=error(E_RATE_LIMITED, "too many requests"),
-                headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+                status_code=400,
+                content=error(E_BAD_REQUEST, "code_hash must be base64url(sha256(code))"),
             )
 
-        known = ctx.registry.machine_key(payload.machine)
-        if known is None:
-            log_event(
-                "pairing.rejected",
-                level=logging.WARNING,
-                machine=payload.machine,
-                ip=ip,
-                reason=E_MACHINE_NOT_REGISTERED,
-            )
-            return JSONResponse(
-                status_code=401,
-                content=error(E_MACHINE_NOT_REGISTERED, "connect /v1/agent before pairing"),
-            )
-        if not _keys_equal(known, payload.key):
-            log_event(
-                "pairing.rejected",
-                level=logging.WARNING,
-                machine=payload.machine,
-                ip=ip,
-                reason=E_INVALID_KEY,
-            )
-            return JSONResponse(
-                status_code=401, content=error(E_INVALID_KEY, "machine key mismatch")
-            )
+        denied = await _authorise_machine(ctx, payload.machine, payload.key, ip)
+        if denied is not None:
+            return denied
 
         ttl = min(payload.ttl or settings.pairing_ttl, settings.max_pairing_ttl)
         try:
-            entry = ctx.registry.issue_pairing_code(payload.machine, ttl, payload.code)
+            entry = await ctx.registry.register_code(
+                payload.machine,
+                payload.code_hash,
+                ttl=ttl,
+                single_use=payload.single_use,
+            )
+        except PairingCodeTaken:
+            return JSONResponse(status_code=409, content=error(E_CODE_TAKEN, "code already in use"))
+
+        log_event(
+            "pairing.registered",
+            machine=payload.machine,
+            ip=ip,
+            ttl_s=ttl,
+            single_use=payload.single_use,
+            code_hash=entry.code_hash[:_SAFE_CODE_HASH_LEN],  # hash prefix, never the code
+        )
+        return JSONResponse(
+            {"expires_at": _iso(entry.expires_at)},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/v1/pairing")
+    async def create_pairing(payload: PairingRequest, request: Request) -> JSONResponse:
+        """Legacy v1.2 pairing: the relay mints a 6-digit code (30-day compat).
+
+        The code is returned once to the caller and stored as a hash, so even
+        this compatibility path keeps plaintext out of the registry.
+        """
+        ip = _client_ip(request, settings)
+        limited = _rate_limited(ctx, ip, "pairing")
+        if limited is not None:
+            return limited
+
+        denied = await _authorise_machine(ctx, payload.machine, payload.key, ip)
+        if denied is not None:
+            return denied
+
+        ttl = min(payload.ttl or settings.pairing_ttl, settings.max_pairing_ttl)
+        code = payload.code or await _fresh_legacy_code(ctx)
+        try:
+            entry = await ctx.registry.register_code(
+                payload.machine,
+                pairing_code_hash(code),
+                ttl=ttl,
+                single_use=True,
+                legacy=True,
+            )
         except PairingCodeTaken:
             return JSONResponse(status_code=409, content=error(E_CODE_TAKEN, "code already in use"))
 
@@ -194,10 +274,58 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             machine=payload.machine,
             ip=ip,
             ttl_s=ttl,
-            code_hash=_hash_code(entry.code),
+            code_hash=entry.code_hash[:_SAFE_CODE_HASH_LEN],
         )
         return JSONResponse(
-            {"code": entry.code, "expires_at": _iso(entry.expires_at)},
+            {"code": code, "expires_at": _iso(entry.expires_at)},
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/v1/machine/rotate")
+    async def rotate_machine_key(payload: MachineRotate, request: Request) -> JSONResponse:
+        """Rotate a machine key; the old key and its connection die immediately (§19)."""
+        ip = _client_ip(request, settings)
+        limited = _rate_limited(ctx, ip, "rotate")
+        if limited is not None:
+            return limited
+
+        known = await ctx.registry.machine_key(payload.machine)
+        if known is None:
+            return JSONResponse(
+                status_code=401,
+                content=error(E_MACHINE_NOT_REGISTERED, "connect /v1/agent before rotating"),
+            )
+        if not _keys_equal(known, payload.old_key):
+            log_event(
+                "machine.rotate_rejected",
+                level=logging.WARNING,
+                machine=payload.machine,
+                ip=ip,
+                reason=E_INVALID_KEY,
+            )
+            return JSONResponse(
+                status_code=401, content=error(E_INVALID_KEY, "machine key mismatch")
+            )
+        if not payload.new_key.strip():
+            return JSONResponse(status_code=400, content=error(E_BAD_REQUEST, "new_key is empty"))
+
+        await ctx.registry.register_machine(payload.machine, payload.new_key)
+        revoked = await ctx.registry.revoke_machine_tokens(payload.machine)
+        old = ctx.registry.get_agent(payload.machine)
+        if old is not None:
+            log_event(
+                "machine.rotated",
+                machine=payload.machine,
+                conn=old.conn_id,
+                ip=ip,
+                tokens_revoked=revoked,
+            )
+            await _kick_replaced(ctx, old)
+        else:
+            log_event("machine.rotated", machine=payload.machine, ip=ip, tokens_revoked=revoked)
+
+        return JSONResponse(
+            {"rotated": True, "machine": payload.machine},
             headers={"Cache-Control": "no-store"},
         )
 
@@ -223,7 +351,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             await _deny(websocket, 400, E_BAD_REQUEST, "machine and key are required")
             return
 
-        known = ctx.registry.machine_key(machine)
+        known = await ctx.registry.machine_key(machine)
         if known is not None and not _keys_equal(known, key):
             log_event(
                 "machine.rejected",
@@ -236,6 +364,21 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             return
 
         await websocket.accept()
+        if known is None:
+            # First contact: remember the key so pairing/rotation can authenticate.
+            try:
+                await ctx.registry.register_machine(machine, key)
+            except Exception as exc:  # noqa: BLE001 - store outage must not hang a socket
+                log_event(
+                    "machine.error",
+                    level=logging.ERROR,
+                    machine=machine,
+                    ip=ip,
+                    error=f"registry unavailable: {exc!r}",
+                )
+                with suppress(Exception):
+                    await websocket.close(code=CLOSE_INTERNAL)
+                return
         conn = AgentConn(
             machine_id=machine,
             key=key,
@@ -245,6 +388,9 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             connected_at=datetime.now(UTC),
         )
         replaced = ctx.registry.bind_agent(conn)
+        if replaced is not None and not _keys_equal(replaced.key, key):
+            # A different key claimed the machine: every client token dies with it.
+            await ctx.registry.revoke_machine_tokens(machine)
         if replaced is not None:
             log_event(
                 "machine.replaced", machine=machine, old=replaced.conn_id, new=conn.conn_id, ip=ip
@@ -291,33 +437,91 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             await _deny(websocket, 429, E_RATE_LIMITED, "too many connections", retry_after)
             return
 
-        code = (websocket.query_params.get("code") or "").strip()
+        raw_token = (websocket.query_params.get("ct") or "").strip()
         await websocket.accept()
 
-        if not is_pairing_code(code):
-            await _reject_client(
-                websocket, ip, E_INVALID_CODE, "pairing code is 6 digits", CLOSE_INVALID_CODE
-            )
-            return
+        client_token: str | None = None
+        if raw_token:
+            # Reconnect with the token minted by the first successful code route:
+            # no pairing code is involved, so a single-use code stays consumed.
+            if not _is_client_token_shape(raw_token):
+                await _reject_client(
+                    websocket, ip, E_INVALID_TOKEN, "malformed client token", CLOSE_INVALID_TOKEN
+                )
+                return
+            machine_id = await ctx.registry.resolve_client_token(client_token_hash(raw_token))
+            if machine_id is None:
+                await _reject_client(
+                    websocket,
+                    ip,
+                    E_INVALID_TOKEN,
+                    "expired or revoked client token; pair again",
+                    CLOSE_INVALID_TOKEN,
+                )
+                return
+            agent = ctx.registry.get_agent(machine_id)
+            if agent is None:
+                await _reject_client(
+                    websocket,
+                    ip,
+                    E_MACHINE_OFFLINE,
+                    "machine is not connected",
+                    CLOSE_MACHINE_OFFLINE,
+                )
+                return
+        else:
+            digest = _query_digest(websocket)
+            if digest is None:
+                await _reject_client(
+                    websocket,
+                    ip,
+                    E_INVALID_CODE,
+                    "pairing code, code hash or client token required",
+                    CLOSE_INVALID_CODE,
+                )
+                return
 
-        machine_id = ctx.registry.resolve_code(code)
-        if machine_id is None:
-            await _reject_client(
-                websocket, ip, E_INVALID_CODE, "unknown or expired code", CLOSE_INVALID_CODE
-            )
-            return
+            entry = await ctx.registry.resolve_code(digest)
+            if entry is None:
+                await _reject_client(
+                    websocket, ip, E_INVALID_CODE, "unknown or expired code", CLOSE_INVALID_CODE
+                )
+                return
 
-        agent = ctx.registry.get_agent(machine_id)
-        if agent is None:
-            await _reject_client(
-                websocket, ip, E_MACHINE_OFFLINE, "machine is not connected", CLOSE_MACHINE_OFFLINE
-            )
-            return
+            agent = ctx.registry.get_agent(entry.machine_id)
+            if agent is None:
+                # Do not consume: the code stays valid until TTL so a retry works.
+                await _reject_client(
+                    websocket,
+                    ip,
+                    E_MACHINE_OFFLINE,
+                    "machine is not connected",
+                    CLOSE_MACHINE_OFFLINE,
+                )
+                return
 
-        channel = ctx.registry.open_channel(agent, websocket, ip)
+            # Atomic claim *after* the machine is known to be online. For a
+            # single-use code exactly one concurrent client wins.
+            machine_id = await ctx.registry.consume_code(digest)
+            if machine_id is None:
+                await _reject_client(
+                    websocket, ip, E_INVALID_CODE, "code already used", CLOSE_INVALID_CODE
+                )
+                return
+
+            # Mint the reconnect credential for this (machine, client) pair.
+            client_token = new_client_token()
+            await ctx.registry.register_client_token(
+                machine_id, client_token_hash(client_token), ttl=settings.client_token_ttl
+            )
+
+        channel = ctx.registry.bind_channel(agent, websocket, ip)
         log_event("channel.opened", machine=machine_id, ch=channel.ch, client=ip)
 
-        routed = await channel.send({"t": T_ROUTE, "machine": machine_id, "ch": channel.ch})
+        route: dict[str, Any] = {"t": T_ROUTE, "machine": machine_id, "ch": channel.ch}
+        if client_token is not None:
+            route["client_token"] = client_token
+        routed = await channel.send(route)
         opened = routed and await agent.send({"t": T_OPEN, "ch": channel.ch, "peer": ip})
         if not opened:
             await _drop_channel(
@@ -789,8 +993,88 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
-def _hash_code(code: str) -> str:
-    return hashlib.sha256(code.encode("utf-8")).hexdigest()[:_SAFE_CODE_HASH_LEN]
+def _rate_limited(ctx: RelayContext, ip: str, kind: str) -> JSONResponse | None:
+    allowed, retry_after = ctx.limiter.allow(ip)
+    if allowed:
+        return None
+    log_event(
+        "conn.rate_limited",
+        level=logging.WARNING,
+        kind=kind,
+        ip=ip,
+        retry_after=round(retry_after, 2),
+    )
+    return JSONResponse(
+        status_code=429,
+        content=error(E_RATE_LIMITED, "too many requests"),
+        headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+    )
+
+
+async def _authorise_machine(
+    ctx: RelayContext, machine: str, key: str, ip: str
+) -> JSONResponse | None:
+    """Shared machine-key check for the pairing endpoints. None means allowed."""
+    known = await ctx.registry.machine_key(machine)
+    if known is None:
+        log_event(
+            "pairing.rejected",
+            level=logging.WARNING,
+            machine=machine,
+            ip=ip,
+            reason=E_MACHINE_NOT_REGISTERED,
+        )
+        return JSONResponse(
+            status_code=401,
+            content=error(E_MACHINE_NOT_REGISTERED, "connect /v1/agent before pairing"),
+        )
+    if not _keys_equal(known, key):
+        log_event(
+            "pairing.rejected",
+            level=logging.WARNING,
+            machine=machine,
+            ip=ip,
+            reason=E_INVALID_KEY,
+        )
+        return JSONResponse(status_code=401, content=error(E_INVALID_KEY, "machine key mismatch"))
+    return None
+
+
+async def _fresh_legacy_code(ctx: RelayContext) -> str:
+    """A 6-digit code whose hash is not already registered."""
+    for _ in range(1000):
+        candidate = random_legacy_code()
+        if await ctx.registry.resolve_code(pairing_code_hash(candidate)) is None:
+            return candidate
+    raise RuntimeError("pairing code space exhausted")  # pragma: no cover
+
+
+def _query_digest(websocket: WebSocket) -> str | None:
+    """Resolve `?h=` / legacy `?code=` to a code hash, or None when malformed."""
+    raw_hash = (websocket.query_params.get("h") or "").strip()
+    if raw_hash:
+        return raw_hash if is_pairing_code_hash(raw_hash) else None
+    # Legacy `?code=` (§16 30-day compat): hashed locally, never stored. Accepts
+    # the v1 6-digit code and a 10-char Crockford code pasted by an old client.
+    code = (websocket.query_params.get("code") or "").strip()
+    if not is_pairing_code_like(code):
+        return None
+    return pairing_code_hash(code)
+
+
+def _is_client_token_shape(value: str) -> bool:
+    """32 random bytes urlsafe (43 chars); the relay only ever sees the hash."""
+    return 16 <= len(value) <= 128 and all(
+        ch.isascii() and (ch.isalnum() or ch in "-_") for ch in value
+    )
+
+
+def is_pairing_code_like(value: str) -> bool:
+    """True for a v1 6-digit code or a v1.3 10-char Crockford code (dash optional)."""
+    canonical = normalize_pairing_code(value)
+    if len(canonical) == 6:
+        return all("0" <= char <= "9" for char in canonical)
+    return len(canonical) == CODE_CHARS and all(char in CROCKFORD for char in canonical)
 
 
 app = create_app()

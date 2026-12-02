@@ -43,7 +43,8 @@ is re-read when it changes, so a rotated token takes effect without a restart.
 | PUT    | `/api/files/content`          | `{path,content,expected_hash?}`   | `{path,hash,size,created}`                                         |
 | GET    | `/api/files/diff`             | `path=`                           | `{path,diff,is_git}`                                               |
 | POST   | `/api/pty`                    | `{cwd?,cols,rows}`                | `{pty_id,pid,cwd,cols,rows}`                                       |
-| POST   | `/api/relay/pair`             | `{ttl?}`                          | `{code,expires_at,relay_url,machine_id}`                           |
+| POST   | `/api/relay/pair`             | `{ttl?, single_use?}`             | `{code,expires_at,relay_url,machine_id,single_use}`                |
+| POST   | `/api/relay/rotate-key`       | –                                 | `{machine_key, rotated_at}`                                        |
 | GET    | `/api/relay/status`           | –                                 | `{enabled,connected,relay_url,machine_id,paired_clients}`          |
 | WS     | `/api/pty/{id}`               | –                                 | text = bytes, JSON = control                                       |
 | WS     | `/ws`                         | `since=<seq>&token=`              | event stream                                                       |
@@ -109,9 +110,16 @@ The daemon dials **out** to `nini-relay`, so users behind NAT are reachable.
 - The client connects to `<relay_url>/v1/agent?machine=…&key=…`, waits for
   `ready`, answers relay `ping` with `pong`, and redials with **1/2/4/8/16/30 s**
   backoff forever. A drop closes every virtual session (and their subscriptions).
-- `POST /api/relay/pair` asks the relay for a 6-digit code
-  (`→ {code,expires_at,relay_url,machine_id}`); it answers `503 relay_offline`
-  while the link is down and `502 relay_error` if the relay refuses.
+- `POST /api/relay/pair` **generates the code itself** (contract v1.3 §16):
+  10 Crockford Base32 chars (50 bits), returned as `XXXXX-XXXXX`, and registers
+  only `base64url(sha256(code))` with the relay
+  (`POST /v1/pairing/register`). `single_use` defaults to `false` here because one
+  code onboards CLI + web + mobile (the relay default stays `true`); a v1.2 relay
+  without the register route falls back to `POST /v1/pairing`. `503 relay_offline`
+  while the link is down, `502 relay_error` if the relay refuses.
+- `POST /api/relay/rotate-key` (§19) asks the relay to swap the key (authenticated
+  by the old one), persists the new key to `~/.nini/machine.json` (0600) and
+  redials; a refused rotation leaves the old key in place so access is never lost.
 - `GET /api/relay/status` reports `{enabled,connected,relay_url,machine_id,paired_clients}`.
 - Every relay `open` becomes a **virtual `/ws` session**: `relay.RelayChannel`
   implements the same four socket methods as a real websocket

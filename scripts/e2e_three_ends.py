@@ -10,7 +10,7 @@ all executed by production code paths.
 Topology (all loopback, random ports in the 47xxx range, temp dirs only)::
 
     CLI client  ─┐
-    Web client  ─┼─ wss?/ws /v1/client?code=… ─► nini-relay ─► nini-service
+    Web client  ─┼─ ws /v1/client?h=<code_hash> ─► nini-relay ─► nini-service
     APP client  ─┘                               (opaque frames)   (nini_core
                                                                    runtime,
                                                                    sqlite)
@@ -20,8 +20,9 @@ Topology (all loopback, random ports in the 47xxx range, temp dirs only)::
 Steps (each prints its own PASS line + elapsed time):
 
   1. spawn relay + real service (NINI_RELAY_URL points at the relay), wait /health
-  2. pair with the real `nini pair` CLI, check `/api/relay/status`
-  3. open 3 independent relay clients on the same pairing code
+  2. pair with the real `nini pair` CLI (10-char code), check `/api/relay/status`
+  3. open 3 independent relay clients on the same code hash (contract v1.3 §16:
+     the service owns the code, the relay only ever sees `sha256(code)`)
   4. all three `server.hello`s are identical and their `seq` streams agree
   5. A prompts (RPC) -> B and C receive the *same* `part.delta` stream
   6. A prompts a `write` tool -> B approves with `by=web` -> A/C see
@@ -44,6 +45,7 @@ import argparse
 import asyncio
 import base64
 import contextlib
+import hashlib
 import json
 import os
 import random
@@ -368,6 +370,13 @@ class Step:
 # ---------------------------------------------------------------------------
 
 
+def pairing_code_hash(code: str) -> str:
+    """Mirror of the canonical form: uppercase, dash stripped, then sha256."""
+    canonical = "".join(ch for ch in code if ch not in "- ").upper()
+    digest = hashlib.sha256(canonical.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
 class End:
     """A relay-attached client that records the event stream it observes."""
 
@@ -389,7 +398,9 @@ class End:
     # -- lifecycle ---------------------------------------------------------
     async def connect(self, since: int | None = None) -> None:
         self.ws = await ws_connect(
-            f"{self.url}/v1/client?code={self.code}", proxy=None, max_size=None
+            f"{self.url}/v1/client?h={pairing_code_hash(self.code)}",
+            proxy=None,
+            max_size=None,
         )
         route = json.loads(await asyncio.wait_for(self.ws.recv(), 10))
         if route.get("t") != "route":
@@ -697,9 +708,13 @@ async def run(harness: Harness, steps_total: int) -> None:
             timeout=30,
         )
         output = (proc.stdout or "") + (proc.stderr or "")
-        match = re.search(r"pairing code:\s*(\d{6})", output)
+        match = re.search(r"pairing code:\s*([0-9A-Z]{5}-[0-9A-Z]{5})", output)
         step.check("nini pair exit 0", proc.returncode == 0, output.strip()[-400:])
-        step.check("nini pair printed a 6-digit code", match is not None, output.strip()[-400:])
+        step.check(
+            "nini pair printed a 10-char Crockford code",
+            match is not None,
+            output.strip()[-400:],
+        )
         code = match.group(1) if match else ""
         status, body = await asyncio.to_thread(http_json, f"{api}/api/relay/status", None, token)
         step.check(

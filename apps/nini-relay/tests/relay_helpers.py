@@ -9,11 +9,13 @@ from contextlib import contextmanager
 from typing import Any
 
 import pytest
+from nini_relay.pairing import generate_pairing_code, pairing_code_hash
 from nini_relay.protocol import dumps, encode_payload
 from starlette.websockets import WebSocketDisconnect
 
 AGENT_URL = "/v1/agent?machine={machine}&key={key}"
 CLIENT_URL = "/v1/client?code={code}"
+HASH_CLIENT_URL = "/v1/client?h={code_hash}"
 
 
 def settle(seconds: float = 0.05) -> None:
@@ -80,6 +82,30 @@ def issue_code(client: Any, machine: str = "mac-1", key: str = "key-1", **body: 
     response = pair(client, machine, key, **body)
     assert response.status_code == 200, response.text
     return response.json()["code"]
+
+
+def register_code(
+    client: Any,
+    machine: str = "mac-1",
+    key: str = "key-1",
+    *,
+    code: str | None = None,
+    single_use: bool = True,
+    ttl: float | None = None,
+) -> str:
+    """Register a service-style code hash; returns the hash for `?h=`."""
+    plaintext = code or generate_pairing_code()
+    body: dict[str, Any] = {
+        "machine": machine,
+        "key": key,
+        "code_hash": pairing_code_hash(plaintext),
+        "single_use": single_use,
+    }
+    if ttl is not None:
+        body["ttl"] = ttl
+    response = client.post("/v1/pairing/register", json=body)
+    assert response.status_code == 200, response.text
+    return str(body["code_hash"])
 
 
 def send_frame(ws: Any, ch: str, payload: bytes) -> None:

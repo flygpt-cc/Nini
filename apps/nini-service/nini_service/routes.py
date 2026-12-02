@@ -139,6 +139,8 @@ async def info(request: Request) -> dict[str, Any]:
             "snapshot",
             "rpc",
             "relay",
+            "relay.pairing.hash",
+            "relay.rotate_key",
         ],
         "runtime": request.app.state.runtime_source,
     }
@@ -275,14 +277,31 @@ async def create_pty(request: Request, body: PtyIn | None = None) -> dict[str, A
 # --------------------------------------------------------------------- relay
 class PairIn(BaseModel):
     ttl: float | None = Field(default=None, gt=0, le=3600)
+    # One code onboards CLI + web + mobile, so service-level pairing is multi-use
+    # by default (contract §16 allows `single_use=false`; the relay default stays
+    # true when the field is absent).
+    single_use: bool = False
 
 
 @router.post("/relay/pair")
 async def relay_pair(request: Request, body: PairIn | None = None) -> dict[str, Any]:
-    """Issue a 6-digit pairing code through the relay (contract §14)."""
+    """Mint a 10-char pairing code here and register its hash with the relay (§16)."""
+    payload = body or PairIn()
     relay = request.app.state.relay
     try:
-        return await relay.request_pair(ttl=body.ttl if body else None)
+        return await relay.request_pair(ttl=payload.ttl, single_use=payload.single_use)
+    except RelayOffline as exc:
+        raise ApiError(503, "relay_offline", str(exc)) from None
+    except RelayError as exc:
+        raise ApiError(502, "relay_error", str(exc)) from None
+
+
+@router.post("/relay/rotate-key")
+async def relay_rotate_key(request: Request) -> dict[str, Any]:
+    """Rotate the machine key, persist it and redial the relay (contract §19)."""
+    relay = request.app.state.relay
+    try:
+        return await relay.rotate_key()
     except RelayOffline as exc:
         raise ApiError(503, "relay_offline", str(exc)) from None
     except RelayError as exc:
