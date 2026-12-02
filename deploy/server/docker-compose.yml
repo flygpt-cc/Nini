@@ -1,0 +1,57 @@
+# Nini 生产部署（/opt/nini）
+#
+# 与同机已有的 other-service 共存：
+#   - 原容器改为只监听 127.0.0.1:8443（由 Caddy 反代）
+#   - Caddy 占用 80/443，按域名分流 api / nini / relay
+#
+#   cd /opt/nini && docker compose up -d
+#   docker compose logs -f caddy
+
+name: nini
+
+services:
+  caddy:
+    image: caddy:2-alpine
+    container_name: nini-caddy
+    network_mode: host
+    restart: unless-stopped
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web:/srv/nini:ro
+      - ./certs:/certs:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  relay:
+    build:
+      context: ./repo
+      dockerfile: deploy/relay.Dockerfile
+      args:
+        PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+    image: nini-relay:0.1.0
+    container_name: nini-relay
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:4097:4097"
+    environment:
+      NINI_RELAY_HOST: "0.0.0.0"
+      NINI_RELAY_PORT: "4097"
+      NINI_RELAY_LOG_LEVEL: "INFO"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 256
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  caddy_data:
+  caddy_config:
