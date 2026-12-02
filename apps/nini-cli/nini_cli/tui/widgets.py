@@ -25,6 +25,7 @@ from textual.strip import Strip
 from textual.widgets import Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+from nini_cli.i18n import t
 from nini_cli.tui.keymap import ACTIONS, Keymap
 from nini_cli.tui.models import MessageData, PermissionEntry, SessionData
 from nini_cli.tui.palette import (
@@ -43,6 +44,7 @@ from nini_cli.tui.palette import (
 from nini_cli.tui.render import (
     arg_summary,
     compact,
+    empty_transcript,
     relative_time,
     render_message,
     strip_background,
@@ -110,10 +112,8 @@ class StatusBar(Static):
         }
         marks = {"connected": "●", "connecting": "◌", "reconnecting": "◐", "disconnected": "○"}
         labels = {
-            "connected": "已连接",
-            "connecting": "连接中",
-            "reconnecting": "重连中",
-            "disconnected": "未连接",
+            state: t(f"status.connection.{state}")
+            for state in ("connected", "connecting", "reconnecting", "disconnected", "error")
         }
         left = Text()
         left.append("Nini", style=f"bold {TEXT}")
@@ -126,8 +126,9 @@ class StatusBar(Static):
         colour = colours.get(connection, FAINT)
         right.append(marks.get(connection, "◌"), style=colour)
         right.append(" " + labels.get(connection, connection), style=DIM)
-        if detail and connection != "connected":
-            right.append(f" ({compact(detail, 40)})", style=FAINT)
+        note = detail or (t("tui.status.disconnected") if connection == "disconnected" else "")
+        if note and connection != "connected":
+            right.append(f" ({compact(note, 40)})", style=FAINT)
         right.append("  ·  ", style=FAINT)
         right.append(f"seq {seq}", style=FAINT)
 
@@ -288,7 +289,7 @@ class SessionPanel(Vertical):
         self._clients_text = ""
 
     def compose(self) -> ComposeResult:
-        yield Static("sessions", classes="panel-title")
+        yield Static(t("tui.sidebar.title"), classes="panel-title")
         yield SessionList()
         yield Static("", id="session-footer")
 
@@ -304,26 +305,26 @@ class SessionPanel(Vertical):
                 part
                 for part in (
                     relative_time(session.updated_at),
-                    f"{count} 条" if count else "",
+                    t("tui.session.count", count=count) if count else "",
                 )
                 if part
             )
             rows.append(
                 _Row(
                     id=session.id,
-                    title=session.title or "New session",
+                    title=session.title or t("tui.newSession"),
                     meta=meta,
                     status=session.status or "idle",
                     active=session.id == store.active_session,
                 )
             )
-            self._titles.append(truncate_cells(session.title or "New session", 26))
+            self._titles.append(truncate_cells(session.title or t("tui.newSession"), 26))
         self.query_one(SessionList).set_rows(rows)
         footer = self.query_one("#session-footer", Static)
         remote = max(0, clients - 1)
-        label = f"⌁ {clients} 客户端"
+        label = t("tui.clients", clients=clients)
         if remote:
-            label += f"（远程 {remote}）"
+            label += t("tui.clients.remote", remote=remote)
         self._clients_text = label
         footer.update(Text(label, style=FAINT))
 
@@ -343,6 +344,10 @@ class _Block:
     height: int | None = None
     lines: list[Strip] | None = None
     cards: list[tuple[str, int, int]] = field(default_factory=list)
+
+
+EMPTY_BLOCK_ID = "__empty__"
+"""Pseudo message id for the "no messages yet" block (never sent to the service)."""
 
 
 class TranscriptView(ScrollView):
@@ -392,7 +397,7 @@ class TranscriptView(ScrollView):
         if self.store is None:
             return
         messages = self.store.active_messages()
-        ids = [message.id for message in messages]
+        ids = [message.id for message in messages] or [EMPTY_BLOCK_ID]
         if force or structural or ids != [block.message_id for block in self._blocks]:
             self._rebuild(messages)
         else:
@@ -407,6 +412,10 @@ class TranscriptView(ScrollView):
     def _rebuild(self, messages: Sequence[MessageData]) -> None:
         blocks: list[_Block] = []
         by_id: dict[str, _Block] = {}
+        if not messages:
+            empty = _Block(EMPTY_BLOCK_ID)
+            blocks.append(empty)
+            by_id[EMPTY_BLOCK_ID] = empty
         for message in messages:
             block = self._by_id.get(message.id) or _Block(message.id)
             block.lines = None
@@ -439,6 +448,10 @@ class TranscriptView(ScrollView):
     def _render(self, block: _Block) -> list[Strip]:
         if self.store is None:
             return []
+        if block.message_id == EMPTY_BLOCK_ID:
+            block.cards = []
+            width = self._width()
+            return empty_transcript(width=width, console=self._ensure_console(width))
         message = self.store.message_by_id.get(block.message_id)
         if message is None:
             block.cards = []
@@ -591,9 +604,10 @@ class ApprovalBar(Static):
 
     can_focus = True
     BINDINGS = [
-        Binding("y", "allow", "允许"),
-        Binding("n", "deny", "拒绝"),
-        Binding("a", "allow_all", "本会话允许"),
+        Binding("y", "allow", t("approval.scope.once.label")),
+        Binding("n", "deny", t("approval.deny.label")),
+        Binding("a", "allow_all", t("approval.scope.session.label")),
+        Binding("t", "allow_turn", t("approval.scope.turn.label")),
     ]
 
     DEFAULT_CSS = """
@@ -616,14 +630,14 @@ class ApprovalBar(Static):
         self.entry = entry
         title = entry.title or ""
         text = Text()
-        text.append("! 需要审批  ", style=f"bold {WARN}")
+        text.append(t("tui.approval.title"), style=f"bold {WARN}")
         text.append(entry.tool, style=f"bold {TEXT}")
         summary = arg_summary(entry.payload) or compact(entry.payload, 80)
         if summary:
             text.append(f"  {summary}", style=DIM)
         if title and title != entry.tool:
             text.append(f"  · {compact(title, 60)}", style=DIM)
-        text.append("\n  [y] 允许   [n] 拒绝   [a] 本会话该工具全允许", style=FAINT)
+        text.append("\n  " + t("tui.approval.hint"), style=FAINT)
         self._plain = text.plain
         self.update(text)
         self.display = True
@@ -643,7 +657,10 @@ class ApprovalBar(Static):
         self.app.approve_permission("deny", remember=False)
 
     def action_allow_all(self) -> None:
-        self.app.approve_permission("allow", remember=True)
+        self.app.approve_permission("allow", remember=True, scope="session")
+
+    def action_allow_turn(self) -> None:
+        self.app.approve_permission("allow", scope="turn")
 
 
 # ---------------------------------------------------------------- prompt area
@@ -665,7 +682,7 @@ class PromptArea(TextArea):
     def __init__(self) -> None:
         super().__init__(
             "",
-            placeholder="给 Nini 发消息…（/ 打开命令）",
+            placeholder=t("tui.prompt.placeholder"),
             id="prompt",
             show_line_numbers=False,
             soft_wrap=True,
@@ -906,7 +923,7 @@ class CommandPaletteScreen(KeymapDialog):
         options.clear_options()
         for item in self._shown:
             label = Text()
-            keys = item.keys or "(未绑定)"
+            keys = item.keys or t("tui.key.unbound")
             label.append(f"{keys:<18}", style=f"bold {SUCCESS if item.keys else MUTED}")
             label.append(item.label, style=f"bold {BRAND}")
             label.append(f"  {item.description}", style=MUTED)
@@ -1182,7 +1199,10 @@ class HelpScreen(KeymapDialog):
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="help-box"):
             yield Static(
-                Text("Nini 快捷键 / Keys（交互参考 opencode, MIT）", style=f"bold {BRAND}")
+                Text(
+                    t("tui.help.heading", title=t("tui.help.title")),
+                    style=f"bold {BRAND}",
+                )
             )
             group = ""
             for action in ACTIONS:

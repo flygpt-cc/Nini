@@ -43,11 +43,7 @@ def _exit_for(exc: Exception, cfg: Config) -> typer.Exit:
     if isinstance(exc, mcp_api.McpError):
         ui.error(str(exc))
         return typer.Exit(exc.exit_code)
-    ui.error(f"cannot reach {cfg.service_url}: {exc}")
-    ui.line(
-        "hint: start the service with `nini serve --detach`, or set NINI_SERVICE_URL",
-        style="dim",
-    )
+    ui.unreachable(cfg.service_url, exc)
     return typer.Exit(1)
 
 

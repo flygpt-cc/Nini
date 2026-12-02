@@ -20,8 +20,14 @@ import typer
 from nini_core import providers as catalog
 
 from nini_cli import ui
+from nini_cli.i18n import t
 
 ECHO_NOTICE = "未配置真实模型，nini 当前使用 echo 演示模型"
+
+
+def echo_notice() -> str:
+    """``nini provider ls`` / ``model`` footer: "this is the echo demo"."""
+    return t("cli.provider.echoNotice")
 
 app = typer.Typer(
     help="管理模型 provider（~/.nini/providers.json）。",
@@ -106,7 +112,7 @@ def ls(
         return
 
     if not config.providers:
-        ui.line(ECHO_NOTICE)
+        ui.line(echo_notice())
         ui.line("hint: nini provider import opencode（或 nini provider add ...）", style="dim")
         return
 
@@ -237,7 +243,7 @@ def rm(
         return
     ui.ok(f"已删除 provider {provider_id}")
     if cleared:
-        ui.warn(ECHO_NOTICE)
+        ui.warn(echo_notice())
 
 
 def _use(ref: str) -> None:
@@ -271,8 +277,14 @@ def use(
 
 def _print_report(report: catalog.ImportReport, path: str | None) -> None:
     ui.ok(
-        f"导入完成（{report.source}）：{len(report.imported)} 新增 / "
-        f"{len(report.updated)} 更新 / {len(report.skipped)} 跳过 · {report.models} 个模型"
+        t(
+            "cli.provider.imported",
+            source=report.source,
+            added=len(report.imported),
+            updated=len(report.updated),
+            skipped=len(report.skipped),
+            models=report.models,
+        )
     )
     if path and report.changed:
         ui.line(f"file: {path}", style="dim")
@@ -281,7 +293,7 @@ def _print_report(report: catalog.ImportReport, path: str | None) -> None:
     for item in report.updated:
         ui.line(f"  ~ {item}", style="dim")
     for item in report.skipped:
-        ui.line(f"  - {item}（跳过）", style="dim")
+        ui.line(f"  - {item}{t('cli.provider.skippedSuffix')}", style="dim")
     for message in report.warnings:
         ui.warn(message)
     if report.changed:
@@ -378,7 +390,7 @@ def model_ls(
         _emit_json({"default": default_ref, "models": payload})
         return
     if not rows:
-        ui.line(ECHO_NOTICE)
+        ui.line(echo_notice())
         ui.line("hint: nini provider ls", style="dim")
         return
     ui.table(["model", "名称", "context", "output", "reasoning", "默认"], rows)

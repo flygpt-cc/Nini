@@ -23,6 +23,7 @@ from rich.style import Style
 from rich.text import Text
 from textual.strip import Strip
 
+from nini_cli.i18n import t
 from nini_cli.tui.markdown import RENDERER
 from nini_cli.tui.models import MessageData, PartData
 from nini_cli.tui.palette import (
@@ -79,14 +80,14 @@ def relative_time(iso: str, *, now: datetime | None = None) -> str:
     current = now or datetime.now(UTC)
     seconds = max(0, int((current - parsed).total_seconds()))
     if seconds < 60:
-        return "刚刚"
+        return t("tui.time.now")
     if seconds < 3600:
         return f"{seconds // 60}m"
     if seconds < 86400:
         return f"{seconds // 3600}h"
     days = seconds // 86400
     if days == 1:
-        return "昨天"
+        return t("tui.time.yesterday")
     if days < 30:
         return f"{days}d"
     return parsed.astimezone().strftime("%m-%d")
@@ -334,12 +335,12 @@ def _append_tool(lines: _Lines, part: PartData) -> None:
     footer.append(INDENT)
     footer.append("╰ ", style=EDGE)
     if expanded:
-        footer.append("ctrl+t 折叠", style=FAINT)
+        footer.append(t("tui.card.collapse"), style=FAINT)
     else:
         total = len(output_lines(part.error if part.error else part.output, 10_000))
-        hint = "ctrl+t 展开"
+        hint = t("tui.card.expand")
         if total > MAX_COLLAPSED_OUTPUT:
-            hint = f"ctrl+t 展开 · {total} 行"
+            hint = t("tui.card.expandCount", n=total)
         footer.append(hint, style=FAINT)
     lines.add(footer)
     lines.add_card(part, start, len(lines.logical) - 1)
@@ -432,6 +433,19 @@ def flatten_tree(nodes: Iterable[dict], prefix: str = "") -> list[str]:
     return out
 
 
+def empty_transcript(*, width: int, console: Console) -> list[Strip]:
+    """The zero-message state: one faint line, wrapped to the viewport.
+
+    Rendered through the transcript itself so the empty state keeps the same
+    width, background and indent as a real message instead of a separate panel.
+    """
+    lines = _Lines(console, width)
+    lines.add(Text(t("onboard.tui.title"), style=f"bold {TEXT}"))
+    lines.blank()
+    lines.add(Text(INDENT + t("tui.empty.transcript"), style=FAINT))
+    return lines.wrap()
+
+
 __all__ = [
     "BRAND",
     "BODY",
@@ -443,6 +457,7 @@ __all__ = [
     "WARN",
     "arg_summary",
     "compact",
+    "empty_transcript",
     "flatten_tree",
     "output_lines",
     "relative_time",

@@ -22,14 +22,8 @@ import typer
 from nini_cli import relay_api, ui
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
+from nini_cli.i18n import error_title, t
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
-
-RELAY_OFFLINE_MESSAGE = (
-    "service 未连接到 relay，请先配置 NINI_RELAY_URL 或在 config.toml 里设置 relay_url"
-)
-UNSUPPORTED_MESSAGE = (
-    "service 尚未支持 relay，请升级 nini-service（需要 POST /api/relay/pair 或 /api/pair）"
-)
 
 
 def pair(
@@ -54,7 +48,7 @@ async def _pair(cfg: Config, relay_url: str | None) -> int:
     try:
         response = await _post(cfg, "/api/relay/pair", json={})
     except httpx.HTTPError as exc:
-        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.unreachable(cfg.service_url, exc)
         ui.hint(start_hint())
         return 1
 
@@ -73,39 +67,47 @@ async def _pair(cfg: Config, relay_url: str | None) -> int:
         return await _legacy_pair(cfg, relay_url)
 
     if response.status_code == 503 and relay_api.error_code(response) == "relay_offline":
-        ui.error(RELAY_OFFLINE_MESSAGE)
+        ui.error(f"{t('error.relayOffline.title')} — {t('error.relayOffline.body')}")
         return 2
 
-    ui.error(f"pairing failed: HTTP {response.status_code} {relay_api.error_message(response)}")
+    code = relay_api.error_code(response)
+    title = error_title(code)
+    detail = t(
+        "cli.pair.failed", status=response.status_code, message=relay_api.error_message(response)
+    )
+    ui.error(f"{title} — {detail}" if title else detail)
     return 1
 
 
 async def _legacy_pair(cfg: Config, relay_url: str | None) -> int:
     """v1 ``POST /api/pair`` — needs the relay URL from the client side."""
     if not relay_url:
-        ui.error(
-            "no relay configured — pass --relay wss://your-relay or set relay_url in "
-            f"{cfg.home / 'config.toml'}"
-        )
+        ui.error(t("cli.pair.noRelay", path=cfg.home / "config.toml"))
         return 2
 
     try:
         response = await _post(cfg, "/api/pair", json={"relay_url": relay_url})
     except httpx.HTTPError as exc:
-        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.unreachable(cfg.service_url, exc)
         ui.hint(start_hint())
         return 1
     if relay_api.is_missing(response):
-        ui.error(UNSUPPORTED_MESSAGE)
+        ui.error(t("cli.pair.unsupported"))
         return 2
     if response.status_code >= 400:
-        ui.error(f"pairing failed: HTTP {response.status_code} {relay_api.error_message(response)}")
+        ui.error(
+            t(
+                "cli.pair.failed",
+                status=response.status_code,
+                message=relay_api.error_message(response),
+            )
+        )
         return 1
 
     payload = relay_api.json_body(response) or {}
     code = payload.get("code")
     if not code:
-        ui.error("pairing failed: response has no pairing code")
+        ui.error(t("cli.pair.noCode"))
         return 1
     expires = payload.get("expires_at") if payload.get("expires_at") else payload.get("expires_in")
     return _print_code(
@@ -122,16 +124,17 @@ async def _post(cfg: Config, path: str, json: dict[str, Any]) -> httpx.Response:
 
 
 def _print_code(*, code: str, expires: Any, relay_url: str | None, machine: str | None) -> int:
-    ui.ok(f"pairing code: {code}")
+    ui.ok(t("cli.pair.code", code=code))
     if isinstance(expires, (int, float)):
-        ui.line(f"  expires in {int(expires)}s", style="dim")
+        ui.line(t("cli.pair.expiresIn", n=int(expires)), style="dim")
     elif isinstance(expires, str) and expires:
-        ui.line(f"  expires at {ui.fmt_ts(expires)}", style="dim")
-    ui.line("  enter it in the client's `nini pair` prompt", style="dim")
+        ui.line(t("cli.pair.expiresAt", when=ui.fmt_ts(expires)), style="dim")
+    ui.line(t("cli.pair.enterHint"), style="dim")
     if machine:
-        ui.line(f"  machine: {machine}", style="dim")
+        ui.line(t("cli.pair.machine", machine=machine), style="dim")
     if relay_url:
-        ui.line(f"  relay:   {relay_url}", style="dim")
+        ui.line(t("cli.pair.relay", relay=relay_url), style="dim")
+    ui.line(t("cli.pair.codeHint"), style="dim")
     return 0
 
 

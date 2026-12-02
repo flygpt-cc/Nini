@@ -11,6 +11,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from nini_cli.i18n import t
 from nini_cli.permissions import (
     PARAM_PREVIEW_CHARS,
     Decision,
@@ -74,7 +75,7 @@ async def test_prompt_shows_tool_and_truncated_parameters(notices) -> None:
 
     await broker.decide(huge)
 
-    assert notices[0].startswith("permission requested: write")
+    assert notices[0].startswith(t("cli.permission.requested", label="write"))
     preview = notices[1].strip()
     assert len(preview) <= PARAM_PREVIEW_CHARS
     assert preview.endswith("...")
@@ -111,7 +112,9 @@ async def test_silence_times_out_to_deny(notices) -> None:
 
     assert (decision.decision, decision.source) == ("deny", "timeout")
     assert decision.refused is False  # a timeout is not you saying no
-    assert any("no answer in 0.05s" in line for line in notices)
+    assert any(
+        t("cli.permission.timeout", seconds="0.05", tool="write") == line for line in notices
+    )
 
 
 async def test_reader_timeout_is_reported_as_timeout(notices) -> None:
@@ -125,7 +128,7 @@ async def test_reader_timeout_is_reported_as_timeout(notices) -> None:
     decision = await broker.decide(WRITE)
 
     assert (decision.decision, decision.source) == ("deny", "timeout")
-    assert any("no answer in 5s" in line for line in notices)
+    assert any("5s" in line for line in notices)
 
 
 async def test_invalid_answer_denies(notices) -> None:
@@ -134,7 +137,9 @@ async def test_invalid_answer_denies(notices) -> None:
     decision = await broker.decide(WRITE)
 
     assert (decision.decision, decision.source) == ("deny", "you")
-    assert any("unrecognised answer" in line for line in notices)
+    assert any(
+        t("cli.permission.unrecognised", choice=repr("maybe")) == line for line in notices
+    )
 
 
 async def test_empty_answer_denies(notices) -> None:
@@ -156,7 +161,7 @@ async def test_ctrl_c_while_prompting_denies_and_survives(notices) -> None:
 
     assert (decision.decision, decision.source) == ("deny", "interrupt")
     assert decision.refused is True
-    assert any("permission interrupted" in line for line in notices)
+    assert any(t("cli.permission.interrupted", tool="write") == line for line in notices)
     assert asyncio.current_task().cancelling() == 0  # cancellation was consumed
 
 

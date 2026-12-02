@@ -221,8 +221,6 @@ timeout = 1500
 | 消息编辑 / 重新生成 / 删除 | 未实现 |
 | 剪贴板图片 / 附件粘贴 | 未实现 |
 
----
-
 ## 6. 验证记录
 
 视觉重做（`task-nini-n47-tui-markdown-2381ea`）后：
@@ -270,3 +268,55 @@ $ NINI_HOME=<tmp> .venv/bin/python -c "from nini_cli.tui_main import run_tui; ru
 
 - PNG：<http://127.0.0.1:8766/docs/nini/tui/keymap.png>
 - SVG：`/Users/example/example-workspace/docs/nini/tui/keymap.svg`
+
+---
+
+## 7. 语言与文案
+
+TUI 与 CLI 共用 `nini_cli/i18n.py::t(key, **params)`（`CATALOG` 235 条，37 条沿用
+`docs/brand/COPY.md` 的 key）。
+语言解析：`NINI_LANG=zh|en` → `LC_ALL` / `LC_MESSAGES` / `LANG`（`zh*` 中文，其余英文）→ 默认英文。
+换语言不需要改任何配置，重启 `nini` 即可：
+
+```console
+$ NINI_LANG=en nini      # 英文界面
+$ NINI_LANG=zh nini      # 中文界面
+```
+
+**TUI 内已接入的文案**：
+
+| 位置 | key |
+| --- | --- |
+| 状态栏连接态 | `status.connection.{connected,connecting,reconnecting,disconnected,error}`；未连接且无详情时附 `tui.status.disconnected` |
+| 侧栏标题 / 行元信息 / 客户端数 | `tui.sidebar.title`、`tui.session.count`、`tui.clients`、`tui.clients.remote`、`tui.newSession` |
+| 输入框占位 | `tui.prompt.placeholder` |
+| 审批条 | `tui.approval.title`、`tui.approval.hint`、`approval.scope.once/turn/session.label`、`approval.deny.label`（绑定 `y` / `t` / `a` / `n`，`t` 发 `scope="turn"`，服务端按契约 §23 记住） |
+| 空状态 | `tui.empty.transcript`（会话无消息时渲染为 transcript 里的一行淡色文字，不新增面板） |
+| 错误行 / 系统消息 | `tui.sendFailed`、`tui.newFailed`、`tui.openFailed`、`tui.deleteFailed`、`tui.approveFailed`、`tui.abortFailed`、`tui.rebuildFailed`、`tui.filesFailed`、`tui.stopped`、`tui.unknownError`、`tui.protocolTooNew` |
+| 工具卡 / 时间列 | `tui.card.collapse` / `expand` / `expandCount`、`tui.time.now` / `yesterday` |
+| 底栏提示 | `tui.hint.generating`、`tui.hint.keys` |
+| 弹窗与命令 | `tui.help.title` / `tui.help.heading`、`tui.key.unbound`、`tui.leader.*`、`tui.mcpNotice`、`tui.modelNotice`、`tui.importNotice`、`tui.commandNotImplemented`、`tui.unknownCommand*` |
+
+服务端错误事件带 `code` 时（`unauthorized` / `relay_offline` / `invalid_code` / `rate_limited` /
+`max_iterations` / `context_truncated` / …），消息流里显示对应标题（`error.*.title`）而不是裸 code；
+裸 code 仍保留在 `nini run --json` 的结构化输出里（TUI 不改协议）。
+
+**截图**（同一份 stub 会话，104×30，审批条挂起态）：
+
+| 文件 | 说明 |
+| --- | --- |
+| [`assets/i18n/tui-en.png`](assets/i18n/tui-en.png) | `NINI_LANG=en`：`Connected` / `sessions` / `Message Nini… (/ for commands)` / `! Approval needed` / `` `y` allow · `a` allow this session · `n` deny `` |
+| [`assets/i18n/tui-zh.png`](assets/i18n/tui-zh.png) | `NINI_LANG=zh`：`已连接` / `会话` / `给 Nini 发消息…（/ 打开命令）` / `! 需要审批` / `` `y` 允许 · `a` 本会话允许 · `n` 拒绝 `` |
+
+生成方式：`uv run python apps/nini-cli/scripts/tui_screenshot.py <zh|en> <out.svg>` 导出
+`app.export_screenshot()`，再由浏览器把 SVG 栅格化。脚本会按 `rich.cells.cell_len` 重排每个
+`<text>` 的 `x`：Rich 的 SVG 导出用 `len()` 量宽度，CJK 会被压进一格并与后一个 run 重叠，
+重排后与真实终端一致（布局本身没有改动）。
+
+**保持终端宽度**：侧栏固定宽度、状态栏单行、底栏 `truncate(overflow="ellipsis")` 都不变；
+英文串比中文长，`tui.hint.keys` 之类会被底栏按既有逻辑省略，不会换行顶开布局。
+
+**没接的（仍是中英并排或中文）**：命令面板条目（`新建会话 / New session` 这种双语写法是既有约定）、
+弹窗标题（`重命名会话 / Rename`、`模型 / Models`、`文件 / Files`）、`keymap.py::ACTIONS` 里的 44 条
+动作描述（快捷键面板/面板搜索直接显示它们）。这些是 `docs/brand/COPY.md` 之外的自有文案，
+批量改成 key 会同时改变命令面板搜索的命中词，留到下批处理。

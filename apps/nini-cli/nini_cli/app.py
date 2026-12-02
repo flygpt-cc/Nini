@@ -18,9 +18,12 @@ from nini_cli.commands import sessions as sessions_cmd
 from nini_cli.commands import status as status_cmd
 from nini_cli.commands import token as token_cmd
 from nini_cli.commands import workspace as workspace_cmd
+from nini_cli.i18n import t
 
 app = typer.Typer(
-    help="Nini — control your coding agent from anywhere.",
+    # Second paragraph is COPY.md `onboard.tui.body`: `nini` with no subcommand
+    # opens the TUI, so the help text is where a new user meets that fact.
+    help=f"{t('cli.help.root')}\n\n{t('onboard.tui.body')}",
     no_args_is_help=False,
     add_completion=False,
     rich_markup_mode=None,
@@ -38,7 +41,9 @@ def main(
     ctx: typer.Context,
     version: Annotated[
         bool,
-        typer.Option("--version", callback=_version_callback, is_eager=True, help="Show version."),
+        typer.Option(
+            "--version", callback=_version_callback, is_eager=True, help=t("cli.help.version")
+        ),
     ] = False,
 ) -> None:
     """Nini command line interface.
@@ -60,46 +65,46 @@ def main(
     raise typer.Exit(code=run_tui())
 
 
-app.command("serve", help="Start nini-service (foreground, or --detach).")(serve_cmd.serve)
-app.command("status", help="Show daemon health and info.")(status_cmd.status)
-app.command("ls", help="List sessions.")(sessions_cmd.ls)
-app.command("new", help="Create a session.")(sessions_cmd.new)
-app.command("run", help="Send one prompt and stream the reply.")(run_cmd.run)
-app.command("attach", help="Attach to a session and chat.")(attach_cmd.attach)
-app.command("token", help="Show or rotate the service token.")(token_cmd.token)
-app.command("pair", help="Generate a relay pairing code.")(pair_cmd.pair)
-app.command("doctor", help="Check token, service, protocol, relay and workspace.")(
+app.command("serve", help=t("cli.help.serve"))(serve_cmd.serve)
+app.command("status", help=t("cli.help.status"))(status_cmd.status)
+app.command("ls", help=t("cli.help.ls"))(sessions_cmd.ls)
+app.command("new", help=t("cli.help.new"))(sessions_cmd.new)
+app.command("run", help=t("cli.help.run"))(run_cmd.run)
+app.command("attach", help=t("cli.help.attach"))(attach_cmd.attach)
+app.command("token", help=t("cli.help.token"))(token_cmd.token)
+app.command("pair", help=t("cli.help.pair"))(pair_cmd.pair)
+app.command("doctor", help=t("cli.help.doctor"))(
     doctor_cmd.doctor
 )
 app.add_typer(
     workspace_cmd.workspace_app,
     name="workspace",
-    help="List / create / switch / delete workspaces under $NINI_HOME.",
+    help=t("cli.help.workspace"),
 )
 app.add_typer(
     workspace_cmd.identity_app,
     name="identity",
-    help="Show or edit the active workspace's identity documents.",
+    help=t("cli.help.identity"),
 )
 app.add_typer(
     mcp_cmd.app,
     name="mcp",
-    help="Manage MCP connectors through the running service.",
+    help=t("cli.help.mcp"),
 )
 app.add_typer(
     import_cmd.app,
     name="import",
-    help="Import history and config from other agents (opencode).",
+    help=t("cli.help.import"),
 )
 app.add_typer(
     provider_cmd.app,
     name="provider",
-    help="List / add / remove model providers (~/.nini/providers.json).",
+    help=t("cli.help.provider"),
 )
 app.add_typer(
     provider_cmd.model_app,
     name="model",
-    help="List models and choose the default (provider/model).",
+    help=t("cli.help.model"),
 )
 
 

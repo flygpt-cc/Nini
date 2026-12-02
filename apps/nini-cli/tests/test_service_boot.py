@@ -18,6 +18,7 @@ import pytest
 from nini_cli import service_boot
 from nini_cli.app import app
 from nini_cli.config import Config
+from nini_cli.i18n import t
 from nini_cli.service_boot import (
     ForeignService,
     Probe,
@@ -311,7 +312,7 @@ def test_ls_autostarts_and_keeps_stdout_clean(respx_mock, tmp_path, monkeypatch)
     result = runner.invoke(app, ["ls"], env=env_for(tmp_path, base))
 
     assert result.exit_code == 0, result.stdout + result.stderr
-    assert "no sessions" in result.stdout
+    assert t("cli.sessions.empty") in result.stdout
     assert "已启动 nini-service" in result.stderr
     assert "已启动" not in result.stdout
 
@@ -329,7 +330,7 @@ def test_ls_no_auto_start_errors_with_start_hint(tmp_path, monkeypatch) -> None:
 
     assert result.exit_code == 1
     output = result.stdout + result.stderr
-    assert "cannot reach" in output
+    assert t("error.connect.title") in output
     assert "nini serve --detach" in output
 
 

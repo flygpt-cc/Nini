@@ -18,6 +18,8 @@ from rich.console import Console
 from rich.table import Table
 from rich.text import Text
 
+from nini_cli.i18n import t
+
 
 def stdout_is_tty() -> bool:
     try:
@@ -79,6 +81,16 @@ def hint(message: str) -> None:
 
 def ok(message: str) -> None:
     line(f"✓ {message}", style="green")
+
+
+def unreachable(url: str, detail: object) -> None:
+    """One-line connection error plus the documented advice.
+
+    Both lines go to stderr: a command that failed to reach the daemon may still
+    be expected to keep ``--json`` stdout parseable.
+    """
+    error(f"{t('error.connect.title')}: {url} — {detail}")
+    hint(t("error.connect.body"))
 
 
 def _pad(text: str, width: int) -> str:
@@ -196,6 +208,7 @@ __all__ = [
     "status_cell",
     "stdout_is_tty",
     "table",
+    "unreachable",
     "warn",
     "write",
 ]

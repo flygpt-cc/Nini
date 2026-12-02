@@ -255,6 +255,64 @@
 - 桌面端：ADR-0003 要求把当前操作「翻译」成可复制的 CLI 命令，当前未实现 → `TODO(N24)`。
 - Web / 移动端：无脚本化出口 → `TODO(N24)`。
 
+## 语言与文案（i18n）
+
+CLI 的终端文案统一走 `nini_cli/i18n.py::t(key, **params)`，文案真源是
+[`docs/brand/COPY.md`](brand/COPY.md)（150 条，key 唯一、zh / en 成对）。
+
+**语言解析顺序**（`detect_language()`）：
+
+1. `NINI_LANG=zh|en`（也接受 `zh-CN` / `en_US` 这类带地区后缀的值）；
+2. `LC_ALL` → `LC_MESSAGES` → `LANG`：`zh*` 取中文，其他已设置的值取英文；
+3. 都没设 → 英文（`LANG=C.UTF-8`、`ja_JP` 这类一律英文）。
+
+```console
+$ LANG=en_US.UTF-8 nini --help        # 英文
+$ NINI_LANG=zh nini --help            # 中文（覆盖 LANG / LC_ALL）
+$ NINI_LANG=en nini status            # 英文
+```
+
+**回退规则**：
+
+- 当前语言缺这条 key → 回退英文并打 `UserWarning`（`i18n: key ... has no zh text; using en`）；
+- 两种语言都没有 → 直接把 key 打出来并告警（便于在 UI 里一眼看到缺口，而不是空白）；
+- 占位符缺失 / 拼错 → 原样返回模板并告警，不会抛异常打断命令。
+
+**覆盖范围**（`apps/nini-cli/nini_cli/i18n.py`，`CATALOG` 共 235 key，其中 37 条直接沿用 `COPY.md`）：
+
+| 位置 | key 前缀 / 举例 |
+| --- | --- |
+| `nini --help` 与各命令描述 | `cli.help.*`（`root` / `serve` / `status` / `ls` / … / `model`），`cli.help.version` |
+| 连接失败 | `error.connect.title` / `error.connect.body`（`ui.unreachable()`，所有命令共用） |
+| 401 | `error.unauthorized.title` / `error.unauthorized.body`（`status` / `doctor`） |
+| relay 离线 | `error.relayOffline.title` / `error.relayOffline.body`（`pair` / `doctor`） |
+| 配对码 | `error.invalidCode.*`、`cli.pair.*`（`pairing code` / 有效期 / machine / relay / 提示） |
+| 工具轮次用尽 | `error.maxIterations.title` / `error.maxIterations.body`（`run` / `attach` 的 `max_iterations`） |
+| 上下文截断 | `error.contextTruncated.*`（`nini status` 的 `context` 行，来自 `/api/info` 的 `context`） |
+| 自动启动 | `cli.service.*`（已启动 / 不认 token / 端口被占 / 只能本机 / 锁超时 / 启动失败）、`cli.hint.*` |
+| `nini serve` | `cli.serve.*`（端口占用 / 公网绑定告警 / 启动中 / 未就绪 / 已启动） |
+| `nini doctor` | `cli.doctor.*`（各检查项 detail 与汇总）、`cli.table.check` / `cli.table.detail` |
+| `nini import opencode` | `import.progress`、`import.done.title`、`cli.import.*`（表头、行标签、跳过、MCP、模型 key 提示、`--opt*` 选项说明） |
+| 审批提示 | `cli.permission.*`（`[y]允许 [a]本会话… [t]本轮… [A]本轮全部 [N]拒绝`、超时、中断、无法识别的回答） |
+| 其他 | `cli.sessions.empty`、`cli.provider.echoNotice`、`cli.mcp.unsupported`、`cli.attach.header`、`cli.turn.*` |
+
+**排版约束**：`nini --help` 在 `COLUMNS=80` 下两种语言都不超过 80 列（实测 en 最长 74 格、zh 77 格），
+`nini import opencode --help` 的选项表也 ≤80；`test_i18n.py::test_help_fits_eighty_columns` /
+`test_subcommand_option_table_fits_eighty_columns` 用 `subprocess` + `COLUMNS=80` 把这条钉住。
+
+**不改行为**：语言只影响渲染出的文字，退出码、`--json` 结构与字段、`nini serve` 的
+`already running` 标记（`service_boot` 靠它判断「不是本次启动」）都保持原样。
+
+**新增一条文案**：
+
+1. 先改 `docs/brand/COPY.md`（key / zh / en）；
+2. 在 `i18n.py` 的 `CATALOG` 里加 `("key", (zh, en))`，占位符两侧必须一致
+   （`test_every_key_is_paired_and_keeps_its_placeholders` 会拦）；
+3. 代码里写 `t("key", n=...)`，不要再硬编码长句。
+
+测试里断言文案时用 `t(...)` 而不是字面量：`apps/nini-cli/tests/conftest.py` 把整套用例的语言钉成
+`NINI_LANG=zh`（既有断言都是中文），切换语言的行为由 `tests/test_i18n.py` 单独覆盖。
+
 ## 维护约定
 
 - 新增 CLI 子命令或桌面入口时，必须先更新本矩阵对应单元格，再进评审（ADR-0003 的验收项）。

@@ -38,6 +38,7 @@ from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
+from nini_cli.i18n import t
 from nini_cli.tui.client import TuiClient, make_client, supports
 from nini_cli.tui.keymap import (
     LEADER_KEY_ACTION,
@@ -161,7 +162,7 @@ class NiniTUIApp(App[None]):
         spec = action_spec(action_id)
         handler = getattr(self, spec.handler, None) if spec is not None else None
         if spec is None or handler is None:
-            self._toast(f"动作 {action_id} 还没有实现")
+            self._toast(t("tui.notImplemented", action=action_id))
             return
         handler(action_id)
 
@@ -206,8 +207,8 @@ class NiniTUIApp(App[None]):
         self._refresh_all(force=True)
         self.call_after_refresh(self._refresh_hint)
         for warning in self.keymap_warnings:
-            self.store.add_system_message(f"! 键位配置：{warning}")
-            self._toast(f"键位配置：{warning}", severity="warning")
+            self.store.add_system_message(f"! {t('tui.keymapNotice', detail=warning)}")
+            self._toast(t("tui.keymapNotice", detail=warning), severity="warning")
         if self.keymap_warnings:
             self._refresh_views(Change(structural=True))
         self.run_worker(self._bootstrap(), name="bootstrap", exclusive=True)
@@ -301,7 +302,7 @@ class NiniTUIApp(App[None]):
 
     def _arm_leader(self) -> None:
         if self.keymap.leader is None:
-            self._toast("leader 键已在配置中禁用")
+            self._toast(t("tui.leader.disabled"))
             return
         self._clear_leader()
         timeout = self.keymap.leader_timeout_ms / 1000
@@ -323,7 +324,7 @@ class NiniTUIApp(App[None]):
         if self._leader_deadline is None:
             return
         self._leader_deadline = None
-        self._set_hint_extra("leader 超时")
+        self._set_hint_extra(t("tui.leader.timeout"))
 
     async def on_event(self, event: events.Event) -> None:
         """Intercept the key after a leader press *before* the prompt sees it."""
@@ -345,15 +346,15 @@ class NiniTUIApp(App[None]):
         if deadline is None:
             return False
         if time.monotonic() > deadline:
-            self._set_hint_extra("leader 超时")
+            self._set_hint_extra(t("tui.leader.timeout"))
             return True
         key = event.key
         if key == self.keymap.leader:
-            self._set_hint_extra("leader 已取消")
+            self._set_hint_extra(t("tui.leader.cancelled"))
             return True
         action = self.keymap.leader_bindings().get(key)
         if action is None:
-            self._set_hint_extra(f"leader {key} 没有绑定")
+            self._set_hint_extra(t("tui.leader.unbound", key=key))
             return True
         self._set_hint_extra("")
         self.dispatch(action)
@@ -385,11 +386,11 @@ class NiniTUIApp(App[None]):
         try:
             payload = await self._ensure_client().snapshot(session_id)
         except Exception as exc:  # noqa: BLE001
-            self.store.add_system_message(f"! 重建失败：{exc}")
+            self.store.add_system_message("! " + t("tui.rebuildFailed", detail=exc))
             self._refresh_views(Change(structural=True))
             return
         self.store.load_snapshot(payload, session_id=session_id, reset_cursor=True)
-        self.store.add_system_message("· 事件流缺口过大，已用快照重建")
+        self.store.add_system_message("· " + t("tui.rebuilt"))
         self._refresh_all(force=True)
 
     # ------------------------------------------------------------- refresh
@@ -441,12 +442,15 @@ class NiniTUIApp(App[None]):
         )
         if self.store.turn_running:
             text.append("  ·  ", style=RULE)
-            text.append("正在生成…", style=WARN)
+            text.append(t("tui.hint.generating"), style=WARN)
         text.append("  ·  ", style=RULE)
         text.append(
-            f"{self._primary_key('input.submit')} 发送 · "
-            f"{self._primary_key('input.newline')} 换行 · "
-            f"{self._primary_key('command.palette.show')} 命令",
+            t(
+                "tui.hint.keys",
+                submit=self._primary_key("input.submit"),
+                newline=self._primary_key("input.newline"),
+                palette=self._primary_key("command.palette.show"),
+            ),
             style=DIM,
         )
         if self._hint_extra:
@@ -527,7 +531,7 @@ class NiniTUIApp(App[None]):
         self._history_index = None
 
     def _toast_no_action(self, action_id: str) -> None:
-        self._toast(f"{action_id} 暂未实现（见 docs/TUI.md 差异清单）")
+        self._toast(t("tui.notImplemented", action=action_id))
 
     # --------------------------------------------------------- action table
     def _act_app_exit(self, action_id: str = "") -> None:
@@ -553,7 +557,7 @@ class NiniTUIApp(App[None]):
         if self.store.turn_running:
             self._interrupt()
             return
-        self._toast("草稿已经是空的")
+        self._toast(t("tui.draftEmpty"))
 
     def _act_submit(self, action_id: str = "") -> None:
         if self._modal_open():
@@ -619,14 +623,14 @@ class NiniTUIApp(App[None]):
         if 0 < index <= len(order):
             self.run_worker(self._switch_session(order[index - 1]), name="session")
         else:
-            self._toast(f"没有第 {index} 个会话")
+            self._toast(t("tui.noSuchSession", index=index))
 
     def _act_session_rename(self, action_id: str = "") -> None:
         if self._modal_open():
             return
         session = self.store.active
         if session is None:
-            self._toast("没有可重命名的会话")
+            self._toast(t("tui.noSessionToRename"))
             return
         self.push_screen(RenameScreen(session.title), self._rename_result)
 
@@ -635,7 +639,7 @@ class NiniTUIApp(App[None]):
             return
         session_id = self.store.active_session
         if not session_id:
-            self._toast("没有可删除的会话")
+            self._toast(t("tui.noSessionToDelete"))
             return
         self._confirm_delete(session_id)
 
@@ -650,7 +654,7 @@ class NiniTUIApp(App[None]):
     def _act_model_cycle(self, action_id: str = "") -> None:
         models = self._known_models()
         if not models:
-            self._toast("还没有发现任何模型")
+            self._toast(t("tui.noModel"))
             return
         current = self._new_model or self.store.model_name()
         try:
@@ -665,38 +669,38 @@ class NiniTUIApp(App[None]):
         self.push_screen(AgentsScreen(self._agents, self._agents[0]))
 
     def _act_agent_cycle(self, action_id: str = "") -> None:
-        self._toast("nini 目前只有一个 agent（default）")
+        self._toast(t("tui.singleAgent"))
 
     def _act_terminal_toggle(self, action_id: str = "") -> None:
-        self._toast_no_action("内嵌终端（terminal.toggle）")
+        self._toast_no_action(t("tui.stub.terminal"))
 
     def _act_diff_open(self, action_id: str = "") -> None:
-        self._toast_no_action("diff viewer（diff.open）")
+        self._toast_no_action(t("tui.stub.diff"))
 
     def _act_messages_copy(self, action_id: str = "") -> None:
         text = self._last_assistant_text()
         if not text:
-            self._toast("没有可复制的助手回复", severity="warning")
+            self._toast(t("tui.nothingToCopy"), severity="warning")
             return
         try:
             self.copy_to_clipboard(text)
         except Exception as exc:  # noqa: BLE001 — no clipboard in every terminal
-            self._toast(f"复制失败：{exc}", severity="error")
+            self._toast(t("tui.copyFailed", detail=exc), severity="error")
             return
-        self._toast(f"已复制 {len(text)} 个字符到剪贴板")
+        self._toast(t("tui.copied", count=len(text)))
 
     def _act_prompt_editor(self, action_id: str = "") -> None:
         editor = (os.environ.get("EDITOR") or os.environ.get("VISUAL") or "").strip()
         if not editor:
-            self._toast("未设置 $EDITOR（或 $VISUAL）", severity="warning")
+            self._toast(t("tui.editorMissing"), severity="warning")
             return
         try:
             command = shlex.split(editor)
         except ValueError as exc:
-            self._toast(f"$EDITOR 无法解析：{exc}", severity="error")
+            self._toast(t("tui.editorInvalid", detail=exc), severity="error")
             return
         if not command:
-            self._toast("$EDITOR 为空", severity="error")
+            self._toast(t("tui.editorEmpty"), severity="error")
             return
         handle = tempfile.NamedTemporaryFile(
             "w", suffix=".md", prefix="nini-prompt-", delete=False, encoding="utf-8"
@@ -713,13 +717,13 @@ class NiniTUIApp(App[None]):
                     subprocess.run(argv, check=False, timeout=300)
             new_text = path.read_text(encoding="utf-8")
         except Exception as exc:  # noqa: BLE001 — an editor may fail for many reasons
-            self._toast(f"编辑器失败：{exc}", severity="error")
+            self._toast(t("tui.editorFailed", detail=exc), severity="error")
             return
         finally:
             path.unlink(missing_ok=True)
         self.prompt.load_text(new_text)
         self.prompt.focus()
-        self._toast(f"已用 {command[0]} 更新草稿")
+        self._toast(t("tui.draftUpdated", editor=command[0]))
 
     def _act_prompt_history_previous(self, action_id: str = "") -> None:
         if not self._history:
@@ -799,7 +803,7 @@ class NiniTUIApp(App[None]):
         if not session_id:
             self.store.turn_started = False
             self.store.add_system_message(
-                f"! 还没有会话：按 {self._primary_key('session.new')} 新建一个"
+                "! " + t("tui.noSessionHint", key=self._primary_key("session.new"))
             )
             self._refresh_views(Change(structural=True))
             self._refresh_hint()
@@ -808,7 +812,7 @@ class NiniTUIApp(App[None]):
             await self._ensure_client().prompt(session_id, text)
         except Exception as exc:  # noqa: BLE001
             self.store.turn_started = False
-            self.store.add_system_message(f"! 发送失败：{exc}")
+            self.store.add_system_message("! " + t("tui.sendFailed", detail=exc))
             self._refresh_views(Change(structural=True))
             self._refresh_hint()
 
@@ -828,10 +832,10 @@ class NiniTUIApp(App[None]):
             return
         try:
             await self._ensure_client().abort(session_id)
-            self.store.add_system_message("· 已停止当前回合")
+            self.store.add_system_message("· " + t("tui.stopped"))
             self._refresh_views(Change(structural=True))
         except Exception as exc:  # noqa: BLE001
-            self.store.add_system_message(f"! 停止失败：{exc}")
+            self.store.add_system_message("! " + t("tui.abortFailed", detail=exc))
             self._refresh_views(Change(structural=True))
 
     def action_new_session(self) -> None:
@@ -845,13 +849,16 @@ class NiniTUIApp(App[None]):
         try:
             if supports(client, "create_session"):
                 try:
+                    # The default title is data (stored in the DB), not UI copy:
+                    # keep the protocol default so tests and the web console
+                    # agree on what a fresh session is called.
                     created = await client.create_session("New session", model=model)  # type: ignore[call-arg]
                 except TypeError:
                     created = await client.create_session("New session")
             else:  # pragma: no cover - protocol requires it
                 raise RuntimeError("client cannot create sessions")
         except Exception as exc:  # noqa: BLE001
-            self.store.add_system_message(f"! 新建会话失败：{exc}")
+            self.store.add_system_message("! " + t("tui.newFailed", detail=exc))
             self._refresh_views(Change(structural=True))
             return
         session_id = str(created.get("id") or "")
@@ -870,7 +877,7 @@ class NiniTUIApp(App[None]):
         try:
             payload = await client.snapshot(session_id)
         except Exception as exc:  # noqa: BLE001
-            self.store.add_system_message(f"! 打开会话失败：{exc}")
+            self.store.add_system_message("! " + t("tui.openFailed", detail=exc))
             self._refresh_views(Change(structural=True))
             return
         self.store.load_snapshot(payload, session_id=session_id)
@@ -882,7 +889,7 @@ class NiniTUIApp(App[None]):
     def _cycle_session(self, step: int) -> None:
         order = self.store.session_order
         if not order:
-            self._toast("还没有会话")
+            self._toast(t("tui.emptySessions"))
             return
         try:
             index = order.index(self.store.active_session or "")
@@ -933,7 +940,7 @@ class NiniTUIApp(App[None]):
         session = self.store.sessions.get(session_id)
         label = session.short_title if session is not None else session_id
         self.push_screen(
-            ConfirmScreen(f"删除会话「{label}」？该操作不可撤销。"),
+            ConfirmScreen(t("tui.confirmDelete", title=label)),
             lambda confirmed: self._delete_result(session_id, bool(confirmed)),
         )
 
@@ -949,13 +956,13 @@ class NiniTUIApp(App[None]):
             if supports(client, "delete_session"):
                 await client.delete_session(session_id)  # type: ignore[attr-defined]
             else:
-                raise RuntimeError("当前客户端不支持删除会话")
+                raise RuntimeError(t("tui.deleteUnsupported"))
         except Exception as exc:  # noqa: BLE001
-            self.store.add_system_message(f"! 删除会话失败：{exc}")
+            self.store.add_system_message("! " + t("tui.deleteFailed", detail=exc))
             self._refresh_views(Change(structural=True))
             return
         self.store.remove_session(session_id)
-        self.store.add_system_message("· 会话已删除")
+        self.store.add_system_message("· " + t("tui.deleted"))
         if self.store.active_session is None and self.store.session_order:
             await self._switch_session(self.store.session_order[0])
         self._refresh_all(force=True)
@@ -965,7 +972,7 @@ class NiniTUIApp(App[None]):
         if title and session is not None:
             session.title = title
             self.store.add_system_message(
-                f"· 会话已重命名为「{session.short_title}」（服务端暂无重命名 API，仅本地显示生效）"
+                "· " + t("tui.renamed", title=session.short_title)
             )
             self._refresh_views(Change(structural=True, sessions_changed=True))
         self.prompt.focus()
@@ -989,9 +996,7 @@ class NiniTUIApp(App[None]):
     def _select_model(self, model: str, *, announce: bool = False) -> None:
         self._new_model = model
         self.store.default_model = model
-        self.store.add_system_message(
-            f"· 新会话将使用模型 {model}（现有会话的服务端模型不变；切换需重开会话）"
-        )
+        self.store.add_system_message("· " + t("tui.modelSelected", model=model))
         self._refresh_views(Change(structural=True))
         if announce:
             self._refresh_status()
@@ -1021,8 +1026,10 @@ class NiniTUIApp(App[None]):
                 ),
                 default=None,
             )
-            hint = f"，你是想 /{match[1]} 吗？" if match else ""
-            self.store.add_system_message(f"! 未知命令 /{name}{hint}")
+            hint = t("tui.unknownCommandHint", name=match[1]) if match else ""
+            self.store.add_system_message(
+                "! " + t("tui.unknownCommand", name=name, hint=hint)
+            )
             self._refresh_views(Change(structural=True))
             return
         self.run_worker(self.run_command(name, tail.strip()), name="command")
@@ -1049,30 +1056,27 @@ class NiniTUIApp(App[None]):
             await self._show_files(argument or ".")
             return
         if name == "mcp":
-            await self._notice(
-                "MCP 管理尚未在 TUI 内实现：请运行 `nini mcp ls`"
-                "（service 已提供 /api/mcp，后续版本会接入面板）。"
-            )
+            await self._notice(t("tui.mcpNotice"))
             return
         if name == "model":
             await self._notice(
-                f"当前模型：{self.store.model_name()}。"
-                "按 " + self._primary_key("model.list") + " 打开模型列表；"
-                "也可在 ~/.nini/config.toml 设置 default_model。"
+                t(
+                    "tui.modelNotice",
+                    model=self.store.model_name(),
+                    key=self._primary_key("model.list"),
+                )
             )
             return
         if name == "import":
-            await self._notice(
-                "导入请在终端运行 `nini import opencode`（TUI 内暂未实现交互式导入）。"
-            )
+            await self._notice(t("tui.importNotice"))
             return
-        await self._notice(f"命令 /{name} 尚未实现")
+        await self._notice(t("tui.commandNotImplemented", name=name))
 
     async def _show_files(self, path: str) -> None:
         try:
             tree = await self._ensure_client().files_tree(path, depth=2)  # type: ignore[call-arg]
         except Exception as exc:  # noqa: BLE001
-            await self._notice(f"读取文件树失败：{exc}")
+            await self._notice(t("tui.filesFailed", detail=exc))
             return
         nodes: Sequence[dict] = []
         if isinstance(tree, dict):
@@ -1095,16 +1099,24 @@ class NiniTUIApp(App[None]):
         self._act_session_interrupt("session.interrupt")
 
     # ---------------------------------------------------------- permissions
-    def approve_permission(self, decision: str, *, remember: bool = False) -> None:
+    def approve_permission(
+        self, decision: str, *, remember: bool = False, scope: str = "once"
+    ) -> None:
         pending = self.store.pending_permission()
         if pending is None:
             return
         self.run_worker(
-            self._resolve_permission(pending, decision, remember=remember), name="permission"
+            self._resolve_permission(pending, decision, remember=remember, scope=scope),
+            name="permission",
         )
 
     async def _resolve_permission(
-        self, entry: PermissionEntry, decision: str, *, remember: bool = False
+        self,
+        entry: PermissionEntry,
+        decision: str,
+        *,
+        remember: bool = False,
+        scope: str = "once",
     ) -> None:
         if remember and decision == "allow":
             self._session_allow.add((entry.session, entry.tool))
@@ -1114,9 +1126,9 @@ class NiniTUIApp(App[None]):
         self._refresh_approval()
         self._refresh_views(Change(permissions_changed=True))
         try:
-            await self._ensure_client().resolve_permission(entry.id, decision)
+            await self._ensure_client().resolve_permission(entry.id, decision, scope=scope)
         except Exception as exc:  # noqa: BLE001
-            self.store.add_system_message(f"! 审批提交失败：{exc}")
+            self.store.add_system_message("! " + t("tui.approveFailed", detail=exc))
             self._refresh_views(Change(structural=True))
         finally:
             if self.store.pending_permission() is None:

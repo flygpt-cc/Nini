@@ -33,6 +33,7 @@ from typing import Any
 from nini_client import NiniClient, NiniClientError
 
 from nini_cli.events import EventPrinter
+from nini_cli.i18n import error_title, t
 from nini_cli.permissions import Decision, PermissionBroker
 
 
@@ -172,8 +173,11 @@ async def _consume(
                     # looking like a clean stop, and let the user send again.
                     result.limit_reached = True
                     printer.notice(
-                        "tool rounds used up after "
-                        f"{data.get('iterations') or '?'} rounds — send another prompt to continue",
+                        f"{t('error.maxIterations.title')} — "
+                        + t(
+                            "error.maxIterations.body",
+                            n=data.get("iterations") or "?",
+                        ),
                         style="yellow",
                     )
                 completed = True
@@ -187,7 +191,7 @@ async def _consume(
                 status = session.get("status")
                 if status == "error":
                     result.status = "error"
-                    result.error = "session entered error state"
+                    result.error = t("cli.turn.sessionError")
                     return
                 if status == "idle":
                     idle = True
@@ -196,11 +200,15 @@ async def _consume(
                         return
             elif etype == "error":
                 result.status = "error"
-                result.error = f"{data.get('code')}: {data.get('message')}"
-                printer.notice(f"service error: {result.error}", style="red")
+                code = str(data.get("code") or "")
+                message = str(data.get("message") or "")
+                result.error = f"{code}: {message}"
+                title = error_title(code)
+                detail = t("cli.service.error", detail=result.error)
+                printer.notice(f"{title} — {detail}" if title else detail, style="red")
                 return
             elif etype == "resync.required":
-                printer.notice("event log was trimmed; rebuilding from snapshot", style="yellow")
+                printer.notice(t("cli.turn.resync"), style="yellow")
                 snapshot = await client.snapshot(session_id)
                 since = int(snapshot.get("last_seq") or 0)
                 with contextlib.suppress(Exception):

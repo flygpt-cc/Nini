@@ -23,6 +23,7 @@ from typing import Any
 import httpx
 
 from nini_cli.config import Config
+from nini_cli.i18n import t
 from nini_cli.relay_api import error_message, headers, json_body
 
 IMPORT_PATH = "/api/import/opencode"
@@ -53,7 +54,7 @@ def check(response: httpx.Response) -> None:
     if response.status_code < 400:
         return
     if response.status_code in UNSUPPORTED_STATUS:
-        raise ImportUnsupported("service 版本不支持导入，请升级")
+        raise ImportUnsupported(t("import.error.unsupported"))
     raise ImportError(f"HTTP {response.status_code}: {error_message(response)}")
 
 

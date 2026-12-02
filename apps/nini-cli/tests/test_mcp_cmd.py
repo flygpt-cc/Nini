@@ -8,6 +8,7 @@ from pathlib import Path
 import httpx
 import pytest
 from nini_cli.app import app
+from nini_cli.i18n import t
 from typer.testing import CliRunner
 
 pytestmark = pytest.mark.respx(assert_all_called=False)
@@ -138,8 +139,8 @@ def test_missing_mcp_routes_exit_2_with_upgrade_hint(respx_mock, tmp_path: Path)
 def test_service_unreachable_exits_1(tmp_path: Path) -> None:
     result = invoke(tmp_path, ["mcp", "ls"], base="http://127.0.0.1:1")
     assert result.exit_code == 1
-    assert "cannot reach" in result.stdout + result.stderr
-    assert "nini serve" in result.stdout + result.stderr
+    assert t("error.connect.title") in result.stdout + result.stderr
+    assert t("error.connect.body") in result.stdout + result.stderr
 
 
 # ---------------------------------------------------------------------- add

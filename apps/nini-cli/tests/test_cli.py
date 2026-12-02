@@ -10,7 +10,9 @@ from typing import Any
 
 import httpx
 import pytest
+from nini_cli import ui
 from nini_cli.app import app
+from nini_cli.i18n import t
 from nini_protocol import PROTOCOL_VERSION
 from typer.testing import CliRunner
 
@@ -253,7 +255,14 @@ def test_status_shows_service_info(respx_mock, tmp_path: Path) -> None:
     assert result.exit_code == 0, result.stdout
     assert "nini-service 0.1.0" in result.stdout
     assert "relay" in result.stdout
-    assert "connected" in result.stdout
+    assert (
+        t(
+            "cli.status.relayConnected",
+            machine="mac-1",
+            suffix=t("cli.doctor.relayClients", n=2),
+        )
+        in result.stdout
+    )
     assert "mac-1" in result.stdout
     assert "v1" in result.stdout
     assert "/w" in result.stdout
@@ -278,7 +287,7 @@ def test_status_reports_rejected_token(respx_mock, tmp_path: Path) -> None:
 
     result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
     assert result.exit_code == 1
-    assert "token rejected" in result.stdout + result.stderr
+    assert t("error.unauthorized.title") in result.stdout + result.stderr
     assert "– 未启用" in result.stdout
 
 
@@ -300,7 +309,7 @@ def test_status_relay_unavailable_is_disabled(respx_mock, tmp_path: Path) -> Non
 def test_status_service_down(tmp_path: Path) -> None:
     result = runner.invoke(app, ["status"], env=env_for(tmp_path, "http://127.0.0.1:1"))
     assert result.exit_code == 1
-    assert "no service" in result.stdout + result.stderr
+    assert t("error.connect.title") in result.stdout + result.stderr
 
 
 # --------------------------------------------------------------------- sessions
@@ -344,7 +353,7 @@ def test_ls_empty(respx_mock, tmp_path: Path) -> None:
     )
     result = runner.invoke(app, ["ls"], env=env_for(tmp_path, base))
     assert result.exit_code == 0
-    assert "no sessions" in result.stdout
+    assert t("cli.sessions.empty") in result.stdout
 
 
 def test_new_prints_id(respx_mock, tmp_path: Path) -> None:
@@ -531,7 +540,7 @@ def test_run_permission_timeout_denies(
     )
     assert result.exit_code == 0, result.stdout + result.stderr
     assert decisions == ["deny"]
-    assert "no answer in 0.05s" in result.stdout
+    assert t("cli.permission.timeout", seconds="0.05", tool="write") in result.stdout
     assert "deny (timeout)" in result.stdout
 
 
@@ -615,7 +624,7 @@ def test_attach_exit(respx_mock, tmp_path: Path) -> None:
     result = runner.invoke(app, ["attach"], input="/exit\n", env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "nini> " in result.stdout
-    assert "attached to ses_1" in result.stdout
+    assert t("cli.attach.header", session="ses_1", title="hello", model="m1") in result.stdout
 
 
 def test_attach_stop_aborts_turn(respx_mock, tmp_path: Path) -> None:
@@ -689,8 +698,12 @@ def test_attach_always_allows_only_the_same_tool(respx_mock, ws_server, tmp_path
     )
     assert result.exit_code == 0, result.stdout + result.stderr
     assert decisions == ["allow", "allow", "deny"]
-    assert result.stdout.count("Allow write?") == 1  # second write reused "always"
-    assert result.stdout.count("Allow bash?") == 1  # a different tool asks again
+    # the second write reused "always": only the first one asked
+    write_prompt = t("cli.permission.prompt", tool="write", choices="\0").split("\0")[0]
+    assert result.stdout.count(write_prompt) == 1
+    # a different tool asks again
+    bash_prompt = t("cli.permission.prompt", tool="bash", choices="\0").split("\0")[0]
+    assert result.stdout.count(bash_prompt) == 1
     assert "allow (always)" in result.stdout
     assert "deny (you)" in result.stdout
 
@@ -745,8 +758,9 @@ def test_pair_new_endpoint_success(respx_mock, tmp_path: Path) -> None:
     result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout + result.stderr
     assert route.called
-    assert "654321" in result.stdout
-    assert "expires at" in result.stdout
+    assert t("cli.pair.code", code="654321") in result.stdout
+    assert t("cli.pair.expiresAt", when=ui.fmt_ts("2026-12-02T06:00:00.000Z")) in result.stdout
+    assert t("cli.pair.codeHint") in result.stdout
     assert "wss://relay.test/v1/agent" in result.stdout
     assert "mac-1" in result.stdout
 
@@ -761,9 +775,8 @@ def test_pair_relay_offline_hint(respx_mock, tmp_path: Path) -> None:
     result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
     assert result.exit_code == 2
     output = result.stdout + result.stderr
-    assert "未连接到 relay" in output
+    assert t("error.relayOffline.title") in output
     assert "NINI_RELAY_URL" in output
-    assert "config.toml" in output
 
 
 def test_pair_falls_back_to_legacy(respx_mock, tmp_path: Path) -> None:
@@ -823,7 +836,7 @@ def test_pair_legacy_fallback_needs_relay_url(respx_mock, tmp_path: Path) -> Non
     )
     result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
     assert result.exit_code == 2
-    assert "no relay configured" in result.stdout + result.stderr
+    assert "relay_url" in result.stdout + result.stderr
 
 
 def test_pair_service_unreachable(respx_mock, tmp_path: Path) -> None:
@@ -832,7 +845,7 @@ def test_pair_service_unreachable(respx_mock, tmp_path: Path) -> None:
     result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
     assert result.exit_code == 1
     output = result.stdout + result.stderr
-    assert output.count("cannot reach") == 1
+    assert output.count(t("error.connect.title")) == 1
 
 
 def test_pair_relay_error_passthrough(respx_mock, tmp_path: Path) -> None:
@@ -862,7 +875,7 @@ def test_doctor_all_green(respx_mock, tmp_path: Path) -> None:
     result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "✓" in result.stdout
-    assert "1 skipped" in result.stdout
+    assert t("cli.doctor.skipped", n=1) in result.stdout
 
 
 def test_doctor_fails_without_token(respx_mock, tmp_path: Path) -> None:
@@ -879,7 +892,7 @@ def test_doctor_fails_without_token(respx_mock, tmp_path: Path) -> None:
     assert result.exit_code == 1
     assert "✗" in result.stdout
     assert "token file" in result.stdout
-    assert "1 failed" in result.stdout + result.stderr
+    assert t("cli.doctor.failed", n=1) in result.stdout + result.stderr
 
 
 def test_doctor_flags_protocol_mismatch(respx_mock, tmp_path: Path) -> None:
@@ -900,7 +913,7 @@ def test_doctor_flags_protocol_mismatch(respx_mock, tmp_path: Path) -> None:
     mock_relay_status(respx_mock, base)
     result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
     assert result.exit_code == 1
-    assert "client expects v1" in result.stdout
+    assert t("cli.doctor.protocolMismatch", got=2, want=PROTOCOL_VERSION) in result.stdout
 
 
 def test_doctor_relay_connected(respx_mock, tmp_path: Path) -> None:
@@ -926,9 +939,10 @@ def test_doctor_relay_connected(respx_mock, tmp_path: Path) -> None:
     )
     result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout + result.stderr
-    assert "connected to wss://relay.test/v1/agent" in result.stdout
+    assert "wss://relay.test/v1/agent" in result.stdout
     assert "0 skipped" not in result.stdout  # summary omits the skipped clause entirely
-    assert "6 ok" in result.stdout  # token / service / protocol / relay / workspace / opencode
+    # token / service / protocol / relay / workspace / opencode
+    assert t("cli.doctor.summary", ok=6) in result.stdout
 
 
 def test_doctor_relay_not_connected(respx_mock, tmp_path: Path) -> None:
@@ -948,8 +962,8 @@ def test_doctor_relay_not_connected(respx_mock, tmp_path: Path) -> None:
     )
     result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
     assert result.exit_code == 1
-    assert "未连接 relay" in result.stdout
-    assert "1 failed" in result.stdout + result.stderr
+    assert t("error.relayOffline.body") in result.stdout
+    assert t("cli.doctor.failed", n=1) in result.stdout + result.stderr
 
 
 # --------------------------------------------------------------------- serve
@@ -960,7 +974,8 @@ def test_serve_reports_port_in_use(tmp_path: Path) -> None:
         port = sock.getsockname()[1]
         result = runner.invoke(app, ["serve", "--port", str(port)], env=env_for(tmp_path))
     assert result.exit_code == 1
-    assert "already in use" in result.stdout + result.stderr
+    assert t("cli.serve.portInUse", port=port, host="127.0.0.1") in result.stdout + result.stderr
+    assert "already running" not in result.stdout  # parse-stable marker stays English
 
 
 def test_attach_ctrl_c_at_prompt_does_not_exit(respx_mock, tmp_path: Path, monkeypatch) -> None:
@@ -977,7 +992,7 @@ def test_attach_ctrl_c_at_prompt_does_not_exit(respx_mock, tmp_path: Path, monke
     monkeypatch.setattr("builtins.input", fake_input)
     result = runner.invoke(app, ["attach"], env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout + result.stderr
-    assert "attached to ses_1" in result.stdout
+    assert t("cli.attach.header", session="ses_1", title="hello", model="m1") in result.stdout
 
 
 def test_attach_continues_after_interrupted_turn(respx_mock, tmp_path: Path, monkeypatch) -> None:

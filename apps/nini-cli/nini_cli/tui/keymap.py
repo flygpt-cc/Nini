@@ -33,6 +33,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from nini_cli.i18n import t
+
 LEADER_KEY_ACTION = "leader.arm"
 """Pseudo action the leader key itself is bound to (arms the state machine)."""
 
@@ -592,7 +594,7 @@ class Keymap:
 
         keys = self.keys_for(action_id)
         if not keys:
-            return "(未绑定)"
+            return t("tui.key.unbound")
         leader = self.leader or "leader"
         parts = []
         for spec in keys:
@@ -605,9 +607,9 @@ class Keymap:
 
     def leader_hint(self) -> str:
         if self.leader is None:
-            return "leader 已禁用"
+            return t("tui.leader.disabled")
         seconds = self.leader_timeout_ms / 1000
-        return f"leader: {self.leader}（{seconds:g}s 超时）… 再按一个键"
+        return t("tui.leader.hint", key=self.leader, seconds=f"{seconds:g}")
 
     def rows(self) -> list[tuple[str, str, str, str]]:
         """``(action_id, keys, description, group)`` for help / palette."""

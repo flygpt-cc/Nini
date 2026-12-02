@@ -30,7 +30,9 @@ class TuiClient(Protocol):
 
     async def abort(self, session_id: str) -> None: ...
 
-    async def resolve_permission(self, request_id: str, decision: str) -> None: ...
+    async def resolve_permission(
+        self, request_id: str, decision: str, *, scope: str = "once"
+    ) -> None: ...
 
     async def relay_status(self) -> dict[str, Any]: ...
 
@@ -76,10 +78,13 @@ class NiniClientAdapter:
     async def abort(self, session_id: str) -> None:
         await self._client.abort(session_id)
 
-    async def resolve_permission(self, request_id: str, decision: str) -> None:
+    async def resolve_permission(
+        self, request_id: str, decision: str, *, scope: str = "once"
+    ) -> None:
         # The service stamps `by="cli"` when the caller omits it, matching the
         # web console's attribution for a CLI approval (contract §21).
-        await self._client.resolve_permission(request_id, decision)
+        # `scope` is contract §23: once / turn / session.
+        await self._client.resolve_permission(request_id, decision, scope=scope)
 
     async def relay_status(self) -> dict[str, Any]:
         """``/api/relay/status`` is not on the SDK surface yet (read-only GET)."""

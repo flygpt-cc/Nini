@@ -16,6 +16,7 @@ import pytest
 from nini_cli import import_api, ui
 from nini_cli.app import app
 from nini_cli.commands import import_cmd
+from nini_cli.i18n import t
 from nini_protocol import PROTOCOL_VERSION
 from typer.testing import CliRunner
 
@@ -267,7 +268,17 @@ def test_import_prints_report_table_and_ok_line(respx_mock, tmp_path: Path) -> N
     assert result.exit_code == 0, result.stdout + result.stderr
     for label in ("新增会话", "更新会话", "新增消息", "跳过会话", "耗时"):
         assert label in result.stdout
-    assert "+12 sessions" in result.stdout
+    assert (
+        t(
+            "cli.import.complete",
+            sessions=12,
+            updated=3,
+            messages=4321,
+            parts=5000,
+            elapsed="1m01.0s",
+        )
+        in result.stdout
+    )
     assert "1m01.0s" in result.stdout
 
 
@@ -279,7 +290,17 @@ def test_second_import_reports_zero_new_and_is_idempotent(respx_mock, tmp_path: 
     result = invoke(tmp_path, ["import", "opencode"])
     assert result.exit_code == 0, result.stdout
     assert "幂等" in result.stdout
-    assert "+0 sessions" in result.stdout
+    assert (
+        t(
+            "cli.import.complete",
+            sessions=0,
+            updated=15,
+            messages=0,
+            parts=0,
+            elapsed="1m01.0s",
+        )
+        in result.stdout
+    )
 
 
 def test_import_json_is_a_single_document(respx_mock, tmp_path: Path) -> None:
@@ -334,7 +355,7 @@ def test_progress_ticks_are_printed_while_importing(respx_mock, tmp_path: Path) 
     assert "104000 条消息" in result.stdout
     # Non-TTY: one appended line per tick, never an in-place rewrite.
     assert "\r" not in result.stdout
-    assert "导入报告" in result.stdout
+    assert t("import.done.title") in result.stdout
 
 
 def test_progress_line_rewrites_on_a_tty() -> None:

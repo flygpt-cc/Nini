@@ -14,6 +14,7 @@ from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
 from nini_cli.events import EventPrinter
+from nini_cli.i18n import t
 from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 from nini_cli.turn import run_turn, with_interrupt_guard
@@ -90,7 +91,7 @@ def run(
             )
         )
     except NiniConnectionError as exc:
-        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.unreachable(cfg.service_url, exc)
         ui.hint(start_hint())
         raise typer.Exit(EXIT_CONNECTION) from exc
     except NiniHTTPError as exc:
@@ -132,7 +133,7 @@ async def _run(
         sid = str(session.get("id") or "")
 
         if not json_output:
-            label = session.get("model") or target or "default model"
+            label = session.get("model") or target or t("cli.run.defaultModel")
             ui.line(f"→ {sid} · {label}", style="dim")
 
         broker = PermissionBroker(

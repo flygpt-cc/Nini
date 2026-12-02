@@ -23,6 +23,7 @@ from urllib.parse import quote
 import httpx
 
 from nini_cli.config import Config
+from nini_cli.i18n import t
 from nini_cli.relay_api import error_message, headers, json_body
 
 UNSUPPORTED_STATUS = {404, 405, 501}
@@ -64,7 +65,7 @@ def check(response: httpx.Response, *, per_server: bool = False) -> None:
         # 404 (or one on a collection route) means the whole surface is absent.
         if per_server and _is_unknown_server(response):
             raise McpError(error_message(response))
-        raise McpUnsupported("service 版本不支持 MCP，请升级")
+        raise McpUnsupported(t("cli.mcp.unsupported"))
     raise McpError(f"HTTP {response.status_code}: {error_message(response)}")
 
 

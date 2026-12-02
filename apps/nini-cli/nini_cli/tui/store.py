@@ -23,6 +23,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
+from nini_cli.i18n import error_title, t
 from nini_cli.tui.models import (
     TEXT_PART_TYPES,
     Change,
@@ -262,7 +263,7 @@ class TuiStore:
             self.workspace = _str(data.get("workspace")) or self.workspace
             protocol = data.get("protocol")
             if isinstance(protocol, int) and protocol > 1:
-                return Change(notices=[f"服务协议 v{protocol} 高于客户端 v1，请升级 nini"])
+                return Change(notices=[t("tui.protocolTooNew", protocol=protocol)])
             return Change()
 
         if kind in {"server.heartbeat", "server.bye"}:
@@ -358,8 +359,11 @@ class TuiStore:
             return Change(permissions_changed=True)
 
         if kind == "error":
-            message = _str(data.get("message")) or "未知错误"
+            message = _str(data.get("message")) or t("tui.unknownError")
             code = _str(data.get("code"))
+            title = error_title(code)
+            if title is not None:
+                return Change(notices=[f"{title} — {message}"])
             return Change(notices=[f"{code}: {message}" if code else message])
 
         # Unknown event types are ignored, never raise (contract §7).

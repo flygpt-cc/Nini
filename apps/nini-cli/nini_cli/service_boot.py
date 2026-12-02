@@ -44,6 +44,7 @@ from nini_client import NiniClient
 from nini_cli import ui
 from nini_cli.cli_util import service_token
 from nini_cli.config import Config, ConfigError, load_config, nini_home
+from nini_cli.i18n import t
 
 try:  # pragma: no cover - the CLI targets macOS/Linux
     import fcntl
@@ -142,23 +143,30 @@ def ensure_service(
         return _client(base)
     if probe.state == "token_mismatch":
         raise TokenMismatch(
-            f"{_who(reason)}需要 nini-service，但 {_origin(base)} 上的服务不认当前 token"
-            f"（{probe.detail}）——不会自动再起一个",
+            t(
+                "cli.service.needsToken",
+                who=_who(reason),
+                origin=_origin(base),
+                detail=probe.detail,
+            ),
             hints=_troubleshooting(base, _service_home()),
         )
     if probe.state == "foreign":
         raise ForeignService(
-            f"{_who(reason)}需要 nini-service，但 {_origin(base)} 已被其他进程占用"
-            f"（{probe.detail}）——未做任何改动",
+            t(
+                "cli.service.needsPort",
+                who=_who(reason),
+                origin=_origin(base),
+                detail=probe.detail,
+            ),
             hints=_troubleshooting(base, _service_home()),
         )
 
     target = _start_target(base)
     if target is None:
         raise ServiceNotRunning(
-            f"{_who(reason)}需要 nini-service，但 {base} 上没有服务；自动启动只支持本机地址"
-            "（127.0.0.1 / localhost），请手动运行 `nini serve --detach`",
-            hints=[f"当前 service_url：{cfg.describe_source()}"],
+            t("cli.service.notLocal", who=_who(reason), base=base),
+            hints=[t("cli.service.currentUrl", origin=cfg.describe_source())],
         )
 
     service_home = _service_home()
@@ -169,20 +177,31 @@ def ensure_service(
             return _client(base)
         if probe.state == "token_mismatch":
             raise TokenMismatch(
-                f"{_who(reason)}需要 nini-service，但 {_origin(base)} 上的服务不认当前 token"
-                f"（{probe.detail}）——不会自动再起一个",
+                t(
+                    "cli.service.needsToken",
+                    who=_who(reason),
+                    origin=_origin(base),
+                    detail=probe.detail,
+                ),
                 hints=_troubleshooting(base, service_home),
             )
         if probe.state == "foreign":
             raise ForeignService(
-                f"{_who(reason)}需要 nini-service，但 {_origin(base)} 已被其他进程占用"
-                f"（{probe.detail}）——未做任何改动",
+                t(
+                    "cli.service.needsPort",
+                    who=_who(reason),
+                    origin=_origin(base),
+                    detail=probe.detail,
+                ),
                 hints=_troubleshooting(base, service_home),
             )
         if not acquired:
             raise StartFailed(
-                f"{_who(reason)}需要 nini-service，但等待启动锁超时"
-                f"（{nini_home() / 'service.lock'}）；另一个 nini 可能卡住了",
+                t(
+                    "cli.service.lockTimeout",
+                    who=_who(reason),
+                    path=nini_home() / "service.lock",
+                ),
                 hints=_troubleshooting(base, service_home),
             )
 
@@ -190,16 +209,21 @@ def ensure_service(
         probe = _wait_ready(base)
         if probe.state == "token_mismatch":
             raise TokenMismatch(
-                f"nini-service 已启动，但 {service_home / 'token'} 里的 token 不被接受"
-                f"（{probe.detail}）",
+                t(
+                    "cli.service.tokenRejected",
+                    path=service_home / "token",
+                    detail=probe.detail,
+                ),
                 hints=_troubleshooting(base, service_home),
             )
         if probe.state != "healthy":
             if started.started:
                 _terminate(started.pid)
+            timeout_text = t(
+                "cli.service.startTimeout", who=_who(reason), seconds=f"{START_TIMEOUT_S:g}"
+            )
             raise StartFailed(
-                f"{_who(reason)}需要 nini-service，但它在 {START_TIMEOUT_S:g}s 内没有就绪"
-                + (f"（{probe.detail}）" if probe.detail else ""),
+                timeout_text + (f"（{probe.detail}）" if probe.detail else ""),
                 hints=_troubleshooting(base, service_home),
             )
 
@@ -229,7 +253,7 @@ def probe_service(service_url: str, *, timeout: float = PROBE_TIMEOUT_S) -> Prob
         payload = None
     name = payload.get("name") if isinstance(payload, dict) else None
     if not (name == "nini-service" or (name is None and isinstance(payload, dict))):
-        return Probe("foreign", f"/health 不是 nini-service（name={name!r}）")
+        return Probe("foreign", t("cli.service.foreign", name=name))
 
     token = service_token()
     headers = {"Authorization": f"Bearer {token}"} if token else {}
@@ -276,10 +300,7 @@ def ensure_service_or_exit(
 
 def start_hint() -> str:
     """One-line "how do I start it" for commands that reported a dead service."""
-    return (
-        "start it with `nini serve --detach`; commands can start it for you unless "
-        f"`--no-auto-start` / {DisableEnv}=1 / `auto_start = false` turns that off"
-    )
+    return t("cli.hint.startDetached", env=DisableEnv)
 
 
 # ------------------------------------------------------------------- internals
@@ -363,13 +384,13 @@ def _start_detached(target: _Target, home: Path, reason: str) -> _Started:
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise StartFailed(
-            f"{_who(reason)}无法执行 `nini serve --detach`：{exc}",
+            t("cli.service.spawnFailed", who=_who(reason), detail=exc),
             hints=_troubleshooting(target.url, home),
         ) from exc
     output = "\n".join(part.strip() for part in (completed.stdout, completed.stderr) if part)
     if completed.returncode != 0:
         raise StartFailed(
-            f"{_who(reason)}启动 nini-service 失败（退出码 {completed.returncode}）"
+            t("cli.service.exitCode", who=_who(reason), code=completed.returncode)
             + (f"：\n{output}" if output else ""),
             hints=_troubleshooting(target.url, home),
         )
@@ -390,7 +411,7 @@ def _wait_ready(service_url: str) -> Probe:
 def _announce(pid: int | None, service_url: str) -> None:
     """One line, stderr only, printed on a TTY *and* a pipe (CI troubleshooting)."""
     shown = pid if pid is not None else "?"
-    sys.stderr.write(f"· 已启动 nini-service（pid {shown}，{service_url}）\n")
+    sys.stderr.write(t("cli.service.started", pid=shown, url=service_url) + "\n")
     sys.stderr.flush()
 
 
@@ -404,9 +425,9 @@ def _report(exc: ServiceBootError) -> None:
 def _troubleshooting(service_url: str, home: Path) -> list[str]:
     port = _port_of(service_url)
     return [
-        f"1) 端口被占用：lsof -i :{port}（换端口用 `nini serve --port <其他>` 并同步 service_url）",
-        "2) token 不匹配：`nini token`（CLI 与 service 必须读同一个 NINI_HOME/工作区）",
-        f"3) 看日志：{home / 'logs' / 'service.log'}",
+        t("cli.hint.port", port=port),
+        t("cli.hint.token"),
+        t("cli.hint.log", path=home / "logs" / "service.log"),
     ]
 
 

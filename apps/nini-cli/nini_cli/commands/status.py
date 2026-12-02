@@ -14,6 +14,7 @@ from nini_cli import relay_api, ui
 from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
+from nini_cli.i18n import t
 
 
 def status() -> None:
@@ -22,7 +23,7 @@ def status() -> None:
     try:
         code = asyncio.run(_status(cfg))
     except NiniConnectionError as exc:
-        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.unreachable(cfg.service_url, exc)
         raise typer.Exit(1) from exc
     raise typer.Exit(code)
 
@@ -32,8 +33,8 @@ async def _status(cfg: Config) -> int:
         try:
             health = await client.health()
         except NiniConnectionError as exc:
-            ui.error(f"no service at {cfg.service_url} ({exc})")
-            ui.line("hint: start one with `nini serve`, or set NINI_SERVICE_URL", style="dim")
+            ui.unreachable(cfg.service_url, exc)
+            ui.hint(t("cli.hint.startService"))
             return 1
 
         info: dict = {}
@@ -83,6 +84,9 @@ async def _status(cfg: Config) -> int:
                 ("db", _db_path(info)),
             ]
         )
+        truncated = _context_cell(info)
+        if truncated:
+            pairs.append(("context", truncated))
     pairs.append(("relay", _relay_cell(relay_status)))
     pairs.append(("token", _token_state()))
     pid = _pid_state()
@@ -91,15 +95,40 @@ async def _status(cfg: Config) -> int:
     pairs.append(("config", cfg.describe_source()))
 
     ui.kv(pairs, title="nini")
+    if isinstance(info_error, NiniHTTPError) and info_error.status_code == 401:
+        ui.hint(t("error.unauthorized.body"))
     return exit_code
 
 
 def _describe_error(exc: Exception) -> str:
     if isinstance(exc, NiniHTTPError):
         if exc.status_code == 401:
-            return "token rejected (401) — check `nini token` or rotate it"
+            return f"{t('error.unauthorized.title')} (401)"
         return f"HTTP {exc.status_code}"
     return str(exc)
+
+
+def _context_cell(info: dict) -> str | None:
+    """One line when the last transcript assembly dropped or cut anything.
+
+    ``GET /api/info`` carries the bounded-context stats; ``None`` means the
+    runtime never assembled a transcript (echo model), so the row is omitted.
+    """
+    context = info.get("context")
+    if not isinstance(context, dict):
+        return None
+    dropped = context.get("dropped_messages") or 0
+    truncated = context.get("truncated_messages") or 0
+    if not isinstance(dropped, int) or not isinstance(truncated, int):
+        return None
+    if dropped <= 0 and truncated <= 0:
+        return None
+    return t(
+        "cli.status.context",
+        title=t("error.contextTruncated.title"),
+        dropped=dropped,
+        truncated=truncated,
+    )
 
 
 def _workspace_home():
@@ -125,17 +154,20 @@ def _db_path(info: dict) -> str:
 def _relay_cell(status: dict | None) -> str:
     """Relay line for `status`: never affects the exit code (v1.2 §14)."""
     if not status or not status.get("enabled"):
-        return "– 未启用"
+        return t("cli.status.relayDisabled")
     if status.get("connected"):
         machine = status.get("machine_id") or "?"
         clients = status.get("paired_clients")
-        suffix = f", {clients} client(s)" if isinstance(clients, int) else ""
+        suffix = (
+            t("cli.doctor.relayClients", n=clients) if isinstance(clients, int) else ""
+        )
+        label = t("cli.status.relayConnected", machine=machine, suffix=suffix)
         if ui.is_plain():
-            return f"connected ({machine}{suffix})"
-        return f"[green]connected[/green] ({machine}{suffix})"
+            return label
+        return f"[green]{label}[/green]"
     if ui.is_plain():
-        return "enabled, not connected"
-    return "[yellow]enabled, not connected[/yellow]"
+        return t("cli.status.relayWaiting")
+    return f"[yellow]{t('cli.status.relayWaiting')}[/yellow]"
 
 
 def _token_state() -> str:
@@ -145,9 +177,9 @@ def _token_state() -> str:
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
     except OSError:
-        return "[red]missing[/red] (run `nini serve` to create it)"
+        return f"[red]{t('cli.status.tokenMissing')}[/red]"
     if mode & 0o077:
-        return f"[yellow]{path} mode {mode:03o} — should be 600[/yellow]"
+        return f"[yellow]{path} {t('cli.status.tokenMode', mode=f'{mode:03o}')}[/yellow]"
     return f"{path} (mode {mode:03o})"
 
 
@@ -160,8 +192,8 @@ def _pid_state() -> str | None:
     try:
         os.kill(pid, 0)
     except OSError:
-        return f"{pid} (stale pid file {path})"
-    return f"{pid} (detached, {path})"
+        return t("cli.status.pidStale", pid=pid, path=path)
+    return t("cli.status.pidDetached", pid=pid, path=path)
 
 
 __all__ = ["status"]

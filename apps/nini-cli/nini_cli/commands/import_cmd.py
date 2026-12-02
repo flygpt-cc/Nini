@@ -25,6 +25,7 @@ import typer
 from nini_cli import import_api, ui
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
+from nini_cli.i18n import t
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 
 APP_NAME = "import"
@@ -73,9 +74,10 @@ class ProgressLine:
     def __call__(self, payload: dict[str, Any]) -> None:
         sessions, messages = counts_of(payload)
         self.ticks += 1
-        text = f"  已处理 {sessions} 个会话"
-        if messages is not None:
-            text += f" · {messages} 条消息"
+        if messages is None:
+            text = "  " + t("import.progress.sessions", sessions=sessions)
+        else:
+            text = "  " + t("import.progress", sessions=sessions, messages=messages)
         if self.rewrite:
             pad = max(self._width - len(text), 0)
             self.stream.write("\r" + text + " " * pad)
@@ -117,26 +119,26 @@ def _number(payload: dict[str, Any], *keys: str) -> int | None:
 def opencode(
     dry_run: Annotated[
         bool,
-        typer.Option("--dry-run", help="只扫描并打印将导入的数量、跳过的 MCP 和需手动配置的模型。"),
+        typer.Option("--dry-run", help=t("cli.import.optDryRun")),
     ] = False,
     since: Annotated[
         str | None,
-        typer.Option("--since", metavar="YYYY-MM-DD", help="只导入该日期之后创建的会话。"),
+        typer.Option("--since", metavar="YYYY-MM-DD", help=t("cli.import.optSince")),
     ] = None,
     session: Annotated[
         list[str],
-        typer.Option("--session", "-s", help="只导入指定会话 id；可重复。"),
+        typer.Option("--session", "-s", help=t("cli.import.optSession")),
     ] = [],  # noqa: B006 - typer needs a literal default
     no_config: Annotated[
         bool,
-        typer.Option("--no-config", help="只导会话，不改动 MCP 连接器与默认模型。"),
+        typer.Option("--no-config", help=t("cli.import.optNoConfig")),
     ] = False,
     json_output: Annotated[
-        bool, typer.Option("--json", help="输出结构化 JSON 报告（进度改走 stderr）。")
+        bool, typer.Option("--json", help=t("cli.import.optJson"))
     ] = False,
     no_auto_start: Annotated[
         bool,
-        typer.Option("--no-auto-start", help="不自动启动 nini-service。"),
+        typer.Option("--no-auto-start", help=t("cli.autoStartOff")),
     ] = False,
 ) -> None:
     """Import opencode sessions (and optionally MCP / model config) into Nini.
@@ -199,7 +201,7 @@ def _exit(cfg: Config, exc: Exception) -> None:
     if isinstance(exc, import_api.ImportError):
         ui.error(str(exc))
         raise typer.Exit(exc.exit_code) from exc
-    ui.error(f"cannot reach {cfg.service_url}: {exc}")
+    ui.unreachable(cfg.service_url, exc)
     ui.hint(start_hint())
     raise typer.Exit(1)
 
@@ -212,7 +214,7 @@ def _validate_since(value: str | None) -> str | None:
     try:
         parsed = date.fromisoformat(text)
     except ValueError as exc:
-        ui.error(f"--since expects YYYY-MM-DD, got {value!r}")
+        ui.error(t("cli.import.badDate", value=value))
         raise typer.Exit(2) from exc
     return parsed.isoformat()
 
@@ -223,14 +225,18 @@ def _emit_json(report: import_api.Report) -> None:
 
 def _render_scan(report: import_api.Report) -> None:
     rows = [
-        ["会话", str(report.sessions_imported)],
-        ["消息", str(report.messages_imported)],
+        [t("cli.import.sessions"), str(report.sessions_imported)],
+        [t("cli.import.messages"), str(report.messages_imported)],
         ["part", str(report.parts_imported)],
-        ["已存在（将更新）", str(report.sessions_updated)],
+        [t("cli.import.existsUpdate"), str(report.sessions_updated)],
     ]
     if report.sessions_scanned is not None and report.sessions_scanned != report.sessions_imported:
-        rows.append(["扫描到的会话（含已导入）", str(report.sessions_scanned)])
-    ui.table(["项目", "数量"], rows, title="扫描结果（dry run，未写库）")
+        rows.append([t("cli.import.rundown"), str(report.sessions_scanned)])
+    ui.table(
+        [t("cli.import.item"), t("cli.import.count")],
+        rows,
+        title=t("cli.import.scanTitle"),
+    )
 
     if report.sessions:
         preview = report.sessions[:10]
@@ -248,50 +254,54 @@ def _render_scan(report: import_api.Report) -> None:
         )
         if len(report.sessions) > len(preview):
             rest = len(report.sessions) - len(preview)
-            ui.line(f"… 另有 {rest} 个会话（完整列表见 --json）", style="dim")
+            ui.line(t("cli.import.moreSessions", n=rest), style="dim")
 
     _render_config(report, dry_run=True)
     _render_skipped(report)
-    ui.line(f"scan elapsed {ui.fmt_duration(report.elapsed_ms / 1000)}", style="dim")
-    ui.line("dry run：没有写入任何数据；去掉 --dry-run 才会真正导入。", style="dim")
+    ui.line(t("cli.import.scanElapsed", elapsed=ui.fmt_duration(report.elapsed_ms / 1000)),
+            style="dim")
+    ui.line(t("cli.import.dryRunNote"), style="dim")
 
 
 def _render_report(report: import_api.Report) -> None:
     rows = [
-        ["新增会话", str(report.sessions_imported)],
-        ["更新会话", str(report.sessions_updated)],
-        ["新增消息", str(report.messages_imported)],
-        ["新增 part", str(report.parts_imported)],
-        ["跳过会话", str(len(report.skipped))],
-        ["耗时", ui.fmt_duration(report.elapsed_ms / 1000)],
+        [t("cli.import.newSessions"), str(report.sessions_imported)],
+        [t("cli.import.updatedSessions"), str(report.sessions_updated)],
+        [t("cli.import.newMessages"), str(report.messages_imported)],
+        [t("cli.import.newParts"), str(report.parts_imported)],
+        [t("cli.import.skippedSessions"), str(len(report.skipped))],
+        [t("cli.import.elapsed"), ui.fmt_duration(report.elapsed_ms / 1000)],
     ]
-    ui.table(["项目", "数量"], rows, title="导入报告")
+    ui.table(
+        [t("cli.import.item"), t("cli.import.count")],
+        rows,
+        title=t("import.done.title"),
+    )
     if report.sessions_imported == 0 and not report.skipped:
-        ui.line("没有新增：上次导入的内容已经在库里（幂等）。", style="dim")
+        ui.line(t("cli.import.noNew"), style="dim")
     _render_config(report, dry_run=False)
     _render_skipped(report)
     ui.ok(
-        f"import complete: +{report.sessions_imported} sessions, "
-        f"~{report.sessions_updated} updated, +{report.messages_imported} messages, "
-        f"+{report.parts_imported} parts in {ui.fmt_duration(report.elapsed_ms / 1000)}"
+        t(
+            "cli.import.complete",
+            sessions=report.sessions_imported,
+            updated=report.sessions_updated,
+            messages=report.messages_imported,
+            parts=report.parts_imported,
+            elapsed=ui.fmt_duration(report.elapsed_ms / 1000),
+        )
     )
 
 
 def _render_config(report: import_api.Report, *, dry_run: bool) -> None:
-    verb = "将导入" if dry_run else "已导入"
+    verb = t("cli.import.mcpVerbDry") if dry_run else t("cli.import.mcpVerbDone")
     if report.mcp_imported:
-        ui.line(f"{verb} MCP 连接器: {', '.join(report.mcp_imported)}")
+        ui.line(t("cli.import.mcpImported", verb=verb, names=", ".join(report.mcp_imported)))
     if report.mcp_skipped:
-        ui.warn(
-            "跳过的 MCP 连接器（Nini V1 只支持 stdio，需手动配置）: "
-            + ", ".join(report.mcp_skipped)
-        )
+        ui.warn(t("cli.import.mcpSkipped", names=", ".join(report.mcp_skipped)))
     if report.model:
-        ui.line(f"默认模型建议: {report.model}")
-        ui.line(
-            "  模型 key 不会从 auth.json 迁移，请在 ~/.nini/config.toml 或环境变量里自行配置。",
-            style="dim",
-        )
+        ui.line(t("cli.import.modelSuggestion", model=report.model))
+        ui.line("  " + t("cli.import.keyNotice"), style="dim")
     for warning in report.warnings:
         ui.warn(warning)
 
@@ -308,10 +318,10 @@ def _render_skipped(report: import_api.Report) -> None:
             ]
             for item in report.skipped[:20]
         ],
-        title="跳过的会话",
+        title=t("cli.import.skippedTitle"),
     )
     if len(report.skipped) > 20:
-        ui.line(f"… 另有 {len(report.skipped) - 20} 条（--json 看全部）", style="dim")
+        ui.line(t("cli.import.moreSkipped", n=len(report.skipped) - 20), style="dim")
 
 
 def _ellipsis(value: str, width: int) -> str:

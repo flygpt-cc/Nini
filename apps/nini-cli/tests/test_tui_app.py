@@ -190,7 +190,9 @@ class FakeClient:
     async def abort(self, session_id: str) -> None:
         self.aborts.append(session_id)
 
-    async def resolve_permission(self, request_id: str, decision: str) -> None:
+    async def resolve_permission(
+        self, request_id: str, decision: str, *, scope: str = "once"
+    ) -> None:
         self.resolved.append((request_id, decision))
 
     async def relay_status(self) -> dict[str, Any]:

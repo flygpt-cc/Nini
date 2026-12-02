@@ -1,0 +1,758 @@
+"""Runtime copy for the CLI and the TUI (see ``docs/brand/COPY.md``).
+
+Every user-visible string that the CLI or the TUI renders goes through :func:`t`.
+The catalog lives here (not in ``.po`` files) on purpose: the CLI ships as a
+single wheel, and a dict keeps ``nini --help`` free of file IO at import time.
+
+Language resolution, in order:
+
+1. ``NINI_LANG=zh|en`` — explicit, wins over everything (also accepts ``zh-CN``);
+2. ``LC_ALL`` / ``LC_MESSAGES`` / ``LANG`` — ``zh*`` means Chinese, anything else
+   that is set means English;
+3. default ``en``.
+
+A key that is missing from the active language falls back to English and emits a
+:class:`UserWarning`; a key that is missing everywhere returns the key itself so
+a broken build is visible in the UI instead of blanking a line.
+"""
+
+from __future__ import annotations
+
+import os
+import warnings
+from collections.abc import Mapping
+from typing import Final
+
+ZH: Final = "zh"
+EN: Final = "en"
+SUPPORTED: Final[tuple[str, ...]] = (ZH, EN)
+DEFAULT_LANGUAGE: Final = EN
+
+#: ``key -> (zh, en)``. Keys from ``docs/brand/COPY.md`` keep their published
+#: name (``error.connect.title``); CLI/TUI-only copy uses ``cli.*`` / ``tui.*``.
+CATALOG: Final[dict[str, tuple[str, str]]] = {
+    # ------------------------------------------------------ onboarding (TUI)
+    "onboard.tui.title": ("在终端里工作", "Work in the terminal"),
+    # One cell shorter than the COPY.md draft ("直接运行" → "运行"): Typer indents
+    # the help body by two columns but wraps at the full width, so 79 cells of
+    # copy render as 81 and break `nini --help` at COLUMNS=80.
+    "onboard.tui.body": (
+        "运行 `nini` 打开 TUI；键位与 opencode 对齐，可在 `~/.nini/config.toml` 改。",
+        "Run `nini` to open the TUI. Keys follow opencode and can be changed in "
+        "`~/.nini/config.toml`.",
+    ),
+    # -------------------------------------------------------- approval (CLI)
+    "approval.scope.once.label": ("允许", "Allow"),
+    "approval.scope.turn.label": ("本轮都允许", "Allow this turn"),
+    "approval.scope.session.label": ("本会话都允许", "Allow this session"),
+    "approval.deny.label": ("拒绝", "Deny"),
+    # --------------------------------------------------------------- errors
+    "error.unauthorized.title": ("连接被拒绝", "Connection refused"),
+    "error.unauthorized.body": (
+        "Token 无效或已被轮换。在 service 机器上运行 `nini token` 查看当前 token。",
+        "The token is invalid or was rotated. Run `nini token` on the daemon machine "
+        "to read the current one.",
+    ),
+    "error.connect.title": ("连接失败", "Connection failed"),
+    "error.connect.body": (
+        "检查 service 地址、端口和 token；本机可先运行 `nini status`。",
+        "Check the address, port and token; on the same machine, run `nini status` first.",
+    ),
+    "error.relayOffline.title": ("中继离线", "Relay offline"),
+    "error.relayOffline.body": (
+        "service 没有连上 relay。确认它已启动并配置了 `NINI_RELAY_URL`。",
+        "The daemon is not connected to the relay. Check that it is running with "
+        "`NINI_RELAY_URL` set.",
+    ),
+    "error.invalidCode.title": ("配对码无效", "Invalid pairing code"),
+    "error.invalidCode.body": (
+        "配对码是 10 位（形如 `XXXXX-XXXXX`），默认 300 s 有效。运行 `nini pair` 重新取码。",
+        "Codes are 10 characters (for example `XXXXX-XXXXX`) and valid for 300 s by "
+        "default. Run `nini pair` again.",
+    ),
+    "error.invalidToken.title": ("重连凭据失效", "Reconnect token expired"),
+    "error.invalidToken.body": (
+        "重连令牌过期，或机器已轮换 key。请用配对码重新配对。",
+        "The client token expired, or the machine key rotated. Pair again with a code.",
+    ),
+    "error.rateLimited.title": ("请求过多", "Too many requests"),
+    "error.rateLimited.body": (
+        "relay 每分钟连接次数超限，请稍后再试。",
+        "The relay's per-minute connection limit was hit. Try again shortly.",
+    ),
+    "error.maxIterations.title": ("工具轮次用尽", "Tool rounds exhausted"),
+    "error.maxIterations.body": (
+        "本回合已跑满 {n} 个工具轮次。继续发送一条消息即可续跑。",
+        "This turn used all {n} tool rounds. Send another message to continue.",
+    ),
+    "error.contextTruncated.title": ("上下文已截断", "Context truncated"),
+    "error.contextTruncated.body": (
+        "只发送了最近的对话窗口；更早的内容没有发给模型。",
+        "Only the recent context window was sent; earlier content was not given to the model.",
+    ),
+    # ------------------------------------------------------------ import (progress)
+    "import.progress.sessions": (
+        "已处理 {sessions} 个会话",
+        "{sessions} sessions processed",
+    ),
+    "import.progress": (
+        "已处理 {sessions} 个会话 · {messages} 条消息",
+        "{sessions} sessions · {messages} messages processed",
+    ),
+    # --------------------------------------------------------------- status
+    "status.connection.idle": ("未连接", "Not connected"),
+    "status.connection.connecting": ("连接中", "Connecting"),
+    "status.connection.connected": ("已连接", "Connected"),
+    "status.connection.reconnecting": ("重连中", "Reconnecting"),
+    "status.connection.disconnected": ("已断开", "Disconnected"),
+    "status.connection.error": ("连接失败", "Connection failed"),
+    "import.done.title": ("导入完成", "Import complete"),
+    "import.error.unsupported": (
+        "service 版本不支持导入，请升级。",
+        "This daemon version does not support import. Upgrade it.",
+    ),
+    # ------------------------------------------------------------------ TUI
+    "tui.approval.title": ("! 需要审批  ", "! Approval needed  "),
+    "tui.approval.hint": (
+        "`y` 允许 · `a` 本会话允许 · `n` 拒绝",
+        "`y` allow · `a` allow this session · `n` deny",
+    ),
+    "tui.empty.transcript": (
+        "还没有消息，输入后回车发送。",
+        "No messages yet. Type and press Enter.",
+    ),
+    "tui.help.title": ("快捷键", "Shortcuts"),
+    "tui.help.heading": (
+        "Nini {title}（键位参考 opencode, MIT）",
+        "Nini {title} (keys follow opencode, MIT)",
+    ),
+    "tui.leader.hint": (
+        "leader: {key}（{seconds}s 超时）… 再按一个键",
+        "leader: {key} ({seconds}s timeout)… press one more key",
+    ),
+    "tui.status.disconnected": (
+        "未连接 service（运行 `nini serve`）",
+        "Not connected to the daemon (run `nini serve`)",
+    ),
+    "tui.stub.diff": (
+        "diff 视图尚未实现，请用 Web 或桌面端。",
+        "The diff view is not implemented here. Use the web or desktop console.",
+    ),
+    "tui.stub.terminal": (
+        "内嵌终端尚未实现，请用 Web 或桌面端。",
+        "The embedded terminal is not implemented here. Use the web or desktop console.",
+    ),
+    "tui.sidebar.title": ("会话", "sessions"),
+    "tui.prompt.placeholder": (
+        "给 Nini 发消息…（/ 打开命令）",
+        "Message Nini… (/ for commands)",
+    ),
+    "tui.newSession": ("新会话", "New session"),
+    "tui.clients": ("⌁ {clients} 客户端", "⌁ {clients} client(s)"),
+    "tui.clients.remote": ("（远程 {remote}）", " ({remote} remote)"),
+    "tui.session.count": ("{count} 条", "{count} msgs"),
+    "tui.hint.generating": ("正在生成…", "Generating…"),
+    "tui.hint.keys": (
+        "{submit} 发送 · {newline} 换行 · {palette} 命令",
+        "{submit} send · {newline} newline · {palette} commands",
+    ),
+    "tui.card.collapse": ("ctrl+t 折叠", "ctrl+t collapse"),
+    "tui.card.expand": ("ctrl+t 展开", "ctrl+t expand"),
+    "tui.card.expandCount": ("ctrl+t 展开 · {n} 行", "ctrl+t expand · {n} lines"),
+    "tui.time.now": ("刚刚", "now"),
+    "tui.time.yesterday": ("昨天", "yesterday"),
+    "tui.key.unbound": ("(未绑定)", "(unbound)"),
+    "tui.unknownError": ("未知错误", "Unknown error"),
+    "tui.protocolTooNew": (
+        "服务协议 v{protocol} 高于客户端 v1，请升级 nini",
+        "Server protocol v{protocol} is newer than client v1 — upgrade nini",
+    ),
+    "tui.emptySessions": ("还没有会话", "No sessions yet"),
+    "tui.noSessionHint": (
+        "还没有会话：按 {key} 新建一个",
+        "No session yet — press {key} to create one",
+    ),
+    "tui.noModel": ("还没有发现任何模型", "No models found"),
+    "tui.stopped": ("已停止当前回合", "Stopped the current turn"),
+    "tui.sendFailed": ("发送失败：{detail}", "Send failed: {detail}"),
+    "tui.newFailed": ("新建会话失败：{detail}", "Could not create the session: {detail}"),
+    "tui.openFailed": ("打开会话失败：{detail}", "Could not open the session: {detail}"),
+    "tui.deleteFailed": ("删除会话失败：{detail}", "Could not delete the session: {detail}"),
+    "tui.approveFailed": ("审批提交失败：{detail}", "Could not send the approval: {detail}"),
+    "tui.abortFailed": ("停止失败：{detail}", "Could not stop the turn: {detail}"),
+    "tui.rebuildFailed": ("重建失败：{detail}", "Rebuild failed: {detail}"),
+    "tui.filesFailed": ("读取文件树失败：{detail}", "Could not read the file tree: {detail}"),
+    "tui.notImplemented": (
+        "动作 {action} 还没有实现",
+        "Action {action} is not implemented yet",
+    ),
+    "tui.keymapNotice": ("键位配置：{detail}", "Keymap: {detail}"),
+    "tui.leader.disabled": ("leader 键已在配置中禁用", "the leader key is disabled in config"),
+    "tui.leader.timeout": ("leader 超时", "leader timed out"),
+    "tui.leader.cancelled": ("leader 已取消", "leader cancelled"),
+    "tui.leader.unbound": ("leader {key} 没有绑定", "leader {key} has no binding"),
+    "tui.rebuilt": (
+        "事件流缺口过大，已用快照重建",
+        "event stream gap was too large; rebuilt from the snapshot",
+    ),
+    "tui.draftEmpty": ("草稿已经是空的", "the draft is already empty"),
+    "tui.noSuchSession": ("没有第 {index} 个会话", "there is no session {index}"),
+    "tui.noSessionToRename": ("没有可重命名的会话", "no session to rename"),
+    "tui.noSessionToDelete": ("没有可删除的会话", "no session to delete"),
+    "tui.singleAgent": (
+        "nini 目前只有一个 agent（default）",
+        "nini has a single agent (default)",
+    ),
+    "tui.nothingToCopy": ("没有可复制的助手回复", "no assistant reply to copy"),
+    "tui.copyFailed": ("复制失败：{detail}", "Copy failed: {detail}"),
+    "tui.copied": ("已复制 {count} 个字符到剪贴板", "Copied {count} characters"),
+    "tui.editorMissing": (
+        "未设置 $EDITOR（或 $VISUAL）",
+        "$EDITOR (or $VISUAL) is not set",
+    ),
+    "tui.editorInvalid": ("$EDITOR 无法解析：{detail}", "cannot parse $EDITOR: {detail}"),
+    "tui.editorEmpty": ("$EDITOR 为空", "$EDITOR is empty"),
+    "tui.editorFailed": ("编辑器失败：{detail}", "The editor failed: {detail}"),
+    "tui.draftUpdated": ("已用 {editor} 更新草稿", "Draft updated with {editor}"),
+    "tui.confirmDelete": (
+        "删除会话「{title}」？该操作不可撤销。",
+        "Delete session “{title}”? This cannot be undone.",
+    ),
+    "tui.deleteUnsupported": (
+        "当前客户端不支持删除会话",
+        "this client cannot delete sessions",
+    ),
+    "tui.deleted": ("会话已删除", "session deleted"),
+    "tui.renamed": (
+        "会话已重命名为「{title}」（服务端暂无重命名 API，仅本地显示生效）",
+        "Renamed to “{title}” locally (the daemon has no rename API yet)",
+    ),
+    "tui.modelSelected": (
+        "新会话将使用模型 {model}（现有会话的服务端模型不变；切换需重开会话）",
+        "New sessions will use {model} (existing sessions keep their model; "
+        "switch by opening a new session)",
+    ),
+    "tui.unknownCommand": ("未知命令 /{name}{hint}", "unknown command /{name}{hint}"),
+    "tui.unknownCommandHint": ("，你是想 /{name} 吗？", " — did you mean /{name}?"),
+    "tui.mcpNotice": (
+        "MCP 管理尚未在 TUI 内实现：请运行 `nini mcp ls`"
+        "（service 已提供 /api/mcp，后续版本会接入面板）。",
+        "MCP management is not implemented in the TUI yet: run `nini mcp ls` "
+        "(the daemon already serves /api/mcp; a panel comes later).",
+    ),
+    "tui.modelNotice": (
+        "当前模型：{model}。按 {key} 打开模型列表；也可在 ~/.nini/config.toml 设置 default_model。",
+        "Current model: {model}. Press {key} for the model list, or set default_model "
+        "in ~/.nini/config.toml.",
+    ),
+    "tui.importNotice": (
+        "导入请在终端运行 `nini import opencode`（TUI 内暂未实现交互式导入）。",
+        "Run `nini import opencode` in a terminal (interactive import is not in the TUI yet).",
+    ),
+    "tui.commandNotImplemented": ("命令 /{name} 尚未实现", "command /{name} is not implemented"),
+
+    # ------------------------------------------------------------ CLI: help
+    "cli.help.root": (
+        "Nini — 在任何地方控制你的编码 agent。",
+        "Nini — control your coding agent from anywhere.",
+    ),
+    "cli.help.version": ("显示版本。", "Show version."),
+    "cli.help.serve": (
+        "启动 nini-service（前台运行，或用 --detach 后台运行）。",
+        "Start nini-service (foreground, or --detach).",
+    ),
+    "cli.help.status": ("查看 daemon 健康状态与信息。", "Show daemon health and info."),
+    "cli.help.ls": ("列出会话。", "List sessions."),
+    "cli.help.new": ("新建一个会话。", "Create a session."),
+    "cli.help.run": ("发送一条 prompt 并流式接收回复。", "Send one prompt and stream the reply."),
+    "cli.help.attach": ("接入一个会话并对话。", "Attach to a session and chat."),
+    "cli.help.token": ("查看或轮换 service token。", "Show or rotate the service token."),
+    "cli.help.pair": ("生成 relay 配对码。", "Generate a relay pairing code."),
+    "cli.help.doctor": (
+        "检查 token、service、协议、relay 与工作区。",
+        "Check token, service, protocol, relay and workspace.",
+    ),
+    "cli.help.workspace": (
+        "列出 / 新建 / 切换 / 删除 $NINI_HOME 下的工作区。",
+        "List / create / switch / delete workspaces under $NINI_HOME.",
+    ),
+    "cli.help.identity": (
+        "查看或编辑当前工作区的身份文档。",
+        "Show or edit the active workspace's identity documents.",
+    ),
+    "cli.help.mcp": (
+        "通过运行中的 service 管理 MCP 连接器。",
+        "Manage MCP connectors through the running service.",
+    ),
+    "cli.help.import": (
+        "从其他 agent（opencode）导入历史与配置。",
+        "Import history and config from other agents (opencode).",
+    ),
+    "cli.help.provider": (
+        "列出 / 新增 / 删除模型 provider（~/.nini/providers.json）。",
+        "List / add / remove model providers (~/.nini/providers.json).",
+    ),
+    "cli.help.model": (
+        "列出模型并选择默认（provider/model）。",
+        "List models and choose the default (provider/model).",
+    ),
+    # -------------------------------------------------- CLI: service / boot
+    "cli.service.started": (
+        "· 已启动 nini-service（pid {pid}，{url}）",
+        "· nini-service started (pid {pid}, {url})",
+    ),
+    "cli.service.needsToken": (
+        "{who}需要 nini-service，但 {origin} 上的服务不认当前 token（{detail}）——不会自动再起一个",
+        "{who} needs nini-service, but the service on {origin} rejects the current token "
+        "({detail}) — not starting a second one",
+    ),
+    "cli.service.needsPort": (
+        "{who}需要 nini-service，但 {origin} 已被其他进程占用（{detail}）——未做任何改动",
+        "{who} needs nini-service, but {origin} is taken by another process "
+        "({detail}) — nothing was changed",
+    ),
+    "cli.service.notLocal": (
+        "{who}需要 nini-service，但 {base} 上没有服务；自动启动只支持本机地址"
+        "（127.0.0.1 / localhost），请手动运行 `nini serve --detach`",
+        "{who} needs nini-service, but nothing answers at {base}; auto-start only works "
+        "for localhost — run `nini serve --detach` yourself",
+    ),
+    "cli.service.currentUrl": ("当前 service_url：{origin}", "current service_url: {origin}"),
+    "cli.service.lockTimeout": (
+        "{who}需要 nini-service，但等待启动锁超时（{path}）；另一个 nini 可能卡住了",
+        "{who} needs nini-service, but the start lock timed out ({path}); "
+        "another nini may be stuck",
+    ),
+    "cli.service.tokenRejected": (
+        "nini-service 已启动，但 {path} 里的 token 不被接受",
+        "nini-service started, but the token in {path} is not accepted",
+    ),
+    "cli.service.startTimeout": (
+        "{who}需要 nini-service，但它在 {seconds}s 内没有就绪",
+        "{who} needs nini-service, but it was not ready within {seconds}s",
+    ),
+    "cli.service.foreign": (
+        "/health 不是 nini-service（name={name}）",
+        "/health is not nini-service (name={name})",
+    ),
+    "cli.service.spawnFailed": (
+        "{who}无法执行 `nini serve --detach`：{detail}",
+        "{who} could not run `nini serve --detach`: {detail}",
+    ),
+    "cli.service.exitCode": (
+        "{who}启动 nini-service 失败（退出码 {code}）",
+        "{who} could not start nini-service (exit code {code})",
+    ),
+    "cli.serve.portInUse": (
+        "{host}:{port} 已被占用 —— 另一个 service 正在监听。"
+        "先看 `nini status`，或换一个 `--port`，或停掉那个进程。",
+        "port {port} on {host} is already in use — another service is listening. "
+        "Check `nini status`, pick another `--port`, or stop the other process.",
+    ),
+    "cli.serve.publicBind": (
+        "绑定到 {host}：任何能连上且拿到 token 的人都可以用你的身份执行命令；"
+        "建议只监听回环地址并配合 `nini pair`",
+        "binding to {host}: anyone who can reach it and has the token can run commands "
+        "as you; prefer loopback plus `nini pair`",
+    ),
+    "cli.serve.starting": (
+        "正在启动 nini-service：{url}（工作区 {workspace}）",
+        "starting nini-service on {url} (workspace {workspace})",
+    ),
+    "cli.serve.token": ("token：{path}", "token: {path}"),
+    "cli.serve.spawnFailed": (
+        "无法启动 nini_service：{detail}",
+        "cannot start nini_service: {detail}",
+    ),
+    "cli.serve.unhealthy": (
+        "nini-service 在 {seconds}s 内没有就绪（pid {pid}）",
+        "nini-service did not become healthy within {seconds}s (pid {pid})",
+    ),
+    "cli.serve.started": (
+        "nini-service 已启动 —— pid {pid}，{url}",
+        "nini-service started — pid {pid}, {url}",
+    ),
+    "cli.serve.logLine": ("  日志：{path}", "  log:   {path}"),
+    "cli.serve.pidLine": ("  pid：{path}", "  pid:   {path}"),
+    "cli.hint.startService": (
+        "先启动一个：`nini serve`，或设置 NINI_SERVICE_URL",
+        "start one with `nini serve`, or set NINI_SERVICE_URL",
+    ),
+    "cli.hint.startDetached": (
+        "先启动它：`nini serve --detach`；否则命令会替你启动，"
+        "除非 `--no-auto-start` / {env}=1 / `auto_start = false` 关掉了自动启动",
+        "start it with `nini serve --detach`; commands can start it for you unless "
+        "`--no-auto-start` / {env}=1 / `auto_start = false` turns that off",
+    ),
+    "cli.hint.port": (
+        "1) 端口被占用：lsof -i :{port}（换端口用 `nini serve --port <其他>` 并同步 service_url）",
+        "1) port taken: lsof -i :{port} (use `nini serve --port <other>` and update service_url)",
+    ),
+    "cli.hint.token": (
+        "2) token 不匹配：`nini token`（CLI 与 service 必须读同一个 NINI_HOME/工作区）",
+        "2) token mismatch: `nini token` (CLI and service must read the same NINI_HOME/workspace)",
+    ),
+    "cli.hint.log": ("3) 看日志：{path}", "3) read the log: {path}"),
+    # ------------------------------------------------------------ CLI: doctor
+    "cli.table.check": ("检查项", "CHECK"),
+    "cli.table.detail": ("详情", "DETAIL"),
+    "cli.doctor.summary": ("{ok} 通过", "{ok} ok"),
+    "cli.doctor.failed": ("，{n} 失败", ", {n} failed"),
+    "cli.doctor.skipped": ("，{n} 跳过", ", {n} skipped"),
+    "cli.doctor.tokenMissing": (
+        "{path} 不存在 —— 运行 `nini serve`",
+        "{path} missing — run `nini serve`",
+    ),
+    "cli.doctor.tokenEmpty": ("{path} 是空文件", "{path} is empty"),
+    "cli.doctor.tokenMode": ("{path} 权限 {mode}；应为 600", "{path} mode {mode}; should be 600"),
+    "cli.doctor.serviceDown": (
+        "{url} 上没有回应（{detail}）",
+        "no answer at {url} ({detail})",
+    ),
+    "cli.doctor.unauthorized": (
+        "{title}（401）—— 运行 `nini token` 检查",
+        "{title} (401) — check `nini token`",
+    ),
+    "cli.doctor.infoFailed": ("info 失败：HTTP {status}", "info failed: HTTP {status}"),
+    "cli.doctor.infoError": ("info 失败：{detail}", "info failed: {detail}"),
+    "cli.doctor.protocolMismatch": (
+        "service v{got}，客户端期望 v{want}",
+        "service v{got}, client expects v{want}",
+    ),
+    "cli.doctor.relayConnected": (
+        "已连接到 {url}（machine {machine}{suffix}）",
+        "connected to {url} (machine {machine}{suffix})",
+    ),
+    "cli.doctor.relayClients": ("，{n} 个客户端", ", {n} client(s)"),
+    "cli.doctor.relayNotConfigured": ("未配置（跳过）", "not configured (skipped)"),
+    "cli.doctor.relayUnreachable": (
+        "{relay} 无法连接（{kind}）",
+        "{relay} unreachable ({kind})",
+    ),
+    "cli.doctor.workspaceNotDir": ("{path} 不是目录", "{path} is not a directory"),
+    "cli.doctor.workspaceReadOnly": ("{path} 不可写", "{path} is not writable"),
+    "cli.doctor.workspaceWriteFailed": (
+        "{path} 写入测试失败（{kind}）",
+        "{path} write test failed ({kind})",
+    ),
+    "cli.doctor.importMissing": ("未发现 {path}（无历史可导入）", "no {path} (nothing to import)"),
+    "cli.doctor.importUnsupported": (
+        "{db}；service 版本不支持导入，请升级",
+        "{db}; this daemon does not support import — upgrade it",
+    ),
+    "cli.doctor.importUnknown": (
+        "{db}；上次导入未知（service 未回答 status）",
+        "{db}; last import unknown (the daemon did not answer status)",
+    ),
+    "cli.doctor.importLast": (
+        "{db}；上次导入 {when} · {sessions} 会话 / {messages} 消息",
+        "{db}; last import {when} · {sessions} sessions / {messages} messages",
+    ),
+    "cli.doctor.neverImported": ("从未导入", "never"),
+    # ------------------------------------------------------------ CLI: status
+    "cli.status.relayDisabled": ("– 未启用", "– not enabled"),
+    "cli.status.relayConnected": ("已连接（{machine}{suffix}）", "connected ({machine}{suffix})"),
+    "cli.status.relayWaiting": ("已启用，未连接", "enabled, not connected"),
+    "cli.status.tokenMissing": ("缺失（运行 `nini serve` 生成）", "missing (run `nini serve`)"),
+    "cli.status.tokenMode": ("权限 {mode} —— 应为 600", "mode {mode} — should be 600"),
+    "cli.status.pidStale": ("{pid}（过期 pid 文件 {path}）", "{pid} (stale pid file {path})"),
+    "cli.status.pidDetached": ("{pid}（后台运行，{path}）", "{pid} (detached, {path})"),
+    "cli.status.context": (
+        "{title}：丢弃 {dropped} 条消息 · 截断 {truncated} 条",
+        "{title}: {dropped} messages dropped · {truncated} truncated",
+    ),
+    # -------------------------------------------------------------- CLI: pair
+    "cli.pair.code": ("配对码：{code}", "pairing code: {code}"),
+    "cli.pair.expiresIn": ("  {n}s 内有效", "  expires in {n}s"),
+    "cli.pair.expiresAt": ("  到期时间 {when}", "  expires at {when}"),
+    "cli.pair.enterHint": (
+        "  在客户端的配对页输入这个码",
+        "  enter it in the client's pairing screen",
+    ),
+    "cli.pair.machine": ("  machine：{machine}", "  machine: {machine}"),
+    "cli.pair.relay": ("  relay：  {relay}", "  relay:   {relay}"),
+    "cli.pair.codeHint": (
+        "配对码 10 位（形如 XXXXX-XXXXX），默认 300 s 有效。",
+        "The code is 10 characters (like XXXXX-XXXXX) and valid for 300 s.",
+    ),
+    "cli.pair.unsupported": (
+        "service 尚未支持 relay，请升级 nini-service（需要 POST /api/relay/pair 或 /api/pair）",
+        "this daemon does not support relay yet — upgrade nini-service "
+        "(needs POST /api/relay/pair or /api/pair)",
+    ),
+    "cli.pair.noRelay": (
+        "未配置 relay —— 传 --relay wss://your-relay，或在 {path} 里设置 relay_url",
+        "no relay configured — pass --relay wss://your-relay or set relay_url in {path}",
+    ),
+    "cli.pair.failed": (
+        "配对失败：HTTP {status} {message}",
+        "pairing failed: HTTP {status} {message}",
+    ),
+    "cli.pair.noCode": (
+        "配对失败：响应里没有配对码",
+        "pairing failed: response has no pairing code",
+    ),
+    # -------------------------------------------------------- CLI: permission
+    "cli.permission.choices": (
+        "[y] 允许 [a] 本会话该工具 [t] 本轮该工具 [A] 本轮全部 [N] 拒绝",
+        "[y] allow [a] this tool for the session [t] this tool for the turn "
+        "[A] everything this turn [N] deny",
+    ),
+    "cli.permission.prompt": ("允许 {tool}？ {choices} ", "Allow {tool}? {choices} "),
+    "cli.permission.requested": ("请求审批：{label}", "permission requested: {label}"),
+    "cli.permission.timeout": (
+        "{seconds}s 内没有回答 —— 拒绝 {tool}",
+        "no answer in {seconds}s — denying {tool}",
+    ),
+    "cli.permission.interrupted": (
+        "审批被中断 —— 拒绝 {tool}",
+        "permission interrupted — denying {tool}",
+    ),
+    "cli.permission.unrecognised": (
+        "无法识别的回答 {choice} —— 按拒绝处理",
+        "unrecognised answer {choice} — treating it as no",
+    ),
+    "cli.turn.resync": (
+        "事件日志已被裁剪，正在用快照重建",
+        "event log was trimmed; rebuilding from snapshot",
+    ),
+    "cli.turn.sessionError": ("会话进入错误状态", "session entered error state"),
+    "cli.service.error": ("service 错误：{detail}", "service error: {detail}"),
+    # -------------------------------------------------------------- CLI: misc
+    "cli.run.defaultModel": ("默认模型", "default model"),
+    "cli.attach.header": (
+        "已接入 {session} · {title} · {model}",
+        "attached to {session} · {title} · {model}",
+    ),
+    "cli.attach.newSession": ("已新建会话 {session} · {title}", "new session {session} · {title}"),
+    "cli.sessions.empty": (
+        "还没有会话 —— 用 `nini new` 或 `nini run \"...\"` 建一个",
+        'no sessions yet — create one with `nini new` or `nini run "..."`',
+    ),
+    "cli.provider.imported": (
+        "导入完成（{source}）：{added} 新增 / {updated} 更新 / {skipped} 跳过 · {models} 个模型",
+        "Import complete ({source}): {added} new / {updated} updated / "
+        "{skipped} skipped · {models} models",
+    ),
+    "cli.provider.skippedSuffix": ("（跳过）", " (skipped)"),
+    "cli.provider.echoNotice": (
+        "未配置真实模型，nini 当前使用 echo 演示模型",
+        "No real model configured — nini is using the echo demo model",
+    ),
+    "cli.import.scanTitle": (
+        "扫描结果（dry run，未写库）",
+        "Scan result (dry run, nothing written)",
+    ),
+    "cli.import.item": ("项目", "ITEM"),
+    "cli.import.count": ("数量", "COUNT"),
+    "cli.import.sessions": ("会话", "Sessions"),
+    "cli.import.messages": ("消息", "Messages"),
+    "cli.import.rundown": ("扫描到的会话（含已导入）", "Sessions scanned (including imported)"),
+    "cli.import.existsUpdate": ("已存在（将更新）", "Existing (will update)"),
+    "cli.import.newSessions": ("新增会话", "New sessions"),
+    "cli.import.updatedSessions": ("更新会话", "Updated sessions"),
+    "cli.import.newMessages": ("新增消息", "New messages"),
+    "cli.import.newParts": ("新增 part", "New parts"),
+    "cli.import.skippedSessions": ("跳过会话", "Skipped sessions"),
+    "cli.import.elapsed": ("耗时", "Elapsed"),
+    "cli.import.noNew": (
+        "没有新增：上次导入的内容已经在库里（幂等）。",
+        "Nothing new: the previous import is already in the database (idempotent).",
+    ),
+    "cli.import.complete": (
+        "+{sessions} 会话 / ~{updated} 更新 / +{messages} 消息 / +{parts} part，用时 {elapsed}",
+        "+{sessions} sessions, ~{updated} updated, +{messages} messages, "
+        "+{parts} parts in {elapsed}",
+    ),
+    "cli.mcp.unsupported": (
+        "service 版本不支持 MCP，请升级",
+        "this daemon does not support MCP — upgrade it",
+    ),
+    "cli.import.optDryRun": (
+        "只扫描并打印将导入的数量、跳过的 MCP 与待配置模型。",
+        "Only scan: print what would be imported, skipped MCPs and models to configure.",
+    ),
+    "cli.import.optSince": (
+        "只导入该日期之后创建的会话。",
+        "Only import sessions created after this date.",
+    ),
+    "cli.import.optSession": (
+        "只导入指定会话 id；可重复。",
+        "Only import these session ids; repeatable.",
+    ),
+    "cli.import.optNoConfig": (
+        "只导会话，不改动 MCP 连接器与默认模型。",
+        "Sessions only: leave MCP connectors and the default model alone.",
+    ),
+    "cli.import.optJson": (
+        "输出结构化 JSON 报告（进度改走 stderr）。",
+        "Emit a structured JSON report (progress moves to stderr).",
+    ),
+    "cli.autoStartOff": (
+        "不自动启动 nini-service。",
+        "Do not start nini-service automatically.",
+    ),
+    "cli.import.badDate": (
+        "--since 需要 YYYY-MM-DD，收到 {value}",
+        "--since expects YYYY-MM-DD, got {value}",
+    ),
+    "cli.import.moreSessions": (
+        "… 另有 {n} 个会话（完整列表见 --json）",
+        "… {n} more sessions (see --json for the full list)",
+    ),
+    "cli.import.moreSkipped": (
+        "… 另有 {n} 条（--json 看全部）",
+        "… {n} more (see --json for all)",
+    ),
+    "cli.import.scanElapsed": (
+        "扫描用时 {elapsed}",
+        "scan elapsed {elapsed}",
+    ),
+    "cli.import.dryRunNote": (
+        "dry run：没有写入任何数据；去掉 --dry-run 才会真正导入。",
+        "dry run: nothing was written; drop --dry-run to import for real.",
+    ),
+    "cli.import.skippedTitle": ("跳过的会话", "Skipped sessions"),
+    "cli.import.mcpImported": (
+        "{verb} MCP 连接器: {names}",
+        "MCP connectors {verb}: {names}",
+    ),
+    "cli.import.mcpVerbDry": ("将导入", "to import"),
+    "cli.import.mcpVerbDone": ("已导入", "imported"),
+    "cli.import.mcpSkipped": (
+        "跳过的 MCP 连接器（Nini V1 只支持 stdio，需手动配置）: {names}",
+        "skipped MCP connectors (Nini V1 only speaks stdio; configure them by hand): {names}",
+    ),
+    "cli.import.modelSuggestion": ("默认模型建议：{model}", "suggested default model: {model}"),
+    "cli.import.keyNotice": (
+        "模型 key 不会从 auth.json 迁移，请在 ~/.nini/config.toml 或环境变量里自行配置。",
+        "Model keys are not migrated from auth.json; configure them in "
+        "~/.nini/config.toml or an environment variable.",
+    ),
+}
+
+#: Event ``code`` values that have published copy; the TUI/CLI show the title
+#: instead of the raw code when one matches (the code itself stays in the text).
+ERROR_CODES: Final[dict[str, str]] = {
+    "unauthorized": "error.unauthorized",
+    "connect_failed": "error.connect",
+    "relay_offline": "error.relayOffline",
+    "invalid_code": "error.invalidCode",
+    "invalid_token": "error.invalidToken",
+    "rate_limited": "error.rateLimited",
+    "max_iterations": "error.maxIterations",
+    "context_truncated": "error.contextTruncated",
+}
+
+_WARNED: set[str] = set()
+
+
+def _match(value: str) -> str | None:
+    """``zh-CN`` / ``en_US.UTF-8`` / ``C`` → a supported language, or ``None``."""
+    lowered = value.strip().lower()
+    if not lowered:
+        return None
+    if lowered.startswith(ZH):
+        return ZH
+    if lowered.startswith(EN):
+        return EN
+    return None
+
+
+def detect_language(environ: Mapping[str, str] | None = None) -> str:
+    """Resolve the active language from the environment (see the module docstring)."""
+    env = os.environ if environ is None else environ
+    override = env.get("NINI_LANG") or ""
+    if override.strip():
+        matched = _match(override)
+        if matched is not None:
+            return matched
+        warn_once(
+            f"NINI_LANG={override!r} 不是 zh/en，回退 {DEFAULT_LANGUAGE} / "
+            f"not zh|en, falling back to {DEFAULT_LANGUAGE}",
+            key="NINI_LANG",
+        )
+        return DEFAULT_LANGUAGE
+    for variable in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        matched = _match(env.get(variable) or "")
+        if matched is not None:
+            return matched
+    return DEFAULT_LANGUAGE
+
+
+def language() -> str:
+    """The language the next :func:`t` call will render."""
+    return detect_language()
+
+
+def warn_once(message: str, *, key: str | None = None) -> None:
+    """Warn about a copy problem once per key, so a TUI frame cannot spam."""
+    marker = key or message
+    if marker in _WARNED:
+        return
+    _WARNED.add(marker)
+    warnings.warn(message, UserWarning, stacklevel=2)
+
+
+def reset_warnings() -> None:
+    """Forget which warnings were already emitted (tests reset between cases)."""
+    _WARNED.clear()
+
+
+def t(key: str, /, **params: object) -> str:
+    """Render ``key`` in the active language, interpolating ``params``.
+
+    Missing translations fall back to English (with a warning); a key that is
+    absent everywhere renders as the key itself so the gap is visible.
+    """
+    values = CATALOG.get(key)
+    if values is None:
+        warn_once(f"i18n: unknown key {key!r}", key=key)
+        return key
+    zh, en = values
+    if language() == ZH:
+        if zh:
+            text = zh
+        else:
+            warn_once(f"i18n: key {key!r} has no zh text; using en", key=key)
+            text = en
+    else:
+        text = en or zh
+    if not text:
+        warn_once(f"i18n: key {key!r} has no text", key=key)
+        return key
+    if not params:
+        return text
+    try:
+        return text.format(**params)
+    except (KeyError, IndexError, ValueError) as exc:
+        warn_once(f"i18n: cannot format {key!r} ({exc})", key=key)
+        return text
+
+
+def error_title(code: str | None) -> str | None:
+    """Localized title for a protocol error ``code`` (``None`` when unknown)."""
+    prefix = ERROR_CODES.get((code or "").strip())
+    return t(f"{prefix}.title") if prefix else None
+
+
+def keys() -> tuple[str, ...]:
+    """Every catalog key, sorted — used by the coverage test."""
+    return tuple(sorted(CATALOG))
+
+
+__all__ = [
+    "CATALOG",
+    "DEFAULT_LANGUAGE",
+    "EN",
+    "ERROR_CODES",
+    "SUPPORTED",
+    "ZH",
+    "detect_language",
+    "error_title",
+    "keys",
+    "language",
+    "reset_warnings",
+    "t",
+    "warn_once",
+]

@@ -15,6 +15,7 @@ import typer
 
 from nini_cli import ui
 from nini_cli.config import nini_home
+from nini_cli.i18n import t
 
 START_TIMEOUT_S = 15.0
 
@@ -36,13 +37,12 @@ def serve(
 
     running_pid = _live_pid()
     if running_pid is not None:
+        # Kept in English on purpose: `service_boot._start_detached` greps this
+        # line to tell "another caller had already started it" from "we started it".
         ui.warn(f"nini-service already running (pid {running_pid}); use `nini status`")
         raise typer.Exit(0)
     if _port_in_use(probe_host, port):
-        ui.error(
-            f"port {port} on {probe_host} is already in use — another service is listening. "
-            "Check `nini status`, pick another `--port`, or stop the other process."
-        )
+        ui.error(t("cli.serve.portInUse", port=port, host=probe_host))
         raise typer.Exit(1)
 
     argv = [
@@ -58,19 +58,19 @@ def serve(
     ]
 
     if host not in {"127.0.0.1", "localhost", "::1", "[::1]"}:
-        ui.warn(
-            f"binding to {host}: anyone who can reach it and has the token can run commands "
-            "as you; prefer loopback plus `nini pair`"
-        )
+        ui.warn(t("cli.serve.publicBind", host=host))
 
     if not detach:
         uri = f"http://{probe_host}:{port}"
-        ui.line(f"starting nini-service on {uri} (workspace {workspace_path})", style="dim")
-        ui.line(f"token: {home / 'token'}", style="dim")
+        ui.line(
+            t("cli.serve.starting", url=uri, workspace=workspace_path),
+            style="dim",
+        )
+        ui.line(t("cli.serve.token", path=home / "token"), style="dim")
         try:
             completed = subprocess.run(argv, check=False)
         except FileNotFoundError as exc:  # pragma: no cover - depends on the venv
-            ui.error(f"cannot start nini_service: {exc}")
+            ui.error(t("cli.serve.spawnFailed", detail=exc))
             raise typer.Exit(1) from exc
         except KeyboardInterrupt:  # pragma: no cover - interactive only
             ui.line("stopped", style="dim")
@@ -96,17 +96,23 @@ def serve(
 
     if not _wait_healthy(probe_host, port):
         ui.error(
-            f"nini-service did not become healthy within {START_TIMEOUT_S:g}s (pid {process.pid})"
+            t(
+                "cli.serve.unhealthy",
+                seconds=f"{START_TIMEOUT_S:g}",
+                pid=process.pid,
+            )
         )
         for line in _log_tail(log_path):
             ui.line(f"  {line}", style="dim")
         _write_pid(pid_path, None)
         raise typer.Exit(1)
 
-    ui.ok(f"nini-service started — pid {process.pid}, http://{probe_host}:{port}")
-    ui.line(f"  log:   {log_path}", style="dim")
-    ui.line(f"  pid:   {pid_path}", style="dim")
-    ui.line(f"  token: {home / 'token'}", style="dim")
+    ui.ok(
+        t("cli.serve.started", pid=process.pid, url=f"http://{probe_host}:{port}")
+    )
+    ui.line(t("cli.serve.logLine", path=log_path), style="dim")
+    ui.line(t("cli.serve.pidLine", path=pid_path), style="dim")
+    ui.line(t("cli.serve.token", path=home / "token"), style="dim")
 
 
 def _probe_host(host: str) -> str:

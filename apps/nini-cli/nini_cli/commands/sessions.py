@@ -12,6 +12,7 @@ from nini_cli import ui
 from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
+from nini_cli.i18n import t
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 
 
@@ -30,7 +31,7 @@ def ls(
     try:
         asyncio.run(render_session_list(cfg, limit))
     except NiniConnectionError as exc:
-        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.unreachable(cfg.service_url, exc)
         ui.hint(start_hint())
         raise typer.Exit(1) from exc
     except NiniClientError as exc:
@@ -42,7 +43,7 @@ async def render_session_list(cfg: Config, limit: int = 20) -> None:
     async with client_for(cfg) as client:
         sessions = await client.list_sessions(limit=limit)
         if not sessions:
-            ui.line('no sessions yet — create one with `nini new` or `nini run "..."`')
+            ui.line(t("cli.sessions.empty"))
             return
         counts = await asyncio.gather(
             *(_message_count(client, session.get("id") or "") for session in sessions),
@@ -54,7 +55,7 @@ async def render_session_list(cfg: Config, limit: int = 20) -> None:
         rows.append(
             [
                 ui.short_id(session.get("id")),
-                _ellipsis(session.get("title") or "New session", 40),
+                _ellipsis(session.get("title") or t("tui.newSession"), 40),
                 ui.status_cell(session.get("status")),
                 str(count if not isinstance(count, BaseException) else "?"),
                 ui.fmt_ts(session.get("updated_at") or session.get("created_at")),
@@ -88,7 +89,7 @@ def new(
     try:
         session = asyncio.run(create_session(cfg, title=title, model=model, cwd=cwd))
     except NiniConnectionError as exc:
-        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.unreachable(cfg.service_url, exc)
         ui.hint(start_hint())
         raise typer.Exit(1) from exc
     except NiniClientError as exc:

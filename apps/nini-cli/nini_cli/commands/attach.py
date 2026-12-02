@@ -15,6 +15,7 @@ from nini_cli.cli_util import config as load_cli_config
 from nini_cli.commands import sessions as sessions_cmd
 from nini_cli.config import Config
 from nini_cli.events import EventPrinter
+from nini_cli.i18n import t
 from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 from nini_cli.turn import run_turn, with_interrupt_guard
@@ -62,7 +63,7 @@ def attach(
     try:
         current = asyncio.run(_open(cfg, session))
     except NiniConnectionError as exc:
-        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.unreachable(cfg.service_url, exc)
         ui.hint(start_hint())
         raise typer.Exit(1) from exc
     except NiniHTTPError as exc:
@@ -91,9 +92,14 @@ def attach(
 
 
 def _header(session: dict[str, Any]) -> None:
-    label = session.get("model") or "default model"
+    label = session.get("model") or t("cli.run.defaultModel")
     ui.line(
-        f"attached to {session.get('id')} · {session.get('title') or 'New session'} · {label}",
+        t(
+            "cli.attach.header",
+            session=session.get("id"),
+            title=session.get("title") or t("tui.newSession"),
+            model=label,
+        ),
         style="bold",
     )
 
@@ -134,7 +140,13 @@ def _slash(cfg: Config, line: str, sid: str) -> tuple[bool, str]:
         session = _safe(cfg, _create(cfg, argument or None))
         if session:
             sid = str(session.get("id") or sid)
-            ui.ok(f"new session {sid} · {session.get('title') or 'New session'}")
+            ui.ok(
+                t(
+                    "cli.attach.newSession",
+                    session=sid,
+                    title=session.get("title") or t("tui.newSession"),
+                )
+            )
         return False, sid
     if command == "/ls":
         _safe(cfg, sessions_cmd.render_session_list(cfg, 20))
@@ -253,7 +265,7 @@ def _safe(cfg: Config, coroutine) -> Any:
     try:
         return asyncio.run(coroutine)
     except NiniConnectionError as exc:
-        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        ui.unreachable(cfg.service_url, exc)
     except NiniClientError as exc:
         ui.error(str(exc))
     return None

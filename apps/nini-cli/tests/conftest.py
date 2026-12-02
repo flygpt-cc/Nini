@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import threading
 from collections.abc import Iterable
 from pathlib import Path
@@ -11,6 +12,11 @@ from typing import Any
 
 import pytest
 from websockets.asyncio.server import serve
+
+# The suite asserts the shipped Chinese copy (`docs/brand/COPY.md`), so pin the
+# language instead of inheriting the developer's locale (CI runs `LANG=C`).
+# Cases that exercise the switcher set `NINI_LANG` themselves (tests/test_i18n.py).
+os.environ.setdefault("NINI_LANG", "zh")
 
 
 class FakeWsServer:

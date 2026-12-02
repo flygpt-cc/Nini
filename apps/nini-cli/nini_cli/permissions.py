@@ -45,10 +45,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from nini_cli import ui
+from nini_cli.i18n import t
 
 DEFAULT_PROMPT_TIMEOUT = 30.0
 PARAM_PREVIEW_CHARS = 500
-CHOICES = "[y]允许 [a]本会话该工具 [t]本轮该工具 [A]本轮全部 [N]拒绝"
+def choices() -> str:
+    """The letters are stable; only the labels are localized (contract §23)."""
+    return t("cli.permission.choices")
 ALL_TOOLS = "*"
 
 Reader = Callable[[str, float], Awaitable[str | None]]
@@ -146,7 +149,7 @@ class PermissionBroker:
     # ------------------------------------------------------------ internals
     async def _ask(self, request: dict[str, Any], tool: str) -> Decision:
         _render_request(request, self.notice)
-        prompt = f"Allow {tool}? {CHOICES} "
+        prompt = t("cli.permission.prompt", tool=tool, choices=choices())
         reader = self.reader or read_answer
         call = reader(prompt, self.timeout)
         try:
@@ -155,20 +158,24 @@ class PermissionBroker:
             else:  # 0 = wait forever
                 answer = await call
         except TimeoutError:
-            self.notice(f"no answer in {self.timeout:g}s — denying {tool}")
+            self.notice(
+                t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=tool)
+            )
             return Decision("deny", "timeout")
         except asyncio.CancelledError:
             # Ctrl-C with the prompt up: deny *this* request and keep the turn
             # (and the REPL) alive instead of tearing the client down.
             _uncancel()
-            self.notice(f"permission interrupted — denying {tool}")
+            self.notice(t("cli.permission.interrupted", tool=tool))
             return Decision("deny", "interrupt")
         except (EOFError, OSError):
             return Decision("deny", "you")
 
         if answer is None:
             # The reader's own timeout fired (e.g. select() saw nothing to read).
-            self.notice(f"no answer in {self.timeout:g}s — denying {tool}")
+            self.notice(
+                t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=tool)
+            )
             return Decision("deny", "timeout")
 
         # Case-sensitive on purpose: `a` (this tool, this session) and `A` (every
@@ -185,7 +192,7 @@ class PermissionBroker:
         if choice in {"y", "yes"}:
             return Decision("allow", "you")
         if choice not in {"", "n", "N", "no", "No", "deny"}:
-            self.notice(f"unrecognised answer {choice!r} — treating it as no")
+            self.notice(t("cli.permission.unrecognised", choice=repr(choice)))
         return Decision("deny", "you")
 
 
@@ -196,7 +203,7 @@ _READER_SLACK = 0.25
 def _render_request(
     request: dict[str, Any], notice: Callable[[str], None]
 ) -> None:
-    notice(f"permission requested: {request_label(request)}")
+    notice(t("cli.permission.requested", label=request_label(request)))
     preview = parameter_preview(request)
     if preview:
         notice(f"  {preview}")
@@ -214,11 +221,11 @@ def _uncancel() -> None:
 
 __all__ = [
     "ALL_TOOLS",
-    "CHOICES",
     "DEFAULT_PROMPT_TIMEOUT",
     "Decision",
     "PARAM_PREVIEW_CHARS",
     "PermissionBroker",
+    "choices",
     "parameter_preview",
     "read_answer",
     "request_label",
