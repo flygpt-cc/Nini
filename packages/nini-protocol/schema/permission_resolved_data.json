@@ -1,0 +1,33 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "by": {
+      "enum": [
+        "cli",
+        "web",
+        "mobile"
+      ],
+      "title": "By",
+      "type": "string"
+    },
+    "decision": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "title": "Decision",
+      "type": "string"
+    },
+    "request_id": {
+      "title": "Request Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "request_id",
+    "decision",
+    "by"
+  ],
+  "title": "PermissionResolvedData",
+  "type": "object"
+}

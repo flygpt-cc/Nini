@@ -1,0 +1,29 @@
+{
+  "$defs": {
+    "FileChangeKind": {
+      "enum": [
+        "created",
+        "modified",
+        "deleted"
+      ],
+      "title": "FileChangeKind",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "kind": {
+      "$ref": "#/$defs/FileChangeKind"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "kind"
+  ],
+  "title": "FileChangedData",
+  "type": "object"
+}

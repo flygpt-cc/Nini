@@ -1,0 +1,19 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "latest": {
+      "title": "Latest",
+      "type": "integer"
+    },
+    "since": {
+      "title": "Since",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "since",
+    "latest"
+  ],
+  "title": "ResyncRequiredData",
+  "type": "object"
+}

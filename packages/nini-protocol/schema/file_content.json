@@ -1,0 +1,25 @@
+{
+  "additionalProperties": true,
+  "description": "``GET /api/files/content`` → ``{path, content, hash}``.",
+  "properties": {
+    "content": {
+      "title": "Content",
+      "type": "string"
+    },
+    "hash": {
+      "title": "Hash",
+      "type": "string"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "content",
+    "hash"
+  ],
+  "title": "FileContent",
+  "type": "object"
+}

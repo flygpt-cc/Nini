@@ -1,0 +1,13 @@
+{
+  "additionalProperties": true,
+  "description": "Generic list envelope: ``{\"items\": [...]}`` (contract v1.1 §11.4).\n\nEvery list endpoint answers with this shape; v1 clients that expect a bare array\nare still tolerated by the SDKs.",
+  "properties": {
+    "items": {
+      "items": {},
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "title": "Items",
+  "type": "object"
+}

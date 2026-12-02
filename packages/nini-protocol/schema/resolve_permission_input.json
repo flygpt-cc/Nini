@@ -1,0 +1,19 @@
+{
+  "additionalProperties": true,
+  "description": "``POST /api/permissions/{id}`` body (idempotent).",
+  "properties": {
+    "decision": {
+      "enum": [
+        "allow",
+        "deny"
+      ],
+      "title": "Decision",
+      "type": "string"
+    }
+  },
+  "required": [
+    "decision"
+  ],
+  "title": "ResolvePermissionInput",
+  "type": "object"
+}

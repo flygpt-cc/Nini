@@ -1,0 +1,14 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "uptime_s": {
+      "title": "Uptime S",
+      "type": "number"
+    }
+  },
+  "required": [
+    "uptime_s"
+  ],
+  "title": "ServerHeartbeatData",
+  "type": "object"
+}

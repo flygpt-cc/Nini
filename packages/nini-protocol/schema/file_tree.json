@@ -1,0 +1,86 @@
+{
+  "$defs": {
+    "FileNode": {
+      "additionalProperties": true,
+      "description": "Entry of ``GET /api/files/tree``.",
+      "properties": {
+        "children": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/FileNode"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Children"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "type": {
+          "$ref": "#/$defs/FileNodeType"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "type"
+      ],
+      "title": "FileNode",
+      "type": "object"
+    },
+    "FileNodeType": {
+      "enum": [
+        "file",
+        "dir"
+      ],
+      "title": "FileNodeType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``GET /api/files/tree`` result (root node + depth used).",
+  "properties": {
+    "children": {
+      "items": {
+        "$ref": "#/$defs/FileNode"
+      },
+      "title": "Children",
+      "type": "array"
+    },
+    "depth": {
+      "default": 2,
+      "title": "Depth",
+      "type": "integer"
+    },
+    "path": {
+      "default": ".",
+      "title": "Path",
+      "type": "string"
+    }
+  },
+  "title": "FileTree",
+  "type": "object"
+}

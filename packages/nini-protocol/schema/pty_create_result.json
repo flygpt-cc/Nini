@@ -1,0 +1,15 @@
+{
+  "additionalProperties": true,
+  "description": "``POST /api/pty`` → ``{pty_id}``.",
+  "properties": {
+    "pty_id": {
+      "title": "Pty Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pty_id"
+  ],
+  "title": "PtyCreateResult",
+  "type": "object"
+}

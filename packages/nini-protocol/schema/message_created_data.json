@@ -1,0 +1,142 @@
+{
+  "$defs": {
+    "Message": {
+      "additionalProperties": true,
+      "description": "``Message { id, session, role, created_at, parts? }``.\n\nContract v1.1 §11.1:\n\n* WS events carry a bare ``Message`` and stream content via ``part.updated``;\n* REST responses carry ``parts`` in part order — the only reliable cold-start\n  source for web/mobile.\n\n``parts`` is therefore omitted from the wire when unset (``exclude_if``), exactly\nlike :attr:`Event.id`, so an WS event never grows an empty ``\"parts\": null``.",
+      "properties": {
+        "created_at": {
+          "title": "Created At",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "parts": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/Part"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parts"
+        },
+        "role": {
+          "$ref": "#/$defs/MessageRole"
+        },
+        "session": {
+          "title": "Session",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "session",
+        "role"
+      ],
+      "title": "Message",
+      "type": "object"
+    },
+    "MessageRole": {
+      "enum": [
+        "user",
+        "assistant",
+        "system"
+      ],
+      "title": "MessageRole",
+      "type": "string"
+    },
+    "Part": {
+      "additionalProperties": true,
+      "description": "``Part { id, message_id, type, text?, tool?, state? }``.\n\nContract leaves ``tool`` / ``state`` untyped.  ``tool`` accepts either the tool\nname (``\"bash\"``) or a full tool object — nini-core sends both spellings — and\n``state`` is an open mapping (status/input/output/error) or a bare status string.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "message_id": {
+          "title": "Message Id",
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "State"
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Text"
+        },
+        "tool": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tool"
+        },
+        "type": {
+          "$ref": "#/$defs/PartType"
+        }
+      },
+      "required": [
+        "id",
+        "message_id",
+        "type"
+      ],
+      "title": "Part",
+      "type": "object"
+    },
+    "PartType": {
+      "enum": [
+        "text",
+        "tool",
+        "reasoning",
+        "file"
+      ],
+      "title": "PartType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "message": {
+      "$ref": "#/$defs/Message"
+    }
+  },
+  "required": [
+    "message"
+  ],
+  "title": "MessageCreatedData",
+  "type": "object"
+}

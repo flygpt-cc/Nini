@@ -1,0 +1,37 @@
+{
+  "additionalProperties": true,
+  "description": "``GET /api/info`` → ``{server_id, version, protocol, workspace, capabilities[]}``.",
+  "properties": {
+    "capabilities": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Capabilities",
+      "type": "array"
+    },
+    "protocol": {
+      "default": 1,
+      "title": "Protocol",
+      "type": "integer"
+    },
+    "server_id": {
+      "title": "Server Id",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "workspace": {
+      "title": "Workspace",
+      "type": "string"
+    }
+  },
+  "required": [
+    "server_id",
+    "version",
+    "workspace"
+  ],
+  "title": "ServerInfo",
+  "type": "object"
+}

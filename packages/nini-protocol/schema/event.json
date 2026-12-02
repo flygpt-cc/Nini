@@ -1,0 +1,47 @@
+{
+  "additionalProperties": true,
+  "description": "``{v, seq, ts, type, session, data}``.\n\n``seq`` starts at 1 in the service (contract §1) and resumes from the sqlite\nmax on restart; ``0`` means \"not assigned yet\" and is only ever produced by\n:meth:`make` before the event bus stamps it.",
+  "properties": {
+    "data": {
+      "additionalProperties": true,
+      "title": "Data",
+      "type": "object"
+    },
+    "seq": {
+      "default": 0,
+      "minimum": 0,
+      "title": "Seq",
+      "type": "integer"
+    },
+    "session": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Session"
+    },
+    "ts": {
+      "title": "Ts",
+      "type": "string"
+    },
+    "type": {
+      "title": "Type",
+      "type": "string"
+    },
+    "v": {
+      "default": 1,
+      "title": "V",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "type"
+  ],
+  "title": "Event",
+  "type": "object"
+}

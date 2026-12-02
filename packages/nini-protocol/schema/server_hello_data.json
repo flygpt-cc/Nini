@@ -1,0 +1,34 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "name": {
+      "title": "Name",
+      "type": "string"
+    },
+    "protocol": {
+      "default": 1,
+      "title": "Protocol",
+      "type": "integer"
+    },
+    "server_id": {
+      "title": "Server Id",
+      "type": "string"
+    },
+    "version": {
+      "title": "Version",
+      "type": "string"
+    },
+    "workspace": {
+      "title": "Workspace",
+      "type": "string"
+    }
+  },
+  "required": [
+    "server_id",
+    "name",
+    "version",
+    "workspace"
+  ],
+  "title": "ServerHelloData",
+  "type": "object"
+}

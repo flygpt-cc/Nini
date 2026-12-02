@@ -1,0 +1,15 @@
+{
+  "additionalProperties": true,
+  "description": "``PUT /api/files/content`` → ``{hash}``; a stale hash yields HTTP 409.",
+  "properties": {
+    "hash": {
+      "title": "Hash",
+      "type": "string"
+    }
+  },
+  "required": [
+    "hash"
+  ],
+  "title": "WriteFileResult",
+  "type": "object"
+}

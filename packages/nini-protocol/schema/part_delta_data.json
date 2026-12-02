@@ -1,0 +1,24 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "delta": {
+      "title": "Delta",
+      "type": "string"
+    },
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    },
+    "part_id": {
+      "title": "Part Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_id",
+    "part_id",
+    "delta"
+  ],
+  "title": "PartDeltaData",
+  "type": "object"
+}

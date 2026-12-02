@@ -1,19 +1,612 @@
-from nini_protocol import PROTOCOL_VERSION, Event, Message, Session
+"""Tests for the Nini wire protocol models (contract v1)."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+from typing import Any
+
+import pytest
+from nini_protocol import (
+    CORE_MODELS,
+    EVENT_DATA_MODELS,
+    KNOWN_EVENT_TYPES,
+    PARAMETERIZED_MODELS,
+    PROTOCOL_VERSION,
+    Attachment,
+    CreateSessionInput,
+    ErrorData,
+    Event,
+    EventType,
+    FileChangedData,
+    FileContent,
+    FileDiff,
+    FileNode,
+    FileTree,
+    HealthResponse,
+    Items,
+    Message,
+    MessageCompletedData,
+    MessageCreatedData,
+    MessageItems,
+    MessageRole,
+    MessageUpdatedData,
+    Part,
+    PartDeltaData,
+    PartType,
+    PartUpdatedData,
+    PermissionRequest,
+    PermissionRequestedData,
+    PermissionResolvedData,
+    PromptInput,
+    PromptResult,
+    PtyCreateInput,
+    PtyCreateResult,
+    PtyDataData,
+    PtyExitData,
+    ResolvePermissionInput,
+    ResyncRequiredData,
+    ServerHeartbeatData,
+    ServerHelloData,
+    ServerInfo,
+    Session,
+    SessionCreatedData,
+    SessionDeletedData,
+    SessionItems,
+    SessionSnapshot,
+    SessionStatus,
+    SessionUpdatedData,
+    ToolCallData,
+    ToolResultData,
+    Usage,
+    WriteFileInput,
+    WriteFileResult,
+)
+from pydantic import BaseModel, ValidationError
+
+# ---------------------------------------------------------------------------
+# version / event catalogue
+# ---------------------------------------------------------------------------
 
 
-def test_protocol_version() -> None:
+def test_protocol_version_is_one() -> None:
     assert PROTOCOL_VERSION == 1
 
 
-def test_event_round_trip() -> None:
-    event = Event(id="evt_1", session_id="ses_1", seq=1, type="session.created")
+def test_event_catalogue_covers_every_contract_type() -> None:
+    """Contract §2 table lists 19 rows; every one must be in the enum and typed."""
+    expected = {
+        "server.hello",
+        "server.heartbeat",
+        "session.created",
+        "session.updated",
+        "session.deleted",
+        "message.created",
+        "message.updated",
+        "message.completed",
+        "part.updated",
+        "part.delta",
+        "tool.call",
+        "tool.result",
+        "permission.requested",
+        "permission.resolved",
+        "pty.data",
+        "pty.exit",
+        "file.changed",
+        "error",
+        "resync.required",
+    }
+    assert {t.value for t in EventType} == expected
+    assert KNOWN_EVENT_TYPES == expected
+    assert {t.value for t in EVENT_DATA_MODELS} == expected, "each type needs a payload model"
+
+
+# ---------------------------------------------------------------------------
+# envelope
+# ---------------------------------------------------------------------------
+
+
+def test_event_make_fills_version_and_timestamp() -> None:
+    event = Event.make("server.hello", {"server_id": "srv_1"})
+    assert event.v == PROTOCOL_VERSION
+    assert event.seq == 0, "seq is stamped by the service event bus, not by make()"
+    assert event.ts.tzinfo is not None
+    assert abs((datetime.now(UTC) - event.ts).total_seconds()) < 5
+    assert event.session is None
+    assert event.known is True
+
+
+def test_event_make_accepts_enum_and_defaults_data() -> None:
+    event = Event.make(EventType.SESSION_DELETED, session="ses_1")
+    assert event.type == "session.deleted"
+    assert event.data == {}
+
+
+def test_envelope_round_trip_preserves_wire_shape() -> None:
+    event = Event(
+        seq=42,
+        type="part.delta",
+        session="ses_01H",
+        data={"message_id": "msg_1", "part_id": "prt_1", "delta": "hi"},
+    )
+    payload = json.loads(event.model_dump_json())
+    assert set(payload) == {"v", "seq", "ts", "type", "session", "data"}
+    assert payload["v"] == 1
+    assert payload["seq"] == 42
+    assert payload["ts"].endswith("Z"), "timestamps must be UTC with Z suffix (contract §1)"
+    assert payload["ts"] == event.ts.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
     restored = Event.model_validate_json(event.model_dump_json())
     assert restored == event
-    assert restored.seq == 1
+    assert isinstance(restored.payload(), PartDeltaData)
 
 
-def test_message_and_session_defaults() -> None:
-    message = Message(id="msg_1", session_id="ses_1", role="user", content="hi")
-    session = Session(id="ses_1")
-    assert message.role == "user"
+def test_unknown_event_type_is_tolerated() -> None:
+    raw = {
+        "v": 1,
+        "seq": 7,
+        "ts": "2026-12-02T04:33:00.123Z",
+        "type": "future.agent.telemetry",
+        "session": "ses_1",
+        "data": {"nested": {"a": 1}, "list": [1, 2, 3]},
+    }
+    event = Event.model_validate(raw)
+    assert event.known is False
+    assert event.event_type is None
+    assert event.data == raw["data"], "unknown payload must be kept verbatim"
+    assert event.payload() is None
+    assert json.loads(event.model_dump_json())["data"] == raw["data"]
+
+
+def test_newer_protocol_version_parses_without_crashing() -> None:
+    event = Event.model_validate(
+        {"v": 2, "seq": 1, "type": "server.hello", "session": None, "data": {"server_id": "s"}}
+    )
+    assert event.v == 2, "clients decide on upgrade; parsing stays tolerant (§7)"
+
+
+def test_contract_envelope_example_type_differs_from_catalogue() -> None:
+    """Contract §1 example says `message.part.delta`, §2 table says `part.delta`.
+
+    We follow the §2 catalogue (the normative event list) and stay tolerant of the
+    §1 variant, so either spelling never crashes a client.
+    """
+    variant = Event.model_validate({"seq": 1, "type": "message.part.delta", "data": {"d": "x"}})
+    assert variant.known is False
+    assert variant.data == {"d": "x"}
+
+
+def test_unknown_fields_are_preserved_not_dropped() -> None:
+    event = Event.model_validate(
+        {"seq": 1, "type": "error", "data": {}, "trace": "abc", "future_field": 1}
+    )
+    assert event.model_dump()["trace"] == "abc"
+    assert event.model_dump()["future_field"] == 1
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"seq": 1, "session": None, "data": {}},  # missing type
+        {"type": "error", "seq": -1},  # seq must be >= 0
+        {"type": "error", "seq": "abc"},  # seq must be int
+        {"type": "error", "data": [1, 2]},  # data must be an object
+    ],
+)
+def test_event_missing_or_invalid_fields_raise(bad: dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        Event.model_validate(bad)
+
+
+# ---------------------------------------------------------------------------
+# core objects
+# ---------------------------------------------------------------------------
+
+
+def test_session_defaults() -> None:
+    session = Session.model_validate({"id": "ses_1", "title": "Hi", "cwd": "/w", "model": "m"})
+    assert session.status is SessionStatus.IDLE
     assert session.status == "idle"
+    assert session.created_at.tzinfo is not None
+    assert json.loads(session.model_dump_json())["status"] == "idle"
+
+
+def test_session_rejects_unknown_status() -> None:
+    with pytest.raises(ValidationError):
+        Session.model_validate({"id": "ses_1", "status": "archived"})
+
+
+def test_session_requires_id() -> None:
+    with pytest.raises(ValidationError):
+        Session.model_validate({"title": "no id"})
+
+
+def test_message_roles_and_shape() -> None:
+    message = Message(id="msg_1", session="ses_1", role="assistant")
+    assert message.role is MessageRole.ASSISTANT
+    assert set(json.loads(message.model_dump_json())) >= {"id", "session", "role", "created_at"}
+    with pytest.raises(ValidationError):
+        Message.model_validate({"id": "msg_1", "role": "user"})  # missing session
+    with pytest.raises(ValidationError):
+        Message.model_validate({"id": "msg_1", "session": "s", "role": "tool"})  # not in contract
+
+
+def test_part_variants() -> None:
+    text = Part(id="prt_1", message_id="msg_1", type="text", text="hello")
+    assert text.type is PartType.TEXT
+    tool = Part(
+        id="prt_2",
+        message_id="msg_1",
+        type="tool",
+        tool="bash",
+        state={"status": "running", "input": {"cmd": "ls"}},
+    )
+    assert tool.state == {"status": "running", "input": {"cmd": "ls"}}
+    # contract leaves `tool` untyped: nini-core sends either a name or a tool object
+    tool_object = Part(id="prt_2b", message_id="msg_1", type="tool", tool={"name": "bash"})
+    assert tool_object.tool == {"name": "bash"}
+    coerced = Part(id="prt_3", message_id="msg_1", type="tool", tool="read", state="pending")
+    assert coerced.state == {"status": "pending"}
+    with pytest.raises(ValidationError):
+        Part.model_validate({"id": "prt_4", "type": "text"})  # missing message_id
+    with pytest.raises(ValidationError):
+        Part.model_validate({"id": "prt_4", "message_id": "m", "type": "audio"})
+
+
+def test_event_internal_id_is_not_on_the_wire() -> None:
+    """nini-core stamps an internal `id`; it must never leak into the envelope."""
+    event = Event.model_validate({"id": "evt_1", "seq": 3, "type": "error", "data": {}})
+    assert event.id == "evt_1"
+    assert "id" not in json.loads(event.model_dump_json())
+
+
+def test_permission_request_shape() -> None:
+    request = PermissionRequest(
+        id="per_1",
+        session="ses_1",
+        message_id="msg_1",
+        tool="bash",
+        title="Run rm -rf build",
+        payload={"cmd": "rm -rf build"},
+    )
+    assert request.expires_at is None
+    with pytest.raises(ValidationError):
+        PermissionRequest.model_validate({"id": "per_1", "session": "s", "message_id": "m"})
+    # the key is part of the contract but may be null when the request has no message
+    orphan = PermissionRequest.model_validate(
+        {"id": "per_2", "session": "s", "message_id": None, "tool": "bash"}
+    )
+    assert orphan.message_id is None
+
+
+def test_attachment_is_optional_rich() -> None:
+    bare = Attachment(name="a.png")
+    assert bare.path is None and bare.data is None
+    full = Attachment(name="a.png", mime="image/png", size=10, path="/w/a.png")
+    assert full.size == 10
+
+
+# ---------------------------------------------------------------------------
+# v1.1 §11: history parts, snapshot, list envelope
+# ---------------------------------------------------------------------------
+
+
+def test_message_parts_round_trip_and_omitted_when_unset() -> None:
+    """§11.1: REST messages carry `parts`; WS messages must not grow a null `parts`."""
+    bare = Message(id="msg_1", session="ses_1", role="assistant")
+    assert bare.parts is None
+    assert "parts" not in json.loads(bare.model_dump_json()), "unset parts must not go on the wire"
+
+    parts = [
+        Part(id="prt_1", message_id="msg_1", type="text", text="hello"),
+        Part(id="prt_2", message_id="msg_1", type="tool", tool="bash", state={"status": "running"}),
+    ]
+    full = Message(id="msg_1", session="ses_1", role="assistant", parts=parts)
+    wire = json.loads(full.model_dump_json())
+    assert [p["id"] for p in wire["parts"]] == ["prt_1", "prt_2"], "part order is preserved"
+    assert wire["parts"][0]["type"] == "text"
+    restored = Message.model_validate_json(full.model_dump_json())
+    assert restored == full
+    assert restored.parts is not None and restored.parts[1].tool == "bash"
+
+
+def test_message_parts_inside_event_payload() -> None:
+    """`session.created` / `message.created` can carry parts without breaking typing."""
+    message = Message(
+        id="msg_1",
+        session="ses_1",
+        role="user",
+        parts=[Part(id="prt_1", message_id="msg_1", type="text", text="hi")],
+    )
+    event = Event.make("message.created", {"message": message.model_dump(mode="json")}, "ses_1")
+    payload = event.payload()
+    assert isinstance(payload, MessageCreatedData)
+    assert payload.message.parts is not None
+    assert payload.message.parts[0].text == "hi"
+
+
+def test_session_snapshot_round_trip() -> None:
+    session = Session(id="ses_1", title="T", status="running")
+    message = Message(
+        id="msg_1",
+        session="ses_1",
+        role="assistant",
+        parts=[Part(id="prt_1", message_id="msg_1", type="text", text="done")],
+    )
+    snapshot = SessionSnapshot(session=session, messages=[message], last_seq=1234)
+    wire = json.loads(snapshot.model_dump_json())
+    assert set(wire) == {"session", "messages", "last_seq"}
+    assert wire["last_seq"] == 1234
+    assert wire["messages"][0]["parts"][0]["text"] == "done"
+
+    restored = SessionSnapshot.model_validate_json(snapshot.model_dump_json())
+    assert restored == snapshot
+    assert restored.session.id == "ses_1" and restored.messages[0].parts[0].id == "prt_1"
+
+
+def test_session_snapshot_defaults() -> None:
+    snapshot = SessionSnapshot(session=Session(id="ses_1"))
+    assert snapshot.messages == [] and snapshot.last_seq == 0
+    with pytest.raises(ValidationError):
+        SessionSnapshot.model_validate({"messages": [], "last_seq": 0})  # missing session
+
+
+def test_items_envelope_generic_and_typed() -> None:
+    """§11.4: list endpoints answer `{"items": [...]}`."""
+    generic = Items(items=[{"any": "thing"}])
+    assert json.loads(generic.model_dump_json()) == {"items": [{"any": "thing"}]}
+
+    sessions = SessionItems(items=[Session(id="ses_1"), Session(id="ses_2")])
+    wire = json.loads(sessions.model_dump_json())
+    assert set(wire) == {"items"} and len(wire["items"]) == 2
+    assert SessionItems.model_validate(wire) == sessions
+
+    messages = MessageItems(
+        items=[
+            Message(
+                id="msg_1",
+                session="ses_1",
+                role="user",
+                parts=[Part(id="prt_1", message_id="msg_1", type="text", text="hi")],
+            )
+        ]
+    )
+    restored = MessageItems.model_validate_json(messages.model_dump_json())
+    assert restored.items[0].parts is not None and restored.items[0].parts[0].text == "hi"
+
+    assert Items().items == [], "envelope defaults to an empty list"
+
+
+# ---------------------------------------------------------------------------
+# typed payloads
+# ---------------------------------------------------------------------------
+
+
+def test_typed_payload_parsing() -> None:
+    session = Session(id="ses_1", title="T")
+    event = Event.make("session.created", {"session": session.model_dump(mode="json")}, "ses_1")
+    payload = event.payload()
+    assert isinstance(payload, SessionCreatedData)
+    assert payload.session.id == "ses_1"
+    assert payload.session.title == "T"
+
+
+def test_hello_resync_and_terminal_payloads() -> None:
+    hello = Event.make(
+        "server.hello",
+        {
+            "server_id": "srv_1",
+            "name": "nini",
+            "version": "0.1.0",
+            "protocol": 1,
+            "workspace": "/w",
+        },
+    )
+    assert isinstance(hello.payload(), ServerHelloData)
+    assert hello.is_server_event
+
+    resync = Event.make("resync.required", {"since": 10, "latest": 9000})
+    assert isinstance(resync.payload(), ResyncRequiredData)
+    assert resync.payload().latest == 9000
+
+    completed = Event.make("message.completed", {"message_id": "m", "usage": {"input_tokens": 3}})
+    assert isinstance(completed.payload(), MessageCompletedData)
+    assert completed.payload().usage == Usage(input_tokens=3, output_tokens=0)
+
+    resolved = Event.make(
+        "permission.resolved", {"request_id": "p", "decision": "allow", "by": "web"}
+    )
+    assert isinstance(resolved.payload(), PermissionResolvedData)
+
+    changed = Event.make("file.changed", {"path": "a.py", "kind": "deleted"})
+    assert isinstance(changed.payload(), FileChangedData)
+
+    exited = Event.make("pty.exit", {"pty_id": "pty_1", "code": 130})
+    assert isinstance(exited.payload(), PtyExitData)
+
+
+def test_broken_payload_does_not_raise() -> None:
+    partial = Event.make("message.completed", {"message_id": "m"})  # usage omitted -> default
+    assert isinstance(partial.payload(), MessageCompletedData)
+
+    broken = Event.make("tool.result", {"tool": "bash"})  # missing message_id/part_id/status
+    assert broken.known is True
+    assert broken.payload() is None, "payload errors are swallowed, the stream keeps flowing"
+
+    assert Event.make("error", {}).payload() is None  # missing code/message
+
+
+def test_error_payload() -> None:
+    event = Event.make("error", {"code": "boom", "message": "kaput"}, session="ses_1")
+    payload = event.payload()
+    assert isinstance(payload, ErrorData)
+    assert payload.message == "kaput"
+
+
+# ---------------------------------------------------------------------------
+# REST shapes
+# ---------------------------------------------------------------------------
+
+
+def test_rest_shapes() -> None:
+    health = HealthResponse(ok=True, name="nini", version="0.1.0")
+    assert health.ok is True
+    info = ServerInfo(server_id="s", version="0.1.0", workspace="/w", capabilities=["files"])
+    assert info.protocol == 1
+    node = FileNode(
+        name="a", path="a", type="dir", children=[FileNode(name="b", path="a/b", type="file")]
+    )
+    tree = FileTree(children=[node])
+    assert tree.children[0].children[0].path == "a/b"
+    content = FileContent(path="a", content="x", hash="sha")
+    assert content.hash == "sha"
+    assert WriteFileResult(hash="sha").hash == "sha"
+
+
+# ---------------------------------------------------------------------------
+# full round-trip of every registered model
+# ---------------------------------------------------------------------------
+
+
+def _samples() -> dict[str, BaseModel]:
+    """A valid instance per model, used for the round-trip sweep."""
+    session = Session(id="ses_1", title="T", cwd="/w", model="m")
+    message = Message(id="msg_1", session="ses_1", role="user")
+    part = Part(id="prt_1", message_id="msg_1", type="text", text="hi")
+    request = PermissionRequest(id="per_1", session="ses_1", message_id="msg_1", tool="bash")
+    return {
+        "Session": session,
+        "Message": message,
+        "Part": part,
+        "Attachment": Attachment(name="a", mime="text/plain"),
+        "Usage": Usage(input_tokens=1, output_tokens=2),
+        "PermissionRequest": request,
+        "SessionSnapshot": SessionSnapshot(session=session, messages=[message], last_seq=7),
+        "Items": Items(items=["a", "b"]),
+        "Event": Event.make("part.delta", {"message_id": "m", "part_id": "p", "delta": "x"}),
+        "ServerHelloData": ServerHelloData(
+            server_id="s", name="n", version="0.1.0", workspace="/w"
+        ),
+        "ServerHeartbeatData": ServerHeartbeatData(uptime_s=1.5),
+        "SessionCreatedData": SessionCreatedData(session=session),
+        "SessionUpdatedData": SessionUpdatedData(session=session),
+        "SessionDeletedData": SessionDeletedData(session_id="ses_1"),
+        "MessageCreatedData": MessageCreatedData(message=message),
+        "MessageUpdatedData": MessageUpdatedData(message=message),
+        "MessageCompletedData": MessageCompletedData(message_id="msg_1"),
+        "PartUpdatedData": PartUpdatedData(message_id="msg_1", part=part),
+        "PartDeltaData": PartDeltaData(message_id="m", part_id="p", delta="x"),
+        "ToolCallData": ToolCallData(message_id="m", part_id="p", tool="bash", input={"cmd": "ls"}),
+        "ToolResultData": ToolResultData(
+            message_id="m", part_id="p", status="ok", output={"x": 1}, duration_ms=3
+        ),
+        "PermissionRequestedData": PermissionRequestedData(request=request),
+        "PermissionResolvedData": PermissionResolvedData(
+            request_id="per_1", decision="deny", by="cli"
+        ),
+        "PtyDataData": PtyDataData(pty_id="p", data="aGk="),
+        "PtyExitData": PtyExitData(pty_id="p", code=0),
+        "FileChangedData": FileChangedData(path="a", kind="modified"),
+        "ErrorData": ErrorData(code="e", message="m"),
+        "ResyncRequiredData": ResyncRequiredData(since=1, latest=2),
+        "HealthResponse": HealthResponse(),
+        "ServerInfo": ServerInfo(server_id="s", version="1", workspace="/w"),
+        "CreateSessionInput": CreateSessionInput(title="T"),
+        "PromptInput": PromptInput(text="hi"),
+        "PromptResult": PromptResult(message_id="m"),
+        "ResolvePermissionInput": ResolvePermissionInput(decision="allow"),
+        "FileNode": FileNode(name="a", path="a", type="file"),
+        "FileTree": FileTree(),
+        "FileContent": FileContent(path="a", content="c", hash="h"),
+        "WriteFileInput": WriteFileInput(path="a", content="c"),
+        "WriteFileResult": WriteFileResult(hash="h"),
+        "FileDiff": FileDiff(path="a", diff=""),
+        "PtyCreateInput": PtyCreateInput(cols=80, rows=24),
+        "PtyCreateResult": PtyCreateResult(pty_id="p"),
+    }
+
+
+def test_every_registered_model_has_a_sample() -> None:
+    assert {m.__name__ for m in CORE_MODELS} == set(_samples())
+
+
+@pytest.mark.parametrize("model", CORE_MODELS, ids=lambda m: m.__name__)
+def test_model_json_round_trip(model: Any) -> None:
+    sample = _samples()[model.__name__]
+    assert isinstance(sample, model)
+    dumped = sample.model_dump_json()
+    restored = model.model_validate_json(dumped)
+    assert restored == sample, f"{model.__name__} lost data in the JSON round-trip"
+
+
+@pytest.mark.parametrize("model", CORE_MODELS, ids=lambda m: m.__name__)
+def test_model_schema_is_exportable(model: Any) -> None:
+    schema = model.model_json_schema(mode="serialization")
+    if "$ref" in schema:  # self-referencing models (FileNode) are emitted as a $ref root
+        assert schema["$ref"].endswith(model.__name__)
+        assert model.__name__ in schema["$defs"]
+    else:
+        assert schema["title"] == model.__name__
+    json.dumps(schema)  # must be JSON-serialisable
+
+
+# ---------------------------------------------------------------------------
+# schema export script
+# ---------------------------------------------------------------------------
+
+
+def test_export_schema_script_builds_every_model() -> None:
+    import sys
+    from pathlib import Path
+
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    sys.path.insert(0, str(scripts_dir))
+    try:
+        import export_schema
+
+        schemas = export_schema.build_schemas()
+        index = export_schema.build_index(schemas)
+    finally:
+        sys.path.remove(str(scripts_dir))
+
+    assert len(schemas) == len(CORE_MODELS) + len(PARAMETERIZED_MODELS)
+    assert index["protocol"] == PROTOCOL_VERSION
+    assert index["models"]["Event"] == "event.json"
+    assert index["models"]["SessionUpdatedData"] == "session_updated_data.json"
+    assert index["models"]["SessionSnapshot"] == "session_snapshot.json"
+    assert index["models"]["Items[Session]"] == "items_session.json"
+    assert schemas["event"]["title"] == "Event"
+    assert schemas["items_session"]["title"] == "Items[Session]"
+    assert "parts" in schemas["message"]["properties"]
+
+
+def test_committed_schema_files_are_in_sync() -> None:
+    """`schema/` must be regenerated (`python scripts/export_schema.py`) after model edits."""
+    import sys
+    from pathlib import Path
+
+    scripts_dir = Path(__file__).resolve().parents[1] / "scripts"
+    schema_dir = Path(__file__).resolve().parents[1] / "schema"
+    sys.path.insert(0, str(scripts_dir))
+    try:
+        import export_schema
+
+        expected = {
+            f"{stem}.json": json.loads(rendered)
+            for stem, rendered in (
+                (stem, export_schema._render(schema))
+                for stem, schema in export_schema.build_schemas().items()
+            )
+        }
+        expected["index.json"] = json.loads(
+            export_schema._render(export_schema.build_index(export_schema.build_schemas()))
+        )
+    finally:
+        sys.path.remove(str(scripts_dir))
+
+    on_disk = {path.name: json.loads(path.read_text()) for path in schema_dir.glob("*.json")}
+    assert on_disk.keys() == expected.keys(), (
+        "run `python packages/nini-protocol/scripts/export_schema.py`"
+    )
+    for name, schema in expected.items():
+        assert on_disk[name] == schema, f"stale schema: {name}"

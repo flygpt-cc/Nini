@@ -1,0 +1,75 @@
+{
+  "$defs": {
+    "FileNode": {
+      "additionalProperties": true,
+      "description": "Entry of ``GET /api/files/tree``.",
+      "properties": {
+        "children": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/FileNode"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Children"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "path": {
+          "title": "Path",
+          "type": "string"
+        },
+        "size": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Size"
+        },
+        "type": {
+          "$ref": "#/$defs/FileNodeType"
+        }
+      },
+      "required": [
+        "name",
+        "path",
+        "type"
+      ],
+      "title": "FileNode",
+      "type": "object"
+    },
+    "FileNodeType": {
+      "enum": [
+        "file",
+        "dir"
+      ],
+      "title": "FileNodeType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "items": {
+      "items": {
+        "$ref": "#/$defs/FileNode"
+      },
+      "title": "Items",
+      "type": "array"
+    }
+  },
+  "title": "Items[FileNode]",
+  "type": "object"
+}

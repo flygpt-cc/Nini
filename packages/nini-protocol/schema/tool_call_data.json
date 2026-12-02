@@ -1,0 +1,29 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "input": {
+      "additionalProperties": true,
+      "title": "Input",
+      "type": "object"
+    },
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    },
+    "part_id": {
+      "title": "Part Id",
+      "type": "string"
+    },
+    "tool": {
+      "title": "Tool",
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_id",
+    "part_id",
+    "tool"
+  ],
+  "title": "ToolCallData",
+  "type": "object"
+}

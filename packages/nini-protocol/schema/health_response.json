@@ -1,0 +1,23 @@
+{
+  "additionalProperties": true,
+  "description": "``GET /health`` → ``{ok, name, version}`` (no auth).",
+  "properties": {
+    "name": {
+      "default": "nini-service",
+      "title": "Name",
+      "type": "string"
+    },
+    "ok": {
+      "default": true,
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "version": {
+      "default": "0.1.0",
+      "title": "Version",
+      "type": "string"
+    }
+  },
+  "title": "HealthResponse",
+  "type": "object"
+}

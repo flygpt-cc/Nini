@@ -1,0 +1,37 @@
+{
+  "$defs": {
+    "Usage": {
+      "additionalProperties": true,
+      "description": "Token usage reported by ``message.completed``.",
+      "properties": {
+        "input_tokens": {
+          "default": 0,
+          "title": "Input Tokens",
+          "type": "integer"
+        },
+        "output_tokens": {
+          "default": 0,
+          "title": "Output Tokens",
+          "type": "integer"
+        }
+      },
+      "title": "Usage",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "properties": {
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    },
+    "usage": {
+      "$ref": "#/$defs/Usage"
+    }
+  },
+  "required": [
+    "message_id"
+  ],
+  "title": "MessageCompletedData",
+  "type": "object"
+}

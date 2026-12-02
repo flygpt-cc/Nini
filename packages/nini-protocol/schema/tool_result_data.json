@@ -1,0 +1,40 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "duration_ms": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Duration Ms"
+    },
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    },
+    "output": {
+      "default": null,
+      "title": "Output"
+    },
+    "part_id": {
+      "title": "Part Id",
+      "type": "string"
+    },
+    "status": {
+      "title": "Status",
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_id",
+    "part_id",
+    "status"
+  ],
+  "title": "ToolResultData",
+  "type": "object"
+}

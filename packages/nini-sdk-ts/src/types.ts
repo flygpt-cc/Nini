@@ -1,0 +1,451 @@
+/**
+ * Nini wire protocol — TypeScript mirror of `packages/nini-protocol` (contract v1).
+ *
+ * SOURCE OF TRUTH: `packages/nini-protocol/nini_protocol/models.py`
+ * (`docs/nini/protocol/20261202-nini-contract-v1.md`). Generated schemas live in
+ * `packages/nini-protocol/schema/*.json`. Do not hand-edit shapes that exist there —
+ * if the contract changes, change Python first, then this file.
+ *
+ * Every interface sets an index signature (`[key: string]: unknown`) on purpose:
+ * contract §7 says new fields must stay backward compatible, so consumers can read
+ * unknown fields instead of having them dropped by the type system.
+ */
+
+export const PROTOCOL_VERSION = 1;
+
+/** ISO-8601 UTC timestamp with ms precision, e.g. `2026-12-02T04:33:00.123Z`. */
+export type Timestamp = string;
+
+/** base64 payload (PTY bytes, inline attachment data). */
+export type Base64 = string;
+
+/* -------------------------------------------------------------------------- */
+/* Enumerations (contract §2 / §3)                                            */
+/* -------------------------------------------------------------------------- */
+
+export const EVENT_TYPES = [
+  'server.hello',
+  'server.heartbeat',
+  'session.created',
+  'session.updated',
+  'session.deleted',
+  'message.created',
+  'message.updated',
+  'message.completed',
+  'part.updated',
+  'part.delta',
+  'tool.call',
+  'tool.result',
+  'permission.requested',
+  'permission.resolved',
+  'pty.data',
+  'pty.exit',
+  'file.changed',
+  'error',
+  'resync.required',
+] as const;
+
+export type EventType = (typeof EVENT_TYPES)[number];
+
+const EVENT_TYPE_SET: ReadonlySet<string> = new Set<string>(EVENT_TYPES);
+
+/** True when `type` is one of the 19 types this protocol version knows. */
+export function isKnownEventType(type: string): type is EventType {
+  return EVENT_TYPE_SET.has(type);
+}
+
+export type SessionStatus = 'idle' | 'running' | 'error';
+export type MessageRole = 'user' | 'assistant' | 'system';
+export type PartType = 'text' | 'tool' | 'reasoning' | 'file';
+export type FileChangeKind = 'created' | 'modified' | 'deleted';
+export type FileNodeType = 'file' | 'dir';
+export type PermissionDecision = 'allow' | 'deny';
+export type ClientKind = 'cli' | 'web' | 'mobile';
+
+/* -------------------------------------------------------------------------- */
+/* Core objects (contract §2)                                                 */
+/* -------------------------------------------------------------------------- */
+
+export interface Session {
+  id: string;
+  title: string;
+  cwd: string | null;
+  model: string | null;
+  status: SessionStatus;
+  created_at: Timestamp;
+  updated_at: Timestamp;
+  [key: string]: unknown;
+}
+
+/**
+ * Message envelope. Content lives in {@link Part}s (contract v1.1 §11.1):
+ * WS events stream parts via `part.updated`, REST responses (`listMessages`,
+ * `SessionSnapshot`) always carry `parts` in part order.
+ */
+export interface Message {
+  id: string;
+  session: string;
+  role: MessageRole;
+  created_at: Timestamp;
+  /** Present on REST history, omitted on WS events (never `null` on the wire). */
+  parts?: Part[] | null;
+  [key: string]: unknown;
+}
+
+export interface Part {
+  id: string;
+  message_id: string;
+  type: PartType;
+  text?: string | null;
+  /** Contract leaves this untyped: a tool name (`'bash'`) or a whole tool object. */
+  tool?: string | Record<string, unknown> | null;
+  state?: Record<string, unknown> | null;
+  [key: string]: unknown;
+}
+
+/**
+ * Prompt attachment. NOTE: the contract mentions `attachments?[]` but never defines
+ * the shape; this mirrors the minimal Python model (reported as a contract gap).
+ */
+export interface Attachment {
+  name: string;
+  id?: string | null;
+  mime?: string | null;
+  size?: number | null;
+  path?: string | null;
+  data?: Base64 | null;
+  [key: string]: unknown;
+}
+
+export interface Usage {
+  input_tokens: number;
+  output_tokens: number;
+  [key: string]: unknown;
+}
+
+export interface PermissionRequest {
+  id: string;
+  session: string;
+  /** Present but nullable: a request can exist outside a message turn. */
+  message_id: string | null;
+  tool: string;
+  title: string;
+  payload: Record<string, unknown>;
+  created_at: Timestamp;
+  expires_at?: Timestamp | null;
+  [key: string]: unknown;
+}
+
+/**
+ * `GET /api/sessions/{id}/snapshot` (contract v1.1 §11.2): the cold-start payload.
+ * Render `messages` (each with `parts`), then subscribe with `?since=last_seq`.
+ * `resync.required` is handled the same way: re-snapshot, reconnect from `last_seq`.
+ */
+export interface SessionSnapshot {
+  session: Session;
+  messages: Message[];
+  last_seq: number;
+  [key: string]: unknown;
+}
+
+/* -------------------------------------------------------------------------- */
+/* REST payloads (contract §3)                                                */
+/* -------------------------------------------------------------------------- */
+
+export interface HealthResponse {
+  ok: boolean;
+  name: string;
+  version: string;
+  [key: string]: unknown;
+}
+
+export interface ServerInfo {
+  server_id: string;
+  version: string;
+  protocol: number;
+  workspace: string;
+  capabilities: string[];
+  [key: string]: unknown;
+}
+
+/**
+ * Generic list envelope (contract v1.1 §11.4): every list endpoint answers
+ * `{"items": [...]}`. Bare arrays from a v1 service are still accepted by the SDK.
+ */
+export interface Items<T> {
+  items: T[];
+  [key: string]: unknown;
+}
+
+export interface CreateSessionInput {
+  title?: string;
+  cwd?: string;
+  model?: string;
+}
+
+export interface PromptInput {
+  text: string;
+  attachments?: Attachment[];
+}
+
+export interface PromptResult {
+  message_id: string;
+}
+
+export interface ResolvePermissionInput {
+  decision: PermissionDecision;
+}
+
+export interface FileNode {
+  name: string;
+  path: string;
+  type: FileNodeType;
+  size?: number | null;
+  children?: FileNode[] | null;
+  [key: string]: unknown;
+}
+
+export interface FileTree {
+  path: string;
+  depth: number;
+  children: FileNode[];
+  [key: string]: unknown;
+}
+
+export interface FileContent {
+  path: string;
+  content: string;
+  hash: string;
+  [key: string]: unknown;
+}
+
+export interface WriteFileInput {
+  path: string;
+  content: string;
+  expected_hash?: string | null;
+}
+
+export interface WriteFileResult {
+  hash: string;
+}
+
+/** NOTE: shape not pinned by the contract; `diff` is unified-diff text (may be ''). */
+export interface FileDiff {
+  path: string;
+  diff: string;
+  [key: string]: unknown;
+}
+
+export interface PtyCreateInput {
+  cwd?: string | null;
+  cols: number;
+  rows: number;
+}
+
+export interface PtyCreateResult {
+  pty_id: string;
+}
+
+/** Control frame a client may send on `WS /api/pty/{id}`. */
+export interface PtyResizeFrame {
+  resize: { cols: number; rows: number };
+}
+
+/* -------------------------------------------------------------------------- */
+/* Event envelope + per-type payloads (contract §1 / §2)                      */
+/* -------------------------------------------------------------------------- */
+
+export interface EventEnvelope {
+  v: number;
+  seq: number;
+  ts: Timestamp;
+  type: string;
+  session: string | null;
+  data: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface ServerHelloData {
+  server_id: string;
+  name: string;
+  version: string;
+  protocol: number;
+  workspace: string;
+  [key: string]: unknown;
+}
+
+export interface ServerHeartbeatData {
+  uptime_s: number;
+  [key: string]: unknown;
+}
+
+export interface SessionCreatedData {
+  session: Session;
+}
+
+export interface SessionUpdatedData {
+  session: Session;
+}
+
+export interface SessionDeletedData {
+  session_id: string;
+}
+
+export interface MessageCreatedData {
+  message: Message;
+}
+
+export interface MessageUpdatedData {
+  message: Message;
+}
+
+export interface MessageCompletedData {
+  message_id: string;
+  usage: Usage;
+}
+
+export interface PartUpdatedData {
+  message_id: string;
+  part: Part;
+}
+
+export interface PartDeltaData {
+  message_id: string;
+  part_id: string;
+  delta: string;
+}
+
+export interface ToolCallData {
+  message_id: string;
+  part_id: string;
+  tool: string;
+  input: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface ToolResultData {
+  message_id: string;
+  part_id: string;
+  status: string;
+  output: unknown;
+  duration_ms?: number | null;
+  [key: string]: unknown;
+}
+
+export interface PermissionRequestedData {
+  request: PermissionRequest;
+}
+
+export interface PermissionResolvedData {
+  request_id: string;
+  decision: PermissionDecision;
+  by: ClientKind;
+}
+
+export interface PtyDataData {
+  pty_id: string;
+  data: Base64;
+}
+
+export interface PtyExitData {
+  pty_id: string;
+  code: number;
+}
+
+export interface FileChangedData {
+  path: string;
+  kind: FileChangeKind;
+}
+
+export interface ErrorData {
+  code: string;
+  message: string;
+  [key: string]: unknown;
+}
+
+export interface ResyncRequiredData {
+  since: number;
+  latest: number;
+}
+
+/** Map of event type → payload interface, for generic helpers. */
+export interface EventDataMap {
+  'server.hello': ServerHelloData;
+  'server.heartbeat': ServerHeartbeatData;
+  'session.created': SessionCreatedData;
+  'session.updated': SessionUpdatedData;
+  'session.deleted': SessionDeletedData;
+  'message.created': MessageCreatedData;
+  'message.updated': MessageUpdatedData;
+  'message.completed': MessageCompletedData;
+  'part.updated': PartUpdatedData;
+  'part.delta': PartDeltaData;
+  'tool.call': ToolCallData;
+  'tool.result': ToolResultData;
+  'permission.requested': PermissionRequestedData;
+  'permission.resolved': PermissionResolvedData;
+  'pty.data': PtyDataData;
+  'pty.exit': PtyExitData;
+  'file.changed': FileChangedData;
+  error: ErrorData;
+  'resync.required': ResyncRequiredData;
+}
+
+/** One typed event per known type, discriminated by `type`. */
+export type KnownEvent = {
+  [K in EventType]: Omit<EventEnvelope, 'type' | 'data'> & {
+    type: K;
+    data: EventDataMap[K];
+  };
+}[EventType];
+
+/**
+ * Event whose `type` this version does not know (contract §7: never crash, keep the
+ * raw `data`). Narrow with `isKnownEvent(event)` before touching typed payloads.
+ */
+export type UnknownEvent = Omit<EventEnvelope, 'type'> & {
+  type: string & {};
+  data: Record<string, unknown>;
+};
+
+export type NiniEvent = KnownEvent | UnknownEvent;
+
+export function isKnownEvent(event: EventEnvelope | NiniEvent): event is KnownEvent {
+  return isKnownEventType(event.type);
+}
+
+/** Narrow to a specific event type, e.g. `isEvent(e, 'part.delta')`. */
+export function isEvent<K extends EventType>(
+  event: EventEnvelope | NiniEvent,
+  type: K,
+): event is Extract<KnownEvent, { type: K }> {
+  return event.type === type;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Transport-level helpers                                                    */
+/* -------------------------------------------------------------------------- */
+
+/** `{"type":"ping"}` sent by a client; service answers `{"type":"pong","seq":n}`. */
+export interface PingFrame {
+  type: 'ping';
+}
+
+export interface PongFrame {
+  type: 'pong';
+  seq: number;
+}
+
+/** WS prompt shortcut (CLI parity with `POST /api/sessions/{id}/prompt`). */
+export interface PromptFrame {
+  type: 'prompt';
+  session: string;
+  text: string;
+}
+
+export type ClientFrame = PingFrame | PromptFrame;
+
+export interface ApiErrorBody {
+  code?: string;
+  message?: string;
+}

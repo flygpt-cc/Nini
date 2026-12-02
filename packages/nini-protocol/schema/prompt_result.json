@@ -1,0 +1,15 @@
+{
+  "additionalProperties": true,
+  "description": "``POST /api/sessions/{id}/prompt`` → ``{message_id}``.",
+  "properties": {
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_id"
+  ],
+  "title": "PromptResult",
+  "type": "object"
+}

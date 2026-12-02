@@ -1,0 +1,77 @@
+{
+  "$defs": {
+    "PartType": {
+      "enum": [
+        "text",
+        "tool",
+        "reasoning",
+        "file"
+      ],
+      "title": "PartType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``Part { id, message_id, type, text?, tool?, state? }``.\n\nContract leaves ``tool`` / ``state`` untyped.  ``tool`` accepts either the tool\nname (``\"bash\"``) or a full tool object — nini-core sends both spellings — and\n``state`` is an open mapping (status/input/output/error) or a bare status string.",
+  "properties": {
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    },
+    "state": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "State"
+    },
+    "text": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Text"
+    },
+    "tool": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tool"
+    },
+    "type": {
+      "$ref": "#/$defs/PartType"
+    }
+  },
+  "required": [
+    "id",
+    "message_id",
+    "type"
+  ],
+  "title": "Part",
+  "type": "object"
+}

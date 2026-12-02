@@ -1,23 +1,16 @@
-/** Nini TypeScript SDK (skeleton). */
-
-export const PROTOCOL_VERSION = 1;
-
-export interface NiniClientOptions {
-  baseUrl: string;
-  token?: string;
-}
-
 /**
- * HTTP/WebSocket client for nini-service.
+ * `@nini/sdk-ts` — the only SDK the web and mobile apps consume.
  *
- * The transport is intentionally not implemented yet; N3/N6 will fill it in.
+ * Protocol shapes mirror `packages/nini-protocol` (single source of truth);
+ * see `docs/nini/protocol/20261202-nini-contract-v1.md`.
  */
-export class NiniClient {
-  readonly baseUrl: string;
-  readonly token?: string;
 
-  constructor({ baseUrl, token }: NiniClientOptions) {
-    this.baseUrl = baseUrl.replace(/\/+$/, '');
-    this.token = token;
-  }
-}
+export {
+  NiniClient,
+  NiniApiError,
+  type ConnectOptions,
+  type FileTreeQuery,
+  type NiniClientOptions,
+} from './client.js';
+
+export * from './types.js';

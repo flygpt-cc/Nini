@@ -1,0 +1,14 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "session_id": {
+      "title": "Session Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id"
+  ],
+  "title": "SessionDeletedData",
+  "type": "object"
+}

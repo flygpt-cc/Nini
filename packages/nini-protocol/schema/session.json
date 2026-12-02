@@ -1,0 +1,67 @@
+{
+  "$defs": {
+    "SessionStatus": {
+      "enum": [
+        "idle",
+        "running",
+        "error"
+      ],
+      "title": "SessionStatus",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``Session { id, title, cwd, model, status, created_at, updated_at }``.",
+  "properties": {
+    "created_at": {
+      "title": "Created At",
+      "type": "string"
+    },
+    "cwd": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cwd"
+    },
+    "id": {
+      "title": "Id",
+      "type": "string"
+    },
+    "model": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Model"
+    },
+    "status": {
+      "$ref": "#/$defs/SessionStatus",
+      "default": "idle"
+    },
+    "title": {
+      "default": "New session",
+      "title": "Title",
+      "type": "string"
+    },
+    "updated_at": {
+      "title": "Updated At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "id"
+  ],
+  "title": "Session",
+  "type": "object"
+}

@@ -1,0 +1,20 @@
+{
+  "additionalProperties": true,
+  "description": "``pty.data`` — ``data`` is base64 of the raw terminal bytes.",
+  "properties": {
+    "data": {
+      "title": "Data",
+      "type": "string"
+    },
+    "pty_id": {
+      "title": "Pty Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "pty_id",
+    "data"
+  ],
+  "title": "PtyDataData",
+  "type": "object"
+}

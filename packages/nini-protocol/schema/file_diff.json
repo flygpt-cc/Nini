@@ -1,0 +1,20 @@
+{
+  "additionalProperties": true,
+  "description": "``GET /api/files/diff`` result.\n\nNOTE: the contract does not pin this shape; ``diff`` is the unified diff text\n(empty when the file is clean or git is unavailable) — reported as a gap.",
+  "properties": {
+    "diff": {
+      "default": "",
+      "title": "Diff",
+      "type": "string"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path"
+  ],
+  "title": "FileDiff",
+  "type": "object"
+}

@@ -1,0 +1,32 @@
+{
+  "additionalProperties": true,
+  "description": "``PUT /api/files/content`` body.",
+  "properties": {
+    "content": {
+      "title": "Content",
+      "type": "string"
+    },
+    "expected_hash": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Expected Hash"
+    },
+    "path": {
+      "title": "Path",
+      "type": "string"
+    }
+  },
+  "required": [
+    "path",
+    "content"
+  ],
+  "title": "WriteFileInput",
+  "type": "object"
+}

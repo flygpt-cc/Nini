@@ -1,45 +1,669 @@
-"""Minimal protocol models shared by every Nini component."""
+"""Nini wire protocol models — the single source of truth (contract v1).
+
+Every field here is taken from ``docs/nini/protocol/20261202-nini-contract-v1.md``
+(sections 1, 2, 7 and the REST shapes in section 3).  TypeScript types in
+``packages/nini-sdk-ts/src/types.ts`` mirror this file; the generated JSON Schemas
+in ``packages/nini-protocol/schema/`` are produced from these models by
+``scripts/export_schema.py``.
+
+Design rules
+------------
+* Parsing is tolerant: an unknown ``Event.type`` never raises, ``data`` is kept
+  verbatim and :attr:`Event.known` is ``False`` (contract §7).
+* Forward compatible: models use ``extra="allow"`` (not ``ignore``) so fields added by
+  a newer service survive a round-trip instead of being silently dropped (§7).
+  The exception is the envelope itself, where the internal ``id`` handle is
+  ``exclude=True`` so the wire always carries exactly ``v, seq, ts, type, session,
+  data``.
+* Timestamps are serialised as UTC ISO-8601 with milliseconds and a ``Z`` suffix,
+  matching the envelope example in contract §1.
+"""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any, Literal
+from enum import StrEnum
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    PlainSerializer,
+    field_validator,
+)
 
 PROTOCOL_VERSION = 1
+"""Contract §7: clients receiving ``v > 1`` must refuse writes and ask for upgrade."""
 
 
-def _now() -> datetime:
+def utcnow() -> datetime:
+    """Timezone-aware UTC now (single clock entry point for the whole stack)."""
     return datetime.now(UTC)
 
 
-class Message(BaseModel):
-    """A single chat message inside a session."""
+def _ensure_utc(value: datetime) -> datetime:
+    """Normalise naive datetimes to UTC and truncate to ms (the wire precision)."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    else:
+        value = value.astimezone(UTC)
+    return value.replace(microsecond=value.microsecond - value.microsecond % 1000)
+
+
+def _dump_timestamp(value: datetime) -> str:
+    """Serialise as ``2026-12-02T04:33:00.123Z`` (contract §1 envelope example)."""
+    return _ensure_utc(value).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _coerce_timestamp(value: Any) -> Any:
+    """Treat a missing/None timestamp as "now" instead of failing the whole object.
+
+    Producers that omit an informational timestamp should not lose a whole event
+    (nini-core would otherwise fall back to ``model_construct`` and drop validation).
+    """
+    if value is None:
+        return utcnow()
+    return value
+
+
+Timestamp = Annotated[
+    datetime,
+    BeforeValidator(_coerce_timestamp),
+    AfterValidator(_ensure_utc),
+    PlainSerializer(_dump_timestamp, return_type=str, when_used="json"),
+]
+"""UTC timestamp; JSON form is ISO-8601 with ``Z`` suffix and ms precision."""
+
+
+class NiniModel(BaseModel):
+    """Base model for every wire object.
+
+    ``extra="allow"`` keeps forward compatibility (contract §7: adding fields must
+    not break older clients, and newer clients must not silently drop them).
+    """
+
+    model_config = ConfigDict(
+        extra="allow",
+        validate_assignment=False,
+        populate_by_name=True,
+        # run validators on default_factory values too, so `created_at` defaults are
+        # ms-truncated exactly like parsed values (keeps JSON round-trips lossless)
+        validate_default=True,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Enumerations (contract §2 / §3)
+# ---------------------------------------------------------------------------
+
+
+class EventType(StrEnum):
+    """The 19 event types listed in contract §2."""
+
+    SERVER_HELLO = "server.hello"
+    SERVER_HEARTBEAT = "server.heartbeat"
+    SESSION_CREATED = "session.created"
+    SESSION_UPDATED = "session.updated"
+    SESSION_DELETED = "session.deleted"
+    MESSAGE_CREATED = "message.created"
+    MESSAGE_UPDATED = "message.updated"
+    MESSAGE_COMPLETED = "message.completed"
+    PART_UPDATED = "part.updated"
+    PART_DELTA = "part.delta"
+    TOOL_CALL = "tool.call"
+    TOOL_RESULT = "tool.result"
+    PERMISSION_REQUESTED = "permission.requested"
+    PERMISSION_RESOLVED = "permission.resolved"
+    PTY_DATA = "pty.data"
+    PTY_EXIT = "pty.exit"
+    FILE_CHANGED = "file.changed"
+    ERROR = "error"
+    RESYNC_REQUIRED = "resync.required"
+
+
+KNOWN_EVENT_TYPES: frozenset[str] = frozenset(t.value for t in EventType)
+"""Raw string set, used for tolerant ``Event.known`` checks."""
+
+
+class SessionStatus(StrEnum):
+    IDLE = "idle"
+    RUNNING = "running"
+    ERROR = "error"
+
+
+class MessageRole(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+    SYSTEM = "system"
+
+
+class PartType(StrEnum):
+    TEXT = "text"
+    TOOL = "tool"
+    REASONING = "reasoning"
+    FILE = "file"
+
+
+class FileChangeKind(StrEnum):
+    CREATED = "created"
+    MODIFIED = "modified"
+    DELETED = "deleted"
+
+
+class FileNodeType(StrEnum):
+    FILE = "file"
+    DIR = "dir"
+
+
+PermissionDecision = Literal["allow", "deny"]
+ClientKind = Literal["cli", "web", "mobile"]
+
+
+# ---------------------------------------------------------------------------
+# Core objects (contract §2 "核心对象")
+# ---------------------------------------------------------------------------
+
+
+class Session(NiniModel):
+    """``Session { id, title, cwd, model, status, created_at, updated_at }``."""
 
     id: str
-    session_id: str
-    role: Literal["system", "user", "assistant", "tool"]
-    content: str
-    created_at: datetime = Field(default_factory=_now)
+    title: str = "New session"
+    cwd: str | None = None
+    model: str | None = None
+    status: SessionStatus = SessionStatus.IDLE
+    created_at: Timestamp = Field(default_factory=utcnow)
+    updated_at: Timestamp = Field(default_factory=utcnow)
 
 
-class Event(BaseModel):
-    """An append-only event. `seq` is monotonic per session and drives replay."""
+class Part(NiniModel):
+    """``Part { id, message_id, type, text?, tool?, state? }``.
+
+    Contract leaves ``tool`` / ``state`` untyped.  ``tool`` accepts either the tool
+    name (``"bash"``) or a full tool object — nini-core sends both spellings — and
+    ``state`` is an open mapping (status/input/output/error) or a bare status string.
+    """
 
     id: str
-    session_id: str
-    seq: int
-    type: str
+    message_id: str
+    type: PartType
+    text: str | None = None
+    tool: str | dict[str, Any] | None = None
+    state: dict[str, Any] | None = None
+
+    @field_validator("state", mode="before")
+    @classmethod
+    def _coerce_state(cls, value: Any) -> Any:
+        """Accept a bare string state (e.g. ``"pending"``) from simple producers."""
+        if isinstance(value, str):
+            return {"status": value}
+        return value
+
+
+class Message(NiniModel):
+    """``Message { id, session, role, created_at, parts? }``.
+
+    Contract v1.1 §11.1:
+
+    * WS events carry a bare ``Message`` and stream content via ``part.updated``;
+    * REST responses carry ``parts`` in part order — the only reliable cold-start
+      source for web/mobile.
+
+    ``parts`` is therefore omitted from the wire when unset (``exclude_if``), exactly
+    like :attr:`Event.id`, so an WS event never grows an empty ``"parts": null``.
+    """
+
+    id: str
+    session: str
+    role: MessageRole
+    created_at: Timestamp = Field(default_factory=utcnow)
+    parts: list[Part] | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class Attachment(NiniModel):
+    """User attachment on ``POST /api/sessions/{id}/prompt``.
+
+    NOTE: the contract mentions ``attachments?[]`` but never defines the shape;
+    this is the minimal object the service/CLI/web/mobile agree on (reported as a
+    contract gap).  ``path`` refers to a path inside the service workspace,
+    ``data`` is optional inline base64 for remote clients.
+    """
+
+    name: str
+    id: str | None = None
+    mime: str | None = None
+    size: int | None = None
+    path: str | None = None
+    data: str | None = None
+
+
+class Usage(NiniModel):
+    """Token usage reported by ``message.completed``."""
+
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class SessionSnapshot(NiniModel):
+    """``GET /api/sessions/{id}/snapshot`` (contract v1.1 §11.2).
+
+    Cold start calls this once, renders ``messages`` (each carrying ``parts``), then
+    subscribes with ``?since=last_seq``.  ``resync.required`` is handled the same way:
+    rebuild from snapshot, reconnect from ``last_seq`` (§11.3).
+    """
+
+    session: Session
+    messages: list[Message] = Field(default_factory=list)
+    last_seq: int = Field(default=0, ge=0)
+
+
+class Items[T](NiniModel):
+    """Generic list envelope: ``{"items": [...]}`` (contract v1.1 §11.4).
+
+    Every list endpoint answers with this shape; v1 clients that expect a bare array
+    are still tolerated by the SDKs.
+    """
+
+    items: list[T] = Field(default_factory=list)
+
+
+class PermissionRequest(NiniModel):
+    """``PermissionRequest { id, session, message_id, tool, title, payload, ... }``."""
+
+    id: str
+    session: str
+    message_id: str | None
+    tool: str
+    title: str = ""
     payload: dict[str, Any] = Field(default_factory=dict)
-    created_at: datetime = Field(default_factory=_now)
+    created_at: Timestamp = Field(default_factory=utcnow)
+    expires_at: Timestamp | None = None
 
 
-class Session(BaseModel):
-    """A conversation with an agent."""
+# ---------------------------------------------------------------------------
+# REST payload objects (contract §3) — shared by service, CLI, SDK
+# ---------------------------------------------------------------------------
 
-    id: str
-    title: str = "Untitled"
-    status: Literal["idle", "running", "archived"] = "idle"
-    created_at: datetime = Field(default_factory=_now)
-    updated_at: datetime = Field(default_factory=_now)
+
+class HealthResponse(NiniModel):
+    """``GET /health`` → ``{ok, name, version}`` (no auth)."""
+
+    ok: bool = True
+    name: str = "nini-service"
+    version: str = "0.1.0"
+
+
+class ServerInfo(NiniModel):
+    """``GET /api/info`` → ``{server_id, version, protocol, workspace, capabilities[]}``."""
+
+    server_id: str
+    version: str
+    protocol: int = PROTOCOL_VERSION
+    workspace: str
+    capabilities: list[str] = Field(default_factory=list)
+
+
+class CreateSessionInput(NiniModel):
+    """``POST /api/sessions`` body — every field optional."""
+
+    title: str | None = None
+    cwd: str | None = None
+    model: str | None = None
+
+
+class PromptInput(NiniModel):
+    """``POST /api/sessions/{id}/prompt`` body."""
+
+    text: str
+    attachments: list[Attachment] | None = None
+
+
+class PromptResult(NiniModel):
+    """``POST /api/sessions/{id}/prompt`` → ``{message_id}``."""
+
+    message_id: str
+
+
+class ResolvePermissionInput(NiniModel):
+    """``POST /api/permissions/{id}`` body (idempotent)."""
+
+    decision: PermissionDecision
+
+
+class FileNode(NiniModel):
+    """Entry of ``GET /api/files/tree``."""
+
+    name: str
+    path: str
+    type: FileNodeType
+    size: int | None = None
+    children: list[FileNode] | None = None
+
+
+class FileTree(NiniModel):
+    """``GET /api/files/tree`` result (root node + depth used)."""
+
+    path: str = "."
+    depth: int = 2
+    children: list[FileNode] = Field(default_factory=list)
+
+
+class FileContent(NiniModel):
+    """``GET /api/files/content`` → ``{path, content, hash}``."""
+
+    path: str
+    content: str
+    hash: str
+
+
+class WriteFileInput(NiniModel):
+    """``PUT /api/files/content`` body."""
+
+    path: str
+    content: str
+    expected_hash: str | None = None
+
+
+class WriteFileResult(NiniModel):
+    """``PUT /api/files/content`` → ``{hash}``; a stale hash yields HTTP 409."""
+
+    hash: str
+
+
+class FileDiff(NiniModel):
+    """``GET /api/files/diff`` result.
+
+    NOTE: the contract does not pin this shape; ``diff`` is the unified diff text
+    (empty when the file is clean or git is unavailable) — reported as a gap.
+    """
+
+    path: str
+    diff: str = ""
+
+
+class PtyCreateInput(NiniModel):
+    """``POST /api/pty`` body."""
+
+    cwd: str | None = None
+    cols: int = 80
+    rows: int = 24
+
+
+class PtyCreateResult(NiniModel):
+    """``POST /api/pty`` → ``{pty_id}``."""
+
+    pty_id: str
+
+
+# ---------------------------------------------------------------------------
+# Event payloads (contract §2 table) — one model per event type
+# ---------------------------------------------------------------------------
+
+
+class ServerHelloData(NiniModel):
+    server_id: str
+    name: str
+    version: str
+    protocol: int = PROTOCOL_VERSION
+    workspace: str
+
+
+class ServerHeartbeatData(NiniModel):
+    uptime_s: float
+
+
+class SessionCreatedData(NiniModel):
+    session: Session
+
+
+class SessionUpdatedData(NiniModel):
+    session: Session
+
+
+class SessionDeletedData(NiniModel):
+    session_id: str
+
+
+class MessageCreatedData(NiniModel):
+    message: Message
+
+
+class MessageUpdatedData(NiniModel):
+    message: Message
+
+
+class MessageCompletedData(NiniModel):
+    message_id: str
+    usage: Usage = Field(default_factory=Usage)
+
+
+class PartUpdatedData(NiniModel):
+    message_id: str
+    part: Part
+
+
+class PartDeltaData(NiniModel):
+    message_id: str
+    part_id: str
+    delta: str
+
+
+class ToolCallData(NiniModel):
+    message_id: str
+    part_id: str
+    tool: str
+    input: dict[str, Any] = Field(default_factory=dict)
+
+
+class ToolResultData(NiniModel):
+    message_id: str
+    part_id: str
+    status: str
+    output: Any = None
+    duration_ms: int | None = None
+
+
+class PermissionRequestedData(NiniModel):
+    request: PermissionRequest
+
+
+class PermissionResolvedData(NiniModel):
+    request_id: str
+    decision: PermissionDecision
+    by: ClientKind
+
+
+class PtyDataData(NiniModel):
+    """``pty.data`` — ``data`` is base64 of the raw terminal bytes."""
+
+    pty_id: str
+    data: str
+
+
+class PtyExitData(NiniModel):
+    pty_id: str
+    code: int
+
+
+class FileChangedData(NiniModel):
+    path: str
+    kind: FileChangeKind
+
+
+class ErrorData(NiniModel):
+    code: str
+    message: str
+
+
+class ResyncRequiredData(NiniModel):
+    since: int
+    latest: int
+
+
+EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
+    EventType.SERVER_HELLO: ServerHelloData,
+    EventType.SERVER_HEARTBEAT: ServerHeartbeatData,
+    EventType.SESSION_CREATED: SessionCreatedData,
+    EventType.SESSION_UPDATED: SessionUpdatedData,
+    EventType.SESSION_DELETED: SessionDeletedData,
+    EventType.MESSAGE_CREATED: MessageCreatedData,
+    EventType.MESSAGE_UPDATED: MessageUpdatedData,
+    EventType.MESSAGE_COMPLETED: MessageCompletedData,
+    EventType.PART_UPDATED: PartUpdatedData,
+    EventType.PART_DELTA: PartDeltaData,
+    EventType.TOOL_CALL: ToolCallData,
+    EventType.TOOL_RESULT: ToolResultData,
+    EventType.PERMISSION_REQUESTED: PermissionRequestedData,
+    EventType.PERMISSION_RESOLVED: PermissionResolvedData,
+    EventType.PTY_DATA: PtyDataData,
+    EventType.PTY_EXIT: PtyExitData,
+    EventType.FILE_CHANGED: FileChangedData,
+    EventType.ERROR: ErrorData,
+    EventType.RESYNC_REQUIRED: ResyncRequiredData,
+}
+"""Typed payload model per known event type (used by SDKs and tests)."""
+
+
+# ---------------------------------------------------------------------------
+# Event envelope (contract §1)
+# ---------------------------------------------------------------------------
+
+
+class Event(NiniModel):
+    """``{v, seq, ts, type, session, data}``.
+
+    ``seq`` starts at 1 in the service (contract §1) and resumes from the sqlite
+    max on restart; ``0`` means "not assigned yet" and is only ever produced by
+    :meth:`make` before the event bus stamps it.
+    """
+
+    v: int = PROTOCOL_VERSION
+    seq: int = Field(default=0, ge=0)
+    ts: Timestamp = Field(default_factory=utcnow)
+    type: str
+    session: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+    # Internal handle for the store/bus (nini-core stamps it); never sent on the wire,
+    # so the envelope keeps exactly the six keys from contract §1.
+    id: str | None = Field(default=None, exclude=True)
+
+    @property
+    def known(self) -> bool:
+        """``False`` for event types this protocol version does not know (§7)."""
+        return self.type in KNOWN_EVENT_TYPES
+
+    @property
+    def event_type(self) -> EventType | None:
+        """Enum form of :attr:`type`, or ``None`` when unknown."""
+        if not self.known:
+            return None
+        return EventType(self.type)
+
+    @property
+    def is_server_event(self) -> bool:
+        """Session-less events (``server.*``, ``resync.required``, …)."""
+        return self.session is None
+
+    def payload(self) -> NiniModel | None:
+        """Parse :attr:`data` into its typed model, or ``None`` if unknown/invalid.
+
+        Never raises: a broken payload must not kill the client event loop.
+        """
+        model = EVENT_DATA_MODELS.get(self.event_type) if self.event_type else None
+        if model is None:
+            return None
+        try:
+            return model.model_validate(self.data)
+        except Exception:  # noqa: BLE001 — tolerant by design (contract §7)
+            return None
+
+    @classmethod
+    def make(
+        cls,
+        type: str | EventType,
+        data: dict[str, Any] | None = None,
+        session: str | None = None,
+        *,
+        seq: int = 0,
+        ts: datetime | None = None,
+    ) -> Event:
+        """Build an event with ``v`` / ``ts`` filled in automatically."""
+        return cls(
+            v=PROTOCOL_VERSION,
+            seq=seq,
+            ts=ts or utcnow(),
+            type=str(type.value if isinstance(type, EventType) else type),
+            session=session,
+            data=dict(data or {}),
+        )
+
+
+# ---------------------------------------------------------------------------
+# Schema export registry
+# ---------------------------------------------------------------------------
+
+CORE_MODELS: tuple[type[NiniModel], ...] = (
+    # core objects
+    Session,
+    Part,
+    Message,
+    Attachment,
+    Usage,
+    PermissionRequest,
+    SessionSnapshot,
+    # generic envelopes (contract v1.1 §11.4)
+    Items,
+    # event envelope + payloads
+    Event,
+    ServerHelloData,
+    ServerHeartbeatData,
+    SessionCreatedData,
+    SessionUpdatedData,
+    SessionDeletedData,
+    MessageCreatedData,
+    MessageUpdatedData,
+    MessageCompletedData,
+    PartUpdatedData,
+    PartDeltaData,
+    ToolCallData,
+    ToolResultData,
+    PermissionRequestedData,
+    PermissionResolvedData,
+    PtyDataData,
+    PtyExitData,
+    FileChangedData,
+    ErrorData,
+    ResyncRequiredData,
+    # REST shapes
+    HealthResponse,
+    ServerInfo,
+    CreateSessionInput,
+    PromptInput,
+    PromptResult,
+    ResolvePermissionInput,
+    FileNode,
+    FileTree,
+    FileContent,
+    WriteFileInput,
+    WriteFileResult,
+    FileDiff,
+    PtyCreateInput,
+    PtyCreateResult,
+)
+"""Every model that gets a JSON Schema in ``packages/nini-protocol/schema/``."""
+
+
+# Typed list envelopes the service returns (contract v1.1 §11.4).
+SessionItems = Items[Session]
+MessageItems = Items[Message]
+FileNodeItems = Items[FileNode]
+
+PARAMETERIZED_MODELS: dict[str, type[NiniModel]] = {
+    "items_session": SessionItems,
+    "items_message": MessageItems,
+    "items_file_node": FileNodeItems,
+}
+"""Concrete ``Items[T]`` instantiations exported as their own schemas."""
