@@ -7,37 +7,60 @@
     │            │   ╭─ ▸ bash · completed · 12ms                       │
     │            │   ╰─ ctrl+t 展开                                     │
     │            ├──────────────────────────────────────────────────────┤
-    │ ⌁ 1 client │ Enter 发送 · Shift+Enter 换行 · Ctrl+C 停止           │
+    │ ⌁ 1 client │ enter 发送 · shift+enter 换行 · ctrl+p 命令 …          │
     └──────────────────────────────────────────────────────────────────┘
 
+Key handling is **entirely** driven by :mod:`nini_cli.tui.keymap`: the app
+installs one Textual ``Binding`` per configured key (leader chords go through a
+small state machine with a timeout), and every component asks the app to
+``dispatch('<action.id>')`` instead of branching on raw keys.  The defaults are
+opencode's defaults, so muscle memory carries over; interaction design is
+modelled on opencode (MIT).
+
 State lives in :class:`~nini_cli.tui.store.TuiStore`; the event pump owns
-reconnect/coalescing; this module is only wiring plus key handling.
+reconnect/coalescing; this module is only wiring plus action handlers.
 """
 
 from __future__ import annotations
 
 import asyncio
+import os
+import shlex
+import subprocess
+import tempfile
+import time
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any
 
 from rich.text import Text
+from textual import events
 from textual.app import App, ComposeResult
-from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
 from nini_cli.tui.client import TuiClient, make_client, supports
+from nini_cli.tui.keymap import (
+    LEADER_KEY_ACTION,
+    Keymap,
+    action_spec,
+)
 from nini_cli.tui.models import Change, PermissionEntry
 from nini_cli.tui.render import flatten_tree
 from nini_cli.tui.store import TuiStore
 from nini_cli.tui.stream import EventPump
 from nini_cli.tui.widgets import (
     COMMANDS,
+    AgentsScreen,
     ApprovalBar,
     CommandPaletteScreen,
+    ConfirmScreen,
     FilesScreen,
     HelpScreen,
+    ModelsScreen,
     PromptArea,
+    RenameScreen,
+    SessionChoice,
     SessionPanel,
     SessionSelected,
     SessionsScreen,
@@ -46,21 +69,19 @@ from nini_cli.tui.widgets import (
     fuzzy_score,
 )
 
+MAX_HISTORY = 100
+
 
 class NiniTUIApp(App[None]):
     """`nini` with no subcommand: pick a session, type, watch the agent work."""
 
     CSS_PATH = "app.tcss"
     TITLE = "Nini"
+    ENABLE_COMMAND_PALETTE = False
+    """Our palette is ``command.palette.show`` (ctrl+p); disable the built-in one."""
 
-    BINDINGS = [
-        Binding("ctrl+c", "stop_or_quit", "停止 / 退出", priority=True, show=False),
-        Binding("ctrl+k", "command_palette", "命令面板", priority=True, show=False),
-        Binding("ctrl+b", "toggle_sidebar", "侧栏", priority=True, show=False),
-        Binding("ctrl+n", "new_session", "新会话", priority=True, show=False),
-        Binding("ctrl+t", "toggle_last_card", "展开卡片", priority=True, show=False),
-        Binding("escape", "escape", "关闭", show=False),
-    ]
+    BINDINGS: list[Any] = []
+    """Every binding is generated from :class:`Keymap` in ``__init__``."""
 
     def __init__(
         self,
@@ -68,6 +89,7 @@ class NiniTUIApp(App[None]):
         client: TuiClient | None = None,
         config: Any | None = None,
         service_url: str | None = None,
+        keymap: Keymap | None = None,
         reconnect_initial: float = 0.5,
         flush_interval: float = 0.04,
     ) -> None:
@@ -89,6 +111,55 @@ class NiniTUIApp(App[None]):
         self._exiting = False
         self._last_change: Change | None = None
         self._sidebar_ready = False
+
+        # -- keymap / leader state machine ------------------------------
+        self.keymap = keymap or Keymap.load()
+        self.keymap_warnings = list(self.keymap.warnings)
+        self._leader_deadline: float | None = None
+        self._leader_timer: Any | None = None
+        self._hint_extra = ""
+        self._install_bindings()
+
+        # -- prompt history / model preference --------------------------
+        self._history: list[str] = []
+        self._history_index: int | None = None
+        self._history_draft = ""
+        self._new_model: str | None = None
+        self._agents: list[str] = ["default"]
+
+    # ------------------------------------------------------------- bindings
+    def _install_bindings(self) -> None:
+        for key, action_id in self.keymap.single_bindings().items():
+            self._bindings.bind(key, f"dispatch({action_id!r})", priority=True)
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Textual hook: keep global bindings out of modal dialogues."""
+
+        if action != "dispatch":
+            return None
+        action_id = str(parameters[0]) if parameters else ""
+        if action_id == LEADER_KEY_ACTION:
+            return self.keymap.leader is not None and not self._modal_open()
+        if self._modal_open():
+            return False
+        return True
+
+    def action_dispatch(self, action_id: str) -> bool:
+        """Entry point for every generated binding."""
+
+        self.dispatch(action_id)
+        return True
+
+    def dispatch(self, action_id: str) -> None:
+        if action_id == LEADER_KEY_ACTION:
+            self._arm_leader()
+            return
+        spec = action_spec(action_id)
+        handler = getattr(self, spec.handler, None) if spec is not None else None
+        if spec is None or handler is None:
+            self._toast(f"动作 {action_id} 还没有实现")
+            return
+        handler(action_id)
 
     # ------------------------------------------------------------- compose
     def compose(self) -> ComposeResult:
@@ -127,6 +198,11 @@ class NiniTUIApp(App[None]):
         self.transcript.attach_store(self.store)
         self.prompt.focus()
         self._refresh_all(force=True)
+        for warning in self.keymap_warnings:
+            self.store.add_system_message(f"! 键位配置：{warning}")
+            self._toast(f"键位配置：{warning}", severity="warning")
+        if self.keymap_warnings:
+            self._refresh_views(Change(structural=True))
         self.run_worker(self._bootstrap(), name="bootstrap", exclusive=True)
 
     async def _bootstrap(self) -> None:
@@ -202,6 +278,7 @@ class NiniTUIApp(App[None]):
 
     async def on_unmount(self) -> None:
         self._exiting = True
+        self._clear_leader()
         if self.pump is not None:
             await self.pump.stop()
         if self._client is not None:
@@ -209,6 +286,71 @@ class NiniTUIApp(App[None]):
                 await self._client.aclose()
             except Exception:  # noqa: BLE001 — teardown is best effort
                 pass
+
+    # -------------------------------------------------------- leader machine
+    @property
+    def leader_armed(self) -> bool:
+        return self._leader_deadline is not None
+
+    def _arm_leader(self) -> None:
+        if self.keymap.leader is None:
+            self._toast("leader 键已在配置中禁用")
+            return
+        self._clear_leader()
+        timeout = self.keymap.leader_timeout_ms / 1000
+        self._leader_deadline = time.monotonic() + timeout
+        self._leader_timer = self.set_timer(timeout, self._leader_expired)
+        self._set_hint_extra(self.keymap.leader_hint())
+
+    def _clear_leader(self) -> None:
+        self._leader_deadline = None
+        if self._leader_timer is not None:
+            try:
+                self._leader_timer.stop()
+            except Exception:  # noqa: BLE001 — a fired timer cannot be stopped
+                pass
+            self._leader_timer = None
+
+    def _leader_expired(self) -> None:
+        self._leader_timer = None
+        if self._leader_deadline is None:
+            return
+        self._leader_deadline = None
+        self._set_hint_extra("leader 超时")
+
+    async def on_event(self, event: events.Event) -> None:
+        """Intercept the key after a leader press *before* the prompt sees it."""
+
+        if (
+            isinstance(event, events.Key)
+            and not event.is_forwarded
+            and self._leader_deadline is not None
+        ):
+            if self._consume_leader_key(event):
+                return
+        await super().on_event(event)
+
+    def _consume_leader_key(self, event: events.Key) -> bool:
+        deadline = self._leader_deadline
+        self._clear_leader()
+        event.stop()
+        event.prevent_default()
+        if deadline is None:
+            return False
+        if time.monotonic() > deadline:
+            self._set_hint_extra("leader 超时")
+            return True
+        key = event.key
+        if key == self.keymap.leader:
+            self._set_hint_extra("leader 已取消")
+            return True
+        action = self.keymap.leader_bindings().get(key)
+        if action is None:
+            self._set_hint_extra(f"leader {key} 没有绑定")
+            return True
+        self._set_hint_extra("")
+        self.dispatch(action)
+        return True
 
     # -------------------------------------------------------------- stream
     def _on_status(self, state: str, detail: str = "") -> None:
@@ -278,6 +420,10 @@ class NiniTUIApp(App[None]):
         self.sidebar.update_view(self.store, self._clients)
         self._sidebar_ready = True
 
+    def _primary_key(self, action_id: str) -> str:
+        display = self.keymap.display(action_id)
+        return display.split(" / ")[0]
+
     def _refresh_hint(self) -> None:
         hint = self.query_one("#hint", Static)
         usage = self.store.tokens
@@ -286,10 +432,28 @@ class NiniTUIApp(App[None]):
             f"tokens in {usage.get('input_tokens', 0)} / out {usage.get('output_tokens', 0)}",
             style="#8C8FA3",
         )
-        text.append("   Enter 发送 · Shift+Enter 换行 · Ctrl+C 停止", style="#8C8FA3")
+        text.append(
+            f"   {self._primary_key('input.submit')} 发送 · "
+            f"{self._primary_key('input.newline')} 换行 · "
+            f"{self._primary_key('command.palette.show')} 命令 · "
+            f"{self._primary_key('help.show')} 帮助",
+            style="#8C8FA3",
+        )
         if self.store.turn_running:
             text.append("  · 正在生成…", style="#E8C46A")
+        if self._hint_extra:
+            text.append(f"  · {self._hint_extra}", style="#E8C46A")
         hint.update(text)
+
+    def _set_hint_extra(self, value: str) -> None:
+        self._hint_extra = value
+        self._refresh_hint()
+
+    def _toast(self, message: str, *, severity: str = "information") -> None:
+        try:
+            self.notify(message, severity=severity, timeout=4)
+        except Exception:  # noqa: BLE001 — notifications are cosmetic
+            pass
 
     def _refresh_approval(self) -> None:
         bar = self.approval
@@ -327,7 +491,269 @@ class NiniTUIApp(App[None]):
     def _refresh_clients_from_service(self) -> None:
         self.run_worker(self._load_clients(), name="clients")
 
-    # -------------------------------------------------------------- actions
+    # -------------------------------------------------------------- helpers
+    def _modal_open(self) -> bool:
+        return len(self.screen_stack) > 1
+
+    def _prompt_text(self) -> str:
+        try:
+            return self.prompt.text
+        except Exception:  # noqa: BLE001 — before mount
+            return ""
+
+    @property
+    def history_navigating(self) -> bool:
+        """True while ↑/↓ walk the input history (from a non-empty prompt too)."""
+
+        return self._history_index is not None
+
+    def _clear_prompt(self) -> None:
+        self.prompt.load_text("")
+        self._history_index = None
+
+    def _toast_no_action(self, action_id: str) -> None:
+        self._toast(f"{action_id} 暂未实现（见 docs/TUI.md 差异清单）")
+
+    # --------------------------------------------------------- action table
+    def _act_app_exit(self, action_id: str = "") -> None:
+        if self._modal_open():
+            self.pop_screen()
+            return
+        if self.store.turn_running:
+            self._interrupt()
+            return
+        if self._prompt_text().strip():
+            self._clear_prompt()
+            return
+        self._exit_app()
+
+    def _exit_app(self) -> None:
+        self._exiting = True
+        self.exit()
+
+    def _act_prompt_clear(self, action_id: str = "") -> None:
+        if self._prompt_text().strip():
+            self._clear_prompt()
+            return
+        if self.store.turn_running:
+            self._interrupt()
+            return
+        self._toast("草稿已经是空的")
+
+    def _act_submit(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.action_submit()
+
+    def _act_newline(self, action_id: str = "") -> None:
+        self.prompt.insert("\n")
+
+    def _act_command_palette(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.push_screen(CommandPaletteScreen(self.keymap), self._palette_result)
+
+    def _act_help(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.push_screen(HelpScreen(self.keymap))
+
+    def _act_toggle_card(self, action_id: str = "") -> None:
+        self.action_toggle_last_card()
+
+    def _act_sidebar_toggle(self, action_id: str = "") -> None:
+        self.action_toggle_sidebar()
+
+    def _act_session_new(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.run_worker(self._new_session(), name="session")
+
+    def _act_session_list(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.push_screen(
+            SessionsScreen(
+                [self.store.sessions[sid] for sid in self.store.session_order],
+                self.store.active_session,
+            ),
+            self._session_result,
+        )
+
+    def _act_session_interrupt(self, action_id: str = "") -> None:
+        if self._modal_open():
+            self.pop_screen()
+            return
+        if self.store.turn_running:
+            self._interrupt()
+            return
+        self.prompt.focus()
+
+    def _act_session_next(self, action_id: str = "") -> None:
+        self._cycle_session(1)
+
+    def _act_session_previous(self, action_id: str = "") -> None:
+        self._cycle_session(-1)
+
+    def _act_session_quick_switch(self, action_id: str = "") -> None:
+        try:
+            index = int(action_id.rsplit(".", 1)[-1])
+        except (IndexError, ValueError):
+            return
+        order = self.store.session_order
+        if 0 < index <= len(order):
+            self.run_worker(self._switch_session(order[index - 1]), name="session")
+        else:
+            self._toast(f"没有第 {index} 个会话")
+
+    def _act_session_rename(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        session = self.store.active
+        if session is None:
+            self._toast("没有可重命名的会话")
+            return
+        self.push_screen(RenameScreen(session.title), self._rename_result)
+
+    def _act_session_delete(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        session_id = self.store.active_session
+        if not session_id:
+            self._toast("没有可删除的会话")
+            return
+        self._confirm_delete(session_id)
+
+    def _act_model_list(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.push_screen(
+            ModelsScreen(self._known_models(), self.store.model_name()),
+            self._model_result,
+        )
+
+    def _act_model_cycle(self, action_id: str = "") -> None:
+        models = self._known_models()
+        if not models:
+            self._toast("还没有发现任何模型")
+            return
+        current = self._new_model or self.store.model_name()
+        try:
+            index = (models.index(current) + 1) % len(models)
+        except ValueError:
+            index = 0
+        self._select_model(models[index])
+
+    def _act_agent_list(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.push_screen(AgentsScreen(self._agents, self._agents[0]))
+
+    def _act_agent_cycle(self, action_id: str = "") -> None:
+        self._toast("nini 目前只有一个 agent（default）")
+
+    def _act_terminal_toggle(self, action_id: str = "") -> None:
+        self._toast_no_action("内嵌终端（terminal.toggle）")
+
+    def _act_diff_open(self, action_id: str = "") -> None:
+        self._toast_no_action("diff viewer（diff.open）")
+
+    def _act_messages_copy(self, action_id: str = "") -> None:
+        text = self._last_assistant_text()
+        if not text:
+            self._toast("没有可复制的助手回复", severity="warning")
+            return
+        try:
+            self.copy_to_clipboard(text)
+        except Exception as exc:  # noqa: BLE001 — no clipboard in every terminal
+            self._toast(f"复制失败：{exc}", severity="error")
+            return
+        self._toast(f"已复制 {len(text)} 个字符到剪贴板")
+
+    def _act_prompt_editor(self, action_id: str = "") -> None:
+        editor = (os.environ.get("EDITOR") or os.environ.get("VISUAL") or "").strip()
+        if not editor:
+            self._toast("未设置 $EDITOR（或 $VISUAL）", severity="warning")
+            return
+        try:
+            command = shlex.split(editor)
+        except ValueError as exc:
+            self._toast(f"$EDITOR 无法解析：{exc}", severity="error")
+            return
+        if not command:
+            self._toast("$EDITOR 为空", severity="error")
+            return
+        handle = tempfile.NamedTemporaryFile(
+            "w", suffix=".md", prefix="nini-prompt-", delete=False, encoding="utf-8"
+        )
+        path = Path(handle.name)
+        try:
+            with handle:
+                handle.write(self._prompt_text())
+            argv = [*command, str(path)]
+            if self.is_headless:
+                subprocess.run(argv, check=False, timeout=300)
+            else:
+                with self.suspend():
+                    subprocess.run(argv, check=False, timeout=300)
+            new_text = path.read_text(encoding="utf-8")
+        except Exception as exc:  # noqa: BLE001 — an editor may fail for many reasons
+            self._toast(f"编辑器失败：{exc}", severity="error")
+            return
+        finally:
+            path.unlink(missing_ok=True)
+        self.prompt.load_text(new_text)
+        self.prompt.focus()
+        self._toast(f"已用 {command[0]} 更新草稿")
+
+    def _act_prompt_history_previous(self, action_id: str = "") -> None:
+        if not self._history:
+            return
+        if self._prompt_text() and self._history_index is None:
+            return
+        if self._history_index is None:
+            self._history_draft = ""
+            self._history_index = len(self._history) - 1
+        else:
+            self._history_index = max(0, self._history_index - 1)
+        self._load_history(self._history[self._history_index])
+
+    def _act_prompt_history_next(self, action_id: str = "") -> None:
+        if self._history_index is None:
+            return
+        if self._history_index >= len(self._history) - 1:
+            self._history_index = None
+            self._load_history(self._history_draft)
+            return
+        self._history_index += 1
+        self._load_history(self._history[self._history_index])
+
+    def _load_history(self, text: str) -> None:
+        self.prompt.load_text(text)
+        try:
+            self.prompt.cursor_position = len(text)
+        except Exception:  # noqa: BLE001 — cursor placement is cosmetic
+            pass
+
+    def _act_page_up(self, action_id: str = "") -> None:
+        self.transcript.page_up()
+
+    def _act_page_down(self, action_id: str = "") -> None:
+        self.transcript.page_down()
+
+    def _act_half_page_up(self, action_id: str = "") -> None:
+        self.transcript.half_page_up()
+
+    def _act_half_page_down(self, action_id: str = "") -> None:
+        self.transcript.half_page_down()
+
+    def _act_top(self, action_id: str = "") -> None:
+        self.transcript.go_top()
+
+    def _act_bottom(self, action_id: str = "") -> None:
+        self.transcript.go_bottom()
+
+    # --------------------------------------------------------------- submit
     def action_submit(self) -> None:
         if self.store.pending_permission() is not None:
             self.bell()
@@ -336,6 +762,7 @@ class NiniTUIApp(App[None]):
         if not text.strip():
             return
         self.prompt.clear()
+        self._remember(text)
         if text.lstrip().startswith("/"):
             self._run_slash(text.strip())
             return
@@ -345,11 +772,20 @@ class NiniTUIApp(App[None]):
         self._refresh_hint()
         self.run_worker(self._send(text), name="turn")
 
+    def _remember(self, text: str) -> None:
+        self._history.append(text)
+        if len(self._history) > MAX_HISTORY:
+            del self._history[: len(self._history) - MAX_HISTORY]
+        self._history_index = None
+        self._history_draft = ""
+
     async def _send(self, text: str) -> None:
         session_id = self.store.active_session
         if not session_id:
             self.store.turn_started = False
-            self.store.add_system_message("! 还没有会话：按 Ctrl+N 新建一个")
+            self.store.add_system_message(
+                f"! 还没有会话：按 {self._primary_key('session.new')} 新建一个"
+            )
             self._refresh_views(Change(structural=True))
             self._refresh_hint()
             return
@@ -362,14 +798,12 @@ class NiniTUIApp(App[None]):
             self._refresh_hint()
 
     def action_stop_or_quit(self) -> None:
-        if self.store.turn_running:
-            self.run_worker(self._abort(), name="abort")
-            return
-        if self.prompt.text.strip():
-            self.prompt.clear()
-            return
-        self._exiting = True
-        self.exit()
+        """Compatibility wrapper for the pre-keymap Ctrl+C behaviour."""
+
+        self._act_app_exit("app.exit")
+
+    def _interrupt(self) -> None:
+        self.run_worker(self._abort(), name="abort")
 
     async def _abort(self) -> None:
         session_id = self.store.active_session
@@ -386,14 +820,21 @@ class NiniTUIApp(App[None]):
             self._refresh_views(Change(structural=True))
 
     def action_new_session(self) -> None:
-        if len(self.screen_stack) > 1:
+        if self._modal_open():
             return
         self.run_worker(self._new_session(), name="session")
 
     async def _new_session(self) -> None:
         client = self._ensure_client()
+        model = self._new_model or None
         try:
-            created = await client.create_session("New session")
+            if supports(client, "create_session"):
+                try:
+                    created = await client.create_session("New session", model=model)  # type: ignore[call-arg]
+                except TypeError:
+                    created = await client.create_session("New session")
+            else:  # pragma: no cover - protocol requires it
+                raise RuntimeError("client cannot create sessions")
         except Exception as exc:  # noqa: BLE001
             self.store.add_system_message(f"! 新建会话失败：{exc}")
             self._refresh_views(Change(structural=True))
@@ -423,8 +864,20 @@ class NiniTUIApp(App[None]):
         self._refresh_all(force=True)
         self.prompt.focus()
 
+    def _cycle_session(self, step: int) -> None:
+        order = self.store.session_order
+        if not order:
+            self._toast("还没有会话")
+            return
+        try:
+            index = order.index(self.store.active_session or "")
+        except ValueError:
+            index = -1 if step > 0 else 0
+        target = order[(index + step) % len(order)]
+        self.run_worker(self._switch_session(target), name="session")
+
     def action_toggle_sidebar(self) -> None:
-        if len(self.screen_stack) > 1:
+        if self._modal_open():
             return
         panel = self.sidebar
         panel.display = not panel.display
@@ -437,14 +890,109 @@ class NiniTUIApp(App[None]):
         self.transcript.refresh_content(change.touched_messages)
 
     def action_command_palette(self) -> None:
-        if len(self.screen_stack) > 1:
-            return
-        self.push_screen(CommandPaletteScreen(), self._palette_result)
+        self._act_command_palette("command.palette.show")
 
-    def _palette_result(self, command: str | None) -> None:
-        if command:
-            self.run_worker(self.run_command(command), name="command")
+    def action_help(self) -> None:
+        self._act_help("help.show")
+
+    def _palette_result(self, result: tuple[str, str] | None) -> None:
+        if result is not None:
+            kind, identifier = result
+            if kind == "action":
+                self.dispatch(identifier)
+            else:
+                self.run_worker(self.run_command(identifier), name="command")
+        if not self._modal_open():
+            self.prompt.focus()
+
+    def _session_result(self, result: SessionChoice | None) -> None:
+        if result is None:
+            self.prompt.focus()
+            return
+        if result.action == "delete":
+            self._confirm_delete(result.session_id)
+            return
+        self.run_worker(self._switch_session(result.session_id), name="session")
+
+    def _confirm_delete(self, session_id: str) -> None:
+        session = self.store.sessions.get(session_id)
+        label = session.short_title if session is not None else session_id
+        self.push_screen(
+            ConfirmScreen(f"删除会话「{label}」？该操作不可撤销。"),
+            lambda confirmed: self._delete_result(session_id, bool(confirmed)),
+        )
+
+    def _delete_result(self, session_id: str, confirmed: bool) -> None:
+        if not confirmed:
+            self.prompt.focus()
+            return
+        self.run_worker(self._delete_session(session_id), name="delete")
+
+    async def _delete_session(self, session_id: str) -> None:
+        client = self._ensure_client()
+        try:
+            if supports(client, "delete_session"):
+                await client.delete_session(session_id)  # type: ignore[attr-defined]
+            else:
+                raise RuntimeError("当前客户端不支持删除会话")
+        except Exception as exc:  # noqa: BLE001
+            self.store.add_system_message(f"! 删除会话失败：{exc}")
+            self._refresh_views(Change(structural=True))
+            return
+        self.store.remove_session(session_id)
+        self.store.add_system_message("· 会话已删除")
+        if self.store.active_session is None and self.store.session_order:
+            await self._switch_session(self.store.session_order[0])
+        self._refresh_all(force=True)
+
+    def _rename_result(self, title: str | None) -> None:
+        session = self.store.active
+        if title and session is not None:
+            session.title = title
+            self.store.add_system_message(
+                f"· 会话已重命名为「{session.short_title}」（服务端暂无重命名 API，仅本地显示生效）"
+            )
+            self._refresh_views(Change(structural=True, sessions_changed=True))
         self.prompt.focus()
+
+    def _known_models(self) -> list[str]:
+        models: list[str] = []
+        for candidate in [self._new_model, self.store.default_model, self.store.model_name()]:
+            if candidate and candidate not in models and candidate != "default":
+                models.append(candidate)
+        for sid in self.store.session_order:
+            session = self.store.sessions.get(sid)
+            if session is not None and session.model and session.model not in models:
+                models.append(session.model)
+        return models
+
+    def _model_result(self, model: str | None) -> None:
+        if model:
+            self._select_model(model, announce=True)
+        self.prompt.focus()
+
+    def _select_model(self, model: str, *, announce: bool = False) -> None:
+        self._new_model = model
+        self.store.default_model = model
+        self.store.add_system_message(
+            f"· 新会话将使用模型 {model}（现有会话的服务端模型不变；切换需重开会话）"
+        )
+        self._refresh_views(Change(structural=True))
+        if announce:
+            self._refresh_status()
+
+    def _last_assistant_text(self) -> str:
+        for message in reversed(self.store.active_messages()):
+            if message.role != "assistant":
+                continue
+            chunks = [
+                part.text.strip()
+                for part in self.store.parts_of(message)
+                if part.type == "text" and part.text.strip()
+            ]
+            if chunks:
+                return "\n\n".join(chunks)
+        return ""
 
     def _run_slash(self, line: str) -> None:
         head, _, tail = line.partition(" ")
@@ -466,13 +1014,14 @@ class NiniTUIApp(App[None]):
 
     async def run_command(self, name: str, argument: str = "") -> None:
         if name == "quit":
-            self._exiting = True
-            self.exit()
+            self._exit_app()
             return
         if name == "new":
             await self._new_session()
             return
         if name == "sessions":
+            if self._modal_open():
+                return
             self.push_screen(
                 SessionsScreen(
                     [self.store.sessions[sid] for sid in self.store.session_order],
@@ -493,7 +1042,8 @@ class NiniTUIApp(App[None]):
         if name == "model":
             await self._notice(
                 f"当前模型：{self.store.model_name()}。"
-                "TUI 内暂不支持切换；可在 ~/.nini/config.toml 设置 default_model。"
+                "按 " + self._primary_key("model.list") + " 打开模型列表；"
+                "也可在 ~/.nini/config.toml 设置 default_model。"
             )
             return
         if name == "import":
@@ -502,12 +1052,6 @@ class NiniTUIApp(App[None]):
             )
             return
         await self._notice(f"命令 /{name} 尚未实现")
-
-    def _session_result(self, session_id: str | None) -> None:
-        if session_id:
-            self.run_worker(self._switch_session(session_id), name="session")
-        else:
-            self.prompt.focus()
 
     async def _show_files(self, path: str) -> None:
         try:
@@ -532,16 +1076,8 @@ class NiniTUIApp(App[None]):
         self._refresh_views(Change(structural=True))
         self.prompt.focus()
 
-    def action_help(self) -> None:
-        if len(self.screen_stack) > 1:
-            return
-        self.push_screen(HelpScreen())
-
     def action_escape(self) -> None:
-        if len(self.screen_stack) > 1:
-            self.pop_screen()
-            return
-        self.prompt.focus()
+        self._act_session_interrupt("session.interrupt")
 
     # ---------------------------------------------------------- permissions
     def approve_permission(self, decision: str, *, remember: bool = False) -> None:

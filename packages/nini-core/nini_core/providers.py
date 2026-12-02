@@ -79,10 +79,16 @@ def providers_path(
     home_file = nini_home(environ) / PROVIDERS_FILE
     if home_file.exists():
         return home_file
-    # Provider credentials are machine-wide: a workspace NINI_HOME without its
-    # own providers.json still uses ~/.nini/providers.json.
+    # Provider credentials are machine-wide: a *workspace* NINI_HOME without its
+    # own providers.json still uses ~/.nini/providers.json. Temp/unrelated homes
+    # (tests, throwaway daemons) must stay isolated.
+    workspaces = Path.home() / ".nini" / "workspaces"
+    try:
+        in_workspace = home_file.parent.is_relative_to(workspaces)
+    except AttributeError:  # pragma: no cover - Python < 3.9
+        in_workspace = str(home_file.parent).startswith(str(workspaces))
     root_file = Path.home() / ".nini" / PROVIDERS_FILE
-    if root_file != home_file and root_file.exists():
+    if in_workspace and root_file != home_file and root_file.exists():
         return root_file
     return home_file
 

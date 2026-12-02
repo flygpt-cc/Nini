@@ -23,13 +23,17 @@ def run_tui(
     service_url: str | None = None,
     screenshot: str | Path | None = None,
     prompt: str | None = None,
+    palette: bool = False,
+    hold: float = 0.0,
     size: tuple[int, int] = (110, 34),
 ) -> int:
     """Run the TUI; returns a process exit code.
 
     ``client`` / ``config`` are injection points for tests and the screenshot
     harness. A screenshot run drives one prompt (when given), waits for the
-    turn to finish, then writes ``nini-tui.svg`` next to ``screenshot``.
+    turn to finish, optionally opens the command palette, then writes an SVG
+    next to ``screenshot`` — a real app instance against a real service, not a
+    mock drawing.
     """
 
     from nini_cli.tui.app import NiniTUIApp
@@ -47,10 +51,19 @@ def run_tui(
                 pass
             if prompt:
                 app.submit_text(prompt)
-                try:
-                    await app.wait_turn(15.0)
-                except TimeoutError:
-                    pass
+                if hold > 0:
+                    # Let the streamed reply land, but take the shot before a
+                    # resync would replace it with the (stub) snapshot.
+                    await asyncio.sleep(hold)
+                else:
+                    try:
+                        await app.wait_turn(15.0)
+                    except TimeoutError:
+                        pass
+            if palette:
+                app.action_command_palette()
+                await pilot.pause()
+                await pilot.pause()
             await pilot.pause()
             target = Path(screenshot).expanduser()
             target.parent.mkdir(parents=True, exist_ok=True)

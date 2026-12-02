@@ -74,6 +74,8 @@ class FakeClient:
         self.aborts: list[str] = []
         self.resolved: list[tuple[str, str]] = []
         self.created: list[str | None] = []
+        self.created_models: list[str | None] = []
+        self.deleted: list[str] = []
         self.since_calls: list[int] = []
         self.paired = paired
         self.auto_reply = auto_reply
@@ -130,17 +132,24 @@ class FakeClient:
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         return [dict(item) for item in self.sessions]
 
-    async def create_session(self, title: str | None = None) -> dict[str, Any]:
+    async def create_session(
+        self, title: str | None = None, *, model: str | None = None
+    ) -> dict[str, Any]:
         self.created.append(title)
+        self.created_models.append(model)
         session = {
             "id": f"ses_new{len(self.created)}",
             "title": title or "New session",
             "status": "idle",
-            "model": "echo",
+            "model": model or "echo",
             "updated_at": "2026-12-02T11:00:00Z",
         }
         self.sessions.insert(0, session)
         return dict(session)
+
+    async def delete_session(self, session_id: str) -> None:
+        self.deleted.append(session_id)
+        self.sessions = [item for item in self.sessions if item["id"] != session_id]
 
     async def snapshot(self, session_id: str) -> dict[str, Any]:
         session = next((item for item in self.sessions if item["id"] == session_id), None)
@@ -223,7 +232,14 @@ class FakeClient:
 
 @asynccontextmanager
 async def tui(client: FakeClient, size: tuple[int, int] = (110, 34)) -> AsyncIterator[Any]:
-    app = NiniTUIApp(client=client, reconnect_initial=0.05, flush_interval=0.02)
+    from nini_cli.tui.keymap import Keymap
+
+    app = NiniTUIApp(
+        client=client,
+        keymap=Keymap.default(),
+        reconnect_initial=0.05,
+        flush_interval=0.02,
+    )
     async with app.run_test(size=size) as pilot:
         await app.wait_bootstrap()
         await pilot.pause()
@@ -445,9 +461,11 @@ async def test_slash_new_command_creates_session() -> None:
 async def test_sessions_command_opens_picker() -> None:
     fake = FakeClient()
     async with tui(fake) as (app, pilot):
-        await pilot.press("ctrl+k")
+        await pilot.press("ctrl+p")
         await pilot.pause()
-        await pilot.press("s", "e")
+        from textual.widgets import Input as _Input
+
+        app.screen.query_one("#palette-query", _Input).value = "session.list"
         await pilot.pause()
         await pilot.press("enter")
         await settle(pilot, 0.2)
@@ -474,16 +492,20 @@ async def test_ctrl_b_toggles_sidebar() -> None:
 async def test_command_palette_filters_and_runs() -> None:
     fake = FakeClient()
     async with tui(fake) as (app, pilot):
-        await pilot.press("ctrl+k")
+        await pilot.press("ctrl+p")
         await pilot.pause()
         assert isinstance(app.screen, CommandPaletteScreen)
         await pilot.press("m", "o")
         await pilot.pause()
-        assert app.screen._shown[0].name == "model"
+        assert app.screen._shown[0].name == "model.list"
         await pilot.press("enter")
         await settle(pilot, 0.2)
         assert not isinstance(app.screen, CommandPaletteScreen)
-        assert "当前模型" in transcript_text(app)
+        from nini_cli.tui.widgets import ModelsScreen
+
+        assert isinstance(app.screen, ModelsScreen)
+        await pilot.press("escape")
+        await pilot.pause()
 
 
 async def test_slash_opens_command_palette() -> None:

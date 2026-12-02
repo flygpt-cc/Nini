@@ -22,6 +22,8 @@ class TuiClient(Protocol):
 
     async def create_session(self, title: str | None = None) -> dict[str, Any]: ...
 
+    async def delete_session(self, session_id: str) -> None: ...
+
     async def snapshot(self, session_id: str) -> dict[str, Any]: ...
 
     async def prompt(self, session_id: str, text: str) -> str: ...
@@ -57,8 +59,13 @@ class NiniClientAdapter:
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         return await self._client.list_sessions(limit=limit)
 
-    async def create_session(self, title: str | None = None) -> dict[str, Any]:
-        return await self._client.create_session(title=title)
+    async def create_session(
+        self, title: str | None = None, *, model: str | None = None
+    ) -> dict[str, Any]:
+        return await self._client.create_session(title=title, model=model)
+
+    async def delete_session(self, session_id: str) -> None:
+        await self._client.delete_session(session_id)
 
     async def snapshot(self, session_id: str) -> dict[str, Any]:
         return await self._client.snapshot(session_id)

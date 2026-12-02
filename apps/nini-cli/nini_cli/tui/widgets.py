@@ -25,6 +25,7 @@ from textual.strip import Strip
 from textual.widgets import Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
+from nini_cli.tui.keymap import ACTIONS, Keymap
 from nini_cli.tui.models import MessageData, PermissionEntry, SessionData
 from nini_cli.tui.render import (
     BRAND,
@@ -149,9 +150,7 @@ class SessionPanel(Vertical):
         yield Static("", id="session-footer")
 
     def update_view(self, store: TuiStore, clients: int) -> None:
-        sessions = [
-            store.sessions[sid] for sid in store.session_order if sid in store.sessions
-        ]
+        sessions = [store.sessions[sid] for sid in store.session_order if sid in store.sessions]
         options = self.query_one("#session-list", OptionList)
         options.clear_options()
         self._titles = []
@@ -373,6 +372,36 @@ class TranscriptView(ScrollView):
             change = self.store.toggle_last_card()
             self.refresh_content(change.touched_messages)
 
+    # -- scrolling (bound from the keymap's ``messages`` scope) -----------
+    def on_mount(self) -> None:
+        keymap = getattr(self.app, "keymap", None)
+        if keymap is not None:
+            for key, action in keymap.messages_bindings().items():
+                self._bindings.bind(key, f"app.dispatch({action!r})", priority=True)
+        super().on_mount()
+
+    def page_up(self) -> None:
+        self.scroll_page_up(animate=False)
+        self._follow = False
+
+    def page_down(self) -> None:
+        self.scroll_page_down(animate=False)
+
+    def half_page_up(self) -> None:
+        self.scroll_relative(y=-(max(1, self.size.height) // 2), animate=False)
+        self._follow = False
+
+    def half_page_down(self) -> None:
+        self.scroll_relative(y=max(1, self.size.height) // 2, animate=False)
+
+    def go_top(self) -> None:
+        self.scroll_home(animate=False)
+        self._follow = False
+
+    def go_bottom(self) -> None:
+        self.scroll_end(animate=False)
+        self._follow = True
+
     # -- test / inspection helpers --------------------------------------
     def visible_text(self, lines: int = 24) -> str:
         height = max(1, min(lines, self.size.height or lines))
@@ -458,11 +487,7 @@ class ApprovalBar(Static):
 
 # ---------------------------------------------------------------- prompt area
 class PromptArea(TextArea):
-    """Multi-line prompt: Enter sends, Shift+Enter inserts a newline."""
-
-    BINDINGS = [
-        Binding("ctrl+j", "insert_newline", "换行", show=False),
-    ]
+    """Multi-line prompt; every key decision comes from :class:`Keymap`."""
 
     DEFAULT_CSS = """
     PromptArea {
@@ -487,27 +512,38 @@ class PromptArea(TextArea):
         self._opening_palette = False
 
     async def _on_key(self, event: Any) -> None:
-        key = event.key
-        if key == "enter":
-            event.stop()
-            event.prevent_default()
-            self.app.action_submit()
+        keymap = getattr(self.app, "keymap", None)
+        if keymap is None:
+            await super()._on_key(event)
             return
-        if key in {"shift+enter"}:
+        empty = not self.text
+        action = keymap.lookup(event.key, scope="prompt")
+        if action is None and event.character:
+            # Textual reports "?" as "question_mark": retry with the character.
+            action = keymap.lookup(event.character, scope="prompt")
+        if action is None and empty:
+            action = keymap.lookup(event.key, scope="messages")
+        if action is not None and self._wants(action):
             event.stop()
             event.prevent_default()
-            self.insert("\n")
-            return
-        if not self.text and (key == "?" or event.character == "?"):
-            event.stop()
-            event.prevent_default()
-            self.app.action_help()
+            self.app.dispatch(action)
             return
         await super()._on_key(event)
 
-    def action_insert_newline(self) -> None:
+    def _wants(self, action: str) -> bool:
+        """History only walks when the draft is empty (opencode behaviour)."""
+
+        if action in {"prompt.history.previous", "prompt.history.next"}:
+            return (not self.text) or bool(getattr(self.app, "history_navigating", False))
+        if action == "help.show":
+            return not self.text
+        return True
+
+    async def _insert_newline(self) -> None:
         self.insert("\n")
 
+    def action_insert_newline(self) -> None:
+        self.insert("\n")
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if self._opening_palette:
             return
@@ -518,6 +554,93 @@ class PromptArea(TextArea):
             finally:
                 self._opening_palette = False
             self.app.action_command_palette()
+
+
+# ------------------------------------------------------------------ dialogs
+class KeymapDialog(ModalScreen):
+    """Base for modal dialogs: movement/accept keys come from ``[keybinds]``.
+
+    Subclasses render an :class:`OptionList` (or an :class:`Input`) and
+    implement :meth:`select`, which receives the option id the user accepted.
+    """
+
+    allow_delete = False
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._answered = False
+
+    # -- binding installation -------------------------------------------
+    def on_mount(self) -> None:
+        self.install_dialog_bindings()
+        self.on_dialog_mount()
+
+    def on_dialog_mount(self) -> None:  # pragma: no cover - overridden
+        return None
+
+    def install_dialog_bindings(self) -> None:
+        keymap: Keymap = getattr(self.app, "keymap", None) or Keymap.default()
+        actions = {
+            "dialog.previous": "dialog_previous",
+            "dialog.next": "dialog_next",
+            "dialog.accept": "dialog_accept",
+            "dialog.close": "dialog_close",
+            "session.delete": "dialog_delete",
+        }
+        for key, action in keymap.dialog_bindings().items():
+            if action == "session.delete" and not self.allow_delete:
+                continue
+            method = actions.get(action)
+            if method:
+                self._bindings.bind(key, method, priority=True)
+        # The first key of app.exit (ctrl+c by default) closes the dialog too:
+        # a modal swallows global bindings, but users still reflexively ctrl+c.
+        exit_keys = keymap.keys_for("app.exit")
+        if exit_keys and not exit_keys[0].startswith("<leader>"):
+            self._bindings.bind(exit_keys[0], "dialog_close", priority=True)
+
+    # -- shared helpers --------------------------------------------------
+    def primary_list(self) -> OptionList | None:
+        found = self.query(OptionList)
+        return found.first() if found else None
+
+    def action_dialog_previous(self) -> None:
+        options = self.primary_list()
+        if options is not None:
+            options.action_cursor_up()
+
+    def action_dialog_next(self) -> None:
+        options = self.primary_list()
+        if options is not None:
+            options.action_cursor_down()
+
+    def action_dialog_accept(self) -> None:
+        options = self.primary_list()
+        if options is None or options.highlighted is None:
+            self.select(None)
+            return
+        option = options.get_option_at_index(options.highlighted)
+        self.select(str(option.id) if option.id is not None else None)
+
+    def action_dialog_delete(self) -> None:
+        return None
+
+    def action_dialog_close(self) -> None:
+        self.finish(None)
+
+    def select(self, option_id: str | None) -> None:
+        self.finish(None)
+
+    def finish(self, result: Any) -> None:
+        if self._answered:
+            return
+        self._answered = True
+        self.dismiss(result)
+
+    # -- mouse / enter on the option list --------------------------------
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
+        event.stop()
+        self.select(str(event.option.id) if event.option.id is not None else None)
 
 
 # ------------------------------------------------------------------ palette
@@ -538,10 +661,23 @@ COMMANDS: tuple[PaletteCommand, ...] = (
 )
 
 
-class CommandPaletteScreen(ModalScreen[str | None]):
-    """Fuzzy command palette (Ctrl+K or a leading ``/``)."""
+@dataclass(frozen=True)
+class PaletteItem:
+    """One row: either a keymap action or a legacy ``/command``."""
 
-    BINDINGS = [Binding("escape", "cancel", "关闭")]
+    kind: str  # "action" | "command"
+    id: str
+    label: str
+    description: str
+    keys: str = ""
+
+    @property
+    def name(self) -> str:
+        return self.id
+
+
+class CommandPaletteScreen(KeymapDialog):
+    """Fuzzy palette listing **every** action (bound or not) plus /commands."""
 
     DEFAULT_CSS = """
     CommandPaletteScreen {
@@ -549,49 +685,69 @@ class CommandPaletteScreen(ModalScreen[str | None]):
         background: #000000 55%;
     }
     #palette {
-        width: 64;
+        width: 82;
         height: auto;
-        max-height: 18;
+        max-height: 22;
         background: #12121A;
         border: tall #5B5BF5;
         padding: 1 2;
     }
     #palette-query { height: 1; margin-bottom: 1; }
-    #palette-options { height: auto; max-height: 11; background: #12121A; }
+    #palette-options { height: auto; max-height: 14; background: #12121A; }
     """
 
-    def __init__(self) -> None:
+    def __init__(self, keymap: Keymap | None = None) -> None:
         super().__init__()
-        self._shown: list[PaletteCommand] = []
+        self._keymap = keymap or Keymap.default()
+        self._shown: list[PaletteItem] = []
+        self._items: list[PaletteItem] = []
 
     def compose(self) -> ComposeResult:
         with Vertical(id="palette"):
-            yield Input(
-                placeholder="输入命令…（/new /sessions /files /mcp /model /import /quit）",
-                id="palette-query",
-            )
+            yield Input(placeholder="输入动作或命令…（session.new / /new）", id="palette-query")
             yield OptionList(id="palette-options")
 
-    def on_mount(self) -> None:
+    def on_dialog_mount(self) -> None:
+        items: list[PaletteItem] = []
+        for action in ACTIONS:
+            if action.scope == "dialog":
+                continue
+            items.append(
+                PaletteItem(
+                    "action",
+                    action.id,
+                    action.id,
+                    action.description,
+                    self._keymap.display(action.id),
+                )
+            )
+        for command in COMMANDS:
+            items.append(
+                PaletteItem("command", command.name, f"/{command.name}", command.description)
+            )
+        self._items = items
         self._refresh("")
         self.query_one("#palette-query", Input).focus()
 
     def _refresh(self, query: str) -> None:
-        ranked: list[tuple[int, int, PaletteCommand]] = []
-        for index, command in enumerate(COMMANDS):
-            score = fuzzy_score(query, command.name)
+        ranked: list[tuple[int, int, PaletteItem]] = []
+        for index, item in enumerate(self._items):
+            haystack = f"{item.label} {item.description} {item.keys}"
+            score = fuzzy_score(query, haystack)
             if score is None:
                 continue
-            ranked.append((score, index, command))
-        ranked.sort(key=lambda item: (item[0], item[1]))
-        self._shown = [item[2] for item in ranked]
+            ranked.append((score, index, item))
+        ranked.sort(key=lambda row: (row[0], row[1]))
+        self._shown = [row[2] for row in ranked]
         options = self.query_one("#palette-options", OptionList)
         options.clear_options()
-        for command in self._shown:
+        for item in self._shown:
             label = Text()
-            label.append(f"/{command.name}", style=f"bold {BRAND}")
-            label.append(f"   {command.description}", style=MUTED)
-            options.add_option(Option(label, id=command.name))
+            keys = item.keys or "(未绑定)"
+            label.append(f"{keys:<18}", style=f"bold {SUCCESS if item.keys else MUTED}")
+            label.append(item.label, style=f"bold {BRAND}")
+            label.append(f"  {item.description}", style=MUTED)
+            options.add_option(Option(label, id=f"{item.kind}:{item.id}"))
         if self._shown:
             options.highlighted = 0
 
@@ -600,31 +756,32 @@ class CommandPaletteScreen(ModalScreen[str | None]):
 
     def on_input_submitted(self, event: Input.Submitted) -> None:
         options = self.query_one("#palette-options", OptionList)
-        highlighted = options.highlighted
-        if highlighted is None:
-            if not self._shown:
-                self.dismiss(None)
-                return
-            self.dismiss(self._shown[0].name)
+        if options.highlighted is None:
+            self.finish(self._result(self._shown[0]) if self._shown else None)
             return
-        self.dismiss(self._shown[highlighted].name)
+        option = options.get_option_at_index(options.highlighted)
+        self.finish(self._result_for_id(str(option.id)))
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        self.dismiss(str(event.option.id))
+    def _result(self, item: PaletteItem) -> tuple[str, str]:
+        return item.kind, item.id
 
-    def action_cancel(self) -> None:
-        self.dismiss(None)
+    def _result_for_id(self, option_id: str) -> tuple[str, str]:
+        kind, _, identifier = option_id.partition(":")
+        return kind, identifier
+
+    def select(self, option_id: str | None) -> None:
+        self.finish(self._result_for_id(option_id) if option_id else None)
 
 
-class SessionsScreen(ModalScreen[str | None]):
-    """``/sessions`` — pick another session without leaving the TUI."""
+class SessionsScreen(KeymapDialog):
+    """``<leader>l`` — pick another session, ``ctrl+d`` deletes (with confirm)."""
 
-    BINDINGS = [Binding("escape", "cancel", "关闭")]
+    allow_delete = True
 
     DEFAULT_CSS = """
     SessionsScreen { align: center middle; background: #000000 55%; }
     #sessions-box {
-        width: 70;
+        width: 74;
         height: auto;
         max-height: 22;
         background: #12121A;
@@ -643,8 +800,13 @@ class SessionsScreen(ModalScreen[str | None]):
         with Vertical(id="sessions-box"):
             yield Static(Text("切换会话 / Sessions", style=f"bold {BRAND}"))
             yield OptionList(id="sessions-list")
+            hint = Text()
+            hint.append("enter 打开   ", style=MUTED)
+            hint.append("ctrl+d 删除   ", style=MUTED)
+            hint.append("esc 关闭", style=MUTED)
+            yield Static(hint)
 
-    def on_mount(self) -> None:
+    def on_dialog_mount(self) -> None:
         options = self.query_one("#sessions-list", OptionList)
         for index, session in enumerate(self._sessions):
             label = Text()
@@ -657,34 +819,72 @@ class SessionsScreen(ModalScreen[str | None]):
                 options.highlighted = index
         options.focus()
 
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        self.dismiss(str(event.option.id))
+    def select(self, option_id: str | None) -> None:
+        if option_id:
+            self.finish(SessionChoice("switch", option_id))
+        else:
+            self.finish(None)
 
-    def action_cancel(self) -> None:
-        self.dismiss(None)
-
-
-HELP_KEYS: tuple[tuple[str, str], ...] = (
-    ("Enter", "发送消息"),
-    ("Shift+Enter", "输入换行"),
-    ("Ctrl+C", "停止当前回合（输入为空时退出）"),
-    ("Ctrl+N", "新建会话"),
-    ("Ctrl+K", "命令面板"),
-    ("Ctrl+B", "折叠 / 展开侧栏"),
-    ("Ctrl+T", "展开 / 折叠最近一张工具卡"),
-    ("Esc", "关闭弹窗"),
-    ("?", "打开本帮助"),
-    ("/", "命令面板"),
-)
+    def action_dialog_delete(self) -> None:
+        options = self.primary_list()
+        if options is None or options.highlighted is None:
+            return
+        option = options.get_option_at_index(options.highlighted)
+        if option.id is not None:
+            self.finish(SessionChoice("delete", str(option.id)))
 
 
-class HelpScreen(ModalScreen[None]):
-    BINDINGS = [Binding("escape", "dismiss", "关闭")]
+@dataclass(frozen=True)
+class SessionChoice:
+    """What the session dialog asked the app to do."""
+
+    action: str  # "switch" | "delete"
+    session_id: str
+
+
+class ConfirmScreen(KeymapDialog):
+    """A tiny yes/no dialog used by ``session.delete``."""
 
     DEFAULT_CSS = """
-    HelpScreen { align: center middle; background: #000000 55%; }
-    #help-box {
-        width: 62;
+    ConfirmScreen { align: center middle; background: #000000 55%; }
+    #confirm-box {
+        width: 60;
+        height: auto;
+        background: #12121A;
+        border: tall #E8C46A;
+        padding: 1 2;
+    }
+    #confirm-list { height: auto; max-height: 6; }
+    """
+
+    def __init__(self, question: str, *, confirm_label: str = "删除") -> None:
+        super().__init__()
+        self._question = question
+        self._confirm_label = confirm_label
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="confirm-box"):
+            yield Static(Text(self._question, style=f"bold {WARN}"))
+            yield OptionList(id="confirm-list")
+
+    def on_dialog_mount(self) -> None:
+        options = self.query_one("#confirm-list", OptionList)
+        options.add_option(Option(f"是，{self._confirm_label}", id="yes"))
+        options.add_option(Option("否", id="no"))
+        options.highlighted = 1  # default is the safe answer
+        options.focus()
+
+    def select(self, option_id: str | None) -> None:
+        self.finish(option_id == "yes")
+
+
+class RenameScreen(KeymapDialog):
+    """``ctrl+r`` — rename the active session (local display today)."""
+
+    DEFAULT_CSS = """
+    RenameScreen { align: center middle; background: #000000 55%; }
+    #rename-box {
+        width: 64;
         height: auto;
         background: #12121A;
         border: tall #5B5BF5;
@@ -692,24 +892,153 @@ class HelpScreen(ModalScreen[None]):
     }
     """
 
+    def __init__(self, title: str) -> None:
+        super().__init__()
+        self._title = title
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="rename-box"):
+            yield Static(Text("重命名会话 / Rename", style=f"bold {BRAND}"))
+            yield Input(value=self._title, id="rename-input")
+
+    def on_dialog_mount(self) -> None:
+        self.query_one("#rename-input", Input).focus()
+
+    def action_dialog_accept(self) -> None:
+        value = self.query_one("#rename-input", Input).value.strip()
+        self.finish(value or None)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        self.action_dialog_accept()
+
+
+class ModelsScreen(KeymapDialog):
+    """``<leader>m`` — models seen in this workspace."""
+
+    DEFAULT_CSS = """
+    ModelsScreen { align: center middle; background: #000000 55%; }
+    #models-box {
+        width: 66;
+        height: auto;
+        max-height: 20;
+        background: #12121A;
+        border: tall #5B5BF5;
+        padding: 1 2;
+    }
+    #models-list { height: auto; max-height: 12; }
+    """
+
+    def __init__(self, models: Sequence[str], current: str) -> None:
+        super().__init__()
+        self._models = list(models)
+        self._current = current
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="models-box"):
+            yield Static(Text("模型 / Models", style=f"bold {BRAND}"))
+            yield OptionList(id="models-list")
+            yield Static(Text("选择后用于新建会话（服务端无“切换现有会话模型”接口）", style=MUTED))
+
+    def on_dialog_mount(self) -> None:
+        options = self.query_one("#models-list", OptionList)
+        for index, model in enumerate(self._models or ["(none)"]):
+            label = Text()
+            mark = "●" if model == self._current else "○"
+            label.append(f"{mark} ", style=SUCCESS if model == self._current else MUTED)
+            label.append(model, style="bold" if model == self._current else "")
+            options.add_option(Option(label, id=model))
+            if model == self._current:
+                options.highlighted = index
+        options.focus()
+
+    def select(self, option_id: str | None) -> None:
+        self.finish(option_id if option_id and option_id != "(none)" else None)
+
+
+class AgentsScreen(KeymapDialog):
+    """``<leader>a`` — nini ships one agent today; the dialog says so."""
+
+    DEFAULT_CSS = """
+    AgentsScreen { align: center middle; background: #000000 55%; }
+    #agents-box {
+        width: 60;
+        height: auto;
+        background: #12121A;
+        border: tall #5B5BF5;
+        padding: 1 2;
+    }
+    """
+
+    def __init__(self, agents: Sequence[str], current: str) -> None:
+        super().__init__()
+        self._agents = list(agents)
+        self._current = current
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="agents-box"):
+            yield Static(Text("Agent / Agents", style=f"bold {BRAND}"))
+            yield OptionList(id="agents-list")
+            yield Static(Text("nini 目前只有一个 agent（default）", style=MUTED))
+
+    def on_dialog_mount(self) -> None:
+        options = self.query_one("#agents-list", OptionList)
+        for agent in self._agents:
+            mark = "●" if agent == self._current else "○"
+            options.add_option(Option(f"{mark} {agent}", id=agent))
+        options.highlighted = 0
+        options.focus()
+
+    def select(self, option_id: str | None) -> None:
+        self.finish(option_id)
+
+
+HELP_KEYS: tuple[tuple[str, str], ...] = tuple(
+    (action.default, action.description) for action in ACTIONS
+)
+
+
+class HelpScreen(KeymapDialog):
+    """``?`` — every action with its *resolved* chord."""
+
+    DEFAULT_CSS = """
+    HelpScreen { align: center middle; background: #000000 55%; }
+    #help-box {
+        width: 78;
+        height: auto;
+        max-height: 30;
+        background: #12121A;
+        border: tall #5B5BF5;
+        padding: 1 2;
+    }
+    """
+
+    def __init__(self, keymap: Keymap | None = None) -> None:
+        super().__init__()
+        self._keymap = keymap or Keymap.default()
+
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="help-box"):
-            title = Text("Nini 快捷键 / Keys", style=f"bold {BRAND}")
-            yield Static(title)
-            for key, description in HELP_KEYS:
+            yield Static(
+                Text("Nini 快捷键 / Keys（交互参考 opencode, MIT）", style=f"bold {BRAND}")
+            )
+            group = ""
+            for action in ACTIONS:
+                if action.scope == "dialog":
+                    continue
+                if action.group != group:
+                    group = action.group
+                    yield Static(Text(f"— {group} —", style=f"bold {SUCCESS}"))
                 row = Text()
-                row.append(f"{key:<14}", style=f"bold {SUCCESS}")
-                row.append(description, style=MUTED)
+                row.append(f"{self._keymap.display(action.id):<24}", style=SUCCESS)
+                row.append(action.description, style=MUTED)
                 yield Static(row)
 
-    def action_dismiss(self) -> None:  # type: ignore[override]
-        self.dismiss()
+    def action_dialog_accept(self) -> None:
+        self.finish(None)
 
 
-class FilesScreen(ModalScreen[None]):
+class FilesScreen(KeymapDialog):
     """``/files`` — a read-only tree so the command is useful, not just a notice."""
-
-    BINDINGS = [Binding("escape", "dismiss", "关闭")]
 
     DEFAULT_CSS = """
     FilesScreen { align: center middle; background: #000000 55%; }
@@ -735,19 +1064,26 @@ class FilesScreen(ModalScreen[None]):
             for line in self._lines or ["(空)"]:
                 yield Static(Text(line, style=MUTED))
 
-    def action_dismiss(self) -> None:  # type: ignore[override]
-        self.dismiss()
+    def action_dialog_accept(self) -> None:
+        self.finish(None)
 
 
 __all__ = [
     "COMMANDS",
     "HELP_KEYS",
+    "AgentsScreen",
     "ApprovalBar",
     "CommandPaletteScreen",
+    "ConfirmScreen",
     "FilesScreen",
     "HelpScreen",
+    "KeymapDialog",
+    "ModelsScreen",
     "PaletteCommand",
+    "PaletteItem",
     "PromptArea",
+    "RenameScreen",
+    "SessionChoice",
     "SessionPanel",
     "SessionSelected",
     "SessionsScreen",
