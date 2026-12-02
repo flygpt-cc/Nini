@@ -25,11 +25,20 @@ export {
   FILE_TOO_LARGE_HINT,
   MAX_FILE_BYTES,
   RELAY_CODE_LENGTH,
+  clearClientToken,
   clearConnection,
   createClient,
+  formatRelayCode,
   isRelayCode,
   loadConnection,
   loadConnectionForm,
+  normalizeRelayCode,
   saveConnection,
 } from './connection';
-export type { ConnectionConfig, ConnectionMode, DirectConfig, RelayConfig } from './connection';
+export type {
+  ConnectionConfig,
+  ConnectionMode,
+  DirectConfig,
+  RelayConfig,
+  RelayHooks,
+} from './connection';

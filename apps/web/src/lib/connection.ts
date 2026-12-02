@@ -4,9 +4,15 @@
  * The wire itself lives in `@nini/sdk-ts`; this module only keeps the
  * `localStorage` record used by the connect form and the browser-side guards
  * (a multi-MiB text pane is useless and wastes a relay frame).
+ *
+ * Contract v1.3: pairing codes are 10 Crockford Base32 chars shown as
+ * `XXXXX-XXXXX`; the console normalises what people type/paste and keeps the
+ * relay's `client_token` (§22) next to it so a reload can reconnect without
+ * burning the code again. The code itself is kept because §17 derives the E2E
+ * key from it — a token alone cannot decrypt the channel.
  */
 
-import { NiniClient } from '@nini/sdk-ts';
+import { NiniClient, normalizePairingCode } from '@nini/sdk-ts';
 
 export interface DirectConfig {
   mode: 'direct';
@@ -18,6 +24,8 @@ export interface RelayConfig {
   mode: 'relay';
   relayUrl: string;
   code: string;
+  /** §22 reconnect credential issued by the relay on the first successful route. */
+  clientToken?: string;
 }
 
 export type ConnectionConfig = DirectConfig | RelayConfig;
@@ -25,30 +33,56 @@ export type ConnectionMode = ConnectionConfig['mode'];
 
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:4096';
 export const DEFAULT_RELAY_URL = '';
-export const RELAY_CODE_LENGTH = 6;
+export const RELAY_CODE_LENGTH = 10;
 
 /** The console refuses to render files above this size (relay frames allow 8 MiB). */
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const FILE_TOO_LARGE_HINT = '文件过大，请用 CLI 查看';
 
 const STORAGE_KEY = 'nini.web.connection';
+// Crockford Base32 without the letters that are never emitted (I, L, O, U).
+const CROCKFORD10 = /^[0-9A-HJKMNP-TV-Z]{10}$/;
+const LEGACY6 = /^[0-9]{6}$/;
 
-export function createClient(config: ConnectionConfig): NiniClient {
+export interface RelayHooks {
+  /** Called once the relay hands back a `client_token` (§22). */
+  onClientToken?(token: string): void;
+  /** Called when the relay rejects a stored token; the caller must re-pair. */
+  onInvalidToken?(): void;
+}
+
+/** Canonical form shared with service/relay: uppercase, no dashes, I/L→1, O→0. */
+export function normalizeRelayCode(value: string): string {
+  return normalizePairingCode(value);
+}
+
+/** Accepts the 10-char Crockford code and the legacy 6-digit v1.2 code. */
+export function isRelayCode(value: string): boolean {
+  const canonical = normalizeRelayCode(value);
+  return CROCKFORD10.test(canonical) || LEGACY6.test(canonical);
+}
+
+/** `XXXXX-XXXXX` for display; legacy codes are shown as-is. */
+export function formatRelayCode(value: string): string {
+  const canonical = normalizeRelayCode(value);
+  return CROCKFORD10.test(canonical) ? `${canonical.slice(0, 5)}-${canonical.slice(5)}` : canonical;
+}
+
+export function createClient(config: ConnectionConfig, hooks: RelayHooks = {}): NiniClient {
   return config.mode === 'relay'
     ? NiniClient.relay({
         relayUrl: config.relayUrl,
-        code: config.code,
+        code: normalizeRelayCode(config.code),
+        clientToken: config.clientToken,
         clientKind: 'web',
+        onClientToken: hooks.onClientToken,
+        onInvalidToken: hooks.onInvalidToken,
       })
     : NiniClient.direct({
         baseUrl: config.baseUrl,
         token: config.token,
         clientKind: 'web',
       });
-}
-
-export function isRelayCode(value: string): boolean {
-  return value.length === RELAY_CODE_LENGTH && /^[0-9]+$/.test(value);
 }
 
 function readStored(): Record<string, unknown> | null {
@@ -76,6 +110,7 @@ export function loadConnectionForm(): ConnectionConfig | null {
       mode: 'relay',
       relayUrl: parsed.relayUrl,
       code: typeof parsed.code === 'string' ? parsed.code : '',
+      clientToken: typeof parsed.clientToken === 'string' ? parsed.clientToken : undefined,
     };
   }
   if (typeof parsed.mode === 'string' && parsed.mode !== 'direct') return null;
@@ -89,8 +124,9 @@ export function loadConnectionForm(): ConnectionConfig | null {
 }
 
 /**
- * What the app may auto-connect with on load. A relay pairing code lives 300s,
- * so re-using a remembered one would just produce an error page; ask again.
+ * What the app may auto-connect with on load. A relay code lives 300s, but a
+ * client token lets the next load reconnect; both need the code (§17 key), so a
+ * relay record without a valid code still asks the user again.
  */
 export function loadConnection(): ConnectionConfig | null {
   const config = loadConnectionForm();
@@ -105,6 +141,13 @@ export function saveConnection(config: ConnectionConfig): void {
   } catch {
     /* storage disabled — connection simply won't be remembered */
   }
+}
+
+/** Drop only the reconnect credential, keeping relayUrl/code for a retry. */
+export function clearClientToken(): void {
+  const config = loadConnectionForm();
+  if (!config || config.mode !== 'relay') return;
+  saveConnection({ mode: 'relay', relayUrl: config.relayUrl, code: config.code });
 }
 
 export function clearConnection(): void {

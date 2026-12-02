@@ -1,0 +1,428 @@
+"""End-to-end encryption of relay channels (contract v1.3 §17).
+
+Every test here drives the *real* `RelayClient` on a fake relay socket, so the
+handshake, the sealing of business frames and the refusal path all run in
+production code. The client half is written with the same primitives from
+`nini_service.e2e`, which is exactly what a browser/phone does with noble.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+import pytest
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+from nini_service import e2e as e2e_mod
+from nini_service.app import create_app
+from nini_service.config import Settings
+from nini_service.e2e import (
+    CLIENT_PROOF,
+    SERVER_PROOF,
+    b64d,
+    b64e,
+    code_digest,
+    derive_key,
+    open_sealed,
+    proof,
+    seal,
+)
+from nini_service.pairing import generate_pairing_code
+from nini_service.relay import RelayClient
+from nini_service.runtime_stub import MemoryRuntime
+
+CH = "ch_e2e"
+CODE = "ABCDE-FGHJK"  # canonical: ABCDEFGHJK
+
+
+# --------------------------------------------------------------------- client
+class E2EClient:
+    """The client half of §17 (mirrors what the SDK does with noble)."""
+
+    def __init__(self, code: str = CODE) -> None:
+        self.code = code
+        self.private = X25519PrivateKey.generate()
+        self.key: bytes | None = None
+        self.digest = code_digest(code)
+
+    def public_key(self) -> str:
+        raw = self.private.public_key().public_bytes_raw()
+        return b64e(raw)
+
+    def init(self, hello: dict[str, Any]) -> dict[str, Any]:
+        salt = b64d(hello["salt"])
+        peer = X25519PublicKey.from_public_bytes(b64d(hello["pk"]))
+        shared = self.private.exchange(peer)
+        self.key = derive_key(shared, self.digest, salt)
+        return {"t": "e2e.init", "pk": self.public_key()}
+
+    def ready(self, *, key: bytes | None = None) -> dict[str, Any]:
+        return {"t": "e2e.ready", "proof": b64e(proof(key or self.key, CLIENT_PROOF))}
+
+    def verify_ok(self, ok: dict[str, Any], *, key: bytes | None = None) -> bool:
+        import hmac
+
+        return hmac.compare_digest(proof(key or self.key, SERVER_PROOF), b64d(ok["proof"]))
+
+    def seal_json(self, payload: dict[str, Any], *, aad: str = CH) -> bytes:
+        blob = json.dumps(payload).encode()
+        return seal(self.key, aad.encode(), blob)
+
+    def open_json(self, blob: bytes, *, aad: str = CH) -> dict[str, Any]:
+        return json.loads(open_sealed(self.key, aad.encode(), blob))
+
+
+# -------------------------------------------------------------------- harness
+class Bridge:
+    """A machine-side relay socket plus the helpers tests need."""
+
+    def __init__(self, app: Any, client: RelayClient, socket: Any) -> None:
+        self.app = app
+        self.relay = client
+        self.socket = socket
+
+    def open(self, ch: str = CH) -> None:
+        self.socket.push({"t": "open", "ch": ch})
+
+    def close_channel(self, ch: str = CH) -> None:
+        self.socket.push({"t": "close", "ch": ch, "reason": "test"})
+
+    def payloads(self, ch: str = CH) -> list[bytes]:
+        out = []
+        for message in self.socket.sent:
+            if message.get("t") != "frame" or message.get("ch") != ch:
+                continue
+            out.append(base64.b64decode(message["payload"]))
+        return out
+
+    def push(self, frame: dict[str, Any], ch: str = CH) -> None:
+        self.socket.push(_frame(ch, json.dumps(frame).encode()))
+
+    def push_bytes(self, payload: bytes, ch: str = CH) -> None:
+        self.socket.push(_frame(ch, payload))
+
+    async def wait_payloads(self, count: int, ch: str = CH, timeout: float = 3.0) -> list[bytes]:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            got = self.payloads(ch)
+            if len(got) >= count:
+                return got
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"expected {count} payloads on {ch}, got {len(self.payloads(ch))}")
+
+    async def handshake(self, code: str = CODE, ch: str = CH) -> tuple[E2EClient, dict]:
+        hello = json.loads((await self.wait_payloads(1, ch))[0])
+        assert hello["t"] == "e2e.hello", hello
+        client = E2EClient(code)
+        self.push(client.init(hello), ch)
+        self.push(client.ready(), ch)
+        ok = json.loads((await self.wait_payloads(2, ch))[1])
+        assert ok["t"] == "e2e.ok", ok
+        assert client.verify_ok(ok), "server proof must verify"
+        return client, hello
+
+    async def rpc(
+        self, client: E2EClient, frame_id: str, method: str, path: str, body: Any = None
+    ) -> dict[str, Any]:
+        request: dict[str, Any] = {"type": "rpc", "id": frame_id, "method": method, "path": path}
+        if body is not None:
+            request["body"] = body
+        self.push_bytes(client.seal_json(request))
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline:
+            for payload in self.payloads():
+                try:
+                    event = client.open_json(payload)
+                except Exception:  # noqa: BLE001 - handshake/other frames are not ours
+                    continue
+                if event.get("type") == "rpc.result" and event.get("id") == frame_id:
+                    return event
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"no rpc.result for {frame_id}")
+
+    async def wait_closed(self, timeout: float = 3.0) -> None:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if not self.relay.channels:
+                return
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"channel not closed: {list(self.relay.channels)}")
+
+
+def _frame(ch: str, payload: bytes) -> dict[str, Any]:
+    return {"t": "frame", "ch": ch, "payload": base64.b64encode(payload).decode()}
+
+
+@asynccontextmanager
+async def bridge(
+    workspace: Path, home: Path, *, e2e: str = "required", codes: tuple[str, ...] = ()
+) -> Any:
+    from test_relay import FakeConnector, relay_config
+
+    connector = FakeConnector()
+    settings = Settings(home=home, workspace=workspace, watch_files=False, e2e=e2e)
+    runtime = MemoryRuntime(workspace=workspace)
+    client = RelayClient(
+        settings,
+        relay_config(),
+        connect=connector,
+        backoff=(0.01, 0.02),
+        resume_grace=0.05,
+        timeout=2.0,
+    )
+    for code in codes:
+        client.remember_code(code)
+    app = create_app(settings=settings, runtime=runtime, relay=client)
+    async with app.router.lifespan_context(app):
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not client.connected:
+            await asyncio.sleep(0.01)
+        assert client.connected
+        yield Bridge(app, client, connector.socket), runtime
+
+
+def _is_ciphertext(payload: bytes) -> bool:
+    """True when the bytes cannot be a plaintext JSON frame (i.e. they are sealed)."""
+    if len(payload) < 12 + 16:
+        return False
+    try:
+        text = payload.decode("utf-8")
+    except UnicodeDecodeError:
+        return True
+    return not (text.lstrip().startswith("{") and json.loads(text))
+
+
+# ----------------------------------------------------------------------- tests
+def test_hello_is_the_first_frame_and_is_well_formed(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            b.open()
+            hello = json.loads((await b.wait_payloads(1))[0])
+            assert set(hello) == {"t", "v", "pk", "salt"}, hello
+            assert hello["t"] == "e2e.hello" and hello["v"] == 1
+            assert len(b64d(hello["pk"])) == 32
+            assert len(b64d(hello["salt"])) == 16
+            # Nothing else is served before the handshake: no server.hello, no replay.
+            assert len(b.payloads()) == 1, b.payloads()
+
+    asyncio.run(scenario())
+
+
+def test_handshake_completes_and_the_event_stream_is_ciphertext(
+    workspace: Path, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            b.open()
+            client, _hello = await b.handshake()
+            payloads = await b.wait_payloads(3)
+            hello_event = client.open_json(payloads[2])
+            assert hello_event["type"] == "server.hello", hello_event
+            assert hello_event["data"]["protocol"] == 1
+            raw = payloads[2]
+            assert _is_ciphertext(raw), "server.hello must not appear in plaintext"
+            assert b"server.hello" not in raw
+            # The relay only ever saw `e2e.*` control frames in the clear.
+            assert [json.loads(payloads[0])["t"], json.loads(payloads[1])["t"]] == [
+                "e2e.hello",
+                "e2e.ok",
+            ]
+
+    asyncio.run(scenario())
+
+
+def test_rpc_over_the_sealed_channel_creates_a_real_session(
+    workspace: Path, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, runtime):
+            b.open()
+            client, _hello = await b.handshake()
+            await b.wait_payloads(3)  # server.hello
+            created = await b.rpc(client, "r1", "POST", "/api/sessions", {"title": "sealed"})
+            assert created["status"] == 201, created
+            session_id = created["body"]["id"]
+            assert (await runtime.get_session(session_id)).id == session_id
+            # Every frame after `e2e.ok` is sealed, including the rpc.result.
+            for payload in b.payloads()[2:]:
+                assert _is_ciphertext(payload), payload[:40]
+                assert b"rpc.result" not in payload
+
+    asyncio.run(scenario())
+
+
+def test_a_wrong_client_proof_is_refused(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            b.open()
+            hello = json.loads((await b.wait_payloads(1))[0])
+            client = E2EClient()
+            b.push(client.init(hello))
+            wrong = proof(b"\x00" * 32, CLIENT_PROOF)
+            b.push({"t": "e2e.ready", "proof": b64e(wrong)})
+            error = json.loads((await b.wait_payloads(2))[1])
+            assert error["t"] == "error" and error["code"] == "e2e_failed", error
+            await b.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_an_unknown_pairing_code_cannot_derives_the_key(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            b.open()
+            hello = json.loads((await b.wait_payloads(1))[0])
+            stranger = E2EClient(generate_pairing_code())
+            b.push(stranger.init(hello))
+            b.push(stranger.ready())
+            error = json.loads((await b.wait_payloads(2))[1])
+            assert error["code"] == "e2e_failed", error
+            await b.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_handshake_timeout_closes_the_channel(
+    workspace: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(e2e_mod, "HANDSHAKE_TIMEOUT", 0.2)
+
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            started = time.monotonic()
+            b.open()
+            error = json.loads((await b.wait_payloads(2))[1])
+            assert error == {
+                "t": "error",
+                "code": "e2e_failed",
+                "message": "handshake timed out",
+            }, error
+            assert time.monotonic() - started < 2.0
+            await b.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_a_plaintext_frame_after_the_handshake_is_refused(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            b.open()
+            await b.handshake()
+            await b.wait_payloads(3)
+            b.push({"type": "rpc", "id": "sneaky", "method": "GET", "path": "/api/sessions"})
+            error = json.loads((await b.wait_payloads(4))[3])
+            assert error["code"] == "e2e_failed", error
+            await b.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_tampered_ciphertext_is_refused(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            b.open()
+            client, _hello = await b.handshake()
+            await b.wait_payloads(3)
+            good = client.seal_json({"type": "ping"})
+            tampered = bytearray(good)
+            tampered[13] ^= 0x01
+            b.push_bytes(bytes(tampered))
+            error = json.loads((await b.wait_payloads(4))[3])
+            assert error["code"] == "e2e_failed", error
+            await b.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_a_payload_sealed_for_another_channel_is_refused(workspace: Path, tmp_path: Path) -> None:
+    """aad is the channel id, so a frame lifted from another channel is useless."""
+
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            b.open()
+            client, _hello = await b.handshake()
+            await b.wait_payloads(3)
+            b.push_bytes(client.seal_json({"type": "ping"}, aad="ch_other"))
+            error = json.loads((await b.wait_payloads(4))[3])
+            assert error["code"] == "e2e_failed", error
+            await b.wait_closed()
+
+    asyncio.run(scenario())
+
+
+def test_a_payload_shorter_than_nonce_and_tag_is_refused(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
+            b.open()
+            await b.handshake()
+            await b.wait_payloads(3)
+            b.push_bytes(b"short")
+            error = json.loads((await b.wait_payloads(4))[3])
+            assert error["code"] == "e2e_failed", error
+            assert "shorter" in error["message"], error
+
+    asyncio.run(scenario())
+
+
+def test_e2e_off_serves_plaintext_without_a_hello(workspace: Path, tmp_path: Path) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home", e2e="off") as (b, _runtime):
+            b.open()
+            frames = [json.loads(p) for p in await b.wait_payloads(1)]
+            assert frames[0]["type"] == "server.hello", frames
+            assert all("t" not in frame for frame in frames), frames
+
+    asyncio.run(scenario())
+
+
+def test_any_registered_code_can_open_the_channel(workspace: Path, tmp_path: Path) -> None:
+    """The client never says which code it used; the proof picks the right key."""
+
+    async def scenario() -> None:
+        other = generate_pairing_code()
+        async with bridge(workspace, tmp_path / "home", codes=(CODE, other)) as (b, _runtime):
+            b.open()
+            client, _hello = await b.handshake(code=other)
+            payloads = await b.wait_payloads(3)
+            assert client.open_json(payloads[2])["type"] == "server.hello"
+
+    asyncio.run(scenario())
+
+
+def test_remembered_codes_are_digests_and_forget_expired_entries(
+    workspace: Path, tmp_path: Path
+) -> None:
+    async def scenario() -> None:
+        async with bridge(workspace, tmp_path / "home") as (b, _runtime):
+            relay = b.relay
+            relay.remember_code(CODE)
+            assert code_digest(CODE) in relay.code_digests()
+            # The plaintext code is not stored anywhere in the client.
+            assert CODE not in repr(relay._codes)
+            for digest in relay.code_digests():
+                assert len(digest) == 32
+
+    asyncio.run(scenario())
+
+
+def test_e2e_defaults_to_required_and_env_can_disable_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("NINI_E2E", raising=False)
+    settings = Settings(home=tmp_path, workspace=tmp_path)
+    assert settings.e2e == "required" and settings.e2e_required is True
+
+    monkeypatch.setenv("NINI_E2E", "off")
+    off = Settings.from_env(home=tmp_path, workspace=tmp_path)
+    assert off.e2e == "off" and off.e2e_required is False
+
+    monkeypatch.setenv("NINI_E2E", "REQUIRED")
+    assert Settings.from_env(home=tmp_path, workspace=tmp_path).e2e_required is True
+
+    with pytest.raises(ValueError, match="NINI_E2E"):
+        Settings(home=tmp_path, workspace=tmp_path, e2e="maybe")

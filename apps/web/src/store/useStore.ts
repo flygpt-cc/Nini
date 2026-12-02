@@ -11,11 +11,13 @@ import { create } from 'zustand';
 import {
   NiniApiError,
   NiniClient,
+  clearClientToken,
   createClient,
   saveConnection,
   type ConnectionConfig,
   type ConnectionMode,
   type EventOptions,
+  type RelayHooks,
 } from '../lib/api';
 import { MockTransport } from '../lib/mock';
 import { parseMessagesResponse, parseSnapshot } from '../lib/parse';
@@ -238,8 +240,26 @@ export const useStore = create<WebStore>()((set, get) => {
           get().notify(`中继断开：${message}`, 'error');
         },
       };
-      await bootstrap(createClient(config), 'live', config.mode, hooks);
-      if (get().status === 'connected') saveConnection(config);
+      // §22: the relay hands back a `client_token` on the first route. Persist it
+      // next to the code so a reload reconnects without consuming the code.
+      let issuedToken: string | undefined;
+      const relayHooks: RelayHooks = {
+        onClientToken: (token) => {
+          issuedToken = token;
+        },
+        onInvalidToken: () => {
+          clearClientToken();
+          set({ error: '重连令牌已失效（过期或机器重启），请用配对码重新配对' });
+        },
+      };
+      await bootstrap(createClient(config, relayHooks), 'live', config.mode, hooks);
+      if (get().status === 'connected') {
+        saveConnection(
+          config.mode === 'relay'
+            ? { ...config, clientToken: issuedToken ?? config.clientToken }
+            : config,
+        );
+      }
     },
 
     connectMock: async () => {

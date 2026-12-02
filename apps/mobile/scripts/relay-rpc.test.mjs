@@ -16,7 +16,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -25,6 +25,8 @@ import test from 'node:test';
 
 import WS from 'ws';
 
+import { FakeE2EServer } from '../../../packages/nini-sdk-ts/scripts/fake-e2e.mjs';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const appRoot = path.resolve(here, '..');
 const repoRoot = path.resolve(appRoot, '..', '..');
@@ -32,6 +34,8 @@ const sdkSrc = path.join(repoRoot, 'packages', 'nini-sdk-ts', 'src');
 const tscBin = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
 
 const outDir = mkdtempSync(path.join(tmpdir(), 'nini-mobile-rpc-'));
+// The compiled SDK requires `@noble/*`; a temp dir has no node_modules ancestor.
+symlinkSync(path.join(repoRoot, 'node_modules'), path.join(outDir, 'node_modules'), 'dir');
 process.on('exit', () => {
   try {
     rmSync(outDir, { recursive: true, force: true });
@@ -72,7 +76,6 @@ execFileSync(
 
 const require = createRequire(import.meta.url);
 const { NiniClient, NiniApiError, RPC_TIMEOUT_MS } = require(path.join(outDir, 'index.js'));
-const { utf8ToBase64, base64ToUtf8 } = require(path.join(outDir, 'util.js'));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -89,32 +92,27 @@ function startFakeRelay(behaviour) {
   server.on('connection', (ws) => {
     connections += 1;
     const ch = 'ch_fake';
+    const e2e = new FakeE2EServer('123456');
+    let sealed = false;
     sockets.add(ws);
     openedAt.set(ch, Date.now());
     ws.on('close', () => sockets.delete(ws));
+
+    const send = (payload) => ws.send(JSON.stringify({ t: 'frame', ch, payload }));
+    const sendPlain = (text) => send(Buffer.from(text, 'utf8').toString('base64'));
+    const sendSealed = (value) => send(Buffer.from(e2e.sealJson(value, ch)).toString('base64'));
+
     ws.send(JSON.stringify({ t: 'route', machine: 'mac-fake', ch }));
-    ws.send(
-      JSON.stringify({
-        t: 'frame',
-        ch,
-        payload: utf8ToBase64(
-          JSON.stringify({
-            v: 1,
-            seq: 1,
-            ts: '2026-12-02T00:00:00.000Z',
-            type: 'server.hello',
-            session: null,
-            data: {
-              server_id: 'fake',
-              name: 'fake',
-              version: '0.0.1',
-              protocol: 1,
-              workspace: '/tmp',
-            },
-          }),
-        ),
-      }),
-    );
+    sendPlain(e2e.hello());
+
+    const helloEvent = {
+      v: 1,
+      seq: 1,
+      ts: '2026-12-02T00:00:00.000Z',
+      type: 'server.hello',
+      session: null,
+      data: { server_id: 'fake', name: 'fake', version: '0.0.1', protocol: 1, workspace: '/tmp' },
+    };
 
     ws.on('message', (raw) => {
       let outer;
@@ -124,13 +122,25 @@ function startFakeRelay(behaviour) {
         return;
       }
       if (outer.t !== 'frame' || typeof outer.payload !== 'string') return;
-      const inner = JSON.parse(base64ToUtf8(outer.payload));
+      const buffer = Buffer.from(outer.payload, 'base64');
+      if (!sealed) {
+        const reply = e2e.control(buffer.toString('utf8'));
+        if (!reply) return;
+        sealed = true;
+        sendPlain(reply);
+        // §17: the service only starts talking once the handshake is proven.
+        sendSealed(helloEvent);
+        return;
+      }
+      const inner = e2e.openJson(buffer, ch);
+      if (inner === null) return;
       frames.push(inner);
       if (inner.type === 'resume') {
         resumes.push({
           since: inner.since,
           latencyMs: Date.now() - (openedAt.get(ch) ?? Date.now()),
         });
+        return;
       }
       if (inner.type !== 'rpc') return;
       const decision = behaviour(inner, { ws, connections });
@@ -139,23 +149,14 @@ function startFakeRelay(behaviour) {
         ws.close(1000, 'fake relay drop');
         return;
       }
-      const send = () =>
-        ws.send(
-          JSON.stringify({
-            t: 'frame',
-            ch,
-            payload: utf8ToBase64(
-              JSON.stringify({
-                type: 'rpc.result',
-                id: inner.id,
-                status: decision.status,
-                body: decision.body,
-              }),
-            ),
-          }),
-        );
-      if (decision.delayMs) setTimeout(send, decision.delayMs);
-      else send();
+      const reply = {
+        type: 'rpc.result',
+        id: inner.id,
+        status: decision.status,
+        body: decision.body,
+      };
+      if (decision.delayMs) setTimeout(() => sendSealed(reply), decision.delayMs);
+      else sendSealed(reply);
     });
   });
 

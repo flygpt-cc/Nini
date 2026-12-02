@@ -15,17 +15,21 @@
  */
 
 import { AsyncQueue } from './async-queue.js';
+import { E2ESession, normalizePairingCode } from './e2e.js';
 import { NiniApiError, rpcResultError } from './errors.js';
 import { defaultWebSocket, globalLocation, type WebSocketCtor } from './platform.js';
 import type { EventOptions, PtyHandle, PtyOptions, Transport } from './transport.js';
 import type { EventEnvelope, ServerHelloData } from './types.js';
 import { PROTOCOL_VERSION } from './types.js';
 import {
-  base64ToUtf8,
+  base64ToBytes,
+  bytesToBase64,
+  bytesToUtf8,
   isControlFrame,
   sha256Base64Url,
   utf8ByteLength,
   utf8ToBase64,
+  utf8ToBytes,
 } from './util.js';
 
 /** Relay drops a machine after 60s without inbound traffic; ping well inside that. */
@@ -47,10 +51,11 @@ const RESUME_WINDOW_MS = 100;
 
 const RELAY_ERROR_MESSAGES: Record<string, string> = {
   invalid_code:
-    '配对码无效或已过期（6 位数字，有效期 300s）：请回 service 侧执行 `nini pair` 重新取码',
+    '配对码无效或已过期（10 位 Crockford，有效期 300s）：请回 service 侧执行 `nini pair` 重新取码',
   machine_offline:
     '机器离线：service 没有连上 relay（或刚断开），请确认 service 已启动并启用 relay',
   machine_replaced: '机器已被新的 service 连接替换，请重新配对',
+  invalid_token: '重连令牌已失效（过期、机器重启或 key 轮换）：请用配对码重新配对',
   rate_limited: 'relay 限流（每分钟连接次数超限），请稍后再试',
   frame_too_big: '中继单帧超过 8 MiB 上限',
 };
@@ -59,20 +64,25 @@ const FATAL_CODES = new Set([
   'invalid_code',
   'machine_offline',
   'machine_replaced',
+  'invalid_token',
   'rate_limited',
 ]);
 
 const CLOSE_MESSAGES: Record<number, string> = {
   4403: '机器离线（relay 4403）',
   4404: '配对码无效或已过期（relay 4404）',
+  4409: '机器 key 已轮换，旧连接被顶替（relay 4409）',
   4411: '机器已离线（relay 4411）',
   4429: 'relay 限流（relay 4429）',
 };
 
 const FATAL_CLOSE_CODES = new Set([4403, 4404, 4429]);
 
+/** Contract §17: a handshake not finished in 10s fails; no plaintext fallback. */
+const E2E_TIMEOUT_MS = 10_000;
+
 /** Where a relay WebSocket must point for a given base URL. */
-export function relayClientUrl(relayUrl: string, code: string): string {
+export function relayClientUrl(relayUrl: string, code?: string, clientToken?: string): string {
   const raw = relayUrl.trim();
   if (!raw)
     throw new NiniApiError(
@@ -102,21 +112,44 @@ export function relayClientUrl(relayUrl: string, code: string): string {
   url.pathname = `${url.pathname.replace(/\/+$/, '').replace(/\/v1\/client$/, '')}/v1/client`;
   url.search = '';
   url.hash = '';
-  // Contract v1.3 §16: hash locally, the relay never sees the plaintext code.
-  const canonical = code.trim().replace(/-/g, '').toUpperCase();
-  url.searchParams.set('h', sha256Base64Url(canonical));
+  // Contract v1.3 §22: an auto-reconnecting client prefers the token the relay
+  // minted on the first route; the pairing code is only used when there is none.
+  const token = clientToken?.trim();
+  if (token) {
+    url.searchParams.set('ct', token);
+    return url.toString();
+  }
+  if (!code) {
+    throw new NiniApiError(400, 'invalid_code', '请填写配对码（service 侧执行 nini pair 获取）');
+  }
+  // Contract v1.3 §16: hash locally (canonical form), the relay never sees the code.
+  url.searchParams.set('h', sha256Base64Url(normalizePairingCode(code)));
   return url.toString();
 }
 
 export interface RelayTransportOptions {
   relayUrl: string;
-  code: string;
+  /** Pairing code; required unless `clientToken` is given. */
+  code?: string;
+  /** Reconnect credential from a previous `route` (§22); preferred over `code`. */
+  clientToken?: string;
   /** Last known seq; > 0 enables the post-route `resume` handshake. */
   lastSeq?: number;
   WebSocket?: WebSocketCtor;
   readyTimeoutMs?: number;
   rpcTimeoutMs?: number;
   maxReconnectDelayMs?: number;
+  /**
+   * `required` (default) seals the bridge per contract §17; `off` is only for
+   * fixtures that speak plaintext. It is never selected automatically.
+   */
+  e2e?: 'required' | 'off';
+  /** Handshake budget; contract says 10s. */
+  e2eTimeoutMs?: number;
+  /** Called with the `client_token` the relay issued on the first route. */
+  onClientToken?: (token: string) => void;
+  /** The token was rejected; the caller must drop it and re-pair (§22). */
+  onInvalidToken?: () => void;
 }
 
 interface PendingRpc {
@@ -131,11 +164,20 @@ export class RelayTransport implements Transport {
   readonly kind = 'relay' as const;
   machine: string | null = null;
 
-  private readonly url: string;
+  private url: string;
+  private readonly relayUrl: string;
   private readonly WebSocketImpl: WebSocketCtor | undefined;
   private readonly readyTimeoutMs: number;
   private readonly rpcTimeoutMs: number;
   private readonly maxReconnectDelayMs: number;
+  private readonly e2eRequired: boolean;
+  private readonly e2eTimeoutMs: number;
+  private readonly onClientToken: ((token: string) => void) | undefined;
+  private readonly onInvalidToken: (() => void) | undefined;
+  /** Needed by the §17 KDF on every (re)connect; only the hash leaves the device. */
+  private readonly code: string | undefined;
+  /** §22: becomes the preferred credential after the first successful route. */
+  private clientToken: string | null;
 
   private socket: WebSocket | null = null;
   private ch: string | null = null;
@@ -161,17 +203,35 @@ export class RelayTransport implements Transport {
     reject(error: Error): void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
+  /** §17 handshake state, one per connection. */
+  private e2e: E2ESession | null = null;
+  private e2eDone = false;
+  private e2eTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Business frames that arrived before `e2e.ok` (plaintext ones are buffered). */
+  private earlyFrames: Record<string, unknown>[] = [];
+  private handshakeWaiters: Array<{
+    resolve(): void;
+    reject(error: Error): void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
   private pending = new Map<string, PendingRpc>();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: RelayTransportOptions) {
-    this.url = relayClientUrl(options.relayUrl, options.code);
+    this.relayUrl = options.relayUrl;
+    this.url = relayClientUrl(options.relayUrl, options.code, options.clientToken);
     this.WebSocketImpl = options.WebSocket ?? defaultWebSocket();
     this.readyTimeoutMs = options.readyTimeoutMs ?? READY_TIMEOUT_MS;
     this.rpcTimeoutMs = options.rpcTimeoutMs ?? RPC_TIMEOUT_MS;
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 30_000;
+    this.e2eRequired = (options.e2e ?? 'required') !== 'off';
+    this.e2eTimeoutMs = options.e2eTimeoutMs ?? E2E_TIMEOUT_MS;
+    this.onClientToken = options.onClientToken;
+    this.onInvalidToken = options.onInvalidToken;
+    this.code = options.code;
+    this.clientToken = options.clientToken?.trim() || null;
     this.lastSeq = Math.max(0, Math.trunc(options.lastSeq ?? 0));
     this.connect();
   }
@@ -264,7 +324,7 @@ export class RelayTransport implements Transport {
       return queue;
     }
     if (this.machine) options.onMachine?.(this.machine);
-    if (this.routeActive()) {
+    if (this.bridgeReady()) {
       options.onStatus?.('connected');
       this.flushBuffer();
       this.sendResume(this.lastSeq);
@@ -288,6 +348,7 @@ export class RelayTransport implements Transport {
     this.closed = true;
     this.stopTimers();
     this.clearReconnect();
+    this.resetE2E(new NiniApiError(503, 'rpc_disconnected', '中继连接已关闭'));
     this.rejectPending(new NiniApiError(503, 'rpc_disconnected', '中继连接已关闭'));
     const waiters = this.readyWaiters.splice(0);
     for (const waiter of waiters) {
@@ -354,6 +415,7 @@ export class RelayTransport implements Transport {
     this.socket = null;
     this.ch = null;
     this.stopTimers();
+    this.resetE2E(new NiniApiError(503, 'rpc_disconnected', '中继连接已断开'));
     this.rejectPending(new NiniApiError(503, 'rpc_disconnected', '中继连接已断开'));
     if (this.closed) return;
     const mapped = CLOSE_MESSAGES[event.code];
@@ -373,6 +435,7 @@ export class RelayTransport implements Transport {
     this.closed = true;
     this.stopTimers();
     this.clearReconnect();
+    this.resetE2E(new NiniApiError(503, 'e2e_failed', message));
     this.rejectPending(new NiniApiError(503, 'relay_fatal', message));
     const waiters = this.readyWaiters.splice(0);
     for (const waiter of waiters) {
@@ -433,33 +496,204 @@ export class RelayTransport implements Transport {
     }
     this.attempt = 0;
     this.lastInboundAt = Date.now();
+    // §22: remember the reconnect credential and stop using the code next time.
+    const token = typeof frame.client_token === 'string' ? frame.client_token : '';
+    if (token && token !== this.clientToken) {
+      // §22: every later reconnect uses `?ct=`, which does not consume the code.
+      this.clientToken = token;
+      this.url = relayClientUrl(this.relayUrl, this.code, token);
+      this.onClientToken?.(token);
+    }
     const waiters = this.readyWaiters.splice(0);
     for (const waiter of waiters) {
       clearTimeout(waiter.timer);
       waiter.resolve();
     }
-    this.options.onStatus?.('connected');
     this.startTimers();
-    // Prove the write path immediately and give the watchdog a baseline.
-    this.sendBusiness({ type: 'ping' });
-    // Requirement: resume within 100ms of `open`, never on a fresh connect
-    // (lastSeq === 0 means there is no local history to skip).
-    this.sendResume(this.lastSeq);
-    this.flushBuffer();
+    if (!this.e2eRequired) {
+      this.options.onStatus?.('connected');
+      // Prove the write path immediately and give the watchdog a baseline.
+      this.sendBusiness({ type: 'ping' });
+      this.sendResume(this.lastSeq);
+      this.flushBuffer();
+      return;
+    }
+    // §17: nothing goes out (not even `resume`/`ping`) until `e2e.ok`. The service
+    // sends `e2e.hello` right after `open`; if that never arrives we fail loudly.
+    this.options.onStatus?.(this.attempt === 0 ? 'connecting' : 'reconnecting', 'E2E 握手中…');
+    this.armHandshakeTimeout();
+  }
+
+  private armHandshakeTimeout(): void {
+    this.clearHandshakeTimeout();
+    this.e2eTimer = setTimeout(() => {
+      this.e2eTimer = null;
+      this.fail(
+        'E2E 握手超时：service 没有完成端到端加密握手（配对码不匹配或 service 过旧），请重新配对',
+      );
+    }, this.e2eTimeoutMs);
+  }
+
+  private clearHandshakeTimeout(): void {
+    if (this.e2eTimer) clearTimeout(this.e2eTimer);
+    this.e2eTimer = null;
   }
 
   private onFrame(frame: Record<string, unknown>): void {
     if (typeof frame.ch === 'string' && this.ch !== null && frame.ch !== this.ch) return;
     const payload = typeof frame.payload === 'string' ? frame.payload : '';
     if (!payload) return;
+    let blob: Uint8Array;
+    try {
+      blob = base64ToBytes(payload);
+    } catch {
+      return; // not base64 => not something this protocol produced
+    }
+    if (this.e2eRequired) {
+      this.onSealedFrame(blob);
+      return;
+    }
+    this.onPlainFrame(blob);
+  }
+
+  private onPlainFrame(blob: Uint8Array): void {
     let parsed: unknown;
     try {
-      parsed = JSON.parse(base64ToUtf8(payload)) as unknown;
+      parsed = JSON.parse(bytesToUtf8(blob));
     } catch {
       return; // a frame we cannot decode is dropped, never fatal
     }
     if (!parsed || typeof parsed !== 'object') return;
     this.onBusiness(parsed as Record<string, unknown>);
+  }
+
+  private onSealedFrame(blob: Uint8Array): void {
+    const session = this.e2e;
+    if (!this.e2eDone || session === null || !this.ch) {
+      // Until `e2e.ok` the only legal frames are plaintext `e2e.*` control frames
+      // (plus, defensively, business frames we hold until the key is live).
+      this.onPreHandshakeFrame(blob);
+      return;
+    }
+    let message: Record<string, unknown>;
+    try {
+      const text = session.openText(blob, this.ch);
+      const parsed = JSON.parse(text) as unknown;
+      if (!parsed || typeof parsed !== 'object') return;
+      message = parsed as Record<string, unknown>;
+    } catch (error) {
+      // A service that gave up on this channel says so in plaintext (`t:error`);
+      // surface that instead of a generic decrypt error, still fatally.
+      if (blob[0] === 0x7b) {
+        try {
+          const frame = JSON.parse(bytesToUtf8(blob)) as Record<string, unknown>;
+          if (frame?.t === 'error') {
+            this.fail(`E2E 通道被服务端拒绝（${String(frame.code ?? 'e2e_failed')}）：请重新配对`);
+            return;
+          }
+        } catch {
+          /* not JSON — fall through to the decrypt error below */
+        }
+      }
+      this.fail(
+        error instanceof NiniApiError ? error.message : `E2E 解密失败：${(error as Error).message}`,
+      );
+      return;
+    }
+    this.onBusiness(message);
+  }
+
+  private onPreHandshakeFrame(blob: Uint8Array): void {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(bytesToUtf8(blob));
+    } catch {
+      parsed = null;
+    }
+    const frame = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    const kind = typeof frame?.t === 'string' ? frame.t : '';
+    if (kind === 'e2e.hello') {
+      this.onHello(frame as Record<string, unknown>);
+      return;
+    }
+    if (kind === 'e2e.ok') {
+      this.onE2EOk(frame as Record<string, unknown>);
+      return;
+    }
+    if (kind === 'error') {
+      this.fail(
+        `E2E 握手失败：${String(frame?.message ?? frame?.code ?? 'e2e_failed')}，请重新配对`,
+      );
+      return;
+    }
+    if (frame) {
+      // A business frame before the handshake: hold it instead of dropping it
+      // (the service never sends these, but ordering bugs must not lose data).
+      if (this.earlyFrames.length >= 4000) this.earlyFrames.splice(0, 2000);
+      this.earlyFrames.push(frame);
+      return;
+    }
+    // Sealed bytes with no session: the relay is speaking a protocol we do not know.
+    if (this.e2e === null) {
+      this.fail('收到无法解密的帧：service 未开启 E2E 或握手顺序异常，请重新配对');
+    }
+  }
+
+  private onHello(frame: Record<string, unknown>): void {
+    if (this.e2e !== null) return; // duplicate hello — ignore
+    if (!this.code) {
+      this.fail('E2E 需要配对码才能解密：重连令牌无法替代配对码，请重新配对');
+      return;
+    }
+    try {
+      const session = new E2ESession(this.code);
+      this.e2e = session;
+      this.sendPlainFrame(session.init(frame));
+      this.sendPlainFrame(session.ready());
+    } catch (error) {
+      this.fail(`E2E 握手失败：${(error as Error).message}`);
+    }
+  }
+
+  private onE2EOk(frame: Record<string, unknown>): void {
+    const session = this.e2e;
+    if (session === null) return;
+    try {
+      session.verifyOk(frame);
+    } catch (error) {
+      this.fail((error as Error).message);
+      return;
+    }
+    this.completeHandshake();
+  }
+
+  private completeHandshake(): void {
+    this.e2eDone = true;
+    this.clearHandshakeTimeout();
+    const waiters = this.handshakeWaiters.splice(0);
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
+      waiter.resolve();
+    }
+    this.options.onStatus?.('connected');
+    const early = this.earlyFrames.splice(0);
+    for (const frame of early) this.onBusiness(frame);
+    // Prove the write path and give the watchdog a baseline, now sealed.
+    this.sendBusiness({ type: 'ping' });
+    this.sendResume(this.lastSeq);
+    this.flushBuffer();
+  }
+
+  private resetE2E(reason: Error): void {
+    this.clearHandshakeTimeout();
+    this.e2e = null;
+    this.e2eDone = false;
+    this.earlyFrames = [];
+    const waiters = this.handshakeWaiters.splice(0);
+    for (const waiter of waiters) {
+      clearTimeout(waiter.timer);
+      waiter.reject(reason);
+    }
   }
 
   private onBusiness(message: Record<string, unknown>): void {
@@ -537,6 +771,7 @@ export class RelayTransport implements Transport {
   private onErrorFrame(frame: Record<string, unknown>): void {
     const code = typeof frame.code === 'string' ? frame.code : '';
     const detail = typeof frame.message === 'string' ? frame.message : '';
+    if (code === 'invalid_token') this.onInvalidToken?.();
     if (FATAL_CODES.has(code)) {
       this.fail(RELAY_ERROR_MESSAGES[code] ?? `中继错误 ${code}${detail ? `：${detail}` : ''}`);
       return;
@@ -560,10 +795,19 @@ export class RelayTransport implements Transport {
   private async ready(): Promise<void> {
     if (this.fatal) throw new NiniApiError(503, 'relay_fatal', this.fatal);
     if (this.closed) throw new NiniApiError(503, 'relay_closed', '中继连接已关闭');
-    if (this.routeActive()) return;
+    if (this.bridgeReady()) return;
+    if (this.routeActive()) {
+      // Route is in, only the handshake is missing — waiting for another `route`
+      // would stall until the timeout.
+      await new Promise<void>((resolve, reject) => this.waitHandshake(resolve, reject));
+      return;
+    }
     await new Promise<void>((resolve, reject) => {
       const waiter = {
-        resolve,
+        resolve: () => {
+          if (this.e2eDone || !this.e2eRequired) resolve();
+          else this.waitHandshake(resolve, reject);
+        },
         reject,
         timer: setTimeout(() => {
           const index = this.readyWaiters.indexOf(waiter);
@@ -581,8 +825,41 @@ export class RelayTransport implements Transport {
     });
   }
 
+  private waitHandshake(resolve: () => void, reject: (error: Error) => void): void {
+    if (this.e2eDone || !this.e2eRequired) {
+      resolve();
+      return;
+    }
+    if (this.fatal) {
+      reject(new NiniApiError(503, 'relay_fatal', this.fatal));
+      return;
+    }
+    const waiter = {
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        const index = this.handshakeWaiters.indexOf(waiter);
+        if (index >= 0) this.handshakeWaiters.splice(index, 1);
+        reject(
+          new NiniApiError(
+            504,
+            'e2e_timeout',
+            '中继已路由，但 E2E 握手未在 20s 内完成，请重新配对',
+          ),
+        );
+      }, this.readyTimeoutMs),
+    };
+    this.handshakeWaiters.push(waiter);
+  }
+
   private routeActive(): boolean {
     return this.ch !== null && this.socket !== null && this.socket.readyState === 1;
+  }
+
+  /** Routed *and* (when required) sealed — the only state that may carry traffic. */
+  private bridgeReady(): boolean {
+    if (!this.routeActive()) return false;
+    return !this.e2eRequired || this.e2eDone;
   }
 
   private sendRaw(frame: Record<string, unknown>): void {
@@ -595,13 +872,43 @@ export class RelayTransport implements Transport {
     }
   }
 
+  /** Handshake control frames only (`e2e.init` / `e2e.ready`), never encrypted. */
+  private sendPlainFrame(payload: Record<string, unknown>): boolean {
+    const socket = this.socket;
+    if (!socket || socket.readyState !== 1 || !this.ch) return false;
+    try {
+      socket.send(
+        JSON.stringify({
+          t: 'frame',
+          ch: this.ch,
+          payload: bytesToBase64(utf8ToBytes(JSON.stringify(payload))),
+        }),
+      );
+    } catch {
+      return false;
+    }
+    return true;
+  }
+
   private sendBusiness(payload: Record<string, unknown>): boolean {
     const socket = this.socket;
     if (!socket || socket.readyState !== 1 || !this.ch) return false;
     const text = JSON.stringify(payload);
     if (utf8ByteLength(text) > RPC_MAX_BODY_BYTES) return false;
+    let encoded: string;
+    if (this.e2eRequired) {
+      const session = this.e2e;
+      if (!session || !session.established) return false; // never plaintext (§17)
+      try {
+        encoded = bytesToBase64(session.seal(utf8ToBytes(text), this.ch));
+      } catch {
+        return false;
+      }
+    } else {
+      encoded = utf8ToBase64(text);
+    }
     try {
-      socket.send(JSON.stringify({ t: 'frame', ch: this.ch, payload: utf8ToBase64(text) }));
+      socket.send(JSON.stringify({ t: 'frame', ch: this.ch, payload: encoded }));
     } catch {
       return false;
     }

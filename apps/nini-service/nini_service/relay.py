@@ -31,6 +31,7 @@ import os
 import secrets
 import socket
 import string
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,6 +42,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
+from nini_service.e2e import E2EFailed, code_digest, server_handshake
 from nini_service.pairing import display_pairing_code, generate_pairing_code, pairing_code_hash
 
 log = logging.getLogger("nini_service.relay")
@@ -62,6 +64,10 @@ RELAY_MAX_MESSAGE = 2 * 1024 * 1024
 # A client may open with {"type":"resume","since":n}; give it a moment to arrive
 # before replaying from 0, and never longer than this.
 DEFAULT_RESUME_GRACE = 0.1
+# §17 key material survives as long as a reconnect token can (relay TTL 7 days),
+# so `?ct=` reconnects still derive the same AES key. Bounded on purpose.
+CODE_RETENTION_S = 7 * 24 * 3600
+MAX_REMEMBERED_CODES = 64
 
 
 # --------------------------------------------------------------------- errors
@@ -276,36 +282,57 @@ def _loads(raw: bytes) -> Any:
 class RelayChannel:
     """One bridged client as a `/ws`-shaped socket.
 
-    Inbound `frame` payloads land in `queue`; `receive_text()` pops them, so the
-    session logic in `nini_service.ws` never learns it is running on a relay.
+    Inbound `frame` payloads land in `queue` **as raw bytes**: after the §17
+    handshake those bytes are ciphertext, so nothing here may assume UTF-8.
+    `receive_text()` decodes them (plaintext mode) while `e2e.SecureChannel`
+    wraps this class and decrypts instead.
     """
 
     def __init__(self, client: RelayClient, ch: str) -> None:
         self.client = client
         self.ch = ch
-        self.queue: asyncio.Queue[str | None] = asyncio.Queue()
+        self.queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+        self._pushed: list[bytes] = []
         self.closed = False
         self.task: asyncio.Task[None] | None = None
 
     async def send_json(self, data: Any) -> None:
-        await self.client.send_payload(self.ch, json.dumps(data).encode())
+        await self.send_payload(json.dumps(data).encode())
 
     async def send_text(self, data: str) -> None:
-        await self.client.send_payload(self.ch, str(data).encode())
+        await self.send_payload(str(data).encode())
 
-    async def receive_text(self) -> str:
+    async def send_payload(self, payload: bytes) -> None:
+        """Raw payload bytes (the client base64-encodes them inside `frame`)."""
+        await self.client.send_payload(self.ch, payload)
+
+    async def next_payload(self) -> bytes:
+        if self._pushed:
+            return self._pushed.pop(0)
         item = await self.queue.get()
         if item is None:
             raise RuntimeError(f"relay channel {self.ch} closed")
         return item
 
+    async def receive_text(self) -> str:
+        return (await self.next_payload()).decode("utf-8")
+
     async def close(self, code: int = 1000, reason: str = "") -> None:
         await self.client.close_channel(self.ch, reason=reason)
 
+    async def hangup(self, reason: str = "") -> None:
+        """Ask the relay to drop the bridge **without** cancelling our own task.
+
+        Called from inside the channel's session task (handshake refusal, failed
+        decryption), where `close()` would mean `await`ing itself.
+        """
+        await self.client.close_remote(self.ch)
+        self.shutdown(reason or "closed")
+
     # -- relay side ----------------------------------------------------
-    def feed(self, text: str) -> None:
+    def feed(self, payload: bytes) -> None:
         if not self.closed:
-            self.queue.put_nowait(text)
+            self.queue.put_nowait(payload)
 
     def shutdown(self, reason: str = "") -> None:
         if reason:
@@ -316,15 +343,13 @@ class RelayChannel:
     async def first_text(self, timeout: float) -> str | None:
         """The client's opening frame, if it arrives inside `timeout`."""
         try:
-            item = await asyncio.wait_for(self.queue.get(), timeout)
+            blob = await asyncio.wait_for(self.next_payload(), timeout)
         except TimeoutError:
             return None
-        if item is None:
-            raise RuntimeError(f"relay channel {self.ch} closed")
-        return item
+        return blob.decode("utf-8")
 
     def push_back(self, text: str) -> None:
-        self.queue.put_nowait(text)
+        self._pushed.insert(0, str(text).encode())
 
 
 # --------------------------------------------------------------------- client
@@ -362,6 +387,11 @@ class RelayClient:
         self._ws: Any | None = None
         self._send_lock: asyncio.Lock | None = None
         self._attempt = 0
+        # §17: the KDF needs `sha256(code)`, never the code itself. Digests are
+        # kept so a `?ct=` reconnect (up to the 7-day token TTL) can still derive
+        # the key. Bounded, in memory only: after a restart a token reconnect
+        # fails the handshake loudly and the client re-pairs (§17: no downgrade).
+        self._codes: dict[bytes, float] = {}
 
     # -- introspection ------------------------------------------------
     @property
@@ -394,6 +424,25 @@ class RelayClient:
     def bind(self, app: Any) -> RelayClient:
         self.app = app
         return self
+
+    # -- §17 key material ---------------------------------------------
+    def remember_code(self, code: str) -> None:
+        """Keep `sha256(canonical code)` so later channels can derive the key."""
+        now = time.monotonic()
+        self._forget_codes(now)
+        self._codes[code_digest(code)] = now + CODE_RETENTION_S
+        if len(self._codes) > MAX_REMEMBERED_CODES:
+            oldest = min(self._codes, key=lambda item: self._codes[item])
+            self._codes.pop(oldest, None)
+
+    def code_digests(self) -> list[bytes]:
+        self._forget_codes(time.monotonic())
+        return list(self._codes)
+
+    def _forget_codes(self, now: float) -> None:
+        for digest, expires in list(self._codes.items()):
+            if expires <= now:
+                self._codes.pop(digest, None)
 
     # -- lifecycle ----------------------------------------------------
     async def start(self) -> None:
@@ -490,10 +539,7 @@ class RelayClient:
             except (ValueError, TypeError):
                 log.warning("relay frame payload is not base64; dropping")
                 return
-            try:
-                channel.feed(payload.decode())
-            except UnicodeDecodeError:
-                log.warning("relay frame payload is not UTF-8; dropping")
+            channel.feed(payload)
         elif kind == "ping":
             await self._send({"t": "pong"})
         elif kind == "error":
@@ -513,9 +559,17 @@ class RelayClient:
     async def _serve(self, channel: RelayChannel) -> None:
         from nini_service.ws import serve_stream
 
+        socket: Any = channel
         try:
-            since = await self._resume_since(channel)
-            await serve_stream(channel, self.app, since)
+            if self.settings.e2e_required:
+                # Contract §17: nothing is served, not even `server.hello`, before
+                # the handshake. A failure already told the client `e2e_failed`.
+                try:
+                    socket = await server_handshake(channel, self.code_digests())
+                except E2EFailed:
+                    return
+            since = await self._resume_since(socket)
+            await serve_stream(socket, self.app, since)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - one bad client never kills the relay link
@@ -524,13 +578,15 @@ class RelayClient:
             self.channels.pop(channel.ch, None)
             channel.shutdown()
 
-    async def _resume_since(self, channel: RelayChannel) -> int:
+    async def _resume_since(self, socket: Any) -> int:
         """Clients may open with `{"type":"resume","since":n}` to skip history."""
         if self.resume_grace <= 0:
             return 0
         try:
-            first = await channel.first_text(self.resume_grace)
+            first = await socket.first_text(self.resume_grace)
         except RuntimeError:
+            return 0
+        except E2EFailed:
             return 0
         if first is None:
             return 0
@@ -542,7 +598,7 @@ class RelayClient:
             since = frame.get("since")
             if isinstance(since, int) and since >= 0:
                 return since
-        channel.push_back(first)
+        socket.push_back(first)
         return 0
 
     async def _teardown(self) -> None:
@@ -596,6 +652,11 @@ class RelayClient:
                 await self._send({"t": "close", "ch": ch})
         await self._close_channel_local(ch, reason or "closed")
 
+    async def close_remote(self, ch: str, reason: str = "") -> None:
+        """Only tell the relay to drop the bridge; keep the local session task."""
+        with contextlib.suppress(RelayOffline, OSError, RuntimeError):
+            await self._send({"t": "close", "ch": ch})
+
     # -- pairing ------------------------------------------------------
     async def request_pair(
         self, ttl: float | None = None, *, single_use: bool = False
@@ -629,6 +690,7 @@ class RelayClient:
         if status != 200:
             message = body.get("message") if isinstance(body, dict) else None
             raise RelayError(message or f"relay refused pairing (status {status})", status=status)
+        self.remember_code(code)
         return {
             "code": display_pairing_code(code),
             "expires_at": body.get("expires_at") if isinstance(body, dict) else None,
@@ -651,6 +713,7 @@ class RelayClient:
         if status != 200 or not isinstance(body, dict) or not body.get("code"):
             message = body.get("message") if isinstance(body, dict) else None
             raise RelayError(message or f"relay refused pairing (status {status})", status=status)
+        self.remember_code(str(body["code"]))
         return {
             "code": str(body["code"]),
             "expires_at": body.get("expires_at"),

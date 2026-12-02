@@ -16,6 +16,7 @@ export {
 } from './client.js';
 
 export { HttpTransport, type HttpTransportOptions } from './http-transport.js';
+export { E2EError, E2ESession, normalizePairingCode } from './e2e.js';
 export {
   RelayTransport,
   relayClientUrl,

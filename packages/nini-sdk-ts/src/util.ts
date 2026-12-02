@@ -54,7 +54,7 @@ function utf8Bytes(text: string): number[] {
   return bytes;
 }
 
-function bytesToUtf8(bytes: number[]): string {
+function bytesToUtf8String(bytes: number[]): string {
   let out = '';
   for (let index = 0; index < bytes.length; index += 1) {
     const byte = bytes[index] ?? 0;
@@ -92,7 +92,7 @@ function bytesToUtf8(bytes: number[]): string {
   return out;
 }
 
-function bytesToBase64(bytes: number[], urlSafe = false): string {
+function bytesToBase64String(bytes: number[], urlSafe = false): string {
   const alphabet = urlSafe
     ? 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
     : BASE64_ALPHABET;
@@ -212,12 +212,62 @@ export function sha256Base64Url(text: string): string {
   for (const word of hash) {
     out.push((word >>> 24) & 0xff, (word >>> 16) & 0xff, (word >>> 8) & 0xff, word & 0xff);
   }
-  return bytesToBase64(out, true);
+  return bytesToBase64String(out, true);
 }
 
 /** UTF-8 text -> base64 (relay `frame.payload`). */
 export function utf8ToBase64(text: string): string {
-  return bytesToBase64(utf8Bytes(text));
+  return bytesToBase64String(utf8Bytes(text));
+}
+
+/** UTF-8 text -> bytes (crypto inputs). */
+export function utf8ToBytes(text: string): Uint8Array {
+  return Uint8Array.from(utf8Bytes(text));
+}
+
+/** bytes -> UTF-8 text (decrypted payloads). */
+export function bytesToUtf8(input: Uint8Array): string {
+  return bytesToUtf8String(Array.from(input));
+}
+
+/** bytes -> base64 (sealed payloads, raw public keys). */
+export function bytesToBase64(input: Uint8Array): string {
+  return bytesToBase64String(Array.from(input));
+}
+
+/** base64/base64url -> bytes; malformed input throws. */
+export function base64ToBytes(input: string): Uint8Array {
+  const clean = input.trim().replace(/-/g, '+').replace(/_/g, '/').replace(/\s/g, '');
+  const padded = clean + '='.repeat((4 - (clean.length % 4)) % 4);
+  const bytes: number[] = [];
+  for (let index = 0; index < padded.length; index += 4) {
+    const a = BASE64_ALPHABET.indexOf(padded[index] ?? '');
+    const b = BASE64_ALPHABET.indexOf(padded[index + 1] ?? '');
+    if (a < 0 || b < 0) throw new Error('invalid base64 payload');
+    const cChar = padded[index + 2] ?? '=';
+    const dChar = padded[index + 3] ?? '=';
+    const c = cChar === '=' ? -1 : BASE64_ALPHABET.indexOf(cChar);
+    const d = dChar === '=' ? -1 : BASE64_ALPHABET.indexOf(dChar);
+    if (cChar !== '=' && c < 0) throw new Error('invalid base64 payload');
+    if (dChar !== '=' && d < 0) throw new Error('invalid base64 payload');
+    bytes.push((a << 2) | (b >> 4));
+    if (c >= 0) bytes.push(((b & 0x0f) << 4) | (c >> 2));
+    if (c >= 0 && d >= 0) bytes.push(((c & 0x03) << 6) | d);
+  }
+  return Uint8Array.from(bytes);
+}
+
+/** Concatenate byte arrays (X25519 shared secret || sha256(code)). */
+export function concatBytes(...parts: Uint8Array[]): Uint8Array {
+  let length = 0;
+  for (const part of parts) length += part.length;
+  const out = new Uint8Array(length);
+  let offset = 0;
+  for (const part of parts) {
+    out.set(part, offset);
+    offset += part.length;
+  }
+  return out;
 }
 
 /** base64 -> UTF-8 text; malformed input falls back to the raw string. */
@@ -236,7 +286,7 @@ export function base64ToUtf8(input: string): string {
     if (c >= 0) bytes.push(((b & 0x0f) << 4) | (c >> 2));
     if (c >= 0 && d >= 0) bytes.push(((c & 0x03) << 6) | d);
   }
-  return bytesToUtf8(bytes);
+  return bytesToUtf8String(bytes);
 }
 
 export function sleep(ms: number, signal?: AbortSignal): Promise<void> {

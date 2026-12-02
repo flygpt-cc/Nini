@@ -183,6 +183,9 @@ async def run(check: list[str]) -> None:
             "NINI_RELAY_URL": relay_url,
             "NINI_MACHINE_ID": machine_id,
             "NINI_RUNTIME": "stub",
+            # This client speaks plain frames on purpose; §17 is covered by
+            # scripts/e2e_e2e_crypto.py (real relay + real service + handshake).
+            "NINI_E2E": "off",
         },
     )
     try:

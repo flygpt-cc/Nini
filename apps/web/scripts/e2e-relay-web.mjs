@@ -30,6 +30,7 @@ import { fileURLToPath } from 'node:url';
 
 import WS from 'ws';
 
+import { FakeE2EServer } from '../../../packages/nini-sdk-ts/scripts/fake-e2e.mjs';
 import {
   buildWeb,
   captureFailure,
@@ -54,7 +55,8 @@ const DIST = path.join(WEB_DIR, 'dist');
 
 const MACHINE = 'mac-e2e';
 const MACHINE_KEY = 'e2e-machine-key';
-const PAIRING_CODE = '246810';
+// Contract v1.3 §16: 10 Crockford chars, shown as XXXXX-XXXXX.
+const PAIRING_CODE = 'ABCDE-FGHJK';
 const SESSION_ID = 'ses_relay_e2e';
 
 // ---------------------------------------------------------------------------
@@ -114,7 +116,8 @@ class FakeService {
     // Contract v1.3 §16: the service owns the code and only the relay sees its
     // hash. `single_use:false` keeps the code valid for the whole TTL, which is
     // what the console's automatic reconnect (and multi-client pairing) needs.
-    const codeHash = createHash('sha256').update(this.code, 'utf8').digest('base64url');
+    const canonical = this.code.replace(/[\s-]/g, '').toUpperCase();
+    const codeHash = createHash('sha256').update(canonical, 'utf8').digest('base64url');
     const pairing = await httpJson(`${this.relayHttp}/v1/pairing/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -160,8 +163,11 @@ class FakeService {
     if (msg.t === 'open') {
       this.openCount += 1;
       this.openedAt.set(msg.ch, Date.now());
-      this.channels.set(msg.ch, { since: 0 });
-      this.sendHello(msg.ch);
+      // Contract v1.3 §17: the service speaks first with `e2e.hello`; nothing
+      // else is served (not even server.hello) until the client proves the key.
+      const e2e = new FakeE2EServer(this.code);
+      this.channels.set(msg.ch, { since: 0, e2e, sealed: false });
+      this.sendPlain(msg.ch, e2e.hello());
       return;
     }
     if (msg.t === 'close') {
@@ -181,10 +187,26 @@ class FakeService {
 
   onFrame(ch, payloadBase64) {
     if (typeof payloadBase64 !== 'string') return;
-    let message;
-    try {
-      message = JSON.parse(Buffer.from(payloadBase64, 'base64').toString('utf8'));
-    } catch {
+    const channel = this.channels.get(ch);
+    if (!channel) return;
+    const buffer = Buffer.from(payloadBase64, 'base64');
+    if (!channel.sealed) {
+      let control;
+      try {
+        control = JSON.parse(buffer.toString('utf8'));
+      } catch {
+        return;
+      }
+      const reply = channel.e2e.control(JSON.stringify(control));
+      if (!reply) return;
+      channel.sealed = true;
+      this.sendPlain(ch, reply);
+      this.sendHello(ch);
+      return;
+    }
+    const message = channel.e2e.openJson(buffer, ch);
+    if (message === null) {
+      this.frameTypes.push('<undecryptable>');
       return;
     }
     this.frameTypes.push(message.type);
@@ -373,9 +395,17 @@ class FakeService {
     });
   }
 
-  sendBusiness(ch, message) {
-    const payload = Buffer.from(JSON.stringify(message), 'utf8').toString('base64');
+  sendPlain(ch, text) {
+    const payload = Buffer.from(text, 'utf8').toString('base64');
     this.sendControl({ t: 'frame', ch, payload });
+  }
+
+  sendBusiness(ch, message) {
+    const channel = this.channels.get(ch);
+    if (!channel || !channel.sealed) return;
+    // Everything after `e2e.ok` is `nonce || AES-256-GCM(key, json, aad=ch)`.
+    const sealed = channel.e2e.sealJson(message, ch);
+    this.sendControl({ t: 'frame', ch, payload: Buffer.from(sealed).toString('base64') });
   }
 
   sendControl(frame) {
@@ -417,7 +447,7 @@ async function runScenario({ runner, page, service }) {
   await evaluate(setterExpression('input[name="relayUrl"]', service.relayWsUrl));
   await evaluate(setterExpression('input[name="code"]', PAIRING_CODE));
   runner.check(
-    '表单已填入 relay 地址与 6 位配对码',
+    '表单已填入 relay 地址与 10 位配对码',
     (await evaluate(`document.querySelector('input[name="code"]').value`)) === PAIRING_CODE,
   );
 
@@ -503,9 +533,7 @@ async function runScenario({ runner, page, service }) {
   );
   runner.check(
     'toast 标注审批人 web',
-    await evaluate(
-      `document.querySelector('.toasts')?.textContent.includes('web 允许') === true`,
-    ),
+    await evaluate(`document.querySelector('.toasts')?.textContent.includes('web 允许') === true`),
   );
   const seqBefore = Number(
     (await evaluate(`document.querySelector('.pill-seq')?.textContent || '0'`)).replace(/\D+/g, ''),

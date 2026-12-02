@@ -17,6 +17,10 @@ from nini_service.runtime_stub import MemoryRuntime
 
 
 def make_app(workspace: Path, home: Path, **overrides: Any) -> Any:
+    # Contract §17: relay channels are sealed by default in production. The shared
+    # fixture opts out so the (many) plaintext relay tests stay readable; tests
+    # that exercise the handshake pass `e2e="required"`.
+    overrides.setdefault("e2e", "off")
     settings = Settings(home=home, workspace=workspace, **overrides)
     runtime = MemoryRuntime(workspace=workspace)
     return create_app(settings=settings, runtime=runtime)

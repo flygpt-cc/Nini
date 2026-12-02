@@ -658,6 +658,10 @@ async def run(harness: Harness, steps_total: int) -> None:
                 "NINI_MACHINE_ID": machine_id,
                 "NINI_MACHINE_KEY": "e2e-three-machine-key",
                 "NINI_RUNTIME": "core",
+                # These three clients speak the protocol frames directly (no E2E),
+                # which is exactly the "no client crypto" fixture switch (§17).
+                # The sealed path is proven separately by scripts/e2e_e2e_crypto.py.
+                "NINI_E2E": "off",
                 "NINI_BASE_URL": model.base_url,
                 "NINI_MODEL": "nini-e2e",
                 "NINI_API_KEY": "e2e",

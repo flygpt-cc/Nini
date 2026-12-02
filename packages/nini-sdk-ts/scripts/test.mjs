@@ -15,9 +15,10 @@
  */
 
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, symlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -26,12 +27,17 @@ import test from 'node:test';
 
 import WS from 'ws';
 
+import { FakeE2EServer } from './fake-e2e.mjs';
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const sdkRoot = path.resolve(here, '..');
 const repoRoot = path.resolve(sdkRoot, '..', '..');
 const tscBin = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
 
 const outDir = mkdtempSync(path.join(tmpdir(), 'nini-sdk-test-'));
+// The compiled output requires `@noble/*` from node_modules; a temp dir has no
+// ancestor that has it, so link the workspace install in instead of copying.
+symlinkSync(path.join(repoRoot, 'node_modules'), path.join(outDir, 'node_modules'), 'dir');
 process.on('exit', () => {
   try {
     rmSync(outDir, { recursive: true, force: true });
@@ -76,6 +82,8 @@ execFileSync(
 const require = createRequire(import.meta.url);
 const { NiniClient, NiniApiError, RPC_TIMEOUT_MS } = require(path.join(outDir, 'index.js'));
 const { utf8ToBase64, base64ToUtf8 } = require(path.join(outDir, 'util.js'));
+const { relayClientUrl } = require(path.join(outDir, 'relay-transport.js'));
+const { normalizePairingCode } = require(path.join(outDir, 'e2e.js'));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -91,43 +99,62 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  *   { close: true }            -> drop the connection instead of replying
  *   null                       -> never reply (for timeout tests)
  */
-function startFakeRelay(behaviour) {
+function startFakeRelay(behaviour, options = {}) {
+  const code = options.code ?? '123456';
+  const tokenToIssue = options.clientToken ?? null;
+  const earlyBusiness = options.earlyBusiness === true;
   const server = new WS.Server({ port: 0, host: '127.0.0.1' });
   const sockets = new Set();
   const frames = [];
+  const rawPayloads = [];
   const timeline = [];
   const resumes = [];
+  const urls = [];
   let connections = 0;
 
-  server.on('connection', (ws) => {
+  const helloEvent = {
+    v: 1,
+    seq: 1,
+    ts: '2026-12-02T00:00:00.000Z',
+    type: 'server.hello',
+    session: null,
+    data: { server_id: 'fake', name: 'fake', version: '0.0.1', protocol: 1, workspace: '/tmp' },
+  };
+
+  server.on('connection', (ws, req) => {
     connections += 1;
     const opened = Date.now();
+    const url = new URL(String(req?.url ?? '/'), 'http://local');
+    urls.push(url.toString());
     sockets.add(ws);
     timeline.push({ kind: 'open', at: opened });
     ws.on('close', () => sockets.delete(ws));
-    ws.send(JSON.stringify({ t: 'route', machine: 'mac-fake', ch: 'ch_fake' }));
-    ws.send(
-      JSON.stringify({
-        t: 'frame',
-        ch: 'ch_fake',
-        payload: utf8ToBase64(
-          JSON.stringify({
-            v: 1,
-            seq: 1,
-            ts: '2026-12-02T00:00:00.000Z',
-            type: 'server.hello',
-            session: null,
-            data: {
-              server_id: 'fake',
-              name: 'fake',
-              version: '0.0.1',
-              protocol: 1,
-              workspace: '/tmp',
-            },
-          }),
-        ),
-      }),
-    );
+    const ch = 'ch_fake';
+    const e2e = new FakeE2EServer(code);
+    let handshakeDone = false;
+    let helloDelivered = false;
+
+    const sendRawPayload = (buffer, plaintext) => {
+      const payload = Buffer.isBuffer(buffer) ? buffer.toString('base64') : utf8ToBase64(buffer);
+      ws.send(JSON.stringify({ t: 'frame', ch, payload }));
+      rawPayloads.push({ payload, plaintext });
+    };
+    const sendSealed = (message) => sendRawPayload(e2e.sealJson(message, ch), false);
+    const deliverHello = () => {
+      if (helloDelivered) return;
+      helloDelivered = true;
+      sendSealed(helloEvent);
+    };
+
+    const route = { t: 'route', machine: 'mac-fake', ch };
+    if (tokenToIssue && connections === 1) route.client_token = tokenToIssue;
+    ws.send(JSON.stringify(route));
+    if (earlyBusiness) {
+      // A business frame ahead of `e2e.hello` — the client must buffer it, not drop it.
+      sendRawPayload(Buffer.from(JSON.stringify(helloEvent), 'utf8'), true);
+      helloDelivered = true;
+    }
+    sendRawPayload(e2e.hello(), true);
 
     ws.on('message', (raw) => {
       let outer;
@@ -137,11 +164,25 @@ function startFakeRelay(behaviour) {
         return;
       }
       if (outer.t !== 'frame' || typeof outer.payload !== 'string') return;
-      const inner = JSON.parse(base64ToUtf8(outer.payload));
+      const buffer = Buffer.from(outer.payload, 'base64');
+      rawPayloads.push({ payload: outer.payload, plaintext: false, from: 'client' });
+      if (!handshakeDone) {
+        const reply = e2e.control(buffer.toString('utf8'));
+        if (reply) {
+          sendRawPayload(reply, true);
+          handshakeDone = true;
+          deliverHello();
+        }
+        return;
+      }
+      const text = e2e.openText(buffer, ch);
+      if (text === null) return;
+      const inner = JSON.parse(text);
       frames.push(inner);
       timeline.push({ kind: 'frame', at: Date.now(), inner });
       if (inner.type === 'resume') {
         resumes.push({ since: inner.since, latencyMs: Date.now() - opened });
+        return;
       }
       if (inner.type !== 'rpc') return;
       const decision = behaviour(inner, { ws, connections });
@@ -150,23 +191,14 @@ function startFakeRelay(behaviour) {
         ws.close(1000, 'fake relay drop');
         return;
       }
-      const send = () =>
-        ws.send(
-          JSON.stringify({
-            t: 'frame',
-            ch: 'ch_fake',
-            payload: utf8ToBase64(
-              JSON.stringify({
-                type: 'rpc.result',
-                id: inner.id,
-                status: decision.status,
-                body: decision.body,
-              }),
-            ),
-          }),
-        );
-      if (decision.delayMs) setTimeout(send, decision.delayMs);
-      else send();
+      const reply = {
+        type: 'rpc.result',
+        id: inner.id,
+        status: decision.status,
+        body: decision.body,
+      };
+      if (decision.delayMs) setTimeout(() => sendSealed(reply), decision.delayMs);
+      else sendSealed(reply);
     });
   });
 
@@ -178,8 +210,19 @@ function startFakeRelay(behaviour) {
         frames,
         timeline,
         resumes,
+        urls,
+        rawPayloads,
         get connections() {
           return connections;
+        },
+        hangUp() {
+          for (const ws of [...sockets]) {
+            try {
+              ws.close(1000, 'fake bridge drop');
+            } catch {
+              // ignore
+            }
+          }
         },
         close() {
           for (const ws of sockets) {
@@ -606,6 +649,409 @@ test('fatal pairing codes are not retried', async () => {
     );
     await sleep(1500);
     assert.equal(connections, 1, 'fatal errors must not reconnect');
+  } finally {
+    client.close();
+    server.close();
+  }
+});
+
+/* ------------------------------------------------------------- §17 E2E tests */
+
+/**
+ * A minimal relay+service that runs the real handshake and then delegates every
+ * decrypted business frame to `handlers.frame(inner, ctx)`. `handlers.ready` runs
+ * once the client is sealed (so it can push events / corrupt proofs / etc).
+ */
+async function startSealedRelay(handlers = {}, options = {}) {
+  const code = options.code ?? '123456';
+  const server = new WS.Server({ port: 0, host: '127.0.0.1' });
+  const sockets = new Set();
+  const received = [];
+  let connections = 0;
+
+  server.on('connection', (ws, req) => {
+    connections += 1;
+    sockets.add(ws);
+    ws.on('close', () => sockets.delete(ws));
+    const ch = 'ch_fake';
+    const e2e = new FakeE2EServer(code);
+    const url = new URL(String(req?.url ?? '/'), 'http://local');
+    const send = (payload) => {
+      if (ws.readyState !== ws.OPEN) return;
+      ws.send(JSON.stringify({ t: 'frame', ch, payload }));
+    };
+    const sendPlain = (text) => send(Buffer.from(text, 'utf8').toString('base64'));
+    const sendSealed = (value) => send(Buffer.from(e2e.sealJson(value, ch)).toString('base64'));
+
+    ws.send(JSON.stringify({ t: 'route', machine: 'mac-fake', ch }));
+    if (options.hello !== false) sendPlain(e2e.hello());
+    if (options.routeOnly) return;
+
+    let sealed = false;
+    ws.on('message', (raw) => {
+      let outer;
+      try {
+        outer = JSON.parse(String(raw));
+      } catch {
+        return;
+      }
+      if (outer.t !== 'frame' || typeof outer.payload !== 'string') return;
+      const buffer = Buffer.from(outer.payload, 'base64');
+      if (!sealed) {
+        const reply = e2e.control(buffer.toString('utf8'));
+        if (!reply) return;
+        sealed = true;
+        if (options.corruptOk === true) {
+          const tampered = JSON.parse(reply);
+          tampered.proof = Buffer.alloc(32, 7).toString('base64');
+          sendPlain(JSON.stringify(tampered));
+        } else if (options.okDelayMs) {
+          setTimeout(() => sendPlain(reply), options.okDelayMs);
+        } else {
+          sendPlain(reply);
+        }
+        handlers.ready?.({
+          ch,
+          e2e,
+          sendSealed,
+          sendPlain,
+          send,
+          sendRaw: (buffer) => send(Buffer.from(buffer).toString('base64')),
+        });
+        return;
+      }
+      const inner = e2e.openJson(buffer, ch);
+      if (inner === null) {
+        received.push({ undecryptable: buffer.toString('hex') });
+        return;
+      }
+      received.push(inner);
+      handlers.frame?.(inner, { ch, e2e, sendSealed, sendPlain, send, url });
+    });
+  });
+
+  await new Promise((resolve) => server.on('listening', resolve));
+  return {
+    url: `ws://127.0.0.1:${server.address().port}`,
+    received,
+    get connections() {
+      return connections;
+    },
+    close() {
+      for (const ws of sockets) {
+        try {
+          ws.terminate();
+        } catch {
+          // ignore
+        }
+      }
+      server.close();
+    },
+  };
+}
+
+test('§17: the bridge is sealed — no business frame leaves as plaintext', async () => {
+  const relay = await startFakeRelay(() => ({ status: 200, body: { items: [] } }));
+  const client = relayClient(relay);
+  try {
+    await client.listSessions();
+    const mine = relay.rawPayloads.filter((entry) => entry.from === 'client');
+    const texts = mine.map((entry) => Buffer.from(entry.payload, 'base64'));
+    assert.deepEqual(
+      texts.slice(0, 2).map((buffer) => JSON.parse(buffer.toString('utf8')).t),
+      ['e2e.init', 'e2e.ready'],
+      'only the handshake is plaintext',
+    );
+    for (const buffer of texts.slice(2)) {
+      const text = buffer.toString('utf8');
+      assert.equal(text.includes('"type":"rpc"'), false, 'rpc must be sealed');
+      assert.equal(text.includes('/api/sessions'), false, 'path must be sealed');
+      assert.throws(() => JSON.parse(text), 'ciphertext must not parse as JSON');
+    }
+    // …and what comes back is sealed too (the fake relay flags it).
+    assert.ok(
+      relay.rawPayloads.some((entry) => entry.from !== 'client' && entry.plaintext === false),
+      'the service-side payloads on the wire are ciphertext',
+    );
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§17: a tampered service frame is fatal and never downgrades', async () => {
+  const server = new WS.Server({ port: 0, host: '127.0.0.1' });
+  let connections = 0;
+  server.on('connection', (ws) => {
+    connections += 1;
+    const ch = 'ch_fake';
+    const e2e = new FakeE2EServer('123456');
+    const send = (payload) => ws.send(JSON.stringify({ t: 'frame', ch, payload }));
+    ws.send(JSON.stringify({ t: 'route', machine: 'mac-fake', ch }));
+    send(Buffer.from(e2e.hello(), 'utf8').toString('base64'));
+    let sealed = false;
+    ws.on('message', (raw) => {
+      const outer = JSON.parse(String(raw));
+      if (outer.t !== 'frame') return;
+      const buffer = Buffer.from(outer.payload, 'base64');
+      if (sealed) return;
+      const reply = e2e.control(buffer.toString('utf8'));
+      if (!reply) return;
+      sealed = true;
+      send(Buffer.from(reply, 'utf8').toString('base64'));
+      const good = e2e.sealJson(
+        {
+          v: 1,
+          seq: 1,
+          ts: '',
+          type: 'server.hello',
+          session: null,
+          data: { server_id: 'evil', name: 'evil', version: '1', protocol: 1, workspace: '/' },
+        },
+        ch,
+      );
+      good[16] ^= 0x01; // flip one ciphertext byte
+      send(Buffer.from(good).toString('base64'));
+    });
+  });
+  await new Promise((resolve) => server.on('listening', resolve));
+  const fatal = [];
+  const client = NiniClient.relay({
+    relayUrl: `ws://127.0.0.1:${server.address().port}`,
+    code: '123456',
+    clientKind: 'web',
+  });
+  const pump = (async () => {
+    // Drain until the fatal closes the queue.
+    for await (const event of client.events(0, {
+      onFatal: (message) => fatal.push(message),
+    })) {
+      void event;
+    }
+  })();
+  try {
+    await pump;
+    assert.equal(fatal.length, 1, 'one fatal');
+    assert.match(fatal[0], /解密失败|E2E/);
+    await sleep(1200);
+    assert.equal(connections, 1, 'a failed E2E must not reconnect');
+  } finally {
+    client.close();
+    server.close();
+  }
+});
+
+test('§17: a wrong server proof is fatal instead of accepted', async () => {
+  const relay = await startSealedRelay({}, { corruptOk: true });
+  const fatal = [];
+  const client = NiniClient.relay({ relayUrl: relay.url, code: '123456', clientKind: 'web' });
+  try {
+    await client.events(0, { onFatal: (message) => fatal.push(message) }).next?.();
+  } catch {
+    // ignore — the fatal callback is what we assert on
+  }
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && fatal.length === 0) await sleep(50);
+  try {
+    assert.equal(fatal.length, 1);
+    assert.match(fatal[0], /握手证明|E2E/);
+    await sleep(1200);
+    assert.equal(relay.connections, 1);
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§17: a service that never sends e2e.hello times out instead of going plaintext', async () => {
+  const relay = await startSealedRelay({}, { routeOnly: true });
+  const client = NiniClient.relay({
+    relayUrl: relay.url,
+    code: '123456',
+    clientKind: 'web',
+    e2eTimeoutMs: 150,
+    readyTimeoutMs: 5000,
+  });
+  try {
+    await assert.rejects(
+      () => client.listSessions(),
+      (error) => {
+        assert.ok(['relay_fatal', 'e2e_timeout', 'e2e_failed'].includes(error.code), error.code);
+        assert.match(error.message, /握手|E2E/);
+        return true;
+      },
+    );
+    await sleep(400);
+    assert.equal(relay.connections, 1, 'timeouts are fatal, not retried');
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§17: frames that arrive before the handshake are buffered, not dropped', async () => {
+  const relay = await startFakeRelay(() => ({ status: 200, body: { items: [] } }), {
+    earlyBusiness: true,
+  });
+  const client = relayClient(relay);
+  const hellos = [];
+  const fatals = [];
+  try {
+    const iterable = client.events(0, {
+      onHello: (hello) => hellos.push(hello),
+      onFatal: (message) => fatals.push(message),
+    });
+    const pump = (async () => {
+      for await (const event of iterable) {
+        if (event.type === 'server.hello') break;
+      }
+    })();
+    await pump;
+    assert.equal(
+      hellos.length,
+      1,
+      `the early server.hello survived the handshake (fatals: ${JSON.stringify(fatals)})`,
+    );
+    assert.equal(hellos[0].server_id, 'fake');
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§17: a request issued after `route` but before `e2e.ok` waits for the key', async () => {
+  const relay = await startSealedRelay(
+    {
+      frame: (inner, { sendSealed }) => {
+        if (inner.type !== 'rpc') return;
+        sendSealed({ type: 'rpc.result', id: inner.id, status: 200, body: { items: [] } });
+      },
+    },
+    { okDelayMs: 250 },
+  );
+  const client = NiniClient.relay({ relayUrl: relay.url, code: '123456', clientKind: 'web' });
+  try {
+    // Route + hello are already in, the handshake is still 250ms away.
+    await sleep(60);
+    const started = Date.now();
+    const sessions = await client.listSessions();
+    assert.deepEqual(sessions, []);
+    const waited = Date.now() - started;
+    assert.ok(waited < 5000, `waited ${waited}ms — must not stall on a second route`);
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§22: the relay client_token is captured and used for the next reconnect', async () => {
+  const relay = await startFakeRelay(() => ({ status: 200, body: { items: [] } }), {
+    clientToken: 'tok_abc123',
+  });
+  const tokens = [];
+  const client = relayClient(relay, { onClientToken: (token) => tokens.push(token) });
+  try {
+    await client.listSessions();
+    assert.deepEqual(tokens, ['tok_abc123']);
+    const first = new URL(relay.urls[0]);
+    assert.ok(first.searchParams.get('h'), 'the first connect uses the code hash');
+    relay.hangUp();
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline && relay.urls.length < 2) await sleep(50);
+    assert.ok(relay.urls.length >= 2, 'the client reconnected');
+    const second = new URL(relay.urls[relay.urls.length - 1]);
+    assert.equal(second.searchParams.get('ct'), 'tok_abc123');
+    assert.equal(second.searchParams.get('h'), null, 'no pairing code on a token reconnect');
+    await client.listSessions();
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§16/§22: codes are canonicalised before hashing', async () => {
+  const canonical = 'ABCDEFGHJK';
+  const hashed = relayClientUrl('wss://relay.example', 'abcde-fghjk');
+  const expected = createHash('sha256').update(canonical, 'utf8').digest('base64url');
+  assert.equal(new URL(hashed).searchParams.get('h'), expected);
+  assert.equal(relayClientUrl('wss://relay.example', 'ABCDE FGHJK'), hashed);
+  assert.equal(relayClientUrl('wss://relay.example', 'ABCDEFGHJK'), hashed);
+  // Crockford confusions fold: I/L -> 1, O -> 0.
+  assert.equal(normalizePairingCode('il0o-abcde'), '1100ABCDE');
+  assert.equal(
+    relayClientUrl('wss://relay.example', 'IL0O-ABCDE'),
+    relayClientUrl('wss://relay.example', '1100ABCDE'),
+  );
+  // v1.2 six-digit codes stay valid.
+  const legacy = relayClientUrl('wss://relay.example', '123456');
+  assert.equal(
+    new URL(legacy).searchParams.get('h'),
+    createHash('sha256').update('123456', 'utf8').digest('base64url'),
+  );
+  // A token always wins over a code.
+  const tokenised = relayClientUrl('wss://relay.example', 'ABCDEFGHJK', 'tok_x');
+  assert.equal(new URL(tokenised).searchParams.get('ct'), 'tok_x');
+  assert.equal(new URL(tokenised).searchParams.get('h'), null);
+});
+
+test('§17: a runtime without crypto.getRandomValues fails loudly (RN polyfill needed)', () => {
+  const { E2ESession } = require(path.join(outDir, 'e2e.js'));
+  const real = globalThis.crypto;
+  try {
+    Object.defineProperty(globalThis, 'crypto', { value: undefined, configurable: true });
+    assert.throws(
+      () => new E2ESession('ABCDE-FGHJK'),
+      (error) => {
+        assert.equal(error.code, 'e2e_failed');
+        assert.match(error.message, /getRandomValues/);
+        return true;
+      },
+    );
+  } finally {
+    Object.defineProperty(globalThis, 'crypto', { value: real, configurable: true });
+  }
+});
+
+test("§17: `e2e: 'off'` is an explicit fixture escape hatch, never a fallback", async () => {
+  const server = new WS.Server({ port: 0, host: '127.0.0.1' });
+  server.on('connection', (ws) => {
+    const ch = 'ch_plain';
+    const reply = (value) =>
+      ws.send(
+        JSON.stringify({
+          t: 'frame',
+          ch,
+          payload: utf8ToBase64(JSON.stringify(value)),
+        }),
+      );
+    ws.send(JSON.stringify({ t: 'route', machine: 'mac-plain', ch }));
+    reply({
+      v: 1,
+      seq: 1,
+      ts: '',
+      type: 'server.hello',
+      session: null,
+      data: { server_id: 'plain', name: 'plain', version: '1', protocol: 1, workspace: '/' },
+    });
+    ws.on('message', (raw) => {
+      const outer = JSON.parse(String(raw));
+      if (outer.t !== 'frame') return;
+      const inner = JSON.parse(base64ToUtf8(outer.payload));
+      if (inner.type === 'rpc') {
+        reply({ type: 'rpc.result', id: inner.id, status: 200, body: { items: [] } });
+      }
+    });
+  });
+  await new Promise((resolve) => server.on('listening', resolve));
+  const client = NiniClient.relay({
+    relayUrl: `ws://127.0.0.1:${server.address().port}`,
+    code: '123456',
+    clientKind: 'web',
+    e2e: 'off',
+  });
+  try {
+    const sessions = await client.listSessions();
+    assert.deepEqual(sessions, []);
   } finally {
     client.close();
     server.close();

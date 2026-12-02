@@ -10,6 +10,9 @@ from pathlib import Path
 
 TOKEN_BYTES = 32
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+# Contract v1.3 §17: relay channels are encrypted unless an operator *explicitly*
+# turns it off (`NINI_E2E=off`) for a fixture or a trusted local hop.
+E2E_MODES = {"required", "off"}
 
 
 def default_home() -> Path:
@@ -27,10 +30,19 @@ class Settings:
     heartbeat_s: float = 30.0
     watch_files: bool = True
     name: str = "nini-service"
+    # §17: `required` (default) seals every relay channel; `off` is test-only.
+    e2e: str = "required"
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser()
         self.workspace = Path(self.workspace).expanduser().resolve()
+        self.e2e = (self.e2e or "required").strip().lower()
+        if self.e2e not in E2E_MODES:
+            raise ValueError(f"NINI_E2E must be one of {sorted(E2E_MODES)}, got {self.e2e!r}")
+
+    @property
+    def e2e_required(self) -> bool:
+        return self.e2e != "off"
 
     @property
     def db_path(self) -> Path:
@@ -86,6 +98,7 @@ class Settings:
         port: int = 4096,
         watch: bool | None = None,
         heartbeat_s: float = 30.0,
+        e2e: str | None = None,
     ) -> Settings:
         home_value = home or os.environ.get("NINI_HOME") or (Path.home() / ".nini")
         workspace_value = workspace or os.environ.get("NINI_WORKSPACE") or Path.cwd()
@@ -98,6 +111,7 @@ class Settings:
             port=port,
             heartbeat_s=heartbeat_s,
             watch_files=watch,
+            e2e=e2e or os.environ.get("NINI_E2E") or "required",
         )
 
 

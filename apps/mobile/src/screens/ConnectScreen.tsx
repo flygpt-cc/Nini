@@ -11,6 +11,7 @@ import {
   View,
 } from 'react-native';
 
+import { formatRelayCode, isRelayCode, normalizeRelayCode } from '../api/config';
 import { useStore } from '../store/StoreProvider';
 import { colors, mono, radius, spacing } from '../theme';
 
@@ -20,7 +21,7 @@ const HINT = {
   baseUrl: '地址需以 http:// 或 https:// 开头，例如 http://127.0.0.1:4096',
   token: '请填写 service 的 token（cat ~/.nini/token）',
   relayUrl: 'relay 地址需以 wss:// 或 https:// 开头',
-  code: '配对码是 6 位数字（nini pair 输出）',
+  code: '配对码是 10 位（形如 XXXXX-XXXXX，nini pair 输出）',
 } as const;
 
 export interface ConnectScreenProps {
@@ -55,7 +56,7 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
         setError(HINT.relayUrl);
         return;
       }
-      if (!/^\d{6}$/.test(code.trim())) {
+      if (!isRelayCode(code)) {
         setError(HINT.code);
         return;
       }
@@ -66,7 +67,11 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
       if (mode === 'direct') {
         await connect({ mode: 'direct', baseUrl: baseUrl.trim(), token: token.trim() });
       } else {
-        await connect({ mode: 'relay', relayUrl: relayUrl.trim(), code: code.trim() });
+        await connect({
+          mode: 'relay',
+          relayUrl: relayUrl.trim(),
+          code: normalizeRelayCode(code),
+        });
       }
       onConnected();
     } catch (cause) {
@@ -167,23 +172,27 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
                 keyboardType="url"
                 style={styles.input}
               />
-              <Text style={styles.label}>6 位配对码</Text>
+              <Text style={styles.label}>配对码（10 位）</Text>
               <TextInput
                 value={code}
                 onChangeText={(value) => {
-                  setCode(value.replace(/[^0-9]/g, '').slice(0, 6));
+                  setCode(value.toUpperCase());
                   touch();
                 }}
-                placeholder="123456"
+                onBlur={() => setCode((current) => formatRelayCode(current))}
+                placeholder="XXXXX-XXXXX"
                 placeholderTextColor={colors.textFaint}
-                keyboardType="number-pad"
-                maxLength={6}
+                autoCapitalize="characters"
+                autoCorrect={false}
+                maxLength={11}
                 style={[styles.input, styles.codeInput]}
               />
-              <Text style={styles.hint}>在电脑上运行 `nini pair` 获取，300s 内有效。</Text>
+              <Text style={styles.hint}>
+                在电脑上运行 `nini pair` 获取（10 位，300s 内有效；旧 6 位码仍可用）。
+              </Text>
               <Text style={styles.notice}>
-                relay 模式可写：事件走 WS 推送，所有 REST 调用（发消息 / 审批 / 新建会话 /
-                文件）自动降级为 WS RPC（契约 v1.2 §15）。
+                relay 模式可写且端到端加密（契约 v1.2 §15 / v1.3 §17）：事件走 WS 推送， REST
+                调用自动降级为 WS RPC，relay 只转发密文。
               </Text>
             </>
           )}
@@ -289,8 +298,8 @@ const styles = StyleSheet.create({
   },
   codeInput: {
     fontFamily: mono,
-    fontSize: 20,
-    letterSpacing: 8,
+    fontSize: 18,
+    letterSpacing: 2,
   },
   hint: {
     fontSize: 11,

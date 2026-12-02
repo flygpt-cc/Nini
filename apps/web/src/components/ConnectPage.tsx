@@ -5,9 +5,10 @@ import { useNavigate } from 'react-router-dom';
 import {
   DEFAULT_BASE_URL,
   DEFAULT_RELAY_URL,
-  RELAY_CODE_LENGTH,
+  formatRelayCode,
   isRelayCode,
   loadConnectionForm,
+  normalizeRelayCode,
   type ConnectionConfig,
   type ConnectionMode,
 } from '../lib/api';
@@ -41,7 +42,7 @@ export function ConnectPage() {
     event.preventDefault();
     const config: ConnectionConfig =
       mode === 'relay'
-        ? { mode: 'relay', relayUrl: relayUrl.trim(), code: code.trim() }
+        ? { mode: 'relay', relayUrl: relayUrl.trim(), code: normalizeRelayCode(code) }
         : { mode: 'direct', baseUrl: baseUrl.trim(), token: token.trim() };
     if (config.mode === 'relay') {
       if (!config.relayUrl) {
@@ -49,7 +50,9 @@ export function ConnectPage() {
         return;
       }
       if (!isRelayCode(config.code)) {
-        setFormError(`配对码必须是 ${RELAY_CODE_LENGTH} 位数字（service 侧执行 nini pair 获取）`);
+        setFormError(
+          '配对码是 10 位（形如 XXXXX-XXXXX，Crockford 字母数字）；service 侧执行 nini pair 获取',
+        );
         return;
       }
     }
@@ -151,7 +154,7 @@ export function ConnectPage() {
                   autoComplete="off"
                 />
                 <small>
-                  relay 的根地址，客户端会自动接 /v1/client?code=…；http(s) 会被换成 ws(s)。
+                  relay 的根地址，客户端会自动接 /v1/client?h=…；http(s) 会被换成 ws(s)。
                 </small>
               </label>
 
@@ -160,17 +163,16 @@ export function ConnectPage() {
                 <input
                   name="code"
                   value={code}
-                  onChange={(event) =>
-                    setCode(event.target.value.replace(/\D/g, '').slice(0, RELAY_CODE_LENGTH))
-                  }
-                  placeholder="6 位数字"
-                  inputMode="numeric"
+                  onChange={(event) => setCode(event.target.value.toUpperCase())}
+                  onBlur={() => setCode((current) => formatRelayCode(current))}
+                  placeholder="XXXXX-XXXXX"
+                  inputMode="text"
                   autoComplete="one-time-code"
                   spellCheck={false}
                 />
                 <small>
-                  在 service 所在机器执行 <code>nini pair</code> 取码，300
-                  秒内有效；同一台机器可被多个客户端接入。
+                  在 service 所在机器执行 <code>nini pair</code> 取 10 位码（形如 XXXXX-XXXXX），300
+                  秒内有效；旧的 6 位数字码仍可用。配对链路端到端加密， relay 只看到密文。
                 </small>
               </label>
             </>

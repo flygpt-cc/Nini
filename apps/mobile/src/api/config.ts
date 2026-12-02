@@ -3,15 +3,40 @@
  *
  * One record keeps whatever the user last connected with, so app restarts can
  * auto-reconnect (WS replays from the stored `since`, see ws.ts).
+ *
+ * Contract v1.3: the pairing code is 10 Crockford Base32 chars (`XXXXX-XXXXX`,
+ * legacy 6 digits still accepted). The relay's `client_token` (§22) is stored
+ * next to it so a restart reconnects without asking for the code again — but the
+ * code is kept too, because §17 derives the E2E key from it.
  */
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { normalizePairingCode } from '@nini/sdk-ts';
 
 export type ConnectionConfig =
   | { mode: 'direct'; baseUrl: string; token: string }
-  | { mode: 'relay'; relayUrl: string; code: string };
+  | { mode: 'relay'; relayUrl: string; code: string; clientToken?: string };
 
 const STORAGE_KEY = 'nini.connection.v1';
+// Crockford Base32 without the letters that are never emitted (I, L, O, U).
+const CROCKFORD10 = /^[0-9A-HJKMNP-TV-Z]{10}$/;
+const LEGACY6 = /^[0-9]{6}$/;
+
+export function normalizeRelayCode(value: string): string {
+  return normalizePairingCode(value);
+}
+
+/** Accepts the 10-char Crockford code and the legacy 6-digit v1.2 code. */
+export function isRelayCode(value: string): boolean {
+  const canonical = normalizeRelayCode(value);
+  return CROCKFORD10.test(canonical) || LEGACY6.test(canonical);
+}
+
+/** `XXXXX-XXXXX` for display; legacy codes are shown as-is. */
+export function formatRelayCode(value: string): string {
+  const canonical = normalizeRelayCode(value);
+  return CROCKFORD10.test(canonical) ? `${canonical.slice(0, 5)}-${canonical.slice(5)}` : canonical;
+}
 
 function isConfig(value: unknown): value is ConnectionConfig {
   if (typeof value !== 'object' || value === null) return false;
@@ -44,6 +69,13 @@ export async function saveConnection(config: ConnectionConfig): Promise<void> {
   }
 }
 
+/** Drop only the reconnect credential (machine restarted / token expired). */
+export async function clearClientToken(): Promise<void> {
+  const config = await loadConnection();
+  if (!config || config.mode !== 'relay') return;
+  await saveConnection({ mode: 'relay', relayUrl: config.relayUrl, code: config.code });
+}
+
 export async function clearConnection(): Promise<void> {
   try {
     await AsyncStorage.removeItem(STORAGE_KEY);
@@ -55,5 +87,5 @@ export async function clearConnection(): Promise<void> {
 /** Human readable summary for the connection header. */
 export function describeConfig(config: ConnectionConfig): string {
   if (config.mode === 'direct') return config.baseUrl;
-  return `${config.relayUrl} · 配对码 ${config.code}`;
+  return `${config.relayUrl} · 配对码 ${formatRelayCode(config.code)}`;
 }

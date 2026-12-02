@@ -17,7 +17,7 @@ import {
 } from 'react';
 import type { PropsWithChildren } from 'react';
 
-import { clearConnection, loadConnection, saveConnection } from '../api/config';
+import { clearClientToken, clearConnection, loadConnection, saveConnection } from '../api/config';
 import type { ConnectionConfig } from '../api/config';
 import type { ConnectionPhase, EventEnvelope, PermissionDecision, Session } from '../api/types';
 import { chatReducer, initialChatState } from './reducer';
@@ -184,11 +184,21 @@ export function StoreProvider({ children }: PropsWithChildren) {
         await client.health();
       } else {
         // v1.2 §15: no REST access in relay mode — every call is an RPC frame
-        // on the relay WS.
+        // on the relay WS. v1.3 §17: the bridge is sealed end to end; §22: the
+        // relay's client token replaces the code on the next launch.
+        const relayConfig = nextConfig;
         client = NiniClient.relay({
-          relayUrl: nextConfig.relayUrl,
-          code: nextConfig.code,
+          relayUrl: relayConfig.relayUrl,
+          code: relayConfig.code,
+          clientToken: relayConfig.clientToken,
           clientKind: 'mobile',
+          onClientToken: (token) => {
+            void saveConnection({ ...relayConfig, clientToken: token });
+          },
+          onInvalidToken: () => {
+            void clearClientToken();
+            handlePhase('error', '重连令牌已失效（过期或机器重启），请用配对码重新配对');
+          },
         });
       }
       apiRef.current = client;

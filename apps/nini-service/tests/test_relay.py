@@ -148,9 +148,10 @@ async def relay_harness(
     config: RelayConfig | None = None,
     pairing_post=None,
     control_post=None,
+    e2e: str = "off",
 ) -> Any:
     connector = connector or FakeConnector()
-    settings = Settings(home=home, workspace=workspace, watch_files=False)
+    settings = Settings(home=home, workspace=workspace, watch_files=False, e2e=e2e)
     runtime = MemoryRuntime(workspace=workspace)
     client = RelayClient(
         settings,

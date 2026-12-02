@@ -663,8 +663,8 @@ async function main() {
       body: '{}',
     });
     runner.check(
-      '取到 6 位配对码',
-      pairing.status === 200 && /^\d{6}$/.test(String(pairing.body?.code)),
+      '取到 10 位 Crockford 配对码',
+      pairing.status === 200 && /^[0-9A-Z]{5}-[0-9A-Z]{5}$/.test(String(pairing.body?.code)),
       pairing.body,
     );
 

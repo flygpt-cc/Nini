@@ -12,6 +12,7 @@ dependencies = [
     "nini-protocol",
     "nini-core",
     "nini-client",
+    "cryptography>=51.0.0",
 ]
 
 [project.scripts]

@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="Nini">
+  <title>Nini mark — Android adaptive / maskable (content inside 66% safe zone)</title>
+  <defs>
+    <linearGradient id="maskable-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#12131C"/>
+      <stop offset="0.55" stop-color="#0F1016"/>
+      <stop offset="1" stop-color="#0B0B10"/>
+    </linearGradient>
+    <radialGradient id="maskable-glow" cx="0.5" cy="0.42" r="0.62">
+      <stop offset="0" stop-color="#5B5BF5" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#5B5BF5" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" fill="url(#maskable-bg)"/>
+  <rect width="512" height="512" fill="url(#maskable-glow)"/>
+  <g transform="translate(256 256) scale(0.9387) translate(-256 -256)">
+    <g fill="none" stroke="#5B5BF5">
+      <circle cx="256" cy="256" r="180" stroke-opacity="0.20" stroke-width="8"/>
+      <circle cx="256" cy="256" r="180" stroke-opacity="0.55" stroke-width="8"
+              stroke-dasharray="60 800" stroke-linecap="round" transform="rotate(-38 256 256)"/>
+    </g>
+    <rect x="138" y="138" width="104" height="104" rx="34" fill="#5B5BF5"/>
+    <rect x="270" y="270" width="104" height="104" rx="26" fill="#5B5BF5"/>
+    <path d="M196 196 L316 316" stroke="#5B5BF5" stroke-width="34" stroke-linecap="round"/>
+    <circle cx="256" cy="256" r="17" fill="#3DDC97"/>
+  </g>
+</svg>
