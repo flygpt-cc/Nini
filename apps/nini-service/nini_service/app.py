@@ -21,6 +21,7 @@ from nini_service import __version__
 from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
 from nini_service.files import FileService
+from nini_service.imports import ImportManager
 from nini_service.mcp_api import McpFacade, config_path
 from nini_service.mcp_api import router as mcp_router
 from nini_service.pty import PtyManager
@@ -69,6 +70,8 @@ def create_app(
     # Connectors are opt-in and optional: a broken mcp.json is recorded in
     # `state.mcp.error` (surfaced via /api/info) and never blocks the daemon.
     app.state.mcp = McpFacade(config_path(settings), runtime=runtime)
+    # One import at a time; the route holds a single-flight flag (409 otherwise).
+    app.state.importer = ImportManager(settings, runtime)
     app.state.started_at = None
     app.state.protocol_version = PROTOCOL_VERSION
     # The relay dials out (contract §14). Disabled unless a relay_url is configured.

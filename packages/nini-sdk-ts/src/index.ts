@@ -18,6 +18,13 @@ export {
 export { HttpTransport, type HttpTransportOptions } from './http-transport.js';
 export { E2EError, E2ESession, normalizePairingCode } from './e2e.js';
 export {
+  isRetrySafe,
+  isTimeoutLike,
+  RETRY_POLICY,
+  retryOnTimeout,
+  type RetryOptions,
+} from './retry.js';
+export {
   RelayTransport,
   relayClientUrl,
   RPC_MAX_BODY_BYTES,
@@ -35,6 +42,6 @@ export type {
   TransportKind,
 } from './transport.js';
 
-export { base64ToUtf8, utf8ByteLength, utf8ToBase64 } from './util.js';
+export { base64ToUtf8, newRequestId, utf8ByteLength, utf8ToBase64 } from './util.js';
 
 export * from './types.js';

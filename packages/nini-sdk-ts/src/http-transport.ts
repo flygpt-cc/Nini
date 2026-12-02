@@ -22,7 +22,7 @@ import type {
 } from './transport.js';
 import type { EventEnvelope, ServerHelloData } from './types.js';
 import { PROTOCOL_VERSION } from './types.js';
-import { base64ToUtf8, isControlFrame } from './util.js';
+import { base64ToUtf8, isControlFrame, SEQ_SHARED_FRAMES } from './util.js';
 
 export interface HttpTransportOptions {
   /** `http(s)://host:port`; empty means same-origin (browser/Vite proxy). */
@@ -141,6 +141,11 @@ export class HttpTransport implements Transport {
     return channel;
   }
 
+  /** Duplicate frames dropped by the live event channel (diagnostics + tests). */
+  get duplicateEvents(): number {
+    return this.channel?.duplicates ?? 0;
+  }
+
   async openPty(options: PtyOptions): Promise<PtyHandle> {
     const created = await this.request<Record<string, unknown>>('POST', '/api/pty', {
       cols: options.cols,
@@ -221,6 +226,8 @@ class HttpEventChannel implements AsyncIterable<EventEnvelope> {
   private lastSeq: number;
   private attempt = 0;
   private closed = false;
+  /** Frames dropped because they repeated a seq we already delivered. */
+  duplicates = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -330,7 +337,30 @@ class HttpEventChannel implements AsyncIterable<EventEnvelope> {
         const hello = envelope.data as unknown as ServerHelloData;
         checkProtocol(hello, this.options);
         this.options.onHello?.(hello);
+        this.queue.push(envelope);
+        return;
       }
+      if (envelope.type === 'resync.required') {
+        // A gap, not a duplicate: the app rebuilds from /snapshot. Move the
+        // cursor to the advertised `latest` so the next reconnect does not ask
+        // for the same gap again.
+        const latest = (envelope.data as Record<string, unknown> | undefined)?.latest;
+        if (typeof latest === 'number' && latest > this.lastSeq) this.lastSeq = latest;
+        this.queue.push(envelope);
+        return;
+      }
+      if (!SEQ_SHARED_FRAMES.has(envelope.type)) {
+        // Contract §4: durable events carry a strictly increasing `seq`. Anything
+        // at or below the cursor is a duplicate — a reconnect that raced the
+        // replay, or a second copy of a frame — and must not reach the consumer.
+        if (envelope.seq <= this.lastSeq) {
+          this.duplicates += 1;
+          return;
+        }
+      }
+      // Every frame (heartbeat included) may advance the resume cursor: a
+      // heartbeat's `seq` *is* the current maximum, which is exactly where the
+      // next reconnect should continue from.
       if (envelope.seq > this.lastSeq) this.lastSeq = envelope.seq;
       this.queue.push(envelope);
     };

@@ -15,9 +15,12 @@ extras below are additive and optional:
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import os
 from collections.abc import AsyncIterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +30,7 @@ from ._compat import (
     build_session,
     iso_now,
     new_id,
+    now,
 )
 from .agent import Agent
 from .bus import EventBus
@@ -44,10 +48,21 @@ log = logging.getLogger("nini_core.runtime")
 DEFAULT_DB_PATH = "~/.nini/nini.db"
 RUNTIME_VERSION = "0.1.0"
 SNAPSHOT_MESSAGE_LIMIT = 1000
+PROMPT_KEY_TTL_SECONDS = 24 * 3600
+"""How long a ``client_request_id`` keeps answering with the same message.
+
+24 h is the contract's retry window: a client that lost the response (timeout,
+app killed, laptop closed) may retry for a day and still get the original
+``message_id`` instead of a second user message.
+"""
+PROMPT_KEY_MAX_LENGTH = 200
+"""Reject absurd keys at the edge; anything a UUID/ULID needs fits easily."""
+
 CAPABILITIES = [
     "sessions",
     "messages",
     "prompt",
+    "prompt.idempotency",
     "abort",
     "permissions",
     "events.replay",
@@ -66,6 +81,40 @@ def _attachment_dict(attachment: Any) -> dict[str, Any]:
     if callable(dump):
         return dump(mode="json")
     return {"value": attachment}
+
+
+def _prompt_key(client_request_id: str | None) -> str | None:
+    """Normalise the idempotency key; blank means "no idempotency"."""
+    if client_request_id is None:
+        return None
+    if not isinstance(client_request_id, str):
+        raise NiniError("client_request_id must be a string", code="bad_request")
+    key = client_request_id.strip()
+    if not key:
+        return None
+    if len(key) > PROMPT_KEY_MAX_LENGTH:
+        raise NiniError(
+            f"client_request_id is longer than {PROMPT_KEY_MAX_LENGTH} characters",
+            code="bad_request",
+        )
+    return key
+
+
+def _prompt_body_hash(text: str, attachments: list[dict[str, Any]]) -> str:
+    """Fingerprint of the prompt body, so a key cannot be reused for other text.
+
+    A retry is byte-identical by definition; a *different* body on the same key
+    would make the server answer "already sent" for something never sent, which
+    is a silent data loss. Order-insensitive on attachments (they are a list, so
+    the list order is part of the payload) and independent of timestamps/ids.
+    """
+    payload = json.dumps(
+        {"text": text, "attachments": attachments},
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
 
 
 class RuntimeBase:
@@ -285,34 +334,73 @@ class RuntimeBase:
         session_id: str,
         text: str,
         attachments: list[dict] | None = None,
+        *,
+        client_request_id: str | None = None,
     ) -> str:
+        """Create one user message and start the turn. Returns the message id.
+
+        **Idempotent when ``client_request_id`` is given** (backend for
+        ``POST /api/sessions/{id}/prompt``): the first call in the 24 h window
+        wins, every later call with the same key gets the same ``message_id``
+        and neither inserts a message nor starts an agent. The guarantee is the
+        store's primary key ``(session, key)``, not a process-local dict, so it
+        survives a restart and two concurrent requests (see
+        :meth:`Store.claim_prompt_key`).
+
+        Order matters: the session and text are validated first (a bad request
+        never burns the key), then the key is claimed, and only a *fresh* claim
+        goes on to hit the busy check. A retry of an in-flight prompt therefore
+        answers with the original id instead of a spurious 409.
+        """
         if await self.store.get_session(session_id) is None:
             raise SessionNotFound(session_id)
         if not isinstance(text, str) or not text.strip():
             raise NiniError("prompt text must not be empty", code="bad_request")
-        if self.agent.is_running(session_id):
-            raise SessionBusy(session_id)
+        key = _prompt_key(client_request_id)
         normalized_attachments = [_attachment_dict(item) for item in attachments or []]
-        message = {
-            "id": new_id("msg"),
-            "session": session_id,
-            "role": "user",
-            "content": text,
-            "data": {"attachments": normalized_attachments},
-            "created_at": iso_now(),
-        }
-        await self.store.insert_message(message)
-        await self.bus.publish(
-            "message.created",
-            session_id,
-            {"message": _json(build_message(message))},
-        )
-        # The prompt text and attachments are stored as parts too, so REST history
-        # and the snapshot can render a user message without a special case.
-        await self._add_part(message, 0, "text", text=text)
-        for index, attachment in enumerate(normalized_attachments, start=1):
-            await self._add_part(message, index, "file", state=attachment)
-        self.agent.start(session_id)
+        message_id = new_id("msg")
+        if key is not None:
+            claimed_at = now()
+            message_id, created = await self.store.claim_prompt_key(
+                session=session_id,
+                key=key,
+                message_id=message_id,
+                body_hash=_prompt_body_hash(text, normalized_attachments),
+                created_at=claimed_at.isoformat(),
+                expires_at=(claimed_at + timedelta(seconds=PROMPT_KEY_TTL_SECONDS)).isoformat(),
+            )
+            if not created:
+                log.debug("prompt %s/%s replayed as %s", session_id, key, message_id)
+                return message_id
+        try:
+            if self.agent.is_running(session_id):
+                raise SessionBusy(session_id)
+            message = {
+                "id": message_id,
+                "session": session_id,
+                "role": "user",
+                "content": text,
+                "data": {"attachments": normalized_attachments},
+                "created_at": iso_now(),
+            }
+            await self.store.insert_message(message)
+            await self.bus.publish(
+                "message.created",
+                session_id,
+                {"message": _json(build_message(message))},
+            )
+            # The prompt text and attachments are stored as parts too, so REST
+            # history and the snapshot render a user message without a special case.
+            await self._add_part(message, 0, "text", text=text)
+            for index, attachment in enumerate(normalized_attachments, start=1):
+                await self._add_part(message, index, "file", state=attachment)
+            self.agent.start(session_id)
+        except BaseException:
+            # The message did not land: release the key so an honest retry can
+            # create it instead of being answered with a phantom message id.
+            if key is not None:
+                await self.store.release_prompt_key(session_id, key, message_id)
+            raise
         return message["id"]
 
     async def _add_part(
@@ -344,19 +432,36 @@ class RuntimeBase:
         )
         return part
 
-    async def abort(self, session_id: str) -> None:
-        await self.agent.abort(session_id)
+    async def abort(self, session_id: str) -> bool:
+        """Cancel the running turn, if any. Idempotent and silent when idle.
+
+        Returns whether a turn was actually cancelled. With nothing running this
+        publishes **no** event, so N aborts in a row can never append an event —
+        a client that retries `POST .../abort` after a timeout is harmless.
+        """
+        return bool(await self.agent.abort(session_id))
 
     # -- permissions -------------------------------------------------------
-    async def resolve_permission(self, request_id: str, decision: str, by: str = "cli") -> None:
+    async def resolve_permission(
+        self, request_id: str, decision: str, by: str = "cli"
+    ) -> dict[str, Any]:
+        """Resolve once; later calls are no-ops that report the current state.
+
+        Returns the permission row *as stored* (``status``/``decision``/``by``),
+        not the requested decision — a second caller asking for `deny` after an
+        `allow` must be told the request is already allowed, not be lied to.
+        """
         row = await self.store.get_permission(request_id)
         if row is None:
             raise PermissionNotFound(request_id)
         if row.get("status") != "pending":
-            return  # idempotent: already resolved (or already timed out)
+            return row  # idempotent: already resolved (or already timed out)
         normalized = normalize_decision(decision)
-        await self.store.resolve_permission(request_id, normalized, by, iso_now())
-        self.permissions.resolve(request_id, normalized, by)
+        updated = await self.store.resolve_permission(request_id, normalized, by, iso_now())
+        if updated:
+            # Only the winner wakes the waiter; the loser is a retry.
+            self.permissions.resolve(request_id, normalized, by)
+        return await self.store.get_permission(request_id) or row
 
     async def pending_permissions(self, session_id: str | None = None) -> list[dict[str, Any]]:
         return await self.store.list_permissions(session=session_id, status="pending")
@@ -402,4 +507,11 @@ class SqliteRuntime(RuntimeBase):
         super().__init__(SqliteStore(path), workspace=workspace, provider=provider, **kwargs)
 
 
-__all__ = ["CAPABILITIES", "DEFAULT_DB_PATH", "RuntimeBase", "SqliteRuntime"]
+__all__ = [
+    "CAPABILITIES",
+    "DEFAULT_DB_PATH",
+    "PROMPT_KEY_MAX_LENGTH",
+    "PROMPT_KEY_TTL_SECONDS",
+    "RuntimeBase",
+    "SqliteRuntime",
+]

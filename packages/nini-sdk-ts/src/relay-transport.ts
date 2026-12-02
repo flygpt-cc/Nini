@@ -29,6 +29,7 @@ import {
   bytesToBase64,
   bytesToUtf8,
   isControlFrame,
+  SEQ_SHARED_FRAMES,
   sha256Base64Url,
   utf8ByteLength,
   utf8ToBase64,
@@ -205,6 +206,8 @@ export class RelayTransport implements Transport {
   private lastSeq: number;
   private lastInboundAt = 0;
   private rpcSeq = 0;
+  /** Frames dropped because they repeated a seq already delivered. */
+  duplicates = 0;
   private options: EventOptions = {};
   private streaming = false;
   private queue: AsyncQueue<EventEnvelope> | null = null;
@@ -896,6 +899,14 @@ export class RelayTransport implements Transport {
       }
     }
     const seq = typeof message.seq === 'number' ? message.seq : undefined;
+    // §4: durable events carry a strictly increasing `seq`; anything at or
+    // below the cursor is a duplicate (a resume that raced the replay) and must
+    // not reach the consumer twice. Signals whose seq is a pointer (hello,
+    // heartbeat, ack, error, resync) are never dropped.
+    if (!SEQ_SHARED_FRAMES.has(type) && seq !== undefined && seq <= this.lastSeq) {
+      this.duplicates += 1;
+      return;
+    }
     if (seq !== undefined && seq > this.lastSeq) this.lastSeq = seq;
     const envelope = message as unknown as EventEnvelope;
     if (type === 'server.hello') {

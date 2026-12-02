@@ -1,7 +1,15 @@
 """The Runtime seam: the only thing `apps/nini-service` is allowed to depend on.
 
-Signatures are copied verbatim from contract v1 §9 (FROZEN). Do not change them
-without a new ADR: service, web, mobile and CLI all ride on this surface.
+Signatures are copied verbatim from contract v1 §9 (FROZEN), plus three *additive*
+optional extensions. Every one is default-compatible, so a v1 implementation
+still satisfies the protocol; the service feature-detects them (`inspect`) and
+degrades to the v1 call when they are missing:
+
+* ``prompt(..., client_request_id=None)`` — idempotency key for
+  ``POST /api/sessions/{id}/prompt`` (see `runtime.RuntimeBase.prompt`);
+* ``abort() -> bool`` — whether a turn was actually cancelled (idle ⇒ no event);
+* ``resolve_permission(..., by="cli") -> dict | None`` — the stored row, so a
+  duplicate decision answers with the *effective* state instead of an echo.
 
 Additional (non-contract) conveniences implemented by the runtimes — `latest_seq`,
 `list_parts`, `info`, `workspace` — are documented in `runtime.py`; service must
@@ -52,12 +60,16 @@ class Runtime(Protocol):
         session_id: str,
         text: str,
         attachments: list[dict] | None = None,
+        *,
+        client_request_id: str | None = None,
     ) -> str:  # returns message_id
         ...
 
-    async def abort(self, session_id: str) -> None: ...
+    async def abort(self, session_id: str) -> bool | None: ...
 
-    async def resolve_permission(self, request_id: str, decision: str) -> None: ...
+    async def resolve_permission(
+        self, request_id: str, decision: str, by: str = "cli"
+    ) -> dict | None: ...
 
     async def replay(self, since: int, limit: int = 5000) -> list[Event]: ...
 

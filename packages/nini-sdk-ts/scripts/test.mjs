@@ -80,7 +80,16 @@ execFileSync(
 );
 
 const require = createRequire(import.meta.url);
-const { NiniClient, NiniApiError, RPC_TIMEOUT_MS } = require(path.join(outDir, 'index.js'));
+const {
+  NiniClient,
+  NiniApiError,
+  RPC_TIMEOUT_MS,
+  RETRY_POLICY,
+  isRetrySafe,
+  isTimeoutLike,
+  newRequestId,
+  retryOnTimeout,
+} = require(path.join(outDir, 'index.js'));
 const { utf8ToBase64, base64ToUtf8 } = require(path.join(outDir, 'util.js'));
 const { relayClientUrl } = require(path.join(outDir, 'relay-transport.js'));
 const { normalizePairingCode } = require(path.join(outDir, 'e2e.js'));
@@ -1236,4 +1245,244 @@ test('§18: a dropped bridge marks open PTYs disconnected (the service killed th
     client.close();
     relay.close();
   }
+});
+
+/* --------------------------------------------------- idempotency & dedupe (P0) */
+
+/**
+ * A service that answers `POST …/prompt` but drops the first `failures`
+ * connections (a timeout) and records every body it saw.
+ */
+async function startFakePromptService({ failures = 1, status = 200 } = {}) {
+  const requests = [];
+  let remaining = failures;
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      let body = null;
+      try {
+        body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+      } catch {
+        body = null;
+      }
+      requests.push({ method: req.method, path: req.url, body });
+      if (remaining > 0 && req.method === 'POST' && String(req.url).includes('/prompt')) {
+        remaining -= 1;
+        req.socket.destroy(); // the client sees `network_error`, not a response
+        return;
+      }
+      if (status !== 200) {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ code: 'conflict', message: 'nope' }));
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ session: 'ses_1', message_id: 'msg_same' }));
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  return {
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    requests,
+    close() {
+      server.close();
+    },
+  };
+}
+
+test('retry policy: only idempotent calls are retryable', () => {
+  assert.equal(RETRY_POLICY.maxAttempts, 2);
+  // Reads are always safe.
+  assert.equal(isRetrySafe('GET', '/api/sessions'), true);
+  assert.equal(isRetrySafe('HEAD', '/api/info'), true);
+  // Writes are not — a timeout cannot tell you whether they landed.
+  assert.equal(isRetrySafe('POST', '/api/sessions'), false);
+  assert.equal(isRetrySafe('DELETE', '/api/sessions/s1'), false);
+  assert.equal(isRetrySafe('PUT', '/api/files/content'), false);
+  // Except the two the server makes idempotent.
+  assert.equal(isRetrySafe('POST', '/api/sessions/s1/prompt', { text: 'hi' }), false);
+  assert.equal(
+    isRetrySafe('POST', '/api/sessions/s1/prompt', { text: 'hi', client_request_id: 'k' }),
+    true,
+  );
+  assert.equal(isRetrySafe('POST', '/api/permissions/p1', { decision: 'allow' }), true);
+  // Abort is server-side idempotent but not on the contract's safe list.
+  assert.equal(isRetrySafe('POST', '/api/sessions/s1/abort'), false);
+  // `isTimeoutLike` only treats "we do not know" as retryable.
+  assert.equal(isTimeoutLike(new NiniApiError(0, 'network_error', 'down')), true);
+  assert.equal(isTimeoutLike(new NiniApiError(409, 'conflict', 'no')), false);
+});
+
+test('a timed-out prompt is retried with the same client_request_id', async () => {
+  const service = await startFakePromptService({ failures: 1 });
+  const client = NiniClient.direct({ baseUrl: service.baseUrl, token: 'x' });
+  try {
+    const result = await client.prompt('ses_1', 'hello');
+    assert.equal(result.message_id, 'msg_same');
+    assert.equal(service.requests.length, 2, 'one retry');
+    const keys = service.requests.map((item) => item.body.client_request_id);
+    assert.ok(keys[0], 'the first attempt carries a key');
+    assert.equal(keys[0], keys[1], 'the retry must reuse the key, not mint a new one');
+  } finally {
+    client.close();
+    service.close();
+  }
+});
+
+test('a rejected prompt is never retried', async () => {
+  const service = await startFakePromptService({ failures: 0, status: 409 });
+  const client = NiniClient.direct({ baseUrl: service.baseUrl, token: 'x' });
+  try {
+    await assert.rejects(
+      () => client.prompt('ses_1', 'hello'),
+      (error) => {
+        assert.equal(error.status, 409);
+        return true;
+      },
+    );
+    assert.equal(service.requests.length, 1, '409 is final, not retryable');
+  } finally {
+    client.close();
+    service.close();
+  }
+});
+
+test('an explicit clientRequestId is what goes on the wire', async () => {
+  const service = await startFakePromptService({ failures: 0 });
+  const client = NiniClient.direct({ baseUrl: service.baseUrl, token: 'x' });
+  try {
+    await client.prompt('ses_1', { text: 'hi', clientRequestId: 'app-retry-42' });
+    assert.equal(service.requests[0].body.client_request_id, 'app-retry-42');
+    assert.ok(newRequestId('prompt').startsWith('prompt_'));
+  } finally {
+    client.close();
+    service.close();
+  }
+});
+
+test('relay prompts carry the idempotency key inside the rpc body', async () => {
+  const relay = await startFakeRelay(() => ({
+    status: 200,
+    body: { session: 'ses_1', message_id: 'msg_relay' },
+  }));
+  const client = relayClient(relay);
+  try {
+    const result = await client.prompt('ses_1', { text: 'hi', clientRequestId: 'relay-k1' });
+    assert.equal(result.message_id, 'msg_relay');
+    const rpc = relay.frames.filter((frame) => frame.type === 'rpc');
+    assert.equal(rpc.length, 1);
+    assert.equal(rpc[0].body.client_request_id, 'relay-k1');
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('direct events drop duplicate and out-of-order seq', async () => {
+  const server = new WS.Server({ port: 0, host: '127.0.0.1' });
+  const frame = (seq, type) => ({
+    v: 1,
+    seq,
+    ts: '2026-12-02T00:00:00.000Z',
+    type,
+    session: 'ses_1',
+    data: { message_id: `m${seq}` },
+  });
+  server.on('connection', (socket) => {
+    const frames = [
+      frame(0, 'server.hello'),
+      frame(1, 'message.created'),
+      frame(1, 'message.created'), // reconnect raced the replay
+      frame(3, 'part.updated'),
+      frame(2, 'part.updated'), // late, already superseded
+    ];
+    frames.forEach((item, index) => setTimeout(() => socket.send(JSON.stringify(item)), 5 * index));
+  });
+  await new Promise((resolve) => server.on('listening', resolve));
+  const client = NiniClient.direct({
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    token: 'x',
+  });
+  try {
+    const seen = [];
+    const pump = (async () => {
+      for await (const event of client.events(0, {})) {
+        seen.push({ seq: event.seq, type: event.type });
+        if (seen.length >= 3) break;
+      }
+    })();
+    await pump;
+    // Let the last (late, lower-seq) frame arrive before counting drops.
+    await sleep(80);
+    assert.deepEqual(
+      seen.map((item) => item.seq),
+      [0, 1, 3],
+    );
+    assert.equal(client.transport.duplicateEvents, 2);
+  } finally {
+    client.close();
+    server.close();
+  }
+});
+
+test('relay events drop a duplicate seq too', async () => {
+  const relay = await startFakeRelay(() => ({ status: 200, body: {} }));
+  const client = relayClient(relay);
+  const seen = [];
+  try {
+    const pump = (async () => {
+      for await (const event of client.events(0, {})) {
+        seen.push({ seq: event.seq, type: event.type });
+        if (seen.filter((item) => item.type === 'part.updated').length >= 2) break;
+      }
+    })();
+    await waitFor(() => seen.some((item) => item.type === 'server.hello'), 4000, 'hello');
+    const part = (seq) => ({
+      v: 1,
+      seq,
+      ts: '2026-12-02T00:00:00.000Z',
+      type: 'part.updated',
+      session: 's1',
+      data: { message_id: 'm1' },
+    });
+    relay.emit(part(2));
+    relay.emit(part(2)); // a resume that raced the replay
+    relay.emit(part(3));
+    await pump;
+    assert.deepEqual(
+      seen.filter((item) => item.type === 'part.updated').map((item) => item.seq),
+      [2, 3],
+    );
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('retryOnTimeout does not multiply a non-timeout failure', async () => {
+  let calls = 0;
+  await assert.rejects(
+    () =>
+      retryOnTimeout(async () => {
+        calls += 1;
+        throw new NiniApiError(500, 'internal', 'boom');
+      }),
+    /boom/,
+  );
+  assert.equal(calls, 1);
+  // …and retries exactly once for a timeout, then surfaces it.
+  calls = 0;
+  await assert.rejects(
+    () =>
+      retryOnTimeout(
+        async () => {
+          calls += 1;
+          throw new NiniApiError(0, 'network_error', 'down');
+        },
+        { baseDelayMs: 1 },
+      ),
+    /down/,
+  );
+  assert.equal(calls, RETRY_POLICY.maxAttempts);
 });

@@ -12,7 +12,9 @@ Event `seq` stays inside the service `EventBus`; the runtime emits ordered
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
+import time
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator
@@ -21,6 +23,7 @@ from typing import Any, Protocol
 
 import aiosqlite
 
+from nini_service.errors import ApiError
 from nini_service.models import (
     Message,
     Part,
@@ -32,6 +35,21 @@ from nini_service.models import (
     now,
     parse_ts,
 )
+
+# Mirrors `nini_core.runtime.PROMPT_KEY_TTL_SECONDS`; duplicated on purpose so
+# the stub keeps working when nini-core is not installed (see module docstring).
+PROMPT_KEY_TTL_SECONDS = 24 * 3600
+
+
+def _body_hash(text: str, attachments: list[dict[str, Any]] | None) -> str:
+    payload = json.dumps(
+        {"text": text, "attachments": list(attachments or [])},
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -87,11 +105,15 @@ class Runtime(Protocol):
         session_id: str,
         text: str,
         attachments: list[dict[str, Any]] | None = None,
+        *,
+        client_request_id: str | None = None,
     ) -> str: ...
 
-    async def abort(self, session_id: str) -> None: ...
+    async def abort(self, session_id: str) -> bool: ...
 
-    async def resolve_permission(self, request_id: str, decision: str) -> None: ...
+    async def resolve_permission(
+        self, request_id: str, decision: str, by: str = "cli"
+    ) -> dict[str, Any]: ...
 
     async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]: ...
 
@@ -121,6 +143,9 @@ class MemoryRuntime:
         self._messages: dict[str, list[Message]] = {}
         self._permissions: dict[str, PermissionRequest] = {}
         self._decisions: dict[str, str] = {}
+        self._deciders: dict[str, str] = {}
+        # (session, client_request_id) -> {message_id, body_hash, expires_at}
+        self._prompt_keys: dict[tuple[str, str], dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._events: deque[dict[str, Any]] = deque(maxlen=10000)
         self._seq = 0
@@ -207,8 +232,29 @@ class MemoryRuntime:
         session_id: str,
         text: str,
         attachments: list[dict[str, Any]] | None = None,
+        *,
+        client_request_id: str | None = None,
     ) -> str:
+        """Stub turn. Honours `client_request_id` like the real runtime does.
+
+        The ledger is process-local here (the stub is a test double, not a
+        durable engine), but the *contract* is identical: same key ⇒ same
+        `message_id`, no second message, no second turn. The check and the
+        insert are separated by no `await`, so `asyncio.gather` of N identical
+        prompts still creates exactly one message.
+        """
         session = await self.get_session(session_id)
+        key = (client_request_id or "").strip()
+        if key:
+            claim = self._prompt_keys.get((session_id, key))
+            if claim is not None and claim["expires_at"] > time.time():
+                if claim["body_hash"] != _body_hash(text, attachments):
+                    raise ApiError(
+                        409,
+                        "prompt_key_conflict",
+                        f"client_request_id {key!r} was already used for a different prompt",
+                    )
+                return claim["message_id"]  # type: ignore[no-any-return]
         message = Message(id=_new_id("msg"), session=session_id, role="user")
         message.parts.append(Part(id=_new_id("prt"), message_id=message.id, type="text", text=text))
         for item in attachments or []:
@@ -220,6 +266,12 @@ class MemoryRuntime:
                     state=dict(item),
                 )
             )
+        if key:
+            self._prompt_keys[(session_id, key)] = {
+                "message_id": message.id,
+                "body_hash": _body_hash(text, attachments),
+                "expires_at": time.time() + PROMPT_KEY_TTL_SECONDS,
+            }
         self._messages[session_id].append(message)
         await self._save_message(message)
         await self._emit(
@@ -241,13 +293,16 @@ class MemoryRuntime:
         if self._tasks.get(session_id) is task:
             self._tasks.pop(session_id, None)
 
-    async def abort(self, session_id: str) -> None:
+    async def abort(self, session_id: str) -> bool:
+        """Cancel the stub turn. Idle ⇒ no event and ``False`` (idempotent)."""
         session = await self.get_session(session_id)
         task = self._tasks.pop(session_id, None)
         if task is not None:
             task.cancel()
         if session.status != "idle":
             await self._set_status(session, "idle")
+            return True
+        return False
 
     async def _run_turn(self, session_id: str, text: str) -> None:
         session = self._sessions[session_id]
@@ -307,23 +362,41 @@ class MemoryRuntime:
         await self._emit("permission.requested", session_id, {"request": dump(request)})
         return request
 
-    async def resolve_permission(self, request_id: str, decision: str, by: str = "cli") -> None:
+    async def resolve_permission(
+        self, request_id: str, decision: str, by: str = "cli"
+    ) -> dict[str, Any]:
+        """Resolve once; duplicates are no-ops that report the effective state."""
         if decision not in {"allow", "deny"}:
             raise ValueError(f"invalid decision {decision!r}")
         request = self._permissions.get(request_id)
         if request is None:
             raise LookupError(f"unknown permission request {request_id}")
-        if request_id in self._decisions:
-            return  # idempotent
+        already = self._decisions.get(request_id)
+        if already is not None:
+            return {
+                "id": request_id,
+                "session": request.session,
+                "status": "resolved",
+                "decision": already,
+                "by": self._deciders.get(request_id, by),
+            }  # idempotent
         # Contract §2: `by` records which client approved (cli | web | mobile).
         if by not in {"cli", "web", "mobile"}:
             by = "cli"
         self._decisions[request_id] = decision
+        self._deciders[request_id] = by
         await self._emit(
             "permission.resolved",
             request.session,
             {"request_id": request_id, "decision": decision, "by": by},
         )
+        return {
+            "id": request_id,
+            "session": request.session,
+            "status": "resolved",
+            "decision": decision,
+            "by": by,
+        }
 
     # ------------------------------------------------------------------ events
     async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:

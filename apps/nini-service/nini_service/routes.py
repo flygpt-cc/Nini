@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+import inspect
 import logging
 from typing import Any, Literal
 
@@ -19,6 +21,10 @@ log = logging.getLogger("nini_service.routes")
 
 router = APIRouter(prefix="/api")
 
+# Idempotency keys are opaque to the server; they only have to fit a DB column
+# and not be empty. 200 chars is enough for a UUID/ULID and rejects junk early.
+CLIENT_REQUEST_ID_MAX = 200
+
 
 # --------------------------------------------------------------------- payloads
 class CreateSessionIn(BaseModel):
@@ -30,6 +36,10 @@ class CreateSessionIn(BaseModel):
 class PromptIn(BaseModel):
     text: str = Field(min_length=0)
     attachments: list[dict[str, Any]] | None = None
+    # Retry-safe prompt (see docs/API.md "Idempotency and deduplication"):
+    # same session + same id within 24 h returns the first message_id and never
+    # creates a second user message. `Idempotency-Key` header works too.
+    client_request_id: str | None = Field(default=None, max_length=CLIENT_REQUEST_ID_MAX)
 
 
 class PermissionIn(BaseModel):
@@ -49,6 +59,16 @@ class PtyIn(BaseModel):
     rows: int = 24
 
 
+class ImportIn(BaseModel):
+    """Body of ``POST /api/import/opencode`` (docs/IMPORT_OPENCODE.md §5)."""
+
+    dry_run: bool = False
+    # `YYYY-MM-DD` (CLI) or an ISO timestamp; parsed by `parse_since`.
+    since: str | None = None
+    session_ids: list[str] | None = None
+    include_config: bool = True
+
+
 # --------------------------------------------------------------------- helpers
 def runtime_of(request: Request) -> Runtime:
     return request.app.state.runtime
@@ -64,12 +84,66 @@ async def _session_or_404(runtime: Runtime, session_id: str) -> Any:
 SNAPSHOT_LIMIT = 1000
 
 
-async def _resolve_permission(runtime: Runtime, request_id: str, decision: str, by: str) -> None:
-    """Core accepts `by` (who approved); the stub's signature is the contract's."""
+async def _resolve_permission(runtime: Runtime, request_id: str, decision: str, by: str) -> Any:
+    """Core accepts `by` (who approved); the stub's signature is the contract's.
+
+    Returns whatever the runtime gives back: the core runtime answers with the
+    stored permission row (so the route can report the *effective* decision), a
+    v1 runtime answers with nothing.
+    """
     try:
-        await runtime.resolve_permission(request_id, decision, by=by)  # type: ignore[call-arg]
+        return await runtime.resolve_permission(request_id, decision, by=by)  # type: ignore[call-arg]
     except TypeError:
-        await runtime.resolve_permission(request_id, decision)
+        return await runtime.resolve_permission(request_id, decision)
+
+
+@functools.cache
+def _accepts_client_request_id(func: Any) -> bool:
+    """Feature-detect the additive `client_request_id` kwarg (contract stays v1)."""
+    try:
+        return "client_request_id" in inspect.signature(func).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+
+
+async def call_prompt(
+    runtime: Runtime,
+    session_id: str,
+    text: str,
+    attachments: list[dict[str, Any]] | None = None,
+    client_request_id: str | None = None,
+) -> str:
+    """Call `runtime.prompt`, passing the idempotency key only when supported.
+
+    The REST route and the WS `{"type":"prompt"}` shortcut both go through here,
+    so the two entry points cannot drift on retry semantics.
+    """
+    fn = runtime.prompt
+    if client_request_id and _accepts_client_request_id(getattr(fn, "__func__", fn)):
+        return await fn(  # type: ignore[call-arg]
+            session_id,
+            text,
+            attachments=attachments,
+            client_request_id=client_request_id,
+        )
+    return await fn(session_id, text, attachments=attachments)
+
+
+def client_request_id_of(body: Any, request: Request) -> str | None:
+    """`body.client_request_id` or the `Idempotency-Key` header; blank = absent."""
+    raw = getattr(body, "client_request_id", None)
+    if raw is None:
+        raw = request.headers.get("Idempotency-Key")
+    if raw is None:
+        return None
+    value = str(raw).strip()
+    if not value:
+        return None
+    if len(value) > CLIENT_REQUEST_ID_MAX:
+        raise unprocessable(
+            f"client_request_id is longer than {CLIENT_REQUEST_ID_MAX} characters"
+        )
+    return value
 
 
 def _as_dict(value: Any) -> dict[str, Any]:
@@ -131,6 +205,7 @@ async def info(request: Request) -> dict[str, Any]:
             "messages",
             "events.replay",
             "permissions",
+            "prompt.idempotency",
             "files.tree",
             "files.content",
             "files.diff",
@@ -142,11 +217,15 @@ async def info(request: Request) -> dict[str, Any]:
             "relay.pairing.hash",
             "relay.rotate_key",
             "mcp",
+            "import.opencode",
         ],
         "runtime": request.app.state.runtime_source,
         # Present but null when every connector loaded; a string when
         # ~/.nini/mcp.json is unusable, so the desktop UI can point at the file.
         "mcp_error": getattr(request.app.state.mcp, "error", None),
+        # True while a `POST /api/import/opencode` is running (desktop pill).
+        "importing": bool(getattr(request.app.state, "importer", None))
+        and bool(request.app.state.importer.active),
     }
 
 
@@ -215,9 +294,14 @@ async def session_snapshot(request: Request, session_id: str) -> dict[str, Any]:
 async def prompt(request: Request, session_id: str, body: PromptIn) -> dict[str, Any]:
     if not body.text.strip():
         raise unprocessable("prompt text must not be empty")
+    client_request_id = client_request_id_of(body, request)
     await _session_or_404(runtime_of(request), session_id)
-    message_id = await runtime_of(request).prompt(
-        session_id, body.text, attachments=body.attachments
+    message_id = await call_prompt(
+        runtime_of(request),
+        session_id,
+        body.text,
+        body.attachments,
+        client_request_id,
     )
     return {"session": session_id, "message_id": message_id}
 
@@ -225,8 +309,10 @@ async def prompt(request: Request, session_id: str, body: PromptIn) -> dict[str,
 @router.post("/sessions/{session_id}/abort")
 async def abort(request: Request, session_id: str) -> dict[str, Any]:
     await _session_or_404(runtime_of(request), session_id)
-    await runtime_of(request).abort(session_id)
-    return {"ok": True, "session_id": session_id}
+    # Idempotent: with no turn running this publishes nothing and reports
+    # `aborted: false`, so a client that retries after a timeout is harmless.
+    result = await runtime_of(request).abort(session_id)
+    return {"ok": True, "session_id": session_id, "aborted": bool(result)}
 
 
 # --------------------------------------------------------------------- permissions
@@ -235,10 +321,19 @@ async def resolve_permission(
     request: Request, request_id: str, body: PermissionIn
 ) -> dict[str, Any]:
     try:
-        await _resolve_permission(runtime_of(request), request_id, body.decision, body.by)
+        row = await _resolve_permission(runtime_of(request), request_id, body.decision, body.by)
     except (LookupError, KeyError):
         raise not_found(f"unknown permission request {request_id}") from None
-    return {"ok": True, "request_id": request_id, "decision": body.decision}
+    # Report what the store holds, not what this caller asked for: a duplicate
+    # (or conflicting) decision must not be echoed back as if it had applied.
+    effective = row if isinstance(row, dict) else {}
+    return {
+        "ok": True,
+        "request_id": request_id,
+        "decision": effective.get("decision") or body.decision,
+        "status": effective.get("status") or "resolved",
+        "by": effective.get("by") or body.by,
+    }
 
 
 # --------------------------------------------------------------------- files
@@ -315,3 +410,32 @@ async def relay_rotate_key(request: Request) -> dict[str, Any]:
 @router.get("/relay/status")
 async def relay_status(request: Request) -> dict[str, Any]:
     return request.app.state.relay.status()
+
+
+# --------------------------------------------------------------------- imports
+@router.post("/import/opencode")
+async def import_opencode(request: Request, body: ImportIn | None = None) -> dict[str, Any]:
+    """Import opencode history (+ optional MCP/model config); idempotent.
+
+    ``dry_run=true`` scans and reports without writing. A real import is one
+    long request whose progress is polled through ``GET .../status``; it never
+    publishes ``message.created`` events, so connected clients are not flooded
+    with 100k historical messages.
+    """
+    from nini_service.imports import ImportOptions, parse_since
+
+    payload = body or ImportIn()
+    options = ImportOptions(
+        dry_run=payload.dry_run,
+        since=parse_since(payload.since),
+        session_ids=[item.strip() for item in (payload.session_ids or []) if item.strip()]
+        or None,
+        include_config=payload.include_config,
+    )
+    return await request.app.state.importer.run(options)
+
+
+@router.get("/import/opencode/status")
+async def import_opencode_status(request: Request) -> dict[str, Any]:
+    """Last run, cursor and live counters (polled while an import runs)."""
+    return await request.app.state.importer.status()

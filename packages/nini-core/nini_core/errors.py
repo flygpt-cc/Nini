@@ -44,6 +44,31 @@ class SessionBusy(NiniError):
     http_status = 409
 
 
+class DuplicateEvent(NiniError):
+    """The same ``seq`` was appended twice.
+
+    Sequence numbers are assigned by the bus, never by callers, so a conflict
+    means two writers share one log (two daemons on one database) or a bug.
+    Silently overwriting would corrupt replay for every client, so the store
+    refuses the write and the caller sees this error instead.
+    """
+
+    code = "duplicate_event"
+    http_status = 409
+
+
+class PromptKeyConflict(NiniError):
+    """A ``client_request_id`` was presented with a different prompt body.
+
+    A retry must be byte-identical to the original: reusing an idempotency key
+    for a different text/attachments would silently answer "already sent" for a
+    message the user never sent.
+    """
+
+    code = "prompt_key_conflict"
+    http_status = 409
+
+
 class PathEscape(NiniError):
     """A tool tried to touch a path outside the workspace root."""
 

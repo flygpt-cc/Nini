@@ -18,6 +18,7 @@
 import { NiniApiError, messageForError } from './errors.js';
 import { HttpTransport, type HttpTransportOptions } from './http-transport.js';
 import { RelayTransport, type RelayTransportOptions } from './relay-transport.js';
+import { isRetrySafe, retryOnTimeout } from './retry.js';
 import type { EventOptions, PtyHandle, PtyOptions, Transport, TransportKind } from './transport.js';
 import type {
   ClientKind,
@@ -43,6 +44,7 @@ import type {
   WriteFileResult,
 } from './types.js';
 import { PROTOCOL_VERSION } from './types.js';
+import { newRequestId } from './util.js';
 
 export interface DirectClientOptions extends HttpTransportOptions {
   clientKind?: ClientKind;
@@ -244,21 +246,35 @@ export class NiniClient {
     );
   }
 
-  /** `POST /api/sessions/{id}/prompt` → `{message_id}`; the stream arrives via `events()`. */
+  /**
+   * `POST /api/sessions/{id}/prompt` → `{message_id}`; the stream arrives via `events()`.
+   *
+   * **Retry-safe by construction.** Every call carries a `client_request_id`
+   * (`input.clientRequestId`, or a fresh id) and the server answers a retry of
+   * that id with the *original* `message_id`, without creating a second user
+   * message or a second agent turn. That is why a timeout may be retried here
+   * and nowhere else (see `retry.ts`).
+   *
+   * Pass your own `clientRequestId` when *you* retry across app restarts; the
+   * generated one only covers retries inside this process.
+   */
   async prompt(sessionId: string, input: string | PromptInput): Promise<PromptResult> {
     this.assertWritable();
+    const clientRequestId =
+      (typeof input === 'object'
+        ? (input.clientRequestId ?? input.client_request_id)
+        : undefined) ?? newRequestId('prompt');
     const body: PromptInput =
       typeof input === 'string'
-        ? { text: input }
+        ? { text: input, client_request_id: clientRequestId }
         : {
             text: input.text,
             ...(input.attachments ? { attachments: input.attachments } : {}),
+            client_request_id: clientRequestId,
           };
-    return this.transport.request<PromptResult>(
-      'POST',
-      `/api/sessions/${encodeSegment(sessionId)}/prompt`,
-      body,
-    );
+    const path = `/api/sessions/${encodeSegment(sessionId)}/prompt`;
+    const send = () => this.transport.request<PromptResult>('POST', path, body);
+    return isRetrySafe('POST', path, body) ? retryOnTimeout(send) : send();
   }
 
   /** `POST /api/sessions/{id}/abort`. */
@@ -271,17 +287,22 @@ export class NiniClient {
     );
   }
 
-  /** `POST /api/permissions/{id}` — idempotent; `by` records this client (§2). */
+  /**
+   * `POST /api/permissions/{id}` — idempotent; `by` records this client (§2).
+   *
+   * The server applies the first decision and reports the current state for
+   * later ones, so a timeout here is safe to retry (unlike most POSTs).
+   */
   async resolvePermission(
     requestId: string,
     decision: PermissionDecision | { decision: PermissionDecision },
   ): Promise<void> {
     this.assertWritable();
     const value = typeof decision === 'string' ? decision : decision.decision;
-    await this.transport.request<void>('POST', `/api/permissions/${encodeSegment(requestId)}`, {
-      decision: value,
-      by: this.clientKind,
-    });
+    const path = `/api/permissions/${encodeSegment(requestId)}`;
+    const body = { decision: value, by: this.clientKind };
+    const send = () => this.transport.request<void>('POST', path, body);
+    return isRetrySafe('POST', path, body) ? retryOnTimeout(send) : send();
   }
 
   /** `GET /api/files/tree?path=.&depth=2`. */

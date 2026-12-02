@@ -21,12 +21,26 @@ Canonical row shapes (all dicts, timestamps are ISO strings):
 from __future__ import annotations
 
 import json
+import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import aiosqlite
 
-SCHEMA_VERSION = 1
+from .errors import DuplicateEvent, PromptKeyConflict
+
+# v2 adds `prompt_keys` (idempotency for POST .../prompt). v3 adds the import
+# provenance columns (`source`/`source_id` on sessions/messages/parts) and the
+# `import_state` cursor. Migrations are additive only: an existing v1/v2
+# database opens, gains the new columns/tables and is stamped v3 without
+# touching a single row (see `_migrate`).
+SCHEMA_VERSION = 3
+
+#: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
+#: ``source = NULL`` and are invisible to the partial unique index, so nothing
+#: that existed before v3 can collide with an imported row.
+IMPORT_SOURCE_OPENCODE = "opencode"
 
 _DDL_V1: list[str] = [
     """
@@ -97,7 +111,56 @@ _DDL_V1: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_permissions_pending ON permissions(status, session)",
 ]
 
-MIGRATIONS: dict[int, list[str]] = {1: _DDL_V1}
+_DDL_V2: list[str] = [
+    # Idempotency ledger for `POST /api/sessions/{id}/prompt`:
+    # (session, client_request_id) -> the message that call produced. The
+    # primary key is the cross-process guarantee: a retry (even one that lands
+    # on another daemon sharing this database) can never insert a second row,
+    # so it can never create a second user message.
+    """
+    CREATE TABLE IF NOT EXISTS prompt_keys (
+        session    TEXT NOT NULL,
+        key        TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        body_hash  TEXT NOT NULL DEFAULT '',
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        PRIMARY KEY (session, key)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_prompt_keys_expires ON prompt_keys(expires_at)",
+]
+
+_DDL_V3: list[str] = [
+    # Import provenance (docs/IMPORT_OPENCODE.md §3). `source` stays NULL for
+    # local rows; the partial unique indexes only constrain imported rows, so
+    # an existing database gains these columns without a single row changing.
+    "ALTER TABLE sessions ADD COLUMN source TEXT",
+    "ALTER TABLE sessions ADD COLUMN source_id TEXT",
+    "ALTER TABLE messages ADD COLUMN source TEXT",
+    "ALTER TABLE messages ADD COLUMN source_id TEXT",
+    "ALTER TABLE parts ADD COLUMN source TEXT",
+    "ALTER TABLE parts ADD COLUMN source_id TEXT",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_sessions_source"
+    " ON sessions(source, source_id) WHERE source IS NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_messages_source"
+    " ON messages(source, source_id) WHERE source IS NOT NULL",
+    "CREATE UNIQUE INDEX IF NOT EXISTS ux_parts_source"
+    " ON parts(source, source_id) WHERE source IS NOT NULL",
+    # Per-session cursor: an interrupted import resumes at `seq > last_message_seq`.
+    """
+    CREATE TABLE IF NOT EXISTS import_state (
+        source           TEXT NOT NULL,
+        session_id       TEXT NOT NULL,
+        last_message_seq INTEGER NOT NULL DEFAULT 0,
+        updated_at       TEXT NOT NULL,
+        PRIMARY KEY (source, session_id)
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_import_state_updated ON import_state(source, updated_at DESC)",
+]
+
+MIGRATIONS: dict[int, list[str]] = {1: _DDL_V1, 2: _DDL_V2, 3: _DDL_V3}
 
 _SESSION_FIELDS = {"title", "cwd", "model", "status", "updated_at"}
 _MESSAGE_FIELDS = {"content", "role", "data", "created_at"}
@@ -115,6 +178,61 @@ def _loads(raw: str | None) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {"value": value}
+
+
+# ---------------------------------------------------------------------------
+# import upserts (docs/IMPORT_OPENCODE.md §3)
+#
+# Every statement is idempotent by construction: the conflict target is the
+# partial unique index on (source, source_id), so re-importing the same opencode
+# session updates the same row instead of adding a second one. `created` vs
+# `updated` is decided by a prefetch of the ids in the batch (SQLite cannot tell
+# an ON CONFLICT-updated row from a freshly inserted one).
+# ---------------------------------------------------------------------------
+
+_IMPORT_SESSION_SQL = """
+    INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at, source, source_id)
+    VALUES(?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(source, source_id) WHERE source IS NOT NULL DO UPDATE SET
+        title=excluded.title,
+        cwd=excluded.cwd,
+        model=excluded.model,
+        updated_at=excluded.updated_at,
+        status=excluded.status
+"""
+
+_IMPORT_MESSAGE_SQL = """
+    INSERT INTO messages(id, session, role, content, data, created_at, source, source_id)
+    VALUES(?,?,?,?,?,?,?,?)
+    ON CONFLICT(source, source_id) WHERE source IS NOT NULL DO UPDATE SET
+        session=excluded.session,
+        role=excluded.role,
+        content=excluded.content,
+        data=excluded.data,
+        created_at=excluded.created_at
+"""
+
+_IMPORT_PART_SQL = """
+    INSERT INTO parts(id, message_id, session, idx, type, text, data, created_at, source,
+                      source_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?)
+    ON CONFLICT(source, source_id) WHERE source IS NOT NULL DO UPDATE SET
+        message_id=excluded.message_id,
+        session=excluded.session,
+        idx=excluded.idx,
+        type=excluded.type,
+        text=excluded.text,
+        data=excluded.data,
+        created_at=excluded.created_at
+"""
+
+_IMPORT_STATE_SQL = """
+    INSERT INTO import_state(source, session_id, last_message_seq, updated_at)
+    VALUES(?,?,?,?)
+    ON CONFLICT(source, session_id) DO UPDATE SET
+        last_message_seq=MAX(import_state.last_message_seq, excluded.last_message_seq),
+        updated_at=excluded.updated_at
+"""
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +304,41 @@ class Store(Protocol):
         self, session: str | None = None, status: str | None = None
     ) -> list[dict[str, Any]]: ...
 
+    # idempotency (POST .../prompt)
+    async def claim_prompt_key(
+        self,
+        *,
+        session: str,
+        key: str,
+        message_id: str,
+        body_hash: str,
+        created_at: str,
+        expires_at: str,
+    ) -> tuple[str, bool]: ...
+
+    async def release_prompt_key(self, session: str, key: str, message_id: str) -> None: ...
+
+    async def get_prompt_key(self, session: str, key: str) -> dict[str, Any] | None: ...
+
+    # import provenance (docs/IMPORT_OPENCODE.md §3)
+    async def import_upsert(
+        self,
+        *,
+        source: str,
+        sessions: Sequence[dict[str, Any]] = (),
+        messages: Sequence[dict[str, Any]] = (),
+        parts: Sequence[dict[str, Any]] = (),
+        states: Sequence[dict[str, Any]] = (),
+    ) -> dict[str, int]: ...
+
+    async def imported_session_ids(self, source: str) -> set[str]: ...
+
+    async def import_state(self, source: str, session_id: str) -> dict[str, Any] | None: ...
+
+    async def imported_counts(self, source: str) -> dict[str, int]: ...
+
+    async def import_cursor(self, source: str) -> dict[str, Any] | None: ...
+
 
 # ---------------------------------------------------------------------------
 # sqlite implementation
@@ -230,9 +383,27 @@ class SqliteStore:
         for version in sorted(MIGRATIONS):
             if version <= current:
                 continue
-            for statement in MIGRATIONS[version]:
-                await self.db.execute(statement)
-            await self.db.execute(f"PRAGMA user_version={version}")
+            # One immediate transaction per version: v3's `ALTER TABLE ... ADD
+            # COLUMN` is not idempotent, so a crash halfway must not leave a
+            # database stamped v2 that already has some v3 columns. The version
+            # is re-read *inside* the lock because a second process may have
+            # migrated the file while this one was waiting for the write lock.
+            await self.db.execute("BEGIN IMMEDIATE")
+            try:
+                cursor = await self.db.execute("PRAGMA user_version")
+                row = await cursor.fetchone()
+                locked_version = int(row[0]) if row else 0
+                if locked_version >= version:
+                    await self.db.execute("COMMIT")
+                    current = locked_version
+                    continue
+                for statement in MIGRATIONS[version]:
+                    await self.db.execute(statement)
+                await self.db.execute(f"PRAGMA user_version={version}")
+                await self.db.execute("COMMIT")
+            except BaseException:
+                await self.db.execute("ROLLBACK")
+                raise
             current = version
 
     async def schema_version(self) -> int:
@@ -278,6 +449,12 @@ class SqliteStore:
         )
 
     async def delete_session(self, session_id: str) -> None:
+        row = await self.get_session(session_id)
+        if row and row.get("source") and row.get("source_id"):
+            await self.db.execute(
+                "DELETE FROM import_state WHERE source=? AND session_id=?",
+                (row["source"], row["source_id"]),
+            )
         await self.db.execute("DELETE FROM parts WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM messages WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM permissions WHERE session=?", (session_id,))
@@ -380,10 +557,18 @@ class SqliteStore:
         data: dict[str, Any],
         ts: str,
     ) -> None:
-        await self.db.execute(
-            "INSERT INTO events(seq, v, type, session, data, ts) VALUES(?,?,?,?,?,?)",
-            (seq, v, type, session, _dumps(data), ts),
-        )
+        """Persist one event; a repeated ``seq`` is refused, never overwritten."""
+        try:
+            await self.db.execute(
+                "INSERT INTO events(seq, v, type, session, data, ts) VALUES(?,?,?,?,?,?)",
+                (seq, v, type, session, _dumps(data), ts),
+            )
+        except sqlite3.IntegrityError as exc:
+            if "UNIQUE" not in str(exc).upper():
+                raise
+            raise DuplicateEvent(
+                f"event seq {seq} already exists ({type}); refusing to overwrite"
+            ) from None
 
     async def max_seq(self) -> int:
         cursor = await self.db.execute("SELECT COALESCE(MAX(seq), 0) FROM events")
@@ -469,6 +654,246 @@ class SqliteStore:
         )
         return [self._permission_row(r) for r in await cursor.fetchall()]
 
+    # -- prompt idempotency ------------------------------------------------
+    async def claim_prompt_key(
+        self,
+        *,
+        session: str,
+        key: str,
+        message_id: str,
+        body_hash: str,
+        created_at: str,
+        expires_at: str,
+    ) -> tuple[str, bool]:
+        """Atomically reserve ``(session, key)`` for ``message_id``.
+
+        Returns ``(message_id, created)``. ``created`` is False when the key was
+        already claimed and still valid, in which case the stored message id is
+        returned and the caller must not create anything. An expired row is
+        replaced in the same statement, so the 24 h window never needs a
+        cleanup job to stay correct.
+
+        The whole decision is one ``INSERT … ON CONFLICT``: SQLite holds the
+        write lock for the statement, so two processes racing on the same
+        database cannot both get ``created=True``.
+
+        Timestamps come from ``_compat.iso_now`` (one fixed ISO-8601 UTC shape),
+        which is why the expiry comparison can be done in SQL as text.
+        """
+        cursor = await self.db.execute(
+            "INSERT INTO prompt_keys(session, key, message_id, body_hash, created_at, expires_at)"
+            " VALUES(?,?,?,?,?,?)"
+            " ON CONFLICT(session, key) DO UPDATE SET"
+            "   message_id=excluded.message_id,"
+            "   body_hash=excluded.body_hash,"
+            "   created_at=excluded.created_at,"
+            "   expires_at=excluded.expires_at"
+            " WHERE prompt_keys.expires_at <= excluded.created_at",
+            (session, key, message_id, body_hash, created_at, expires_at),
+        )
+        created = cursor.rowcount > 0
+        if created:
+            # Opportunistic hygiene: the ledger only has to answer for 24 h, so
+            # drop expired rows while we are already writing. Never touches the
+            # row we just claimed (its expiry is in the future).
+            await self.db.execute(
+                "DELETE FROM prompt_keys WHERE expires_at <= ? AND NOT (session=? AND key=?)",
+                (created_at, session, key),
+            )
+        cursor = await self.db.execute(
+            "SELECT message_id, body_hash FROM prompt_keys WHERE session=? AND key=?",
+            (session, key),
+        )
+        row = await cursor.fetchone()
+        if row is None:  # pragma: no cover - the insert above always leaves a row
+            return message_id, created
+        if not created and row["body_hash"] and body_hash and row["body_hash"] != body_hash:
+            raise PromptKeyConflict(
+                f"client_request_id {key!r} was already used for a different prompt"
+            )
+        return str(row["message_id"]), created
+
+    async def release_prompt_key(self, session: str, key: str, message_id: str) -> None:
+        """Give the key back when the original attempt failed before it landed."""
+        await self.db.execute(
+            "DELETE FROM prompt_keys WHERE session=? AND key=? AND message_id=?",
+            (session, key, message_id),
+        )
+
+    async def get_prompt_key(self, session: str, key: str) -> dict[str, Any] | None:
+        cursor = await self.db.execute(
+            "SELECT * FROM prompt_keys WHERE session=? AND key=?", (session, key)
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    # -- import provenance -------------------------------------------------
+    async def _existing_import_ids(
+        self, table: str, source: str, source_ids: Sequence[str]
+    ) -> set[str]:
+        """Source ids already present, queried in chunks small enough for sqlite."""
+        found: set[str] = set()
+        values = [value for value in source_ids if value]
+        for start in range(0, len(values), 900):
+            chunk = values[start : start + 900]
+            marks = ",".join("?" for _ in chunk)
+            cursor = await self.db.execute(
+                f"SELECT source_id FROM {table} WHERE source=? AND source_id IN ({marks})",
+                (source, *chunk),
+            )
+            found.update(str(row[0]) for row in await cursor.fetchall())
+        return found
+
+    async def import_upsert(
+        self,
+        *,
+        source: str,
+        sessions: Sequence[dict[str, Any]] = (),
+        messages: Sequence[dict[str, Any]] = (),
+        parts: Sequence[dict[str, Any]] = (),
+        states: Sequence[dict[str, Any]] = (),
+    ) -> dict[str, int]:
+        """Upsert one import batch atomically; return created/updated counters.
+
+        One ``BEGIN … COMMIT`` per call is what makes an interrupted import
+        resumable: either the whole batch (rows + state cursor) lands or nothing
+        does, so the cursor never claims a seq that was not written.
+        """
+        counts = {
+            "sessions_created": 0,
+            "sessions_updated": 0,
+            "messages_created": 0,
+            "messages_updated": 0,
+            "parts_created": 0,
+            "parts_updated": 0,
+        }
+        await self.db.execute("BEGIN IMMEDIATE")
+        try:
+            if sessions:
+                existing = await self._existing_import_ids(
+                    "sessions", source, [row["source_id"] for row in sessions]
+                )
+                await self.db.executemany(
+                    _IMPORT_SESSION_SQL,
+                    [
+                        (
+                            row["id"],
+                            row.get("title") or "New session",
+                            row.get("cwd"),
+                            row.get("model"),
+                            row.get("status") or "idle",
+                            row["created_at"],
+                            row["updated_at"],
+                            source,
+                            row["source_id"],
+                        )
+                        for row in sessions
+                    ],
+                )
+                counts["sessions_created"] = len(sessions) - len(existing)
+                counts["sessions_updated"] = len(existing)
+            if messages:
+                existing = await self._existing_import_ids(
+                    "messages", source, [row["source_id"] for row in messages]
+                )
+                await self.db.executemany(
+                    _IMPORT_MESSAGE_SQL,
+                    [
+                        (
+                            row["id"],
+                            row["session"],
+                            row.get("role") or "assistant",
+                            row.get("content") or "",
+                            _dumps(row.get("data")),
+                            row["created_at"],
+                            source,
+                            row["source_id"],
+                        )
+                        for row in messages
+                    ],
+                )
+                counts["messages_created"] = len(messages) - len(existing)
+                counts["messages_updated"] = len(existing)
+            if parts:
+                existing = await self._existing_import_ids(
+                    "parts", source, [row["source_id"] for row in parts]
+                )
+                await self.db.executemany(
+                    _IMPORT_PART_SQL,
+                    [
+                        (
+                            row["id"],
+                            row["message_id"],
+                            row.get("session"),
+                            int(row.get("idx") or 0),
+                            row.get("type") or "text",
+                            row.get("text"),
+                            _dumps({"tool": row.get("tool"), "state": row.get("state")}),
+                            row["created_at"],
+                            source,
+                            row["source_id"],
+                        )
+                        for row in parts
+                    ],
+                )
+                counts["parts_created"] = len(parts) - len(existing)
+                counts["parts_updated"] = len(existing)
+            if states:
+                await self.db.executemany(
+                    _IMPORT_STATE_SQL,
+                    [
+                        (
+                            source,
+                            row["session_id"],
+                            int(row.get("last_message_seq") or 0),
+                            row["updated_at"],
+                        )
+                        for row in states
+                    ],
+                )
+            await self.db.execute("COMMIT")
+        except BaseException:
+            await self.db.execute("ROLLBACK")
+            raise
+        return counts
+
+    async def imported_session_ids(self, source: str) -> set[str]:
+        cursor = await self.db.execute(
+            "SELECT source_id FROM sessions WHERE source=? AND source_id IS NOT NULL", (source,)
+        )
+        return {str(row[0]) for row in await cursor.fetchall()}
+
+    async def import_state(self, source: str, session_id: str) -> dict[str, Any] | None:
+        cursor = await self.db.execute(
+            "SELECT * FROM import_state WHERE source=? AND session_id=?", (source, session_id)
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def imported_counts(self, source: str) -> dict[str, int]:
+        cursor = await self.db.execute(
+            "SELECT (SELECT COUNT(*) FROM sessions WHERE source=?),"
+            " (SELECT COUNT(*) FROM messages WHERE source=?)",
+            (source, source),
+        )
+        row = await cursor.fetchone()
+        return {"sessions": int(row[0]) if row else 0, "messages": int(row[1]) if row else 0}
+
+    async def import_cursor(self, source: str) -> dict[str, Any] | None:
+        cursor = await self.db.execute(
+            "SELECT session_id, last_message_seq, updated_at FROM import_state"
+            " WHERE source=? ORDER BY updated_at DESC LIMIT 1",
+            (source,),
+        )
+        row = await cursor.fetchone()
+        if row is None:
+            return None
+        return {
+            "cursor": str(row[0]),
+            "last_message_seq": int(row[1]),
+            "last_run_at": str(row[2]),
+        }
+
 
 # ---------------------------------------------------------------------------
 # in-memory implementation
@@ -484,6 +909,14 @@ class MemoryStore:
         self.parts: dict[str, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
         self.permissions: dict[str, dict[str, Any]] = {}
+        # (session, client_request_id) -> claim row; same contract as the sqlite
+        # table, kept in dict form because a MemoryStore never outlives a process.
+        self.prompt_keys: dict[tuple[str, str], dict[str, Any]] = {}
+        # Import provenance indexes: (source, source_id) -> local row id.
+        self._import_sessions: dict[tuple[str, str], str] = {}
+        self._import_messages: dict[tuple[str, str], str] = {}
+        self._import_parts: dict[tuple[str, str], str] = {}
+        self.import_states: dict[tuple[str, str], dict[str, Any]] = {}
         self._message_order: list[str] = []
         self._part_order: list[str] = []
         self.opened = False
@@ -513,6 +946,7 @@ class MemoryStore:
         row.update({k: v for k, v in fields.items() if k in _SESSION_FIELDS})
 
     async def delete_session(self, session_id: str) -> None:
+        imported = self.sessions.get(session_id) or {}
         self.sessions.pop(session_id, None)
         for mid in [m["id"] for m in self.messages.values() if m.get("session") == session_id]:
             self.messages.pop(mid, None)
@@ -522,6 +956,24 @@ class MemoryStore:
             self._part_order = [x for x in self._part_order if x != pid]
         for pid in [p["id"] for p in self.permissions.values() if p.get("session") == session_id]:
             self.permissions.pop(pid, None)
+        if imported.get("source") and imported.get("source_id"):
+            slot = (str(imported["source"]), str(imported["source_id"]))
+            self._import_sessions.pop(slot, None)
+            self.import_states.pop(slot, None)
+        self._import_sessions = {
+            key: value for key, value in self._import_sessions.items() if value != session_id
+        }
+        self._import_messages = {
+            key: value for key, value in self._import_messages.items() if value in self.messages
+        }
+        self._import_parts = {
+            key: value for key, value in self._import_parts.items() if value in self.parts
+        }
+        self.import_states = {
+            key: value
+            for key, value in self.import_states.items()
+            if value["session_id"] != session_id
+        }
 
     # messages
     async def insert_message(self, row: dict[str, Any]) -> None:
@@ -577,6 +1029,8 @@ class MemoryStore:
         data: dict[str, Any],
         ts: str,
     ) -> None:
+        if any(event["seq"] == seq for event in self.events):
+            raise DuplicateEvent(f"event seq {seq} already exists ({type}); refusing to overwrite")
         self.events.append(
             {"seq": seq, "v": v, "type": type, "session": session, "data": data, "ts": ts}
         )
@@ -619,3 +1073,151 @@ class MemoryStore:
         if status is not None:
             rows = [r for r in rows if r.get("status") == status]
         return [dict(r) for r in rows]
+
+    # -- prompt idempotency ------------------------------------------------
+    async def claim_prompt_key(
+        self,
+        *,
+        session: str,
+        key: str,
+        message_id: str,
+        body_hash: str,
+        created_at: str,
+        expires_at: str,
+    ) -> tuple[str, bool]:
+        slot = (session, key)
+        claim = self.prompt_keys.get(slot)
+        if claim is not None and str(claim["expires_at"]) > str(created_at):
+            if claim["body_hash"] and body_hash and claim["body_hash"] != body_hash:
+                raise PromptKeyConflict(
+                    f"client_request_id {key!r} was already used for a different prompt"
+                )
+            return str(claim["message_id"]), False
+        # Same opportunistic pruning as the sqlite store.
+        for stale in [
+            other
+            for other, row in self.prompt_keys.items()
+            if str(row["expires_at"]) <= str(created_at)
+        ]:
+            self.prompt_keys.pop(stale, None)
+        self.prompt_keys[slot] = {
+            "session": session,
+            "key": key,
+            "message_id": message_id,
+            "body_hash": body_hash,
+            "created_at": created_at,
+            "expires_at": expires_at,
+        }
+        return message_id, True
+
+    async def release_prompt_key(self, session: str, key: str, message_id: str) -> None:
+        claim = self.prompt_keys.get((session, key))
+        if claim is not None and claim["message_id"] == message_id:
+            self.prompt_keys.pop((session, key), None)
+
+    async def get_prompt_key(self, session: str, key: str) -> dict[str, Any] | None:
+        claim = self.prompt_keys.get((session, key))
+        return dict(claim) if claim else None
+
+    # -- import provenance -------------------------------------------------
+    async def import_upsert(
+        self,
+        *,
+        source: str,
+        sessions: Sequence[dict[str, Any]] = (),
+        messages: Sequence[dict[str, Any]] = (),
+        parts: Sequence[dict[str, Any]] = (),
+        states: Sequence[dict[str, Any]] = (),
+    ) -> dict[str, int]:
+        counts = {
+            "sessions_created": 0,
+            "sessions_updated": 0,
+            "messages_created": 0,
+            "messages_updated": 0,
+            "parts_created": 0,
+            "parts_updated": 0,
+        }
+        for row in sessions:
+            key = (source, row["source_id"])
+            local_id = self._import_sessions.get(key)
+            stored = dict(row)
+            stored["source"] = source
+            stored["source_id"] = row["source_id"]
+            if local_id is not None:
+                current = self.sessions[local_id]
+                for field in ("title", "cwd", "model", "status", "updated_at"):
+                    if field in stored:
+                        current[field] = stored[field]
+                counts["sessions_updated"] += 1
+                continue
+            self.sessions[row["id"]] = stored
+            self._import_sessions[key] = row["id"]
+            counts["sessions_created"] += 1
+        for row in messages:
+            key = (source, row["source_id"])
+            local_id = self._import_messages.get(key)
+            stored = dict(row)
+            stored["source"] = source
+            stored["source_id"] = row["source_id"]
+            if local_id is not None:
+                self.messages[local_id].update(stored)
+                counts["messages_updated"] += 1
+                continue
+            self.messages[row["id"]] = stored
+            self._message_order.append(row["id"])
+            self._import_messages[key] = row["id"]
+            counts["messages_created"] += 1
+        for row in parts:
+            key = (source, row["source_id"])
+            local_id = self._import_parts.get(key)
+            stored = dict(row)
+            stored["source"] = source
+            stored["source_id"] = row["source_id"]
+            if local_id is not None:
+                self.parts[local_id].update(stored)
+                counts["parts_updated"] += 1
+                continue
+            self.parts[row["id"]] = stored
+            self._part_order.append(row["id"])
+            self._import_parts[key] = row["id"]
+            counts["parts_created"] += 1
+        for row in states:
+            key = (source, row["session_id"])
+            current = self.import_states.get(key)
+            seq = int(row.get("last_message_seq") or 0)
+            if current is None:
+                self.import_states[key] = {
+                    "source": source,
+                    "session_id": row["session_id"],
+                    "last_message_seq": seq,
+                    "updated_at": row["updated_at"],
+                }
+            else:
+                current["last_message_seq"] = max(int(current["last_message_seq"]), seq)
+                current["updated_at"] = row["updated_at"]
+        return counts
+
+    async def imported_session_ids(self, source: str) -> set[str]:
+        return {
+            source_id for (row_source, source_id) in self._import_sessions if row_source == source
+        }
+
+    async def import_state(self, source: str, session_id: str) -> dict[str, Any] | None:
+        row = self.import_states.get((source, session_id))
+        return dict(row) if row else None
+
+    async def imported_counts(self, source: str) -> dict[str, int]:
+        sessions = sum(1 for key in self._import_sessions if key[0] == source)
+        messages = sum(1 for key in self._import_messages if key[0] == source)
+        return {"sessions": sessions, "messages": messages}
+
+    async def import_cursor(self, source: str) -> dict[str, Any] | None:
+        rows = [row for (row_source, _), row in self.import_states.items() if row_source == source]
+        if not rows:
+            return None
+        latest = max(rows, key=lambda row: str(row["updated_at"]))
+        return {
+            "cursor": latest["session_id"],
+            "last_message_seq": int(latest["last_message_seq"]),
+            "last_run_at": latest["updated_at"],
+        }

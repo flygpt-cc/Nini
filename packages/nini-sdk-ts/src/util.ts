@@ -311,3 +311,42 @@ export function isControlFrame(value: unknown): boolean {
   const record = value as Record<string, unknown>;
   return record.type === 'ping' || record.type === 'pong';
 }
+
+/**
+ * Frames whose `seq` is a *pointer* to the current maximum, not the position of
+ * a durable event: `server.hello` is 0, `server.heartbeat` / `ack` / `error`
+ * reuse the current seq, and `resync.required` names the newest seq it knows.
+ * They must never be dropped by seq-dedupe, or the client would lose signals
+ * (an error, a heartbeat, a resume instruction).
+ */
+export const SEQ_SHARED_FRAMES: ReadonlySet<string> = new Set([
+  'server.hello',
+  'server.heartbeat',
+  'ack',
+  'error',
+  'resync.required',
+]);
+
+/**
+ * Idempotency key for a retried write (`client_request_id`).
+ *
+ * `crypto.randomUUID` where available (browsers, Node 19+, Hermes with the
+ * polyfill), otherwise `getRandomValues`, otherwise time+Math.random. The value
+ * only has to be unique per client — the server scopes it by session.
+ */
+export function newRequestId(prefix = 'req'): string {
+  const cryptoObj = (globalThis as { crypto?: Crypto }).crypto;
+  if (cryptoObj && typeof cryptoObj.randomUUID === 'function') {
+    return `${prefix}_${cryptoObj.randomUUID()}`;
+  }
+  const bytes = new Uint8Array(16);
+  if (cryptoObj && typeof cryptoObj.getRandomValues === 'function') {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return `${prefix}_${Date.now().toString(36)}${hex}`;
+}

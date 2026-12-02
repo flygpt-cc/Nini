@@ -186,6 +186,15 @@ export interface CreateSessionInput {
 export interface PromptInput {
   text: string;
   attachments?: Attachment[];
+  /**
+   * Idempotency key. Same session + same id within 24 h ⇒ the service answers
+   * with the original `message_id` and creates nothing (docs/API.md).
+   * `NiniClient.prompt()` fills one in when omitted; set your own to make a
+   * retry across app restarts safe.
+   */
+  clientRequestId?: string;
+  /** Wire alias of {@link clientRequestId} (what the HTTP body actually uses). */
+  client_request_id?: string;
 }
 
 export interface PromptResult {

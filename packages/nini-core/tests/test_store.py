@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from nini_core.store import MemoryStore, SqliteStore
+from nini_core.store import SCHEMA_VERSION, MemoryStore, SqliteStore
 
 pytestmark = pytest.mark.asyncio
 
@@ -28,11 +28,21 @@ async def make_store(cls, tmp_path):
 async def test_schema_version_tables_and_indexes(cls, tmp_path):
     store = await make_store(cls, tmp_path)
     if cls is SqliteStore:
-        assert await store.schema_version() == 1
+        assert await store.schema_version() == SCHEMA_VERSION == 3
         cursor = await store.db.execute("SELECT name, type FROM sqlite_master")
         objects = {(row["name"], row["type"]) for row in await cursor.fetchall()}
         tables = {name for name, kind in objects if kind == "table"}
-        assert {"sessions", "messages", "parts", "events", "permissions"} <= tables
+        # `prompt_keys` arrived in schema v2 (prompt idempotency); v3 adds the
+        # import cursor table.
+        assert {
+            "sessions",
+            "messages",
+            "parts",
+            "events",
+            "permissions",
+            "prompt_keys",
+            "import_state",
+        } <= tables
         indexes = {name for name, kind in objects if kind == "index"}
         assert {
             "idx_sessions_updated",
@@ -40,6 +50,10 @@ async def test_schema_version_tables_and_indexes(cls, tmp_path):
             "idx_parts_message",
             "idx_events_session",
             "idx_permissions_pending",
+            "idx_prompt_keys_expires",
+            "ux_sessions_source",
+            "ux_messages_source",
+            "ux_parts_source",
         } <= indexes
     await store.close()
 
