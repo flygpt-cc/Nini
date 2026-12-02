@@ -41,6 +41,12 @@ def _stub(settings: Settings) -> MemoryRuntime:
     return MemoryRuntime(workspace=settings.workspace, db_path=settings.local_db_path)
 
 
+#: Candidate kwargs that a class declaring ``**kwargs`` is trusted to forward.
+#: `SqliteRuntime(db_path, *, workspace, provider, **kwargs)` passes the rest to
+#: `RuntimeBase`, so the context budget must survive the signature filter.
+TRANSPARENT_KWARGS = ("context_messages", "context_chars", "tool_output_chars")
+
+
 def _instantiate(cls: object, settings: Settings) -> object | None:
     candidates = {
         "workspace": str(settings.workspace),
@@ -49,15 +55,26 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         "db_path": settings.db_path,
         "path": settings.db_path,
         "database": settings.db_path,
+        # Bounded context knobs (`nini_core.context.ContextBudget`).
+        "context_messages": settings.context_messages,
+        "context_chars": settings.context_chars,
+        "tool_output_chars": settings.tool_output_chars,
     }
     try:
         signature = inspect.signature(cls)  # type: ignore[arg-type]
+        forwarded = any(
+            parameter.kind is inspect.Parameter.VAR_KEYWORD
+            for parameter in signature.parameters.values()
+        )
         kwargs = {
             name: value
             for name, value in candidates.items()
-            if name in signature.parameters
-            and signature.parameters[name].kind
-            in {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
+            if (
+                name in signature.parameters
+                and signature.parameters[name].kind
+                in {inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY}
+            )
+            or (forwarded and name in TRANSPARENT_KWARGS)
         }
         return cls(**kwargs)  # type: ignore[operator]
     except Exception as exc:

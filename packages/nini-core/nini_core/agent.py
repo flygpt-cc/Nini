@@ -33,6 +33,16 @@ from ._compat import (
     iso_now,
     new_id,
 )
+from .context import (
+    DEFAULT_CONTEXT_CHARS,
+    DEFAULT_CONTEXT_MESSAGES,
+    DEFAULT_TOOL_ARGUMENTS_CHARS,
+    DEFAULT_TOOL_OUTPUT_CHARS,
+    ContextBudget,
+    TranscriptUnit,
+    assemble_context,
+    empty_stats,
+)
 from .errors import AgentFailure, SessionNotFound
 from .permission import PermissionManager
 from .provider.base import (
@@ -86,6 +96,10 @@ class Agent:
         max_iterations: int = 8,
         bash_timeout: float = DEFAULT_BASH_TIMEOUT,
         max_output: int = DEFAULT_MAX_OUTPUT,
+        context_messages: int = DEFAULT_CONTEXT_MESSAGES,
+        context_chars: int = DEFAULT_CONTEXT_CHARS,
+        tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS,
+        tool_arguments_chars: int = DEFAULT_TOOL_ARGUMENTS_CHARS,
         env: dict[str, str] | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
@@ -99,6 +113,14 @@ class Agent:
         self.max_iterations = max(int(max_iterations), 1)
         self.bash_timeout = float(bash_timeout)
         self.max_output = int(max_output)
+        self.budget = ContextBudget(
+            messages=context_messages,
+            chars=context_chars,
+            tool_output_chars=tool_output_chars,
+            tool_arguments_chars=tool_arguments_chars,
+        )
+        # Stats of the most recent transcript assembly (observability only).
+        self._context_stats = empty_stats(budget=self.budget, system_prompt=self.system_prompt)
         self.env = env
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._scopes: dict[str, anyio.CancelScope] = {}
@@ -409,52 +431,89 @@ class Agent:
         except (TypeError, ValueError):
             return str(value)
 
+    def context_info(self) -> dict[str, Any]:
+        """Last transcript assembly stats plus the configured limits."""
+        return {**self._context_stats, "limits": self.budget.as_dict()}
+
     async def _transcript(self, session_id: str) -> list[dict[str, Any]]:
-        messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
-        for row in await self.store.list_messages(session_id, limit=200):
+        """Build the bounded provider transcript (window + budget + truncation).
+
+        The assembly is lossy on purpose (see :mod:`nini_core.context`): only the
+        newest ``budget.messages`` stored messages are sent, the request is capped
+        at ``budget.chars`` characters, and long tool output is truncated. The
+        system prompt and the newest ``user`` message are always kept, and an
+        assistant message is never separated from its tool results.
+        """
+        units: list[TranscriptUnit] = []
+        # Fetch a bit more than the window so the "last user message" guard can
+        # still find the question when it sits just outside the window.
+        limit = max(200, self.budget.messages + 20)
+        for row in await self.store.list_messages(session_id, limit=limit):
             role = row.get("role") or "user"
+            wire: list[dict[str, Any]]
             if role == "user":
-                messages.append({"role": "user", "content": self._as_text(row.get("content"))})
-                continue
-            if role != "assistant":
-                messages.append({"role": role, "content": self._as_text(row.get("content"))})
-                continue
-            parts = await self.store.list_parts(row["id"])
-            text = "\n".join(self._as_text(part.get("text")) for part in parts if part.get("type") == "text")
-            entry: dict[str, Any] = {"role": "assistant", "content": text}
-            tool_parts = [part for part in parts if part.get("type") == "tool"]
-            if tool_parts:
-                entry["tool_calls"] = [
-                    {
-                        "id": (part.get("tool") or {}).get("call_id") or part["id"],
-                        "type": "function",
-                        "function": {
-                            "name": (part.get("tool") or {}).get("name") or "unknown",
-                            "arguments": json.dumps(
-                                (part.get("tool") or {}).get("input") or {}, ensure_ascii=False
-                            ),
-                        },
-                    }
-                    for part in tool_parts
-                ]
-                messages.append(entry)
-                for part in tool_parts:
-                    state = part.get("state") or {}
-                    tool_meta = part.get("tool") or {}
-                    content = self._as_text(state.get("output"))
-                    if state.get("status") == "denied":
-                        content = "Permission denied by the user."
-                    elif state.get("status") == "error":
-                        content = self._as_text(state.get("error")) or "Tool failed."
-                    messages.append(
-                        {
-                            "role": "tool",
-                            "tool_call_id": tool_meta.get("call_id") or part["id"],
-                            "content": content,
-                        }
-                    )
+                wire = [{"role": "user", "content": self._as_text(row.get("content"))}]
+            elif role != "assistant":
+                wire = [{"role": role, "content": self._as_text(row.get("content"))}]
             else:
-                messages.append(entry)
+                parts = await self.store.list_parts(row["id"])
+                # Only `text` parts go on the wire: reasoning parts are stored
+                # for the UI but must not be replayed to the provider.
+                text = "\n".join(
+                    self._as_text(part.get("text")) for part in parts if part.get("type") == "text"
+                )
+                entry: dict[str, Any] = {"role": "assistant", "content": text}
+                tool_parts = [part for part in parts if part.get("type") == "tool"]
+                if tool_parts:
+                    entry["tool_calls"] = [
+                        {
+                            "id": (part.get("tool") or {}).get("call_id") or part["id"],
+                            "type": "function",
+                            "function": {
+                                "name": (part.get("tool") or {}).get("name") or "unknown",
+                                "arguments": json.dumps(
+                                    (part.get("tool") or {}).get("input") or {},
+                                    ensure_ascii=False,
+                                ),
+                            },
+                        }
+                        for part in tool_parts
+                    ]
+                    wire = [entry]
+                    for part in tool_parts:
+                        state = part.get("state") or {}
+                        tool_meta = part.get("tool") or {}
+                        content = self._as_text(state.get("output"))
+                        if state.get("status") == "denied":
+                            content = "Permission denied by the user."
+                        elif state.get("status") == "error":
+                            content = self._as_text(state.get("error")) or "Tool failed."
+                        wire.append(
+                            {
+                                "role": "tool",
+                                "tool_call_id": tool_meta.get("call_id") or part["id"],
+                                "content": content,
+                            }
+                        )
+                else:
+                    wire = [entry]
+            units.append(TranscriptUnit(role=role, messages=wire))
+
+        messages, stats = assemble_context(
+            units, budget=self.budget, system_prompt=self.system_prompt
+        )
+        self._context_stats = stats
+        log.debug(
+            "context session=%s messages=%d chars=%d dropped_messages=%d dropped_chars=%d"
+            " truncated_messages=%d limits=%s",
+            session_id,
+            stats["messages"],
+            stats["chars"],
+            stats["dropped_messages"],
+            stats["dropped_chars"],
+            stats["truncated_messages"],
+            self.budget.as_dict(),
+        )
         return messages
 
     # -- tools -------------------------------------------------------------

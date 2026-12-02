@@ -161,3 +161,48 @@ node packages/nini-sdk-ts/scripts/test.mjs
 
 `scripts/e2e_dedupe.py` 打印每一步的计数（唯一 id 数、消息/part 行数、seq 范围、模型调用次数），
 这些数字就是「没有重复」的证据；失败时以非 0 退出。
+
+---
+
+## 6. 上下文预算（发给模型的内容是有损的）
+
+模型请求体由 `nini_core/agent.py::_transcript` 组装，规则实现在
+`nini_core/context.py`。**V1 不做 LLM 摘要**：超出预算的旧上下文直接丢弃，
+所以模型看到的是一个滑动窗口，不是完整历史。
+
+| 环境变量 | 默认值 | 作用 |
+| --- | --- | --- |
+| `NINI_CONTEXT_MESSAGES` | `60` | 只保留最近 N 条**存储消息**（一条 assistant 消息连同它的工具结果算一条；发出的 wire 消息可能更多） |
+| `NINI_CONTEXT_CHARS` | `120000` | 整份 transcript 的字符预算；超预算从最旧开始丢 |
+| `NINI_TOOL_OUTPUT_CHARS` | `4000` | 单条 tool 输出上限；超出截断并追加 `\n…[truncated N chars]` |
+
+工具调用参数（`function.arguments` JSON）超过 2000 字符也会截断，但**保持 JSON 有效**：
+超限时替换成 `{"_truncated": true, "_original_chars": N, "preview": "<原文开头>"}`，
+避免把半个 JSON 丢给网关。
+
+**保留规则**（不会因为预算/窗口被丢）：
+
+1. system prompt 永远是第一条；
+2. 最后一条 `user` 消息一定保留（丢了问题就没意义了）；
+3. 不产生孤儿 tool 消息：assistant 消息与它产生的 tool 结果按「单元」一起丢弃，
+   组装后再做一次兜底过滤，没有前置 assistant `tool_calls` 的 tool 消息会被删掉；
+4. `reasoning` part 只存给 UI 看，**永远不进 transcript**（只取 `type == "text"`）。
+
+**可观测**：`GET /api/info` 的 `context` 字段是最近一次组装的结果：
+
+```json
+{
+  "context": {
+    "messages": 103,          // 实际发给模型的条数（含 system）
+    "chars": 38224,           // 载荷字符数（content + tool 参数）
+    "dropped_messages": 140,  // 被窗口/预算丢弃的存储消息数
+    "dropped_chars": 153583,
+    "truncated_messages": 15, // 被截断的存储消息数
+    "truncated_chars": 13735,
+    "limits": {"messages": 60, "chars": 120000, "tool_output_chars": 4000, "tool_arguments_chars": 2000}
+  }
+}
+```
+
+非法配置（非数字、0、负数）回落默认值并打 warning，不会让 daemon 起不来。
+

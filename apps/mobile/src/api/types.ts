@@ -46,6 +46,37 @@ export type ConnectionPhase =
 /** `server.hello` as the header displays it. */
 export type HelloInfo = ServerHelloData;
 
+/** Provider catalogue (`GET /api/providers`); credentials never included. */
+export interface ProviderModelInfo {
+  id: string;
+  name: string;
+  context?: number | null;
+  output?: number | null;
+  reasoning?: boolean;
+}
+
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  base_url?: string | null;
+  models: ProviderModelInfo[];
+  has_key: boolean;
+  source?: string | null;
+}
+
+export interface ProviderCatalogue {
+  default: string | null;
+  providers: ProviderInfo[];
+}
+
+export interface SelectModelResult {
+  ok: boolean;
+  default: string | null;
+  model: string | null;
+  model_source: string;
+  provider_id: string | null;
+}
+
 /** Part state is intentionally loose (tool.call / tool.result patch it). */
 export interface ToolState {
   status?: string;

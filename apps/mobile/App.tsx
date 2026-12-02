@@ -6,6 +6,7 @@ import { StatusBar } from 'expo-status-bar';
 import { describeConfig } from './src/api/config';
 import { ConnectionBar } from './src/components/ConnectionBar';
 import { DemoBanner } from './src/components/DemoBanner';
+import { ModelSheet } from './src/components/ModelSheet';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
@@ -20,8 +21,24 @@ type Screen =
   | { name: 'files' };
 
 function Shell() {
-  const { state, phase, phaseDetail, config, ready, transport, disconnect } = useStore();
+  const {
+    state,
+    phase,
+    phaseDetail,
+    config,
+    ready,
+    transport,
+    model,
+    modelSource,
+    providerId,
+    providers,
+    providersError,
+    loadProviders,
+    setDefaultModel,
+    disconnect,
+  } = useStore();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
+  const [modelSheet, setModelSheet] = useState(false);
   const insets = useSafeAreaInsets();
 
   // Any successful handshake lands on the session list.
@@ -37,6 +54,12 @@ function Shell() {
   }, [config]);
 
   const headerLabel = useMemo(() => (config ? describeConfig(config) : undefined), [config]);
+  const currentRef =
+    providerId && model && modelSource === 'file' ? `${providerId}/${model}` : null;
+  const openModelSheet = () => {
+    setModelSheet(true);
+    void loadProviders();
+  };
 
   if (!ready) {
     return (
@@ -60,6 +83,9 @@ function Shell() {
             serverName={state.hello?.name ?? null}
             configLabel={headerLabel}
             transport={transport}
+            model={model}
+            modelSource={modelSource}
+            onPressModel={openModelSheet}
           />
         ) : null}
       </View>
@@ -81,6 +107,18 @@ function Shell() {
           <FilesScreen onBack={() => setScreen({ name: 'sessions' })} />
         ) : null}
       </View>
+
+      <ModelSheet
+        visible={modelSheet}
+        onClose={() => setModelSheet(false)}
+        providers={providers}
+        providersError={providersError}
+        currentRef={currentRef}
+        model={model}
+        modelSource={modelSource}
+        onReload={() => void loadProviders()}
+        onSelect={setDefaultModel}
+      />
     </View>
   );
 }

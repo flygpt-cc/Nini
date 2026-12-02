@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { ConnectionPhase } from '../api/types';
-import { colors, radius, spacing } from '../theme';
+import { colors, mono, radius, spacing } from '../theme';
 
 const META: Record<ConnectionPhase, { label: string; color: string }> = {
   idle: { label: '未连接', color: colors.faint },
@@ -19,6 +19,10 @@ export interface ConnectionBarProps {
   configLabel?: string;
   /** v1.2 §15: direct = HTTP, relay = WS RPC (same write surface). */
   transport?: 'direct' | 'relay' | 'mock' | null;
+  /** Model a new session would use (from `/api/info`). */
+  model?: string | null;
+  modelSource?: string;
+  onPressModel?: () => void;
   onPress?: () => void;
 }
 
@@ -28,6 +32,9 @@ export function ConnectionBar({
   serverName,
   configLabel,
   transport,
+  model,
+  modelSource,
+  onPressModel,
   onPress,
 }: ConnectionBarProps) {
   const meta = META[phase];
@@ -40,6 +47,7 @@ export function ConnectionBar({
         : transport === 'mock'
           ? 'demo · no service'
           : null;
+  const shortModel = model ? (model.split('/').pop() ?? model) : '模型';
   return (
     <Pressable
       onPress={onPress}
@@ -63,6 +71,21 @@ export function ConnectionBar({
           </Text>
         ) : null}
       </View>
+      {onPressModel ? (
+        <Pressable
+          onPress={onPressModel}
+          hitSlop={10}
+          accessibilityRole="button"
+          accessibilityLabel={`当前模型 ${model ?? '未配置'}，点击切换`}
+          style={({ pressed }) => [styles.modelChip, pressed && styles.modelChipPressed]}
+        >
+          <Text style={styles.modelName} numberOfLines={1}>
+            {shortModel}
+          </Text>
+          {modelSource === 'echo' ? <Text style={styles.modelDemo}>演示</Text> : null}
+          <Text style={styles.modelCaret}>▾</Text>
+        </Pressable>
+      ) : null}
     </Pressable>
   );
 }
@@ -117,6 +140,40 @@ const styles = StyleSheet.create({
   },
   detail: {
     fontSize: 11,
+    color: colors.faint,
+  },
+  modelChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    maxWidth: 128,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.elevated,
+  },
+  modelChipPressed: {
+    backgroundColor: colors.selected,
+  },
+  modelName: {
+    flexShrink: 1,
+    fontFamily: mono,
+    fontSize: 11,
+    color: colors.text,
+  },
+  modelDemo: {
+    fontSize: 9,
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: radius.pill,
+    overflow: 'hidden',
+    color: colors.faint,
+    backgroundColor: colors.inlineCodeBg,
+  },
+  modelCaret: {
+    fontSize: 9,
     color: colors.faint,
   },
 });

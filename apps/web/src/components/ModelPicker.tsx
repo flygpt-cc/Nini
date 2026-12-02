@@ -1,0 +1,294 @@
+/**
+ * Model picker in the top bar.
+ *
+ * The top bar used to show the model as plain text. It is now a button that
+ * opens a grouped catalogue (`GET /api/providers`), marks the live selection,
+ * and switches with `PUT /api/providers/default` — the daemon writes
+ * ``providers.json`` and hot-swaps its runtime, so no restart is needed.
+ *
+ * Keyboard: `/` (outside a text field) or `Ctrl/Cmd+P` opens the panel, `Esc`
+ * closes it, typing filters, `Enter` picks the first match. The catalogue never
+ * carries credentials; `has_key` is all we learn about a provider's secret.
+ */
+
+import clsx from 'clsx';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
+
+import { formatTokens } from '../lib/format';
+import type { ProviderInfo, ProviderModelInfo } from '../lib/types';
+import { useStore } from '../store/useStore';
+
+function isTextTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === 'INPUT' || tag === 'TEXTAREA' || target.isContentEditable;
+}
+
+function isTypingShortcut(event: KeyboardEvent): boolean {
+  return event.key === '/' && !isTextTarget(event.target);
+}
+
+function matches(provider: ProviderInfo, model: ProviderModelInfo, query: string): boolean {
+  if (!query) return true;
+  const haystack = `${provider.id} ${provider.name} ${model.id} ${model.name}`.toLowerCase();
+  return haystack.includes(query.toLowerCase());
+}
+
+export function ModelPicker() {
+  const server = useStore((state) => state.server);
+  const providers = useStore((state) => state.providers);
+  const providersDefault = useStore((state) => state.providersDefault);
+  const providersError = useStore((state) => state.providersError);
+  const loadProviders = useStore((state) => state.loadProviders);
+  const setDefaultModel = useStore((state) => state.setDefaultModel);
+
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [saving, setSaving] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const model = server?.model ?? null;
+  const source = server?.model_source ?? (model ? 'file' : 'echo');
+  const isEcho = source === 'echo';
+  // `provider_from_env` reports an env-resolved model with `provider_id=null`;
+  // a real file selection always carries the provider id. Treat that as env.
+  const isEnv = source === 'env' || (source === 'file' && Boolean(model) && !server?.provider_id);
+  const shortName = model ? (model.split('/').pop() ?? model) : '选择模型';
+
+  const currentRef = useMemo(() => {
+    if (source !== 'file' || !server?.provider_id || !model) return null;
+    return `${server.provider_id}/${model}`;
+  }, [source, server?.provider_id, model]);
+
+  const openPanel = useCallback(() => {
+    setQuery('');
+    setOpen(true);
+    void loadProviders();
+  }, [loadProviders]);
+
+  const closePanel = useCallback(() => setOpen(false), []);
+
+  // Global shortcuts: `/` while reading, `Ctrl/Cmd+P` anywhere (the browser's
+  // print dialog is never what a console user wants).
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const ctrlP = (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'p';
+      if (ctrlP) {
+        event.preventDefault();
+        setOpen((value) => {
+          if (value) return false;
+          setQuery('');
+          void loadProviders();
+          return true;
+        });
+        return;
+      }
+      if (isTypingShortcut(event)) {
+        event.preventDefault();
+        setQuery('');
+        setOpen(true);
+        void loadProviders();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [loadProviders]);
+
+  // Escape + outside click while the panel is open; focus the search box.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setOpen(false);
+      }
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    const frame = window.requestAnimationFrame(() => inputRef.current?.focus());
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+      window.cancelAnimationFrame(frame);
+    };
+  }, [open]);
+
+  const groups = useMemo(() => {
+    if (!providers) return [];
+    return providers
+      .map((provider) => ({
+        provider,
+        models: provider.models.filter((model) => matches(provider, model, query.trim())),
+      }))
+      .filter((group) => group.models.length > 0);
+  }, [providers, query]);
+
+  const flat = useMemo(() => groups.flatMap((group) => group.models), [groups]);
+  const hasAnyModel = (providers ?? []).some((provider) => provider.models.length > 0);
+
+  const pick = async (ref: string) => {
+    if (saving) return;
+    setSaving(ref);
+    const ok = await setDefaultModel(ref);
+    setSaving(null);
+    if (ok) setOpen(false);
+  };
+
+  const onSearchKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return;
+    const first = flat[0];
+    const provider = groups.find((group) => group.models.includes(first))?.provider;
+    if (first && provider) {
+      event.preventDefault();
+      void pick(`${provider.id}/${first.id}`);
+    }
+  };
+
+  const pickable = providers !== null;
+
+  return (
+    <div className="model-picker" ref={rootRef}>
+      <button
+        type="button"
+        className={clsx('model-trigger', isEcho && 'is-echo')}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={`当前模型：${model ?? '未配置'}，点击切换`}
+        title={
+          model
+            ? `${currentRef ?? model}${isEcho ? ' · 演示模型（echo）' : isEnv ? ' · 环境变量' : ''}`
+            : '选择模型'
+        }
+        onClick={() => (open ? closePanel() : openPanel())}
+      >
+        <span className="model-trigger-glyph" aria-hidden="true">
+          ◆
+        </span>
+        <span className="model-trigger-name">{shortName}</span>
+        {isEcho && <span className="model-tag">演示</span>}
+        <span className="model-trigger-caret" aria-hidden="true">
+          ▾
+        </span>
+      </button>
+
+      {open && (
+        <div className="model-pop" role="dialog" aria-label="模型选择">
+          <div className="model-pop-head">
+            <input
+              ref={inputRef}
+              className="model-search"
+              type="search"
+              placeholder="搜索模型 / provider…"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={onSearchKey}
+              aria-label="搜索模型"
+            />
+            <span className="model-pop-hint">Enter 选择 · Esc 关闭</span>
+          </div>
+
+          {isEcho && (
+            <div className="model-note" role="status">
+              未配置真实模型，当前为 echo 演示。
+              <div className="model-note-hint">
+                运行 <code>nini provider import opencode</code> 导入 provider，或编辑{' '}
+                <code>~/.nini/providers.json</code>。
+              </div>
+            </div>
+          )}
+
+          {isEnv && (
+            <div className="model-note" role="status">
+              当前由 <code>NINI_BASE_URL / NINI_API_KEY / NINI_MODEL</code> 覆盖；选中后会写入
+              providers.json 并立即生效，但重启后环境变量仍优先。
+            </div>
+          )}
+
+          <div className="model-pop-body">
+            {!pickable && <p className="model-empty">正在读取模型目录…</p>}
+
+            {pickable && providersError && (
+              <p className="model-empty">
+                当前 service 未提供模型目录（{providersError}）。
+                <br />
+                升级 service 或运行 <code>nini provider import opencode</code>。
+              </p>
+            )}
+
+            {pickable && !providersError && !hasAnyModel && (
+              <p className="model-empty">
+                还没有可选的模型。
+                <br />
+                运行 <code>nini provider import opencode</code> 导入，或编辑{' '}
+                <code>~/.nini/providers.json</code>。
+              </p>
+            )}
+
+            {pickable && hasAnyModel && groups.length === 0 && (
+              <p className="model-empty">没有匹配「{query.trim()}」的模型。</p>
+            )}
+
+            {groups.map(({ provider, models }) => (
+              <section className="model-group" key={provider.id} aria-label={provider.name}>
+                <header className="model-group-head">
+                  <span className="model-group-name">{provider.name}</span>
+                  <span className="model-group-id">{provider.id}</span>
+                  {!provider.has_key && (
+                    <span
+                      className="model-group-warn"
+                      title="providers.json 里没有 key，也没有约定环境变量"
+                    >
+                      未配置 key
+                    </span>
+                  )}
+                </header>
+                {models.map((item) => {
+                  const ref = `${provider.id}/${item.id}`;
+                  const current = currentRef === ref;
+                  return (
+                    <button
+                      type="button"
+                      key={ref}
+                      className={clsx('model-row', current && 'is-current')}
+                      aria-current={current ? 'true' : undefined}
+                      disabled={saving !== null}
+                      onClick={() => void pick(ref)}
+                      title={ref}
+                    >
+                      <span className="model-check" aria-hidden="true">
+                        {current ? '✓' : ''}
+                      </span>
+                      <span className="model-row-main">
+                        <span className="model-row-name">{item.name}</span>
+                        <span className="model-row-id">{item.id}</span>
+                      </span>
+                      <span className="model-row-meta">
+                        {saving === ref
+                          ? '切换中…'
+                          : `${formatTokens(item.context)} ctx · ${formatTokens(item.output)} out${
+                              item.reasoning ? ' · 推理' : ''
+                            }`}
+                      </span>
+                    </button>
+                  );
+                })}
+              </section>
+            ))}
+          </div>
+
+          <footer className="model-pop-foot">
+            <span>
+              default: <code>{providersDefault ?? '（未设置）'}</code>
+            </span>
+            <span className="model-pop-hint">凭据只报告 has_key，永不返回给客户端</span>
+          </footer>
+        </div>
+      )}
+    </div>
+  );
+}

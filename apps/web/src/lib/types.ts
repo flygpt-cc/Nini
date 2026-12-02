@@ -48,6 +48,42 @@ export interface ServerInfo {
   protocol: number;
   workspace?: string;
   capabilities?: string[];
+  /** Model a *new* session will use; `model_source=echo` ⇒ 演示模型. */
+  model?: string | null;
+  model_source?: string;
+  provider_id?: string | null;
+}
+
+/** `GET /api/providers` — credentials are never part of this shape. */
+export interface ProviderModelInfo {
+  id: string;
+  name: string;
+  context?: number | null;
+  output?: number | null;
+  reasoning?: boolean;
+}
+
+export interface ProviderInfo {
+  id: string;
+  name: string;
+  base_url?: string | null;
+  models: ProviderModelInfo[];
+  has_key: boolean;
+  source?: string | null;
+}
+
+export interface ProviderCatalogue {
+  default: string | null;
+  providers: ProviderInfo[];
+}
+
+/** `PUT /api/providers/default` success payload. */
+export interface SelectModelResult {
+  ok: boolean;
+  default: string | null;
+  model: string | null;
+  model_source: string;
+  provider_id: string | null;
 }
 
 export interface ToolState {
@@ -109,6 +145,10 @@ export interface SessionSnapshot {
   messages: Message[];
   parts: Part[];
   last_seq: number;
+  /** True when older messages exist before `oldest_seq` (pagination). */
+  has_more?: boolean;
+  /** Paging cursor for the oldest message in this page (1-based window seq). */
+  oldest_seq?: number | null;
 }
 
 export interface PermissionEntry {

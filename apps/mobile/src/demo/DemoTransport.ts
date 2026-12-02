@@ -151,7 +151,19 @@ export class DemoTransport implements Transport {
         protocol: DEMO_PROTOCOL_VERSION,
         workspace: DEMO_WORKSPACE,
         capabilities: [],
+        model: 'echo',
+        model_source: 'echo',
+        provider_id: null,
       };
+    }
+    if (method === 'GET' && pathname === '/api/providers') {
+      return { default: null, providers: [] };
+    }
+    if (method === 'GET' && pathname === '/api/models') {
+      return [];
+    }
+    if (method === 'PUT' && pathname === '/api/providers/default') {
+      throw new Error('demo 模式不能切换真实模型');
     }
     if (method === 'GET' && pathname === '/api/sessions') {
       return { items: [this.session] };
@@ -161,7 +173,17 @@ export class DemoTransport implements Transport {
     }
     if (method === 'GET' && pathname === `/api/sessions/${DEMO_SESSION_ID}/snapshot`) {
       this.startPlayback();
-      return this.snapshot();
+      const page = this.page(Number(param('limit') || 0), param('before'));
+      return {
+        ...this.snapshot(),
+        messages: page.items,
+        has_more: page.hasMore,
+        oldest_seq: page.oldestSeq,
+      };
+    }
+    if (method === 'GET' && pathname === `/api/sessions/${DEMO_SESSION_ID}/messages`) {
+      const page = this.page(Number(param('limit') || 0), param('before'));
+      return { items: page.items, has_more: page.hasMore, oldest_seq: page.oldestSeq };
     }
     if (method === 'POST' && pathname === `/api/sessions/${DEMO_SESSION_ID}/prompt`) {
       return this.prompt(body);
@@ -191,6 +213,29 @@ export class DemoTransport implements Transport {
       return { path: param('path'), diff: '' };
     }
     throw new Error(`DemoTransport does not support ${method} ${pathname}`);
+  }
+
+  /** Demo history paging (same contract as the service; the demo is short). */
+  private page(
+    rawLimit: number,
+    rawBefore: string,
+  ): { items: SessionSnapshot['messages']; hasMore: boolean; oldestSeq: number | null } {
+    const all = this.snapshot().messages;
+    let end = all.length;
+    if (rawBefore) {
+      if (/^\d+$/.test(rawBefore)) end = Math.max(0, Math.min(Number(rawBefore) - 1, all.length));
+      else
+        end = Math.max(
+          0,
+          all.findIndex((message) => message.id === rawBefore),
+        );
+    }
+    const limit = rawLimit > 0 ? Math.min(rawLimit, 1000) : all.length;
+    const start = Math.max(0, end - limit);
+    const items = all
+      .slice(start, end)
+      .map((message, index) => ({ ...message, seq: start + index + 1 }));
+    return { items, hasMore: start > 0, oldestSeq: items.length ? start + 1 : null };
   }
 
   private snapshot(): SessionSnapshot {

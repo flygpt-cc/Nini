@@ -65,6 +65,34 @@ const SESSION = {
   updated_at: '2026-12-02T00:00:00.000Z',
 };
 
+const MODEL_CATALOGUE = [
+  {
+    id: 'deepseek-mainland',
+    name: 'DeepSeek (mainland)',
+    base_url: 'https://example.invalid/deepseek/v1',
+    models: [
+      {
+        id: 'deepseek-flash',
+        name: 'DeepSeek Flash',
+        context: 1000000,
+        output: 384000,
+        reasoning: true,
+      },
+      { id: 'deepseek-pro', name: 'DeepSeek Pro', context: 128000, output: 8192 },
+    ],
+    has_key: true,
+    source: 'manual',
+  },
+  {
+    id: 'glm-mainland',
+    name: 'GLM (mainland)',
+    base_url: 'https://example.invalid/glm/v1',
+    models: [{ id: 'glm-5.3', name: 'GLM 5.3', context: 200000, output: 64000 }],
+    has_key: true,
+    source: 'opencode',
+  },
+];
+
 class FakeDirectService {
   constructor() {
     this.seq = 0;
@@ -72,6 +100,7 @@ class FakeDirectService {
     this.requests = [];
     this.wsRequests = [];
     this.sockets = new Set();
+    this.modelRef = 'deepseek-mainland/deepseek-flash';
   }
 
   /** Called by the static server; return true when the request is ours. */
@@ -93,13 +122,54 @@ class FakeDirectService {
 
     const body = await this.readBody(req);
     if (req.method === 'GET' && pathname === '/api/info') {
+      const [providerId, modelId] = this.modelRef.split('/');
       this.json(res, 200, {
         server_id: 'srv_direct_e2e',
         name: 'nini-direct-e2e',
         version: '0.1.0-direct',
         protocol: 1,
         workspace: '/tmp/nini-direct',
-        capabilities: ['files', 'pty'],
+        capabilities: ['files', 'pty', 'providers'],
+        model: modelId,
+        model_source: 'file',
+        provider_id: providerId,
+      });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/providers') {
+      this.json(res, 200, { default: this.modelRef, providers: MODEL_CATALOGUE });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/models') {
+      const items = MODEL_CATALOGUE.flatMap((provider) =>
+        provider.models.map((model) => ({
+          ref: `${provider.id}/${model.id}`,
+          provider: provider.id,
+          name: model.name,
+          context: model.context ?? null,
+          output: model.output ?? null,
+          reasoning: Boolean(model.reasoning),
+          current: `${provider.id}/${model.id}` === this.modelRef,
+        })),
+      );
+      this.json(res, 200, items);
+      return true;
+    }
+    if (req.method === 'PUT' && pathname === '/api/providers/default') {
+      const ref = String(body?.model ?? '').trim();
+      const provider = MODEL_CATALOGUE.find((item) => ref.startsWith(`${item.id}/`));
+      const model = provider?.models.find((item) => `${provider.id}/${item.id}` === ref);
+      if (!provider || !model) {
+        this.json(res, 422, { code: 'provider_not_found', message: `no provider for ${ref}` });
+        return true;
+      }
+      this.modelRef = ref;
+      this.json(res, 200, {
+        ok: true,
+        default: ref,
+        model: model.id,
+        model_source: 'file',
+        provider_id: provider.id,
       });
       return true;
     }
@@ -333,6 +403,38 @@ async function runDirectScenario({ runner, page, service, webBase }) {
     '顶栏显示服务端 workspace',
     (await evaluate(`document.body.textContent.includes('/tmp/nini-direct')`)) === true,
   );
+  const triggerLabel = await evaluate(`document.querySelector('.model-trigger-name')?.textContent`);
+  runner.check('顶栏模型按钮显示当前模型', triggerLabel === 'deepseek-flash', String(triggerLabel));
+  await evaluate(clickExpression('.model-trigger'));
+  await must(
+    '模型面板打开并按 provider 分组',
+    `document.querySelectorAll('.model-pop .model-group').length === 2`,
+  );
+  const checked = await evaluate(
+    `document.querySelector('.model-row.is-current .model-check')?.textContent ?? null`,
+  );
+  runner.check('当前模型打勾', checked === '✓', String(checked));
+  await evaluate(setterExpression('.model-search', 'glm'));
+  await must(
+    '搜索过滤只剩 GLM',
+    `document.querySelectorAll('.model-pop .model-row').length === 1 && document.querySelector('.model-row-id')?.textContent === 'glm-5.3'`,
+  );
+  await evaluate(clickExpression('.model-row'));
+  await must(
+    '选择后顶栏立即更新',
+    `document.querySelector('.model-trigger-name')?.textContent === 'glm-5.3'`,
+    10000,
+  );
+  runner.check(
+    '切换走 PUT /api/providers/default',
+    service.requests.some(
+      (item) => item.method === 'PUT' && item.path === '/api/providers/default',
+    ),
+  );
+  await evaluate(clickExpression('.model-trigger'));
+  await must('模型面板可再次打开', `!!document.querySelector('.model-pop')`);
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+  await must('Esc 关闭模型面板', `!document.querySelector('.model-pop')`);
   runner.check(
     '没有中继标记（直连模式）',
     (await evaluate(`!document.querySelector('.badge-relay')`)) === true,
@@ -392,9 +494,7 @@ async function runDirectScenario({ runner, page, service, webBase }) {
   );
   runner.check(
     '超时不再记成 cli 审批',
-    !(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)).includes(
-      '已由 cli',
-    ),
+    !(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)).includes('已由 cli'),
   );
 
   const seqBefore = Number(

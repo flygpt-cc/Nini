@@ -203,6 +203,9 @@ function stopProcess(state) {
 async function startService({ home, workspace, port, relayUrl, modelUrl }) {
   const env = {
     NINI_RUNTIME: 'core',
+    // Keep the daemon hermetic: its provider catalogue must not leak the
+    // developer's ~/.nini/providers.json into the assertions.
+    NINI_HOME: home,
     NINI_BASE_URL: modelUrl,
     NINI_MODEL: 'nini-e2e',
     NINI_API_KEY: 'e2e',
@@ -346,6 +349,24 @@ async function runDirectScenario({ runner, cdp, page, service, workspace }) {
     info.body?.runtime === 'nini_core',
     info.body?.runtime,
   );
+  runner.check(
+    '顶栏模型按钮显示 service 报告的模型',
+    (await evaluate(`document.querySelector('.model-trigger-name')?.textContent`)) === 'nini-e2e',
+  );
+  await evaluate(clickExpression('.model-trigger'));
+  await must('模型面板打开', `!!document.querySelector('.model-pop')`);
+  await must(
+    '未配置真实 provider 时给出导入指引',
+    `document.querySelector('.model-pop')?.textContent.includes('nini provider import opencode')`,
+  );
+  runner.check(
+    '环境变量覆盖在面板中说明（不假装有 provider）',
+    (await evaluate(
+      `document.querySelector('.model-pop')?.textContent.includes('NINI_BASE_URL')`,
+    )) === true,
+  );
+  await evaluate(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))`);
+  await must('Esc 关闭模型面板', `!document.querySelector('.model-pop')`);
   runner.check(
     '顶栏显示真实 workspace',
     (await evaluate(`document.body.textContent.includes(${JSON.stringify(workspace)})`)) === true,

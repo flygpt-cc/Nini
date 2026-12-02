@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import {
   ActivityIndicator,
+  Animated,
   FlatList,
   KeyboardAvoidingView,
   Platform,
@@ -33,6 +35,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
     canUseRest,
     transport,
     openSession,
+    loadOlder,
     sendPrompt,
     abort,
     resolvePermission,
@@ -41,9 +44,18 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
   } = useStore();
   const session = getSession(state, sessionId);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
+  // The list is inverted: index 0 renders at the bottom, so `data[0]` is the
+  // newest message and the FlatList opens *on* the latest turn (offset 0) with
+  // no `scrollToEnd` guesswork. `onEndReached` then means "scrolled to the top".
+  const newestFirst = useMemo(() => [...messages].reverse(), [messages]);
+  const history = state.history[sessionId];
   const permissions = useMemo(() => permissionsFor(state, sessionId), [state, sessionId]);
   const listRef = useRef<FlatList<MessageView>>(null);
+  const atBottomRef = useRef(true);
+  const buttonShownRef = useRef(false);
+  const jumpOpacity = useRef(new Animated.Value(0)).current;
   const [text, setText] = useState('');
+  const [jumpVisible, setJumpVisibleState] = useState(false);
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
@@ -57,9 +69,44 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
     void openSession(sessionId);
   }, [sessionId, epoch, phase, openSession]);
 
-  const scrollToEnd = useCallback(() => {
-    listRef.current?.scrollToEnd({ animated: false });
+  /** Inverted list ⇒ offset 0 is the newest message. */
+  const scrollToLatest = useCallback((animated: boolean) => {
+    listRef.current?.scrollToOffset({ offset: 0, animated });
   }, []);
+
+  const setJumpVisible = useCallback(
+    (visible: boolean) => {
+      if (buttonShownRef.current === visible) return;
+      buttonShownRef.current = visible;
+      setJumpVisibleState(visible);
+      Animated.timing(jumpOpacity, {
+        toValue: visible ? 1 : 0,
+        duration: 160,
+        useNativeDriver: true,
+      }).start();
+    },
+    [jumpOpacity],
+  );
+
+  const onScroll = useCallback(
+    (event: NativeSyntheticEvent<NativeScrollEvent>) => {
+      const offset = event.nativeEvent.contentOffset.y;
+      // Inverted: 0 = at the newest message.
+      atBottomRef.current = offset < 48;
+      setJumpVisible(offset > 320);
+    },
+    [setJumpVisible],
+  );
+
+  const onContentSizeChange = useCallback(() => {
+    // A new message while the user is at the tail keeps the view on the tail.
+    if (atBottomRef.current) scrollToLatest(false);
+  }, [scrollToLatest]);
+
+  const onEndReached = useCallback(() => {
+    // Inverted list: the "end" is the visual top — fetch the previous page.
+    void loadOlder(sessionId);
+  }, [loadOlder, sessionId]);
 
   const send = useCallback(async () => {
     const value = text.trim();
@@ -139,21 +186,54 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         </Pressable>
       ) : null}
 
-      <FlatList
-        ref={listRef}
-        data={messages}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <MessageBubble message={item} />}
-        contentContainerStyle={messages.length === 0 ? styles.emptyContainer : styles.listContainer}
-        onContentSizeChange={scrollToEnd}
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Text style={styles.emptyText}>
-              {ready ? '还没有消息，发一条试试。' : '等待连接就绪…'}
-            </Text>
-          </View>
-        }
-      />
+      <View style={styles.listWrap}>
+        <FlatList
+          ref={listRef}
+          data={newestFirst}
+          inverted
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => <MessageBubble message={item} />}
+          contentContainerStyle={
+            newestFirst.length === 0 ? styles.emptyContainer : styles.listContainer
+          }
+          onContentSizeChange={onContentSizeChange}
+          onScroll={onScroll}
+          scrollEventThrottle={16}
+          onEndReached={onEndReached}
+          onEndReachedThreshold={0.3}
+          initialNumToRender={12}
+          maxToRenderPerBatch={12}
+          windowSize={7}
+          ListFooterComponent={
+            history?.loading ? (
+              <View style={styles.pagingHint}>
+                <ActivityIndicator size="small" color={colors.muted} />
+                <Text style={styles.emptyText}>载入更早的消息…</Text>
+              </View>
+            ) : undefined
+          }
+          ListEmptyComponent={
+            <View style={styles.empty}>
+              <Text style={styles.emptyText}>
+                {ready ? '还没有消息，发一条试试。' : '等待连接就绪…'}
+              </Text>
+            </View>
+          }
+        />
+        <Animated.View
+          pointerEvents={jumpVisible ? 'auto' : 'none'}
+          style={[styles.jumpWrap, { opacity: jumpOpacity }]}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="回到底部"
+            onPress={() => scrollToLatest(true)}
+            style={({ pressed }) => [styles.jumpButton, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.jumpIcon}>↓</Text>
+          </Pressable>
+        </Animated.View>
+      </View>
 
       <PermissionBar requests={permissions} onResolve={resolvePermission} />
 
@@ -240,9 +320,39 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.65,
   },
+  listWrap: {
+    flex: 1,
+  },
   listContainer: {
     paddingTop: spacing.md,
     paddingBottom: spacing.md,
+  },
+  pagingHint: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    paddingVertical: spacing.sm,
+  },
+  jumpWrap: {
+    position: 'absolute',
+    right: spacing.md,
+    bottom: spacing.md,
+  },
+  jumpButton: {
+    width: 44,
+    height: 44,
+    borderRadius: 22,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+  },
+  jumpIcon: {
+    fontSize: 18,
+    lineHeight: 20,
+    color: colors.text,
   },
   emptyContainer: {
     flexGrow: 1,

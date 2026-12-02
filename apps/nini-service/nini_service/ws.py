@@ -105,17 +105,25 @@ class _Sender:
 
 def _hello(app_state: Any) -> dict[str, Any]:
     settings = app_state.settings
-    return envelope(
-        0,
-        "server.hello",
-        data={
-            "server_id": settings.server_id(),
-            "name": settings.name,
-            "version": __version__,
-            "protocol": PROTOCOL_VERSION,
-            "workspace": str(settings.workspace),
-        },
-    )
+    data: dict[str, Any] = {
+        "server_id": settings.server_id(),
+        "name": settings.name,
+        "version": __version__,
+        "protocol": PROTOCOL_VERSION,
+        "workspace": str(settings.workspace),
+    }
+    # `/api/info` is not the only way clients learn the model: the mobile app
+    # boots from `server.hello`, so mirror the three additive fields here.
+    runtime = getattr(app_state, "runtime", None)
+    info = getattr(runtime, "info", None)
+    if callable(info):
+        try:
+            state = info() or {}
+        except Exception:  # noqa: BLE001 - hello must never fail
+            state = {}
+        for key in ("model", "model_source", "provider_id"):
+            data[key] = state.get(key)
+    return envelope(0, "server.hello", data=data)
 
 
 @router.websocket("/ws")

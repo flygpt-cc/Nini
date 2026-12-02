@@ -33,7 +33,10 @@ def test_snapshot_returns_everything_in_one_call(client: TestClient, app) -> Non
     response = client.get(f"/api/sessions/{session['id']}/snapshot")
     assert response.status_code == 200
     body = response.json()
-    assert set(body) == {"session", "messages", "last_seq"}
+    assert {"session", "messages", "last_seq"} <= set(body)
+    # Pagination fields are additive; `last_seq` keeps its meaning.
+    assert body["has_more"] is False
+    assert body["oldest_seq"] == 1
     assert body["session"]["id"] == session["id"]
     assert body["session"]["title"] == "cold"
     assert isinstance(body["last_seq"], int)

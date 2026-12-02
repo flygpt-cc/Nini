@@ -82,6 +82,65 @@ async def _session_or_404(runtime: Runtime, session_id: str) -> Any:
 
 
 SNAPSHOT_LIMIT = 1000
+# History paging (`GET /sessions/{id}/messages`). A caller that omits `limit`
+# keeps the pre-pagination default (200 messages, the old behaviour); a caller
+# that pages asks for its own page size, capped at the same window the snapshot
+# can serve.
+MESSAGES_DEFAULT_LIMIT = 200
+MESSAGE_PAGE_MAX = 1000
+
+
+def _message_window(messages: list[Message], window: int = SNAPSHOT_LIMIT) -> list[Message]:
+    """Last ``window`` messages, oldest first.
+
+    Every history read — snapshot and paged list — walks this same window, so a
+    `seq` handed out by one route resumes correctly in the other. Sessions longer
+    than the window keep the newest messages (unchanged snapshot behaviour).
+    """
+    return messages[-window:] if len(messages) > window else list(messages)
+
+
+def _page_cursor(messages: list[Message], before: str | int | None) -> int:
+    """Index of the page boundary for `before` (`<seq>` or `<message_id>`).
+
+    `seq` is the 1-based ordinal inside the window (see `_paged`), so the value
+    an earlier page reported as `oldest_seq` round-trips. An unknown cursor
+    yields an empty page rather than a 422: a client that kept a cursor across a
+    session rewrite should stop, not crash.
+    """
+    if before is None or before == "":
+        return len(messages)
+    token = str(before).strip()
+    if token.isdigit():
+        return max(0, min(int(token) - 1, len(messages)))
+    for index, message in enumerate(messages):
+        if message.id == token:
+            return index
+    return 0
+
+
+def _paged(
+    messages: list[Message], limit: int, before: str | int | None = None
+) -> tuple[list[Message], bool, int | None, int]:
+    """Slice an ascending window into one page.
+
+    Returns `(page, has_more, oldest_seq, start)`. `oldest_seq` is the seq of the
+    first item in the page (1-based ordinal in the window), `None` for an empty
+    page; `has_more` says whether older messages exist before `start`.
+    """
+    end = _page_cursor(messages, before)
+    start = max(0, end - limit)
+    page = messages[start:end]
+    has_more = start > 0
+    oldest_seq = start + 1 if page else None
+    return page, has_more, oldest_seq, start
+
+
+def _dump_page_item(message: Message, seq: int) -> dict[str, Any]:
+    """Message payload plus its window `seq` (the paging cursor clients echo back)."""
+    payload = dump(message)
+    payload["seq"] = seq
+    return payload
 
 
 async def _resolve_permission(runtime: Runtime, request_id: str, decision: str, by: str) -> Any:
@@ -140,9 +199,7 @@ def client_request_id_of(body: Any, request: Request) -> str | None:
     if not value:
         return None
     if len(value) > CLIENT_REQUEST_ID_MAX:
-        raise unprocessable(
-            f"client_request_id is longer than {CLIENT_REQUEST_ID_MAX} characters"
-        )
+        raise unprocessable(f"client_request_id is longer than {CLIENT_REQUEST_ID_MAX} characters")
     return value
 
 
@@ -219,6 +276,7 @@ async def info(request: Request) -> dict[str, Any]:
             "pty",
             "file.watch",
             "snapshot",
+            "messages.page",
             "rpc",
             "relay",
             "relay.pairing.hash",
@@ -231,6 +289,9 @@ async def info(request: Request) -> dict[str, Any]:
         "model": runtime_info.get("model"),
         "model_source": runtime_info.get("model_source", "echo"),
         "provider_id": runtime_info.get("provider_id"),
+        # Bounded-context stats of the last transcript assembly + configured
+        # limits (null with the stub runtime, which never calls a model).
+        "context": runtime_info.get("context"),
         # Present but null when every connector loaded; a string when
         # ~/.nini/mcp.json is unusable, so the desktop UI can point at the file.
         "mcp_error": getattr(request.app.state.mcp, "error", None),
@@ -277,27 +338,69 @@ async def delete_session(request: Request, session_id: str) -> dict[str, Any]:
 
 
 @router.get("/sessions/{session_id}/messages")
-async def list_messages(request: Request, session_id: str, limit: int = 200) -> dict[str, Any]:
-    limit = max(1, min(limit, 1000))
+async def list_messages(
+    request: Request,
+    session_id: str,
+    limit: int | None = None,
+    before: str | None = None,
+) -> dict[str, Any]:
+    """One page of history, newest page by default.
+
+    * `?limit=50` → the **last** 50 messages, ascending (ready to append/render).
+    * `?limit=50&before=<oldest_seq>` → the 50 messages before that page.
+    * `before` also accepts a `message_id`.
+    * No `limit` → the pre-pagination default (200), so old clients are unaffected.
+
+    Ordering and event semantics are untouched: this is a read-only REST view.
+    """
     await _session_or_404(runtime_of(request), session_id)
-    messages = await runtime_of(request).list_messages(session_id, limit=limit)
-    return {"items": [dump(message) for message in messages]}
+    window = _message_window(
+        await runtime_of(request).list_messages(session_id, limit=SNAPSHOT_LIMIT)
+    )
+    page_limit = (
+        MESSAGES_DEFAULT_LIMIT if limit is None else max(1, min(int(limit), MESSAGE_PAGE_MAX))
+    )
+    page, has_more, oldest_seq, start = _paged(window, page_limit, before)
+    return {
+        "items": [
+            _dump_page_item(message, start + index + 1) for index, message in enumerate(page)
+        ],
+        "has_more": has_more,
+        "oldest_seq": oldest_seq,
+    }
 
 
 @router.get("/sessions/{session_id}/snapshot")
-async def session_snapshot(request: Request, session_id: str) -> dict[str, Any]:
+async def session_snapshot(
+    request: Request, session_id: str, limit: int | None = None
+) -> dict[str, Any]:
     """Cold start in one call (v1.1 §11.2): session, messages with parts, last_seq.
 
     `last_seq` is captured *before* reading state so a client that reconnects with
     `?since=last_seq` can only see duplicates (dedupe by seq), never gaps.
+
+    `?limit=50` returns only the newest 50 messages and says `has_more` /
+    `oldest_seq`, which is what makes "open at the latest message" cheap for a
+    long session. `last_seq` is unaffected.
     """
     state = request.app.state
     last_seq = state.stream.seq
     session, messages = await _snapshot_state(state.runtime, session_id)
+    window = _message_window(messages)
+    if limit is None:
+        page, has_more, oldest_seq, start = window, False, (1 if window else None), 0
+    else:
+        page, has_more, oldest_seq, start = _paged(
+            window, max(1, min(int(limit), MESSAGE_PAGE_MAX))
+        )
     return {
         "session": dump(session),
-        "messages": [dump(message) for message in messages],
+        "messages": [
+            _dump_page_item(message, start + index + 1) for index, message in enumerate(page)
+        ],
         "last_seq": last_seq,
+        "has_more": has_more,
+        "oldest_seq": oldest_seq,
     }
 
 
@@ -439,8 +542,7 @@ async def import_opencode(request: Request, body: ImportIn | None = None) -> dic
     options = ImportOptions(
         dry_run=payload.dry_run,
         since=parse_since(payload.since),
-        session_ids=[item.strip() for item in (payload.session_ids or []) if item.strip()]
-        or None,
+        session_ids=[item.strip() for item in (payload.session_ids or []) if item.strip()] or None,
         include_config=payload.include_config,
     )
     return await request.app.state.importer.run(options)

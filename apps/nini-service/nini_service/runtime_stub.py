@@ -124,6 +124,14 @@ def _new_id(prefix: str) -> str:
     return f"{prefix}_{uuid.uuid4().hex[:24]}"
 
 
+class StubModelError(Exception):
+    """`set_default_model` failure carrying the same `code` core would use."""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class MemoryRuntime:
     """Session engine with no model behind it (`NINI_RUNTIME=stub`)."""
 
@@ -151,6 +159,46 @@ class MemoryRuntime:
         self._seq = 0
         self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
         self._conn: aiosqlite.Connection | None = None
+        # `providers.json` default mirrored here so /api/info and the WS hello
+        # stay truthful after `PUT /api/providers/default` (the stub has no model).
+        self._default_ref: str | None = None
+
+    # ------------------------------------------------------------------ info
+    def info(self) -> dict[str, Any]:
+        """Minimal `server.hello`-shaped payload (the stub never calls a model)."""
+        if self._default_ref:
+            provider_id, _, model_id = self._default_ref.partition("/")
+            return {
+                "model": model_id or self._default_ref,
+                "model_source": "file",
+                "provider_id": provider_id or None,
+            }
+        return {"model": "echo", "model_source": "echo", "provider_id": None}
+
+    def set_default_model(self, ref: str) -> dict[str, Any]:
+        """Validate against ``providers.json``, then remember the new default.
+
+        Mirrors `nini_core.runtime.RuntimeBase.set_default_model` so the service
+        tests (which run the stub) exercise the same request/response path.
+        """
+        from nini_core.providers import ProviderConfigError, load, split_model_ref
+
+        try:
+            provider_id, model_id = split_model_ref(ref)
+        except ProviderConfigError as exc:
+            raise StubModelError("invalid_model_ref", str(exc)) from exc
+        config = load()
+        entry = config.providers.get(provider_id)
+        if entry is None:
+            raise StubModelError("provider_not_found", f"unknown provider {provider_id!r}")
+        if not entry.base_url:
+            raise StubModelError("provider_incomplete", f"provider {provider_id!r} has no base_url")
+        if entry.models and entry.model(model_id) is None:
+            raise StubModelError(
+                "model_not_found", f"provider {provider_id!r} does not list {model_id!r}"
+            )
+        self._default_ref = ref
+        return self.info()
 
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:

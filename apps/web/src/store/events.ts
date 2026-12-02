@@ -38,6 +38,15 @@ export interface Toast {
   text: string;
 }
 
+export interface HistoryPage {
+  /** Older messages exist before `oldestSeq`. */
+  hasMore: boolean;
+  /** Paging cursor for the oldest loaded message (server window seq). */
+  oldestSeq: number | null;
+  /** A `loadOlder` request is in flight (keeps scroll handlers from re-firing). */
+  loading: boolean;
+}
+
 export interface DataState {
   lastSeq: number;
   server?: ServerInfo;
@@ -50,6 +59,8 @@ export interface DataState {
   partById: Record<string, Part>;
   permissions: PermissionEntry[];
   historyLoaded: Record<string, boolean>;
+  /** Paging state per session: the console only renders what it has loaded. */
+  history: Record<string, HistoryPage>;
   sending: Record<string, boolean>;
   fileVersion: number;
   toasts: Toast[];
@@ -199,16 +210,28 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
 
   switch (event.type) {
     case 'server.hello': {
+      // Merge into what `/api/info` already told us: a hello that predates the
+      // model fields must not erase them (and a newer hello may update them).
       const server: ServerInfo = {
+        ...(state.server ?? {}),
         server_id: str(data.server_id, 'unknown'),
-        name: typeof data.name === 'string' ? data.name : undefined,
         version: str(data.version, '0.0.0'),
         protocol: num(data.protocol, 1),
-        workspace: typeof data.workspace === 'string' ? data.workspace : undefined,
-        capabilities: Array.isArray(data.capabilities)
-          ? data.capabilities.filter((item): item is string => typeof item === 'string')
-          : undefined,
       };
+      if (typeof data.name === 'string') server.name = data.name;
+      if (typeof data.workspace === 'string') server.workspace = data.workspace;
+      if (Array.isArray(data.capabilities)) {
+        server.capabilities = data.capabilities.filter(
+          (item): item is string => typeof item === 'string',
+        );
+      }
+      if ('model' in data) server.model = typeof data.model === 'string' ? data.model : null;
+      if ('model_source' in data) {
+        server.model_source = typeof data.model_source === 'string' ? data.model_source : 'echo';
+      }
+      if ('provider_id' in data) {
+        server.provider_id = typeof data.provider_id === 'string' ? data.provider_id : null;
+      }
       const patch: Partial<DataState> = { server };
       if (server.protocol > 1) {
         Object.assign(
@@ -365,18 +388,22 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       // A timeout is `by="system"` and must read 「系统超时拒绝」, not as a cli approval.
       const reason = str(data.reason) || undefined;
       const resolved = state.permissions.map((item) =>
-        item.request.id === requestId
-          ? { ...item, decision, by, reason, submitting: false }
-          : item,
+        item.request.id === requestId ? { ...item, decision, by, reason, submitting: false } : item,
       );
       // A long-lived console sees thousands of requests; keep every pending one
       // (queue order = arrival order) but only the last few decided ones. Without
       // this the array grows for the whole session and every event copies it.
       const pendingEntries = resolved.filter((item) => !item.decision);
-      const decidedEntries = resolved.filter((item) => item.decision).slice(-MAX_DECIDED_PERMISSIONS);
+      const decidedEntries = resolved
+        .filter((item) => item.decision)
+        .slice(-MAX_DECIDED_PERMISSIONS);
       return {
         permissions: [...pendingEntries, ...decidedEntries],
-        ...withToast(state, 'info', permissionRecordText(entry.request.title, by, decision, reason)),
+        ...withToast(
+          state,
+          'info',
+          permissionRecordText(entry.request.title, by, decision, reason),
+        ),
       };
     }
 

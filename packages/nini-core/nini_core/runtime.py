@@ -15,6 +15,7 @@ extras below are additive and optional:
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -34,6 +35,12 @@ from ._compat import (
 )
 from .agent import Agent
 from .bus import EventBus
+from .context import (
+    DEFAULT_CONTEXT_CHARS,
+    DEFAULT_CONTEXT_MESSAGES,
+    DEFAULT_TOOL_ARGUMENTS_CHARS,
+    DEFAULT_TOOL_OUTPUT_CHARS,
+)
 from .errors import NiniError, PermissionNotFound, SessionBusy, SessionNotFound
 from .mcp.config import McpConfigError
 from .mcp.manager import McpManager
@@ -138,6 +145,10 @@ class RuntimeBase:
         bash_timeout: float = DEFAULT_BASH_TIMEOUT,
         max_output: int = DEFAULT_MAX_OUTPUT,
         max_iterations: int = 8,
+        context_messages: int = DEFAULT_CONTEXT_MESSAGES,
+        context_chars: int = DEFAULT_CONTEXT_CHARS,
+        tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS,
+        tool_arguments_chars: int = DEFAULT_TOOL_ARGUMENTS_CHARS,
         env: dict[str, str] | None = None,
         mcp_config_path: str | Path | None = None,
         mcp_manager: McpManager | None = None,
@@ -172,6 +183,10 @@ class RuntimeBase:
             max_iterations=max_iterations,
             bash_timeout=bash_timeout,
             max_output=max_output,
+            context_messages=context_messages,
+            context_chars=context_chars,
+            tool_output_chars=tool_output_chars,
+            tool_arguments_chars=tool_arguments_chars,
             env=env,
         )
         # MCP is opt-in: no config path / manager means the runtime behaves
@@ -246,7 +261,73 @@ class RuntimeBase:
             "model": getattr(provider, "model", None) or self.default_model,
             "model_source": getattr(provider, "source", "echo"),
             "provider_id": getattr(provider, "provider_id", None),
+            # Bounded-context observability: stats of the last transcript
+            # assembly plus the configured limits (`nini_core.context`).
+            "context": self.agent.context_info(),
         }
+
+    def set_default_model(self, ref: str) -> dict[str, Any]:
+        """Point *new* sessions at ``provider/model`` without a restart.
+
+        The catalogue is re-read from ``providers.json`` (so a daemon started
+        before the user imported endpoints can still switch), the provider
+        instance is rebuilt, and ``default_model`` is updated. Sessions already
+        in the store keep the ``model`` string recorded on their row — this
+        method never rewrites them.
+
+        Raises :class:`~nini_core.errors.NiniError` with a machine code the
+        service maps to 422 (``invalid_model_ref`` / ``provider_not_found`` /
+        ``model_not_found`` / ``provider_incomplete``).
+        """
+        from .errors import NiniError
+        from .provider.openai import OpenAICompatProvider
+        from .providers import ProviderConfigError, load, split_model_ref
+
+        try:
+            provider_id, model_id = split_model_ref(ref)
+        except ProviderConfigError as exc:
+            raise NiniError(str(exc), code="invalid_model_ref") from exc
+
+        config = load()
+        entry = config.providers.get(provider_id)
+        if entry is None:
+            raise NiniError(
+                f"unknown provider {provider_id!r} in providers.json",
+                code="provider_not_found",
+            )
+        if not entry.base_url:
+            raise NiniError(f"provider {provider_id!r} has no base_url", code="provider_incomplete")
+        if entry.models and entry.model(model_id) is None:
+            raise NiniError(
+                f"provider {provider_id!r} does not list model {model_id!r}",
+                code="model_not_found",
+            )
+
+        api_key = entry.api_key
+        if not api_key and entry.api_key_env:
+            api_key = (os.environ.get(entry.api_key_env) or "").strip() or None
+
+        replacement = OpenAICompatProvider(
+            base_url=entry.base_url,
+            api_key=api_key or "",
+            model=model_id,
+        )
+        replacement.source = "file"
+        replacement.provider_id = provider_id
+
+        previous = getattr(self, "provider", None)
+        self.provider = replacement
+        self.default_model = ref
+        self.agent.provider = replacement
+        self.agent.model = ref
+
+        close = getattr(previous, "aclose", None)
+        if callable(close) and previous is not replacement:
+            try:
+                asyncio.get_running_loop().create_task(close())
+            except RuntimeError:  # sync caller (tests): nobody to await the close
+                pass
+        return self.info()
 
     @property
     def latest_seq(self) -> int:

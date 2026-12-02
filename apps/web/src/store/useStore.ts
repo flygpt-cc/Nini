@@ -20,9 +20,26 @@ import {
   type RelayHooks,
 } from '../lib/api';
 import { MockTransport } from '../lib/mock';
-import { parseMessagesResponse, parseSnapshot } from '../lib/parse';
-import type { ConnState, Decision, NiniEvent, Session } from '../lib/types';
-import { applyEvents, mergeHistory, toast, type DataState, type ToastKind } from './events';
+import { parseMessagePage, parseSnapshot } from '../lib/parse';
+import type {
+  ConnState,
+  Decision,
+  Message,
+  NiniEvent,
+  Part,
+  ProviderCatalogue,
+  SelectModelResult,
+  Session,
+  SessionSnapshot,
+} from '../lib/types';
+import {
+  applyEvents,
+  mergeHistory,
+  toast,
+  type DataState,
+  type HistoryPage,
+  type ToastKind,
+} from './events';
 
 export type Mode = 'live' | 'mock';
 
@@ -56,10 +73,22 @@ export interface WebStore extends DataState {
   connectMock(): Promise<void>;
   disconnect(): void;
 
+  /** Provider catalogue for the model picker; `null` until first loaded. */
+  providers: ProviderCatalogue['providers'] | null;
+  /** `default` as stored in providers.json (may differ from the live model). */
+  providersDefault: string | null;
+  /** Why the catalogue could not be loaded (old service, 404, auth …). */
+  providersError?: string;
+  loadProviders(): Promise<void>;
+  /** `PUT /api/providers/default`; updates `server.model` on success. */
+  setDefaultModel(ref: string): Promise<boolean>;
+
   selectSession(id: string): Promise<void>;
   refreshSessions(): Promise<void>;
   newSession(title?: string): Promise<void>;
   deleteSession(id: string): Promise<void>;
+  /** Pull the page of messages just before what is loaded (scroll-up paging). */
+  loadOlder(sessionId: string): Promise<number>;
   sendPrompt(text: string): Promise<void>;
   abort(): Promise<void>;
   resolvePermission(id: string, decision: Decision): Promise<void>;
@@ -102,10 +131,84 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   partById: {},
   permissions: [],
   historyLoaded: {},
+  history: {},
   sending: {},
   fileVersion: 0,
   toasts: [],
 };
+
+/**
+ * History arrives one page at a time. Opening a session asks for the newest page
+ * (`INITIAL_PAGE`) and scrolling up asks for the page before it (`OLDER_PAGE`), so
+ * a 1000-message session never mounts 1000 rows.
+ */
+const INITIAL_PAGE = 50;
+const OLDER_PAGE = 50;
+
+interface SnapshotPage {
+  snapshot: SessionSnapshot | null;
+  history: HistoryPage;
+}
+
+/**
+ * Snapshot with an explicit page size. `limit` is a REST parameter, not an SDK
+ * concept, so this goes through the transport seam directly (the same way the
+ * provider panel does) instead of widening the public client API.
+ */
+async function fetchSnapshotPage(
+  transport: NiniClient,
+  sessionId: string,
+  limit: number,
+): Promise<SnapshotPage> {
+  const raw = await transport.transport.request<unknown>(
+    'GET',
+    `/api/sessions/${encodeURIComponent(sessionId)}/snapshot?limit=${limit}`,
+  );
+  const snapshot = parseSnapshot(raw);
+  return {
+    snapshot,
+    history: {
+      hasMore: snapshot?.has_more === true,
+      oldestSeq: snapshot?.oldest_seq ?? null,
+      loading: false,
+    },
+  };
+}
+
+/**
+ * Put an older page in front of the loaded messages.
+ *
+ * `mergeHistory` appends unknown ids (it was written for a snapshot that arrives
+ * in order), so paging re-sorts the visible order by `created_at` while keeping
+ * the ids that are already there. Ordering is only rearranged for *display*; the
+ * wire never reorders messages.
+ */
+function withOlderPage(
+  state: DataState,
+  sessionId: string,
+  page: { messages: Message[]; parts: Part[]; has_more: boolean; oldest_seq: number | null },
+): Partial<DataState> {
+  const merged = mergeHistory(state, sessionId, page.messages, page.parts);
+  const order = merged.messages?.[sessionId] ?? state.messages[sessionId] ?? [];
+  const messageById = merged.messageById ?? state.messageById;
+  const sorted = [...order].sort((a, b) => {
+    const left = messageById[a]?.created_at ?? '';
+    const right = messageById[b]?.created_at ?? '';
+    return left.localeCompare(right);
+  });
+  return {
+    ...merged,
+    messages: { ...(merged.messages ?? state.messages), [sessionId]: sorted },
+    history: {
+      ...state.history,
+      [sessionId]: {
+        hasMore: page.has_more,
+        oldestSeq: page.oldest_seq,
+        loading: false,
+      },
+    },
+  };
+}
 
 /**
  * Every event is applied as one `set`, so a burst of protocol events is one
@@ -138,6 +241,7 @@ function dataStateOf(state: WebStore): DataState {
     partById: state.partById,
     permissions: state.permissions,
     historyLoaded: state.historyLoaded,
+    history: state.history,
     sending: state.sending,
     fileVersion: state.fileVersion,
     toasts: state.toasts,
@@ -214,20 +318,24 @@ export const useStore = create<WebStore>()((set, get) => {
     const transport = get().transport;
     if (!transport) return {};
     try {
-      const snapshot = parseSnapshot(await transport.snapshot(id));
-      if (!snapshot) throw new NiniApiError(500, 'bad_payload', 'service 返回了无法解析的快照');
+      const page = await fetchSnapshotPage(transport, id, INITIAL_PAGE);
+      if (!page.snapshot)
+        throw new NiniApiError(500, 'bad_payload', 'service 返回了无法解析的快照');
       return {
-        ...mergeHistory(get(), id, snapshot.messages, snapshot.parts),
-        sessions: { ...get().sessions, [snapshot.session.id]: snapshot.session },
+        ...mergeHistory(get(), id, page.snapshot.messages, page.snapshot.parts),
+        sessions: { ...get().sessions, [page.snapshot.session.id]: page.snapshot.session },
         historyLoaded: { ...get().historyLoaded, [id]: true },
+        history: { ...get().history, [id]: page.history },
       };
     } catch {
-      const { messages, parts } = parseMessagesResponse({
-        messages: await transport.listMessages(id),
-      });
+      const page = parseMessagePage({ messages: await transport.listMessages(id) });
       return {
-        ...mergeHistory(get(), id, messages, parts),
+        ...mergeHistory(get(), id, page.messages, page.parts),
         historyLoaded: { ...get().historyLoaded, [id]: true },
+        history: {
+          ...get().history,
+          [id]: { hasMore: page.has_more, oldestSeq: page.oldest_seq, loading: false },
+        },
       };
     }
   };
@@ -254,6 +362,9 @@ export const useStore = create<WebStore>()((set, get) => {
       server: undefined,
       relayMachine: undefined,
       lastSeq: 0,
+      providers: null,
+      providersDefault: null,
+      providersError: undefined,
       ...emptyData,
     });
     try {
@@ -268,14 +379,16 @@ export const useStore = create<WebStore>()((set, get) => {
       // Cold start: snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
       if (activeSessionId) {
-        const snapshot = parseSnapshot(await transport.snapshot(activeSessionId));
-        if (snapshot) {
+        const page = await fetchSnapshotPage(transport, activeSessionId, INITIAL_PAGE);
+        if (page.snapshot) {
+          const snapshot = page.snapshot;
           since = snapshot.last_seq;
           set((state) => ({
             ...mergeHistory(state, activeSessionId, snapshot.messages, snapshot.parts),
             sessions: { ...state.sessions, [snapshot.session.id]: snapshot.session },
             lastSeq: snapshot.last_seq,
             historyLoaded: { ...state.historyLoaded, [activeSessionId]: true },
+            history: { ...state.history, [activeSessionId]: page.history },
           }));
         } else {
           set(await hydrate(activeSessionId));
@@ -312,6 +425,8 @@ export const useStore = create<WebStore>()((set, get) => {
     connectionMode: null,
     status: 'idle',
     booted: false,
+    providers: null,
+    providersDefault: null,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -372,8 +487,58 @@ export const useStore = create<WebStore>()((set, get) => {
         booted: false,
         statusDetail: undefined,
         server: undefined,
+        providers: null,
+        providersDefault: null,
+        providersError: undefined,
         ...emptyData,
       });
+    },
+
+    loadProviders: async () => {
+      const transport = get().transport;
+      if (!transport) return;
+      try {
+        const catalogue = await transport.transport.request<ProviderCatalogue>(
+          'GET',
+          '/api/providers',
+        );
+        set({
+          providers: Array.isArray(catalogue.providers) ? catalogue.providers : [],
+          providersDefault: catalogue.default ?? null,
+          providersError: undefined,
+        });
+      } catch (error) {
+        // An old service (404) is not fatal: the panel explains it instead.
+        set({ providers: [], providersError: errorMessage(error) });
+      }
+    },
+
+    setDefaultModel: async (ref) => {
+      const transport = get().transport;
+      if (!transport) return false;
+      try {
+        const result = await transport.transport.request<SelectModelResult>(
+          'PUT',
+          '/api/providers/default',
+          { model: ref },
+        );
+        set((state) => ({
+          server: state.server
+            ? {
+                ...state.server,
+                model: result.model,
+                model_source: result.model_source,
+                provider_id: result.provider_id,
+              }
+            : state.server,
+          providersDefault: result.default ?? ref,
+          providersError: undefined,
+        }));
+        return true;
+      } catch (error) {
+        get().notify(`切换模型失败：${errorMessage(error)}`, 'error');
+        return false;
+      }
     },
 
     selectSession: async (id) => {
@@ -434,6 +599,50 @@ export const useStore = create<WebStore>()((set, get) => {
         });
       } catch (error) {
         get().notify(`删除会话失败：${errorMessage(error)}`, 'error');
+      }
+    },
+
+    loadOlder: async (sessionId) => {
+      const state = get();
+      const transport = state.transport;
+      const page = state.history[sessionId];
+      const order = state.messages[sessionId] ?? [];
+      if (!transport || !page?.hasMore || page.loading || order.length === 0) return 0;
+      const cursor = page.oldestSeq ?? order[0];
+      set({
+        history: { ...get().history, [sessionId]: { ...page, loading: true } },
+      });
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'GET',
+          `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${OLDER_PAGE}&before=${encodeURIComponent(
+            String(cursor),
+          )}`,
+        );
+        // A stale transport (user reconnected / switched machines) must not
+        // splice another server's history into this one.
+        if (get().transport !== transport) return 0;
+        const older = parseMessagePage(raw);
+        if (older.messages.length > 0) {
+          set((current) => withOlderPage(current, sessionId, older));
+        } else {
+          set((current) => ({
+            history: {
+              ...current.history,
+              [sessionId]: { hasMore: false, oldestSeq: page.oldestSeq, loading: false },
+            },
+          }));
+        }
+        return older.messages.length;
+      } catch (error) {
+        set((current) => ({
+          history: {
+            ...current.history,
+            [sessionId]: { ...page, loading: false },
+          },
+        }));
+        get().notify(`加载更早的消息失败：${errorMessage(error)}`, 'error');
+        return 0;
       }
     },
 
@@ -531,14 +740,16 @@ export const useStore = create<WebStore>()((set, get) => {
         let since = 0;
         let historyLoaded: Record<string, boolean> = {};
         if (active) {
-          const snapshot = parseSnapshot(await transport.snapshot(active));
-          if (snapshot) {
+          const page = await fetchSnapshotPage(transport, active, INITIAL_PAGE);
+          if (page.snapshot) {
+            const snapshot = page.snapshot;
             since = snapshot.last_seq;
             historyLoaded = { ...get().historyLoaded, [active]: true };
             set((state) => ({
               ...mergeHistory(state, active, snapshot.messages, snapshot.parts),
               sessions: { ...state.sessions, [snapshot.session.id]: snapshot.session },
               historyLoaded,
+              history: { ...state.history, [active]: page.history },
             }));
           }
         }

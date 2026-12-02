@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import secrets
 import uuid
@@ -9,11 +10,19 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+log = logging.getLogger("nini_service.config")
+
 TOKEN_BYTES = 32
 LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
 # Contract v1.3 §17: relay channels are encrypted unless an operator *explicitly*
 # turns it off (`NINI_E2E=off`) for a fixture or a trusted local hop.
 E2E_MODES = {"required", "off"}
+
+# Context budget defaults (mirrored in `nini_core.context`; the daemon must not
+# depend on nini-core being importable just to read its own config).
+DEFAULT_CONTEXT_MESSAGES = 60
+DEFAULT_CONTEXT_CHARS = 120_000
+DEFAULT_TOOL_OUTPUT_CHARS = 4_000
 
 
 def default_home() -> Path:
@@ -30,6 +39,27 @@ def parse_watch_subdirs(raw: str | None) -> tuple[str, ...]:
         return ()
     return tuple(part.strip() for part in raw.split(",") if part.strip())
 
+
+def _positive_int(value: object, default: int, label: str) -> int:
+    """Parse an integer setting; invalid or non-positive values keep *default*."""
+    if isinstance(value, bool):  # bool is an int subclass; never a size
+        value = None
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed <= 0:
+        if value is not None:
+            log.warning("invalid %s=%r; falling back to %d", label, value, default)
+        return default
+    return parsed
+
+
+def _env_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return _positive_int(raw.strip(), default, name)
 
 
 @dataclass(slots=True)
@@ -48,6 +78,12 @@ class Settings:
     name: str = "nini-service"
     # §17: `required` (default) seals every relay channel; `off` is test-only.
     e2e: str = "required"
+    # Bounded context sent to the model (`docs/API.md` → "上下文预算").
+    # Invalid values fall back to the defaults with a warning; a wrong number
+    # must not stop the daemon from booting.
+    context_messages: int = DEFAULT_CONTEXT_MESSAGES
+    context_chars: int = DEFAULT_CONTEXT_CHARS
+    tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser()
@@ -55,6 +91,15 @@ class Settings:
         self.e2e = (self.e2e or "required").strip().lower()
         if self.e2e not in E2E_MODES:
             raise ValueError(f"NINI_E2E must be one of {sorted(E2E_MODES)}, got {self.e2e!r}")
+        self.context_messages = _positive_int(
+            self.context_messages, DEFAULT_CONTEXT_MESSAGES, "NINI_CONTEXT_MESSAGES"
+        )
+        self.context_chars = _positive_int(
+            self.context_chars, DEFAULT_CONTEXT_CHARS, "NINI_CONTEXT_CHARS"
+        )
+        self.tool_output_chars = _positive_int(
+            self.tool_output_chars, DEFAULT_TOOL_OUTPUT_CHARS, "NINI_TOOL_OUTPUT_CHARS"
+        )
 
     @property
     def e2e_required(self) -> bool:
@@ -132,6 +177,9 @@ class Settings:
             watch_files=watch,
             watch_subdirs=tuple(watch_subdirs),
             e2e=e2e or os.environ.get("NINI_E2E") or "required",
+            context_messages=_env_int("NINI_CONTEXT_MESSAGES", DEFAULT_CONTEXT_MESSAGES),
+            context_chars=_env_int("NINI_CONTEXT_CHARS", DEFAULT_CONTEXT_CHARS),
+            tool_output_chars=_env_int("NINI_TOOL_OUTPUT_CHARS", DEFAULT_TOOL_OUTPUT_CHARS),
         )
 
 

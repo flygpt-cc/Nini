@@ -40,6 +40,17 @@ export interface MessageView extends Message {
   parts: Part[];
 }
 
+/**
+ * History paging state for one session. The phone renders only what it has
+ * loaded, so it has to remember whether older messages still exist and which
+ * cursor asks for them (`GET /messages?before=<seq|message_id>`).
+ */
+export interface HistoryState {
+  hasMore: boolean;
+  oldestSeq: number | null;
+  loading: boolean;
+}
+
 export interface ChatState {
   lastSeq: number;
   hello: HelloInfo | null;
@@ -48,6 +59,7 @@ export interface ChatState {
   permissions: PermissionRequest[];
   protocolTooNew: boolean;
   resyncNeeded: boolean;
+  history: Record<string, HistoryState>;
   lastError: { code: string; message: string; ts: string; retryable?: boolean } | null;
   /** Contract §21: the last decision the *service* made on its own (e.g. timeout). */
   lastNotice: { text: string; reason?: string; ts: string } | null;
@@ -59,6 +71,8 @@ export type ChatAction =
   | { type: 'session'; session: Session }
   | { type: 'messages'; sessionId: string; messages: Message[] }
   | { type: 'snapshot'; snapshot: SessionSnapshot }
+  | { type: 'history'; sessionId: string; hasMore: boolean; oldestSeq: number | null }
+  | { type: 'history-loading'; sessionId: string; loading: boolean }
   | { type: 'session-status'; sessionId: string; status: SessionStatus }
   | { type: 'permission-resolved'; id: string }
   | { type: 'resync-done' }
@@ -75,6 +89,7 @@ export const initialChatState: ChatState = {
   permissions: [],
   protocolTooNew: false,
   resyncNeeded: false,
+  history: {},
   lastError: null,
   lastNotice: null,
 };
@@ -360,7 +375,49 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         typeof last_seq === 'number' && last_seq > next.lastSeq
           ? Math.floor(last_seq)
           : next.lastSeq;
-      return lastSeq === next.lastSeq ? next : { ...next, lastSeq };
+      // Pagination fields are additive on the wire; an older service omits them.
+      const raw = action.snapshot as unknown as {
+        has_more?: unknown;
+        oldest_seq?: unknown;
+      };
+      const paged: ChatState = {
+        ...next,
+        history: {
+          ...next.history,
+          [session.id]: {
+            hasMore: raw.has_more === true,
+            oldestSeq: typeof raw.oldest_seq === 'number' ? raw.oldest_seq : null,
+            loading: false,
+          },
+        },
+      };
+      return lastSeq === next.lastSeq ? paged : { ...paged, lastSeq };
+    }
+    case 'history':
+      return {
+        ...state,
+        history: {
+          ...state.history,
+          [action.sessionId]: {
+            hasMore: action.hasMore,
+            oldestSeq: action.oldestSeq,
+            loading: false,
+          },
+        },
+      };
+    case 'history-loading': {
+      const current = state.history[action.sessionId];
+      return {
+        ...state,
+        history: {
+          ...state.history,
+          [action.sessionId]: {
+            hasMore: current?.hasMore ?? false,
+            oldestSeq: current?.oldestSeq ?? null,
+            loading: action.loading,
+          },
+        },
+      };
     }
     case 'session-status': {
       const session = state.sessions[action.sessionId];

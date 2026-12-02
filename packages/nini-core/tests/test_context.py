@@ -1,0 +1,461 @@
+"""Bounded context: message window, char budget, truncation, no orphan tools.
+
+`nini_core.context` decides what is sent to the model. Everything here is
+*lossy on purpose* (V1 has no summarisation), so the tests pin the exact rules:
+newest messages win, the system prompt and the last user message always survive,
+an assistant message is never separated from its tool results, and long tool
+output is cut with a visible marker.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from core_helpers import wait_until
+from nini_core import EchoProvider, MemoryRuntime, SqliteRuntime, text_turn
+from nini_core.context import (
+    DEFAULT_CONTEXT_CHARS,
+    DEFAULT_CONTEXT_MESSAGES,
+    DEFAULT_TOOL_OUTPUT_CHARS,
+    ContextBudget,
+    TranscriptUnit,
+    assemble_context,
+    message_chars,
+    truncate_text,
+)
+
+SYSTEM = "You are Nini."
+MARKER = "\n…[truncated {n} chars]"
+
+
+# --------------------------------------------------------------------- helpers
+def user(text: str) -> TranscriptUnit:
+    return TranscriptUnit(role="user", messages=[{"role": "user", "content": text}])
+
+
+def assistant(text: str) -> TranscriptUnit:
+    return TranscriptUnit(role="assistant", messages=[{"role": "assistant", "content": text}])
+
+
+def assistant_with_tool(call_id: str, output: str) -> TranscriptUnit:
+    return TranscriptUnit(
+        role="assistant",
+        messages=[
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": call_id,
+                        "type": "function",
+                        "function": {"name": "bash", "arguments": "{}"},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": call_id, "content": output},
+        ],
+    )
+
+
+def tool_roles(messages: list[dict]) -> list[str]:
+    return [str(message.get("role")) for message in messages]
+
+
+# ------------------------------------------------------------------ window/budget
+def test_count_window_keeps_only_the_newest_messages():
+    units = [user(f"u{i}") for i in range(30)]
+    wire, stats = assemble_context(units, budget=ContextBudget(messages=5), system_prompt=SYSTEM)
+
+    assert wire[0] == {"role": "system", "content": SYSTEM}
+    assert [m["content"] for m in wire[1:]] == ["u25", "u26", "u27", "u28", "u29"]
+    assert stats["messages"] == 6
+    assert stats["dropped_messages"] == 25
+
+
+def test_char_budget_drops_oldest_messages_until_it_fits():
+    units = [user("x" * 100) for _ in range(6)]  # 600 chars of user content
+    budget = ContextBudget(messages=50, chars=320, tool_output_chars=10_000)
+    wire, stats = assemble_context(units, budget=budget, system_prompt="")
+
+    assert len(wire) == 3  # 300 chars of content fits, 400 does not
+    assert stats["chars"] <= 320
+    assert stats["dropped_messages"] == 3
+    assert stats["dropped_chars"] == 300
+
+
+def test_char_budget_boundary_equal_is_kept_and_one_over_drops():
+    units = [user("a" * 100), user("b" * 100)]
+    exact = ContextBudget(messages=50, chars=200, tool_output_chars=10_000)
+    wire, stats = assemble_context(units, budget=exact, system_prompt="")
+    assert len(wire) == 2
+    assert stats["dropped_messages"] == 0
+
+    one_less = ContextBudget(messages=50, chars=199, tool_output_chars=10_000)
+    wire, stats = assemble_context(units, budget=one_less, system_prompt="")
+    assert len(wire) == 1
+    assert stats["dropped_messages"] == 1
+
+
+def test_system_prompt_is_always_first_and_never_counts_as_droppable():
+    units = [user("x" * 500)]
+    wire, stats = assemble_context(units, budget=ContextBudget(chars=10), system_prompt=SYSTEM)
+
+    assert wire[0] == {"role": "system", "content": SYSTEM}
+    # The only message is the protected last user message: over budget, kept.
+    assert len(wire) == 2
+    assert stats["dropped_messages"] == 0
+
+
+def test_last_user_message_survives_the_count_window():
+    units = [user("the question"), *[assistant(f"a{i}") for i in range(10)]]
+    wire, stats = assemble_context(units, budget=ContextBudget(messages=3), system_prompt=SYSTEM)
+
+    contents = [m.get("content") for m in wire[1:]]
+    assert "the question" in contents
+    assert contents[0] == "the question"  # kept in order, not appended at the end
+    assert stats["dropped_messages"] == 7  # 11 stored messages, 4 sent
+
+
+def test_last_user_message_survives_the_char_budget():
+    units = [user("old question"), *[assistant("x" * 200) for _ in range(5)], user("new question")]
+    budget = ContextBudget(messages=50, chars=250, tool_output_chars=10_000)
+    wire, stats = assemble_context(units, budget=budget, system_prompt="")
+
+    # 212 chars fit (one assistant + the newest question); older turns are gone.
+    assert wire == [
+        {"role": "assistant", "content": "x" * 200},
+        {"role": "user", "content": "new question"},
+    ]
+    assert stats["dropped_messages"] == 5
+
+
+# --------------------------------------------------------------- orphan tool pairs
+def test_dropped_assistant_takes_its_tool_results_with_it():
+    units = [
+        assistant_with_tool("call_old", "old output"),
+        user("next question"),
+        assistant("answer"),
+    ]
+    wire, _ = assemble_context(units, budget=ContextBudget(messages=1), system_prompt=SYSTEM)
+
+    # The assistant with the tool call is dropped together with its tool result;
+    # the newest question stays (last-user rule) and so does the answer.
+    assert "tool" not in tool_roles(wire)
+    assert tool_roles(wire) == ["system", "user", "assistant"]
+
+
+def test_orphan_tool_message_without_assistant_is_dropped():
+    units = [
+        TranscriptUnit(
+            role="tool", messages=[{"role": "tool", "tool_call_id": "ghost", "content": "x"}]
+        ),
+        user("hello"),
+    ]
+    wire, _ = assemble_context(units, budget=ContextBudget(), system_prompt=SYSTEM)
+    assert "tool" not in tool_roles(wire)
+
+
+def test_tool_results_stay_attached_to_their_assistant():
+    units = [user("run it"), assistant_with_tool("call_1", "ok")]
+    wire, _ = assemble_context(units, budget=ContextBudget(), system_prompt=SYSTEM)
+
+    assert tool_roles(wire) == ["system", "user", "assistant", "tool"]
+    assert wire[2]["tool_calls"][0]["id"] == "call_1"
+    assert wire[3]["tool_call_id"] == "call_1"
+
+
+# -------------------------------------------------------------------- truncation
+def test_long_tool_output_is_truncated_with_a_marker():
+    units = [assistant_with_tool("call_1", "z" * 6000)]
+    budget = ContextBudget(tool_output_chars=4000)
+    wire, stats = assemble_context(units, budget=budget, system_prompt="")
+
+    tool = wire[-1]
+    assert tool["content"] == "z" * 4000 + MARKER.format(n=2000)
+    assert stats["truncated_messages"] == 1
+    assert stats["truncated_chars"] == 2000
+
+
+def test_tool_output_at_the_limit_is_not_truncated():
+    exact = "z" * DEFAULT_TOOL_OUTPUT_CHARS
+    units = [assistant_with_tool("call_1", exact)]
+    wire, stats = assemble_context(units, budget=ContextBudget(), system_prompt="")
+
+    assert wire[-1]["content"] == exact
+    assert stats["truncated_messages"] == 0
+
+    over = exact + "!"
+    units = [assistant_with_tool("call_1", over)]
+    wire, _ = assemble_context(units, budget=ContextBudget(), system_prompt="")
+    assert wire[-1]["content"] == exact + MARKER.format(n=1)
+
+
+def test_long_tool_arguments_are_truncated():
+    arguments = json.dumps({"blob": "q" * 3000})
+    unit = TranscriptUnit(
+        role="assistant",
+        messages=[
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "id": "c1",
+                        "type": "function",
+                        "function": {"name": "edit", "arguments": arguments},
+                    }
+                ],
+            },
+            {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        ],
+    )
+    wire, stats = assemble_context(
+        [unit], budget=ContextBudget(tool_arguments_chars=2000), system_prompt=""
+    )
+
+    truncated = wire[0]["tool_calls"][0]["function"]["arguments"]
+    assert len(truncated) <= 2000
+    decoded = json.loads(truncated)  # still valid JSON, never a half-cut brace
+    assert decoded["_truncated"] is True
+    assert decoded["_original_chars"] == len(arguments)
+    assert decoded["preview"].startswith('{"blob": "qqq')
+    assert stats["truncated_chars"] > 0
+
+
+def test_truncate_text_with_disabled_limit_is_a_noop():
+    assert truncate_text("abcdef", 0) == ("abcdef", 0)
+    assert truncate_text("abcdef", 6) == ("abcdef", 0)
+    assert truncate_text("abcdef", 3) == ("abc" + MARKER.format(n=3), 3)
+
+
+# ----------------------------------------------------------------------- env/budget
+def test_env_overrides_and_invalid_values_fall_back_to_defaults():
+    budget = ContextBudget.from_env(
+        {
+            "NINI_CONTEXT_MESSAGES": "12",
+            "NINI_CONTEXT_CHARS": "5000",
+            "NINI_TOOL_OUTPUT_CHARS": "321",
+        }
+    )
+    assert (budget.messages, budget.chars, budget.tool_output_chars) == (12, 5000, 321)
+
+    fallback = ContextBudget.from_env(
+        {
+            "NINI_CONTEXT_MESSAGES": "not-a-number",
+            "NINI_CONTEXT_CHARS": "0",
+            "NINI_TOOL_OUTPUT_CHARS": "-4",
+        }
+    )
+    assert fallback.messages == DEFAULT_CONTEXT_MESSAGES
+    assert fallback.chars == DEFAULT_CONTEXT_CHARS
+    assert fallback.tool_output_chars == DEFAULT_TOOL_OUTPUT_CHARS
+
+    empty = ContextBudget.from_env({})
+    assert (empty.messages, empty.chars, empty.tool_output_chars) == (
+        DEFAULT_CONTEXT_MESSAGES,
+        DEFAULT_CONTEXT_CHARS,
+        DEFAULT_TOOL_OUTPUT_CHARS,
+    )
+
+
+def test_direct_budget_with_invalid_values_is_sanitised():
+    budget = ContextBudget(messages=0, chars=-1, tool_output_chars=0)
+    assert budget.messages == DEFAULT_CONTEXT_MESSAGES
+    assert budget.chars == DEFAULT_CONTEXT_CHARS
+    assert budget.tool_output_chars == DEFAULT_TOOL_OUTPUT_CHARS
+
+
+def test_message_chars_counts_content_and_tool_arguments():
+    assert message_chars({"role": "user", "content": "hello"}) == 5
+    with_call = {
+        "role": "assistant",
+        "content": "hi",
+        "tool_calls": [{"id": "c", "function": {"name": "bash", "arguments": '{"a":1}'}}],
+    }
+    assert message_chars(with_call) == 2 + len(
+        json.dumps(with_call["tool_calls"], ensure_ascii=False)
+    )
+
+
+# --------------------------------------------------------------------- agent level
+async def _store_message(
+    store, session: str, role: str, content: str, parts=None, *, tag=""
+) -> dict:
+    message = {
+        "id": f"msg_{role}_{tag}_{content[:6] or 'p'}_{len(content)}",
+        "session": session,
+        "role": role,
+        "content": content,
+        "data": {},
+        "created_at": "2026-12-01T00:00:00+00:00",
+    }
+    await store.insert_message(message)
+    for idx, part in enumerate(parts or []):
+        await store.upsert_part(
+            {
+                "id": part.get("id") or f"{message['id']}:{idx}",
+                "message_id": message["id"],
+                "session": session,
+                "idx": idx,
+                "type": part["type"],
+                "text": part.get("text"),
+                "tool": part.get("tool"),
+                "state": part.get("state"),
+                "created_at": "2026-12-01T00:00:00+00:00",
+            }
+        )
+    return message
+
+
+@pytest.mark.asyncio
+async def test_reasoning_parts_never_reach_the_provider():
+    provider = EchoProvider([text_turn("ok")])
+    runtime = MemoryRuntime(workspace="/tmp/ws", provider=provider)
+    await runtime.start()
+    session = await runtime.create_session("reasoning")
+    await _store_message(
+        runtime.store,
+        session.id,
+        "assistant",
+        "",
+        parts=[
+            {"type": "reasoning", "text": "SECRET-CHAIN-OF-THOUGHT"},
+            {"type": "text", "text": "visible answer"},
+        ],
+    )
+    await runtime.prompt(session.id, "go")
+    await wait_until(lambda: bool(provider.calls))
+
+    sent = json.dumps(provider.calls[0], ensure_ascii=False)
+    assert "SECRET-CHAIN-OF-THOUGHT" not in sent
+    assert "visible answer" in sent
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_agent_applies_window_and_exposes_context_info(tmp_path):
+    provider = EchoProvider([])
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=tmp_path / "ws",
+        provider=provider,
+        context_messages=5,
+        context_chars=1000,
+        tool_output_chars=100,
+    )
+    await runtime.start()
+    session = await runtime.create_session("budget")
+    for index in range(12):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "user" if index % 2 == 0 else "assistant",
+            f"m{index}",
+            tag=str(index),
+        )
+
+    await runtime.prompt(session.id, "the last question")
+    await wait_until(lambda: bool(provider.calls))
+    sent = provider.calls[-1]
+    assert sent[0]["role"] == "system"
+    assert len(sent) - 1 <= 5  # window applied to stored messages
+    assert sent[-1] == {"role": "user", "content": "the last question"}
+
+    info = runtime.info()
+    assert info["context"]["messages"] == len(sent)
+    assert info["context"]["dropped_messages"] > 0
+    assert info["context"]["limits"]["messages"] == 5
+    assert info["context"]["limits"]["chars"] == 1000
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_agent_truncates_tool_output_sent_to_the_provider(tmp_path):
+    provider = EchoProvider([])
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=tmp_path / "ws",
+        provider=provider,
+        tool_output_chars=50,
+    )
+    await runtime.start()
+    session = await runtime.create_session("tools")
+    await _store_message(
+        runtime.store,
+        session.id,
+        "assistant",
+        "",
+        parts=[
+            {
+                "type": "tool",
+                "tool": {"name": "bash", "input": {"command": "ls"}, "call_id": "call_1"},
+                "state": {"status": "completed", "output": "o" * 500},
+            }
+        ],
+    )
+    await runtime.prompt(session.id, "again")
+    await wait_until(lambda: bool(provider.calls))
+    tool_messages = [m for m in provider.calls[-1] if m.get("role") == "tool"]
+    assert tool_messages and tool_messages[0]["content"].endswith(MARKER.format(n=450))
+    assert len(tool_messages[0]["content"]) == 50 + len(MARKER.format(n=450))
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_imported_style_session_request_stays_under_budget(tmp_path):
+    """A 200+ message, long-tool-output session must fit the default budget."""
+    provider = EchoProvider([])
+    runtime = SqliteRuntime(tmp_path / "nini.db", workspace=tmp_path / "ws", provider=provider)
+    await runtime.start()
+    session = await runtime.create_session("imported")
+    for index in range(120):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "assistant",
+            "",
+            tag=str(index),
+            parts=[
+                {
+                    "type": "text",
+                    "text": f"step {index} " + "t" * 300,
+                },
+                {
+                    "type": "tool",
+                    "tool": {
+                        "name": "bash",
+                        "input": {"command": "cat big"},
+                        "call_id": f"c{index}",
+                    },
+                    "state": {"status": "completed", "output": "x" * 2000},
+                },
+            ],
+        )
+    await runtime.prompt(session.id, "final question")
+    await wait_until(lambda: bool(provider.calls), timeout=15.0)
+    sent = provider.calls[-1]
+    total = sum(message_chars(message) for message in sent)
+    assert total <= DEFAULT_CONTEXT_CHARS
+    # The window counts *stored* messages; one stored assistant message can add
+    # two wire messages (the assistant itself + its tool result).
+    assert len([m for m in sent if m["role"] != "system"]) <= DEFAULT_CONTEXT_MESSAGES * 2
+    stats = runtime.info()["context"]
+    assert stats["chars"] <= DEFAULT_CONTEXT_CHARS
+    assert stats["dropped_messages"] > 0
+    # No orphan tool message: every tool result follows its assistant tool_call.
+    seen: set[str] = set()
+    for message in sent:
+        if message["role"] == "assistant":
+            seen = {call["id"] for call in message.get("tool_calls") or []}
+        elif message["role"] == "tool":
+            assert message["tool_call_id"] in seen
+    await runtime.stop()
+
+
+@pytest.mark.parametrize("limit,expected", [(4000, 4000), (1, 1)])
+def test_truncation_limit_edge(limit, expected):
+    text = "a" * 5000
+    cut, removed = truncate_text(text, limit)
+    assert cut.startswith("a" * expected)
+    assert removed == 5000 - limit

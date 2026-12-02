@@ -178,6 +178,265 @@ textarea {
   gap: 10px;
 }
 
+/* ------------------------------------------------------------ model picker */
+
+.model-picker {
+  position: relative;
+  flex: none;
+}
+
+.model-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.model-trigger:hover,
+.model-trigger[aria-expanded='true'] {
+  color: var(--text);
+  background: var(--bg-selected);
+  border-color: var(--line-strong);
+}
+
+.model-trigger-glyph {
+  font-size: 8px;
+  color: var(--text-faint);
+}
+
+.model-trigger-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+
+.model-trigger.is-echo .model-trigger-name {
+  color: var(--text-muted);
+}
+
+.model-tag {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: 10px;
+  line-height: 15px;
+}
+
+.model-trigger-caret {
+  font-size: 9px;
+  color: var(--text-faint);
+}
+
+.model-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  left: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  width: min(460px, 92vw);
+  max-height: min(70vh, 560px);
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-raised-2);
+  box-shadow: 0 24px 60px rgb(0 0 0 / 65%);
+}
+
+.model-pop-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.model-search {
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  outline: none;
+}
+
+.model-search:focus {
+  border-color: var(--indigo);
+  box-shadow: 0 0 0 3px var(--focus-ring);
+}
+
+.model-pop-hint {
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.model-note {
+  margin: 10px 12px 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.model-note-hint {
+  margin-top: 4px;
+  color: var(--text-faint);
+}
+
+.model-note code,
+.model-empty code,
+.model-pop-foot code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--code-bg);
+  font-size: 11px;
+}
+
+.model-pop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding: 8px;
+}
+
+.model-empty {
+  margin: 0;
+  padding: 10px 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.model-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.model-group-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 4px 8px;
+}
+
+.model-group-name {
+  color: var(--text-muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.3px;
+}
+
+.model-group-id {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.model-group-warn {
+  margin-left: auto;
+  color: var(--warn);
+  font-size: 10px;
+}
+
+.model-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.model-row:hover {
+  background: var(--bg-selected);
+}
+
+.model-row.is-current {
+  background: var(--bg-selected);
+  box-shadow: inset 2px 0 0 var(--indigo);
+}
+
+.model-row:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.model-check {
+  color: var(--indigo-soft);
+  font-size: 12px;
+  text-align: center;
+}
+
+.model-row-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.model-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+}
+
+.model-row-id {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 10px;
+}
+
+.model-row-meta {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.model-pop-foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+/* 触控宽度不足时收起模型按钮，手机端由原生 App 承担切换。 */
+@media (max-width: 1023.98px) {
+  .model-picker {
+    display: none;
+  }
+}
+
 .badge {
   font-size: 11px;
   padding: 2px 7px;
@@ -620,6 +879,63 @@ textarea {
   min-height: 0;
   overflow-y: auto;
   padding: 18px 24px 8px;
+}
+
+.chat-paging {
+  text-align: center;
+  padding: 2px 0 8px;
+}
+
+/* 回到底部：贴在消息区右下角的浮动圆钮，只在上滑时出现。
+ * 用 sticky（而非 fixed）让它贴着滚动区底边，不会盖住输入框。 */
+.scroll-jump {
+  position: sticky;
+  bottom: 10px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  margin: 8px 0 0 auto;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid rgb(224 224 224 / 55%);
+  background: rgb(16 16 16 / 96%);
+  color: var(--text);
+  cursor: pointer;
+  box-shadow: 0 8px 22px rgb(0 0 0 / 55%);
+  backdrop-filter: blur(6px);
+  transition:
+    background 120ms ease,
+    border-color 120ms ease;
+}
+
+.scroll-jump:hover {
+  background: var(--bg-raised-2);
+  border-color: var(--text);
+}
+
+.scroll-jump:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.scroll-jump-icon {
+  font-size: 18px;
+  line-height: 1;
+}
+
+/* 未读点：上滑期间有新消息到达 */
+.scroll-jump-dot {
+  position: absolute;
+  top: 7px;
+  right: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--err);
+  box-shadow: 0 0 0 2px var(--bg);
 }
 
 .msg {

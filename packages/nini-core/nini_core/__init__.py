@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from .api import PROTOCOL_VERSION, Runtime
 from .bus import EventBus, Subscription
+from .context import ContextBudget
 from .errors import (
     AgentFailure,
     MessageNotFound,
@@ -56,6 +57,7 @@ __version__ = "0.1.0"
 
 __all__ = [
     "AgentFailure",
+    "ContextBudget",
     "Done",
     "EchoProvider",
     "ErrorEvent",

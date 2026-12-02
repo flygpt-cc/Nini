@@ -19,10 +19,27 @@ import type { PropsWithChildren } from 'react';
 
 import { clearClientToken, clearConnection, loadConnection, saveConnection } from '../api/config';
 import type { ConnectionConfig } from '../api/config';
-import type { ConnectionPhase, EventEnvelope, PermissionDecision, Session } from '../api/types';
+import type {
+  ConnectionPhase,
+  EventEnvelope,
+  Message,
+  PermissionDecision,
+  Session,
+  SessionSnapshot,
+} from '../api/types';
+import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
+
+/** Messages fetched per request: the newest page on open, one older page per pull. */
+const PAGE_SIZE = 50;
+
+interface MessagePage {
+  items?: Message[];
+  has_more?: unknown;
+  oldest_seq?: unknown;
+}
 
 function errorMessage(error: unknown): string {
   if (error instanceof Error) return error.message;
@@ -77,12 +94,24 @@ export interface StoreValue {
   canUseRest: boolean;
   /** How REST calls travel: `direct` HTTP or `relay` WS RPC. */
   transport: NiniClient['kind'] | null;
+  /** Model a new session would use, straight from `/api/info` / `server.hello`. */
+  model: string | null;
+  /** `file` (providers.json), `env` (NINI_*), or `echo` (演示). */
+  modelSource: string;
+  providerId: string | null;
+  /** Provider catalogue for the picker; `null` until first loaded. */
+  providers: ProviderInfo[] | null;
+  providersError?: string;
+  loadProviders(): Promise<boolean>;
+  setDefaultModel(ref: string): Promise<boolean>;
   connect(config: ConnectionConfig): Promise<void>;
   disconnect(): Promise<void>;
   refreshSessions(): Promise<boolean>;
   createSession(): Promise<string | null>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
   openSession(sessionId: string): Promise<boolean>;
+  /** Pull the page before what is loaded (the inverted list's top). */
+  loadOlder(sessionId: string): Promise<number>;
   sendPrompt(sessionId: string, text: string): Promise<boolean>;
   abort(sessionId: string): Promise<boolean>;
   resolvePermission(requestId: string, decision: PermissionDecision): Promise<boolean>;
@@ -102,6 +131,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [ready, setReady] = useState(false);
   const [api, setApi] = useState<NiniClient | null>(null);
   const [transport, setTransport] = useState<NiniClient['kind'] | null>(null);
+  const [model, setModel] = useState<string | null>(null);
+  const [modelSource, setModelSource] = useState('echo');
+  const [providerId, setProviderId] = useState<string | null>(null);
+  const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
+  const [providersError, setProvidersError] = useState<string | undefined>(undefined);
   // Bumped after a resync snapshot so open screens re-pull history.
   const [epoch, setEpoch] = useState(0);
 
@@ -162,8 +196,63 @@ export function StoreProvider({ children }: PropsWithChildren) {
     apiRef.current = null;
     setApi(null);
     setTransport(null);
+    setModel(null);
+    setModelSource('echo');
+    setProviderId(null);
+    setProviders(null);
+    setProvidersError(undefined);
     seqRef.current = 0;
   }, []);
+
+  /** Read the model from `/api/info`; older services just leave echo in place. */
+  const loadModelInfo = useCallback(async (client: NiniClient) => {
+    try {
+      const info = (await client.info()) as Record<string, unknown>;
+      const nextModel = typeof info.model === 'string' && info.model ? info.model : null;
+      setModel(nextModel);
+      setModelSource(typeof info.model_source === 'string' ? info.model_source : 'echo');
+      setProviderId(typeof info.provider_id === 'string' ? info.provider_id : null);
+    } catch {
+      // Keep echo (the connection bar still explains the state).
+    }
+  }, []);
+
+  const loadProviders = useCallback(async () => {
+    const http = apiRef.current;
+    if (!http) return false;
+    try {
+      const catalogue = await http.transport.request<ProviderCatalogue>('GET', '/api/providers');
+      setProviders(Array.isArray(catalogue.providers) ? catalogue.providers : []);
+      setProvidersError(undefined);
+      return true;
+    } catch (error) {
+      setProviders([]);
+      setProvidersError(errorMessage(error));
+      return false;
+    }
+  }, []);
+
+  const setDefaultModel = useCallback(
+    async (ref: string) => {
+      const http = apiRef.current;
+      if (!http) return false;
+      try {
+        const result = await http.transport.request<SelectModelResult>(
+          'PUT',
+          '/api/providers/default',
+          { model: ref },
+        );
+        setModel(result.model ?? ref);
+        setModelSource(result.model_source ?? 'file');
+        setProviderId(result.provider_id ?? null);
+        return true;
+      } catch (error) {
+        reportError('model', error);
+        return false;
+      }
+    },
+    [reportError],
+  );
 
   const connect = useCallback(
     async (nextConfig: ConnectionConfig) => {
@@ -210,9 +299,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
       apiRef.current = client;
       setApi(client);
       setTransport(client.kind);
+      void loadModelInfo(client);
       startEvents(client);
     },
-    [startEvents, tearDown],
+    [loadModelInfo, startEvents, tearDown],
   );
 
   const disconnect = useCallback(async () => {
@@ -258,7 +348,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
       const http = apiRef.current;
       if (!http) return false;
       try {
-        const snapshot = await http.snapshot(sessionId);
+        // One page, not the whole session: a 665-message conversation must not
+        // be shipped over the wire (or mounted) before the first frame.
+        const raw = await http.transport.request<SessionSnapshot>(
+          'GET',
+          `/api/sessions/${encodeURIComponent(sessionId)}/snapshot?limit=${PAGE_SIZE}`,
+        );
+        const snapshot = raw;
         // Advance the resume cursor before applying, so a reconnect uses
         // `since=last_seq` and already-snapshotted events are not replayed.
         seqRef.current = Math.max(seqRef.current, snapshot.last_seq);
@@ -267,6 +363,49 @@ export function StoreProvider({ children }: PropsWithChildren) {
       } catch (error) {
         reportError('snapshot', error);
         return false;
+      }
+    },
+    [reportError],
+  );
+
+  /** Paging guard: one in-flight request per session, keyed by id. */
+  const pagingRef = useRef<Set<string>>(new Set());
+  /** Latest reducer state for callbacks that must not be re-created each render. */
+  const stateRef = useRef(state);
+  stateRef.current = state;
+
+  const loadOlder = useCallback(
+    async (sessionId: string) => {
+      const http = apiRef.current;
+      const entry = stateRef.current.history[sessionId];
+      if (!http || !entry?.hasMore || pagingRef.current.has(sessionId)) return 0;
+      const firstId = stateRef.current.messages[sessionId]?.[0]?.id;
+      const cursor = entry.oldestSeq ?? firstId;
+      if (cursor === null || cursor === undefined) return 0;
+      pagingRef.current.add(sessionId);
+      dispatch({ type: 'history-loading', sessionId, loading: true });
+      try {
+        const page = await http.transport.request<MessagePage>(
+          'GET',
+          `/api/sessions/${encodeURIComponent(sessionId)}/messages?limit=${PAGE_SIZE}&before=${encodeURIComponent(
+            String(cursor),
+          )}`,
+        );
+        const items = Array.isArray(page?.items) ? page.items : [];
+        if (items.length > 0) dispatch({ type: 'messages', sessionId, messages: items });
+        dispatch({
+          type: 'history',
+          sessionId,
+          hasMore: page?.has_more === true,
+          oldestSeq: typeof page?.oldest_seq === 'number' ? page.oldest_seq : null,
+        });
+        return items.length;
+      } catch (error) {
+        reportError('messages', error);
+        dispatch({ type: 'history-loading', sessionId, loading: false });
+        return 0;
+      } finally {
+        pagingRef.current.delete(sessionId);
       }
     },
     [reportError],
@@ -392,11 +531,19 @@ export function StoreProvider({ children }: PropsWithChildren) {
       epoch,
       canUseRest: api !== null,
       transport,
+      model,
+      modelSource,
+      providerId,
+      providers,
+      providersError,
+      loadProviders,
+      setDefaultModel,
       connect,
       disconnect,
       refreshSessions,
       createSession,
       openSession,
+      loadOlder,
       sendPrompt,
       abort,
       resolvePermission,
@@ -411,18 +558,26 @@ export function StoreProvider({ children }: PropsWithChildren) {
       config,
       ready,
       epoch,
+      transport,
+      model,
+      modelSource,
+      providerId,
+      providers,
+      providersError,
+      loadProviders,
+      setDefaultModel,
       connect,
       disconnect,
       refreshSessions,
       createSession,
       openSession,
+      loadOlder,
       sendPrompt,
       abort,
       resolvePermission,
       clearError,
       clearNotice,
       api,
-      transport,
     ],
   );
 

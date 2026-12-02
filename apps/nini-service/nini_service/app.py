@@ -24,6 +24,7 @@ from nini_service.files import FileService
 from nini_service.imports import ImportManager
 from nini_service.mcp_api import McpFacade, config_path
 from nini_service.mcp_api import router as mcp_router
+from nini_service.providers_api import router as providers_router
 from nini_service.pty import PtyManager
 from nini_service.relay import RelayClient
 from nini_service.routes import router as api_router
@@ -90,6 +91,7 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
+    app.include_router(providers_router)
     app.include_router(mcp_router)
     app.include_router(ws_router)
 

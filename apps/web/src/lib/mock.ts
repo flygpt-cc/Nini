@@ -278,6 +278,35 @@ export class MockTransport implements Transport {
       }));
   }
 
+  /**
+   * Same window/paging contract as the service (`routes.list_messages`): newest
+   * page by default, `before` walks back, `seq` is the 1-based window ordinal.
+   */
+  private messagePage(
+    sessionId: string,
+    rawLimit: string | null,
+    rawBefore: string | null,
+  ): { items: (Message & { seq: number })[]; hasMore: boolean; oldestSeq: number | null } {
+    const all = this.messagesWithParts(sessionId);
+    const window = all.length > 1000 ? all.slice(-1000) : all;
+    let end = window.length;
+    if (rawBefore) {
+      const token = rawBefore.trim();
+      if (/^\d+$/.test(token)) end = Math.max(0, Math.min(Number(token) - 1, window.length));
+      else
+        end = Math.max(
+          0,
+          window.findIndex((message) => message.id === token),
+        );
+    }
+    const limit = rawLimit ? Math.max(1, Math.min(Number(rawLimit) || 200, 1000)) : 200;
+    const start = Math.max(0, end - limit);
+    const items = window
+      .slice(start, end)
+      .map((message, index) => ({ ...message, seq: start + index + 1 }));
+    return { items, hasMore: start > 0, oldestSeq: start + 1 <= end ? start + 1 : null };
+  }
+
   /* -------------------------------------------------------------- events */
 
   private nextSeq(): number {
@@ -322,7 +351,21 @@ export class MockTransport implements Transport {
         protocol: 1,
         workspace: WORKSPACE,
         capabilities: ['files', 'pty', 'permissions', 'mock'],
+        model: 'echo',
+        model_source: 'echo',
+        provider_id: null,
       });
+    }
+    if (method === 'GET' && pathname === '/api/providers') {
+      // Mock is the zero-backend demo: no real catalogue, so the model panel
+      // shows the "echo 演示" guidance instead of pretending to list providers.
+      return ok({ default: null, providers: [] });
+    }
+    if (method === 'GET' && pathname === '/api/models') {
+      return ok([]);
+    }
+    if (method === 'PUT' && pathname === '/api/providers/default') {
+      throw new NiniApiError(400, 'mock_readonly', 'mock 模式不能切换真实模型');
     }
     if (pathname === '/api/sessions' && method === 'GET') {
       return ok({ items: [...this.sessions.values()] });
@@ -350,14 +393,18 @@ export class MockTransport implements Transport {
       if (method === 'GET' && action === 'snapshot') {
         const session = this.sessions.get(sessionId);
         if (!session) throw new NiniApiError(404, 'not_found', '会话不存在');
+        const page = this.messagePage(sessionId, query.get('limit'), query.get('before'));
         return ok({
           session,
-          messages: this.messagesWithParts(sessionId),
+          messages: page.items,
           last_seq: this.seq,
+          has_more: page.hasMore,
+          oldest_seq: page.oldestSeq,
         });
       }
       if (method === 'GET' && action === 'messages') {
-        return ok({ items: this.messagesWithParts(sessionId) });
+        const page = this.messagePage(sessionId, query.get('limit'), query.get('before'));
+        return ok({ items: page.items, has_more: page.hasMore, oldest_seq: page.oldestSeq });
       }
       if (method === 'POST' && action === 'prompt') {
         const messageId = this.prompt(sessionId, String(payload.text ?? ''));

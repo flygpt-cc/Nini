@@ -5,6 +5,7 @@ import { useNavigate } from 'react-router-dom';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { FilePanel } from './FilePanel';
+import { ModelPicker } from './ModelPicker';
 import { PermissionModal } from './PermissionModal';
 import { SessionList } from './SessionList';
 import { StatusPill } from './StatusPill';
@@ -143,6 +144,7 @@ export function AppLayout() {
         <div className="workspace" title={server?.workspace ?? '未连接'}>
           {server?.workspace ?? '—'}
         </div>
+        <ModelPicker />
         <div className="topbar-panel-btns" role="group" aria-label="文件与终端">
           <button
             type="button"

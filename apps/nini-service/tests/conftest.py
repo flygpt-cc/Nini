@@ -131,6 +131,11 @@ def core_live(
     core_api = pytest.importorskip("nini_core.api")
     for key in ("NINI_BASE_URL", "NINI_API_KEY", "NINI_MODEL"):
         monkeypatch.delenv(key, raising=False)
+    # Keep the core runtime on the offline echo provider: without this,
+    # `provider_from_env` falls through to the developer's real
+    # ~/.nini/providers.json and the "part.delta" assertions become a live
+    # network test (slow, flaky, and it spends the user's tokens).
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "home"))
     runtime = core_api.SqliteRuntime(db_path=tmp_path / "core.db", workspace=workspace)
     app = create_app(
         settings=Settings(home=tmp_path / "home", workspace=workspace, watch_files=False),

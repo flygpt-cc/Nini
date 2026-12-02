@@ -263,7 +263,7 @@ export function parseDiff(raw: unknown): string {
   return str(r.diff, str(r.patch, str(r.text)));
 }
 
-/** `GET /api/sessions/{id}/snapshot` → {session, messages, last_seq}. */
+/** `GET /api/sessions/{id}/snapshot` → {session, messages, last_seq[, has_more]}. */
 export function parseSnapshot(raw: unknown): SessionSnapshot | null {
   const r = rec(raw);
   const session = parseSession(r.session);
@@ -274,5 +274,24 @@ export function parseSnapshot(raw: unknown): SessionSnapshot | null {
     messages,
     parts,
     last_seq: num(r.last_seq, num(r.lastSeq, 0)),
+    has_more: r.has_more === true,
+    oldest_seq: typeof r.oldest_seq === 'number' ? r.oldest_seq : null,
+  };
+}
+
+/** `GET /api/sessions/{id}/messages?limit=…&before=…` → one page + cursor. */
+export function parseMessagePage(raw: unknown): {
+  messages: Message[];
+  parts: Part[];
+  has_more: boolean;
+  oldest_seq: number | null;
+} {
+  const r = rec(raw);
+  const { messages, parts } = parseMessagesResponse(r);
+  return {
+    messages,
+    parts,
+    has_more: r.has_more === true,
+    oldest_seq: typeof r.oldest_seq === 'number' ? r.oldest_seq : null,
   };
 }
