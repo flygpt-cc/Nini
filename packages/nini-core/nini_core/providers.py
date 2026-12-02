@@ -76,7 +76,15 @@ def providers_path(
 ) -> Path:
     if path is not None:
         return Path(path).expanduser()
-    return nini_home(environ) / PROVIDERS_FILE
+    home_file = nini_home(environ) / PROVIDERS_FILE
+    if home_file.exists():
+        return home_file
+    # Provider credentials are machine-wide: a workspace NINI_HOME without its
+    # own providers.json still uses ~/.nini/providers.json.
+    root_file = Path.home() / ".nini" / PROVIDERS_FILE
+    if root_file != home_file and root_file.exists():
+        return root_file
+    return home_file
 
 
 def mask_key(key: str | None) -> str:

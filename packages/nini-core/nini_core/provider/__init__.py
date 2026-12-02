@@ -38,7 +38,25 @@ __all__ = [
 
 
 def provider_from_env() -> Provider:
-    """Return an HTTP provider when a model endpoint is configured, else echo."""
+    """Resolve the model provider.
+
+    Priority: ``NINI_BASE_URL``/``NINI_API_KEY``/``NINI_MODEL`` env vars, then
+    ``~/.nini/providers.json`` (``default = "provider/model"``), then echo.
+    """
+    try:
+        from ..providers import ProviderConfigError, load, resolve_default
+
+        resolved = resolve_default(load())
+    except ProviderConfigError:
+        resolved = None
+    except Exception:  # unreadable/invalid file must not stop the daemon
+        resolved = None
+    if resolved is not None and resolved.base_url:
+        return OpenAICompatProvider(
+            base_url=resolved.base_url,
+            api_key=resolved.api_key or "",
+            model=resolved.model or None,
+        )
     if (
         os.environ.get("NINI_BASE_URL")
         or os.environ.get("NINI_API_KEY")
