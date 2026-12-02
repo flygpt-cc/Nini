@@ -47,7 +47,7 @@ export interface ChatState {
   permissions: PermissionRequest[];
   protocolTooNew: boolean;
   resyncNeeded: boolean;
-  lastError: { code: string; message: string; ts: string } | null;
+  lastError: { code: string; message: string; ts: string; retryable?: boolean } | null;
 }
 
 export type ChatAction =
@@ -59,7 +59,7 @@ export type ChatAction =
   | { type: 'session-status'; sessionId: string; status: SessionStatus }
   | { type: 'permission-resolved'; id: string }
   | { type: 'resync-done' }
-  | { type: 'error'; code: string; message: string }
+  | { type: 'error'; code: string; message: string; retryable?: boolean }
   | { type: 'clear-error' }
   | { type: 'reset-all' };
 
@@ -332,7 +332,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case 'error':
       return {
         ...state,
-        lastError: { code: action.code, message: action.message, ts: new Date().toISOString() },
+        lastError: {
+          code: action.code,
+          message: action.message,
+          ts: new Date().toISOString(),
+          retryable: action.retryable === true,
+        },
       };
     case 'clear-error':
       return state.lastError ? { ...state, lastError: null } : state;

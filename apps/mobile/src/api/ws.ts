@@ -9,9 +9,21 @@
  * Both modes replay from the last applied `seq` (`since`), so a dropped
  * connection never silently loses events. Reconnect uses 1/2/4/8/16/30s
  * exponential backoff (contract §6).
+ *
+ * v1.2 relay write channel (§15): the relay hands out a channel id in
+ * `{"t":"route","ch":"..."}`. `sendServiceFrame()` wraps a service-level frame
+ * as `{"t":"frame","ch":...,"payload":"<base64>"}`, and inbound base64 frames
+ * that are not event envelopes (`rpc.result`) are handed to `onServiceFrame`
+ * instead of the reducer.
+ *
+ * Relay replay handshake: the service's virtual session replays from `since=0`
+ * unless the client speaks up within 100 ms of the channel opening, so right
+ * after `route` we send `{"type":"resume","since":<lastSeq>}` when we already
+ * have a cursor. A first connection (no local cursor) sends nothing and takes
+ * the full replay.
  */
 
-import { base64ToUtf8 } from './base64';
+import { base64ToUtf8, utf8ToBase64 } from './base64';
 import { PROTOCOL_VERSION } from './types';
 import type { EventEnvelope } from './types';
 
@@ -26,6 +38,16 @@ export interface SocketHandlers {
   getSince(): number;
   onEvent(event: EventEnvelope): void;
   onPhase(phase: ConnectionPhase, detail: string): void;
+  /**
+   * Relay only: a service frame that is not an event envelope (today:
+   * `rpc.result`). Must not be fed to the reducer — it has no `seq`.
+   */
+  onServiceFrame?(frame: Record<string, unknown>): void;
+  /**
+   * The link (or the relay channel) went away: in-flight RPCs must be rejected
+   * rather than waiting for a 30 s timeout.
+   */
+  onLinkLost?(detail: string): void;
 }
 
 const BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000];
@@ -99,6 +121,10 @@ export class NiniSocket {
   private lastActivity = 0;
   private lastPing = 0;
   private phase: ConnectionPhase = 'idle';
+  /** Relay channel id from `{"t":"route","ch":...}`; null until routed. */
+  private channel: string | null = null;
+  /** Channel we already sent the post-route `resume` frame on. */
+  private resumedChannel: string | null = null;
 
   constructor(endpoint: WsEndpoint, handlers: SocketHandlers) {
     this.endpoint = endpoint;
@@ -114,6 +140,12 @@ export class NiniSocket {
     return this.endpoint.mode === 'direct';
   }
 
+  /** True once the relay channel is routed / the direct socket is online. */
+  isReady(): boolean {
+    if (this.endpoint.mode === 'relay') return this.phase === 'online' && this.channel !== null && this.ws !== null;
+    return this.phase === 'online' && this.ws !== null;
+  }
+
   start(): void {
     this.stopped = false;
     this.attempt = 0;
@@ -125,6 +157,8 @@ export class NiniSocket {
     this.clearTimers();
     const socket = this.ws;
     this.ws = null;
+    this.channel = null;
+    this.resumedChannel = null;
     if (socket) {
       try {
         socket.close();
@@ -132,6 +166,7 @@ export class NiniSocket {
         // ignore
       }
     }
+    this.notifyLinkLost('连接已断开');
     this.setPhase('idle', '');
   }
 
@@ -146,6 +181,48 @@ export class NiniSocket {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Relay mode only (v1.2 §15): send one service-level frame (rpc/ping/...) to
+   * the machine through the relay bridge. Returns false when not routed yet —
+   * callers surface that as a retryable "channel not ready" error.
+   */
+  sendServiceFrame(frame: Record<string, unknown>): boolean {
+    if (this.endpoint.mode !== 'relay') return false;
+    const socket = this.ws;
+    const ch = this.channel;
+    if (!socket || !ch || this.phase !== 'online') return false;
+    try {
+      const payload = utf8ToBase64(JSON.stringify(frame));
+      socket.send(JSON.stringify({ t: 'frame', ch, payload }));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private notifyLinkLost(detail: string): void {
+    try {
+      this.handlers.onLinkLost?.(detail);
+    } catch {
+      // handlers must never break the socket loop
+    }
+  }
+
+  /**
+   * Relay only: tell the service where our cursor is so it skips the replay.
+   * - no local cursor (seq 0) -> first connection -> stay silent (full replay);
+   * - already resumed on this channel -> do nothing (route is not repeated,
+   *   but reconnect creates a new channel).
+   */
+  private sendResume(): void {
+    if (this.endpoint.mode !== 'relay') return;
+    const since = Math.max(0, Math.floor(this.handlers.getSince()));
+    if (since <= 0) return;
+    if (this.resumedChannel !== null && this.resumedChannel === this.channel) return;
+    this.resumedChannel = this.channel;
+    this.sendServiceFrame({ type: 'resume', since });
   }
 
   private setPhase(phase: ConnectionPhase, detail: string): void {
@@ -229,8 +306,12 @@ export class NiniSocket {
     if (!isRecord(frame)) return;
     const kind = frame.t;
     if (kind === 'route') {
+      this.channel = typeof frame.ch === 'string' && frame.ch ? frame.ch : this.channel;
       this.attempt = 0;
-      this.setPhase('online', '已路由到机器');
+      this.setPhase('online', '已路由到机器 · WS RPC 可写');
+      // Must happen in the same tick as `route` (well inside the service's
+      // 100 ms window), otherwise the service falls back to a full replay.
+      this.sendResume();
       return;
     }
     if (kind === 'frame') {
@@ -242,18 +323,39 @@ export class NiniSocket {
       } catch {
         return;
       }
+      // v1.2 §15: rpc.result is not an event envelope (no seq) — hand it to the
+      // RPC layer, never to the reducer.
+      if (isRecord(inner) && typeof inner.type === 'string' && inner.type.startsWith('rpc.')) {
+        this.handlers.onServiceFrame?.(inner);
+        return;
+      }
       const envelope = parseEnvelope(inner);
       if (envelope) this.handleEnvelope(envelope);
+      return;
+    }
+    if (kind === 'close') {
+      // Relay closed our channel (machine went away / replaced). Drop the
+      // socket so the normal backoff reconnect re-pairs the channel.
+      this.notifyLinkLost('relay 通道已关闭');
+      const socket = this.ws;
+      if (socket) this.teardown(socket, 'relay 通道已关闭');
       return;
     }
     if (kind === 'error') {
       // Pairing errors (bad / expired code) cannot fix themselves: stop
       // retrying and let the user re-pair instead of looping forever.
-      const message = typeof frame.message === 'string' ? frame.message : 'relay 返回错误';
+      const message =
+        typeof frame.message === 'string'
+          ? frame.message
+          : typeof frame.code === 'string'
+            ? `relay 错误：${frame.code}`
+            : 'relay 返回错误';
       const socket = this.ws;
       this.stopped = true;
       // Close inline instead of teardown(), which would emit a transient "idle".
       this.ws = null;
+      this.channel = null;
+      this.resumedChannel = null;
       this.clearTimers();
       if (socket) {
         try {
@@ -262,6 +364,7 @@ export class NiniSocket {
           // ignore
         }
       }
+      this.notifyLinkLost(message);
       this.setPhase('error', message);
     }
   }
@@ -295,12 +398,16 @@ export class NiniSocket {
   private teardown(socket: WebSocket, detail: string): void {
     if (this.ws !== socket) return;
     this.ws = null;
+    this.channel = null;
+    this.resumedChannel = null;
     this.clearTimers();
     try {
       socket.close();
     } catch {
       // ignore
     }
+    // v1.2 §15: nothing may stay in flight on a dead link.
+    this.notifyLinkLost(detail);
     if (this.stopped) {
       this.setPhase('idle', '');
       return;

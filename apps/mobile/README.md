@@ -1,6 +1,9 @@
 # Nini Mobile（Expo / React Native）
 
-Nini 的移动端远端控制台：连上 `nini-service`（直连或经 `nini-relay` 配对），看会话、看实时流、批权限、只读浏览文件。
+Nini 的移动端远端控制台：连上 `nini-service`（直连或经 `nini-relay` 配对），看会话、看实时流、发消息、批权限、只读浏览文件。
+
+> 契约 v1.2 §15 起，relay 模式**可写**：所有 REST 调用自动降级为同一条 WS 上的 `rpc` 帧，
+> 业务层（screens / store）与直连模式完全共用一套方法。
 
 - Expo SDK 58 · React Native 0.88 · React 19 · TypeScript
 - 无路由依赖（手写屏幕切换），无 SDK 依赖（`packages/nini-sdk-ts` 目前只有骨架，见 `src/api/client.ts` 头部 `TODO(N8)`）
@@ -59,16 +62,35 @@ xcrun simctl openurl booted 'exp://127.0.0.1:8081'
 2. 连接页切到「relay 配对」：
    - Relay 地址：`wss://<relay 域名>`（本地调试可 `ws://127.0.0.1:PORT`）
    - 配对码：6 位数字
-3. 成功后顶部条显示「在线 · <机器名> · 已路由到机器」。
+3. 成功后顶部条显示「在线 · relay · WS RPC · <机器名> · 已路由到机器 · WS RPC 可写」。
 
-**relay 模式的功能边界**：契约 v1 §6 只定义 WS 桥接帧，**没有**在 relay 上定义 REST。
-因此 relay 模式下只能读事件流（会话、消息、工具、审批请求都能看到），
-发送消息 / 停止回合 / 审批 / 文件浏览会提示「需要直连 service」。要等 relay 补上请求通道（或 ADR）才可放开。
+**relay 模式的能力（契约 v1.2 §15）**：读到 `route` 帧后拿到 `ch`，之后所有 REST 调用
+（会话列表 / 新建 / 删除、snapshot、消息、发消息、停止、审批、文件树 / 文件内容）都变成
+同一条 WS 上的 `rpc` 帧，与事件流共存；服务端按 id 回 `rpc.result`，客户端按 id 匹配。
+
+```
+client → service  {"type":"rpc","id":"<uuid>","method":"POST","path":"/api/sessions/ses_1/prompt","body":{"text":"hi"}}
+service → client  {"type":"rpc.result","id":"<uuid>","status":200,"body":{"message_id":"..."}}
+```
+
+- 30s 无响应 → 超时（`rpc_timeout`），错误条带「可重试」标记；
+- 连接/通道断开 → 所有未完成请求立刻 reject（`rpc_disconnected`），不会挂到超时；
+- `path` 必须 `/api/` 开头，`/api/pty` 被客户端拒绝（PTY 仍走独立 WS），body 上限 8 MiB；
+- 先于 `route` 发出的调用会得到 `rpc_offline`（可重试），UI 以 `phase === 'online'` 作为写入门禁。
+
+**replay 握手（service 约定）**：relay 通道打开（`route`）后，service 默认 `since=0` 全量补发。
+客户端在同一 tick 内（远小于 100ms）发 `{"type":"resume","since":<lastSeq>}`；service 收到后只发增量，
+超时 100ms 则按全量模式处理。**首次连接**（本地 `lastSeq = 0`，例如 App 冷启动）不发 `resume`，直接吃全量。
+本地游标只在进程内保存（`seqRef`），进程重启后即视为首次连接。
+
+边界：RPC 只替代 REST，不替代事件流；写成功与否仍以事件（`message.created` 等）为准。
 
 ## 协议适配（契约 v1 + v1.1）
 
 | 契约 | 实现位置 |
 |---|---|
+| v1.2 §15 WS RPC | `src/api/rpc.ts`（`RpcClient` + `RelayTransport`）、`ws.ts#sendServiceFrame` |
+| Transport 缝（HTTP / relay） | `client.ts#ApiTransport` / `HttpTransport`；`StoreProvider.connect()` 按模式选择 |
 | 事件信封 + 单调 `seq` | `src/api/types.ts`、`src/store/reducer.ts` |
 | WS `?since=` 重放 / 断线重连 | `src/api/ws.ts`（`seqRef` 由 provider 与 reducer 同步推进） |
 | `resync.required` → snapshot 重建 | `StoreProvider`（`epoch` 自增，打开中的会话重新拉 snapshot） |
@@ -89,7 +111,8 @@ xcrun simctl openurl booted 'exp://127.0.0.1:8081'
 | 项 | 说明 |
 |---|---|
 | `@nini/sdk-ts` | 目前只有 `PROTOCOL_VERSION` 与空 `NiniClient`，且未 link 到 node_modules；N8 落地后把 `client.ts`/`ws.ts` 换成 SDK |
-| relay 上的 REST | 契约 v1 §6 未定义，relay 模式目前只读（见上） |
+| relay 上的 REST | 已由 v1.2 §15 的 WS RPC 覆盖；service 侧需实现 `type: "rpc"` 的派发（本仓库另一模块） |
+| 文件预览上限 | relay 单帧上限 8 MiB，但移动端预览仍限制 **1 MiB**（`FILE_PREVIEW_MAX_BYTES`）；超出提示「文件过大，请用 CLI 查看」，不进入预览 |
 | Android 明文 HTTP | 需 `usesCleartextTraffic`（expo-build-properties 插件 + 重新 prebuild）；iOS 已通过 `ios.infoPlist.NSAllowsLocalNetworking` 放开本地明文 |
 | 真机 | 未做真机验证，仅 iOS 27.2 模拟器（iPhone 18 Pro）冒烟 |
 | 未实现 | 附件上传、PTY 终端、文件编辑（只读即可）、多会话并行流（同一时刻只订阅全局事件流） |
@@ -99,6 +122,10 @@ xcrun simctl openurl booted 'exp://127.0.0.1:8081'
 ```bash
 pnpm -C apps/mobile exec tsc --noEmit
 pnpm -C apps/mobile exec expo export --platform ios --output-dir /tmp/nini-mobile-export
+node apps/mobile/scripts/relay-rpc.test.mjs     # 假 relay + 假 RPC service
 ```
 
-两者都应为 0 退出码；export 产物是 Hermes 字节码 + metadata。
+三者都应为 0 退出码；export 产物是 Hermes 字节码 + metadata。
+`relay-rpc.test.mjs` 会用工作区 `tsc` 把 `src/api/*.ts` 编到临时目录，再起一个假 relay（`route` / base64 `frame`）
+与假 service（回 `rpc.result`），验证：id 匹配、3 并发不串、超时抛可重试错误、断线后未完成请求全部 reject、
+`rpc.result` 不会喂进事件 reducer、`/api/pty` 被拒，以及 relay `resume` 握手（首次连接不发、有游标时 100ms 内发出）。

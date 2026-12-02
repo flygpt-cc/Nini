@@ -174,7 +174,7 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
               />
               <Text style={styles.hint}>在电脑上运行 `nini pair` 获取，300s 内有效。</Text>
               <Text style={styles.notice}>
-                relay 模式仅转发事件流：只读浏览可用；发送消息 / 审批 / 文件浏览需直连（契约 v1 §6 未定义 relay 请求通道）。
+                relay 模式可写：事件走 WS 推送，所有 REST 调用（发消息 / 审批 / 新建会话 / 文件）自动降级为 WS RPC（契约 v1.2 §15）。
               </Text>
             </>
           )}

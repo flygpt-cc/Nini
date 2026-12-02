@@ -5,15 +5,20 @@ import { colors, radius, spacing } from '../theme';
 export interface ErrorBannerProps {
   message: string;
   code?: string;
+  /** v1.2 §15: timeouts / dropped links are safe-ish to retry — say so. */
+  retryable?: boolean;
   onDismiss?: () => void;
 }
 
-export function ErrorBanner({ message, code, onDismiss }: ErrorBannerProps) {
+export function ErrorBanner({ message, code, retryable, onDismiss }: ErrorBannerProps) {
   if (!message) return null;
   return (
     <View style={styles.wrap}>
       <View style={styles.texts}>
-        {code ? <Text style={styles.code}>{code}</Text> : null}
+        <View style={styles.metaRow}>
+          {code ? <Text style={styles.code}>{code}</Text> : null}
+          {retryable ? <Text style={styles.retry}>可重试</Text> : null}
+        </View>
         <Text style={styles.message} numberOfLines={4}>
           {message}
         </Text>
@@ -45,11 +50,26 @@ const styles = StyleSheet.create({
     flex: 1,
     gap: 2,
   },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
   code: {
     fontSize: 10,
     fontWeight: '700',
     textTransform: 'uppercase',
     color: colors.danger,
+  },
+  retry: {
+    paddingHorizontal: 6,
+    paddingVertical: 1,
+    borderRadius: 6,
+    overflow: 'hidden',
+    fontSize: 10,
+    fontWeight: '700',
+    color: '#fff',
+    backgroundColor: colors.warn,
   },
   message: {
     fontSize: 12,

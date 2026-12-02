@@ -10,6 +10,7 @@ import {
   View,
 } from 'react-native';
 
+import { FILE_PREVIEW_MAX_BYTES } from '../api/client';
 import type { FileContent, FileEntry } from '../api/types';
 import { useStore } from '../store/StoreProvider';
 import { colors, mono, radius, spacing } from '../theme';
@@ -23,7 +24,8 @@ function errorText(error: unknown): string {
 }
 
 export function FilesScreen({ onBack }: FilesScreenProps) {
-  const { api, canUseRest, state } = useStore();
+  const { api, canUseRest, phase, transport, state } = useStore();
+  const ready = canUseRest && phase === 'online';
   const [stack, setStack] = useState<string[]>(['.']);
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState(false);
@@ -33,7 +35,7 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
   const path = stack[stack.length - 1];
 
   useEffect(() => {
-    if (!api) return;
+    if (!api || !ready) return;
     let cancelled = false;
     setLoading(true);
     setError(null);
@@ -65,6 +67,10 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
       }
       if (!api) return;
       setError(null);
+      if (typeof entry.size === 'number' && entry.size > FILE_PREVIEW_MAX_BYTES) {
+        setError(`文件过大（${Math.round(entry.size / 1024)} KiB），请用 CLI 查看`);
+        return;
+      }
       try {
         const content = await api.fileContent(entry.path);
         setPreview(content);
@@ -105,9 +111,8 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
       </View>
 
       {state.protocolTooNew ? <Text style={styles.notice}>协议版本高于客户端，已禁止写入。</Text> : null}
-      {!canUseRest || !api ? (
-        <Text style={styles.notice}>relay 模式下无法浏览文件（契约 v1 未定义 relay 上的 REST 通道）。</Text>
-      ) : null}
+      {!ready ? <Text style={styles.notice}>连接就绪后加载目录。</Text> : null}
+      {transport === 'relay' ? <Text style={styles.relayHint}>relay 模式：文件读取经 WS RPC（只读）。</Text> : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}
 
       <FlatList
@@ -128,7 +133,7 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
           </Pressable>
         )}
         ListEmptyComponent={
-          <Text style={styles.empty}>{loading ? '加载中…' : canUseRest ? '目录为空' : '无数据'}</Text>
+          <Text style={styles.empty}>{loading ? '加载中…' : ready ? '目录为空' : '无数据'}</Text>
         }
       />
 
@@ -220,6 +225,13 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 16,
     color: colors.warn,
+  },
+  relayHint: {
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.xs,
+    fontSize: 10,
+    lineHeight: 15,
+    color: colors.textFaint,
   },
   error: {
     marginHorizontal: spacing.lg,

@@ -19,7 +19,7 @@ type Screen =
   | { name: 'files' };
 
 function Shell() {
-  const { state, phase, phaseDetail, config, ready } = useStore();
+  const { state, phase, phaseDetail, config, ready, transport } = useStore();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
   const insets = useSafeAreaInsets();
 
@@ -57,6 +57,7 @@ function Shell() {
             detail={phaseDetail}
             serverName={state.hello?.name ?? null}
             configLabel={headerLabel}
+            transport={transport}
           />
         ) : null}
       </View>

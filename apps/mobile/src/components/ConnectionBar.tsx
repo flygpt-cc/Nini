@@ -17,12 +17,15 @@ export interface ConnectionBarProps {
   detail?: string;
   serverName?: string | null;
   configLabel?: string;
+  /** v1.2 §15: direct = HTTP, relay = WS RPC (same write surface). */
+  transport?: 'http' | 'relay' | null;
   onPress?: () => void;
 }
 
-export function ConnectionBar({ phase, detail, serverName, configLabel, onPress }: ConnectionBarProps) {
+export function ConnectionBar({ phase, detail, serverName, configLabel, transport, onPress }: ConnectionBarProps) {
   const meta = META[phase];
   const subtitle = [serverName, configLabel].filter(Boolean).join(' · ');
+  const transportLabel = transport === 'relay' ? 'relay · WS RPC' : transport === 'http' ? '直连 · HTTP' : null;
   return (
     <Pressable
       onPress={onPress}
@@ -33,6 +36,7 @@ export function ConnectionBar({ phase, detail, serverName, configLabel, onPress 
       <View style={styles.texts}>
         <View style={styles.line}>
           <Text style={[styles.label, { color: meta.color }]}>{meta.label}</Text>
+          {transportLabel ? <Text style={styles.transport}>{transportLabel}</Text> : null}
           {subtitle ? (
             <Text style={styles.subtitle} numberOfLines={1}>
               {subtitle}
@@ -80,6 +84,16 @@ const styles = StyleSheet.create({
   label: {
     fontSize: 12,
     fontWeight: '700',
+  },
+  transport: {
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 5,
+    overflow: 'hidden',
+    fontSize: 9,
+    fontWeight: '700',
+    color: colors.textMuted,
+    backgroundColor: colors.codeBg,
   },
   subtitle: {
     flexShrink: 1,

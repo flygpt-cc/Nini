@@ -7,8 +7,10 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useReducer,
 import type { PropsWithChildren } from 'react';
 
 import { NiniHttpClient } from '../api/client';
+import type { ApiTransportKind } from '../api/client';
 import { clearConnection, loadConnection, saveConnection } from '../api/config';
 import type { ConnectionConfig } from '../api/config';
+import { RelayTransport, RpcClient } from '../api/rpc';
 import type { EventEnvelope, PermissionDecision, Session } from '../api/types';
 import { NiniSocket } from '../api/ws';
 import type { ConnectionPhase } from '../api/ws';
@@ -20,6 +22,21 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+function errorCode(error: unknown): string | null {
+  if (typeof error === 'object' && error !== null && 'code' in error) {
+    const code = (error as { code?: unknown }).code;
+    return typeof code === 'string' && code ? code : null;
+  }
+  return null;
+}
+
+function errorRetryable(error: unknown): boolean {
+  if (typeof error === 'object' && error !== null && 'retryable' in error) {
+    return (error as { retryable?: unknown }).retryable === true;
+  }
+  return false;
+}
+
 export interface StoreValue {
   state: ChatState;
   phase: ConnectionPhase;
@@ -28,7 +45,13 @@ export interface StoreValue {
   ready: boolean;
   /** Incremented after a resync so open screens re-pull their snapshot. */
   epoch: number;
+  /**
+   * True whenever the API surface is usable (direct HTTP or relay RPC).
+   * v1.2 §15: relay mode is no longer read-only.
+   */
   canUseRest: boolean;
+  /** How REST calls travel: fetch (`http`) or WS RPC (`relay`). */
+  transport: ApiTransportKind | null;
   connect(config: ConnectionConfig): Promise<void>;
   disconnect(): Promise<void>;
   refreshSessions(): Promise<boolean>;
@@ -51,15 +74,22 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [phaseDetail, setPhaseDetail] = useState('');
   const [ready, setReady] = useState(false);
   const [api, setApi] = useState<NiniHttpClient | null>(null);
+  const [transport, setTransport] = useState<ApiTransportKind | null>(null);
   // Bumped after a resync snapshot so open screens re-pull history.
   const [epoch, setEpoch] = useState(0);
 
   const apiRef = useRef<NiniHttpClient | null>(null);
   const socketRef = useRef<NiniSocket | null>(null);
+  const rpcRef = useRef<RpcClient | null>(null);
   const seqRef = useRef(0);
 
   const reportError = useCallback((code: string, error: unknown) => {
-    dispatch({ type: 'error', code, message: errorMessage(error) });
+    dispatch({
+      type: 'error',
+      code: errorCode(error) ?? code,
+      message: errorMessage(error),
+      retryable: errorRetryable(error),
+    });
   }, []);
 
   const handleEvent = useCallback((event: EventEnvelope) => {
@@ -76,6 +106,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   const connect = useCallback(
     async (nextConfig: ConnectionConfig) => {
+      // Tear down the previous link first: pending RPCs belong to it.
+      rpcRef.current?.failAll('已切换连接');
+      rpcRef.current = null;
       socketRef.current?.stop();
       socketRef.current = null;
       seqRef.current = 0;
@@ -85,21 +118,36 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setPhaseDetail('');
       await saveConnection(nextConfig);
 
+      let client: NiniHttpClient;
       if (nextConfig.mode === 'direct') {
         const http = new NiniHttpClient({ baseUrl: nextConfig.baseUrl, token: nextConfig.token });
         // Fast failure beats a socket that silently retries an unreachable host.
         await http.health();
-        apiRef.current = http;
-        setApi(http);
+        client = http;
       } else {
-        apiRef.current = null;
-        setApi(null);
+        // v1.2 §15: no REST access in relay mode — every call is an RPC frame
+        // on the relay WS. The sender reads socketRef lazily because the socket
+        // is constructed one line below.
+        const rpc = new RpcClient({
+          send: (frame) => socketRef.current?.sendServiceFrame(frame) ?? false,
+        });
+        rpcRef.current = rpc;
+        client = new NiniHttpClient({ transport: new RelayTransport(rpc) });
       }
+      apiRef.current = client;
+      setApi(client);
+      setTransport(client.kind);
 
       const socket = new NiniSocket(nextConfig, {
         getSince: () => seqRef.current,
         onEvent: handleEvent,
         onPhase: handlePhase,
+        onServiceFrame: (frame) => {
+          rpcRef.current?.handleFrame(frame);
+        },
+        onLinkLost: (detail) => {
+          rpcRef.current?.failAll(detail);
+        },
       });
       socketRef.current = socket;
       socket.start();
@@ -108,10 +156,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   const disconnect = useCallback(async () => {
+    rpcRef.current?.failAll('连接已断开');
+    rpcRef.current = null;
     socketRef.current?.stop();
     socketRef.current = null;
     apiRef.current = null;
     setApi(null);
+    setTransport(null);
     setConfig(null);
     seqRef.current = 0;
     dispatch({ type: 'reset-all' });
@@ -134,7 +185,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const createSession = useCallback(async () => {
     const http = apiRef.current;
     if (!http) {
-      reportError('sessions', new Error('当前为 relay 模式，新建会话需要直连 service'));
+      reportError('sessions', new Error('未连接 service，无法新建会话'));
       return null;
     }
     try {
@@ -170,7 +221,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (sessionId: string, text: string) => {
       const http = apiRef.current;
       if (!http) {
-        reportError('prompt', new Error('当前为 relay 模式：契约 v1 §6 未定义 relay 上的请求通道，发送需要直连 service'));
+        reportError('prompt', new Error('未连接 service，无法发送消息'));
         return false;
       }
       try {
@@ -189,7 +240,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (sessionId: string) => {
       const http = apiRef.current;
       if (!http) {
-        reportError('abort', new Error('当前为 relay 模式，停止回合需要直连 service'));
+        reportError('abort', new Error('未连接 service，无法停止回合'));
         return false;
       }
       try {
@@ -208,7 +259,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (requestId: string, decision: PermissionDecision) => {
       const http = apiRef.current;
       if (!http) {
-        reportError('permission', new Error('当前为 relay 模式，审批需要直连 service'));
+        reportError('permission', new Error('未连接 service，无法审批'));
         return false;
       }
       try {
@@ -279,7 +330,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       config,
       ready,
       epoch,
-      canUseRest: config?.mode === 'direct',
+      canUseRest: api !== null,
+      transport,
       connect,
       disconnect,
       refreshSessions,
@@ -308,6 +360,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       resolvePermission,
       clearError,
       api,
+      transport,
     ],
   );
 

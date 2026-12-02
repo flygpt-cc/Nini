@@ -19,14 +19,16 @@ function statusColor(status: Session['status']): string {
 }
 
 export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenProps) {
-  const { state, canUseRest, refreshSessions, createSession, disconnect, clearError } = useStore();
+  const { state, phase, canUseRest, transport, refreshSessions, createSession, disconnect, clearError } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+  // v1.2 §15: relay writes go through the WS, so "online" now gates them too.
+  const writable = canUseRest && phase === 'online';
 
   useEffect(() => {
-    if (canUseRest) void refreshSessions();
-  }, [canUseRest, refreshSessions]);
+    if (writable) void refreshSessions();
+  }, [writable, refreshSessions]);
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -82,10 +84,10 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
           </Pressable>
           <Pressable
             onPress={onCreate}
-            disabled={creating || !canUseRest}
+            disabled={creating || !writable}
             style={({ pressed }) => [
               styles.newButton,
-              !canUseRest ? styles.disabled : null,
+              !writable ? styles.disabled : null,
               pressed ? styles.toolButtonPressed : null,
             ]}
           >
@@ -94,14 +96,19 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
         </View>
       </View>
 
-      {!canUseRest ? (
-        <Text style={styles.notice}>
-          relay 模式只有事件流：会话列表 / 新建 / 审批需要直连 service（契约 v1 §6 未定义 relay 请求通道）。
+      {transport === 'relay' ? (
+        <Text style={styles.relayHint}>
+          relay 模式：事件走 WS 推送，新建 / 删除 / 发消息 / 审批全部经 WS RPC 转发（契约 v1.2 §15）。
         </Text>
       ) : null}
 
       {state.lastError ? (
-        <ErrorBanner message={state.lastError.message} code={state.lastError.code} onDismiss={clearError} />
+        <ErrorBanner
+          message={state.lastError.message}
+          code={state.lastError.code}
+          retryable={state.lastError.retryable}
+          onDismiss={clearError}
+        />
       ) : null}
 
       <FlatList
@@ -114,14 +121,14 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
             refreshing={refreshing}
             onRefresh={onRefresh}
             tintColor={colors.textMuted}
-            enabled={canUseRest}
+            enabled={writable}
           />
         }
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyTitle}>{canUseRest ? '还没有会话' : '等待事件流'}</Text>
+            <Text style={styles.emptyTitle}>{writable ? '还没有会话' : '等待连接'}</Text>
             <Text style={styles.emptyText}>
-              {canUseRest ? '点右上角「+ 新建」创建一个会话。' : 'relay 模式下会随 session.created 事件出现。'}
+              {writable ? '点右上角「+ 新建」创建一个会话。' : '连接就绪后会拉取会话列表，事件也会实时推送。'}
             </Text>
           </View>
         }
@@ -190,15 +197,12 @@ const styles = StyleSheet.create({
   disabled: {
     opacity: 0.4,
   },
-  notice: {
+  relayHint: {
     marginHorizontal: spacing.lg,
     marginBottom: spacing.sm,
-    padding: spacing.sm,
-    borderRadius: radius.sm,
-    backgroundColor: 'rgba(245, 158, 11, 0.10)',
     fontSize: 11,
     lineHeight: 16,
-    color: colors.warn,
+    color: colors.textFaint,
   },
   listContainer: {
     paddingHorizontal: spacing.lg,

@@ -26,7 +26,8 @@ export interface ChatScreenProps {
 }
 
 export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
-  const { state, phase, epoch, canUseRest, openSession, sendPrompt, abort, resolvePermission, clearError } = useStore();
+  const { state, phase, epoch, canUseRest, transport, openSession, sendPrompt, abort, resolvePermission, clearError } =
+    useStore();
   const session = getSession(state, sessionId);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
   const permissions = useMemo(() => permissionsFor(state, sessionId), [state, sessionId]);
@@ -38,9 +39,11 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
 
   // v1.1 §11: cold start loads the snapshot (messages already carry parts),
   // and `epoch` bumps after a resync.required so we rebuild the same way.
+  // v1.2 §15: in relay mode the snapshot is an RPC, so wait for the channel.
   useEffect(() => {
+    if (phase !== 'online') return;
     void openSession(sessionId);
-  }, [sessionId, epoch, openSession]);
+  }, [sessionId, epoch, phase, openSession]);
 
   const scrollToEnd = useCallback(() => {
     listRef.current?.scrollToEnd({ animated: false });
@@ -62,7 +65,8 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
   }, [abort, sessionId]);
 
   const running = session?.status === 'running';
-  const canSend = canUseRest && phase === 'online' && text.trim().length > 0;
+  const ready = canUseRest && phase === 'online';
+  const canSend = ready && text.trim().length > 0;
 
   return (
     <KeyboardAvoidingView
@@ -94,7 +98,12 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
       </View>
 
       {state.lastError ? (
-        <ErrorBanner message={state.lastError.message} code={state.lastError.code} onDismiss={clearError} />
+        <ErrorBanner
+          message={state.lastError.message}
+          code={state.lastError.code}
+          retryable={state.lastError.retryable}
+          onDismiss={clearError}
+        />
       ) : null}
       {state.protocolTooNew ? (
         <Text style={styles.protocolNotice}>服务端协议版本高于客户端（v &gt; 1），请升级 App 后再写入。</Text>
@@ -109,16 +118,16 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         onContentSizeChange={scrollToEnd}
         ListEmptyComponent={
           <View style={styles.empty}>
-            <Text style={styles.emptyText}>{canUseRest ? '还没有消息，发一条试试。' : '等待事件流…'}</Text>
+            <Text style={styles.emptyText}>{ready ? '还没有消息，发一条试试。' : '等待连接就绪…'}</Text>
           </View>
         }
       />
 
       <PermissionBar requests={permissions} onResolve={resolvePermission} />
 
-      {!canUseRest ? (
-        <Text style={styles.relayNotice}>
-          relay 模式为只读事件流：发送 / 停止 / 审批需直连 service（契约 v1 §6 未定义 relay 请求通道）。
+      {transport === 'relay' ? (
+        <Text style={styles.relayHint}>
+          relay 模式：发送 / 停止 / 审批经 WS RPC 发出（30s 无响应会提示可重试）。
         </Text>
       ) : null}
 
@@ -126,9 +135,9 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         <TextInput
           value={text}
           onChangeText={setText}
-          placeholder={canUseRest ? '给 agent 发消息…' : 'relay 模式下无法发送'}
+          placeholder={ready ? '给 agent 发消息…' : '连接就绪后可发送'}
           placeholderTextColor={colors.textFaint}
-          editable={canUseRest}
+          editable={ready}
           multiline
           style={styles.input}
         />
@@ -214,15 +223,12 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.warn,
   },
-  relayNotice: {
+  relayHint: {
     marginHorizontal: spacing.md,
     marginBottom: spacing.xs,
-    padding: spacing.sm,
-    borderRadius: radius.sm,
-    backgroundColor: 'rgba(245, 158, 11, 0.10)',
-    fontSize: 11,
-    lineHeight: 16,
-    color: colors.warn,
+    fontSize: 10,
+    lineHeight: 15,
+    color: colors.textFaint,
   },
   composer: {
     flexDirection: 'row',
