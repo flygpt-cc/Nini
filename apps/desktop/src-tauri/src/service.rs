@@ -93,12 +93,12 @@ impl StartOutcome {
 }
 
 impl ServiceManager {
-    pub fn new() -> Self {
-        let home = std::env::var("NINI_HOME")
-            .ok()
-            .filter(|value| !value.trim().is_empty())
-            .map(|value| expand_home(&value))
-            .unwrap_or_else(|| home_dir().join(".nini"));
+    /// A manager for one explicit `NINI_HOME` (= one workspace directory).
+    ///
+    /// The desktop shell owns the root and picks the workspace
+    /// (`crate::workspace`), so the home is never read from the environment here.
+    pub fn at(home: impl Into<PathBuf>) -> Self {
+        let home = home.into();
         let port = std::env::var("NINI_PORT")
             .ok()
             .and_then(|value| value.trim().parse::<u16>().ok())

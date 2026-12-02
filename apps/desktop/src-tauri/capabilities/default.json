@@ -1,8 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Capabilities for the Nini desktop windows (main + extra windows).",
-  "windows": ["main", "win-*"],
+  "description": "Capabilities for the Nini desktop windows (console, extra windows, workspace/identity editor).",
+  "windows": [
+    "main",
+    "win-*",
+    "identity"
+  ],
   "permissions": [
     "core:default",
     "core:event:default",

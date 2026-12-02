@@ -1,6 +1,9 @@
-//! Menu-bar presence: status line, service actions, toggles and extra windows.
+//! Menu-bar presence: status line, service actions, workspace submenu, toggles
+//! and extra windows.
 
-use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+use tauri::menu::{
+    CheckMenuItem, Menu, MenuEvent, MenuItem, MenuItemKind, PredefinedMenuItem, Submenu,
+};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
@@ -12,13 +15,19 @@ use crate::state::AppState;
 use crate::windows;
 
 pub const SHORTCUT: &str = "CmdOrCtrl+Shift+N";
+/// Dynamic workspace entries are `ws:<name>`; the two actions are fixed ids.
+const WS_PREFIX: &str = "ws:";
+const WS_NEW: &str = "ws-new";
+const WS_EDIT: &str = "ws-edit-identity";
 
 #[derive(Clone)]
 pub struct TrayItems {
+    pub menu: Menu<Wry>,
     pub status: MenuItem<Wry>,
     pub start: MenuItem<Wry>,
     pub stop: MenuItem<Wry>,
     pub restart: MenuItem<Wry>,
+    pub workspace_menu: Submenu<Wry>,
     pub shortcut: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
 }
@@ -34,6 +43,11 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let connect_local =
         MenuItem::with_id(app, "connect-local", "重置并连接本地服务", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Nini", true, None::<&str>)?;
+
+    // The submenu is rebuilt in place on every workspace change, so its handle
+    // must survive into `TrayItems`.
+    let workspace_menu = Submenu::with_id(app, "workspace", "工作区", true)?;
+    fill_workspace_menu(app, &workspace_menu)?;
 
     let settings = app.state::<AppState>().settings_snapshot();
     let shortcut = CheckMenuItem::with_id(
@@ -64,6 +78,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             &restart,
             &logs,
             &PredefinedMenuItem::separator(app)?,
+            &workspace_menu,
             &new_window,
             &connect_local,
             &PredefinedMenuItem::separator(app)?,
@@ -95,18 +110,76 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
     if let Ok(mut guard) = app.state::<AppState>().items.lock() {
         *guard = Some(TrayItems {
+            menu: menu.clone(),
             status,
             start,
             stop,
             restart,
+            workspace_menu,
             shortcut,
             autostart,
         });
     }
 
-    let initial = app.state::<AppState>().service.status();
+    let initial = app.state::<AppState>().service().status();
     refresh(app, &initial);
     Ok(())
+}
+
+/// Rebuild the children of the workspace submenu: one check item per workspace
+/// (checked = active), then `新建…` and `编辑身份…`.
+pub fn fill_workspace_menu(app: &AppHandle, submenu: &Submenu<Wry>) -> tauri::Result<()> {
+    for item in submenu.items()? {
+        let _ = submenu.remove(&item);
+    }
+    let state = app.state::<AppState>();
+    for info in state.workspaces.list() {
+        let label = if info.active {
+            format!("✓ {}", info.name)
+        } else {
+            format!("   {}", info.name)
+        };
+        let item = CheckMenuItem::with_id(
+            app,
+            format!("{WS_PREFIX}{}", info.name),
+            label,
+            true,
+            info.active,
+            None::<&str>,
+        )?;
+        submenu.append(&item)?;
+    }
+    submenu.append(&PredefinedMenuItem::separator(app)?)?;
+    submenu.append(&MenuItem::with_id(
+        app,
+        WS_NEW,
+        "新建工作区…",
+        true,
+        None::<&str>,
+    )?)?;
+    submenu.append(&MenuItem::with_id(
+        app,
+        WS_EDIT,
+        "编辑身份…",
+        true,
+        None::<&str>,
+    )?)?;
+    Ok(())
+}
+
+/// Rebuild the submenu after a create/delete/switch.
+pub fn refresh_workspaces(app: &AppHandle) {
+    let submenu = app
+        .state::<AppState>()
+        .items
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|items| items.workspace_menu.clone()));
+    if let Some(submenu) = submenu {
+        if let Err(error) = fill_workspace_menu(app, &submenu) {
+            eprintln!("[nini-desktop] cannot refresh workspace menu: {error}");
+        }
+    }
 }
 
 /// Rewrite the status line and enable only the actions that make sense.
@@ -130,19 +203,83 @@ pub fn refresh(app: &AppHandle, status: &ServiceStatus) {
     }
 }
 
+/// Flat text rendering of the live tray menu, for logs and QA
+/// (`NINI_DESKTOP_DUMP_MENU=1`). Submenus are inlined as `title > [child, ...]`
+/// so "the workspace submenu exists and has the right entries" is checkable
+/// without clicking anything.
+pub fn dump_menu(app: &AppHandle) -> String {
+    let items = app
+        .state::<AppState>()
+        .items
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    let Some(items) = items else {
+        return String::from("(tray not ready)");
+    };
+    let mut parts: Vec<String> = Vec::new();
+    let Ok(entries) = items.menu.items() else {
+        return String::from("(unreadable menu)");
+    };
+    for entry in entries {
+        match entry {
+            MenuItemKind::Submenu(submenu) => {
+                let children = submenu
+                    .items()
+                    .map(|list| {
+                        list.iter()
+                            .filter_map(|child| match child {
+                                MenuItemKind::Check(check) => check.text().ok(),
+                                MenuItemKind::MenuItem(item) => item.text().ok(),
+                                MenuItemKind::Predefined(_) => Some(String::from("---")),
+                                _ => None,
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" / ")
+                    })
+                    .unwrap_or_default();
+                parts.push(format!(
+                    "{} > [{}]",
+                    submenu.text().unwrap_or_default(),
+                    children
+                ));
+            }
+            MenuItemKind::Check(check) => parts.push(check.text().unwrap_or_default()),
+            MenuItemKind::MenuItem(item) => parts.push(item.text().unwrap_or_default()),
+            MenuItemKind::Predefined(_) => parts.push(String::from("---")),
+            _ => {}
+        }
+    }
+    parts.join(" | ")
+}
+
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
-    match event.id().as_ref() {
+    let id = event.id().as_ref().to_string();
+    if let Some(name) = id.strip_prefix(WS_PREFIX) {
+        let name = name.to_string();
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            match crate::workspace_ops::switch(&handle, &name).await {
+                Ok(message) => eprintln!("[nini-desktop] {message}"),
+                Err(error) => notify_error(&handle, "切换工作区失败", &error),
+            }
+        });
+        return;
+    }
+    match id.as_str() {
         "open" => windows::show_main(app),
         "new-window" => new_window(app),
         "start" => run_service_action(app, "start"),
         "stop" => run_service_action(app, "stop"),
         "restart" => run_service_action(app, "restart"),
         "logs" => {
-            let service = app.state::<AppState>().service.clone();
+            let service = app.state::<AppState>().service();
             if let Err(error) = service.open_logs(app) {
                 notify_error(app, "打开日志失败", &error);
             }
         }
+        WS_NEW => windows::open_identity_window(app, Some("new")),
+        WS_EDIT => windows::open_identity_window(app, None),
         "shortcut" => toggle_shortcut(app),
         "autostart" => toggle_autostart(app),
         "connect-local" => connect_local(app),
@@ -165,7 +302,7 @@ fn new_window(app: &AppHandle) {
 fn run_service_action(app: &AppHandle, action: &'static str) {
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
-        let service = handle.state::<AppState>().service.clone();
+        let service = handle.state::<AppState>().service();
         let result = match action {
             "start" => service.start(&handle).await.map(|outcome| outcome.describe()),
             "stop" => service.stop(&handle).await,
@@ -257,29 +394,23 @@ fn toggle_autostart(app: &AppHandle) {
 
 /// Point the main window's stored connection at the local service and reload.
 fn connect_local(app: &AppHandle) {
-    let service = app.state::<AppState>().service.clone();
-    let Some(token) = service.token() else {
+    let service = app.state::<AppState>().service();
+    if service.token().is_none() {
         notify_error(
             app,
             "无法连接本地服务",
-            "缺少 ~/.nini/token。先启动服务（托盘 → 启动服务）。",
+            &format!(
+                "缺少 {}。先启动服务（托盘 → 启动服务）。",
+                service.token_path().display()
+            ),
         );
         return;
-    };
+    }
     windows::show_main(app);
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let token_json = serde_json::to_string(&token).unwrap_or_else(|_| "\"\"".to_string());
-    let script = format!(
-        "try {{\n\
-         localStorage.setItem('nini.web.connection', JSON.stringify({{ mode: 'direct', baseUrl: 'http://127.0.0.1:{port}', token: {token_json} }}));\n\
-         location.reload();\n\
-         }} catch (error) {{}}\n",
-        port = service.port
-    );
-    if let Err(error) = window.eval(&script) {
-        notify_error(app, "注入本地连接失败", &error.to_string());
+    if let Some(window) = app.get_webview_window("main") {
+        if let Err(error) = windows::inject_connection(app, &window) {
+            notify_error(app, "注入本地连接失败", &error);
+        }
     }
 }
 

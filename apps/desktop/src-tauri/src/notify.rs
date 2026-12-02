@@ -27,7 +27,7 @@ pub async fn run(app: AppHandle) {
     let mut last_error: Option<String> = None;
 
     loop {
-        let service = app.state::<AppState>().service.clone();
+        let service = app.state::<AppState>().service();
         let Some(token) = service.token() else {
             tokio::time::sleep(Duration::from_secs(2)).await;
             continue;

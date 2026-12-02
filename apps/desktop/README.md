@@ -19,9 +19,105 @@ NINI_HOME=/tmp/nini-desktop-try NINI_PORT=4096 NINI_WORKSPACE=/Users/example/nin
   --env NINI_HOME=/tmp/nini-desktop-try --env NINI_PORT=4096
 ```
 
-Environment knobs: `NINI_HOME`, `NINI_PORT`, `NINI_WORKSPACE`, `NINI_BIN`
-(explicit `nini` binary), `NINI_REPO` (for the `uv run` fallback),
-`NINI_DESKTOP_SNAPSHOT` (write a PNG of the main webview at launch).
+Environment knobs: `NINI_HOME` (the **workspace root**, not a workspace), `NINI_PORT`,
+`NINI_WORKSPACE`, `NINI_BIN` (explicit `nini` binary), `NINI_REPO` (for the `uv run`
+fallback), `NINI_DESKTOP_SNAPSHOT` (write a PNG of the main webview at launch),
+`NINI_DESKTOP_OPEN_IDENTITY=1` / `NINI_DESKTOP_SNAPSHOT_IDENTITY=<png>` (open /
+capture the workspace+identity editor) and the scripted QA hooks listed under
+[Workspaces](#workspaces).
+
+## Workspaces
+
+One workspace = one `NINI_HOME` directory. Switching a workspace therefore only
+rewrites a pointer file and restarts the daemon with a different `NINI_HOME`; the
+service itself needs no change.
+
+```text
+$NINI_HOME/                        # root: ~/.nini (or $NINI_HOME)
+├── active                         # 0600, text: name of the current workspace
+├── desktop-settings.json          # shell prefs (shared by all workspaces)
+└── workspaces/
+    ├── default/                   # created on first launch
+    │   ├── token                  # 0600 — pre-seeded by the shell, reused by the service
+    │   ├── nini.db                # sessions / events (owned by nini-service)
+    │   ├── nini.db-wal · nini.db-shm · server_id · machine.json
+    │   ├── service.pid · logs/service.log
+    │   ├── IDENTITY.md            # 名字 / role
+    │   ├── SOUL.md                # 语气与边界 / tone & boundaries
+    │   ├── USER.md                # 用户偏好 / user preferences
+    │   ├── MEMORY.md              # 长期结论 / long-lived conclusions
+    │   └── workspace.json         # { name, created_at, last_used, model? }
+    └── work-notes/                # any other workspace, same layout
+```
+
+- **Permissions** — `workspaces/` and every workspace directory are `0700`; the
+  `token`, `active`, the four markdown files and `workspace.json` are `0600`.
+  (`nini.db` / `logs/` are written by the service and keep their own modes; the
+  enclosing `0700` directory is what keeps them private.)
+- **Names** — `[a-z0-9-]{1,32}` only. A name is validated before it is used as a
+  path, so `../escape` or a path separator can never reach the filesystem.
+- **Migration** — on first launch, if `workspaces/` does not exist yet and the
+  root still has a legacy `token` or `nini.db`, everything in the root except
+  `active` / `workspaces/` / `desktop-settings.json` is moved into
+  `workspaces/default` (token keeps `0600`) and `active` is written. Missing
+  documents are filled in; existing files are never overwritten.
+- **Delete** — the tray/editor UI asks twice and the IPC command also requires
+  `confirm: true`. The active workspace and the last remaining one are refused.
+- **Switch** — `active` is rewritten first, then the old daemon is stopped, the
+  new home is adopted and started. If the start fails the pointer, the in-memory
+  service and (best effort) the old daemon are rolled back, so a failed switch
+  never leaves the shell pointing at a workspace with no service.
+
+Tray → **工作区**: one check item per workspace (✓ = active; clicking switches),
+plus **新建工作区…** and **编辑身份…**. The actions land in
+`src-tauri/src/workspace.rs` (pure filesystem logic, unit-tested),
+`src-tauri/src/workspace_ops.rs` (switch + rollback) and `src-tauri/src/tray.rs`.
+
+The **编辑身份…** window (`src-tauri/src/identity_ui.html`, served from the
+`nini-shell://` custom protocol, label `identity`) is a second Tauri window: it
+lists the workspaces (create / switch / two-step delete) and edits the four
+markdown files in `<textarea>`s. Saving calls
+`nini_desktop_identity_write(file, content)` — it takes a **file name from a fixed
+whitelist** and never a path, so the renderer cannot write anywhere else.
+
+### CLI (pending — N24)
+
+The shell owns these files; the CLI must not invent a second layout:
+
+| Operation | Reads / writes |
+| --- | --- |
+| current workspace | read `$NINI_HOME/active` (one name + `\n`) |
+| list workspaces | `ls $NINI_HOME/workspaces/` — name + `workspace.json` per dir |
+| create | `mkdir -m 700 $NINI_HOME/workspaces/<name>` + `token` (64 hex, 0600) + `workspace.json` + the four templates |
+| switch | write `active`, then restart the daemon with `NINI_HOME=$NINI_HOME/workspaces/<name>` |
+| delete | refuse `active` and the last workspace, otherwise `rm -rf` the dir |
+| identity | `IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md` inside the workspace dir |
+
+Suggested surface (not implemented here): `nini workspace ls|use|new|rm` and
+`nini identity show|edit`. Whatever N24 picks, `NINI_HOME` stays the **root** and
+each workspace is its own `NINI_HOME` for the daemon.
+
+### QA hooks
+
+| Env | Effect |
+| --- | --- |
+| `NINI_DESKTOP_DUMP_MENU=1` | log the live tray menu (submenus inline) once at boot |
+| `NINI_DESKTOP_OPEN_IDENTITY=1` | open the workspace/identity window at launch |
+| `NINI_DESKTOP_SNAPSHOT_IDENTITY=<png>` | PNG of the identity window |
+| `NINI_DESKTOP_SWITCH_TO=<name>` | switch once, 5 s after boot, and log the result |
+| `NINI_DESKTOP_QA=1` | scripted lifecycle: list → create → switch → save via the editor UI → switch back → delete |
+| `NINI_DESKTOP_QA_KEEP=1` | keep the workspace the QA script created |
+| `NINI_DESKTOP_EXIT_AFTER_SECS=<n>` | quit after n seconds (scripted runs) |
+
+```bash
+T=/tmp/nini-ws-try
+mkdir -p $T && printf 'legacy-token\n' > $T/token && chmod 600 $T/token
+NINI_HOME=$T NINI_PORT=45917 NINI_WORKSPACE=$PWD \
+NINI_DESKTOP_QA=1 NINI_DESKTOP_DUMP_MENU=1 NINI_DESKTOP_EXIT_AFTER_SECS=40 \
+  apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app/Contents/MacOS/nini-desktop
+# expect: 迁移 … → workspaces/default, tray menu shows “工作区 > [✓ default / …]”,
+#         switch ok, save through editor ok, switch back ok
+```
 
 ## Automated evidence
 
@@ -32,6 +128,10 @@ Environment knobs: `NINI_HOME`, `NINI_PORT`, `NINI_WORKSPACE`, `NINI_BIN`
 | Single instance | start the app, then run the same binary again: second process exits 0 in <1 s and `pgrep -f Nini.app/Contents/MacOS/nini-desktop` still shows one |
 | Deep link | with the app running: `open "nini://pair?code=123456&relay=wss%3A%2F%2Frelay.example"` → log `deep link → {"code":"123456",…}`, window focused |
 | Snapshot IPC | `nini_desktop_snapshot { path }` command (`src/commands.rs`) |
+| Workspace unit tests | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml` — 9 tests in `src/workspace.rs`: layout/permissions, duplicate name, invalid names (incl. `../escape`), switch + stale pointer, delete (last / active), legacy migration, gap-filling, identity whitelist, ISO time |
+| Tray workspace menu | `NINI_DESKTOP_DUMP_MENU=1 …` → log `工作区 > [✓ default / --- / 新建工作区… / 编辑身份…]` |
+| Migration + switch E2E | `NINI_DESKTOP_QA=1 NINI_DESKTOP_QA_KEEP=1 NINI_DESKTOP_EXIT_AFTER_SECS=45 …` → log `迁移 …`, `switch ok`, `save through editor ok`, `switch back ok`; then `ls -l $NINI_HOME/workspaces/<name>` shows `0700` dirs and `0600` files |
+| Identity window | `NINI_DESKTOP_OPEN_IDENTITY=1 NINI_DESKTOP_SNAPSHOT_IDENTITY=/tmp/identity.png …` → PNG shows the workspace list, the four tabs and the file path |
 
 `NINI_DESKTOP_SNAPSHOT` uses `WKWebView.takeSnapshot` in-process, so it works
 without the Screen Recording TCC permission that blocks `screencapture` for
@@ -56,6 +156,13 @@ terminal-launched agents.
    (payload `{ paths: [...] }`).
 6. **Deep link event** — attach a listener for `nini://pair` in the webview console
    (`window.__TAURI__.event.listen`) and confirm `{ code, relay, url }`.
+7. **Workspaces** — tray → 工作区: `✓` marks the active one; click another name →
+   the service restarts on the new home (status line flashes `○` → `●`, the console
+   reconnects with the new token, no 401). 「新建工作区…」 opens the editor with the
+   cursor in the name field; 「编辑身份…」 opens it as-is. In the editor, edit a
+   markdown file and press ⌘S — the “已保存 … · HH:MM:SS” line appears and
+   `$NINI_HOME/workspaces/<active>/IDENTITY.md` changes on disk. Deleting needs
+   two clicks and is refused for the active / last workspace.
 
 ## Known gaps
 
@@ -66,3 +173,10 @@ terminal-launched agents.
   focuses the window.
 - The window's title bar is native (dark appearance); in-process snapshots only
   capture the web content, not the macOS chrome.
+- A daemon started **outside** the shell (a `nini serve` in a terminal) has no
+  `service.pid` in the workspace, so switching workspaces refuses to kill it and
+  instead prints how to find the pid (`lsof -nP -iTCP:<port> -sTCP:LISTEN`). Only
+  processes this app started are ever stopped.
+- The tray menu cannot be clicked by a headless check; `NINI_DESKTOP_DUMP_MENU=1`
+  proves the menu's contents and `NINI_DESKTOP_SWITCH_TO=<name>` exercises the
+  same `workspace_ops::switch` path the menu item calls.

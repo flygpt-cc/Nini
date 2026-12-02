@@ -14,10 +14,12 @@ mod snapshot;
 mod state;
 mod tray;
 mod windows;
+mod workspace;
+mod workspace_ops;
 
 use std::time::Duration;
 
-use tauri::{Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -49,19 +51,50 @@ fn main() {
                 })
                 .build(),
         )
+        // The workspace + identity editor is one embedded HTML page served from
+        // a custom scheme; Tauri treats app-registered schemes as a local origin,
+        // so its `nini_desktop_identity_*` IPC works without exposing any path.
+        .register_uri_scheme_protocol(windows::SHELL_SCHEME, |_ctx, request| {
+            windows::serve_shell(request.uri().path())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::nini_desktop_status,
             commands::nini_desktop_service,
             commands::nini_desktop_new_window,
             commands::nini_desktop_open_logs,
             commands::nini_desktop_snapshot,
+            commands::nini_desktop_workspaces,
+            commands::nini_desktop_workspace_create,
+            commands::nini_desktop_workspace_switch,
+            commands::nini_desktop_workspace_delete,
+            commands::nini_desktop_identity_read,
+            commands::nini_desktop_identity_write,
         ])
         .setup(|app| {
             let handle = app.handle().clone();
             app.manage(AppState::new());
 
+            // Log the resolved workspace layout: this is the first thing to look
+            // at when a switch "did not take".
+            {
+                let state = handle.state::<AppState>();
+                let active = state
+                    .workspaces
+                    .active_name()
+                    .unwrap_or_else(|| "(none)".to_string());
+                eprintln!(
+                    "[nini-desktop] workspaces root={} active={} ({} 个)",
+                    state.workspaces.root().display(),
+                    active,
+                    state.workspaces.list().len()
+                );
+            }
+
             // Tray first: it is the only UI while the daemon starts.
             tray::create(&handle)?;
+            if std::env::var("NINI_DESKTOP_DUMP_MENU").map(|value| value == "1").unwrap_or(false) {
+                eprintln!("[nini-desktop] tray menu: {}", tray::dump_menu(&handle));
+            }
 
             let settings = handle.state::<AppState>().settings_snapshot();
             if settings.global_shortcut {
@@ -90,30 +123,22 @@ fn main() {
             // of the window's web content (used by QA; see README). Wait until
             // boot has created the window and the page has painted.
             if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT") {
-                let snap_handle = handle.clone();
+                spawn_snapshot(handle.clone(), "main", path, 4);
+            }
+
+            // `NINI_DESKTOP_OPEN_IDENTITY=1` opens the workspace/identity editor
+            // at launch (the tray cannot be clicked by a headless check), and
+            // `NINI_DESKTOP_SNAPSHOT_IDENTITY=/tmp/y.png` captures it.
+            if std::env::var("NINI_DESKTOP_OPEN_IDENTITY").map(|value| value == "1").unwrap_or(false)
+            {
+                let identity_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    for _ in 0..60 {
-                        if snap_handle.get_webview_window("main").is_some() {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(500)).await;
-                    }
-                    tokio::time::sleep(Duration::from_secs(4)).await;
-                    // Two passes: the first can land during a navigation
-                    // (connect → console), the second overwrites a blank frame.
-                    for pass in 0..2 {
-                        if pass > 0 {
-                            tokio::time::sleep(Duration::from_secs(3)).await;
-                        }
-                        if let Some(window) = snap_handle.get_webview_window("main") {
-                            if let Err(error) =
-                                snapshot::capture(&window, std::path::Path::new(&path))
-                            {
-                                eprintln!("[nini-desktop] snapshot failed: {error}");
-                            }
-                        }
-                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    windows::open_identity_window(&identity_handle, None);
                 });
+            }
+            if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_IDENTITY") {
+                spawn_snapshot(handle.clone(), windows::IDENTITY_LABEL, path, 8);
             }
 
             // Event stream → notifications (reconnects every 5 s).
@@ -124,7 +149,7 @@ fn main() {
             // daemon, otherwise the console paints "连接失败" on first launch.
             let boot_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
-                let service = boot_handle.state::<AppState>().service.clone();
+                let service = boot_handle.state::<AppState>().service();
                 match service.status().state() {
                     "running" => eprintln!("[nini-desktop] reused the running nini-service"),
                     "stopped" => match service.start(&boot_handle).await {
@@ -155,13 +180,37 @@ fn main() {
                 });
             });
 
+            // QA hooks (never needed for normal use):
+            //   NINI_DESKTOP_SWITCH_TO=<name>   switch once after boot
+            //   NINI_DESKTOP_QA=1               scripted create → switch → switch back → delete
+            //   NINI_DESKTOP_EXIT_AFTER_SECS=n  quit after n seconds (scripted runs)
+            let qa_handle = handle.clone();
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                if std::env::var("NINI_DESKTOP_QA").map(|value| value == "1").unwrap_or(false) {
+                    qa_scenario(&qa_handle).await;
+                } else if let Ok(name) = std::env::var("NINI_DESKTOP_SWITCH_TO") {
+                    match workspace_ops::switch(&qa_handle, &name).await {
+                        Ok(message) => eprintln!("[nini-desktop] switch ok: {message}"),
+                        Err(error) => eprintln!("[nini-desktop] switch failed: {error}"),
+                    }
+                }
+                if let Ok(secs) = std::env::var("NINI_DESKTOP_EXIT_AFTER_SECS") {
+                    if let Ok(secs) = secs.trim().parse::<u64>() {
+                        tokio::time::sleep(Duration::from_secs(secs)).await;
+                        eprintln!("[nini-desktop] exiting (NINI_DESKTOP_EXIT_AFTER_SECS={secs})");
+                        qa_handle.exit(0);
+                    }
+                }
+            });
+
             // Health probe every 5 s drives the tray and `nini://service`.
             let poll_handle = handle.clone();
             tauri::async_runtime::spawn(async move {
                 let mut last_state = String::new();
                 loop {
                     tokio::time::sleep(Duration::from_secs(5)).await;
-                    let service = poll_handle.state::<AppState>().service.clone();
+                    let service = poll_handle.state::<AppState>().service();
                     let status = service.status();
                     tray::refresh(&poll_handle, &status);
                     let current = status.state().to_string();
@@ -184,4 +233,146 @@ fn main() {
             windows::show_main(handle);
         }
     });
+}
+
+/// Wait for `label` to exist, let the page paint, then snapshot it twice (a
+/// single pass can land mid-navigation and write a blank frame).
+fn spawn_snapshot(handle: AppHandle, label: &'static str, path: String, settle_secs: u64) {
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..60 {
+            if handle.get_webview_window(label).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(settle_secs)).await;
+        for pass in 0..2 {
+            if pass > 0 {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+            if let Some(window) = handle.get_webview_window(label) {
+                if let Err(error) = snapshot::capture(&window, std::path::Path::new(&path)) {
+                    eprintln!("[nini-desktop] snapshot {label} failed: {error}");
+                }
+            }
+        }
+        eprintln!("[nini-desktop] snapshot {label} → {path}");
+    });
+}
+
+/// Scripted end-to-end check of the workspace lifecycle, driven through the
+/// same functions the tray uses (not a separate code path):
+/// list → create → switch → switch back → delete → list.
+///
+/// Only meaningful against a throwaway `NINI_HOME` / `NINI_PORT`.
+async fn qa_scenario(app: &AppHandle) {
+    use crate::workspace::WorkspaceManager;
+
+    let workspaces: WorkspaceManager = app.state::<AppState>().workspaces.clone();
+    let tag = format!("e2e-{}", crate::workspace::now_secs() % 100_000);
+    let label = |list: Vec<crate::workspace::WorkspaceInfo>| {
+        list.iter()
+            .map(|info| format!("{}{}", if info.active { "*" } else { "" }, info.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    eprintln!("[nini-desktop][qa] 1. workspaces = [{}]", label(workspaces.list()));
+
+    match workspaces.create(&tag) {
+        Ok(info) => eprintln!("[nini-desktop][qa] 2. created {tag} at {}", workspaces.dir(&info.name).display()),
+        Err(error) => {
+            eprintln!("[nini-desktop][qa] 2. create {tag} failed: {error}");
+            return;
+        }
+    }
+    eprintln!("[nini-desktop][qa] 3. list = [{}]", label(workspaces.list()));
+
+    match workspace_ops::switch(app, &tag).await {
+        Ok(message) => eprintln!("[nini-desktop][qa] 4. switch ok: {message}"),
+        Err(error) => eprintln!("[nini-desktop][qa] 4. switch failed: {error}"),
+    }
+
+    // 4b. Click the identity editor's own Save button in the live webview, so the
+    // HTML → IPC → disk path is exercised for real (not just the command).
+    qa_save_through_editor(app, &tag).await;
+    let service = app.state::<AppState>().service();
+    eprintln!(
+        "[nini-desktop][qa] 5. active={:?} service_home={} state={}",
+        workspaces.active_name(),
+        service.home.display(),
+        service.status().state()
+    );
+
+    match workspace_ops::switch(app, "default").await {
+        Ok(message) => eprintln!("[nini-desktop][qa] 6. switch back ok: {message}"),
+        Err(error) => eprintln!("[nini-desktop][qa] 6. switch back failed: {error}"),
+    }
+
+    if std::env::var("NINI_DESKTOP_QA_KEEP").map(|value| value == "1").unwrap_or(false) {
+        eprintln!("[nini-desktop][qa] 7. keeping {tag} (NINI_DESKTOP_QA_KEEP=1)");
+    } else {
+        match workspaces.delete(&tag) {
+            Ok(()) => eprintln!("[nini-desktop][qa] 7. deleted {tag}"),
+            Err(error) => eprintln!("[nini-desktop][qa] 7. delete {tag} failed: {error}"),
+        }
+    }
+    let service = app.state::<AppState>().service();
+    eprintln!(
+        "[nini-desktop][qa] 8. final active={:?} list=[{}] service_home={} state={}",
+        workspaces.active_name(),
+        label(workspaces.list()),
+        service.home.display(),
+        service.status().state()
+    );
+}
+
+/// Drive the identity editor like a user would: type into the `<textarea>`,
+/// dispatch `input`, click 保存, then read the file back from disk.
+///
+/// Retried because `eval` on a freshly created WKWebView can land before the
+/// page has parsed its DOM (the marker is then absent and we just try again).
+async fn qa_save_through_editor(app: &AppHandle, tag: &str) {
+    let Some(window) = app.get_webview_window(crate::windows::IDENTITY_LABEL) else {
+        eprintln!("[nini-desktop][qa] 4b. identity window not open, skipping save check");
+        return;
+    };
+    let marker = format!("qa-marker-{tag}");
+    let script = format!(
+        "(() => {{
+           const textarea = document.getElementById('editor');
+           const save = document.getElementById('save');
+           if (!textarea || !save) return;
+           if (!textarea.value.includes('{marker}')) {{
+             textarea.value = textarea.value + '\\n<!-- {marker} -->\\n';
+             textarea.dispatchEvent(new Event('input'));
+           }}
+           save.click();
+         }})()"
+    );
+    let workspaces = app.state::<AppState>().workspaces.clone();
+    for attempt in 1..=6 {
+        if let Err(error) = window.eval(&script) {
+            eprintln!("[nini-desktop][qa] 4b. eval failed: {error}");
+            return;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let Some(active) = workspaces.active_name() else {
+            return;
+        };
+        match workspaces.read_identity(&active, "IDENTITY.md") {
+            Ok(body) if body.contains(&marker) => {
+                eprintln!(
+                    "[nini-desktop][qa] 4b. save through editor ok（第 {attempt} 次尝试，{active}/IDENTITY.md 含标记，{} 字节）",
+                    body.len()
+                );
+                return;
+            }
+            Ok(_) => continue,
+            Err(error) => {
+                eprintln!("[nini-desktop][qa] 4b. read back failed: {error}");
+                return;
+            }
+        }
+    }
+    eprintln!("[nini-desktop][qa] 4b. save through editor FAILED: 标记未落盘（6 次尝试）");
 }

@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nini — 工作区与身份</title>
+    <!--
+      Served by the Rust side on nini-shell://localhost/identity.html
+      (see windows.rs::serve_shell). No files are read from this page: every read
+      and write goes through a Tauri command, and the commands only ever touch
+      the four identity files of the *active* workspace.
+    -->
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #17181b;
+        --panel: #1f2126;
+        --panel-2: #26282e;
+        --line: #33363d;
+        --text: #e8eaee;
+        --muted: #9aa0aa;
+        --accent: #7aa2f7;
+        --danger: #f7768e;
+        --ok: #9ece6a;
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font: 13px/1.5 -apple-system, "SF Pro Text", "Helvetica Neue", "PingFang SC", sans-serif;
+        display: flex;
+        flex-direction: column;
+        overflow: hidden;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 10px 14px;
+        border-bottom: 1px solid var(--line);
+        background: var(--panel);
+      }
+      header h1 { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: .2px; }
+      header .spacer { flex: 1; }
+      #status { color: var(--muted); font-size: 12px; min-width: 120px; text-align: right; }
+      #status.ok { color: var(--ok); }
+      #status.err { color: var(--danger); }
+
+      main { flex: 1; display: grid; grid-template-columns: 232px 1fr; min-height: 0; }
+
+      aside {
+        border-right: 1px solid var(--line);
+        background: var(--panel);
+        display: flex;
+        flex-direction: column;
+        min-height: 0;
+      }
+      aside h2 {
+        font-size: 11px;
+        text-transform: uppercase;
+        letter-spacing: .08em;
+        color: var(--muted);
+        margin: 12px 12px 6px;
+      }
+      #workspaces { overflow: auto; padding: 0 8px 8px; }
+      .ws {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 8px;
+        border-radius: 6px;
+        cursor: pointer;
+      }
+      .ws:hover { background: var(--panel-2); }
+      .ws.active { background: #2b3b57; }
+      .ws .dot { width: 6px; height: 6px; border-radius: 50%; background: transparent; flex: none; }
+      .ws.active .dot { background: var(--ok); }
+      .ws .name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .ws .del {
+        opacity: 0; border: 0; background: none; color: var(--muted);
+        cursor: pointer; font-size: 12px; padding: 0 2px;
+      }
+      .ws:hover .del { opacity: 1; }
+      .ws .del.confirm { opacity: 1; color: var(--danger); }
+      .ws .del:hover { color: var(--danger); }
+
+      #new-form { display: flex; gap: 6px; padding: 8px 12px 12px; border-top: 1px solid var(--line); }
+      #new-name {
+        flex: 1; min-width: 0; background: var(--bg); color: var(--text);
+        border: 1px solid var(--line); border-radius: 5px; padding: 5px 7px; font: inherit;
+      }
+      #new-name:focus { outline: 1px solid var(--accent); }
+
+      section.editor { display: flex; flex-direction: column; min-height: 0; }
+      .tabs { display: flex; gap: 2px; padding: 8px 12px 0; border-bottom: 1px solid var(--line); }
+      .tab {
+        border: 1px solid transparent; border-bottom: 0;
+        background: none; color: var(--muted); font: inherit;
+        padding: 6px 12px; border-radius: 6px 6px 0 0; cursor: pointer;
+      }
+      .tab:hover { color: var(--text); }
+      .tab.active { background: var(--panel-2); color: var(--text); border-color: var(--line); }
+      .tab .dirty { color: var(--accent); }
+      .toolbar {
+        display: flex; align-items: center; gap: 8px;
+        padding: 8px 12px; border-bottom: 1px solid var(--line); background: var(--panel);
+      }
+      .toolbar .path { color: var(--muted); font-size: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+      .toolbar .spacer { flex: 1; }
+      .hint { color: var(--muted); font-size: 11px; }
+      textarea {
+        flex: 1; min-height: 0; width: 100%; resize: none; border: 0;
+        background: var(--bg); color: var(--text); padding: 14px 16px;
+        font: 12px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace;
+        tab-size: 2;
+      }
+      textarea:focus { outline: none; }
+
+      button.primary, button.ghost {
+        font: inherit; border-radius: 5px; padding: 5px 12px; cursor: pointer;
+        border: 1px solid var(--line); background: var(--panel-2); color: var(--text);
+      }
+      button.primary { background: #2b3b57; border-color: #3d5480; }
+      button.primary:disabled, button.ghost:disabled { opacity: .45; cursor: default; }
+      button.primary:hover:not(:disabled) { background: #33476a; }
+      button.ghost:hover:not(:disabled) { background: #30333a; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>工作区与身份</h1>
+      <span class="hint" id="active-label"></span>
+      <span class="spacer"></span>
+      <span id="status"></span>
+    </header>
+
+    <main>
+      <aside>
+        <h2>工作区 / Workspaces</h2>
+        <div id="workspaces"></div>
+        <form id="new-form" autocomplete="off">
+          <input id="new-name" placeholder="new-name" spellcheck="false" maxlength="32" />
+          <button class="primary" type="submit">新建</button>
+        </form>
+      </aside>
+
+      <section class="editor">
+        <div class="tabs" id="tabs"></div>
+        <div class="toolbar">
+          <span class="path" id="file-path"></span>
+          <span class="spacer"></span>
+          <button class="ghost" id="reload" title="丢弃未保存的修改并重新读取">重新载入</button>
+          <button class="primary" id="save" title="⌘S">保存</button>
+        </div>
+        <textarea id="editor" spellcheck="false" placeholder="（这个文件是空的：直接输入内容，⌘S 保存 / empty file — type, then ⌘S）"></textarea>
+      </section>
+    </main>
+
+    <script>
+      // ------------------------------------------------------------ Tauri IPC
+      const invoke =
+        (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ||
+        (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) ||
+        null;
+
+      const FILES = ["IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md"];
+      const TAB_LABEL = {
+        "IDENTITY.md": "身份 Identity",
+        "SOUL.md": "语气 Soul",
+        "USER.md": "用户 User",
+        "MEMORY.md": "记忆 Memory",
+      };
+
+      const state = {
+        active: null,
+        root: "",
+        list: [],
+        file: FILES[0],
+        files: {},
+        dirty: {},
+        busy: false,
+        pendingDelete: null,
+      };
+
+      const el = (id) => document.getElementById(id);
+      const statusEl = el("status");
+
+      function say(message, kind) {
+        statusEl.textContent = message || "";
+        statusEl.className = kind || "";
+      }
+
+      function fail(error) {
+        console.error(error);
+        say(String(error), "err");
+      }
+
+      // ------------------------------------------------------------ rendering
+      function renderTabs() {
+        const tabs = el("tabs");
+        tabs.textContent = "";
+        for (const file of FILES) {
+          const button = document.createElement("button");
+          button.className = "tab" + (file === state.file ? " active" : "");
+          button.textContent = TAB_LABEL[file];
+          if (state.dirty[file]) {
+            const mark = document.createElement("span");
+            mark.className = "dirty";
+            mark.textContent = " •";
+            button.appendChild(mark);
+          }
+          button.onclick = () => selectFile(file);
+          tabs.appendChild(button);
+        }
+      }
+
+      function renderWorkspaces() {
+        const box = el("workspaces");
+        box.textContent = "";
+        for (const ws of state.list) {
+          const row = document.createElement("div");
+          row.className = "ws" + (ws.active ? " active" : "");
+          row.title = ws.name + (ws.last_used ? "\n最近使用: " + ws.last_used : "");
+
+          const dot = document.createElement("span");
+          dot.className = "dot";
+          const name = document.createElement("span");
+          name.className = "name";
+          name.textContent = ws.name;
+          row.append(dot, name);
+
+          if (!ws.active) {
+            const del = document.createElement("button");
+            del.className = "del";
+            del.textContent = "×";
+            del.title = "删除工作区（需二次确认）";
+            if (state.pendingDelete === ws.name) {
+              del.classList.add("confirm");
+              del.textContent = "确认删除";
+            }
+            del.onclick = (event) => {
+              event.stopPropagation();
+              removeWorkspace(ws.name);
+            };
+            row.appendChild(del);
+            row.onclick = () => switchWorkspace(ws.name);
+          }
+          box.appendChild(row);
+        }
+        el("active-label").textContent = state.active ? "当前：" + state.active : "";
+        el("file-path").textContent = state.root
+          ? state.root + "/workspaces/" + state.active + "/" + state.file
+          : state.file;
+      }
+
+      function renderEditor() {
+        const editor = el("editor");
+        const body = state.files[state.file];
+        editor.value = body == null ? "" : body;
+        el("save").disabled = !state.dirty[state.file];
+        el("reload").disabled = !state.dirty[state.file];
+        renderTabs();
+        renderWorkspaces();
+      }
+
+      // ------------------------------------------------------------ data flow
+      async function refresh(preserveFile) {
+        if (!invoke) return fail("Tauri IPC 不可用（页面没有以本地来源加载）");
+        const data = await invoke("nini_desktop_workspaces");
+        state.active = data.active;
+        state.root = data.root;
+        state.list = data.list || [];
+
+        const identity = await invoke("nini_desktop_identity_read");
+        state.files = identity.files || {};
+        state.dirty = {};
+        if (!preserveFile) state.file = FILES[0];
+        renderEditor();
+      }
+
+      async function selectFile(file) {
+        if (file === state.file) return;
+        if (state.dirty[state.file]) {
+          if (!confirm("当前文件有未保存的修改，切换会丢失。继续？")) return;
+        }
+        state.file = file;
+        renderEditor();
+      }
+
+      async function save() {
+        if (state.busy) return;
+        state.busy = true;
+        el("save").disabled = true;
+        try {
+          await invoke("nini_desktop_identity_write", {
+            file: state.file,
+            content: el("editor").value,
+          });
+          state.files[state.file] = el("editor").value;
+          state.dirty[state.file] = false;
+          say("已保存 " + state.file + " · " + new Date().toLocaleTimeString(), "ok");
+          renderEditor();
+        } catch (error) {
+          fail(error);
+        } finally {
+          state.busy = false;
+        }
+      }
+
+      async function switchWorkspace(name) {
+        if (state.busy || name === state.active) return;
+        const dirty = Object.keys(state.dirty).filter((key) => state.dirty[key]);
+        if (dirty.length && !confirm("有未保存的修改（" + dirty.join("、") + "），切换工作区会丢失。继续？")) {
+          return;
+        }
+        state.busy = true;
+        say("正在切换到 " + name + "（重启服务）…");
+        try {
+          const message = await invoke("nini_desktop_workspace_switch", { name });
+          await refresh(false);
+          say(message, "ok");
+        } catch (error) {
+          fail(error);
+          await refresh(true);
+        } finally {
+          state.busy = false;
+          state.pendingDelete = null;
+        }
+      }
+
+      async function createWorkspace(name) {
+        if (state.busy) return;
+        const clean = (name || "").trim();
+        if (!/^[a-z0-9-]{1,32}$/.test(clean)) {
+          return fail("工作区名只能包含小写字母、数字和连字符（1–32 位）");
+        }
+        state.busy = true;
+        try {
+          await invoke("nini_desktop_workspace_create", { name: clean });
+          el("new-name").value = "";
+          await refresh(true);
+          say("已创建 " + clean + "（切到它才会启动服务）", "ok");
+        } catch (error) {
+          fail(error);
+        } finally {
+          state.busy = false;
+        }
+      }
+
+      async function removeWorkspace(name) {
+        if (state.busy) return;
+        // Two-step: first click arms, second click deletes. Rust also requires
+        // confirm = true, so a stray IPC without confirmation is refused.
+        if (state.pendingDelete !== name) {
+          state.pendingDelete = name;
+          renderWorkspaces();
+          say("再点一次确认删除 " + name);
+          return;
+        }
+        state.pendingDelete = null;
+        try {
+          await invoke("nini_desktop_workspace_delete", { name, confirm: true });
+          await refresh(true);
+          say("已删除 " + name, "ok");
+        } catch (error) {
+          fail(error);
+          renderWorkspaces();
+        }
+      }
+
+      // ------------------------------------------------------------ wiring
+      el("editor").addEventListener("input", () => {
+        state.dirty[state.file] = el("editor").value !== (state.files[state.file] || "");
+        el("save").disabled = !state.dirty[state.file];
+        el("reload").disabled = !state.dirty[state.file];
+        renderTabs();
+      });
+
+      el("save").onclick = save;
+
+      el("reload").onclick = async () => {
+        try {
+          const body = await invoke("nini_desktop_identity_read");
+          state.files = body.files || state.files;
+          state.dirty[state.file] = false;
+          renderEditor();
+          say("已重新载入");
+        } catch (error) {
+          fail(error);
+        }
+      };
+
+      el("new-form").onsubmit = (event) => {
+        event.preventDefault();
+        createWorkspace(el("new-name").value);
+      };
+
+      document.addEventListener("keydown", (event) => {
+        if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s") {
+          event.preventDefault();
+          save();
+        }
+      });
+
+      window.addEventListener("beforeunload", (event) => {
+        if (Object.values(state.dirty).some(Boolean)) {
+          event.preventDefault();
+          event.returnValue = "";
+        }
+      });
+
+      // Tray 「新建工作区…」 focus hook + workspace changes from the tray.
+      try {
+        if (window.__TAURI__ && window.__TAURI__.event) {
+          window.__TAURI__.event.listen("nini://identity-focus", () => el("new-name").focus());
+          window.__TAURI__.event.listen("nini://workspace", async () => {
+            try {
+              await refresh(true);
+            } catch (error) {
+              fail(error);
+            }
+          });
+        }
+      } catch (error) {
+        console.error(error);
+      }
+
+      (async () => {
+        if (!invoke) {
+          say("Tauri IPC 不可用", "err");
+          return;
+        }
+        try {
+          await refresh(false);
+          const focus = new URLSearchParams(location.search).get("focus");
+          if (focus === "new") el("new-name").focus();
+          say("就绪");
+        } catch (error) {
+          fail(error);
+        }
+      })();
+    </script>
+  </body>
+</html>
