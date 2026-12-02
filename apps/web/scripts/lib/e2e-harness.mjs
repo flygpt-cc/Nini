@@ -241,7 +241,10 @@ export async function openPage(cdp, url) {
     }
   };
 
-  return { targetId, sessionId, evaluate, waitFor };
+  /** Raw CDP call scoped to this page (e.g. `Input.insertText`, `Page.*`). */
+  const send = (method, params = {}) => cdp.send(method, params, sessionId);
+
+  return { targetId, sessionId, evaluate, waitFor, send };
 }
 
 export async function captureFailure(cdp, sessionId) {

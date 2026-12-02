@@ -20,7 +20,7 @@
 | 会话 / 流式 | ✅ `nini ls` / `new` / `run` / `attach`；`run --json` 输出 NDJSON | ✅ 会话列表 + 对话面板（内嵌 web） | ✅ `SessionList` + `ChatView`（WS 事件流） | ✅ `SessionsScreen` + `ChatScreen`（WS 事件流） |
 | 审批 | ✅ `run` / `attach` 交互式 allow/deny；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
-| 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（仅直连；中继不桥 PTY） | ✅ `TerminalPanel`：`/api/pty` + WS `pty.*`（仅直连） | `TODO(N24)` 无终端页 |
+| 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | `TODO(N24)` 无 `nini workspace` 子命令；工作区由 `NINI_WORKSPACE` / 配置决定 | ⚠️ 顶栏只显示 `server.workspace`，无切换器；`TODO(N24)` 工作区切换 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
 | MCP 连接器 | `TODO(N24)`：`nini_core.mcp.McpManager` 已存在且可 opt-in，但未接 service / CLI，无 `nini mcp` 子命令 | `TODO(N24)` | `TODO(N24)` | `TODO(N24)` |
 | computer-use | `TODO(N24)` 仓库内无实现 | `TODO(N24)` | `TODO(N24)` | `TODO(N24)` |
@@ -54,7 +54,7 @@
 
 - 服务端：`POST /api/pty` 建会话；控制帧 `pty.open` / `pty.input` / `pty.resize` / `pty.close`，
   输出以 `pty.data` / `pty.exit` 回到事件流（契约 §18）。
-- **中继模式不支持 PTY**：relay 只桥一条事件通道，PTY 需要独立 WS，故中继下返回 501；用直连或等后续。
+- 中继模式同样可用：`pty.*` 控制帧走同一条桥接 WS，输出走 `pty.data` / `pty.exit`（契约 §18）。
 - CLI 目前没有 shell 子命令 → `TODO(N24)`。
 
 ### 工作区

@@ -425,6 +425,84 @@ def test_permission_approval_over_a_relay_session(workspace, tmp_path) -> None:
     asyncio.run(scenario())
 
 
+def test_pty_over_a_relay_session_opens_types_and_reports_exit(workspace, tmp_path) -> None:
+    """Contract §18: a relayed client gets a terminal on the bridged WS."""
+
+    async def scenario() -> None:
+        async with relay_harness(workspace, tmp_path / "home") as h:
+            await wait_until(lambda: h.relay.connected, label="relay ready")
+            socket = h.relay._ws
+            socket.push({"t": "open", "ch": "ch_000009"})
+            await wait_until(lambda: socket.frames(), label="hello")
+            socket.push(
+                _frame(
+                    "ch_000009",
+                    {"type": "pty.open", "id": "c1", "cwd": ".", "cols": 100, "rows": 30},
+                )
+            )
+            await wait_until(
+                lambda: any(f["type"] == "pty.opened" for f in socket.frames()),
+                label="pty.opened",
+            )
+            opened = [f for f in socket.frames() if f["type"] == "pty.opened"][0]
+            assert opened["id"] == "c1"
+            pty_id = opened["pty_id"]
+            assert h.app.state.pty.get(pty_id) is not None
+
+            socket.push(
+                _frame(
+                    "ch_000009",
+                    {"type": "pty.input", "id": "c1", "data": "printf 'nini-relay-ok\\n'\n"},
+                )
+            )
+
+            def relayed_text() -> str:
+                text = ""
+                for frame in socket.frames():
+                    if frame["type"] == "pty.data" and frame["data"]["pty_id"] == pty_id:
+                        text += base64.b64decode(frame["data"]["data"]).decode("utf-8", "replace")
+                return text
+
+            await wait_until(
+                lambda: "nini-relay-ok" in relayed_text(), timeout=15.0, label="output"
+            )
+
+            socket.push(
+                _frame("ch_000009", {"type": "pty.resize", "id": "c1", "cols": 90, "rows": 20})
+            )
+            handle = h.app.state.pty.get(pty_id)
+            await wait_until(
+                lambda: handle is not None and (handle.cols, handle.rows) == (90, 20),
+                label="resize applied",
+            )
+
+            socket.push(_frame("ch_000009", {"type": "pty.close", "id": "c1"}))
+            await wait_until(
+                lambda: any(
+                    f["type"] == "pty.exit" and f["data"]["pty_id"] == pty_id
+                    for f in socket.frames()
+                ),
+                label="pty.exit",
+            )
+            assert h.app.state.pty.get(pty_id) is None
+
+            # dropping the bridge takes the remaining shells with it
+            socket.push(
+                _frame("ch_000009", {"type": "pty.open", "id": "c2", "cols": 80, "rows": 24})
+            )
+            await wait_until(
+                lambda: len([f for f in socket.frames() if f["type"] == "pty.opened"]) == 2,
+                label="second pty",
+            )
+            second = [f for f in socket.frames() if f["type"] == "pty.opened"][1]["pty_id"]
+            socket.push({"t": "close", "ch": "ch_000009", "reason": "disconnect"})
+            await wait_until(
+                lambda: h.app.state.pty.get(second) is None, label="pty cleaned up on channel close"
+            )
+
+    asyncio.run(scenario())
+
+
 def test_relay_close_tears_the_session_down(workspace, tmp_path) -> None:
     async def scenario() -> None:
         async with relay_harness(workspace, tmp_path / "home") as h:

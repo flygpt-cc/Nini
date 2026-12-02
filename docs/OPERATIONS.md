@@ -235,10 +235,12 @@ curl -s -H "Authorization: Bearer $(cat ~/.nini/token)" \
 | `rpc.result` 413 `payload_too_large`              | body 超过 8 MiB − 8 KiB（给信封留余量）  | 同上                                                               |
 | web 提示「文件过大，请用 CLI 查看」               | 文件 > 2 MiB，控制台主动拒绝渲染         | 用 `nini`/编辑器直接看                                             |
 
-### 4.7 终端（PTY）不可用
+### 4.7 终端（PTY）
 
-PTY 走独立的 `/api/pty/{id}` WS，中继只桥接一条事件通道，因此**中继模式不支持终端**
-（直接返回 501，web/mobile 面板会显示原因）。用直连模式或 CLI `nini attach`。
+直连用 `POST /api/pty` + `WS /api/pty/{id}`；中继用同一条桥接 WS 上的
+`pty.open` / `pty.input` / `pty.resize` / `pty.close`（契约 §18），输出与退出仍是
+`pty.data` / `pty.exit` 事件。单条连接最多 4 个终端，`pty.input` 单帧 ≤32 KiB
+（超限回 `error.code=pty_frame_too_large`，连接不断）；连接断开时该连接的终端全部回收。
 
 ### 4.8 数据与备份
 

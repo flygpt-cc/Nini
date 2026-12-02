@@ -13,6 +13,11 @@ with the real `WebSocket`, and the relay calls it with a `RelayChannel` that
 speaks the same four methods (`send_json`, `send_text`, `receive_text`, `close`).
 That is the whole trick behind "relay sessions are just `/ws` sessions" — there
 is no second code path to keep in sync.
+
+Contract §18: PTY control frames (`pty.open` / `pty.input` / `pty.resize` /
+`pty.close`) are handled by `PtyBridge` on this same socket. A relayed client
+therefore gets a terminal without a second channel, while output and exit keep
+flowing over the durable event stream as `pty.data` / `pty.exit`.
 """
 
 from __future__ import annotations
@@ -34,6 +39,11 @@ from nini_service.rpc import handle_rpc
 from nini_service.stream import EventStream
 
 router = APIRouter()
+
+# Contract §18: PTY control rides the same WS as the event stream (so relay works).
+PTY_FRAME_TYPES = frozenset({"pty.open", "pty.input", "pty.resize", "pty.close"})
+PTY_MAX_SESSIONS = 4
+PTY_MAX_FRAME_BYTES = 32 * 1024
 
 
 class SocketLike(Protocol):
@@ -122,6 +132,9 @@ async def serve_stream(socket: SocketLike, app: Any, since: int = 0) -> None:
     state = app.state
     stream: EventStream = state.stream
     sender = _Sender(socket)
+    # Contract §18: every PTY opened on this socket belongs to this connection
+    # and dies with it, whether it is a direct `/ws` or a relayed channel.
+    ptys = PtyBridge(state, sender)
     since = max(0, since)
     try:
         await sender.send(_hello(state))
@@ -129,20 +142,22 @@ async def serve_stream(socket: SocketLike, app: Any, since: int = 0) -> None:
         # in which case the client rebuilds from /snapshot and reconnects.
         for event in await stream.replay(since, stream.replay_limit):
             await sender.send(event)
-        await _supervise(socket, app, sender)
+        await _supervise(socket, app, sender, ptys)
     except SlowSubscriber:
         with contextlib.suppress(Exception):
             await socket.close(code=1011, reason="client too slow")
     except (WebSocketDisconnect, RuntimeError, SocketClosed):
         pass
     finally:
+        with contextlib.suppress(Exception):
+            await ptys.close_all()
         await sender.stop()
 
 
-async def _supervise(socket: SocketLike, app: Any, sender: _Sender) -> None:
+async def _supervise(socket: SocketLike, app: Any, sender: _Sender, ptys: PtyBridge) -> None:
     tasks = {
         asyncio.create_task(_forward(sender, app.state.stream)),
-        asyncio.create_task(_receive(socket, app, sender)),
+        asyncio.create_task(_receive(socket, app, sender, ptys)),
         asyncio.create_task(_heartbeat(app.state, sender)),
     }
     try:
@@ -182,7 +197,7 @@ async def _heartbeat(state: Any, sender: _Sender) -> None:
         )
 
 
-async def _receive(socket: SocketLike, app: Any, sender: _Sender) -> None:
+async def _receive(socket: SocketLike, app: Any, sender: _Sender, ptys: PtyBridge) -> None:
     state = app.state
     while True:
         raw = await socket.receive_text()
@@ -199,6 +214,8 @@ async def _receive(socket: SocketLike, app: Any, sender: _Sender) -> None:
             await sender.send({"type": "pong", "seq": state.stream.seq})
         elif kind == "prompt":
             await _prompt(payload, state, sender)
+        elif kind in PTY_FRAME_TYPES:
+            await ptys.handle(payload)
         elif kind == "rpc":
             # Contract §15: the same app, the same auth, no loopback socket.
             await sender.send(await handle_rpc(app, payload))
@@ -241,6 +258,143 @@ async def _error(sender: _Sender, state: Any, code: str, message: str) -> None:
             ephemeral=True,
         )
     )
+
+
+# ------------------------------------------------------------------ pty over ws
+class PtyBridge:
+    """`pty.*` control frames on the event-stream socket (contract §18).
+
+    The service treats the WS as the PTY *control* channel only: output and the
+    child's exit keep flowing through the durable event stream as `pty.data` /
+    `pty.exit` (both carry `pty_id`), so a relay client that already streams
+    events needs no second socket. `id` is the client's own handle; several may
+    live side by side, up to `PTY_MAX_SESSIONS` per socket.
+    """
+
+    def __init__(self, state: Any, sender: _Sender) -> None:
+        self.state = state
+        self.sender = sender
+        self.manager = state.pty
+        # client handle -> pty_id (the wire name the event stream uses)
+        self.sessions: dict[str, str] = {}
+
+    # ---------------------------------------------------------------- dispatch
+    async def handle(self, payload: dict[str, Any]) -> None:
+        kind = payload.get("type")
+        try:
+            if kind == "pty.open":
+                await self._open(payload)
+            elif kind == "pty.input":
+                await self._input(payload)
+            elif kind == "pty.resize":
+                await self._resize(payload)
+            elif kind == "pty.close":
+                await self._close(payload)
+        except ApiError as exc:
+            await self._error(exc.code, exc.message, payload.get("id"))
+        except OSError as exc:
+            # A dead fd must never take the event stream down with it.
+            await self._error("pty_failed", str(exc) or "pty io failed", payload.get("id"))
+
+    async def close_all(self) -> None:
+        """Contract §18: a dropped connection must not leak shell processes."""
+        for pty_id in list(self.sessions.values()):
+            with contextlib.suppress(Exception):
+                await self.manager.close(pty_id)
+        self.sessions.clear()
+
+    # ------------------------------------------------------------------ frames
+    async def _open(self, payload: dict[str, Any]) -> None:
+        handle_id = payload.get("id")
+        if not isinstance(handle_id, str) or not handle_id:
+            await self._error("bad_request", "pty.open needs a client id")
+            return
+        sessions = self._live()
+        if handle_id in sessions:
+            await self._error("pty_exists", f"pty handle {handle_id!r} is already open", handle_id)
+            return
+        if len(sessions) >= PTY_MAX_SESSIONS:
+            await self._error(
+                "pty_limit_reached",
+                f"a socket may open at most {PTY_MAX_SESSIONS} PTYs (contract §18)",
+                handle_id,
+            )
+            return
+        # A refused cwd (ApiError) is answered by `handle()`; the session is only
+        # registered once the shell really exists.
+        handle = await self.manager.create(
+            payload.get("cwd"),
+            payload.get("cols", 80),
+            payload.get("rows", 24),
+        )
+        self.sessions[handle_id] = handle.id
+        # Output may already be racing down the event stream; the client buffers
+        # by `pty_id` until it sees this reply.
+        await self.sender.send({"type": "pty.opened", "id": handle_id, "pty_id": handle.id})
+
+    async def _input(self, payload: dict[str, Any]) -> None:
+        handle_id = payload.get("id")
+        data = payload.get("data")
+        if not isinstance(data, str):
+            await self._error("bad_request", "pty.input needs string data", handle_id)
+            return
+        # §18 caps one frame at 32 KiB. Oversized frames are refused, the socket
+        # stays alive (a paste may be huge, a broken client must not kill the tab).
+        if len(data.encode("utf-8")) > PTY_MAX_FRAME_BYTES:
+            await self._error(
+                "pty_frame_too_large",
+                f"pty.input data exceeds {PTY_MAX_FRAME_BYTES} bytes",
+                handle_id,
+            )
+            return
+        handle = self._resolve(payload)
+        if handle is None:
+            await self._missing(payload)
+            return
+        await self.manager.write(handle, data)
+
+    async def _resize(self, payload: dict[str, Any]) -> None:
+        handle = self._resolve(payload)
+        if handle is None:
+            await self._missing(payload)
+            return
+        self.manager.resize(handle, payload.get("cols", 80), payload.get("rows", 24))
+
+    async def _close(self, payload: dict[str, Any]) -> None:
+        handle_id = payload.get("id")
+        if not isinstance(handle_id, str):
+            await self._error("bad_request", "pty.close needs a client id")
+            return
+        pty_id = self.sessions.pop(handle_id, None)
+        if pty_id is None:
+            await self._error("pty_not_found", f"no PTY handle {handle_id!r} on this socket")
+            return
+        await self.manager.close(pty_id)
+
+    # ------------------------------------------------------------------ helpers
+    def _live(self) -> dict[str, str]:
+        """Drop handles whose shell exited on its own, freeing their slot."""
+        for handle_id, pty_id in list(self.sessions.items()):
+            if self.manager.get(pty_id) is None:
+                self.sessions.pop(handle_id, None)
+        return self.sessions
+
+    def _resolve(self, payload: dict[str, Any]) -> Any:
+        handle_id = payload.get("id")
+        pty_id = self.sessions.get(handle_id) if isinstance(handle_id, str) else None
+        handle = self.manager.get(pty_id) if pty_id else None
+        if handle is None:
+            return None
+        return handle
+
+    async def _missing(self, payload: dict[str, Any]) -> None:
+        await self._error("pty_not_found", f"no PTY handle {payload.get('id')!r} on this socket")
+
+    async def _error(self, code: str, message: str, handle_id: Any = None) -> None:
+        frame: dict[str, Any] = {"type": "error", "code": code, "message": message}
+        if isinstance(handle_id, str):
+            frame["id"] = handle_id
+        await self.sender.send(frame)
 
 
 # --------------------------------------------------------------------- pty channel

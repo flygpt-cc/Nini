@@ -245,7 +245,7 @@ open apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app
 | relay 密文无帧计数器（重放）                              | relay 已只见密文（§17 X25519 + HKDF + AES-GCM，N12 完成）；同一通道内重放旧密文仍是空白                                        | AAD/计数器或按 rpc id 去重                                           |
 | relay 多实例路由                                        | `RedisRegistry` 已可共享 machine / code hash / client_token（§20），但活连接仍留在接收它的进程内，跨实例路由需 presence/pubsub | 见 `docs/adr/0002-relay-security.md` 的剩余风险清单                   |
 | mobile / web 未接 `@nini/sdk-ts`                         | SDK 是可用直连客户端但没有 relay 桥接/RPC；两端保留自带 transport（`TODO(N8)`）                                                               | 把 relay 能力并入 SDK 后统一                                         |
-| 中继模式不支持 PTY                                       | 中继只桥一条事件通道，PTY 需要独立 WS（返回 501）                                                                                             | 用直连或 CLI                                                         |
+| ~~中继模式不支持 PTY~~                                    | 已支持（§18）：`pty.open/input/resize/close` 走同一条桥接 WS，输出仍为 `pty.data`/`pty.exit` 事件；单连接最多 4 个、单帧 ≤32 KiB | —                                                                    |
 
 ## License
 

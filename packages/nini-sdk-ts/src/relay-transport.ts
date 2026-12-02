@@ -11,18 +11,21 @@
  *
  * Inside the base64 payload we speak the *service* protocol: events as-is plus
  * `{"type":"rpc","id","method","path","body"}` answered by
- * `{"type":"rpc.result","id","status","body"}`.
+ * `{"type":"rpc.result","id","status","body"}`, and the §18 PTY control frames
+ * (`pty.open` / `pty.input` / `pty.resize` / `pty.close`) whose output comes
+ * back as `pty.data` / `pty.exit` on the same event stream.
  */
 
 import { AsyncQueue } from './async-queue.js';
 import { E2ESession, normalizePairingCode } from './e2e.js';
 import { NiniApiError, rpcResultError } from './errors.js';
 import { defaultWebSocket, globalLocation, type WebSocketCtor } from './platform.js';
-import type { EventOptions, PtyHandle, PtyOptions, Transport } from './transport.js';
+import type { EventOptions, PtyHandle, PtyOptions, PtyStatus, Transport } from './transport.js';
 import type { EventEnvelope, ServerHelloData } from './types.js';
 import { PROTOCOL_VERSION } from './types.js';
 import {
   base64ToBytes,
+  base64ToUtf8,
   bytesToBase64,
   bytesToUtf8,
   isControlFrame,
@@ -38,6 +41,12 @@ const HEARTBEAT_MS = 25_000;
 const WATCHDOG_MS = 65_000;
 const WATCHDOG_INTERVAL_MS = 5_000;
 const READY_TIMEOUT_MS = 20_000;
+/** Contract v1.3 §18: a socket may open at most 4 PTYs; one frame ≤ 32 KiB. */
+export const PTY_MAX_SESSIONS = 4;
+export const PTY_MAX_FRAME_BYTES = 32 * 1024;
+const PTY_OPEN_TIMEOUT_MS = 15_000;
+/** `pty.data` can race `pty.opened`; keep that early output, bounded. */
+const PTY_EARLY_CHUNKS = 64;
 /** Contract v1.2 §15: 30s without a reply = timeout. */
 export const RPC_TIMEOUT_MS = 30_000;
 /** Contract v1.2 §15: body cap. */
@@ -146,10 +155,18 @@ export interface RelayTransportOptions {
   e2e?: 'required' | 'off';
   /** Handshake budget; contract says 10s. */
   e2eTimeoutMs?: number;
+  /** `pty.open` reply budget; the service forks a real shell, so allow a while. */
+  ptyOpenTimeoutMs?: number;
   /** Called with the `client_token` the relay issued on the first route. */
   onClientToken?: (token: string) => void;
   /** The token was rejected; the caller must drop it and re-pair (§22). */
   onInvalidToken?: () => void;
+}
+
+interface PendingPtyOpen {
+  resolve(ptyId: string): void;
+  reject(error: Error): void;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 interface PendingRpc {
@@ -172,6 +189,7 @@ export class RelayTransport implements Transport {
   private readonly maxReconnectDelayMs: number;
   private readonly e2eRequired: boolean;
   private readonly e2eTimeoutMs: number;
+  private readonly ptyOpenTimeoutMs: number;
   private readonly onClientToken: ((token: string) => void) | undefined;
   private readonly onInvalidToken: (() => void) | undefined;
   /** Needed by the §17 KDF on every (re)connect; only the hash leaves the device. */
@@ -215,6 +233,13 @@ export class RelayTransport implements Transport {
     timer: ReturnType<typeof setTimeout>;
   }> = [];
   private pending = new Map<string, PendingRpc>();
+  /** §18 PTY control: client handle -> open waiter / live handle. */
+  private ptyOpens = new Map<string, PendingPtyOpen>();
+  private ptyByClient = new Map<string, RelayPtyHandle>();
+  private ptyByPtyId = new Map<string, RelayPtyHandle>();
+  /** Output that arrived before `pty.opened` could be matched (pty_id known). */
+  private ptyEarly = new Map<string, string[]>();
+  private ptySeq = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private watchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -228,6 +253,7 @@ export class RelayTransport implements Transport {
     this.maxReconnectDelayMs = options.maxReconnectDelayMs ?? 30_000;
     this.e2eRequired = (options.e2e ?? 'required') !== 'off';
     this.e2eTimeoutMs = options.e2eTimeoutMs ?? E2E_TIMEOUT_MS;
+    this.ptyOpenTimeoutMs = options.ptyOpenTimeoutMs ?? PTY_OPEN_TIMEOUT_MS;
     this.onClientToken = options.onClientToken;
     this.onInvalidToken = options.onInvalidToken;
     this.code = options.code;
@@ -334,13 +360,144 @@ export class RelayTransport implements Transport {
 
   /* -------------------------------- PTY (§18) ------------------------------- */
 
-  async openPty(_options: PtyOptions): Promise<PtyHandle> {
-    // Contract v1.3 §18 defines pty.open on the bridged WS; that lands in N13.
-    throw new NiniApiError(
-      501,
-      'pty_unsupported',
-      '中继模式不支持终端：PTY 走独立 WebSocket，请用直连模式',
-    );
+  /**
+   * Contract v1.3 §18: PTY control rides the bridged WS (`pty.open` /
+   * `pty.input` / `pty.resize` / `pty.close`), while output and exit arrive as
+   * `pty.data` / `pty.exit` on the same session's event stream. No second
+   * socket, so it works through the relay and inside the §17 seal.
+   */
+  async openPty(options: PtyOptions): Promise<PtyHandle> {
+    if (this.closed) throw new NiniApiError(503, 'relay_closed', '中继连接已关闭');
+    if (this.fatal) throw new NiniApiError(503, 'relay_fatal', this.fatal);
+    if (this.ptys().length >= PTY_MAX_SESSIONS) {
+      throw new NiniApiError(
+        409,
+        'pty_limit_reached',
+        `一条连接最多 ${PTY_MAX_SESSIONS} 个终端（契约 §18）`,
+      );
+    }
+    await this.ready();
+    const clientId = `pty_${Date.now().toString(36)}_${(this.ptySeq += 1).toString(36)}`;
+    const ptyId = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.ptyOpens.delete(clientId);
+        reject(
+          new NiniApiError(
+            504,
+            'pty_timeout',
+            `pty.open 超时（${Math.round(this.ptyOpenTimeoutMs / 1000)}s 没有 pty.opened）`,
+          ),
+        );
+      }, this.ptyOpenTimeoutMs);
+      this.ptyOpens.set(clientId, { resolve, reject, timer });
+      const frame: Record<string, unknown> = {
+        type: 'pty.open',
+        id: clientId,
+        cols: options.cols,
+        rows: options.rows,
+      };
+      if (options.cwd) frame.cwd = options.cwd;
+      if (!this.sendBusiness(frame)) {
+        clearTimeout(timer);
+        this.ptyOpens.delete(clientId);
+        reject(new NiniApiError(503, 'rpc_offline', 'pty.open 未发送：中继通道未就绪'));
+      }
+    });
+    const handle = new RelayPtyHandle(clientId, ptyId, this);
+    this.ptyByClient.set(clientId, handle);
+    this.ptyByPtyId.set(ptyId, handle);
+    const early = this.ptyEarly.get(ptyId);
+    if (early) {
+      this.ptyEarly.delete(ptyId);
+      for (const chunk of early) handle.feedData(chunk);
+    }
+    handle.markConnected();
+    return handle;
+  }
+
+  /** @internal — handle → bridge for `pty.input` / `pty.resize` / `pty.close`. */
+  sendPty(frame: Record<string, unknown>): boolean {
+    if (this.closed) return false;
+    return this.sendBusiness(frame);
+  }
+
+  /** @internal — the handle is gone; later data for it must not resurrect it. */
+  forgetPty(handle: RelayPtyHandle, clientId: string): void {
+    this.ptyByClient.delete(clientId);
+    this.ptyByPtyId.delete(handle.id);
+  }
+
+  private ptys(): RelayPtyHandle[] {
+    return [...new Set(this.ptyByPtyId.values())];
+  }
+
+  private rejectPtyOpen(clientId: string, code: string, detail: unknown): void {
+    const waiter = this.ptyOpens.get(clientId);
+    if (!waiter) return;
+    this.ptyOpens.delete(clientId);
+    clearTimeout(waiter.timer);
+    const status = code === 'pty_limit_reached' ? 409 : code === 'forbidden' ? 403 : 400;
+    const message = typeof detail === 'string' && detail ? detail : code;
+    waiter.reject(new NiniApiError(status, code, message));
+  }
+
+  private resolvePtyOpen(message: Record<string, unknown>): void {
+    const clientId = typeof message.id === 'string' ? message.id : '';
+    const ptyId = typeof message.pty_id === 'string' ? message.pty_id : '';
+    const waiter = this.ptyOpens.get(clientId);
+    if (!waiter) return; // a reply after the timeout — drop it
+    this.ptyOpens.delete(clientId);
+    clearTimeout(waiter.timer);
+    if (!ptyId) {
+      waiter.reject(new NiniApiError(500, 'bad_payload', 'service 未返回 pty_id', message));
+      return;
+    }
+    waiter.resolve(ptyId);
+  }
+
+  private dispatchPty(message: Record<string, unknown>): void {
+    const data =
+      message.data && typeof message.data === 'object'
+        ? (message.data as Record<string, unknown>)
+        : {};
+    const ptyId = typeof data.pty_id === 'string' ? data.pty_id : '';
+    if (!ptyId) return;
+    const handle = this.ptyByPtyId.get(ptyId);
+    if (message.type === 'pty.exit') {
+      const code = typeof data.code === 'number' ? data.code : 0;
+      if (handle) {
+        handle.feedExit(code);
+        this.ptyByClient.delete(handle.clientId);
+        this.ptyByPtyId.delete(ptyId);
+      }
+      return;
+    }
+    const chunk = typeof data.data === 'string' ? base64ToUtf8(data.data) : '';
+    if (!chunk) return;
+    if (handle) {
+      handle.feedData(chunk);
+      return;
+    }
+    // `pty.data` can beat `pty.opened` (the shell prints before the reply lands).
+    const early = this.ptyEarly.get(ptyId) ?? [];
+    if (early.length < PTY_EARLY_CHUNKS) {
+      early.push(chunk);
+      this.ptyEarly.set(ptyId, early);
+    }
+  }
+
+  /** Contract §18: PTYs die with the channel, so every handle must say so. */
+  private dropPtys(detail: string): void {
+    const error = new NiniApiError(503, 'pty_disconnected', detail);
+    for (const waiter of this.ptyOpens.values()) {
+      clearTimeout(waiter.timer);
+      waiter.reject(error);
+    }
+    this.ptyOpens.clear();
+    for (const handle of this.ptys()) handle.markDisconnected(detail);
+    this.ptyByClient.clear();
+    this.ptyByPtyId.clear();
+    this.ptyEarly.clear();
   }
 
   close(): void {
@@ -350,6 +507,7 @@ export class RelayTransport implements Transport {
     this.clearReconnect();
     this.resetE2E(new NiniApiError(503, 'rpc_disconnected', '中继连接已关闭'));
     this.rejectPending(new NiniApiError(503, 'rpc_disconnected', '中继连接已关闭'));
+    this.dropPtys('中继连接已关闭');
     const waiters = this.readyWaiters.splice(0);
     for (const waiter of waiters) {
       clearTimeout(waiter.timer);
@@ -417,6 +575,7 @@ export class RelayTransport implements Transport {
     this.stopTimers();
     this.resetE2E(new NiniApiError(503, 'rpc_disconnected', '中继连接已断开'));
     this.rejectPending(new NiniApiError(503, 'rpc_disconnected', '中继连接已断开'));
+    this.dropPtys('中继连接已断开，终端已释放');
     if (this.closed) return;
     const mapped = CLOSE_MESSAGES[event.code];
     if (FATAL_CLOSE_CODES.has(event.code)) {
@@ -437,6 +596,7 @@ export class RelayTransport implements Transport {
     this.clearReconnect();
     this.resetE2E(new NiniApiError(503, 'e2e_failed', message));
     this.rejectPending(new NiniApiError(503, 'relay_fatal', message));
+    this.dropPtys(message);
     const waiters = this.readyWaiters.splice(0);
     for (const waiter of waiters) {
       clearTimeout(waiter.timer);
@@ -698,6 +858,13 @@ export class RelayTransport implements Transport {
 
   private onBusiness(message: Record<string, unknown>): void {
     const type = typeof message.type === 'string' ? message.type : '';
+    // §18 control reply: correlate with the `pty.open` waiter, never an event.
+    if (type === 'pty.opened') {
+      this.resolvePtyOpen(message);
+      return;
+    }
+    // §18 PTY output stays on the event stream, but the handle needs it too.
+    if (type === 'pty.data' || type === 'pty.exit') this.dispatchPty(message);
     if (type === 'rpc.result') {
       this.resolveRpc(message);
       return;
@@ -711,7 +878,17 @@ export class RelayTransport implements Transport {
         message.data && typeof message.data === 'object'
           ? (message.data as Record<string, unknown>)
           : {};
-      const code = typeof data.code === 'string' ? data.code : '';
+      const code =
+        typeof message.code === 'string'
+          ? message.code
+          : typeof data.code === 'string'
+            ? data.code
+            : '';
+      // §18: a refused `pty.open` must reject its waiter, not become an event.
+      if (message.id !== undefined && code.startsWith('pty_')) {
+        this.rejectPtyOpen(String(message.id), code, message.message);
+        return;
+      }
       // A service that predates `resume` answers `error(unsupported, ...resume...)`.
       if (code === 'unsupported' && /resume/i.test(String(data.message ?? ''))) {
         this.resumeSupported = false;
@@ -760,6 +937,7 @@ export class RelayTransport implements Transport {
 
   private onChannelClosed(): void {
     this.rejectPending(new NiniApiError(503, 'rpc_disconnected', '中继通道已被对端关闭'));
+    this.dropPtys('中继通道已被对端关闭，终端已释放');
     this.ch = null;
     try {
       this.socket?.close();
@@ -971,5 +1149,108 @@ export class RelayTransport implements Transport {
   private clearReconnect(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = null;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* PTY over the bridged WS (contract §18)                                     */
+/* -------------------------------------------------------------------------- */
+
+/**
+ * A terminal whose control channel is `pty.*` frames on the relay bridge and
+ * whose output arrives as `pty.data` / `pty.exit` events on the same session.
+ *
+ * `id` is the service `pty_id` (what `pty.data` carries), not the client handle
+ * used on the wire — callers only ever need the former.
+ */
+class RelayPtyHandle implements PtyHandle {
+  readonly id: string;
+  /** @internal wire handle; the transport keys `pty.input` by it. */
+  readonly clientId: string;
+  private readonly transport: RelayTransport;
+  private dataListeners = new Set<(data: string) => void>();
+  private exitListeners = new Set<(code: number) => void>();
+  private statusListeners = new Set<(status: PtyStatus, detail?: string) => void>();
+  /** Output produced before any listener attached (the shell prints early). */
+  private pendingData: string[] = [];
+  private lastStatus: { status: PtyStatus; detail?: string } | null = null;
+  private closed = false;
+
+  constructor(clientId: string, id: string, transport: RelayTransport) {
+    this.clientId = clientId;
+    this.id = id;
+    this.transport = transport;
+  }
+
+  write(data: string): void {
+    if (this.closed) return;
+    this.transport.sendPty({ type: 'pty.input', id: this.clientId, data });
+  }
+
+  resize(cols: number, rows: number): void {
+    if (this.closed) return;
+    this.transport.sendPty({ type: 'pty.resize', id: this.clientId, cols, rows });
+  }
+
+  onData(listener: (data: string) => void): () => void {
+    this.dataListeners.add(listener);
+    if (this.pendingData.length > 0) {
+      const pending = this.pendingData.splice(0);
+      for (const chunk of pending) listener(chunk);
+    }
+    return () => this.dataListeners.delete(listener);
+  }
+
+  onExit(listener: (code: number) => void): () => void {
+    this.exitListeners.add(listener);
+    return () => this.exitListeners.delete(listener);
+  }
+
+  onStatus(listener: (status: PtyStatus, detail?: string) => void): () => void {
+    this.statusListeners.add(listener);
+    if (this.lastStatus) listener(this.lastStatus.status, this.lastStatus.detail);
+    return () => this.statusListeners.delete(listener);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.transport.sendPty({ type: 'pty.close', id: this.clientId });
+    this.transport.forgetPty(this, this.clientId);
+    this.emitStatus('disconnected', '终端已关闭');
+  }
+
+  /* -- fed by the transport ------------------------------------------------ */
+
+  markConnected(): void {
+    if (this.closed) return;
+    this.emitStatus('connected');
+  }
+
+  markDisconnected(detail: string): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.emitStatus('disconnected', detail);
+  }
+
+  feedData(chunk: string): void {
+    if (this.closed) return;
+    if (this.dataListeners.size === 0) {
+      if (this.pendingData.length < PTY_EARLY_CHUNKS) this.pendingData.push(chunk);
+      return;
+    }
+    for (const listener of this.dataListeners) listener(chunk);
+  }
+
+  feedExit(code: number): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const listener of this.exitListeners) listener(code);
+    this.emitStatus('disconnected', `pty 进程已退出（code=${code}）`);
+  }
+
+  private emitStatus(status: PtyStatus, detail?: string): void {
+    this.lastStatus = { status, detail };
+    for (const listener of this.statusListeners) listener(status, detail);
   }
 }

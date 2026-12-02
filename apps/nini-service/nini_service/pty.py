@@ -43,6 +43,7 @@ class PtyHandle:
     buffer: deque[str] = field(default_factory=deque)
     buffered: int = 0
     exit_code: int | None = None
+    exit_published: bool = False
     exit_event: asyncio.Event = field(default_factory=asyncio.Event)
     pump: asyncio.Task[None] | None = None
 
@@ -134,10 +135,12 @@ class PtyManager:
         _set_winsize(handle.master_fd, handle.cols, handle.rows)
 
     async def close(self, pty_id: str) -> None:
+        """Owner-initiated shutdown; always lands as one `pty.exit` (§18)."""
         handle = self._sessions.pop(pty_id, None)
         if handle is None:
             return
         await self._terminate(handle)
+        await self._publish_exit(handle, handle.exit_code)
 
     async def stop_all(self) -> None:
         for pty_id in list(self._sessions):
@@ -157,6 +160,8 @@ class PtyManager:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(asyncio.to_thread(handle.proc.wait), timeout=2)
             handle.exit_event.set()
+        if handle.exit_code is None:
+            handle.exit_code = handle.proc.returncode
         with contextlib.suppress(OSError):
             os.close(handle.master_fd)
 
@@ -201,12 +206,19 @@ class PtyManager:
         handle.exit_code = code
         handle.exit_event.set()
         self._sessions.pop(handle.id, None)
-        with contextlib.suppress(RuntimeError):
-            await self.stream.publish("pty.exit", None, {"pty_id": handle.id, "code": code})
+        await self._publish_exit(handle, code)
         for viewer in list(handle.viewers):
             viewer.put_nowait(None)
         with contextlib.suppress(OSError):
             os.close(handle.master_fd)
+
+    async def _publish_exit(self, handle: PtyHandle, code: int | None) -> None:
+        """Idempotent `pty.exit`: the pump and an explicit close cannot both send it."""
+        if handle.exit_published:
+            return
+        handle.exit_published = True
+        with contextlib.suppress(RuntimeError):
+            await self.stream.publish("pty.exit", None, {"pty_id": handle.id, "code": code})
 
     def _resolve_cwd(self, cwd: str | None) -> Path:
         candidate = Path(cwd).expanduser() if cwd else self.workspace

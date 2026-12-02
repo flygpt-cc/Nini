@@ -87,6 +87,15 @@ const { normalizePairingCode } = require(path.join(outDir, 'e2e.js'));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const waitFor = async (predicate, timeout = 4000, label = 'condition') => {
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    if (predicate()) return;
+    await sleep(20);
+  }
+  throw new Error(`timed out waiting for ${label}`);
+};
+
 /* ------------------------------------------------------------------ fake relay */
 
 /**
@@ -110,7 +119,11 @@ function startFakeRelay(behaviour, options = {}) {
   const timeline = [];
   const resumes = [];
   const urls = [];
+  /** §18: `pty.open` frames seen, plus a way to push service events back. */
+  const ptyOpens = [];
+  const senders = [];
   let connections = 0;
+  const ptyOpen = options.ptyOpen;
 
   const helloEvent = {
     v: 1,
@@ -140,6 +153,10 @@ function startFakeRelay(behaviour, options = {}) {
       rawPayloads.push({ payload, plaintext });
     };
     const sendSealed = (message) => sendRawPayload(e2e.sealJson(message, ch), false);
+    senders.push((message) => {
+      if (!handshakeDone) return;
+      sendSealed(message);
+    });
     const deliverHello = () => {
       if (helloDelivered) return;
       helloDelivered = true;
@@ -184,6 +201,21 @@ function startFakeRelay(behaviour, options = {}) {
         resumes.push({ since: inner.since, latencyMs: Date.now() - opened });
         return;
       }
+      if (inner.type === 'pty.open') {
+        // Contract §18: reply with the service-side `pty_id` (or a refusal).
+        ptyOpens.push(inner);
+        const decision = ptyOpen ? ptyOpen(inner) : null;
+        if (decision?.error) {
+          sendSealed({ type: 'error', id: inner.id, ...decision.error });
+        } else {
+          sendSealed({
+            type: 'pty.opened',
+            id: inner.id,
+            pty_id: decision?.pty_id ?? `pty_fake_${ptyOpens.length}`,
+          });
+        }
+        return;
+      }
       if (inner.type !== 'rpc') return;
       const decision = behaviour(inner, { ws, connections });
       if (!decision) return;
@@ -212,6 +244,11 @@ function startFakeRelay(behaviour, options = {}) {
         resumes,
         urls,
         rawPayloads,
+        ptyOpens,
+        /** Push a service event (e.g. `pty.data`) to every sealed channel. */
+        emit(message) {
+          for (const send of senders) send(message);
+        },
         get connections() {
           return connections;
         },
@@ -1055,5 +1092,148 @@ test("§17: `e2e: 'off'` is an explicit fixture escape hatch, never a fallback",
   } finally {
     client.close();
     server.close();
+  }
+});
+
+/* ---------------------------------------------------------------- §18: PTY */
+
+test('§18: relay openPty drives pty.* frames on the bridged WS', async () => {
+  const relay = await startFakeRelay(() => ({ status: 200, body: {} }));
+  const client = relayClient(relay);
+  try {
+    const handle = await client.openPty({ cols: 100, rows: 30, cwd: '.' });
+    assert.equal(handle.id, 'pty_fake_1');
+    assert.equal(relay.ptyOpens.length, 1);
+    const opened = relay.ptyOpens[0];
+    // No RPC: the control frame itself carries cwd/cols/rows (§18).
+    assert.equal(opened.type, 'pty.open');
+    assert.equal(opened.cols, 100);
+    assert.equal(opened.rows, 30);
+    assert.equal(opened.cwd, '.');
+    assert.ok(!relay.frames.some((frame) => frame.type === 'rpc'), 'PTY must not use RPC');
+
+    handle.write('ls\r');
+    handle.resize(132, 43);
+    handle.close();
+    await waitFor(
+      () => relay.frames.filter((frame) => String(frame.type).startsWith('pty.')).length >= 4,
+      4000,
+      'pty.input/resize/close',
+    );
+    const sent = relay.frames.filter((frame) => String(frame.type).startsWith('pty.'));
+    assert.deepEqual(
+      sent.map((frame) => frame.type),
+      ['pty.open', 'pty.input', 'pty.resize', 'pty.close'],
+    );
+    // Every later frame speaks the same client handle the open used.
+    assert.ok(sent.every((frame) => frame.id === opened.id));
+    assert.equal(sent[1].data, 'ls\r');
+    assert.deepEqual([sent[2].cols, sent[2].rows], [132, 43]);
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§18: pty.data and pty.exit reach the handle that opened the PTY', async () => {
+  const relay = await startFakeRelay(() => ({ status: 200, body: {} }));
+  const client = relayClient(relay);
+  try {
+    const handle = await client.openPty({ cols: 80, rows: 24 });
+    const data = [];
+    const exits = [];
+    const statuses = [];
+    handle.onData((chunk) => data.push(chunk));
+    handle.onExit((code) => exits.push(code));
+    handle.onStatus((status) => statuses.push(status));
+
+    // Output that arrived before `pty.opened` was buffered by pty_id and must
+    // be flushed to the first listener.
+    relay.emit({
+      v: 1,
+      seq: 2,
+      ts: '',
+      type: 'pty.data',
+      session: null,
+      data: { pty_id: handle.id, data: utf8ToBase64('early-') },
+    });
+    relay.emit({
+      v: 1,
+      seq: 3,
+      ts: '',
+      type: 'pty.data',
+      session: null,
+      data: { pty_id: handle.id, data: utf8ToBase64('nini-pty-ok') },
+    });
+    await waitFor(() => data.join('') === 'early-nini-pty-ok', 4000, 'pty.data dispatch');
+    // Frames for somebody else's pty never leak into this handle.
+    relay.emit({
+      v: 1,
+      seq: 4,
+      ts: '',
+      type: 'pty.data',
+      session: null,
+      data: { pty_id: 'pty_someone_else', data: utf8ToBase64('STRAY') },
+    });
+    await sleep(60);
+    assert.equal(data.join(''), 'early-nini-pty-ok');
+
+    relay.emit({
+      v: 1,
+      seq: 5,
+      ts: '',
+      type: 'pty.exit',
+      session: null,
+      data: { pty_id: handle.id, code: 0 },
+    });
+    await waitFor(() => exits.length === 1, 4000, 'pty.exit');
+    assert.deepEqual(exits, [0]);
+    assert.equal(statuses.at(-1), 'disconnected');
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§18: a refused pty.open rejects instead of hanging', async () => {
+  let refuse = true;
+  const relay = await startFakeRelay(() => ({ status: 200, body: {} }), {
+    ptyOpen: () =>
+      refuse ? { error: { code: 'pty_limit_reached', message: 'at most 4 PTYs per socket' } } : {},
+  });
+  const client = relayClient(relay);
+  try {
+    await assert.rejects(
+      () => client.openPty({ cols: 80, rows: 24 }),
+      (error) => {
+        assert.equal(error.code, 'pty_limit_reached');
+        assert.equal(error.status, 409);
+        return true;
+      },
+    );
+    refuse = false;
+    const handle = await client.openPty({ cols: 80, rows: 24 });
+    assert.ok(handle.id);
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
+test('§18: a dropped bridge marks open PTYs disconnected (the service killed them)', async () => {
+  const relay = await startFakeRelay(() => ({ status: 200, body: {} }));
+  const client = relayClient(relay);
+  try {
+    const handle = await client.openPty({ cols: 80, rows: 24 });
+    const statuses = [];
+    handle.onStatus((status, detail) => statuses.push({ status, detail }));
+    relay.hangUp();
+    await waitFor(() => statuses.some((item) => item.status === 'disconnected'), 5000, 'status');
+    assert.match(statuses.at(-1).detail ?? '', /断开|释放/);
+    // Writing after the drop is a no-op, never a throw.
+    handle.write('ignored');
+  } finally {
+    client.close();
+    relay.close();
   }
 });

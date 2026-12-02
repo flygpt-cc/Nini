@@ -1,5 +1,6 @@
 /**
  * Direct mode: REST over `fetch`, events over `/ws`, PTY over `/api/pty/{id}`.
+ * (Relay mode uses `pty.*` on its bridged WS instead — see `relay-transport.ts`.)
  * Contract §3/§4/§5/§6.
  */
 

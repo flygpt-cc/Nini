@@ -83,6 +83,12 @@ class FakeService {
     this.events = [];
     this.channels = new Map();
     this.rpcCalls = [];
+    // Contract §18: PTY control frames seen on the sealed bridge.
+    this.ptyOpens = [];
+    this.ptyInputs = [];
+    this.ptyResizes = [];
+    this.ptyCloses = [];
+    this.ptyIds = new Map();
     this.frameTypes = [];
     this.resumeSeen = [];
     this.openedAt = new Map();
@@ -232,6 +238,37 @@ class FakeService {
       this.replay(ch, Number(message.since) || 0);
       return;
     }
+    if (message.type === 'pty.open') {
+      this.ptyOpens.push(message);
+      const ptyId = `pty_e2e_${this.ptyOpens.length}`;
+      this.ptyIds.set(message.id, ptyId);
+      this.sendBusiness(ch, { type: 'pty.opened', id: message.id, pty_id: ptyId });
+      // A real shell greets the viewer; the panel must render it.
+      setTimeout(() => this.emitPtyData(ptyId, 'nini-e2e$ '), 20);
+      return;
+    }
+    if (message.type === 'pty.input') {
+      this.ptyInputs.push(message);
+      const ptyId = this.ptyIds.get(message.id);
+      if (ptyId) {
+        const typed = String(message.data ?? '').replace(/[\r\n]+$/, '');
+        setTimeout(() => this.emitPtyData(ptyId, `\r\n${typed}\r\nnini-e2e$ `), 15);
+      }
+      return;
+    }
+    if (message.type === 'pty.resize') {
+      this.ptyResizes.push(message);
+      return;
+    }
+    if (message.type === 'pty.close') {
+      this.ptyCloses.push(message);
+      const ptyId = this.ptyIds.get(message.id);
+      if (ptyId) {
+        this.emit('pty.exit', { pty_id: ptyId, code: 0 }, null);
+        this.ptyIds.delete(message.id);
+      }
+      return;
+    }
     if (message.type === 'rpc') {
       this.handleRpc(ch, message);
       return;
@@ -357,14 +394,23 @@ class FakeService {
     });
   }
 
-  emit(type, data) {
+  emitPtyData(ptyId, text) {
+    // §18: output/exit ride the event stream and are keyed by `pty_id`.
+    this.emit(
+      'pty.data',
+      { pty_id: ptyId, data: Buffer.from(text, 'utf8').toString('base64') },
+      null,
+    );
+  }
+
+  emit(type, data, session = SESSION_ID) {
     this.seq += 1;
     const event = {
       v: 1,
       seq: this.seq,
       ts: new Date().toISOString(),
       type,
-      session: SESSION_ID,
+      session,
       data,
     };
     this.events.push(event);
@@ -540,6 +586,93 @@ async function runScenario({ runner, page, service }) {
   );
   runner.check('lastSeq 已推进（事件被应用）', seqBefore > 0, `seq=${seqBefore}`);
 
+  // -- terminal works through the relay (§18) ----------------------------
+  runner.check(
+    '控制台加载后终端就在中继上开了 PTY',
+    service.ptyOpens.length >= 1,
+    `opens=${JSON.stringify(service.ptyOpens)}`,
+  );
+  const firstPty = service.ptyOpens[0];
+  runner.check(
+    'pty.open 携带 cols/rows（终端尺寸来自 xterm）',
+    firstPty && firstPty.cols > 0 && firstPty.rows > 0,
+    JSON.stringify(firstPty),
+  );
+
+  await evaluate(`(() => {
+    const btn = [...document.querySelectorAll('.topbar .seg-btn')].find((el) => el.textContent.includes('终端'));
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`);
+  await must(
+    '终端面板在中继模式下连接到 shell',
+    `document.querySelector('.term-status')?.textContent === '终端已连接'`,
+    15000,
+  );
+  await must(
+    '终端渲染了 shell 输出的提示符',
+    `(document.querySelector('.xterm-rows')?.textContent || '').includes('nini-e2e$')`,
+    15000,
+  );
+
+  // Type into the real xterm textarea: keydown must turn into `pty.input`.
+  await evaluate(`(() => {
+    const el = document.querySelector('.xterm-helper-textarea');
+    if (!el) return false;
+    el.focus();
+    return true;
+  })()`);
+  await page.send('Input.insertText', { text: 'echo relay-pty' });
+  await page.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+    text: '\r',
+  });
+  await page.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+  });
+  const ptyTyped = await (async () => {
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline) {
+      if (service.ptyInputs.some((frame) => String(frame.data ?? '').includes('echo relay-pty'))) {
+        return true;
+      }
+      await sleep(100);
+    }
+    return false;
+  })();
+  runner.check(
+    'xterm 键盘输入变成 pty.input 控制帧',
+    ptyTyped,
+    `inputs=${JSON.stringify(service.ptyInputs)}`,
+  );
+  await must(
+    'pty.data 输出回显到终端（命令+输出）',
+    `(document.querySelector('.xterm-rows')?.textContent || '').includes('echo relay-pty')`,
+    15000,
+  );
+  runner.check(
+    '终端 resize 通过 pty.resize 下发',
+    service.ptyResizes.length >= 1,
+    `resizes=${JSON.stringify(service.ptyResizes)}`,
+  );
+
+  // back to the file panel for the oversized-file check below
+  await evaluate(`(() => {
+    const btn = [...document.querySelectorAll('.topbar .seg-btn')].find((el) => el.textContent.includes('文件'));
+    if (!btn) return false;
+    btn.click();
+    return true;
+  })()`);
+
   // -- oversized file is refused with a CLI hint (2 MiB guard) ------------
   await evaluate(`(() => {
     const row = [...document.querySelectorAll('.tree-row.is-file')].find((el) => el.textContent.includes('big.txt'));
@@ -556,6 +689,10 @@ async function runScenario({ runner, page, service }) {
   // -- bridge drop → reconnect with since --------------------------------
   const openBefore = service.openCount;
   const resumeBefore = service.resumeSeen.length;
+  // Read the cursor again: terminal output (§18) pushes `lastSeq` forward too.
+  const seqAtDrop = Number(
+    (await evaluate(`document.querySelector('.pill-seq')?.textContent || '0'`)).replace(/\D+/g, ''),
+  );
   service.hangUp();
   const channelBack = await (async () => {
     const deadline = Date.now() + 15000;
@@ -581,8 +718,8 @@ async function runScenario({ runner, page, service }) {
   })();
   runner.check(
     '重连后发 resume 带 since（从 lastSeq 增量补发）',
-    Boolean(resume) && resume.since === seqBefore,
-    `resume=${JSON.stringify(resume)} lastSeq=${seqBefore}`,
+    Boolean(resume) && resume.since === seqAtDrop && resume.since > 0,
+    `resume=${JSON.stringify(resume)} lastSeq=${seqAtDrop}`,
   );
   runner.check(
     'resume 在 open 后 100ms 内到达',

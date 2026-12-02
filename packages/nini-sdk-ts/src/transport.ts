@@ -53,7 +53,11 @@ export interface Transport {
   request<T>(method: string, path: string, body?: unknown): Promise<T>;
   /** Event stream; auto reconnect + `since` replay. */
   events(since?: number, options?: EventOptions): AsyncIterable<EventEnvelope>;
-  /** Direct: POST /api/pty + `/api/pty/{id}` WS. Relay: 501 until N13 (§18). */
+  /**
+   * Direct: `POST /api/pty` + `WS /api/pty/{id}` (kept: attach gives a snapshot).
+   * Relay: `pty.*` control frames on the bridged WS, output via `pty.data`
+   * events (contract §18) — one socket, no second bridge.
+   */
   openPty(options: PtyOptions): Promise<PtyHandle>;
   /** Drop sockets, timers and pending calls for good. */
   close(): void;
