@@ -1,0 +1,728 @@
+#!/usr/bin/env node
+/**
+ * Responsive regression for the web console (CDP, **mock mode**, no backend).
+ *
+ *   node apps/web/scripts/e2e-responsive.mjs
+ *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-responsive.mjs   # reuse dist/
+ *
+ * 内存吃紧时可以只跑一个子集（一次 Chrome 起停，不重复起浏览器）：
+ *   E2E_VIEWPORTS=390,1440 node apps/web/scripts/e2e-responsive.mjs
+ *   E2E_VIEWPORTS=390,1440 E2E_VIEWPORTS_SHOTS=430,768 ...   # 后者只出图，不跑断言
+ *
+ * Breakpoints under test (mirrors `src/index.css`):
+ *   390×844 / 430×932  手机：单列、会话抽屉、文件/终端 bottom sheet、输入框贴底
+ *   768×1024           平板：主区 + 左抽屉，右侧面板折叠为浮层
+ *   1024×768 / 1440×900 桌面：三栏（回归，观感与交互不变）
+ *
+ * Every viewport asserts:
+ *   · `document.documentElement.scrollWidth <= innerWidth`（无整页横向溢出）
+ *   · 输入框可见且不被裁切
+ * 手机额外断言：抽屉可开合 / 选中后自动关闭、bottom sheet 贴底与圆角/把手/
+ * 动效、文件↔终端切换不卸载、权限卡片停在输入框上方、触控目标 ≥44px、
+ * 代码块内部横向滚动而整页不滚。
+ *
+ * 截图写入 `apps/web/screenshots/responsive-<width>.png`（手机再补
+ * `-drawer` / `-sheet` / `-permission` 三张过程图）。退出码 0 才算通过。
+ */
+
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  buildWeb,
+  captureFailure,
+  clickExpression,
+  connectCdp,
+  createRunner,
+  freePort,
+  log,
+  makeMust,
+  openPage,
+  setterExpression,
+  sleep,
+  startChrome,
+  startStaticServer,
+} from './lib/e2e-harness.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(HERE, '..');
+const REPO_ROOT = path.resolve(WEB_DIR, '../..');
+const DIST = path.join(WEB_DIR, 'dist');
+const OUT = path.join(WEB_DIR, 'screenshots');
+
+const VIEWPORTS = [
+  { width: 390, height: 844, mobile: true, kind: 'phone' },
+  { width: 430, height: 932, mobile: true, kind: 'phone' },
+  { width: 768, height: 1024, mobile: false, kind: 'tablet' },
+  { width: 1024, height: 768, mobile: false, kind: 'desktop' },
+  { width: 1440, height: 900, mobile: false, kind: 'desktop' },
+];
+
+const parseWidths = (value) =>
+  (value ?? '')
+    .split(',')
+    .map((item) => Number(item.trim()))
+    .filter((item) => Number.isFinite(item) && item > 0);
+
+// 只跑指定视口（内存紧时的有界验收）；SHOTS_ONLY 的视口只出图、不跑断言。
+const ONLY = parseWidths(process.env.E2E_VIEWPORTS);
+const SHOTS_ONLY = new Set(parseWidths(process.env.E2E_VIEWPORTS_SHOTS));
+
+// ---------------------------------------------------------------------------
+// expression helpers (string snippets evaluated in the page)
+// ---------------------------------------------------------------------------
+
+const rectExpr = (selector) => `(() => {
+  const el = document.querySelector(${JSON.stringify(selector)});
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return { x: r.x, y: r.y, w: r.width, h: r.height, top: r.top, bottom: r.bottom, left: r.left, right: r.right };
+})()`;
+
+const visibleExpr = (selector) => `(() => {
+  const el = document.querySelector(${JSON.stringify(selector)});
+  if (!el) return false;
+  const style = getComputedStyle(el);
+  if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return false;
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+})()`;
+
+const clickByText = (selector, text) => `(() => {
+  const el = [...document.querySelectorAll(${JSON.stringify(selector)})]
+    .find((node) => (node.textContent || '').includes(${JSON.stringify(text)}));
+  if (!el) return false;
+  el.click();
+  return true;
+})()`;
+
+const overflowExpr = `(() => ({
+  doc: document.documentElement.scrollWidth,
+  body: document.body.scrollWidth,
+  inner: window.innerWidth,
+  height: window.innerHeight,
+}))()`;
+
+async function checkNoOverflow(runner, page, label) {
+  const metrics = await page.evaluate(overflowExpr);
+  const ok = metrics.doc <= metrics.inner + 1 && metrics.body <= metrics.inner + 1;
+  runner.check(`${label} 无横向溢出（scrollWidth ≤ innerWidth）`, ok, JSON.stringify(metrics));
+  return metrics;
+}
+
+/** Every visible interactive element (in `selector`) must be a ≥44px touch target. */
+async function checkTouchTargets(runner, page, label, selector = 'button, [role="tab"]') {
+  const small = await page.evaluate(`(() => {
+    const nodes = [...document.querySelectorAll(${JSON.stringify(selector)})];
+    return nodes
+      .filter((el) => {
+        const style = getComputedStyle(el);
+        if (style.display === 'none' || style.visibility === 'hidden') return false;
+        if (Number(style.opacity) === 0) return false;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return { label: (el.textContent || el.getAttribute('aria-label') || '').trim().slice(0, 12), w: Math.round(r.width * 10) / 10, h: Math.round(r.height * 10) / 10 };
+      })
+      .filter((item) => item.w < 43.5 || item.h < 43.5);
+  })()`);
+  runner.check(`${label} 触控目标 ≥44px`, small.length === 0, JSON.stringify(small.slice(0, 6)));
+}
+
+async function shoot(page, name) {
+  const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+  const file = path.join(OUT, name);
+  await writeFile(file, Buffer.from(data, 'base64'));
+  log(`· 截图：screenshots/${name}`);
+  return file;
+}
+
+function reducedMotion() {
+  return `matchMedia('(prefers-reduced-motion: reduce)').matches`;
+}
+
+// ---------------------------------------------------------------------------
+// scenarios
+// ---------------------------------------------------------------------------
+
+async function openMockPage(cdp, base, viewport) {
+  const page = await openPage(cdp, 'about:blank');
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width: viewport.width,
+    height: viewport.height,
+    deviceScaleFactor: viewport.mobile ? 2 : 1,
+    mobile: viewport.mobile,
+  });
+  await page.send('Page.navigate', { url: `${base}/?mock=1` });
+  await page.waitFor(`!!document.querySelector('.topbar')`, 20000);
+  await page.waitFor(`!!document.querySelector('.session-item')`, 15000);
+  await page.waitFor(`!!document.querySelector('.composer')`, 10000);
+  await sleep(400);
+  return page;
+}
+
+/** 手机：单列 + 左抽屉 + 底部面板 + 贴底输入框。 */
+async function phoneScenario({ runner, page, viewport, base }) {
+  const must = makeMust(runner, page.waitFor);
+  const label = `${viewport.width}×${viewport.height}`;
+  const width = viewport.width;
+  void base;
+
+  runner.check(
+    `${label} 视口宽度正确`,
+    (await page.evaluate('window.innerWidth')) === width,
+    `innerWidth=${await page.evaluate('window.innerWidth')}`,
+  );
+  await checkNoOverflow(runner, page, label);
+
+  // --- 顶栏： [☰ 会话] [标题] [文件] [终端] [●] --------------------------------
+  runner.check(`${label} 顶栏有会话抽屉按钮`, await page.evaluate(visibleExpr('.topbar-menu')));
+  runner.check(
+    `${label} 顶栏有当前会话标题`,
+    (await page.evaluate(`(document.querySelector('.topbar-title')?.textContent || '').trim()`))
+      .length > 0,
+  );
+  runner.check(
+    `${label} 顶栏有文件/终端入口（各 ≥44px）`,
+    (await page.evaluate(`[...document.querySelectorAll('.panel-btn')]
+      .filter((el) => el.getBoundingClientRect().height >= 43.5).length`)) === 2,
+  );
+  runner.check(
+    `${label} 顶栏只剩这五项（隐藏工作区/旧 seg/断开/徽标）`,
+    !(await page.evaluate(visibleExpr('.topbar .workspace'))) &&
+      !(await page.evaluate(visibleExpr('.topbar-panel-toggle'))) &&
+      !(await page.evaluate(visibleExpr('.topbar-disconnect'))) &&
+      !(await page.evaluate(visibleExpr('.topbar .badge'))),
+  );
+  runner.check(`${label} 连接状态点可见`, await page.evaluate(visibleExpr('.pill')));
+  runner.check(
+    `${label} 输入框上方没有任何文件/终端入口`,
+    await page.evaluate(`!document.querySelector('.mobile-dock')`),
+  );
+  runner.check(
+    `${label} 输入框紧贴消息流（中间无控件）`,
+    await page.evaluate(`(() => {
+      const prev = document.querySelector('.composer')?.previousElementSibling;
+      if (!prev) return true;
+      return prev.classList.contains('chat-scroll') || prev.classList.contains('empty');
+    })()`),
+  );
+
+  // --- 输入框贴底 -----------------------------------------------------------
+  const composer = await page.evaluate(rectExpr('.composer'));
+  const viewportHeight = await page.evaluate('window.innerHeight');
+  runner.check(
+    `${label} 输入框可见且贴底`,
+    Boolean(composer) &&
+      composer.top > 0 &&
+      composer.bottom <= viewportHeight + 1 &&
+      composer.bottom >= viewportHeight - 2 &&
+      composer.h >= 44,
+    JSON.stringify(composer),
+  );
+  runner.check(
+    `${label} 输入框高度已发布为 --composer-h`,
+    Number(
+      (
+        await page.evaluate(
+          `getComputedStyle(document.documentElement).getPropertyValue('--composer-h')`,
+        )
+      ).replace('px', ''),
+    ) >= 44,
+  );
+
+  // --- 会话抽屉 -------------------------------------------------------------
+  await page.evaluate(clickExpression('.topbar-menu'));
+  await must(
+    `${label} 点会话名打开抽屉`,
+    `document.querySelector('.sessions')?.classList.contains('is-open')`,
+    3000,
+  );
+  await sleep(300);
+  runner.check(`${label} 抽屉遮罩出现`, await page.evaluate(visibleExpr('.drawer-backdrop')));
+  const drawer = await page.evaluate(rectExpr('.sessions'));
+  runner.check(
+    `${label} 抽屉滑入视口且未溢出`,
+    Boolean(drawer) &&
+      drawer.left >= -1 &&
+      drawer.right <= width + 1 &&
+      drawer.w >= 200 &&
+      drawer.h >= viewportHeight - 1,
+    JSON.stringify(drawer),
+  );
+  await checkNoOverflow(runner, page, `${label} 抽屉打开时`);
+  await checkTouchTargets(runner, page, `${label} 抽屉内`);
+  await shoot(page, `responsive-${width}-drawer.png`);
+
+  // 选中会话后自动关闭
+  await page.evaluate(clickByText('.session-item', '解释事件重放机制'));
+  await must(
+    `${label} 选中会话后抽屉自动关闭`,
+    `!document.querySelector('.sessions')?.classList.contains('is-open')`,
+    3000,
+  );
+  await must(
+    `${label} 会话已切换`,
+    `document.querySelector('.chat-title h2')?.textContent.includes('解释事件重放机制')`,
+    8000,
+  );
+
+  // 关闭按钮也能收起
+  await page.evaluate(clickExpression('.topbar-menu'));
+  await must(
+    `${label} 抽屉可再次打开`,
+    `document.querySelector('.sessions')?.classList.contains('is-open')`,
+    3000,
+  );
+  await page.evaluate(clickExpression('.session-drawer-close'));
+  await must(
+    `${label} 抽屉关闭按钮生效`,
+    `!document.querySelector('.sessions')?.classList.contains('is-open')`,
+    3000,
+  );
+
+  // --- 代码块横向滚动，整页不滚 ---------------------------------------------
+  const code = await page.waitFor(
+    `(() => {
+      const pre = [...document.querySelectorAll('.md pre')]
+        .find((el) => el.scrollWidth > el.clientWidth + 1);
+      if (!pre) return null;
+      return { scrollWidth: pre.scrollWidth, clientWidth: pre.clientWidth };
+    })()`,
+    8000,
+  );
+  runner.check(
+    `${label} 长代码块内部横向滚动`,
+    Boolean(code) && code.scrollWidth > code.clientWidth,
+    JSON.stringify(code),
+  );
+  await checkNoOverflow(runner, page, `${label} 长代码块`);
+
+  // --- 文件 / 终端 bottom sheet --------------------------------------------
+  const beforeOpen = await page.evaluate(`(() => ({
+    scrollH: document.querySelector('.chat-scroll').clientHeight,
+    composerTop: document.querySelector('.composer').getBoundingClientRect().top,
+  }))()`);
+  await page.evaluate(clickExpression('.panel-btn[aria-label="文件"]'));
+  await must(`${label} 顶栏文件按钮打开底部面板`, `!!document.querySelector('.right-panel')`, 3000);
+  await sleep(320);
+
+  const afterOpen = await page.evaluate(`(() => ({
+    scrollH: document.querySelector('.chat-scroll').clientHeight,
+    composerTop: document.querySelector('.composer').getBoundingClientRect().top,
+    position: getComputedStyle(document.querySelector('.right-panel')).position,
+  }))()`);
+  runner.check(
+    `${label} 面板是 fixed 覆盖层（不参与文档流）`,
+    afterOpen.position === 'fixed',
+    `position=${afterOpen.position}`,
+  );
+  runner.check(
+    `${label} 打开面板后消息流高度不变`,
+    afterOpen.scrollH === beforeOpen.scrollH,
+    JSON.stringify({ before: beforeOpen.scrollH, after: afterOpen.scrollH }),
+  );
+  runner.check(
+    `${label} 打开面板后输入框不位移`,
+    Math.abs(afterOpen.composerTop - beforeOpen.composerTop) <= 0.5,
+    JSON.stringify({ before: beforeOpen.composerTop, after: afterOpen.composerTop }),
+  );
+
+  const sheet = await page.evaluate(rectExpr('.right-panel'));
+  runner.check(
+    `${label} 面板贴底且不超出视口`,
+    Boolean(sheet) &&
+      Math.abs(sheet.bottom - (await page.evaluate('window.innerHeight'))) <= 1 &&
+      sheet.left >= -1 &&
+      sheet.right <= width + 1,
+    JSON.stringify(sheet),
+  );
+  runner.check(
+    `${label} 面板顶部圆角 16px`,
+    (await page.evaluate(
+      `getComputedStyle(document.querySelector('.right-panel')).borderTopLeftRadius`,
+    )) === '16px',
+  );
+  const grab = await page.evaluate(rectExpr('.sheet-grab'));
+  const bar = await page.evaluate(`(() => {
+    const el = document.querySelector('.sheet-grab-bar');
+    if (!el) return null;
+    const s = getComputedStyle(el);
+    return { w: parseFloat(s.width), h: parseFloat(s.height), radius: s.borderRadius };
+  })()`);
+  runner.check(
+    `${label} 拖拽把手 28px 高 + 32×4 胶囊`,
+    Boolean(grab) &&
+      Math.round(grab.h) === 28 &&
+      bar.w === 32 &&
+      bar.h === 4 &&
+      bar.radius === '999px',
+    JSON.stringify({ grab, bar }),
+  );
+  const reduce = await page.evaluate(reducedMotion());
+  const sheetAnim = await page.evaluate(
+    `getComputedStyle(document.querySelector('.right-panel')).animationDuration`,
+  );
+  runner.check(
+    `${label} 打开动效 240ms（reduce 时 0s）`,
+    sheetAnim === (reduce ? '0s' : '0.24s'),
+    `animation-duration=${sheetAnim}`,
+  );
+  const closeBtn = await page.evaluate(rectExpr('.sheet-close'));
+  runner.check(
+    `${label} 面板关闭按钮 ≥44px`,
+    Boolean(closeBtn) && closeBtn.h >= 43.5 && closeBtn.w >= 43.5,
+    JSON.stringify(closeBtn),
+  );
+  runner.check(`${label} 文件面板可见`, await page.evaluate(visibleExpr('.file-panel')));
+  await checkNoOverflow(runner, page, `${label} 面板打开时`);
+  await checkTouchTargets(runner, page, `${label} 面板内`);
+  await shoot(page, `responsive-${width}-sheet.png`);
+
+  // 文件 → 终端：切换不卸载（同一个 xterm host DOM 节点）
+  await page.evaluate(`(() => {
+    window.__termHost = document.querySelector('.terminal-panel .term-host');
+    return Boolean(window.__termHost);
+  })()`);
+  await page.evaluate(clickByText('.right-tabs .tab', '终端'));
+  await must(
+    `${label} 终端页签可切换`,
+    `(() => {
+      const t = document.querySelector('.terminal-panel');
+      const f = document.querySelector('.file-panel');
+      if (!t || !f) return false;
+      const vis = (el) => el.getBoundingClientRect().height > 0;
+      return vis(t) && !vis(f);
+    })()`,
+    5000,
+  );
+  runner.check(
+    `${label} 文件/终端切换不卸载终端`,
+    await page.evaluate(
+      `window.__termHost && window.__termHost === document.querySelector('.terminal-panel .term-host')`,
+    ),
+  );
+  await checkNoOverflow(runner, page, `${label} 终端页签`);
+  await page.evaluate(clickByText('.right-tabs .tab', '文件'));
+
+  // 遮罩点击关闭
+  await page.evaluate(clickExpression('.sheet-scrim'));
+  await must(`${label} 点击遮罩关闭面板`, `!document.querySelector('.right-panel')`, 4000);
+  await must(
+    `${label} 关闭后回到对话`,
+    `!!document.querySelector('.composer')?.getBoundingClientRect().height`,
+    3000,
+  );
+
+  // --- 权限卡片停在输入框上方 ------------------------------------------------
+  await page.evaluate(setterExpression('.composer textarea', '请删除 tmp/build.log'));
+  await page.evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must(
+    `${label} 权限卡片出现`,
+    `!!document.querySelector('.modal-actions .btn.primary')`,
+    15000,
+  );
+  await sleep(300);
+  const modal = await page.evaluate(rectExpr('.modal'));
+  const composerNow = await page.evaluate(rectExpr('.composer'));
+  runner.check(
+    `${label} 权限卡片不遮挡输入框`,
+    Boolean(modal) && Boolean(composerNow) && modal.bottom <= composerNow.top + 1 && modal.top >= 0,
+    JSON.stringify({ modal, composer: composerNow }),
+  );
+  runner.check(
+    `${label} 权限卡片贴底（bottom sheet）`,
+    Boolean(modal) && modal.bottom >= composerNow.top - 2,
+    JSON.stringify(modal),
+  );
+  const approve = await page.evaluate(rectExpr('.modal-actions .btn.primary'));
+  runner.check(
+    `${label} 审批按钮 ≥44px`,
+    Boolean(approve) && approve.h >= 43.5 && approve.w >= 44,
+    JSON.stringify(approve),
+  );
+  await checkNoOverflow(runner, page, `${label} 权限卡片`);
+  await shoot(page, `responsive-${width}-permission.png`);
+
+  await page.evaluate(clickExpression('.modal-actions .btn.primary'));
+  await must(`${label} 允许后卡片关闭`, `!document.querySelector('.modal-backdrop')`, 8000);
+  await must(
+    `${label} 审批后继续输出（移动端功能可用）`,
+    `document.body.textContent.includes('已按授权删除')`,
+    15000,
+  );
+  await checkNoOverflow(runner, page, `${label} 审批后`);
+  await sleep(400);
+  await shoot(page, `responsive-${width}.png`);
+}
+
+/** 平板：主区 + 左抽屉，右侧面板是浮层。 */
+async function tabletScenario({ runner, page, viewport }) {
+  const must = makeMust(runner, page.waitFor);
+  const label = `${viewport.width}×${viewport.height}`;
+  const width = viewport.width;
+
+  await checkNoOverflow(runner, page, label);
+  runner.check(
+    `${label} 会话侧栏默认收起`,
+    !(await page.evaluate(`document.querySelector('.sessions')?.classList.contains('is-open')`)),
+  );
+  const closedDrawer = await page.evaluate(rectExpr('.sessions'));
+  runner.check(
+    `${label} 抽屉收起时在视口外`,
+    Boolean(closedDrawer) && closedDrawer.right <= 1,
+    JSON.stringify(closedDrawer),
+  );
+  runner.check(`${label} 顶栏有会话名按钮`, await page.evaluate(visibleExpr('.topbar-menu')));
+
+  await page.evaluate(clickExpression('.topbar-menu'));
+  await must(
+    `${label} 抽屉可展开`,
+    `document.querySelector('.sessions')?.classList.contains('is-open')`,
+    3000,
+  );
+  await sleep(300);
+  await checkNoOverflow(runner, page, `${label} 抽屉展开时`);
+  await checkTouchTargets(
+    runner,
+    page,
+    `${label} 抽屉内`,
+    '.sessions .session-item, .sessions .icon-btn, .topbar-menu',
+  );
+  await page.evaluate(clickByText('.session-item', '解释事件重放机制'));
+  await must(
+    `${label} 选中后抽屉自动关闭`,
+    `!document.querySelector('.sessions')?.classList.contains('is-open')`,
+    3000,
+  );
+
+  // 右侧面板：浮层，不挤占主区
+  await page.evaluate(clickByText('.topbar .seg-btn', '文件'));
+  await must(`${label} 右侧面板展开`, `!!document.querySelector('.right-panel')`, 3000);
+  await sleep(200);
+  const sheet = await page.evaluate(rectExpr('.right-panel'));
+  runner.check(
+    `${label} 右侧面板是浮层`,
+    (await page.evaluate(`getComputedStyle(document.querySelector('.right-panel')).position`)) ===
+      'fixed',
+  );
+  runner.check(
+    `${label} 浮层贴右且不超出视口`,
+    Boolean(sheet) && Math.abs(sheet.right - width) <= 1 && sheet.w <= width && sheet.w >= 300,
+    JSON.stringify(sheet),
+  );
+  await checkNoOverflow(runner, page, `${label} 浮层展开时`);
+  runner.check(`${label} 文件面板可见`, await page.evaluate(visibleExpr('.file-panel')));
+
+  await page.evaluate(clickExpression('.right-tabs .icon-btn'));
+  await must(`${label} 浮层可收起`, `!document.querySelector('.right-panel')`, 3000);
+
+  // 输入框可见（主区不被浮层挤压）
+  const composer = await page.evaluate(rectExpr('.composer'));
+  const viewportHeight = await page.evaluate('window.innerHeight');
+  runner.check(
+    `${label} 输入框可见`,
+    Boolean(composer) && composer.bottom <= viewportHeight + 1 && composer.h >= 44,
+    JSON.stringify(composer),
+  );
+  runner.check(
+    `${label} 底部浮层入口（mobile-dock）不出现`,
+    !(await page.evaluate(visibleExpr('.mobile-dock'))),
+  );
+
+  // 权限沿用居中卡片
+  await page.evaluate(setterExpression('.composer textarea', '请删除 tmp/build.log'));
+  await page.evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must(
+    `${label} 权限卡片出现`,
+    `!!document.querySelector('.modal-actions .btn.primary')`,
+    15000,
+  );
+  const modal = await page.evaluate(rectExpr('.modal'));
+  runner.check(
+    `${label} 权限卡片居中且不超出视口`,
+    Boolean(modal) &&
+      modal.w <= 521 &&
+      Math.abs(modal.left + modal.w / 2 - width / 2) <= 2 &&
+      modal.bottom <= viewportHeight,
+    JSON.stringify(modal),
+  );
+  await checkNoOverflow(runner, page, `${label} 权限卡片`);
+  await page.evaluate(clickExpression('.modal-actions .btn.primary'));
+  await must(`${label} 允许后卡片关闭`, `!document.querySelector('.modal-backdrop')`, 8000);
+  await sleep(300);
+  await shoot(page, `responsive-${width}.png`);
+}
+
+/** 桌面：三栏不变，交互不变。 */
+async function desktopScenario({ runner, page, viewport }) {
+  const must = makeMust(runner, page.waitFor);
+  const label = `${viewport.width}×${viewport.height}`;
+  const width = viewport.width;
+  const narrow = width <= 1080;
+
+  await checkNoOverflow(runner, page, label);
+  runner.check(`${label} 会话栏可见`, await page.evaluate(visibleExpr('.sessions')));
+  runner.check(`${label} 主区可见`, await page.evaluate(visibleExpr('.chat-col')));
+  runner.check(
+    `${label} 右侧面板可见（默认展开）`,
+    await page.evaluate(visibleExpr('.right-panel')),
+  );
+  runner.check(
+    `${label} 三栏并排（无遮挡）`,
+    await page.evaluate(`(() => {
+      const rect = (s) => document.querySelector(s)?.getBoundingClientRect();
+      const a = rect('.sessions'), b = rect('.chat-col'), c = rect('.right-panel');
+      if (!a || !b || !c) return false;
+      return a.right <= b.left + 1 && b.right <= c.left + 1;
+    })()`),
+  );
+  const sessions = await page.evaluate(rectExpr('.sessions'));
+  const right = await page.evaluate(rectExpr('.right-panel'));
+  runner.check(
+    `${label} 侧栏/右栏宽度与改造前一致`,
+    Math.round(sessions.w) === (narrow ? 210 : 258) && Math.round(right.w) === (narrow ? 340 : 400),
+    JSON.stringify({ sessions: sessions.w, right: right.w }),
+  );
+  runner.check(
+    `${label} 桌面不出现移动端结构`,
+    !(await page.evaluate(visibleExpr('.topbar-menu'))) &&
+      !(await page.evaluate(visibleExpr('.mobile-dock'))) &&
+      !(await page.evaluate(visibleExpr('.sheet-grab'))) &&
+      !(await page.evaluate(visibleExpr('.session-drawer-close'))),
+  );
+
+  // 桌面交互不变：seg 打开终端 → 再点同一按钮收起
+  await page.evaluate(clickByText('.topbar .seg-btn', '终端'));
+  await must(`${label} 顶栏终端按钮可用`, `!!document.querySelector('.terminal-panel')`, 3000);
+  runner.check(
+    `${label} 终端面板可见`,
+    await page.evaluate(visibleExpr('.terminal-panel .term-status')),
+  );
+  await page.evaluate(clickByText('.topbar .seg-btn', '终端'));
+  await must(
+    `${label} 再点一次收起面板（桌面手势不变）`,
+    `!document.querySelector('.right-panel')`,
+    3000,
+  );
+  await page.evaluate(clickByText('.topbar .seg-btn', '文件'));
+  await must(`${label} 顶栏文件按钮重新展开`, `!!document.querySelector('.right-panel')`, 3000);
+
+  const composer = await page.evaluate(rectExpr('.composer'));
+  const viewportHeight = await page.evaluate('window.innerHeight');
+  runner.check(
+    `${label} 输入框可见`,
+    Boolean(composer) && composer.bottom <= viewportHeight + 1,
+    JSON.stringify(composer),
+  );
+
+  // 权限仍是居中弹窗
+  await page.evaluate(setterExpression('.composer textarea', '请删除 tmp/build.log'));
+  await page.evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must(
+    `${label} 权限弹窗出现`,
+    `!!document.querySelector('.modal-actions .btn.primary')`,
+    15000,
+  );
+  const modal = await page.evaluate(rectExpr('.modal'));
+  runner.check(
+    `${label} 权限仍是居中弹窗`,
+    Boolean(modal) &&
+      modal.w <= 521 &&
+      Math.abs(modal.left + modal.w / 2 - width / 2) <= 2 &&
+      modal.top > 0,
+    JSON.stringify(modal),
+  );
+  await checkNoOverflow(runner, page, `${label} 权限弹窗`);
+  await page.evaluate(clickExpression('.modal-actions .btn.primary'));
+  await must(`${label} 允许后弹窗关闭`, `!document.querySelector('.modal-backdrop')`, 8000);
+  await sleep(300);
+  await shoot(page, `responsive-${width}.png`);
+}
+
+// ---------------------------------------------------------------------------
+// orchestration
+// ---------------------------------------------------------------------------
+
+async function main() {
+  const runner = createRunner();
+  const state = { server: null, chrome: null, cdp: null };
+
+  const cleanup = async () => {
+    try {
+      state.cdp?.close();
+    } catch {
+      /* ignore */
+    }
+    if (state.chrome) {
+      state.chrome.proc.kill('SIGKILL');
+    }
+    if (state.server) await new Promise((resolve) => state.server.close(resolve));
+  };
+
+  try {
+    await mkdir(OUT, { recursive: true });
+    buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
+
+    const port = await freePort();
+    const base = `http://127.0.0.1:${port}`;
+    state.server = await startStaticServer({ port, distDir: DIST });
+    log(`· dist 静态服务：${base}`);
+
+    state.chrome = await startChrome();
+    state.cdp = await connectCdp(state.chrome.wsUrl);
+    log(`· chrome headless on :${state.chrome.port}`);
+
+    const selected = VIEWPORTS.filter(
+      (viewport) => ONLY.length === 0 || ONLY.includes(viewport.width),
+    );
+    runner.check(
+      '选中的视口非空',
+      selected.length > 0,
+      `E2E_VIEWPORTS=${process.env.E2E_VIEWPORTS ?? '(all)'}`,
+    );
+
+    for (const viewport of selected) {
+      const label = `${viewport.width}×${viewport.height} (${viewport.kind})`;
+      log('');
+      log(`▶ ${label}`);
+      let page;
+      try {
+        page = await openMockPage(state.cdp, base, viewport);
+        if (SHOTS_ONLY.has(viewport.width)) {
+          await checkNoOverflow(runner, page, label);
+          await shoot(page, `responsive-${viewport.width}.png`);
+          continue;
+        }
+        if (viewport.kind === 'phone') await phoneScenario({ runner, page, viewport, base });
+        else if (viewport.kind === 'tablet') await tabletScenario({ runner, page, viewport });
+        else await desktopScenario({ runner, page, viewport });
+      } catch (error) {
+        if (page) await captureFailure(state.cdp, page.sessionId);
+        if (!(error instanceof Error && /step failed/.test(error.message))) {
+          runner.check(
+            `${label} 场景执行无异常`,
+            false,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
+    }
+  } catch (error) {
+    runner.check(
+      '环境准备（dist / chrome）',
+      false,
+      error instanceof Error ? error.message : String(error),
+    );
+  } finally {
+    await cleanup();
+  }
+
+  const failed = runner.summary('E2E responsive web');
+  process.exit(failed === 0 && runner.results.length > 0 ? 0 : 1);
+}
+
+void main();

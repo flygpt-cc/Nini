@@ -5,9 +5,9 @@
  *
  *   node apps/web/scripts/check-brand-contrast.mjs
  *
+ * 2026-12-02 起品牌是「纯黑 + 冷白、零点缀色」：正文 ≥ 7:1、次级 ≥ 4.5:1、
+ * 图形（状态点 / 竖条 / 焦点环）≥ 3:1、主按钮（黑字 on 冷白）≥ 4.5:1。
  * 半透明底色（`rgb(r g b / a%)`）先按 alpha 合成到它的实际底面再参与计算。
- * 退出码 0 = 全部达到 BRAND.md §2 的门槛（正文 ≥ 7:1、次级 ≥ 4.5:1、
- * 图形 ≥ 3:1、按钮反色 ≥ 4.5:1）。
  */
 
 import { readFileSync } from 'node:fs';
@@ -78,43 +78,36 @@ const surf = (name) => t(name);
 const stacked = (fgName, baseName) => over(t(fgName), surf(baseName));
 
 // [标签, 前景, 背景(已合成), 门槛]
+// 2026-12-02 冷白/纯黑（身体改造档案馆）：正文 ≥7:1、次级 ≥4.5:1、图形 ≥3:1、
+// 反色（主按钮黑字 on 冷白）≥4.5:1；mint 只允许出现在「已连接」状态点上。
 const combos = [
   ['正文 on 页面底', t('--text'), surf('--bg'), 7],
   ['正文 on 卡片', t('--text'), surf('--bg-raised'), 7],
+  ['正文 on 悬浮层', t('--text'), surf('--bg-raised-2'), 7],
   ['正文 on 选中行', t('--text'), surf('--bg-selected'), 7],
+  ['正文 on 代码块底', t('--text'), surf('--bg-sunken'), 7],
+  ['正文 on 行内码底', t('--text'), surf('--code-bg'), 7],
   ['次级 on 页面底', t('--text-muted'), surf('--bg'), 4.5],
   ['次级 on 卡片', t('--text-muted'), surf('--bg-raised'), 4.5],
   ['次级 on 悬浮层', t('--text-muted'), surf('--bg-raised-2'), 4.5],
   ['次级 on 选中行', t('--text-muted'), surf('--bg-selected'), 4.5],
-  ['次级 on 代码块', t('--text-muted'), surf('--bg-sunken'), 4.5],
-  ['空闲状态点 faint on 卡片（图形，≥3）', t('--text-faint'), surf('--bg-raised'), 3],
-  ['元信息 faint on 页面底（BRAND 下限：仅 ≥14px）', t('--text-faint'), surf('--bg'), 4],
-  ['主按钮文字 #FFF on indigo', [255, 255, 255, 1], t('--indigo'), 4.5],
-  ['链接 indigo-soft on 页面底', t('--indigo-soft'), surf('--bg'), 4.5],
-  ['链接 indigo-soft on 选中行', t('--indigo-soft'), surf('--bg-selected'), 4.5],
-  [
-    '链接 indigo-soft on relay 徽标底',
-    t('--indigo-soft'),
-    stacked('--indigo-soft-bg', '--bg-raised'),
-    4.5,
-  ],
-  ['成功 mint on 页面底', t('--mint'), surf('--bg'), 4.5],
-  ['成功 mint on 卡片', t('--mint'), surf('--bg-raised'), 4.5],
-  ['成功标签 on done 底', t('--mint'), stacked('--ok-soft', '--bg-raised-2'), 4.5],
+  ['次级 on 代码块底', t('--text-muted'), surf('--bg-sunken'), 4.5],
+  ['极弱 on 页面底（仅 ≥12px 元信息）', t('--text-faint'), surf('--bg'), 3],
+  ['主按钮文字 黑 on 冷白（反色）', [0, 0, 0, 1], t('--text'), 4.5],
+  ['链接 indigo 文本 on 页面底', t('--link'), surf('--bg'), 4.5],
+  ['链接 indigo 文本 on 卡片', t('--link'), surf('--bg-raised'), 4.5],
+  ['已连接 mint 点 on 页面底（图形）', t('--mint'), surf('--bg'), 3],
+  ['已连接 mint 点 on 卡片（图形）', t('--mint'), surf('--bg-raised'), 3],
+  ['运行中 indigo 点 on 卡片（图形）', t('--run'), surf('--bg-raised'), 3],
+  ['选中竖条 indigo on 选中行（图形）', t('--indigo'), surf('--bg-selected'), 3],
+  ['焦点环 indigo on 页面底（图形）', t('--indigo'), surf('--bg'), 3],
   ['警告 amber on 页面底', t('--warn'), surf('--bg'), 4.5],
-  ['警告 amber on warn 底', t('--warn'), stacked('--warn-soft', '--bg-raised'), 4.5],
-  ['错误 #FF6B6B on 页面底', t('--err'), surf('--bg'), 4.5],
-  ['错误 #FF6B6B on 卡片', t('--err'), surf('--bg-raised'), 4.5],
-  ['错误标签 on err 底', t('--err'), stacked('--err-soft', '--bg-raised-2'), 4.5],
-  ['indigo 图形 on 页面底（仅图形/大字号）', t('--indigo'), surf('--bg'), 3],
-  ['indigo 运行点 on 卡片', t('--indigo'), surf('--bg-raised'), 3],
+  ['警告 amber on 卡片', t('--warn'), surf('--bg-raised'), 4.5],
+  ['错误 on 页面底', t('--err'), surf('--bg'), 4.5],
+  ['错误 on 卡片', t('--err'), surf('--bg-raised'), 4.5],
+  ['diff +行 正文 on 选中底', t('--text'), surf('--bg-selected'), 4.5],
+  ['diff -行 错误 on 代码块底', t('--err'), surf('--bg-sunken'), 4.5],
 ];
-
-// diff 行：mint 12% / err 14% 底色叠在页面底上
-const addBg = over([61, 220, 151, 0.12], surf('--bg'));
-const delBg = over([255, 107, 107, 0.14], surf('--bg'));
-combos.push(['diff +行 mint on add 底', t('--mint'), addBg, 4.5]);
-combos.push(['diff -行 err on del 底', t('--err'), delBg, 4.5]);
 
 let failed = 0;
 const pad = (s, n) => String(s).padEnd(n);

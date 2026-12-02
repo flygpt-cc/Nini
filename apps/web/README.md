@@ -96,6 +96,49 @@ Mock 数据只在内存里，刷新页面即重置。
   面板尺寸变化自动 `resize`，断线显示遮罩与「重新连接」。PTY 需要独立 WS，**中继模式不可用**，
   面板会直接显示原因（请用直连或 CLI）。
 
+### 响应式（同一套代码，390 → 1440）
+
+断点只在 `src/index.css` 的 media query + `AppLayout.tsx` 的两个 `matchMedia`
+（`(max-width: 767px)` / `(max-width: 1023.98px)`）里，不引 UI 库，品牌色与 token 不变。
+
+| 视口       | 布局                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| ≥1024px    | 现有三栏（258px 会话栏 + 主区 + 400px 面板）；≤1080px 时 210/340 不变                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| 768–1023px | 主区一栏 + 会话抽屉；右侧面板折叠为从右滑出的浮层（不挤占主区）                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ≤767px     | 单列：顶栏固定为 `[☰ 会话] [当前会话标题] [文件] [终端] [● 连接]`（全部 44px 触控目标，标题可截断）；会话列表是从左滑出的抽屉（遮罩 + 44px 关闭按钮 + 选中后自动关）；文件 / 终端由**顶栏图标按钮**打开底部面板（bottom sheet，`position: fixed` 覆盖层，28px 拖拽把手 + 32×4 胶囊、16px 顶部圆角、`max-height: min(75dvh, 100dvh - safe-area-top - 16px)`），打开面板时消息流高度与输入框位置都不变；输入框贴底并吃 `env(safe-area-inset-bottom)`；输入框上方只允许权限审批卡片，不放任何文件/终端入口；权限审批是停在输入框上方的底部卡片；触控目标 ≥44px；正文 15px、代码 12.5px；长代码块内部横向滚动，整页不横向溢出 |
+
+`--composer-h` 由 `Composer` 用 `ResizeObserver` 写到 `document.documentElement`，
+权限卡片据此精确停在输入框上沿，而不是猜一个固定高度（文件/终端面板是覆盖层，不依赖它）。
+动效（抽屉 240ms 开 / 200ms 关，面板 240ms 进 / 200ms 出）在
+`prefers-reduced-motion: reduce` 下全部关闭。
+
+回归命令与截图：
+
+```bash
+node apps/web/scripts/e2e-responsive.mjs   # 390/430/768/1024/1440，mock 模式
+E2E_VIEWPORTS=390,1440 node apps/web/scripts/e2e-responsive.mjs   # 内存紧时的有界验收
+E2E_VIEWPORTS=390,1440 E2E_VIEWPORTS_SHOTS=430,768 node ...       # 额外只出 430/768 的图
+# 截图：apps/web/screenshots/responsive-<width>.png（手机另有 -drawer / -sheet / -permission）
+```
+
+### 配色（2026-12-02 品牌更新：纯黑 + 冷白，零点缀色）
+
+| token                                      | 值                                | 用途                         |
+| ------------------------------------------ | --------------------------------- | ---------------------------- |
+| `--bg`                                     | `#000000`                         | 页面底                       |
+| `--bg-raised` / `--bg-raised-2`            | `#0A0A0A` / `#101010`             | 面板卡片 / 悬浮层            |
+| `--bg-selected`                            | `#161616`                         | 选中行                       |
+| `--line` / `--line-strong`                 | `#1A1A1A` / `#2A2A2A`             | 分隔线 / 强边框              |
+| `--text` / `--text-muted` / `--text-faint` | `#E0E0E0` / `#8A8A8A` / `#5A5A5A` | 正文 / 次级 / 极弱元信息     |
+| `--code-bg` / `--bg-sunken`                | `#141414` / `#0A0A0A`             | 行内码 / 代码块与终端        |
+| `--indigo` / `--indigo-soft`               | `#5B5BF5` / `#6666FF`             | 焦点环 + 选中竖条 / 链接文本 |
+| `--mint`                                   | `#3DDC97`                         | **仅**「已连接」状态点       |
+| `--warn` / `--err`                         | `#C9A227` / `#C25B5B`             | 警告 / 错误文字              |
+
+按钮以描边/纯文字为主，主按钮是冷白底黑字；工具卡、权限弹窗、会话选中态只靠边框、
+留白与字重区分，没有彩色填充。对比度门槛由 `scripts/check-brand-contrast.mjs`
+（正文 ≥7:1、次级 ≥4.5:1、图形 ≥3:1，26 组）守住。
+
 ## 协议实现要点
 
 - **冷启动**（v1.1）：先 `GET /api/sessions/{id}/snapshot` 拿
@@ -193,6 +236,7 @@ scripts/
   e2e-relay-web.mjs       真 relay + 假 service + CDP：配对→RPC→权限→resume 重连→离线提示
   e2e-direct-web.mjs      直连（REST+WS 假 service）与 mock 回归
   e2e-real-service.mjs    真 service（直连 + 经 relay）+ 真写工具/权限/文件/PTY
+  e2e-responsive.mjs      390/430/768/1024/1440 五视口响应式回归（零横向溢出 + 抽屉/底部面板/权限卡片）
   lib/e2e-harness.mjs     静态服务 / Chrome CDP / 断言脚手架
 ```
 
@@ -207,6 +251,7 @@ pnpm -C apps/web dev              # http://localhost:5173
 node apps/web/scripts/e2e-relay-web.mjs    # 真实 nini-relay + 假 service + RPC/resume
 node apps/web/scripts/e2e-direct-web.mjs   # 直连 REST/WS 回归 + mock 回归
 node apps/web/scripts/e2e-real-service.mjs # 真 service：直连 + 中继各跑一遍（make e2e-web）
+node apps/web/scripts/e2e-responsive.mjs   # 五视口响应式回归（mock，无需后端）
 ```
 
 `e2e-real-service.mjs` 会起真实的 `nini_service`（`nini_core` runtime + sqlite），只把**模型**

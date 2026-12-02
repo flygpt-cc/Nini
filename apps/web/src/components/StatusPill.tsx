@@ -21,7 +21,12 @@ export function StatusPill({
   detail?: string;
 }) {
   return (
-    <div className={clsx('pill', `pill-${status}`)} title={detail}>
+    <div
+      className={clsx('pill', `pill-${status}`)}
+      title={detail ?? LABELS[status]}
+      role="status"
+      aria-label={`连接状态：${LABELS[status]}${seq ? `，seq ${seq}` : ''}`}
+    >
       <span className="pill-dot" aria-hidden="true" />
       <span className="pill-label">{LABELS[status]}</span>
       <span className="pill-seq">seq {seq}</span>

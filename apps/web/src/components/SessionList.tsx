@@ -5,7 +5,15 @@ import { timeAgo } from '../lib/format';
 import type { Session } from '../lib/types';
 import { useStore } from '../store/useStore';
 
-export function SessionList() {
+export function SessionList({
+  onPick,
+  onClose,
+}: {
+  /** Called after a session is selected (the phone drawer closes itself). */
+  onPick?: () => void;
+  /** Drawer-only close affordance; omitted on the desktop sidebar. */
+  onClose?: () => void;
+}) {
   const sessions = useStore((state) => state.sessions);
   const order = useStore((state) => state.sessionOrder);
   const activeId = useStore((state) => state.activeSessionId);
@@ -36,6 +44,7 @@ export function SessionList() {
     <div className="session-list">
       <div className="session-list-head">
         <span>会话</span>
+        <span className="spacer" />
         <button
           type="button"
           className="icon-btn"
@@ -45,6 +54,17 @@ export function SessionList() {
         >
           +
         </button>
+        {onClose && (
+          <button
+            type="button"
+            className="icon-btn session-drawer-close"
+            title="收起会话列表"
+            aria-label="收起会话列表"
+            onClick={onClose}
+          >
+            ×
+          </button>
+        )}
       </div>
 
       {creating && (
@@ -71,7 +91,10 @@ export function SessionList() {
             <button
               type="button"
               className={clsx('session-item', session.id === activeId && 'is-active')}
-              onClick={() => void selectSession(session.id)}
+              onClick={() => {
+                void selectSession(session.id);
+                onPick?.();
+              }}
             >
               <span className={clsx('dot', `dot-${session.status}`)} aria-hidden="true" />
               <span className="session-text">

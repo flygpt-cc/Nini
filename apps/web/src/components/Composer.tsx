@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 import { useStore } from '../store/useStore';
 
@@ -14,6 +14,25 @@ export function Composer() {
   const abort = useStore((state) => state.abort);
   const [text, setText] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // Publish the composer's height as `--composer-h` so the phone bottom sheet
+  // (permission card) and the floating panel dock can sit exactly above it
+  // instead of guessing a magic number.
+  useEffect(() => {
+    const element = rootRef.current;
+    if (!element) return;
+    const publish = () => {
+      document.documentElement.style.setProperty(
+        '--composer-h',
+        `${Math.ceil(element.getBoundingClientRect().height)}px`,
+      );
+    };
+    publish();
+    const observer = new ResizeObserver(publish);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
 
   const running = sending || session?.status === 'running';
   const canSend = Boolean(session) && connected && !running && text.trim().length > 0;
@@ -27,7 +46,7 @@ export function Composer() {
   };
 
   return (
-    <div className="composer">
+    <div className="composer" ref={rootRef}>
       <textarea
         ref={textareaRef}
         value={text}

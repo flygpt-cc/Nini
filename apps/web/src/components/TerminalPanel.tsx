@@ -37,12 +37,12 @@ export function TerminalPanel() {
       fontSize: 12,
       fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
       // xterm 自己解析颜色，拿不到 CSS 变量；这里与 index.css 的 token 一一对应
-      // （BRAND §2.1：--bg #0B0B10 / --text #E8E9F0 / --indigo #5B5BF5）。
+      // （2026-12-02 冷白/纯黑：--bg #000000 / --bg-sunken #0A0A0A / --text #E0E0E0）。
       theme: {
-        background: '#0b0b10',
-        foreground: '#e8e9f0',
-        cursor: '#5b5bf5',
-        selectionBackground: '#2b2b54',
+        background: '#0a0a0a',
+        foreground: '#e0e0e0',
+        cursor: '#e0e0e0',
+        selectionBackground: '#2a2a2a',
       },
       scrollback: 3000,
     });
