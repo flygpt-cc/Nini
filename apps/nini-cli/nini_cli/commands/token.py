@@ -1,8 +1,11 @@
-"""``nini token`` — inspect or rotate ``~/.nini/token``.
+"""``nini token`` — inspect or rotate the daemon's token file.
 
-The daemon re-reads the token file on every request (mtime based), so writing a
-new value takes effect immediately even though v1 has no rotate endpoint. When a
-service does advertise ``token.rotate`` we call it instead.
+Workspace-aware: in workspace mode the file is
+``<root>/workspaces/<active>/token`` (the daemon's ``NINI_HOME``), with a root
+``token`` only as the legacy single-home fallback. The daemon re-reads the token
+file on every request (mtime based), so writing a new value takes effect
+immediately even though v1 has no rotate endpoint. When a service does advertise
+``token.rotate`` we call it instead.
 """
 
 from __future__ import annotations
@@ -20,7 +23,8 @@ from nini_client import NiniClient, NiniClientError
 
 from nini_cli import ui
 from nini_cli.cli_util import config as load_cli_config
-from nini_cli.config import Config, nini_home
+from nini_cli.cli_util import token_path
+from nini_cli.config import Config
 
 TOKEN_BYTES = 32
 
@@ -32,7 +36,7 @@ def token(
 ) -> None:
     """Show the token file state, or rotate it with --rotate."""
     cfg = load_cli_config()
-    path = nini_home() / "token"
+    path = token_path()
 
     if not rotate:
         raise typer.Exit(_show(path))

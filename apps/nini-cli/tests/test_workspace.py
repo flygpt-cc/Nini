@@ -12,9 +12,10 @@ import os
 import stat
 from pathlib import Path
 
+import httpx
 import pytest
 from nini_cli.app import app
-from nini_cli.cli_util import service_token
+from nini_cli.cli_util import service_token, token_path
 from nini_cli.workspace import (
     IDENTITY_FILES,
     InvalidWorkspaceName,
@@ -46,6 +47,14 @@ def invoke(tmp_path: Path, args: list[str], **extra: str):
 
 def mode_of(path: Path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
+
+
+def activate_directly(tmp_path: Path, name: str) -> None:
+    """Write the pointer without `workspace use` (that command probes /health)."""
+    (tmp_path / "workspaces" / name).mkdir(parents=True, exist_ok=True)
+    active = tmp_path / "active"
+    active.write_text(f"{name}\n", encoding="utf-8")
+    active.chmod(0o600)
 
 
 # ----------------------------------------------------------------------- new
@@ -306,6 +315,105 @@ def test_service_token_falls_back_to_the_active_workspace(
     monkeypatch.setenv("NINI_HOME", str(tmp_path))
     token = (tmp_path / "workspaces" / "alpha" / "token").read_text(encoding="utf-8").strip()
     assert service_token() == token
+
+
+# ----------------------------------------------------- token / doctor (N24+)
+
+
+def test_token_path_and_show_follow_the_active_workspace(tmp_path: Path) -> None:
+    assert invoke(tmp_path, ["workspace", "new", "alpha"]).exit_code == 0
+    activate_directly(tmp_path, "alpha")
+    workspace_token = tmp_path / "workspaces" / "alpha" / "token"
+    workspace_token.write_text("aaaaaaaaaaaaaaaaaaaa\n", encoding="utf-8")
+    workspace_token.chmod(0o600)
+    # A legacy root token must not win while a workspace is active.
+    (tmp_path / "token").write_text("root-root-root\n", encoding="utf-8")
+    (tmp_path / "token").chmod(0o600)
+
+    path = invoke(tmp_path, ["workspace", "current"])
+    assert path.stdout.strip() == "alpha"
+
+    result = invoke(tmp_path, ["token"])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert str(workspace_token) in result.stdout
+    assert "aaaaaa…aaaa" in result.stdout
+    assert "root-root-root" not in result.stdout
+    assert str(tmp_path / "token") not in result.stdout
+
+
+def test_token_falls_back_to_the_root_file_without_an_active_workspace(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root_token = tmp_path / "token"
+    root_token.write_text("bbbbbbbbbbbbbbbbbbbb\n", encoding="utf-8")
+    root_token.chmod(0o600)
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    monkeypatch.delenv("NINI_TOKEN", raising=False)
+    assert token_path() == root_token
+
+    result = invoke(tmp_path, ["token"])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert str(root_token) in result.stdout
+    assert "bbbbbb…" in result.stdout
+
+
+@pytest.mark.respx(assert_all_called=False)
+def test_token_rotate_writes_the_active_workspace_file(
+    respx_mock, tmp_path: Path
+) -> None:
+    base = "https://svc.test"
+    assert invoke(tmp_path, ["workspace", "new", "alpha"]).exit_code == 0
+    activate_directly(tmp_path, "alpha")
+    workspace_token = tmp_path / "workspaces" / "alpha" / "token"
+    workspace_token.write_text("old-workspace-token\n", encoding="utf-8")
+    workspace_token.chmod(0o600)
+    root_token = tmp_path / "token"
+    root_token.write_text("root-legacy\n", encoding="utf-8")
+    root_token.chmod(0o600)
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(200, json={"protocol": 1, "capabilities": []})
+    )
+
+    result = runner.invoke(
+        app, ["token", "--rotate"], env=env_for(tmp_path, NINI_SERVICE_URL=base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    rotated = workspace_token.read_text(encoding="utf-8").strip()
+    assert rotated and rotated != "old-workspace-token"
+    assert mode_of(workspace_token) == 0o600
+    # The legacy root file is untouched: it is no longer the daemon's token.
+    assert root_token.read_text(encoding="utf-8") == "root-legacy\n"
+    assert str(workspace_token) in result.stdout
+
+
+@pytest.mark.respx(assert_all_called=False)
+def test_doctor_passes_the_token_check_in_workspace_mode(
+    respx_mock, tmp_path: Path
+) -> None:
+    base = "https://svc.test"
+    assert invoke(tmp_path, ["workspace", "new", "alpha"]).exit_code == 0
+    activate_directly(tmp_path, "alpha")
+    respx_mock.get(f"{base}/health").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "name": "nini-service", "version": "0.1.0"}
+        )
+    )
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={"protocol": 1, "workspace": str(tmp_path), "capabilities": []},
+        )
+    )
+    respx_mock.get(f"{base}/api/relay/status").mock(
+        return_value=httpx.Response(404, json={"detail": "Not Found"})
+    )
+
+    result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, NINI_SERVICE_URL=base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    token_row = next(line for line in result.stdout.splitlines() if "token file" in line)
+    assert "✓" in token_row
+    assert "workspaces/alpha/token" in token_row
+    assert "missing" not in result.stdout
 
 
 def test_help_lists_workspace_and_identity_commands(tmp_path: Path) -> None:

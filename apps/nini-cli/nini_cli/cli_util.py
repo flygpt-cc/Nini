@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+from pathlib import Path
 from typing import TextIO
 
 import typer
@@ -31,33 +32,32 @@ def client_for(cfg: Config, *, timeout: float = 30.0) -> NiniClient:
     return NiniClient(cfg.service_url, token=service_token(), timeout=timeout)
 
 
-def service_token() -> str | None:
-    """Token for raw HTTP calls: ``NINI_TOKEN`` → active workspace → root file.
+def token_path() -> Path:
+    """The token the running daemon uses.
 
-    In workspace mode each workspace has its own ``token`` and the daemon runs
-    with ``NINI_HOME=<root>/workspaces/<name>``; the root ``token`` only exists
-    for single-home installs (or before a migration).
+    In workspace mode that is ``<root>/workspaces/<active>/token`` (the daemon
+    runs with ``NINI_HOME=<workspace>``); a root ``token`` is only the legacy
+    single-home fallback, used while no workspace is active.
     """
-    env = os.environ.get("NINI_TOKEN")
-    if env:
-        return env
-
     from nini_cli.workspace import WorkspaceStore
 
     store = WorkspaceStore()
-    candidates = []
     active = store.active_name()
     if active:
-        candidates.append(store.token_path(active))
-    candidates.append(nini_home() / "token")
-    for path in candidates:
-        try:
-            value = path.read_text(encoding="utf-8").strip()
-        except OSError:
-            continue
-        if value:
-            return value
-    return None
+        return store.token_path(active)
+    return nini_home() / "token"
+
+
+def service_token() -> str | None:
+    """Token for raw HTTP calls: ``NINI_TOKEN`` wins over the token file."""
+    env = os.environ.get("NINI_TOKEN")
+    if env:
+        return env
+    try:
+        value = token_path().read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
 
 
 def read_line(prompt: str, timeout: float = 0.0, *, stream: TextIO | None = None) -> str | None:
@@ -95,4 +95,4 @@ def _wait_readable(stream: TextIO, timeout: float) -> bool | None:
     return bool(ready)
 
 
-__all__ = ["client_for", "config", "read_line", "service_token"]
+__all__ = ["client_for", "config", "read_line", "service_token", "token_path"]

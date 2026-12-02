@@ -16,8 +16,8 @@ from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
 from nini_protocol import PROTOCOL_VERSION
 
 from nini_cli import relay_api, ui
-from nini_cli.cli_util import client_for
-from nini_cli.config import Config, ConfigError, load_config, nini_home
+from nini_cli.cli_util import client_for, token_path
+from nini_cli.config import Config, ConfigError, load_config
 
 
 @dataclass(slots=True)
@@ -67,7 +67,7 @@ async def _checks(cfg: Config) -> list[Check]:
 
 
 def _token_check() -> Check:
-    path = nini_home() / "token"
+    path = token_path()
     try:
         stat_result = path.stat()
         value = path.read_text(encoding="utf-8").strip()

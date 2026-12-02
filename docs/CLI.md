@@ -91,6 +91,8 @@
   根目录 `service.pid` 指向存活进程时跳过迁移，避免把正在使用的 token 从守护进程脚下移走。
 - 切换工作区不改 service 代码：`--restart` 只是用新的 `NINI_HOME` 重新执行 `nini serve`。
   非工作区模式下 `NINI_HOME/token` 仍然有效；工作区模式下 `nini` 会回退读当前工作区的 `token`。
+- token / doctor：工作区模式下 `nini token` 的展示与 `--rotate`、`nini doctor` 的 token 检查都落在
+  `<root>/workspaces/<active>/token`；根目录 `token` 只在没有 active 工作区时作为 legacy 回退。
 
 ### MCP 连接器
 
