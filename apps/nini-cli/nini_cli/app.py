@@ -9,12 +9,14 @@ import typer
 from nini_cli import __version__
 from nini_cli.commands import attach as attach_cmd
 from nini_cli.commands import doctor as doctor_cmd
+from nini_cli.commands import mcp as mcp_cmd
 from nini_cli.commands import pair as pair_cmd
 from nini_cli.commands import run as run_cmd
 from nini_cli.commands import serve as serve_cmd
 from nini_cli.commands import sessions as sessions_cmd
 from nini_cli.commands import status as status_cmd
 from nini_cli.commands import token as token_cmd
+from nini_cli.commands import workspace as workspace_cmd
 
 app = typer.Typer(
     help="Nini — control your coding agent from anywhere.",
@@ -50,6 +52,21 @@ app.command("token", help="Show or rotate the service token.")(token_cmd.token)
 app.command("pair", help="Generate a relay pairing code.")(pair_cmd.pair)
 app.command("doctor", help="Check token, service, protocol, relay and workspace.")(
     doctor_cmd.doctor
+)
+app.add_typer(
+    workspace_cmd.workspace_app,
+    name="workspace",
+    help="List / create / switch / delete workspaces under $NINI_HOME.",
+)
+app.add_typer(
+    workspace_cmd.identity_app,
+    name="identity",
+    help="Show or edit the active workspace's identity documents.",
+)
+app.add_typer(
+    mcp_cmd.app,
+    name="mcp",
+    help="Manage MCP connectors through the running service.",
 )
 
 

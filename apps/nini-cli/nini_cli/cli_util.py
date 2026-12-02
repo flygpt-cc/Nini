@@ -32,15 +32,32 @@ def client_for(cfg: Config, *, timeout: float = 30.0) -> NiniClient:
 
 
 def service_token() -> str | None:
-    """Token used for raw HTTP calls (``NINI_TOKEN`` wins over the file)."""
+    """Token for raw HTTP calls: ``NINI_TOKEN`` → active workspace → root file.
+
+    In workspace mode each workspace has its own ``token`` and the daemon runs
+    with ``NINI_HOME=<root>/workspaces/<name>``; the root ``token`` only exists
+    for single-home installs (or before a migration).
+    """
     env = os.environ.get("NINI_TOKEN")
     if env:
         return env
-    try:
-        value = (nini_home() / "token").read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return value or None
+
+    from nini_cli.workspace import WorkspaceStore
+
+    store = WorkspaceStore()
+    candidates = []
+    active = store.active_name()
+    if active:
+        candidates.append(store.token_path(active))
+    candidates.append(nini_home() / "token")
+    for path in candidates:
+        try:
+            value = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if value:
+            return value
+    return None
 
 
 def read_line(prompt: str, timeout: float = 0.0, *, stream: TextIO | None = None) -> str | None:

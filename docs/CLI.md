@@ -21,8 +21,8 @@
 | 审批 | ✅ `run` / `attach` 交互式 allow/deny；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
-| 工作区 | `TODO(N24)` 无 `nini workspace` 子命令；工作区由 `NINI_WORKSPACE` / 配置决定 | ⚠️ 顶栏只显示 `server.workspace`，无切换器；`TODO(N24)` 工作区切换 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
-| MCP 连接器 | `TODO(N24)`：`nini_core.mcp.McpManager` 已存在且可 opt-in，但未接 service / CLI，无 `nini mcp` 子命令 | `TODO(N24)` | `TODO(N24)` | `TODO(N24)` |
+| 工作区 | ✅ `nini workspace ls/new/use/rm/current`；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
+| MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | `TODO(N24)` 连接器市场 | `TODO(N24)` | `TODO(N24)` |
 | computer-use | `TODO(N24)` 仓库内无实现 | `TODO(N24)` | `TODO(N24)` | `TODO(N24)` |
 | 通知 | ⚠️ 无系统通知；脚本侧用退出码与 `--json` 判定结果 | ✅ `src-tauri/src/notify.rs`：`permission.requested` / `message.completed` 系统横幅 | ⚠️ 仅页面内 `Toasts`；`TODO(N24)` 浏览器通知 | `TODO(N24)` 无推送 |
 | 自动化 | ✅ `run --json` / `--no-input` / `--yes`、退出码、管道、`nini doctor` | `TODO(N24)` ADR-0003 要求「复制等价 CLI 命令」，当前未实现 | `TODO(N24)` | `TODO(N24)` |
@@ -59,16 +59,77 @@
 
 ### 工作区
 
-- 当前 workspace 由 service 启动参数 / `NINI_WORKSPACE` 决定，各端只**显示**，没有切换与管理入口。
-- ADR-0003 规划的是 `nini workspace ...` 与桌面「工作区切换器」共用同一份 `~/.nini/workspaces/`，
-  两条都还是 `TODO(N24)`。
+- 一个工作区 = 一个 `NINI_HOME` 目录，布局由 `apps/desktop/src-tauri/src/workspace.rs` 定义，
+  CLI 与桌面读写同一份文件，不另存一套状态：
+
+  ```text
+  $NINI_HOME/                     # 根：~/.nini（或 $NINI_HOME）
+  ├── active                      # 0600，一行工作区名
+  └── workspaces/                 # 0700
+      └── <name>/                 # 0700
+          token (0600)  nini.db  workspace.json
+          IDENTITY.md  SOUL.md  USER.md  MEMORY.md
+  ```
+
+- 命令（纯文件系统，不要求 service 在跑）：
+
+  ```bash
+  nini workspace ls                 # * 标出当前工作区
+  nini workspace new work-notes     # [a-z0-9-]{1,32}，建目录/token/模板，不自动切换
+  nini workspace use work-notes     # 写 active；service 在跑时提示需重启
+  nini workspace use work-notes --restart   # 停旧守护进程，用 NINI_HOME=<新目录> 重启
+  nini workspace current            # 只打印名字，便于脚本取值
+  nini workspace rm old [--yes]     # 拒绝当前与最后一个，默认交互确认
+  nini identity show [FILE]         # 省略 FILE 打印四件套
+  nini identity edit SOUL           # 用 $VISUAL / $EDITOR 编辑，落盘后强制 0600
+  ```
+
+- 路径安全：名字先按 `[a-z0-9-]{1,32}` 校验，再 `resolve()` 后断言仍在
+  `<root>/workspaces` 下；`../escape`、`a/b` 这类名字在触碰文件系统前就被拒绝（exit 2）。
+- 迁移：`workspaces/` 不存在且根目录还有旧 `token` / `nini.db` 时，`nini workspace ls`
+  会把这些文件移进 `workspaces/default` 并写 `active`（与桌面首次启动同一规则）。
+  根目录 `service.pid` 指向存活进程时跳过迁移，避免把正在使用的 token 从守护进程脚下移走。
+- 切换工作区不改 service 代码：`--restart` 只是用新的 `NINI_HOME` 重新执行 `nini serve`。
+  非工作区模式下 `NINI_HOME/token` 仍然有效；工作区模式下 `nini` 会回退读当前工作区的 `token`。
 
 ### MCP 连接器
 
-- `packages/nini-core/nini_core/mcp/` 已有 `McpManager` / client / tools，`Runtime` 支持传入
-  `mcp_config_path` 或 `mcp_manager` 做 opt-in（无配置即行为不变）。
-- 但 service 未把 MCP 配置暴露成 API/CLI，桌面与移动端也没有连接器入口。
-- 因此 CLI `nini mcp ...`、桌面「连接器市场」、共用 `~/.nini/mcp.json` 全部 `TODO(N24)`。
+- 分层：`nini-core` 的 `McpManager` 管进程与工具注册表；`nini-service` 的
+  `nini_service/mcp_api.py` 把它暴露成 `/api/mcp/**` 并拥有 `~/.nini/mcp.json`（0600）；
+  CLI 只是 REST 客户端，不自己拉进程、不自己写配置文件。
+- 契约（v1.4，已冻结）：
+
+  | 方法 | 路径 | 说明 |
+  | --- | --- | --- |
+  | `GET` | `/api/mcp/config` | `{path, raw, warnings}` |
+  | `PUT` | `/api/mcp/config` | body `{raw}`：校验 → 写 0600 → reload |
+  | `GET` | `/api/mcp/servers` | `{items:[{name,state,error,tool_count,pid,restarts}]}` |
+  | `POST` | `/api/mcp/servers/{name}/start\|stop\|restart` | `{ok,state}` |
+  | `POST` | `/api/mcp/reload` | `{ok,items}` |
+  | `GET` | `/api/mcp/servers/{name}/tools` | `{items:[{name,remote_name,description}]}` |
+  | `GET` | `/api/mcp/servers/{name}/logs?limit=` | `{lines:[]}`（服务端上限 500） |
+
+- 命令（服务必须已启动；`add/rm/enable/disable` 是「读 raw → 合并 → PUT」）：
+
+  ```bash
+  nini mcp ls
+  nini mcp add echo --command /usr/bin/python3 --args=/srv/mcp_echo.py \
+      --env MCP_LOG=debug
+  nini mcp start|stop|restart echo
+  nini mcp tools echo
+  nini mcp logs echo --limit 50 [-f]
+  nini mcp test echo                    # start → tools → stop，打印耗时
+  nini mcp disable|enable echo
+  nini mcp rm echo
+  nini mcp reload
+  ```
+
+- 失败语义：service 没有这些路由（404/405/501）→ 提示「service 版本不支持 MCP，请升级」
+  并 exit 2；`/servers/{name}` 返回 `code=mcp_server_not_found` → exit 1；连不上 service →
+  exit 1 并提示 `nini serve --detach`。配置文件不是合法 JSON 时 `add/rm` 会拒绝改写并报错，
+  避免用 CLI 覆盖掉手写注释/语法错误。
+- 桌面连接器入口（`apps/desktop/src-tauri/src/connectors.rs`）走同一组 `/api/mcp` 路由与同一个
+  `mcp.json`；本文件只把 CLI 侧已实测的命令标为 ✅，桌面侧由桌面任务自行登记。
 
 ### computer-use
 

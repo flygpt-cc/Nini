@@ -1,0 +1,378 @@
+"""``nini workspace`` and ``nini identity`` — multi-workspace profiles.
+
+The filesystem layout is the one the desktop shell owns
+(``apps/desktop/README.md``); this module only provides the CLI path to it, so
+both entry points read and write exactly the same files. No service call is
+needed: switching a workspace rewrites ``<root>/active`` and the daemon is
+restarted with ``NINI_HOME=<root>/workspaces/<name>``.
+"""
+
+from __future__ import annotations
+
+import os
+import shlex
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Annotated
+from urllib.parse import urlsplit
+
+import httpx
+import typer
+
+from nini_cli import ui
+from nini_cli.cli_util import config as load_cli_config
+from nini_cli.config import Config
+from nini_cli.workspace import (
+    IDENTITY_FILES,
+    WorkspaceError,
+    WorkspaceStore,
+    validate_identity_file,
+    validate_name,
+)
+
+workspace_app = typer.Typer(
+    help="Manage workspaces under $NINI_HOME/workspaces.",
+    no_args_is_help=True,
+    add_completion=False,
+    rich_markup_mode=None,
+)
+identity_app = typer.Typer(
+    help="Show or edit the identity documents of the active workspace.",
+    no_args_is_help=True,
+    add_completion=False,
+    rich_markup_mode=None,
+)
+
+STOP_TIMEOUT_S = 5.0
+
+
+def _store() -> WorkspaceStore:
+    return WorkspaceStore()
+
+
+def _fail(exc: Exception) -> typer.Exit:
+    code = exc.exit_code if isinstance(exc, WorkspaceError) else 1
+    ui.error(str(exc))
+    return typer.Exit(code)
+
+
+# ----------------------------------------------------------------------- ls
+
+
+@workspace_app.command("ls")
+def ls() -> None:
+    """List workspaces; the active one is marked with ``*``."""
+    store = _store()
+    try:
+        store.prepare()
+        entries = store.list()
+    except (WorkspaceError, OSError) as exc:
+        raise _fail(exc) from exc
+
+    if not entries:
+        ui.line("no workspaces yet — create one with `nini workspace new default`")
+        return
+
+    rows = [
+        [
+            "*" if entry.active else "",
+            entry.name,
+            ui.fmt_ts(entry.created_at),
+            ui.fmt_ts(entry.last_used),
+            entry.model or "-",
+        ]
+        for entry in entries
+    ]
+    ui.table(["", "NAME", "CREATED", "LAST USED", "MODEL"], rows)
+    ui.line(f"{len(entries)} workspace(s) under {store.workspaces_dir}", style="dim")
+
+
+@workspace_app.command("current")
+def current() -> None:
+    """Print the active workspace name (script friendly)."""
+    store = _store()
+    name = store.active_name()
+    if name is None:
+        ui.error(
+            "no active workspace — create one with `nini workspace new default` "
+            "or pick one with `nini workspace use <name>`"
+        )
+        raise typer.Exit(1)
+    ui.write(f"{name}\n")
+    if not ui.is_plain():
+        ui.line(f"  {store.home_for(name)}", style="dim")
+
+
+# ---------------------------------------------------------------------- new
+
+
+@workspace_app.command("new")
+def new(
+    name: Annotated[str, typer.Argument(help="Workspace name: [a-z0-9-]{1,32}.")],
+) -> None:
+    """Create a workspace (token, metadata, four templates); does not switch."""
+    store = _store()
+    try:
+        validate_name(name)
+        info = store.create(name)
+    except (WorkspaceError, OSError) as exc:
+        raise _fail(exc) from exc
+    ui.ok(f"workspace {info.name} created")
+    ui.line(f"  home: {store.home_for(info.name)}", style="dim")
+    ui.line(f"  next: nini workspace use {info.name}", style="dim")
+
+
+# ---------------------------------------------------------------------- use
+
+
+@workspace_app.command("use")
+def use(
+    name: Annotated[str, typer.Argument(help="Workspace to make active.")],
+    restart: Annotated[
+        bool,
+        typer.Option("--restart", help="Stop the old daemon and start one in the new home."),
+    ] = False,
+) -> None:
+    """Point ``<root>/active`` at ``name``; restart the daemon on request."""
+    store = _store()
+    cfg = load_cli_config()
+    previous = store.active_name()
+    try:
+        store.activate(name)
+    except (WorkspaceError, OSError) as exc:
+        raise _fail(exc) from exc
+
+    ui.ok(f"active workspace: {name}")
+    if previous and previous != name:
+        ui.line(f"  was: {previous}", style="dim")
+
+    running = _running_pids(store) or _service_answers(cfg)
+    if not running:
+        return
+    if not restart:
+        ui.warn(
+            "a nini-service is running against the old home — it keeps using it until "
+            "restarted; re-run with `--restart` (or `nini serve --detach`)"
+        )
+        return
+    _restart_service(store, cfg, name)
+
+
+# ----------------------------------------------------------------------- rm
+
+
+@workspace_app.command("rm")
+def rm(
+    name: Annotated[str, typer.Argument(help="Workspace to delete.")],
+    yes: Annotated[bool, typer.Option("--yes", "-y", help="Skip the confirmation.")] = False,
+) -> None:
+    """Delete a workspace; refuses the active one and the last remaining one."""
+    store = _store()
+    try:
+        validate_name(name)
+        if not store.exists(name):
+            raise WorkspaceError(f"workspace {name} does not exist")
+        if len(store.list()) <= 1:
+            raise WorkspaceError("cannot delete the last workspace")
+        if store.active_name() == name:
+            raise WorkspaceError(f"{name} is the active workspace — switch first")
+        if not yes:
+            if not (sys.stdin.isatty() and sys.stdout.isatty()):
+                ui.error("refusing to delete without `--yes` (no interactive terminal)")
+                raise typer.Exit(1)
+            if not _confirm(name):
+                ui.line("aborted", style="dim")
+                raise typer.Exit(1)
+        store.remove(name)
+    except (WorkspaceError, OSError) as exc:
+        raise _fail(exc) from exc
+    ui.ok(f"workspace {name} deleted")
+
+
+def _confirm(name: str) -> bool:
+    answer = typer.prompt(f"delete workspace {name} and every file in it? [y/N]", default="n")
+    return answer.strip().lower() in {"y", "yes"}
+
+
+# ------------------------------------------------------------------ identity
+
+
+@identity_app.command("show")
+def identity_show(
+    file: Annotated[
+        str | None,
+        typer.Argument(help="IDENTITY|SOUL|USER|MEMORY (default: all four)."),
+    ] = None,
+    workspace: Annotated[
+        str | None, typer.Option("--workspace", "-w", help="Workspace (default: active).")
+    ] = None,
+) -> None:
+    """Print one or all identity documents of the active workspace."""
+    store = _store()
+    try:
+        names = [validate_identity_file(file)] if file else list(IDENTITY_FILES)
+        bodies = [(name, store.read_identity(workspace, name)) for name in names]
+    except (WorkspaceError, OSError) as exc:
+        raise _fail(exc) from exc
+
+    for name, body in bodies:
+        if len(bodies) > 1:
+            ui.line(f"## {name}", style="bold")
+        if body:
+            ui.write(body if body.endswith("\n") else body + "\n")
+        else:
+            ui.line(f"({name} is empty)", style="dim")
+
+
+@identity_app.command("edit")
+def identity_edit(
+    file: Annotated[
+        str | None,
+        typer.Argument(help="IDENTITY|SOUL|USER|MEMORY (default: all four)."),
+    ] = None,
+    workspace: Annotated[
+        str | None, typer.Option("--workspace", "-w", help="Workspace (default: active).")
+    ] = None,
+) -> None:
+    """Open identity documents in ``$EDITOR`` (``$VISUAL`` wins)."""
+    store = _store()
+    try:
+        names = [validate_identity_file(file)] if file else list(IDENTITY_FILES)
+        # Read first so a missing active workspace fails before spawning an editor.
+        paths = [store.identity_path(store.require_active(workspace), name) for name in names]
+    except (WorkspaceError, OSError) as exc:
+        raise _fail(exc) from exc
+
+    editor = os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vi"
+    argv = [*shlex.split(editor), *(str(path) for path in paths)]
+    try:
+        completed = subprocess.run(argv, check=False)
+    except FileNotFoundError as exc:
+        ui.error(f"cannot run editor {editor!r}: {exc}")
+        raise typer.Exit(1) from exc
+    except KeyboardInterrupt:
+        raise typer.Exit(130) from None
+    if completed.returncode != 0:
+        ui.error(f"editor exited {completed.returncode}; files left as they were")
+        raise typer.Exit(1)
+
+    for path in paths:
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            continue
+        ui.ok(f"saved {path} (mode 600)")
+
+
+# ----------------------------------------------------------------- restarting
+
+
+def _pid_files(store: WorkspaceStore) -> list[Path]:
+    candidates = [store.root / "service.pid"]
+    if store.workspaces_dir.is_dir():
+        candidates.extend(
+            entry / "service.pid"
+            for entry in store.workspaces_dir.iterdir()
+            if entry.is_dir()
+        )
+    return candidates
+
+
+def _running_pids(store: WorkspaceStore) -> list[int]:
+    found: list[int] = []
+    for path in _pid_files(store):
+        try:
+            pid = int(path.read_text(encoding="utf-8").strip())
+        except (OSError, ValueError):
+            continue
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            path.unlink(missing_ok=True)
+            continue
+        found.append(pid)
+    return found
+
+
+def _service_answers(cfg: Config) -> bool:
+    try:
+        response = httpx.get(f"{cfg.service_url}/health", timeout=0.4)
+    except (httpx.HTTPError, OSError, ValueError):
+        return False
+    return response.status_code == 200
+
+
+def _restart_service(store: WorkspaceStore, cfg: Config, name: str) -> None:
+    """Stop the daemon(s) holding an old home, then start one in ``name``."""
+    pids = _running_pids(store)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except OSError:
+            continue
+    deadline = time.monotonic() + STOP_TIMEOUT_S
+    while pids and time.monotonic() < deadline:
+        pids = [pid for pid in pids if _alive(pid)]
+        if not pids:
+            break
+        time.sleep(0.1)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    for path in _pid_files(store):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+    parts = urlsplit(cfg.service_url)
+    host = parts.hostname or "127.0.0.1"
+    port = parts.port or 4096
+    if _port_in_use(host, port):
+        ui.error(f"port {port} is still in use — stop the old service manually and retry")
+        raise typer.Exit(1)
+
+    home = store.home_for(name)
+    env = os.environ.copy()
+    env["NINI_HOME"] = str(home)
+    argv = [
+        sys.executable,
+        "-m",
+        "nini_cli",
+        "serve",
+        "--detach",
+        "--host",
+        host,
+        "--port",
+        str(port),
+    ]
+    ui.line(f"restarting nini-service with NINI_HOME={home}", style="dim")
+    completed = subprocess.run(argv, check=False, env=env)
+    if completed.returncode != 0:
+        ui.error("failed to start the new service; the active pointer was still switched")
+        raise typer.Exit(1)
+
+
+def _alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
+
+
+def _port_in_use(host: str, port: int, timeout: float = 0.5) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+__all__ = ["identity_app", "workspace_app"]
