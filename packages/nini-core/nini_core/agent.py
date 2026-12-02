@@ -1,0 +1,583 @@
+"""One agent turn: prompt -> stream -> tool calls -> results, with cancellation.
+
+The loop
+--------
+1. rebuild the provider transcript from stored messages/parts;
+2. create an assistant message and stream the provider;
+3. forward text as ``part.delta`` / ``part.updated``;
+4. for every tool call: store a ``tool`` part, publish ``tool.call``, ask the
+   permission manager (auto-allow for read/grep/glob), execute, publish
+   ``tool.result`` and attach the result to the transcript;
+5. repeat until the provider stops asking for tools (or ``max_iterations``).
+
+Cancellation uses an ``anyio.CancelScope`` per session: ``abort()`` cancels the
+scope from another task and the turn unwinds immediately (streaming, permission
+wait and tool subprocess all get cancelled), then the aborted assistant message
+is flushed and the session is set back to ``idle``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+import anyio
+
+from ._compat import (
+    build_message,
+    build_part,
+    build_session,
+    iso_now,
+    new_id,
+)
+from .errors import AgentFailure, SessionNotFound
+from .permission import PermissionManager
+from .provider.base import (
+    Done,
+    ErrorEvent,
+    Provider,
+    TextDelta,
+    ToolCall,
+    ToolCallDelta,
+    Usage,
+)
+from .store import Store
+from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolContext, ToolRegistry
+
+log = logging.getLogger("nini_core.agent")
+
+DEFAULT_SYSTEM_PROMPT = (
+    "You are Nini, an autonomous coding agent.\n"
+    "You work inside a single workspace directory; every path you pass to a tool is "
+    "resolved inside it and traversal outside is refused.\n"
+    "Use the tools to inspect and modify files, run commands and search code. "
+    "Prefer small, verifiable changes. When the task is done, answer with a short summary "
+    "and no further tool calls."
+)
+
+FILE_TOOLS = frozenset({"write", "edit"})
+
+
+def describe_call(call: ToolCall) -> str:
+    """Human readable one-liner used as the permission dialog title."""
+    args = call.arguments or {}
+    target = args.get("path") or args.get("pattern") or args.get("command") or ""
+    text = str(target).strip().splitlines()[0] if str(target).strip() else ""
+    if len(text) > 120:
+        text = text[:117] + "..."
+    return f"{call.name}: {text}" if text else call.name
+
+
+class Agent:
+    def __init__(
+        self,
+        *,
+        workspace: Path | str,
+        provider: Provider,
+        bus: Any,
+        store: Store,
+        permissions: PermissionManager,
+        tools: ToolRegistry,
+        model: str | None = None,
+        system_prompt: str | None = None,
+        max_iterations: int = 8,
+        bash_timeout: float = DEFAULT_BASH_TIMEOUT,
+        max_output: int = DEFAULT_MAX_OUTPUT,
+        env: dict[str, str] | None = None,
+    ) -> None:
+        self.workspace = Path(workspace).resolve()
+        self.provider = provider
+        self.bus = bus
+        self.store = store
+        self.permissions = permissions
+        self.tools = tools
+        self.model = model
+        self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
+        self.max_iterations = max(int(max_iterations), 1)
+        self.bash_timeout = float(bash_timeout)
+        self.max_output = int(max_output)
+        self.env = env
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._scopes: dict[str, anyio.CancelScope] = {}
+        self._state: dict[str, dict[str, Any]] = {}
+
+    # -- lifecycle ---------------------------------------------------------
+    def is_running(self, session_id: str) -> bool:
+        task = self._tasks.get(session_id)
+        return task is not None and not task.done()
+
+    def running_sessions(self) -> list[str]:
+        return [sid for sid, task in self._tasks.items() if not task.done()]
+
+    def start(self, session_id: str) -> asyncio.Task[None]:
+        if self.is_running(session_id):
+            raise AgentFailure(f"turn already running for {session_id}", code="session_busy")
+        task = asyncio.create_task(self._turn(session_id), name=f"nini-turn-{session_id}")
+        self._tasks[session_id] = task
+        task.add_done_callback(lambda t, sid=session_id: self._forget(sid, t))
+        return task
+
+    def _forget(self, session_id: str, task: asyncio.Task[None]) -> None:
+        if self._tasks.get(session_id) is task:
+            self._tasks.pop(session_id, None)
+
+    async def abort(self, session_id: str, *, wait: bool = True, timeout: float = 10.0) -> bool:
+        scope = self._scopes.get(session_id)
+        task = self._tasks.get(session_id)
+        if scope is None and (task is None or task.done()):
+            return False
+        if scope is not None:
+            scope.cancel()
+        elif task is not None and not task.done():
+            # abort() can land between prompt() and the turn's first await, before
+            # the CancelScope is registered; cancel the task itself in that window.
+            task.cancel()
+        if wait and task is not None and not task.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
+            except TimeoutError:  # pragma: no cover - defensive
+                if not task.done():
+                    task.cancel()
+            except asyncio.CancelledError:  # pragma: no cover - defensive
+                pass
+            except Exception:  # noqa: BLE001 - abort must never raise
+                log.debug("turn for %s ended with an error while aborting", session_id)
+        return True
+
+    async def stop(self) -> None:
+        for scope in list(self._scopes.values()):
+            scope.cancel()
+        tasks = [task for task in self._tasks.values() if not task.done()]
+        for task in tasks:
+            task.cancel()  # covers turns that have not registered a scope yet
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._tasks.clear()
+        self._scopes.clear()
+        self._state.clear()
+
+    # -- turn --------------------------------------------------------------
+    async def _turn(self, session_id: str) -> None:
+        scope = anyio.CancelScope()
+        self._scopes[session_id] = scope
+        try:
+            with scope:
+                await self._run(session_id)
+            if scope.cancel_called:
+                await self._finish_aborted(session_id)
+        except anyio.get_cancelled_exc_class():
+            await self._finish_aborted(session_id)
+        except Exception as exc:  # noqa: BLE001 - a turn must not kill the runtime
+            log.exception("turn failed for session %s", session_id)
+            await self._finish_failed(session_id, exc)
+        finally:
+            self._scopes.pop(session_id, None)
+            self._state.pop(session_id, None)
+
+    async def _run(self, session_id: str) -> None:
+        session = await self.store.get_session(session_id)
+        if session is None:
+            raise SessionNotFound(session_id)
+        await self._set_status(session_id, "running")
+        model = session.get("model") or self.model
+        ctx = ToolContext(
+            workspace=self.workspace,
+            bash_timeout=self.bash_timeout,
+            max_output=self.max_output,
+            env=self.env,
+        )
+
+        for _ in range(self.max_iterations):
+            transcript = await self._transcript(session_id)
+            assistant = await self._create_message(session_id, "assistant")
+            self._state[session_id] = {
+                "message_id": assistant["id"],
+                "text_part_id": None,
+                "text": [],
+                "tool_calls": 0,
+            }
+            text, usage, tool_calls = await self._stream_assistant(
+                session_id, assistant, transcript, model
+            )
+            await self._flush_text(session_id, assistant, text)
+            if not tool_calls:
+                await self._complete_message(session_id, assistant, text, usage)
+                break
+            await self._complete_message(session_id, assistant, text, usage, tool_calls=tool_calls)
+            for call in tool_calls:
+                await self._execute_tool(session_id, assistant["id"], call, ctx)
+        else:
+            await self.bus.publish(
+                "error",
+                session_id,
+                {
+                    "code": "max_iterations",
+                    "message": f"stopped after {self.max_iterations} tool rounds",
+                },
+            )
+
+        await self._set_status(session_id, "idle")
+
+    async def _stream_assistant(
+        self,
+        session_id: str,
+        assistant: dict[str, Any],
+        transcript: list[dict[str, Any]],
+        model: str | None,
+    ) -> tuple[str, Usage, list[ToolCall]]:
+        chunks: list[str] = []
+        usage = Usage()
+        tool_calls: list[ToolCall] = []
+        fragments: dict[int, dict[str, Any]] = {}
+
+        async for event in self.provider.stream(transcript, self.tools.specs(), model=model):
+            if isinstance(event, TextDelta):
+                if not event.text:
+                    continue
+                part_id = await self._ensure_text_part(session_id, assistant["id"])
+                chunks.append(event.text)
+                self._state[session_id]["text"].append(event.text)
+                await self.bus.publish(
+                    "part.delta",
+                    session_id,
+                    {
+                        "message_id": assistant["id"],
+                        "part_id": part_id,
+                        "delta": event.text,
+                    },
+                )
+            elif isinstance(event, ToolCallDelta):
+                slot = fragments.setdefault(
+                    event.index, {"id": None, "name": None, "arguments": ""}
+                )
+                if event.id:
+                    slot["id"] = event.id
+                if event.name:
+                    slot["name"] = event.name
+                if event.arguments_delta:
+                    slot["arguments"] += event.arguments_delta
+            elif isinstance(event, ErrorEvent):
+                raise AgentFailure(event.message or "provider error", code=event.code)
+            elif isinstance(event, Done):
+                usage = event.usage
+                tool_calls = list(event.tool_calls)
+                if not tool_calls and fragments:
+                    tool_calls = [
+                        self._assemble_fragment(index, slot)
+                        for index, slot in sorted(fragments.items())
+                    ]
+            else:  # pragma: no cover - future event types
+                continue
+
+        self._state[session_id]["tool_calls"] = len(tool_calls)
+        return "".join(chunks), usage, tool_calls
+
+    @staticmethod
+    def _assemble_fragment(index: int, slot: dict[str, Any]) -> ToolCall:
+        raw = (slot.get("arguments") or "").strip()
+        arguments: dict[str, Any] = {}
+        if raw:
+            try:
+                decoded = json.loads(raw)
+                arguments = decoded if isinstance(decoded, dict) else {"value": decoded}
+            except json.JSONDecodeError:
+                arguments = {}
+        return ToolCall(
+            id=slot.get("id") or f"call_{index}",
+            name=slot.get("name") or "unknown",
+            arguments=arguments,
+            raw_arguments=raw or None,
+        )
+
+    # -- parts -------------------------------------------------------------
+    async def _ensure_text_part(self, session_id: str, message_id: str) -> str:
+        state = self._state[session_id]
+        if state.get("text_part_id"):
+            return state["text_part_id"]
+        part_id = new_id("part")
+        state["text_part_id"] = part_id
+        await self._upsert_part(
+            {
+                "id": part_id,
+                "message_id": message_id,
+                "session": session_id,
+                "idx": 0,
+                "type": "text",
+                "text": "",
+                "created_at": iso_now(),
+            }
+        )
+        return part_id
+
+    async def _flush_text(self, session_id: str, message: dict[str, Any], text: str) -> None:
+        state = self._state.get(session_id) or {}
+        part_id = state.get("text_part_id")
+        if not part_id or not text:
+            return
+        part = {
+            "id": part_id,
+            "message_id": message["id"],
+            "session": session_id,
+            "idx": 0,
+            "type": "text",
+            "text": text,
+            "created_at": iso_now(),
+        }
+        await self._upsert_part(part)
+        await self.bus.publish(
+            "part.updated",
+            session_id,
+            {"message_id": message["id"], "part": build_part(part).model_dump(mode="json")},
+        )
+
+    async def _upsert_part(self, part: dict[str, Any]) -> None:
+        await self.store.upsert_part(part)
+
+    # -- messages ----------------------------------------------------------
+    async def _create_message(
+        self, session_id: str, role: str, content: str = ""
+    ) -> dict[str, Any]:
+        message = {
+            "id": new_id("msg"),
+            "session": session_id,
+            "role": role,
+            "content": content,
+            "data": {},
+            "created_at": iso_now(),
+        }
+        await self.store.insert_message(message)
+        await self.bus.publish(
+            "message.created",
+            session_id,
+            {"message": build_message(message).model_dump(mode="json")},
+        )
+        return message
+
+    async def _complete_message(
+        self,
+        session_id: str,
+        message: dict[str, Any],
+        text: str,
+        usage: Usage,
+        *,
+        aborted: bool = False,
+        tool_calls: list[ToolCall] | None = None,
+    ) -> None:
+        data = dict(message.get("data") or {})
+        if tool_calls:
+            data["tool_calls"] = [call.to_dict() for call in tool_calls]
+        await self.store.update_message(message["id"], content=text, data=data)
+        updated = dict(message, content=text, data=data)
+        await self.bus.publish(
+            "message.updated",
+            session_id,
+            {"message": build_message(updated).model_dump(mode="json")},
+        )
+        payload: dict[str, Any] = {"message_id": message["id"], "usage": usage.to_dict()}
+        if aborted:
+            payload["aborted"] = True
+        await self.bus.publish("message.completed", session_id, payload)
+
+    async def _persist_tool_calls(
+        self, message: dict[str, Any], text: str, tool_calls: list[ToolCall]
+    ) -> None:
+        data = dict(message.get("data") or {})
+        data["tool_calls"] = [call.to_dict() for call in tool_calls]
+        await self.store.update_message(message["id"], content=text, data=data)
+
+    async def _transcript(self, session_id: str) -> list[dict[str, Any]]:
+        messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
+        for row in await self.store.list_messages(session_id, limit=200):
+            role = row.get("role") or "user"
+            if role == "user":
+                messages.append({"role": "user", "content": row.get("content") or ""})
+                continue
+            if role != "assistant":
+                messages.append({"role": role, "content": row.get("content") or ""})
+                continue
+            parts = await self.store.list_parts(row["id"])
+            text = "\n".join(part.get("text") or "" for part in parts if part.get("type") == "text")
+            entry: dict[str, Any] = {"role": "assistant", "content": text}
+            tool_parts = [part for part in parts if part.get("type") == "tool"]
+            if tool_parts:
+                entry["tool_calls"] = [
+                    {
+                        "id": (part.get("tool") or {}).get("call_id") or part["id"],
+                        "type": "function",
+                        "function": {
+                            "name": (part.get("tool") or {}).get("name") or "unknown",
+                            "arguments": json.dumps(
+                                (part.get("tool") or {}).get("input") or {}, ensure_ascii=False
+                            ),
+                        },
+                    }
+                    for part in tool_parts
+                ]
+                messages.append(entry)
+                for part in tool_parts:
+                    state = part.get("state") or {}
+                    tool_meta = part.get("tool") or {}
+                    content = state.get("output") or ""
+                    if state.get("status") == "denied":
+                        content = "Permission denied by the user."
+                    elif state.get("status") == "error":
+                        content = state.get("error") or "Tool failed."
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tool_meta.get("call_id") or part["id"],
+                            "content": content,
+                        }
+                    )
+            else:
+                messages.append(entry)
+        return messages
+
+    # -- tools -------------------------------------------------------------
+    async def _execute_tool(
+        self,
+        session_id: str,
+        message_id: str,
+        call: ToolCall,
+        ctx: ToolContext,
+    ) -> None:
+        part_id = new_id("part")
+        tool_meta = {
+            "name": call.name,
+            "input": call.arguments,
+            "call_id": call.id,
+        }
+        part = {
+            "id": part_id,
+            "message_id": message_id,
+            "session": session_id,
+            "idx": len(await self.store.list_parts(message_id)),
+            "type": "tool",
+            "tool": tool_meta,
+            "state": {"status": "pending"},
+            "created_at": iso_now(),
+        }
+        await self._upsert_part(part)
+        await self.bus.publish(
+            "tool.call",
+            session_id,
+            {
+                "message_id": message_id,
+                "part_id": part_id,
+                "tool": call.name,
+                "input": call.arguments,
+            },
+        )
+
+        outcome = await self.permissions.request(
+            session=session_id,
+            tool=call.name,
+            title=describe_call(call),
+            payload=call.arguments,
+            message_id=message_id,
+        )
+        if not outcome.allowed:
+            await self._finish_tool_part(
+                part,
+                {"status": "denied", "error": "permission denied", "by": outcome.by},
+                status="denied",
+                output="",
+                duration_ms=0,
+                error="permission denied",
+            )
+            return
+
+        result = await self.tools.execute(call.name, call.arguments, ctx)
+        status = "completed" if result.ok else "error"
+        await self._finish_tool_part(
+            part,
+            {"status": status, "output": result.output, "error": result.error},
+            status=status,
+            output=result.output,
+            duration_ms=result.duration_ms,
+            error=result.error,
+        )
+        if result.ok and call.name in FILE_TOOLS and result.meta.get("path"):
+            await self.bus.publish(
+                "file.changed",
+                session_id,
+                {
+                    "path": result.meta["path"],
+                    "kind": result.meta.get("kind", "modified"),
+                },
+            )
+
+    async def _finish_tool_part(
+        self,
+        part: dict[str, Any],
+        state: dict[str, Any],
+        *,
+        status: str,
+        output: str,
+        duration_ms: int,
+        error: str | None,
+    ) -> None:
+        updated = dict(part, state=state)
+        await self._upsert_part(updated)
+        payload: dict[str, Any] = {
+            "message_id": part["message_id"],
+            "part_id": part["id"],
+            "status": status,
+            "output": output,
+            "duration_ms": duration_ms,
+        }
+        if error:
+            payload["error"] = error
+        await self.bus.publish("tool.result", part["session"], payload)
+        await self.bus.publish(
+            "part.updated",
+            part["session"],
+            {
+                "message_id": part["message_id"],
+                "part": build_part(updated).model_dump(mode="json"),
+            },
+        )
+
+    # -- status / failure --------------------------------------------------
+    async def _set_status(self, session_id: str, status: str) -> None:
+        await self.store.update_session(session_id, status=status, updated_at=iso_now())
+        row = await self.store.get_session(session_id)
+        if row is not None:
+            await self.bus.publish(
+                "session.updated",
+                session_id,
+                {"session": build_session(row).model_dump(mode="json")},
+            )
+
+    async def _finish_aborted(self, session_id: str) -> None:
+        state = self._state.get(session_id) or {}
+        message_id = state.get("message_id")
+        text = "".join(state.get("text") or [])
+        if message_id:
+            if text and state.get("text_part_id"):
+                await self._flush_text(session_id, {"id": message_id}, text)
+            message = await self.store.get_message(message_id)
+            if message is not None:
+                await self._complete_message(session_id, message, text, Usage(), aborted=True)
+        await self._set_status(session_id, "idle")
+
+    async def _finish_failed(self, session_id: str, exc: Exception) -> None:
+        code = getattr(exc, "code", "agent_error")
+        state = self._state.get(session_id) or {}
+        message_id = state.get("message_id")
+        text = "".join(state.get("text") or [])
+        if message_id:
+            message = await self.store.get_message(message_id)
+            if message is not None:
+                await self._complete_message(session_id, message, text, Usage(), aborted=True)
+        await self.bus.publish("error", session_id, {"code": code, "message": str(exc)})
+        try:
+            await self._set_status(session_id, "error")
+        except Exception:  # noqa: BLE001 - never mask the original failure
+            log.exception("failed to mark session %s as error", session_id)
+
+
+__all__ = ["DEFAULT_SYSTEM_PROMPT", "Agent", "describe_call"]

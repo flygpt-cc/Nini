@@ -1,0 +1,347 @@
+"""Async Python client for ``nini-service`` (mirror of the TS SDK surface).
+
+Covers every REST route in contract v1 §3, the WS main channel (§4) with
+automatic ``since=`` reconnect, and the PTY socket (§3).
+
+    async with NiniClient("http://127.0.0.1:4096", token=...) as nini:
+        session = await nini.create_session("hello")
+        await nini.prompt(session["id"], "hi")
+        async for event in nini.events(since=0):
+            print(event)
+
+Auth: ``token`` argument, else ``$NINI_TOKEN``, else ``~/.nini/token``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+
+import httpx
+import websockets
+from websockets.asyncio.client import ClientConnection, connect
+
+from .errors import NiniConnectionError, NiniHTTPError
+
+log = logging.getLogger("nini_client")
+
+DEFAULT_BASE_URL = "http://127.0.0.1:4096"
+MAX_RECONNECT_BACKOFF = 30.0
+
+
+def read_token(path: str | Path | None = None) -> str | None:
+    token_path = Path(path).expanduser() if path else Path("~/.nini/token").expanduser()
+    try:
+        token = token_path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return token or None
+
+
+def _ws_url(base_url: str, path: str) -> str:
+    parts = urlsplit(base_url)
+    scheme = "wss" if parts.scheme == "https" else "ws"
+    prefix = parts.path.rstrip("/")
+    return urlunsplit((scheme, parts.netloc, f"{prefix}{path}", "", ""))
+
+
+class PtySession:
+    """Bidirectional PTY socket: text frames are input, dict frames are control."""
+
+    def __init__(self, url: str, headers: dict[str, str] | None = None) -> None:
+        self.url = url
+        self.headers = headers or {}
+        self._ws: ClientConnection | None = None
+
+    async def __aenter__(self) -> PtySession:
+        self._ws = await connect(self.url, additional_headers=self.headers, proxy=None)
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
+
+    async def aclose(self) -> None:
+        if self._ws is not None:
+            await self._ws.close()
+            self._ws = None
+
+    @property
+    def ws(self) -> ClientConnection:
+        if self._ws is None:
+            raise RuntimeError("PTY session is not connected")
+        return self._ws
+
+    async def send(self, data: str) -> None:
+        await self.ws.send(data)
+
+    async def resize(self, cols: int, rows: int) -> None:
+        await self.ws.send(json.dumps({"resize": {"cols": cols, "rows": rows}}))
+
+    async def recv(self, timeout: float | None = None) -> Any:
+        raw = await (asyncio.wait_for(self.ws.recv(), timeout) if timeout else self.ws.recv())
+        if isinstance(raw, bytes):
+            return raw
+        try:
+            return json.loads(raw)
+        except ValueError:
+            return raw
+
+    async def __aiter__(self) -> AsyncIterator[Any]:
+        async for raw in self.ws:
+            if isinstance(raw, bytes):
+                yield raw
+                continue
+            try:
+                yield json.loads(raw)
+            except ValueError:
+                yield raw
+
+
+class NiniClient:
+    def __init__(
+        self,
+        base_url: str = DEFAULT_BASE_URL,
+        token: str | None = None,
+        *,
+        timeout: float = 30.0,
+        token_path: str | Path | None = None,
+        http_client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.token = (
+            token if token is not None else os.environ.get("NINI_TOKEN") or read_token(token_path)
+        )
+        self.timeout = float(timeout)
+        self._client = http_client
+        self._owns_client = http_client is None
+        self._closed = False
+
+    # -- lifecycle ---------------------------------------------------------
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            self._client = httpx.AsyncClient(timeout=self.timeout)
+        return self._client
+
+    async def aclose(self) -> None:
+        self._closed = True
+        if self._client is not None and self._owns_client:
+            await self._client.aclose()
+            self._client = None
+
+    async def __aenter__(self) -> NiniClient:
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.aclose()
+
+    # -- plumbing ----------------------------------------------------------
+    def _headers(self, *, auth: bool) -> dict[str, str]:
+        headers = {"Accept": "application/json"}
+        if auth and self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        return headers
+
+    async def _request(
+        self,
+        method: str,
+        path: str,
+        *,
+        auth: bool = True,
+        json_body: Any = None,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        url = f"{self.base_url}{path}"
+        try:
+            response = await self._http().request(
+                method,
+                url,
+                json=json_body,
+                params=params,
+                headers=self._headers(auth=auth),
+                timeout=self.timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise NiniConnectionError(f"{type(exc).__name__}: {exc}") from exc
+        if response.status_code >= 400:
+            raise NiniHTTPError(response.status_code, response.text, url=url)
+        if response.status_code == 204 or not response.content:
+            return None
+        try:
+            return response.json()
+        except ValueError:
+            return response.text
+
+    # -- health / info -----------------------------------------------------
+    async def health(self) -> dict[str, Any]:
+        data = await self._request("GET", "/health", auth=False)
+        return data if isinstance(data, dict) else {"raw": data}
+
+    async def info(self) -> dict[str, Any]:
+        return await self._request("GET", "/api/info") or {}
+
+    # -- sessions ----------------------------------------------------------
+    async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
+        data = await self._request("GET", "/api/sessions", params={"limit": limit})
+        return _as_list(data, "sessions")
+
+    async def create_session(
+        self,
+        title: str | None = None,
+        cwd: str | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        body = {
+            k: v for k, v in {"title": title, "cwd": cwd, "model": model}.items() if v is not None
+        }
+        return await self._request("POST", "/api/sessions", json_body=body) or {}
+
+    async def get_session(self, session_id: str) -> dict[str, Any]:
+        return await self._request("GET", f"/api/sessions/{_seg(session_id)}") or {}
+
+    async def delete_session(self, session_id: str) -> None:
+        await self._request("DELETE", f"/api/sessions/{_seg(session_id)}")
+
+    async def list_messages(self, session_id: str, limit: int = 200) -> list[dict[str, Any]]:
+        data = await self._request(
+            "GET", f"/api/sessions/{_seg(session_id)}/messages", params={"limit": limit}
+        )
+        return _as_list(data, "messages")
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        """Cold start payload (contract v1.1 §11.2): session + messages + last_seq."""
+        return await self._request("GET", f"/api/sessions/{_seg(session_id)}/snapshot") or {}
+
+    # -- prompt / abort / permissions --------------------------------------
+    async def prompt(
+        self, session_id: str, text: str, attachments: list[dict[str, Any]] | None = None
+    ) -> str:
+        body: dict[str, Any] = {"text": text}
+        if attachments:
+            body["attachments"] = attachments
+        data = await self._request(
+            "POST", f"/api/sessions/{_seg(session_id)}/prompt", json_body=body
+        )
+        return str((data or {}).get("message_id") or "")
+
+    async def abort(self, session_id: str) -> None:
+        await self._request("POST", f"/api/sessions/{_seg(session_id)}/abort", json_body={})
+
+    async def resolve_permission(self, request_id: str, decision: str) -> None:
+        await self._request(
+            "POST", f"/api/permissions/{_seg(request_id)}", json_body={"decision": decision}
+        )
+
+    # -- files -------------------------------------------------------------
+    async def files_tree(self, path: str = ".", depth: int = 2) -> Any:
+        return await self._request("GET", "/api/files/tree", params={"path": path, "depth": depth})
+
+    async def files_content(self, path: str) -> dict[str, Any]:
+        return await self._request("GET", "/api/files/content", params={"path": path}) or {}
+
+    async def write_file(
+        self, path: str, content: str, expected_hash: str | None = None
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {"path": path, "content": content}
+        if expected_hash is not None:
+            body["expected_hash"] = expected_hash
+        return await self._request("PUT", "/api/files/content", json_body=body) or {}
+
+    async def files_diff(self, path: str) -> Any:
+        return await self._request("GET", "/api/files/diff", params={"path": path})
+
+    # -- pty ---------------------------------------------------------------
+    async def create_pty(self, cwd: str | None = None, cols: int = 80, rows: int = 24) -> str:
+        body: dict[str, Any] = {"cols": cols, "rows": rows}
+        if cwd is not None:
+            body["cwd"] = cwd
+        data = await self._request("POST", "/api/pty", json_body=body)
+        return str((data or {}).get("pty_id") or "")
+
+    def pty(self, pty_id: str) -> PtySession:
+        return PtySession(
+            _ws_url(self.base_url, f"/api/pty/{_seg(pty_id)}"),
+            headers=self._headers(auth=True),
+        )
+
+    # -- events ------------------------------------------------------------
+    def _ws_headers(self) -> dict[str, str]:
+        return self._headers(auth=True)
+
+    def _events_url(self, since: int) -> str:
+        query = urlencode({"since": int(since)})
+        if self.token:
+            query += "&" + urlencode({"token": self.token})
+        return _ws_url(self.base_url, f"/ws?{query}")
+
+    async def events(
+        self,
+        since: int = 0,
+        *,
+        reconnect: bool = True,
+        initial_backoff: float = 1.0,
+        max_backoff: float = MAX_RECONNECT_BACKOFF,
+    ) -> AsyncIterator[dict[str, Any]]:
+        """Yield events; reconnects with ``?since=last_seq`` after a drop."""
+        last_seq = int(since or 0)
+        backoff = max(float(initial_backoff), 0.01)
+        attempts = 0
+        while not self._closed:
+            try:
+                async with connect(
+                    self._events_url(last_seq),
+                    additional_headers=self._ws_headers(),
+                    proxy=None,
+                    open_timeout=10.0,
+                    close_timeout=2.0,
+                ) as ws:
+                    attempts = 0
+                    backoff = max(float(initial_backoff), 0.01)
+                    async for raw in ws:
+                        try:
+                            event = json.loads(raw)
+                        except (TypeError, ValueError):
+                            continue
+                        if not isinstance(event, dict):
+                            continue
+                        seq = event.get("seq")
+                        if isinstance(seq, int) and seq > last_seq:
+                            last_seq = seq
+                        yield event
+            except asyncio.CancelledError:
+                raise
+            except (OSError, websockets.WebSocketException) as exc:
+                if self._closed or not reconnect:
+                    return
+                attempts += 1
+                log.warning("event stream dropped (%s), reconnecting in %.1fs", exc, backoff)
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, max_backoff)
+            else:
+                if not reconnect or self._closed:
+                    return
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, max_backoff)
+
+
+def _seg(value: str) -> str:
+    return quote(str(value), safe="")
+
+
+def _as_list(data: Any, key: str) -> list[dict[str, Any]]:
+    if isinstance(data, list):
+        return [item for item in data if isinstance(item, dict)]
+    if isinstance(data, dict):
+        for candidate in (key, "items", "data"):
+            value = data.get(candidate)
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+    return []
+
+
+__all__ = ["DEFAULT_BASE_URL", "NiniClient", "PtySession", "read_token"]

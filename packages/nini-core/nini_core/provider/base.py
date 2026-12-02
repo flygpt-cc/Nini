@@ -1,0 +1,107 @@
+"""Provider abstraction: the only way core talks to a model.
+
+``Provider.stream(messages, tools)`` yields a stream of provider events:
+
+* :class:`TextDelta` — incremental assistant text;
+* :class:`ToolCallDelta` — incremental tool-call fragments (observability only);
+* :class:`Done` — end of turn, carrying the *assembled* tool calls and usage;
+* :class:`ErrorEvent` — the provider failed; the agent publishes ``error``.
+
+Messages are OpenAI-shaped dicts (``{"role", "content", "tool_calls",
+"tool_call_id"}``) so a single transcript can be replayed to any provider.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
+from typing import Any, Protocol, runtime_checkable
+
+
+@dataclass(slots=True)
+class TextDelta:
+    text: str
+
+
+@dataclass(slots=True)
+class ToolCallDelta:
+    index: int = 0
+    id: str | None = None
+    name: str | None = None
+    arguments_delta: str = ""
+
+
+@dataclass(slots=True)
+class ToolCall:
+    id: str
+    name: str
+    arguments: dict[str, Any] = field(default_factory=dict)
+    raw_arguments: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "name": self.name,
+            "arguments": self.arguments,
+            "raw_arguments": self.raw_arguments,
+        }
+
+
+@dataclass(slots=True)
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+    def to_dict(self) -> dict[str, int]:
+        return {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens}
+
+
+@dataclass(slots=True)
+class Done:
+    usage: Usage = field(default_factory=Usage)
+    finish_reason: str | None = "stop"
+    tool_calls: list[ToolCall] = field(default_factory=list)
+
+
+@dataclass(slots=True)
+class ErrorEvent:
+    code: str = "provider_error"
+    message: str = ""
+
+
+ProviderEvent = TextDelta | ToolCallDelta | Done | ErrorEvent
+
+
+@runtime_checkable
+class Provider(Protocol):
+    """Anything that can stream a turn."""
+
+    name: str
+
+    def stream(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        model: str | None = None,
+    ) -> AsyncIterator[ProviderEvent]: ...
+
+
+@dataclass(slots=True)
+class ProviderConfig:
+    base_url: str | None = None
+    api_key: str | None = None
+    model: str | None = None
+
+
+__all__ = [
+    "Done",
+    "ErrorEvent",
+    "Provider",
+    "ProviderConfig",
+    "ProviderEvent",
+    "TextDelta",
+    "ToolCall",
+    "ToolCallDelta",
+    "Usage",
+]

@@ -1,0 +1,371 @@
+"""Default :class:`nini_core.api.Runtime` implementation (sqlite backed).
+
+``SqliteRuntime`` is what ``apps/nini-service`` instantiates. Everything the
+service needs from the engine is reachable through the contract methods; the
+extras below are additive and optional:
+
+======================  =====================================================
+``workspace``           absolute workspace root (also reported by ``info()``)
+``latest_seq``          current event sequence (useful for ``resync.required``)
+``list_parts(mid)``     parts of one message (contract has no REST for this)
+``info()``              ``server.hello`` payload for the WS layer
+``pending_permissions`` pending approval rows (debug / CLI listing)
+======================  =====================================================
+"""
+
+from __future__ import annotations
+
+import os
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+from ._compat import (
+    build_message,
+    build_part,
+    build_session,
+    iso_now,
+    new_id,
+)
+from .agent import Agent
+from .bus import EventBus
+from .errors import NiniError, PermissionNotFound, SessionBusy, SessionNotFound
+from .permission import PermissionManager, normalize_decision
+from .provider import provider_from_env
+from .provider.base import Provider
+from .store import SqliteStore, Store
+from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolRegistry, default_tools
+
+DEFAULT_DB_PATH = "~/.nini/nini.db"
+RUNTIME_VERSION = "0.1.0"
+SNAPSHOT_MESSAGE_LIMIT = 1000
+CAPABILITIES = [
+    "sessions",
+    "messages",
+    "prompt",
+    "abort",
+    "permissions",
+    "events.replay",
+    "tools",
+]
+
+
+def _json(model: Any) -> dict[str, Any]:
+    return model.model_dump(mode="json")
+
+
+def _attachment_dict(attachment: Any) -> dict[str, Any]:
+    if isinstance(attachment, dict):
+        return dict(attachment)
+    dump = getattr(attachment, "model_dump", None)
+    if callable(dump):
+        return dump(mode="json")
+    return {"value": attachment}
+
+
+class RuntimeBase:
+    """Storage-agnostic engine wiring. Subclasses only choose a store/provider."""
+
+    def __init__(
+        self,
+        store: Store,
+        *,
+        workspace: Path | str | None = None,
+        provider: Provider | None = None,
+        model: str | None = None,
+        system_prompt: str | None = None,
+        server_name: str = "nini",
+        server_id: str | None = None,
+        version: str = RUNTIME_VERSION,
+        replay_limit: int = 5000,
+        queue_size: int = 1000,
+        permission_timeout: float = 120.0,
+        auto_allow: set[str] | frozenset[str] | None = None,
+        bash_timeout: float = DEFAULT_BASH_TIMEOUT,
+        max_output: int = DEFAULT_MAX_OUTPUT,
+        max_iterations: int = 8,
+        env: dict[str, str] | None = None,
+    ) -> None:
+        self.workspace = Path(workspace or os.getcwd()).resolve()
+        self.workspace.mkdir(parents=True, exist_ok=True)
+        self.store = store
+        self.name = server_name
+        self.server_id = server_id or new_id("srv")
+        self.version = version
+        self.provider = provider if provider is not None else provider_from_env()
+        self.default_model = model or getattr(self.provider, "model", None) or "echo"
+        self.bus = EventBus(store, replay_limit=replay_limit, queue_size=queue_size)
+        self.tools = ToolRegistry(default_tools())
+        self.permissions = PermissionManager(
+            publish=self.bus.publish,
+            persist_created=self._persist_permission,
+            persist_resolved=self._persist_decision,
+            timeout=permission_timeout,
+            auto_allow=auto_allow,
+        )
+        self.agent = Agent(
+            workspace=self.workspace,
+            provider=self.provider,
+            bus=self.bus,
+            store=store,
+            permissions=self.permissions,
+            tools=self.tools,
+            model=self.default_model,
+            system_prompt=system_prompt,
+            max_iterations=max_iterations,
+            bash_timeout=bash_timeout,
+            max_output=max_output,
+            env=env,
+        )
+        self._started = False
+
+    # -- permission persistence hooks -------------------------------------
+    async def _persist_permission(self, row: dict[str, Any]) -> None:
+        await self.store.insert_permission(row)
+
+    async def _persist_decision(self, request_id: str, decision: str, by: str) -> None:
+        await self.store.resolve_permission(request_id, decision, by, iso_now())
+
+    # -- lifecycle ---------------------------------------------------------
+    async def start(self) -> None:
+        if self._started:
+            return
+        await self.store.open()
+        await self.bus.start()
+        self._started = True
+
+    async def stop(self) -> None:
+        await self.agent.stop()
+        await self.bus.stop()
+        await self.store.close()
+        close = getattr(self.provider, "aclose", None)
+        if close is not None:
+            await close()
+        self._started = False
+
+    async def __aenter__(self) -> RuntimeBase:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.stop()
+
+    # -- info --------------------------------------------------------------
+    def info(self) -> dict[str, Any]:
+        return {
+            "server_id": self.server_id,
+            "name": self.name,
+            "version": self.version,
+            "protocol": 1,
+            "workspace": str(self.workspace),
+            "capabilities": list(CAPABILITIES),
+        }
+
+    @property
+    def latest_seq(self) -> int:
+        return self.bus.latest_seq
+
+    # -- sessions ----------------------------------------------------------
+    async def list_sessions(self, limit: int = 50) -> list[Any]:
+        rows = await self.store.list_sessions(limit)
+        return [build_session(row) for row in rows]
+
+    async def create_session(
+        self,
+        title: str | None = None,
+        cwd: str | None = None,
+        model: str | None = None,
+    ) -> Any:
+        directory = self._resolve_cwd(cwd)
+        stamp = iso_now()
+        row = {
+            "id": new_id("ses"),
+            "title": (title or "New session").strip() or "New session",
+            "cwd": str(directory),
+            "model": model or self.default_model,
+            "status": "idle",
+            "created_at": stamp,
+            "updated_at": stamp,
+        }
+        await self.store.insert_session(row)
+        await self.bus.publish("session.created", row["id"], {"session": _json(build_session(row))})
+        return build_session(row)
+
+    async def get_session(self, session_id: str) -> Any:
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        return build_session(row)
+
+    async def delete_session(self, session_id: str) -> None:
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        await self.agent.abort(session_id, wait=True, timeout=5.0)
+        await self.store.delete_session(session_id)
+        await self.bus.publish("session.deleted", session_id, {"session_id": session_id})
+
+    async def list_messages(self, session_id: str, limit: int = 200) -> list[Any]:
+        if await self.store.get_session(session_id) is None:
+            raise SessionNotFound(session_id)
+        return await self._messages_with_parts(session_id, limit)
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        """Cold-start payload (contract v1.1 §11.2).
+
+        ``{"session": Session, "messages": [Message with parts], "last_seq": int}``
+        — ``last_seq`` is the bus' current maximum, so the client can immediately
+        open ``/ws?since=last_seq``.
+        """
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        messages = await self._messages_with_parts(session_id, SNAPSHOT_MESSAGE_LIMIT)
+        return {
+            "session": build_session(row),
+            "messages": messages,
+            "last_seq": self.bus.latest_seq,
+        }
+
+    async def _messages_with_parts(self, session_id: str, limit: int) -> list[Any]:
+        rows = await self.store.list_messages(session_id, limit)
+        grouped: dict[str, list[dict[str, Any]]] = {}
+        for part in await self.store.list_parts_for_session(session_id):
+            grouped.setdefault(part["message_id"], []).append(part)
+        for items in grouped.values():
+            items.sort(key=lambda item: int(item.get("idx") or 0))
+        return [
+            build_message(
+                row,
+                parts=[_json(build_part(part)) for part in grouped.get(row["id"], [])],
+            )
+            for row in rows
+        ]
+
+    async def list_parts(self, message_id: str) -> list[Any]:
+        return [build_part(row) for row in await self.store.list_parts(message_id)]
+
+    # -- prompt / abort ----------------------------------------------------
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict] | None = None,
+    ) -> str:
+        if await self.store.get_session(session_id) is None:
+            raise SessionNotFound(session_id)
+        if not isinstance(text, str) or not text.strip():
+            raise NiniError("prompt text must not be empty", code="bad_request")
+        if self.agent.is_running(session_id):
+            raise SessionBusy(session_id)
+        normalized_attachments = [_attachment_dict(item) for item in attachments or []]
+        message = {
+            "id": new_id("msg"),
+            "session": session_id,
+            "role": "user",
+            "content": text,
+            "data": {"attachments": normalized_attachments},
+            "created_at": iso_now(),
+        }
+        await self.store.insert_message(message)
+        await self.bus.publish(
+            "message.created",
+            session_id,
+            {"message": _json(build_message(message))},
+        )
+        # The prompt text and attachments are stored as parts too, so REST history
+        # and the snapshot can render a user message without a special case.
+        await self._add_part(message, 0, "text", text=text)
+        for index, attachment in enumerate(normalized_attachments, start=1):
+            await self._add_part(message, index, "file", state=attachment)
+        self.agent.start(session_id)
+        return message["id"]
+
+    async def _add_part(
+        self,
+        message: dict[str, Any],
+        idx: int,
+        part_type: str,
+        *,
+        text: str | None = None,
+        tool: dict[str, Any] | None = None,
+        state: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        part = {
+            "id": new_id("part"),
+            "message_id": message["id"],
+            "session": message["session"],
+            "idx": idx,
+            "type": part_type,
+            "text": text,
+            "tool": tool,
+            "state": state,
+            "created_at": iso_now(),
+        }
+        await self.store.upsert_part(part)
+        await self.bus.publish(
+            "part.updated",
+            message["session"],
+            {"message_id": message["id"], "part": _json(build_part(part))},
+        )
+        return part
+
+    async def abort(self, session_id: str) -> None:
+        await self.agent.abort(session_id)
+
+    # -- permissions -------------------------------------------------------
+    async def resolve_permission(self, request_id: str, decision: str, by: str = "cli") -> None:
+        row = await self.store.get_permission(request_id)
+        if row is None:
+            raise PermissionNotFound(request_id)
+        if row.get("status") != "pending":
+            return  # idempotent: already resolved (or already timed out)
+        normalized = normalize_decision(decision)
+        await self.store.resolve_permission(request_id, normalized, by, iso_now())
+        self.permissions.resolve(request_id, normalized, by)
+
+    async def pending_permissions(self, session_id: str | None = None) -> list[dict[str, Any]]:
+        return await self.store.list_permissions(session=session_id, status="pending")
+
+    # -- events ------------------------------------------------------------
+    async def replay(self, since: int, limit: int = 5000) -> list[Any]:
+        return await self.bus.replay(since, limit)
+
+    def subscribe(self) -> AsyncIterator[Any]:
+        return self.bus.subscribe()
+
+    # -- helpers -----------------------------------------------------------
+    def _resolve_cwd(self, cwd: str | None) -> Path:
+        """Session ``cwd`` is metadata (tools are always confined to ``workspace``)."""
+        if cwd in (None, "", "."):
+            return self.workspace
+        candidate = Path(str(cwd)).expanduser()
+        if not candidate.is_absolute():
+            candidate = self.workspace / candidate
+        resolved = candidate.resolve()
+        if not resolved.is_dir():
+            raise NiniError(f"cwd is not a directory: {cwd}", code="bad_request")
+        return resolved
+
+
+class SqliteRuntime(RuntimeBase):
+    """Durable runtime: sqlite at ``db_path`` (default ``~/.nini/nini.db``)."""
+
+    def __init__(
+        self,
+        db_path: str | Path | None = None,
+        *,
+        workspace: Path | str | None = None,
+        provider: Provider | None = None,
+        **kwargs: Any,
+    ) -> None:
+        path = (
+            Path(db_path).expanduser()
+            if db_path is not None
+            else Path(DEFAULT_DB_PATH).expanduser()
+        )
+        self.db_path = path
+        super().__init__(SqliteStore(path), workspace=workspace, provider=provider, **kwargs)
+
+
+__all__ = ["CAPABILITIES", "DEFAULT_DB_PATH", "RuntimeBase", "SqliteRuntime"]

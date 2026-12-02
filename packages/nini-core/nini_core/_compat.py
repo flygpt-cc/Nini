@@ -1,0 +1,329 @@
+"""Compatibility layer between nini-core's internal canonical dicts and the
+``nini_protocol`` pydantic models.
+
+``nini_protocol`` is owned by N2a and evolves in parallel with this package.
+Every model construction therefore goes through the helpers below instead of
+calling the protocol classes directly:
+
+* the field names are mapped by alias (contract spelling first, then the legacy
+  skeleton spelling), so a rename in the protocol package does not crash core;
+* unknown canonical keys are dropped, never passed through;
+* if the protocol model rejects an otherwise complete payload (for example a
+  status literal that the frozen contract allows but the skeleton does not yet
+  list), we fall back to ``model_construct`` instead of raising into the service.
+
+The canonical dicts used inside core follow contract v1 exactly, e.g. an event
+is ``{"v", "seq", "ts", "type", "session", "data"}``.
+"""
+
+from __future__ import annotations
+
+import importlib
+import logging
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import BaseModel, Field, ValidationError
+
+log = logging.getLogger("nini_core.compat")
+
+# ---------------------------------------------------------------------------
+# fallback models (contract v1 shapes) — only used if nini_protocol lacks them
+# ---------------------------------------------------------------------------
+
+
+class _FallbackSession(BaseModel):
+    id: str
+    title: str = "New session"
+    cwd: str | None = None
+    model: str | None = None
+    status: str = "idle"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class _FallbackMessage(BaseModel):
+    id: str
+    session: str
+    role: str
+    content: str = ""
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+
+class _FallbackPart(BaseModel):
+    id: str
+    message_id: str
+    type: str
+    text: str | None = None
+    tool: dict[str, Any] | None = None
+    state: dict[str, Any] | None = None
+
+
+class _FallbackPermissionRequest(BaseModel):
+    id: str
+    session: str
+    message_id: str | None = None
+    tool: str
+    title: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    expires_at: datetime | None = None
+
+
+class _FallbackEvent(BaseModel):
+    v: int = 1
+    seq: int
+    ts: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    type: str
+    session: str | None = None
+    data: dict[str, Any] = Field(default_factory=dict)
+
+
+# ---------------------------------------------------------------------------
+# protocol model resolution
+# ---------------------------------------------------------------------------
+
+_MODULES = ("nini_protocol", "nini_protocol.models")
+
+
+def _protocol_attr(name: str) -> type[BaseModel] | None:
+    for module_name in _MODULES:
+        try:
+            module = importlib.import_module(module_name)
+        except Exception:  # pragma: no cover - import problems are reported once
+            continue
+        candidate = getattr(module, name, None)
+        if isinstance(candidate, type) and issubclass(candidate, BaseModel):
+            return candidate
+    return None
+
+
+def _resolve(name: str, fallback: type[BaseModel]) -> type[BaseModel]:
+    resolved = _protocol_attr(name)
+    if resolved is not None:
+        return resolved
+    log.debug("nini_protocol has no %s, using core fallback model", name)
+    return fallback
+
+
+SessionModel = _resolve("Session", _FallbackSession)
+MessageModel = _resolve("Message", _FallbackMessage)
+PartModel = _resolve("Part", _FallbackPart)
+PermissionRequestModel = _resolve("PermissionRequest", _FallbackPermissionRequest)
+EventModel = _resolve("Event", _FallbackEvent)
+
+# ---------------------------------------------------------------------------
+# small helpers
+# ---------------------------------------------------------------------------
+
+
+def now() -> datetime:
+    return datetime.now(UTC)
+
+
+def iso_now() -> str:
+    return now().isoformat()
+
+
+def to_iso(value: Any) -> str:
+    """Best-effort timestamp -> ISO string (used for canonical dicts)."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=UTC)
+        return value.astimezone(UTC).isoformat()
+    return str(value)
+
+
+def new_id(prefix: str) -> str:
+    """Sortable-ish identifier: ``<prefix>_<hex time><random>``."""
+    stamp = f"{int(now().timestamp() * 1000):013x}"
+    return f"{prefix}_{stamp}{uuid.uuid4().hex[:8]}"
+
+
+def _pack(model: type[BaseModel], values: dict[str, Any], *, context: str = "") -> BaseModel:
+    """Map canonical values onto the actual fields of ``model``."""
+    fields = model.model_fields
+    extras_allowed = model.model_config.get("extra") == "allow"
+    kwargs: dict[str, Any] = {}
+    for canonical, value in values.items():
+        matched = False
+        for alias in _aliases(canonical):
+            if alias in fields:
+                kwargs[alias] = value
+                matched = True
+                break
+        if not matched and extras_allowed and canonical in _EXTRA_CANONICAL:
+            # Contract gap: Message has no `content`/`data`; protocol models allow
+            # extra fields, so the prompt text and attachments ride along as extras.
+            kwargs[canonical] = value
+    missing = [name for name, info in fields.items() if info.is_required() and name not in kwargs]
+    if missing:
+        log.warning(
+            "protocol model %s misses required fields %s (%s)", model.__name__, missing, context
+        )
+        return model.model_construct(**kwargs)
+    try:
+        return model(**kwargs)
+    except ValidationError as exc:
+        log.warning(
+            "protocol model %s rejected payload (%s): %s", model.__name__, context, exc.errors()
+        )
+        return model.model_construct(**kwargs)
+
+
+def _aliases(canonical: str) -> tuple[str, ...]:
+    return _ALIASES.get(canonical, (canonical,))
+
+
+# canonical keys that are carried as *extra* (forward-compatible) fields when the
+# protocol model has no slot for them — see the contract gaps reported by core.
+_EXTRA_CANONICAL = frozenset({"content", "data", "parts"})
+
+
+_ALIASES: dict[str, tuple[str, ...]] = {
+    "v": ("v", "version", "protocol"),
+    "seq": ("seq", "sequence"),
+    "ts": ("ts", "created_at", "time", "timestamp"),
+    "type": ("type", "kind", "event"),
+    "session": ("session", "session_id"),
+    "data": ("data", "payload"),
+    "id": ("id",),
+    "role": ("role",),
+    "content": ("content", "text"),
+    "title": ("title",),
+    "cwd": ("cwd", "directory", "workdir"),
+    "model": ("model",),
+    "status": ("status", "state"),
+    "created_at": ("created_at", "created", "ts"),
+    "updated_at": ("updated_at", "updated", "ts"),
+    "message_id": ("message_id", "message"),
+    "text": ("text", "content"),
+    "tool": ("tool",),
+    "state": ("state", "tool_state"),
+    "payload": ("payload", "data"),
+}
+
+
+# ---------------------------------------------------------------------------
+# canonical dict -> protocol model
+# ---------------------------------------------------------------------------
+
+
+class WireEvent(dict):
+    """Contract §1 envelope as a ``dict`` with attribute access.
+
+    The service forwards runtime events straight onto the wire
+    (``event.get("type")`` in ``_pump_events``), while core code prefers
+    ``event.seq`` / ``event.type``. A dict subclass satisfies both, and keeps the
+    envelope JSON-serialisable without a re-encode step.
+    """
+
+    __slots__ = ()
+
+    def __getattr__(self, name: str) -> Any:
+        try:
+            return self[name]
+        except KeyError as exc:
+            raise AttributeError(name) from exc
+
+    @property
+    def session_id(self) -> str | None:
+        """Alias for clients that still call the field ``session_id``."""
+        return self.get("session")
+
+    def model_dump(self, **_: Any) -> dict[str, Any]:
+        return dict(self)
+
+
+def make_event(
+    *,
+    seq: int,
+    type: str,
+    session: str | None = None,
+    data: dict[str, Any] | None = None,
+    ts: str | datetime | None = None,
+    v: int = 1,
+) -> WireEvent:
+    return WireEvent(
+        v=v,
+        seq=int(seq),
+        ts=to_iso(ts) if ts is not None else iso_now(),
+        type=type,
+        session=session,
+        data=data or {},
+    )
+
+
+def build_session(row: dict[str, Any]) -> BaseModel:
+    return _pack(
+        SessionModel,
+        {
+            "id": row["id"],
+            "title": row.get("title") or "New session",
+            "cwd": row.get("cwd"),
+            "model": row.get("model"),
+            "status": row.get("status") or "idle",
+            "created_at": row.get("created_at"),
+            "updated_at": row.get("updated_at") or row.get("created_at"),
+        },
+        context="session",
+    )
+
+
+def build_message(row: dict[str, Any], *, parts: list[dict[str, Any]] | None = None) -> BaseModel:
+    values: dict[str, Any] = {
+        "id": row["id"],
+        "session": row.get("session") or row.get("session_id"),
+        "role": row.get("role") or "assistant",
+        "content": row.get("content") or "",
+        "data": row.get("data") or {},
+        "created_at": row.get("created_at"),
+    }
+    if parts is not None:
+        # REST payloads carry parts (contract v1.1 §11.1); WS messages do not.
+        values["parts"] = parts
+    return _pack(MessageModel, values, context="message")
+
+
+def build_part(row: dict[str, Any]) -> BaseModel:
+    return _pack(
+        PartModel,
+        {
+            "id": row["id"],
+            "message_id": row.get("message_id"),
+            "type": row.get("type") or "text",
+            "text": row.get("text"),
+            "tool": row.get("tool"),
+            "state": row.get("state"),
+        },
+        context="part",
+    )
+
+
+def build_permission_request(row: dict[str, Any]) -> BaseModel:
+    return _pack(
+        PermissionRequestModel,
+        {
+            "id": row["id"],
+            "session": row.get("session"),
+            "message_id": row.get("message_id"),
+            "tool": row.get("tool") or "unknown",
+            "title": row.get("title") or "",
+            "payload": row.get("payload") or {},
+            "created_at": row.get("created_at"),
+            "expires_at": row.get("expires_at"),
+        },
+        context="permission",
+    )
+
+
+def missing_protocol_features() -> list[str]:
+    """Report which contract models nini_protocol does not expose yet."""
+    missing = []
+    for name in ("Session", "Message", "Part", "PermissionRequest", "Event"):
+        if _protocol_attr(name) is None:
+            missing.append(name)
+    return missing

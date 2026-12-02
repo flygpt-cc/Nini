@@ -1,0 +1,179 @@
+"""Tool contract shared by every built-in tool.
+
+Design rules
+------------
+* **Every** path is normalised through :func:`safe_path`, which resolves symlinks
+  and rejects anything that escapes the workspace root with a structured
+  ``path_escape`` error — tools never trust the model's path.
+* Tools raise :class:`ToolError`; :meth:`Tool.run` converts it (and any other
+  exception) into :class:`ToolResult`, so the agent always gets a structured
+  answer instead of a traceback.
+* ``ToolResult`` matches contract v1: ``{ok, output, error, duration_ms}`` plus
+  an optional machine-readable ``code`` and ``meta``.
+"""
+
+from __future__ import annotations
+
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+DEFAULT_MAX_OUTPUT = 100_000  # 100 KB, contract default
+DEFAULT_BASH_TIMEOUT = 30.0
+
+
+class ToolError(Exception):
+    """Structured tool failure (message + machine readable code)."""
+
+    code = "tool_error"
+
+    def __init__(self, message: str, *, code: str | None = None) -> None:
+        super().__init__(message)
+        self.message = message
+        if code is not None:
+            self.code = code
+
+
+@dataclass(slots=True)
+class ToolResult:
+    ok: bool
+    output: str = ""
+    error: str | None = None
+    duration_ms: int = 0
+    code: str | None = None
+    meta: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "output": self.output,
+            "error": self.error,
+            "duration_ms": self.duration_ms,
+            "code": self.code,
+        }
+
+
+@dataclass(slots=True)
+class ToolContext:
+    """Everything a tool may read from the outside world."""
+
+    workspace: Path
+    bash_timeout: float = DEFAULT_BASH_TIMEOUT
+    max_output: int = DEFAULT_MAX_OUTPUT
+    env: dict[str, str] | None = None
+
+    def __post_init__(self) -> None:
+        self.workspace = Path(self.workspace).resolve()
+
+
+def safe_path(root: Path | str, path: str | None, *, must_exist: bool = False) -> Path:
+    """Resolve ``path`` inside ``root`` or raise ``ToolError(code='path_escape')``."""
+    workspace = Path(root).resolve()
+    raw = str(path).strip() if path not in (None, "") else "."
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = workspace / candidate
+    resolved = candidate.resolve()
+    if resolved != workspace and not resolved.is_relative_to(workspace):
+        raise ToolError(
+            f"path escapes workspace: {raw} (workspace={workspace})", code="path_escape"
+        )
+    if must_exist and not resolved.exists():
+        raise ToolError(f"path does not exist: {raw}", code="not_found")
+    return resolved
+
+
+def relative(root: Path | str, path: Path) -> str:
+    try:
+        return str(path.resolve().relative_to(Path(root).resolve()))
+    except ValueError:
+        return str(path)
+
+
+def truncate(text: str, limit: int) -> tuple[str, int]:
+    """Cut ``text`` to ``limit`` bytes (utf-8 safe). Returns (text, dropped_bytes)."""
+    if limit <= 0:
+        return text, 0
+    encoded = text.encode("utf-8")
+    if len(encoded) <= limit:
+        return text, 0
+    kept = encoded[:limit].decode("utf-8", "ignore")
+    return kept, len(encoded) - len(kept.encode("utf-8"))
+
+
+def require_str(args: dict[str, Any], key: str, *, allow_empty: bool = False) -> str:
+    value = args.get(key)
+    if value is None:
+        raise ToolError(f"missing required argument: {key}", code="bad_arguments")
+    if not isinstance(value, str):
+        raise ToolError(f"argument {key} must be a string", code="bad_arguments")
+    if not allow_empty and not value:
+        raise ToolError(f"argument {key} must not be empty", code="bad_arguments")
+    return value
+
+
+class Tool(ABC):
+    name: str = ""
+    description: str = ""
+    schema: dict[str, Any] = {"type": "object", "properties": {}}
+
+    def spec(self) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": self.name,
+                "description": self.description,
+                "parameters": self.schema,
+            },
+        }
+
+    async def run(self, args: dict[str, Any] | None, ctx: ToolContext) -> ToolResult:
+        started = time.perf_counter()
+        try:
+            result = await self._run(dict(args or {}), ctx)
+            if not isinstance(result, ToolResult):  # pragma: no cover - defensive
+                result = ToolResult(ok=True, output=str(result))
+        except ToolError as exc:
+            result = ToolResult(ok=False, error=exc.message, code=exc.code)
+        except Exception as exc:  # noqa: BLE001 - tools must never crash a turn
+            result = ToolResult(
+                ok=False, error=f"{type(exc).__name__}: {exc}", code="internal_error"
+            )
+        result.duration_ms = int((time.perf_counter() - started) * 1000)
+        return result
+
+    @abstractmethod
+    async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult: ...
+
+
+class ToolRegistry:
+    """Name -> tool lookup plus OpenAI ``tools`` schema generation."""
+
+    def __init__(self, tools: list[Tool] | None = None) -> None:
+        self._tools: dict[str, Tool] = {tool.name: tool for tool in tools or ()}
+
+    def register(self, tool: Tool) -> None:
+        self._tools[tool.name] = tool
+
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
+    def __contains__(self, name: object) -> bool:
+        return name in self._tools
+
+    @property
+    def names(self) -> list[str]:
+        return sorted(self._tools)
+
+    def specs(self) -> list[dict[str, Any]]:
+        return [self._tools[name].spec() for name in self.names]
+
+    async def execute(self, name: str, args: dict[str, Any] | None, ctx: ToolContext) -> ToolResult:
+        tool = self._tools.get(name)
+        if tool is None:
+            return ToolResult(
+                ok=False, error=f"unknown tool: {name}", code="unknown_tool", meta={"tool": name}
+            )
+        return await tool.run(args or {}, ctx)

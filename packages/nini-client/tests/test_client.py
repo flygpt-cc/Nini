@@ -1,0 +1,153 @@
+"""Client SDK: REST surface (respx) and the WS event stream with since-reconnect."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+
+import httpx
+import pytest
+from nini_client import NiniClient, NiniHTTPError
+from websockets.asyncio.server import serve
+
+pytestmark = pytest.mark.asyncio
+
+BASE = "https://svc.test"
+
+
+async def test_health_does_not_send_token_but_info_does(respx_mock):
+    respx_mock.get(f"{BASE}/health").mock(
+        return_value=httpx.Response(200, json={"ok": True, "name": "nini", "version": "0.1.0"})
+    )
+    respx_mock.get(f"{BASE}/api/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "server_id": "srv_1",
+                "version": "0.1.0",
+                "protocol": 1,
+                "workspace": "/w",
+                "capabilities": [],
+            },
+        )
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        assert (await client.health())["ok"] is True
+        assert (await client.info())["server_id"] == "srv_1"
+
+    assert "authorization" not in respx_mock.calls[0].request.headers
+    assert respx_mock.calls[1].request.headers["authorization"] == "Bearer tok"
+
+
+async def test_session_lifecycle_prompt_and_permission(respx_mock):
+    create_route = respx_mock.post(f"{BASE}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"id": "ses_1", "title": "hi", "status": "idle"})
+    )
+    list_route = respx_mock.get(f"{BASE}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": [{"id": "ses_1"}]})
+    )
+    respx_mock.get(f"{BASE}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "session": {"id": "ses_1", "status": "idle"},
+                "messages": [
+                    {
+                        "id": "msg_1",
+                        "session": "ses_1",
+                        "role": "user",
+                        "created_at": "2026-12-02T00:00:00Z",
+                        "parts": [
+                            {"id": "p1", "message_id": "msg_1", "type": "text", "text": "go"}
+                        ],
+                    }
+                ],
+                "last_seq": 7,
+            },
+        )
+    )
+    respx_mock.post(f"{BASE}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"message_id": "msg_1"})
+    )
+    respx_mock.post(f"{BASE}/api/permissions/perm_1").mock(
+        return_value=httpx.Response(200, json={"ok": True})
+    )
+    respx_mock.delete(f"{BASE}/api/sessions/ses_1").mock(return_value=httpx.Response(204))
+
+    async with NiniClient(BASE, token="tok") as client:
+        session = await client.create_session("hi")
+        assert session["id"] == "ses_1"
+        assert json.loads(create_route.calls[0].request.content) == {"title": "hi"}
+
+        sessions = await client.list_sessions(5)
+        assert sessions == [{"id": "ses_1"}]
+        assert list_route.calls[0].request.url.params["limit"] == "5"
+
+        snapshot = await client.snapshot("ses_1")
+        assert snapshot["last_seq"] == 7
+        assert snapshot["messages"][0]["parts"][0]["text"] == "go"
+        assert await client.prompt("ses_1", "go") == "msg_1"
+        await client.resolve_permission("perm_1", "allow")
+        await client.delete_session("ses_1")
+
+
+async def test_files_and_pty_endpoints(respx_mock):
+    respx_mock.get(f"{BASE}/api/files/content").mock(
+        return_value=httpx.Response(200, json={"path": "a.txt", "content": "hi", "hash": "abc"})
+    )
+    put_route = respx_mock.put(f"{BASE}/api/files/content").mock(
+        return_value=httpx.Response(200, json={"hash": "def"})
+    )
+    respx_mock.post(f"{BASE}/api/pty").mock(
+        return_value=httpx.Response(200, json={"pty_id": "pty_1"})
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        content = await client.files_content("a.txt")
+        assert content["hash"] == "abc"
+        assert await client.write_file("a.txt", "new", expected_hash="abc") == {"hash": "def"}
+        body = json.loads(put_route.calls[0].request.content)
+        assert body == {"path": "a.txt", "content": "new", "expected_hash": "abc"}
+        assert await client.create_pty(cols=120, rows=40) == "pty_1"
+
+
+async def test_http_error_carries_status_and_code(respx_mock):
+    respx_mock.get(f"{BASE}/api/sessions/ses_x").mock(
+        return_value=httpx.Response(
+            404, json={"error": {"code": "session_not_found", "message": "unknown"}}
+        )
+    )
+    client = NiniClient(BASE, token="tok")
+    with pytest.raises(NiniHTTPError) as caught:
+        await client.get_session("ses_x")
+    assert caught.value.status_code == 404
+    assert caught.value.code == "session_not_found"
+    await client.aclose()
+
+
+async def test_events_reconnect_with_last_seq():
+    paths: list[str] = []
+
+    async def handler(ws):
+        paths.append(ws.request.path)
+        if len(paths) == 1:
+            await ws.send(json.dumps({"v": 1, "seq": 1, "type": "a", "data": {}}))
+            await ws.send(json.dumps({"v": 1, "seq": 2, "type": "b", "data": {}}))
+        else:
+            await ws.send(json.dumps({"v": 1, "seq": 3, "type": "c", "data": {}}))
+        await ws.close()
+
+    async with serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        client = NiniClient(f"http://127.0.0.1:{port}", token="tok")
+        stream = client.events(since=0, initial_backoff=0.02)
+        received = []
+        for _ in range(3):
+            received.append(await asyncio.wait_for(stream.__anext__(), timeout=5))
+        await stream.aclose()
+        await client.aclose()
+
+    assert [event["seq"] for event in received] == [1, 2, 3]
+    assert len(paths) >= 2
+    assert "since=0" in paths[0]
+    assert "token=tok" in paths[0]
+    assert "since=2" in paths[1]

@@ -1,3 +1,99 @@
-"""Nini core engine. Business logic lands in later milestones."""
+"""Nini core engine: event bus, storage, providers, tools, permissions, agent.
+
+Public entry points
+-------------------
+``from nini_core.api import Runtime``      — the frozen seam service depends on
+``from nini_core import SqliteRuntime``    — production runtime
+``from nini_core import MemoryRuntime``    — no-sqlite / no-model test double
+"""
+
+from __future__ import annotations
+
+from .api import PROTOCOL_VERSION, Runtime
+from .bus import EventBus, Subscription
+from .errors import (
+    AgentFailure,
+    MessageNotFound,
+    NiniError,
+    PathEscape,
+    PermissionNotFound,
+    ProviderFailure,
+    SessionBusy,
+    SessionNotFound,
+    ToolFailure,
+)
+from .memory import MemoryRuntime
+from .permission import PermissionManager, PermissionOutcome, normalize_decision
+from .provider import (
+    Done,
+    EchoProvider,
+    ErrorEvent,
+    OpenAICompatProvider,
+    Provider,
+    TextDelta,
+    ToolCall,
+    ToolCallDelta,
+    Usage,
+    call,
+    provider_from_env,
+    text_turn,
+    tool_turn,
+)
+from .runtime import RuntimeBase, SqliteRuntime
+from .store import MemoryStore, SqliteStore, Store
+from .tools import (
+    Tool,
+    ToolContext,
+    ToolError,
+    ToolRegistry,
+    ToolResult,
+    default_registry,
+    default_tools,
+)
 
 __version__ = "0.1.0"
+
+__all__ = [
+    "AgentFailure",
+    "Done",
+    "EchoProvider",
+    "ErrorEvent",
+    "EventBus",
+    "MemoryRuntime",
+    "MemoryStore",
+    "MessageNotFound",
+    "NiniError",
+    "OpenAICompatProvider",
+    "PROTOCOL_VERSION",
+    "PathEscape",
+    "PermissionManager",
+    "PermissionNotFound",
+    "PermissionOutcome",
+    "Provider",
+    "ProviderFailure",
+    "Runtime",
+    "RuntimeBase",
+    "SessionBusy",
+    "SessionNotFound",
+    "SqliteRuntime",
+    "SqliteStore",
+    "Store",
+    "Subscription",
+    "TextDelta",
+    "Tool",
+    "ToolCall",
+    "ToolCallDelta",
+    "ToolContext",
+    "ToolError",
+    "ToolFailure",
+    "ToolRegistry",
+    "ToolResult",
+    "Usage",
+    "call",
+    "default_registry",
+    "default_tools",
+    "normalize_decision",
+    "provider_from_env",
+    "text_turn",
+    "tool_turn",
+]

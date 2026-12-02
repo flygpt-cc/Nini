@@ -1,0 +1,137 @@
+"""Event bus: monotonic seq, persistence/resume, replay bounds, slow consumers."""
+
+from __future__ import annotations
+
+import asyncio
+
+import pytest
+from helpers import event_data, event_seq, event_type, seqs
+from nini_core.bus import EventBus
+from nini_core.store import SqliteStore
+
+pytestmark = pytest.mark.asyncio
+
+
+async def open_bus(tmp_path, **kwargs):
+    store = SqliteStore(tmp_path / "events.db")
+    await store.open()
+    bus = EventBus(store, **kwargs)
+    await bus.start()
+    return store, bus
+
+
+async def test_seq_starts_at_one_and_is_contiguous(tmp_path):
+    store, bus = await open_bus(tmp_path)
+    assigned = [await bus.publish("test.event", None, {"i": i}) for i in range(5)]
+    assert assigned == [1, 2, 3, 4, 5]
+    assert bus.latest_seq == 5
+    replayed = await bus.replay(0)
+    assert seqs(replayed) == [1, 2, 3, 4, 5]
+    assert all(event_type(item) == "test.event" for item in replayed)
+    await store.close()
+
+
+async def test_seq_resumes_from_sqlite_after_restart(tmp_path):
+    path = tmp_path / "restart.db"
+    store = SqliteStore(path)
+    await store.open()
+    bus = EventBus(store)
+    await bus.start()
+    for i in range(3):
+        await bus.publish("before", None, {"i": i})
+    await store.close()
+
+    store2 = SqliteStore(path)
+    await store2.open()
+    bus2 = EventBus(store2)
+    await bus2.start()
+    assert bus2.latest_seq == 3
+    assert await bus2.publish("after", None, {}) == 4
+    replayed = await bus2.replay(0)
+    assert seqs(replayed) == [1, 2, 3, 4]
+    await store2.close()
+
+
+async def test_replay_boundaries(tmp_path):
+    store, bus = await open_bus(tmp_path)
+    for i in range(5):
+        await bus.publish("x", "ses_1", {"i": i})
+
+    assert seqs(await bus.replay(0)) == [1, 2, 3, 4, 5]
+    assert seqs(await bus.replay(3)) == [4, 5]
+    assert seqs(await bus.replay(5)) == []
+    assert seqs(await bus.replay(99)) == []
+    assert seqs(await bus.replay(-10)) == [1, 2, 3, 4, 5]
+    await store.close()
+
+
+async def test_replay_over_limit_returns_resync_required(tmp_path):
+    store, bus = await open_bus(tmp_path)
+    for i in range(10):
+        await bus.publish("x", None, {"i": i})
+
+    overflow = await bus.replay(0, limit=5)
+    assert len(overflow) == 1
+    assert event_type(overflow[0]) == "resync.required"
+    assert event_data(overflow[0]) == {"since": 0, "latest": 10}
+
+    exact = await bus.replay(0, limit=10)
+    assert len(exact) == 10
+    await store.close()
+
+
+async def test_slow_subscriber_does_not_block_and_is_marked_for_resync(tmp_path):
+    store, bus = await open_bus(tmp_path, queue_size=2)
+    subscription = bus.subscribe()
+    assert bus.subscriber_count == 1
+
+    loop = asyncio.get_running_loop()
+    started = loop.time()
+    for i in range(10):
+        await bus.publish("x", None, {"i": i})
+    assert loop.time() - started < 1.0  # publishing never waits for the consumer
+    assert bus.latest_seq == 10
+
+    received = []
+
+    async def drain():
+        async for item in subscription:
+            received.append(item)
+            if event_type(item) == "resync.required":
+                return
+
+    await asyncio.wait_for(drain(), timeout=2.0)
+    assert event_type(received[-1]) == "resync.required"
+    assert event_data(received[-1])["since"] == 0
+    assert event_data(received[-1])["latest"] == 10
+
+    # the subscriber is still live after the resync marker
+    await bus.publish("after", None, {})
+    follow_up = await asyncio.wait_for(subscription.__anext__(), timeout=2.0)
+    assert event_seq(follow_up) >= 10
+    await subscription.aclose()
+    assert bus.subscriber_count == 0
+    await store.close()
+
+
+async def test_concurrent_publishes_have_no_gaps_or_duplicates(tmp_path):
+    store, bus = await open_bus(tmp_path)
+    results = await asyncio.gather(*[bus.publish("x", None, {"n": n}) for n in range(50)])
+    assert sorted(results) == list(range(1, 51))
+    assert await store.max_seq() == 50
+    replayed = await bus.replay(0)
+    assert seqs(replayed) == list(range(1, 51))
+    await store.close()
+
+
+async def test_live_subscriber_receives_events_in_order(tmp_path):
+    store, bus = await open_bus(tmp_path)
+    subscription = bus.subscribe()
+    await bus.publish("a", None, {"n": 1})
+    await bus.publish("b", None, {"n": 2})
+    first = await asyncio.wait_for(subscription.__anext__(), timeout=2.0)
+    second = await asyncio.wait_for(subscription.__anext__(), timeout=2.0)
+    assert (event_seq(first), event_type(first)) == (1, "a")
+    assert (event_seq(second), event_type(second)) == (2, "b")
+    await subscription.aclose()
+    await store.close()
