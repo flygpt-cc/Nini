@@ -1,0 +1,237 @@
+#!/usr/bin/env node
+/**
+ * Reducer-level regression for the event stream (no browser, no Chrome).
+ *
+ *   node apps/web/scripts/store-reducer.test.mjs
+ *
+ * Covers the "never duplicate data" contract that the batching fix relies on:
+ *
+ *   1. one `seq` is applied once, even when the same event is replayed or sent
+ *      twice inside the same batch (at-least-once delivery / overlapping
+ *      `since` after a reconnect);
+ *   2. `part.delta` accumulates per `(message_id, part_id)` — a duplicate delta
+ *      cannot double the text, and a part id reused by another message is
+ *      ignored instead of interleaving transcripts;
+ *   3. snapshot + replay overlap: `mergeHistory` merges by id, keeps the longer
+ *      text and never appends the same part twice;
+ *   4. duplicate `file.changed` frames for the same path inside the dedupe
+ *      window bump the version once (the tree is not re-fetched per frame).
+ *
+ * The DOM-level counterpart (20 reconnects, snapshot overlap, tree fetch count)
+ * lives in `e2e-stream-stability.mjs`.
+ *
+ * `events.ts` is dependency-free TypeScript but its relative imports are
+ * extensionless, which node's type stripping cannot resolve, so this test emits
+ * it with the workspace `tsc` into a temp dir first (still no bundler, ~1s).
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(here, '..');
+const repoRoot = path.resolve(webDir, '../..');
+const outDir = mkdtempSync(path.join(os.tmpdir(), 'nini-reducer-'));
+
+const TSC = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
+execFileSync(
+  TSC,
+  [
+    path.join(webDir, 'src/store/events.ts'),
+    '--outDir',
+    outDir,
+    '--module',
+    'commonjs',
+    '--moduleResolution',
+    'node10',
+    '--target',
+    'es2022',
+    '--skipLibCheck',
+    // Transpile only: `types.ts` imports types from the `@nini/sdk-ts` path
+    // alias, which a bare `tsc <file>` invocation cannot resolve. Type checking
+    // is covered by `pnpm -C apps/web build` (tsc --noEmit).
+    '--noCheck',
+    '--ignoreDeprecations',
+    '6.0',
+  ],
+  { stdio: ['ignore', 'ignore', 'inherit'] },
+);
+
+const { applyEvents, mergeHistory } = await import(
+  pathToFileURL(path.join(outDir, 'store/events.js')).href
+);
+
+test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+const SESSION = 'ses_test';
+const MESSAGE = 'msg_1';
+const PART = 'prt_1';
+
+const emptyState = () => ({
+  lastSeq: 0,
+  sessions: {},
+  sessionOrder: [],
+  activeSessionId: undefined,
+  messages: {},
+  messageById: {},
+  parts: {},
+  partById: {},
+  permissions: [],
+  historyLoaded: {},
+  sending: {},
+  fileVersion: 0,
+  toasts: [],
+});
+
+const envelope = (seq, type, data, session = SESSION) => ({
+  v: 1,
+  seq,
+  ts: new Date(2026, 11, 2, 10, 0, seq % 60).toISOString(),
+  type,
+  session,
+  data,
+});
+
+const textOf = (state, partId = PART) => state.partById[partId]?.text;
+const idsOf = (list) => list ?? [];
+
+/** Apply a batch and return the next state, mimicking the store's fold. */
+const apply = (state, events) => {
+  const { patch, resyncNeeded } = applyEvents(state, events);
+  return { state: patch ? { ...state, ...patch } : state, resyncNeeded, patch };
+};
+
+test('the same seq inside one batch is applied once (duplicate frames)', () => {
+  let { state } = apply(emptyState(), [
+    envelope(1, 'message.created', { message: { id: MESSAGE, session: SESSION, role: 'assistant' } }),
+    envelope(2, 'part.updated', { message_id: MESSAGE, part: { id: PART, message_id: MESSAGE, type: 'text', text: '' } }),
+  ]);
+
+  const delta = envelope(3, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'hello ' });
+  // The transport sent the same frame three times (duplicate frame + replay).
+  ({ state } = apply(state, [delta, delta, delta]));
+  assert.equal(textOf(state), 'hello ', 'a duplicated frame must not append three times');
+  assert.equal(state.lastSeq, 3);
+});
+
+test('a replay that overlaps the cursor (since too old) does not duplicate text', () => {
+  const events = [
+    envelope(1, 'part.updated', { message_id: MESSAGE, part: { id: PART, message_id: MESSAGE, type: 'text', text: '' } }),
+    envelope(2, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'alpha ' }),
+    envelope(3, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'beta ' }),
+  ];
+  let { state } = apply(emptyState(), events);
+  assert.equal(textOf(state), 'alpha beta ');
+
+  // Reconnect with since=1: the service replays 2 and 3, then goes live at 4.
+  ({ state } = apply(state, [
+    events[1],
+    events[2],
+    envelope(4, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'gamma ' }),
+  ]));
+  assert.equal(textOf(state), 'alpha beta gamma ');
+  assert.equal(state.lastSeq, 4);
+});
+
+test('deltas accumulate per (message_id, part_id); a foreign message cannot steal a part id', () => {
+  let { state } = apply(emptyState(), [
+    envelope(1, 'part.updated', { message_id: MESSAGE, part: { id: PART, message_id: MESSAGE, type: 'text', text: '' } }),
+    envelope(2, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'mine ' }),
+  ]);
+  // A second message (different id) reuses the same part id: must be ignored.
+  ({ state } = apply(state, [
+    envelope(3, 'part.delta', { message_id: 'msg_other', part_id: PART, delta: 'THEIRS ' }),
+    envelope(4, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'tail' }),
+  ]));
+  assert.equal(textOf(state), 'mine tail');
+});
+
+test('snapshot + replay overlap keeps counts, merges by id and keeps the longer text', () => {
+  const state = {
+    ...emptyState(),
+    lastSeq: 10,
+    messages: { [SESSION]: ['msg_a', 'msg_b'] },
+    messageById: {
+      msg_a: { id: 'msg_a', session: SESSION, role: 'assistant', created_at: 'x' },
+      msg_b: { id: 'msg_b', session: SESSION, role: 'assistant', created_at: 'x' },
+    },
+    parts: { msg_a: ['pa'], msg_b: ['pb'] },
+    // Event-derived text is longer than the persisted snapshot copy.
+    partById: {
+      pa: { id: 'pa', message_id: 'msg_a', type: 'text', text: 'streamed answer, not yet persisted' },
+      pb: { id: 'pb', message_id: 'msg_b', type: 'text', text: 'short' },
+    },
+  };
+  // A snapshot taken before those deltas persisted: 3 messages, shorter parts.
+  const patch = mergeHistory(
+    state,
+    SESSION,
+    [
+      { id: 'msg_a', session: SESSION, role: 'assistant', created_at: 'x' },
+      { id: 'msg_b', session: SESSION, role: 'assistant', created_at: 'x' },
+      { id: 'msg_c', session: SESSION, role: 'user', created_at: 'x' },
+    ],
+    [
+      { id: 'pa', message_id: 'msg_a', type: 'text', text: 'streamed' },
+      { id: 'pb', message_id: 'msg_b', type: 'text', text: 'short' },
+      { id: 'pc', message_id: 'msg_c', type: 'text', text: 'question' },
+    ],
+  );
+  const merged = { ...state, ...patch };
+  assert.deepEqual(idsOf(merged.messages[SESSION]), ['msg_a', 'msg_b', 'msg_c'], 'no message is appended twice');
+  assert.equal(new Set(merged.messages[SESSION]).size, merged.messages[SESSION].length);
+  assert.deepEqual(idsOf(merged.parts.msg_a), ['pa'], 'no duplicate part id in the order list');
+  assert.deepEqual(idsOf(merged.parts.msg_b), ['pb']);
+  assert.deepEqual(idsOf(merged.parts.msg_c), ['pc']);
+  assert.equal(merged.partById.pa.text, 'streamed answer, not yet persisted', 'longer streamed text wins');
+  assert.equal(Object.keys(merged.partById).length, 3);
+
+  // Applying the same snapshot a second time (repeated resync) changes nothing.
+  const again = { ...merged, ...mergeHistory(merged, SESSION, [
+    { id: 'msg_a', session: SESSION, role: 'assistant', created_at: 'x' },
+    { id: 'msg_b', session: SESSION, role: 'assistant', created_at: 'x' },
+    { id: 'msg_c', session: SESSION, role: 'user', created_at: 'x' },
+  ], [
+    { id: 'pa', message_id: 'msg_a', type: 'text', text: 'streamed' },
+    { id: 'pb', message_id: 'msg_b', type: 'text', text: 'short' },
+    { id: 'pc', message_id: 'msg_c', type: 'text', text: 'question' },
+  ]) };
+  assert.deepEqual(again.messages[SESSION], merged.messages[SESSION]);
+  assert.equal(again.partById.pa.text, merged.partById.pa.text);
+});
+
+test('duplicate file.changed frames for one path bump the version once inside the window', async () => {
+  const burst = Array.from({ length: 40 }, (_, index) =>
+    envelope(index + 1, 'file.changed', { path: 'src/dup.ts', kind: 'modified' }),
+  );
+  const { state } = apply(emptyState(), burst);
+  assert.equal(state.fileVersion, 1, `40 frames for one path inside 300ms → 1 bump, got ${state.fileVersion}`);
+
+  // A different path is a different change.
+  const { state: next } = apply(state, [envelope(41, 'file.changed', { path: 'src/other.ts' })]);
+  assert.equal(next.fileVersion, 2);
+
+  // The same path after the dedupe window is a new change again.
+  await new Promise((resolve) => setTimeout(resolve, 320));
+  const { state: later } = apply(next, [envelope(42, 'file.changed', { path: 'src/dup.ts' })]);
+  assert.equal(later.fileVersion, 3);
+});
+
+test('resync.required supersedes the rest of the batch but keeps earlier patches', () => {
+  const { state, resyncNeeded } = apply(emptyState(), [
+    envelope(1, 'part.updated', { message_id: MESSAGE, part: { id: PART, message_id: MESSAGE, type: 'text', text: '' } }),
+    envelope(2, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'kept ' }),
+    envelope(3, 'resync.required', { since: 0, latest: 99 }),
+    envelope(4, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'dropped' }),
+  ]);
+  assert.equal(resyncNeeded, true);
+  assert.equal(textOf(state), 'kept ');
+  // The rebuild re-anchors the cursor on the snapshot's `last_seq`, so the
+  // marker itself must not advance `lastSeq` (that would skip the gap).
+  assert.equal(state.lastSeq, 2);
+});

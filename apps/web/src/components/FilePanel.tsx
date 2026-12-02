@@ -260,16 +260,25 @@ export function FilePanel() {
     if (!transport) return;
     let cancelled = false;
     setError(null);
-    transport
-      .fileTree({ path: '.', depth: 2 })
-      .then((result) => {
-        if (!cancelled) setNodes(parseTree(result));
-      })
-      .catch((cause: unknown) => {
-        if (!cancelled) setError(errorText(cause));
-      });
+    // `file.changed` is a watcher firehose (an agent's writes plus the service's
+    // own db/log churn can emit dozens per second). Refresh once per quiet
+    // window instead of one recursive tree walk per event.
+    const timer = setTimeout(
+      () => {
+        transport
+          .fileTree({ path: '.', depth: 2 })
+          .then((result) => {
+            if (!cancelled) setNodes(parseTree(result));
+          })
+          .catch((cause: unknown) => {
+            if (!cancelled) setError(errorText(cause));
+          });
+      },
+      fileVersion === 0 ? 0 : 500,
+    );
     return () => {
       cancelled = true;
+      clearTimeout(timer);
     };
   }, [transport, fileVersion, reload]);
 

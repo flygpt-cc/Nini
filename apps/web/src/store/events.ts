@@ -57,6 +57,30 @@ export interface DataState {
 
 let toastSeq = 0;
 
+/** Decided permission records kept for the toast/history view (pending ones are never dropped). */
+const MAX_DECIDED_PERMISSIONS = 8;
+
+/**
+ * `file.changed` dedupe window (per path). The watcher emits create+modify for
+ * the same write and the service's own db/log churn repeats paths; a tree walk
+ * per event would hammer the service. Same path inside the window is folded.
+ */
+const FILE_CHANGE_WINDOW_MS = 300;
+const lastFileChangeAt = new Map<string, number>();
+
+function acceptFileChange(path: string): boolean {
+  const now = Date.now();
+  const last = lastFileChangeAt.get(path);
+  if (last !== undefined && now - last < FILE_CHANGE_WINDOW_MS) return false;
+  lastFileChangeAt.set(path, now);
+  if (lastFileChangeAt.size > 4096) {
+    for (const [key, at] of lastFileChangeAt) {
+      if (now - at > FILE_CHANGE_WINDOW_MS * 10) lastFileChangeAt.delete(key);
+    }
+  }
+  return true;
+}
+
 export function toast(kind: ToastKind, text: string): Toast {
   toastSeq += 1;
   return { id: toastSeq, kind, text };
@@ -115,14 +139,29 @@ export function mergeHistory(
 ): Partial<DataState> {
   const existingOrder = state.messages[sessionId] ?? [];
   const order = [...existingOrder];
+  const orderSeen = new Set(order);
   const messageById = { ...state.messageById };
   for (const message of messages) {
     if (!messageById[message.id]) messageById[message.id] = message;
-    if (!order.includes(message.id)) order.push(message.id);
+    if (!orderSeen.has(message.id)) {
+      orderSeen.add(message.id);
+      order.push(message.id);
+    }
   }
 
   const partById = { ...state.partById };
   const partOrders: Record<string, string[]> = {};
+  // A snapshot of a long session can carry thousands of parts; `includes` per
+  // part made this quadratic on every rebuild.
+  const partSeen = new Map<string, Set<string>>();
+  const seenFor = (messageId: string): Set<string> => {
+    let seen = partSeen.get(messageId);
+    if (!seen) {
+      seen = new Set(state.parts[messageId] ?? partOrders[messageId] ?? []);
+      partSeen.set(messageId, seen);
+    }
+    return seen;
+  };
   for (const part of parts) {
     const known = partById[part.id];
     // Events append deltas; a history snapshot should not overwrite a longer
@@ -133,8 +172,12 @@ export function mergeHistory(
     ) {
       partById[part.id] = part;
     }
-    const list = partOrders[part.message_id] ?? state.parts[part.message_id] ?? [];
-    if (!list.includes(part.id)) partOrders[part.message_id] = [...list, part.id];
+    const seen = seenFor(part.message_id);
+    if (!seen.has(part.id)) {
+      seen.add(part.id);
+      const list = partOrders[part.message_id] ?? state.parts[part.message_id] ?? [];
+      partOrders[part.message_id] = [...list, part.id];
+    }
   }
 
   return {
@@ -245,6 +288,10 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         return upsertPart(state, part);
       }
       if (existing.type !== 'text' && existing.type !== 'reasoning') return null;
+      // Deltas accumulate per (message_id, part_id). A part id reused by another
+      // message must never absorb this message's text (that would interleave two
+      // transcripts); the duplicate-seq guard in the store already drops replays.
+      if (messageId && existing.message_id && existing.message_id !== messageId) return null;
       return {
         partById: { ...state.partById, [partId]: { ...existing, text: existing.text + delta } },
       };
@@ -312,18 +359,26 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       // Contract §21: `reason` says *why* the system decided (`timeout|client_lost|policy`).
       // A timeout is `by="system"` and must read 「系统超时拒绝」, not as a cli approval.
       const reason = str(data.reason) || undefined;
-      const permissions = state.permissions.map((item) =>
+      const resolved = state.permissions.map((item) =>
         item.request.id === requestId
           ? { ...item, decision, by, reason, submitting: false }
           : item,
       );
+      // A long-lived console sees thousands of requests; keep every pending one
+      // (queue order = arrival order) but only the last few decided ones. Without
+      // this the array grows for the whole session and every event copies it.
+      const pendingEntries = resolved.filter((item) => !item.decision);
+      const decidedEntries = resolved.filter((item) => item.decision).slice(-MAX_DECIDED_PERMISSIONS);
       return {
-        permissions,
+        permissions: [...pendingEntries, ...decidedEntries],
         ...withToast(state, 'info', permissionRecordText(entry.request.title, by, decision, reason)),
       };
     }
 
     case 'file.changed':
+      // Same path inside the dedupe window is folded: a 40/s watcher firehose
+      // must not turn into 40 whole-tree refetches (see FILE_CHANGE_WINDOW_MS).
+      if (!acceptFileChange(str(data.path))) return null;
       return { fileVersion: state.fileVersion + 1 };
 
     case 'error': {
@@ -345,6 +400,52 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       // Unknown event types must be ignored, never crash the client (contract §7).
       return null;
   }
+}
+
+export interface BatchResult {
+  /** One merged patch for the whole batch (null when nothing changed). */
+  patch: Partial<DataState> | null;
+  /** A snapshot rebuild was requested; the rest of the batch is superseded. */
+  resyncNeeded: boolean;
+}
+
+/**
+ * Fold a batch of protocol events into a single patch.
+ *
+ * The rules here are the dedupe contract, applied whatever the transport does
+ * (at-least-once replay, duplicated frames, overlapping `since`):
+ *
+ * 1. `seq` is monotonic and applied once — replays and duplicate frames inside
+ *    the same batch are dropped (`seq <= lastSeq`).
+ * 2. Text accumulates per `(message_id, part_id)`; a part id reused by another
+ *    message is ignored instead of interleaving two transcripts.
+ * 3. `resync.required` supersedes the remainder of the batch.
+ *
+ * `state` is never mutated: later events in the batch read a draft that carries
+ * the patches of earlier ones (a `part.delta` after its `part.updated` appends).
+ */
+export function applyEvents(state: DataState, events: NiniEvent[]): BatchResult {
+  const draft: DataState = { ...state };
+  const patch: Partial<DataState> = {};
+  let resyncNeeded = false;
+
+  for (const event of events) {
+    if (event.type === 'resync.required') {
+      resyncNeeded = true;
+      break;
+    }
+    const seq = typeof event.seq === 'number' ? event.seq : undefined;
+    if (seq !== undefined && seq > 0 && seq <= draft.lastSeq) continue;
+    const next = applyEvent(draft, event);
+    if (next) {
+      Object.assign(draft, next);
+      Object.assign(patch, next);
+    }
+    draft.lastSeq = Math.max(draft.lastSeq, seq ?? 0);
+  }
+
+  if (draft.lastSeq !== state.lastSeq) patch.lastSeq = draft.lastSeq;
+  return { patch: Object.keys(patch).length > 0 ? patch : null, resyncNeeded };
 }
 
 export function pendingPermission(state: DataState): PermissionEntry | undefined {

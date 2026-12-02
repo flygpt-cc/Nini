@@ -27,6 +27,7 @@ function Shell() {
   const [config] = useState(() => loadConnection());
   const status = useStore((state) => state.status);
   const transport = useStore((state) => state.transport);
+  const booted = useStore((state) => state.booted);
   const connectLive = useStore((state) => state.connectLive);
   const connectMock = useStore((state) => state.connectMock);
 
@@ -45,7 +46,11 @@ function Shell() {
   if (status === 'error' && !transport) return <ConnectPage />;
   if (status === 'disconnected') return <Navigate to="/connect" replace />;
   if (!mock && !config) return <Navigate to="/connect" replace />;
-  if (!transport || status === 'idle' || status === 'connecting') {
+  // `connecting` only deserves the boot screen on a cold start. A reconnect or
+  // a snapshot rebuild after the first connect must keep the console mounted —
+  // tearing it down would remount the terminal PTY and refetch every panel on
+  // each rebuild.
+  if (!transport || status === 'idle' || (status === 'connecting' && !booted)) {
     return <Connecting label={mock ? '准备 mock 数据…' : '恢复上次连接…'} />;
   }
   return <AppLayout />;

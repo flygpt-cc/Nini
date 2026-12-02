@@ -87,6 +87,12 @@ class FakeStreamService {
     this.messageOrder = [];
     this.partOrder = new Map();
     this.streaming = null;
+    this.msgCounter = 0;
+    this.treeFetches = 0;
+    /** Replay the last N events even when their seq is <= since (at-least-once overlap). */
+    this.overlapReplay = 2;
+    /** Send every replayed frame twice (duplicate frames inside one batch). */
+    this.duplicateFrames = false;
   }
 
   async handle(req, res, url) {
@@ -121,6 +127,7 @@ class FakeStreamService {
     if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/messages`)
       return json(200, { items: this.messageOrder.map((id) => this.messages.get(id)) }), true;
     if (req.method === 'GET' && pathname === '/api/files/tree') {
+      this.treeFetches += 1;
       // A workspace root of $HOME produces hundreds of nodes; the point is that
       // a `file.changed` storm must not re-walk it once per event.
       const children = [];
@@ -182,7 +189,19 @@ class FakeStreamService {
         });
         return;
       }
-      for (const event of this.events) if (event.seq > since) this.send(socket, event);
+      for (const event of this.events) {
+        if (event.seq > since) {
+          this.send(socket, event);
+          if (this.duplicateFrames) this.send(socket, event);
+        }
+      }
+      // Overlapping replay: the tail of the log is re-sent even though the client
+      // already applied it (`seq <= since`). The client must drop it by seq.
+      if (this.overlapReplay > 0) {
+        for (const event of this.events.slice(-this.overlapReplay)) {
+          if (event.seq > 0 && event.seq <= since) this.send(socket, event);
+        }
+      }
     });
     return wss;
   }
@@ -207,8 +226,9 @@ class FakeStreamService {
 
   startStreaming() {
     const now = new Date().toISOString();
-    const messageId = 'msg_stream';
-    const partId = 'prt_stream';
+    this.msgCounter += 1;
+    const messageId = `msg_stream_${this.msgCounter}`;
+    const partId = `prt_stream_${this.msgCounter}`;
     this.messages.set(messageId, {
       id: messageId,
       session: SESSION_ID,
@@ -398,7 +418,85 @@ async function main() {
     await waitFor(`Number((document.querySelector('.pill-seq')?.textContent ?? '').replace(/[^0-9]/g, '')) >= ${service.seq}`, 15000);
     runner.check('风暴后 seq 继续推进（事件泵没停）', (await seqNow()) >= service.seq, `UI ${await seqNow()} vs 服务端 ${service.seq}`);
 
-    // --- D. soak ----------------------------------------------------------
+    // --- D. duplicate injection (the "no duplicated data" contract) --------
+    // Everything below re-sends already-applied frames (at-least-once) and
+    // duplicates each frame inside one batch; counts and text must not move.
+    const readRows = () =>
+      evaluate(
+        `[...document.querySelectorAll('.msg-assistant .msg-body')].map((el) => (el.textContent ?? '').replace(/\\s+/g, ' ').trim().length)`,
+      );
+    const expectedLengths = () =>
+      service.messageOrder.map((id) => {
+        const partIds = service.partOrder.get(id) ?? [];
+        return partIds
+          .map((partId) => (service.parts.get(partId)?.text ?? '').replace(/\s+/g, ' ').trim().length)
+          .reduce((total, length) => total + length, 0);
+      });
+    const rowsMatchExpected = (rows, expected) =>
+      rows.length === expected.length && rows.every((length, index) => length === expected[index]);
+
+    // Snapshot must carry all messages, then the reconnect replays two of them
+    // (`seq <= since`) with every frame sent twice.
+    service.duplicateFrames = true;
+    service.rotateStreaming();
+    await service.burst(9000, 6);
+    service.rotateStreaming();
+    await service.burst(9100, 6);
+    await waitFor(`document.querySelectorAll('.msg-assistant').length === 3`, 10000);
+    runner.check('快照前：3 条消息与文本长度正确', rowsMatchExpected(await readRows(), expectedLengths()), JSON.stringify(await readRows()));
+
+    const resyncBefore = service.resyncRequired;
+    service.dropSockets();
+    for (let index = 0; index < REPLAY_LIMIT + 40; index += 1) service.delta(tokenText(9200 + index));
+    await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 30000);
+    await sleep(1200);
+    runner.check('快照 + since 重叠重放确实走了 resync', service.resyncRequired > resyncBefore, `resyncRequired ${resyncBefore} → ${service.resyncRequired}`);
+    let rows = await readRows();
+    runner.check(
+      'snapshot 含全部消息 + 重放旧 seq：条数/文本不变（无重复 part、无重复文本）',
+      rows.length === service.messageOrder.length && rowsMatchExpected(rows, expectedLengths()),
+      `UI ${JSON.stringify(rows)} vs 期望 ${JSON.stringify(expectedLengths())}`,
+    );
+
+    // 20 reconnect cycles, each replaying the tail twice (duplicate frames).
+    let reconnects = 0;
+    for (let round = 0; round < 20; round += 1) {
+      service.dropSockets();
+      // Wait until the client noticed the drop, then until it resumed, so a
+      // "still connected" sample cannot be counted as a successful reconnect.
+      await waitFor(`document.querySelector('.pill-label')?.textContent !== '已连接'`, 4000);
+      const ok = await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 15000);
+      if (!ok) break;
+      reconnects += 1;
+      await sleep(150);
+    }
+    await sleep(800);
+    rows = await readRows();
+    const expected = expectedLengths();
+    runner.check(`连续 ${reconnects} 次重连全部恢复连接`, reconnects === 20, `实际 ${reconnects}`);
+    runner.check(
+      '20 次重连后：消息行数 = 唯一 id 数（无复制行）',
+      rows.length === service.messageOrder.length,
+      `UI ${rows.length} 行 vs 服务端 ${service.messageOrder.length} 条`,
+    );
+    runner.check(
+      '20 次重连后：每个 part 的文本长度不变（同一条 delta 不翻倍）',
+      rowsMatchExpected(rows, expected),
+      `UI ${JSON.stringify(rows)} vs 期望 ${JSON.stringify(expected)}`,
+    );
+    runner.check('20 次重连后：seq 仍与服务端一致', (await seqNow()) === service.seq, `UI ${await seqNow()} vs 服务端 ${service.seq}`);
+
+    // Duplicate `file.changed` frames must not re-walk the whole tree per event.
+    service.treeFetches = 0;
+    for (let index = 0; index < 40; index += 1) service.emit('file.changed', { path: 'src/dup.ts', kind: 'modified' });
+    await sleep(900);
+    runner.check('同路径 40 条 file.changed 只触发 1 次文件树拉取', service.treeFetches === 1, `实际 ${service.treeFetches} 次`);
+    service.treeFetches = 0;
+    for (let index = 0; index < 40; index += 1) service.emit('file.changed', { path: `src/p${index}.ts`, kind: 'modified' });
+    await sleep(900);
+    runner.check('40 个不同路径在合并窗口内只触发 1 次文件树拉取', service.treeFetches <= 1, `实际 ${service.treeFetches} 次`);
+
+    // --- E. soak ----------------------------------------------------------
     log(`· soak ${Math.round(SOAK_MS / 1000)}s（持续 ~10 delta/s + 心跳 + 文件事件，每 30s 采样）`);
     const soakStarted = Date.now();
     const samples = [];

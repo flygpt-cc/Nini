@@ -1,5 +1,5 @@
 import clsx from 'clsx';
-import { useEffect, useRef } from 'react';
+import { memo, useEffect, useRef } from 'react';
 
 import { timeAgo } from '../lib/format';
 import type { Message } from '../lib/types';
@@ -16,7 +16,12 @@ const ROLE_LABEL: Record<Message['role'], string> = {
   system: '系统',
 };
 
-function PartView({ id }: { id: string }) {
+/**
+ * Both rows subscribe to their own slice but their *parent* re-renders on every
+ * `lastSeq` tick, so `memo` keeps a hot stream from re-parsing every message's
+ * markdown on each delta.
+ */
+const PartView = memo(function PartView({ id }: { id: string }) {
   const part = useStore((state) => state.partById[id]);
   if (!part) return null;
   switch (part.type) {
@@ -34,9 +39,9 @@ function PartView({ id }: { id: string }) {
     default:
       return part.text ? <Markdown text={part.text} /> : null;
   }
-}
+});
 
-function MessageRow({ id }: { id: string }) {
+const MessageRow = memo(function MessageRow({ id }: { id: string }) {
   const message = useStore((state) => state.messageById[id]);
   const partIds = useStore((state) => state.parts[id] ?? EMPTY_IDS);
   if (!message) return null;
@@ -63,7 +68,7 @@ function MessageRow({ id }: { id: string }) {
       </div>
     </article>
   );
-}
+});
 
 export function ChatView() {
   const session = useStore((state) =>

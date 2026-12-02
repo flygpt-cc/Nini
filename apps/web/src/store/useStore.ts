@@ -22,7 +22,7 @@ import {
 import { MockTransport } from '../lib/mock';
 import { parseMessagesResponse, parseSnapshot } from '../lib/parse';
 import type { ConnState, Decision, NiniEvent, Session } from '../lib/types';
-import { applyEvent, mergeHistory, toast, type DataState, type ToastKind } from './events';
+import { applyEvents, mergeHistory, toast, type DataState, type ToastKind } from './events';
 
 export type Mode = 'live' | 'mock';
 
@@ -45,6 +45,12 @@ export interface WebStore extends DataState {
   status: ConnState;
   statusDetail?: string;
   error?: string;
+  /**
+   * True once the first bootstrap finished. `connecting` before that is a cold
+   * start (spinner); a later one is a reconnect/rebuild and must not tear the
+   * console down (that would remount the terminal, refetch the tree, …).
+   */
+  booted: boolean;
 
   connectLive(config: ConnectionConfig): Promise<void>;
   connectMock(): Promise<void>;
@@ -101,7 +107,87 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   toasts: [],
 };
 
+/**
+ * Every event is applied as one `set`, so a burst of protocol events is one
+ * store write per `EVENT_FLUSH_MS` window instead of one per event.
+ *
+ * Why this is not cosmetic: `useSyncExternalStore` re-renders on a *sync* lane.
+ * When a write lands between React's commit and its passive-effect flush, the
+ * snapshot check forces that sync re-render from the passive phase, and React's
+ * `nestedUpdateCount` ratchets up. A token-level `part.delta` stream plus the
+ * fs watcher's `file.changed` firehose (dozens per second) keeps that ratchet
+ * climbing until React throws #185 ("Maximum update depth exceeded") from
+ * inside `set` — which kills the event pump and freezes the console. Coalescing
+ * caps the write rate and lets the ratchet reset between frames.
+ */
+const EVENT_FLUSH_MS = 16;
+/** Flush immediately above this backlog so memory cannot grow while rendering. */
+const EVENT_FLUSH_MAX = 512;
+
+/** Read `DataState` view of the store; patched copies are folded per flush. */
+function dataStateOf(state: WebStore): DataState {
+  return {
+    lastSeq: state.lastSeq,
+    server: state.server,
+    sessions: state.sessions,
+    sessionOrder: state.sessionOrder,
+    activeSessionId: state.activeSessionId,
+    messages: state.messages,
+    messageById: state.messageById,
+    parts: state.parts,
+    partById: state.partById,
+    permissions: state.permissions,
+    historyLoaded: state.historyLoaded,
+    sending: state.sending,
+    fileVersion: state.fileVersion,
+    toasts: state.toasts,
+  };
+}
+
 export const useStore = create<WebStore>()((set, get) => {
+  /** Events waiting for the next coalesced flush (see `EVENT_FLUSH_MS`). */
+  let pending: NiniEvent[] = [];
+  let flushTimer: ReturnType<typeof setTimeout> | null = null;
+  /** `resync()` is single-flight: a burst of `resync.required` must collapse. */
+  let resyncing = false;
+  /** Timestamps of recent rebuilds; a service that keeps demanding one gets backed off. */
+  let resyncStamps: number[] = [];
+
+  const cancelFlush = (): void => {
+    if (flushTimer !== null) clearTimeout(flushTimer);
+    flushTimer = null;
+    pending = [];
+  };
+
+  /**
+   * Fold every buffered event into one store write. Later events in the batch
+   * see the patches of earlier ones (a `part.delta` that follows its
+   * `part.updated` must append, not create), so the fold works on a draft.
+   */
+  const flushEvents = (): void => {
+    if (flushTimer !== null) {
+      clearTimeout(flushTimer);
+      flushTimer = null;
+    }
+    if (pending.length === 0) return;
+    const batch = pending;
+    pending = [];
+
+    // Dedupe (seq monotonic + per-part accumulation) lives in `applyEvents`;
+    // this layer only decides when to write.
+    const { patch, resyncNeeded } = applyEvents(dataStateOf(get()), batch);
+    if (patch) set(patch);
+    if (resyncNeeded) void get().resync();
+  };
+
+  const scheduleFlush = (): void => {
+    if (flushTimer !== null) return;
+    flushTimer = setTimeout(() => {
+      flushTimer = null;
+      flushEvents();
+    }, EVENT_FLUSH_MS);
+  };
+
   /**
    * Pump the SDK's async event stream into the store. The AbortController is
    * the console's detach handle: relay keeps the bridge, direct closes the WS.
@@ -154,12 +240,14 @@ export const useStore = create<WebStore>()((set, get) => {
   ): Promise<void> => {
     get().stream?.close();
     get().transport?.close();
+    cancelFlush();
     set({
       transport,
       mode,
       connectionMode,
       stream: null,
       status: 'connecting',
+      booted: false,
       statusDetail:
         connectionMode === 'relay' ? '连接 relay 并校验 /api/info' : '校验 /health 与 /api/info',
       error: undefined,
@@ -198,6 +286,7 @@ export const useStore = create<WebStore>()((set, get) => {
         stream: startEvents(transport, since, hooks),
         status: 'connected',
         statusDetail: undefined,
+        booted: true,
       });
     } catch (error) {
       const message = errorMessage(error);
@@ -222,6 +311,7 @@ export const useStore = create<WebStore>()((set, get) => {
     mode: null,
     connectionMode: null,
     status: 'idle',
+    booted: false,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -271,6 +361,7 @@ export const useStore = create<WebStore>()((set, get) => {
     disconnect: () => {
       get().stream?.close();
       get().transport?.close();
+      cancelFlush();
       set({
         transport: null,
         stream: null,
@@ -278,6 +369,7 @@ export const useStore = create<WebStore>()((set, get) => {
         connectionMode: null,
         relayMachine: undefined,
         status: 'disconnected',
+        booted: false,
         statusDetail: undefined,
         server: undefined,
         ...emptyData,
@@ -397,26 +489,31 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     handleEvent: (event) => {
-      if (event.type === 'resync.required') {
-        // v1.1 §11.3: rebuild from a snapshot, then reconnect with since=last_seq.
-        void get().resync();
-        return;
-      }
-      const state = get();
-      const seq = typeof event.seq === 'number' ? event.seq : undefined;
-      // Contract §1: replay is at-least-once, so drop anything already applied.
-      if (seq !== undefined && seq > 0 && seq <= state.lastSeq) return;
-      const patch = applyEvent(state, event);
-      set({ ...(patch ?? {}), lastSeq: Math.max(state.lastSeq, seq ?? 0) });
+      // Never write the store once per event: a hot stream would interleave
+      // store writes with React's commit/passive phases and trip React #185.
+      // Buffer and fold into a single `set` (see `EVENT_FLUSH_MS` above).
+      pending.push(event);
+      if (pending.length >= EVENT_FLUSH_MAX) flushEvents();
+      else scheduleFlush();
     },
 
     resync: async () => {
       const transport = get().transport;
-      if (!transport) return;
+      if (!transport || resyncing) return;
+      resyncing = true;
+      // Events buffered before the rebuild belong to the old cursor; the
+      // snapshot cannot contain them, so drop them instead of applying twice.
+      cancelFlush();
       get().notify('事件流缺口超出补发上限，正在用快照重建', 'info');
+      // `close()` reports `disconnected` synchronously. Mark the rebuild as a
+      // reconnect (not a fresh `connecting`): the shell must not treat it as a
+      // lost connection and bounce the user to /connect, and a cold-start screen
+      // must not replace the mounted console.
       get().stream?.close();
       set({
         stream: null,
+        status: 'reconnecting',
+        statusDetail: '正在用快照重建事件流',
         messages: {},
         messageById: {},
         parts: {},
@@ -432,15 +529,16 @@ export const useStore = create<WebStore>()((set, get) => {
         set({ sessions: index, sessionOrder, activeSessionId: active });
 
         let since = 0;
+        let historyLoaded: Record<string, boolean> = {};
         if (active) {
           const snapshot = parseSnapshot(await transport.snapshot(active));
           if (snapshot) {
             since = snapshot.last_seq;
+            historyLoaded = { ...get().historyLoaded, [active]: true };
             set((state) => ({
               ...mergeHistory(state, active, snapshot.messages, snapshot.parts),
               sessions: { ...state.sessions, [snapshot.session.id]: snapshot.session },
-              historyLoaded: { ...state.historyLoaded, [active]: true },
-              lastSeq: snapshot.last_seq,
+              historyLoaded,
             }));
           }
         }
@@ -451,9 +549,36 @@ export const useStore = create<WebStore>()((set, get) => {
             get().notify(`中继断开：${message}`, 'error');
           },
         };
-        set({ stream: startEvents(transport, since, hooks), status: 'connected' });
+        // The user may have disconnected (or opened another connection) while
+        // the rebuild was in flight; never resurrect a stale transport.
+        if (get().transport !== transport) return;
+        // A service that keeps demanding a rebuild (snapshot lagging the live
+        // seq, replay misconfigured) must not turn into a reconnect storm:
+        // allow a few rebuilds per window, then back off exponentially.
+        const now = Date.now();
+        resyncStamps = resyncStamps.filter((stamp) => now - stamp < 10_000);
+        resyncStamps.push(now);
+        if (resyncStamps.length > 5) {
+          const backoff = Math.min(250 * 2 ** (resyncStamps.length - 6), 5000);
+          await new Promise<void>((resolve) => setTimeout(resolve, backoff));
+        }
+        // Re-anchor the cursor on the snapshot: if the snapshot was missing the
+        // old `lastSeq` would silently drop every replayed event.
+        set({
+          stream: startEvents(transport, since, hooks),
+          status: 'connected',
+          statusDetail: undefined,
+          lastSeq: since,
+          historyLoaded,
+        });
       } catch (error) {
-        get().notify(`重新同步失败：${errorMessage(error)}`, 'error');
+        const message = errorMessage(error);
+        // The stream is gone and was not rebuilt: say so instead of pretending
+        // to be connected while no events arrive.
+        set({ status: 'error', statusDetail: message, error: message });
+        get().notify(`重新同步失败：${message}`, 'error');
+      } finally {
+        resyncing = false;
       }
     },
 
