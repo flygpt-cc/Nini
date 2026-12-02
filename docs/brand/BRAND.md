@@ -133,10 +133,12 @@ lockup 的留白以 1.5X 计。任何文字、边框、图片都不得进入留�
 `ok = #3DDC97` / `warn = #F0C674` / `err = #FF6B6B`（文案级，需配 `#0B0B10` 底）。
 状态不靠颜色单独表达：始终配一个词（`running` / `needs approval` / `done`），避免色盲不可读。
 
-### 2.4 与现有 Web 控制台的关系（待统一）
+### 2.4 与 Web 控制台的关系（2026-12-02 已统一）
 
-`apps/web/src/index.css` 目前用的是另一套 GitHub 风格 token（`--bg:#0b0f14`、`--accent:#58a6ff`）。
-品牌色板是本文定义这套。**两者尚未统一**，见第 8 节待决项 D1；本文不改动 `apps/web` 源码。
+`apps/web` 已按本文色板实现：`src/index.css` 的 `:root` 是唯一的颜色入口，
+旧变量名（`--accent` / `--panel` / `--muted` …）保留为品牌 token 的别名，类名与结构未动。
+token → 值的完整对应见附录 A；对比度自检脚本 `apps/web/scripts/check-brand-contrast.mjs`
+直接读 `:root` 复算，改色后跑一次即可。
 
 ---
 
@@ -286,7 +288,7 @@ macOS 用 1024 画板里 824 的圆角板（inset 100，圆角 185），mark 内
 
 | # | 事项 | 现状 | 需要谁定 |
 | --- | --- | --- | --- |
-| D1 | Web 控制台主题与品牌色板不一致 | `apps/web` 用 `#0b0f14` / `#58a6ff`（偏 GitHub），品牌是 `#0B0B10` / `#5B5BF5` | 产品 + 前端：是否统一切品牌色（涉及 `index.css` 全量改 token） |
+| D1 | Web 控制台主题与品牌色板不一致 | ✅ 2026-12-02 已统一：`apps/web/src/index.css` 全量换成品牌 token（见附录 A），`--bg: #0B0B10` / `--accent: #5B5BF5` | 已完成 |
 | D2 | 是否把 `nini` 字标轮廓化 | 现在 lockup 用 `<text>` + Inter，未装 Inter 的机器上会回落 SF/Helvetica，字宽有 ~2% 差异 | 品牌负责人：是否接受（要绝对一致就转 path） |
 | D3 | 是否引入第二个强调色 | 现在只有 indigo + mint，错误/警告借用 `#FF6B6B` / `#F0C674` | 品牌负责人：错误色是否算正式 token |
 | D4 | iOS 图标是否需要 1024 之外的 dark/tinted 变体 | iOS 18 起支持 dark / tinted 图标 | iOS 侧：要不要各出一套 |
@@ -314,6 +316,44 @@ store/out/      phone-1290x2796.png / tablet-2048x2732.png / desktop-2880x1800.p
 
 镜像到 `apps/web/public/brand/`（只放静态资源，不改 `apps/web` 源码）：
 7 个 SVG + 6 个 Web 图标/manifest + 2 张社交图。
+
+---
+
+## 附录 A：Web 实现映射
+
+`apps/web/src/index.css` 的 `:root` 是控制台唯一颜色入口。改色请同时更新本表，
+并跑 `node apps/web/scripts/check-brand-contrast.mjs`（直接解析 `:root`，退出码 0 才算过）。
+
+| Token（`apps/web`） | 值 | 用途 | 旧变量名（保留为别名） |
+| --- | --- | --- | --- |
+| `--bg` | `#0B0B10` | 页面底、输入框底 | `--bg` |
+| `--bg-raised` | `#12131B` | 顶栏 / 侧栏 / 卡片 / 弹窗 | `--bg-soft` `--panel` |
+| `--bg-raised-2` | `#151622` | 悬浮层、按钮底、code chip | `--panel-2` |
+| `--bg-selected` | `#1B1C29` | 选中会话、激活分片 | — |
+| `--bg-sunken` | `#08080D` | 代码块 / 终端底 | — |
+| `--line` | `rgb(255 255 255 / 8%)` | 1px 分隔线 | `--border` |
+| `--line-strong` | `rgb(255 255 255 / 16%)` | 输入框 / 弹窗描边 | `--border-strong` |
+| `--text` | `#E8E9F0` | 正文 | `--text` |
+| `--text-muted` | `#8C8FA3` | 次级文字 | `--muted` |
+| `--text-faint` | `#6F7286` | 空闲状态点（图形，不做文字） | — |
+| `--indigo` | `#5B5BF5` | 主按钮底、logo、运行点、焦点环、激活下划线 | `--accent` `--accent-dim` |
+| `--indigo-soft` | `#9E9EFF` | 链接、assistant 角色名、relay 徽标文字 | `--accent-text` `--link` |
+| `--mint` | `#3DDC97` | 成功 / 完成 / 已连接 / user 角色名 | `--ok` |
+| `--warn` | `#F0C674` | 等待授权 / 重连中 | `--warn` |
+| `--err` | `#FF6B6B` | 错误 / 断开 / 危险操作 | `--err` |
+| `--run` | `var(--indigo)` | 运行中（会话点、工具 chip） | — |
+| `--ok-soft` / `--ok-line` | `rgb(61 220 151 / 14%)` · `/ 34%` | 成功底色 / 描边 | — |
+| `--warn-soft` / `--warn-line` | `rgb(240 198 116 / 12%)` · `/ 34%` | 警告底色 / 描边 | — |
+| `--err-soft` / `--err-line` | `rgb(255 107 107 / 12%)` · `/ 34%` | 错误底色 / 描边 | — |
+| `--indigo-soft-bg` / `--indigo-line` | `rgb(91 91 245 / 14%)` · `/ 45%` | 运行中 / 选中 / relay 底色与描边 | — |
+| `--focus-ring` | `rgb(91 91 245 / 26%)` | 输入框焦点外环 | — |
+
+- 语义只有四套：成功 mint、警告 amber、错误 `#FF6B6B`、运行中 indigo；底色都由同色相低透明度合成，
+  不引入新色值。
+- 终端（xterm）在 `TerminalPanel.tsx` 里写死 `background #0B0B10` / `foreground #E8E9F0` /
+  `cursor #5B5BF5`（xterm 自己解析颜色，读不到 CSS 变量）。
+- 控制台只有深色模式（`color-scheme: dark`，产品默认）；§2.2 的浅色 token 目前只服务文档与落地页，
+  未接入 `apps/web`。将来做浅色需成对替换正文 / 次级 / 主色，并补一节本表。
 
 ---
 
