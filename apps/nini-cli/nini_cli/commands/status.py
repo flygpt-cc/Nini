@@ -13,7 +13,7 @@ from nini_protocol import PROTOCOL_VERSION
 from nini_cli import relay_api, ui
 from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
-from nini_cli.config import Config, nini_home
+from nini_cli.config import Config
 
 
 def status() -> None:
@@ -102,11 +102,23 @@ def _describe_error(exc: Exception) -> str:
     return str(exc)
 
 
+def _workspace_home():
+    from nini_cli.workspace import WorkspaceStore
+
+    store = WorkspaceStore()
+    active = store.active_name()
+    if active:
+        return store.home_for(active)
+    from nini_cli.config import nini_home
+
+    return nini_home()
+
+
 def _db_path(info: dict) -> str:
     explicit = info.get("db_path") or info.get("db")
     if isinstance(explicit, str) and explicit:
         return explicit
-    candidate = nini_home() / "nini.db"
+    candidate = _workspace_home() / "nini.db"
     return str(candidate) if candidate.exists() else f"{candidate} (default, missing)"
 
 
@@ -127,7 +139,9 @@ def _relay_cell(status: dict | None) -> str:
 
 
 def _token_state() -> str:
-    path = nini_home() / "token"
+    from nini_cli.cli_util import token_path
+
+    path = token_path()
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
     except OSError:
@@ -138,7 +152,7 @@ def _token_state() -> str:
 
 
 def _pid_state() -> str | None:
-    path = nini_home() / "service.pid"
+    path = _workspace_home() / "service.pid"
     try:
         pid = int(path.read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
