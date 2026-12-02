@@ -1,20 +1,152 @@
-"""FastAPI application for the nini-service daemon."""
+"""FastAPI application factory for the nini-service daemon.
+
+The factory owns the wiring only; every piece of behaviour lives in a module of
+its own (stream, runtime, files, pty, watcher, routes, ws). Tests build an app with
+`create_app(settings=..., runtime=...)` and never bind a port.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+from collections.abc import AsyncIterator
+from typing import Any
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
+from nini_service.config import Settings, TokenStore
+from nini_service.errors import install_error_handlers
+from nini_service.files import FileService
+from nini_service.pty import PtyManager
+from nini_service.routes import router as api_router
+from nini_service.runtime import create_runtime
+from nini_service.security import TokenAuthMiddleware
+from nini_service.stream import LocalStream, build_stream
+from nini_service.watcher import watch_workspace
+from nini_service.ws import router as ws_router
 
 
-def create_app() -> FastAPI:
-    app = FastAPI(title="nini-service", version=__version__)
+def create_app(
+    *,
+    settings: Settings | None = None,
+    runtime: Any | None = None,
+) -> FastAPI:
+    settings = settings or Settings.from_env()
+    settings.ensure_home()
+
+    token_store = TokenStore(settings.token_path)
+    token_store.ensure()
+
+    if runtime is None:
+        runtime, runtime_source = create_runtime(settings)
+    else:
+        runtime_source = getattr(runtime, "kind", "injected")
+
+    stream, stream_source = build_stream(runtime, settings)
+
+    app = FastAPI(
+        title="nini-service",
+        version=__version__,
+        lifespan=_lifespan,
+    )
+    app.state.settings = settings
+    app.state.token_store = token_store
+    app.state.token = token_store.read()
+    app.state.runtime = runtime
+    app.state.runtime_source = runtime_source
+    app.state.stream = stream
+    app.state.stream_source = stream_source
+    app.state.files = FileService(settings.workspace)
+    app.state.pty = PtyManager(settings.workspace, stream)
+    app.state.started_at = None
     app.state.protocol_version = PROTOCOL_VERSION
 
+    install_error_handlers(app)
+    # Added first => runs inside CORS, so preflight and 401s both get headers.
+    app.add_middleware(TokenAuthMiddleware, token_store=token_store)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["*"],
+        allow_methods=["*"],
+        allow_headers=["*"],
+        expose_headers=["*"],
+        max_age=600,
+    )
+    app.include_router(api_router)
+    app.include_router(ws_router)
+
     @app.get("/health")
-    def health() -> dict[str, object]:
-        return {"ok": True, "name": "nini-service", "version": __version__}
+    async def health() -> dict[str, object]:
+        return {"ok": True, "name": settings.name, "version": __version__}
 
     return app
 
 
-app = create_app()
+@contextlib.asynccontextmanager
+async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
+    state = app.state
+    settings: Settings = state.settings
+    stream = state.stream
+
+    settings.ensure_home()
+    await stream.start()
+    state.started_at = time.monotonic()
+
+    pump: asyncio.Task[None] | None = None
+    if isinstance(stream, LocalStream):
+        # The local log only sees the stub's events because we relay them here;
+        # with a core runtime the bus *is* the log and needs no relay.
+        pump = asyncio.create_task(_pump_events(state))
+    await state.runtime.start()
+
+    stop_watch = asyncio.Event()
+    watcher: asyncio.Task[None] | None = None
+    if settings.watch_files:
+        watcher = asyncio.create_task(
+            watch_workspace(settings.workspace, stream, stop_event=stop_watch)
+        )
+    try:
+        yield
+    finally:
+        stop_watch.set()
+        if watcher is not None:
+            watcher.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await watcher
+        if pump is not None:
+            pump.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await pump
+        with contextlib.suppress(Exception):
+            await state.pty.stop_all()
+        with contextlib.suppress(Exception):
+            await state.runtime.stop()
+        with contextlib.suppress(Exception):
+            await stream.stop()
+
+
+async def _pump_events(state: Any) -> None:
+    """Forward stub-runtime events into the local log (bus assigns the sequence)."""
+    stream = state.stream
+    try:
+        async for event in state.runtime.subscribe():
+            await stream.publish(
+                event.get("type", "unknown"),
+                event.get("session"),
+                event.get("data") or {},
+            )
+    except asyncio.CancelledError:
+        raise
+    except RuntimeError:
+        return  # stream went away during shutdown
+
+
+def __getattr__(name: str) -> Any:
+    """`uvicorn nini_service.app:app` support without import-time side effects."""
+    if name == "app":
+        return create_app()
+    raise AttributeError(name)

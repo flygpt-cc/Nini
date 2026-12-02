@@ -1,19 +1,86 @@
 """Run the daemon with `python -m nini_service --port 4096`."""
 
+from __future__ import annotations
+
 import argparse
+import socket
+import sys
 
 import uvicorn
 
-from nini_service.app import app
+from nini_service import __version__
+from nini_service.app import create_app
+from nini_service.config import Settings
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(prog="nini-service")
-    parser.add_argument("--host", default="127.0.0.1")
+def lan_ip() -> str:
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))  # TEST-NET-1, never sends a packet
+            return str(probe.getsockname()[0])
+    except OSError:
+        return "127.0.0.1"
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="nini-service", description=__doc__)
+    parser.add_argument("--host", default="127.0.0.1", help="bind address (default: loopback)")
     parser.add_argument("--port", type=int, default=4096)
-    args = parser.parse_args()
-    uvicorn.run(app, host=args.host, port=args.port)
+    parser.add_argument(
+        "--workspace", default=None, help="root the file API and PTYs are scoped to"
+    )
+    parser.add_argument("--home", default=None, help="state dir (default: ~/.nini)")
+    parser.add_argument("--no-watch", action="store_true", help="disable the workspace watcher")
+    parser.add_argument("--heartbeat", type=float, default=30.0, help="WS heartbeat seconds")
+    parser.add_argument("--log-level", default="info")
+    return parser
+
+
+def public_banner(settings: Settings, token: str) -> list[str]:
+    """Warning block printed when the daemon leaves loopback (contract §5)."""
+    bind = f"{settings.host}:{settings.port}"
+    url = f"http://{lan_ip()}:{settings.port}/?token={token}"
+    return [
+        "",
+        "  !!! nini-service is bound to a non-loopback address.",
+        f"  !!! Anyone who can reach {bind} and has the token can run",
+        "  !!! commands as you and read your workspace.",
+        f"  !!! Open: {url}",
+        f"  !!! Token file: {settings.token_path} (chmod 600)",
+        "",
+    ]
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    settings = Settings.from_env(
+        home=args.home,
+        workspace=args.workspace,
+        host=args.host,
+        port=args.port,
+        watch=False if args.no_watch else None,
+        heartbeat_s=args.heartbeat,
+    )
+    app = create_app(settings=settings)
+
+    bind = f"{settings.host}:{settings.port}"
+    if settings.is_public:
+        for line in public_banner(settings, app.state.token):
+            print(line, file=sys.stderr)
+    else:
+        print(
+            f"nini-service {__version__} listening on http://{bind} (token: {settings.token_path})",
+            file=sys.stderr,
+        )
+
+    uvicorn.run(
+        app,
+        host=settings.host,
+        port=settings.port,
+        log_level=args.log_level,
+    )
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

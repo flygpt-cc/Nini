@@ -1,0 +1,162 @@
+"""Service configuration, single-use token storage and stable server identity."""
+
+from __future__ import annotations
+
+import os
+import secrets
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+
+TOKEN_BYTES = 32
+LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1", "[::1]"}
+
+
+def default_home() -> Path:
+    return Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
+
+
+@dataclass(slots=True)
+class Settings:
+    """Everything the daemon needs to know before it starts accepting traffic."""
+
+    home: Path = field(default_factory=default_home)
+    workspace: Path = field(default_factory=lambda: Path.cwd().resolve())
+    host: str = "127.0.0.1"
+    port: int = 4096
+    heartbeat_s: float = 30.0
+    watch_files: bool = True
+    name: str = "nini-service"
+
+    def __post_init__(self) -> None:
+        self.home = Path(self.home).expanduser()
+        self.workspace = Path(self.workspace).expanduser().resolve()
+
+    @property
+    def db_path(self) -> Path:
+        """Database owned by `nini_core` (sessions, messages, its event log)."""
+        return self.home / "nini.db"
+
+    @property
+    def local_db_path(self) -> Path:
+        """Event log used only when the runtime stub is active.
+
+        A separate file on purpose: core's `events` table has a different schema,
+        and sharing one sqlite file would make the two implementations collide.
+        """
+        return self.home / "service-events.db"
+
+    @property
+    def token_path(self) -> Path:
+        return self.home / "token"
+
+    @property
+    def server_id_path(self) -> Path:
+        return self.home / "server_id"
+
+    @property
+    def is_public(self) -> bool:
+        return self.host not in LOOPBACK_HOSTS
+
+    def ensure_home(self) -> None:
+        self.home.mkdir(parents=True, exist_ok=True, mode=0o700)
+
+    def server_id(self) -> str:
+        """Stable id for this machine, generated once and reused across restarts."""
+        try:
+            existing = self.server_id_path.read_text(encoding="utf-8").strip()
+        except FileNotFoundError:
+            existing = ""
+        if existing:
+            return existing
+        self.server_id_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        server_id = uuid.uuid4().hex
+        fd = os.open(self.server_id_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(server_id + "\n")
+        return server_id
+
+    @classmethod
+    def from_env(
+        cls,
+        *,
+        home: str | Path | None = None,
+        workspace: str | Path | None = None,
+        host: str = "127.0.0.1",
+        port: int = 4096,
+        watch: bool | None = None,
+        heartbeat_s: float = 30.0,
+    ) -> Settings:
+        home_value = home or os.environ.get("NINI_HOME") or (Path.home() / ".nini")
+        workspace_value = workspace or os.environ.get("NINI_WORKSPACE") or Path.cwd()
+        if watch is None:
+            watch = os.environ.get("NINI_NO_WATCH", "") not in {"1", "true", "yes"}
+        return cls(
+            home=Path(home_value).expanduser(),
+            workspace=Path(workspace_value).expanduser().resolve(),
+            host=host,
+            port=port,
+            heartbeat_s=heartbeat_s,
+            watch_files=watch,
+        )
+
+
+class TokenStore:
+    """Reads `~/.nini/token`, creating it on first start with mode 0600.
+
+    The token is re-read when the file changes, so `nini token rotate` takes
+    effect without restarting the daemon.
+    """
+
+    def __init__(self, path: str | Path) -> None:
+        self.path = Path(path)
+        self._cached: str | None = None
+        self._stamp: tuple[int, int] | None = None
+
+    def ensure(self) -> str:
+        if not self.path.exists():
+            self._create()
+        else:
+            self._enforce_mode()
+        return self.read()
+
+    def read(self) -> str:
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            return self.ensure()
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        if self._cached is not None and stamp == self._stamp:
+            return self._cached
+        token = self.path.read_text(encoding="utf-8").strip()
+        if not token:
+            raise RuntimeError(f"token file {self.path} is empty")
+        self._cached = token
+        self._stamp = stamp
+        return token
+
+    def matches(self, candidate: str | None) -> bool:
+        if not candidate:
+            return False
+        try:
+            expected = self.read()
+        except (OSError, RuntimeError):
+            return False
+        return secrets.compare_digest(candidate, expected)
+
+    def _create(self) -> None:
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        token = secrets.token_urlsafe(TOKEN_BYTES)
+        fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(token + "\n")
+        self._cached = token
+        self._stamp = (self.path.stat().st_mtime_ns, self.path.stat().st_size)
+
+    def _enforce_mode(self) -> None:
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            return
+        if stat.st_mode & 0o077:
+            os.chmod(self.path, 0o600)

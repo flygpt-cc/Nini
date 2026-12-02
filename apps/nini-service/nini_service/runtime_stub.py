@@ -1,0 +1,446 @@
+"""Minimal in-memory Runtime — the tests' double for `nini_core.api.Runtime`.
+
+Contract §9 makes the runtime the only seam between the daemon and the engine.
+This module implements that protocol without a model: sessions, messages, parts
+and permissions live in memory (optionally mirrored to sqlite), and a canned
+assistant turn streams a few deltas so clients can exercise the event stream.
+
+Event `seq` stays inside the service `EventBus`; the runtime emits ordered
+`(type, session, data)` triples and the bus assigns the wire sequence.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from collections import deque
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any, Protocol
+
+import aiosqlite
+
+from nini_service.models import (
+    Message,
+    Part,
+    PermissionRequest,
+    Session,
+    dump,
+    dump_message,
+    iso,
+    now,
+    parse_ts,
+)
+
+_SCHEMA = """
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    cwd TEXT NOT NULL,
+    model TEXT,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+    id TEXT PRIMARY KEY,
+    session TEXT NOT NULL,
+    role TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    parts TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS messages_session_idx ON messages (session, created_at);
+"""
+
+
+class Runtime(Protocol):
+    """The contract §9 protocol, restated so the service can type against it."""
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    async def list_sessions(self, limit: int = 50) -> list[Session]: ...
+
+    async def create_session(
+        self,
+        title: str | None = None,
+        cwd: str | None = None,
+        model: str | None = None,
+    ) -> Session: ...
+
+    async def get_session(self, session_id: str) -> Session: ...
+
+    async def delete_session(self, session_id: str) -> None: ...
+
+    async def list_messages(self, session_id: str, limit: int = 200) -> list[Message]: ...
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        """One-shot cold-start payload: session + every message with its parts."""
+        session = await self.get_session(session_id)
+        messages = list(self._messages.get(session_id, []))
+        return {"session": session, "messages": messages}
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> str: ...
+
+    async def abort(self, session_id: str) -> None: ...
+
+    async def resolve_permission(self, request_id: str, decision: str) -> None: ...
+
+    async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]: ...
+
+    def subscribe(self) -> AsyncIterator[dict[str, Any]]: ...
+
+
+def _new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid.uuid4().hex[:24]}"
+
+
+class MemoryRuntime:
+    """Session engine with no model behind it (`NINI_RUNTIME=stub`)."""
+
+    kind = "stub"
+
+    def __init__(
+        self,
+        workspace: str | Path,
+        db_path: str | Path | None = None,
+        *,
+        echo: bool = True,
+    ) -> None:
+        self.workspace = str(Path(workspace).expanduser().resolve())
+        self.db_path = Path(db_path) if db_path is not None else None
+        self.echo = echo
+        self._sessions: dict[str, Session] = {}
+        self._messages: dict[str, list[Message]] = {}
+        self._permissions: dict[str, PermissionRequest] = {}
+        self._decisions: dict[str, str] = {}
+        self._tasks: dict[str, asyncio.Task[None]] = {}
+        self._events: deque[dict[str, Any]] = deque(maxlen=10000)
+        self._seq = 0
+        self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._conn: aiosqlite.Connection | None = None
+
+    # ------------------------------------------------------------------ lifecycle
+    async def start(self) -> None:
+        if self.db_path is None:
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._conn = await aiosqlite.connect(self.db_path)
+        await self._conn.executescript(_SCHEMA)
+        await self._conn.commit()
+        await self._load()
+
+    async def stop(self) -> None:
+        for task in list(self._tasks.values()):
+            task.cancel()
+        self._tasks.clear()
+        if self._conn is not None:
+            await self._conn.close()
+            self._conn = None
+
+    # ------------------------------------------------------------------ sessions
+    async def list_sessions(self, limit: int = 50) -> list[Session]:
+        ordered = sorted(self._sessions.values(), key=lambda s: s.updated_at, reverse=True)
+        return ordered[: max(0, limit)]
+
+    async def create_session(
+        self,
+        title: str | None = None,
+        cwd: str | None = None,
+        model: str | None = None,
+    ) -> Session:
+        session = Session(
+            id=_new_id("ses"),
+            title=title or "New session",
+            cwd=cwd or self.workspace,
+            model=model,
+        )
+        self._sessions[session.id] = session
+        self._messages[session.id] = []
+        await self._save_session(session)
+        await self._emit("session.created", session.id, {"session": dump(session)})
+        return session
+
+    async def get_session(self, session_id: str) -> Session:
+        try:
+            return self._sessions[session_id]
+        except KeyError:
+            raise LookupError(f"unknown session {session_id}") from None
+
+    async def delete_session(self, session_id: str) -> None:
+        session = await self.get_session(session_id)
+        task = self._tasks.pop(session_id, None)
+        if task is not None:
+            task.cancel()
+        self._sessions.pop(session_id, None)
+        self._messages.pop(session_id, None)
+        if self._conn is not None:
+            await self._conn.execute("DELETE FROM messages WHERE session = ?", (session_id,))
+            await self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            await self._conn.commit()
+        await self._emit("session.deleted", session_id, {"session_id": session.id})
+
+    # ------------------------------------------------------------------ messages
+    async def list_messages(self, session_id: str, limit: int = 200) -> list[Message]:
+        if session_id not in self._sessions:
+            raise LookupError(f"unknown session {session_id}")
+        messages = self._messages.get(session_id, [])
+        if limit and len(messages) > limit:
+            messages = messages[-limit:]
+        return messages
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        """One-shot cold-start payload: session + every message with its parts."""
+        session = await self.get_session(session_id)
+        messages = list(self._messages.get(session_id, []))
+        return {"session": session, "messages": messages}
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> str:
+        session = await self.get_session(session_id)
+        message = Message(id=_new_id("msg"), session=session_id, role="user")
+        message.parts.append(Part(id=_new_id("prt"), message_id=message.id, type="text", text=text))
+        for item in attachments or []:
+            message.parts.append(
+                Part(
+                    id=_new_id("prt"),
+                    message_id=message.id,
+                    type="file",
+                    state=dict(item),
+                )
+            )
+        self._messages[session_id].append(message)
+        await self._save_message(message)
+        await self._emit(
+            "message.created", session_id, {"message": dump_message(message, with_parts=False)}
+        )
+        for part in message.parts:
+            await self._emit(
+                "part.updated",
+                session_id,
+                {"message_id": message.id, "part": dump(part)},
+            )
+        await self._set_status(session, "running")
+        task = asyncio.create_task(self._run_turn(session_id, text))
+        self._tasks[session_id] = task
+        task.add_done_callback(lambda finished: self._forget_task(session_id, finished))
+        return message.id
+
+    def _forget_task(self, session_id: str, task: asyncio.Task[None]) -> None:
+        if self._tasks.get(session_id) is task:
+            self._tasks.pop(session_id, None)
+
+    async def abort(self, session_id: str) -> None:
+        session = await self.get_session(session_id)
+        task = self._tasks.pop(session_id, None)
+        if task is not None:
+            task.cancel()
+        if session.status != "idle":
+            await self._set_status(session, "idle")
+
+    async def _run_turn(self, session_id: str, text: str) -> None:
+        session = self._sessions[session_id]
+        message = Message(id=_new_id("msg"), session=session_id, role="assistant")
+        part = Part(id=_new_id("prt"), message_id=message.id, type="text", text="")
+        message.parts.append(part)
+        self._messages[session_id].append(message)
+        await self._save_message(message)
+        await self._emit(
+            "message.created", session_id, {"message": dump_message(message, with_parts=False)}
+        )
+        await self._emit("part.updated", session_id, {"message_id": message.id, "part": dump(part)})
+
+        reply = f"nini stub: {text}" if self.echo else "nini stub: ok"
+        for chunk in _chunks(reply):
+            part.text = (part.text or "") + chunk
+            await self._emit(
+                "part.delta",
+                session_id,
+                {"message_id": message.id, "part_id": part.id, "delta": chunk},
+            )
+            await asyncio.sleep(0)
+        await self._save_message(message)
+        await self._emit("part.updated", session_id, {"message_id": message.id, "part": dump(part)})
+        await self._emit(
+            "message.completed",
+            session_id,
+            {
+                "message_id": message.id,
+                "usage": {
+                    "input_tokens": _tokens(text),
+                    "output_tokens": _tokens(reply),
+                },
+            },
+        )
+        await self._set_status(session, "idle")
+
+    # ------------------------------------------------------------------ permissions
+    async def create_permission(
+        self,
+        session_id: str,
+        tool: str,
+        *,
+        title: str = "",
+        payload: dict[str, Any] | None = None,
+        message_id: str | None = None,
+    ) -> PermissionRequest:
+        request = PermissionRequest(
+            id=_new_id("perm"),
+            session=session_id,
+            message_id=message_id,
+            tool=tool,
+            title=title or tool,
+            payload=payload or {},
+        )
+        self._permissions[request.id] = request
+        await self._emit("permission.requested", session_id, {"request": dump(request)})
+        return request
+
+    async def resolve_permission(self, request_id: str, decision: str) -> None:
+        if decision not in {"allow", "deny"}:
+            raise ValueError(f"invalid decision {decision!r}")
+        request = self._permissions.get(request_id)
+        if request is None:
+            raise LookupError(f"unknown permission request {request_id}")
+        if request_id in self._decisions:
+            return  # idempotent
+        self._decisions[request_id] = decision
+        await self._emit(
+            "permission.resolved",
+            request.session,
+            {"request_id": request_id, "decision": decision, "by": "cli"},
+        )
+
+    # ------------------------------------------------------------------ events
+    async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:
+        events = [event for event in self._events if event["seq"] > since]
+        return events[:limit]
+
+    async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self._subs.add(queue)
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            self._subs.discard(queue)
+
+    async def _emit(
+        self,
+        type_: str,
+        session: str | None,
+        data: dict[str, Any],
+    ) -> None:
+        self._seq += 1
+        event = {
+            "v": 1,
+            "seq": self._seq,
+            "ts": iso(now()),
+            "type": type_,
+            "session": session,
+            "data": data,
+        }
+        self._events.append(event)
+        for queue in list(self._subs):
+            queue.put_nowait(event)
+
+    async def _set_status(self, session: Session, status: str) -> None:
+        session.status = status  # type: ignore[assignment]
+        session.updated_at = now()
+        await self._save_session(session)
+        await self._emit("session.updated", session.id, {"session": dump(session)})
+
+    # ------------------------------------------------------------------ storage
+    async def _save_session(self, session: Session) -> None:
+        if self._conn is None:
+            return
+        await self._conn.execute(
+            "INSERT OR REPLACE INTO sessions"
+            " (id, title, cwd, model, status, created_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                session.id,
+                session.title,
+                session.cwd,
+                session.model,
+                session.status,
+                iso(session.created_at),
+                iso(session.updated_at),
+            ),
+        )
+        await self._conn.commit()
+
+    async def _save_message(self, message: Message) -> None:
+        if self._conn is None:
+            return
+        await self._conn.execute(
+            "INSERT OR REPLACE INTO messages (id, session, role, created_at, parts)"
+            " VALUES (?, ?, ?, ?, ?)",
+            (
+                message.id,
+                message.session,
+                message.role,
+                iso(message.created_at),
+                json.dumps([dump(part) for part in message.parts], separators=(",", ":")),
+            ),
+        )
+        await self._conn.commit()
+
+    async def _load(self) -> None:
+        assert self._conn is not None
+        async with self._conn.execute(
+            "SELECT id, title, cwd, model, status, created_at, updated_at FROM sessions"
+        ) as cur:
+            for row in await cur.fetchall():
+                session = Session(
+                    id=row[0],
+                    title=row[1],
+                    cwd=row[2],
+                    model=row[3],
+                    status=row[4],
+                    created_at=_parse(row[5]),
+                    updated_at=_parse(row[6]),
+                )
+                self._sessions[session.id] = session
+                self._messages.setdefault(session.id, [])
+        async with self._conn.execute(
+            "SELECT id, session, role, created_at, parts FROM messages ORDER BY created_at ASC"
+        ) as cur:
+            for row in await cur.fetchall():
+                parts = [Part.model_validate(item) for item in json.loads(row[4])]
+                message = Message(
+                    id=row[0],
+                    session=row[1],
+                    role=row[2],
+                    created_at=_parse(row[3]),
+                    parts=parts,
+                )
+                self._messages.setdefault(message.session, []).append(message)
+
+
+def _parse(value: str) -> Any:
+    return parse_ts(value)
+
+
+def _chunks(text: str, size: int = 8) -> list[str]:
+    return [text[i : i + size] for i in range(0, len(text), size)] or [""]
+
+
+def _tokens(text: str) -> int:
+    return max(1, len(text) // 4)
+
+
+# `SqliteRuntime` is the name the contract expects from `nini_core`; the stub
+# accepts the same construction shape so the fallback is a drop-in.
+SqliteRuntime = MemoryRuntime
