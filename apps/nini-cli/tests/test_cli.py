@@ -118,6 +118,18 @@ def mock_status(respx_mock, base: str) -> None:
     )
 
 
+def mock_relay_status(respx_mock, base: str, **fields: Any) -> None:
+    payload = {
+        "enabled": False,
+        "connected": False,
+        "relay_url": None,
+        "machine_id": "mac-1",
+        "paired_clients": 0,
+    }
+    payload.update(fields)
+    respx_mock.get(f"{base}/api/relay/status").mock(return_value=httpx.Response(200, json=payload))
+
+
 def mock_session_run(respx_mock, base: str, prompt_id: str = "msg_user") -> None:
     respx_mock.get(f"{base}/api/sessions/ses_1").mock(
         return_value=httpx.Response(200, json=SESSION)
@@ -170,10 +182,21 @@ def test_status_shows_service_info(respx_mock, tmp_path: Path) -> None:
     respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
         return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 42})
     )
+    mock_relay_status(
+        respx_mock,
+        base,
+        enabled=True,
+        connected=True,
+        relay_url="wss://relay.test/v1/agent",
+        paired_clients=2,
+    )
 
     result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout
     assert "nini-service 0.1.0" in result.stdout
+    assert "relay" in result.stdout
+    assert "connected" in result.stdout
+    assert "mac-1" in result.stdout
     assert "v1" in result.stdout
     assert "/w" in result.stdout
     assert "42" in result.stdout
@@ -191,10 +214,29 @@ def test_status_reports_rejected_token(respx_mock, tmp_path: Path) -> None:
     respx_mock.get(f"{base}/api/info").mock(
         return_value=httpx.Response(401, json={"detail": "bad token"})
     )
+    respx_mock.get(f"{base}/api/relay/status").mock(
+        return_value=httpx.Response(401, json={"detail": "bad token"})
+    )
 
     result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
     assert result.exit_code == 1
     assert "token rejected" in result.stdout + result.stderr
+    assert "– 未启用" in result.stdout
+
+
+def test_status_relay_unavailable_is_disabled(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    mock_status(respx_mock, base)
+    respx_mock.get(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": []})
+    )
+    respx_mock.get(f"{base}/api/relay/status").mock(
+        return_value=httpx.Response(404, json={"detail": "Not Found"})
+    )
+
+    result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout
+    assert "– 未启用" in result.stdout
 
 
 def test_status_service_down(tmp_path: Path) -> None:
@@ -449,29 +491,49 @@ def test_token_missing_file(tmp_path: Path) -> None:
 
 
 # --------------------------------------------------------------------- pair
-def test_pair_requires_relay(tmp_path: Path) -> None:
-    result = runner.invoke(app, ["pair"], env=env_for(tmp_path))
-    assert result.exit_code == 2
-    assert "no relay configured" in result.stdout + result.stderr
-
-
-def test_pair_unsupported_endpoint(respx_mock, tmp_path: Path) -> None:
+def test_pair_new_endpoint_success(respx_mock, tmp_path: Path) -> None:
     base = "https://svc.test"
-    respx_mock.post(f"{base}/api/pair").mock(
-        return_value=httpx.Response(404, json={"detail": "nope"})
+    route = respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "code": "654321",
+                "expires_at": "2026-12-02T06:00:00.000Z",
+                "relay_url": "wss://relay.test/v1/agent",
+                "machine_id": "mac-1",
+            },
+        )
     )
-    result = runner.invoke(
-        app,
-        ["pair", "--relay", "wss://relay.test"],
-        env=env_for(tmp_path, base),
-    )
-    assert result.exit_code == 2
-    assert "does not support relay pairing" in result.stdout + result.stderr
+    result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert route.called
+    assert "654321" in result.stdout
+    assert "expires at" in result.stdout
+    assert "wss://relay.test/v1/agent" in result.stdout
+    assert "mac-1" in result.stdout
 
 
-def test_pair_success(respx_mock, tmp_path: Path) -> None:
+def test_pair_relay_offline_hint(respx_mock, tmp_path: Path) -> None:
     base = "https://svc.test"
-    respx_mock.post(f"{base}/api/pair").mock(
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(
+            503, json={"code": "relay_offline", "message": "relay is not connected"}
+        )
+    )
+    result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
+    assert result.exit_code == 2
+    output = result.stdout + result.stderr
+    assert "未连接到 relay" in output
+    assert "NINI_RELAY_URL" in output
+    assert "config.toml" in output
+
+
+def test_pair_falls_back_to_legacy(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(404, json={"detail": "Not Found"})
+    )
+    legacy = respx_mock.post(f"{base}/api/pair").mock(
         return_value=httpx.Response(
             200, json={"code": "123456", "expires_in": 300, "machine": "mch_1"}
         )
@@ -480,8 +542,69 @@ def test_pair_success(respx_mock, tmp_path: Path) -> None:
         app, ["pair", "--relay", "wss://relay.test"], env=env_for(tmp_path, base)
     )
     assert result.exit_code == 0, result.stdout + result.stderr
+    assert legacy.called
+    assert json.loads(legacy.calls[0].request.content)["relay_url"] == "wss://relay.test"
     assert "123456" in result.stdout
     assert "300" in result.stdout
+
+
+def test_pair_not_found_body_falls_back(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(200, json={"detail": "Not Found"})
+    )
+    respx_mock.post(f"{base}/api/pair").mock(
+        return_value=httpx.Response(200, json={"code": "999000", "expires_in": 300})
+    )
+    result = runner.invoke(
+        app, ["pair", "--relay", "wss://relay.test"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "999000" in result.stdout
+
+
+def test_pair_both_endpoints_missing(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(405, json={"detail": "Method Not Allowed"})
+    )
+    respx_mock.post(f"{base}/api/pair").mock(
+        return_value=httpx.Response(404, json={"detail": "Not Found"})
+    )
+    result = runner.invoke(
+        app, ["pair", "--relay", "wss://relay.test"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 2
+    assert "尚未支持 relay" in result.stdout + result.stderr
+
+
+def test_pair_legacy_fallback_needs_relay_url(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(404, json={"detail": "Not Found"})
+    )
+    result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
+    assert result.exit_code == 2
+    assert "no relay configured" in result.stdout + result.stderr
+
+
+def test_pair_service_unreachable(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(side_effect=httpx.ConnectError("boom"))
+    result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
+    assert result.exit_code == 1
+    output = result.stdout + result.stderr
+    assert output.count("cannot reach") == 1
+
+
+def test_pair_relay_error_passthrough(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(502, json={"code": "relay_error", "message": "relay exploded"})
+    )
+    result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
+    assert result.exit_code == 1
+    assert "relay exploded" in result.stdout + result.stderr
 
 
 # --------------------------------------------------------------------- doctor
@@ -497,6 +620,7 @@ def test_doctor_all_green(respx_mock, tmp_path: Path) -> None:
             json={"protocol": PROTOCOL_VERSION, "workspace": str(tmp_path), "capabilities": []},
         )
     )
+    mock_relay_status(respx_mock, base)
     result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "✓" in result.stdout
@@ -512,6 +636,7 @@ def test_doctor_fails_without_token(respx_mock, tmp_path: Path) -> None:
             json={"protocol": PROTOCOL_VERSION, "workspace": str(tmp_path), "capabilities": []},
         )
     )
+    mock_relay_status(respx_mock, base)
     result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
     assert result.exit_code == 1
     assert "✗" in result.stdout
@@ -534,9 +659,59 @@ def test_doctor_flags_protocol_mismatch(respx_mock, tmp_path: Path) -> None:
             200, json={"protocol": 2, "workspace": str(tmp_path), "capabilities": []}
         )
     )
+    mock_relay_status(respx_mock, base)
     result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
     assert result.exit_code == 1
     assert "client expects v1" in result.stdout
+
+
+def test_doctor_relay_connected(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    token_file = tmp_path / "token"
+    token_file.write_text("secret\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    mock_status(respx_mock, base)
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={"protocol": PROTOCOL_VERSION, "workspace": str(tmp_path), "capabilities": []},
+        )
+    )
+    mock_relay_status(
+        respx_mock,
+        base,
+        enabled=True,
+        connected=True,
+        relay_url="wss://relay.test/v1/agent",
+        machine_id="mac-1",
+        paired_clients=1,
+    )
+    result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "connected to wss://relay.test/v1/agent" in result.stdout
+    assert "0 skipped" not in result.stdout  # summary omits the skipped clause entirely
+    assert "4 ok" in result.stdout or "5 ok" in result.stdout
+
+
+def test_doctor_relay_not_connected(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    token_file = tmp_path / "token"
+    token_file.write_text("secret\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    mock_status(respx_mock, base)
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={"protocol": PROTOCOL_VERSION, "workspace": str(tmp_path), "capabilities": []},
+        )
+    )
+    mock_relay_status(
+        respx_mock, base, enabled=True, connected=False, relay_url="wss://relay.test/v1/agent"
+    )
+    result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
+    assert result.exit_code == 1
+    assert "未连接 relay" in result.stdout
+    assert "1 failed" in result.stdout + result.stderr
 
 
 # --------------------------------------------------------------------- serve

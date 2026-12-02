@@ -2,38 +2,120 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from helpers import (
     AGENT_URL,
     bridged,
     expect_close,
     expect_denial,
     expect_error,
+    recv_frame,
     recv_type,
     send_frame,
 )
-from nini_relay.protocol import MAX_PAYLOAD_BYTES, dumps
+from nini_relay.protocol import MAX_PAYLOAD_BYTES, dumps, message_guard
+from nini_relay.settings import Settings
+
+# Contract §15 lets one WS RPC carry an 8 MiB body, so 8 MiB is the default cap.
+EIGHT_MIB = 8 * 1024 * 1024
+
+# Small caps keep the boundary assertions cheap while covering the same code path.
+SMALL_LIMITS = [1024, 64 * 1024]
 
 
-def test_oversize_payload_from_machine_closes_both_sides(client) -> None:
+def test_default_payload_limit_is_eight_mib() -> None:
+    settings = Settings()
+    assert MAX_PAYLOAD_BYTES == EIGHT_MIB
+    assert settings.max_payload_bytes == EIGHT_MIB
+    # the raw JSON text cap must leave room for base64 + envelope
+    assert settings.frame_limit() > EIGHT_MIB
+
+
+def test_env_override_changes_the_payload_cap(monkeypatch) -> None:
+    monkeypatch.setenv("NINI_RELAY_MAX_PAYLOAD", str(1024 * 1024))
+    settings = Settings.from_env()
+    assert settings.max_payload_bytes == 1024 * 1024
+    # the raw text guard follows the payload cap, not the 8 MiB default
+    assert settings.frame_limit() == message_guard(1024 * 1024)
+
+
+def test_legacy_payload_env_is_still_accepted(monkeypatch) -> None:
+    monkeypatch.delenv("NINI_RELAY_MAX_PAYLOAD", raising=False)
+    monkeypatch.setenv("NINI_RELAY_MAX_PAYLOAD_BYTES", "2048")
+    assert Settings.from_env().max_payload_bytes == 2048
+
+
+def test_small_cap_derives_the_raw_message_guard() -> None:
+    assert Settings(max_payload_bytes=1024).frame_limit() == message_guard(1024)
+
+
+@pytest.mark.parametrize("limit", SMALL_LIMITS)
+def test_payload_at_limit_passes_both_directions(make_client, limit: int) -> None:
+    _app, client = make_client(max_payload_bytes=limit)
+    blob = b"y" * limit
     with bridged(client) as (agent_ws, client_ws, ch):
-        send_frame(agent_ws, ch, b"x" * (MAX_PAYLOAD_BYTES + 1))
+        send_frame(client_ws, ch, blob)
+        assert recv_frame(agent_ws) == (ch, blob)
+        send_frame(agent_ws, ch, blob)
+        assert recv_frame(client_ws) == (ch, blob)
+
+
+@pytest.mark.parametrize("limit", SMALL_LIMITS)
+def test_payload_one_byte_over_limit_from_machine_disconnects(make_client, limit: int) -> None:
+    _app, client = make_client(max_payload_bytes=limit)
+    with bridged(client) as (agent_ws, client_ws, ch):
+        send_frame(agent_ws, ch, b"x" * (limit + 1))
         assert recv_type(client_ws, "error")["code"] == "machine_offline"
         expect_close(client_ws, 4411)
         expect_close(agent_ws, 1009)
 
 
-def test_oversize_payload_from_client_closes_client(client) -> None:
+@pytest.mark.parametrize("limit", SMALL_LIMITS)
+def test_payload_one_byte_over_limit_from_client_disconnects(make_client, limit: int) -> None:
+    _app, client = make_client(max_payload_bytes=limit)
     with bridged(client) as (agent_ws, client_ws, ch):
-        send_frame(client_ws, ch, b"x" * (MAX_PAYLOAD_BYTES + 1))
+        send_frame(client_ws, ch, b"x" * (limit + 1))
         assert recv_type(client_ws, "error")["code"] == "frame_too_big"
         expect_close(client_ws, 1009)
         assert recv_type(agent_ws, "close")["ch"] == ch
 
 
-def test_oversize_raw_message_is_rejected_before_parsing(client) -> None:
+def test_eight_mib_payload_passes_on_default_settings(client) -> None:
+    blob = b"\x00" * EIGHT_MIB
+    with bridged(client) as (agent_ws, client_ws, ch):
+        send_frame(client_ws, ch, blob)
+        got_ch, got_payload = recv_frame(agent_ws)
+        assert got_ch == ch
+        assert len(got_payload) == EIGHT_MIB
+        assert got_payload == blob
+
+        send_frame(agent_ws, ch, blob[::-1])
+        assert recv_frame(client_ws)[1] == blob[::-1]
+
+
+def test_eight_mib_plus_one_from_machine_disconnects(client) -> None:
+    with bridged(client) as (agent_ws, client_ws, ch):
+        send_frame(agent_ws, ch, b"x" * (EIGHT_MIB + 1))
+        assert recv_type(client_ws, "error")["code"] == "machine_offline"
+        expect_close(client_ws, 4411)
+        expect_close(agent_ws, 1009)
+
+
+def test_eight_mib_plus_one_from_client_disconnects(client) -> None:
+    with bridged(client) as (agent_ws, client_ws, ch):
+        send_frame(client_ws, ch, b"x" * (EIGHT_MIB + 1))
+        assert recv_type(client_ws, "error")["code"] == "frame_too_big"
+        expect_close(client_ws, 1009)
+        assert recv_type(agent_ws, "close")["ch"] == ch
+
+
+@pytest.mark.parametrize("limit", [1024])
+def test_raw_message_guard_rejects_before_parsing(make_client, limit: int) -> None:
+    app, client = make_client(max_payload_bytes=limit)
+    guard = app.state.settings.frame_limit()
     with bridged(client) as (agent_ws, _client_ws, _ch):
-        # 2 MiB of payload -> ~2.7 MiB of base64, above the raw text guard
-        agent_ws.send_text(dumps({"t": "frame", "ch": "ch_000001", "payload": "A" * (2 << 20)}))
+        # longer than the raw text guard, so it is refused before base64 parsing
+        agent_ws.send_text(dumps({"t": "frame", "ch": "ch_000001", "payload": "A" * (guard + 1)}))
         expect_close(agent_ws, 1009)
 
 

@@ -15,7 +15,7 @@ import typer
 from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
 from nini_protocol import PROTOCOL_VERSION
 
-from nini_cli import ui
+from nini_cli import relay_api, ui
 from nini_cli.cli_util import client_for
 from nini_cli.config import Config, ConfigError, load_config, nini_home
 
@@ -109,9 +109,33 @@ async def _protocol_check(cfg: Config) -> Check:
 
 
 async def _relay_check(cfg: Config) -> Check:
-    relay = cfg.relay_url
-    if not relay:
+    """Relay health comes from the service's own view (contract v1.2 §14)."""
+    status = await relay_api.get_status(cfg)
+    if status is None:
+        # Older service without /api/relay/status: probe the configured URL.
+        if not cfg.relay_url:
+            return Check("relay", True, "not configured (skipped)", skipped=True)
+        return await _probe_relay(cfg.relay_url)
+
+    if status.get("connected"):
+        url = status.get("relay_url") or cfg.relay_url or "?"
+        machine = status.get("machine_id") or "?"
+        clients = status.get("paired_clients")
+        suffix = f", {clients} client(s)" if isinstance(clients, int) else ""
+        return Check("relay", True, f"connected to {url} (machine {machine}{suffix})")
+
+    if not status.get("enabled") and not cfg.relay_url:
         return Check("relay", True, "not configured (skipped)", skipped=True)
+
+    return Check(
+        "relay",
+        False,
+        "service 未连接 relay — 在 service 侧设置 NINI_RELAY_URL 或 config.toml 的 relay_url",
+    )
+
+
+async def _probe_relay(relay: str) -> Check:
+    """Fallback reachability probe for services that predate /api/relay/status."""
     url = relay.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
     try:
         async with httpx.AsyncClient(timeout=4.0, follow_redirects=True) as http:

@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, fields
 
-from nini_relay.protocol import MAX_MESSAGE_BYTES, MAX_PAYLOAD_BYTES
+from nini_relay.protocol import MAX_PAYLOAD_BYTES, message_guard
 
 
 def _env_float(name: str, default: float) -> float:
@@ -41,9 +41,11 @@ class Settings:
     # Pairing codes.
     pairing_ttl: float = 300.0
     max_pairing_ttl: float = 3600.0
-    # Frame limits.
+    # Frame limits. `max_payload_bytes` is the cap on one decoded bridged payload
+    # (8 MiB by default so contract §15 RPC bodies fit). `max_message_bytes` caps
+    # the raw JSON text frame; leave it None to derive it from the payload cap.
     max_payload_bytes: int = MAX_PAYLOAD_BYTES
-    max_message_bytes: int = MAX_MESSAGE_BYTES
+    max_message_bytes: int | None = None
     # Connection rate limit per IP.
     rate_limit_per_min: int = 60
     rate_limit_window: float = 60.0
@@ -52,19 +54,31 @@ class Settings:
     log_level: str = "INFO"
     access_log: bool = False
 
+    def __post_init__(self) -> None:
+        if self.max_message_bytes is None:
+            object.__setattr__(self, "max_message_bytes", message_guard(self.max_payload_bytes))
+
+    def frame_limit(self) -> int:
+        """Raw JSON text frame cap. Always at least `message_guard(payload)`."""
+        return self.max_message_bytes or message_guard(self.max_payload_bytes)
+
     @classmethod
     def from_env(cls) -> Settings:
         defaults = {f.name: f.default for f in fields(cls)}
+        # `NINI_RELAY_MAX_PAYLOAD` (contract-aligned name); the older
+        # `NINI_RELAY_MAX_PAYLOAD_BYTES` is still accepted for compatibility.
+        payload_bytes = _env_int(
+            "NINI_RELAY_MAX_PAYLOAD",
+            _env_int("NINI_RELAY_MAX_PAYLOAD_BYTES", defaults["max_payload_bytes"]),
+        )
         return cls(
             ping_interval=_env_float("NINI_RELAY_PING_INTERVAL", defaults["ping_interval"]),
             pong_timeout=_env_float("NINI_RELAY_PONG_TIMEOUT", defaults["pong_timeout"]),
             pairing_ttl=_env_float("NINI_RELAY_PAIRING_TTL", defaults["pairing_ttl"]),
             max_pairing_ttl=_env_float("NINI_RELAY_MAX_PAIRING_TTL", defaults["max_pairing_ttl"]),
-            max_payload_bytes=_env_int(
-                "NINI_RELAY_MAX_PAYLOAD_BYTES", defaults["max_payload_bytes"]
-            ),
+            max_payload_bytes=payload_bytes,
             max_message_bytes=_env_int(
-                "NINI_RELAY_MAX_MESSAGE_BYTES", defaults["max_message_bytes"]
+                "NINI_RELAY_MAX_MESSAGE_BYTES", message_guard(payload_bytes)
             ),
             rate_limit_per_min=_env_int(
                 "NINI_RELAY_RATE_LIMIT_PER_MIN", defaults["rate_limit_per_min"]

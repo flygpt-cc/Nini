@@ -5,7 +5,10 @@ real websockets, then:
 
   1. runs 20 request/response round trips and reports latency,
   2. runs 3 concurrent clients (10 frames each) to prove channel isolation,
-  3. drops the machine and checks the client is notified.
+  3. drops the machine and checks the client is notified,
+  4. pushes an 8 MiB payload (the contract §15 RPC body cap) both ways, then
+     checks 8 MiB + 1 is refused with close code 1009,
+  5. checks an unknown pairing code is refused.
 
 Everything is local (127.0.0.1) and ephemeral: no external services, no writes
 outside a temp dir. Exit code 0 means the whole scenario passed.
@@ -33,7 +36,9 @@ from urllib.request import urlopen
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "apps" / "nini-relay"))
 
-from nini_relay.protocol import dumps, encode_payload  # noqa: E402
+from nini_relay.protocol import MAX_PAYLOAD_BYTES, dumps, encode_payload  # noqa: E402
+
+EIGHT_MIB = MAX_PAYLOAD_BYTES  # contract §15 RPC body cap == default frame cap
 
 try:  # websockets is part of the workspace dev/runtime deps
     from websockets.asyncio.client import connect as ws_connect
@@ -49,8 +54,14 @@ def free_port() -> int:
         return probe.getsockname()[1]
 
 
-def start_relay(port: int) -> subprocess.Popen[str]:
-    env = {**os.environ, "NINI_RELAY_LOG_LEVEL": "warning"}
+def start_relay(port: int, max_payload: int) -> subprocess.Popen[str]:
+    # Pin the frame cap through the documented env var so the boundary check in
+    # `phase_large_frames` always matches what the relay actually enforces.
+    env = {
+        **os.environ,
+        "NINI_RELAY_LOG_LEVEL": "warning",
+        "NINI_RELAY_MAX_PAYLOAD": str(max_payload),
+    }
     proc = subprocess.Popen(
         [sys.executable, "-m", "nini_relay", "--host", "127.0.0.1", "--port", str(port)],
         cwd=str(ROOT),
@@ -205,6 +216,50 @@ async def phase_machine_drop(port: int) -> None:
             await agent_ws.close()
 
 
+async def phase_large_frames(port: int, limit: int) -> None:
+    machine, key = "e2e-large", "e2e-key"
+    agent_ws = await ws_connect(
+        f"ws://127.0.0.1:{port}/v1/agent?machine={machine}&key={key}", proxy=None, max_size=None
+    )
+    try:
+        assert json.loads(await agent_ws.recv())["t"] == "ready"
+        code = (await post_pairing(port, machine, key))["code"]
+        client_ws = await ws_connect(
+            f"ws://127.0.0.1:{port}/v1/client?code={code}", proxy=None, max_size=None
+        )
+        try:
+            route = json.loads(await client_ws.recv())
+            ch = route["ch"]
+            assert json.loads(await agent_ws.recv())["t"] == "open"
+
+            blob = b"Z" * limit
+            start = time.perf_counter()
+            await client_ws.send(dumps({"t": "frame", "ch": ch, "payload": encode_payload(blob)}))
+            assert decode(json.loads(await agent_ws.recv())) == blob
+            await agent_ws.send(dumps({"t": "frame", "ch": ch, "payload": encode_payload(blob)}))
+            assert decode(json.loads(await client_ws.recv())) == blob
+            elapsed_ms = (time.perf_counter() - start) * 1000
+            print(f"  {limit} B payload accepted both ways in {elapsed_ms:.0f}ms (cap {limit} B)")
+
+            # 8 MiB + 1 must be refused: the machine is dropped with 1009 and the
+            # client is told the machine is gone.
+            await agent_ws.send(
+                dumps({"t": "frame", "ch": ch, "payload": encode_payload(blob + b"!")})
+            )
+            error = json.loads(await asyncio.wait_for(client_ws.recv(), timeout=5))
+            assert error["t"] == "error" and error["code"] == "machine_offline", error
+            with contextlib.suppress(ConnectionClosed):
+                await agent_ws.recv()
+            assert agent_ws.close_code == 1009, agent_ws.close_code
+            print(f"  {limit} + 1 B -> machine closed with 1009, client notified")
+        finally:
+            with contextlib.suppress(ConnectionClosed):
+                await client_ws.close()
+    finally:
+        with contextlib.suppress(ConnectionClosed):
+            await agent_ws.close()
+
+
 async def phase_invalid_code(port: int) -> None:
     async with ws_connect(
         f"ws://127.0.0.1:{port}/v1/client?code=000000", proxy=None, max_size=None
@@ -214,17 +269,22 @@ async def phase_invalid_code(port: int) -> None:
         print("  unknown code -> invalid_code")
 
 
-async def run(port: int, frames: int, verbose: bool, machines: int, per_client: int) -> None:
-    print(f"[1/4] round trips ({frames} frames)")
+async def run(
+    port: int, frames: int, verbose: bool, machines: int, per_client: int, limit: int
+) -> None:
+    print(f"[1/5] round trips ({frames} frames)")
     await phase_roundtrip(port, frames, verbose)
 
-    print(f"[2/4] concurrency ({machines} clients x {per_client} frames)")
+    print(f"[2/5] concurrency ({machines} clients x {per_client} frames)")
     await phase_concurrent(port, machines, per_client)
 
-    print("[3/4] machine drop")
+    print("[3/5] machine drop")
     await phase_machine_drop(port)
 
-    print("[4/4] invalid pairing code")
+    print(f"[4/5] large frames (payload cap {limit} B)")
+    await phase_large_frames(port, limit)
+
+    print("[5/5] invalid pairing code")
     await phase_invalid_code(port)
 
     health = await get_health(port)
@@ -239,14 +299,22 @@ def main() -> int:
     parser.add_argument("--per-client", type=int, default=10)
     parser.add_argument("--verbose", action="store_true")
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument(
+        "--max-payload",
+        type=int,
+        default=MAX_PAYLOAD_BYTES,
+        help="frame cap handed to the relay via NINI_RELAY_MAX_PAYLOAD (default 8 MiB)",
+    )
     args = parser.parse_args()
 
     port = args.port or free_port()
     started = time.perf_counter()
-    proc = start_relay(port)
+    proc = start_relay(port, args.max_payload)
     print(f"relay up on 127.0.0.1:{port} (pid {proc.pid})")
     try:
-        asyncio.run(run(port, args.frames, args.verbose, args.machines, args.per_client))
+        asyncio.run(
+            run(port, args.frames, args.verbose, args.machines, args.per_client, args.max_payload)
+        )
     except Exception as exc:  # noqa: BLE001 - report and exit non-zero
         print(f"FAILED: {exc!r}")
         return 1

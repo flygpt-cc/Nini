@@ -10,7 +10,7 @@ import typer
 from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
 from nini_protocol import PROTOCOL_VERSION
 
-from nini_cli import ui
+from nini_cli import relay_api, ui
 from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config, nini_home
@@ -56,6 +56,8 @@ async def _status(cfg: Config) -> int:
             except (NiniClientError, KeyError, TypeError):
                 last_seq = None
 
+    relay_status = await relay_api.get_status(cfg)
+
     pairs: list[tuple[str, str]] = [
         ("service", f"{health.get('name') or 'nini-service'} {health.get('version') or '?'}"),
         ("endpoint", cfg.service_url),
@@ -81,6 +83,7 @@ async def _status(cfg: Config) -> int:
                 ("db", _db_path(info)),
             ]
         )
+    pairs.append(("relay", _relay_cell(relay_status)))
     pairs.append(("token", _token_state()))
     pid = _pid_state()
     if pid:
@@ -105,6 +108,22 @@ def _db_path(info: dict) -> str:
         return explicit
     candidate = nini_home() / "nini.db"
     return str(candidate) if candidate.exists() else f"{candidate} (default, missing)"
+
+
+def _relay_cell(status: dict | None) -> str:
+    """Relay line for `status`: never affects the exit code (v1.2 §14)."""
+    if not status or not status.get("enabled"):
+        return "– 未启用"
+    if status.get("connected"):
+        machine = status.get("machine_id") or "?"
+        clients = status.get("paired_clients")
+        suffix = f", {clients} client(s)" if isinstance(clients, int) else ""
+        if ui.is_plain():
+            return f"connected ({machine}{suffix})"
+        return f"[green]connected[/green] ({machine}{suffix})"
+    if ui.is_plain():
+        return "enabled, not connected"
+    return "[yellow]enabled, not connected[/yellow]"
 
 
 def _token_state() -> str:

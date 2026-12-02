@@ -380,7 +380,7 @@ async def _agent_loop(ctx: RelayContext, conn: AgentConn) -> str:
             return "binary_frame"
         text: str = raw  # type: ignore[assignment]
         size = len(text.encode("utf-8"))
-        if size > settings.max_message_bytes:
+        if size > settings.frame_limit():
             log_event(
                 "frame.oversize",
                 level=logging.WARNING,
@@ -388,7 +388,7 @@ async def _agent_loop(ctx: RelayContext, conn: AgentConn) -> str:
                 conn=conn.conn_id,
                 direction="agent",
                 size=size,
-                limit=settings.max_message_bytes,
+                limit=settings.frame_limit(),
             )
             return "oversize"
 
@@ -489,7 +489,7 @@ async def _client_loop(ctx: RelayContext, channel: Channel) -> str:
             return "binary_frame"
         text: str = raw  # type: ignore[assignment]
         size = len(text.encode("utf-8"))
-        if size > settings.max_message_bytes:
+        if size > settings.frame_limit():
             log_event(
                 "frame.oversize",
                 level=logging.WARNING,
@@ -497,7 +497,7 @@ async def _client_loop(ctx: RelayContext, channel: Channel) -> str:
                 ch=channel.ch,
                 direction="client",
                 size=size,
-                limit=settings.max_message_bytes,
+                limit=settings.frame_limit(),
             )
             return "oversize"
 

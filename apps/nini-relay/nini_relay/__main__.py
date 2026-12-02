@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
         pong_timeout_s=settings.pong_timeout,
         rate_limit_per_min=settings.rate_limit_per_min,
         max_payload_bytes=settings.max_payload_bytes,
+        max_message_bytes=settings.frame_limit(),
     )
 
     if args.host not in {"127.0.0.1", "localhost", "::1"}:
@@ -57,6 +58,10 @@ def main(argv: list[str] | None = None) -> int:
         log_config=None,
         ws_ping_interval=settings.ping_interval or None,
         ws_ping_timeout=settings.pong_timeout,
+        # Keep the protocol-level limit aligned with our own frame guard so a
+        # 8 MiB payload (~11 MiB of base64) is accepted and oversize is refused
+        # with the same 1009 close code.
+        ws_max_size=settings.frame_limit(),
     )
     server = uvicorn.Server(config)
     # SIGTERM (docker stop) should shut down like Ctrl-C.

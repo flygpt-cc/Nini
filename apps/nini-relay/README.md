@@ -22,9 +22,18 @@ uv run nini-relay --text-logs --access-log           # human logs + uvicorn acce
 
 Env overrides: `NINI_RELAY_HOST`, `NINI_RELAY_PORT`, `NINI_RELAY_LOG_LEVEL`,
 `NINI_RELAY_PING_INTERVAL`, `NINI_RELAY_PONG_TIMEOUT`, `NINI_RELAY_PAIRING_TTL`,
-`NINI_RELAY_MAX_PAIRING_TTL`, `NINI_RELAY_MAX_PAYLOAD_BYTES`,
-`NINI_RELAY_MAX_MESSAGE_BYTES`, `NINI_RELAY_RATE_LIMIT_PER_MIN`,
-`NINI_RELAY_RATE_LIMIT_WINDOW`, `NINI_RELAY_TRUST_PROXY`, `NINI_RELAY_ACCESS_LOG`.
+`NINI_RELAY_MAX_PAIRING_TTL`, `NINI_RELAY_MAX_PAYLOAD`, `NINI_RELAY_MAX_MESSAGE_BYTES`,
+`NINI_RELAY_RATE_LIMIT_PER_MIN`, `NINI_RELAY_RATE_LIMIT_WINDOW`,
+`NINI_RELAY_TRUST_PROXY`, `NINI_RELAY_ACCESS_LOG`.
+
+Frame cap knobs:
+
+| env | default | meaning |
+|---|---|---|
+| `NINI_RELAY_MAX_PAYLOAD` | `8388608` (8 MiB) | cap on one **decoded** bridged payload — sized so a contract §15 WS RPC `body` of 8 MiB fits |
+| `NINI_RELAY_MAX_MESSAGE_BYTES` | `4/3 * max_payload + 4096` | cap on the raw JSON text frame (base64 + envelope); derived from the payload cap when unset |
+
+`NINI_RELAY_MAX_PAYLOAD_BYTES` is still read as a fallback for old deployments.
 
 ## HTTP
 
@@ -115,9 +124,13 @@ service                  relay                        client(web/mobile)
 
 ## Limits and safety rails
 
-- **Frame size**: 1 MiB of *decoded* payload per frame; the raw JSON text frame
-  is capped at `4/3 * 1 MiB + 4 KiB`. Oversize → log `frame.oversize` and close
-  with `1009` (the peer also gets `frame_too_big` / `machine_offline`).
+- **Frame size**: **8 MiB** of *decoded* payload per frame by default
+  (`NINI_RELAY_MAX_PAYLOAD`, contract §15 allows an 8 MiB RPC `body`). Exactly
+  8 MiB passes; 8 MiB + 1 is refused. The raw JSON text frame is capped at
+  `4/3 * max_payload + 4 KiB` (`NINI_RELAY_MAX_MESSAGE_BYTES`), and uvicorn's
+  protocol-level `ws_max_size` is set to the same value so both layers agree.
+  Oversize → log `frame.oversize` and close with `1009` (the peer also gets
+  `frame_too_big` / `machine_offline`).
 - **Binary frames** are rejected (`1003`): the wire format is JSON with base64.
 - **Bad frames** (`bad_frame`, `bad_payload`, `bad_channel`, `unknown_type`) are
   reported with an `error` frame and do not kill the bridge — except oversize.
@@ -146,8 +159,8 @@ Events: `relay.starting`, `relay.public_bind`, `machine.connected|closed|kicked|
 ## Tests
 
 ```bash
-uv run pytest apps/nini-relay -q          # 46 tests: TestClient + real uvicorn/websockets
-uv run python scripts/e2e_relay.py        # subprocess relay, fake machine/client, 20 frames
+uv run pytest apps/nini-relay -q          # TestClient + real uvicorn/websockets
+uv run python scripts/e2e_relay.py        # subprocess relay: 20 frames, concurrency, 8 MiB boundary
 ```
 
 `Registry` (`nini_relay/registry.py`) is the seam for a future shared store; the

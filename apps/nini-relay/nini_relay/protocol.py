@@ -25,9 +25,22 @@ from typing import Any
 
 # --- limits -----------------------------------------------------------------
 
-MAX_PAYLOAD_BYTES = 1024 * 1024  # 1 MiB of bridged (decoded) payload
-# Raw JSON text guard: base64 inflates by 4/3, so allow that plus envelope slack.
-MAX_MESSAGE_BYTES = (MAX_PAYLOAD_BYTES * 4) // 3 + 4096
+# Contract §15 lets a WS RPC carry a `body` of up to 8 MiB, so one bridged
+# payload must fit that (plus its JSON envelope): the relay's default frame cap
+# is 8 MiB of decoded payload. Override with `NINI_RELAY_MAX_PAYLOAD`.
+MAX_PAYLOAD_BYTES = 8 * 1024 * 1024
+
+
+def message_guard(payload_bytes: int) -> int:
+    """Raw JSON text cap for a given payload cap.
+
+    base64 inflates by 4/3 and the envelope (`{"t","ch","payload":""}`) adds a
+    few dozen bytes, so the text frame allow ~4/3 of the payload plus 4 KiB.
+    """
+    return (payload_bytes * 4) // 3 + 4096
+
+
+MAX_MESSAGE_BYTES = message_guard(MAX_PAYLOAD_BYTES)
 
 # --- frame types ------------------------------------------------------------
 
