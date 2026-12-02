@@ -1,0 +1,20 @@
+[project]
+name = "nini-client"
+version = "0.1.0"
+description = "Python client SDK for nini-service (skeleton)"
+requires-python = ">=3.12"
+dependencies = [
+    "nini-protocol",
+    "httpx>=0.28",
+    "websockets>=13",
+]
+
+[tool.uv.sources]
+nini-protocol = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nini_client"]

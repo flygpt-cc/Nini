@@ -1,0 +1,14 @@
+node_modules
+.venv
+dist
+build
+coverage
+.expo
+pnpm-lock.yaml
+uv.lock
+.pytest_cache
+.ruff_cache
+
+# Local bootstrap scratch files (never committed)
+.bootstrap_tasks.py
+.nini-task-ids.json

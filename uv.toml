@@ -1,0 +1,6 @@
+# uv index 配置：pypi.org 在本机网络不可达（TLS handshake eof），统一走清华镜像。
+# 只影响本仓库，不污染全局 ~/.config/uv。
+[[index]]
+name = "tuna"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true

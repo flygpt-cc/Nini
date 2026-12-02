@@ -1,0 +1,29 @@
+[project]
+name = "nini-service"
+version = "0.1.0"
+description = "Nini daemon: the single source of truth for sessions, events and tools"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "websockets>=13",
+    "watchfiles>=1.0",
+    "aiosqlite>=0.20",
+    "nini-protocol",
+    "nini-core",
+    "nini-client",
+]
+
+[project.scripts]
+nini-service = "nini_service.__main__:main"
+
+[tool.uv.sources]
+nini-protocol = { workspace = true }
+nini-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nini_service"]

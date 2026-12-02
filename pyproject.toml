@@ -1,0 +1,61 @@
+[project]
+name = "nini"
+version = "0.1.0"
+description = "Nini — remote control for coding agents (monorepo root)"
+requires-python = ">=3.12"
+# Workspace root is not a package; listing members here makes plain `uv sync`
+# install every Python app/package for local development.
+dependencies = [
+    "nini-service",
+    "nini-cli",
+    "nini-relay",
+    "nini-protocol",
+    "nini-core",
+    "nini-client",
+]
+
+[tool.uv.sources]
+nini-service = { workspace = true }
+nini-cli = { workspace = true }
+nini-relay = { workspace = true }
+nini-protocol = { workspace = true }
+nini-core = { workspace = true }
+nini-client = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "httpx>=0.28",
+    "respx>=0.21",
+    "ruff>=0.9",
+    "websockets>=13",
+]
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = [
+    "apps/nini-service",
+    "apps/nini-cli",
+    "apps/nini-relay",
+    "packages/nini-protocol",
+    "packages/nini-core",
+    "packages/nini-client",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["apps", "packages"]
+python_files = ["test_*.py"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = [".venv", "node_modules", "dist", "build", ".bootstrap_tasks.py"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/*" = ["B011"]

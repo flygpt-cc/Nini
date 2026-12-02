@@ -1,0 +1,20 @@
+[project]
+name = "nini-relay"
+version = "0.1.0"
+description = "Stateless public relay for NAT traversal (skeleton)"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "websockets>=13",
+]
+
+[project.scripts]
+nini-relay = "nini_relay.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nini_relay"]
