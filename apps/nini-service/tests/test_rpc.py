@@ -102,14 +102,28 @@ def test_rpc_stale_hash_is_409(live) -> None:
     asyncio.run(scenario())
 
 
-def test_rpc_oversized_body_is_413(live) -> None:
+def test_rpc_body_limit_leaves_room_for_the_relay_envelope(live) -> None:
+    # The relay allows 8 MiB of *decoded* payload per frame, and the RPC payload is
+    # the envelope ({"type","id","method","path","body"}) plus the body, so the body
+    # budget is 8 MiB - 8 KiB of envelope slack:  8_388_608 - 8_192 = 8_380_416.
+    assert rpc_module.MAX_BODY_BYTES == 8 * 1024 * 1024 - 8 * 1024
+    assert rpc_module.MAX_BODY_BYTES == 8_380_416
+
     async def scenario() -> None:
         async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
             await recv_until(ws, lambda frame: frame["type"] == "server.hello")
-            huge = "x" * (rpc_module.MAX_BODY_BYTES + 1)
-            result = await call_rpc(ws, "big", "POST", "/api/sessions", {"title": huge})
-            assert result["status"] == 413, result
-            assert result["body"]["code"] == "payload_too_large"
+            # a body of exactly MAX must still be dispatched, not 413'd
+            room = rpc_module.MAX_BODY_BYTES - len('{"pad":""}')
+            at_limit = {"pad": "x" * room}
+            assert len(json.dumps(at_limit, separators=(",", ":"))) == rpc_module.MAX_BODY_BYTES
+            accepted = await call_rpc(ws, "at-limit", "GET", "/api/info", at_limit)
+            assert accepted["status"] == 200, accepted["status"]
+
+            over_limit = await call_rpc(
+                ws, "over-limit", "GET", "/api/info", {"pad": "x" * (room + 1)}
+            )
+            assert over_limit["status"] == 413, over_limit
+            assert over_limit["body"]["code"] == "payload_too_large"
 
     asyncio.run(scenario())
 

@@ -11,7 +11,7 @@ The guard rails live here and nowhere else:
 
 * `path` must start with `/api/` (no `/health`, no relative paths);
 * `/api/pty` is refused — PTY keeps its own duplex websocket;
-* the JSON `body` is capped at 8 MiB (`413`);
+* the JSON `body` is capped at 8 MiB − 8 KiB (`413`);
 * the response status is whatever the REST layer would have answered, so a
   client can treat `rpc.result.status` as `response.status_code`.
 """
@@ -23,7 +23,12 @@ import json
 from typing import Any
 from urllib.parse import urlsplit
 
-MAX_BODY_BYTES = 8 * 1024 * 1024  # contract §15
+# Contract §15 says 8 MiB of body; the relay caps one bridged payload at 8 MiB of
+# *decoded* payload, and that payload is the whole RPC envelope
+# ({"type","id","method","path","body"}, plus "v"/"seq" once it is a frame), not
+# just the body. Keep 8 KiB of slack for the envelope so a body at the limit still
+# fits through the relay instead of being killed with close 1009 before the 413.
+MAX_BODY_BYTES = 8 * 1024 * 1024 - 8 * 1024  # 8_380_416
 API_PREFIX = "/api/"
 FORBIDDEN_PATHS = ("/api/pty",)  # exact path and everything below it
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})

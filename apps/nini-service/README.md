@@ -90,7 +90,10 @@ socket:
   ones. No loopback socket is opened and no second API exists.
 - `path` must start with `/api/`; `/api/pty` (and below) is 403 — PTY keeps its
   own duplex websocket. `method` ∈ GET/POST/PUT/PATCH/DELETE/HEAD.
-- `body` is capped at **8 MiB**; over that the answer is `status: 413`.
+- `body` is capped at **8 MiB − 8 KiB** (8,380,416 bytes); over that the answer is
+  `status: 413`. The 8 KiB slack covers the RPC envelope, because the relay caps a
+  bridged frame at 8 MiB of decoded payload — a body at exactly the limit must still
+  fit through the relay instead of being killed with close `1009`.
 - The status is the REST status: `201` create, `404` unknown, `409` stale
   `expected_hash`, `422` validation, `502/503` relay problems.
 - Events do **not** travel as RPC results: `part.delta`, `message.completed` etc.
@@ -117,8 +120,9 @@ The daemon dials **out** to `nini-relay`, so users behind NAT are reachable.
   so hello, `since` replay, heartbeat, ping/pong, the prompt shortcut and RPC are
   the same code paths. A client may open with `{"type":"resume","since":n}` to
   skip history instead of replaying from 0.
-- Known gap: the relay caps a bridged payload at 1 MiB, so the effective RPC body
-  limit in relay mode is ~1 MiB even though the socket itself allows 8 MiB.
+- Known gap: the relay caps a bridged payload at 8 MiB, so the effective RPC body
+  limit in relay mode is 8 MiB − 8 KiB even though the socket alone would allow
+  8 MiB of body.
 
 ## Runtime seam
 
