@@ -1,0 +1,76 @@
+"""Host-side errors of the adapter seam, mapped to HTTP by the daemon.
+
+`nini-service` already has an exception handler for `nini_core.errors.NiniError`
+(`code` + `http_status`), so the adapter inherits the same typed behaviour when
+core is importable. When it is not (e.g. the adapter SDK installed standalone in
+an agent's venv) a minimal look-alike base class keeps the attributes stable —
+the SDK must never hard-require nini-core.
+"""
+
+from __future__ import annotations
+
+try:  # pragma: no cover - depends on the install set
+    from nini_core.errors import NiniError as _HostError
+
+    _CORE_ERRORS = True
+except Exception:  # pragma: no cover - standalone SDK install
+
+    class _HostError(Exception):
+        code = "adapter_error"
+        http_status = 502
+
+        def __init__(self, message: str = "", *, code: str | None = None) -> None:
+            super().__init__(message or type(self).__name__)
+            if code is not None:
+                self.code = code
+
+    _CORE_ERRORS = False
+
+
+class AdapterFailed(_HostError):
+    """The adapter answered with ``adapter_failed`` (or crashed mid-call)."""
+
+    code = "adapter_failed"
+    http_status = 502
+
+
+class AdapterUnavailable(AdapterFailed):
+    """No live adapter connection (never started, or restarting)."""
+
+    code = "adapter_unavailable"
+    http_status = 503
+
+
+class AdapterSessionBusy(AdapterFailed):
+    """``-32011``: a turn is already running for that session (§25)."""
+
+    code = "session_busy"
+    http_status = 409
+
+
+class AdapterTimeout(AdapterFailed, TimeoutError):
+    """The adapter did not answer within the request timeout."""
+
+    code = "adapter_timeout"
+    http_status = 504
+
+
+class AdapterProtocolError(AdapterFailed):
+    """The adapter answered with something that is not a valid frame."""
+
+    code = "adapter_protocol_error"
+    http_status = 502
+
+
+class AdapterConfigError(ValueError):
+    """``~/.nini/config.toml`` ``[runtime]`` is unusable (missing command/url)."""
+
+
+__all__ = [
+    "AdapterConfigError",
+    "AdapterFailed",
+    "AdapterProtocolError",
+    "AdapterSessionBusy",
+    "AdapterTimeout",
+    "AdapterUnavailable",
+]

@@ -9,7 +9,9 @@ resolution-markers = [
 
 [manifest]
 members = [
+    "echo-agent",
     "nini",
+    "nini-adapter",
     "nini-cli",
     "nini-client",
     "nini-computer-use",
@@ -242,6 +244,21 @@ wheels = [
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/8e/6c/78738fb5b5cba35e4de4b8c579ea28063ff6c60204d7102541e0193b5845/cryptography-51.0.0-pp312-pypy312_pp80-manylinux_2_34_aarch64.whl", hash = "sha256:ceab773e137cf710445de136cd4ac3f5befdd8bc88d11e109b2a59aad7c581ab", size = 4839400, upload-time = "2026-12-02T00:10:48.295Z" },
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/a6/1c/c109bb1e931addb238846221c2c3a33aa058f7e909b1e59c822f4825de8e/cryptography-51.0.0-pp312-pypy312_pp80-manylinux_2_34_x86_64.whl", hash = "sha256:973d0073dfce49d4dfa13cec33bc3d01d771743ce8753822152f5b8c1e8350d4", size = 4878506, upload-time = "2026-12-02T00:10:50.257Z" },
     { url = "https://pypi.tuna.tsinghua.edu.cn/packages/45/8f/32c5135592c1d4e645e55827ff0f7420f83c94ac7081c1c714e449de7d7a/cryptography-51.0.0-pp312-pypy312_pp80-win_amd64.whl", hash = "sha256:0078bf2dd3721c224299553d04cb6655ce80618346911c22bf98dab8e84aeaf2", size = 3930780, upload-time = "2026-12-02T00:10:51.942Z" },
+]
+
+[[package]]
+name = "echo-agent"
+version = "0.1.0"
+source = { editable = "examples/echo-agent" }
+dependencies = [
+    { name = "nini-adapter" },
+    { name = "nini-protocol" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "nini-adapter", editable = "packages/nini-adapter" },
+    { name = "nini-protocol", editable = "packages/nini-protocol" },
 ]
 
 [[package]]
@@ -479,6 +496,28 @@ requires-dist = [
 ]
 
 [[package]]
+name = "nini-adapter"
+version = "0.1.0"
+source = { editable = "packages/nini-adapter" }
+dependencies = [
+    { name = "nini-protocol" },
+    { name = "websockets" },
+]
+
+[package.optional-dependencies]
+core = [
+    { name = "nini-core" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "nini-core", marker = "extra == 'core'", editable = "packages/nini-core" },
+    { name = "nini-protocol", editable = "packages/nini-protocol" },
+    { name = "websockets", specifier = ">=13" },
+]
+provides-extras = ["core"]
+
+[[package]]
 name = "nini-cli"
 version = "0.1.0"
 source = { editable = "apps/nini-cli" }
@@ -590,6 +629,7 @@ dependencies = [
     { name = "aiosqlite" },
     { name = "cryptography" },
     { name = "fastapi" },
+    { name = "nini-adapter" },
     { name = "nini-client" },
     { name = "nini-core" },
     { name = "nini-protocol" },
@@ -603,6 +643,7 @@ requires-dist = [
     { name = "aiosqlite", specifier = ">=0.20" },
     { name = "cryptography", specifier = ">=51.0.0" },
     { name = "fastapi", specifier = ">=0.115" },
+    { name = "nini-adapter", editable = "packages/nini-adapter" },
     { name = "nini-client", editable = "packages/nini-client" },
     { name = "nini-core", editable = "packages/nini-core" },
     { name = "nini-protocol", editable = "packages/nini-protocol" },
@@ -616,7 +657,9 @@ name = "nini-workspace"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [
+    { name = "echo-agent" },
     { name = "nini" },
+    { name = "nini-adapter" },
     { name = "nini-cli" },
     { name = "nini-client" },
     { name = "nini-computer-use" },
@@ -639,7 +682,9 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "echo-agent", editable = "examples/echo-agent" },
     { name = "nini", editable = "apps/nini" },
+    { name = "nini-adapter", editable = "packages/nini-adapter" },
     { name = "nini-cli", editable = "apps/nini-cli" },
     { name = "nini-client", editable = "packages/nini-client" },
     { name = "nini-computer-use", editable = "apps/nini-computer-use" },

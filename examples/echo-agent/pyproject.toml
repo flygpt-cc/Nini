@@ -1,0 +1,23 @@
+[project]
+name = "echo-agent"
+version = "0.1.0"
+description = "Minimal Personal Agent used to prove the Nini Runtime Adapter protocol (§25)"
+requires-python = ">=3.12"
+dependencies = [
+    "nini-adapter",
+    "nini-protocol",
+]
+
+[project.scripts]
+echo-agent = "echo_agent.__main__:main"
+
+[tool.uv.sources]
+nini-adapter = { workspace = true }
+nini-protocol = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["echo_agent"]

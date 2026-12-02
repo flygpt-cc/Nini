@@ -1,0 +1,259 @@
+# Runtime Adapter：把任意 Personal Agent 接进 Nini
+
+> 契约：`docs/protocol/contract-v1.md` §25。实现：`packages/nini-adapter`（Python SDK）、
+> `apps/nini-service`（host 侧接入）、`examples/echo-agent`（最小可用示例）。
+
+## 1. 为什么需要适配器
+
+Nini 本身不生产智能：它负责会话、事件流、审批、文件、PTY、五端 UI 和 relay。
+模型、工具、记忆属于 **agent**。适配器把这个边界固化成一条窄协议：
+
+- **agent 只实现 9 个方法**，就能被 CLI / TUI / Web / 桌面 / 移动同时接管；
+- agent 不需要懂 REST、WS、鉴权、E2E 加密、relay、配对码；
+- Nini 不需要懂 agent 的内部实现（它是 Python/Node/Go 都行，只要能说话）。
+
+一个进程一条管道，两个方向只有 JSON：
+
+```
+五端 ──REST/WS──> nini-service ──JSON-RPC(stdio|ws)──> 你的 agent
+                     │ 事件总线（wire seq）
+                     └ 文件 / diff / PTY / relay / 鉴权
+```
+
+## 2. 传输与握手
+
+- 默认 **stdio**：换行分隔的 JSON-RPC 2.0，一行一帧。
+- 可选 **WebSocket**：`ws://127.0.0.1:7788/adapter`，帧格式相同（一帧一条消息）。
+- host 启动 agent 的方式来自 `~/.nini/config.toml`：
+
+```toml
+[runtime]
+kind = "adapter"
+command = ["my-agent", "--nini-adapter"]     # stdio
+# 或
+url = "ws://127.0.0.1:7788/adapter"          # socket
+cwd = "/path/to/project"                     # 可选
+env = { MY_AGENT_MODE = "nini" }             # 可选
+handshake_timeout = 10.0
+request_timeout = 60.0
+restart = true
+```
+
+环境变量优先（便于临时试验）：
+
+| 变量 | 作用 |
+|---|---|
+| `NINI_RUNTIME=adapter` | 打开适配器模式（`stub` / 留空走其它运行时） |
+| `NINI_ADAPTER_CMD="my-agent --nini-adapter"` | shlex 切分成 `command` |
+| `NINI_ADAPTER_URL="ws://..."` | socket 传输 |
+| `NINI_ADAPTER_TIMEOUT` / `NINI_ADAPTER_REQUEST_TIMEOUT` | 握手 / 单次请求预算（秒） |
+
+握手（一次，成功后才算接入）：
+
+```jsonc
+// host → adapter
+{"jsonrpc":"2.0","id":1,"method":"initialize",
+ "params":{"protocol":1,"workspace":"/path","client":{"name":"nini","version":"0.1.0"}}}
+// adapter → host
+{"jsonrpc":"2.0","id":1,"result":{"name":"my-agent","version":"1.2.0",
+ "capabilities":{"tools":true,"pty":false,"resume":true}}}
+```
+
+`capabilities.pty` 表示 **agent 自己有没有终端**：`false` 时 Nini 用自带的 PTY
+（§25 职责边界表）；`true` 表示终端在 agent 侧，而协议 v1 没有 PTY 方法，
+因此 Nini 对 PTY 相关请求返回 `501 pty_unsupported`，而不是另开一个无关的 shell。
+
+## 3. 九个方法
+
+| 方法 | 参数 | 返回 | 说明 |
+|---|---|---|---|
+| `sessions.list` | `{limit?}` | `{items:[Session]}` | 按 `updated_at` 倒序 |
+| `sessions.create` | `{title?,cwd?,model?}` | `Session` | `title` 缺省 `"New session"` |
+| `sessions.get` | `{id}` | `Session` | 不存在 → `-32010` |
+| `sessions.delete` | `{id}` | `{ok:true}` | 幂等 |
+| `messages.list` | `{session,limit?,before?}` | `{items,has_more,oldest_seq}` | 一条消息带 `parts` |
+| `snapshot` | `{session,limit?}` | `{session,messages,last_seq}` | 冷启动一次拿全 |
+| `prompt` | `{session,text,client_request_id?,attachments?}` | `{message_id}` | **立即返回**，内容走事件 |
+| `abort` | `{session}` | `{ok:true,aborted:bool}` | 空闲时 `aborted:false`，不发事件 |
+| `permissions.resolve` | `{request_id,decision,scope?,tool?,by?}` | `{ok:true,...}` | 重复决策回显既有结果 |
+
+`Session` / `Message` / `Part` 直接复用 `nini_protocol` 的模型：适配器不会和
+契约漂移。`by`（`cli|web|mobile`）和 `attachments` 是 host 侧的附加字段，
+agent 可以忽略；`client_request_id` 用于「重试不重复建消息」。
+
+错误（JSON-RPC `error`）：
+
+| code | 名字 | 场景 |
+|---|---|---|
+| `-32601` | `method_not_found` | 方法不存在 |
+| `-32602` | `invalid_params` | 缺字段 / 类型错 / 非法枚举 |
+| `-32010` | `session_not_found` | 会话不存在（host 映射成 404） |
+| `-32011` | `session_busy` | 同一会话已有一轮在跑（host 映射成 409） |
+| `-32012` | `adapter_failed` | agent 内部异常（host 映射成 502） |
+
+## 4. 事件与映射
+
+agent 主动推送，`seq` **由 agent 持久化**：
+
+```jsonc
+{"jsonrpc":"2.0","method":"event",
+ "params":{"seq":42,"type":"part.delta","session":"s1",
+           "data":{"message_id":"m1","part_id":"p1","delta":"hi"}}}
+```
+
+- 事件类型沿用契约 §2 的 19 个，`data` 形状也沿用（`part.delta` 带
+  `message_id/part_id/delta`，`permission.requested` 带 `request`，等）。
+- `seq` 在发送**之前**落盘（`SeqStore`：原子写 JSON），重启续号；崩溃最多重复
+  一个号（host 按 `seq` 去重），绝不跳号。
+- host 收到事件后放进 **service 事件总线**，由总线分配 wire `seq`。两套序号互不
+  影响：adapter `seq` 是 agent 自己的游标，wire `seq` 是客户端 `?since=` 重放的
+  游标。
+
+事件 → 五端的效果：
+
+| adapter 事件 | 五端表现 |
+|---|---|
+| `message.created` / `part.updated` / `part.delta` | 气泡出现 + 打字机流式 |
+| `tool.call` / `tool.result` | 工具卡片（含状态/耗时） |
+| `permission.requested` | 审批弹窗 / CLI 的 y/N |
+| `permission.resolved` | 弹窗关闭，回显 `by`+`scope` |
+| `message.completed` | 一轮结束（`usage` 显示 token） |
+| `session.updated` | 标题/状态/模型变化，`running→idle` 停止转圈 |
+| `session.deleted` | 列表移除 |
+| `error` | 错误提示 |
+
+## 5. 职责边界
+
+| 能力 | nini-service | adapter |
+|---|---|---|
+| REST / WS / 鉴权 / relay / E2E 加密 | ✅ | ❌ |
+| 文件读写 / diff / PTY | ✅（`pty=false` 时自带） | 可选 |
+| 会话、推理、工具、记忆 | ❌ | ✅ |
+| 审批策略执行 | 转发作用域（`once/turn/session`） | 执行 |
+| 事件 wire `seq` / 重放 / 快照 | ✅ | 只提供 adapter `seq` |
+
+agent 崩了怎么办：host 指数退避重连（默认 0.25/0.5/1/2/5s，之后一直 5s），
+重连成功后重新 `sessions.list` 对齐，并把"崩溃时还在 `running` 的会话"补一条
+`session.updated(idle)`，避免客户端永远转圈。
+
+启动失败怎么办：`create_runtime` 先做一次真实握手探测。探测失败 → **回退 stub
+并明确报错**（`ERROR` 日志 + `/api/info.runtime_error`），绝不假装 agent 在线。
+
+## 6. 为你的 agent 写适配（约 50 行）
+
+```python
+import asyncio
+from nini_adapter import AdapterServer
+from nini_protocol import Message, Part, Session
+
+class MyAgent(AdapterServer):
+    capabilities = {"tools": True, "pty": False, "resume": True}
+
+    async def list_sessions(self, limit=50):
+        return await self.store.recent(limit)              # list[Session]
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        return await self.store.create(title or "New session", cwd, model)
+
+    async def get_session(self, session_id):
+        found = await self.store.get(session_id)
+        if found is None:
+            raise self.not_found(session_id)               # -> -32010
+        return found
+
+    async def delete_session(self, session_id):
+        await self.store.delete(session_id)
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        # 返回 list[Message] 或 {"items","has_more","oldest_seq"} 都行
+        return await self.store.messages(session_id, limit=limit, before=before)
+
+    async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
+        message = Message(id=self.new_id("msg"), session=session_id, role="user")
+        message.parts = [Part(id=self.new_id("prt"), message_id=message.id,
+                              type="text", text=text)]
+        await self.emit("message.created", session_id,
+                        {"message": message.model_dump(mode="json", exclude={"parts"})})
+        asyncio.create_task(self.run_turn(session_id, message))   # 后台跑一轮
+        return message.id                                  # 立刻返回
+
+    async def abort(self, session_id):
+        task = self.turns.pop(session_id, None)
+        if task is None:
+            return False
+        task.cancel()
+        return True
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        self.decisions[request_id] = decision
+        await self.emit("permission.resolved", self.sessions_of[request_id],
+                        {"request_id": request_id, "decision": decision,
+                         "by": by or "cli", "scope": scope, "tool": tool})
+        return {"ok": True, "decision": decision, "by": by or "cli"}
+
+    async def run_turn(self, session_id, user_message):
+        # ... 调模型，逐个 self.emit("part.delta", ...) ...
+        # 需要审批时：emit("permission.requested", {"request": {...}})，等 decision
+        await self.emit("message.completed", session_id,
+                        {"message_id": assistant_id, "usage": {"output_tokens": 12}})
+
+asyncio.run(MyAgent(name="my-agent", version="1.0.0",
+                    seq_path="~/.my-agent/seq.json").run_stdio())
+```
+
+要点（踩过就知道）：
+
+1. **stdout 只能放帧**。日志一律写 stderr，否则一行日志就能毒死整条管道。
+2. **`prompt` 立刻返回 `message_id`**，输出全部走事件；阻塞会拖住整个 host。
+3. 每个 `seq` 单调递增且重启续号；`SeqStore` 已经做好，直接传 `seq_path`。
+4. `parts` 在历史读（`messages.list` / `snapshot`）里必须有：客户端冷启动只靠它。
+5. 审批要落成 `permission.resolved` 事件，并把 `by`/`scope` 回显，多端才一致。
+6. `session_not_found` / `session_busy` / 其它异常会被自动映射成 `-32010/-32011/-32012`。
+
+## 7. 运行示例（echo-agent）
+
+```bash
+# 1. 直接用管道看一眼
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocol":1}}' \
+  | uv run python -m echo_agent --nini-adapter --state-dir /tmp/echo
+
+# 2. 让 service 接管它
+export NINI_HOME=/tmp/nini-adapter-e2e/home
+export NINI_RUNTIME=adapter
+export NINI_ADAPTER_CMD="uv run python -m echo_agent --nini-adapter --state-dir /tmp/echo"
+uv run nini serve --detach --port 46817
+uv run nini ls                       # → Ship checklist / Morning notes
+uv run nini run --session ses_echo_1 "whats in memory" --yes
+curl -s -H "Authorization: Bearer $(cat $NINI_HOME/token)" localhost:46817/api/info
+```
+
+echo-agent 刻意保留了真实 agent 的特征：`MEMORY.md` 记忆文件、两条预置会话、
+流式输出、一次真正会写盘的 `remember` 工具调用（**每次都请求审批**），以及 abort。
+
+## 8. 已知限制
+
+- **没有 PTY / 文件的适配方法**：协议 v1 只有 9 个方法。agent 的终端不能被
+  代理，文件由 Nini 侧服务（agent 用自己进程里的文件系统不受影响）。
+- **事件没有重放接口**：agent `seq` 只用于去重；断线重连后 host 用
+  `snapshot` + 总线重放补齐，所以 agent 必须能稳定提供 `snapshot`。
+- **附件只透传**：`attachments` 没有在契约里定形状，agent 需要自己理解。
+- **探测会多起一次进程**：`create_runtime` 用真实握手确认可用后再正式 `start()`，
+  冷启动因此多一次 agent 启动（换来"坏适配器必须大声失败"而不是静默 503）。
+- **单 host**：一条 WS 连接同一时间只服务一个 host（adapter 侧 `_attach` 后写）。
+- **echo-agent 的会话历史只在内存里**：适配器架构本身不要求持久化历史（重启后
+  host 会重新 `sessions.list` 对齐），示例为了保持 ~200 行只持久化了 `MEMORY.md`
+  与 `seq.json`；真实 agent 应把消息落库，否则重启后历史为空。
+- **`pty=false` vs 501**：契约 §25 表格写的是"host 自行提供"，任务描述写成
+  "pty=false 返回 501"。实现按**契约**：`pty=false` 用 Nini 自带 PTY；
+  `pty=true`（agent 自有终端，无法代理）才返回 `501 pty_unsupported`。
+  若产品确认要反过来，只改 `apps/nini-service/nini_service/runtime.py::pty_manager_for`。
+
+## 9. 测试
+
+```bash
+uv run pytest packages/nini-adapter -q            # 协议 / 服务端 / 远程代理
+uv run pytest apps/nini-service/tests/test_adapter_runtime.py -q
+```
+
+覆盖：握手、9 方法、事件转发、adapter/wire 两套 seq、崩溃重启与重新对齐、
+请求超时、非法参数、`session_busy`、启动失败降级、PTY 归属、relay 接管。

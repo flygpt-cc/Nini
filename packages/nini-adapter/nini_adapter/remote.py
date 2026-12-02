@@ -1,0 +1,820 @@
+"""Host-side proxy: expose one adapter process as a `nini_core.api.Runtime`.
+
+Contract §9 fixes the seam; contract §25 fixes the wire. This class is the whole
+translation layer between them:
+
+* host calls (`list_sessions`, `prompt`, …) become JSON-RPC requests;
+* adapter `event` notifications become wire events in the *service* event log —
+  the adapter's ``seq`` is kept for the adapter's own cursor, the daemon's bus
+  assigns the wire ``seq`` (two counters, contract §25 "两套序号互不影响");
+* a dead child is restarted with exponential backoff, and `sessions.list` is
+  re-read afterwards so the session cache is not stale.
+
+Deliberate non-goals: files, diffs, PTY, REST, auth and relay stay in
+`apps/nini-service` (contract §25 "职责边界"). ``capabilities.pty=false`` means
+the agent has no terminal of its own, so the daemon serves PTY locally.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import logging
+import os
+from collections import deque
+from collections.abc import AsyncIterator, Mapping
+from datetime import UTC, datetime
+from typing import Any
+
+from nini_protocol import Message as WireMessage
+from nini_protocol import Session as WireSession
+
+from .config import AdapterSpec
+from .errors import (
+    AdapterFailed,
+    AdapterProtocolError,
+    AdapterSessionBusy,
+    AdapterTimeout,
+    AdapterUnavailable,
+)
+from .protocol import (
+    ADAPTER_PROTOCOL,
+    INVALID_PARAMS,
+    METHOD_NOT_FOUND,
+    SESSION_BUSY,
+    SESSION_NOT_FOUND,
+    AdapterError,
+    decode,
+    encode,
+    is_response,
+    message_from_wire,
+    request,
+    session_from_wire,
+    to_wire,
+)
+
+log = logging.getLogger("nini_adapter.remote")
+
+CLIENT_NAME = "nini"
+EVENT_BUFFER = 5000
+SUBSCRIBER_QUEUE = 2048
+STDERR_TAIL = 20
+RECONNECT_WAIT = 5.0
+INTERNAL_FAILURE = -32012
+"""``adapter_failed`` when the adapter sends an error object without a code."""
+
+
+def _iso(moment: datetime | None = None) -> str:
+    value = moment or datetime.now(UTC)
+    return value.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+# ---------------------------------------------------------------------------
+# Transports
+# ---------------------------------------------------------------------------
+
+
+class _StdioTransport:
+    """One child process speaking newline-delimited JSON-RPC on stdin/stdout."""
+
+    kind = "stdio"
+
+    def __init__(self, spec: AdapterSpec) -> None:
+        self.spec = spec
+        self.proc: asyncio.subprocess.Process | None = None
+        self._stderr_task: asyncio.Task[None] | None = None
+        self.stderr_tail: deque[str] = deque(maxlen=STDERR_TAIL)
+
+    @property
+    def pid(self) -> int | None:
+        return self.proc.pid if self.proc is not None else None
+
+    @property
+    def returncode(self) -> int | None:
+        return self.proc.returncode if self.proc is not None else None
+
+    async def open(self) -> None:
+        env = dict(os.environ)
+        env.update(self.spec.env)
+        try:
+            self.proc = await asyncio.create_subprocess_exec(
+                *(self.spec.command or ()),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                cwd=self.spec.cwd,
+                env=env,
+                limit=4 * 1024 * 1024,
+                start_new_session=True,
+            )
+        except (FileNotFoundError, PermissionError, OSError) as exc:
+            raise AdapterUnavailable(
+                f"cannot start adapter {self.spec.describe()!r}: {exc}"
+            ) from None
+        if self.proc.stderr is not None:
+            self._stderr_task = asyncio.create_task(self._drain_stderr(self.proc.stderr))
+
+    async def _drain_stderr(self, stream: asyncio.StreamReader) -> None:
+        try:
+            while True:
+                line = await stream.readline()
+                if not line:
+                    return
+                text = line.decode("utf-8", "replace").rstrip()
+                if not text:
+                    continue
+                self.stderr_tail.append(text)
+                log.debug("adapter stderr: %s", text)
+        except (asyncio.CancelledError, Exception):  # pragma: no cover - drained on exit
+            return
+
+    async def write(self, frame: Mapping[str, Any]) -> None:
+        assert self.proc is not None and self.proc.stdin is not None
+        payload = encode(frame)
+        try:
+            self.proc.stdin.write(payload)
+            await self.proc.stdin.drain()
+        except (BrokenPipeError, ConnectionResetError) as exc:
+            raise AdapterUnavailable(f"adapter pipe closed: {exc}") from None
+
+    async def read(self) -> dict[str, Any]:
+        assert self.proc is not None and self.proc.stdout is not None
+        line = await self.proc.stdout.readline()
+        if not line:
+            raise EOFError("adapter closed stdout")
+        return decode(line)
+
+    async def close(self) -> None:
+        if self._stderr_task is not None:
+            self._stderr_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await self._stderr_task
+            self._stderr_task = None
+        proc = self.proc
+        if proc is None:
+            return
+        if proc.stdin is not None:
+            with contextlib.suppress(Exception):
+                proc.stdin.close()
+        if proc.returncode is None:
+            proc.terminate()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except TimeoutError:
+                with contextlib.suppress(ProcessLookupError, Exception):
+                    proc.kill()
+                with contextlib.suppress(Exception):
+                    await proc.wait()
+        self.proc = None
+
+
+class _WsTransport:
+    """One WebSocket carrying the same frames (contract §25 "可选")."""
+
+    kind = "ws"
+
+    def __init__(self, spec: AdapterSpec) -> None:
+        self.spec = spec
+        self.socket: Any | None = None
+
+    @property
+    def pid(self) -> int | None:
+        return None
+
+    @property
+    def returncode(self) -> int | None:
+        return None
+
+    async def open(self) -> None:
+        from websockets.asyncio.client import connect
+
+        try:
+            self.socket = await connect(self.spec.url, max_size=None)
+        except Exception as exc:  # websockets raises a zoo of transport errors
+            raise AdapterUnavailable(f"cannot connect to adapter {self.spec.url}: {exc}") from None
+
+    async def write(self, frame: Mapping[str, Any]) -> None:
+        import json
+
+        assert self.socket is not None
+        await self.socket.send(json.dumps(frame, ensure_ascii=False, separators=(",", ":")))
+
+    async def read(self) -> dict[str, Any]:
+        from websockets.exceptions import ConnectionClosed
+
+        assert self.socket is not None
+        try:
+            raw = await self.socket.recv()
+        except ConnectionClosed as exc:
+            raise EOFError(f"adapter socket closed: {exc}") from None
+        return decode(raw)
+
+    async def close(self) -> None:
+        socket, self.socket = self.socket, None
+        if socket is not None:
+            with contextlib.suppress(Exception):
+                await socket.close()
+
+
+def _make_transport(spec: AdapterSpec) -> _StdioTransport | _WsTransport:
+    return _WsTransport(spec) if spec.transport == "ws" else _StdioTransport(spec)
+
+
+# ---------------------------------------------------------------------------
+# RemoteRuntime
+# ---------------------------------------------------------------------------
+
+
+class RemoteRuntime:
+    """A `nini_core.api.Runtime` backed by one adapter (§9 + §25)."""
+
+    kind = "adapter"
+
+    def __init__(
+        self,
+        spec: AdapterSpec,
+        *,
+        workspace: str | None = None,
+        protocol: int = ADAPTER_PROTOCOL,
+        version: str = "0.1.0",
+        reconnect_wait: float = RECONNECT_WAIT,
+        event_buffer: int = EVENT_BUFFER,
+        capabilities: Mapping[str, Any] | None = None,
+    ) -> None:
+        self.spec = spec
+        self.workspace = workspace
+        self.protocol = protocol
+        self.host_version = version
+        self.reconnect_wait = reconnect_wait
+
+        self.name: str | None = None
+        self.agent_version: str | None = None
+        # Seeded from the startup probe so the daemon knows (e.g. for the PTY
+        # decision) *before* `start()`; refreshed by every handshake.
+        self.capabilities: dict[str, Any] = dict(capabilities or {})
+
+        self._transport: _StdioTransport | _WsTransport | None = None
+        self._reader_task: asyncio.Task[None] | None = None
+        self._restart_task: asyncio.Task[None] | None = None
+        self._pending: dict[int, asyncio.Future[Any]] = {}
+        self._next_id = 0
+        self._ready = asyncio.Event()
+        self._started = False
+        self._closing = False
+        self._restarts = 0
+
+        # Local view of the agent's state (kept in sync by responses + events).
+        self._sessions: dict[str, WireSession] = {}
+        self._last_adapter_seq = 0
+        # Wire-side view: the service bus owns the real numbering; this ring is
+        # only what `replay()` can answer from (contract §9 completeness).
+        self._wire_seq = 0
+        self._events: deque[dict[str, Any]] = deque(maxlen=event_buffer)
+        self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._runtime_error: str | None = None
+
+    # ------------------------------------------------------------- properties
+    @property
+    def pid(self) -> int | None:
+        return self._transport.pid if self._transport is not None else None
+
+    @property
+    def connected(self) -> bool:
+        return self._transport is not None and self._ready.is_set()
+
+    @property
+    def supports_pty(self) -> bool:
+        """``capabilities.pty``: ``False`` means the daemon serves PTY itself."""
+        return bool(self.capabilities.get("pty", False))
+
+    @property
+    def restarts(self) -> int:
+        return self._restarts
+
+    @property
+    def runtime_error(self) -> str | None:
+        return self._runtime_error
+
+    def info(self) -> dict[str, Any]:
+        """`/api/info` payload: the model stays the agent's business, not ours."""
+        return {
+            "name": self.name,
+            "version": self.agent_version,
+            "model": None,
+            "model_source": "adapter",
+            "provider_id": None,
+            "adapter": self.spec.describe(),
+        }
+
+    # -------------------------------------------------------------- lifecycle
+    async def start(self) -> None:
+        if self._started and self.connected:
+            return
+        self._closing = False
+        self._started = True
+        try:
+            await self._connect()
+        except Exception:
+            self._started = False
+            raise
+
+    async def stop(self) -> None:
+        self._closing = True
+        self._started = False
+        restart, self._restart_task = self._restart_task, None
+        if restart is not None:
+            restart.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await restart
+        transport, self._transport = self._transport, None
+        self._ready.clear()
+        if transport is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(transport.write(request(self._new_id(), "shutdown")), 1.0)
+            await self._fail_pending(AdapterUnavailable("adapter stopped"))
+            await transport.close()
+        reader, self._reader_task = self._reader_task, None
+        if reader is not None:
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await reader
+        self._subs.clear()
+
+    # -------------------------------------------------------------- transport
+    async def _connect(self) -> dict[str, Any]:
+        transport = _make_transport(self.spec)
+        await transport.open()
+        # The reader must be live *before* the handshake: every response is
+        # delivered by it, so waiting for `initialize` without one deadlocks.
+        self._transport = transport
+        reader = asyncio.create_task(self._read_loop(transport))
+        self._reader_task = reader
+        try:
+            result = await self._call_on(
+                transport,
+                "initialize",
+                {
+                    "protocol": self.protocol,
+                    "workspace": self.workspace,
+                    "client": {"name": CLIENT_NAME, "version": self.host_version},
+                },
+                timeout=self.spec.handshake_timeout,
+            )
+        except Exception as exc:
+            self._transport = None
+            self._reader_task = None
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await reader
+            await self._fail_pending(AdapterUnavailable(f"handshake failed: {exc}"))
+            await transport.close()
+            raise
+        if not isinstance(result, Mapping):
+            self._transport = None
+            self._reader_task = None
+            reader.cancel()
+            await transport.close()
+            raise AdapterProtocolError("initialize result must be an object")
+        self.name = str(result.get("name") or "adapter")
+        self.agent_version = str(result.get("version") or "")
+        capabilities = result.get("capabilities")
+        self.capabilities = dict(capabilities) if isinstance(capabilities, Mapping) else {}
+        self._ready.set()
+        self._runtime_error = None
+        log.info(
+            "adapter connected: %s %s (transport=%s, pty=%s)",
+            self.name,
+            self.agent_version,
+            transport.kind,
+            self.supports_pty,
+        )
+        return dict(result)
+
+    async def _read_loop(self, transport: _StdioTransport | _WsTransport) -> None:
+        reason = "closed"
+        try:
+            while True:
+                try:
+                    frame = await transport.read()
+                except EOFError as exc:
+                    reason = str(exc)
+                    break
+                except (ConnectionError, OSError) as exc:
+                    reason = f"{type(exc).__name__}: {exc}"
+                    break
+                except AdapterError as exc:
+                    log.warning("adapter sent an undecodable frame: %s", exc)
+                    continue
+                await self._on_frame(frame)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # pragma: no cover - defensive
+            log.exception("adapter reader crashed")
+            reason = "reader crashed"
+        finally:
+            if not self._closing and self._transport is transport:
+                await self._on_disconnect(transport, reason)
+
+    async def _on_frame(self, frame: Mapping[str, Any]) -> None:
+        if is_response(frame):
+            request_id = frame.get("id")
+            future = self._pending.pop(request_id, None) if isinstance(request_id, int) else None
+            if future is None or future.done():
+                return
+            if "error" in frame:
+                payload = frame.get("error") or {}
+                code = payload.get("code")
+                future.set_exception(
+                    _RemoteError(
+                        int(code) if isinstance(code, int) else INTERNAL_FAILURE,
+                        str(payload.get("message") or "adapter error"),
+                        dict(payload.get("data") or {}),
+                    )
+                )
+            else:
+                future.set_result(frame.get("result"))
+            return
+        method = frame.get("method")
+        if method == "event":
+            params = frame.get("params")
+            if isinstance(params, Mapping):
+                self._on_event(params)
+            return
+        log.debug("ignoring adapter frame %r", method)
+
+    async def _on_disconnect(
+        self, transport: _StdioTransport | _WsTransport, reason: str
+    ) -> None:
+        if self._transport is transport:
+            self._transport = None
+        self._ready.clear()
+        tail = ""
+        if isinstance(transport, _StdioTransport) and transport.stderr_tail:
+            tail = f" (stderr: {transport.stderr_tail[-1]})"
+        self._runtime_error = f"adapter disconnected: {reason}{tail}"
+        log.warning("adapter %s disconnected: %s%s", self.name or "agent", reason, tail)
+        await self._fail_pending(AdapterUnavailable(self._runtime_error))
+        await transport.close()
+        if self._reader_task is asyncio.current_task():
+            self._reader_task = None
+        # Only a link that worked once is worth restarting: a failed handshake is
+        # the caller's problem (the daemon falls back to the stub and says so).
+        if not self._closing and self.spec.restart and self._started and self.name is not None:
+            self._restart_task = asyncio.create_task(self._restart_loop())
+
+    async def _restart_loop(self) -> None:
+        delays = self.spec.restart_backoff or (1.0,)
+        attempt = 0
+        while not self._closing:
+            delay = delays[min(attempt, len(delays) - 1)]
+            attempt += 1
+            log.info("restarting adapter in %.2fs (attempt %d)", delay, attempt)
+            await asyncio.sleep(delay)
+            if self._closing:
+                return
+            try:
+                await self._connect()
+            except Exception as exc:  # keep trying until stopped
+                log.warning("adapter restart failed: %s", exc)
+                continue
+            self._restarts += 1
+            log.info("adapter restarted (total %d), re-aligning sessions", self._restarts)
+            await self._realign()
+            return
+
+    async def _realign(self) -> None:
+        """After a restart the agent re-owns its state: refresh + heal session status."""
+        before = dict(self._sessions)
+        try:
+            sessions = await self.list_sessions(limit=500)
+        except Exception as exc:
+            log.warning("sessions.list after restart failed: %s", exc)
+            return
+        current = {session.id: session for session in sessions}
+        self._sessions = current
+        for session_id, previous in before.items():
+            if previous.status != "running":
+                continue
+            fresh = current.get(session_id)
+            if fresh is None:
+                continue
+            # The turn died with the process; say so instead of leaving a spinner.
+            self._publish("session.updated", session_id, {"session": to_wire(fresh)})
+
+    async def _fail_pending(self, exc: Exception) -> None:
+        pending, self._pending = self._pending, {}
+        for future in pending.values():
+            if not future.done():
+                future.set_exception(exc)
+
+    # ----------------------------------------------------------------- events
+    def _on_event(self, params: Mapping[str, Any]) -> None:
+        type_ = params.get("type")
+        if not isinstance(type_, str) or not type_:
+            return
+        seq = params.get("seq")
+        if isinstance(seq, int) and not isinstance(seq, bool):
+            if seq <= self._last_adapter_seq:
+                # Adapter may repeat one seq after a crash (persist-then-send);
+                # the wire log must never carry the same event twice.
+                return
+            self._last_adapter_seq = seq
+        session = params.get("session")
+        data = params.get("data")
+        self._publish(
+            type_,
+            session if isinstance(session, str) else None,
+            dict(data) if isinstance(data, Mapping) else {},
+        )
+
+    def _publish(self, type_: str, session: str | None, data: dict[str, Any]) -> dict[str, Any]:
+        self._wire_seq += 1
+        event = {
+            "v": 1,
+            "seq": self._wire_seq,
+            "ts": _iso(),
+            "type": type_,
+            "session": session,
+            "data": data,
+        }
+        self._events.append(event)
+        self._track(type_, session, data)
+        for queue in list(self._subs):
+            try:
+                queue.put_nowait(event)
+            except asyncio.QueueFull:
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                with contextlib.suppress(asyncio.QueueFull):
+                    queue.put_nowait(event)
+        return event
+
+    def _track(self, type_: str, session: str | None, data: Mapping[str, Any]) -> None:
+        if type_ in {"session.created", "session.updated"}:
+            raw = data.get("session")
+            if isinstance(raw, Mapping):
+                with contextlib.suppress(Exception):
+                    parsed = session_from_wire(raw)
+                    self._sessions[parsed.id] = parsed
+        elif type_ == "session.deleted":
+            key = data.get("session_id") or session
+            if isinstance(key, str):
+                self._sessions.pop(key, None)
+
+    async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:
+        since = max(int(since or 0), 0)
+        events = [event for event in self._events if event["seq"] > since]
+        return events[:limit]
+
+    async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE)
+        self._subs.add(queue)
+        try:
+            while True:
+                yield await queue.get()
+        finally:
+            self._subs.discard(queue)
+
+    # ------------------------------------------------------------------- calls
+    def _new_id(self) -> int:
+        self._next_id += 1
+        return self._next_id
+
+    async def _call_on(
+        self,
+        transport: _StdioTransport | _WsTransport,
+        method: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        request_id = self._new_id()
+        future: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        self._pending[request_id] = future
+        budget = timeout if timeout is not None else self.spec.request_timeout
+        try:
+            await transport.write(request(request_id, method, params))
+            return await asyncio.wait_for(future, timeout=budget)
+        except TimeoutError:
+            raise AdapterTimeout(f"adapter did not answer {method} within {budget:g}s") from None
+        finally:
+            self._pending.pop(request_id, None)
+
+    async def _ensure_ready(self) -> None:
+        if self.connected:
+            return
+        if not self._started or self._closing:
+            raise AdapterUnavailable(self._runtime_error or "adapter is not running")
+        try:
+            await asyncio.wait_for(self._ready.wait(), timeout=self.reconnect_wait)
+        except TimeoutError:
+            raise AdapterUnavailable(
+                self._runtime_error or "adapter is restarting"
+            ) from None
+
+    async def _rpc(self, method: str, params: Mapping[str, Any] | None = None) -> Any:
+        await self._ensure_ready()
+        transport = self._transport
+        if transport is None:
+            raise AdapterUnavailable(self._runtime_error or "adapter is not connected")
+        try:
+            return await self._call_on(transport, method, params)
+        except _RemoteError as exc:
+            raise self._translate(exc) from None
+
+    @staticmethod
+    def _translate(exc: _RemoteError) -> Exception:
+        if exc.code == SESSION_NOT_FOUND:
+            return KeyError(exc.message)
+        if exc.code == SESSION_BUSY:
+            return AdapterSessionBusy(exc.message)
+        if exc.code == INVALID_PARAMS:
+            return ValueError(exc.message)
+        if exc.code == METHOD_NOT_FOUND:
+            return NotImplementedError(f"adapter does not implement {exc.message}")
+        return AdapterFailed(f"[{exc.name}] {exc.message}")
+
+    # -------------------------------------------------------------- Runtime API
+    async def list_sessions(self, limit: int = 50) -> list[WireSession]:
+        payload = await self._rpc("sessions.list", {"limit": max(int(limit), 1)})
+        items = (payload or {}).get("items") if isinstance(payload, Mapping) else None
+        sessions = [session_from_wire(item) for item in items or []]
+        for session in sessions:
+            self._sessions[session.id] = session
+        return sessions
+
+    async def create_session(
+        self,
+        title: str | None = None,
+        cwd: str | None = None,
+        model: str | None = None,
+    ) -> WireSession:
+        payload = await self._rpc(
+            "sessions.create", {"title": title, "cwd": cwd, "model": model}
+        )
+        session = session_from_wire(payload)
+        self._sessions[session.id] = session
+        return session
+
+    async def get_session(self, session_id: str) -> WireSession:
+        payload = await self._rpc("sessions.get", {"id": session_id})
+        session = session_from_wire(payload)
+        self._sessions[session.id] = session
+        return session
+
+    async def delete_session(self, session_id: str) -> None:
+        await self._rpc("sessions.delete", {"id": session_id})
+        self._sessions.pop(session_id, None)
+
+    async def list_messages(self, session_id: str, limit: int = 200) -> list[WireMessage]:
+        payload = await self._rpc(
+            "messages.list", {"session": session_id, "limit": max(int(limit), 1)}
+        )
+        items = (payload or {}).get("items") if isinstance(payload, Mapping) else None
+        return [message_from_wire(item) for item in items or []]
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        """Cold-start payload (§11.2); degrades to the two primitive reads."""
+        try:
+            payload = await self._rpc("snapshot", {"session": session_id})
+        except NotImplementedError:
+            session = await self.get_session(session_id)
+            messages = await self.list_messages(session_id, limit=1000)
+            return {"session": session, "messages": messages, "last_seq": self._wire_seq}
+        if not isinstance(payload, Mapping):
+            raise AdapterProtocolError("snapshot result must be an object")
+        session = session_from_wire(payload.get("session"))
+        messages = [message_from_wire(item) for item in payload.get("messages") or []]
+        self._sessions[session.id] = session
+        return {
+            "session": session,
+            "messages": messages,
+            "last_seq": int(payload.get("last_seq") or 0),
+        }
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None = None,
+        *,
+        client_request_id: str | None = None,
+    ) -> str:
+        params: dict[str, Any] = {"session": session_id, "text": text}
+        if client_request_id:
+            params["client_request_id"] = client_request_id
+        if attachments:
+            params["attachments"] = attachments
+        payload = await self._rpc("prompt", params)
+        message_id = payload.get("message_id") if isinstance(payload, Mapping) else None
+        if not isinstance(message_id, str) or not message_id:
+            raise AdapterProtocolError("prompt result must carry a message_id")
+        return message_id
+
+    async def abort(self, session_id: str) -> bool:
+        payload = await self._rpc("abort", {"session": session_id})
+        if isinstance(payload, Mapping):
+            return bool(payload.get("aborted", True))
+        return True
+
+    async def resolve_permission(
+        self,
+        request_id: str,
+        decision: str,
+        by: str = "cli",
+        scope: str = "once",
+        tool: str | None = None,
+    ) -> dict[str, Any] | None:
+        payload = await self._rpc(
+            "permissions.resolve",
+            {
+                "request_id": request_id,
+                "decision": decision,
+                "by": by,
+                "scope": scope,
+                "tool": tool,
+            },
+        )
+        return dict(payload) if isinstance(payload, Mapping) else None
+
+    # ------------------------------------------------------------------ extras
+    @property
+    def wire_seq(self) -> int:
+        """Last wire-ish seq stamped on `replay()`/`subscribe()` events."""
+        return self._wire_seq
+
+
+class _RemoteError(Exception):
+    """Internal carrier for a JSON-RPC `error` object."""
+
+    def __init__(self, code: int, message: str, data: Mapping[str, Any] | None = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.data = dict(data or {})
+
+    @property
+    def name(self) -> str:
+        raw = self.data.get("code")
+        return str(raw) if raw else "adapter_failed"
+
+
+# ---------------------------------------------------------------------------
+# Handshake probe (used by the daemon before it commits to an adapter)
+# ---------------------------------------------------------------------------
+
+
+async def probe(
+    spec: AdapterSpec,
+    *,
+    workspace: str | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any]:
+    """Spawn/attach once and hand the adapter back if it says hello.
+
+    The daemon uses this before switching off the stub: a broken adapter must be
+    a loud startup error, never a daemon that answers every request with 503.
+    """
+    # A probe must never mutate the caller's spec: `restart` is the daemon's
+    # decision for the *live* runtime, not for a one-shot handshake check.
+    probe_spec = dataclasses.replace(spec, restart=False)
+    runtime = RemoteRuntime(probe_spec, workspace=workspace)
+    budget = timeout or spec.handshake_timeout
+    try:
+        await asyncio.wait_for(runtime.start(), timeout=max(budget, 1.0) + 1.0)
+        return {
+            "name": runtime.name,
+            "version": runtime.agent_version,
+            "capabilities": dict(runtime.capabilities),
+            "transport": spec.transport,
+        }
+    finally:
+        with contextlib.suppress(Exception):
+            await runtime.stop()
+
+
+def probe_sync(
+    spec: AdapterSpec,
+    *,
+    workspace: str | None = None,
+    timeout: float | None = None,
+) -> dict[str, Any] | None:
+    """:func:`probe` for a synchronous caller (``create_runtime`` in the daemon).
+
+    When an event loop is already running (a test that builds an app inside
+    ``async def``), ``asyncio.run`` cannot be used; the caller gets ``None`` and
+    the real handshake happens in ``start()``.
+    """
+    import asyncio as _asyncio
+
+    try:
+        _asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:  # pragma: no cover - only reachable from an async test harness
+        return None
+    return _asyncio.run(probe(spec, workspace=workspace, timeout=timeout))
+
+
+__all__ = ["RemoteRuntime", "probe", "probe_sync"]

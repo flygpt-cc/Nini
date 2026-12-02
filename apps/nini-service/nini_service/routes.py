@@ -292,34 +292,40 @@ async def info(request: Request) -> dict[str, Any]:
             runtime_info = runtime.info()
         except Exception:  # a broken runtime must not break /api/info
             runtime_info = {}
+    capabilities = [
+        "sessions",
+        "messages",
+        "events.replay",
+        "permissions",
+        "permission.scope",
+        "prompt.idempotency",
+        "files.tree",
+        "files.content",
+        "files.diff",
+        "pty",
+        "file.watch",
+        "snapshot",
+        "messages.page",
+        "rpc",
+        "relay",
+        "relay.pairing.hash",
+        "relay.rotate_key",
+        "mcp",
+        "import.opencode",
+    ]
+    if not getattr(request.app.state, "pty_available", True):
+        capabilities.remove("pty")
     return {
         "server_id": settings.server_id(),
         "name": settings.name,
         "version": __version__,
         "protocol": PROTOCOL_VERSION,
         "workspace": str(settings.workspace),
-        "capabilities": [
-            "sessions",
-            "messages",
-            "events.replay",
-            "permissions",
-            "permission.scope",
-            "prompt.idempotency",
-            "files.tree",
-            "files.content",
-            "files.diff",
-            "pty",
-            "file.watch",
-            "snapshot",
-            "messages.page",
-            "rpc",
-            "relay",
-            "relay.pairing.hash",
-            "relay.rotate_key",
-            "mcp",
-            "import.opencode",
-        ],
+        "capabilities": capabilities,
         "runtime": request.app.state.runtime_source,
+        # Why an adapter fell back to the stub (null when nothing failed). Contract §25:
+        # a degraded runtime must say so instead of pretending the agent is live.
+        "runtime_error": getattr(runtime, "runtime_error", None),
         # Model the agent will use; clients label "演示模型" when source=echo.
         "model": runtime_info.get("model"),
         "model_source": runtime_info.get("model_source", "echo"),

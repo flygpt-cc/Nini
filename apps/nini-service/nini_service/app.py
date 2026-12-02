@@ -25,10 +25,9 @@ from nini_service.imports import ImportManager
 from nini_service.mcp_api import McpFacade, config_path
 from nini_service.mcp_api import router as mcp_router
 from nini_service.providers_api import router as providers_router
-from nini_service.pty import PtyManager
 from nini_service.relay import RelayClient
 from nini_service.routes import router as api_router
-from nini_service.runtime import create_runtime
+from nini_service.runtime import DisabledPty, create_runtime, pty_manager_for
 from nini_service.security import TokenAuthMiddleware
 from nini_service.stream import LocalStream, build_stream
 from nini_service.watcher import watch_workspace
@@ -67,7 +66,10 @@ def create_app(
     app.state.stream = stream
     app.state.stream_source = stream_source
     app.state.files = FileService(settings.workspace)
-    app.state.pty = PtyManager(settings.workspace, stream)
+    # PTY stays the daemon's own (contract §25) unless the adapter owns a terminal.
+    app.state.pty = pty_manager_for(runtime, settings, stream)
+    # `/api/info.capabilities` must not advertise a PTY the daemon will refuse.
+    app.state.pty_available = not isinstance(app.state.pty, DisabledPty)
     # Connectors are opt-in and optional: a broken mcp.json is recorded in
     # `state.mcp.error` (surfaced via /api/info) and never blocks the daemon.
     app.state.mcp = McpFacade(config_path(settings), runtime=runtime)

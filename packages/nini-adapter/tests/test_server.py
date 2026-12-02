@@ -1,0 +1,181 @@
+"""`AdapterServer`: handshake, the 9 methods, error mapping, durable seq."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+
+import pytest
+from helpers import FakeAgent, Harness
+from nini_adapter import ADAPTER_PROTOCOL, AdapterServer
+from nini_adapter.protocol import encode, request
+from nini_adapter.seq import SeqStore
+
+pytestmark = pytest.mark.asyncio
+
+
+async def test_initialize_reports_identity_and_capabilities(harness: Harness) -> None:
+    result = await harness.result(
+        "initialize",
+        {
+            "protocol": ADAPTER_PROTOCOL,
+            "workspace": "/work",
+            "client": {"name": "nini", "version": "0.1.0"},
+        },
+    )
+    assert result["name"] == "fake-agent"
+    assert result["version"] == "9.9.9"
+    assert result["capabilities"] == {"tools": True, "pty": False, "resume": True}
+    assert harness.agent.client == {"name": "nini", "version": "0.1.0"}
+
+
+async def test_initialize_refuses_a_future_protocol(harness: Harness) -> None:
+    error = await harness.error("initialize", {"protocol": 99})
+    assert error["code"] == -32602
+    assert error["data"]["supported"] == ADAPTER_PROTOCOL
+
+
+async def test_session_crud_roundtrip(harness: Harness) -> None:
+    created = await harness.result("sessions.create", {"title": "Ship it", "model": "m1"})
+    assert created["title"] == "Ship it" and created["status"] == "idle"
+    session_id = created["id"]
+
+    listing = await harness.result("sessions.list", {"limit": 5})
+    assert [item["id"] for item in listing["items"]] == [session_id]
+
+    fetched = await harness.result("sessions.get", {"id": session_id})
+    assert fetched["id"] == session_id
+
+    assert await harness.result("sessions.delete", {"id": session_id}) == {"ok": True}
+    assert await harness.result("sessions.list", {}) == {"items": []}
+
+    missing = await harness.error("sessions.get", {"id": "ses_nope"})
+    assert missing["code"] == -32010
+    assert missing["data"]["code"] == "session_not_found"
+
+
+async def test_prompt_streams_events_and_returns_message_id(harness: Harness) -> None:
+    session_id = (await harness.result("sessions.create"))["id"]
+    harness.sent.clear()
+    result = await harness.result("prompt", {"session": session_id, "text": "hello"})
+    assert result["message_id"].startswith("msg_")
+
+    events = harness.events()
+    assert [event["type"] for event in events] == ["message.created", "permission.requested"]
+    assert [event["seq"] for event in events] == [1, 2]
+    assert events[0]["session"] == session_id
+    assert events[1]["data"]["request"]["tool"] == "remember"
+
+
+async def test_messages_list_and_default_snapshot(harness: Harness) -> None:
+    session_id = (await harness.result("sessions.create"))["id"]
+    await harness.result("prompt", {"session": session_id, "text": "one"})
+    await harness.result("prompt", {"session": session_id, "text": "two"})
+
+    page = await harness.result("messages.list", {"session": session_id, "limit": 1})
+    assert len(page["items"]) == 1
+    assert page["items"][0]["parts"][0]["text"] == "two"
+
+    snapshot = await harness.result("snapshot", {"session": session_id})
+    assert snapshot["session"]["id"] == session_id
+    assert [message["parts"][0]["text"] for message in snapshot["messages"]] == ["one", "two"]
+    assert snapshot["last_seq"] >= 1
+
+
+async def test_abort_and_permissions_resolve(harness: Harness) -> None:
+    session_id = (await harness.result("sessions.create"))["id"]
+    await harness.result("prompt", {"session": session_id, "text": "go"})
+
+    resolved = await harness.result(
+        "permissions.resolve",
+        {"request_id": "perm_1", "decision": "allow", "scope": "turn", "by": "web"},
+    )
+    assert resolved["ok"] is True
+    assert harness.agent.decisions["perm_1"] == {
+        "decision": "allow",
+        "by": "web",
+        "scope": "turn",
+        "tool": None,
+    }
+
+    unknown = await harness.error(
+        "permissions.resolve", {"request_id": "perm_nope", "decision": "allow"}
+    )
+    assert unknown["code"] == -32010
+
+    aborted = await harness.result("abort", {"session": session_id})
+    assert aborted == {"ok": True, "aborted": False}
+
+
+async def test_session_busy_is_reported_as_minus_32011(harness: Harness) -> None:
+    session_id = (await harness.result("sessions.create"))["id"]
+    harness.agent.busy.add(session_id)
+    error = await harness.error("prompt", {"session": session_id, "text": "again"})
+    assert error["code"] == -32011
+    assert error["data"]["code"] == "session_busy"
+
+
+async def test_unknown_method_and_bad_params(harness: Harness) -> None:
+    assert (await harness.error("sessions.explode"))["code"] == -32601
+    assert (await harness.error("sessions.get", {}))["code"] == -32602
+    bad_decision = await harness.error(
+        "permissions.resolve", {"request_id": "p", "decision": "maybe"}
+    )
+    assert bad_decision["code"] == -32602
+
+
+async def test_agent_crash_becomes_adapter_failed_not_a_dead_socket(harness: Harness) -> None:
+    harness.agent.fail_with = RuntimeError("boom")
+    error = await harness.error("sessions.list")
+    assert error["code"] == -32012
+    assert "boom" in error["message"]
+
+
+async def test_seq_survives_a_restart(tmp_path) -> None:
+    seq_path = tmp_path / "seq.json"
+    first = FakeAgent(seq_path=str(seq_path))
+    await first.emit("session.created", "s1", {})
+    await first.emit("session.created", "s1", {})
+    assert first.seq == 2
+
+    second = FakeAgent(seq_path=str(seq_path))
+    assert second.seq == 2  # resumed, not reset
+    assert await second.emit("session.created", "s1", {}) == 3
+    assert SeqStore(seq_path).current == 3
+
+
+async def test_run_stdio_is_newline_framed_and_stops_on_eof() -> None:
+    agent = FakeAgent()
+    stdin = io.BytesIO(
+        encode(request(1, "initialize", {"protocol": ADAPTER_PROTOCOL}))
+        + encode(request(2, "sessions.list", {}))
+        + encode(request(3, "shutdown"))
+    )
+    stdout = io.BytesIO()
+    await agent.run_stdio(stdin=stdin, stdout=stdout)
+
+    lines = [line for line in stdout.getvalue().split(b"\n") if line]
+    assert len(lines) == 3
+    frames = [json.loads(line) for line in lines]
+    assert [frame["id"] for frame in frames] == [1, 2, 3]
+    assert frames[0]["result"]["name"] == "fake-agent"
+    assert frames[2]["result"] == {"ok": True}
+
+
+async def test_events_emitted_before_the_transport_are_flushed() -> None:
+    agent = FakeAgent()
+    await agent.emit("server.hello", None, {"name": "fake"})
+    harness = Harness(agent)  # attach flushes the backlog
+    assert await agent.emit("server.heartbeat", None, {"uptime_s": 1}) == 2
+    for _ in range(3):
+        await asyncio.sleep(0)
+    events = harness.events()
+    assert [event["type"] for event in events] == ["server.hello", "server.heartbeat"]
+    assert [event["seq"] for event in events] == [1, 2]
+
+
+@pytest.mark.asyncio(loop_scope="function")
+async def test_adapter_server_is_abstract_for_the_eight_hooks() -> None:
+    with pytest.raises(TypeError):
+        AdapterServer()  # type: ignore[abstract]

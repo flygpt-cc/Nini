@@ -14,6 +14,8 @@ dependencies = [
     "nini-protocol",
     "nini-core",
     "nini-client",
+    "nini-adapter",
+    "echo-agent",
 ]
 
 [tool.uv.sources]
@@ -25,6 +27,8 @@ nini-relay = { workspace = true }
 nini-protocol = { workspace = true }
 nini-core = { workspace = true }
 nini-client = { workspace = true }
+nini-adapter = { workspace = true }
+echo-agent = { workspace = true }
 
 [dependency-groups]
 dev = [
@@ -50,6 +54,8 @@ members = [
     "packages/nini-protocol",
     "packages/nini-core",
     "packages/nini-client",
+    "packages/nini-adapter",
+    "examples/echo-agent",
 ]
 
 [tool.pytest.ini_options]

@@ -12,6 +12,7 @@ dependencies = [
     "nini-protocol",
     "nini-core",
     "nini-client",
+    "nini-adapter",
     "cryptography>=51.0.0",
 ]
 
@@ -21,6 +22,7 @@ nini-service = "nini_service.__main__:main"
 [tool.uv.sources]
 nini-protocol = { workspace = true }
 nini-core = { workspace = true }
+nini-adapter = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

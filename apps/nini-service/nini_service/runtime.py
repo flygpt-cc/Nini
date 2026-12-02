@@ -11,20 +11,26 @@ from __future__ import annotations
 import inspect
 import logging
 import os
+from typing import Any
 
 from nini_service.config import Settings
+from nini_service.errors import ApiError
 from nini_service.runtime_stub import MemoryRuntime
 
 log = logging.getLogger("nini_service.runtime")
 
 STUB_MODES = {"stub", "memory", "fake"}
+ADAPTER_MODE = "adapter"
 
 
 def create_runtime(settings: Settings) -> tuple[object, str]:
-    """Return `(runtime, source)` where source is `nini_core` or `stub`."""
+    """Return `(runtime, source)`; source is `adapter`, `nini_core` or `stub`."""
     mode = os.environ.get("NINI_RUNTIME", "").strip().lower()
     if mode in STUB_MODES:
         return _stub(settings), "stub"
+    adapter = _adapter(settings, forced=mode == ADAPTER_MODE)
+    if adapter is not None:
+        return adapter
     try:
         from nini_core.api import SqliteRuntime as CoreRuntime  # type: ignore[attr-defined]
     except Exception as exc:  # ImportError, but also a half-written module
@@ -80,3 +86,100 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
     except Exception as exc:
         log.warning("could not construct nini_core runtime (%s); falling back to stub", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# Adapter runtime (contract §25): any Personal Agent that speaks the 9 methods
+# ---------------------------------------------------------------------------
+
+
+def _adapter(settings: Settings, *, forced: bool) -> tuple[object, str] | None:
+    """Build a `RemoteRuntime`, or `None` when the daemon is not in adapter mode.
+
+    Adapter mode is on when ``NINI_RUNTIME=adapter`` or ``[runtime] kind="adapter"``
+    in ``$NINI_HOME/config.toml``. The handshake is probed *before* committing:
+    a broken adapter must fail loudly (ERROR log + `runtime_error` on
+    `/api/info`), never leave a daemon that answers 503 to every request.
+    """
+    try:
+        from nini_adapter.config import resolve_spec
+        from nini_adapter.errors import AdapterConfigError
+        from nini_adapter.remote import RemoteRuntime, probe_sync
+    except Exception as exc:  # SDK not installed (pip/uv without the workspace)
+        if not forced:
+            return None
+        return _degraded(settings, f"nini-adapter is not installed: {exc}")
+
+    try:
+        spec = resolve_spec(home=settings.home)
+    except AdapterConfigError as exc:
+        return _degraded(settings, f"adapter config is unusable: {exc}")
+    except Exception as exc:  # pragma: no cover - unreadable config file
+        return _degraded(settings, f"adapter config could not be read: {exc}")
+    if spec is None:
+        if not forced:
+            return None
+        return _degraded(
+            settings,
+            "NINI_RUNTIME=adapter but neither command nor url is configured "
+            "([runtime] in config.toml, or NINI_ADAPTER_CMD / NINI_ADAPTER_URL)",
+        )
+
+    try:
+        info = probe_sync(spec, workspace=str(settings.workspace)) or {}
+    except Exception as exc:
+        return _degraded(settings, f"adapter handshake failed for {spec.describe()!r}: {exc}")
+    runtime = RemoteRuntime(
+        spec,
+        workspace=str(settings.workspace),
+        capabilities=info.get("capabilities") or {},
+    )
+    log.info(
+        "using adapter runtime %s (%s, transport=%s)",
+        info.get("name") or spec.describe(),
+        spec.command or spec.url,
+        spec.transport,
+    )
+    return runtime, ADAPTER_MODE
+
+
+def _degraded(settings: Settings, message: str) -> tuple[object, str]:
+    """Fall back to the stub, but make the reason impossible to miss."""
+    log.error("adapter runtime unavailable: %s; falling back to the in-process stub", message)
+    runtime = _stub(settings)
+    runtime.runtime_error = message  # surfaced by GET /api/info
+    return runtime, "stub"
+
+
+class DisabledPty:
+    """PTY endpoints answer 501 while the adapter owns the terminal (contract §25).
+
+    `capabilities.pty=true` means the *agent* has a shell. Proxying it would need
+    a PTY method the 9-method protocol does not define, so the daemon refuses
+    instead of opening a second, unrelated shell in the same workspace.
+    """
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    async def create(self, *args: Any, **kwargs: Any) -> Any:
+        raise ApiError(501, "pty_unsupported", self.reason)
+
+    async def close(self, pty_id: str) -> None:
+        return None
+
+    async def stop_all(self) -> None:
+        return None
+
+
+def pty_manager_for(runtime: object, settings: Settings, stream: object) -> object:
+    """Who owns the PTY: the daemon, unless the adapter says it owns one (§25)."""
+    supports = getattr(runtime, "supports_pty", None)
+    if supports is True:
+        return DisabledPty(
+            "this adapter declares capabilities.pty=true (the agent owns its terminal); "
+            "PTY proxying is not part of adapter protocol v1"
+        )
+    from nini_service.pty import PtyManager
+
+    return PtyManager(settings.workspace, stream)

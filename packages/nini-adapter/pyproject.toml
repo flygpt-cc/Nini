@@ -1,0 +1,25 @@
+[project]
+name = "nini-adapter"
+version = "0.1.0"
+description = "Runtime Adapter SDK: expose any Personal Agent to Nini over JSON-RPC 2.0 (contract §25)"
+requires-python = ">=3.12"
+dependencies = [
+    "nini-protocol",
+    "websockets>=13",
+]
+
+[project.optional-dependencies]
+# The host side (RemoteRuntime) talks to `nini_core.errors` when it is importable,
+# but never requires it: the daemon already depends on nini-core.
+core = ["nini-core"]
+
+[tool.uv.sources]
+nini-protocol = { workspace = true }
+nini-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nini_adapter"]
