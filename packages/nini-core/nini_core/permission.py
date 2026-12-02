@@ -25,6 +25,9 @@ log = logging.getLogger("nini_core.permission")
 DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob"})
 DEFAULT_TIMEOUT = 120.0
 
+CLIENT_DECIDERS = frozenset({"cli", "web", "mobile"})
+"""Who may approve over REST/WS; ``system`` is produced internally only (§21)."""
+
 _ALLOW = {"allow", "allowed", "approve", "approved", "yes", "true", "ok"}
 _DENY = {"deny", "denied", "no", "false", "reject", "rejected", "cancel", "cancelled"}
 
@@ -49,6 +52,7 @@ class PermissionOutcome:
     by: str
     auto: bool = False
     timed_out: bool = False
+    reason: str | None = None
 
     @property
     def allowed(self) -> bool:
@@ -126,10 +130,10 @@ class PermissionManager:
                 decision, by = await asyncio.wait_for(future, timeout=effective_timeout)
             except TimeoutError:
                 timed_out = True
-                # Contract gap: PermissionResolvedData.by is limited to
-                # cli|web|mobile, so a timeout is reported as the local service
-                # ("cli") with an explicit `reason` extra.
-                decision, by = "deny", "cli"
+                # Contract §21: nobody approved this. Reporting it as "cli"
+                # (the local service) lied about who decided, so the timeout is
+                # attributed to the system with an explicit reason.
+                decision, by = "deny", "system"
             resolved_payload: dict[str, Any] = {
                 "request_id": request_id,
                 "decision": decision,
@@ -146,17 +150,26 @@ class PermissionManager:
                 decision=decision,
                 by=by,
                 timed_out=timed_out,
+                reason="timeout" if timed_out else None,
             )
         finally:
             async with self._lock:
                 self._pending.pop(request_id, None)
 
     def resolve(self, request_id: str, decision: str, by: str = "cli") -> bool:
-        """Wake the waiter for ``request_id``. Idempotent, never raises."""
+        """Wake the waiter for ``request_id``. Idempotent, never raises.
+
+        ``by`` must be a connected client (``cli|web|mobile``): ``system`` is
+        reserved for decisions the service makes by itself (contract §21), so a
+        client cannot claim to be the system.
+        """
         try:
             normalized = normalize_decision(decision)
         except ValueError:
             log.warning("ignoring invalid decision %r for %s", decision, request_id)
+            return False
+        if by not in CLIENT_DECIDERS:
+            log.warning("ignoring permission resolution with invalid by=%r (%s)", by, request_id)
             return False
         future = self._pending.get(request_id)
         if future is None or future.done():
@@ -184,6 +197,7 @@ class PermissionManager:
 
 
 __all__ = [
+    "CLIENT_DECIDERS",
     "DEFAULT_AUTO_ALLOW",
     "DEFAULT_TIMEOUT",
     "PermissionManager",

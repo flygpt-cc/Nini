@@ -1,11 +1,13 @@
 {
   "additionalProperties": true,
+  "description": "``permission.resolved`` — contract §21.\n\nA timeout is ``{\"decision\": \"deny\", \"by\": \"system\", \"reason\": \"timeout\"}``.",
   "properties": {
     "by": {
       "enum": [
         "cli",
         "web",
-        "mobile"
+        "mobile",
+        "system"
       ],
       "title": "By",
       "type": "string"
@@ -17,6 +19,23 @@
       ],
       "title": "Decision",
       "type": "string"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "enum": [
+            "timeout",
+            "client_lost",
+            "policy"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Reason"
     },
     "request_id": {
       "title": "Request Id",

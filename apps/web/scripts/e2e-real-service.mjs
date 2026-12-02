@@ -313,7 +313,7 @@ async function approveWrite(runner, page, expectedFile) {
   await must('点「允许」后弹窗关闭', `!document.querySelector('.modal-backdrop')`, 15000);
   await must(
     'toast 标注审批人 web（by=web 来自真实 service）',
-    `document.querySelector('.toasts')?.textContent.includes('已由 web 允许') === true`,
+    `document.querySelector('.toasts')?.textContent.includes('web 允许') === true`,
     15000,
   );
   await must(

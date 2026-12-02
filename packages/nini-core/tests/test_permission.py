@@ -7,6 +7,7 @@ import asyncio
 import pytest
 from core_helpers import wait_until
 from nini_core.permission import PermissionManager, normalize_decision
+from nini_protocol import PermissionResolvedData
 
 pytestmark = pytest.mark.asyncio
 
@@ -67,7 +68,55 @@ async def test_timeout_denies_by_default():
     assert outcome.allowed is False
     assert outcome.decision == "deny"
     assert outcome.timed_out is True
+    # Contract §21: nobody approved it, so it is not attributed to a client.
+    assert outcome.by == "system"
+    assert outcome.reason == "timeout"
     assert manager.pending_count == 0
+
+
+async def test_timeout_wire_payload_is_system_and_reason(monkeypatch):
+    """The event actually published on the bus must parse as the §21 shape."""
+    published = []
+    persisted = []
+
+    async def publish(event_type, session, data):
+        published.append((event_type, data))
+        return 0
+
+    async def persist(request_id, decision, by):
+        persisted.append((request_id, decision, by))
+
+    manager = PermissionManager(publish=publish, persist_resolved=persist, timeout=0.05)
+    outcome = await manager.request(session="ses_1", tool="write", title="write: a.txt")
+
+    assert [event for event, _ in published] == ["permission.requested", "permission.resolved"]
+    wire = published[1][1]
+    assert wire == {"request_id": outcome.request_id, "decision": "deny", "by": "system",
+                    "reason": "timeout"}
+    assert persisted == [(outcome.request_id, "deny", "system")]
+
+    # and it survives the protocol model unchanged (the UI reads by+reason)
+    parsed = PermissionResolvedData.model_validate(wire)
+    assert (parsed.decision, parsed.by, parsed.reason) == ("deny", "system", "timeout")
+
+    # an explicit decision stays a client decision: no reason, no system
+    manager2 = PermissionManager(publish=publish, timeout=5.0)
+    task = asyncio.create_task(manager2.request(session="ses_1", tool="write", title="w"))
+    await wait_until(lambda: manager2.pending_count == 1)
+    manager2.resolve(manager2.pending_ids[0], "allow", by="cli")
+    await asyncio.wait_for(task, timeout=2)
+    assert published[-1][1]["by"] == "cli"
+    assert "reason" not in published[-1][1]
+
+
+async def test_resolve_rejects_system_as_decider():
+    """`system` is internal-only: a client must not be able to claim it (§21)."""
+    manager = PermissionManager(timeout=0.05)
+    task = asyncio.create_task(manager.request(session="ses_1", tool="write", title="w"))
+    await wait_until(lambda: manager.pending_count == 1)
+    assert manager.resolve(manager.pending_ids[0], "allow", by="system") is False
+    outcome = await asyncio.wait_for(task, timeout=2)
+    assert outcome.by == "system" and outcome.timed_out is True
 
 
 async def test_concurrent_requests_are_independent():

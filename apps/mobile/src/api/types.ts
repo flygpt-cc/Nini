@@ -100,6 +100,8 @@ export interface PermissionResolvedPayload {
   request_id?: string;
   decision?: PermissionDecision;
   by?: 'cli' | 'web' | 'mobile' | 'system';
+  /** Contract §21: why the system decided (`timeout|client_lost|policy`). */
+  reason?: 'timeout' | 'client_lost' | 'policy' | string;
 }
 export interface ResyncPayload {
   since?: number;

@@ -504,7 +504,7 @@ async function runScenario({ runner, page, service }) {
   runner.check(
     'toast 标注审批人 web',
     await evaluate(
-      `document.querySelector('.toasts')?.textContent.includes('已由 web 允许') === true`,
+      `document.querySelector('.toasts')?.textContent.includes('web 允许') === true`,
     ),
   );
   const seqBefore = Number(

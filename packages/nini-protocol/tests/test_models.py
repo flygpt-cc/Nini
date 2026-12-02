@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 from nini_protocol import (
@@ -14,7 +14,9 @@ from nini_protocol import (
     PARAMETERIZED_MODELS,
     PROTOCOL_VERSION,
     Attachment,
+    ClientKind,
     CreateSessionInput,
+    DecidedBy,
     ErrorData,
     Event,
     EventType,
@@ -277,6 +279,47 @@ def test_permission_request_shape() -> None:
         {"id": "per_2", "session": "s", "message_id": None, "tool": "bash"}
     )
     assert orphan.message_id is None
+
+
+def test_permission_resolved_system_timeout_round_trip() -> None:
+    """Contract §21: a timeout is `{deny, system, timeout}` — not an approval by a client."""
+    wire = {"request_id": "per_1", "decision": "deny", "by": "system", "reason": "timeout"}
+    event = Event.make("permission.resolved", wire, session="ses_1")
+    payload = event.payload()
+    assert isinstance(payload, PermissionResolvedData)
+    assert payload.by == "system"
+    assert payload.decision == "deny"
+    assert payload.reason == "timeout"
+
+    # the reason survives the envelope round-trip (it is a real field, not extra
+    # data the reducer has to guess at)
+    restored = Event.model_validate_json(event.model_dump_json())
+    again = restored.payload()
+    assert isinstance(again, PermissionResolvedData)
+    assert again.model_dump(mode="json") == wire
+    assert json.loads(restored.model_dump_json())["data"]["reason"] == "timeout"
+
+
+def test_permission_resolved_reason_is_optional_and_typed() -> None:
+    """`reason` is optional; when absent it must not appear as `null` on the wire."""
+    payload = PermissionResolvedData(request_id="per_1", decision="allow", by="web")
+    assert payload.reason is None
+    assert "reason" not in json.loads(payload.model_dump_json())
+
+    for reason in ("timeout", "client_lost", "policy"):
+        assert PermissionResolvedData(
+            request_id="per_1", decision="deny", by="system", reason=reason
+        ).reason == reason
+    with pytest.raises(ValidationError):
+        PermissionResolvedData(request_id="per_1", decision="deny", by="system", reason="nope")
+    with pytest.raises(ValidationError):
+        PermissionResolvedData(request_id="per_1", decision="deny", by="robot")
+
+
+def test_client_kind_does_not_gain_system() -> None:
+    """`system` is only valid as a *decider*; it is not a connectable client kind."""
+    assert set(get_args(ClientKind)) == {"cli", "web", "mobile"}
+    assert set(get_args(DecidedBy)) == {"cli", "web", "mobile", "system"}
 
 
 def test_attachment_is_optional_rich() -> None:

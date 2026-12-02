@@ -63,7 +63,7 @@ export function PermissionModal() {
         <p className="modal-hint">
           {submitted
             ? '已提交，等待 service 确认…'
-            : '任一端都可审批；审批人（cli / web / mobile）会记录在事件里。'}
+            : '任一端都可审批；审批人（cli / web / mobile）会记录在事件里，超时由系统拒绝。'}
         </p>
       </div>
     </div>

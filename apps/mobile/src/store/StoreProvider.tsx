@@ -86,6 +86,8 @@ export interface StoreValue {
   abort(sessionId: string): Promise<boolean>;
   resolvePermission(requestId: string, decision: PermissionDecision): Promise<boolean>;
   clearError(): void;
+  /** Dismiss the system-decision notice (contract §21). */
+  clearNotice(): void;
   api: NiniClient | null;
 }
 
@@ -315,6 +317,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
     dispatch({ type: 'clear-error' });
   }, []);
 
+  const clearNotice = useCallback(() => {
+    dispatch({ type: 'clear-notice' });
+  }, []);
+
   /* boot: restore the last connection and reconnect */
   useEffect(() => {
     let cancelled = false;
@@ -379,6 +385,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       abort,
       resolvePermission,
       clearError,
+      clearNotice,
       api,
     }),
     [
@@ -397,6 +404,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       abort,
       resolvePermission,
       clearError,
+      clearNotice,
       api,
       transport,
     ],

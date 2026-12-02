@@ -21,6 +21,7 @@ import type {
   ToolState,
 } from '../api/types';
 import { PROTOCOL_VERSION } from '../api/types';
+import { systemPermissionText } from './permission';
 import type {
   ErrorPayload,
   HelloPayload,
@@ -48,6 +49,8 @@ export interface ChatState {
   protocolTooNew: boolean;
   resyncNeeded: boolean;
   lastError: { code: string; message: string; ts: string; retryable?: boolean } | null;
+  /** Contract §21: the last decision the *service* made on its own (e.g. timeout). */
+  lastNotice: { text: string; reason?: string; ts: string } | null;
 }
 
 export type ChatAction =
@@ -61,6 +64,7 @@ export type ChatAction =
   | { type: 'resync-done' }
   | { type: 'error'; code: string; message: string; retryable?: boolean }
   | { type: 'clear-error' }
+  | { type: 'clear-notice' }
   | { type: 'reset-all' };
 
 export const initialChatState: ChatState = {
@@ -72,6 +76,7 @@ export const initialChatState: ChatState = {
   protocolTooNew: false,
   resyncNeeded: false,
   lastError: null,
+  lastNotice: null,
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -270,9 +275,23 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       return { ...base, permissions: [...others, request] };
     }
     case 'permission.resolved': {
-      const requestId = (event.data as PermissionResolvedPayload).request_id;
+      const payload = event.data as PermissionResolvedPayload;
+      const requestId = payload.request_id;
       if (!requestId) return base;
-      return { ...base, permissions: base.permissions.filter((item) => item.id !== requestId) };
+      const permissions = base.permissions.filter((item) => item.id !== requestId);
+      // Contract §21: `by="system"` means the service decided on its own (the
+      // request timed out / the deciding client vanished). Say so instead of
+      // silently dropping the bar as if a human had denied it.
+      if (payload.by !== 'system') return { ...base, permissions };
+      return {
+        ...base,
+        permissions,
+        lastNotice: {
+          text: systemPermissionText(payload.reason),
+          reason: payload.reason,
+          ts: event.ts,
+        },
+      };
     }
     case 'resync.required':
       return { ...base, resyncNeeded: true };
@@ -364,6 +383,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       };
     case 'clear-error':
       return state.lastError ? { ...state, lastError: null } : state;
+    case 'clear-notice':
+      return state.lastNotice ? { ...state, lastNotice: null } : state;
     case 'reset-all':
       return initialChatState;
     default:

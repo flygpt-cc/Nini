@@ -29,7 +29,9 @@ export type NiniEvent = EventEnvelope;
 /** Web-only: the console normalises tool statuses to `done` for display. */
 export type ToolStatus = 'pending' | 'running' | 'done' | 'error';
 export type MessageStatus = 'streaming' | 'completed' | 'error';
-export type DecidedBy = 'cli' | 'web' | 'mobile' | string;
+/** Who decided a permission. `system` = the service itself (contract §21 timeout). */
+export type DecidedBy = 'cli' | 'web' | 'mobile' | 'system' | string;
+export type PermissionReason = 'timeout' | 'client_lost' | 'policy' | string;
 
 export interface Usage {
   input_tokens?: number;
@@ -113,6 +115,8 @@ export interface PermissionEntry {
   request: PermissionRequest;
   decision?: PermissionDecision;
   by?: DecidedBy;
+  /** Contract §21: `timeout | client_lost | policy` — why the system decided. */
+  reason?: PermissionReason;
   submitting?: boolean;
 }
 

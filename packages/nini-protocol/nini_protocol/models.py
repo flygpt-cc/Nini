@@ -160,6 +160,16 @@ class FileNodeType(StrEnum):
 
 PermissionDecision = Literal["allow", "deny"]
 ClientKind = Literal["cli", "web", "mobile"]
+"""Who is *connected* (client hello / attribution of a user action)."""
+DecidedBy = Literal["cli", "web", "mobile", "system"]
+"""``permission.resolved.by`` (contract §21): the connected clients plus ``system``.
+
+Timeouts are not an approval by a human or by the local CLI, so they carry
+``by="system"`` rather than being attributed to whichever client happens to be
+listening.
+"""
+PermissionReason = Literal["timeout", "client_lost", "policy"]
+"""Optional ``permission.resolved.reason`` (contract §21)."""
 
 
 # ---------------------------------------------------------------------------
@@ -471,9 +481,17 @@ class PermissionRequestedData(NiniModel):
 
 
 class PermissionResolvedData(NiniModel):
+    """``permission.resolved`` — contract §21.
+
+    A timeout is ``{"decision": "deny", "by": "system", "reason": "timeout"}``.
+    """
+
     request_id: str
     decision: PermissionDecision
-    by: ClientKind
+    by: DecidedBy
+    # Omitted (not `null`) when the decision came from a client — a plain
+    # `{decision, by}` stays byte-identical to the v1.0 wire format.
+    reason: PermissionReason | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PtyDataData(NiniModel):

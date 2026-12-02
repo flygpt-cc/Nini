@@ -16,6 +16,7 @@ import {
   rec,
   str,
 } from '../lib/parse';
+import { permissionRecordText } from '../lib/permission';
 import type {
   Decision,
   Message,
@@ -308,16 +309,17 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       if (!entry) return null;
       const decision = (str(data.decision, 'deny') === 'allow' ? 'allow' : 'deny') as Decision;
       const by = str(data.by, 'unknown');
+      // Contract §21: `reason` says *why* the system decided (`timeout|client_lost|policy`).
+      // A timeout is `by="system"` and must read 「系统超时拒绝」, not as a cli approval.
+      const reason = str(data.reason) || undefined;
       const permissions = state.permissions.map((item) =>
-        item.request.id === requestId ? { ...item, decision, by, submitting: false } : item,
+        item.request.id === requestId
+          ? { ...item, decision, by, reason, submitting: false }
+          : item,
       );
       return {
         permissions,
-        ...withToast(
-          state,
-          'info',
-          `权限「${entry.request.title}」已由 ${by} ${decision === 'allow' ? '允许' : '拒绝'}`,
-        ),
+        ...withToast(state, 'info', permissionRecordText(entry.request.title, by, decision, reason)),
       };
     }
 

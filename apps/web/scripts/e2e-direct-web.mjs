@@ -278,6 +278,33 @@ class FakeDirectService {
       session: { ...SESSION, status: 'idle', updated_at: new Date().toISOString() },
     });
   }
+
+  /**
+   * Contract §21: a request nobody answers is denied by the *system*, not by a
+   * client. Drives the real reducer so the console's record wording is checked.
+   */
+  emitTimeoutPermission() {
+    const now = new Date().toISOString();
+    this.emit('permission.requested', {
+      request: {
+        id: 'req_timeout',
+        session: SESSION_ID,
+        message_id: 'msg_a',
+        tool: 'bash',
+        title: '清理 /tmp/nini-direct/cache',
+        payload: { command: 'rm -rf /tmp/nini-direct/cache' },
+        created_at: now,
+      },
+    });
+    setTimeout(() => {
+      this.emit('permission.resolved', {
+        request_id: 'req_timeout',
+        decision: 'deny',
+        by: 'system',
+        reason: 'timeout',
+      });
+    }, 400);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -351,6 +378,25 @@ async function runDirectScenario({ runner, page, service, webBase }) {
     '审批后继续流式输出',
     `document.body.textContent.includes('已按授权删除 3 个临时文件。')`,
   );
+
+  // Contract §21: an unanswered request is denied by the system. The record must
+  // read 「系统超时拒绝」 and must not pretend the cli approved it.
+  service.emitTimeoutPermission();
+  await must('超时请求弹窗出现', `!!document.querySelector('.modal-actions .btn.primary')`);
+  await must('系统超时后弹窗自动关闭', `!document.querySelector('.modal-backdrop')`, 15000);
+  runner.check(
+    '超时记录显示「系统超时拒绝」',
+    (await evaluate(`document.querySelector('.toasts')?.textContent || ''`)).includes(
+      '系统超时拒绝',
+    ),
+  );
+  runner.check(
+    '超时不再记成 cli 审批',
+    !(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)).includes(
+      '已由 cli',
+    ),
+  );
+
   const seqBefore = Number(
     (await evaluate(`document.querySelector('.pill-seq')?.textContent || '0'`)).replace(/\D+/g, ''),
   );
@@ -420,7 +466,7 @@ async function runMockScenario({ runner, page }) {
   runner.check(
     'mock 审批人记录可见',
     await evaluate(
-      `document.querySelector('.toasts')?.textContent.includes('已由 web 允许') === true`,
+      `document.querySelector('.toasts')?.textContent.includes('权限「删除文件 tmp/build.log」web 允许') === true`,
     ),
   );
 }

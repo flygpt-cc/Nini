@@ -37,6 +37,7 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
     abort,
     resolvePermission,
     clearError,
+    clearNotice,
   } = useStore();
   const session = getSession(state, sessionId);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
@@ -129,6 +130,12 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         <Text style={styles.protocolNotice}>
           服务端协议版本高于客户端（v &gt; 1），请升级 App 后再写入。
         </Text>
+      ) : null}
+      {state.lastNotice ? (
+        <Pressable onPress={clearNotice} style={styles.systemNotice}>
+          <Text style={styles.systemNoticeText}>{state.lastNotice.text}</Text>
+          <Text style={styles.systemNoticeClose}>✕</Text>
+        </Pressable>
       ) : null}
 
       <FlatList
@@ -250,6 +257,29 @@ const styles = StyleSheet.create({
     marginBottom: spacing.xs,
     fontSize: 11,
     color: colors.warn,
+  },
+  systemNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginHorizontal: spacing.md,
+    marginBottom: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.md,
+    backgroundColor: 'rgba(245, 158, 11, 0.12)',
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.warn,
+  },
+  systemNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.text,
+  },
+  systemNoticeClose: {
+    fontSize: 13,
+    color: colors.textMuted,
   },
   relayHint: {
     marginHorizontal: spacing.md,
