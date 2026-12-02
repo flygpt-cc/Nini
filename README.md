@@ -59,10 +59,13 @@ Nini is MIT licensed.
 无感知；`/health` 在 `/api/` 之外，所以中继用 `GET /api/info` 探活。PTY 需要独立 WS，
 中继模式不支持（用直连或 CLI）。
 
-## 安装 CLI
+## 安装 Nini
+
+只装一个东西：`nini`。它同时包含 CLI 与本地守护进程（`nini serve`），不需要单独安装
+`nini-service`——和 opencode 一样，用户看到的是一个 app。
 
 ```bash
-# 一条命令：构建 workspace 包 → 装到独立 venv → 链到 ~/.local/bin/nini
+# 一条命令：构建 → 装到独立 venv → 链到 ~/.local/bin/nini
 git clone https://github.com/xusai2014/Nini.git && cd Nini
 ./scripts/install-cli.sh
 
@@ -70,8 +73,15 @@ git clone https://github.com/xusai2014/Nini.git && cd Nini
 curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 ```
 
-依赖只有 `uv`（脚本会自动准备 Python 3.12）。安装后可 `nini serve --detach` 起服务。
+依赖只有 `uv`（脚本会自动准备 Python 3.12）。装完即可：
 
+```bash
+nini              # 全屏 TUI（合入后）
+nini serve --detach
+nini run "hello"
+```
+
+> 自建中继才需要额外的 `nini-relay`；普通用户不用装。
 > PyPI / Homebrew / 单文件二进制尚未发布；当前通过本地 wheel 安装，升级时重跑脚本即可。
 
 ## 5 分钟上手

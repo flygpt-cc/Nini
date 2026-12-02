@@ -1,11 +1,12 @@
 [project]
-name = "nini"
+name = "nini-workspace"
 version = "0.1.0"
 description = "Nini — remote control for coding agents (monorepo root)"
 requires-python = ">=3.12"
 # Workspace root is not a package; listing members here makes plain `uv sync`
 # install every Python app/package for local development.
 dependencies = [
+    "nini",
     "nini-service",
     "nini-computer-use",
     "nini-cli",
@@ -16,6 +17,7 @@ dependencies = [
 ]
 
 [tool.uv.sources]
+nini = { workspace = true }
 nini-service = { workspace = true }
 nini-computer-use = { workspace = true }
 nini-cli = { workspace = true }
@@ -40,6 +42,7 @@ package = false
 
 [tool.uv.workspace]
 members = [
+    "apps/nini",
     "apps/nini-service",
     "apps/nini-computer-use",
     "apps/nini-cli",

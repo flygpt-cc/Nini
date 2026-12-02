@@ -44,9 +44,13 @@ BUILD_DIR="$(mktemp -d)"
 uv build --all-packages --out-dir "$BUILD_DIR" >/dev/null
 
 echo "→ installing into $VENV_DIR"
+# 只装一个 `nini` 发行版：它依赖 nini-cli + nini-service，
+# 用户看到的是一个 app，`nini serve` 内部用同一个 venv 拉起守护进程；
+# relay 只有自建中继时才需要，不预装。
 rm -rf "$VENV_DIR"
 uv venv --quiet --python 3.12 "$VENV_DIR"
-uv pip install --quiet --python "$VENV_DIR/bin/python" --find-links "$BUILD_DIR" nini-cli
+uv pip install --quiet --python "$VENV_DIR/bin/python" --find-links "$BUILD_DIR" \
+  nini
 rm -rf "$BUILD_DIR"
 
 mkdir -p "$PREFIX"
