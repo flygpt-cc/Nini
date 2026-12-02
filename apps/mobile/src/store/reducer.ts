@@ -1,0 +1,344 @@
+/**
+ * Event reducer — the single place where protocol events become UI state.
+ *
+ * Idempotency rules (contract §1/§2):
+ *  - events carry a monotonic `seq`; anything `<= lastSeq` is dropped, so the
+ *    `since=` replay after a reconnect cannot double-apply text deltas.
+ *  - `part.updated` replaces a whole part; `part.delta` appends.
+ *  - unknown event types are ignored (forward compatibility), and `v > 1`
+ *    only raises a banner instead of corrupting state.
+ */
+
+import type {
+  EventEnvelope,
+  HelloInfo,
+  Message,
+  Part,
+  PermissionRequest,
+  Session,
+  SessionSnapshot,
+  SessionStatus,
+  ToolState,
+} from '../api/types';
+import { PROTOCOL_VERSION } from '../api/types';
+import type {
+  ErrorPayload,
+  HelloPayload,
+  MessagePayload,
+  PartDeltaPayload,
+  PartUpdatedPayload,
+  PermissionRequestedPayload,
+  PermissionResolvedPayload,
+  SessionDeletedPayload,
+  SessionPayload,
+  ToolCallPayload,
+  ToolResultPayload,
+} from '../api/types';
+
+export interface MessageView extends Message {
+  parts: Part[];
+}
+
+export interface ChatState {
+  lastSeq: number;
+  hello: HelloInfo | null;
+  sessions: Record<string, Session>;
+  messages: Record<string, MessageView[]>;
+  permissions: PermissionRequest[];
+  protocolTooNew: boolean;
+  resyncNeeded: boolean;
+  lastError: { code: string; message: string; ts: string } | null;
+}
+
+export type ChatAction =
+  | { type: 'event'; event: EventEnvelope }
+  | { type: 'sessions'; sessions: Session[] }
+  | { type: 'session'; session: Session }
+  | { type: 'messages'; sessionId: string; messages: Message[] }
+  | { type: 'snapshot'; snapshot: SessionSnapshot }
+  | { type: 'session-status'; sessionId: string; status: SessionStatus }
+  | { type: 'permission-resolved'; id: string }
+  | { type: 'resync-done' }
+  | { type: 'error'; code: string; message: string }
+  | { type: 'clear-error' }
+  | { type: 'reset-all' };
+
+export const initialChatState: ChatState = {
+  lastSeq: 0,
+  hello: null,
+  sessions: {},
+  messages: {},
+  permissions: [],
+  protocolTooNew: false,
+  resyncNeeded: false,
+  lastError: null,
+};
+
+/* ------------------------------------------------------------------ helpers */
+
+function upsertSession(state: ChatState, session: Session): ChatState {
+  return { ...state, sessions: { ...state.sessions, [session.id]: session } };
+}
+
+function findMessage(state: ChatState, messageId: string): { sessionId: string; index: number } | null {
+  for (const sessionId of Object.keys(state.messages)) {
+    const list = state.messages[sessionId];
+    const index = list.findIndex((message) => message.id === messageId);
+    if (index >= 0) return { sessionId, index };
+  }
+  return null;
+}
+
+function writeMessage(state: ChatState, sessionId: string, list: MessageView[]): ChatState {
+  return { ...state, messages: { ...state.messages, [sessionId]: list } };
+}
+
+function withMessage(state: ChatState, message: Message): ChatState {
+  const list = state.messages[message.session] ?? [];
+  const index = list.findIndex((item) => item.id === message.id);
+  // v1.1 §11: WS messages have no parts; REST messages always do.
+  const incoming = Array.isArray(message.parts) ? message.parts : null;
+  if (index < 0) {
+    return writeMessage(state, message.session, [...list, { ...message, parts: incoming ?? [] }]);
+  }
+  const next = list.slice();
+  next[index] = { ...list[index], ...message, parts: incoming ?? list[index].parts };
+  return writeMessage(state, message.session, next);
+}
+
+function withPart(state: ChatState, messageId: string, part: Part): ChatState {
+  const located = findMessage(state, messageId);
+  if (!located) return state;
+  const list = state.messages[located.sessionId];
+  const message = list[located.index];
+  const partIndex = message.parts.findIndex((item) => item.id === part.id);
+  const parts = message.parts.slice();
+  if (partIndex < 0) {
+    parts.push(part);
+  } else {
+    parts[partIndex] = { ...parts[partIndex], ...part };
+  }
+  const next = list.slice();
+  next[located.index] = { ...message, parts };
+  return writeMessage(state, located.sessionId, next);
+}
+
+function appendDelta(state: ChatState, messageId: string, partId: string, delta: string): ChatState {
+  const located = findMessage(state, messageId);
+  if (!located) return state;
+  const list = state.messages[located.sessionId];
+  const message = list[located.index];
+  const partIndex = message.parts.findIndex((item) => item.id === partId);
+  const parts = message.parts.slice();
+  if (partIndex < 0) {
+    parts.push({ id: partId, message_id: messageId, type: 'text', text: delta });
+  } else {
+    const current = parts[partIndex];
+    parts[partIndex] = { ...current, text: `${current.text ?? ''}${delta}` };
+  }
+  const next = list.slice();
+  next[located.index] = { ...message, parts };
+  return writeMessage(state, located.sessionId, next);
+}
+
+function withToolState(state: ChatState, messageId: string, partId: string, patch: ToolState, toolName?: string): ChatState {
+  const located = findMessage(state, messageId);
+  if (!located) return state;
+  const list = state.messages[located.sessionId];
+  const message = list[located.index];
+  const partIndex = message.parts.findIndex((item) => item.id === partId);
+  const parts = message.parts.slice();
+  if (partIndex < 0) {
+    parts.push({ id: partId, message_id: messageId, type: 'tool', tool: toolName ?? 'tool', state: patch });
+  } else {
+    const current = parts[partIndex];
+    parts[partIndex] = { ...current, state: { ...(current.state ?? {}), ...patch } };
+  }
+  const next = list.slice();
+  next[located.index] = { ...message, parts };
+  return writeMessage(state, located.sessionId, next);
+}
+
+/* -------------------------------------------------------------- event apply */
+
+export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
+  if (!event || typeof event.type !== 'string') return state;
+  const version = typeof event.v === 'number' ? event.v : PROTOCOL_VERSION;
+  if (version > PROTOCOL_VERSION) {
+    return state.protocolTooNew ? state : { ...state, protocolTooNew: true };
+  }
+  const seq = typeof event.seq === 'number' ? event.seq : 0;
+  if (seq > 0 && seq <= state.lastSeq) {
+    // already applied through `since=` replay
+    return state;
+  }
+  const base: ChatState = seq > state.lastSeq ? { ...state, lastSeq: seq } : state;
+
+  switch (event.type) {
+    case 'server.hello': {
+      const data = event.data as HelloPayload;
+      const hello: HelloInfo = {
+        server_id: typeof data.server_id === 'string' ? data.server_id : '',
+        name: typeof data.name === 'string' ? data.name : 'Nini service',
+        version: typeof data.version === 'string' ? data.version : '',
+        protocol: typeof data.protocol === 'number' ? data.protocol : version,
+        workspace: typeof data.workspace === 'string' ? data.workspace : '',
+      };
+      return { ...base, hello };
+    }
+    case 'session.created':
+    case 'session.updated': {
+      const session = (event.data as SessionPayload).session;
+      if (!session || !session.id) return base;
+      return upsertSession(base, session);
+    }
+    case 'session.deleted': {
+      const sessionId = (event.data as SessionDeletedPayload).session_id;
+      if (!sessionId || !base.sessions[sessionId]) return base;
+      const sessions = { ...base.sessions };
+      delete sessions[sessionId];
+      const messages = { ...base.messages };
+      delete messages[sessionId];
+      return { ...base, sessions, messages };
+    }
+    case 'message.created':
+    case 'message.updated': {
+      const message = (event.data as MessagePayload).message;
+      if (!message || !message.id || !message.session) return base;
+      return withMessage(base, message);
+    }
+    case 'part.updated': {
+      const data = event.data as PartUpdatedPayload;
+      if (!data.part || !data.part.id) return base;
+      const messageId = data.message_id ?? data.part.message_id;
+      if (!messageId) return base;
+      return withPart(base, messageId, data.part);
+    }
+    // v1.1 §13: `message.part.delta` was a typo in §1, tolerated by clients.
+    case 'part.delta':
+    case 'message.part.delta': {
+      const data = event.data as PartDeltaPayload;
+      if (!data.part_id || typeof data.delta !== 'string') return base;
+      const messageId = data.message_id;
+      if (!messageId) return base;
+      return appendDelta(base, messageId, data.part_id, data.delta);
+    }
+    case 'tool.call': {
+      const data = event.data as ToolCallPayload;
+      if (!data.part_id || !data.message_id) return base;
+      return withToolState(
+        base,
+        data.message_id,
+        data.part_id,
+        { status: 'running', input: data.input },
+        typeof data.tool === 'string' ? data.tool : undefined,
+      );
+    }
+    case 'tool.result': {
+      const data = event.data as ToolResultPayload;
+      if (!data.part_id || !data.message_id) return base;
+      return withToolState(base, data.message_id, data.part_id, {
+        status: typeof data.status === 'string' ? data.status : 'done',
+        output: data.output,
+        ...(typeof data.duration_ms === 'number' ? { duration_ms: data.duration_ms } : {}),
+      });
+    }
+    case 'permission.requested': {
+      const request = (event.data as PermissionRequestedPayload).request;
+      if (!request || !request.id) return base;
+      const others = base.permissions.filter((item) => item.id !== request.id);
+      return { ...base, permissions: [...others, request] };
+    }
+    case 'permission.resolved': {
+      const requestId = (event.data as PermissionResolvedPayload).request_id;
+      if (!requestId) return base;
+      return { ...base, permissions: base.permissions.filter((item) => item.id !== requestId) };
+    }
+    case 'resync.required':
+      return { ...base, resyncNeeded: true };
+    case 'error': {
+      const data = event.data as ErrorPayload;
+      return {
+        ...base,
+        lastError: {
+          code: typeof data.code === 'string' ? data.code : 'error',
+          message: typeof data.message === 'string' ? data.message : '未知错误',
+          ts: event.ts,
+        },
+      };
+    }
+    case 'server.heartbeat':
+    case 'message.completed':
+    case 'pty.data':
+    case 'pty.exit':
+    case 'file.changed':
+      return base;
+    default:
+      return base;
+  }
+}
+
+/* ------------------------------------------------------------ snapshot merge */
+
+function mergeMessages(state: ChatState, sessionId: string, incoming: Message[]): ChatState {
+  const existing = state.messages[sessionId] ?? [];
+  const byId = new Map(existing.map((item) => [item.id, item]));
+  const merged: MessageView[] = [];
+  const seen = new Set<string>();
+  for (const message of incoming) {
+    const previous = byId.get(message.id);
+    const parts = Array.isArray(message.parts) ? message.parts : previous?.parts ?? [];
+    merged.push(previous ? { ...previous, ...message, parts } : { ...message, parts });
+    seen.add(message.id);
+  }
+  // Keep events that arrived while the request was in flight.
+  for (const item of existing) {
+    if (!seen.has(item.id)) merged.push(item);
+  }
+  merged.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
+  return writeMessage(state, sessionId, merged);
+}
+
+export function chatReducer(state: ChatState, action: ChatAction): ChatState {
+  switch (action.type) {
+    case 'event':
+      return applyEvent(state, action.event);
+    case 'sessions': {
+      if (action.sessions.length === 0) return state;
+      const sessions = { ...state.sessions };
+      for (const session of action.sessions) sessions[session.id] = session;
+      return { ...state, sessions };
+    }
+    case 'session':
+      return upsertSession(state, action.session);
+    case 'messages':
+      return mergeMessages(state, action.sessionId, action.messages);
+    case 'snapshot': {
+      // v1.1 §11: snapshot rebuilds the session and advances the WS cursor.
+      const { session, messages, last_seq } = action.snapshot;
+      const next = mergeMessages(upsertSession(state, session), session.id, messages);
+      const lastSeq = typeof last_seq === 'number' && last_seq > next.lastSeq ? Math.floor(last_seq) : next.lastSeq;
+      return lastSeq === next.lastSeq ? next : { ...next, lastSeq };
+    }
+    case 'session-status': {
+      const session = state.sessions[action.sessionId];
+      if (!session) return state;
+      return upsertSession(state, { ...session, status: action.status });
+    }
+    case 'permission-resolved':
+      return { ...state, permissions: state.permissions.filter((item) => item.id !== action.id) };
+    case 'resync-done':
+      return state.resyncNeeded ? { ...state, resyncNeeded: false } : state;
+    case 'error':
+      return {
+        ...state,
+        lastError: { code: action.code, message: action.message, ts: new Date().toISOString() },
+      };
+    case 'clear-error':
+      return state.lastError ? { ...state, lastError: null } : state;
+    case 'reset-all':
+      return initialChatState;
+    default:
+      return state;
+  }
+}

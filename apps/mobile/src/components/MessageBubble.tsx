@@ -1,0 +1,157 @@
+import { StyleSheet, Text, View } from 'react-native';
+
+import type { Part } from '../api/types';
+import { formatStamp } from '../store/selectors';
+import type { MessageView } from '../store/reducer';
+import { colors, radius, spacing } from '../theme';
+import { ToolCard } from './ToolCard';
+
+function TextPart({ part }: { part: Part }) {
+  return (
+    <Text style={styles.text} selectable>
+      {part.text ?? ''}
+    </Text>
+  );
+}
+
+function ReasoningPart({ part }: { part: Part }) {
+  return (
+    <View style={styles.reasoning}>
+      <Text style={styles.reasoningLabel}>推理</Text>
+      <Text style={styles.reasoningText} selectable>
+        {part.text ?? ''}
+      </Text>
+    </View>
+  );
+}
+
+export function MessageBubble({ message }: { message: MessageView }) {
+  if (message.role === 'system') {
+    return (
+      <View style={styles.systemRow}>
+        <Text style={styles.systemText}>{message.parts.map((part) => part.text ?? '').join(' ')}</Text>
+      </View>
+    );
+  }
+
+  const isUser = message.role === 'user';
+  const hasContent = message.parts.length > 0;
+
+  return (
+    <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
+      <View style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble]}>
+        <View style={styles.metaRow}>
+          <Text style={styles.role}>{isUser ? '你' : 'assistant'}</Text>
+          <Text style={styles.time}>{formatStamp(message.created_at)}</Text>
+        </View>
+        {message.parts.map((part) => {
+          if (part.type === 'tool') return <ToolCard key={part.id} part={part} />;
+          if (part.type === 'reasoning') return <ReasoningPart key={part.id} part={part} />;
+          if (part.type === 'file') {
+            return (
+              <View key={part.id} style={styles.fileChip}>
+                <Text style={styles.fileText} numberOfLines={1}>
+                  {part.text || '文件'}
+                </Text>
+              </View>
+            );
+          }
+          return <TextPart key={part.id} part={part} />;
+        })}
+        {!hasContent && !isUser ? <Text style={styles.dots}>…</Text> : null}
+      </View>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  row: {
+    flexDirection: 'row',
+    paddingHorizontal: spacing.lg,
+    marginBottom: spacing.md,
+  },
+  rowUser: {
+    justifyContent: 'flex-end',
+  },
+  rowAssistant: {
+    justifyContent: 'flex-start',
+  },
+  bubble: {
+    maxWidth: '92%',
+    borderRadius: radius.lg,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    gap: spacing.sm,
+  },
+  userBubble: {
+    backgroundColor: colors.userBubble,
+    borderTopRightRadius: radius.sm,
+  },
+  assistantBubble: {
+    backgroundColor: colors.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    borderTopLeftRadius: radius.sm,
+  },
+  metaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  role: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.textMuted,
+  },
+  time: {
+    fontSize: 10,
+    color: colors.textFaint,
+  },
+  text: {
+    fontSize: 15,
+    lineHeight: 22,
+    color: colors.text,
+  },
+  dots: {
+    fontSize: 15,
+    color: colors.textFaint,
+  },
+  reasoning: {
+    borderLeftWidth: 2,
+    borderLeftColor: colors.border,
+    paddingLeft: spacing.sm,
+    gap: 2,
+  },
+  reasoningLabel: {
+    fontSize: 10,
+    textTransform: 'uppercase',
+    letterSpacing: 0.5,
+    color: colors.textFaint,
+  },
+  reasoningText: {
+    fontSize: 13,
+    lineHeight: 19,
+    color: colors.textMuted,
+    fontStyle: 'italic',
+  },
+  fileChip: {
+    alignSelf: 'flex-start',
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+    borderRadius: radius.sm,
+    backgroundColor: colors.codeBg,
+  },
+  fileText: {
+    fontSize: 12,
+    color: colors.textMuted,
+  },
+  systemRow: {
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    marginBottom: spacing.md,
+  },
+  systemText: {
+    fontSize: 11,
+    color: colors.textFaint,
+  },
+});

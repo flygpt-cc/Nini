@@ -1,0 +1,287 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, RefreshControl, StyleSheet, Text, View } from 'react-native';
+
+import type { Session } from '../api/types';
+import { ErrorBanner } from '../components/ErrorBanner';
+import { useStore } from '../store/StoreProvider';
+import { formatStamp, sessionStatusLabel, sortedSessions } from '../store/selectors';
+import { colors, radius, spacing } from '../theme';
+
+export interface SessionsScreenProps {
+  onOpenSession(sessionId: string): void;
+  onOpenFiles(): void;
+}
+
+function statusColor(status: Session['status']): string {
+  if (status === 'running') return colors.warn;
+  if (status === 'error') return colors.danger;
+  return colors.textFaint;
+}
+
+export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenProps) {
+  const { state, canUseRest, refreshSessions, createSession, disconnect, clearError } = useStore();
+  const sessions = useMemo(() => sortedSessions(state), [state]);
+  const [refreshing, setRefreshing] = useState(false);
+  const [creating, setCreating] = useState(false);
+
+  useEffect(() => {
+    if (canUseRest) void refreshSessions();
+  }, [canUseRest, refreshSessions]);
+
+  const onRefresh = useCallback(async () => {
+    setRefreshing(true);
+    await refreshSessions();
+    setRefreshing(false);
+  }, [refreshSessions]);
+
+  const onCreate = useCallback(async () => {
+    setCreating(true);
+    const id = await createSession();
+    setCreating(false);
+    if (id) onOpenSession(id);
+  }, [createSession, onOpenSession]);
+
+  const renderItem = useCallback(
+    ({ item }: { item: Session }) => (
+      <Pressable
+        onPress={() => onOpenSession(item.id)}
+        style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
+      >
+        <View style={styles.rowHeader}>
+          <Text style={styles.rowTitle} numberOfLines={1}>
+            {item.title || item.id}
+          </Text>
+          <View style={styles.statusPill}>
+            <View style={[styles.statusDot, { backgroundColor: statusColor(item.status) }]} />
+            <Text style={[styles.statusText, { color: statusColor(item.status) }]}>
+              {sessionStatusLabel(item.status)}
+            </Text>
+          </View>
+        </View>
+        <View style={styles.rowFooter}>
+          <Text style={styles.rowMeta} numberOfLines={1}>
+            {item.cwd || item.model || '—'}
+          </Text>
+          <Text style={styles.rowTime}>{formatStamp(item.updated_at || item.created_at)}</Text>
+        </View>
+      </Pressable>
+    ),
+    [onOpenSession],
+  );
+
+  return (
+    <View style={styles.flex}>
+      <View style={styles.toolbar}>
+        <Text style={styles.toolbarTitle}>会话</Text>
+        <View style={styles.toolbarActions}>
+          <Pressable
+            onPress={onOpenFiles}
+            style={({ pressed }) => [styles.toolButton, pressed ? styles.toolButtonPressed : null]}
+          >
+            <Text style={styles.toolButtonText}>文件</Text>
+          </Pressable>
+          <Pressable
+            onPress={onCreate}
+            disabled={creating || !canUseRest}
+            style={({ pressed }) => [
+              styles.newButton,
+              !canUseRest ? styles.disabled : null,
+              pressed ? styles.toolButtonPressed : null,
+            ]}
+          >
+            {creating ? <ActivityIndicator color="#fff" size="small" /> : <Text style={styles.newButtonText}>+ 新建</Text>}
+          </Pressable>
+        </View>
+      </View>
+
+      {!canUseRest ? (
+        <Text style={styles.notice}>
+          relay 模式只有事件流：会话列表 / 新建 / 审批需要直连 service（契约 v1 §6 未定义 relay 请求通道）。
+        </Text>
+      ) : null}
+
+      {state.lastError ? (
+        <ErrorBanner message={state.lastError.message} code={state.lastError.code} onDismiss={clearError} />
+      ) : null}
+
+      <FlatList
+        data={sessions}
+        keyExtractor={(item) => item.id}
+        renderItem={renderItem}
+        contentContainerStyle={sessions.length === 0 ? styles.emptyContainer : styles.listContainer}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.textMuted}
+            enabled={canUseRest}
+          />
+        }
+        ListEmptyComponent={
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>{canUseRest ? '还没有会话' : '等待事件流'}</Text>
+            <Text style={styles.emptyText}>
+              {canUseRest ? '点右上角「+ 新建」创建一个会话。' : 'relay 模式下会随 session.created 事件出现。'}
+            </Text>
+          </View>
+        }
+      />
+
+      <Pressable
+        onPress={() => void disconnect()}
+        style={({ pressed }) => [styles.disconnect, pressed ? styles.toolButtonPressed : null]}
+      >
+        <Text style={styles.disconnectText}>断开连接</Text>
+      </Pressable>
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  flex: {
+    flex: 1,
+  },
+  toolbar: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.md,
+    gap: spacing.sm,
+  },
+  toolbarTitle: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  toolbarActions: {
+    marginLeft: 'auto',
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  toolButton: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+  },
+  toolButtonPressed: {
+    opacity: 0.65,
+  },
+  toolButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.textMuted,
+  },
+  newButton: {
+    minWidth: 72,
+    alignItems: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 7,
+    borderRadius: radius.md,
+    backgroundColor: colors.accent,
+  },
+  newButtonText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: '#fff',
+  },
+  disabled: {
+    opacity: 0.4,
+  },
+  notice: {
+    marginHorizontal: spacing.lg,
+    marginBottom: spacing.sm,
+    padding: spacing.sm,
+    borderRadius: radius.sm,
+    backgroundColor: 'rgba(245, 158, 11, 0.10)',
+    fontSize: 11,
+    lineHeight: 16,
+    color: colors.warn,
+  },
+  listContainer: {
+    paddingHorizontal: spacing.lg,
+    paddingBottom: spacing.lg,
+  },
+  emptyContainer: {
+    flexGrow: 1,
+    justifyContent: 'center',
+    padding: spacing.xl,
+  },
+  empty: {
+    alignItems: 'center',
+    gap: spacing.xs,
+  },
+  emptyTitle: {
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  emptyText: {
+    fontSize: 12,
+    color: colors.textMuted,
+    textAlign: 'center',
+  },
+  row: {
+    padding: spacing.md,
+    marginBottom: spacing.sm,
+    borderRadius: radius.lg,
+    backgroundColor: colors.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.border,
+    gap: spacing.xs,
+  },
+  rowPressed: {
+    backgroundColor: colors.cardPressed,
+  },
+  rowHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  rowTitle: {
+    flex: 1,
+    fontSize: 15,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  statusPill: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+  },
+  statusDot: {
+    width: 6,
+    height: 6,
+    borderRadius: radius.pill,
+  },
+  statusText: {
+    fontSize: 11,
+    fontWeight: '600',
+  },
+  rowFooter: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  rowMeta: {
+    flex: 1,
+    fontSize: 11,
+    color: colors.textFaint,
+  },
+  rowTime: {
+    fontSize: 10,
+    color: colors.textFaint,
+  },
+  disconnect: {
+    alignSelf: 'center',
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+    marginBottom: spacing.md,
+  },
+  disconnectText: {
+    fontSize: 12,
+    color: colors.textFaint,
+  },
+});
