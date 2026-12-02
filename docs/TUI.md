@@ -5,7 +5,7 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_markdown.py`（24）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_markdown.py`（29）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）
@@ -46,6 +46,12 @@ palette.py   唯一调色板（hex 常量 + rich Theme），渲染层与 CSS 都
 彩色只留两处：`#5B5BF5`（焦点/选中/当前项竖条）与 `#3DDC97`（唯一一处「已连接」圆点）；
 警告 `#C9A227`、错误 `#C25B5B` 都是低饱和。**没有 `dim` 样式**，也没有主题变量（`$text-muted` 之类），
 全部真彩色 hex——浅色终端下也不会出现「白底浅灰字」。
+
+**背景是不透明契约**：`render.py::strip_background()` 在每条 Strip 出口补齐 `bgcolor`
+（默认 `#000000`，代码块/选中/行内码已有的底色原样保留），空白行与滚动条列同样补齐；
+`NiniTUIApp` 另把 `theme` 钉死为 `textual-dark`。原因是 Rich 对未设置底色的 run 给的是
+`bgcolor=None`，而 Textual 不会为 `ScrollView.render_line` 的输出补画控件底色——浅色终端下
+这些格子会直接透出终端的白底（曾在真实终端上出现「消息区白底黑字」）。
 
 | 元素 | 呈现 |
 | --- | --- |
@@ -223,7 +229,7 @@ timeout = 1500
 
 ```console
 $ uv run pytest apps/nini-cli -q
-300 passed in 35.0s
+305 passed in 36.1s
 $ uv run ruff check apps/nini-cli
 All checks passed!
 $ uv run pytest apps/nini-cli/tests/test_tui_keymap.py -q
@@ -231,13 +237,14 @@ $ uv run pytest apps/nini-cli/tests/test_tui_keymap.py -q
 $ uv run pytest apps/nini-cli/tests/test_tui_app.py apps/nini-cli/tests/test_tui_store.py -q
 35 passed
 $ uv run pytest apps/nini-cli/tests/test_tui_markdown.py -q
-24 passed
+29 passed
 ```
 
 覆盖点（`test_tui_markdown.py`）：标题/列表/行内码/引用/链接/粗斜体渲染、代码块竖线与 `#0A0A0A` 底、
 未闭合围栏、流式只重渲染尾部块（`MarkdownRenderer.blocks_rendered` 计数）、侧栏省略与当前项底色、
 reasoning 折叠行数、工具卡参数与折叠提示、1000 条消息 < 2s 且仍虚拟化、
-system 提示既无 `dim` 也不低于 4.5:1（含 `#5A5A5A` 被排除的正反例）。
+system 提示既无 `dim` 也不低于 4.5:1（含 `#5A5A5A` 被排除的正反例）、
+浅色终端下 transcript/侧栏每条 Strip 都带显式 `#000000` 底色（`COLORFGBG=0;15`）。
 
 截图（stub service，同一份会话内容，112×44）：
 
@@ -246,6 +253,7 @@ system 提示既无 `dim` 也不低于 4.5:1（含 `#5A5A5A` 被排除的正反�
 | <http://127.0.0.1:8766/docs/nini/tui/tui-before.png> | HEAD（`44b01a2`）渲染：markdown 原样显示、品牌色、侧栏换行裁切 |
 | <http://127.0.0.1:8766/docs/nini/tui/tui-after.png> | 重做后：单色档案馆排版 + markdown |
 | <http://127.0.0.1:8766/docs/nini/tui/tui-archive.png> | 同版本、reasoning 与工具卡展开态 |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-light-terminal.png> | 浅色终端模拟（`COLORFGBG=0;15`，画布白色）：应用自身仍全黑，未透出一格终端底色 |
 
 SVG 同名文件在同目录；生成方式为 `app.export_screenshot()` + 自写栅格化脚本（CJK 宽字符按 2 格推进，
 Rich 的 SVG 导出按等宽拉丁字宽度排字，中文会重叠，因此 PNG 不走 SVG 转码）。

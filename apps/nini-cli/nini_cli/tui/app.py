@@ -118,6 +118,10 @@ class NiniTUIApp(App[None]):
         self._leader_deadline: float | None = None
         self._leader_timer: Any | None = None
         self._hint_extra = ""
+        # The transcript paints its own truecolor background, but pin the theme
+        # as a second line of defence: a light-terminal Textual theme would
+        # otherwise recolour every widget default (`$background`, `$text`).
+        self.theme = "textual-dark"
         self._install_bindings()
 
         # -- prompt history / model preference --------------------------
@@ -195,6 +199,8 @@ class NiniTUIApp(App[None]):
 
     # ------------------------------------------------------------ lifecycle
     def on_mount(self) -> None:
+        if self.theme != "textual-dark" or not self.current_theme.dark:
+            self.theme = "textual-dark"
         self.transcript.attach_store(self.store)
         self.prompt.focus()
         self._refresh_all(force=True)

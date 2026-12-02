@@ -12,7 +12,7 @@ from typing import Any
 import pytest
 from nini_cli.tui.markdown import MarkdownRenderer, split_blocks
 from nini_cli.tui.models import MessageData, PartData
-from nini_cli.tui.palette import DIM, INLINE_BG, PANEL, SELECT
+from nini_cli.tui.palette import DIM, INK, INLINE_BG, PANEL, SELECT
 from nini_cli.tui.render import render_message
 from nini_cli.tui.widgets import SessionList
 from rich.color import Color
@@ -425,3 +425,77 @@ async def test_clicking_a_sidebar_row_switches_session() -> None:
         await pilot.click(widget, offset=(4, 2))
         await settle(pilot, 0.25)
         assert app.store.active_session == "ses_2"
+
+
+# ------------------------------------------------------- opaque backgrounds
+def test_every_rendered_line_has_an_explicit_background() -> None:
+    body = f"## h\n\npara\n\n{FENCE}py\nx = 1\n{FENCE}\n\n> q\n"
+    strips = strips_for(body)
+    for strip in strips:
+        for segment in strip:
+            assert segment.style is not None
+            assert segment.style.bgcolor is not None, f"{segment.text!r} leaks the terminal bg"
+
+
+def test_code_plate_survives_the_background_stamp() -> None:
+    strips = strips_for(f"{FENCE}py\nx = 1\n{FENCE}\n")
+    assert style_of(strips, "x").bgcolor == Color.parse(PANEL)
+    assert style_of(strips, "│ ").bgcolor == Color.parse(PANEL)
+
+
+def test_strip_background_preserves_a_selection_style() -> None:
+    from nini_cli.tui.render import strip_background
+    from rich.segment import Segment
+    from rich.style import Style
+    from textual.strip import Strip
+
+    strip = Strip([Segment("ab", Style(bgcolor=Color.parse(SELECT)))])
+    assert strip_background(strip) is strip  # already fully backed → no copy
+
+
+@pytest.mark.asyncio
+async def test_transcript_is_opaque_under_a_light_terminal(monkeypatch: Any) -> None:
+    monkeypatch.setenv("COLORFGBG", "0;15")
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        # The theme is pinned, so a light-terminal Textual default cannot win.
+        assert app.theme == "textual-dark"
+        assert app.current_theme.dark is True
+
+        transcript = app.transcript
+        assert transcript.size.width > 0
+        for y in range(transcript.size.height):
+            strip = transcript.render_line(y)
+            assert strip.cell_length == transcript.size.width
+            for segment in strip:
+                assert segment.style is not None, f"line {y}: unstyled {segment.text!r}"
+                assert segment.style.bgcolor is not None, (
+                    f"line {y}: {segment.text!r} would show the terminal background"
+                )
+        first_segment = list(transcript.render_line(0))[0]
+        assert first_segment.style.bgcolor == Color.parse(INK)
+
+        # Sweep the whole transcript (system line + tool card included), not
+        # just the viewport: every block must be opaque.
+        app.store.add_system_message("· 当前模型：echo。按 ctrl+x m 打开模型列表。")
+        transcript.refresh_content(force=True)
+        await pilot.pause()
+        for block in transcript._blocks:
+            for strip in transcript._block_lines(block):
+                for segment in strip:
+                    assert segment.style is not None
+                    assert segment.style.bgcolor is not None, (
+                        f"{segment.text!r} would show the terminal background"
+                    )
+
+
+@pytest.mark.asyncio
+async def test_sidebar_rows_are_opaque_too(monkeypatch: Any) -> None:
+    monkeypatch.setenv("COLORFGBG", "0;15")
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        widget = app.query_one(SessionList)
+        for y in range(widget.size.height):
+            for segment in widget.render_line(y):
+                assert segment.style is not None
+                assert segment.style.bgcolor is not None

@@ -16,7 +16,10 @@ from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
+from rich.color import Color
 from rich.console import Console
+from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
 from textual.strip import Strip
 
@@ -173,6 +176,32 @@ def _status_label(part: PartData) -> str:
     return status
 
 
+def strip_background(strip: Strip, background: str = INK) -> Strip:
+    """Stamp an explicit background on every cell of a strip.
+
+    Rich emits ``bgcolor=None`` for any run that did not ask for one, and
+    Textual does *not* paint a widget background behind a ``ScrollView``'s
+    ``render_line`` output.  On a light terminal those cells therefore fall
+    through to the terminal's own background and the transcript turns white.
+    Existing backgrounds (code plate, inline code, selection) are preserved.
+    """
+
+    segments = list(strip)
+    if segments and all(
+        segment.style is not None and segment.style.bgcolor is not None
+        for segment in segments
+    ):
+        return strip
+    ink = Style(bgcolor=Color.parse(background))
+    styled: list[Segment] = []
+    for segment in segments:
+        style = segment.style
+        if style is None or style.bgcolor is None:
+            style = (style or Style()) + ink
+        styled.append(Segment(segment.text, style))
+    return Strip(styled)
+
+
 class _Lines:
     """Collects logical Rich lines, then wraps them to the viewport width."""
 
@@ -202,7 +231,8 @@ class _Lines:
         for text in self.logical:
             wrapped = list(text.wrap(self.console, self.width)) or [Text("")]
             for line in wrapped:
-                lines.append(Strip(list(line.render(self.console))))
+                strip = Strip(list(line.render(self.console))).adjust_cell_length(self.width)
+                lines.append(strip_background(strip))
         return lines
 
 
@@ -418,6 +448,7 @@ __all__ = [
     "relative_time",
     "render_message",
     "render_system_notice",
+    "strip_background",
     "time_label",
     "truncate_cells",
 ]

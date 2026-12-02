@@ -45,6 +45,7 @@ from nini_cli.tui.render import (
     compact,
     relative_time,
     render_message,
+    strip_background,
     truncate_cells,
 )
 from nini_cli.tui.store import TuiStore
@@ -246,16 +247,16 @@ class SessionList(ScrollView):
             )
         if background and text.cell_len < width:
             text.append(" " * (width - text.cell_len), style=f"on {background}")
-        strip = Strip(list(text.render(self._row_console)))
-        return strip.adjust_cell_length(width)
+        strip = Strip(list(text.render(self._row_console))).adjust_cell_length(width)
+        return strip_background(strip)
 
     def render_line(self, y: int) -> Strip:
         width = self.size.width
         if width <= 0:
-            return Strip.blank(1)
+            return strip_background(Strip.blank(1))
         index, sub = divmod(y, 2)
         if index >= len(self._rows):
-            return Strip.blank(width)
+            return strip_background(Strip.blank(width))
         return self._row_line(self._rows[index], sub, width)
 
     def on_click(self, event: Any) -> None:
@@ -495,12 +496,12 @@ class TranscriptView(ScrollView):
         width = self.size.width
         found = self._block_at(y)
         if found is None:
-            return Strip.blank(width)
+            return strip_background(Strip.blank(width))
         block, local = found
         lines = self._block_lines(block)
         if 0 <= local < len(lines):
-            return lines[local].adjust_cell_length(width)
-        return Strip.blank(width)
+            return strip_background(lines[local].adjust_cell_length(width))
+        return strip_background(Strip.blank(width))
 
     def on_resize(self) -> None:
         # Width changed: every cached wrap (and height) is stale.
