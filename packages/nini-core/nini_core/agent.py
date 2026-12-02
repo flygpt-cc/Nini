@@ -393,18 +393,34 @@ class Agent:
         data["tool_calls"] = [call.to_dict() for call in tool_calls]
         await self.store.update_message(message["id"], content=text, data=data)
 
+    @staticmethod
+    def _as_text(value: Any) -> str:
+        """Coerce a message/tool payload into a string for the wire.
+
+        Tool outputs and imported parts may be dicts or lists; OpenAI-compatible
+        gateways reject anything that is not a string (or a content-part list).
+        """
+        if value is None:
+            return ""
+        if isinstance(value, str):
+            return value
+        try:
+            return json.dumps(value, ensure_ascii=False)
+        except (TypeError, ValueError):
+            return str(value)
+
     async def _transcript(self, session_id: str) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [{"role": "system", "content": self.system_prompt}]
         for row in await self.store.list_messages(session_id, limit=200):
             role = row.get("role") or "user"
             if role == "user":
-                messages.append({"role": "user", "content": row.get("content") or ""})
+                messages.append({"role": "user", "content": self._as_text(row.get("content"))})
                 continue
             if role != "assistant":
-                messages.append({"role": role, "content": row.get("content") or ""})
+                messages.append({"role": role, "content": self._as_text(row.get("content"))})
                 continue
             parts = await self.store.list_parts(row["id"])
-            text = "\n".join(part.get("text") or "" for part in parts if part.get("type") == "text")
+            text = "\n".join(self._as_text(part.get("text")) for part in parts if part.get("type") == "text")
             entry: dict[str, Any] = {"role": "assistant", "content": text}
             tool_parts = [part for part in parts if part.get("type") == "tool"]
             if tool_parts:
@@ -425,11 +441,11 @@ class Agent:
                 for part in tool_parts:
                     state = part.get("state") or {}
                     tool_meta = part.get("tool") or {}
-                    content = state.get("output") or ""
+                    content = self._as_text(state.get("output"))
                     if state.get("status") == "denied":
                         content = "Permission denied by the user."
                     elif state.get("status") == "error":
-                        content = state.get("error") or "Tool failed."
+                        content = self._as_text(state.get("error")) or "Tool failed."
                     messages.append(
                         {
                             "role": "tool",
