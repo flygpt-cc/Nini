@@ -1,0 +1,55 @@
+# Caddyfile for nini-relay — automatic HTTPS + WebSocket-ready reverse proxy.
+#
+# The domain comes from the environment so the same file works for staging and
+# production: `RELAY_DOMAIN=relay.example.com` (see deploy/prod.env.example).
+# The default is a placeholder and MUST be replaced.
+#
+# Why this works for the relay
+# ----------------------------
+#   * Caddy terminates TLS and speaks plain HTTP/1.1 + WebSocket to `relay:4097`.
+#   * `reverse_proxy` upgrades WebSocket connections automatically: it forwards
+#     `Upgrade`/`Connection` and then runs the connection in full-duplex mode
+#     (`flush_interval -1`). Do NOT add a generic 60s idle timeout — the relay
+#     pings every 25s and drops a machine after 60s without a pong, so a shorter
+#     proxy timeout causes reconnect storms.
+#   * No `lb_*` / multi-upstream config: V1 is single-instance, channels are
+#     pinned to the process that accepted them (ADR-0002).
+{
+	# Replace with a real address; used only for ACME account emails.
+	email {$ACME_EMAIL:admin@example.com}
+
+	# Keep the admin endpoint on loopback: the compose healthcheck probes it.
+	admin 127.0.0.1:2019
+}
+
+{$RELAY_DOMAIN:relay.example.com} {
+	encode zstd gzip
+
+	# Health endpoint is not secret (the relay prints ok/version/counters only),
+	# and it is what external uptime checks hit.
+	reverse_proxy relay:4097 {
+		# Stream frames immediately; never buffer a WebSocket.
+		flush_interval -1
+
+		# Caddy already sets X-Forwarded-For / X-Forwarded-Proto to the real
+		# client by default (and replaces a spoofed inbound value), which is what
+		# the relay's per-IP rate limit needs once NINI_RELAY_TRUST_PROXY=1.
+
+		transport http {
+			dial_timeout 5s
+			# No read/response timeout: the relay owns liveness (ping/pong).
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	log {
+		output stdout
+		format json
+	}
+}

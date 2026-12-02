@@ -1,0 +1,170 @@
+# Continuous integration for the Nini monorepo.
+#
+# Jobs
+#   python   uv sync --frozen, ruff check/format, pytest
+#   web      pnpm install --frozen-lockfile, eslint, web + sdk build
+#   desktop  cargo check for the Tauri shell (macOS only)
+#   e2e      real relay + real service + 3 relay clients (main / PR / tag)
+#
+# Mirrors
+# -------
+# The repository is developed behind a network where pypi.org / registry.npmjs.org
+# are not always reachable, so *no* job assumes direct access:
+#   * uv reads the repository `uv.toml` (TUNA index) automatically — nothing to do.
+#   * npm: set the repository variable `NPM_REGISTRY` (e.g.
+#     https://registry.npmmirror.com) to rewrite pnpm's registry for this run.
+#   * cargo: set `CARGO_MIRROR` (e.g. https://rsproxy.cn) to install a
+#     crates-io source replacement before the rust job.
+# Both are optional: leave them unset on a runner with direct access.
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_HTTP_TIMEOUT: '120'
+  NPM_REGISTRY: ${{ vars.NPM_REGISTRY }}
+  CARGO_MIRROR: ${{ vars.CARGO_MIRROR }}
+
+jobs:
+  python:
+    name: python (uv + ruff + pytest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.9.x'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Sync workspace (frozen lockfile)
+        # `uv.toml` at the repo root pins the TUNA index; do not override it here.
+        run: uv sync --frozen
+
+      - name: Ruff lint
+        run: uv run ruff check .
+
+      - name: Ruff format check
+        run: uv run ruff format --check .
+
+      - name: Pytest
+        run: uv run pytest -q
+
+  web:
+    name: web (pnpm + eslint + build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: ESLint
+        # Scope matches the job: the web console and the TS SDK it consumes.
+        run: pnpm exec eslint apps/web packages/nini-sdk-ts
+
+      - name: Build SDK
+        run: pnpm -C packages/nini-sdk-ts build
+
+      - name: Build web console
+        run: pnpm -C apps/web build
+
+  desktop:
+    name: desktop (cargo check, macOS)
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Point cargo at a mirror (optional)
+        if: env.CARGO_MIRROR != ''
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cargo
+          cat > ~/.cargo/config.toml <<EOF
+          [source.crates-io]
+          replace-with = "mirror"
+          [source.mirror]
+          registry = "sparse+${CARGO_MIRROR}/index/"
+          EOF
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: cargo check
+        run: cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+
+  e2e:
+    name: e2e (relay + service + 3 clients)
+    # Only on main, pull requests, tags or a manual run: the E2E spawns real
+    # subprocesses and is the slowest job.
+    if: >-
+      github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.9.x'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Sync workspace (frozen lockfile)
+        run: uv sync --frozen
+
+      - name: Three-end E2E
+        # The script starts its own relay and service on loopback (47xxx ports),
+        # runs a fake OpenAI-compatible model and asserts every protocol step.
+        run: uv run python scripts/e2e_three_ends.py
+
+      - name: Upload logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-logs
+          path: |
+            ~/.nini/*.log
+          if-no-files-found: ignore
+          retention-days: 7

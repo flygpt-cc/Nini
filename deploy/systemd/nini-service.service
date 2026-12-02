@@ -1,0 +1,62 @@
+# nini-service — user-level systemd unit (runs as *your* user, not root).
+#
+# Install:
+#   mkdir -p ~/.config/systemd/user
+#   cp deploy/systemd/nini-service.service ~/.config/systemd/user/
+#   $EDITOR ~/.config/systemd/user/nini-service.service   # paths below
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now nini-service
+#   loginctl enable-linger "$USER"     # keep running after logout
+#   journalctl --user -u nini-service -f
+#
+# Why user-level: the service owns your workspace, your PTYs and ~/.nini. It
+# must never run as root — it can execute shell commands (that is the point).
+#
+# Paths use %h (= $HOME). Adjust `--workspace` and the repo location if Nini is
+# not checked out at ~/nini.
+
+[Unit]
+Description=Nini service (remote control daemon, single source of truth)
+Documentation=https://github.com/example/nini
+After=network-online.target
+Wants=network-online.target
+# Keep a hard restart ceiling so a crash-looping service does not spin forever.
+StartLimitIntervalSec=300
+StartLimitBurst=10
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+
+# Environment file is optional (leading '-'): create it with 0600 and put
+# NINI_TOKEN / NINI_RELAY_URL / NINI_MACHINE_KEY there instead of in this unit.
+EnvironmentFile=-%h/.config/nini/service.env
+Environment=NINI_HOME=%h/.nini
+Environment=PYTHONUNBUFFERED=1
+
+# Use the repo virtualenv directly; `uv run` would re-resolve on every start.
+ExecStart=%h/nini/.venv/bin/python -m nini_service \
+    --port 4096 \
+    --workspace %h/code/project
+
+Restart=always
+RestartSec=2
+# SIGTERM lets the lifespan close relay channels, PTYs and the runtime cleanly.
+KillSignal=SIGTERM
+TimeoutStopSec=20
+
+# Hardening (safe for a daemon that writes only to %h and /tmp).
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+UMask=0077
+
+# Logs go to the journal (stdout/stderr default). json-file style rotation is
+# not needed: journald handles rotation (`SystemMaxUse=` in journald.conf).
+
+[Install]
+WantedBy=default.target

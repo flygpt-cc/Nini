@@ -1,0 +1,232 @@
+# Release pipeline for Nini. Triggered by pushing a semver tag created by
+# `scripts/release.sh` (v0.2.0, v1.0.0-rc.1, ...).
+#
+# Jobs
+#   python-wheels  uv build --all-packages  -> python-dist artifact
+#   web-dist       vite build               -> nini-web-<tag>.tar.gz artifact
+#   relay-image    relay Dockerfile         -> ghcr.io/<owner>/<repo>/relay:<tag>
+#   desktop-dmg    Tauri macOS bundle       -> Nini_<tag>_aarch64.dmg artifact
+#   github-release collects the artifacts and creates the GitHub Release
+#
+# Signing
+# -------
+# The desktop job builds *unsigned* (ad-hoc) for now. See docs/DEPLOYMENT.md
+# §4 for the notarization secrets to add before shipping to users:
+#   APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY,
+#   APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID
+# TODO(release): enable `APPLE_SIGNING_IDENTITY` + notarization once the
+# certificate and App Store Connect API key exist.
+#
+# Mirrors: same knobs as ci.yml (`NPM_REGISTRY`, `CARGO_MIRROR`). The relay image
+# accepts `PIP_INDEX_URL` via a build arg for hosts that cannot reach pypi.org.
+
+name: release
+
+on:
+  push:
+    tags: ['v[0-9]*']
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_HTTP_TIMEOUT: '120'
+  NPM_REGISTRY: ${{ vars.NPM_REGISTRY }}
+  CARGO_MIRROR: ${{ vars.CARGO_MIRROR }}
+
+jobs:
+  python-wheels:
+    name: python wheels
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          version: '0.9.x'
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Build all workspace wheels + sdists
+        run: uv build --all-packages --out-dir dist
+
+      - name: Upload python artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  web-dist:
+    name: web static bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web console
+        run: pnpm -C apps/web build
+
+      - name: Package static site
+        run: tar -czf "nini-web-${GITHUB_REF_NAME}.tar.gz" -C apps/web/dist .
+
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: nini-web-${{ github.ref_name }}.tar.gz
+          if-no-files-found: error
+          retention-days: 30
+
+  relay-image:
+    name: relay image (GHCR)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute lowercase image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}/relay" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/relay.Dockerfile
+          push: true
+          tags: |
+            ${{ steps.image.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.image.outputs.name }}:latest
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+          # Hosts that cannot reach pypi.org can set the repo variable
+          # `PIP_INDEX_URL` (e.g. https://pypi.tuna.tsinghua.edu.cn/simple).
+          build-args: |
+            PIP_INDEX_URL=${{ vars.PIP_INDEX_URL }}
+          cache-from: type=gha,scope=relay
+          cache-to: type=gha,mode=max,scope=relay
+
+  desktop-dmg:
+    name: desktop dmg (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Point cargo at a mirror (optional)
+        if: env.CARGO_MIRROR != ''
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cargo
+          cat > ~/.cargo/config.toml <<EOF
+          [source.crates-io]
+          replace-with = "mirror"
+          [source.mirror]
+          registry = "sparse+${CARGO_MIRROR}/index/"
+          EOF
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: Build DMG (unsigned)
+        # TODO(release): add signing/notarization env (APPLE_CERTIFICATE,
+        # APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID,
+        # APPLE_PASSWORD, APPLE_TEAM_ID) and drop APPLE_SIGNING_IDENTITY="-".
+        env:
+          APPLE_SIGNING_IDENTITY: '-'
+          CI: 'true'
+        run: pnpm -C apps/desktop tauri build --bundles dmg
+
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-dmg
+          path: apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  github-release:
+    name: GitHub release
+    needs: [python-wheels, web-dist, relay-image, desktop-dmg]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          generate_release_notes: true
+          files: release-assets/*
+          fail_on_unmatched_files: false

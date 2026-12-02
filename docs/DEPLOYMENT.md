@@ -1,0 +1,402 @@
+# Nini 发布与部署手册
+
+面向三类人：**第一次把 Nini 部署到公网的人**、**每次发版的人**、**出事要回滚的人**。
+架构与安全取舍见 `docs/adr/0001-architecture.md` / `docs/adr/0002-relay-security.md`；
+日常运维排障见 `docs/OPERATIONS.md`；relay 容器细节见 `deploy/README.md`。
+
+所有示例里的 `example.com`、`ghcr.io/example/...`、证书/密钥都是占位符，**必须替换**。
+本手册不含任何真实域名或密钥。
+
+---
+
+## 0. 发布物一览
+
+| 产物 | 从哪来 | 部署到哪 | 谁消费 |
+| --- | --- | --- | --- |
+| Python wheels/sdists | `uv build --all-packages`（release CI 的 `python-wheels`） | 任意 Python 3.12 环境 / 私有索引 | `nini-service`、`nini-cli`、`nini-relay` |
+| Web 静态包 | `pnpm -C apps/web build` → `apps/web/dist` | nginx / 任意静态托管 + CDN | 浏览器 |
+| Relay 镜像 | `deploy/relay.Dockerfile` → GHCR | 公网 VPS（唯一必须公网暴露的组件） | service 与所有客户端 |
+| macOS 桌面 `Nini.app` / `.dmg` | `pnpm -C apps/desktop tauri build` | 用户 Mac（Developer ID 签名 + 公证） | 本机用户 |
+| iOS 包 | Expo / Xcode archive | TestFlight → App Store | iPhone/iPad |
+| Android AAB | Expo / Gradle | Play Console 内测轨道 → 正式轨道 | Android |
+
+发布版本号只有一个来源：仓库根 `pyproject.toml` 的 `version`。`scripts/release.sh`
+把它同步到所有 workspace 包、`package.json`、`tauri.conf.json`、`Cargo.toml` 和锁文件。
+
+---
+
+## 1. 环境变量
+
+### 1.1 relay（`deploy/relay.Dockerfile` / `nini-relay`）
+
+| 变量 | 默认 | 生产建议 | 说明 |
+| --- | --- | --- | --- |
+| `NINI_RELAY_HOST` | `127.0.0.1` | `0.0.0.0`（容器内） | 监听地址 |
+| `NINI_RELAY_PORT` | `4097` | `4097` | 监听端口 |
+| `NINI_RELAY_LOG_LEVEL` | `INFO` | `INFO` | `DEBUG` 会打印每帧元数据，别长期开 |
+| `NINI_RELAY_ACCESS_LOG` | `0` | `0` | uvicorn 访问日志（健康检查会刷屏） |
+| `NINI_RELAY_PING_INTERVAL` | `25` | `25` | 对机器 ping 间隔（秒） |
+| `NINI_RELAY_PONG_TIMEOUT` | `60` | `60` | 超时踢机器；**反代空闲超时必须大于它** |
+| `NINI_RELAY_PAIRING_TTL` | `300` | `300` | 配对码默认有效期 |
+| `NINI_RELAY_MAX_PAIRING_TTL` | `3600` | `3600` | 配对码有效期上限 |
+| `NINI_RELAY_MAX_PAYLOAD` | `8388608` | 默认 | 单个桥接帧解码后上限（8 MiB） |
+| `NINI_RELAY_RATE_LIMIT_PER_MIN` | `60` | `120` | 每 IP 每分钟连接/配对次数 |
+| `NINI_RELAY_TRUST_PROXY` | `0` | `1`（仅当 Caddy/nginx 是唯一入口） | 信任 `X-Forwarded-For`；直接暴露时**必须为 0** |
+| `NINI_RELAY_BACKEND` | `memory` | `memory`（单实例） | `redis` 仅在多实例共享注册表时需要 |
+| `NINI_RELAY_REDIS_URL` | `redis://127.0.0.1:6379/0` | — | `backend=redis` 时生效 |
+| `NINI_RELAY_ENV` | `dev` | `prod` | Redis key 前缀 `nini:{env}:` |
+
+### 1.2 nini-service（守护进程）
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `NINI_HOME` | `~/.nini` | token、`machine.json`、sqlite 所在目录（0700） |
+| `NINI_WORKSPACE` | 当前目录 | 默认工作区；命令行 `--workspace` 优先 |
+| `NINI_RELAY_URL` | 空 | `wss://relay.example.com`；空 = 不连中继 |
+| `NINI_MACHINE_ID` | 自动生成 | 机器可读名（`mac-1`），用于后台定位 |
+| `NINI_MACHINE_KEY` | 自动生成 | 32B urlsafe，写入 `~/.nini/machine.json`（0600） |
+| `NINI_RELAY_ENABLED` | `1` | `0` 关闭外联（`/api/relay/pair` 返回 503） |
+| `NINI_E2E` | `required` | `off` 仅用于受信任的本机/测试链路 |
+| `NINI_RUNTIME` | `core` | `stub` 只用于测试 |
+| `NINI_NO_WATCH` | 空 | `1` 关闭文件监听 |
+| `NINI_BASE_URL` / `NINI_API_KEY` / `NINI_MODEL` | OpenAI 官方 | 模型供应商（OpenAI 兼容） |
+| `NINI_TOKEN` | — | **CLI/脚本**读它覆盖 `~/.nini/token`；service 自己写 token 文件 |
+
+### 1.3 Web 控制台
+
+控制台**没有构建期环境变量**：连接页里填 service 地址（`http://127.0.0.1:4096` 或
+`https://service.example.com`）和 token，relay 地址由 service 下发。可选 `VITE_*`
+变量见 `.env.example`，但当前代码不依赖它们。
+
+---
+
+## 2. Web 静态站点
+
+```bash
+pnpm install --frozen-lockfile
+pnpm -C apps/web build               # 输出 apps/web/dist
+tar -czf nini-web-$(cat package.json | jq -r .version).tar.gz -C apps/web/dist .
+```
+
+服务器上：
+
+```bash
+sudo mkdir -p /var/www/nini
+sudo tar -xzf nini-web-0.2.0.tar.gz -C /var/www/nini
+sudo cp deploy/nginx-web.conf /etc/nginx/conf.d/nini-web.conf
+sudo $EDITOR /etc/nginx/conf.d/nini-web.conf   # 域名、证书、root
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+要点（`deploy/nginx-web.conf` 已实现）：
+
+- `try_files $uri $uri/ /index.html`：SPA 深链接不 404。
+- `index.html` `no-store`；`/assets/*` 一年 immutable（Vite 文件名带 hash）。
+- 安全头：HSTS、`X-Content-Type-Options`、`X-Frame-Options: DENY`、
+  `Referrer-Policy`、`Permissions-Policy`；CSP 默认注释掉，先用 report-only 观察
+  `connect-src`（需放行 `wss://relay.example.com` 与 service 地址）。
+
+**回滚**：解压上一个版本的 tarball 覆盖 `/var/www/nini` 即可（`index.html` 不缓存，
+用户刷新即生效；旧 `/assets` 可保留一两个版本便于回滚）。
+
+---
+
+## 3. Relay（Docker + Caddy）
+
+### 3.1 镜像
+
+release CI 在 tag `v*` 时构建并推送：
+
+```
+ghcr.io/<owner>/<repo>/relay:<tag>
+ghcr.io/<owner>/<repo>/relay:latest
+```
+
+手工构建（本地验证 / 无 CI 时）：
+
+```bash
+docker build -f deploy/relay.Dockerfile -t nini-relay:0.2.0 .
+# 国内网络可加：--build-arg PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+镜像特征：`python:3.12-slim`、只装 relay 包、非 root（uid 10001）、
+`HEALTHCHECK` 打 `/health`、预期 `read_only: true`、无 volume。
+
+### 3.2 生产编排（单机）
+
+```bash
+cp deploy/prod.env.example deploy/prod.env
+chmod 600 deploy/prod.env
+$EDITOR deploy/prod.env          # RELAY_DOMAIN / ACME_EMAIL / RELAY_IMAGE
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env config   # 先校验
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d
+docker compose -f deploy/docker-compose.prod.yml ps          # relay healthy, caddy healthy
+curl -sS https://relay.example.com/health
+# {"ok":true,"name":"nini-relay","version":"0.2.0","machines":0,"clients":0,...}
+```
+
+这个文件里做了什么：
+
+- **relay**：只读根文件系统、`cap_drop: ALL`、`no-new-privileges`、`tmpfs /tmp`、
+  无 volume、CPU 0.5 / 内存 256M 上限、json-file 日志轮转（10m×3）、`init: true`、
+  `stop_grace_period: 30s`。**不发布端口**，只在内部 `edge` 网络给 Caddy 用。
+- **Caddy**：只发布 80/443（含 HTTP/3 UDP），`Caddyfile` 只读挂载，可写状态只有
+  `caddy_data`（证书）和 `caddy_config`，`NET_BIND_SERVICE` + `CHOWN` 之外全部丢弃。
+- `NINI_RELAY_TRUST_PROXY=1` 只因为 Caddy 是唯一入口；如果绕过 Caddy 直连 relay，
+  必须改回 `0`，否则限流可被伪造的 `X-Forwarded-For` 绕过。
+
+### 3.3 Caddy 与 WebSocket
+
+`deploy/Caddyfile` 用 `{$RELAY_DOMAIN:relay.example.com}` 取域名，
+`reverse_proxy relay:4097 { flush_interval -1 }`。Caddy **自动**转发
+`Upgrade`/`Connection` 并进入全双工；不需要（也不应该）手写 60s 空闲超时——
+relay 每 25s ping，60s 没 pong 就踢机器，反代超时更短会导致重连风暴。
+
+> **TLS 证书**：首次启动 Caddy 会向 Let's Encrypt 申请证书，要求 DNS 已指向本机、
+> 80/443 从公网可达。证书保存在 `nini-caddy-data` 卷里，**不要** `docker compose down -v`。
+
+### 3.4 云主机最小配置与容量
+
+**结论（保守值）**：1 vCPU / 1 GiB 内存的机器，单 relay 实例建议**不超过 200 个
+并发 WebSocket 连接**（机器 + 客户端合计），其中**同时活跃推送的不超过 50 个**。
+纯待机（连接多、几乎无帧）可到 ~500，但不要按这个数字做容量规划。
+
+依据：
+
+1. relay 无状态、不解析 payload、不落盘，每个连接的成本是「一个 uvicorn/asyncio
+   WebSocket 对象 + 每个通道几十 KB 缓冲」，与消息大小无关（大帧直接转发）。
+2. 镜像基线 RSS 实测 **约 38 MiB**（`python:3.12-slim` + fastapi/uvicorn，
+   空载健康检查后 `docker stats`，命令见下），Caddy 约 30–40 MiB，系统与 docker
+   约 150–250 MiB。
+3. 1 GiB 扣掉上述固定开销后约剩 600–700 MiB 给连接缓冲，按每连接 64–128 KiB
+   估算，内存上限在数千级；**真正的瓶颈是 1 个 vCPU 的帧转发与 JSON 校验**——
+   双向各 200 个活跃流式连接就会把单核打满并抬高 ping 延迟。
+4. 因此把内存上限当成安全边界、把 CPU 当成容量边界，取「200 总连接 / 50 活跃」
+   作为保守规划值。
+
+实测基线（可复现）：
+
+```bash
+docker run -d --name relay-probe --read-only --tmpfs /tmp:size=16m \
+  --cap-drop ALL --security-opt no-new-privileges \
+  -p 4097:4097 nini-relay:ci
+sleep 6 && docker stats --no-stream --format '{{.MemUsage}}' relay-probe   # ≈38 MiB
+curl -s http://127.0.0.1:4097/health
+docker rm -f relay-probe
+```
+
+扩容顺序：先升 CPU（2C 再评估一次连接数上限），再考虑多实例——但 **V1 不支持多副本
+跨实例路由**（ADR-0002），需要粘性路由或 Redis 注册表后才能横向扩。
+
+### 3.5 升级 / 回滚
+
+```bash
+# 升级（固定 tag，不要用 latest 做生产）
+$EDITOR deploy/prod.env           # RELAY_IMAGE=ghcr.io/<owner>/<repo>/relay:0.2.0
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env pull relay
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d relay
+curl -sS https://relay.example.com/health
+
+# 回滚：把 tag 改回上一个版本，重复上面两条
+# relay 无状态、无迁移；客户端按 seq 自动补发，滚动窗口内事件不丢
+```
+
+重启代价：所有机器进入 1/2/4/8/16/30s 退避重连，客户端 `resume{since}` 补发；
+期间新配对会返回 503 `relay_offline`（service 侧的 `/api/relay/pair`）。
+
+---
+
+## 4. nini-service
+
+推荐用户级 systemd（`deploy/systemd/nini-service.service`）：
+
+```bash
+mkdir -p ~/.config/nini
+install -m 600 /dev/null ~/.config/nini/service.env
+$EDITOR ~/.config/nini/service.env      # NINI_RELAY_URL / NINI_MACHINE_KEY ...
+mkdir -p ~/.config/systemd/user
+cp deploy/systemd/nini-service.service ~/.config/systemd/user/
+$EDITOR ~/.config/systemd/user/nini-service.service   # 改 --workspace 路径
+systemctl --user daemon-reload
+systemctl --user enable --now nini-service
+loginctl enable-linger "$USER"
+journalctl --user -u nini-service -f
+```
+
+服务必须跑在**用户态**：它能执行 shell、读写你的工作区，root 化等于把整台机器交出去。
+
+**升级**：
+
+```bash
+cd ~/nini && git fetch --tags && git checkout v0.2.0
+uv sync --frozen
+systemctl --user restart nini-service
+nini doctor          # token / service / 协议 / relay / workspace 五项
+```
+
+**回滚**：
+
+```bash
+cd ~/nini && git checkout v0.1.0 && uv sync --frozen
+systemctl --user restart nini-service
+```
+
+注意：sqlite 在 `~/.nini/nini.db`，升级不会删除；跨大版本若 schema 变更，回滚前
+先备份 `~/.nini`（`cp -a ~/.nini ~/.nini.bak-$(date +%F)`）。
+
+---
+
+## 5. macOS 桌面（Developer ID + 公证）
+
+构建：
+
+```bash
+pnpm install --frozen-lockfile
+pnpm -C apps/web build
+pnpm -C apps/desktop tauri build --bundles dmg
+# 产物：apps/desktop/src-tauri/target/release/bundle/dmg/Nini_<version>_aarch64.dmg
+```
+
+签名 + 公证（需要 Apple Developer Program 的 **Developer ID Application** 证书）：
+
+```bash
+APP="apps/desktop/src-tauri/target/release/bundle/macos/Nini.app"
+DMG="apps/desktop/src-tauri/target/release/bundle/dmg/Nini_0.2.0_aarch64.dmg"
+
+# 1) 深度签名（--options runtime 是公证的前提）
+codesign --force --deep --options runtime --timestamp \
+  --sign "Developer ID Application: Example Inc (TEAMID1234)" "$APP"
+codesign --verify --deep --strict --verbose=2 "$APP"
+
+# 2) 公证（用 App Store Connect API Key，避免把密码写进脚本）
+xcrun notarytool submit "$DMG" \
+  --key ~/.appstoreconnect/AuthKey_XXXXXXXXXX.p8 \
+  --key-id XXXXXXXXXX --issuer 00000000-0000-0000-0000-000000000000 \
+  --wait
+
+# 3) 装订票据并验收
+xcrun stapler staple "$DMG"
+spctl -a -vv --type install "$DMG"
+```
+
+CI：`.github/workflows/release.yml` 的 `desktop-dmg` 目前**不签名**（
+`APPLE_SIGNING_IDENTITY: "-"` + TODO）。上线前在仓库 Secrets 里加
+`APPLE_CERTIFICATE`（base64 p12）、`APPLE_CERTIFICATE_PASSWORD`、
+`APPLE_SIGNING_IDENTITY`、`APPLE_ID`、`APPLE_PASSWORD`（app-specific password）
+或 `APPLE_API_KEY` 三类凭据，然后去掉 ad-hoc 身份。
+
+未公证的包在用户机器上会被 Gatekeeper 拦（右键打开可绕过，但不能作为正式发布）。
+
+**回滚**：dmg 是独立产物，让用户装回旧 dmg；服务端无需配合。降级后若
+`~/Library/Application Support/app.nini.desktop` 里的设置格式不兼容，删除该目录即可。
+
+---
+
+## 6. iOS（TestFlight）
+
+工程当前是 Expo（`apps/mobile/app.json`，`ios.bundleIdentifier` 尚未设置，发版前必须补）。
+
+方式 A（推荐，EAS）：
+
+```bash
+cd apps/mobile
+npx eas-cli login
+npx eas-cli build -p ios --profile production      # 需要 eas.json 与 Apple 凭据
+npx eas-cli submit -p ios --latest
+```
+
+方式 B（本地 Xcode）：
+
+```bash
+npx expo prebuild -p ios --clean
+xcodebuild -workspace ios/Nini.xcworkspace -scheme Nini \
+  -configuration Release -archivePath build/Nini.xcarchive archive
+xcodebuild -exportArchive -archivePath build/Nini.xcarchive \
+  -exportOptionsPlist ExportOptions.plist -exportPath build/ipa
+xcrun altool --upload-app -f build/ipa/Nini.ipa -t ios \
+  --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID"
+```
+
+TestFlight 流程：上传 → App Store Connect 处理（几分钟到半小时）→ 内部测试组
+（无需审核）→ 外部测试组（需 Beta App Review）→ 正式提审。
+
+版本号：`app.json` 的 `expo.version` 由 `release.sh` 同步；`ios.buildNumber` 需要
+单调递增（EAS 可 `autoIncrement`），否则上传被拒。
+
+**回滚**：TestFlight 不能删除已上传构建，只能「停止测试」并让测试者装回上一个
+构建；正式版回滚只能提交新版本（Apple 不允许降级上架）。
+
+---
+
+## 7. Android（Play 内测）
+
+```bash
+cd apps/mobile
+npx eas-cli build -p android --profile production     # 输出 .aab
+# 或本地：cd android && ./gradlew bundleRelease
+```
+
+Play Console：
+
+1. 创建应用（包名 `com.nini.app`，已配置）。
+2. **内部测试**轨道上传 `.aab` → 添加测试邮箱 → 审核通常几小时内。
+3. 内测稳定后晋升到封闭测试 / 开放测试 / 正式轨道。
+
+签名：首次上传即锁定 Play App Signing；本地 keystore（`*.jks`）已被 `.gitignore`，
+**不要提交**。`versionCode` 必须单调递增（EAS `autoIncrement` 或
+`android/app/build.gradle` 手动改）。
+
+**回滚**：Play 支持「暂停发布」和「回滚到上一版本」（正式轨道、未全量发布时）；
+已全量发布的版本只能发新版本修复。
+
+---
+
+## 8. 发布流程（`scripts/release.sh`）
+
+```bash
+scripts/release.sh patch --dry-run     # 先看会改什么、CHANGELOG 长什么样
+scripts/release.sh patch               # 改版本 + CHANGELOG + commit + tag + push
+```
+
+脚本做的事：
+
+1. 从根 `pyproject.toml` 读版本，`patch|minor|major` 递增。
+2. 同步 16 个文件（所有 workspace `pyproject.toml`、5 个 `package.json`、
+   `tauri.conf.json`、`Cargo.toml`、`Cargo.lock`、`uv.lock`）。
+3. 用 `git log` 按 conventional commit 生成 CHANGELOG 段落（Added/Changed/
+   Fixed/Docs/Internal），插入 `CHANGELOG.md` 顶部。
+4. `git commit -m "chore(release): vX.Y.Z"` → `git tag -a` → `git push origin <branch>` +
+   `git push origin vX.Y.Z`。
+
+`--dry-run` 是纯只读：不写文件、不建 tag、不 push（跑完 `git status` 不变）。
+`--no-push` 只本地提交打 tag；`--allow-dirty` 跳过工作区干净检查（不推荐）。
+
+推送 tag 后 `.github/workflows/release.yml` 自动产出：Python wheels、web 静态包、
+relay 镜像（GHCR）、macOS dmg，并创建 GitHub Release。
+
+---
+
+## 9. 回滚矩阵
+
+| 组件 | 回滚动作 | 影响面 | 数据风险 |
+| --- | --- | --- | --- |
+| Web | 覆盖回上一版 `dist` | 仅浏览器，刷新即生效 | 无 |
+| Relay | `RELAY_IMAGE` 改回旧 tag + `up -d` | 全部远程连接重连一次 | 无（无状态） |
+| Service | `git checkout <tag>` + `uv sync` + restart | 本机会话短暂中断 | 低；先备份 `~/.nini` |
+| macOS | 用户装回旧 dmg | 单机 | 低 |
+| iOS | 停 TestFlight 测试 / 发新版本 | 测试者或用户 | 无 |
+| Android | 暂停发布 / 回滚轨道 / 发新版本 | 测试者或用户 | 无 |
+
+---
+
+## 10. 故障速查
+
+| 现象 | 先查什么 |
+| --- | --- |
+| `curl https://relay/health` 超时 | 安全组 80/443、DNS、Caddy 日志 `docker logs nini-caddy`；证书签发失败通常是 80 端口不通 |
+| Caddy 502 | `docker compose ps` 看 relay 是否 healthy；`docker logs nini-relay`；relay `read_only` 下不需要写盘，502 一般是容器没起来 |
+| WebSocket 连上就断 | 反代空闲超时 < `NINI_RELAY_PONG_TIMEOUT`；确认 `Upgrade`/`Connection` 被转发（Caddy 默认支持） |
+| 配对返回 503 `relay_offline` | service 没连上 relay：`nini doctor`、`journalctl --user -u nini-service` 里的 `relay reconnect in Ns` |
+| 所有客户端 401 | token 不一致：`~/.nini/token` 与客户端填的是否同一 `NINI_HOME` |
+| 限流误伤 | 反代后是否设置 `NINI_RELAY_TRUST_PROXY=1`，且只有可信反代能设 `X-Forwarded-For` |
+| 磁盘被日志写满 | relay/Caddy 都是 json-file 10m×3；service 走 journald，检查 `SystemMaxUse=` |

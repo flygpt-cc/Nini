@@ -87,3 +87,67 @@ uv run python -m nini_service --port 4096
 - relay 不做存储，无状态；崩溃重启后机器 1/2/4/8/16/30s 退避重连，客户端用 `since`
   补发，不丢事件。
 - 多副本目前**不**支持跨实例路由（ADR-0002 第四条），需要粘性路由或等 Redis registry。
+
+---
+
+## 生产编排（relay + Caddy，单机）
+
+`docker-compose.yml` 只是最小示例。生产用 `docker-compose.prod.yml`：relay 不发布
+端口，只挂在内部网络；Caddy 在前端自动申请/续期 TLS 并把 `wss://` 反代到
+`relay:4097`。
+
+```bash
+cp deploy/prod.env.example deploy/prod.env
+chmod 600 deploy/prod.env
+$EDITOR deploy/prod.env        # RELAY_DOMAIN / ACME_EMAIL / RELAY_IMAGE
+
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env config
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env ps
+curl -sS "https://${RELAY_DOMAIN}/health"
+```
+
+- relay：`read_only`、`cap_drop: ALL`、`no-new-privileges`、无 volume、`tmpfs /tmp`、
+  CPU 0.5 / 内存 256M、日志 10m×3、`stop_grace_period: 30s`。
+- caddy：只发布 80/443，`Caddyfile` 只读挂载，可写状态只有 `nini-caddy-data`
+  （证书，**不要** `down -v`）与 `nini-caddy-config`。
+- `NINI_RELAY_TRUST_PROXY=1` 只因为 Caddy 是唯一入口；绕过 Caddy 直连时必须改回 `0`。
+
+Caddy 会自动转发 `Upgrade`/`Connection`；**不要**给 WebSocket 加小于 60s 的空闲
+超时（relay 25s ping、60s 无 pong 踢机器）。完整说明见 `docs/DEPLOYMENT.md`。
+
+## 云主机最小配置与容量
+
+保守规划：**1C1G 跑一个 relay，≤ 200 个并发 WebSocket（机器+客户端合计），
+其中活跃推送 ≤ 50**。纯待机可到 ~500，但不要按它做容量规划。
+
+依据：镜像基线 RSS 实测约 38 MiB（slim + fastapi/uvicorn），Caddy 30–40 MiB，
+系统 150–250 MiB；剩余内存按每连接 64–128 KiB 估算有数千连接余量，**但 1 个 vCPU
+的帧转发与 JSON 校验先到瓶颈**。扩容量先升 CPU；多副本 V1 不支持（ADR-0002）。
+
+## 升级 / 回滚
+
+```bash
+# 升级：固定 tag，不用 latest
+$EDITOR deploy/prod.env        # RELAY_IMAGE=ghcr.io/<owner>/<repo>/relay:0.2.0
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env pull relay
+docker compose -f deploy/docker-compose.prod.yml --env-file deploy/prod.env up -d relay
+curl -sS https://relay.example.com/health
+
+# 回滚：RELAY_IMAGE 改回旧 tag，重复上面两步
+```
+
+relay 无状态、无数据迁移；重启后机器按 1/2/4/8/16/30s 退避重连，客户端用
+`resume{since}` 补发。
+
+## 相关文件
+
+| 文件 | 用途 |
+| --- | --- |
+| `deploy/docker-compose.prod.yml` | 生产编排（relay + Caddy） |
+| `deploy/Caddyfile` | 自动 TLS + WS 反代（`RELAY_DOMAIN` 环境变量） |
+| `deploy/prod.env.example` | 生产环境变量模板（复制为 `prod.env`，勿提交） |
+| `deploy/relay.Dockerfile` | relay 镜像（支持 `PIP_INDEX_URL` 构建参数） |
+| `deploy/systemd/nini-service.service` | service 用户级 systemd 单元 |
+| `deploy/nginx-web.conf` | web 静态站点 + SPA fallback + 安全头 |
+| `docs/DEPLOYMENT.md` | 三端完整发布/回滚手册 |
