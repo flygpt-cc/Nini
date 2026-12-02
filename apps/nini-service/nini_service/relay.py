@@ -31,7 +31,6 @@ import os
 import secrets
 import socket
 import string
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,8 +41,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
-from nini_service.e2e import E2EFailed, code_digest, server_handshake
+from nini_service.e2e import E2EFailed, server_handshake
 from nini_service.pairing import display_pairing_code, generate_pairing_code, pairing_code_hash
+from nini_service.pairing_store import PairingStore, pairing_path
 
 log = logging.getLogger("nini_service.relay")
 
@@ -388,10 +388,16 @@ class RelayClient:
         self._send_lock: asyncio.Lock | None = None
         self._attempt = 0
         # §17: the KDF needs `sha256(code)`, never the code itself. Digests are
-        # kept so a `?ct=` reconnect (up to the 7-day token TTL) can still derive
-        # the key. Bounded, in memory only: after a restart a token reconnect
-        # fails the handshake loudly and the client re-pairs (§17: no downgrade).
-        self._codes: dict[bytes, float] = {}
+        # kept in `~/.nini/pairing.json` (0600) so a `?ct=` reconnect keeps working
+        # after a restart, for as long as the relay honours the token (7 days).
+        # `persist=False` when NINI_E2E=off: a disabled feature writes nothing.
+        self.pairing = PairingStore(
+            pairing_path(self.settings.home),
+            self.config.machine_id,
+            ttl=CODE_RETENTION_S,
+            persist=settings.e2e_required,
+        )
+        self.pairing.load()
 
     # -- introspection ------------------------------------------------
     @property
@@ -426,23 +432,12 @@ class RelayClient:
         return self
 
     # -- §17 key material ---------------------------------------------
-    def remember_code(self, code: str) -> None:
-        """Keep `sha256(canonical code)` so later channels can derive the key."""
-        now = time.monotonic()
-        self._forget_codes(now)
-        self._codes[code_digest(code)] = now + CODE_RETENTION_S
-        if len(self._codes) > MAX_REMEMBERED_CODES:
-            oldest = min(self._codes, key=lambda item: self._codes[item])
-            self._codes.pop(oldest, None)
+    def remember_code(self, code: str, *, client_token_hash: str | None = None) -> None:
+        """Persist `sha256(canonical code)` so later channels can derive the key."""
+        self.pairing.add(code, client_token_hash=client_token_hash)
 
     def code_digests(self) -> list[bytes]:
-        self._forget_codes(time.monotonic())
-        return list(self._codes)
-
-    def _forget_codes(self, now: float) -> None:
-        for digest, expires in list(self._codes.items()):
-            if expires <= now:
-                self._codes.pop(digest, None)
+        return self.pairing.digests()
 
     # -- lifecycle ----------------------------------------------------
     async def start(self) -> None:

@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import stat
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -33,6 +34,12 @@ from nini_service.e2e import (
     seal,
 )
 from nini_service.pairing import generate_pairing_code
+from nini_service.pairing_store import (
+    PairingStore,
+    code_sha256,
+    iso_utc,
+    pairing_path,
+)
 from nini_service.relay import RelayClient
 from nini_service.runtime_stub import MemoryRuntime
 
@@ -272,7 +279,7 @@ def test_a_wrong_client_proof_is_refused(workspace: Path, tmp_path: Path) -> Non
     asyncio.run(scenario())
 
 
-def test_an_unknown_pairing_code_cannot_derives_the_key(workspace: Path, tmp_path: Path) -> None:
+def test_an_unknown_pairing_code_cannot_derive_the_key(workspace: Path, tmp_path: Path) -> None:
     async def scenario() -> None:
         async with bridge(workspace, tmp_path / "home", codes=(CODE,)) as (b, _runtime):
             b.open()
@@ -394,20 +401,146 @@ def test_any_registered_code_can_open_the_channel(workspace: Path, tmp_path: Pat
     asyncio.run(scenario())
 
 
-def test_remembered_codes_are_digests_and_forget_expired_entries(
-    workspace: Path, tmp_path: Path
-) -> None:
+def test_remembered_codes_are_digests_only(workspace: Path, tmp_path: Path) -> None:
+    """`~/.nini/pairing.json`: 0600, one digest per code, never the code itself."""
+
     async def scenario() -> None:
-        async with bridge(workspace, tmp_path / "home") as (b, _runtime):
+        home = tmp_path / "home"
+        async with bridge(workspace, home) as (b, _runtime):
             relay = b.relay
             relay.remember_code(CODE)
             assert code_digest(CODE) in relay.code_digests()
-            # The plaintext code is not stored anywhere in the client.
-            assert CODE not in repr(relay._codes)
+            assert CODE not in repr(relay.pairing.entries())
             for digest in relay.code_digests():
                 assert len(digest) == 32
 
+            path = pairing_path(home)
+            assert path.exists(), "NINI_E2E=required must persist the digest"
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+            stored = json.loads(path.read_text(encoding="utf-8"))
+            key = code_sha256(CODE)
+            assert list(stored) == [key], stored
+            assert set(stored[key]) == {"machine_id", "client_token_hash", "expires_at"}
+            assert stored[key]["machine_id"] == relay.config.machine_id
+            assert stored[key]["client_token_hash"] is None
+            assert "expires_at" in stored[key]
+            assert CODE not in path.read_text(encoding="utf-8"), "the code must never be stored"
+
     asyncio.run(scenario())
+
+
+def test_a_restarted_service_completes_the_handshake_from_the_file(
+    workspace: Path, tmp_path: Path
+) -> None:
+    """§22: a `?ct=` reconnect after a restart still has the KDF digest."""
+    home = tmp_path / "home"
+
+    async def first_run() -> None:
+        async with bridge(workspace, home) as (b, _runtime):
+            b.relay.remember_code(CODE)  # what `nini pair` does
+
+    async def second_run() -> None:
+        # A brand-new RelayClient (new process) on the same home, no remember_code.
+        async with bridge(workspace, home) as (b, _runtime):
+            assert code_digest(CODE) in b.relay.code_digests(), "digest not loaded from disk"
+            b.open()
+            client, _hello = await b.handshake()
+            payloads = await b.wait_payloads(3)
+            assert client.open_json(payloads[2])["type"] == "server.hello"
+
+    asyncio.run(first_run())
+    asyncio.run(second_run())
+
+
+def test_an_expired_digest_is_refused_and_pruned(workspace: Path, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    path = pairing_path(home)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                code_sha256(CODE): {
+                    "machine_id": "mac-test",  # relay_config() in the harness
+                    "client_token_hash": None,
+                    "expires_at": iso_utc(1.0),  # 1970 — long expired
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert stat.S_IMODE(path.stat().st_mode) != 0o600  # written by hand above
+
+    async def scenario() -> None:
+        async with bridge(workspace, home) as (b, _runtime):
+            assert b.relay.code_digests() == [], "expired digests must not be loaded"
+            b.open()
+            hello = json.loads((await b.wait_payloads(1))[0])
+            client = E2EClient(CODE)
+            b.push(client.init(hello))
+            b.push(client.ready())
+            error = json.loads((await b.wait_payloads(2))[1])
+            assert error["code"] == "e2e_failed", error
+            await b.wait_closed()
+
+    asyncio.run(scenario())
+    assert json.loads(path.read_text(encoding="utf-8")) == {}, "expired entry must be pruned"
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600, "rewriting must tighten permissions"
+
+
+def test_e2e_off_never_writes_the_pairing_file(workspace: Path, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+
+    async def scenario() -> None:
+        async with bridge(workspace, home, e2e="off") as (b, _runtime):
+            b.relay.remember_code(CODE)
+            assert code_digest(CODE) in b.relay.code_digests(), "kept in memory only"
+            assert not pairing_path(home).exists()
+
+    asyncio.run(scenario())
+
+
+def test_pairing_store_prunes_expired_and_other_machine_entries(tmp_path: Path) -> None:
+    now = 1_700_000_000.0
+    path = pairing_path(tmp_path / "home")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    live = code_sha256(CODE)
+    expired = code_sha256("ZZZZZ-ZZZZZ")
+    foreign = code_sha256("YYYYY-YYYYY")
+    path.write_text(
+        json.dumps(
+            {
+                live: {
+                    "machine_id": "mac-test",
+                    "client_token_hash": None,
+                    "expires_at": iso_utc(now + 60),
+                },
+                expired: {
+                    "machine_id": "mac-test",
+                    "client_token_hash": None,
+                    "expires_at": iso_utc(now - 1),
+                },
+                foreign: {
+                    "machine_id": "some-older-machine",
+                    "client_token_hash": "abc",
+                    "expires_at": iso_utc(now + 60),
+                },
+                "not-a-digest": {"machine_id": "mac-test", "expires_at": "nope"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    store = PairingStore(path, "mac-test", clock=lambda: now)
+    assert store.load() == 1
+    assert [entry.code_sha256 for entry in store.entries()] == [live]
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    assert list(stored) == [live]
+    assert stored[live]["expires_at"] == iso_utc(now + 60)
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+
+    # A digest that expires later is dropped by the next prune.
+    later = PairingStore(path, "mac-test", clock=lambda: now + 120)
+    assert later.load() == 0
+    assert json.loads(path.read_text(encoding="utf-8")) == {}
 
 
 def test_e2e_defaults_to_required_and_env_can_disable_it(
