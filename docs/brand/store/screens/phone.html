@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Nini — App Store screenshot template (phone 1290×2796)</title>
+<!--
+  Reusable template. Design canvas 430×932 (ratio 0.4614, same as 1290×2796).
+  Render: chrome --headless --window-size=1290,2796 --screenshot=phone.png file://phone.html
+  All artwork is CSS/SVG — no external images. Swap the .screen block for a real capture.
+-->
+<style>
+  :root{
+    --bg:#0B0B10; --ink:#E8E9F0; --muted:#8C8FA3; --faint:#6F7286;
+    --indigo:#5B5BF5; --mint:#3DDC97; --line:rgba(255,255,255,.08);
+    --card:#12131B; --card-2:#151622;
+    --mono:'SF Mono',ui-monospace,'JetBrains Mono',Menlo,monospace;
+    --sans:Inter,-apple-system,'SF Pro Display','Helvetica Neue',Arial,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg)}
+  body{display:grid;place-items:center;overflow:hidden}
+  .art{position:relative;width:430px;height:932px;overflow:hidden;background:
+      radial-gradient(120% 60% at 50% -6%, #191A2C 0%, rgba(11,11,16,0) 62%),
+      radial-gradient(80% 40% at 90% 100%, rgba(91,91,245,.16) 0%, rgba(11,11,16,0) 70%),
+      #0B0B10;
+      font-family:var(--sans);color:var(--ink)}
+  .kicker{display:flex;align-items:center;gap:9px;font-family:var(--mono);font-size:12px;
+          letter-spacing:3px;color:var(--muted);padding-top:64px}
+  .kicker .led{width:7px;height:7px;border-radius:50%;background:var(--mint);
+               box-shadow:0 0 0 4px rgba(61,220,151,.14)}
+  h1{font-size:47px;line-height:1.14;font-weight:700;letter-spacing:-1.4px;margin-top:20px}
+  h1 em{font-style:normal;color:var(--indigo)}
+  .sub{margin-top:16px;font-size:16px;line-height:1.6;color:var(--muted);max-width:340px}
+  .hero{padding:0 40px}
+
+  /* device */
+  .stage{position:absolute;left:0;right:0;bottom:-40px;display:grid;place-items:center}
+  .phone{position:relative;width:358px;height:700px;border-radius:56px;
+          background:linear-gradient(160deg,#2A2C3B,#15161F 40%,#101119);
+          padding:11px;box-shadow:0 40px 80px rgba(0,0,0,.6), 0 0 0 1px rgba(255,255,255,.10),
+                     inset 0 0 0 1px rgba(255,255,255,.06)}
+  .screen{position:relative;width:100%;height:100%;border-radius:46px;background:#0E0F16;
+          overflow:hidden;display:flex;flex-direction:column}
+  .notch{position:absolute;top:12px;left:50%;transform:translateX(-50%);
+         width:96px;height:26px;border-radius:16px;background:#05060A;z-index:3}
+  .status{display:flex;justify-content:space-between;align-items:center;
+          padding:16px 24px 6px;font-family:var(--mono);font-size:11px;color:#9296AD}
+  .status .right{display:flex;gap:5px;align-items:center}
+  .bars{display:flex;gap:2px;align-items:flex-end;height:9px}
+  .bars i{width:3px;background:#9296AD;border-radius:1px}
+  .bars i:nth-child(1){height:3px}.bars i:nth-child(2){height:5px}
+  .bars i:nth-child(3){height:7px}.bars i:nth-child(4){height:9px}
+  .batt{width:18px;height:9px;border:.8px solid #9296AD;border-radius:2.5px;position:relative}
+  .batt::after{content:"";position:absolute;inset:1.4px;width:9px;background:#9296AD;border-radius:1px}
+
+  .app-head{display:flex;justify-content:space-between;align-items:center;padding:10px 18px 12px}
+  .wordmark{font-weight:700;font-size:21px;letter-spacing:-.8px}
+  .live{display:flex;align-items:center;gap:6px;font-family:var(--mono);font-size:10px;
+        color:var(--mint);background:rgba(61,220,151,.10);
+        border:1px solid rgba(61,220,151,.28);border-radius:20px;padding:4px 9px}
+  .live .led{width:5px;height:5px;border-radius:50%;background:var(--mint)}
+
+  .repo{display:flex;align-items:center;gap:7px;margin:0 16px 12px;padding:8px 11px;
+        background:#12131B;border:1px solid var(--line);border-radius:11px;
+        font-family:var(--mono);font-size:11px;color:var(--muted)}
+  .repo b{color:#C9CBD8;font-weight:500}
+  .branch{color:var(--indigo)}
+
+  .section-label{font-family:var(--mono);font-size:9.5px;letter-spacing:1.6px;
+                 color:#5F6376;padding:0 20px 8px}
+
+  .rows{padding:0 16px;display:flex;flex-direction:column;gap:8px}
+  .row{display:flex;gap:10px;align-items:flex-start;padding:11px 12px;border-radius:13px;
+       background:var(--card);border:1px solid var(--line)}
+  .row.active{background:linear-gradient(180deg,#1A1B2E,#151622);border-color:rgba(91,91,245,.45)}
+  .row .rail{width:2px;border-radius:2px;background:#2A2C3B;align-self:stretch}
+  .row.active .rail{background:var(--indigo)}
+  .row .t{font-size:12.5px;font-weight:600;letter-spacing:-.1px;line-height:1.35;color:#DCDEE9}
+  .row .m{font-family:var(--mono);font-size:10px;color:#6F7286;margin-top:4px;display:flex;gap:8px}
+  .pill{font-family:var(--mono);font-size:9px;padding:2.5px 6px;border-radius:5px;
+        border:1px solid transparent}
+  .pill.run{color: #9E9EFF;background:rgba(91,91,245,.14);border-color:rgba(91,91,245,.35)}
+  .pill.ask{color:#F0C674;background:rgba(240,198,116,.12);border-color:rgba(240,198,116,.30)}
+  .pill.ok{color:var(--mint);background:rgba(61,220,151,.10);border-color:rgba(61,220,151,.26)}
+
+  .term{margin:14px 16px 0;border-radius:14px;background:#08090E;border:1px solid var(--line);
+        padding:12px 13px;font-family:var(--mono);font-size:10.5px;line-height:1.85;color:#9BA0B6}
+  .term .hdr{display:flex;gap:5px;margin-bottom:9px}
+  .term .hdr i{width:7px;height:7px;border-radius:50%;background:#25273A}
+  .term .cmd{color:#E8E9F0}
+  .term .ok{color:var(--mint)}
+  .term .tool{color:#9E9EFF}
+  .term .warn{color:#F0C674}
+  .term .cursor{display:inline-block;width:6px;height:11px;background:#5B5BF5;vertical-align:-1px;
+                animation:none}
+
+  .approve{display:flex;gap:8px;margin-top:9px}
+  .btn{font-family:var(--sans);font-size:10.5px;font-weight:600;padding:6px 11px;border-radius:8px}
+  .btn.primary{background:var(--indigo);color:#fff}
+  .btn.ghost{background:transparent;color:var(--muted);border:1px solid var(--line)}
+
+  .composer{margin-top:auto;padding:12px 16px 26px;display:flex;gap:8px;align-items:center}
+  .field{flex:1;height:38px;border-radius:19px;background:#12131B;border:1px solid var(--line);
+         display:flex;align-items:center;padding:0 14px;font-size:11.5px;color:#5F6376}
+  .send{width:38px;height:38px;border-radius:50%;background:var(--indigo);
+        display:grid;place-items:center;color:#fff;font-size:15px;font-weight:700}
+
+  .note{margin:12px 16px 0;padding:10px 12px;border-radius:13px;background:#111219;
+        border:1px solid var(--line);font-size:11px;line-height:1.65;color:#B9BCCB}
+  .note .who{font-family:var(--mono);font-size:8px;letter-spacing:1.3px;color:#5F6376;margin-bottom:5px}
+</style>
+</head>
+<body>
+<div class="art" id="art">
+  <div class="hero">
+    <div class="kicker"><span class="led"></span>NINI</div>
+    <h1>口袋里的<br/><em>agent</em> 控制台</h1>
+    <p class="sub">会话、工具调用、权限确认——和桌面端看到的是同一条事件流。</p>
+  </div>
+
+  <div class="stage">
+    <div class="phone">
+      <div class="notch"></div>
+      <div class="screen">
+        <div class="status">
+          <span>9:41</span>
+          <span class="right"><span class="bars"><i></i><i></i><i></i><i></i></span><span class="batt"></span></span>
+        </div>
+        <div class="app-head">
+          <span class="wordmark">nini</span>
+          <span class="live"><span class="led"></span>live · 12ms</span>
+        </div>
+        <div class="repo"><b>~/nini</b><span class="branch">main</span><span>· daemon 4096</span></div>
+
+        <div class="section-label">SESSIONS · 3</div>
+        <div class="rows">
+          <div class="row active">
+            <span class="rail"></span>
+            <div style="flex:1">
+              <div class="t">refactor relay reconnect</div>
+              <div class="m"><span class="pill run">running</span><span>12 tools · 4m</span></div>
+            </div>
+          </div>
+          <div class="row">
+            <span class="rail"></span>
+            <div style="flex:1">
+              <div class="t">fix flaky perms test</div>
+              <div class="m"><span class="pill ask">needs approval</span><span>bash</span></div>
+            </div>
+          </div>
+          <div class="row">
+            <span class="rail"></span>
+            <div style="flex:1">
+              <div class="t">bump protocol deps</div>
+              <div class="m"><span class="pill ok">done</span><span>18m ago</span></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="term">
+          <div class="hdr"><i></i><i></i><i></i></div>
+          <div class="cmd">$ pnpm -C apps/web test</div>
+          <div class="ok">✓ 128 passed (4.21s)</div>
+          <div class="tool">▸ edit src/api/relay.ts</div>
+          <div class="warn">? allow bash "pnpm build"<span class="cursor"></span></div>
+          <div class="approve">
+            <span class="btn primary">Approve</span>
+            <span class="btn ghost">Always</span>
+            <span class="btn ghost">Deny</span>
+          </div>
+        </div>
+
+        <div class="note">
+          <div class="who">AGENT</div>
+          改完 relay 重连，128 个测试通过。要不要顺手加一条断线 30s 的重放回归用例？
+        </div>
+
+        <div class="composer">
+          <div class="field">reply to agent…</div>
+          <div class="send">↑</div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+</div>
+<script>
+  const art = document.getElementById('art');
+  const s = Math.min(innerWidth / 430, innerHeight / 932);
+  art.style.transform = 'scale(' + s + ')';
+  art.style.transformOrigin = 'center';
+</script>
+</body>
+</html>

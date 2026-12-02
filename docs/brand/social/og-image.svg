@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630" role="img" aria-label="Nini — remote control for coding agents">
+  <title>Nini — Open Graph card (1200×630)</title>
+  <defs>
+    <linearGradient id="og-bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#101119"/>
+      <stop offset="0.58" stop-color="#0C0D13"/>
+      <stop offset="1" stop-color="#0B0B10"/>
+    </linearGradient>
+    <radialGradient id="og-glow" cx="0.16" cy="0.20" r="0.80">
+      <stop offset="0" stop-color="#5B5BF5" stop-opacity="0.20"/>
+      <stop offset="1" stop-color="#5B5BF5" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <rect width="1200" height="630" fill="url(#og-bg)"/>
+  <rect width="1200" height="630" fill="url(#og-glow)"/>
+
+  <g transform="translate(986 316)">
+    <circle r="236" fill="none" stroke="#5B5BF5" stroke-opacity="0.11" stroke-width="2"/>
+    <circle r="300" fill="none" stroke="#5B5BF5" stroke-opacity="0.06" stroke-width="1.5"/>
+    <circle r="236" fill="none" stroke="#5B5BF5" stroke-opacity="0.30" stroke-width="3"
+            stroke-linecap="round" stroke-dasharray="110 1500" transform="rotate(-46)"/>
+    <circle cx="0" cy="-236" r="6" fill="#3DDC97" fill-opacity="0.85"/>
+  </g>
+
+  <g transform="translate(84 74)">
+    <g transform="translate(58 58) scale(0.2266) translate(-256 -256)">
+      <g fill="none" stroke="#5B5BF5">
+        <circle cx="256" cy="256" r="180" stroke-opacity="0.20" stroke-width="8"/>
+        <circle cx="256" cy="256" r="180" stroke-opacity="0.55" stroke-width="8"
+                stroke-dasharray="60 800" stroke-linecap="round" transform="rotate(-38 256 256)"/>
+      </g>
+      <rect x="138" y="138" width="104" height="104" rx="32" fill="#5B5BF5"/>
+      <rect x="270" y="270" width="104" height="104" rx="26" fill="#5B5BF5"/>
+      <path d="M196 196 L316 316" stroke="#5B5BF5" stroke-width="40" stroke-linecap="round"/>
+      <circle cx="256" cy="256" r="16" fill="#3DDC97"/>
+    </g>
+    <text x="146" y="80" fill="#E8E9F0" font-family="Inter, 'SF Pro Display', -apple-system, 'Helvetica Neue', Arial, sans-serif"
+          font-size="80" font-weight="700" letter-spacing="-3">nini</text>
+    <text x="150" y="110" fill="#8C8FA3" font-family="Inter, 'SF Pro Text', -apple-system, 'Helvetica Neue', Arial, sans-serif"
+          font-size="13" font-weight="600" letter-spacing="2.4">REMOTE CONTROL FOR CODING AGENTS</text>
+  </g>
+
+  <text x="84" y="312" fill="#E8E9F0" font-family="Inter, 'SF Pro Display', -apple-system, 'Helvetica Neue', Arial, sans-serif"
+        font-size="50" font-weight="600" letter-spacing="-1">远程控制你的编码 agent</text>
+  <text x="84" y="360" fill="#8C8FA3" font-family="Inter, 'SF Pro Text', -apple-system, 'Helvetica Neue', Arial, sans-serif"
+        font-size="23" font-weight="400">一个 daemon 独占状态，CLI / Web / 手机看到同一条事件流。</text>
+
+  <g font-family="'SF Mono', ui-monospace, Menlo, monospace" font-size="13">
+    <rect x="84" y="418" width="150" height="38" rx="19" fill="#12131B" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="106" y="442" fill="#8C8FA3">since=seq</text>
+    <rect x="252" y="418" width="158" height="38" rx="19" fill="#12131B" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="274" y="442" fill="#8C8FA3">NAT friendly</text>
+    <rect x="428" y="418" width="152" height="38" rx="19" fill="#12131B" stroke="#FFFFFF" stroke-opacity="0.08"/>
+    <text x="450" y="442" fill="#8C8FA3">self-hosted</text>
+  </g>
+
+  <line x1="84" y1="536" x2="700" y2="536" stroke="#FFFFFF" stroke-opacity="0.07"/>
+  <text x="84" y="572" fill="#6F7286" font-family="'SF Mono', ui-monospace, Menlo, monospace"
+        font-size="13" letter-spacing="0.4">one daemon · cli / web / mobile · event-sourced replay</text>
+</svg>

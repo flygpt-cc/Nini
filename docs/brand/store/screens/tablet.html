@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>Nini — App Store screenshot template (iPad 2048×2732)</title>
+<!--
+  Reusable template. Design canvas 1024×1366 (ratio 0.7496, same as 2048×2732).
+  Render: chrome --headless --window-size=2048,2732 --screenshot=tablet.png file://tablet.html
+  All artwork is CSS/SVG — no external images. Swap .screen content for a real capture.
+-->
+<style>
+  :root{
+    --bg:#0B0B10; --ink:#E8E9F0; --muted:#8C8FA3; --faint:#6F7286;
+    --indigo:#5B5BF5; --mint:#3DDC97; --line:rgba(255,255,255,.08);
+    --card:#12131B; --card-2:#151622;
+    --mono:'SF Mono',ui-monospace,'JetBrains Mono',Menlo,monospace;
+    --sans:Inter,-apple-system,'SF Pro Display','Helvetica Neue',Arial,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:var(--bg)}
+  body{display:grid;place-items:center;overflow:hidden}
+  .art{position:relative;width:1024px;height:1366px;overflow:hidden;color:var(--ink);
+       font-family:var(--sans);
+       background:radial-gradient(90% 45% at 12% -4%, #1A1B2E 0%, rgba(11,11,16,0) 60%),
+                  radial-gradient(70% 40% at 100% 46%, rgba(61,220,151,.10) 0%, rgba(11,11,16,0) 70%),
+                  radial-gradient(80% 50% at 50% 106%, rgba(91,91,245,.18) 0%, rgba(11,11,16,0) 70%),
+                  #0B0B10}
+
+  .hero{padding:86px 76px 0;display:flex;justify-content:space-between;align-items:flex-start}
+  .kicker{display:flex;align-items:center;gap:10px;font-family:var(--mono);font-size:14px;
+          letter-spacing:3.4px;color:var(--muted)}
+  .kicker .led{width:8px;height:8px;border-radius:50%;background:var(--mint);
+               box-shadow:0 0 0 5px rgba(61,220,151,.14)}
+  h1{font-size:62px;line-height:1.12;font-weight:700;letter-spacing:-2px;margin-top:22px;max-width:640px}
+  h1 em{font-style:normal;color:var(--indigo)}
+  .sub{margin-top:18px;font-size:19px;line-height:1.6;color:var(--muted);max-width:520px}
+  .badges{display:flex;gap:10px;margin-top:26px;flex-wrap:wrap}
+  .badge{font-family:var(--mono);font-size:12px;color:#9BA0B6;background:#12131B;
+         border:1px solid var(--line);border-radius:20px;padding:8px 14px}
+
+  .stage{position:absolute;left:0;right:0;bottom:-120px;display:grid;place-items:center}
+  .pad{position:relative;width:800px;height:1010px;border-radius:46px;padding:14px;
+       background:linear-gradient(155deg,#2A2C3B,#15161F 42%,#101119);
+       box-shadow:0 50px 110px rgba(0,0,0,.65),0 0 0 1px rgba(255,255,255,.10),
+                  inset 0 0 0 1px rgba(255,255,255,.06)}
+  .screen{width:100%;height:100%;border-radius:34px;background:#0E0F16;overflow:hidden;
+          display:flex;border:1px solid rgba(255,255,255,.05)}
+
+  /* sidebar */
+  .side{width:236px;border-right:1px solid var(--line);padding:18px 0;display:flex;flex-direction:column;gap:3px}
+  .side .brand{display:flex;align-items:center;justify-content:space-between;padding:0 18px 16px}
+  .side .brand b{font-size:18px;font-weight:700;letter-spacing:-.6px}
+  .side .brand span{font-family:var(--mono);font-size:9.5px;color:var(--mint);
+                    border:1px solid rgba(61,220,151,.28);border-radius:12px;padding:3px 7px;
+                    background:rgba(61,220,151,.08)}
+  .side .cap{font-family:var(--mono);font-size:9px;letter-spacing:1.5px;color:#5F6376;padding:10px 18px 6px}
+  .item{display:flex;gap:9px;align-items:center;padding:10px 16px;font-size:12.5px;color:#B9BCCB}
+  .item.on{background:linear-gradient(90deg,rgba(91,91,245,.20),rgba(91,91,245,.02));
+           box-shadow:inset 2px 0 0 var(--indigo);color:#EDEEF5}
+  .item i{width:6px;height:6px;border-radius:50%;background:#2E3044;flex:0 0 auto}
+  .item.on i{background:var(--indigo)}
+  .item.done i{background:#2F6B52}
+  .item.ask i{background:#F0C674}
+  .item .meta{margin-left:auto;font-family:var(--mono);font-size:9px;color:#5F6376}
+
+  /* main */
+  .main{flex:1;display:flex;flex-direction:column;min-width:0}
+  .mhead{display:flex;justify-content:space-between;align-items:center;padding:16px 20px;
+         border-bottom:1px solid var(--line)}
+  .mhead .ttl{font-size:13.5px;font-weight:600;color:#DCDEE9}
+  .mhead .meta{font-family:var(--mono);font-size:9.5px;color:#6F7286;margin-top:4px}
+  .seg{display:flex;gap:2px;background:#0A0B11;border:1px solid var(--line);border-radius:9px;padding:2px}
+  .seg span{font-size:9.5px;padding:4px 9px;border-radius:7px;color:#6F7286;font-family:var(--mono)}
+  .seg span.on{background:#1B1C29;color:#CFD2E0}
+
+  .msgs{flex:1;padding:18px 20px;display:flex;flex-direction:column;gap:12px;overflow:hidden}
+  .msg{max-width:88%;border-radius:12px;padding:11px 13px;font-size:11.5px;line-height:1.6}
+  .msg.user{align-self:flex-end;background:#1D1F33;border:1px solid rgba(91,91,245,.32);color:#DCDEE9}
+  .msg.agent{align-self:flex-start;background:#111219;border:1px solid var(--line);color:#B9BCCB}
+  .msg .who{font-family:var(--mono);font-size:8.5px;letter-spacing:1.2px;color:#5F6376;margin-bottom:5px}
+  .tool{display:flex;gap:8px;align-items:center;font-family:var(--mono);font-size:10.5px;
+        color:#9BA0B6;background:#0A0B11;border:1px solid var(--line);border-radius:9px;padding:8px 10px}
+  .tool .ok{color:var(--mint)}
+  .diff{font-family:var(--mono);font-size:10px;line-height:1.8;background:#08090E;white-space:pre;
+        border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:#9BA0B6}
+  .diff .add{color:#63D69B}.diff .del{color:#E0736E}.diff .hunk{color:#7B7FE0}
+
+  .askbar{margin:0 20px 16px;border:1px solid rgba(240,198,116,.28);background:rgba(240,198,116,.05);
+          border-radius:12px;padding:12px 13px;display:flex;align-items:center;gap:12px}
+  .askbar .txt{flex:1;font-size:11px;color:#D8C79A;font-family:var(--mono)}
+  .btn{font-size:10.5px;font-weight:600;padding:7px 13px;border-radius:8px;font-family:var(--sans)}
+  .btn.primary{background:var(--indigo);color:#fff}
+  .btn.ghost{color:var(--muted);border:1px solid var(--line)}
+
+  .foot{display:none}
+</style>
+</head>
+<body>
+<div class="art" id="art">
+  <div class="hero">
+    <div>
+      <div class="kicker"><span class="led"></span>NINI · IPAD</div>
+      <h1>一个 daemon，<br/><em>所有</em>客户端</h1>
+      <p class="sub">在平板上 reviewing diff、放行工具调用；回到桌面，同一个会话从上一次中断的地方继续。</p>
+      <div class="badges">
+        <span class="badge">since=seq replay</span>
+        <span class="badge">NAT friendly</span>
+        <span class="badge">self-hosted</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="stage">
+    <div class="pad">
+      <div class="screen">
+        <div class="side">
+          <div class="brand"><b>nini</b><span>live</span></div>
+          <div class="cap">SESSIONS</div>
+          <div class="item on"><i></i>refactor relay reconnect<span class="meta">4m</span></div>
+          <div class="item ask"><i></i>fix flaky perms test<span class="meta">!</span></div>
+          <div class="item done"><i></i>bump protocol deps<span class="meta">18m</span></div>
+          <div class="item"><i></i>add maskable icon set<span class="meta">1h</span></div>
+          <div class="cap">WORKSPACES</div>
+          <div class="item"><i></i>~/nini<span class="meta">main</span></div>
+          <div class="item"><i></i>~/infra<span class="meta">relay</span></div>
+        </div>
+
+        <div class="main">
+          <div class="mhead">
+            <div>
+              <div class="ttl">refactor relay reconnect</div>
+              <div class="meta">~/nini · main · 12 tools · 4m 12s</div>
+            </div>
+            <div class="seg"><span class="on">chat</span><span>diff</span><span>events</span></div>
+          </div>
+
+          <div class="msgs">
+            <div class="msg user"><div class="who">YOU</div>relay 重连时客户端会丢事件，改成 since 重放。</div>
+            <div class="msg agent"><div class="who">AGENT</div>看了 relay 的写通道和 service 的事件表。问题是重连时 client 用了 0 而不是 last seq。</div>
+            <div class="tool"><span class="ok">✓</span>read apps/nini-relay/relay.py<span style="margin-left:auto;color:#5F6376">812 lines</span></div>
+            <div class="tool"><span class="ok">✓</span>edit packages/nini-protocol/events.py<span style="margin-left:auto;color:#5F6376">+14 −6</span></div>
+            <div class="diff"><span class="hunk">@@ reconnect(cfg) @@</span>
+<span class="del">-  since = 0</span>
+<span class="add">+  since = store.last_seq(client.id)</span>
+<span class="add">+  await client.send({"type": "replay", "since": since})</span></div>
+            <div class="tool"><span class="ok">✓</span>bash "pnpm -C apps/web build"<span style="margin-left:auto;color:#5F6376">8.4s</span></div>
+            <div class="msg agent"><div class="who">AGENT</div>改完 relay 重连，128 个测试通过。要不要顺手加一条断线 30s 的重放回归用例？</div>
+            <div class="tool"><span class="ok">✓</span>write docs/brand/BRAND.md<span style="margin-left:auto;color:#5F6376">new</span></div>
+            <div class="msg agent"><div class="who">AGENT</div>顺手把 maskable 图标和 adaptive foreground 也补上了，安全区按 66% 收。</div>
+            <div class="tool"><span class="ok">✓</span>bash "pnpm -C apps/mobile typecheck"<span style="margin-left:auto;color:#5F6376">3.1s</span></div>
+            <div class="msg agent"><div class="who">AGENT</div>三端类型都干净。要不要我把这条回归用例也加进 CI？</div>
+            <div class="tool"><span class="ok">✓</span>read apps/mobile/src/screens/ConnectScreen.tsx<span style="margin-left:auto;color:#5F6376">340 lines</span></div>
+            <div class="msg agent"><div class="who">AGENT</div>移动端的重连逻辑和 web 一样，用的是 0 而不是 last seq，我一并改了。</div>
+            <div class="msg user"><div class="who">YOU</div>好，顺手把回归用例补上。</div>
+            <div class="tool"><span class="ok">✓</span>write packages/nini-protocol/tests/test_replay.py<span style="margin-left:auto;color:#5F6376">+62</span></div>
+          </div>
+
+          <div class="askbar">
+            <span class="txt">? allow bash "pnpm -C apps/web build"</span>
+            <span class="btn ghost">Deny</span>
+            <span class="btn ghost">Always</span>
+            <span class="btn primary">Approve</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="foot"><span>cli</span><span>web</span><span>mobile</span><span>·</span><span>one daemon · one protocol</span></div>
+</div>
+<script>
+  const art = document.getElementById('art');
+  art.style.transform = 'scale(' + Math.min(innerWidth / 1024, innerHeight / 1366) + ')';
+  art.style.transformOrigin = 'center';
+</script>
+</body>
+</html>

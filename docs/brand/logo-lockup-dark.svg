@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="320" viewBox="0 0 1200 320" role="img" aria-label="Nini">
+  <rect width="1200" height="320" fill="#0B0B10"/>
+  <g transform="translate(48,48) scale(0.4375)">
+    <circle cx="256" cy="256" r="178" fill="none" stroke="#5B5BF5" stroke-opacity="0.28" stroke-width="8"/>
+    <circle cx="256" cy="256" r="178" fill="none" stroke="#5B5BF5" stroke-opacity="0.55" stroke-width="8"
+            stroke-dasharray="52 700" stroke-linecap="round" transform="rotate(-38 256 256)"/>
+    <rect x="138" y="138" width="104" height="104" rx="30" fill="#5B5BF5"/>
+    <rect x="270" y="270" width="104" height="104" rx="30" fill="#5B5BF5"/>
+    <path d="M214 214 L298 298" stroke="#5B5BF5" stroke-width="34" stroke-linecap="round"/>
+    <circle cx="256" cy="256" r="15" fill="#3DDC97"/>
+  </g>
+  <text x="310" y="205" fill="#FFFFFF" font-family="Inter, 'Helvetica Neue', Arial, sans-serif"
+        font-size="150" font-weight="700" letter-spacing="-6">nini</text>
+  <text x="314" y="272" fill="#8C8FA3" font-family="Inter, 'Helvetica Neue', Arial, sans-serif"
+        font-size="34" font-weight="500" letter-spacing="2">REMOTE CONTROL FOR CODING AGENTS</text>
+</svg>
