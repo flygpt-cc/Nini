@@ -1,0 +1,308 @@
+# 架构
+
+Nini 的一句话：**一台机器上的 daemon 独占全部状态，终端 / 浏览器 / 手机 / 桌面只是同一份
+协议上的瘦客户端；服务在 NAT 后面时，经无状态 relay 转发，链路端到端加密。**
+
+本文给出拓扑、状态边界、事件模型、relay 帧与 E2E、工作区与数据目录，以及 ADR 索引。
+安全取舍的细节以 [`adr/0002-relay-security.md`](adr/0002-relay-security.md) 为准；能力矩阵以
+[`CLI.md`](CLI.md) 为准。
+
+---
+
+## 1. 五端拓扑
+
+```text
+                        同一份协议
+        packages/nini-protocol, PROTOCOL_VERSION = 1
+        事件 seq 单调递增 · 断线 since 重放 · 各端看到同一条流
+
+        ┌───────────────────────────────────────────────┐
+        │                nini-service                   │
+        │  FastAPI daemon :4096                         │
+        │  会话 / 消息 / 事件 / 工具 / 权限 / 文件 / PTY │
+        │  sqlite（nini.db）· nini_core agent runtime   │
+        └───┬───────────────┬───────────────────────┬───┘
+            │               │                       │
+   REST + WS│               │ outbound wss          │ REST + WS（loopback）
+            │               │ /v1/agent             │
+            │               ▼                       │
+            │      ┌──────────────────┐             │
+            │      │   nini-relay     │ :4097       │
+            │      │  只见密文 / 无库 │             │
+            │      └───┬──────────┬───┘             │
+            │          │          │ wss /v1/client?h=<code_hash>
+            ▼          ▼          ▼                 ▼
+        ┌────────┐ ┌──────────┐ ┌──────────────┐ ┌────────────────┐
+        │nini-cli│ │ apps/web │ │ apps/mobile  │ │ apps/desktop   │
+        │ Typer  │ │React+Vite│ │ Expo RN      │ │ Tauri 2        │
+        │        │ │          │ │ iOS/Android  │ │ 内嵌 apps/web  │
+        └────────┘ └──────────┘ └──────────────┘ └────────────────┘
+```
+
+| 端 | 代码 | 技术栈 | 传输 |
+| --- | --- | --- | --- |
+| CLI | `apps/nini-cli` | Typer | 直连 REST + WS，或 relay |
+| Web 控制台 | `apps/web` | React + Vite | 直连 REST + WS，或 relay |
+| iOS | `apps/mobile` | Expo React Native | 直连 REST + WS，或 relay |
+| Android | `apps/mobile` | Expo React Native | 直连 REST + WS，或 relay |
+| macOS 桌面 | `apps/desktop` | Tauri 2（内嵌 `apps/web`） | 复用 web 的直连 / relay |
+| relay | `apps/nini-relay` | FastAPI + WS | 由 service 主动外联 |
+
+五个「用户可见端」里，iOS 与 Android 是同一份 Expo 代码的两个平台；桌面壳不实现自己的
+协议，只加原生能力（窗口、托盘、通知、快捷键、自启、深链、多窗口）。relay 不是端，它只是
+转发器。依据：[`adr/0001-architecture.md`](adr/0001-architecture.md) 决策 5、
+[`adr/0003-desktop-cli-parity.md`](adr/0003-desktop-cli-parity.md)。
+
+---
+
+## 2. service 是唯一状态源
+
+`nini-service` 独占并持久化：
+
+- 会话（`Session`）、消息（`Message`）、part（文本 / 推理 / 工具）；
+- 事件日志（`events`，`seq` 的来源）与快照（session snapshot）；
+- 工具调用与权限请求/决议；
+- 文件树、文件内容、diff（写入带 `expected_hash` 乐观锁）；
+- PTY 句柄（直连 `/api/pty/{id}`，中继走同一 WS 的 `pty.*` 控制帧）；
+- provider 选择、MCP 连接器进程与工具注册表。
+
+客户端不存权威状态：CLI 不缓存会话，Web / 移动端把本地事件缓存视为可丢弃，
+桌面壳的所有业务状态仍在 service。任何端被杀掉重启，都从 service 的快照 + `since` 重放恢复。
+relay 不持有 payload、不落库、不存 IP（IP 只进限流器）。
+
+**推论**：新增能力必须先在 service 暴露 API / 事件，再让各端消费；不允许某个端在本地另存
+一份业务状态，也不允许桌面端出现「只在 GUI 有」的能力（ADR-0003）。
+
+代码入口：`apps/nini-service/nini_service/routes.py`、`ws.py`、`rpc.py`、
+`apps/nini-service/nini_service/relay.py`、`packages/nini-core/nini_core/runtime.py`。
+
+---
+
+## 3. 协议与事件模型
+
+协议模型只在 `packages/nini-protocol/nini_protocol/models.py` 定义一次，
+`PROTOCOL_VERSION = 1`；JSON Schema 由
+`packages/nini-protocol/scripts/export_schema.py` 导出到 `packages/nini-protocol/schema/`。
+TS 端目前是手抄镜像（`packages/nini-sdk-ts/src/types.ts`、`apps/web/src/lib/types.ts`、
+`apps/mobile/src/api/types.ts`），改动必须三处同步，长期方向是从 Schema 生成。
+
+### 3.1 事件信封
+
+线上事件固定为：
+
+```jsonc
+{ "v": 1, "seq": 42, "ts": "2026-12-02T12:00:00Z",
+  "type": "part.delta", "session": "ses_...", "data": { } }
+```
+
+`seq` 在 **service 内全局单调递增**（`events.seq` 是主键），事件同时带 `session` 字段；
+客户端按 `(session_id, seq)` 归属与去重。
+
+> 注：`docs/adr/0001-architecture.md` 决策 3 的正文仍写作「per-session seq」，与当前
+> `packages/nini-core/nini_core/store.py` 的 `events(seq PRIMARY KEY)` 不一致；实现与本文
+> 以代码为准，ADR 待修订。
+
+`EventType` 覆盖
+`server.hello`、`server.heartbeat`、`session.*`、`message.*`、`part.updated`、`part.delta`、
+`tool.call`、`tool.result`、`permission.requested`、`permission.resolved`、`pty.data`、
+`pty.exit`、`file.changed`、`error`、`resync.required`。
+
+### 3.2 分配与持久化
+
+`packages/nini-core/nini_core/bus.py` 的保证：
+
+1. **无缺口、无重复**：`seq` 在单一锁内分配，事件先写库、再推订阅者；写失败不推进计数器。
+2. **重启续号**：启动时从 `store.max_seq()` 播种。
+3. **慢订阅者不阻塞发布**：每订阅者有界队列；溢出时丢弃积压并为该订阅者合成
+   `resync.required`，发布继续。
+4. **重放有界**：`replay(since, limit)` 只返回 `seq > since`；积压超过契约上限（5000）时只返回
+   一条 `resync.required`，由客户端重建快照。
+
+### 3.3 客户端连接与重放
+
+`GET /ws?since=<last_seq>`（`apps/nini-service/nini_service/ws.py`）：
+
+1. 先发 `server.hello`（含 `protocol`、`server_id`、`workspace` 等）；
+2. 重放 `seq > since` 的事件（最多 `REPLAY_LIMIT`，超限发 `resync.required`）；
+3. 切到 live 流；30s 心跳保 NAT；停止读取的客户端被丢弃而不是被 await。
+
+客户端义务：按 `(session_id, seq)` 归属与去重，丢弃 `seq <= 已记录的最大 seq`（全局游标）；
+收到 `resync.required` 时用 session snapshot 重建，再从 `last_seq` 重连。服务端另有幂等写：
+`client_request_id` 在 24h 内绑定同一 `message_id`，重复审批返回已生效的决议，
+重复 abort 不产生事件（见 [`API.md`](API.md)）。
+
+---
+
+## 4. 传输：直连、relay 与 RPC
+
+### 4.1 直连
+
+- `http(s)://host:4096` 的 REST（`Authorization: Bearer <token>`）；
+- `ws://host:4096/ws?token=<token>` 的事件流；
+- PTY 走独立 `POST /api/pty` + `WS /api/pty/{id}`；
+- 默认只绑 `127.0.0.1`；token 在 `$NINI_HOME/token`（0600）。
+
+### 4.2 relay 控制帧
+
+relay 只理解控制帧与不透明 payload，从不解析业务事件
+（`apps/nini-relay/nini_relay/protocol.py`）：
+
+```text
+relay -> agent   {"t":"ready","machine":"<id>","v":1}
+relay -> agent   {"t":"open","ch":"<ch>"}                 # 不带客户端地址
+relay -> agent   {"t":"close","ch":"<ch>","reason":"..."}
+agent -> relay   {"t":"frame","ch":"<ch>","payload":"<b64>"}
+relay -> client  {"t":"route","machine":"<id>","ch":"<ch>"}
+relay <-> both   {"t":"frame","ch":"<ch>","payload":"<b64>"}
+relay -> both    {"t":"error","code":"...","message":"..."}
+relay -> both    {"t":"ping"} / {"t":"pong"}
+```
+
+一条客户端 WS 上多路复用多个 channel；每个 channel 对应一次客户端连接。service 侧把
+`/ws` 的同一实现 `serve_stream()` 接到 relay channel 上（`RelayChannel` 实现同样的
+`send_json`/`send_text`/`receive_text`/`close`），所以「中继会话就是 `/ws` 会话」，没有第二套
+代码路径。
+
+默认单帧上限 8 MiB（解码后的 payload；`NINI_RELAY_MAX_PAYLOAD` 可调），RPC body 上限 8 MiB，
+service 额外留 8 KiB 信封余量。relay 默认每 IP 每分钟 60 次连接/配对限流，心跳
+25s ping / 60s pong 超时。
+
+### 4.3 中继模式下的 REST → RPC
+
+客户端只看到一条 WS：事件帧 + 写通道帧。
+
+```jsonc
+client → service  {"type":"rpc","id":"<uuid>","method":"POST",
+                   "path":"/api/sessions/ses_1/prompt","body":{"text":"hi"}}
+service → client  {"type":"rpc.result","id":"<uuid>","status":200,"body":{...}}
+```
+
+`path` 必须以 `/api/` 开头，`/api/pty` 被拒绝（PTY 用 `pty.open` 等控制帧走同一 WS），
+body 上限 8 MiB。`/health` 在 `/api/` 之外，所以中继用 `GET /api/info` 探活。
+
+---
+
+## 5. relay 的 E2E 与配对
+
+实现：`apps/nini-service/nini_service/e2e.py`、`pairing.py`、`relay.py`；
+relay 侧 `apps/nini-relay/nini_relay/{app,registry,pairing,protocol}.py`。
+默认 `NINI_E2E=required`；`off` 只用于测试/受信本机链路，且没有明文降级路径。
+
+### 5.1 握手
+
+```text
+e2e.hello  service → client : 临时 X25519 公钥 + 16B salt
+e2e.init   client  → service: 临时 X25519 公钥
+shared = X25519(own_priv, peer_pub)
+key    = HKDF-SHA256(ikm = shared || sha256(utf8(code)),
+                     salt, info = "nini-e2e-v1", len = 32)
+e2e.ready  client → service: HMAC(key, "client-ready")
+e2e.ok     service → client: HMAC(key, "server-ok")
+```
+
+错误的配对码或被篡改的握手在这里失败。此后每个桥接 payload 为
+`nonce(12) || AES-256-GCM(key, plaintext, aad = channel_id)`；明文业务帧、被篡改的密文、
+为其他 channel 封装的 payload 都会得到 `e2e_failed` 并断开，**不降级**。
+
+### 5.2 配对码与重连凭据
+
+- 服务端是唯一见过明文配对码的地方；码为 10 位 Crockford Base32（50 bit），显示为
+  `XXXXX-XXXXX`，输入时折叠 `I/L→1`、`O→0`。
+- relay 只拿到 `code_hash = base64url(sha256(utf8(canonical_code)))`，只存哈希、
+  日志也只记哈希。
+- 默认 TTL 300s（上限 3600s），默认 `single_use=false`：一个码可同时接入 CLI + Web + 手机，
+  断线客户端在码有效期内可重连；`single_use=true` 首次路由即消费。
+- 首次路由时 relay 签发 `client_token`（只存 sha256，默认 TTL 7 天），客户端用 `?ct=` 重连，
+  避免一次性码消费后把自动重连的客户端锁在外面。
+- `machine_key` 是 service 的长期身份（`~/.nini/machine.json`，0600），支持通过
+  `/v1/machine/rotate` 轮换；relay 用 `hmac.compare_digest` 校验。
+- relay 注册表可切 `NINI_RELAY_BACKEND=redis` 共享 machine / code hash / client_token
+  （契约 §20），但活连接仍在接收它的进程内。
+
+### 5.3 明确不提供的保护
+
+- **连接内无 PFS 轮换**：会话密钥握手时派生一次，长连接不 rekey。
+- **通道内无重放保护**：AAD 只有 `channel_id`，没有帧计数器；业务事件按 `(session, seq)`
+  幂等降低了影响，但密码层不拒绝重复帧。
+- **配对码可共享**：持有码的人在 TTL 内就是合法客户端。
+- **relay 可拒绝服务**：E2E 保护机密性，不保护可用性。
+
+这些是公开的已知边界，文档与 UI 不得宣称已解决。详见 ADR-0002「Remaining risks」。
+
+---
+
+## 6. 工作区模型
+
+「workspace」在 Nini 里有两个不同含义，代码与文档都按上下文区分：
+
+### 6.1 agent 工作目录（`--workspace`）
+
+service 启动时的 `settings.workspace`（默认 `Path.cwd()`），是 agent 工具与文件 API 的根：
+
+- 所有路径 `resolve()` 后必须仍在 workspace 内，越界返回 403；
+- 写文件用 `expected_hash` 做乐观锁，冲突返回 409；
+- 文件监听默认开启，`file.changed` 会合并/限流，并忽略重目录；workspace 是 `$HOME` 时默认
+  不监听整棵家目录（可用 `NINI_WATCH_SUBDIRS` 限定）。
+- 改工作目录不改 `NINI_HOME`：`nini serve --workspace ~/code/project`。
+
+### 6.2 工作区 Profile（`nini workspace`）
+
+多套身份 / 数据目录，纯文件系统，CLI 与桌面共用同一布局
+（`apps/nini-cli/nini_cli/workspace.py`、`apps/desktop/src-tauri/src/workspace.rs`）：
+
+```text
+$NINI_HOME/                     # 根：~/.nini（或 $NINI_HOME）
+├── active                      # 0600，一行：当前工作区名
+├── desktop-settings.json       # 桌面壳的设置（根级，不属于某个工作区）
+└── workspaces/                 # 0700
+    └── <name>/                 # 0700，名字限 [a-z0-9-]{1,32}
+        ├── token               # 0600，64 hex
+        ├── nini.db             # 由 nini-service 独占
+        ├── workspace.json      # { name, created_at, last_used, model? }
+        └── IDENTITY.md SOUL.md USER.md MEMORY.md
+```
+
+- 每个工作区目录**本身就是** daemon 的 `NINI_HOME`；切工作区 = 用新的 `NINI_HOME` 重启
+  service（`nini workspace use <name> --restart`）。
+- 路径安全：名字先正则校验，再 `resolve()` 断言仍在 `<root>/workspaces` 下；`../escape`、
+  `a/b` 在触碰文件系统前就被拒绝（exit 2）。
+- 迁移：`workspaces/` 不存在且根目录还有旧 `token`/`nini.db` 时，`nini workspace ls` 会把它们
+  移进 `workspaces/default` 并写 `active`；根目录 `service.pid` 指向存活进程时跳过迁移。
+
+---
+
+## 7. 数据目录 `~/.nini`
+
+`NINI_HOME` 默认 `~/.nini`（`apps/nini-service/nini_service/config.py`）。工作区模式下，
+daemon 的 home 是 `~/.nini/workspaces/<name>`。常见文件：
+
+| 路径 | 作用 | 备注 |
+| --- | --- | --- |
+| `token` | 直连 Bearer token | 0600；`nini token rotate` 轮换；工作区模式下在 `<workspace>/token` |
+| `nini.db` | sessions / messages / parts / events | 事件 `seq` 的来源；备份的核心 |
+| `service-events.db` | stub runtime 的事件日志 | 仅 `NINI_RUNTIME=stub` 测试时用 |
+| `machine.json` | relay URL、`machine_id`、`machine_key`、`enabled` | 0600；首次启动生成 |
+| `pairing.json` | 配对码的 sha256 摘要 | 0600；service 重启后 `?ct=` 重连用 |
+| `providers.json` | 模型 provider 目录与默认模型 | 0600；机器级，workspace home 没有时会回退到根 `~/.nini/providers.json` |
+| `mcp.json` | MCP 连接器配置 | 0600；由 service 拥有，CLI/桌面只经 API 读写 |
+| `server_id` | `server.hello.server_id` | 变了客户端会认为换了机器 |
+| `service.pid` | 后台 service 的 pid | `nini serve --detach` 写 |
+| `logs/service.log` | 后台 service 日志 | 桌面托盘「打开日志」也指向这里 |
+| `workspaces/<name>/IDENTITY.md` 等 | 工作区身份四件套 | 0600，`nini identity` 编辑 |
+
+relay 不需要备份：它无库、无 volume、无 payload。备份与迁移见
+[`OPERATIONS.md`](OPERATIONS.md) §4.8。
+
+---
+
+## 8. ADR 索引
+
+| ADR | 主题 | 关键结论 |
+| --- | --- | --- |
+| [`0001-architecture.md`](adr/0001-architecture.md) | 总体架构 | service 是唯一状态源；协议只在 `nini-protocol`；事件按 `seq` 重放；relay 无业务状态；五端 + relay；客户端可替换 |
+| [`0002-relay-security.md`](adr/0002-relay-security.md) | relay 安全 | TLS + X25519/HKDF/AES-GCM E2E；配对码只存哈希；`client_token` 7 天；`machine_key` 可轮换；明确无 PFS 轮换、无通道内重放保护、可被 DoS、码可共享 |
+| [`0003-desktop-cli-parity.md`](adr/0003-desktop-cli-parity.md) | 桌面 / CLI 对等 | 能力必须两端可达；桌面只做体验增强；CLI 做自动化增强；computer-use 以 MCP 工具提供；配置落 `~/.nini/*` 且两端可改 |
+
+尚未收敛的偏差（TS 类型手抄、relay 帧计数器、relay 多实例路由、mobile/web 未接
+`@nini/sdk-ts`）集中登记在根 `README.md` 的「已知限制（与契约的偏差）」表；改架构前先读那张表，
+不要把它当成已解决。

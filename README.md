@@ -276,3 +276,5 @@ open apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app
 ## License
 
 MIT. 全文见 [`LICENSE`](LICENSE)；Copyright (c) 2026 Nini contributors。
+
+Contributions: see [CONTRIBUTING.md](CONTRIBUTING.md)

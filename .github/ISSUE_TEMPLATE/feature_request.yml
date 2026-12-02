@@ -1,0 +1,78 @@
+name: Feature request
+description: Propose a capability, an improvement, or a new integration.
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Nini keeps one daemon as the only source of truth and one protocol for all ends.
+        Please say which ends the feature touches and whether it changes the wire protocol.
+        Big or cross-end changes should be discussed here before a PR.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What can't you do today? Who is blocked, and in which end?
+      placeholder: "When I approve a tool from my phone, I can't see the diff that the desktop shows..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, not only the UI. Include CLI and desktop reachability (ADR-0003).
+      placeholder: |
+        - CLI: `nini ...`
+        - Desktop: ...
+        - Web / mobile: ...
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: ends
+    attributes:
+      label: Affected end(s)
+      description: Which ends need a path for this capability?
+      options:
+        - label: CLI (`apps/nini-cli`)
+        - label: Web console (`apps/web`)
+        - label: iOS (`apps/mobile`)
+        - label: Android (`apps/mobile`)
+        - label: macOS desktop (`apps/desktop`)
+        - label: nini-service (`apps/nini-service`)
+        - label: nini-relay (`apps/nini-relay`)
+        - label: Protocol / SDK (`packages/nini-protocol`, `packages/nini-sdk-ts`)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: protocol
+    attributes:
+      label: Does this involve a protocol change?
+      description: A new event type, field, RPC method, or relay frame counts as a protocol change.
+      options:
+        - No
+        - "Yes — additive (new field/event; old clients can ignore it)"
+        - "Yes — breaking (changes existing field semantics or removes something)"
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Workarounds you tried, or a simpler option that would be enough.
+    validations:
+      required: false
+
+  - type: textarea
+    id: extra
+    attributes:
+      label: Additional context
+      description: Mockups, related issues, upstream constraints, store-review concerns.
+    validations:
+      required: false

@@ -1,0 +1,95 @@
+# Changelog
+
+All notable changes to this project are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+Entries are grouped by the commit that introduced them (short hash in parentheses).
+
+## [Unreleased]
+
+No unreleased changes yet.
+
+## [0.1.0] - 2026-12-02
+
+First public snapshot of the monorepo: one daemon owns state, five ends speak one
+protocol, and the relay only forwards ciphertext.
+
+### Added
+
+- Monorepo scaffold with uv (Python) and pnpm workspaces (`d205053`).
+- Protocol v1.1 pydantic models, snapshot/items envelope and the TypeScript SDK client (`65eddb5`).
+- Core runtime: persisted event bus with monotonic `seq`/replay, sqlite store, providers, tools, permissions and the agent loop (`8b5a60d`).
+- Service daemon: REST + WS, token auth, PTY, files/diff, snapshot bootstrap and core runtime (`e2f9334`).
+- Stateless relay: pairing codes, channel multiplexing and heartbeat (`039b874`).
+- Web console: streaming chat, permission prompts, file tree/content/diff, xterm and snapshot bootstrap (`dd728ef`).
+- Mobile Expo client: snapshot bootstrap, streaming chat, permissions, files and relay mode (`6c5e0f1`).
+- CLI: `serve`/`status`/`ls`/`new`/`run`/`attach`/`token`/`pair`/`doctor` against a real service (`29cc59f`).
+- Service relay client with pairing and WS RPC dispatch over tunneled sessions (`3d5a143`).
+- Configurable 8 MiB relay frame cap; CLI `relay pair`/`status`/`doctor` (`529274f`).
+- Web relay transport with pairing, RPC writes, resume and file guards (`7222a18`).
+- Mobile relay RPC transport with resume, write operations and permission approval (`ffad079`).
+- Three-end relay E2E, real-service web E2E, deployment docs and ADR-0002 (`9874909`).
+- System/timeout permission decision semantics across protocol, core, web and mobile (`ff5ddc3`).
+- Desktop Tauri 2 shell: tray, service lifecycle, notifications, deep links and multi-window (`41aa947`).
+- MCP stdio client in `nini-core` (`bd4e71d`).
+- Brand assets: logo variants, full icon sets, brand guide and store/social templates (`dae9a6e`).
+- Mobile offline App Review demo mode; bundle id `cc.flygpt.nini`, version `1.0.0`, iOS/Android network policy (`0c203c1`).
+- PTY over the encrypted relay WS with `pty.open`/`input`/`resize`/`close` (`d51e252`).
+- Desktop multi-workspace profiles with identity files, migration and a switcher (`ac9aac4`).
+- CLI workspace/identity commands and MCP connector management for desktop parity (`26966b9`).
+- Service MCP API and desktop connector marketplace (`79fe100`).
+- One-command CLI installer script and README install section (`4140ec3`).
+- computer-use MCP server with screen capture and input injection via a Swift helper (`e33f73e`).
+- Single `nini` distribution bundling the CLI and local daemon (`6d45281`).
+- Full-screen TUI as the default entry, `nini import opencode`, and a desktop import window (`83e17d8`).
+- `providers.json` configuration with opencode/cc-switch import and provider CLI (`4d033ec`).
+- TUI opencode-compatible keymap with leader key, palette and configurable bindings (`44b01a2`).
+- Idempotent prompt/event writes and the opencode session import engine (`f572f10`).
+- Responsive web layout with drawers/bottom sheets and the archive monochrome theme (`dfbc31d`).
+- TUI monochrome rendering with streaming markdown and readable system lines (`5a9c741`).
+- Mobile monochrome theme; API exposes the model source (`0d657c9`).
+- One-command iOS device build and install script (`15543a4`).
+- CI workflows, production compose with Caddy TLS, release automation and the deployment guide (`9f50518`).
+
+### Changed
+
+- Frozen parallel Python/TypeScript dependencies and the pnpm lockfile (`cd65ca9`).
+- TS SDK now owns the HTTP/relay transports; web and mobile consume `@nini/sdk-ts` (`66c5099`).
+- Relay no longer exposes client IP; IP is used only for rate limiting (`bd4e71d`).
+- MIT license, corrected ADRs and the CLI capability matrix (`bd4e71d`).
+- Docs: opencode import spec with idempotent mapping (`213ed25`).
+- Docs: model/provider configuration, opencode free-tier facts, cc-switch import (`248e0f4`).
+- Docs: computer-use is an MCP server usable from CLI and desktop (`4bca44d`).
+- Docs: mainland China compliance kit (app filing, copyright, five Android stores, PIPL) (`4e00cc7`).
+- Docs: positioning, launch copy, website structure, demo script and pitch (`80364c3`).
+- Docs: App Store, Google Play and macOS submission kit with privacy policy and data safety (`ed2ba15`).
+- Deploy: relay production compose stack with a Caddy edge, built from source (`e987d8e`).
+- Deploy: documented the production topology, certificates, rollback and operational gotchas (`aff3c7c`).
+- Web console palette unified with brand tokens plus a contrast gate (`5850414`).
+- Tests: removed wall-clock assertions and zsh startup flake from core/service suites (`4245446`).
+- Mobile: dropped unused `react-native-screens` (breaks the RN 0.88 build) and ignored prebuild output (`29e99c7`).
+
+### Fixed
+
+- CLI keeps the turn open for late permission requests; interactive `y/N/a` with timeouts and exit codes (`53c25f3`).
+- CLI `token` and `doctor` follow the active workspace (`42c8b05`).
+- CLI `status` reads the workspace db, token and pid instead of root paths (`319c95e`).
+- Service coalesces and rate-limits `file.changed`, ignoring heavy directories and the `$HOME` root (`cb05340`).
+- Web batches event application and dedupes replay/deltas/`file.changed` to stop React #185 (`c90b96e`).
+- Web auto-dismisses toasts and dedupes identical messages (`69b9972`).
+- Web E2E refuses to start headless Chrome under memory pressure and cleans up child/profile (`494a500`).
+- TUI forces a dark theme and opaque strips so light terminals cannot show white (`9ae40c4`).
+- Service leaves 8 KiB envelope slack under the relay's 8 MiB frame cap (`c6d0edc`).
+- Core falls back from a workspace-local `providers.json` to `~/.nini/providers.json` (environment variables still win) (`5148e77`).
+- Agent strips the provider prefix from the model id before calling the API (`0d657c9`).
+- Agent coerces tool/imported content to strings for OpenAI-compatible gateways (`dd24928`).
+
+### Security
+
+- End-to-end X25519 + HKDF-SHA256 + AES-256-GCM over the relay, hashed pairing codes and client tokens (`8968283`).
+- Service-issued hashed pairing codes with optional one-time consume, client tokens, Redis registry and machine-key rotation (`0f63b1e`).
+- Pairing digests persist across restarts; the mobile CSRNG polyfill fails closed instead of using `Math.random` (`015a6ea`).
+
+[Unreleased]: #unreleased
+[0.1.0]: #010---2026-12-02

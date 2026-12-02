@@ -1,0 +1,113 @@
+name: Bug report
+description: Something is broken — crashes, wrong behavior, connection failures.
+title: "[bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please read `docs/FAQ.md` and run `nini doctor` first.
+        **Do not paste tokens, pairing codes, real user data, or an unredacted `~/.nini` directory.**
+        Security issues must go to `security@flygpt.cc` (see `SECURITY.md`), not this form.
+
+  - type: input
+    id: version
+    attributes:
+      label: Version / commit
+      description: Release version or `git rev-parse --short HEAD`; include the platform build if this is mobile.
+      placeholder: "0.1.0 (commit 15543a4), iOS 1.0.0 build 1"
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: ends
+    attributes:
+      label: Affected end(s)
+      description: Select every end that shows the problem.
+      options:
+        - label: CLI (`nini` / `nini run` / `nini attach`)
+        - label: Web console (`apps/web`)
+        - label: iOS (`apps/mobile`)
+        - label: Android (`apps/mobile`)
+        - label: macOS desktop (`Nini.app`, Tauri)
+        - label: nini-service (daemon)
+        - label: nini-relay (self-hosted)
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Exact commands, taps, and order. A minimal repro beats a long narrative.
+      placeholder: |
+        1. `nini serve --workspace ~/code/demo`
+        2. `nini pair`, connect the web console through the relay
+        3. Send "hi" and approve the `write` tool
+        4. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the error text / UI state. If it is intermittent, say how often.
+    validations:
+      required: true
+
+  - type: dropdown
+    id: relay
+    attributes:
+      label: Relay mode
+      options:
+        - Direct (loopback / LAN / VPN)
+        - Relay — self-hosted
+        - Relay — public instance
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs and diagnostics
+      description: |
+        Paste the full `nini doctor` output (redact the token), plus relevant service/relay logs.
+        Mobile: attach the relevant `adb logcat` / Xcode Console lines.
+        If the run came from an automated report page, link the raw log file instead of a screenshot:
+        `https://<report-host>/<run_id>/logs/<case_id>.log`
+        Do not attach the whole `~/.nini` directory.
+      placeholder: |
+        $ nini doctor
+        ...
+        report: https://<report-host>/<run_id>/logs/<case_id>.log
+      render: shell
+    validations:
+      required: false
+
+  - type: input
+    id: environment
+    attributes:
+      label: OS / runtime
+      description: macOS/Linux version, Node/pnpm, Python/uv, terminal, phone model + OS.
+      placeholder: "macOS 15.2, Python 3.12.8, Node 24.4, iPhone 15 / iOS 18.2"
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: confirmations
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues and `docs/FAQ.md`.
+          required: true
+        - label: I removed tokens, pairing codes, private paths, and personal data from logs.
+          required: true
