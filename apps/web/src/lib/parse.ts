@@ -1,0 +1,272 @@
+/**
+ * Tolerant parsers for the contract payloads.
+ *
+ * Wire data is `unknown` on purpose: a service built by another agent may use
+ * `session_id` instead of `session`, an older event may omit a field, and the
+ * web client must not crash on any of that. Everything funnels through here so
+ * the reducer and the views only ever touch typed objects.
+ */
+
+import type {
+  FileContent,
+  FileNode,
+  Message,
+  Part,
+  PermissionRequest,
+  Role,
+  Session,
+  SessionStatus,
+  ServerInfo,
+  SessionSnapshot,
+  ToolState,
+  ToolStatus,
+} from './types';
+
+export function rec(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+export function str(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+export function num(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+}
+
+export function list(value: unknown): unknown[] {
+  return Array.isArray(value) ? value : [];
+}
+
+const SESSION_STATUS: SessionStatus[] = ['idle', 'running', 'error'];
+const ROLES: Role[] = ['user', 'assistant', 'system'];
+
+export function parseSession(raw: unknown, fallbackId = ''): Session | null {
+  const r = rec(raw);
+  const id = str(r.id, fallbackId);
+  if (!id) return null;
+  const status = str(r.status, 'idle') as SessionStatus;
+  return {
+    id,
+    title: str(r.title, '未命名会话'),
+    cwd: typeof r.cwd === 'string' ? r.cwd : null,
+    model: typeof r.model === 'string' ? r.model : null,
+    status: SESSION_STATUS.includes(status) ? status : 'idle',
+    created_at: str(r.created_at, new Date().toISOString()),
+    updated_at: str(r.updated_at, str(r.created_at, new Date().toISOString())),
+  };
+}
+
+export function parseMessage(raw: unknown, fallbackSession = ''): Message | null {
+  const r = rec(raw);
+  const id = str(r.id);
+  if (!id) return null;
+  const role = str(r.role, 'assistant') as Role;
+  const session = str(r.session, str(r.session_id, fallbackSession));
+  if (!session) return null;
+  const status = str(r.status);
+  const usage = rec(r.usage);
+  const rawParts = Array.isArray(r.parts) ? r.parts : null;
+  return {
+    id,
+    session,
+    role: ROLES.includes(role) ? role : 'assistant',
+    created_at: str(r.created_at, new Date().toISOString()),
+    status: status === 'completed' || status === 'streaming' || status === 'error' ? status : undefined,
+    usage:
+      r.usage && typeof r.usage === 'object'
+        ? {
+            input_tokens: num(usage.input_tokens),
+            output_tokens: num(usage.output_tokens),
+            cache_read_tokens: typeof usage.cache_read_tokens === 'number' ? usage.cache_read_tokens : undefined,
+            cache_write_tokens: typeof usage.cache_write_tokens === 'number' ? usage.cache_write_tokens : undefined,
+          }
+        : undefined,
+    parts: rawParts
+      ? rawParts.map((item) => parsePart(item, id)).filter((part): part is Part => part !== null)
+      : null,
+  };
+}
+
+function parseToolStatus(value: unknown): ToolStatus {
+  const v = str(value, 'pending');
+  if (v === 'running' || v === 'pending' || v === 'error') return v;
+  if (v === 'done' || v === 'completed' || v === 'success') return 'done';
+  if (v === 'denied') return 'error';
+  if (v === 'failed' || v === 'failure') return 'error';
+  return 'pending';
+}
+
+export function parseToolState(raw: unknown): ToolState {
+  const r = rec(raw);
+  const errorValue = r.error;
+  return {
+    status: parseToolStatus(r.status),
+    input: r.input,
+    output: r.output,
+    error: typeof errorValue === 'string' ? errorValue : undefined,
+    duration_ms: typeof r.duration_ms === 'number' ? r.duration_ms : undefined,
+    title: typeof r.title === 'string' ? r.title : undefined,
+  };
+}
+
+export function parsePart(raw: unknown, fallbackMessage = ''): Part | null {
+  const r = rec(raw);
+  const id = str(r.id);
+  const messageId = str(r.message_id, fallbackMessage);
+  if (!id || !messageId) return null;
+  const type = str(r.type, 'text');
+  const text = str(r.text, str(r.content));
+  switch (type) {
+    case 'tool':
+      return {
+        id,
+        message_id: messageId,
+        type: 'tool',
+        tool: str(r.tool, str(rec(r.call).name, 'tool')),
+        state: parseToolState(r.state),
+      };
+    case 'reasoning':
+      return { id, message_id: messageId, type: 'reasoning', text };
+    case 'file':
+      return {
+        id,
+        message_id: messageId,
+        type: 'file',
+        text,
+        path: typeof r.path === 'string' ? r.path : undefined,
+      };
+    default:
+      return { id, message_id: messageId, type: 'text', text };
+  }
+}
+
+export function parsePermission(raw: unknown): PermissionRequest | null {
+  const r = rec(raw);
+  const id = str(r.id);
+  if (!id) return null;
+  return {
+    id,
+    session: str(r.session, str(r.session_id)),
+    message_id: typeof r.message_id === 'string' ? r.message_id : null,
+    tool: str(r.tool, 'tool'),
+    title: str(r.title, str(r.tool, '权限请求')),
+    payload: r.payload ?? r.input ?? null,
+    created_at: str(r.created_at, new Date().toISOString()),
+    expires_at: typeof r.expires_at === 'string' ? r.expires_at : undefined,
+  };
+}
+
+export function parseServerInfo(raw: unknown): ServerInfo {
+  const r = rec(raw);
+  return {
+    server_id: str(r.server_id, 'unknown'),
+    name: typeof r.name === 'string' ? r.name : undefined,
+    version: str(r.version, '0.0.0'),
+    protocol: num(r.protocol, 1),
+    workspace: typeof r.workspace === 'string' ? r.workspace : undefined,
+    capabilities: Array.isArray(r.capabilities)
+      ? r.capabilities.filter((c): c is string => typeof c === 'string')
+      : undefined,
+  };
+}
+
+function parseFileNode(raw: unknown, parentPath: string): FileNode | null {
+  if (typeof raw === 'string') {
+    const name = raw.split('/').filter(Boolean).pop() ?? raw;
+    return { name, path: parentPath ? `${parentPath}/${name}` : raw, type: 'file' };
+  }
+  const r = rec(raw);
+  const path = str(r.path);
+  const name = str(r.name, path ? (path.split('/').filter(Boolean).pop() ?? path) : '');
+  if (!path && !name) return null;
+  const dirHint = str(r.type, str(r.kind, ''));
+  const isDir = dirHint === 'dir' || dirHint === 'directory' || r.is_dir === true || Array.isArray(r.children);
+  const nodePath = path || (parentPath ? `${parentPath}/${name}` : name);
+  const children = list(r.children ?? r.entries)
+    .map((child) => parseFileNode(child, nodePath))
+    .filter((child): child is FileNode => child !== null)
+    .sort(sortNodes);
+  return {
+    name,
+    path: nodePath,
+    type: isDir ? 'dir' : 'file',
+    size: typeof r.size === 'number' ? r.size : undefined,
+    children: isDir ? children : undefined,
+  };
+}
+
+export function sortNodes(a: FileNode, b: FileNode): number {
+  if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
+  return a.name.localeCompare(b.name);
+}
+
+export function parseTree(raw: unknown): FileNode[] {
+  const r = rec(raw);
+  const source = Array.isArray(raw) ? raw : list(r.children ?? r.entries ?? r.tree ?? r.nodes ?? r.items);
+  return source
+    .map((item) => parseFileNode(item, str(r.path)))
+    .filter((node): node is FileNode => node !== null)
+    .sort(sortNodes);
+}
+
+export function parseFileContent(raw: unknown): FileContent {
+  const r = rec(raw);
+  return {
+    path: str(r.path),
+    content: str(r.content),
+    hash: str(r.hash, str(r.sha, '')),
+  };
+}
+
+/** Session list: v1.1 `{items:[...]}`, bare arrays still accepted (contract §11.4). */
+export function parseSessionList(raw: unknown): Session[] {
+  const r = rec(raw);
+  const source = Array.isArray(raw) ? raw : list(r.items ?? r.sessions ?? r.data);
+  return source
+    .map((item) => parseSession(item))
+    .filter((session): session is Session => session !== null);
+}
+
+export function parseMessagesResponse(raw: unknown): { messages: Message[]; parts: Part[] } {
+  const r = rec(raw);
+  const source = Array.isArray(raw) ? raw : list(r.messages ?? r.items ?? r.data);
+  const messages: Message[] = [];
+  const parts: Part[] = [];
+  for (const item of source) {
+    const message = parseMessage(item);
+    if (!message) continue;
+    messages.push(message);
+    for (const rawPart of list(rec(item).parts)) {
+      const part = parsePart(rawPart, message.id);
+      if (part) parts.push(part);
+    }
+  }
+  for (const rawPart of list(r.parts)) {
+    const part = parsePart(rawPart);
+    if (part) parts.push(part);
+  }
+  return { messages, parts };
+}
+
+export function parseDiff(raw: unknown): string {
+  if (typeof raw === 'string') return raw;
+  const r = rec(raw);
+  return str(r.diff, str(r.patch, str(r.text)));
+}
+
+/** `GET /api/sessions/{id}/snapshot` → {session, messages, last_seq}. */
+export function parseSnapshot(raw: unknown): SessionSnapshot | null {
+  const r = rec(raw);
+  const session = parseSession(r.session);
+  if (!session) return null;
+  const { messages, parts } = parseMessagesResponse(r);
+  return {
+    session,
+    messages,
+    parts,
+    last_seq: num(r.last_seq, num(r.lastSeq, 0)),
+  };
+}

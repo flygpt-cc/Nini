@@ -1,38 +1,61 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-router-dom';
 
-interface Health {
-  ok: boolean;
-  name: string;
-  version: string;
+import { AppLayout } from './components/AppLayout';
+import { ConnectPage } from './components/ConnectPage';
+import { loadConnection } from './lib/api';
+import { useStore } from './store/useStore';
+
+function Connecting({ label }: { label: string }) {
+  return (
+    <div className="connect">
+      <div className="connect-card centered">
+        <span className="spinner" aria-hidden="true" />
+        <p className="muted">{label}</p>
+      </div>
+    </div>
+  );
+}
+
+/** Boots the connection (mock or saved live config) and guards the console route. */
+function Shell() {
+  const [params] = useSearchParams();
+  // `?mock=1` must work with the plain query string (what users type), not only
+  // with router-owned search params, so check both.
+  const mock =
+    params.get('mock') === '1' || new URLSearchParams(window.location.search).get('mock') === '1';
+  const [config] = useState(() => loadConnection());
+  const status = useStore((state) => state.status);
+  const transport = useStore((state) => state.transport);
+  const connectLive = useStore((state) => state.connectLive);
+  const connectMock = useStore((state) => state.connectMock);
+
+  useEffect(() => {
+    // Read live store state (not the render closure): StrictMode runs effects
+    // twice back-to-back, before a re-render would refresh `status`/`transport`.
+    const current = useStore.getState();
+    if (current.status !== 'idle' || current.transport) return;
+    if (mock) void connectMock();
+    else if (config) void connectLive(config);
+  }, [mock, config, status, transport, connectLive, connectMock]);
+
+  if (status === 'error') return <ConnectPage />;
+  if (status === 'disconnected') return <Navigate to="/connect" replace />;
+  if (!mock && !config) return <Navigate to="/connect" replace />;
+  if (!transport || status === 'idle' || status === 'connecting') {
+    return <Connecting label={mock ? '准备 mock 数据…' : '恢复上次连接…'} />;
+  }
+  return <AppLayout />;
 }
 
 export default function App() {
-  const [status, setStatus] = useState('not checked');
-
-  async function checkHealth() {
-    setStatus('checking…');
-    try {
-      const response = await fetch('/health');
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`);
-      }
-      const health = (await response.json()) as Health;
-      setStatus(health.ok ? `ok · ${health.name} v${health.version}` : 'unhealthy');
-    } catch (error) {
-      setStatus(`offline: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-
   return (
-    <main>
-      <h1>Nini</h1>
-      <p>Remote control for your coding agent.</p>
-      <button type="button" onClick={checkHealth}>
-        Check service
-      </button>
-      <p>
-        Service: <code>{status}</code>
-      </p>
-    </main>
+    <BrowserRouter>
+      <Routes>
+        <Route path="/connect" element={<ConnectPage />} />
+        <Route path="/" element={<Shell />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </BrowserRouter>
   );
 }
