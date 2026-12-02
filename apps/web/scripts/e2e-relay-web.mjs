@@ -22,6 +22,7 @@
  */
 
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import path from 'node:path';
@@ -110,12 +111,22 @@ class FakeService {
     });
     await ready.finally(() => clearTimeout(timer));
 
-    const pairing = await httpJson(`${this.relayHttp}/v1/pairing`, {
+    // Contract v1.3 §16: the service owns the code and only the relay sees its
+    // hash. `single_use:false` keeps the code valid for the whole TTL, which is
+    // what the console's automatic reconnect (and multi-client pairing) needs.
+    const codeHash = createHash('sha256').update(this.code, 'utf8').digest('base64url');
+    const pairing = await httpJson(`${this.relayHttp}/v1/pairing/register`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ machine: this.machine, key: this.key, code: this.code, ttl: 300 }),
+      body: JSON.stringify({
+        machine: this.machine,
+        key: this.key,
+        code_hash: codeHash,
+        single_use: false,
+        ttl: 300,
+      }),
     });
-    if (pairing.status !== 200 || pairing.body.code !== this.code) {
+    if (pairing.status !== 200) {
       throw new Error(`pairing failed: ${pairing.status} ${JSON.stringify(pairing.body)}`);
     }
     return this;

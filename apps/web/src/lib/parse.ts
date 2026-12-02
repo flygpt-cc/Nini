@@ -156,7 +156,7 @@ export function parsePermission(raw: unknown): PermissionRequest | null {
     message_id: typeof r.message_id === 'string' ? r.message_id : null,
     tool: str(r.tool, 'tool'),
     title: str(r.title, str(r.tool, '权限请求')),
-    payload: r.payload ?? r.input ?? null,
+    payload: rec(r.payload ?? r.input),
     created_at: str(r.created_at, new Date().toISOString()),
     expires_at: typeof r.expires_at === 'string' ? r.expires_at : undefined,
   };

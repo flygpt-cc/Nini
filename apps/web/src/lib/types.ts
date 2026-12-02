@@ -1,29 +1,35 @@
 /**
- * Protocol types for the Nini console.
+ * Web view model.
  *
- * The contract freezes these shapes in docs/nini/protocol/20261202-nini-contract-v1.md
- * and the eventual source of truth is `@nini/sdk-ts` (which re-exports
- * packages/nini-protocol). Until that package ships, keep this file a 1:1 mirror
- * of the contract and do not invent fields.
+ * The protocol objects themselves come from `@nini/sdk-ts` (single source of
+ * truth); this file only adds the shapes the console derives from them:
+ * tolerant part/message views used by the reducer, the flattened snapshot the
+ * store hydrates with, and UI-only enums.
  */
 
-export const PROTOCOL_VERSION = 1;
+import type {
+  EventEnvelope,
+  MessageRole,
+  Part as WirePart,
+  PermissionDecision,
+  PermissionRequest,
+  Session,
+  SessionStatus,
+} from '@nini/sdk-ts';
 
-export type SessionStatus = 'idle' | 'running' | 'error';
+export type { ConnState, EventEnvelope, FileContent, FileNode } from '@nini/sdk-ts';
+export type { PtyHandle, PtyStatus, PermissionDecision } from '@nini/sdk-ts';
+export type { MessageRole as Role } from '@nini/sdk-ts';
+export type { Session, SessionStatus, PermissionRequest };
+export type Decision = PermissionDecision;
 
-export interface Session {
-  id: string;
-  title: string;
-  /** Contract v1.1 §12: cwd / model are `string | null`, never undefined. */
-  cwd: string | null;
-  model: string | null;
-  status: SessionStatus;
-  created_at: string;
-  updated_at: string;
-}
+/** Web reducer event shape: the wire envelope (unknown event types allowed). */
+export type NiniEvent = EventEnvelope;
 
-/** Contract v1.1 §2: three roles only — tool output rides on tool parts. */
-export type Role = 'user' | 'assistant' | 'system';
+/** Web-only: the console normalises tool statuses to `done` for display. */
+export type ToolStatus = 'pending' | 'running' | 'done' | 'error';
+export type MessageStatus = 'streaming' | 'completed' | 'error';
+export type DecidedBy = 'cli' | 'web' | 'mobile' | string;
 
 export interface Usage {
   input_tokens?: number;
@@ -32,20 +38,15 @@ export interface Usage {
   cache_write_tokens?: number;
 }
 
-export type MessageStatus = 'streaming' | 'completed' | 'error';
-
-export interface Message {
-  id: string;
-  session: string;
-  role: Role;
-  created_at: string;
-  status?: MessageStatus;
-  usage?: Usage;
-  /** Present on REST messages only (contract v1.1 §11.1); WS messages omit it. */
-  parts?: Part[] | null;
+/** Server info as the console displays it (older services omit fields). */
+export interface ServerInfo {
+  server_id: string;
+  name?: string;
+  version: string;
+  protocol: number;
+  workspace?: string;
+  capabilities?: string[];
 }
-
-export type ToolStatus = 'pending' | 'running' | 'done' | 'error';
 
 export interface ToolState {
   status: ToolStatus;
@@ -86,80 +87,21 @@ export interface FilePart {
   path?: string;
 }
 
+/** Normalised part view (the wire `Part` is intentionally loose). */
 export type Part = TextPart | ReasoningPart | ToolPart | FilePart;
 
-export type Decision = 'allow' | 'deny';
-export type DecidedBy = 'cli' | 'web' | 'mobile' | string;
-
-export interface PermissionRequest {
+/** Message + console-only status/usage extracted from events or history. */
+export interface Message {
   id: string;
   session: string;
-  /** Key is required, value may be null (contract v1.1 §12). */
-  message_id: string | null;
-  tool: string;
-  title: string;
-  payload: unknown;
+  role: MessageRole;
   created_at: string;
-  expires_at?: string;
+  status?: MessageStatus;
+  usage?: Usage;
+  parts?: Part[] | null;
 }
 
-export type ConnState =
-  'idle' | 'connecting' | 'connected' | 'reconnecting' | 'disconnected' | 'error';
-
-export type EventType =
-  | 'server.hello'
-  | 'server.heartbeat'
-  | 'session.created'
-  | 'session.updated'
-  | 'session.deleted'
-  | 'message.created'
-  | 'message.updated'
-  | 'message.completed'
-  | 'part.updated'
-  | 'part.delta'
-  | 'tool.call'
-  | 'tool.result'
-  | 'permission.requested'
-  | 'permission.resolved'
-  | 'pty.data'
-  | 'pty.exit'
-  | 'file.changed'
-  | 'error'
-  | 'resync.required';
-
-export interface NiniEvent {
-  v?: number;
-  seq?: number;
-  ts?: string;
-  type: EventType | string;
-  session?: string | null;
-  data?: unknown;
-}
-
-export interface Health {
-  ok: boolean;
-  name: string;
-  version: string;
-}
-
-export interface ServerInfo {
-  server_id: string;
-  name?: string;
-  version: string;
-  protocol: number;
-  workspace?: string;
-  capabilities?: string[];
-}
-
-export interface FileNode {
-  name: string;
-  path: string;
-  type: 'file' | 'dir';
-  size?: number;
-  children?: FileNode[];
-}
-
-/** `GET /api/sessions/{id}/snapshot` — cold-start payload (contract v1.1 §11.2). */
+/** `GET /api/sessions/{id}/snapshot`, flattened for the store's history merge. */
 export interface SessionSnapshot {
   session: Session;
   messages: Message[];
@@ -167,15 +109,12 @@ export interface SessionSnapshot {
   last_seq: number;
 }
 
-export interface FileContent {
-  path: string;
-  content: string;
-  hash: string;
-}
-
 export interface PermissionEntry {
   request: PermissionRequest;
-  decision?: Decision;
+  decision?: PermissionDecision;
   by?: DecidedBy;
   submitting?: boolean;
 }
+
+/** Re-exported so parsers can name the wire shapes explicitly. */
+export type { WirePart };

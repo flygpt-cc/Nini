@@ -16,7 +16,8 @@
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
-    "test": "tsc --noEmit -p tsconfig.json"
+    "test": "tsc --noEmit -p tsconfig.json && node scripts/test.mjs",
+    "test:unit": "node scripts/test.mjs"
   },
   "devDependencies": {
     "typescript": "~6.0.3"

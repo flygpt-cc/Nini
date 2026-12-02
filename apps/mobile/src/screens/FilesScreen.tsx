@@ -10,10 +10,25 @@ import {
   View,
 } from 'react-native';
 
-import { FILE_PREVIEW_MAX_BYTES } from '../api/client';
 import type { FileContent, FileEntry } from '../api/types';
 import { useStore } from '../store/StoreProvider';
 import { colors, mono, radius, spacing } from '../theme';
+
+const FILE_PREVIEW_MAX_BYTES = 1024 * 1024;
+
+function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) bytes += 1;
+    else if (code < 0x800) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff) {
+      bytes += 4;
+      i += 1;
+    } else bytes += 3;
+  }
+  return bytes;
+}
 
 export interface FilesScreenProps {
   onBack(): void;
@@ -41,7 +56,8 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
     setError(null);
     void (async () => {
       try {
-        const list = await api.filesTree(path, 1);
+        const tree = await api.fileTree({ path, depth: 1 });
+        const list = tree.children;
         if (cancelled) return;
         list.sort((a, b) => {
           if (a.type !== b.type) return a.type === 'dir' ? -1 : 1;
@@ -73,6 +89,10 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
       }
       try {
         const content = await api.fileContent(entry.path);
+        const bytes = utf8ByteLength(content.content);
+        if (bytes > FILE_PREVIEW_MAX_BYTES) {
+          throw new Error(`文件过大（${Math.round(bytes / 1024)} KiB），请用 CLI 查看`);
+        }
         setPreview(content);
       } catch (cause) {
         setError(errorText(cause));

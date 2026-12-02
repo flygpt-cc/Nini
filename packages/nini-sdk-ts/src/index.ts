@@ -8,9 +8,32 @@
 export {
   NiniClient,
   NiniApiError,
-  type ConnectOptions,
+  messageForError,
+  type DirectClientOptions,
   type FileTreeQuery,
   type NiniClientOptions,
+  type RelayClientOptions,
 } from './client.js';
+
+export { HttpTransport, type HttpTransportOptions } from './http-transport.js';
+export {
+  RelayTransport,
+  relayClientUrl,
+  RPC_MAX_BODY_BYTES,
+  RPC_TIMEOUT_MS,
+  type RelayTransportOptions,
+} from './relay-transport.js';
+
+export type {
+  ConnState,
+  EventOptions,
+  PtyHandle,
+  PtyOptions,
+  PtyStatus,
+  Transport,
+  TransportKind,
+} from './transport.js';
+
+export { base64ToUtf8, utf8ByteLength, utf8ToBase64 } from './util.js';
 
 export * from './types.js';

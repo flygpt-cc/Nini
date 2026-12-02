@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { ConnectionPhase } from '../api/ws';
+import type { ConnectionPhase } from '../api/types';
 import { colors, radius, spacing } from '../theme';
 
 const META: Record<ConnectionPhase, { label: string; color: string }> = {
@@ -18,7 +18,7 @@ export interface ConnectionBarProps {
   serverName?: string | null;
   configLabel?: string;
   /** v1.2 §15: direct = HTTP, relay = WS RPC (same write surface). */
-  transport?: 'http' | 'relay' | null;
+  transport?: 'direct' | 'relay' | 'mock' | null;
   onPress?: () => void;
 }
 
@@ -33,7 +33,7 @@ export function ConnectionBar({
   const meta = META[phase];
   const subtitle = [serverName, configLabel].filter(Boolean).join(' · ');
   const transportLabel =
-    transport === 'relay' ? 'relay · WS RPC' : transport === 'http' ? '直连 · HTTP' : null;
+    transport === 'relay' ? 'relay · WS RPC' : transport === 'direct' ? '直连 · HTTP' : null;
   return (
     <Pressable
       onPress={onPress}

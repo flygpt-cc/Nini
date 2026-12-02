@@ -2,8 +2,9 @@ import clsx from 'clsx';
 import { parsePatch } from 'diff';
 import { useCallback, useEffect, useState } from 'react';
 
-import { HttpError } from '../lib/api';
+import { MAX_FILE_BYTES, FILE_TOO_LARGE_HINT, NiniApiError } from '../lib/api';
 import { errorText } from '../lib/format';
+import { parseTree } from '../lib/parse';
 import type { FileNode } from '../lib/types';
 import { useStore } from '../store/useStore';
 
@@ -65,6 +66,14 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
     setNotice(null);
     try {
       const file = await transport.fileContent(path);
+      const bytes = new TextEncoder().encode(file.content).length;
+      if (bytes > MAX_FILE_BYTES) {
+        throw new NiniApiError(
+          413,
+          'file_too_large',
+          `${FILE_TOO_LARGE_HINT}（${(bytes / 1024 / 1024).toFixed(1)} MiB > 2 MiB 上限）`,
+        );
+      }
       setContent(file.content);
       setDraft(file.content);
       setHash(file.hash);
@@ -82,7 +91,8 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
   const openDiff = async () => {
     if (!transport) return;
     try {
-      setDiff(await transport.fileDiff(path));
+      const diff = await transport.fileDiff(path);
+      setDiff(diff.diff);
       setMode('diff');
     } catch (error) {
       setNotice({ kind: 'err', text: `读取 diff 失败：${errorText(error)}` });
@@ -92,12 +102,16 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
   const save = async () => {
     if (!transport) return;
     try {
-      const result = await transport.saveFile(path, draft, hash || undefined);
+      const result = await transport.writeFile({
+        path,
+        content: draft,
+        expected_hash: hash || undefined,
+      });
       setContent(draft);
       if (result.hash) setHash(result.hash);
       setNotice({ kind: 'ok', text: '已保存（hash 已更新）' });
     } catch (error) {
-      if (error instanceof HttpError && error.status === 409) {
+      if (error instanceof NiniApiError && error.status === 409) {
         setNotice({
           kind: 'err',
           text: '保存冲突：编辑期间该文件已被改动（expected_hash 不匹配）。请「重新加载」后再改。',
@@ -199,7 +213,7 @@ function TreeEntry({
     if (next && children === null && transport) {
       setLoading(true);
       try {
-        setChildren(await transport.fileTree(node.path, 1));
+        setChildren(parseTree(await transport.fileTree({ path: node.path, depth: 1 })));
       } catch {
         setChildren([]);
       } finally {
@@ -247,9 +261,9 @@ export function FilePanel() {
     let cancelled = false;
     setError(null);
     transport
-      .fileTree('.', 2)
+      .fileTree({ path: '.', depth: 2 })
       .then((result) => {
-        if (!cancelled) setNodes(result);
+        if (!cancelled) setNodes(parseTree(result));
       })
       .catch((cause: unknown) => {
         if (!cancelled) setError(errorText(cause));

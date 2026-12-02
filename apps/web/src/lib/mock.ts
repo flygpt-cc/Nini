@@ -1,39 +1,36 @@
 /**
  * In-browser fake service used by `?mock=1`.
  *
- * It implements the same `Transport` surface as the real client, so every panel
- * (sessions, streaming chat, tool cards, permissions, files, diff, terminal) can
- * be exercised with zero backend. Everything stays in memory and resets on
- * reload — this is a demo fixture, not a persistence layer.
+ * It implements the SDK's `Transport` seam (request / events / openPty), so the
+ * console's store only ever talks to `NiniClient` — mock, direct and relay all
+ * go through exactly the same business code. Everything stays in memory and
+ * resets on reload; this is a demo fixture, not a persistence layer.
  */
 
-import { createTwoFilesPatch } from 'diff';
 import {
-  HttpError,
+  NiniApiError,
+  type EventOptions,
   type PtyHandle,
-  type PtyHandlers,
-  type StreamHandlers,
+  type PtyOptions,
   type Transport,
-} from './api';
+} from '@nini/sdk-ts';
+import { createTwoFilesPatch } from 'diff';
+
 import type {
-  ConnState,
-  Decision,
-  FileContent,
   FileNode,
-  Health,
   Message,
   NiniEvent,
   Part,
   PermissionRequest,
   Session,
-  ServerInfo,
-  SessionSnapshot,
   TextPart,
   ToolState,
+  ToolPart,
 } from './types';
 
 const WORKSPACE = '/Users/example/demo/nini-app';
 const MOCK_SERVER_ID = 'srv_mock_01';
+const FILE_PREVIEW_LIMIT = 8 * 1024 * 1024;
 
 let counter = 0;
 const uid = (prefix: string) => `${prefix}_${(counter += 1).toString(36)}`;
@@ -58,6 +55,43 @@ function chunk(text: string): string[] {
     i += size;
   }
   return out;
+}
+
+class MockQueue {
+  private readonly buffer: NiniEvent[] = [];
+  private readonly waiters: Array<(result: IteratorResult<NiniEvent>) => void> = [];
+  private finished = false;
+
+  push(value: NiniEvent): void {
+    if (this.finished) return;
+    const waiter = this.waiters.shift();
+    if (waiter) waiter({ value, done: false });
+    else this.buffer.push(value);
+  }
+
+  finish(): void {
+    if (this.finished) return;
+    this.finished = true;
+    while (this.waiters.length > 0) {
+      const waiter = this.waiters.shift();
+      waiter?.({ value: undefined as unknown as NiniEvent, done: true });
+    }
+  }
+
+  next(): Promise<IteratorResult<NiniEvent>> {
+    const queued = this.buffer.shift();
+    if (queued !== undefined) return Promise.resolve({ value: queued, done: false });
+    if (this.finished) {
+      return Promise.resolve({ value: undefined as unknown as NiniEvent, done: true });
+    }
+    return new Promise<IteratorResult<NiniEvent>>((resolve) => {
+      this.waiters.push(resolve);
+    });
+  }
+
+  [Symbol.asyncIterator](): AsyncIterator<NiniEvent> {
+    return this;
+  }
 }
 
 const SEED_FILES: Record<string, string> = {
@@ -100,8 +134,10 @@ const REPLAY_ANSWER = [
 interface MockPtyState {
   cwd: string;
   buffer: string;
-  handlers: PtyHandlers | null;
   prompt: string;
+  dataListeners: Set<(data: string) => void>;
+  statusListeners: Set<(status: 'connected' | 'disconnected', detail?: string) => void>;
+  lastStatus: 'connected' | 'disconnected' | null;
 }
 
 export class MockTransport implements Transport {
@@ -115,8 +151,8 @@ export class MockTransport implements Transport {
   private messageOrder = new Map<string, string[]>();
   private partOrder = new Map<string, string[]>();
   private permissions = new Map<string, PermissionRequest>();
-  private permissionWaiters = new Map<string, (decision: Decision) => void>();
-  private listeners = new Set<StreamHandlers>();
+  private permissionWaiters = new Map<string, (decision: 'allow' | 'deny') => void>();
+  private listeners = new Set<MockQueue>();
   private aborted = new Set<string>();
   private runs = new Map<string, { assistantId: string; textPartId: string }>();
   private files = new Map<string, string>(Object.entries(SEED_FILES));
@@ -124,6 +160,8 @@ export class MockTransport implements Transport {
   private ptys = new Map<string, MockPtyState>();
   private ptyCounter = 0;
   private startedAt = Date.now();
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private closed = false;
 
   constructor() {
     const sessionA: Session = {
@@ -167,7 +205,7 @@ export class MockTransport implements Transport {
     ]);
   }
 
-  // ---------------------------------------------------------------- fixtures
+  /* ------------------------------------------------------------ fixtures */
 
   private seedExchange(
     sessionId: string,
@@ -228,16 +266,32 @@ export class MockTransport implements Transport {
     this.partOrder.set(messageId, [...order, partId]);
   }
 
-  // ------------------------------------------------------------------ events
+  private messagesWithParts(sessionId: string): Message[] {
+    return (this.messageOrder.get(sessionId) ?? [])
+      .map((messageId) => this.messages.get(messageId))
+      .filter((message): message is Message => message !== undefined)
+      .map((message) => ({
+        ...message,
+        parts: (this.partOrder.get(message.id) ?? [])
+          .map((partId) => this.parts.get(partId))
+          .filter((part): part is Part => part !== undefined),
+      }));
+  }
+
+  /* -------------------------------------------------------------- events */
 
   private nextSeq(): number {
     this.seq += 1;
     return this.seq;
   }
 
-  private emit(type: NiniEvent['type'], session: string | null, data: unknown): void {
+  private emit(
+    type: NiniEvent['type'],
+    session: string | null,
+    data: Record<string, unknown>,
+  ): void {
     const event: NiniEvent = { v: 1, seq: this.nextSeq(), ts: now(), type, session, data };
-    for (const listener of this.listeners) listener.onEvent(event);
+    for (const listener of this.listeners) listener.push(event);
   }
 
   private setSessionStatus(sessionId: string, status: Session['status']): void {
@@ -248,33 +302,188 @@ export class MockTransport implements Transport {
     this.emit('session.updated', sessionId, { session: updated });
   }
 
-  // --------------------------------------------------------------- transport
+  /* ------------------------------------------------------ Transport: REST */
 
-  async health(): Promise<Health> {
-    return { ok: true, name: 'nini-mock', version: '0.1.0-mock' };
+  async request<T>(method: string, path: string, body?: unknown): Promise<T> {
+    const url = new URL(path, 'http://mock.local');
+    const pathname = url.pathname;
+    const query = url.searchParams;
+    const payload = (body && typeof body === 'object' ? body : {}) as Record<string, unknown>;
+    const ok = (value: unknown): T => value as T;
+
+    if (method === 'GET' && pathname === '/health') {
+      return ok({ ok: true, name: 'nini-mock', version: '0.1.0-mock' });
+    }
+    if (method === 'GET' && pathname === '/api/info') {
+      return ok({
+        server_id: MOCK_SERVER_ID,
+        name: 'nini-mock',
+        version: '0.1.0-mock',
+        protocol: 1,
+        workspace: WORKSPACE,
+        capabilities: ['files', 'pty', 'permissions', 'mock'],
+      });
+    }
+    if (pathname === '/api/sessions' && method === 'GET') {
+      return ok({ items: [...this.sessions.values()] });
+    }
+    if (pathname === '/api/sessions' && method === 'POST') {
+      return ok(
+        this.createSession({
+          title: typeof payload.title === 'string' ? payload.title : undefined,
+          cwd: typeof payload.cwd === 'string' ? payload.cwd : undefined,
+          model: typeof payload.model === 'string' ? payload.model : undefined,
+        }),
+      );
+    }
+
+    const sessionMatch = /^\/api\/sessions\/([^/]+)(?:\/(snapshot|messages|prompt|abort))?$/.exec(
+      pathname,
+    );
+    if (sessionMatch) {
+      const sessionId = decodeURIComponent(sessionMatch[1] ?? '');
+      const action = sessionMatch[2] ?? '';
+      if (method === 'DELETE' && !action) {
+        this.deleteSession(sessionId);
+        return ok(undefined);
+      }
+      if (method === 'GET' && action === 'snapshot') {
+        const session = this.sessions.get(sessionId);
+        if (!session) throw new NiniApiError(404, 'not_found', '会话不存在');
+        return ok({
+          session,
+          messages: this.messagesWithParts(sessionId),
+          last_seq: this.seq,
+        });
+      }
+      if (method === 'GET' && action === 'messages') {
+        return ok({ items: this.messagesWithParts(sessionId) });
+      }
+      if (method === 'POST' && action === 'prompt') {
+        const messageId = this.prompt(sessionId, String(payload.text ?? ''));
+        return ok({ message_id: messageId });
+      }
+      if (method === 'POST' && action === 'abort') {
+        this.abort(sessionId);
+        return ok(undefined);
+      }
+    }
+
+    const permissionMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
+    if (permissionMatch && method === 'POST') {
+      this.resolvePermission(
+        decodeURIComponent(permissionMatch[1] ?? ''),
+        payload.decision === 'deny' ? 'deny' : 'allow',
+      );
+      return ok(undefined);
+    }
+
+    if (method === 'GET' && pathname === '/api/files/tree') {
+      const path = query.get('path') ?? '.';
+      const depth = Number(query.get('depth') ?? '2');
+      return ok({ path, depth, children: this.fileTreeNodes(path, depth) });
+    }
+    if (method === 'GET' && pathname === '/api/files/content') {
+      return ok(this.fileContent(query.get('path') ?? ''));
+    }
+    if (method === 'PUT' && pathname === '/api/files/content') {
+      return ok(
+        this.saveFile(
+          String(payload.path ?? ''),
+          String(payload.content ?? ''),
+          typeof payload.expected_hash === 'string' ? payload.expected_hash : undefined,
+        ),
+      );
+    }
+    if (method === 'GET' && pathname === '/api/files/diff') {
+      const path = query.get('path') ?? '';
+      return ok({ path, diff: this.fileDiff(path) });
+    }
+    if (method === 'POST' && pathname === '/api/pty') {
+      return ok({
+        pty_id: this.createPty({
+          cwd: typeof payload.cwd === 'string' ? payload.cwd : undefined,
+          cols: Number(payload.cols ?? 80),
+          rows: Number(payload.rows ?? 24),
+        }),
+      });
+    }
+
+    throw new NiniApiError(404, 'not_found', `mock 没有路由 ${method} ${pathname}`);
   }
 
-  async info(): Promise<ServerInfo> {
-    return {
-      server_id: MOCK_SERVER_ID,
-      name: 'nini-mock',
-      version: '0.1.0-mock',
-      protocol: 1,
-      workspace: WORKSPACE,
-      capabilities: ['files', 'pty', 'permissions', 'mock'],
+  /* ---------------------------------------------------- Transport: events */
+
+  events(_since = 0, options: EventOptions = {}): AsyncIterable<NiniEvent> {
+    const queue = new MockQueue();
+    this.listeners.add(queue);
+    options.onStatus?.('connecting');
+    const hello = setTimeout(() => {
+      if (this.closed) return;
+      options.onStatus?.('connected');
+      queue.push({
+        v: 1,
+        seq: this.nextSeq(),
+        ts: now(),
+        type: 'server.hello',
+        session: null,
+        data: {
+          server_id: MOCK_SERVER_ID,
+          name: 'nini-mock',
+          version: '0.1.0-mock',
+          protocol: 1,
+          workspace: WORKSPACE,
+        },
+      });
+    }, 20);
+    if (!this.heartbeatTimer) {
+      this.heartbeatTimer = setInterval(() => {
+        this.emit('server.heartbeat', null, {
+          uptime_s: Math.round((Date.now() - this.startedAt) / 1000),
+        });
+      }, 30_000);
+    }
+    const onAbort = (): void => {
+      clearTimeout(hello);
+      this.listeners.delete(queue);
+      queue.finish();
     };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
+    return queue;
   }
 
-  async listSessions(): Promise<Session[]> {
-    return [...this.sessions.values()];
+  /* -------------------------------------------------------- Transport: PTY */
+
+  async openPty(options: PtyOptions): Promise<PtyHandle> {
+    const id = this.createPty(options);
+    const state = this.ptys.get(id);
+    if (!state) throw new NiniApiError(404, 'not_found', 'pty 不存在');
+    const handle = new MockPtyHandle(id, this, state, () => {
+      this.ptys.delete(id);
+    });
+    return handle;
   }
 
-  async createSession(input?: { title?: string; cwd?: string; model?: string }): Promise<Session> {
+  close(): void {
+    this.closed = true;
+    if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+    for (const listener of this.listeners) listener.finish();
+    this.listeners.clear();
+    for (const state of this.ptys.values()) {
+      for (const listener of state.statusListeners) listener('disconnected', '连接已关闭');
+    }
+    this.ptys.clear();
+  }
+
+  /* -------------------------------------------------------------- sessions */
+
+  private createSession(input: { title?: string; cwd?: string; model?: string }): Session {
     const session: Session = {
       id: uid('ses'),
-      title: input?.title?.trim() || '新会话',
-      cwd: input?.cwd ?? WORKSPACE,
-      model: input?.model ?? 'claude-sonnet-4-6',
+      title: input.title?.trim() || '新会话',
+      cwd: input.cwd ?? WORKSPACE,
+      model: input.model ?? 'claude-sonnet-4-6',
       status: 'idle',
       created_at: now(),
       updated_at: now(),
@@ -284,41 +493,14 @@ export class MockTransport implements Transport {
     return session;
   }
 
-  async deleteSession(id: string): Promise<void> {
+  private deleteSession(id: string): void {
     this.sessions.delete(id);
     this.emit('session.deleted', null, { session_id: id });
   }
 
-  async snapshot(id: string): Promise<SessionSnapshot> {
+  private prompt(id: string, text: string): string {
     const session = this.sessions.get(id);
-    if (!session) throw new HttpError(404, '会话不存在');
-    const conversation = await this.listMessages(id);
-    return {
-      session,
-      messages: conversation.messages,
-      parts: conversation.parts,
-      last_seq: this.seq,
-    };
-  }
-
-  async listMessages(id: string): Promise<{ messages: Message[]; parts: Part[] }> {
-    const ids = this.messageOrder.get(id) ?? [];
-    const messages = ids
-      .map((messageId) => this.messages.get(messageId))
-      .filter((message): message is Message => message !== undefined);
-    const parts: Part[] = [];
-    for (const message of messages) {
-      for (const partId of this.partOrder.get(message.id) ?? []) {
-        const part = this.parts.get(partId);
-        if (part) parts.push(part);
-      }
-    }
-    return { messages, parts };
-  }
-
-  async prompt(id: string, text: string): Promise<{ message_id: string }> {
-    const session = this.sessions.get(id);
-    if (!session) throw new HttpError(404, '会话不存在');
+    if (!session) throw new NiniApiError(404, 'not_found', '会话不存在');
     this.aborted.delete(id);
 
     const user = this.newMessage(id, 'user');
@@ -328,7 +510,7 @@ export class MockTransport implements Transport {
 
     this.setSessionStatus(id, 'running');
     void this.runTurn(id, text);
-    return { message_id: user.id };
+    return user.id;
   }
 
   private async runTurn(sessionId: string, input: string): Promise<void> {
@@ -392,7 +574,7 @@ export class MockTransport implements Transport {
     }
 
     if (!isAborted()) {
-      const toolPart: Part = {
+      const toolPart: ToolPart = {
         id: uid('prt'),
         message_id: assistant.id,
         type: 'tool',
@@ -409,7 +591,7 @@ export class MockTransport implements Transport {
       });
       await sleep(520);
       const output = this.files.get('src/app.ts') ?? '';
-      const done: Part = {
+      const done: ToolPart = {
         ...toolPart,
         state: { status: 'done', input: { path: 'src/app.ts' }, output, duration_ms: 14 },
       };
@@ -456,7 +638,7 @@ export class MockTransport implements Transport {
       message_id: messageId,
       tool,
       title,
-      payload,
+      payload: payload as Record<string, unknown>,
       created_at: now(),
       expires_at: new Date(Date.now() + 300_000).toISOString(),
     };
@@ -465,13 +647,13 @@ export class MockTransport implements Transport {
     return request;
   }
 
-  private waitPermission(id: string): Promise<Decision> {
+  private waitPermission(id: string): Promise<'allow' | 'deny'> {
     return new Promise((resolve) => {
       this.permissionWaiters.set(id, resolve);
     });
   }
 
-  async abort(id: string): Promise<void> {
+  private abort(id: string): void {
     if (!this.runs.has(id)) {
       this.setSessionStatus(id, 'idle');
       return;
@@ -481,7 +663,7 @@ export class MockTransport implements Transport {
     if (run) this.finishTurn(id, run.assistantId, true);
   }
 
-  async resolvePermission(id: string, decision: Decision): Promise<void> {
+  private resolvePermission(id: string, decision: 'allow' | 'deny'): void {
     const waiter = this.permissionWaiters.get(id);
     if (!waiter) return; // idempotent
     this.permissionWaiters.delete(id);
@@ -494,9 +676,9 @@ export class MockTransport implements Transport {
     waiter(decision);
   }
 
-  // ------------------------------------------------------------------- files
+  /* ----------------------------------------------------------------- files */
 
-  async fileTree(path: string, depth: number): Promise<FileNode[]> {
+  private fileTreeNodes(path: string, depth: number): FileNode[] {
     const root = path === '.' || path === '' ? '' : path.replace(/^\.\/?/, '').replace(/\/+$/, '');
     const prefix = root ? `${root}/` : '';
     const relativeDepth = (candidate: string) => candidate.slice(prefix.length).split('/').length;
@@ -512,7 +694,7 @@ export class MockTransport implements Transport {
         acc += `${segments[i]}/`;
         if (!dirs.has(acc)) {
           dirs.set(acc, {
-            name: segments[i],
+            name: segments[i] ?? '',
             path: acc.replace(/\/$/, ''),
             type: 'dir',
             children: [],
@@ -520,7 +702,7 @@ export class MockTransport implements Transport {
         }
       }
       files.set(filePath, {
-        name: segments[segments.length - 1],
+        name: segments[segments.length - 1] ?? '',
         path: filePath,
         type: 'file',
         size: content.length,
@@ -542,24 +724,33 @@ export class MockTransport implements Transport {
     return all.filter((node) => relativeDepth(node.path) === 1).sort(byName);
   }
 
-  async fileContent(path: string): Promise<FileContent> {
+  private fileContent(path: string): { path: string; content: string; hash: string } {
     const content = this.files.get(path);
-    if (content === undefined) throw new HttpError(404, `文件不存在: ${path}`);
+    if (content === undefined) throw new NiniApiError(404, 'not_found', `文件不存在: ${path}`);
+    if (content.length > FILE_PREVIEW_LIMIT) {
+      throw new NiniApiError(
+        413,
+        'file_too_large',
+        `文件过大（${content.length} 字节），请用 CLI 查看`,
+      );
+    }
     return { path, content, hash: hashOf(content) };
   }
 
-  async saveFile(path: string, content: string, expectedHash?: string): Promise<{ hash: string }> {
+  private saveFile(path: string, content: string, expectedHash?: string): { hash: string } {
     const current = this.files.get(path);
-    if (current === undefined) throw new HttpError(404, `文件不存在: ${path}`);
+    if (current === undefined) throw new NiniApiError(404, 'not_found', `文件不存在: ${path}`);
     if (expectedHash && hashOf(current) !== expectedHash) {
-      throw new HttpError(409, '文件已被修改（hash 不匹配）', { current_hash: hashOf(current) });
+      throw new NiniApiError(409, 'conflict', '文件已被修改（hash 不匹配）', {
+        current_hash: hashOf(current),
+      });
     }
     this.files.set(path, content);
     this.emit('file.changed', null, { path, kind: 'modified' });
     return { hash: hashOf(content) };
   }
 
-  async fileDiff(path: string): Promise<string> {
+  private fileDiff(path: string): string {
     const original = this.originals.get(path);
     if (original === undefined) return '';
     const current = this.files.get(path) ?? '';
@@ -574,131 +765,140 @@ export class MockTransport implements Transport {
     );
   }
 
-  // --------------------------------------------------------------------- pty
+  /* ------------------------------------------------------------------- PTY */
 
-  async createPty(opts: { cwd?: string; cols: number; rows: number }): Promise<{ pty_id: string }> {
+  private createPty(options: PtyOptions): string {
     this.ptyCounter += 1;
     const id = `pty_mock_${this.ptyCounter}`;
     this.ptys.set(id, {
-      cwd: opts.cwd ?? WORKSPACE,
+      cwd: options.cwd ?? WORKSPACE,
       buffer: '',
-      handlers: null,
       prompt: '\u001b[32mnini\u001b[0m:\u001b[34m~/demo/nini-app\u001b[0m$ ',
+      dataListeners: new Set(),
+      statusListeners: new Set(),
+      lastStatus: null,
     });
-    return { pty_id: id };
+    return id;
   }
 
-  openPty(id: string, handlers: PtyHandlers): PtyHandle {
-    const state = this.ptys.get(id);
-    if (!state) throw new HttpError(404, 'pty 不存在');
-    state.handlers = handlers;
-    setTimeout(() => {
-      if (state.handlers !== handlers) return;
-      handlers.onStatus('connected');
-      handlers.onOutput(
-        `\u001b[1mnini mock shell\u001b[0m — 输入 help 查看可用命令\r\n${state.prompt}`,
-      );
-    }, 30);
-    return {
-      write: (data: string) => this.ptyInput(id, data),
-      resize: () => {},
-      close: () => {
-        if (state.handlers === handlers) state.handlers = null;
-      },
-    };
-  }
-
-  private ptyInput(id: string, data: string): void {
-    const state = this.ptys.get(id);
-    if (!state || !state.handlers) return;
-    const handlers = state.handlers;
+  private ptyInput(state: MockPtyState, data: string): void {
     for (const char of data) {
       if (char === '\r' || char === '\n') {
-        handlers.onOutput('\r\n');
-        this.ptyCommand(state, handlers);
+        this.ptyEmitData(state, '\r\n');
+        this.ptyCommand(state);
         state.buffer = '';
-        handlers.onOutput(state.prompt);
+        this.ptyEmitData(state, state.prompt);
       } else if (char === '\u007f') {
         if (state.buffer.length > 0) {
           state.buffer = state.buffer.slice(0, -1);
-          handlers.onOutput('\b \b');
+          this.ptyEmitData(state, '\b \b');
         }
       } else if (char === '\u0003') {
         state.buffer = '';
-        handlers.onOutput('^C\r\n');
-        handlers.onOutput(state.prompt);
+        this.ptyEmitData(state, '^C\r\n');
+        this.ptyEmitData(state, state.prompt);
       } else if (char >= ' ') {
         state.buffer += char;
-        handlers.onOutput(char);
+        this.ptyEmitData(state, char);
       }
     }
   }
 
-  private ptyCommand(state: MockPtyState, handlers: PtyHandlers): void {
+  private ptyCommand(state: MockPtyState): void {
     const command = state.buffer.trim();
     if (!command) return;
     switch (command) {
       case 'help':
-        handlers.onOutput('可用命令: help, ls, pwd, date, whoami, echo <text>, clear\r\n');
+        this.ptyEmitData(state, '可用命令: help, ls, pwd, date, whoami, echo <text>, clear\r\n');
         return;
       case 'ls':
-        handlers.onOutput('README.md  package.json  src  docs  tmp\r\n');
+        this.ptyEmitData(state, 'README.md  package.json  src  docs  tmp\r\n');
         return;
       case 'pwd':
-        handlers.onOutput(`${state.cwd}\r\n`);
+        this.ptyEmitData(state, `${state.cwd}\r\n`);
         return;
       case 'date':
-        handlers.onOutput(`${new Date().toString()}\r\n`);
+        this.ptyEmitData(state, `${new Date().toString()}\r\n`);
         return;
       case 'whoami':
-        handlers.onOutput('jerry (mock)\r\n');
+        this.ptyEmitData(state, 'jerry (mock)\r\n');
         return;
       case 'clear':
-        handlers.onOutput('\u001b[2J\u001b[H');
+        this.ptyEmitData(state, '\u001b[2J\u001b[H');
         return;
       default:
         if (command.startsWith('echo ')) {
-          handlers.onOutput(`${command.slice(5)}\r\n`);
+          this.ptyEmitData(state, `${command.slice(5)}\r\n`);
           return;
         }
-        handlers.onOutput(`mock shell: command not found: ${command}\r\n`);
+        this.ptyEmitData(state, `mock shell: command not found: ${command}\r\n`);
     }
   }
 
-  // ------------------------------------------------------------------ stream
+  private ptyEmitData(state: MockPtyState, data: string): void {
+    for (const listener of state.dataListeners) listener(data);
+  }
 
-  openStream(_since: number, handlers: StreamHandlers): { close(): void } {
-    this.listeners.add(handlers);
-    const status = (value: ConnState, detail?: string) => handlers.onStatus(value, detail);
-    const heartbeat = setInterval(() => {
-      this.emit('server.heartbeat', null, {
-        uptime_s: Math.round((Date.now() - this.startedAt) / 1000),
-      });
-    }, 30_000);
-    const hello = setTimeout(() => {
-      status('connected');
-      handlers.onEvent({
-        v: 1,
-        seq: this.nextSeq(),
-        ts: now(),
-        type: 'server.hello',
-        session: null,
-        data: {
-          server_id: MOCK_SERVER_ID,
-          name: 'nini-mock',
-          version: '0.1.0-mock',
-          protocol: 1,
-          workspace: WORKSPACE,
-        },
-      });
-    }, 20);
-    status('connecting');
-    return {
-      close: () => {
-        clearInterval(heartbeat);
-        clearTimeout(hello);
-        this.listeners.delete(handlers);
-      },
-    };
+  ptyConnect(state: MockPtyState): void {
+    if (state.lastStatus === 'connected') return;
+    state.lastStatus = 'connected';
+    for (const listener of state.statusListeners) listener('connected');
+    this.ptyEmitData(
+      state,
+      `\u001b[1mnini mock shell\u001b[0m — 输入 help 查看可用命令\r\n${state.prompt}`,
+    );
+  }
+
+  ptyWrite(state: MockPtyState, data: string): void {
+    this.ptyInput(state, data);
+  }
+}
+
+class MockPtyHandle implements PtyHandle {
+  readonly id: string;
+  private closed = false;
+
+  constructor(
+    id: string,
+    private readonly transport: MockTransport,
+    private readonly state: MockPtyState,
+    private readonly onClose: () => void,
+  ) {
+    this.id = id;
+    setTimeout(() => {
+      if (!this.closed) this.transport.ptyConnect(this.state);
+    }, 30);
+  }
+
+  write(data: string): void {
+    if (!this.closed) this.transport.ptyWrite(this.state, data);
+  }
+
+  resize(): void {
+    /* mock PTY ignores resize */
+  }
+
+  onData(listener: (data: string) => void): () => void {
+    this.state.dataListeners.add(listener);
+    return () => this.state.dataListeners.delete(listener);
+  }
+
+  onExit(_listener: (code: number) => void): () => void {
+    return () => {};
+  }
+
+  onStatus(listener: (status: 'connected' | 'disconnected', detail?: string) => void): () => void {
+    this.state.statusListeners.add(listener);
+    if (this.state.lastStatus) listener(this.state.lastStatus);
+    return () => this.state.statusListeners.delete(listener);
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const listener of this.state.statusListeners) listener('disconnected', 'pty 已关闭');
+    this.state.dataListeners.clear();
+    this.state.statusListeners.clear();
+    this.onClose();
   }
 }

@@ -1,8 +1,10 @@
 /**
- * Store provider: owns the HTTP client, the WebSocket client, and the event
- * reducer. Screens only talk to this context.
+ * Store provider: owns the `@nini/sdk-ts` client, its event stream and the
+ * reducer. Screens only talk to this context — direct, relay and mock go
+ * through the same SDK client here.
  */
 
+import { NiniClient, type ConnState } from '@nini/sdk-ts';
 import {
   createContext,
   useCallback,
@@ -15,14 +17,9 @@ import {
 } from 'react';
 import type { PropsWithChildren } from 'react';
 
-import { NiniHttpClient } from '../api/client';
-import type { ApiTransportKind } from '../api/client';
 import { clearConnection, loadConnection, saveConnection } from '../api/config';
 import type { ConnectionConfig } from '../api/config';
-import { RelayTransport, RpcClient } from '../api/rpc';
-import type { EventEnvelope, PermissionDecision, Session } from '../api/types';
-import { NiniSocket } from '../api/ws';
-import type { ConnectionPhase } from '../api/ws';
+import type { ConnectionPhase, EventEnvelope, PermissionDecision, Session } from '../api/types';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
 
@@ -46,6 +43,24 @@ function errorRetryable(error: unknown): boolean {
   return false;
 }
 
+/** SDK wire phase -> mobile UI phase. */
+function mapPhase(status: ConnState): ConnectionPhase {
+  switch (status) {
+    case 'connected':
+      return 'online';
+    case 'connecting':
+      return 'connecting';
+    case 'reconnecting':
+      return 'reconnecting';
+    case 'disconnected':
+      return 'offline';
+    case 'error':
+      return 'error';
+    default:
+      return 'idle';
+  }
+}
+
 export interface StoreValue {
   state: ChatState;
   phase: ConnectionPhase;
@@ -59,8 +74,8 @@ export interface StoreValue {
    * v1.2 §15: relay mode is no longer read-only.
    */
   canUseRest: boolean;
-  /** How REST calls travel: fetch (`http`) or WS RPC (`relay`). */
-  transport: ApiTransportKind | null;
+  /** How REST calls travel: `direct` HTTP or `relay` WS RPC. */
+  transport: NiniClient['kind'] | null;
   connect(config: ConnectionConfig): Promise<void>;
   disconnect(): Promise<void>;
   refreshSessions(): Promise<boolean>;
@@ -71,7 +86,7 @@ export interface StoreValue {
   abort(sessionId: string): Promise<boolean>;
   resolvePermission(requestId: string, decision: PermissionDecision): Promise<boolean>;
   clearError(): void;
-  api: NiniHttpClient | null;
+  api: NiniClient | null;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -82,14 +97,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [phase, setPhase] = useState<ConnectionPhase>('idle');
   const [phaseDetail, setPhaseDetail] = useState('');
   const [ready, setReady] = useState(false);
-  const [api, setApi] = useState<NiniHttpClient | null>(null);
-  const [transport, setTransport] = useState<ApiTransportKind | null>(null);
+  const [api, setApi] = useState<NiniClient | null>(null);
+  const [transport, setTransport] = useState<NiniClient['kind'] | null>(null);
   // Bumped after a resync snapshot so open screens re-pull history.
   const [epoch, setEpoch] = useState(0);
 
-  const apiRef = useRef<NiniHttpClient | null>(null);
-  const socketRef = useRef<NiniSocket | null>(null);
-  const rpcRef = useRef<RpcClient | null>(null);
+  const apiRef = useRef<NiniClient | null>(null);
+  const streamRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
 
   const reportError = useCallback((code: string, error: unknown) => {
@@ -113,70 +127,84 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setPhaseDetail(detail);
   }, []);
 
+  const startEvents = useCallback(
+    (client: NiniClient) => {
+      streamRef.current?.abort();
+      const controller = new AbortController();
+      streamRef.current = controller;
+      const iterable = client.events(seqRef.current, {
+        signal: controller.signal,
+        onStatus: (status, detail) => handlePhase(mapPhase(status), detail ?? ''),
+        onError: (error) => reportError('socket', error),
+        onFatal: (message) => {
+          handlePhase('error', message);
+          reportError('relay', new Error(message));
+        },
+      });
+      void (async () => {
+        try {
+          for await (const event of iterable) handleEvent(event);
+        } catch (error) {
+          reportError('stream', error);
+        }
+      })();
+    },
+    [handleEvent, handlePhase, reportError],
+  );
+
+  const tearDown = useCallback(() => {
+    streamRef.current?.abort();
+    streamRef.current = null;
+    apiRef.current?.close();
+    apiRef.current = null;
+    setApi(null);
+    setTransport(null);
+    seqRef.current = 0;
+  }, []);
+
   const connect = useCallback(
     async (nextConfig: ConnectionConfig) => {
-      // Tear down the previous link first: pending RPCs belong to it.
-      rpcRef.current?.failAll('已切换连接');
-      rpcRef.current = null;
-      socketRef.current?.stop();
-      socketRef.current = null;
-      seqRef.current = 0;
+      tearDown();
       dispatch({ type: 'reset-all' });
       setConfig(nextConfig);
       setPhase('connecting');
       setPhaseDetail('');
       await saveConnection(nextConfig);
 
-      let client: NiniHttpClient;
+      let client: NiniClient;
       if (nextConfig.mode === 'direct') {
-        const http = new NiniHttpClient({ baseUrl: nextConfig.baseUrl, token: nextConfig.token });
+        client = NiniClient.direct({
+          baseUrl: nextConfig.baseUrl,
+          token: nextConfig.token,
+          clientKind: 'mobile',
+        });
         // Fast failure beats a socket that silently retries an unreachable host.
-        await http.health();
-        client = http;
+        await client.health();
       } else {
         // v1.2 §15: no REST access in relay mode — every call is an RPC frame
-        // on the relay WS. The sender reads socketRef lazily because the socket
-        // is constructed one line below.
-        const rpc = new RpcClient({
-          send: (frame) => socketRef.current?.sendServiceFrame(frame) ?? false,
+        // on the relay WS.
+        client = NiniClient.relay({
+          relayUrl: nextConfig.relayUrl,
+          code: nextConfig.code,
+          clientKind: 'mobile',
         });
-        rpcRef.current = rpc;
-        client = new NiniHttpClient({ transport: new RelayTransport(rpc) });
       }
       apiRef.current = client;
       setApi(client);
       setTransport(client.kind);
-
-      const socket = new NiniSocket(nextConfig, {
-        getSince: () => seqRef.current,
-        onEvent: handleEvent,
-        onPhase: handlePhase,
-        onServiceFrame: (frame) => {
-          rpcRef.current?.handleFrame(frame);
-        },
-        onLinkLost: (detail) => {
-          rpcRef.current?.failAll(detail);
-        },
-      });
-      socketRef.current = socket;
-      socket.start();
+      startEvents(client);
     },
-    [handleEvent, handlePhase],
+    [startEvents, tearDown],
   );
 
   const disconnect = useCallback(async () => {
-    rpcRef.current?.failAll('连接已断开');
-    rpcRef.current = null;
-    socketRef.current?.stop();
-    socketRef.current = null;
-    apiRef.current = null;
-    setApi(null);
-    setTransport(null);
+    tearDown();
     setConfig(null);
-    seqRef.current = 0;
+    setPhase('idle');
+    setPhaseDetail('');
     dispatch({ type: 'reset-all' });
     await clearConnection();
-  }, []);
+  }, [tearDown]);
 
   const refreshSessions = useCallback(async () => {
     const http = apiRef.current;
@@ -214,7 +242,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       try {
         const snapshot = await http.snapshot(sessionId);
         // Advance the resume cursor before applying, so a reconnect uses
-        // `?since=last_seq` and already-snapshotted events are not replayed.
+        // `since=last_seq` and already-snapshotted events are not replayed.
         seqRef.current = Math.max(seqRef.current, snapshot.last_seq);
         dispatch({ type: 'snapshot', snapshot });
         return true;
@@ -306,7 +334,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
     })();
     return () => {
       cancelled = true;
-      socketRef.current?.stop();
+      streamRef.current?.abort();
+      apiRef.current?.close();
     };
   }, [connect, reportError]);
 

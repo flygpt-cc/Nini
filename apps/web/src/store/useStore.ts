@@ -2,31 +2,39 @@
  * Single zustand store for the console.
  *
  * Everything on screen is derived from `DataState` (see ./events.ts), which is
- * fed exclusively by protocol events + REST snapshots. UI-only state (status,
- * toasts, panel visibility) lives here too, but no view keeps a copy of the
- * domain data.
+ * fed exclusively by protocol events + REST snapshots. All wire logic lives in
+ * `@nini/sdk-ts`; the store only knows `NiniClient`.
  */
 
 import { create } from 'zustand';
 
 import {
-  HttpError,
-  createTransport,
+  NiniApiError,
+  NiniClient,
+  createClient,
   saveConnection,
   type ConnectionConfig,
   type ConnectionMode,
-  type ConnectionHandle,
-  type Transport,
+  type EventOptions,
 } from '../lib/api';
 import { MockTransport } from '../lib/mock';
+import { parseMessagesResponse, parseSnapshot } from '../lib/parse';
 import type { ConnState, Decision, NiniEvent, Session } from '../lib/types';
 import { applyEvent, mergeHistory, toast, type DataState, type ToastKind } from './events';
 
 export type Mode = 'live' | 'mock';
 
+interface StreamHandle {
+  close(): void;
+}
+
+/** Relay-only callbacks; `onStatus`/`onHello` are wired in `startEvents`. */
+type StreamHooks = Pick<EventOptions, 'onFatal' | 'onMachine' | 'onHello' | 'onError'>;
+
 export interface WebStore extends DataState {
-  transport: Transport | null;
-  stream: ConnectionHandle | null;
+  /** The SDK client (direct, relay or mock transport under the hood). */
+  transport: NiniClient | null;
+  stream: StreamHandle | null;
   mode: Mode | null;
   /** How the live console reached the service — `direct` (HTTP/WS) or `relay`. */
   connectionMode: ConnectionMode | null;
@@ -56,7 +64,9 @@ export interface WebStore extends DataState {
 }
 
 function errorMessage(error: unknown): string {
-  if (error instanceof HttpError) return `${error.message}（HTTP ${error.status}）`;
+  if (error instanceof NiniApiError) {
+    return error.status > 0 ? `${error.message}（HTTP ${error.status}）` : error.message;
+  }
   if (error instanceof Error) return error.message;
   return String(error);
 }
@@ -90,25 +100,43 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
 };
 
 export const useStore = create<WebStore>()((set, get) => {
-  const openStream = (transport: Transport, since: number): ConnectionHandle =>
-    transport.openStream(since, {
-      onEvent: (event) => get().handleEvent(event),
+  /**
+   * Pump the SDK's async event stream into the store. The AbortController is
+   * the console's detach handle: relay keeps the bridge, direct closes the WS.
+   */
+  const startEvents = (client: NiniClient, since: number, hooks: StreamHooks): StreamHandle => {
+    const controller = new AbortController();
+    const iterable = client.events(since, {
+      signal: controller.signal,
       onStatus: (status, detail) => set({ status, statusDetail: detail }),
+      ...hooks,
     });
+    void (async () => {
+      try {
+        for await (const event of iterable) get().handleEvent(event);
+      } catch (error) {
+        get().notify(`事件流中断：${errorMessage(error)}`, 'error');
+      }
+    })();
+    return { close: () => controller.abort() };
+  };
 
   /** Snapshot-first hydration (contract v1.1 §11.2); older services fall back to messages. */
   const hydrate = async (id: string): Promise<Partial<WebStore>> => {
     const transport = get().transport;
     if (!transport) return {};
     try {
-      const snapshot = await transport.snapshot(id);
+      const snapshot = parseSnapshot(await transport.snapshot(id));
+      if (!snapshot) throw new NiniApiError(500, 'bad_payload', 'service 返回了无法解析的快照');
       return {
         ...mergeHistory(get(), id, snapshot.messages, snapshot.parts),
         sessions: { ...get().sessions, [snapshot.session.id]: snapshot.session },
         historyLoaded: { ...get().historyLoaded, [id]: true },
       };
     } catch {
-      const { messages, parts } = await transport.listMessages(id);
+      const { messages, parts } = parseMessagesResponse({
+        messages: await transport.listMessages(id),
+      });
       return {
         ...mergeHistory(get(), id, messages, parts),
         historyLoaded: { ...get().historyLoaded, [id]: true },
@@ -117,12 +145,13 @@ export const useStore = create<WebStore>()((set, get) => {
   };
 
   const bootstrap = async (
-    transport: Transport,
+    transport: NiniClient,
     mode: Mode,
     connectionMode: ConnectionMode | null,
+    hooks: StreamHooks,
   ): Promise<void> => {
     get().stream?.close();
-    get().transport?.dispose?.();
+    get().transport?.close();
     set({
       transport,
       mode,
@@ -149,7 +178,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // Cold start: snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
       if (activeSessionId) {
-        const snapshot = await transport.snapshot(activeSessionId).catch(() => null);
+        const snapshot = parseSnapshot(await transport.snapshot(activeSessionId));
         if (snapshot) {
           since = snapshot.last_seq;
           set((state) => ({
@@ -163,10 +192,14 @@ export const useStore = create<WebStore>()((set, get) => {
           get().notify('service 未提供 snapshot，已回退到消息列表接口', 'info');
         }
       }
-      set({ stream: openStream(transport, since), status: 'connected', statusDetail: undefined });
+      set({
+        stream: startEvents(transport, since, hooks),
+        status: 'connected',
+        statusDetail: undefined,
+      });
     } catch (error) {
       const message = errorMessage(error);
-      transport.dispose?.();
+      transport.close();
       set({
         transport: null,
         stream: null,
@@ -192,7 +225,7 @@ export const useStore = create<WebStore>()((set, get) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
       // connect would open a second stream and duplicate every event.
       if (get().status === 'connecting') return;
-      const transport = createTransport(config, {
+      const hooks: StreamHooks = {
         onMachine: (machine) => set({ relayMachine: machine }),
         onFatal: (message) => {
           const state = get();
@@ -204,19 +237,20 @@ export const useStore = create<WebStore>()((set, get) => {
           set({ status: 'error', statusDetail: message, error: message });
           get().notify(`中继断开：${message}`, 'error');
         },
-      });
-      await bootstrap(transport, 'live', config.mode);
+      };
+      await bootstrap(createClient(config), 'live', config.mode, hooks);
       if (get().status === 'connected') saveConnection(config);
     },
 
     connectMock: async () => {
       if (get().status === 'connecting') return;
-      await bootstrap(new MockTransport(), 'mock', null);
+      const client = NiniClient.fromTransport(new MockTransport(), 'web');
+      await bootstrap(client, 'mock', null, {});
     },
 
     disconnect: () => {
       get().stream?.close();
-      get().transport?.dispose?.();
+      get().transport?.close();
       set({
         transport: null,
         stream: null,
@@ -379,16 +413,25 @@ export const useStore = create<WebStore>()((set, get) => {
 
         let since = 0;
         if (active) {
-          const snapshot = await transport.snapshot(active);
-          since = snapshot.last_seq;
-          set((state) => ({
-            ...mergeHistory(state, active, snapshot.messages, snapshot.parts),
-            sessions: { ...state.sessions, [snapshot.session.id]: snapshot.session },
-            historyLoaded: { ...state.historyLoaded, [active]: true },
-            lastSeq: snapshot.last_seq,
-          }));
+          const snapshot = parseSnapshot(await transport.snapshot(active));
+          if (snapshot) {
+            since = snapshot.last_seq;
+            set((state) => ({
+              ...mergeHistory(state, active, snapshot.messages, snapshot.parts),
+              sessions: { ...state.sessions, [snapshot.session.id]: snapshot.session },
+              historyLoaded: { ...state.historyLoaded, [active]: true },
+              lastSeq: snapshot.last_seq,
+            }));
+          }
         }
-        set({ stream: openStream(transport, since), status: 'connected' });
+        const hooks: StreamHooks = {
+          onMachine: (machine) => set({ relayMachine: machine }),
+          onFatal: (message) => {
+            set({ status: 'error', statusDetail: message, error: message });
+            get().notify(`中继断开：${message}`, 'error');
+          },
+        };
+        set({ stream: startEvents(transport, since, hooks), status: 'connected' });
       } catch (error) {
         get().notify(`重新同步失败：${errorMessage(error)}`, 'error');
       }

@@ -64,24 +64,29 @@ export function TerminalPanel() {
       try {
         const cols = Math.max(2, term.cols);
         const rows = Math.max(2, term.rows);
-        const { pty_id } = await transport.createPty({ cols, rows });
-        if (disposed) return;
-        const handle = transport.openPty(pty_id, {
-          onOutput: (data) => term.write(data),
-          onExit: (code) => {
-            term.write(`\r\n[进程退出 code=${code}]\r\n`);
+        const handle = await transport.openPty({ cols, rows });
+        if (disposed) {
+          handle.close();
+          return;
+        }
+        handle.onData((data) => {
+          if (!disposed) term.write(data);
+        });
+        handle.onExit((code) => {
+          if (disposed) return;
+          term.write(`\r\n[进程退出 code=${code}]\r\n`);
+          setStatus('disconnected');
+          setMessage(`pty 进程已退出（code=${code}）`);
+        });
+        handle.onStatus((value, detail) => {
+          if (disposed) return;
+          if (value === 'connected') {
+            setStatus('ready');
+            setMessage('');
+          } else {
             setStatus('disconnected');
-            setMessage(`pty 进程已退出（code=${code}）`);
-          },
-          onStatus: (value, detail) => {
-            if (value === 'connected') {
-              setStatus('ready');
-              setMessage('');
-            } else {
-              setStatus('disconnected');
-              setMessage(detail ?? 'pty 连接已断开');
-            }
-          },
+            setMessage(detail ?? 'pty 连接已断开');
+          }
         });
         ptyRef.current = handle;
         fitSafe();
