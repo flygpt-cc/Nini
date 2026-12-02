@@ -7,6 +7,7 @@ requires-python = ">=3.12"
 # install every Python app/package for local development.
 dependencies = [
     "nini-service",
+    "nini-computer-use",
     "nini-cli",
     "nini-relay",
     "nini-protocol",
@@ -16,6 +17,7 @@ dependencies = [
 
 [tool.uv.sources]
 nini-service = { workspace = true }
+nini-computer-use = { workspace = true }
 nini-cli = { workspace = true }
 nini-relay = { workspace = true }
 nini-protocol = { workspace = true }
@@ -39,6 +41,7 @@ package = false
 [tool.uv.workspace]
 members = [
     "apps/nini-service",
+    "apps/nini-computer-use",
     "apps/nini-cli",
     "apps/nini-relay",
     "packages/nini-protocol",

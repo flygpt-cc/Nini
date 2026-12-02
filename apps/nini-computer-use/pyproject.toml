@@ -1,0 +1,16 @@
+[project]
+name = "nini-computer-use"
+version = "0.1.0"
+description = "Nini computer-use MCP server (macOS): screenshot, windows, mouse and keyboard control"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+nini-computer-use = "nini_computer_use.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nini_computer_use"]

@@ -12,6 +12,7 @@ members = [
     "nini",
     "nini-cli",
     "nini-client",
+    "nini-computer-use",
     "nini-core",
     "nini-protocol",
     "nini-relay",
@@ -442,6 +443,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "nini-cli" },
     { name = "nini-client" },
+    { name = "nini-computer-use" },
     { name = "nini-core" },
     { name = "nini-protocol" },
     { name = "nini-relay" },
@@ -463,6 +465,7 @@ dev = [
 requires-dist = [
     { name = "nini-cli", editable = "apps/nini-cli" },
     { name = "nini-client", editable = "packages/nini-client" },
+    { name = "nini-computer-use", editable = "apps/nini-computer-use" },
     { name = "nini-core", editable = "packages/nini-core" },
     { name = "nini-protocol", editable = "packages/nini-protocol" },
     { name = "nini-relay", editable = "apps/nini-relay" },
@@ -519,6 +522,11 @@ requires-dist = [
     { name = "nini-protocol", editable = "packages/nini-protocol" },
     { name = "websockets", specifier = ">=13" },
 ]
+
+[[package]]
+name = "nini-computer-use"
+version = "0.1.0"
+source = { editable = "apps/nini-computer-use" }
 
 [[package]]
 name = "nini-core"
