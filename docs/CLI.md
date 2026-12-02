@@ -23,7 +23,7 @@
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | ✅ `nini workspace ls/new/use/rm/current`；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
 | MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | ✅ 托盘「连接器…」= 连接器市场：列表 / 启停重启 / 工具与日志 / 模板 + JSON 校验 / 只读工具自动放行；`src-tauri/src/connectors.rs` + `connectors_ui.html`，同一份 `mcp.json` | `TODO(N24)` | `TODO(N24)` |
-| computer-use | `TODO(N24)` 仓库内无实现 | `TODO(N24)` | `TODO(N24)` | `TODO(N24)` |
+| computer-use | ✅ `nini mcp add computer-use` | 待做（屏幕预览窗口） | ✅ 经 MCP | ✅ 经 MCP |
 | 通知 | ⚠️ 无系统通知；脚本侧用退出码与 `--json` 判定结果 | ✅ `src-tauri/src/notify.rs`：`permission.requested` / `message.completed` 系统横幅 | ⚠️ 仅页面内 `Toasts`；`TODO(N24)` 浏览器通知 | `TODO(N24)` 无推送 |
 | 自动化 | ✅ `run --json` / `--no-input` / `--yes`、退出码、管道、`nini doctor` | `TODO(N24)` ADR-0003 要求「复制等价 CLI 命令」，当前未实现 | `TODO(N24)` | `TODO(N24)` |
 
@@ -137,8 +137,17 @@
 
 ### computer-use
 
-- 仓库内没有 computer-use 实现（无相关模块、工具或服务端接口）。
-- ADR-0003 要求它实现为 MCP server / agent 工具，CLI 与桌面共用；当前 `TODO(N24)`。
+- 已实现为独立 MCP server：`apps/nini-computer-use`（9 个工具：`screenshot`、`list_windows`、
+  `mouse_move`、`click`、`double_click`、`drag`、`type_text`、`key`、`scroll`），
+  Python 负责协议/校验/权限/审计，Swift helper（`swiftc` 编译）负责 CGEvent 注入与截图。
+- 启用（CLI 与桌面共用 `~/.nini/mcp.json`）：
+  ```bash
+  nini mcp add computer-use --command uv --args="run,nini-computer-use"
+  nini mcp tools computer-use
+  ```
+  或在 `~/.nini/mcp.json` 写 `{"command":"uv","args":["run","nini-computer-use"],"cwd":"/path/to/nini"}`。
+- 需要 macOS「辅助功能」与「屏幕录制」权限；未授权时工具返回 `permission_denied` 与系统设置 deeplink。
+- 桌面端「屏幕预览」窗口尚未实现（`docs/COMPUTER_USE.md` §9 有方案）。
 
 ### 通知
 
