@@ -1,0 +1,97 @@
+# 模型与 Provider 配置
+
+> 目标：Nini 不绑定模型厂商；支持从 opencode / cc-switch 导入已有的 provider 配置，
+> 并且首屏不配置也能跑（echo 演示模型），但绝不让用户误以为那是真模型。
+
+## 1. opencode 的免费模型是怎么来的（事实）
+
+- 免费模型属于 `opencode` / `opencode-go` provider 下「input price = 0」的条目，
+  是 **OpenCode 官方托管的网关**提供的配额，不是内置权重、也不是本地推理。
+- 未登录 OpenCode Console 或没有 `OPENCODE_API_KEY` 时，`opencode` provider 直接不存在；
+  显式选择会报 `Model unavailable`。
+- 模型目录来自 [models.dev](https://models.dev)，选择器只展示「已启用且 provider 可用」的模型。
+- 可以用 `OPENCODE_DISABLE_FREE_MODELS=1` 隐藏免费模型（企业策略也能整组织禁用）。
+
+**结论**：免费额度是它的云服务商业模式，Nini 不能「照抄一份免费模型」，只能：
+1. 把模型选择做成同样的目录式体验；
+2. 提供常见免费/低价端点的 **preset**（用户自带 key）；
+3. 保持 echo 演示模型可用，但 UI 必须明确标注「演示，无真实模型」。
+
+## 2. cc-switch 的数据在哪（已核实）
+
+cc-switch 把 provider 写两处：
+
+| 位置 | 内容 |
+|---|---|
+| `~/.config/opencode/opencode.json` 的 `provider` | 每个 provider 的 `npm` / `options.baseURL` / `options.apiKey` / `models` |
+| `~/.cc-switch/cc-switch.db` 表 `providers` | `id` / `name` / `app_type='opencode'` / `settings_config`（JSON，同上形状）/ `is_current` |
+
+本机现有 4 个 opencode provider（DeepSeek 海外/国内、GLM 海外/国内），都带 baseURL、apiKey 与模型清单。
+
+## 3. Nini 的 provider 模型
+
+`~/.nini/providers.json`（0600）：
+
+```jsonc
+{
+  "default": "deepseek-mainland/deepseek-flash",
+  "providers": {
+    "deepseek-mainland": {
+      "name": "DeepSeek (mainland)",
+      "base_url": "https://nag.lumosolo.com/v1",
+      "api_key": "sk-...",            // 或下面的 api_key_env 二选一
+      "api_key_env": "NINI_DEEPSEEK_MAINLAND_KEY",
+      "models": [
+        { "id": "deepseek-flash", "name": "DeepSeek V4.1 Flash",
+          "context": 1000000, "output": 384000, "reasoning": true }
+      ]
+    }
+  }
+}
+```
+
+解析优先级：**环境变量 > providers.json > 内置 echo**。
+
+- 选择器引用格式 `provider/model`（与 opencode 一致），可带 `#variant`（V1 只做透传）。
+- 密钥处理：导入时默认写 `api_key_env` 引用（值留在用户环境变量里）；只有用户显式
+  `--store-key` 才把明文写进 0600 文件，并在报告里警告。
+- 永不写入日志；导入报告对 key 只显示前缀 4 位。
+
+## 4. CLI
+
+```bash
+nini provider ls                    # 表格：名称/来源/baseURL/模型数/是否有 key
+nini provider import opencode       # 读 ~/.config/opencode/opencode.json
+nini provider import ccswitch       # 读 ~/.cc-switch/cc-switch.db（app_type='opencode'）
+nini provider add <name> --base-url ... --api-key-env ... --model ...
+nini provider rm <name>
+nini model ls [provider]
+nini model use deepseek-mainland/deepseek-flash   # 写 providers.json 的 default 并重启 service
+```
+
+导入幂等：以 provider id 为键 upsert；重复导入 0 新增，只更新 baseURL/模型清单。
+
+## 5. 桌面 / Web / 手机
+
+- 连接页或设置里增加「模型」下拉：按 provider 分组，显示 context 上限与是否免费额度（preset 标注）。
+- echo 演示模型显示为 `演示模型（无真实推理）`，不允许被误选为生产默认。
+- 桌面「导入 opencode」扩展为三勾选：会话 / MCP 连接器 / 模型 provider。
+
+## 6. 内置 preset（用户自带 key）
+
+| preset | base_url | 说明 |
+|---|---|---|
+| OpenAI | `https://api.openai.com/v1` | 标准 |
+| DeepSeek | `https://api.deepseek.com/v1` | 便宜、工具调用可用 |
+| 智谱 GLM | `https://open.bigmodel.cn/api/paas/v4` | 国内 |
+| 硅基流动 | `https://api.siliconflow.cn/v1` | 有免费模型档 |
+| OpenRouter | `https://openrouter.ai/api/v1` | `:free` 后缀模型有免费额度 |
+| Ollama | `http://127.0.0.1:11434/v1` | 本地，无 key |
+
+preset 只是填好 baseURL 与模型名建议，**不会替用户申请额度**，也不承诺「免费」。
+
+## 7. 与现有实现的关系
+
+- 现在 service 只读 `NINI_BASE_URL` / `NINI_API_KEY` / `NINI_MODEL`（`provider_from_env`）；
+  本方案在其前面加一层 `providers.json`，环境变量仍最优先，向后兼容。
+- `nini import opencode` 的 `include_config` 会复用本模块的 provider 导入逻辑。
