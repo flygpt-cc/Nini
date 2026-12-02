@@ -87,6 +87,11 @@ export function toast(kind: ToastKind, text: string): Toast {
 }
 
 function withToast(state: DataState, kind: ToastKind, text: string): Partial<DataState> {
+  // 同一条文案不重复堆叠；重复触发只刷新最近一条，避免「事件流缺口」这类提示刷屏。
+  const existing = state.toasts.find((item) => item.text === text);
+  if (existing && state.toasts[state.toasts.length - 1]?.id === existing.id) {
+    return {};
+  }
   return { toasts: [...state.toasts, toast(kind, text)].slice(-4) };
 }
 
