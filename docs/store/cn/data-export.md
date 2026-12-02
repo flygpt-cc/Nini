@@ -74,7 +74,7 @@
 | E2 | 域名解析指向境内 IP | `dig +short relay.nini.flygpt.cc` 输出 + IP 归属地查询（如 ipip.net） |
 | E3 | 备案接入关系 | 工信部备案系统查询截图（`flygpt.cc` 主体与接入商） |
 | E4 | 无境外 SDK | `apps/mobile/package.json` 依赖清单截图 + `npx expo-doctor` 输出 |
-| E5 | 中继只处理元数据 | 中继代码路径 `apps/nini-relay/nini_relay/` 与 E2E 封装 `nini_service/e2e.py` |
+| E5 | 中继只处理元数据，不保留客户端 IP | 中继代码路径 `apps/nini-relay/nini_relay/`（`app.py` 的 `open` 帧、`logging_.py`、`privacy.py`）与回归测试 `tests/test_privacy.py`；E2E 封装 `nini_service/e2e.py` |
 | E6 | 日志保留 ≤30 天 | 日志轮转配置（logrotate / 云日志服务保留策略）截图 |
 
 > 这些证据同时用于：备案核验、五家商店隐私合规检测、Apple 隐私标签一致性说明。
@@ -141,7 +141,7 @@ in mainland China) or use a direct LAN connection. Neither transfers data abroad
 
 ## 7. 与商店/Apple 声明的一致性（重要差异点）
 
-`data-export.md` 的结论是「不出境」，但**不等于「不收集」**：走官方中继时我们确实处理连接元数据（IP、`machine_id`、通道标识）。因此：
+`data-export.md` 的结论是「不出境」，但**不等于「不收集」**：走官方中继时我们确实处理连接元数据（`machine_id`、通道标识）。**客户端 IP 例外**：官方 relay 只在进程内存里用它做限流计数（滑动窗口到期即删），不落盘、不写日志（访问日志默认关闭，开启时也只保留 /24 网段）、不下发给机器，因此不构成「收集客户端 IP」。因此：
 
 | 声明位置 | 通用版现状 | CN 版应如何填 |
 | --- | --- | --- |

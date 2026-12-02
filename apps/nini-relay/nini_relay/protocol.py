@@ -7,7 +7,7 @@ tries to parse Nini events and never persists anything.
 Frame shapes (contract v1 §6, plus additive fields marked `+`)::
 
     relay -> agent     {"t":"ready","machine":"<id>","v":1}        (+)
-    relay -> agent     {"t":"open","ch":"<ch>","peer":"<ip>"}      (peer is +)
+    relay -> agent     {"t":"open","ch":"<ch>"}                    (no client address)
     relay -> agent     {"t":"close","ch":"<ch>","reason":"..."}    (reason is +)
     agent -> relay     {"t":"frame","ch":"<ch>","payload":"<b64>"}
     relay -> client    {"t":"route","machine":"<id>","ch":"<ch>"}  (ch is +)

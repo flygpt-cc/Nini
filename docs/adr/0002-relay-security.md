@@ -1,9 +1,9 @@
-# ADR 0002 — Relay security model and its known gaps
+# ADR 0002 — Relay security model: what is implemented, what still isn't
 
-- Status: accepted (V1)
+- Status: accepted (rewritten 2026-12-02; the earlier draft is obsolete)
 - Date: 2026-12-02
 - Deciders: Nini team
-- Related: ADR 0001, contract v1.2 §6 / §14 / §15
+- Related: ADR 0001, contract v1.3 §16 (pairing) / §17 (E2E) / §19 (machine key) / §22 (client token)
 
 ## Context
 
@@ -12,118 +12,168 @@ connections. `nini-relay` exists so the daemon can dial **out** and let paired
 clients reach it. The relay is meant to be cheap, stateless and runnable by a
 third party, which puts a hard limit on how much trust and state it may hold.
 
-V1 shipped with a pragmatic set of trade-offs. They are written down here so
-nobody assumes protections that do not exist, and so the follow-up work has a
-concrete shape.
+An earlier version of this ADR described a V1 that shipped **without**
+end-to-end encryption and treated E2E, one-time codes, key rotation and durable
+state as post-V1 work. That is no longer true: E2E, code hashing, optional
+single-use codes, `client_token` reconnect and `machine_key` rotation have all
+landed. This document is rewritten to match the code.
 
 ## Decision
 
-V1 uses **TLS at the transport + a short-lived pairing code** as its only
-authorization for remote access, and accepts four known gaps. Anything stronger
-(E2E encryption, one-time codes, key rotation, durable relay state) is scoped as
-post-V1 work and must not be promised in docs or UI.
+Relay traffic is protected by **transport TLS + an end-to-end encrypted channel**
+that the relay cannot read. Pairing is authorized by a short-lived code that the
+relay only ever sees as a hash. The relay stays stateless with respect to
+payloads and holds no database.
 
-## Known gaps
+The relay is still **not** a trust boundary you can ignore: it can drop, delay,
+replay-within-a-channel or refuse to forward frames (denial of service), even
+though it cannot read them.
 
-### 1. No end-to-end encryption
+## What is implemented
 
-The relay sees plaintext JSON frames. It is _opaque by contract_ — `app.py` never
-parses a `frame` payload and logs only sizes/counters — but a malicious or
-compromised relay can read prompts, tool output, file contents and tokens passed
-through it. TLS only protects the two hops, not the relay itself.
+### 1. End-to-end encryption (contract §17)
 
-Consequences: run your own relay, or trust the operator. A relay behind a TLS
-terminating proxy is the same trust model.
+Code: `apps/nini-service/nini_service/e2e.py`.
 
-Follow-up:
+- Handshake: `e2e.hello` (service ephemeral X25519 pubkey + 16-byte salt) →
+  `e2e.init` (client ephemeral pubkey) → both derive
+  `shared = X25519(own_priv, peer_pub)`,
+  `key = HKDF-SHA256(ikm = shared || sha256(utf8(code)), salt, info="nini-e2e-v1", len=32)`.
+- Mutual proof: `e2e.ready {HMAC(key,"client-ready")}` → `e2e.ok {HMAC(key,"server-ok")}`.
+  A wrong code or a tampered handshake fails here.
+- Every bridged payload after `e2e.ok` is `nonce(12) || AES-256-GCM(key, plaintext, aad=channel_id)`.
+  A plaintext business frame, a tampered ciphertext, or a payload sealed for a
+  different channel id is `{"t":"error","code":"e2e_failed"}` plus a disconnect.
+  There is no fallback to plaintext.
+- `e2e.required` is the **default** (`apps/nini-service/nini_service/config.py`,
+  `E2E_MODES = {"required","off"}`); `off` is test-only.
+- The relay sees only base64 ciphertext and the channel id; it never parses a
+  payload.
 
-1. Derive a shared secret from the pairing step (X25519 ECDH; the code carries
-   the machine's ephemeral public key) and seal every bridged payload with
-   AEAD (XChaCha20-Poly1305) inside the `payload` field.
-2. Version the frame as `{"t":"frame","ch":...,"payload":...,"e2e":1}` so old
-   clients and old relays keep working; a relay that sees `e2e` treats the
-   payload as opaque bytes (it already does).
-3. Add a protocol test that a compromised relay cannot decrypt a captured frame.
+### 2. Pairing codes are 10-char Crockford Base32, relay stores only a hash (§16)
 
-### 2. The pairing code is not one-time
+Code: `apps/nini-service/nini_service/pairing.py`,
+`apps/nini-relay/nini_relay/pairing.py`.
 
-`POST /v1/pairing` issues a 6-digit code with a 300 s TTL (max 3600 s). The code
-is resolvable by **any** client that presents it, for its whole lifetime, and it
-is not consumed on first use (`registry.resolve_code` is a lookup, not a take).
-This is deliberate: one code can attach the CLI, the browser and the phone at
-the same time, and a dropped client can reconnect without a new code.
+- Format: 10 Crockford Base32 chars = 50 bits, displayed `XXXXX-XXXXX`.
+  Confusions folded on input (`I/L→1`, `O→0`); the legacy short numeric v1.2
+  code is still *accepted* for old clients but is never minted.
+- The service is the only place the code exists in plaintext. It sends the relay
+  `code_hash = base64url(sha256(utf8(canonical_code)))` (unpadded).
+- The relay stores the hash only (`registry.CodeEntry.code_hash`), logs it as a
+  hash, and never persists the plaintext code.
 
-Consequences: anyone who learns the code inside its TTL can attach. The code is
-6 digits (10^6 space) and the relay rate-limits pairing attempts per IP
-(60/min by default), which makes online guessing impractical but not impossible
-for a distributed attacker.
+### 3. Codes are single-use **optionally**; the default is multi-client
 
-Follow-up:
+Code: `apps/nini-service/nini_service/relay.py` (`request_pair(..., single_use: bool = False)`),
+`apps/nini-service/nini_service/routes.py`, `apps/nini-relay/nini_relay/registry.py`.
 
-1. Keep multi-client attach, but make the code _counted_: `max_clients` (default 3) and a per-code connection budget enforced by the registry.
-2. Bind the code to the requesting client (IP + user agent hash) when the machine
-   opts in; mismatch → `invalid_code`.
-3. Offer `nini pair --one-shot` for a single-use code, and lengthen the code to 8
-   digits in that mode.
+- `POST /api/relay/pair` defaults to `single_use=false`: one code onboards CLI +
+  web + mobile at the same time, and a dropped client can reconnect while the
+  code lives. `single_use=true` consumes the code on first route.
+- TTL default 300 s, capped at 3600 s (`settings.pairing_ttl`,
+  `settings.max_pairing_ttl`). The relay rate-limits pairing attempts per IP
+  (60/min by default).
 
-### 3. `machine_key` never rotates
+### 4. `client_token` reconnect credential (§22)
 
-The daemon generates a 32-byte urlsafe `machine_key` once (`~/.nini/machine.json`,
-mode 0600) and presents it on every `/v1/agent` connection and `/v1/pairing`
-call. The relay learns the key on first registration and thereafter only checks
-equality (`hmac.compare_digest`).
+Code: `apps/nini-relay/nini_relay/app.py`, `registry.register_client_token`.
 
-Consequences: a leaked `machine.json` lets an attacker connect _as the machine_
-(and therefore receive traffic routed by the relay) until the file is
-regenerated by hand. There is no `nini machine-key rotate` and no server-side
-revocation list.
+- On the first route the relay mints a `client_token`, stores only
+  `sha256(token)`, and returns it in the route. Default TTL **7 days**
+  (`settings.client_token_ttl = 7 * 24 * 3600`).
+- Clients reconnect with `?ct=<token>`, so a consumed single-use code does not
+  lock an auto-reconnecting client out.
+- The service keeps `~/.nini/pairing.json` (mode 0600) with the code hash for
+  restart reconnect.
 
-Follow-up:
+### 5. `machine_key` rotation (§19)
 
-1. Add `nini machine-key rotate` (writes a new key, reconnects, old key rejected
-   by a relay-side `revoked_keys` set with a TTL).
-2. Move to a challenge-response handshake instead of sending the key: relay
-   sends a nonce on `ready`, the machine signs it; the key never travels again.
-3. Bind keys to a machine identity document so the relay can list/revoke per
-   machine.
+Code: `apps/nini-service/nini_service/relay.py` (`MACHINE_ROTATE_PATH = "/v1/machine/rotate"`),
+`routes.py` (`POST /api/relay/rotate-key`), `app.py` (`/v1/machine/rotate`).
 
-### 4. The relay is single-process, in-memory state
+- The daemon generates a 32-byte urlsafe `machine_key` (`~/.nini/machine.json`,
+  mode 0600) and can rotate it; the relay checks equality with
+  `hmac.compare_digest`.
 
-`InMemoryRegistry` holds machines, pairing codes and channels in one process.
-There is no shared store and no cross-instance routing: two relay replicas
-behind a load balancer cannot see each other's machines, so a client can be
-routed to a replica that does not know the machine.
+### 6. Registry abstraction: in-memory and Redis (§20)
 
-Consequences: the relay is a single point of failure; a restart drops every
-machine and client (they reconnect and replay by `seq`, so no data is lost), and
-horizontal scaling needs sticky routing or a shared registry.
+Code: `apps/nini-relay/nini_relay/registry.py`.
 
-Follow-up:
+- `Registry` ABC with `InMemoryRegistry` and `RedisRegistry`; selected by
+  `NINI_RELAY_BACKEND=memory|redis` (`build_registry`). Machines, code hashes,
+  client-token hashes and channel ownership all live behind the interface, so
+  multiple relay replicas can share that state.
 
-1. Implement `RedisRegistry` behind the existing `Registry` protocol (machines,
-   codes with TTL, channel ownership) and let a replica forward a client to the
-   replica that owns the machine.
-2. Add a relay-side `draining` mode: stop accepting `/v1/client`, let existing
-   channels finish, exit after a grace period.
-3. Publish `/health` with `instance_id` and `machines` so the load balancer can
-   make sensible decisions.
+### 7. Client IP is used for rate limiting, not stored
 
-## What V1 does get right
+- `_client_ip()` feeds only the rate limiter. The `open` frame carries no `peer`
+  field unless an operator opts in with `NINI_RELAY_SHARE_PEER=1`. The registry
+  never stores IPs.
+- The relay has no database; it never persists payloads.
 
-- The machine dials out; no inbound port on the user's network.
-- Pairing requires the machine key: a random internet client cannot mint a code.
-- Codes are logged only as a SHA-256 prefix (`code_hash`), never in plaintext.
-- Per-IP connection rate limiting on agent/client/pairing.
-- 8 MiB frame cap enforced by the relay _and_ the RPC layer, with 1009 on
-  oversize instead of buffering forever.
-- The relay never persists payloads and has no database.
+## Remaining risks
+
+These are known gaps, not aspirations. Docs and UI must not claim otherwise.
+
+### 1. No PFS rotation within a connection
+
+The session key is derived once at handshake and is **not rekeyed**: a long-lived
+channel keeps the same AES-256-GCM key for every frame. The per-connection
+ephemeral X25519 does give the session some forward secrecy against a later
+compromise of the pairing code, but a compromise of the in-memory key exposes
+the whole connection, and there is no periodic rotation. Follow-up: rekey every
+N frames or T seconds with a re-handshake that keeps the channel open.
+
+### 2. No replay protection inside a channel
+
+AAD is `channel_id` only; there is no frame counter or sequence number in the
+sealed payload, so an intermediary that captures a sealed frame can replay it
+onto the same live channel and the service will accept it. The event stream is
+idempotent on `(session_id, seq)` for business events, which limits the damage,
+but the crypto layer itself does not reject duplicates. Follow-up: put a
+monotonic counter in the AAD or dedupe RPC by `id`.
+
+### 3. Live connections are per-process; multi-instance needs presence/pubsub
+
+`RedisRegistry` shares pairing/route state, but an open WebSocket is still held
+by the process that accepted it. There is no cross-instance presence or pubsub to
+forward a client to the replica that owns a machine's live socket, and a relay
+restart drops every channel (clients reconnect and replay by `seq`). Follow-up:
+publish/subscribe presence (e.g. Redis pubsub) keyed by `machine_id`, plus a
+`draining` mode.
+
+### 4. The pairing code can be shared by whoever holds it
+
+With `single_use=false` (the default), anyone who learns the code inside its TTL
+can attach, and can hand it to someone else. The 50-bit space plus per-IP rate
+limiting makes online guessing impractical, but a leaked/shared code is a valid
+credential for its lifetime. Follow-up: optional `max_clients` budget per code
+and a `--one-shot` mode; already-present code binding to a client fingerprint
+when the machine opts in.
+
+### 5. The relay can still deny service
+
+E2E hides content, not availability. A malicious relay can drop or delay frames,
+close channels, or refuse new pairings. Run your own relay if availability
+matters; document it as such.
+
+## Threat-model boundary (one paragraph)
+
+Whoever holds a valid pairing code (or a `client_token`) can attach as a client
+and decrypt the traffic they are entitled to — that is the authorization model,
+not a bug. The relay operator, and anyone who compromises the relay, can see
+**only** ciphertext, code hashes and connection metadata (sizes, timing, channel
+ids), and cannot read prompts, tool output, file contents or tokens. Compromise
+of an endpoint's memory, or of a code/token in transit to a legitimate client,
+is outside what E2E protects.
 
 ## Consequences
 
-- Documentation and UI must say "transport security + pairing code", never
-  "encrypted".
-- A self-hosted relay is the recommended deployment for remote use; see
-  `docs/OPERATIONS.md`.
-- Any of the four follow-ups is additive at the wire level, so they can land
-  without a `PROTOCOL_VERSION` bump as long as unknown fields/types stay ignored
+- Docs and UI may say "end-to-end encrypted via the relay"; they must **not**
+  claim forward secrecy, replay protection or multi-instance failover.
+- A self-hosted relay is still the recommended deployment when availability
+  matters; see `docs/OPERATIONS.md`.
+- All remaining items are additive at the wire level and can land without a
+  `PROTOCOL_VERSION` bump as long as unknown fields/types stay ignored
   (contract §7).

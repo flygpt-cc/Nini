@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass, fields
 
+from nini_relay.privacy import SHARE_PEER_ENV
 from nini_relay.protocol import MAX_PAYLOAD_BYTES, message_guard
 
 
@@ -59,7 +60,12 @@ class Settings:
     # Set when the relay sits behind a trusted reverse proxy.
     trust_proxy: bool = False
     log_level: str = "INFO"
+    # uvicorn access log: off by default, and masked (network prefix) when on.
     access_log: bool = False
+    # Privacy: the client address is kept in memory only (rate-limit key) and is
+    # never logged, persisted or handed to machines. `share_peer` re-enables the
+    # legacy `peer` field on the `open` frame for old machines; default off.
+    share_peer: bool = False
 
     def __post_init__(self) -> None:
         if self.max_message_bytes is None:
@@ -102,4 +108,5 @@ class Settings:
             trust_proxy=_env_bool("NINI_RELAY_TRUST_PROXY", defaults["trust_proxy"]),
             log_level=os.environ.get("NINI_RELAY_LOG_LEVEL", defaults["log_level"]),
             access_log=_env_bool("NINI_RELAY_ACCESS_LOG", defaults["access_log"]),
+            share_peer=_env_bool(SHARE_PEER_ENV, defaults["share_peer"]),
         )

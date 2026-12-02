@@ -137,12 +137,13 @@ def expect_error(ws: Any, code: str) -> dict[str, Any]:
     raise AssertionError(f"no error frame with code {code!r}")
 
 
-def expect_denial(client: Any, url: str, status: int):
+def expect_denial(client: Any, url: str, status: int, headers: dict[str, str] | None = None):
     """Assert the websocket upgrade was refused with a real HTTP status."""
     from starlette.testclient import WebSocketDenialResponse
 
+    kwargs = {"headers": headers} if headers else {}
     with pytest.raises(WebSocketDenialResponse) as excinfo:
-        with client.websocket_connect(url):
+        with client.websocket_connect(url, **kwargs):
             pass
     assert excinfo.value.status_code == status, excinfo.value.content
     return excinfo.value

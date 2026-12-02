@@ -437,6 +437,19 @@ class Agent:
         return messages
 
     # -- tools -------------------------------------------------------------
+    def _approval_title(self, call: ToolCall) -> str:
+        """Permission dialog title; tools may override it (e.g. MCP connectors)."""
+        tool = self.tools.get(call.name)
+        hook = getattr(tool, "approval_label", None)
+        if callable(hook):
+            try:
+                label = hook(call.arguments)
+            except Exception:  # noqa: BLE001 - a label must never break a turn
+                label = None
+            if label:
+                return str(label)
+        return describe_call(call)
+
     async def _execute_tool(
         self,
         session_id: str,
@@ -475,7 +488,7 @@ class Agent:
         outcome = await self.permissions.request(
             session=session_id,
             tool=call.name,
-            title=describe_call(call),
+            title=self._approval_title(call),
             payload=call.arguments,
             message_id=message_id,
         )

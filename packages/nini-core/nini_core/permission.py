@@ -81,6 +81,19 @@ class PermissionManager:
     def needs_approval(self, tool: str) -> bool:
         return tool not in self.auto_allow
 
+    def add_auto_allow(self, *tools: str) -> None:
+        """Auto-approve additional tools (e.g. an MCP connector with ``autoApprove``)."""
+        extra = {str(tool) for tool in tools if tool}
+        if not extra:
+            return
+        self.auto_allow = frozenset(set(self.auto_allow) | extra)
+
+    def remove_auto_allow(self, *tools: str) -> None:
+        extra = {str(tool) for tool in tools if tool}
+        if not extra:
+            return
+        self.auto_allow = frozenset(set(self.auto_allow) - extra)
+
     @property
     def pending_ids(self) -> list[str]:
         return sorted(self._pending)

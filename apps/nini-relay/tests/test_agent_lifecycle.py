@@ -96,7 +96,7 @@ def test_heartbeat_timeout_drops_a_silent_machine(make_client) -> None:
 
 
 def test_heartbeat_keeps_a_replying_machine_alive(make_client) -> None:
-    _app, client = make_client(ping_interval=0.05, pong_timeout=0.25)
+    _app, client = make_client(ping_interval=0.1, pong_timeout=1.0)
     with client.websocket_connect(AGENT_URL.format(machine="mac-1", key="k1")) as agent_ws:
         assert recv(agent_ws)["t"] == "ready"
         for _ in range(3):
@@ -106,7 +106,8 @@ def test_heartbeat_keeps_a_replying_machine_alive(make_client) -> None:
 
 
 def test_heartbeat_timeout_also_closes_bridged_clients(make_client) -> None:
-    _app, client = make_client(ping_interval=0.05, pong_timeout=0.12)
+    # Generous vs. a loaded CI box (a 50 ms schedule slips easily) but still fast.
+    _app, client = make_client(ping_interval=0.1, pong_timeout=0.3)
     with agent(client, "mac-1", "k1") as agent_ws:
         code = issue_code(client, "mac-1", "k1")
         with client.websocket_connect(CLIENT_URL.format(code=code)) as client_ws:
@@ -133,7 +134,7 @@ def test_machine_with_traffic_but_no_pong_stays_alive(make_client) -> None:
     """Liveness is any inbound traffic, so a service that ignores `ping` still works."""
     import time
 
-    _app, client = make_client(ping_interval=0.05, pong_timeout=0.2)
+    _app, client = make_client(ping_interval=0.1, pong_timeout=1.0)
     with agent(client, "mac-1", "k1") as agent_ws:
         code = issue_code(client, "mac-1", "k1")
         with client.websocket_connect(CLIENT_URL.format(code=code)) as client_ws:

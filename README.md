@@ -1,8 +1,13 @@
 # Nini
 
-**把你的编码 agent 放在一台机器上，从终端、浏览器和手机远程控制它。**
-一个 daemon 独占全部状态（会话 / 事件 / 工具 / 权限 / 文件 / PTY），CLI、Web 控制台和
-手机 App 都只是同一份协议上的瘦客户端；服务在 NAT 后面时，经无状态 relay 打洞接入。
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+
+**把你的编码 agent 放在一台机器上，从终端、浏览器、手机和 macOS 桌面远程控制它。**
+一个 daemon 独占全部状态（会话 / 事件 / 工具 / 权限 / 文件 / PTY），CLI、Web 控制台、
+iOS / Android App 和 macOS 桌面壳都只是同一份协议上的瘦客户端；服务在 NAT 后面时，
+经 relay 打洞接入，链路端到端加密。
+
+Nini is MIT licensed.
 
 ---
 
@@ -22,7 +27,7 @@
             │          ▼
             │   ┌──────────────┐         经 relay 的客户端只看到一条 WS：
             │   │  nini-relay  │ :4097   事件帧 + {"type":"rpc"} 写通道（§15）
-            │   │  无状态转发  │
+            │   │ 只见密文      │
             │   └───┬──────┬───┘
             │       │      │ wss /v1/client?h=<code_hash>
             │       │      ├─────────────┐
@@ -30,13 +35,16 @@
         ┌────────┐ ┌──────────┐  ┌──────────────┐
         │nini-cli│ │ apps/web │  │ apps/mobile  │
         │Typer   │ │React+Vite│  │ Expo RN      │
-        └────────┘ └──────────┘  └──────────────┘
+        └────────┘ └──────────┘  │ iOS/Android  │
+                                  └──────────────┘
 ```
+
+桌面端（macOS，Tauri 2）不新增协议链路：它内嵌 `apps/web`，复用图中的 web 链路。
 
 铁律（契约 `docs/nini/protocol/20261202-nini-contract-v1.md`）：
 
-1. 所有状态变更只经 service；CLI / web / mobile / relay 不存业务状态。
-2. 每个事件带单调 `seq`；客户端用 `since=seq` 重放，三端看到同一条流。
+1. 所有状态变更只经 service；CLI / web / mobile / desktop / relay 不存业务状态。
+2. 每个事件带单调 `seq`；客户端用 `since=seq` 重放，各端看到同一条流。
 3. 协议模型只在 `packages/nini-protocol` 定义一次。
 
 ## 三种连接方式
@@ -60,7 +68,7 @@ uv sync            # Python workspace（service / cli / relay / core / protocol 
 pnpm install       # web / mobile / SDK
 
 make lint          # ruff + eslint + prettier，一次跑全绿
-make test          # pytest 380 项 + web/sdk tsc
+make test          # pytest 548 项（2026-12-02）+ web/sdk tsc
 make e2e           # 真 service + 真 relay + 3 个中继客户端的三端互通 E2E
 
 make dev           # service :4096 + web :5173，Ctrl-C 一起停
@@ -77,15 +85,17 @@ uv run nini-relay --host 127.0.0.1 --port 4097 --text-logs
 # 终端 B：让 service 主动连 relay
 NINI_RELAY_URL=ws://127.0.0.1:4097 uv run python -m nini_service --port 4096
 
-# 终端 C：取配对码（300s 有效，可被多个客户端同时使用）
+# 终端 C：取配对码（300s 有效，10 位 Crockford；默认可被多端同时使用）
 uv run nini pair
-#   pairing code: 123456
+#   pairing code: 7K3QF-M9XZ2
 ```
 
 浏览器连接页切「中继」，填 `ws://127.0.0.1:4097` 和配对码即可；顶栏会显示
 「中继 · <machine_id>」。
 
 ## 命令表
+
+CLI 与各端的能力对照（哪项已实现、哪项是 `TODO(N24)`）见 [`docs/CLI.md`](docs/CLI.md)。
 
 | 命令           | 作用                                                                               |
 | -------------- | ---------------------------------------------------------------------------------- |
@@ -108,7 +118,7 @@ CLI（`uv run nini …`）：
 | `nini run "<prompt>"`         | 发一条 prompt 并流式打印回复                             |
 | `nini attach [session]`       | 进入交互式会话                                           |
 | `nini token`                  | 查看 / 轮换 token                                        |
-| `nini pair`                   | 经 relay 生成 6 位配对码                                 |
+| `nini pair`                   | 经 relay 生成 10 位 Crockford 配对码（`XXXXX-XXXXX`）    |
 
 ## 运行时
 
@@ -129,8 +139,11 @@ CLI（`uv run nini …`）：
   写入用 `expected_hash` 做乐观锁（409 冲突）。
 - **中继**：TLS + **端到端加密**（契约 v1.3 §17：X25519 + HKDF-SHA256 + AES-256-GCM，
   relay 只见密文与 `code_hash`，握手中断一律失败、不降级）；配对码由 service 生成（10 位
-  Crockford，默认可复用），`machine_key` 可轮换（§19），重连用 relay 签发的 `client_token`
-  （§22）。relay 仍不落库、仍是**单进程内存态**。
+  Crockford，`single_use=false` 默认可多端复用），`machine_key` 可轮换（§19），重连用 relay
+  签发的 `client_token`（§22，TTL 7 天）。relay 不落库、不存 IP；状态默认在进程内存，可切
+  `NINI_RELAY_BACKEND=redis` 共享（§20）。
+  **威胁模型边界**：E2E 只防 relay 读取——**持有配对码的任何人可接入并解密**；连接内不轮换
+  密钥（无 PFS 轮换），也没有帧内重放保护。细节见 `docs/adr/0002-relay-security.md`。
 - **移动端随机数**：`apps/mobile/index.ts` 第一行 `import 'react-native-get-random-values'`
   （Hermes 没有 WebCrypto）。缺该原生模块时（如 Expo Go）入口会禁用 `Math.random` 回退，
   SDK 明确报 E2E 不可用，请用 dev build。`~/.nini/pairing.json`（0600）只存配对码的
@@ -144,9 +157,9 @@ CLI（`uv run nini …`）：
 apps/
   nini-service/   FastAPI daemon（唯一状态源；/ws、RPC、PTY、files、relay 客户端）
   nini-cli/       Typer CLI（serve/status/ls/new/run/attach/token/pair/doctor）
-  nini-relay/     无状态公网 relay（配对码、通道多路复用、心跳、限流）
+  nini-relay/     公网 relay（配对码哈希、通道多路复用、心跳、限流；只见密文）
   web/            React + Vite 控制台（直连 / 中继 / mock 三种传输）
-  mobile/         Expo React Native App（直连 / 中继，含 RPC 写通道）
+  mobile/         Expo React Native App（iOS + Android，直连 / 中继，含 RPC 写通道）
   desktop/        Tauri 2 macOS 壳（本地 service 管理 / 托盘 / 通知 / 快捷键 / 深链 / 多窗口）
 packages/
   nini-protocol/  pydantic 协议模型 + JSON Schema（唯一真源）
@@ -156,12 +169,16 @@ packages/
 scripts/          dev.sh / smoke_service.sh / e2e_relay.py / e2e_three_ends.py
 deploy/           relay 的 Dockerfile + compose 示例
 docs/
-  adr/            架构与安全决策记录
+  adr/            架构与安全决策记录（0001 架构 / 0002 relay 安全 / 0003 桌面-CLI 对等）
+  CLI.md          CLI 与各端能力矩阵
   OPERATIONS.md   部署 relay、守护 service、日志与排障
 ```
 
 
 ## 桌面端（macOS，Tauri 2）
+
+桌面端是五个端之一（CLI / Web / iOS / Android / macOS），构建与验收清单见
+[`apps/desktop/README.md`](apps/desktop/README.md)。
 
 `apps/desktop` 把 `apps/web` 的控制台原样装进一个原生窗口，并补上浏览器给不了的能力。
 Rust 侧不实现协议，只做外壳：窗口、托盘、通知、快捷键、开机自启、`nini://` 深链、
@@ -215,7 +232,7 @@ open apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app
 
 | 层         | 证据                                                                                                             |
 | ---------- | ---------------------------------------------------------------------------------------------------------------- |
-| Python     | `pytest` 380 passed（protocol 118 / core 59 / service 84 / relay 59 / cli 60）                                   |
+| Python     | `pytest` 548 passed（protocol 121 / core 85 / service 125 / relay 130 / cli 82 / client 5，2026-12-02）          |
 | TS         | web / sdk `tsc --noEmit` 通过；mobile `tsc` + 单测 + `expo export` 通过                                          |
 | 三端互通   | `make e2e` 8/8 步：三端 hello/seq 一致、同一 delta 流、跨端审批 `by=web`、跨端 abort、`since` 重连 0 缺帧 0 重复 |
 | Web 真链路 | `make e2e-web` 49/49：真 service 直连 + 真 relay 中继，建会话 / 流式 / 审批 / 写文件 / 改文件 / PTY              |
@@ -226,10 +243,10 @@ open apps/desktop/src-tauri/target/debug/bundle/macos/Nini.app
 | -------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
 | TS 类型是手抄镜像                                        | `nini-sdk-ts/types.ts`、`web/src/lib/types.ts`、`mobile/src/api/types.ts` 与 pydantic 模型对齐，但未从 JSON Schema 生成（契约 §0 期望“导出”） | 把 `packages/nini-protocol/schema/*.json` 接进代码生成，替换手抄类型 |
 | relay 密文无帧计数器（重放）                              | relay 已只见密文（§17 X25519 + HKDF + AES-GCM，N12 完成）；同一通道内重放旧密文仍是空白                                        | AAD/计数器或按 rpc id 去重                                           |
-| 配对码默认可复用 / relay 单进程内存态                     | `machine_key` 已可轮换（§19），`client_token` 已实现（§22）；relay 仍是内存态                                    | 见 `docs/adr/0002-relay-security.md` 的 follow-up 清单                |
+| relay 多实例路由                                        | `RedisRegistry` 已可共享 machine / code hash / client_token（§20），但活连接仍留在接收它的进程内，跨实例路由需 presence/pubsub | 见 `docs/adr/0002-relay-security.md` 的剩余风险清单                   |
 | mobile / web 未接 `@nini/sdk-ts`                         | SDK 是可用直连客户端但没有 relay 桥接/RPC；两端保留自带 transport（`TODO(N8)`）                                                               | 把 relay 能力并入 SDK 后统一                                         |
 | 中继模式不支持 PTY                                       | 中继只桥一条事件通道，PTY 需要独立 WS（返回 501）                                                                                             | 用直连或 CLI                                                         |
 
 ## License
 
-TBD.
+MIT. 全文见 [`LICENSE`](LICENSE)；Copyright (c) 2026 Nini contributors。

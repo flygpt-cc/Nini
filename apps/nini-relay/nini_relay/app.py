@@ -8,6 +8,11 @@ Responsibilities, in order of importance:
 3. Pump opaque frames both ways, assign channel ids, clean up on disconnect.
 4. Never look inside a payload, never persist, never hold business state.
 
+Client addresses are handled separately, and only one way: as an in-memory
+rate-limit key. They are never logged (not even masked), never written to the
+registry, and never forwarded to a machine — the `open` frame carries no `peer`
+unless an operator opts in with `NINI_RELAY_SHARE_PEER=1` for an old machine.
+
 Read this file top-down: `create_app` wires storage/settings, then the HTTP
 pairing endpoint, then the two websocket handlers, then the small helpers that
 implement channel and machine teardown. The exact frame order is documented in
@@ -34,7 +39,12 @@ from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketDisconnect
 
 from nini_relay import __version__
-from nini_relay.logging_ import LOGGER_NAME, configure_logging, log_event
+from nini_relay.logging_ import (
+    LOGGER_NAME,
+    configure_access_log,
+    configure_logging,
+    log_event,
+)
 from nini_relay.pairing import (
     CODE_CHARS,
     CROCKFORD,
@@ -138,6 +148,9 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     settings = settings or Settings.from_env()
     if not logging.getLogger(LOGGER_NAME).handlers:
         configure_logging(settings.log_level)
+    if settings.access_log:
+        # Env-configured access log: still only ever a network prefix.
+        configure_access_log()
 
     if registry is None:
         registry = build_registry(settings.backend, redis_url=settings.redis_url, env=settings.env)
@@ -204,7 +217,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 "pairing.rejected",
                 level=logging.WARNING,
                 machine=payload.machine,
-                ip=ip,
                 reason=E_BAD_REQUEST,
             )
             return JSONResponse(
@@ -212,7 +224,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 content=error(E_BAD_REQUEST, "code_hash must be base64url(sha256(code))"),
             )
 
-        denied = await _authorise_machine(ctx, payload.machine, payload.key, ip)
+        denied = await _authorise_machine(ctx, payload.machine, payload.key)
         if denied is not None:
             return denied
 
@@ -230,7 +242,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         log_event(
             "pairing.registered",
             machine=payload.machine,
-            ip=ip,
             ttl_s=ttl,
             single_use=payload.single_use,
             code_hash=entry.code_hash[:_SAFE_CODE_HASH_LEN],  # hash prefix, never the code
@@ -252,7 +263,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         if limited is not None:
             return limited
 
-        denied = await _authorise_machine(ctx, payload.machine, payload.key, ip)
+        denied = await _authorise_machine(ctx, payload.machine, payload.key)
         if denied is not None:
             return denied
 
@@ -272,7 +283,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         log_event(
             "pairing.issued",
             machine=payload.machine,
-            ip=ip,
             ttl_s=ttl,
             code_hash=entry.code_hash[:_SAFE_CODE_HASH_LEN],
         )
@@ -300,7 +310,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 "machine.rotate_rejected",
                 level=logging.WARNING,
                 machine=payload.machine,
-                ip=ip,
                 reason=E_INVALID_KEY,
             )
             return JSONResponse(
@@ -317,12 +326,11 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 "machine.rotated",
                 machine=payload.machine,
                 conn=old.conn_id,
-                ip=ip,
                 tokens_revoked=revoked,
             )
             await _kick_replaced(ctx, old)
         else:
-            log_event("machine.rotated", machine=payload.machine, ip=ip, tokens_revoked=revoked)
+            log_event("machine.rotated", machine=payload.machine, tokens_revoked=revoked)
 
         return JSONResponse(
             {"rotated": True, "machine": payload.machine},
@@ -332,6 +340,8 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     # -- machine (service daemon) side -------------------------------------
     @app.websocket("/v1/agent")
     async def agent_endpoint(websocket: WebSocket) -> None:
+        # The address is a rate-limit key and nothing else: it never reaches a
+        # log line, the registry, or the machine.
         ip = _client_ip(websocket, settings)
         allowed, retry_after = ctx.limiter.allow(ip)
         if not allowed:
@@ -339,7 +349,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 "conn.rate_limited",
                 level=logging.WARNING,
                 kind="agent",
-                ip=ip,
                 retry_after=round(retry_after, 2),
             )
             await _deny(websocket, 429, E_RATE_LIMITED, "too many connections", retry_after)
@@ -357,7 +366,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 "machine.rejected",
                 level=logging.WARNING,
                 machine=machine,
-                ip=ip,
                 reason=E_INVALID_KEY,
             )
             await _deny(websocket, 401, E_INVALID_KEY, "machine key mismatch")
@@ -373,7 +381,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                     "machine.error",
                     level=logging.ERROR,
                     machine=machine,
-                    ip=ip,
                     error=f"registry unavailable: {exc!r}",
                 )
                 with suppress(Exception):
@@ -384,7 +391,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             key=key,
             ws=websocket,
             conn_id="",
-            ip=ip,
             connected_at=datetime.now(UTC),
         )
         replaced = ctx.registry.bind_agent(conn)
@@ -393,12 +399,12 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             await ctx.registry.revoke_machine_tokens(machine)
         if replaced is not None:
             log_event(
-                "machine.replaced", machine=machine, old=replaced.conn_id, new=conn.conn_id, ip=ip
+                "machine.replaced", machine=machine, old=replaced.conn_id, new=conn.conn_id
             )
             await _kick_replaced(ctx, replaced)
 
         await conn.send({"t": T_READY, "machine": machine, "v": 1})
-        log_event("machine.connected", machine=machine, conn=conn.conn_id, ip=ip)
+        log_event("machine.connected", machine=machine, conn=conn.conn_id)
 
         heartbeat = asyncio.create_task(_heartbeat_loop(ctx, conn))
         reason = "unknown"
@@ -424,6 +430,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     # -- client side -------------------------------------------------------
     @app.websocket("/v1/client")
     async def client_endpoint(websocket: WebSocket) -> None:
+        # Rate-limit key only (see agent_endpoint).
         ip = _client_ip(websocket, settings)
         allowed, retry_after = ctx.limiter.allow(ip)
         if not allowed:
@@ -431,7 +438,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 "conn.rate_limited",
                 level=logging.WARNING,
                 kind="client",
-                ip=ip,
                 retry_after=round(retry_after, 2),
             )
             await _deny(websocket, 429, E_RATE_LIMITED, "too many connections", retry_after)
@@ -446,14 +452,13 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             # no pairing code is involved, so a single-use code stays consumed.
             if not _is_client_token_shape(raw_token):
                 await _reject_client(
-                    websocket, ip, E_INVALID_TOKEN, "malformed client token", CLOSE_INVALID_TOKEN
+                    websocket, E_INVALID_TOKEN, "malformed client token", CLOSE_INVALID_TOKEN
                 )
                 return
             machine_id = await ctx.registry.resolve_client_token(client_token_hash(raw_token))
             if machine_id is None:
                 await _reject_client(
                     websocket,
-                    ip,
                     E_INVALID_TOKEN,
                     "expired or revoked client token; pair again",
                     CLOSE_INVALID_TOKEN,
@@ -463,7 +468,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             if agent is None:
                 await _reject_client(
                     websocket,
-                    ip,
                     E_MACHINE_OFFLINE,
                     "machine is not connected",
                     CLOSE_MACHINE_OFFLINE,
@@ -474,7 +478,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             if digest is None:
                 await _reject_client(
                     websocket,
-                    ip,
                     E_INVALID_CODE,
                     "pairing code, code hash or client token required",
                     CLOSE_INVALID_CODE,
@@ -484,7 +487,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             entry = await ctx.registry.resolve_code(digest)
             if entry is None:
                 await _reject_client(
-                    websocket, ip, E_INVALID_CODE, "unknown or expired code", CLOSE_INVALID_CODE
+                    websocket, E_INVALID_CODE, "unknown or expired code", CLOSE_INVALID_CODE
                 )
                 return
 
@@ -493,7 +496,6 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 # Do not consume: the code stays valid until TTL so a retry works.
                 await _reject_client(
                     websocket,
-                    ip,
                     E_MACHINE_OFFLINE,
                     "machine is not connected",
                     CLOSE_MACHINE_OFFLINE,
@@ -505,7 +507,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             machine_id = await ctx.registry.consume_code(digest)
             if machine_id is None:
                 await _reject_client(
-                    websocket, ip, E_INVALID_CODE, "code already used", CLOSE_INVALID_CODE
+                    websocket, E_INVALID_CODE, "code already used", CLOSE_INVALID_CODE
                 )
                 return
 
@@ -515,14 +517,19 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 machine_id, client_token_hash(client_token), ttl=settings.client_token_ttl
             )
 
-        channel = ctx.registry.bind_channel(agent, websocket, ip)
-        log_event("channel.opened", machine=machine_id, ch=channel.ch, client=ip)
+        channel = ctx.registry.bind_channel(agent, websocket)
+        log_event("channel.opened", machine=machine_id, ch=channel.ch)
 
         route: dict[str, Any] = {"t": T_ROUTE, "machine": machine_id, "ch": channel.ch}
         if client_token is not None:
             route["client_token"] = client_token
         routed = await channel.send(route)
-        opened = routed and await agent.send({"t": T_OPEN, "ch": channel.ch, "peer": ip})
+        opened_frame: dict[str, Any] = {"t": T_OPEN, "ch": channel.ch}
+        if settings.share_peer:
+            # Opt-in compatibility only (`NINI_RELAY_SHARE_PEER=1`): the default
+            # relay never hands a client address to the machine.
+            opened_frame["peer"] = ip
+        opened = routed and await agent.send(opened_frame)
         if not opened:
             await _drop_channel(
                 ctx.registry,
@@ -888,7 +895,6 @@ async def _notify_channel_closed(
         "channel.closed",
         machine=channel.machine_id,
         ch=channel.ch,
-        client=channel.client_ip,
         reason=reason,
         frames_c2m=channel.frames_c2m,
         frames_m2c=channel.frames_m2c,
@@ -966,15 +972,16 @@ async def _deny(
 
 
 async def _reject_client(
-    websocket: WebSocket, ip: str, code: str, message: str, close_code: int
+    websocket: WebSocket, code: str, message: str, close_code: int
 ) -> None:
     await websocket.send_text(dumps(error(code, message)))
     with suppress(Exception):
         await websocket.close(code=close_code)
-    log_event("client.rejected", ip=ip, reason=code)
+    log_event("client.rejected", reason=code)
 
 
 def _client_ip(obj: Any, settings: Settings) -> str:
+    """The client address, used **only** as an in-memory rate-limit key."""
     if settings.trust_proxy:
         forwarded = obj.headers.get("x-forwarded-for")
         if forwarded:
@@ -1001,7 +1008,6 @@ def _rate_limited(ctx: RelayContext, ip: str, kind: str) -> JSONResponse | None:
         "conn.rate_limited",
         level=logging.WARNING,
         kind=kind,
-        ip=ip,
         retry_after=round(retry_after, 2),
     )
     return JSONResponse(
@@ -1011,9 +1017,7 @@ def _rate_limited(ctx: RelayContext, ip: str, kind: str) -> JSONResponse | None:
     )
 
 
-async def _authorise_machine(
-    ctx: RelayContext, machine: str, key: str, ip: str
-) -> JSONResponse | None:
+async def _authorise_machine(ctx: RelayContext, machine: str, key: str) -> JSONResponse | None:
     """Shared machine-key check for the pairing endpoints. None means allowed."""
     known = await ctx.registry.machine_key(machine)
     if known is None:
@@ -1021,7 +1025,6 @@ async def _authorise_machine(
             "pairing.rejected",
             level=logging.WARNING,
             machine=machine,
-            ip=ip,
             reason=E_MACHINE_NOT_REGISTERED,
         )
         return JSONResponse(
@@ -1033,7 +1036,6 @@ async def _authorise_machine(
             "pairing.rejected",
             level=logging.WARNING,
             machine=machine,
-            ip=ip,
             reason=E_INVALID_KEY,
         )
         return JSONResponse(status_code=401, content=error(E_INVALID_KEY, "machine key mismatch"))

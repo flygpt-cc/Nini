@@ -129,6 +129,10 @@ class Tool(ABC):
             },
         }
 
+    def approval_label(self, args: dict[str, Any] | None = None) -> str | None:
+        """Optional human label for the permission dialog (``None`` = default)."""
+        return None
+
     async def run(self, args: dict[str, Any] | None, ctx: ToolContext) -> ToolResult:
         started = time.perf_counter()
         try:
@@ -156,6 +160,10 @@ class ToolRegistry:
 
     def register(self, tool: Tool) -> None:
         self._tools[tool.name] = tool
+
+    def unregister(self, name: str) -> Tool | None:
+        """Remove a tool (used when an MCP connector stops or is reconfigured)."""
+        return self._tools.pop(name, None)
 
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)

@@ -22,6 +22,7 @@ from .errors import (
     SessionNotFound,
     ToolFailure,
 )
+from .mcp import McpConfigError, McpManager, load_mcp_config
 from .memory import MemoryRuntime
 from .permission import PermissionManager, PermissionOutcome, normalize_decision
 from .provider import (
@@ -61,6 +62,8 @@ __all__ = [
     "EventBus",
     "MemoryRuntime",
     "MemoryStore",
+    "McpConfigError",
+    "McpManager",
     "MessageNotFound",
     "NiniError",
     "OpenAICompatProvider",
@@ -92,6 +95,7 @@ __all__ = [
     "call",
     "default_registry",
     "default_tools",
+    "load_mcp_config",
     "normalize_decision",
     "provider_from_env",
     "text_turn",

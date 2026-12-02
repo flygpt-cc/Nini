@@ -72,13 +72,16 @@ class ClientToken:
 
 @dataclass
 class Channel:
-    """One bridged client session. Owned by the registry while open."""
+    """One bridged client session. Owned by the registry while open.
+
+    No client address is stored: the relay only counts connections per address in
+    the limiter, so a channel carries the socket and counters and nothing else.
+    """
 
     ch: str
     machine_id: str
     client: Any
     agent: AgentConn | None
-    client_ip: str
     created_at: datetime
     created_at_mono: float
     send_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
@@ -98,13 +101,12 @@ class Channel:
 
 @dataclass
 class AgentConn:
-    """One machine (service daemon) connection."""
+    """One machine (service daemon) connection. Holds no client address."""
 
     machine_id: str
     key: str
     ws: Any
     conn_id: str
-    ip: str
     connected_at: datetime
     last_pong: float = field(default_factory=time.monotonic)
     channels: dict[str, Channel] = field(default_factory=dict)
@@ -190,7 +192,7 @@ class Registry(abc.ABC):
 
     # -- channels (local) ------------------------------------------------
     @abc.abstractmethod
-    def bind_channel(self, agent: AgentConn, client: Any, client_ip: str) -> Channel: ...
+    def bind_channel(self, agent: AgentConn, client: Any) -> Channel: ...
 
     @abc.abstractmethod
     def drop_channel(self, ch: str) -> Channel | None: ...
@@ -245,7 +247,7 @@ class _LocalSockets:
         return conn
 
     # -- channels --------------------------------------------------------
-    def bind_channel(self, agent: AgentConn, client: Any, client_ip: str) -> Channel:
+    def bind_channel(self, agent: AgentConn, client: Any) -> Channel:
         self._ch_seq += 1
         ch = f"ch_{self._ch_seq:06d}"
         channel = Channel(
@@ -253,7 +255,6 @@ class _LocalSockets:
             machine_id=agent.machine_id,
             client=client,
             agent=agent,
-            client_ip=client_ip,
             created_at=datetime.now(UTC),
             created_at_mono=time.monotonic(),
         )

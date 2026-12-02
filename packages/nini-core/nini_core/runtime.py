@@ -15,6 +15,7 @@ extras below are additive and optional:
 
 from __future__ import annotations
 
+import logging
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -30,11 +31,15 @@ from ._compat import (
 from .agent import Agent
 from .bus import EventBus
 from .errors import NiniError, PermissionNotFound, SessionBusy, SessionNotFound
+from .mcp.config import McpConfigError
+from .mcp.manager import McpManager
 from .permission import PermissionManager, normalize_decision
 from .provider import provider_from_env
 from .provider.base import Provider
 from .store import SqliteStore, Store
 from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolRegistry, default_tools
+
+log = logging.getLogger("nini_core.runtime")
 
 DEFAULT_DB_PATH = "~/.nini/nini.db"
 RUNTIME_VERSION = "0.1.0"
@@ -85,6 +90,9 @@ class RuntimeBase:
         max_output: int = DEFAULT_MAX_OUTPUT,
         max_iterations: int = 8,
         env: dict[str, str] | None = None,
+        mcp_config_path: str | Path | None = None,
+        mcp_manager: McpManager | None = None,
+        mcp_timeout: float = 30.0,
     ) -> None:
         self.workspace = Path(workspace or os.getcwd()).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -117,6 +125,26 @@ class RuntimeBase:
             max_output=max_output,
             env=env,
         )
+        # MCP is opt-in: no config path / manager means the runtime behaves
+        # exactly as before (built-in tools only).
+        self.mcp: McpManager | None = None
+        self.mcp_error: str | None = None
+        if mcp_manager is not None:
+            mcp_manager.bind(self.tools, self.permissions)
+            self.mcp = mcp_manager
+        elif mcp_config_path is not None or os.environ.get("NINI_MCP_CONFIG"):
+            try:
+                self.mcp = McpManager.from_file(
+                    mcp_config_path,
+                    registry=self.tools,
+                    permissions=self.permissions,
+                    timeout=mcp_timeout,
+                )
+            except McpConfigError as exc:
+                # A corrupt connector file must not prevent Nini from starting;
+                # the desktop app surfaces ``mcp_error`` and lets the user fix it.
+                log.warning("MCP config rejected, connectors disabled: %s", exc)
+                self.mcp_error = str(exc)
         self._started = False
 
     # -- permission persistence hooks -------------------------------------
@@ -132,10 +160,16 @@ class RuntimeBase:
             return
         await self.store.open()
         await self.bus.start()
+        if self.mcp is not None:
+            # A broken connector is reported in ``mcp.status()``; it must not
+            # prevent the runtime (and the built-in tools) from starting.
+            await self.mcp.start_all()
         self._started = True
 
     async def stop(self) -> None:
         await self.agent.stop()
+        if self.mcp is not None:
+            await self.mcp.stop_all()
         await self.bus.stop()
         await self.store.close()
         close = getattr(self.provider, "aclose", None)

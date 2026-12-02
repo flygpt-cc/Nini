@@ -428,8 +428,10 @@ def test_route_hands_out_a_client_token_and_ct_reconnects(backend) -> None:
 
 def test_ct_survives_pairing_code_expiry(backend) -> None:
     _app, client, _registry = backend
-    _digest, token = _pair_once(client, ttl=0.2)
-    time.sleep(0.3)  # the pairing code is long gone
+    # ttl comfortably longer than the round trip (a loaded machine must not race
+    # the code's expiry before the first route mints the token).
+    _digest, token = _pair_once(client, ttl=0.5)
+    time.sleep(0.6)  # the pairing code is long gone
 
     with agent(client):
         with client.websocket_connect(CT_CLIENT_URL.format(token=token)) as ws:

@@ -3,10 +3,13 @@
 Every lifecycle event is one JSON object on one line:
 
     {"ts":"2026-12-02T12:00:00.123Z","level":"info","event":"channel.opened",
-     "machine":"mac-1","ch":"ch_000001","client":"1.2.3.4"}
+     "machine":"mac-1","ch":"ch_000001"}
 
-Payload bytes are never logged: call sites pass identifiers only. Tests assert
-this by scanning emitted records for a known payload string.
+Payload bytes are never logged: call sites pass identifiers only. Client
+addresses are never logged either — not even masked — because the only thing the
+relay does with them is count connections in memory (`ratelimit.py`). The one
+place an address could still reach a log is uvicorn's access log, which
+`MaskClientAddressFilter` coarsens to a network prefix.
 """
 
 from __future__ import annotations
@@ -18,7 +21,10 @@ import time
 from datetime import UTC, datetime
 from typing import Any
 
+from nini_relay.privacy import mask_client_address
+
 LOGGER_NAME = "nini.relay"
+ACCESS_LOGGER_NAME = "uvicorn.access"
 
 _log = logging.getLogger(LOGGER_NAME)
 
@@ -59,5 +65,40 @@ def configure_logging(level: str = "INFO", json_logs: bool = True) -> None:
 
 
 def log_event(event: str, level: int = logging.INFO, **fields: Any) -> None:
-    """Emit one structured event. Never pass payload content here."""
+    """Emit one structured event. Never pass payload content or a raw client IP here."""
     _log.log(level, event, extra={"relay_event": event, "relay_fields": fields})
+
+
+class MaskClientAddressFilter(logging.Filter):
+    """Coarsen the client address in uvicorn access-log records.
+
+    uvicorn formats an access line with `client_addr` as the first `args` value
+    (`'%s - "%s %s HTTP/%s" %d'`). Filtering the *logger* means every handler and
+    every propagation target sees the masked value, not just the one we install.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        args = record.args
+        if isinstance(args, tuple) and args and isinstance(args[0], str):
+            masked = mask_client_address(args[0])
+            if masked != args[0]:
+                record.args = (masked, *args[1:])
+        return True
+
+
+def configure_access_log(stream: Any = None) -> None:
+    """Install a stderr access-log handler that only ever sees masked addresses.
+
+    uvicorn's own logging config is disabled (`log_config=None` in `__main__`), so
+    without this handler `--access-log` silently emitted nothing. Masking is
+    attached even when a future deployment swaps in its own handler.
+    """
+    logger = logging.getLogger(ACCESS_LOGGER_NAME)
+    handler = logging.StreamHandler(stream or sys.stderr)
+    handler.setFormatter(logging.Formatter("%(message)s"))
+    logger.handlers[:] = [handler]
+    logger.setLevel(logging.INFO)
+    logger.propagate = False
+    if not any(isinstance(existing, MaskClientAddressFilter) for existing in logger.filters):
+        logger.addFilter(MaskClientAddressFilter())
+

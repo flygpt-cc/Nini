@@ -8,6 +8,11 @@ The relay never parses a payload, never persists anything, never holds business
 state. If it restarts, clients reconnect to the service and replay from their
 last `seq` (contract §6).
 
+It also keeps **no record of client addresses**: a client IP is used as an
+in-memory rate-limit key while its window is open, and is never persisted, never
+written to a log (not even masked) and never sent to a machine. See
+[Client addresses](#client-addresses-not-collected).
+
 - Contract: `docs/nini/protocol/20261202-nini-contract-v1.md` §6, §16, §19, §20
 - Owner task: N5 (`apps/nini-relay/**`); v1.3 additions by N11
 - Runtime deps: fastapi + uvicorn + websockets (+ `redis` when the Redis backend is on)
@@ -17,7 +22,7 @@ last `seq` (contract §6).
 ```bash
 uv run nini-relay --host 127.0.0.1 --port 4097      # console script
 uv run python -m nini_relay --port 4097              # module form
-uv run nini-relay --text-logs --access-log           # human logs + uvicorn access log
+uv run nini-relay --text-logs --access-log           # human logs + masked access log
 ```
 
 Env overrides: `NINI_RELAY_HOST`, `NINI_RELAY_PORT`, `NINI_RELAY_LOG_LEVEL`,
@@ -25,7 +30,8 @@ Env overrides: `NINI_RELAY_HOST`, `NINI_RELAY_PORT`, `NINI_RELAY_LOG_LEVEL`,
 `NINI_RELAY_MAX_PAIRING_TTL`, `NINI_RELAY_CLIENT_TOKEN_TTL`, `NINI_RELAY_BACKEND`,
 `NINI_RELAY_REDIS_URL`, `NINI_RELAY_ENV`, `NINI_RELAY_MAX_PAYLOAD`,
 `NINI_RELAY_MAX_MESSAGE_BYTES`, `NINI_RELAY_RATE_LIMIT_PER_MIN`,
-`NINI_RELAY_RATE_LIMIT_WINDOW`, `NINI_RELAY_TRUST_PROXY`, `NINI_RELAY_ACCESS_LOG`.
+`NINI_RELAY_RATE_LIMIT_WINDOW`, `NINI_RELAY_TRUST_PROXY`, `NINI_RELAY_ACCESS_LOG`,
+`NINI_RELAY_SHARE_PEER`.
 
 Registry backend (contract §20):
 
@@ -84,7 +90,7 @@ not enough, you need the current key (or the rotate call).
 
 ```jsonc
 relay -> agent  {"t":"ready","machine":"mac-1","v":1}            // additive, registration ack
-relay -> agent  {"t":"open","ch":"ch_000001","peer":"1.2.3.4"}   // a client attached (peer is additive)
+relay -> agent  {"t":"open","ch":"ch_000001"}                    // a client attached (no address)
 agent -> relay  {"t":"frame","ch":"ch_000001","payload":"<b64>"}
 relay -> agent  {"t":"frame","ch":"ch_000001","payload":"<b64>"}
 relay -> agent  {"t":"close","ch":"ch_000001","reason":"disconnect"}   // reason is additive
@@ -170,14 +176,16 @@ service                  relay                        client(web/mobile)
   8 MiB passes; 8 MiB + 1 is refused. The raw JSON text frame is capped at
   `4/3 * max_payload + 4 KiB` (`NINI_RELAY_MAX_MESSAGE_BYTES`), and uvicorn's
   protocol-level `ws_max_size` is set to the same value so both layers agree.
-  Oversize → log `frame.oversize` and close with `1009` (the peer also gets
-  `frame_too_big` / `machine_offline`).
+  Oversize → log `frame.oversize` and close with `1009` (the other side also
+  gets `frame_too_big` / `machine_offline`).
 - **Binary frames** are rejected (`1003`): the wire format is JSON with base64.
 - **Bad frames** (`bad_frame`, `bad_payload`, `bad_channel`, `unknown_type`) are
   reported with an `error` frame and do not kill the bridge — except oversize.
 - **Rate limit**: 60 connection attempts per IP per minute (WS upgrade and every
   machine HTTP endpoint); over the limit the WS upgrade is refused with a real
-  HTTP `429` + `Retry-After`.
+  HTTP `429` + `Retry-After`. The counter lives in process memory only: the
+  address is the key, the window is its lifetime, and nothing about it is
+  logged or persisted.
 - **Machine authentication**: `machine_key` is a bearer credential. The first key
   seen for a `machine_id` is registered; later mismatches are refused with
   `401 invalid_key`. Rotation goes through `POST /v1/machine/rotate`, which is
@@ -193,17 +201,40 @@ JSON lines on stderr, one event per line, identifiers only:
   "level": "info",
   "event": "channel.opened",
   "machine": "mac-1",
-  "ch": "ch_000001",
-  "client": "1.2.3.4"
+  "ch": "ch_000001"
 }
 ```
 
-Events: `relay.starting`, `relay.public_bind`, `machine.connected|closed|kicked|replaced|rejected|error`,
+Events: `relay.starting`, `relay.public_bind`, `relay.peer_shared`,
+`machine.connected|closed|kicked|replaced|rejected|error`,
 `machine.heartbeat_timeout`, `machine.rotated|rotate_rejected`,
 `pairing.issued|registered|rejected`, `channel.opened|closed|error`,
 `client.rejected`, `conn.rate_limited`, `frame.oversize`, `relay.stopped`.
 `channel.closed` carries `frames_c2m`, `frames_m2c`, `reason`, `lifetime_s`.
-**Payload bytes and pairing codes are never logged.**
+**Payload bytes, pairing codes and client addresses are never logged.**
+`conn.rate_limited` therefore says `kind` + `retry_after` and nothing about who
+was limited.
+
+Access log (`--access-log` / `NINI_RELAY_ACCESS_LOG=1`) is **off by default**.
+When it is on, `MaskClientAddressFilter` rewrites the client address to its
+network prefix (`203.0.113.0/24`, `2001:db8:1234::/48`) or `<ip>`, so even this
+line cannot reconstruct a client IP.
+
+## Client addresses (not collected)
+
+| where | hold time | default |
+| ----- | --------- | ------- |
+| rate-limit key (`ratelimit.py`) | one sliding window, process memory | on |
+| `open` frame `peer` field | sent to the machine | **off** (`NINI_RELAY_SHARE_PEER=0`) |
+| structured logs | never | — |
+| uvicorn access log | never in full (prefix only), log itself is off | off |
+| registry / Redis / disk | never | — |
+
+`NINI_RELAY_SHARE_PEER=1` restores the legacy `{"t":"open",...,"peer":"<ip>"}`
+field for an old machine build and logs `relay.peer_shared` at startup. The
+official deployment leaves it off: machines have no need for the address, and
+keeping it out is what lets the store/privacy declaration say "no client IP is
+collected".
 
 ## Tests
 
@@ -211,6 +242,11 @@ Events: `relay.starting`, `relay.public_bind`, `machine.connected|closed|kicked|
 uv run pytest apps/nini-relay -q          # TestClient + real uvicorn/websockets, <20s
 uv run python scripts/e2e_relay.py        # subprocess relay: 20 frames, concurrency, 8 MiB boundary
 ```
+
+`tests/test_privacy.py` pins the address policy: no `peer` on `open` (default),
+opt-in only via `NINI_RELAY_SHARE_PEER=1`, no address in structured logs, no
+address on `AgentConn`/`Channel`, per-address limiting still enforced from
+memory, and access-log masking.
 
 `Registry` (`nini_relay/registry.py`) abstracts the store (contract §20):
 `register_machine / drop_machine / register_code / resolve_code / consume_code /
@@ -238,5 +274,6 @@ Live websockets/channels stay per-process (see known boundaries).
   `since=seq` replay is the service's job, not the relay's.
 - **Client liveness** relies on TCP/protocol-level pings (uvicorn) — the relay
   only heartbeats the machine side.
-- **Rate limiting is per IP per process**; behind a proxy set
+- **Rate limiting is per IP per process**, and the key is in-memory only (see
+  [Client addresses](#client-addresses-not-collected)); behind a proxy set
   `NINI_RELAY_TRUST_PROXY=1` so `X-Forwarded-For` is honoured.
