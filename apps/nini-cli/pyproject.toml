@@ -11,6 +11,7 @@ dependencies = [
     "nini-client",
     "nini-protocol",
     "textual>=0.89",
+    "nini-core",
 ]
 
 [project.scripts]
@@ -18,6 +19,7 @@ nini = "nini_cli.app:run"
 
 [tool.uv.sources]
 nini-client = { workspace = true }
+nini-core = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

@@ -23,6 +23,7 @@
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | ✅ `nini workspace ls/new/use/rm/current`；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
 | MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | ✅ 托盘「连接器…」= 连接器市场：列表 / 启停重启 / 工具与日志 / 模板 + JSON 校验 / 只读工具自动放行；`src-tauri/src/connectors.rs` + `connectors_ui.html`，同一份 `mcp.json` | `TODO(N24)` | `TODO(N24)` |
+| 模型 / Provider | ✅ `nini provider ls/import/add/rm/use`、`nini model ls/use`（本地 `$NINI_HOME/providers.json`，0600；导入只读 opencode / cc-switch） | `TODO(N24)` 模型下拉 | `TODO(N24)` | `TODO(N24)` |
 | 从 opencode 导入 | ✅ `nini import opencode [--dry-run\|--since\|--session\|--no-config\|--json]`（走 `/api/import/opencode`）；`nini doctor` 显示 opencode 库与上次导入时间 | ✅ 托盘「导入 opencode…」= 扫描 / 勾选 / 导入三步窗口；`src-tauri/src/import_window.rs` + `import_ui.html`，同一组 API | `TODO(N24)` | `TODO(N24)` |
 | computer-use | ✅ `nini mcp add computer-use` | 待做（屏幕预览窗口） | ✅ 经 MCP | ✅ 经 MCP |
 | 通知 | ⚠️ 无系统通知；脚本侧用退出码与 `--json` 判定结果 | ✅ `src-tauri/src/notify.rs`：`permission.requested` / `message.completed` 系统横幅 | ⚠️ 仅页面内 `Toasts`；`TODO(N24)` 浏览器通知 | `TODO(N24)` 无推送 |
@@ -173,6 +174,31 @@
   「导入 opencode…」打开独立窗口，扫描 → 勾选（默认全选、可按项目路径过滤）→ 导入（进度条 +
   实时计数）→ 报告，报告页有「再导入一次」用于现场验证幂等。窗口不读 opencode 库，
   只调 `nini_desktop_import_scan|start|status` 转发到同一组路由。
+
+### 模型 / Provider
+
+- 目录文件：`~/.nini/providers.json`（`0600`，`NINI_HOME` 可改根目录）；结构见 `docs/PROVIDERS.md` §3。
+  解析优先级 **`NINI_BASE_URL` / `NINI_API_KEY` / `NINI_MODEL` > providers.json > echo 演示模型**，
+  `nini provider ls` 在检测到环境变量时打印「环境变量优先」警告。
+- CLI（本地文件操作，不要求 service 在跑）：
+  ```bash
+  nini provider ls [--json]                       # 名称/ID/模型数/baseURL/key/来源/默认
+  nini provider import opencode [--store-key] [--config PATH] [--json]
+  nini provider import ccswitch [--store-key] [--db PATH] [--json]
+  nini provider add <id> --base-url URL --model ID [--model ID2] \
+      [--name NAME] [--api-key-env VAR] [--store-key --api-key KEY]
+  nini provider rm <id>
+  nini provider use <provider/model>              # 写 default
+  nini model ls [provider] [--json]
+  nini model use <provider/model>                 # 与 provider use 等价
+  ```
+- 导入只读源文件：opencode.json 是纯读；cc-switch 的 sqlite 以 `mode=ro` 打开（实测导入前后 sha256 不变）。
+  以 provider id 为键 upsert，第二次导入固定输出 `0 新增 / N 更新`。
+- 密钥：默认**不落盘**，导入时生成 `api_key_env` 建议名（`NINI_<ID>_KEY`）并写 warning；
+  只有 `--store-key` 才写明文（0600）并警告。任何输出都只显示前 4 位 + `…`
+  （`provider ls` / import 报告 / `--json` 全部脱敏）。
+- 未配置任何 provider 时 `provider ls` 明确提示 `未配置真实模型，nini 当前使用 echo 演示模型`。
+- 桌面 / Web / 移动端的模型下拉尚未接这张表 → `TODO(N24)`；service 侧接线见 `docs/PROVIDERS.md` §7。
 
 ### computer-use
 

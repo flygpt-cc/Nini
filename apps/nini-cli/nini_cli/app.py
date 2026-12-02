@@ -9,7 +9,7 @@ import typer
 from nini_cli import __version__
 from nini_cli.commands import attach as attach_cmd
 from nini_cli.commands import doctor as doctor_cmd
-from nini_cli.commands import import_cmd
+from nini_cli.commands import import_cmd, provider_cmd
 from nini_cli.commands import mcp as mcp_cmd
 from nini_cli.commands import pair as pair_cmd
 from nini_cli.commands import run as run_cmd
@@ -87,6 +87,16 @@ app.add_typer(
     import_cmd.app,
     name="import",
     help="Import history and config from other agents (opencode).",
+)
+app.add_typer(
+    provider_cmd.app,
+    name="provider",
+    help="List / add / remove model providers (~/.nini/providers.json).",
+)
+app.add_typer(
+    provider_cmd.model_app,
+    name="model",
+    help="List models and choose the default (provider/model).",
 )
 
 
