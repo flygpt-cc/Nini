@@ -1,19 +1,149 @@
+"""CLI behaviour: REST via respx, events via a fake WS server."""
+
+from __future__ import annotations
+
+import json
+import socket
+import stat
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
 from nini_cli.app import app
+from nini_protocol import PROTOCOL_VERSION
 from typer.testing import CliRunner
+
+pytestmark = pytest.mark.respx(assert_all_called=False)
 
 runner = CliRunner()
 
+SESSION: dict[str, Any] = {
+    "id": "ses_1",
+    "title": "hello",
+    "cwd": "/w",
+    "model": "m1",
+    "status": "idle",
+    "created_at": "2026-12-02T04:00:00.000Z",
+    "updated_at": "2026-12-02T04:01:00.000Z",
+}
 
+
+def env_for(tmp_path: Path, base: str = "https://svc.test", **extra: str) -> dict[str, str]:
+    env = {
+        "NINI_HOME": str(tmp_path),
+        "NINI_TOKEN": "tok",
+        "NO_COLOR": "1",
+        "NINI_SERVICE_URL": base,
+    }
+    env.update(extra)
+    return env
+
+
+def event(
+    seq: int,
+    type_: str,
+    session: str | None = "ses_1",
+    data: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return {
+        "v": 1,
+        "seq": seq,
+        "ts": "2026-12-02T04:00:00.000Z",
+        "type": type_,
+        "session": session,
+        "data": data or {},
+    }
+
+
+def turn_events(text: str = "nini stub: hello", permission: bool = False) -> list[dict[str, Any]]:
+    events: list[dict[str, Any]] = []
+
+    def add(type_: str, data: dict[str, Any]) -> None:
+        events.append(event(len(events) + 1, type_, data=data))
+
+    add("message.created", {"message": {"id": "msg_user", "session": "ses_1", "role": "user"}})
+    # The service echoes the user's part; the CLI must not print it a second time.
+    add(
+        "part.updated",
+        {
+            "message_id": "msg_user",
+            "part": {"id": "prt_user", "message_id": "msg_user", "type": "text", "text": "hi"},
+        },
+    )
+    add("session.updated", {"session": {"id": "ses_1", "status": "running"}})
+    add("message.created", {"message": {"id": "msg_a", "session": "ses_1", "role": "assistant"}})
+    if permission:
+        add(
+            "permission.requested",
+            {
+                "request": {
+                    "id": "perm_1",
+                    "session": "ses_1",
+                    "message_id": "msg_a",
+                    "tool": "bash",
+                    "title": "ls -la",
+                    "payload": {"cmd": "ls -la"},
+                }
+            },
+        )
+    add("part.delta", {"message_id": "msg_a", "part_id": "prt_1", "delta": text[:6]})
+    add("part.delta", {"message_id": "msg_a", "part_id": "prt_1", "delta": text[6:]})
+    add(
+        "message.completed",
+        {"message_id": "msg_a", "usage": {"input_tokens": 5, "output_tokens": 7}},
+    )
+    add("session.updated", {"session": {"id": "ses_1", "status": "idle"}})
+    return events
+
+
+def mock_status(respx_mock, base: str) -> None:
+    respx_mock.get(f"{base}/health").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "name": "nini-service", "version": "0.1.0"}
+        )
+    )
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "server_id": "srv_1",
+                "name": "nini-service",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "workspace": "/w",
+                "capabilities": ["sessions"],
+            },
+        )
+    )
+
+
+def mock_session_run(respx_mock, base: str, prompt_id: str = "msg_user") -> None:
+    respx_mock.get(f"{base}/api/sessions/ses_1").mock(
+        return_value=httpx.Response(200, json=SESSION)
+    )
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 40})
+    )
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": prompt_id})
+    )
+
+
+# --------------------------------------------------------------------- basics
 def test_version() -> None:
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
     assert result.stdout.strip() == "0.1.0"
 
 
-def test_status_stub() -> None:
-    result = runner.invoke(app, ["status"])
-    assert result.exit_code == 0
-    assert "service not implemented yet" in result.stdout
+@pytest.mark.parametrize(
+    "command", ["serve", "status", "ls", "new", "run", "attach", "token", "pair", "doctor"]
+)
+def test_subcommand_help(command: str) -> None:
+    result = runner.invoke(app, [command, "--help"])
+    assert result.exit_code == 0, result.stdout
+    assert "Usage:" in result.stdout
 
 
 def test_module_entrypoint_version() -> None:
@@ -28,3 +158,424 @@ def test_module_entrypoint_version() -> None:
     )
     assert result.returncode == 0
     assert result.stdout.strip() == "0.1.0"
+
+
+# --------------------------------------------------------------------- status
+def test_status_shows_service_info(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    mock_status(respx_mock, base)
+    respx_mock.get(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": [SESSION]})
+    )
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 42})
+    )
+
+    result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout
+    assert "nini-service 0.1.0" in result.stdout
+    assert "v1" in result.stdout
+    assert "/w" in result.stdout
+    assert "42" in result.stdout
+    assert "srv_1" in result.stdout
+    assert "token" in result.stdout
+
+
+def test_status_reports_rejected_token(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.get(f"{base}/health").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "name": "nini-service", "version": "0.1.0"}
+        )
+    )
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(401, json={"detail": "bad token"})
+    )
+
+    result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
+    assert result.exit_code == 1
+    assert "token rejected" in result.stdout + result.stderr
+
+
+def test_status_service_down(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["status"], env=env_for(tmp_path, "http://127.0.0.1:1"))
+    assert result.exit_code == 1
+    assert "no service" in result.stdout + result.stderr
+
+
+# --------------------------------------------------------------------- sessions
+def test_ls_lists_sessions_with_message_counts(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.get(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "items": [
+                    SESSION,
+                    {
+                        **SESSION,
+                        "id": "ses_2",
+                        "title": "second",
+                        "status": "running",
+                    },
+                ]
+            },
+        )
+    )
+    respx_mock.get(f"{base}/api/sessions/ses_1/messages").mock(
+        return_value=httpx.Response(200, json={"items": [{"id": "m1"}, {"id": "m2"}]})
+    )
+    respx_mock.get(f"{base}/api/sessions/ses_2/messages").mock(
+        return_value=httpx.Response(200, json={"items": [{"id": "m3"}]})
+    )
+
+    result = runner.invoke(app, ["ls"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout
+    assert "hello" in result.stdout
+    assert "second" in result.stdout
+    assert "ses_1" in result.stdout
+    assert "running" in result.stdout
+
+
+def test_ls_empty(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.get(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": []})
+    )
+    result = runner.invoke(app, ["ls"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0
+    assert "no sessions" in result.stdout
+
+
+def test_new_prints_id(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    route = respx_mock.post(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(201, json={**SESSION, "title": "my title"})
+    )
+    result = runner.invoke(app, ["new", "my title"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout
+    assert result.stdout.strip() == "ses_1"
+    assert json.loads(route.calls[0].request.content)["title"] == "my title"
+
+
+# --------------------------------------------------------------------- run
+def test_run_streams_text_and_usage(respx_mock, ws_server, tmp_path: Path) -> None:
+    server = ws_server(turn_events())
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+
+    result = runner.invoke(app, ["run", "hi", "--session", "ses_1"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert result.stdout.count("nini stub: hello") == 1
+    assert "tokens in 5 / out 7" in result.stdout
+    assert "\x1b[" not in result.stdout
+
+
+def test_run_creates_session_when_none_given(respx_mock, ws_server, tmp_path: Path) -> None:
+    server = ws_server(turn_events())
+    base = f"http://127.0.0.1:{server.port}"
+    create = respx_mock.post(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(201, json=SESSION)
+    )
+    mock_session_run(respx_mock, base)
+
+    result = runner.invoke(app, ["run", "hello there"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert json.loads(create.calls[0].request.content)["title"] == "hello there"
+
+
+def test_run_denies_permission_without_tty(respx_mock, ws_server, tmp_path: Path) -> None:
+    server = ws_server(turn_events(permission=True))
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    permission = respx_mock.post(f"{base}/api/permissions/perm_1").mock(
+        return_value=httpx.Response(200, json={"ok": True})
+    )
+
+    result = runner.invoke(app, ["run", "hi", "--session", "ses_1"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert permission.called
+    assert json.loads(permission.calls[0].request.content)["decision"] == "deny"
+    assert "deny (auto)" in result.stdout
+
+
+def test_run_asks_permission_on_tty(respx_mock, ws_server, tmp_path: Path, monkeypatch) -> None:
+    server = ws_server(turn_events(permission=True))
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+    permission = respx_mock.post(f"{base}/api/permissions/perm_1").mock(
+        return_value=httpx.Response(200, json={"ok": True})
+    )
+    monkeypatch.setattr("nini_cli.commands.run._stdin_is_tty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+
+    result = runner.invoke(app, ["run", "hi", "--session", "ses_1"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert json.loads(permission.calls[0].request.content)["decision"] == "allow"
+    assert "allow (you)" in result.stdout
+
+
+def test_run_json_emits_ndjson(respx_mock, ws_server, tmp_path: Path) -> None:
+    server = ws_server(turn_events())
+    base = f"http://127.0.0.1:{server.port}"
+    mock_session_run(respx_mock, base)
+
+    result = runner.invoke(
+        app, ["run", "hi", "--session", "ses_1", "--json"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    records = [json.loads(line) for line in result.stdout.splitlines() if line.strip()]
+    types = [record["type"] for record in records]
+    assert "part.delta" in types
+    assert "nini.run.summary" in types
+    summary = next(record for record in records if record["type"] == "nini.run.summary")
+    assert summary["data"]["status"] == "done"
+    assert summary["data"]["usage"]["output_tokens"] == 7
+    assert "\x1b[" not in result.stdout
+
+
+def test_run_unknown_session_exits_3(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.get(f"{base}/api/sessions/ses_missing").mock(
+        return_value=httpx.Response(404, json={"detail": "unknown session"})
+    )
+    result = runner.invoke(
+        app, ["run", "hi", "--session", "ses_missing"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 3
+    assert "unknown session" in result.stdout + result.stderr
+
+
+# --------------------------------------------------------------------- attach
+def mock_attach_open(respx_mock, base: str) -> None:
+    respx_mock.get(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": [SESSION]})
+    )
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 7})
+    )
+
+
+def test_attach_exit(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    mock_attach_open(respx_mock, base)
+    result = runner.invoke(app, ["attach"], input="/exit\n", env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "nini> " in result.stdout
+    assert "attached to ses_1" in result.stdout
+
+
+def test_attach_stop_aborts_turn(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    mock_attach_open(respx_mock, base)
+    abort = respx_mock.post(f"{base}/api/sessions/ses_1/abort").mock(
+        return_value=httpx.Response(200, json={"ok": True})
+    )
+    result = runner.invoke(app, ["attach"], input="/stop\n/exit\n", env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert abort.called
+    assert "aborted" in result.stdout
+
+
+def test_attach_new_session_and_files(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    mock_attach_open(respx_mock, base)
+    created = respx_mock.post(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(201, json={**SESSION, "id": "ses_9", "title": "second"})
+    )
+    respx_mock.get(f"{base}/api/files/tree").mock(
+        return_value=httpx.Response(
+            200, json={"path": ".", "children": [{"name": "src", "path": "src", "type": "dir"}]}
+        )
+    )
+    result = runner.invoke(
+        app, ["attach"], input="/new second\n/files\n/exit\n", env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert created.called
+    assert "ses_9" in result.stdout
+    assert "d src" in result.stdout
+
+
+def test_attach_prompts_and_streams(respx_mock, ws_server, tmp_path: Path) -> None:
+    server = ws_server(turn_events())
+    base = f"http://127.0.0.1:{server.port}"
+    respx_mock.get(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": [SESSION]})
+    )
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 1})
+    )
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": "msg_user"})
+    )
+    result = runner.invoke(app, ["attach"], input="hi\n/exit\n", env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "nini stub: hello" in result.stdout
+    assert "tokens in 5 / out 7" in result.stdout
+
+
+# --------------------------------------------------------------------- token
+def test_token_show(tmp_path: Path) -> None:
+    token_file = tmp_path / "token"
+    token_file.write_text("abcdef0123456789\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    result = runner.invoke(app, ["token"], env=env_for(tmp_path))
+    assert result.exit_code == 0, result.stdout
+    assert "abcdef…" in result.stdout
+    assert "600" in result.stdout
+
+
+def test_token_rotate_writes_new_secret(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    token_file = tmp_path / "token"
+    token_file.write_text("old-token\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(200, json={"protocol": 1, "capabilities": []})
+    )
+    result = runner.invoke(app, ["token", "--rotate"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    new_value = token_file.read_text(encoding="utf-8").strip()
+    assert new_value and new_value != "old-token"
+    assert stat.S_IMODE(token_file.stat().st_mode) == 0o600
+    assert "no restart needed" in result.stdout
+
+
+def test_token_missing_file(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["token"], env=env_for(tmp_path))
+    assert result.exit_code == 1
+    assert "no token file" in result.stdout + result.stderr
+
+
+# --------------------------------------------------------------------- pair
+def test_pair_requires_relay(tmp_path: Path) -> None:
+    result = runner.invoke(app, ["pair"], env=env_for(tmp_path))
+    assert result.exit_code == 2
+    assert "no relay configured" in result.stdout + result.stderr
+
+
+def test_pair_unsupported_endpoint(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/pair").mock(
+        return_value=httpx.Response(404, json={"detail": "nope"})
+    )
+    result = runner.invoke(
+        app,
+        ["pair", "--relay", "wss://relay.test"],
+        env=env_for(tmp_path, base),
+    )
+    assert result.exit_code == 2
+    assert "does not support relay pairing" in result.stdout + result.stderr
+
+
+def test_pair_success(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/pair").mock(
+        return_value=httpx.Response(
+            200, json={"code": "123456", "expires_in": 300, "machine": "mch_1"}
+        )
+    )
+    result = runner.invoke(
+        app, ["pair", "--relay", "wss://relay.test"], env=env_for(tmp_path, base)
+    )
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "123456" in result.stdout
+    assert "300" in result.stdout
+
+
+# --------------------------------------------------------------------- doctor
+def test_doctor_all_green(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    token_file = tmp_path / "token"
+    token_file.write_text("secret\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    mock_status(respx_mock, base)
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={"protocol": PROTOCOL_VERSION, "workspace": str(tmp_path), "capabilities": []},
+        )
+    )
+    result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "✓" in result.stdout
+    assert "1 skipped" in result.stdout
+
+
+def test_doctor_fails_without_token(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    mock_status(respx_mock, base)
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={"protocol": PROTOCOL_VERSION, "workspace": str(tmp_path), "capabilities": []},
+        )
+    )
+    result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
+    assert result.exit_code == 1
+    assert "✗" in result.stdout
+    assert "token file" in result.stdout
+    assert "1 failed" in result.stdout + result.stderr
+
+
+def test_doctor_flags_protocol_mismatch(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    token_file = tmp_path / "token"
+    token_file.write_text("secret\n", encoding="utf-8")
+    token_file.chmod(0o600)
+    respx_mock.get(f"{base}/health").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "name": "nini-service", "version": "9.9"}
+        )
+    )
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(
+            200, json={"protocol": 2, "workspace": str(tmp_path), "capabilities": []}
+        )
+    )
+    result = runner.invoke(app, ["doctor"], env=env_for(tmp_path, base))
+    assert result.exit_code == 1
+    assert "client expects v1" in result.stdout
+
+
+# --------------------------------------------------------------------- serve
+def test_serve_reports_port_in_use(tmp_path: Path) -> None:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        sock.listen(1)
+        port = sock.getsockname()[1]
+        result = runner.invoke(app, ["serve", "--port", str(port)], env=env_for(tmp_path))
+    assert result.exit_code == 1
+    assert "already in use" in result.stdout + result.stderr
+
+
+def test_attach_ctrl_c_at_prompt_does_not_exit(respx_mock, tmp_path: Path, monkeypatch) -> None:
+    base = "https://svc.test"
+    mock_attach_open(respx_mock, base)
+    answers = iter([KeyboardInterrupt, "/exit"])
+
+    def fake_input(prompt: str = "") -> str:
+        value = next(answers)
+        if value is KeyboardInterrupt:
+            raise KeyboardInterrupt
+        return value
+
+    monkeypatch.setattr("builtins.input", fake_input)
+    result = runner.invoke(app, ["attach"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert "attached to ses_1" in result.stdout
+
+
+def test_attach_continues_after_interrupted_turn(respx_mock, tmp_path: Path, monkeypatch) -> None:
+    base = "https://svc.test"
+    mock_attach_open(respx_mock, base)
+    turns: list[str] = []
+
+    def fake_turn(cfg, sid, text):  # noqa: ANN001 - mirrors _turn's signature
+        turns.append(text)
+
+    monkeypatch.setattr("nini_cli.commands.attach._turn", fake_turn)
+    result = runner.invoke(app, ["attach"], input="hi\n/exit\n", env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert turns == ["hi"]

@@ -1,0 +1,221 @@
+"""``nini attach [session]`` — interactive REPL over the event stream."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Annotated, Any
+
+import typer
+from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
+
+from nini_cli import ui
+from nini_cli.cli_util import client_for
+from nini_cli.cli_util import config as load_cli_config
+from nini_cli.commands import sessions as sessions_cmd
+from nini_cli.config import Config
+from nini_cli.events import EventPrinter
+from nini_cli.turn import ask_permission, run_turn, with_interrupt_guard
+
+PROMPT = "nini> "
+HELP_LINE = "commands: /new [title]  /ls  /stop  /files [path]  /exit"
+
+
+def attach(
+    session: Annotated[
+        str | None, typer.Argument(help="Session id (defaults to the most recent one).")
+    ] = None,
+) -> None:
+    """Attach to a session and chat; Ctrl-C interrupts the turn, /exit leaves."""
+    cfg = load_cli_config()
+    try:
+        current = asyncio.run(_open(cfg, session))
+    except NiniConnectionError as exc:
+        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        raise typer.Exit(1) from exc
+    except NiniHTTPError as exc:
+        if exc.status_code == 404 and session:
+            ui.error(f"unknown session {session}")
+            raise typer.Exit(3) from exc
+        ui.error(f"cannot attach: {exc}")
+        raise typer.Exit(1) from exc
+    except NiniClientError as exc:
+        ui.error(f"cannot attach: {exc}")
+        raise typer.Exit(1) from exc
+
+    sid = str(current.get("id") or "")
+    _header(current)
+    _history(cfg, sid)
+    raise typer.Exit(_repl(cfg, sid))
+
+
+def _header(session: dict[str, Any]) -> None:
+    label = session.get("model") or "default model"
+    ui.line(
+        f"attached to {session.get('id')} · {session.get('title') or 'New session'} · {label}",
+        style="bold",
+    )
+
+
+def _repl(cfg: Config, sid: str) -> int:
+    while True:
+        try:
+            raw = input(PROMPT)
+        except EOFError:
+            ui.write("\n")
+            return 0
+        except KeyboardInterrupt:
+            ui.write("\n")
+            continue
+        text = raw.strip()
+        if not text:
+            continue
+        if text.startswith("/"):
+            done, sid = _slash(cfg, text, sid)
+            if done:
+                return 0
+            continue
+        _turn(cfg, sid, text)
+    return 0  # pragma: no cover - loop only exits through return
+
+
+def _slash(cfg: Config, line: str, sid: str) -> tuple[bool, str]:
+    head, _, tail = line.partition(" ")
+    command = head.lower()
+    argument = tail.strip()
+
+    if command in {"/exit", "/quit"}:
+        return True, sid
+    if command == "/help":
+        ui.line(HELP_LINE)
+        return False, sid
+    if command == "/new":
+        session = _safe(cfg, _create(cfg, argument or None))
+        if session:
+            sid = str(session.get("id") or sid)
+            ui.ok(f"new session {sid} · {session.get('title') or 'New session'}")
+        return False, sid
+    if command == "/ls":
+        _safe(cfg, sessions_cmd.render_session_list(cfg, 20))
+        return False, sid
+    if command == "/stop":
+        if _safe(cfg, _abort(cfg, sid)) is not None:
+            ui.line("aborted", style="yellow")
+        return False, sid
+    if command == "/files":
+        _safe(cfg, _print_files(cfg, argument or "."))
+        return False, sid
+    ui.warn(f"unknown command {command}; {HELP_LINE}")
+    return False, sid
+
+
+def _turn(cfg: Config, sid: str, text: str) -> None:
+    printer = EventPrinter(mode="live", theme=cfg.theme)
+
+    async def go():
+        async with client_for(cfg) as client:
+
+            async def turn():
+                return await run_turn(client, sid, text, printer, on_permission=ask_permission)
+
+            return await with_interrupt_guard(turn)()
+
+    try:
+        result = asyncio.run(go())
+    except KeyboardInterrupt:
+        printer.finish()
+        ui.line("interrupted", style="yellow")
+        return
+    except (NiniConnectionError, NiniClientError) as exc:
+        printer.finish()
+        ui.error(f"turn failed: {exc}")
+        return
+    printer.finish()
+    if result.status == "interrupted":
+        ui.line("interrupted", style="yellow")
+        return
+    if result.status == "error":
+        ui.error(result.error or "turn failed")
+        return
+    printer.summary(result, sid)
+
+
+# --------------------------------------------------------------------- async bits
+async def _open(cfg: Config, session_id: str | None) -> dict[str, Any]:
+    async with client_for(cfg) as client:
+        if session_id:
+            return await client.get_session(session_id)
+        sessions = await client.list_sessions(limit=1)
+        if sessions:
+            return sessions[0]
+        return await client.create_session(title="attach")
+
+
+async def _create(cfg: Config, title: str | None) -> dict[str, Any]:
+    async with client_for(cfg) as client:
+        return await client.create_session(title=title or "New session")
+
+
+async def _abort(cfg: Config, session_id: str) -> bool:
+    async with client_for(cfg) as client:
+        await client.abort(session_id)
+    return True
+
+
+async def _print_files(cfg: Config, path: str) -> None:
+    async with client_for(cfg) as client:
+        tree = await client.files_tree(path=path, depth=2)
+    if isinstance(tree, list):
+        entries = tree
+    else:
+        entries = tree.get("children") or tree.get("entries") or tree.get("items") or []
+    if not entries:
+        ui.line("(empty)")
+        return
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        kind = "d" if entry.get("type") == "dir" else "f"
+        ui.line(f"{kind} {entry.get('path') or entry.get('name')}")
+
+
+def _history(cfg: Config, session_id: str, limit: int = 6) -> None:
+    try:
+        messages = asyncio.run(_snapshot_messages(cfg, session_id))
+    except (NiniConnectionError, NiniClientError):
+        return
+    for message in messages[-limit:]:
+        role = message.get("role")
+        parts = message.get("parts") or []
+        text = "".join(
+            part.get("text") or ""
+            for part in parts
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+        if not text.strip():
+            continue
+        who = "you" if role == "user" else "nini"
+        ui.line(f"{who}: {_ellipsis(text, 160)}", style="dim")
+
+
+async def _snapshot_messages(cfg: Config, session_id: str) -> list[dict[str, Any]]:
+    async with client_for(cfg) as client:
+        snapshot = await client.snapshot(session_id)
+    return list(snapshot.get("messages") or [])
+
+
+def _safe(cfg: Config, coroutine) -> Any:
+    try:
+        return asyncio.run(coroutine)
+    except NiniConnectionError as exc:
+        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+    except NiniClientError as exc:
+        ui.error(str(exc))
+    return None
+
+
+def _ellipsis(value: str, width: int) -> str:
+    cleaned = " ".join(value.split())
+    return cleaned if len(cleaned) <= width else cleaned[: width - 1] + "…"
+
+
+__all__ = ["attach"]

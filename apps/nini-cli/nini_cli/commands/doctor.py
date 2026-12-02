@@ -1,0 +1,147 @@
+"""``nini doctor`` — one-shot health checklist with a non-zero exit on failure."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import stat
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import httpx
+import typer
+from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
+from nini_protocol import PROTOCOL_VERSION
+
+from nini_cli import ui
+from nini_cli.cli_util import client_for
+from nini_cli.config import Config, ConfigError, load_config, nini_home
+
+
+@dataclass(slots=True)
+class Check:
+    name: str
+    ok: bool
+    detail: str
+    skipped: bool = False
+
+    @property
+    def mark(self) -> str:
+        if self.skipped:
+            return "–"
+        return "✓" if self.ok else "✗"
+
+
+def doctor() -> None:
+    """Check token, service, protocol, relay and workspace; exit 1 on failures."""
+    try:
+        cfg = load_config()
+    except ConfigError as exc:
+        ui.error(f"config: {exc}")
+        raise typer.Exit(1) from exc
+
+    checks = asyncio.run(_checks(cfg))
+    rows = [[check.mark, check.name, check.detail] for check in checks]
+    ui.table(["", "CHECK", "DETAIL"], rows)
+
+    failed = [check for check in checks if not check.ok and not check.skipped]
+    skipped = [check for check in checks if check.skipped]
+    summary = f"{len(checks) - len(failed) - len(skipped)} ok"
+    if failed:
+        summary += f", {len(failed)} failed"
+    if skipped:
+        summary += f", {len(skipped)} skipped"
+    if failed:
+        ui.error(summary)
+        raise typer.Exit(1)
+    ui.line(summary, style="green")
+
+
+async def _checks(cfg: Config) -> list[Check]:
+    checks: list[Check] = [_token_check(), await _service_check(cfg), await _protocol_check(cfg)]
+    checks.append(await _relay_check(cfg))
+    checks.append(await _workspace_check(cfg))
+    return checks
+
+
+def _token_check() -> Check:
+    path = nini_home() / "token"
+    try:
+        stat_result = path.stat()
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return Check("token file", False, f"{path} missing — run `nini serve`")
+    if not value:
+        return Check("token file", False, f"{path} is empty")
+    mode = stat.S_IMODE(stat_result.st_mode)
+    if mode & 0o077:
+        return Check("token file", False, f"{path} mode {mode:03o}; should be 600")
+    return Check("token file", True, f"{path} (mode {mode:03o})")
+
+
+async def _service_check(cfg: Config) -> Check:
+    try:
+        async with client_for(cfg, timeout=3.0) as client:
+            health = await client.health()
+    except NiniConnectionError as exc:
+        return Check("service", False, f"no answer at {cfg.service_url} ({exc})")
+    name = health.get("name") or "nini-service"
+    version = health.get("version") or "?"
+    return Check("service", True, f"{name} {version} at {cfg.service_url}")
+
+
+async def _protocol_check(cfg: Config) -> Check:
+    try:
+        async with client_for(cfg, timeout=3.0) as client:
+            info = await client.info()
+    except NiniHTTPError as exc:
+        if exc.status_code == 401:
+            return Check("protocol", False, "token rejected (401) — check `nini token`")
+        return Check("protocol", False, f"info failed: HTTP {exc.status_code}")
+    except NiniClientError as exc:
+        return Check("protocol", False, f"info failed: {exc}")
+    protocol = info.get("protocol")
+    if protocol == PROTOCOL_VERSION:
+        return Check("protocol", True, f"v{protocol}")
+    return Check("protocol", False, f"service v{protocol}, client expects v{PROTOCOL_VERSION}")
+
+
+async def _relay_check(cfg: Config) -> Check:
+    relay = cfg.relay_url
+    if not relay:
+        return Check("relay", True, "not configured (skipped)", skipped=True)
+    url = relay.replace("wss://", "https://", 1).replace("ws://", "http://", 1)
+    try:
+        async with httpx.AsyncClient(timeout=4.0, follow_redirects=True) as http:
+            await http.get(url)
+    except httpx.HTTPError as exc:
+        return Check("relay", False, f"{relay} unreachable ({type(exc).__name__})")
+    return Check("relay", True, relay)
+
+
+async def _workspace_check(cfg: Config) -> Check:
+    workspace: str | None = None
+    try:
+        async with client_for(cfg, timeout=3.0) as client:
+            info: dict[str, Any] = await client.info()
+        candidate = info.get("workspace")
+        if isinstance(candidate, str) and candidate:
+            workspace = candidate
+    except NiniClientError:
+        workspace = None
+    path = Path(workspace or Path.cwd()).expanduser()
+    if not path.is_dir():
+        return Check("workspace", False, f"{path} is not a directory")
+    if not os.access(path, os.W_OK):
+        return Check("workspace", False, f"{path} is not writable")
+    try:
+        with tempfile.NamedTemporaryFile(dir=path, prefix=".nini-doctor-", delete=True):
+            pass
+    except OSError as exc:
+        return Check("workspace", False, f"{path} write test failed ({exc.__class__.__name__})")
+    return Check("workspace", True, str(path))
+
+
+__all__ = ["doctor"]

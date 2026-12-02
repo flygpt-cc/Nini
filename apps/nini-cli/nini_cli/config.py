@@ -1,0 +1,101 @@
+"""Configuration: ``~/.nini/config.toml`` with ``NINI_*`` environment overrides.
+
+The file is optional; every key has a default. Environment always wins, so a
+single shell can point at a different daemon without editing the file.
+"""
+
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+DEFAULT_SERVICE_URL = "http://127.0.0.1:4096"
+
+
+class ConfigError(Exception):
+    """The config file exists but cannot be used."""
+
+
+def nini_home() -> Path:
+    """State directory (``NINI_HOME`` or ``~/.nini``)."""
+    return Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
+
+
+def config_path() -> Path:
+    return nini_home() / "config.toml"
+
+
+@dataclass(slots=True)
+class Config:
+    service_url: str = DEFAULT_SERVICE_URL
+    default_model: str | None = None
+    relay_url: str | None = None
+    theme: str = "dark"
+    source: Path | None = field(default=None)
+
+    @property
+    def home(self) -> Path:
+        return nini_home()
+
+    def describe_source(self) -> str:
+        return str(self.source) if self.source else "(defaults)"
+
+
+def _string(data: dict[str, object], key: str, source: Path) -> str | None:
+    value = data.get(key)
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ConfigError(f"{source}: `{key}` must be a string")
+    return value
+
+
+def load_config(path: str | Path | None = None) -> Config:
+    """Read the config file (if any) and apply environment overrides."""
+    resolved = Path(path).expanduser() if path else config_path()
+    config = Config()
+
+    if resolved.exists():
+        try:
+            raw = tomllib.loads(resolved.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError) as exc:
+            raise ConfigError(f"cannot read {resolved}: {exc}") from exc
+        except tomllib.TOMLDecodeError as exc:
+            raise ConfigError(f"{resolved} is not valid TOML: {exc}") from exc
+        if not isinstance(raw, dict):
+            raise ConfigError(f"{resolved}: top level must be a table")
+        config.source = resolved
+
+        service_url = _string(raw, "service_url", resolved)
+        if service_url:
+            config.service_url = service_url
+        config.default_model = _string(raw, "default_model", resolved) or None
+        config.relay_url = _string(raw, "relay_url", resolved) or None
+        theme = _string(raw, "theme", resolved)
+        if theme:
+            config.theme = theme
+
+    env_url = os.environ.get("NINI_SERVICE_URL")
+    if env_url:
+        config.service_url = env_url
+    env_model = os.environ.get("NINI_DEFAULT_MODEL")
+    if env_model:
+        config.default_model = env_model
+    env_relay = os.environ.get("NINI_RELAY_URL")
+    if env_relay:
+        config.relay_url = env_relay
+
+    config.service_url = config.service_url.rstrip("/")
+    return config
+
+
+__all__ = [
+    "DEFAULT_SERVICE_URL",
+    "Config",
+    "ConfigError",
+    "config_path",
+    "load_config",
+    "nini_home",
+]

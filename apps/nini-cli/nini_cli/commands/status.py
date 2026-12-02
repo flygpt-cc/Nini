@@ -1,0 +1,134 @@
+"""``nini status`` — health, info, token state and the local pid file in one view."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import stat
+
+import typer
+from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
+from nini_protocol import PROTOCOL_VERSION
+
+from nini_cli import ui
+from nini_cli.cli_util import client_for
+from nini_cli.cli_util import config as load_cli_config
+from nini_cli.config import Config, nini_home
+
+
+def status() -> None:
+    """Show daemon status (health + /api/info)."""
+    cfg = load_cli_config()
+    try:
+        code = asyncio.run(_status(cfg))
+    except NiniConnectionError as exc:
+        ui.error(f"cannot reach {cfg.service_url}: {exc}")
+        raise typer.Exit(1) from exc
+    raise typer.Exit(code)
+
+
+async def _status(cfg: Config) -> int:
+    async with client_for(cfg) as client:
+        try:
+            health = await client.health()
+        except NiniConnectionError as exc:
+            ui.error(f"no service at {cfg.service_url} ({exc})")
+            ui.line("hint: start one with `nini serve`, or set NINI_SERVICE_URL", style="dim")
+            return 1
+
+        info: dict = {}
+        info_error: Exception | None = None
+        try:
+            info = await client.info()
+        except NiniHTTPError as exc:
+            info_error = exc
+        except NiniClientError as exc:
+            info_error = exc
+
+        last_seq: int | None = None
+        if info:
+            try:
+                sessions = await client.list_sessions(limit=1)
+                if sessions and sessions[0].get("id"):
+                    snapshot = await client.snapshot(sessions[0]["id"])
+                    if isinstance(snapshot.get("last_seq"), int):
+                        last_seq = int(snapshot["last_seq"])
+            except (NiniClientError, KeyError, TypeError):
+                last_seq = None
+
+    pairs: list[tuple[str, str]] = [
+        ("service", f"{health.get('name') or 'nini-service'} {health.get('version') or '?'}"),
+        ("endpoint", cfg.service_url),
+    ]
+    exit_code = 0
+    if info_error is not None:
+        pairs.append(("auth", f"[red]✗[/red] {_describe_error(info_error)}"))
+        exit_code = 1
+    else:
+        protocol = info.get("protocol")
+        expected = PROTOCOL_VERSION
+        if protocol == expected:
+            protocol_text = f"v{protocol}"
+        else:
+            protocol_text = f"[red]v{protocol} (client expects v{expected})[/red]"
+            exit_code = 1
+        pairs.extend(
+            [
+                ("protocol", protocol_text),
+                ("server id", str(info.get("server_id") or "?")),
+                ("workspace", str(info.get("workspace") or "?")),
+                ("last seq", str(last_seq) if last_seq is not None else "—"),
+                ("db", _db_path(info)),
+            ]
+        )
+    pairs.append(("token", _token_state()))
+    pid = _pid_state()
+    if pid:
+        pairs.append(("pid", pid))
+    pairs.append(("config", cfg.describe_source()))
+
+    ui.kv(pairs, title="nini")
+    return exit_code
+
+
+def _describe_error(exc: Exception) -> str:
+    if isinstance(exc, NiniHTTPError):
+        if exc.status_code == 401:
+            return "token rejected (401) — check `nini token` or rotate it"
+        return f"HTTP {exc.status_code}"
+    return str(exc)
+
+
+def _db_path(info: dict) -> str:
+    explicit = info.get("db_path") or info.get("db")
+    if isinstance(explicit, str) and explicit:
+        return explicit
+    candidate = nini_home() / "nini.db"
+    return str(candidate) if candidate.exists() else f"{candidate} (default, missing)"
+
+
+def _token_state() -> str:
+    path = nini_home() / "token"
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except OSError:
+        return "[red]missing[/red] (run `nini serve` to create it)"
+    if mode & 0o077:
+        return f"[yellow]{path} mode {mode:03o} — should be 600[/yellow]"
+    return f"{path} (mode {mode:03o})"
+
+
+def _pid_state() -> str | None:
+    path = nini_home() / "service.pid"
+    try:
+        pid = int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return f"{pid} (stale pid file {path})"
+    return f"{pid} (detached, {path})"
+
+
+__all__ = ["status"]
