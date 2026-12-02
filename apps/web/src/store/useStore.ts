@@ -23,12 +23,14 @@ import {
 } from '../lib/api';
 import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
+import { buildPermissionBody } from '../lib/permissionScope';
 import type {
   ConnState,
   Decision,
   Message,
   NiniEvent,
   Part,
+  PermissionScope,
   ProviderCatalogue,
   SelectModelResult,
   Session,
@@ -113,7 +115,16 @@ export interface WebStore extends DataState {
   loadOlder(sessionId: string): Promise<number>;
   sendPrompt(text: string): Promise<void>;
   abort(): Promise<void>;
-  resolvePermission(id: string, decision: Decision): Promise<void>;
+  /**
+   * `POST /api/permissions/{id}`. `scope` / `tool` (contract §23) are applied
+   * only to an allow: `turn` covers the rest of this turn, `session` the whole
+   * session, and `tool="*"` every tool.
+   */
+  resolvePermission(
+    id: string,
+    decision: Decision,
+    options?: { scope?: PermissionScope; tool?: string },
+  ): Promise<void>;
 
   handleEvent(event: NiniEvent): void;
   resync(): Promise<void>;
@@ -180,6 +191,8 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   parts: {},
   partById: {},
   permissions: [],
+  policyNotices: [],
+  turnPermissionCount: {},
   historyLoaded: {},
   history: {},
   sending: {},
@@ -317,6 +330,8 @@ function dataStateOf(state: WebStore): DataState {
     parts: state.parts,
     partById: state.partById,
     permissions: state.permissions,
+    policyNotices: state.policyNotices,
+    turnPermissionCount: state.turnPermissionCount,
     historyLoaded: state.historyLoaded,
     history: state.history,
     sending: state.sending,
@@ -972,7 +987,7 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
-    resolvePermission: async (id, decision) => {
+    resolvePermission: async (id, decision, options) => {
       const transport = get().transport;
       if (!transport) return;
       set((state) => ({
@@ -981,7 +996,16 @@ export const useStore = create<WebStore>()((set, get) => {
         ),
       }));
       try {
-        await transport.resolvePermission(id, decision);
+        // §23: go straight through the transport seam because the SDK helper
+        // only speaks `{decision}`. `buildPermissionBody` is the single place
+        // that decides whether a scope/tool may go on the wire (invalid scope ⇒
+        // omitted, never sent), so the UI cannot make the service answer 422.
+        const body = buildPermissionBody(decision, options?.scope ?? 'once', options?.tool);
+        await transport.transport.request<void>(
+          'POST',
+          `/api/permissions/${encodeURIComponent(id)}`,
+          body,
+        );
       } catch (error) {
         set((state) => ({
           permissions: state.permissions.map((entry) =>
@@ -1024,6 +1048,7 @@ export const useStore = create<WebStore>()((set, get) => {
         partById: {},
         historyLoaded: {},
         permissions: [],
+        policyNotices: [],
       });
       try {
         const sessions = await requests.run((signal) =>

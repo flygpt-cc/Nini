@@ -28,3 +28,17 @@ export function systemPermissionText(reason?: string): string {
 export function isSystemDecision(by?: string): boolean {
   return by === 'system';
 }
+
+/**
+ * Contract §23: the service served an approval from the scope table the user
+ * already granted this turn/session. It is *not* a rejection and needs no tap —
+ * the phone just shows a one-line notice instead of the approval bar.
+ *
+ *   「已按本轮授权放行 bash」 / 「已按本会话授权放行 bash」
+ */
+export function policyPermissionText(tool?: string, scope?: string): string {
+  const name = tool === '*' ? '全部工具' : tool || '该操作';
+  if (scope === 'session') return `已按本会话授权放行 ${name}`;
+  if (scope === 'turn') return `已按本轮授权放行 ${name}`;
+  return `已按授权放行 ${name}`;
+}

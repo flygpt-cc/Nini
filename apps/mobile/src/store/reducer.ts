@@ -21,7 +21,7 @@ import type {
   ToolState,
 } from '../api/types';
 import { PROTOCOL_VERSION } from '../api/types';
-import { systemPermissionText } from './permission';
+import { policyPermissionText, systemPermissionText } from './permission';
 import type {
   ErrorPayload,
   HelloPayload,
@@ -293,7 +293,22 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       const payload = event.data as PermissionResolvedPayload;
       const requestId = payload.request_id;
       if (!requestId) return base;
+      const removed = base.permissions.find((item) => item.id === requestId);
       const permissions = base.permissions.filter((item) => item.id !== requestId);
+      // Contract §23: `by="policy"` is an approval served from the scope table
+      // the user already granted — it must NOT render an approval bar (there is
+      // nothing to answer) and must not read like a rejection either.
+      if (payload.by === 'policy') {
+        return {
+          ...base,
+          permissions,
+          lastNotice: {
+            text: policyPermissionText(payload.tool ?? removed?.tool, payload.scope),
+            reason: 'policy',
+            ts: event.ts,
+          },
+        };
+      }
       // Contract §21: `by="system"` means the service decided on its own (the
       // request timed out / the deciding client vanished). Say so instead of
       // silently dropping the bar as if a human had denied it.

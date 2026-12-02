@@ -130,9 +130,13 @@ export interface PermissionRequestedPayload {
 export interface PermissionResolvedPayload {
   request_id?: string;
   decision?: PermissionDecision;
-  by?: 'cli' | 'web' | 'mobile' | 'system';
-  /** Contract §21: why the system decided (`timeout|client_lost|policy`). */
+  by?: 'cli' | 'web' | 'mobile' | 'system' | 'policy';
+  /** Contract §21: why the system decided (`timeout|client_lost`). */
   reason?: 'timeout' | 'client_lost' | 'policy' | string;
+  /** Contract §23: the granted scope echoed back on a policy approval. */
+  scope?: 'once' | 'turn' | 'session' | string;
+  /** Contract §23: the tool covered by the grant (`*` = every tool). */
+  tool?: string;
 }
 export interface ResyncPayload {
   since?: number;

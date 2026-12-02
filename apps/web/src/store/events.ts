@@ -17,6 +17,7 @@ import {
   str,
 } from '../lib/parse';
 import { permissionRecordText } from '../lib/permission';
+import { isPermissionScope } from '../lib/permissionScope';
 import type {
   Decision,
   Message,
@@ -24,6 +25,8 @@ import type {
   Part,
   PermissionEntry,
   PermissionRequest,
+  PermissionScope,
+  PolicyNotice,
   Session,
   ServerInfo,
   TextPart,
@@ -58,6 +61,16 @@ export interface DataState {
   parts: Record<string, string[]>;
   partById: Record<string, Part>;
   permissions: PermissionEntry[];
+  /**
+   * Contract §23: decisions the service served from the scope table. They are
+   * shown as quiet transcript lines — never as a toast (nothing to confirm).
+   */
+  policyNotices: PolicyNotice[];
+  /**
+   * Approvals seen in the *current* turn, per session. Reset when a new user
+   * message opens a turn, so the modal can say 「本回合第 N 个审批」.
+   */
+  turnPermissionCount: Record<string, number>;
   historyLoaded: Record<string, boolean>;
   /** Paging state per session: the console only renders what it has loaded. */
   history: Record<string, HistoryPage>;
@@ -82,9 +95,12 @@ const SEQ_POINTER_FRAMES: ReadonlySet<string> = new Set([
 ]);
 
 let toastSeq = 0;
+let policyNoticeSeq = 0;
 
 /** Decided permission records kept for the toast/history view (pending ones are never dropped). */
 const MAX_DECIDED_PERMISSIONS = 8;
+/** Quiet inline policy approvals kept in the transcript view. */
+const MAX_POLICY_NOTICES = 12;
 
 /**
  * `file.changed` dedupe window (per path). The watcher emits create+modify for
@@ -286,7 +302,15 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
     case 'message.updated': {
       const message = parseMessage(data.message, sessionId ?? '');
       if (!message) return null;
-      return upsertMessage(state, message);
+      const patch = upsertMessage(state, message);
+      // A new user message opens a turn: the approval counter starts at 1.
+      if (message.role === 'user') {
+        return {
+          ...patch,
+          turnPermissionCount: { ...state.turnPermissionCount, [message.session]: 0 },
+        };
+      }
+      return patch;
     }
 
     case 'message.completed': {
@@ -390,20 +414,57 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const request: PermissionRequest | null = parsePermission(data.request ?? data);
       if (!request) return null;
       if (state.permissions.some((entry) => entry.request.id === request.id)) return null;
-      return { permissions: [...state.permissions, { request }] };
+      const previous = state.turnPermissionCount[request.session] ?? 0;
+      return {
+        permissions: [...state.permissions, { request }],
+        turnPermissionCount: {
+          ...state.turnPermissionCount,
+          [request.session]: previous + 1,
+        },
+      };
     }
 
     case 'permission.resolved': {
       const requestId = str(data.request_id);
-      const entry = state.permissions.find((item) => item.request.id === requestId);
-      if (!entry) return null;
       const decision = (str(data.decision, 'deny') === 'allow' ? 'allow' : 'deny') as Decision;
       const by = str(data.by, 'unknown');
       // Contract §21: `reason` says *why* the system decided (`timeout|client_lost|policy`).
       // A timeout is `by="system"` and must read 「系统超时拒绝」, not as a cli approval.
       const reason = str(data.reason) || undefined;
+      // Contract §23: a policy approval echoes the granted scope + tool.
+      const rawScope = str(data.scope);
+      const scope: PermissionScope = isPermissionScope(rawScope) ? rawScope : 'once';
+      const tool = str(data.tool) || undefined;
+      const entry = state.permissions.find((item) => item.request.id === requestId);
+
+      // §23: a policy grant is announced with a *fresh* request id — the
+      // service never asked anyone. So it may not be in `permissions` at all;
+      // that is exactly the case the transcript line explains. It must not be
+      // dropped, and it must not toast.
+      if (by === 'policy') {
+        const notice: PolicyNotice = {
+          id: (policyNoticeSeq += 1),
+          session: str(data.session) || entry?.request.session || sessionId || '',
+          tool: tool ?? entry?.request.tool,
+          scope,
+          ts: str((event as { ts?: unknown }).ts, new Date().toISOString()),
+        };
+        const permissions = entry
+          ? state.permissions.map((item) =>
+              item.request.id === requestId ? { ...item, decision, by, scope, tool } : item,
+            )
+          : state.permissions;
+        return {
+          permissions,
+          policyNotices: [...state.policyNotices, notice].slice(-MAX_POLICY_NOTICES),
+        };
+      }
+
+      if (!entry) return null;
       const resolved = state.permissions.map((item) =>
-        item.request.id === requestId ? { ...item, decision, by, reason, submitting: false } : item,
+        item.request.id === requestId
+          ? { ...item, decision, by, reason, scope, tool, submitting: false }
+          : item,
       );
       // A long-lived console sees thousands of requests; keep every pending one
       // (queue order = arrival order) but only the last few decided ones. Without

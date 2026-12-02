@@ -126,7 +126,16 @@ export interface StoreValue {
   loadOlder(sessionId: string): Promise<number>;
   sendPrompt(sessionId: string, text: string): Promise<boolean>;
   abort(sessionId: string): Promise<boolean>;
-  resolvePermission(requestId: string, decision: PermissionDecision): Promise<boolean>;
+  /**
+   * `POST /api/permissions/{id}`. `scope` / `tool` (contract §23) apply to an
+   * allow only: `turn` = rest of this turn, `session` = whole session,
+   * `tool="*"` = every tool.
+   */
+  resolvePermission(
+    requestId: string,
+    decision: PermissionDecision,
+    options?: { scope?: 'once' | 'turn' | 'session'; tool?: string },
+  ): Promise<boolean>;
   clearError(): void;
   /** Dismiss the system-decision notice (contract §21). */
   clearNotice(): void;
@@ -579,14 +588,31 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   const resolvePermission = useCallback(
-    async (requestId: string, decision: PermissionDecision) => {
+    async (
+      requestId: string,
+      decision: PermissionDecision,
+      options?: { scope?: 'once' | 'turn' | 'session'; tool?: string },
+    ) => {
       const http = apiRef.current;
       if (!http) {
         reportError('permission', new Error('未连接 service，无法审批'));
         return false;
       }
       try {
-        await http.resolvePermission(requestId, decision);
+        // §23: the SDK helper speaks `{decision}` only, so build the body here.
+        // A deny grants nothing; `once` keeps the pre-§23 wire shape; an
+        // out-of-contract scope is dropped instead of making the service 422.
+        const scope = options?.scope ?? 'once';
+        const body: Record<string, unknown> = { decision, by: 'mobile' };
+        if (decision === 'allow' && (scope === 'turn' || scope === 'session')) {
+          body.scope = scope;
+          if (options?.tool) body.tool = options.tool;
+        }
+        await http.transport.request<void>(
+          'POST',
+          `/api/permissions/${encodeURIComponent(requestId)}`,
+          body,
+        );
         dispatch({ type: 'permission-resolved', id: requestId });
         return true;
       } catch (error) {

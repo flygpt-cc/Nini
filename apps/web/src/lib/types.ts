@@ -157,7 +157,26 @@ export interface PermissionEntry {
   by?: DecidedBy;
   /** Contract §21: `timeout | client_lost | policy` — why the system decided. */
   reason?: PermissionReason;
+  /** Contract §23: the granted scope echoed back on `permission.resolved`. */
+  scope?: PermissionScope;
+  /** Contract §23: the tool covered by the grant (`*` = every tool). */
+  tool?: string;
   submitting?: boolean;
+}
+
+/** Contract §23 approval lifetime. */
+export type PermissionScope = 'once' | 'turn' | 'session';
+
+/**
+ * A decision the service served from the scope table (contract §23) — shown as
+ * one quiet line in the transcript instead of a toast.
+ */
+export interface PolicyNotice {
+  id: number;
+  session: string;
+  tool?: string;
+  scope: PermissionScope;
+  ts: string;
 }
 
 /** Re-exported so parsers can name the wire shapes explicitly. */

@@ -1655,6 +1655,128 @@ textarea {
   color: var(--muted);
 }
 
+/* Approval scopes (§23): a secondary row + a "more" menu so the wider grants
+   (wildcard / session) are never one stray keystroke away from the primary. */
+.modal-scope-row {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.modal-scope-row .scope-turn {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  justify-content: flex-start;
+}
+
+/* The weakest affordance in the dialog: dashed, not filled, sits last. */
+.btn.outline {
+  background: transparent;
+  border-style: dashed;
+  border-color: var(--line-strong);
+  color: var(--text-muted);
+}
+
+.btn.outline:hover:not(:disabled) {
+  border-color: var(--text-faint);
+  color: var(--text);
+}
+
+.scope-sub {
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+}
+
+.modal-menu {
+  margin-top: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+}
+
+.modal-menu .btn {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+  padding: 9px 11px;
+  background: transparent;
+  text-align: left;
+}
+
+.modal-menu .btn:last-child {
+  border-bottom: 0;
+}
+
+.modal-menu .btn:hover:not(:disabled) {
+  background: var(--panel-2);
+  color: var(--text);
+}
+
+.modal-menu .scope-name {
+  font-weight: 600;
+}
+
+.modal-menu .scope-sub {
+  margin-left: auto;
+  text-align: right;
+}
+
+.modal-menu .scope-all {
+  /* 本轮全部允许 — the broadest destructive scope stays the visually weakest. */
+  color: var(--text-muted);
+}
+
+kbd {
+  font-family: var(--mono);
+  font-size: 10px;
+  line-height: 1;
+  border: 1px solid var(--line-strong);
+  border-radius: 4px;
+  padding: 2px 4px;
+  color: var(--text-faint);
+  margin-left: 6px;
+}
+
+.permission-reopen {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 41;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  color: var(--text);
+  border-radius: 999px;
+  padding: 7px 13px;
+  font-size: 12px;
+  box-shadow: 0 10px 30px rgb(0 0 0 / 45%);
+}
+
+.permission-reopen:hover {
+  border-color: var(--text-faint);
+}
+
+/* §23: an approval the service served from the scope table — one quiet line in
+   the transcript, never a toast. */
+.policy-notice {
+  margin: 2px 0 6px;
+  padding: 4px 10px;
+  border-left: 2px solid var(--line-strong);
+  color: var(--text-faint);
+  font-size: 11.5px;
+  font-family: var(--mono);
+  letter-spacing: 0.01em;
+}
+
 /* ----------------------------------------------------------------- toasts */
 
 .toasts {

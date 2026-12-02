@@ -4,9 +4,21 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import type { PermissionDecision, PermissionRequest } from '../api/types';
 import { colors, radius, spacing } from '../theme';
 
+/** Contract §23 approval lifetimes. */
+export type PermissionScope = 'once' | 'turn' | 'session';
+
+export interface ResolveOptions {
+  scope?: PermissionScope;
+  tool?: string;
+}
+
 export interface PermissionBarProps {
   requests: PermissionRequest[];
-  onResolve(requestId: string, decision: PermissionDecision): Promise<boolean>;
+  onResolve(
+    requestId: string,
+    decision: PermissionDecision,
+    options?: ResolveOptions,
+  ): Promise<boolean>;
   /**
    * Bumped by the store when the app returns to the foreground with a pending
    * request. V1 has no push channel, so this pulse is the "notice" the user gets.
@@ -14,10 +26,22 @@ export interface PermissionBarProps {
   flash?: number;
 }
 
-/** Bottom sheet style confirmation bar for `permission.requested`. */
+/**
+ * Bottom sheet style confirmation for `permission.requested`.
+ *
+ * Mirrors the web modal's three tiers so one grant behaves the same on both
+ * screens:
+ *   允许           once    — primary, always the shortest-lived choice
+ *   本轮都允许     turn    — this tool for the rest of the turn
+ *   更多 ▾         本轮全部允许 (turn + `*`) / 本会话都允许 (session)
+ *
+ * Everything goes through `onResolve`, so an invalid scope cannot be sent from
+ * this component (the store builds the body).
+ */
 export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarProps) {
   const [busy, setBusy] = useState<PermissionDecision | null>(null);
   const [hot, setHot] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const request = requests[requests.length - 1];
 
   // Foreground resume with a pending request: 2s highlight, then settle back.
@@ -28,12 +52,41 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
     return () => clearTimeout(timer);
   }, [flash]);
 
+  // A different request (or none) starts with the plain three tiers again.
+  useEffect(() => {
+    setMenuOpen(false);
+  }, [request?.id]);
+
   if (!request) return null;
 
-  const resolve = async (decision: PermissionDecision) => {
+  const resolve = async (decision: PermissionDecision, scope: PermissionScope = 'once') => {
     setBusy(decision);
     try {
-      await onResolve(request.id, decision);
+      await onResolve(
+        request.id,
+        decision,
+        scope === 'once' ? undefined : { scope, tool: scope === 'turn' ? request.tool : undefined },
+      );
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** `tool="*"`: every tool for the rest of the turn. */
+  const allowTurnAll = async () => {
+    setBusy('allow');
+    try {
+      await onResolve(request.id, 'allow', { scope: 'turn', tool: '*' });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** This tool for the whole session. */
+  const allowSession = async () => {
+    setBusy('allow');
+    try {
+      await onResolve(request.id, 'allow', { scope: 'session', tool: request.tool });
     } finally {
       setBusy(null);
     }
@@ -53,10 +106,12 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
       <Text style={styles.title} numberOfLines={3}>
         {request.title || '该操作需要你的确认'}
       </Text>
+
       <View style={styles.actions}>
         <Pressable
           onPress={() => resolve('deny')}
           disabled={busy !== null}
+          accessibilityRole="button"
           style={({ pressed }) => [styles.button, styles.deny, pressed ? styles.pressed : null]}
         >
           {busy === 'deny' ? (
@@ -68,6 +123,7 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
         <Pressable
           onPress={() => resolve('allow')}
           disabled={busy !== null}
+          accessibilityRole="button"
           style={({ pressed }) => [styles.button, styles.allow, pressed ? styles.pressed : null]}
         >
           {busy === 'allow' ? (
@@ -77,6 +133,54 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
           )}
         </Pressable>
       </View>
+
+      <View style={styles.actions}>
+        <Pressable
+          onPress={() => resolve('allow', 'turn')}
+          disabled={busy !== null}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.button, styles.turn, pressed ? styles.pressed : null]}
+        >
+          <Text style={styles.turnText}>本轮都允许</Text>
+          <Text style={styles.sub} numberOfLines={1}>
+            后续 {request.tool} 不再询问
+          </Text>
+        </Pressable>
+        <Pressable
+          onPress={() => setMenuOpen((open) => !open)}
+          disabled={busy !== null}
+          accessibilityRole="button"
+          accessibilityState={{ expanded: menuOpen }}
+          style={({ pressed }) => [styles.more, pressed ? styles.pressed : null]}
+        >
+          <Text style={styles.moreText}>更多 {menuOpen ? '▴' : '▾'}</Text>
+        </Pressable>
+      </View>
+
+      {menuOpen ? (
+        <View style={styles.menu}>
+          <Pressable
+            onPress={allowTurnAll}
+            disabled={busy !== null}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.menuItem, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.menuName}>本轮全部允许</Text>
+            <Text style={styles.menuSub}>本回合所有工具都不再询问</Text>
+          </Pressable>
+          <Pressable
+            onPress={allowSession}
+            disabled={busy !== null}
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.menuItem, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.menuName}>本会话都允许</Text>
+            <Text style={styles.menuSub}>本会话内 {request.tool} 都不再询问</Text>
+          </Pressable>
+        </View>
+      ) : null}
+
+      <Text style={styles.hint}>「本轮」到本回合结束；更长授权后同类请求不再弹窗。</Text>
     </View>
   );
 }
@@ -139,6 +243,7 @@ const styles = StyleSheet.create({
     flex: 1,
     alignItems: 'center',
     justifyContent: 'center',
+    minHeight: 44,
     paddingVertical: 9,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
@@ -159,6 +264,65 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '700',
     color: colors.onPrimary,
+  },
+  turn: {
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.elevated,
+    borderStyle: 'dashed',
+    justifyContent: 'center',
+  },
+  turnText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  sub: {
+    marginTop: 1,
+    fontSize: 10,
+    color: colors.faint,
+  },
+  more: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    minHeight: 44,
+    paddingHorizontal: spacing.md,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: 'transparent',
+  },
+  moreText: {
+    fontSize: 12,
+    color: colors.muted,
+  },
+  menu: {
+    marginTop: spacing.xs,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+    borderRadius: radius.md,
+    backgroundColor: colors.bg,
+    overflow: 'hidden',
+  },
+  menuItem: {
+    minHeight: 44,
+    justifyContent: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: colors.line,
+  },
+  menuName: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  menuSub: {
+    marginTop: 1,
+    fontSize: 10,
+    color: colors.faint,
+  },
+  hint: {
+    fontSize: 10,
+    color: colors.faint,
   },
   pressed: {
     opacity: 0.75,

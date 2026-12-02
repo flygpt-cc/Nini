@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { timeAgo } from '../lib/format';
+import { policyNoticeText } from '../lib/permissionScope';
 import type { Message } from '../lib/types';
 import { useStore } from '../store/useStore';
 import { Composer } from './Composer';
@@ -103,6 +104,7 @@ export function ChatView() {
   const lastSeq = useStore((state) => state.lastSeq);
   const status = useStore((state) => state.status);
   const loadOlder = useStore((state) => state.loadOlder);
+  const policyNotices = useStore((state) => state.policyNotices);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   /** True while the view sits at the tail (new messages follow). */
@@ -280,6 +282,13 @@ export function ChatView() {
         ) : (
           messageIds.map((id) => <MessageRow key={id} id={id} />)
         )}
+        {policyNotices
+          .filter((notice) => notice.session === session.id)
+          .map((notice) => (
+            <div key={notice.id} className="policy-notice" data-policy-notice="1" role="status">
+              {policyNoticeText(notice.tool, notice.scope)}
+            </div>
+          ))}
         {history?.loading && messageIds.length > 0 && (
           <div className="muted small chat-paging" aria-live="polite">
             载入更早的消息…
