@@ -151,7 +151,7 @@ nini pair
 
 ### 镜 5｜55–75s：写文件要审批，在另一端点允许
 
-**画面**：左：第一台设备的 Web 控制台；右：第二台设备（手机，或另一个浏览器窗口）经中继连同一会话。
+**画面**：左侧：一台设备的 Web 控制台；右侧：另一台设备（手机，或另一个浏览器窗口）经中继连同一会话。
 
 **操作**
 
@@ -205,7 +205,7 @@ nini status | grep -E "last seq|relay"
 「断线只是少订阅了一段，回来补齐，不重来。」
 
 **收尾字幕**
-`470 项 Python 测试 · 三端 E2E 8/8 · Web 真链路 49/49 · 中继加密 13/13`
+`1115 项 Python 测试 · 三端 E2E 8/8 · Web 真链路 49/49 · 中继加密 13/13 · 中继 PTY 11 项`
 `仓库与文档：见 README`
 
 ---
@@ -273,7 +273,7 @@ nini status | grep -E "last seq|relay"
 | `nini attach` | 通过 | 交互 REPL；stub 下回显 |
 | 工具调用 → `permission.requested` | 通过 | 本地 OpenAI 兼容假端点触发 `write`，事件落库（`state: pending`） |
 | 从 Web/REST 批准 `by=web` | 通过 | `POST /api/permissions/<id>` 返回 ok，文件真的被改写 |
-| CLI 终端内交互审批 | **不可用** | `run`/`attach` 在 assistant 消息完成时返回，审批留在 pending；演示改用 Web/手机/桌面 |
+| CLI 终端内交互审批 | **分路径** | 非 TUI 的 `run`/`attach` 在 assistant 消息完成时返回，审批留在 pending；TUI 内有 `y/n/a` 审批。演示可改用 Web/手机/桌面 |
 | 中继端到端加密 | 通过 | `scripts/e2e_e2e_crypto.py` 13/13 |
 | 三端互通 | 通过 | `scripts/e2e_three_ends.py` 8/8 步、75 检查 |
 | Web 真链路 | 通过 | `E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-real-service.mjs` 49/49 |
@@ -282,7 +282,7 @@ nini status | grep -E "last seq|relay"
 
 1. **真实模型的工具调用**：本机没有模型 key。用本地假 OpenAI 兼容端点验证了「tool.call → permission.requested → 批准 → 文件改写」的链路；换成真实端点命令不变。
 2. **手机端实机**：当前是 Expo 工程，本环境未启动 iOS/Android 模拟器；Web 端与手机端共用同一套 relay/RPC 逻辑，中继路径由 E2E 覆盖。
-3. **中继下 PTY**：设计上不支持（PTY 需要独立 WebSocket，中继只桥一条事件通道），演示中不要切到 PTY 面板。
+3. **中继下 PTY**：已支持（契约 §18，`pty.open/input/resize/close` 走同一条桥接 WS；`e2e_pty_relay.py` 11 项检查）。演示可以切换；若失败，先看 service 版本与 relay 连接状态。
 
 **关于 `nini serve --detach` 的一个环境差异**：在本 agent 的沙盒里，后台 service 偶尔会随执行会话结束被回收；在正常终端里不会。演示前用 `nini status` 确认一次即可。
 

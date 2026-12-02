@@ -1,0 +1,329 @@
+# Nini
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
+[![Protocol: v1](https://img.shields.io/badge/protocol-v1-5B5BF5.svg)](./docs/protocol/contract-v1.md)
+[English](./README.md)
+
+**Agent 留在你的机器上，会话跟着你走。**
+
+Nini 是你已经在跑的那个 coding agent 的远程控制面。一个本地 daemon 独占会话：事件、工具
+调用、审批、文件、PTY 与 sqlite 都在你自己的机器。CLI、网页、iOS / Android 与 macOS 桌面是
+同一份协议上的瘦客户端。客户端按 `seq` 从断点续传；审批可以按一次、一轮或整个会话授权；
+机器在 NAT 后面时，经只看得到密文的中继接入。
+
+Nini 不是 opencode 的 fork：它导入 opencode 的会话与部分配置（MCP、默认模型建议），
+agent 本身留在原处。
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+```
+
+然后在项目里起守护进程，从任意客户端接管：
+
+```bash
+nini serve --detach --workspace ~/code/your-project
+nini status
+nini pair          # 仅在 daemon 已连上 relay 后可用
+```
+
+Nini 是 MIT 许可。它不自带模型，也不托管你的代码。
+
+---
+
+## 为什么不是又一个 agent
+
+**它不只是又一个 agent。** Nini 自带一个最小 runtime（agent 循环、工具、权限），让整套栈
+可以独立跑。但产品是控制面：它可以在 PTY 里托管 opencode、导入 opencode 历史，不要求你接受
+一套新的 agent 生态。agent 可以是 opencode、你自己的脚本，或内置 runtime。
+
+**它不要求你每一步都确认。** 工具审批不是「全部允许 / 全部拒绝」的二选一。一次授权可以只覆盖
+当前调用、当前回合，或整个会话。服务端按作用域自动放行，并记为 `by=policy`，不再重复打扰你。
+
+**它不要求你搬家。** 文件、shell、模型 key 和历史都留在原处。`nini import opencode` 把已有
+会话与部分配置搬过来，重复导入不会产生重复数据；provider 可以从 opencode 或 cc-switch
+导入；key 是你自己的。
+
+它不是什么：不是云端 IDE，不是专家市场，不是团队账号系统，也不是模型网关。诚实的边界见
+[状态、限制与路线](#状态限制与路线)。
+
+## 安装
+
+只装一个东西：`nini`，它同时包含 CLI 与本地守护进程（`nini serve`）。唯一的语言依赖是
+[uv](https://astral.sh/uv)，脚本会自动准备 Python 3.12；`--from-git` 路径另外需要 `git` 与
+`curl`。
+
+```bash
+# 从仓库安装（当前没有包管理器发行版，推荐这种方式）
+curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+
+# 或者在 clone 之后装
+git clone https://github.com/xusai2014/Nini.git && cd Nini
+./scripts/install-cli.sh
+```
+
+脚本会构建 wheel、装进独立 venv（`~/.nini/cli`），再把 `nini` 链到 `~/.local/bin`。升级时
+重跑一次即可。
+
+> 自建中继是独立组件（`nini-relay`），普通用户不需要安装。PyPI、Homebrew 与单文件二进制
+> 尚未发布。
+
+## 五分钟跑通
+
+```bash
+# 1. 在你希望 agent 工作的项目里起守护进程。
+nini serve --detach --workspace ~/code/your-project
+
+# 2. 看健康、协议版本、token 与工作区。
+nini status
+nini doctor
+
+# 3. 跑一个回合。没有 provider 时用内置 echo 运行时；
+#    配置真实模型用 NINI_BASE_URL / NINI_API_KEY / NINI_MODEL，
+#    或者导入你已有的 provider。
+nini run "读一下 README，告诉我这个项目是做什么的"
+
+# 4. 打开全屏 TUI（同一个 daemon、同一个会话）。
+nini
+
+# 5. 可选：让另一台设备经中继接进来。启动 daemon 时先设
+#    NINI_RELAY_URL=wss://your-relay（见 docs/OPERATIONS.md），再：
+nini pair
+#    pairing code: 7K3QF-M9XZ2   （默认 300 秒内有效）
+```
+
+从源码跑 Web 控制台：
+
+```bash
+git clone https://github.com/xusai2014/Nini.git && cd nini
+uv sync && pnpm install
+make dev            # nini-service :4096 + web :5173
+cat ~/.nini/token   # 填到连接页
+```
+
+如果 `:4096` 已被上一步的 daemon 占用，只起前端：`pnpm -C apps/web dev`，再连到正在跑的
+daemon。
+
+连接页支持直连（`http://127.0.0.1:4096` + token）与中继（relay 地址 + 配对码）。
+`?mock=1` 用内存假 service 跑 UI，只用于设计调试。
+
+## 五端，一份协议
+
+| 端 | 是什么 | 传输 | 状态 |
+| --- | --- | --- | --- |
+| **CLI / TUI** | Typer CLI + 全屏 Textual TUI；不带子命令的 `nini` 直接进 TUI | 直连 REST + WS，或中继 | 可用 |
+| **Web** | React + Vite 控制台：会话、流式、审批、文件 / diff、终端 | 直连 REST + WS，或中继（REST 自动降级为 WS RPC） | 从源码可用 |
+| **iOS** | Expo React Native 客户端 | 直连，或中继 | 开发构建；尚无 App Store 包 |
+| **Android** | 同一份 Expo 代码 | 直连，或中继 | 开发构建；尚无 Play 包 |
+| **macOS** | Tauri 2 外壳，内嵌 Web 控制台；托盘、通知、快捷键、深链 | 复用 Web 传输 | 调试构建；未签名、未公证 |
+
+relay 不是端。它是无状态转发器：daemon 主动外联，客户端用配对码接入，它按 `code_hash`
+转发不透明帧。
+
+```text
+CLI / TUI    Web    iOS / Android    macOS
+     \        |          |            /
+      \       |          |           /
+       REST + WS（直连）  |  一条 relay WS（NAT）
+                 \         |         /
+                  nini-service :4096
+       会话 · 事件 · 工具 · 审批 · 文件 · PTY · sqlite
+```
+
+## 它能做什么
+
+### 把全部状态留在你的机器上
+
+`nini-service` 是唯一状态源：会话、消息、part、事件、工具调用、权限决议、文件树 / 内容 /
+diff、PTY、provider 与 MCP 进程都在这里，落本地 sqlite 与工作区目录。杀掉任何一个客户端再
+重启，业务状态都不会丢，因为客户端本来就不持有它。
+
+### 从准确的序号续传
+
+每个事件带全局单调 `seq`，先落库再推送。冷启动的客户端先取一次会话快照，再用
+`?since=<last_seq>` 连 WS；daemon 补发缺口后切到 live。缺口超过重放上限时，客户端收到
+`resync.required`，用快照重建，而不是悄悄跳过。历史消息先取尾部（`limit`），再往前翻页
+（`before`），所以十万条消息的会话打开时停在最新的回合，不是从头加载。
+
+### 批一次、批一轮，或批整个会话
+
+`read` / `grep` / `glob` 不问；`write` / `edit` / `bash` 要审批。请求广播到所有在线端，
+答案带作用域：
+
+- `once`：只批当前这次调用；
+- `turn`：本回合内同一工具自动放行；
+- `session`：本会话内同一工具自动放行，直到会话结束或 daemon 重启；
+- `turn` 加 `tool="*"`：本回合所有工具放行。
+
+命中作用域时，daemon 直接放行并发出 `permission.resolved{by:"policy"}`。超时拒绝记为
+`by:"system", reason:"timeout"`，不会伪装成人类批准。单回合工具轮次默认 32，可用
+`NINI_MAX_ITERATIONS` 覆盖。
+
+### 不开放端口，也能连到 NAT 后面的机器
+
+daemon 主动向 relay 发起出站 WebSocket。客户端用 10 位 Crockford 配对码接入（默认 300 秒），
+或者用首次路由后签发的 7 天 `client_token` 重连。不需要入站端口、动态 DNS 或自签证书。
+
+relay 拿不到明文。两端先做 X25519 握手，HKDF-SHA256 派生密钥，之后每个业务帧用
+AES-256-GCM 封装（`nonce || ciphertext`）。relay 按 `base64url(sha256(code))` 路由，不解析
+payload、不持久化内容、不存客户端 IP（IP 只用于限流）。PTY 也走同一条加密通道。
+
+### 看文件与 diff，开一个真终端
+
+文件 API 提供目录树、文件内容与未提交 diff。保存用 `expected_hash` 乐观锁：文件在别处被改过
+就返回 409，不静默覆盖。Web / 桌面控制台有树、预览、编辑器与 diff；移动端 V1 只读浏览。
+
+PTY 是真 shell。直连走 `POST /api/pty` 加独立 PTY WebSocket；中继走同一条加密桥上的
+`pty.open/input/resize/close` 控制帧。单连接最多 4 个 PTY，单帧上限 32 KiB。
+
+### 隔离工作区与身份
+
+一个工作区 profile 是 `~/.nini/workspaces/<name>` 下的目录，带自己的 token、sqlite 与身份
+文件（`IDENTITY.md`、`SOUL.md`、`USER.md`、`MEMORY.md`）。切换工作区就是用新的 `NINI_HOME`
+重启 daemon；CLI 与 macOS 外壳读写同一套布局。这是文件系统隔离，不是账号系统。
+
+### 带你自己的 MCP 与模型
+
+MCP 连接器由 daemon 管理（`/api/mcp/**`、`~/.nini/mcp.json`，0600），CLI 与桌面都有管理
+界面。V1 只支持 stdio MCP；远程 MCP 在导入时跳过，需要另行配置。
+
+模型走 OpenAI 兼容接口。`~/.nini/providers.json` 保存 provider 与默认模型；解析优先级是
+环境变量、`providers.json`、内置 echo 运行时。Web 与移动端的选择器调用
+`PUT /api/providers/default`，写入配置并热切换运行时，**对新会话生效**。`nini model use`
+写同一个文件，并提示重启 daemon。密钥不要求落盘：默认写 `api_key_env` 引用。
+
+### 导入 opencode，而不是手工迁移
+
+`nini import opencode` 只读 `~/.local/share/opencode/opencode.db`，把会话、消息与 part 映射
+进 Nini。它是幂等的：第二次运行新增 0 个会话、0 条消息，游标保证增量导入只处理新增内容。
+配置导入覆盖本地 MCP 与默认模型建议；auth token 与 key 不导入。
+`nini provider import opencode|ccswitch` 导入 provider，除非显式 `--store-key`，否则不写明文
+密钥。
+
+本地一次实测：685 个会话、108,994 条消息（跳过非对话记录后映射 100,797 条）导入耗时
+14.9 秒；重跑新增 0 行。细节见 [`docs/IMPORT_OPENCODE.md`](./docs/IMPORT_OPENCODE.md)。
+
+### 用一套与 opencode 对齐键位的 TUI 工作
+
+不带子命令的 `nini` 打开全屏 TUI：会话侧栏、流式 markdown、工具卡、命令面板、模型与 agent
+列表。action ID 与默认键位对齐 opencode（MIT），所有绑定都能在 `~/.nini/config.toml` 覆盖。
+TUI 是本仓库自己实现的，不是复制 opencode 源码。
+
+两个面板明确是 stub：TUI 的 diff 查看器与内嵌终端只给提示。这两项请用 Web / 桌面控制台。
+
+### 让 agent 操作 macOS（需主动开启）
+
+`nini-computer-use` 是一个 stdio MCP server，提供 9 个工具：截图、列窗口、移动鼠标、单击、
+双击、拖拽、输入文本、按键、滚动。它只支持 macOS，需要「辅助功能」与「屏幕录制」权限，
+会拒绝受保护 App，每次调用向 `~/.nini/computer-use/audit.jsonl`（0600）写一条审计。它默认
+不开启，桌面的屏幕预览窗口仍在规划中。
+
+### 在需要决定时通知你
+
+macOS 外壳监听 `/ws`，在 `permission.requested` 时弹原生通知；`message.completed` 且窗口不在
+前台时提示「回合完成」。Web 控制台只有页内 toast。移动端 V1 没有推送：退到后台会断开事件流
+以省电，回到前台按游标续传；只有你自行加入 `expo-notifications` 并接上适配器时，才有本地
+通知。
+
+## 安全模型
+
+**已经做到的：**
+
+- 单一长期 token 在 `~/.nini/token`（0600），HTTP 用 `Authorization: Bearer`，WS 用
+  `?token=`；`nini token` 可轮换。
+- daemon 默认只绑 `127.0.0.1`。绑 `0.0.0.0` 会打印警告和带 token 的访问 URL；能访问端口
+  且拿到 token 的人就能读工作区、跑命令。
+- 文件 API 与工具路径会 `resolve()` 后限制在工作区内，越界 403；写入用 `expected_hash`，
+  冲突返回 409。
+- 中继链路做 X25519 + HKDF-SHA256 + AES-256-GCM 端到端加密；握手失败或被篡改返回
+  `e2e_failed`，没有明文降级。
+- 配对码由 daemon 生成，relay 只存 SHA-256 哈希；relay 无数据库、无 payload、无 IP 存储。
+
+**没有做到的 —— 在相信「加密」这个词之前先读：**
+
+- E2E 防的是 relay 读取。**持有配对码或 `client_token` 的人就是合法客户端，能解密。**
+  把配对码当密码对待。
+- 连接内没有 PFS 轮换：会话密钥在握手时派生一次。
+- 密码层没有帧计数器或重放拒绝；业务事件按 `(session, seq)` 去重，但密文层本身不拒绝重复帧。
+- relay 可以丢帧、延迟或断开连接。E2E 保护机密性，不保护可用性。
+- E2E 不防端点失陷（你用户会话里的恶意进程、被攻陷的手机、被篡改的构建）。
+- 工作区边界**不是** OS 沙箱。`bash` 以你的用户权限运行；审批作用域决定它是否运行，不决定
+  它能访问什么。
+
+完整威胁模型：[`docs/adr/0002-relay-security.md`](./docs/adr/0002-relay-security.md)。
+
+## 与 opencode 的关系
+
+Nini 不是 opencode 的 fork，也不内嵌 opencode。它是可以放在你已有 agent 前面的控制面：
+
+- `nini import opencode` 导入会话 / 消息与本地 MCP 配置；
+- `nini provider import opencode` 与 `nini provider import ccswitch` 导入 provider；
+- TUI 的 action ID 与默认键位对齐 opencode 的 keymap（MIT），实现独立；
+- 如果你想用 opencode 的终端界面，可以在 Nini 的 PTY 里运行它，同时由 Nini 持有会话状态与
+  审批。
+
+Nini 不复制 opencode 的托管免费模型，也不声称自己是更好的 agent。如果你只在一个终端前工作、
+从不离开，opencode 本身就够用。Nini 面向的是「agent 要继续跑，而人已经在别处」的场景。
+
+## 状态、限制与路线
+
+版本 `0.1.0`，首个公开快照。除特别标注外，下面的数字产自 2026-12-03；命令都在仓库里。
+
+| 证据 | 结果 | 来源 |
+| --- | --- | --- |
+| Python 测试 | **1115 passed**，97.19 秒 | `uv run pytest -q`（2026-12-03） |
+| 三端中继 E2E | **8/8 步、75 项检查**，4.8 秒；重连 0 缺帧 / 0 重复 | `scripts/e2e_three_ends.py`（2026-12-03） |
+| 中继加密 | **13/13 检查**；relay 侧 22 个 payload，0 泄露；握手 7.2ms；seal 0.002ms / open 0.001ms | `scripts/e2e_e2e_crypto.py`（2026-12-03） |
+| 中继 PTY | **11 项检查**；第 5 个 PTY 被拒，连接仍可用 | `scripts/e2e_pty_relay.py`（2026-12-03） |
+| 幂等写入 | 5 个并发 prompt → 1 条消息；20 次重连、231 帧、`seq` 连续 1..231 | `scripts/e2e_dedupe.py`（2026-12-03） |
+| opencode 导入 | 685 会话 / 108,994 消息 / 映射 100,797 条，14.9 秒；重跑 0 新增 | `scripts/e2e_import_opencode.py`（2026-12-03） |
+| Web 真链路 | 49/49 检查（直连 + 中继、审批弹窗、文件、PTY） | `node apps/web/scripts/e2e-real-service.mjs`（2026-12-02，记录于 git 历史） |
+
+**已知限制（不是路线承诺）：**
+
+| 领域 | 限制 |
+| --- | --- |
+| Windows | 未支持。没有 Windows 构建、测试任务或桌面外壳。 |
+| 移动端 | 只有 Expo 工程；没有 App Store / Play 包，没有推送通道。本地通知需要自行加入 `expo-notifications`。 |
+| macOS App | 未签名、未公证；需要右键 → 打开，或清除 quarantine 属性。 |
+| 团队使用 | 没有账号、角色或按用户隔离。拿到同一个 token / 配对码的人权限相同。 |
+| 中继 | 无 PFS 轮换、密码层不拒绝重放、可被拒绝服务。多实例注册可用 Redis，但活连接不跨实例路由。 |
+| Web 文件 | 超过 2 MiB 的文件不在浏览器渲染；请用 CLI 或桌面端。 |
+| TUI | diff 查看器与内嵌终端是 stub；排队发送、会话 fork / share 未实现；重命名只改显示。 |
+| CLI | 没有 `nini stop`，没有独立的文件或 PTY 子命令。 |
+| 协议类型 | TypeScript 类型是 pydantic 模型的手抄镜像；Schema 驱动的代码生成仍在规划中。 |
+
+**规划中，尚未交付：** Schema 生成 TS 类型；relay 帧计数器；跨实例中继路由；TypeScript SDK
+的中继桥接；移动端商店包与推送。列出来是为了避免被误认为现有能力。
+
+## 仓库结构
+
+```text
+apps/
+  nini-service/   FastAPI daemon：唯一状态源
+  nini-cli/       Typer CLI 与 Textual TUI
+  nini-relay/     无状态中继：配对哈希、通道、心跳
+  web/            React + Vite 控制台
+  mobile/         Expo React Native 客户端（iOS + Android）
+  desktop/        Tauri 2 macOS 外壳
+  nini-computer-use/  macOS 屏幕 / 输入的 stdio MCP server
+packages/
+  nini-protocol/  pydantic 模型 + JSON Schema（唯一定义）
+  nini-core/      agent 运行时：事件总线、sqlite store、provider、工具、权限
+  nini-client/    Python 客户端 SDK
+  nini-sdk-ts/    TypeScript 客户端 SDK
+docs/
+  protocol/       冻结的契约 v1
+  adr/            架构与安全决策
+  product/        功能描述
+  brand/          定位、文案、品牌系统
+```
+
+状态边界见 [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md)，线协议见
+[`docs/protocol/contract-v1.md`](./docs/protocol/contract-v1.md)，常见问题见
+[`docs/FAQ.md`](./docs/FAQ.md)。
+
+## 许可
+
+MIT。全文见 [`LICENSE`](./LICENSE)。Copyright (c) 2026 Nini contributors。
+
+贡献指南：[`CONTRIBUTING.md`](./CONTRIBUTING.md)。安全问题：[`SECURITY.md`](./SECURITY.md)。

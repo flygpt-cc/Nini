@@ -1,110 +1,139 @@
-# Nini 定位文档
+# Nini 市场定位（对外版）
 
-> 摘要：Nini 把编码 agent 留在你自己的机器上，用瘦客户端从任何设备接管同一场会话；定位、价值主张、人群与竞品差异见下。
+> 摘要：Nini 是你已经在跑的那个 coding agent 的远程控制面。状态留在你的机器，会话跟着你走；
+> 审批可按一次 / 一轮 / 整个会话授权；NAT 后经只看得到密文的中继接入。
+>
+> 口径真源：[`docs/brand/POSITIONING-v2.md`](../brand/POSITIONING-v2.md)。本文是市场版摘要，
+> 冲突时以 v2 为准。功能细节见 [`docs/product/FEATURES.md`](../product/FEATURES.md)。
 
-## 1. 一句话定位
+## 1. 一句话
 
-**中文（14 字）：编码 agent 留在你机器上，在哪都能接管。**
+**中文**：Agent 留在你的机器上，会话跟着你走。
 
-**English（9 words）：Run the agent at home. Control it anywhere.**
+**English**：Your agent stays on your machine. The session goes with you.
 
 拆解：
 
-- 「留在你机器上」：代码、文件、PTY、模型调用都发生在你自己的机器，不经第三方托管环境。
-- 「在哪都能接管」：CLI / Web / 手机 / macOS 桌面是同一份协议上的瘦客户端，不是四套各自为政的远程桌面。
-- 不承诺的部分：不是云端 IDE，不做代码托管，不支持在浏览器里运行任意容器。
+- **留在你的机器上**：会话、事件、工具调用、权限、文件、PTY 都在本地 daemon 与 sqlite；
+  代码与模型 key 不经过 Nini 的托管环境。
+- **会话跟着你走**：CLI / Web / iOS / Android / macOS 是同一份协议上的瘦客户端；断线按
+  `seq` 续传，不是另开一场。
+- **不承诺的部分**：不做模型网关、不做云托管执行、不做团队账号、不做云同步、不承诺免费模型。
 
 ## 2. 三个价值主张
 
-每个主张都按「原来的痛 → 现在怎么做 → 可查的收益证据」写，证据命令与文件在括号里。
+每条都按「痛 → 做法 → 可查证据」写。证据命令与日期见 §6。
 
-### 主张一：人走开，活不断
+### 主张一：状态归属 —— 人走开，会话不断
 
-- **原来的痛**：agent 跑在终端里。合盖、断网、切 Wi-Fi、SSH 超时，输出就断在半路；回来只看到最后一屏，中间调了什么工具、等你批什么，全靠回忆。tmux 能保住进程，但保不住「客户端看到哪了」。
-- **现在怎么做**：`nini-service` 是唯一状态源，每个事件带单调递增 `seq` 并落 sqlite；客户端重连时带 `since=seq`，从断点重放，冷启动先取 `snapshot` 再订阅，避免快照与订阅之间漏事件。
-- **量化收益**：三端 E2E 第 8 步「B 用 `since` 重连：0 缺帧 0 重复」通过；全部 8/8 步、75 项检查通过（`uv run python scripts/e2e_three_ends.py`）。协议版本单点定义为 `PROTOCOL_VERSION = 1`（`packages/nini-protocol/nini_protocol/models.py`）。
+- **痛**：agent 跑在终端里。合盖、切网、SSH 超时，输出断在半路；回来只看到最后一屏。
+  远程桌面能救急，但手机上的桌面不是为手机设计的。
+- **做法**：`nini-service` 独占会话、消息、事件、工具、权限、文件与 PTY；事件带全局单调
+  `seq` 并落 sqlite；客户端冷启动先取 `snapshot`，再用 `?since=<last_seq>` 接 WS；消息先取
+  尾部（`limit`），再往上翻页（`before`）。
+- **证据**：三端 E2E 第 8 步断线重连 0 缺帧、0 重复；`e2e_dedupe` 20 次重连、231 帧、
+  `seq` 连续 1..231（2026-12-03）。
 
-### 主张二：一个会话，多端同屏，GUI 端可审批
+### 主张二：审批可授权 —— 不是每一步都问
 
-- **原来的痛**：agent 只在发起它的那个终端里可见。想在地铁上看进度，只能远程桌面回那台机器；工具要写文件时，审批框也只弹在一个地方，人不在就卡住。多设备之间没有「同一个会话」的概念，只有多份各自滚动的日志。
-- **现在怎么做**：CLI、Web、手机（Expo，覆盖 iOS/Android）、macOS 桌面都是瘦客户端，读同一条事件流；`permission.requested` 广播到所有在线端，Web / 手机 / 桌面任一端 `allow`/`deny`，结果事件里带 `by` 记录是谁批的（CLI 可继续对话，但当前不在终端里交互式回答审批）；文件和 diff 走同一套 REST（中继模式下自动降级为 RPC 帧）。
-- **量化收益**：5 个客户端形态；三端 E2E 第 6 步「write 需要审批；B 批准，A/C 同时看到」通过；Web 真链路 49/49（含权限弹窗、工具真实写文件、文件读取/编辑/保存、PTY 回显、中继模式同流程）。
+- **痛**：每写一个文件、跑一条命令都要确认；人不在电脑前，任务就卡住。全部放行又等于把风险
+  开关焊死。
+- **做法**：审批分 `once` / `turn` / `session` 三档，另有 `turn + tool="*"` 表示本轮所有工具；
+  命中作用域时服务端直接放行并补发 `permission.resolved{by:"policy"}`；超时拒绝记为
+  `by:"system", reason:"timeout"`；工具轮次默认 32。
+- **证据**：契约 §21 / §23 / §24；Web 与移动端同一套三档；`e2e_dedupe` 第 4 步重复审批 4 次
+  只生效 1 次（2026-12-03）。
 
-### 主张三：NAT 后面也能连，relay 只看得到密文
+### 主张三：连接可证明 —— NAT 后也能连，relay 只见密文
 
-- **原来的痛**：工作站放在家里或公司内网，没有公网 IP。要远程访问，就得端口转发 + 动态 DNS + 自己配 TLS，暴露面大；或者套一层第三方隧道，而隧道端点能看到全部明文，包括 prompt、文件内容和 token。
-- **现在怎么做**：service 主动外联 relay，不需要入站端口；客户端用 10 位 Crockford 配对码接入（默认 300 秒有效；一个码可同时接入 CLI / Web / 手机，也可在 API 上要求一次性）；通道先做 X25519 握手，HKDF 派生密钥，之后每个业务帧用 AES-256-GCM 加密，relay 只按 `code_hash` 路由、不解析 payload、不持久化内容。
-- **量化收益**：`uv run python scripts/e2e_e2e_crypto.py` 13 项全过——relay 侧记录 22 个 payload，0 个包含 prompt 标记/事件名/配对码；握手 35.9ms，单帧 seal 0.004ms、open 0.002ms；篡改密文直接 `e2e_failed`，无明文回退。relay 可用 Docker / systemd / Caddy 自建（`deploy/`、`docs/OPERATIONS.md`）。
+- **痛**：工作站没有公网 IP；端口转发、动态 DNS、自签证书暴露面大；第三方隧道端点能看到
+  prompt、文件内容和 token。
+- **做法**：service 主动外联 relay，不需要入站端口；10 位 Crockford 配对码（默认 300s，可
+  多端复用）；X25519 + HKDF-SHA256 + AES-256-GCM 逐帧加密；relay 只按 `code_hash` 路由，
+  不解析 payload、不落库、不存 IP；PTY 也走同一条加密通道。
+- **证据**：`e2e_e2e_crypto` 13/13、relay 侧 22 个 payload 0 泄露、握手 7.2ms、单帧 seal
+  0.002ms / open 0.001ms；`e2e_pty_relay` 11 项检查（2026-12-03）。
 
-## 3. 目标人群画像
+### 入场条件：不换工具
 
-### 人群 A：有一台常开工作站的个人开发者
+- **痛**：换 agent 意味着重配 provider、重接 MCP、丢掉历史会话。
+- **做法**：`nini import opencode` 导入会话 / 消息 / 本地 MCP / 默认模型建议，幂等；provider
+  可从 opencode 或 cc-switch 导入；密钥默认不落盘，模型 key 自带。
+- **证据**：本地 685 会话 / 108,994 消息（映射 100,797 条）导入 14.9s，重跑 0 新增
+  （2026-12-03，`e2e_import_opencode`）。
 
-- 画像：独立开发者 / 远程办公的工程师，家里或工位有一台常开的 Mac mini、工作站或家用服务器；白天在编辑器里，晚上在手机上。
-- 现在的替代方案：SSH + tmux；VS Code Remote-SSH；opencode 自带 web 再配隧道。
-- 真实场景：通勤路上想知道 agent 跑到哪一步；在咖啡馆只想批一个写文件请求；睡前用手机补一句「把测试也跑了」。
+## 3. 目标人群
+
+### 人群 A：有常开工作站的个人开发者
+
+- 画像：独立开发者 / 远程办公工程师，家里或工位有一台常开的 Mac mini、工作站或家用服务器；
+  白天在编辑器里，晚上在手机上。
+- 现在的替代：SSH + tmux；VS Code Remote-SSH；opencode 自带 web 再配隧道。
+- 真实场景：通勤路上看 agent 跑到哪；在咖啡馆批一个写文件请求；睡前用手机补一句「把测试也
+  跑了」。
 - 他真正要的：手机能看能批、断线不丢、不把 4096 端口开到公网。
-- 对 Nini 的期待：一条命令起 service，填个配对码就能连；不想维护 nginx 和证书。
 
 ### 人群 B：3–10 人小团队的 tech lead
 
-- 画像：团队共用一台开发机或几台 dev box，agent 用来改代码、跑测试、查日志；lead 需要知道「谁让 agent 干了什么」。
-- 现在的替代方案：共享 dev box + tmux 共享会话；云 IDE 的多人协作；各自本地跑 agent，靠群里同步。
-- 真实场景：同事让 agent 批量改文件，lead 想在 Web 上直接看 diff 并决定批不批；出问题时要回放事件，而不是问「你当时跑了什么」。
-- 他真正要的：同一会话多端可见、审批留痕（`by`）、事件可回放、能把 relay 放在自己可控的机器上。
-- 对 Nini 的期待：权限边界清楚，工具调用可审计；不要为了远程访问把代码传到第三方。
+- 画像：团队共用一台开发机或几台 dev box，agent 用来改代码、跑测试、查日志；lead 需要知道
+  「谁让 agent 干了什么」。
+- 现在的替代：共享 dev box + tmux；云 IDE 的多人协作；各自本地跑 agent，靠群里同步。
+- 真实场景：同事让 agent 批量改文件，lead 想在 Web 上直接看 diff 并决定批不批；出问题时要
+  回放事件，而不是问「你当时跑了什么」。
+- 他真正要的：同一会话多端可见、审批留痕（`by`）、事件可回放、relay 放在自己可控的机器上。
+  注意：V1 没有账号 / 角色 / 按用户隔离；拿到同一 token / 配对码的人权限相同。
 
 ### 人群 C：需要审批与审计的受控环境
 
-- 画像：内网/金融/外包交付场景，机器不能随意出网，agent 具备写文件和执行命令的能力，默认放行不可接受。
-- 现在的替代方案：跳板机 + 终端录屏 + 自建 CI；禁止在开发机跑 agent；或只用只读工具。
-- 真实场景：外包同学让 agent 改一个文件，必须有人批；事后要能说清「谁批的、批了什么、什么时候」。
-- 他真正要的：回环默认绑定、工作区沙箱、逐次审批、事件日志落本地 sqlite、relay 可自建且看不到明文。
-- 对 Nini 的期待：安全边界写在文档里，而不是靠「相信我们」。
+- 画像：内网 / 金融 / 外包交付场景，机器不能随意出网，agent 具备写文件和执行命令的能力，
+  默认放行不可接受。
+- 现在的替代：跳板机 + 终端录屏 + 自建 CI；禁止在开发机跑 agent；或只用只读工具。
+- 真实场景：外包同学让 agent 改一个文件，必须有人批；事后要能说清「谁批的、批了什么、什么
+  时候」。
+- 他真正要的：默认绑回环、工作区边界、逐次 / 分作用域审批、事件日志落本地 sqlite、relay
+  可自建且看不到明文。注意：工作区边界不是 OS 沙箱，`bash` 以用户权限运行。
 
-## 4. 竞品对比
+## 4. 竞品对比（只写事实）
 
-只写架构层面的可验证差异，不评价产品好坏。竞品列按其公开文档与常见默认用法归纳，未逐项实测，具体以对方文档为准。
+竞品列只取公开官网事实；Nini 列取本仓库代码与文档。未实测的单元格写「未实测」。
 
-| 维度 | Nini | opencode 自带 web | VS Code Remote | 云 IDE（Codespaces 等） |
+| 维度 | Nini | opencode | pi | WorkBuddy |
 | --- | --- | --- | --- | --- |
-| 代码与 agent 跑在哪 | 你的机器（service 本地） | 你的机器 | 远端主机/容器 | 云端容器 |
-| 客户端形态 | CLI / Web / iOS / Android / macOS | 浏览器 + TUI | 桌面 VS Code | 浏览器 |
-| 状态归属 | service 单一状态源，事件带 `seq` | 本机服务端会话 | 远端 VS Code Server | 云容器内工作区 |
-| 断线恢复 | `since=seq` 重放，E2E 实测 0 缺帧 0 重复 | 各自会话恢复机制（未实测） | 重连后恢复编辑器状态（未实测） | 平台自管（未实测） |
-| 跨 NAT 访问 | 主动外联 relay + 配对码，无需公网 IP | 通常需端口转发或隧道 | 通常需 SSH/隧道 | 天然公网可达 |
-| 审批 | Web/手机/桌面任一端 allow/deny（CLI 不提供交互式审批），事件记录 `by` | 客户端内确认工具调用 | 编辑器内确认 | 终端/编辑器内确认 |
-| 中继可见性 | relay 只转发密文（X25519 + AES-256-GCM） | 取决于隧道端点 | 取决于 SSH/隧道端点 | 平台可见 |
-| 自托管 | 全部组件可自建（relay 有 Docker/systemd） | 是 | 是（服务端） | 否 |
+| 一句话 | Your agent stays on your machine. The session goes with you. | The open source coding agent | There are many agent harnesses but this one is yours | 一人指挥，全行业专家执行 |
+| 中心对象 | 你已有的 agent 与会话的控制面 | agent 本身 | 属于你的 harness | 专家团 + 云端 / 本机双模式 |
+| 客户端 | CLI / Web / iOS / Android / macOS | Desktop / Terminal / Mobile / SDK | interactive / print / JSON / RPC / SDK | 云端 + 本机 |
+| 断线恢复 | `seq` + `snapshot` + `since`；E2E 实测 0 缺帧 0 重复 | 有 Mobile 端，恢复机制按其文档，未实测 | 未以断线续传为叙事 | 恢复机制按官方文档，未实测 |
+| 审批 | once / turn / session + `tool="*"`；`by=policy` | permissions 是能力点之一 | 诚实说明不 sandbox 工具调用 | 权限两档（默认 / 完全访问） |
+| 跨 NAT | service 主动外联 relay，无需公网 IP | 官网未把跨 NAT 中继作为一级能力 | 官网未把跨 NAT 中继作为一级能力 | 云端天然可达 |
+| 中继可见性 | relay 只见密文与 `code_hash` | 取决于部署与隧道，未实测 | 取决于部署与隧道，未实测 | 官方称数据不出域、沙箱、审计 |
+| 模型 | 自带 key，OpenAI 兼容；可导入 provider | any model；含托管免费模型入口 | 按其 harness 配置 | 专家团内置，具体按其文档 |
+| 许可 | MIT | MIT | MIT | 闭源商业产品 |
+| 明确不做 | 模型网关、云托管执行、团队账号、云同步 | 不做控制面叙事 | 不做离机场景叙事 | 不做「接管已有 agent」 |
 
-补充说明（避免误读）：
+补充说明：
 
-- 「云 IDE 天然公网可达」是形态优势，不是缺点；Nini 的差异是代码不离开你的机器。
-- VS Code Remote 提供完整 IDE；Nini 不提供编辑器，只提供会话、工具审批、文件与终端。
-- opencode 自带 web 是同一台机器上的控制台；Nini 把「跨网络 + 多端 + 审批」做成协议层能力，两者可以并存：你完全可以在 Nini 的 PTY 里跑 opencode。
+- opencode 的免费模型是它自己的托管网关配额，Nini 不能复制，也不承诺免费模型。
+- pi 的「不 sandbox 工具调用」是诚实声明；Nini 同样不把 `bash` 说成沙箱。
+- WorkBuddy 的云端可达是形态优势；Nini 的差异是执行与状态留在你的机器。
+- 三家都能做的读代码 / 改文件 / 跑命令，Nini 不重复宣称；Nini 只讲「怎么接管」。
 
-## 5. 三者自洽自查
-
-| 价值主张 | 对应人群 | 对应竞品差异行 | 是否自洽 |
-| --- | --- | --- | --- |
-| 人走开，活不断（seq 重放） | A 个人开发者、C 受控环境 | 「断线恢复」行 | 是：主张讲重连，表格同一行给同一能力 |
-| 多端同屏、GUI 端审批 | B 团队 lead、C 受控环境 | 「客户端形态」「审批」两行 | 是：主张讲多端与 `by`，表格对应两行 |
-| NAT 后可连、relay 只见密文 | A、B、C 全部 | 「跨 NAT」「中继可见性」「自托管」三行 | 是：主张的安全与连接性都在表格有落点 |
-
-没有出现「主张里承诺、表格里否认」的项；没有把未实现能力写进任一主张。定位句中的「留在你机器上」对应表格第一行，「在哪都能接管」对应客户端形态与跨 NAT 两行。
-
-## 6. 口径与证据（写作时实测，2026-12-02）
+## 5. 口径与证据（2026-12-03）
 
 | 指标 | 数值 | 证据 |
 | --- | --- | --- |
-| Python 测试 | 470 项，单次全量 470 passed | `uv run pytest -q`；此前一次为 465 passed / 1 failed（`test_pty_echo_resize_and_exit` 时序抖动，单跑通过） |
-| 三端互通 | 8/8 步，75 项检查 | `uv run python scripts/e2e_three_ends.py` |
-| Web 真链路 | 49/49 | `E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-real-service.mjs` |
-| 中继端到端加密 | 13/13，22 个 payload 0 泄露 | `uv run python scripts/e2e_e2e_crypto.py` |
-| 客户端 | 5 个形态 | `apps/nini-cli`、`apps/web`、`apps/mobile`（Expo，iOS/Android）、`apps/desktop`（Tauri macOS） |
+| Python 测试 | 1115 passed，97.19s | `uv run pytest -q` |
+| 三端互通 | 8/8 步、75 项检查、4.8s | `uv run python scripts/e2e_three_ends.py` |
+| 中继加密 | 13/13；22 个 payload 0 泄露；握手 7.2ms | `uv run python scripts/e2e_e2e_crypto.py` |
+| 中继 PTY | 11 项检查 | `uv run python scripts/e2e_pty_relay.py` |
+| 幂等 / 重连 | 20 次重连、231 帧、1..231 | `uv run python scripts/e2e_dedupe.py` |
+| opencode 导入 | 685 会话 / 108,994 消息 / 100,797 映射 / 14.9s | `uv run python scripts/e2e_import_opencode.py` |
+| Web 真链路 | 49/49（2026-12-02 记录） | `node apps/web/scripts/e2e-real-service.mjs` |
 
-待产品确认（写作时仓库内无法确认，故未写进任何对外文案）：
+## 6. 不写进对外文案的内容
 
-1. 许可证：仓库无 `LICENSE` 文件，README 写 `TBD`。
-2. 托管服务是否随首发开放、免费额度如何计。
-3. 手机端是否已有可安装包（当前为 Expo 工程，未见构建产物）。
+- 托管 relay 尚未开放，不写价格、免费额度、SLA。
+- 移动端没有商店包、没有推送；桌面端未签名、未公证。
+- Windows 未支持。
+- 没有团队账号、角色、云同步；没有按用户隔离。
+- 不写用户量、增长率、市场规模；没有可披露数据。
+- 不写「零信任」「绝对安全」；安全边界按 `docs/adr/0002-relay-security.md` 写。

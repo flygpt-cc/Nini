@@ -6,7 +6,7 @@
 
 - 中文长文约 1000 字，可直接作为公众号/博客首发；英文稿用于 Product Hunt 与 Show HN。
 - 所有数字来自仓库实测（见文末「口径」），没有对外承诺 SLA、合规认证或价格。
-- 文中「免费额度 + 按用量」只描述托管服务的计费方式，不含具体价格。
+- 文中不写托管 relay 的价格、免费额度或 SLA；托管 relay 尚未开放。
 
 ---
 
@@ -28,7 +28,7 @@ Nini 的架构里只有一个地方存状态：跑在你机器上的 `nini-servi
 
 这带来三个很实际的结果。
 
-**第一，断线不等于丢状态。** 每个事件带一个单调递增的 `seq`。手机切后台、笔记本合盖、Wi-Fi 换网，客户端回来时带 `since=seq` 重连，服务端把中间的事件补给你；冷启动时先取一次 `snapshot`，再订阅，避免快照和订阅之间漏事件。我们的三端 E2E 里专门有一步：客户端断开再重连，断言 0 缺帧、0 重复。
+**其一，断线不等于丢状态。** 每个事件带一个单调递增的 `seq`。手机切后台、笔记本合盖、Wi-Fi 换网，客户端回来时带 `since=seq` 重连，服务端把中间的事件补给你；冷启动时先取一次 `snapshot`，再订阅，避免快照和订阅之间漏事件。我们的三端 E2E 里专门有一步：客户端断开再重连，断言 0 缺帧、0 重复。
 
 **第二，审批不再绑在一个终端上。** 工具调用分两类：`read`/`grep`/`glob` 自动放行，`write`/`edit`/`bash` 需要审批。权限请求会广播到所有在线端，你在手机上点「允许」，其他端的事件流里同时出现结果，事件里记着是谁批的（`by`）。对个人开发者，这是「人不在也能放行」；对小团队，这是「谁批的能查到」。
 
@@ -40,15 +40,16 @@ Nini 的架构里只有一个地方存状态：跑在你机器上的 `nini-servi
 
 已经跑通的：
 
-- 5 个客户端形态：CLI、Web、手机（Expo，覆盖 iOS/Android）、macOS 桌面。
-- Python 测试 470 项，单次全量 470 通过；其中协议、核心、服务、relay、CLI 都有独立测试。
+- 5 个平台：CLI、Web、iOS、Android、macOS 桌面（手机端同一份 Expo 代码）。
+- Python 测试 1115 项，单次全量 1115 通过（2026-12-03，97.19s）；其中协议、核心、服务、relay、CLI 都有独立测试。
 - 三端互通 E2E：真 service + 真 relay + 三个中继客户端，8/8 步、75 项检查，覆盖同一 `seq` 流、同一段 delta、跨端审批、跨端中止、断线重连。
 - Web 真链路 49/49：真 service 直连 + 真 relay 中继，建会话、流式回复、权限弹窗、工具真实写文件、文件读取/编辑/保存、PTY 回显。
 - 中继端到端加密 13/13：包括「篡改密文必须失败，不允许退回明文」。
+- 中继 PTY 11 项检查：`pty.open/input/resize/close` 走同一条桥接 WS（契约 §18）。
 
 还不够好的：
 
-- 中继模式不支持 PTY（PTY 需要独立 WebSocket，中继只桥一条事件通道），终端请用直连或 CLI。
+- CLI 与 TUI 没有独立 shell 面板；TUI 的 diff / 终端面板仍是 stub。
 - Web 端读取超过 2 MiB 的文件不渲染，会提示改用 CLI。
 - 手机端目前是 Expo 工程，还没有应用商店安装包。
 - relay 默认是单进程内存态，多实例部署需要接 Redis（代码已支持，未做压测）。
@@ -114,7 +115,7 @@ Three things that mattered to me:
 - **Approve from anywhere.** `read`/`grep`/`glob` auto-run; `write`/`edit`/`bash` ask. The request fans out to every connected client, and the resolution event records who approved it.
 - **NAT without exposing a port.** The service dials out to a relay; clients join with a 10-char pairing code (5 min; one code can attach several clients). The channel does X25519 + HKDF + AES-256-GCM per frame, so the relay only sees ciphertext. A verification script records every relay-side payload and asserts none contains the prompt.
 
-Status: early. 470 Python tests, 8/8 three-client E2E steps, 49/49 web real-chain checks, 13/13 relay-crypto checks. Known gaps: no PTY over relay, no app-store build for mobile yet, relay needs Redis for multi-instance.
+Status: early. 1115 Python tests, 8/8 three-client E2E steps, 49/49 web real-chain checks, 13/13 relay-crypto checks, 11 PTY-over-relay checks. Known gaps: no app-store build or push for mobile yet, relay needs Redis for multi-instance, Windows is unsupported.
 
 Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol design and on what would make this usable for your setup.
 
@@ -134,7 +135,7 @@ Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol desig
 
 6/ We verified that claim instead of asserting it: a proxy sits where the relay sits and records every payload. 22 payloads, 0 containing the prompt, event names, or the code. Tampered ciphertext fails closed.
 
-7/ Current state: 470 Python tests, 8/8 three-client E2E, 49/49 web real-chain, 13/13 crypto checks. Five client shapes. Early, and honest about gaps: no PTY over relay, no mobile store build, relay needs Redis to scale out.
+7/ Current state: 1115 Python tests, 8/8 three-client E2E, 49/49 web real-chain, 13/13 crypto checks, 11 PTY-over-relay checks. Five client shapes. Early, and honest about gaps: no mobile store build or push, relay needs Redis to scale out, Windows is unsupported.
 
 8/ If you have an always-on workstation and an agent that keeps waiting for a `y`, I'd love for you to try it and tell me where the protocol breaks. Repo + docs: https://github.com/xusai2014/Nini
 
@@ -148,11 +149,11 @@ Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol desig
 
 不是远程桌面，也不是云端 IDE。跑在你机器上的 service 是唯一状态源，CLI / 网页 / 手机 / macOS 都是瘦客户端。断线带 `seq` 重连，0 缺帧；工具要写文件时，手机点允许，终端里同时生效；没有公网 IP 就主动连 relay，配对码 5 分钟有效，通道端到端加密，relay 只看得到密文。
 
-现在的状态很早期但很实：470 项 Python 测试、三端互通 E2E 8/8、Web 真链路 49/49、中继加密 13/13。
+现在的状态很早期但很实：1115 项 Python 测试、三端互通 E2E 8/8、Web 真链路 49/49、中继加密 13/13、中继 PTY 11 项检查。
 
 适合谁：有一台常开开发机的人；共用 dev box 的小团队；机器不能出网、但需要审批留痕的环境。
 
-缺点也写在海报上：中继模式不支持 PTY，手机还没有商店包。欢迎来挑毛病。
+缺点也写在海报上：手机还没有商店包与推送，桌面端未签名，Windows 未支持。欢迎来挑毛病。
 
 ### 掘金（技术向，标题 + 正文摘要）
 
@@ -168,9 +169,9 @@ Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol desig
 2. **权限是广播，不是回调。** `permission.requested` 发给所有在线端，Web / 手机 / 桌面任一端 `allow`/`deny`（CLI 可继续对话），结果事件带 `by`。多端并发审批时，先到先得，其余端收到 `permission.resolved` 自动收起弹窗。
 3. **relay 只做路由，不做内容。** service 主动外联，客户端用 10 位 Crockford 码接入；X25519 握手 + HKDF + AES-256-GCM 逐帧加密，relay 只保存路由所需的状态（`code_hash`、机器标识）。我们用一个检查代理验证：22 个 relay 侧 payload，0 个包含明文标记。
 
-踩过的坑：PTY 需要独立 WebSocket，中继只桥一条事件通道，所以中继模式明确不支持 PTY；Web 读大文件会卡，超过 2 MiB 直接提示用 CLI；relay 单进程内存态，扩多实例要接 Redis。
+踩过的坑：PTY 原先只有直连的独立 WebSocket，后来用 `pty.open/input/resize/close` 控制帧复用了同一条桥接 WS（契约 §18）；Web 读大文件会卡，超过 2 MiB 直接提示用 CLI；relay 单进程内存态，扩多实例要接 Redis。
 
-仓库里能跑的验证：`pytest` 470 项、`make e2e` 8/8、`make e2e-web` 49/49、`scripts/e2e_e2e_crypto.py` 13/13。欢迎从协议层拍砖。
+仓库里能跑的验证：`pytest` 1115 项、`make e2e` 8/8、`make e2e-web` 49/49、`scripts/e2e_e2e_crypto.py` 13/13、`scripts/e2e_pty_relay.py` 11 项。欢迎从协议层拍砖。
 
 ### 少数派（体验向，标题 + 正文）
 
@@ -184,7 +185,7 @@ Nini 基本做到了。macOS 桌面端是个原生壳，托盘能看到服务在
 
 有几个体验细节是我特意保留的：默认只绑回环地址，要远程就连 relay；配对码 5 分钟过期，一个码可以同时接多个端；写入用 `expected_hash` 做乐观锁，文件在别处被改过会返回 409 而不是静默覆盖。
 
-不完美的地方也说清楚：中继模式没有 PTY；手机端还没有商店包，需要自己用 Expo 跑；relay 的多实例要 Redis。它现在适合愿意折腾的早期用户，不适合「装完就不管」的场景。
+不完美的地方也说清楚：手机端还没有商店包与推送，需要自己用 Expo 跑；桌面端未签名；relay 的多实例要 Redis。它现在适合愿意折腾的早期用户，不适合「装完就不管」的场景。
 
 如果你也有一台常开的机器，这套东西值得试一个晚上。
 
@@ -194,7 +195,7 @@ Nini 基本做到了。macOS 桌面端是个原生壳，托盘能看到服务在
 
 ### 1. 和 opencode 有什么区别？
 
-opencode 是一个跑在终端里的编码 agent，也自带 web 控制台；Nini 不是另一个 agent，而是「控制 agent 的那一层」。你可以继续用 opencode 写代码，把它跑在 Nini 的 PTY 里，然后用 Nini 的手机端/桌面端看输出、批权限。差异在于 Nini 把「跨网络连接、多端同一状态、跨端审批、断线重放」做成了协议能力，而不是某个客户端的附加功能。
+opencode 是一个跑在终端里的编码 agent，也自带 web 控制台；Nini 不以 agent 能力为卖点，而是「控制 agent 的那一层」。你可以继续用 opencode 写代码，把它跑在 Nini 的 PTY 里，然后用 Nini 的手机端/桌面端看输出、批权限。差异在于 Nini 把「跨网络连接、多端同一状态、跨端审批、断线重放」做成了协议能力，而不是某个客户端的附加功能。
 
 ### 2. 安全吗？relay 能看到我的代码吗？
 
@@ -208,11 +209,11 @@ opencode 是一个跑在终端里的编码 agent，也自带 web 控制台；Nin
 
 ### 4. 网络断了，消息会丢吗？
 
-不会丢状态，但可能延迟。每个事件带单调 `seq` 并落 sqlite；客户端重连时带 `since=seq`，服务端重放缺口；冷启动先取 `snapshot` 再订阅。三端 E2E 里有一项专门断言：断线重连后 0 缺帧、0 重复。需要注意：中继模式不支持 PTY，终端会话请用直连或 CLI。
+不会丢状态，但可能延迟。每个事件带单调 `seq` 并落 sqlite；客户端重连时带 `since=seq`，服务端重放缺口；冷启动先取 `snapshot` 再订阅。三端 E2E 里有一项专门断言：断线重连后 0 缺帧、0 重复。中继模式也支持 PTY（契约 §18），终端不必退回直连。
 
 ### 5. 支持哪些模型？
 
-任何 OpenAI 兼容接口都可以：设置 `NINI_BASE_URL`、`NINI_API_KEY`、`NINI_MODEL` 即可；不配置时用内置的 echo provider（只回显，用于测试）。模型选择是会话级的，`nini new --model` 或 `nini run --model` 都能指定。Nini 不代理模型调用，请求从你的机器直接发往你配置的端点。
+任何 OpenAI 兼容接口都可以：设置 `NINI_BASE_URL`、`NINI_API_KEY`、`NINI_MODEL` 即可；不配置时用内置的 echo provider（只回显，用于测试）。每个会话在创建时确定模型，`nini new --model` 可以指定；Web / 移动端切换默认模型对**新会话**生效。Nini 不代理模型调用，请求从你的机器直接发往你配置的端点。
 
 ---
 
@@ -220,10 +221,10 @@ opencode 是一个跑在终端里的编码 agent，也自带 web 控制台；Nin
 
 | 数字 | 来源 |
 | --- | --- |
-| 470 项 Python 测试 | `uv run pytest -q`（2026-12-02 实测；同日前一次为 465 passed / 1 PTY 时序失败，单跑通过） |
+| 1115 项 Python 测试 | `uv run pytest -q`（2026-12-03 实测，97.19s） |
 | 8/8 步、75 项检查 | `uv run python scripts/e2e_three_ends.py` |
 | 49/49 | `E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-real-service.mjs` |
 | 13/13、22 个 payload | `uv run python scripts/e2e_e2e_crypto.py` |
-| 5 个客户端 | `apps/nini-cli`、`apps/web`、`apps/mobile`、`apps/desktop` |
+| 5 个平台（4 个代码目录） | `apps/nini-cli`、`apps/web`、`apps/mobile`（iOS + Android）、`apps/desktop` |
 
-未写进文案的内容：价格数字、SLA、合规认证、团队协作功能、应用商店可下载状态、许可证类型。
+未写进文案的内容：价格数字、SLA、合规认证、团队协作功能、应用商店可下载状态。许可证为 MIT，已写进 README 与仓库 `LICENSE`。

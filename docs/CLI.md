@@ -23,7 +23,7 @@
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | ✅ `nini workspace ls/new/use/rm/current`；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
 | MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | ✅ 托盘「连接器…」= 连接器市场：列表 / 启停重启 / 工具与日志 / 模板 + JSON 校验 / 只读工具自动放行；`src-tauri/src/connectors.rs` + `connectors_ui.html`，同一份 `mcp.json` | `TODO(N24)` | `TODO(N24)` |
-| 模型 / Provider | ✅ `nini provider ls/import/add/rm/use`、`nini model ls/use`（本地 `$NINI_HOME/providers.json`，0600；导入只读 opencode / cc-switch） | `TODO(N24)` 模型下拉 | `TODO(N24)` | `TODO(N24)` |
+| 模型 / Provider | ✅ `nini provider ls/import/add/rm/use`、`nini model ls/use`（本地 `$NINI_HOME/providers.json`，0600；导入只读 opencode / cc-switch） | ✅ 内嵌 Web 的 `ModelPicker`（`PUT /api/providers/default`，对新会话热切换） | ✅ `ModelPicker`（`PUT /api/providers/default`） | ✅ `ModelSheet`（同一接口） |
 | 从 opencode 导入 | ✅ `nini import opencode [--dry-run\|--since\|--session\|--no-config\|--json]`（走 `/api/import/opencode`）；`nini doctor` 显示 opencode 库与上次导入时间 | ✅ 托盘「导入 opencode…」= 扫描 / 勾选 / 导入三步窗口；`src-tauri/src/import_window.rs` + `import_ui.html`，同一组 API | `TODO(N24)` | `TODO(N24)` |
 | computer-use | ✅ `nini mcp add computer-use` | 待做（屏幕预览窗口） | ✅ 经 MCP | ✅ 经 MCP |
 | 通知 | ⚠️ 无系统通知；脚本侧用退出码与 `--json` 判定结果 | ✅ `src-tauri/src/notify.rs`：`permission.requested` / `message.completed` 系统横幅 | ⚠️ 仅页面内 `Toasts`；`TODO(N24)` 浏览器通知 | `TODO(N24)` 无推送 |
@@ -34,7 +34,7 @@
 ### 自动启动（auto-start）
 
 - 默认开启。需要服务的命令（`run` / `attach` / `ls` / `new` / `pair` / `import opencode`）以及直接运行
-  `nini`（TUI）在发第一个请求前先探测一次：`GET /health`（1 s 超时）→ `GET /api/info`（校验 token）。
+  `nini`（TUI）在发首个请求前先探测一次：`GET /health`（1 s 超时）→ `GET /api/info`（校验 token）。
   - 健康且 token 有效 → 复用，不输出额外行；
   - 端口上有 nini-service 但 token 被拒（401） → 明确报错并给排障，**不会**再起第二个 daemon；
   - 端口被非 nini 进程占用 → 报「已被其他进程占用」，不做任何改动；
@@ -223,7 +223,9 @@
   只有 `--store-key` 才写明文（0600）并警告。任何输出都只显示前 4 位 + `…`
   （`provider ls` / import 报告 / `--json` 全部脱敏）。
 - 未配置任何 provider 时 `provider ls` 明确提示 `未配置真实模型，nini 当前使用 echo 演示模型`。
-- 桌面 / Web / 移动端的模型下拉尚未接这张表 → `TODO(N24)`；service 侧接线见 `docs/PROVIDERS.md` §7。
+- Web / 移动端的模型选择器走 `PUT /api/providers/default`：写入 `providers.json` 并热切换 runtime，
+  **对新会话生效**（`apps/web/src/components/ModelPicker.tsx`、`apps/mobile/src/components/ModelSheet.tsx`）；
+  桌面端内嵌 Web，复用同一入口。CLI `nini model use` 只写文件，会提示重启 daemon。
 
 ### computer-use
 

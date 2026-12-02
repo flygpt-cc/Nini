@@ -73,9 +73,11 @@ nini model use deepseek-mainland/deepseek-flash   # 写 providers.json 的 defau
 
 ## 5. 桌面 / Web / 手机
 
-- 连接页或设置里增加「模型」下拉：按 provider 分组，显示 context 上限与是否免费额度（preset 标注）。
-- echo 演示模型显示为 `演示模型（无真实推理）`，不允许被误选为生产默认。
-- 桌面「导入 opencode」扩展为三勾选：会话 / MCP 连接器 / 模型 provider。
+- Web 的 `ModelPicker` 与移动端的 `ModelSheet` 已接 `/api/providers`、`/api/models` 与
+  `PUT /api/providers/default`：按 provider 分组，显示 context / output 上限，搜索后选择。
+- 切换会写 `providers.json` 并热切换 runtime，**对新会话生效**；当前已打开的会话沿用创建时的
+  model。echo 演示模型显示为 `演示模型（无真实推理）`，不允许被误选为生产默认。
+- 桌面端内嵌 Web，复用同一入口；桌面「导入 opencode」窗口覆盖会话 / MCP 连接器 / 默认模型建议。
 
 ## 6. 内置 preset（用户自带 key）
 
@@ -92,6 +94,7 @@ preset 只是填好 baseURL 与模型名建议，**不会替用户申请额度**
 
 ## 7. 与现有实现的关系
 
-- 现在 service 只读 `NINI_BASE_URL` / `NINI_API_KEY` / `NINI_MODEL`（`provider_from_env`）；
-  本方案在其前面加一层 `providers.json`，环境变量仍最优先，向后兼容。
-- `nini import opencode` 的 `include_config` 会复用本模块的 provider 导入逻辑。
+- service 先读 `providers.json`，环境变量 `NINI_BASE_URL` / `NINI_API_KEY` / `NINI_MODEL` 仍然
+  最优先（`provider_from_env`）；两者都没有时用内置 echo 演示模型。
+- `apps/nini-service/nini_service/providers_api.py` 暴露目录与 `PUT /api/providers/default`；
+  `nini import opencode` 的 `include_config` 复用本模块的 provider 导入逻辑。
