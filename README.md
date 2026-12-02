@@ -59,6 +59,21 @@ Nini is MIT licensed.
 无感知；`/health` 在 `/api/` 之外，所以中继用 `GET /api/info` 探活。PTY 需要独立 WS，
 中继模式不支持（用直连或 CLI）。
 
+## 安装 CLI
+
+```bash
+# 一条命令：构建 workspace 包 → 装到独立 venv → 链到 ~/.local/bin/nini
+git clone https://github.com/xusai2014/Nini.git && cd Nini
+./scripts/install-cli.sh
+
+# 或者不 clone，直接装
+curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+```
+
+依赖只有 `uv`（脚本会自动准备 Python 3.12）。安装后可 `nini serve --detach` 起服务。
+
+> PyPI / Homebrew / 单文件二进制尚未发布；当前通过本地 wheel 安装，升级时重跑脚本即可。
+
 ## 5 分钟上手
 
 ```bash
