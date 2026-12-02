@@ -101,7 +101,13 @@ function Shell() {
           />
         ) : null}
         {screen.name === 'chat' ? (
-          <ChatScreen sessionId={screen.sessionId} onBack={() => setScreen({ name: 'sessions' })} />
+          <ChatScreen
+            sessionId={screen.sessionId}
+            onBack={() => setScreen({ name: 'sessions' })}
+            onOpenSession={(sessionId) => setScreen({ name: 'chat', sessionId })}
+            onOpenFiles={() => setScreen({ name: 'files' })}
+            onOpenModel={openModelSheet}
+          />
         ) : null}
         {screen.name === 'files' ? (
           <FilesScreen onBack={() => setScreen({ name: 'sessions' })} />

@@ -173,16 +173,22 @@ export async function stopChrome(chrome) {
   if (!chrome) return;
   try {
     chrome.proc.kill('SIGTERM');
-  } catch {}
+  } catch {
+    /* already gone */
+  }
   await new Promise((resolve) => setTimeout(resolve, 800));
   if (chrome.proc.exitCode === null) {
     try {
       chrome.proc.kill('SIGKILL');
-    } catch {}
+    } catch {
+      /* already gone */
+    }
   }
   try {
     rmSync(chrome.userDataDir, { recursive: true, force: true });
-  } catch {}
+  } catch {
+    /* best effort: the temp dir may still be in use by the OS */
+  }
 }
 
 export async function startChrome() {

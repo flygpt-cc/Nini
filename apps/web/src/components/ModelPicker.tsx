@@ -97,6 +97,13 @@ export function ModelPicker() {
     return () => window.removeEventListener('keydown', onKey);
   }, [loadProviders]);
 
+  // The composer's `/model` command opens this panel the same way the button does.
+  useEffect(() => {
+    const onOpen = () => openPanel();
+    window.addEventListener('nini:open-model', onOpen);
+    return () => window.removeEventListener('nini:open-model', onOpen);
+  }, [openPanel]);
+
   // Escape + outside click while the panel is open; focus the search box.
   useEffect(() => {
     if (!open) return;

@@ -18,6 +18,7 @@ import signal
 import struct
 import subprocess
 import termios
+import time
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
@@ -39,6 +40,8 @@ class PtyHandle:
     cols: int
     rows: int
     cwd: str
+    # Wall clock, used by `GET /api/activity` ("running since 12:04").
+    started_at: float = field(default_factory=time.time)
     viewers: set[asyncio.Queue[str | None]] = field(default_factory=set)
     buffer: deque[str] = field(default_factory=deque)
     buffered: int = 0
@@ -115,6 +118,26 @@ class PtyManager:
         if handle is not None and handle.exit_event.is_set():
             return None
         return handle
+
+    def list(self) -> list[dict[str, Any]]:
+        """Live shells only — an exited child is not "running" any more.
+
+        Shape mirrors `POST /api/pty` so clients can feed both into one store
+        (the web console's bottom-left indicator does exactly that).
+        """
+        return [
+            {
+                "pty_id": handle.id,
+                "pid": handle.pid,
+                "cwd": handle.cwd,
+                "cols": handle.cols,
+                "rows": handle.rows,
+                "started_at": handle.started_at,
+                "viewers": len(handle.viewers),
+            }
+            for handle in list(self._sessions.values())
+            if not handle.exit_event.is_set()
+        ]
 
     def attach(self, handle: PtyHandle) -> asyncio.Queue[str | None]:
         queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=1024)

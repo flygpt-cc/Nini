@@ -1340,6 +1340,82 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'relay 模式：发送 / 停止 / 审批经 WS RPC 发出（30s 无响应会提示可重试）。',
     en: 'Relay mode: send, stop and approve go out over WS RPC (a 30 s silence is reported as retryable).',
   },
+  'mobile.composer.menu.commands': {
+    zh: '命令',
+    en: 'Commands',
+  },
+  'mobile.composer.menu.files': {
+    zh: '文件',
+    en: 'Files',
+  },
+  'mobile.composer.menu.filesHint': {
+    zh: '继续输入以搜索工作区文件',
+    en: 'Keep typing to search the workspace',
+  },
+  'mobile.composer.menu.searching': {
+    zh: '搜索中…',
+    en: 'Searching…',
+  },
+  'mobile.composer.menu.searchFailed': {
+    zh: '文件搜索不可用（服务版本过旧或已断开）',
+    en: 'File search unavailable (older service or disconnected)',
+  },
+  'mobile.composer.menu.noFiles': {
+    zh: '没有匹配的文件',
+    en: 'No matching files',
+  },
+  'mobile.composer.menu.unknown': {
+    zh: '未知命令 {name}',
+    en: 'Unknown command {name}',
+  },
+  'mobile.composer.menu.dirTag': {
+    zh: '目录',
+    en: 'dir',
+  },
+  'mobile.composer.help.body': {
+    zh: '/new 新建会话 · /model 切换模型 · /files 文件 · /clear 清空 · @ 引用文件',
+    en: '/new session · /model switch model · /files · /clear · @ to reference a file',
+  },
+  'mobile.composer.notice': {
+    zh: '该命令请在 Web 或桌面端使用。',
+    en: 'Use this command in the web or desktop console.',
+  },
+  'cmd.new.desc': {
+    zh: '新建会话',
+    en: 'New session',
+  },
+  'cmd.sessions.desc': {
+    zh: '切换会话',
+    en: 'Switch session',
+  },
+  'cmd.model.desc': {
+    zh: '切换模型',
+    en: 'Switch model',
+  },
+  'cmd.files.desc': {
+    zh: '打开文件面板',
+    en: 'Open the file panel',
+  },
+  'cmd.terminal.desc': {
+    zh: '终端（请在 Web/桌面端使用）',
+    en: 'Terminal (web/desktop only)',
+  },
+  'cmd.mcp.desc': {
+    zh: 'MCP 连接器（请在桌面端管理）',
+    en: 'MCP connectors (desktop)',
+  },
+  'cmd.import.desc': {
+    zh: '导入 opencode 历史（桌面端）',
+    en: 'Import opencode history (desktop)',
+  },
+  'cmd.clear.desc': {
+    zh: '清空输入框',
+    en: 'Clear the draft',
+  },
+  'cmd.help.desc': {
+    zh: '命令与快捷键',
+    en: 'Commands and keys',
+  },
   'mobile.chat.input': {
     zh: '给 agent 发消息…',
     en: 'Message the agent…',

@@ -1252,12 +1252,104 @@ textarea {
 
 .composer {
   flex: none;
+  position: relative;
   border-top: 1px solid var(--border);
   padding: 10px 20px 12px;
   background: var(--bg-soft);
   max-width: 940px;
   width: 100%;
   margin: 0 auto;
+}
+
+/* `/` command palette and `@` file completion.
+ * Anchored above the textarea (bottom: 100%) so the draft stays visible: the
+ * menu floats over the transcript, never over the input. */
+.composer-menu {
+  position: absolute;
+  left: 20px;
+  right: 20px;
+  bottom: calc(100% - 6px);
+  z-index: 34;
+  max-height: min(320px, 45dvh);
+  overflow-y: auto;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  box-shadow: 0 18px 44px rgb(0 0 0 / 62%);
+  padding: 4px;
+}
+
+.composer-menu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 8px 6px;
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.composer-menu-keys {
+  text-transform: none;
+  letter-spacing: 0;
+  font-family: var(--sans);
+}
+
+.composer-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.composer-menu-item.is-active {
+  background: var(--bg-selected);
+  box-shadow: inset 2px 0 0 var(--indigo);
+}
+
+.composer-menu-item.is-hint {
+  color: var(--text-muted);
+  cursor: default;
+}
+
+.composer-menu-icon {
+  width: 14px;
+  flex: none;
+  text-align: center;
+  color: var(--text-muted);
+  font-family: var(--mono);
+}
+
+.composer-menu-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+}
+
+.composer-menu-detail {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-size: 11px;
 }
 
 .composer textarea {
@@ -2459,6 +2551,26 @@ kbd {
   .composer-actions .btn {
     min-height: 44px;
     padding: 10px 18px;
+  }
+
+  /* Phone: the completion sheet sits directly above the keyboard/input, with a
+   * 44px row (= the platform minimum touch target). */
+  .composer-menu {
+    left: 12px;
+    right: 12px;
+    bottom: calc(100% - 4px);
+    max-height: min(280px, 40dvh);
+    padding: 2px;
+  }
+
+  .composer-menu-item {
+    min-height: 44px;
+    padding: 10px 10px;
+    font-size: 13px;
+  }
+
+  .composer-menu-keys {
+    display: none;
   }
 
   /* 文件 / 终端：底部面板（bottom sheet）。 */

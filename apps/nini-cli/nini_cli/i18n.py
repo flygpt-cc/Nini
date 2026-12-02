@@ -247,6 +247,20 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "tui.unknownCommand": ("未知命令 /{name}{hint}", "unknown command /{name}{hint}"),
     "tui.unknownCommandHint": ("，你是想 /{name} 吗？", " — did you mean /{name}?"),
+    "tui.cleared": ("已清空输入框。", "Draft cleared."),
+    "tui.fileComplete.title": (
+        "文件补全 · @{query}",
+        "File completion · @{query}",
+    ),
+    "tui.fileComplete.hint": (
+        "↑↓ 选择   tab/enter 插入   esc 关闭",
+        "↑↓ select   tab/enter insert   esc close",
+    ),
+    "tui.fileComplete.empty": (
+        "没有匹配的文件：{query}",
+        "No matching files for {query}",
+    ),
+    "tui.fileComplete.dirTag": ("目录", "dir"),
     "tui.mcpNotice": (
         "MCP 管理尚未在 TUI 内实现：请运行 `nini mcp ls`"
         "（service 已提供 /api/mcp，后续版本会接入面板）。",

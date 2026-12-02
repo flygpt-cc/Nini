@@ -1,4 +1,4 @@
-"""Workspace-scoped file access: tree, read, optimistic write, git diff.
+"""Workspace-scoped file access: tree, read, optimistic write, git diff, search.
 
 Every path is resolved (symlinks included) and must stay under the workspace
 root; anything else is a 403. Reads/writes are UTF-8 text with a sha256 hash that
@@ -8,8 +8,10 @@ doubles as the optimistic-lock token (`expected_hash`).
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
@@ -17,15 +19,90 @@ from nini_service.errors import conflict, forbidden, not_found, unprocessable
 
 MAX_FILE_BYTES = 4 * 1024 * 1024
 IGNORED_DIRS = {".git", ".venv", "node_modules", "__pycache__", ".pytest_cache", ".ruff_cache"}
+# Directories the `@` completion never walks into. The tree above keeps a smaller
+# set on purpose (it only prunes dot-directories); search prunes by *name* at any
+# depth, because build output dwarfs source in almost every repository.
+SEARCH_IGNORED_DIRS = IGNORED_DIRS | {
+    "dist",
+    "target",
+    "build",
+    "coverage",
+    ".next",
+    ".turbo",
+    ".cache",
+    "Library",
+    ".nini",
+    ".idea",
+    ".mypy_cache",
+    ".pytest_tmp",
+}
+SEARCH_MAX_DEPTH = 8
+SEARCH_CACHE_TTL_S = 3.0
+SEARCH_MAX_QUERY = 200
 
 
 def _hash(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _ignored_dir(name: str) -> bool:
+    """Prune build output and dot-directories (``.git``, ``.venv``, ``.next``…)."""
+
+    return name in SEARCH_IGNORED_DIRS or name.startswith(".")
+
+
+def _is_subsequence(needle: str, haystack: str) -> bool:
+    position = 0
+    for char in needle:
+        found = haystack.find(char, position)
+        if found < 0:
+            return False
+        position = found + 1
+    return True
+
+
+def _match_rank(needle: str, segments: list[str], lower_path: str, lower_name: str) -> int | None:
+    """0 = filename prefix, 1 = filename substring, 2 = filename subsequence,
+    3 = path-only (segment) match. ``None`` = no match."""
+
+    if segments:
+        # `src/co` → every segment has to appear in order across the path parts.
+        parts = lower_path.split("/")
+        cursor = 0
+        for segment in segments:
+            for index in range(cursor, len(parts)):
+                part = parts[index]
+                if part.startswith(segment) or segment in part or _is_subsequence(segment, part):
+                    cursor = index + 1
+                    break
+            else:
+                return None
+        last = segments[-1]
+        if lower_name.startswith(last):
+            return 0
+        if last in lower_name:
+            return 1
+        return 3
+    if lower_name.startswith(needle):
+        return 0
+    if needle in lower_name:
+        return 1
+    if _is_subsequence(needle, lower_name):
+        return 2
+    if needle in lower_path:
+        return 3
+    if _is_subsequence(needle, lower_path):
+        return 3
+    return None
+
+
 class FileService:
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()
+        # `@` completion index: relative path + kind, rebuilt at most every
+        # `SEARCH_CACHE_TTL_S`. Keystrokes inside that window are free.
+        self._index: list[tuple[str, str, str, str]] | None = None
+        self._index_at = 0.0
 
     # ------------------------------------------------------------------ paths
     def resolve(self, path: str | None, *, must_exist: bool = False) -> Path:
@@ -133,6 +210,78 @@ class FileService:
             "size": len(data),
             "created": created,
         }
+
+    # ----------------------------------------------------------------- search
+    def search(self, query: str, limit: int = 20) -> dict[str, Any]:
+        """Fuzzy path search for the composer's `@` completion.
+
+        Ranking, best first: basename prefix, basename substring, basename
+        subsequence (`mkr` → `Makefile`), then a path-only match. A query with
+        `/` is matched segment by segment, so `src/co` finds `src/components`
+        while `co` alone still prefers a file *named* `co…`.
+
+        The walk never leaves the workspace, prunes build output by name
+        (``SEARCH_IGNORED_DIRS``) at any depth, stops at ``SEARCH_MAX_DEPTH`` and
+        returns at most ``limit`` rows. Sizes/mtimes are stat-ed only for the
+        winning page, so a 100k-file tree costs one directory walk, not 100k
+        ``stat`` calls.
+        """
+        query = (query or "").strip()
+        # Null bytes would make `os.scandir`/`fnmatch` behaviour platform-specific.
+        if not query or "\x00" in query or len(query) > SEARCH_MAX_QUERY:
+            return {"items": []}
+        try:
+            limit = int(limit)
+        except (TypeError, ValueError):
+            limit = 20
+        limit = max(1, min(limit, 100))
+        entries = self._search_index()
+
+        needle = query.lower().replace("\\", "/")
+        segments = [part for part in needle.split("/") if part]
+        ranked: list[tuple[int, int, str, str]] = []
+        for path, kind, lower_path, lower_name in entries:
+            rank = _match_rank(needle, segments, lower_path, lower_name)
+            if rank is None:
+                continue
+            ranked.append((rank, len(path), path, kind))
+        ranked.sort(key=lambda row: (row[0], row[1], row[2]))
+        items: list[dict[str, Any]] = []
+        for _rank, _length, path, kind in ranked[:limit]:
+            item: dict[str, Any] = {"path": path, "kind": kind}
+            if kind == "file":
+                try:
+                    stat = (self.root / path).stat()
+                    item["size"] = stat.st_size
+                    item["mtime"] = int(stat.st_mtime)
+                except OSError:
+                    pass
+            items.append(item)
+        return {"items": items}
+
+    def _search_index(self) -> list[tuple[str, str, str, str]]:
+        now = time.monotonic()
+        if self._index is not None and now - self._index_at < SEARCH_CACHE_TTL_S:
+            return self._index
+        entries: list[tuple[str, str, str, str]] = []
+        for current, dirs, files in os.walk(self.root, topdown=True, followlinks=False):
+            base = os.path.relpath(current, self.root)
+            depth = 0 if base == "." else base.count(os.sep) + 1
+            if depth >= SEARCH_MAX_DEPTH:
+                dirs[:] = []
+            else:
+                dirs[:] = [name for name in dirs if not _ignored_dir(name)]
+            prefix = "" if base == "." else base.replace(os.sep, "/") + "/"
+            for name in dirs:
+                path = prefix + name
+                entries.append((path, "dir", path.lower(), name.lower()))
+            for name in files:
+                path = prefix + name
+                entries.append((path, "file", path.lower(), name.lower()))
+        entries.sort()
+        self._index = entries
+        self._index_at = now
+        return entries
 
     # ------------------------------------------------------------------ diff
     def diff(self, path: str | None) -> dict[str, Any]:

@@ -649,8 +649,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'The embedded terminal is not implemented here. Use the web or desktop console.',
   },
   'composer.hint': {
-    zh: 'Enter 发送 · Shift+Enter 换行',
-    en: 'Enter to send · Shift+Enter for a new line',
+    zh: 'Enter 发送 · Shift+Enter 换行 · / 命令 · @ 文件',
+    en: 'Enter to send · Shift+Enter newline · / commands · @ files',
   },
   'composer.placeholder': {
     zh: '描述你想让 agent 做的事…',
@@ -659,6 +659,94 @@ export const MESSAGES: Record<string, Entry> = {
   'composer.placeholder.noSession': {
     zh: '先选择或新建一个会话',
     en: 'Pick or create a session first',
+  },
+  'composer.menu.commands': {
+    zh: '命令',
+    en: 'Commands',
+  },
+  'composer.menu.files': {
+    zh: '文件',
+    en: 'Files',
+  },
+  'composer.menu.keys': {
+    zh: '↑↓ 选择 · Enter 执行 · Tab 补全 · Esc 关闭',
+    en: '↑↓ select · Enter run · Tab complete · Esc close',
+  },
+  'composer.menu.unknown': {
+    zh: '未知命令 {name}',
+    en: 'Unknown command {name}',
+  },
+  'composer.menu.unknownHint': {
+    zh: '按 Esc 关掉，文本会保留',
+    en: 'Esc closes this; your text stays',
+  },
+  'composer.menu.searching': {
+    zh: '搜索文件中…',
+    en: 'Searching files…',
+  },
+  'composer.menu.searchFailed': {
+    zh: '文件搜索不可用（服务版本过旧或已断开）',
+    en: 'File search unavailable (older service or disconnected)',
+  },
+  'composer.menu.noFiles': {
+    zh: '没有匹配的文件',
+    en: 'No matching files',
+  },
+  'composer.menu.filesHint': {
+    zh: '继续输入以搜索工作区文件',
+    en: 'Keep typing to search the workspace',
+  },
+  'composer.menu.dirTag': {
+    zh: '目录',
+    en: 'dir',
+  },
+  'composer.help.body': {
+    zh: '/new 新建会话 · /model 切换模型 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
+    en: '/new session · /model switch model · /files · /terminal · /clear · @ to reference a file',
+  },
+  'composer.notice.mcp': {
+    zh: 'MCP 连接器请在桌面端「连接器」窗口管理，或运行 `nini mcp`。',
+    en: 'Manage MCP connectors in the desktop Connectors window, or run `nini mcp`.',
+  },
+  'composer.notice.import': {
+    zh: '导入 opencode 历史请在桌面端使用「导入」窗口。',
+    en: 'Import opencode history from the desktop Import window.',
+  },
+  'cmd.new.desc': {
+    zh: '新建会话',
+    en: 'New session',
+  },
+  'cmd.sessions.desc': {
+    zh: '切换会话',
+    en: 'Switch session',
+  },
+  'cmd.model.desc': {
+    zh: '切换模型',
+    en: 'Switch model',
+  },
+  'cmd.files.desc': {
+    zh: '打开文件面板',
+    en: 'Open the file panel',
+  },
+  'cmd.terminal.desc': {
+    zh: '打开终端面板',
+    en: 'Open the terminal panel',
+  },
+  'cmd.mcp.desc': {
+    zh: 'MCP 连接器',
+    en: 'MCP connectors',
+  },
+  'cmd.import.desc': {
+    zh: '导入 opencode 历史',
+    en: 'Import opencode history',
+  },
+  'cmd.clear.desc': {
+    zh: '清空输入框',
+    en: 'Clear the draft',
+  },
+  'cmd.help.desc': {
+    zh: '命令与快捷键',
+    en: 'Commands and keys',
   },
   'chat.role.user': {
     zh: '你',

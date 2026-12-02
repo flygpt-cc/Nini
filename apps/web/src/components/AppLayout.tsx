@@ -119,6 +119,31 @@ export function AppLayout() {
     if (!window.matchMedia('(max-width: 1023.98px)').matches) setDrawerOpen(false);
   }, [isPhone]);
 
+  /**
+   * Composer commands reach the layout through window events, because the
+   * panel is owned here and `/files` must behave exactly like the top-bar
+   * button (including the phone bottom sheet and the lazy terminal mount).
+   */
+  useEffect(() => {
+    const onPanel = (event: Event) => {
+      const detail = (event as CustomEvent<string>).detail;
+      if (detail !== 'files' && detail !== 'terminal') return;
+      cancelClose();
+      if (detail === 'terminal') setTerminalMounted(true);
+      setPanel(detail);
+    };
+    const onSessions = () => {
+      if (window.matchMedia('(max-width: 1023.98px)').matches) setDrawerOpen(true);
+      document.querySelector<HTMLElement>('.sessions')?.focus();
+    };
+    window.addEventListener('nini:open-panel', onPanel);
+    window.addEventListener('nini:open-sessions', onSessions);
+    return () => {
+      window.removeEventListener('nini:open-panel', onPanel);
+      window.removeEventListener('nini:open-sessions', onSessions);
+    };
+  }, [cancelClose]);
+
   useEffect(() => {
     if (!drawerOpen) return;
     const onKey = (event: KeyboardEvent) => {

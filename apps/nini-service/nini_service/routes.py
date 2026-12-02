@@ -302,6 +302,7 @@ async def info(request: Request) -> dict[str, Any]:
         "files.tree",
         "files.content",
         "files.diff",
+        "files.search",
         "pty",
         "file.watch",
         "snapshot",
@@ -508,6 +509,13 @@ async def resolve_permission(
 @router.get("/files/tree")
 async def file_tree(request: Request, path: str = ".", depth: int = 2) -> dict[str, Any]:
     return request.app.state.files.tree(path, depth=depth)
+
+
+@router.get("/files/search")
+async def file_search(request: Request, q: str = "", limit: int = 20) -> dict[str, Any]:
+    """`@` completion backend: fuzzy paths inside the workspace, best first."""
+
+    return request.app.state.files.search(q, limit=limit)
 
 
 @router.get("/files/content")

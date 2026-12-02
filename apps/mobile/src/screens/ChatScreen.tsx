@@ -12,9 +12,17 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
+import {
+  applyCompletion,
+  fileInsertion,
+  filterCommands,
+  findTrigger,
+  type Trigger,
+} from '../composer/trigger';
 import { t } from '../i18n';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useStore } from '../store/StoreProvider';
@@ -25,9 +33,37 @@ import { colors, radius, spacing } from '../theme';
 export interface ChatScreenProps {
   sessionId: string;
   onBack(): void;
+  /** `/sessions`, `/files`, `/model`, `/new` need the shell's navigation. */
+  onOpenSession?(sessionId: string): void;
+  onOpenFiles?(): void;
+  onOpenModel?(): void;
 }
 
-export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
+interface FileHit {
+  path: string;
+  kind: 'file' | 'dir';
+}
+
+/** Same glyph vocabulary as the web console. */
+function fileGlyph(hit: FileHit): string {
+  if (hit.kind === 'dir') return '▤';
+  const name = hit.path.split('/').pop() ?? hit.path;
+  const ext = name.includes('.') ? name.split('.').pop()?.toLowerCase() : '';
+  if (['ts', 'tsx', 'js', 'jsx', 'py', 'go', 'rs', 'java', 'rb', 'c', 'cpp', 'sh'].includes(ext ?? ''))
+    return '‹›';
+  if (['md', 'mdx', 'txt'].includes(ext ?? '')) return '¶';
+  if (ext === 'json' || ext === 'yaml' || ext === 'yml' || ext === 'toml') return '{}';
+  if (['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp'].includes(ext ?? '')) return '▧';
+  return '·';
+}
+
+export function ChatScreen({
+  sessionId,
+  onBack,
+  onOpenSession,
+  onOpenFiles,
+  onOpenModel,
+}: ChatScreenProps) {
   const {
     state,
     phase,
@@ -42,6 +78,8 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
     resolvePermission,
     clearError,
     clearNotice,
+    createSession,
+    api,
   } = useStore();
   const session = getSession(state, sessionId);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
@@ -61,6 +99,36 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
   const [aborting, setAborting] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const insets = useSafeAreaInsets();
+  // -- composer completion (`/` commands, `@` files) -----------------------
+  const [trigger, setTrigger] = useState<Trigger | null>(null);
+  const [hits, setHits] = useState<FileHit[]>([]);
+  const [searching, setSearching] = useState(false);
+  const [searchFailed, setSearchFailed] = useState(false);
+  const [composerNotice, setComposerNotice] = useState<string | null>(null);
+  const caretRef = useRef(0);
+  /**
+   * Mirrors `text` synchronously. `onSelectionChange` fires right after
+   * `onChangeText`, before React commits, so reading the `text` closure there
+   * would re-evaluate the trigger against the *previous* draft and close the
+   * menu the moment the caret moves.
+   */
+  const textRef = useRef('');
+  const searchSeq = useRef(0);
+
+  const syncTrigger = useCallback((value: string, caret: number) => {
+    setTrigger(findTrigger(value, caret));
+  }, []);
+
+  const changeText = useCallback(
+    (value: string) => {
+      textRef.current = value;
+      caretRef.current = value.length;
+      setText(value);
+      setComposerNotice(null);
+      syncTrigger(value, value.length);
+    },
+    [syncTrigger],
+  );
 
   // v1.1 §11: cold start loads the snapshot (messages already carry parts),
   // and `epoch` bumps after a resync.required so we rebuild the same way.
@@ -121,7 +189,12 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
     setSending(true);
     const ok = await sendPrompt(sessionId, value);
     setSending(false);
-    if (ok) setText('');
+    if (ok) {
+      textRef.current = '';
+      setText('');
+      setTrigger(null);
+      setHits([]);
+    }
   }, [sending, sendPrompt, sessionId, text]);
 
   const stop = useCallback(async () => {
@@ -133,6 +206,153 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
   const running = session?.status === 'running';
   const ready = canUseRest && phase === 'online';
   const canSend = ready && text.trim().length > 0;
+
+  // ---------------------------------------------------- completion behaviour
+  // 150 ms debounce, same as the web console; a newer keystroke invalidates the
+  // older answer through `searchSeq` so a slow response cannot overwrite it.
+  useEffect(() => {
+    if (trigger?.kind !== 'at' || !api) return;
+    const query = trigger.query.trim();
+    if (!query) {
+      setHits([]);
+      setSearching(false);
+      return;
+    }
+    setSearching(true);
+    setSearchFailed(false);
+    const seq = (searchSeq.current += 1);
+    const timer = setTimeout(() => {
+      void (async () => {
+        try {
+          const body = await api.transport.request<{ items: FileHit[] }>(
+            'GET',
+            `/api/files/search?q=${encodeURIComponent(query)}&limit=20`,
+            undefined,
+            { cache: false },
+          );
+          if (seq !== searchSeq.current) return;
+          setHits(Array.isArray(body?.items) ? body.items.slice(0, 20) : []);
+        } catch {
+          if (seq === searchSeq.current) {
+            setHits([]);
+            setSearchFailed(true);
+          }
+        } finally {
+          if (seq === searchSeq.current) setSearching(false);
+        }
+      })();
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [trigger, api]);
+
+  const menuRows = useMemo<ComposerRow[]>(() => {
+    if (!trigger) return [];
+    if (trigger.kind === 'slash') {
+      const commands = filterCommands(trigger.query);
+      if (commands.length === 0) {
+        return [
+          {
+            key: 'hint:unknown',
+            kind: 'hint',
+            label: t('mobile.composer.menu.unknown', { name: trigger.query }),
+          },
+        ];
+      }
+      return commands.map((command) => ({
+        key: `cmd:${command.id}`,
+        kind: 'command' as const,
+        label: command.insert,
+        detail: t(command.descriptionKey),
+        commandId: command.id,
+      }));
+    }
+    if (trigger.query.trim().length === 0) {
+      return [{ key: 'hint:type', kind: 'hint', label: t('mobile.composer.menu.filesHint') }];
+    }
+    if (searching) {
+      return [{ key: 'hint:loading', kind: 'hint', label: t('mobile.composer.menu.searching') }];
+    }
+    if (searchFailed) {
+      return [{ key: 'hint:error', kind: 'hint', label: t('mobile.composer.menu.searchFailed') }];
+    }
+    if (hits.length === 0) {
+      return [{ key: 'hint:none', kind: 'hint', label: t('mobile.composer.menu.noFiles') }];
+    }
+    return hits.map((hit) => ({
+      key: `file:${hit.path}`,
+      kind: 'file' as const,
+      label: hit.path,
+      icon: fileGlyph(hit),
+      detail: hit.kind === 'dir' ? t('mobile.composer.menu.dirTag') : undefined,
+      path: hit.path,
+      pathKind: hit.kind,
+    }));
+  }, [trigger, hits, searching]);
+
+  const menuOpen = trigger !== null && menuRows.length > 0;
+
+  const insertFile = useCallback(
+    (path: string, kind: 'file' | 'dir') => {
+      const caret = caretRef.current;
+      const live = findTrigger(text, caret) ?? trigger;
+      if (!live) return;
+      const insertion = fileInsertion(path, kind, live.start === 0);
+      const next = applyCompletion(text, caret, live, insertion);
+      textRef.current = next.text;
+      setText(next.text);
+      caretRef.current = next.caret;
+      // A file closes the sheet; a directory keeps it open on `@dir/`.
+      setTrigger(kind === 'dir' ? findTrigger(next.text, next.caret) : null);
+      setHits([]);
+    },
+    [text, trigger],
+  );
+
+  const runCommand = useCallback(
+    async (id: string) => {
+      setTrigger(null);
+      textRef.current = '';
+      setText('');
+      setComposerNotice(null);
+      switch (id) {
+        case 'new': {
+          const created = await createSession();
+          if (created) onOpenSession?.(created);
+          break;
+        }
+        case 'sessions':
+          onBack();
+          break;
+        case 'model':
+          onOpenModel?.();
+          break;
+        case 'files':
+          onOpenFiles?.();
+          break;
+        case 'clear':
+          break;
+        case 'help':
+          setComposerNotice(t('mobile.composer.help.body'));
+          break;
+        default:
+          setComposerNotice(t('mobile.composer.notice'));
+      }
+    },
+    [createSession, onBack, onOpenFiles, onOpenModel, onOpenSession],
+  );
+
+  const pickRow = useCallback(
+    (row: ComposerRow) => {
+      if (row.kind === 'file' && row.path) {
+        insertFile(row.path, row.pathKind ?? 'file');
+        return;
+      }
+      if (row.kind === 'command' && row.commandId) {
+        void runCommand(row.commandId);
+      }
+    },
+    [insertFile, runCommand],
+  );
 
   // Bottom padding = real keyboard overlap (0 when hidden / floating), so the
   // list shrinks from the bottom and the inverted FlatList stays at offset 0
@@ -248,6 +468,25 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
         <Text style={styles.relayHint}>{t('mobile.chat.relayHint')}</Text>
       ) : null}
 
+      {composerNotice ? (
+        <Pressable onPress={() => setComposerNotice(null)} style={styles.composerNotice}>
+          <Text style={styles.composerNoticeText}>{composerNotice}</Text>
+          <Text style={styles.composerNoticeClose}>✕</Text>
+        </Pressable>
+      ) : null}
+
+      {menuOpen ? (
+        <ComposerMenu
+          title={
+            trigger?.kind === 'slash'
+              ? t('mobile.composer.menu.commands')
+              : t('mobile.composer.menu.files')
+          }
+          rows={menuRows}
+          onPick={pickRow}
+        />
+      ) : null}
+
       <View
         style={[
           styles.composer,
@@ -261,13 +500,19 @@ export function ChatScreen({ sessionId, onBack }: ChatScreenProps) {
       >
         <TextInput
           value={text}
-          onChangeText={setText}
+          onChangeText={changeText}
           placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
           placeholderTextColor={colors.faint}
           editable={ready}
           multiline
+          testID="composer-input"
           onFocus={() => setInputFocused(true)}
           onBlur={() => setInputFocused(false)}
+          onSelectionChange={(event) => {
+            const caret = event.nativeEvent.selection.end;
+            caretRef.current = caret;
+            syncTrigger(textRef.current, caret);
+          }}
           style={[styles.input, inputFocused ? styles.inputFocused : null]}
         />
         <Pressable
@@ -415,6 +660,29 @@ const styles = StyleSheet.create({
     fontSize: 10,
     lineHeight: 15,
     color: colors.faint,
+  },
+  composerNotice: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    marginHorizontal: spacing.md,
+    marginBottom: spacing.xs,
+    paddingHorizontal: spacing.md,
+    paddingVertical: spacing.sm,
+    borderRadius: radius.md,
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+  },
+  composerNoticeText: {
+    flex: 1,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.text,
+  },
+  composerNoticeClose: {
+    fontSize: 13,
+    color: colors.muted,
   },
   composer: {
     flexDirection: 'row',

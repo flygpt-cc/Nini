@@ -75,7 +75,6 @@ const hex = (c) =>
 
 const t = (name) => resolve(name);
 const surf = (name) => t(name);
-const stacked = (fgName, baseName) => over(t(fgName), surf(baseName));
 
 // [标签, 前景, 背景(已合成), 门槛]
 // 2026-12-02 冷白/纯黑（身体改造档案馆）：正文 ≥7:1、次级 ≥4.5:1、图形 ≥3:1、

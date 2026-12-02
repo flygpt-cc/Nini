@@ -56,6 +56,7 @@ from nini_cli.tui.widgets import (
     ApprovalBar,
     CommandPaletteScreen,
     ConfirmScreen,
+    FileCompletePanel,
     FilesScreen,
     HelpScreen,
     ModelsScreen,
@@ -67,6 +68,7 @@ from nini_cli.tui.widgets import (
     SessionsScreen,
     StatusBar,
     TranscriptView,
+    at_token,
     fuzzy_score,
 )
 
@@ -159,6 +161,12 @@ class NiniTUIApp(App[None]):
         if action_id == LEADER_KEY_ACTION:
             self._arm_leader()
             return
+        # `escape` is a *priority* app binding (interrupt the turn), so it never
+        # reaches the prompt's own key handler. When the `@` panel is open, the
+        # first Esc must close the panel instead of aborting the agent.
+        if action_id == "session.interrupt" and self.completion_visible():
+            self.file_complete.hide()
+            return
         spec = action_spec(action_id)
         handler = getattr(self, spec.handler, None) if spec is not None else None
         if spec is None or handler is None:
@@ -174,6 +182,7 @@ class NiniTUIApp(App[None]):
             with Vertical(id="chat"):
                 yield TranscriptView()
                 yield ApprovalBar()
+                yield FileCompletePanel()
                 yield PromptArea()
                 yield Static(id="hint")
 
@@ -193,6 +202,10 @@ class NiniTUIApp(App[None]):
     @property
     def approval(self) -> ApprovalBar:
         return self.query_one(ApprovalBar)
+
+    @property
+    def file_complete(self) -> FileCompletePanel:
+        return self.query_one(FileCompletePanel)
 
     @property
     def prompt(self) -> PromptArea:
@@ -931,6 +944,78 @@ class NiniTUIApp(App[None]):
         if not self._modal_open():
             self.prompt.focus()
 
+    # ------------------------------------------------------- @ file completion
+    def update_file_complete(self, token: tuple[int, str] | None) -> None:
+        """Prompt changed: refresh the `@` panel (debounced, stale-safe)."""
+
+        if token is None or self._modal_open():
+            self.file_complete.hide()
+            return
+        self.run_worker(self._refresh_file_complete(token), name="file-complete", exclusive=True)
+
+    async def _refresh_file_complete(self, token: tuple[int, str] | None) -> None:
+        # 120 ms: one request per pause, not one per keystroke. `exclusive=True`
+        # cancels the previous worker, so a stale answer can never win.
+        await asyncio.sleep(0.12)
+        if token is None or at_token(self.prompt.text) != token:
+            return
+        client = self._ensure_client()
+        items: list[dict[str, Any]] = []
+        if supports(client, "files_search"):
+            try:
+                items = await client.files_search(token[1], limit=10)  # type: ignore[attr-defined]
+            except Exception:  # noqa: BLE001 — completion is best-effort
+                items = []
+        if at_token(self.prompt.text) != token:
+            return
+        if not items:
+            self.file_complete.hide()
+            self._toast(t("tui.fileComplete.empty", query=token[1] or "@"))
+            return
+        self.file_complete.show(items, token[1])
+
+    def completion_visible(self) -> bool:
+        return self.file_complete.visible
+
+    def completion_key(self, key: str) -> bool:
+        """Handle a key while the `@` panel is open. Returns True when consumed."""
+
+        if not self.file_complete.visible:
+            return False
+        if key == "escape":
+            self.file_complete.hide()
+            return True
+        if key == "up":
+            self.file_complete.move(-1)
+            return True
+        if key == "down":
+            self.file_complete.move(1)
+            return True
+        if key in {"tab", "enter"}:
+            self._accept_file_complete()
+            return True
+        return False
+
+    def _accept_file_complete(self) -> None:
+        item = self.file_complete.highlighted()
+        token = at_token(self.prompt.text)
+        if item is None or token is None:
+            self.file_complete.hide()
+            return
+        path = str(item.get("path") or "")
+        kind = str(item.get("kind") or "file")
+        if not path:
+            self.file_complete.hide()
+            return
+        head = self.prompt.text[: token[0]]
+        insert = f"@{path}" + ("/" if kind == "dir" else " ")
+        # `load_text` fires the change handler, which hides the panel for a file
+        # (`@README.md ` is no longer a live token) and refreshes it for a
+        # directory (`@src/` is) — no manual bookkeeping.
+        self.prompt.load_text(head + insert)
+        self.prompt.move_cursor(self.prompt.document.end)
+        self.prompt.focus()
+
     def _session_result(self, result: SessionChoice | None) -> None:
         if result is None:
             self.prompt.focus()
@@ -1054,6 +1139,17 @@ class NiniTUIApp(App[None]):
             return
         if name == "files":
             await self._show_files(argument or ".")
+            return
+        if name == "terminal":
+            await self._notice(t("tui.stub.terminal"))
+            return
+        if name == "clear":
+            self.prompt.load_text("")
+            self.prompt.focus()
+            await self._notice(t("tui.cleared"))
+            return
+        if name == "help":
+            self.action_help()
             return
         if name == "mcp":
             await self._notice(t("tui.mcpNotice"))

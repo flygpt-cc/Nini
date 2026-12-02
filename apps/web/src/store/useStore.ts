@@ -208,6 +208,7 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   sending: {},
   fileVersion: 0,
   toasts: [],
+  ptyVersion: 0,
 };
 
 /**
@@ -348,6 +349,7 @@ function dataStateOf(state: WebStore): DataState {
     sending: state.sending,
     fileVersion: state.fileVersion,
     toasts: state.toasts,
+    ptyVersion: state.ptyVersion,
   };
 }
 

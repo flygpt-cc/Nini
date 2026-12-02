@@ -86,6 +86,13 @@ export interface DataState {
   sending: Record<string, boolean>;
   fileVersion: number;
   toasts: Toast[];
+  /**
+   * Bumped on every `pty.*` frame so the bottom-left activity strip refetches
+   * `GET /api/activity`. PTYs are owned by the daemon, not by this tab: another
+   * client (desktop, CLI, a second browser) can open or close a shell at any
+   * time, so the count is never derived from local state.
+   */
+  ptyVersion: number;
 }
 
 /**
@@ -573,6 +580,8 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
 
     case 'pty.data':
     case 'pty.exit':
+      return { ptyVersion: state.ptyVersion + 1 };
+
     case 'resync.required':
       return null;
 

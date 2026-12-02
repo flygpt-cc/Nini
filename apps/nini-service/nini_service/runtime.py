@@ -165,6 +165,9 @@ class DisabledPty:
     async def create(self, *args: Any, **kwargs: Any) -> Any:
         raise ApiError(501, "pty_unsupported", self.reason)
 
+    def list(self) -> list[dict[str, Any]]:
+        return []
+
     async def close(self, pty_id: str) -> None:
         return None
 

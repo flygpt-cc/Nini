@@ -72,6 +72,28 @@ def fuzzy_score(query: str, text: str) -> int | None:
     return score
 
 
+def at_token(text: str) -> tuple[int, str] | None:
+    """The live `@word` token ending at the cursor, as ``(start, query)``.
+
+    Mirrors the web console's rule: `@` only counts at the start of the prompt or
+    right after whitespace, and a space ends the token (so `@src/ma` is live but
+    `@src/ma ` is not). Returns ``None`` when the cursor is not inside one.
+    """
+
+    index = len(text) - 1
+    while index >= 0:
+        char = text[index]
+        if char.isspace():
+            return None
+        if char == "@":
+            before = text[index - 1] if index else None
+            if before is None or before.isspace():
+                return (index, text[index + 1 :])
+            return None
+        index -= 1
+    return None
+
+
 # --------------------------------------------------------------------- status
 class StatusBar(Static):
     """Top bar: brand + workspace on the left, model/health/cursor on the right.
@@ -769,6 +791,21 @@ class PromptArea(TextArea):
         self._opening_palette = False
 
     async def _on_key(self, event: Any) -> None:
+        # The `@` panel is docked above the prompt and the prompt keeps focus, so
+        # its navigation keys have to be claimed here, before the keymap.
+        completion = getattr(self.app, "completion_key", None)
+        if completion is not None and getattr(self.app, "completion_visible", lambda: False)():
+            wanted = {
+                "up": "up",
+                "down": "down",
+                "tab": "tab",
+                "enter": "enter",
+                "escape": "escape",
+            }.get(event.key)
+            if wanted is not None and completion(wanted):
+                event.stop()
+                event.prevent_default()
+                return
         keymap = getattr(self.app, "keymap", None)
         if keymap is None:
             await super()._on_key(event)
@@ -812,6 +849,12 @@ class PromptArea(TextArea):
             finally:
                 self._opening_palette = False
             self.app.action_command_palette()
+            return
+        if not self.has_focus:
+            return
+        # Every change re-evaluates the token: typing `@src/co` narrows the panel
+        # (debounced in the app) and deleting back past the `@` closes it.
+        self.app.update_file_complete(at_token(self.text))
 
 
 # ------------------------------------------------------------------ dialogs
@@ -911,10 +954,13 @@ class PaletteCommand:
 COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("new", "新建会话 / New session"),
     PaletteCommand("sessions", "切换会话 / Switch session"),
-    PaletteCommand("files", "查看工作区文件 / Files"),
-    PaletteCommand("mcp", "MCP 连接器 / Connectors"),
     PaletteCommand("model", "查看当前模型 / Model"),
+    PaletteCommand("files", "查看工作区文件 / Files"),
+    PaletteCommand("terminal", "内嵌终端 / Terminal"),
+    PaletteCommand("mcp", "MCP 连接器 / Connectors"),
     PaletteCommand("import", "导入 opencode 历史 / Import"),
+    PaletteCommand("clear", "清空输入 / Clear"),
+    PaletteCommand("help", "帮助 / Help"),
     PaletteCommand("quit", "退出 / Quit"),
 )
 
@@ -1029,6 +1075,93 @@ class CommandPaletteScreen(KeymapDialog):
 
     def select(self, option_id: str | None) -> None:
         self.finish(self._result_for_id(option_id) if option_id else None)
+
+
+class FileCompletePanel(Vertical):
+    """`@` completion: up to ten workspace paths, docked just above the prompt.
+
+    Deliberately **not** modal. The prompt keeps focus, so the user can keep
+    typing `src/co` and the list narrows under the cursor; ↑↓ move the highlight,
+    Tab/Enter insert, Esc hides the panel. Accepting a directory inserts `@dir/`
+    and refreshes on the new segment, which is how you drill down.
+
+    Docked (not floating) because the prompt owns the keyboard: a modal would
+    swallow the very keystrokes that refine the query.
+    """
+
+    DEFAULT_CSS = """
+    FileCompletePanel {
+        height: auto;
+        max-height: 12;
+        display: none;
+        background: #12121A;
+        border: solid #2A2A2A;
+        padding: 0 1;
+    }
+    FileCompletePanel.visible { display: block; }
+    FileCompletePanel #file-complete-list { height: auto; max-height: 9; background: #12121A; }
+    """
+
+    def __init__(self) -> None:
+        super().__init__(id="file-complete")
+        self._items: list[dict[str, Any]] = []
+        self._title = ""
+
+    def compose(self) -> ComposeResult:
+        yield Static(Text(""), id="file-complete-title")
+        yield OptionList(id="file-complete-list")
+
+    # -- state -----------------------------------------------------------
+    @property
+    def visible(self) -> bool:
+        return self.has_class("visible")
+
+    @property
+    def items(self) -> list[dict[str, Any]]:
+        return list(self._items)
+
+    def show(self, items: Sequence[dict[str, Any]], query: str) -> None:
+        self._items = [item for item in items if item.get("path")][:10]
+        self._title = t("tui.fileComplete.title", query=query)
+        title = self.query_one("#file-complete-title", Static)
+        title.update(Text(self._title, style=f"bold {BRAND}"))
+        options = self.query_one("#file-complete-list", OptionList)
+        options.clear_options()
+        for index, item in enumerate(self._items):
+            path = str(item.get("path") or "")
+            kind = str(item.get("kind") or "file")
+            label = Text()
+            if kind == "dir":
+                label.append("▤ ", style=BRAND)
+                label.append(path + "/", style=f"bold {TEXT}")
+                label.append(f"  {t('tui.fileComplete.dirTag')}", style=FAINT)
+            else:
+                label.append("· ", style=MUTED)
+                label.append(path, style=TEXT)
+            options.add_option(Option(label, id=str(index)))
+        options.highlighted = 0 if self._items else None
+        options.can_focus = False
+        self.add_class("visible")
+
+    def hide(self) -> None:
+        self._items = []
+        self.remove_class("visible")
+
+    def highlighted(self) -> dict[str, Any] | None:
+        if not self._items:
+            return None
+        options = self.query_one("#file-complete-list", OptionList)
+        index = options.highlighted
+        if index is None or not (0 <= index < len(self._items)):
+            return None
+        return self._items[index]
+
+    def move(self, delta: int) -> None:
+        if not self._items:
+            return
+        options = self.query_one("#file-complete-list", OptionList)
+        current = options.highlighted or 0
+        options.highlighted = (current + delta) % len(self._items)
 
 
 class SessionsScreen(KeymapDialog):
@@ -1336,6 +1469,7 @@ __all__ = [
     "ApprovalBar",
     "CommandPaletteScreen",
     "ConfirmScreen",
+    "FileCompletePanel",
     "FilesScreen",
     "HelpScreen",
     "KeymapDialog",
@@ -1350,5 +1484,6 @@ __all__ = [
     "SessionsScreen",
     "StatusBar",
     "TranscriptView",
+    "at_token",
     "fuzzy_score",
 ]

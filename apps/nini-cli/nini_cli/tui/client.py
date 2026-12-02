@@ -38,6 +38,8 @@ class TuiClient(Protocol):
 
     async def files_tree(self, path: str = ".", depth: int = 1) -> Any: ...
 
+    async def files_search(self, query: str, limit: int = 10) -> list[dict[str, Any]]: ...
+
     def events(
         self, since: int = 0, *, reconnect: bool = True
     ) -> AsyncIterator[dict[str, Any]]: ...
@@ -97,6 +99,25 @@ class NiniClientAdapter:
 
     async def files_tree(self, path: str = ".", depth: int = 1) -> Any:
         return await self._client.files_tree(path, depth=depth)
+
+    async def files_search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        """`GET /api/files/search` (the `@` completion backend).
+
+        Not on the SDK surface yet, so this goes through the client's REST entry
+        point — same token, same base URL, same error handling as every other
+        call. Older services answer 404; the caller treats that as "no matches".
+        """
+
+        try:
+            data = await self._client._request(  # noqa: SLF001
+                "GET", "/api/files/search", params={"q": query, "limit": limit}
+            )
+        except Exception:  # noqa: BLE001 — completion is best-effort, never fatal
+            return []
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
 
     def events(self, since: int = 0, *, reconnect: bool = True) -> AsyncIterator[dict[str, Any]]:
         return self._client.events(since, reconnect=reconnect)

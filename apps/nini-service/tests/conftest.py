@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-import uvicorn
-
-from live_server import LiveServer
 from fastapi.testclient import TestClient
+from live_server import LiveServer
 from nini_service.app import create_app
 from nini_service.config import Settings
 from nini_service.runtime_stub import MemoryRuntime
