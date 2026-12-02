@@ -1,0 +1,491 @@
+#!/usr/bin/env node
+/**
+ * Event-stream stability regression for the web console (P0: React error #185).
+ *
+ * The console used to apply every protocol event as its own store write. With a
+ * token-level `part.delta` stream plus the fs watcher's `file.changed` firehose,
+ * writes land between React's commit and its passive-effect flush; the
+ * `useSyncExternalStore` snapshot check then forces a sync re-render from the
+ * passive phase and React's nested-update counter ratchets to its limit:
+ *
+ *   Maximum update depth exceeded … (error #185)
+ *     at getRootForUpdatedFiber → forceStoreRerender → subscribeToStore
+ *     at setState (zustand) → handleEvent
+ *
+ * That throw happens inside the event pump, so the console shows
+ * 「事件流中断：… React error #185」and freezes (`lastSeq` stops advancing).
+ *
+ * This script drives the real built console against a same-origin fake service
+ * and asserts:
+ *
+ *   A. 500 coalesced `part.delta` burst    → every delta applied exactly once
+ *   B. socket drop + 300-delta backlog     → `resync.required` → snapshot rebuild
+ *                                            → no duplicated text, seq re-anchored
+ *   C. `file.changed` storm + big file tree → no #185, page stays responsive
+ *   D. optional soak (`SOAK_MS`)           → sockets/timers/heap do not grow
+ *
+ * Exit code 0 only when every check passes.
+ *
+ *   node apps/web/scripts/e2e-stream-stability.mjs
+ *   SOAK_MS=600000 node apps/web/scripts/e2e-stream-stability.mjs   # 10 min
+ */
+
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import WS from 'ws';
+
+import {
+  buildWeb,
+  captureFailure,
+  connectCdp,
+  createRunner,
+  freePort,
+  log,
+  makeMust,
+  openPage,
+  sleep,
+  startChrome,
+  stopChrome,
+  startStaticServer,
+} from './lib/e2e-harness.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(HERE, '..');
+const REPO_ROOT = path.resolve(WEB_DIR, '../..');
+const DIST = path.join(WEB_DIR, 'dist');
+
+const TOKEN = 'e2e-stream-token';
+const SESSION_ID = 'ses_stream_e2e';
+const REPLAY_LIMIT = 120;
+const BURST_DELTAS = 500;
+const BACKLOG_DELTAS = 300;
+const FILE_EVENTS = 400;
+const SOAK_MS = Number(process.env.SOAK_MS || 15000);
+
+const SESSION = {
+  id: SESSION_ID,
+  title: 'Stream stability session',
+  cwd: '/tmp/nini-stream',
+  model: 'nini-stream',
+  status: 'idle',
+  created_at: '2026-12-02T00:00:00.000Z',
+  updated_at: '2026-12-02T00:00:00.000Z',
+};
+
+/** Token text that survives markdown unchanged, so duplicates are detectable. */
+const tokenText = (index) => `delta${index} `;
+
+class FakeStreamService {
+  constructor() {
+    this.seq = 0;
+    this.events = [];
+    this.sockets = new Set();
+    this.resyncRequired = 0;
+    this.messages = new Map(); // id -> message
+    this.parts = new Map(); // id -> part (text accumulated)
+    this.messageOrder = [];
+    this.partOrder = new Map();
+    this.streaming = null;
+  }
+
+  async handle(req, res, url) {
+    const pathname = url.pathname;
+    if (pathname !== '/health' && !pathname.startsWith('/api/')) return false;
+    const auth = req.headers.authorization || '';
+    const json = (status, payload) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
+
+    if (pathname === '/health') return json(200, { ok: true, name: 'nini-stream-e2e', version: '0.1.0' }), true;
+    if (auth !== `Bearer ${TOKEN}`) return json(401, { code: 'unauthorized', message: 'bad token' }), true;
+
+    if (req.method === 'GET' && pathname === '/api/info')
+      return json(200, {
+        server_id: 'srv_stream_e2e',
+        name: 'nini-stream-e2e',
+        version: '0.1.0',
+        protocol: 1,
+        workspace: '/tmp/nini-stream',
+      }), true;
+    if (req.method === 'GET' && pathname === '/api/sessions') return json(200, { items: [SESSION] }), true;
+    if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/snapshot`) {
+      return json(200, {
+        session: SESSION,
+        messages: this.messageOrder.map((id) => this.messages.get(id)),
+        parts: [...this.parts.values()],
+        last_seq: this.seq,
+      }), true;
+    }
+    if (req.method === 'GET' && pathname === `/api/sessions/${SESSION_ID}/messages`)
+      return json(200, { items: this.messageOrder.map((id) => this.messages.get(id)) }), true;
+    if (req.method === 'GET' && pathname === '/api/files/tree') {
+      // A workspace root of $HOME produces hundreds of nodes; the point is that
+      // a `file.changed` storm must not re-walk it once per event.
+      const children = [];
+      for (let i = 0; i < 200; i += 1) {
+        children.push({ path: `src/mod-${i}.ts`, name: `mod-${i}.ts`, type: 'file', size: 100 + i });
+      }
+      for (let i = 0; i < 20; i += 1) {
+        children.push({
+          path: `pkg${i}`,
+          name: `pkg${i}`,
+          type: 'dir',
+          children: Array.from({ length: 10 }, (_, j) => ({
+            path: `pkg${i}/f${j}.ts`,
+            name: `f${j}.ts`,
+            type: 'file',
+          })),
+        });
+      }
+      return json(200, { path: '.', depth: 2, children }), true;
+    }
+    if (req.method === 'GET' && pathname === '/api/files/content')
+      return json(200, { path: 'README.md', content: '# x\n', hash: 'h' }), true;
+    if (req.method === 'GET' && pathname === '/api/files/diff') return json(200, { path: 'README.md', diff: '' }), true;
+    if (req.method === 'POST' && pathname === '/api/pty') return json(200, { pty_id: 'pty_stream_e2e' }), true;
+    return json(404, { code: 'not_found', message: `no route for ${req.method} ${pathname}` }), true;
+  }
+
+  attachWebSocket(server) {
+    const wss = new WS.Server({ server, path: '/ws' });
+    wss.on('connection', (socket, req) => {
+      const url = new URL(req.url || '/ws', 'http://local');
+      const since = Number(url.searchParams.get('since') || '0');
+      this.sockets.add(socket);
+      socket.on('close', () => this.sockets.delete(socket));
+      socket.on('message', (data) => {
+        let message;
+        try {
+          message = JSON.parse(data.toString());
+        } catch {
+          return;
+        }
+        if (message.type === 'ping') this.send(socket, { type: 'pong', seq: this.seq });
+      });
+      this.send(socket, {
+        v: 1,
+        seq: 0,
+        ts: new Date().toISOString(),
+        type: 'server.hello',
+        data: { server_id: 'srv_stream_e2e', name: 'nini-stream-e2e', version: '0.1.0', protocol: 1 },
+      });
+      if (this.seq - since > REPLAY_LIMIT) {
+        this.resyncRequired += 1;
+        this.send(socket, {
+          v: 1,
+          seq: this.seq,
+          ts: new Date().toISOString(),
+          type: 'resync.required',
+          data: { since, latest: this.seq },
+        });
+        return;
+      }
+      for (const event of this.events) if (event.seq > since) this.send(socket, event);
+    });
+    return wss;
+  }
+
+  send(socket, payload) {
+    if (socket.readyState !== WS.OPEN) return;
+    try {
+      socket.send(JSON.stringify(payload));
+    } catch {
+      /* socket vanished */
+    }
+  }
+
+  emit(type, data, session = SESSION_ID) {
+    this.seq += 1;
+    const event = { v: 1, seq: this.seq, ts: new Date().toISOString(), type, session, data };
+    this.events.push(event);
+    if (this.events.length > 8000) this.events.splice(0, 4000);
+    for (const socket of this.sockets) this.send(socket, event);
+    return event;
+  }
+
+  startStreaming() {
+    const now = new Date().toISOString();
+    const messageId = 'msg_stream';
+    const partId = 'prt_stream';
+    this.messages.set(messageId, {
+      id: messageId,
+      session: SESSION_ID,
+      role: 'assistant',
+      status: 'streaming',
+      created_at: now,
+    });
+    this.messageOrder.push(messageId);
+    this.parts.set(partId, { id: partId, message_id: messageId, type: 'text', text: '' });
+    this.partOrder.set(messageId, [partId]);
+    this.streaming = { messageId, partId };
+    this.emit('message.created', { message: this.messages.get(messageId) });
+    this.emit('part.updated', { message_id: messageId, part: this.parts.get(partId) });
+  }
+
+  delta(text) {
+    const { messageId, partId } = this.streaming;
+    const part = this.parts.get(partId);
+    part.text += text;
+    this.emit('part.delta', { message_id: messageId, part_id: partId, delta: text });
+  }
+
+  /** Burst `count` deltas at ~2ms cadence, batching the socket frames slightly. */
+  async burst(start, count) {
+    for (let index = 0; index < count; index += 1) {
+      this.delta(tokenText(start + index));
+      if (index % 50 === 49) await sleep(0);
+    }
+  }
+
+  /** Rotate to a new assistant message so a long soak does not grow one part forever. */
+  rotateStreaming() {
+    this.startStreaming();
+  }
+
+  heartbeat() {
+    const event = { v: 1, seq: this.seq, ts: new Date().toISOString(), type: 'server.heartbeat', data: { uptime_s: 1 } };
+    for (const socket of this.sockets) this.send(socket, event);
+  }
+
+  dropSockets() {
+    for (const socket of this.sockets) {
+      try {
+        socket.close(1012, 'e2e forced drop');
+      } catch {
+        /* already gone */
+      }
+    }
+    this.sockets.clear();
+  }
+}
+
+/** Expected transcript text for a delta range (spaces preserved). */
+function expectedText(total) {
+  let text = '';
+  for (let index = 0; index < total; index += 1) text += tokenText(index);
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+// ---------------------------------------------------------------------------
+// scenario
+// ---------------------------------------------------------------------------
+
+async function main() {
+  const runner = createRunner();
+  buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
+
+  const service = new FakeStreamService();
+  const port = await freePort();
+  const server = await startStaticServer({
+    port,
+    distDir: DIST,
+    handleRequest: (req, res, url) => service.handle(req, res, url),
+  });
+  service.attachWebSocket(server);
+  const webBase = `http://127.0.0.1:${port}`;
+
+  const chrome = await startChrome();
+  const consoleErrors = [];
+  const exceptions = [];
+  const cdp = await connectCdp(chrome.wsUrl, (message) => {
+    if (message.method === 'Runtime.consoleAPICalled') {
+      const text = message.params.args
+        .map((arg) => arg.value ?? arg.description ?? '')
+        .join(' ');
+      if (message.params.type === 'error') consoleErrors.push(text);
+    }
+    if (message.method === 'Runtime.exceptionThrown') {
+      const details = message.params.exceptionDetails;
+      exceptions.push(details.exception?.description || details.text);
+    }
+  });
+  const page = await openPage(cdp, 'about:blank');
+
+  // Same-origin connection (empty baseUrl) + instrumentation installed before
+  // the app boots: WebSocket / interval counters and the store probe.
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `
+      try {
+        localStorage.setItem('nini.web.connection', JSON.stringify({ mode: 'direct', baseUrl: '', token: ${JSON.stringify(TOKEN)} }));
+      } catch (error) {}
+      window.__probe = { sockets: 0, socketsOpen: 0, intervals: 0, timers: 0 };
+      const NativeWebSocket = window.WebSocket;
+      window.WebSocket = class extends NativeWebSocket {
+        constructor(...args) {
+          super(...args);
+          window.__probe.sockets += 1;
+          window.__probe.socketsOpen += 1;
+          this.addEventListener('close', () => { window.__probe.socketsOpen -= 1; });
+        }
+      };
+      const nativeSetInterval = window.setInterval.bind(window);
+      const nativeClearInterval = window.clearInterval.bind(window);
+      const liveIntervals = new Set();
+      window.setInterval = (fn, ms, ...rest) => {
+        const id = nativeSetInterval(fn, ms, ...rest);
+        liveIntervals.add(id);
+        window.__probe.intervals = liveIntervals.size;
+        return id;
+      };
+      window.clearInterval = (id) => {
+        liveIntervals.delete(id);
+        window.__probe.intervals = liveIntervals.size;
+        return nativeClearInterval(id);
+      };
+    `,
+  });
+  await page.send('Page.navigate', { url: `${webBase}/` });
+  const { evaluate, waitFor } = page;
+  const must = makeMust(runner, waitFor);
+
+  try {
+    // --- connect -----------------------------------------------------------
+    await must('控制台连接成功', `document.querySelector('.pill-label')?.textContent === '已连接'`, 20000);
+    await must('会话标题渲染', `document.querySelector('.chat-title h2')?.textContent === ${JSON.stringify(SESSION.title)}`);
+
+    const textLength = () =>
+      evaluate(`(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim().length`);
+    const seqNow = async () => {
+      const label = await evaluate(`document.querySelector('.pill-seq')?.textContent ?? ''`);
+      return Number(String(label).replace(/[^0-9]/g, ''));
+    };
+
+    // --- A. 500-delta burst ------------------------------------------------
+    service.startStreaming();
+    await must('流式消息出现', `!!document.querySelector('.msg-assistant')`, 10000);
+    await service.burst(0, BURST_DELTAS);
+    const burstExpected = expectedText(BURST_DELTAS);
+    let ok = await waitFor(`(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(burstExpected)}`, 20000);
+    runner.check('500 条 part.delta 全部按顺序应用一次（无丢失/重复）', Boolean(ok), ok ? undefined : `实际长度 ${await textLength()}，期望 ${burstExpected.length}`);
+    runner.check('消息行没有被复制（1 条）', (await evaluate(`document.querySelectorAll('.msg-assistant').length`)) === 1);
+    runner.check('seq 追平服务端', (await seqNow()) === service.seq, `UI ${await seqNow()} vs 服务端 ${service.seq}`);
+
+    // --- B. drop + backlog → resync.required → snapshot rebuild ------------
+    const beforeDrop = service.seq;
+    service.dropSockets();
+    await sleep(500); // let the client notice and start its backoff
+    for (let index = 0; index < BACKLOG_DELTAS; index += 1) service.delta(tokenText(BURST_DELTAS + index));
+    runner.check('构造出超出补发上限的缺口', service.seq - beforeDrop > REPLAY_LIMIT, `gap ${service.seq - beforeDrop}`);
+    await must('重连后恢复连接状态', `document.querySelector('.pill-label')?.textContent === '已连接'`, 30000);
+    await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 20000);
+    const rebuildExpected = expectedText(BURST_DELTAS + BACKLOG_DELTAS);
+    ok = await waitFor(`(document.querySelector('.msg-assistant .msg-body')?.textContent ?? '').replace(/\\s+/g, ' ').trim() === ${JSON.stringify(rebuildExpected)}`, 30000);
+    runner.check('重建后文本完整且不重复（快照 + 重放不叠字）', Boolean(ok), ok ? undefined : `实际长度 ${await textLength()}，期望 ${rebuildExpected.length}`);
+    runner.check('服务端确实要求过 resync', service.resyncRequired > 0, `resyncRequired=${service.resyncRequired}`);
+    runner.check('重建后消息仍只有 1 条', (await evaluate(`document.querySelectorAll('.msg-assistant').length`)) === 1);
+    runner.check('重建后 seq 重新锚定到服务端', (await seqNow()) === service.seq, `UI ${await seqNow()} vs 服务端 ${service.seq}`);
+    runner.check('重建期间没有被踢回连接页', (await evaluate('location.pathname')) === '/');
+
+    // --- C. file.changed storm (the #185 trigger) --------------------------
+    const stormStart = Date.now();
+    for (let index = 0; index < FILE_EVENTS; index += 1) {
+      service.emit('file.changed', { path: `src/mod-${index % 200}.ts`, kind: 'modified' });
+      if (index % 20 === 19) await sleep(10);
+    }
+    const stormMs = Date.now() - stormStart;
+    const evaluateStart = Date.now();
+    const responsive = await evaluate(`document.querySelector('.pill-seq')?.textContent || ''`);
+    const roundTrip = Date.now() - evaluateStart;
+    runner.check(
+      `file.changed 风暴后页面仍可响应（${FILE_EVENTS} 事件 / ${stormMs}ms，往返 ${roundTrip}ms）`,
+      Boolean(responsive) && roundTrip < 2000,
+      roundTrip >= 2000 ? '主线程被阻塞' : undefined,
+    );
+    ok = await waitFor(`document.querySelector('.pill-label')?.textContent === '已连接'`, 5000);
+    runner.check('风暴后仍保持连接', Boolean(ok));
+    await waitFor(`Number((document.querySelector('.pill-seq')?.textContent ?? '').replace(/[^0-9]/g, '')) >= ${service.seq}`, 15000);
+    runner.check('风暴后 seq 继续推进（事件泵没停）', (await seqNow()) >= service.seq, `UI ${await seqNow()} vs 服务端 ${service.seq}`);
+
+    // --- D. soak ----------------------------------------------------------
+    log(`· soak ${Math.round(SOAK_MS / 1000)}s（持续 ~10 delta/s + 心跳 + 文件事件，每 30s 采样）`);
+    const soakStarted = Date.now();
+    const samples = [];
+    let soakDelta = BURST_DELTAS + BACKLOG_DELTAS;
+    let deltasInMessage = 0;
+    const soakEmitter = setInterval(() => {
+      if (deltasInMessage >= 300) {
+        service.rotateStreaming();
+        deltasInMessage = 0;
+      }
+      service.delta(tokenText(soakDelta));
+      soakDelta += 1;
+      deltasInMessage += 1;
+    }, 100);
+    const soakFiles = setInterval(() => service.emit('file.changed', { path: 'src/soak.ts', kind: 'modified' }), 700);
+    const soakBeat = setInterval(() => service.heartbeat(), 30000);
+    try {
+      while (Date.now() - soakStarted < SOAK_MS) {
+        await sleep(Math.min(30000, Math.max(1000, SOAK_MS - (Date.now() - soakStarted))));
+        const probe = await evaluate(
+          `({
+            sockets: window.__probe.socketsOpen,
+            opened: window.__probe.sockets,
+            intervals: window.__probe.intervals,
+            seq: Number((document.querySelector('.pill-seq')?.textContent ?? '').replace(/[^0-9]/g, '')),
+            rows: document.querySelectorAll('.msg-assistant').length,
+          })`,
+        );
+        const heap = await page.send('Runtime.getHeapUsage').catch(() => null);
+        samples.push({ ...probe, heapMb: heap ? Math.round(heap.usedSize / 1024 / 1024) : null });
+        log(`  · t+${Math.round((Date.now() - soakStarted) / 1000)}s ${JSON.stringify(samples.at(-1))} serverSeq=${service.seq}`);
+        if (samples.length >= 2) {
+          const first = samples[0];
+          const last = samples.at(-1);
+          runner.check(
+            `soak: 打开的 WebSocket 不增长（${first.sockets} → ${last.sockets}）`,
+            last.sockets <= Math.max(first.sockets, 3),
+          );
+          runner.check(`soak: interval 不泄漏（${first.intervals} → ${last.intervals}）`, last.intervals <= first.intervals + 1);
+          if (first.heapMb !== null && last.heapMb !== null) {
+            runner.check(
+              `soak: 堆没有线性增长（${first.heapMb}MB → ${last.heapMb}MB）`,
+              last.heapMb < Math.max(first.heapMb * 3, first.heapMb + 120),
+            );
+          }
+        }
+        runner.check('soak: 仍保持连接', (await evaluate(`document.querySelector('.pill-label')?.textContent`)) === '已连接');
+      }
+    } finally {
+      clearInterval(soakEmitter);
+      clearInterval(soakFiles);
+      clearInterval(soakBeat);
+    }
+    if (samples.length > 0) {
+      const last = samples.at(-1);
+      runner.check('soak: seq 追平服务端（事件泵没落后）', last.seq >= service.seq - 5, `UI ${last.seq} vs 服务端 ${service.seq}`);
+      runner.check(
+        'soak: 消息行数与服务端一致（流式轮转没有复制/丢行）',
+        last.rows === service.messageOrder.length,
+        `UI ${last.rows} 行 vs 服务端 ${service.messageOrder.length} 条`,
+      );
+    }
+
+    // --- error gates -------------------------------------------------------
+    const depthErrors = [...consoleErrors, ...exceptions].filter((text) => /185|Maximum update depth|getSnapshot should be cached/i.test(String(text)));
+    runner.check('没有 React #185 / getSnapshot 告警', depthErrors.length === 0, depthErrors.slice(0, 2).join(' | ').slice(0, 400));
+    runner.check('没有未捕获异常', exceptions.length === 0, exceptions.slice(0, 2).join(' | ').slice(0, 400));
+    const toastTexts = await evaluate(`[...document.querySelectorAll('.toast-text')].map((el) => el.textContent).join(' | ')`);
+    runner.check(
+      '没有「事件流中断」/ React #185 toast',
+      !/185|Maximum update depth|事件流中断/.test(String(toastTexts)),
+      String(toastTexts).slice(0, 400),
+    );
+    runner.check('没有其它 console.error', consoleErrors.length === 0, consoleErrors.slice(0, 2).join(' | ').slice(0, 400));
+  } catch (error) {
+    runner.check('场景执行完成', false, error instanceof Error ? error.message : String(error));
+    await captureFailure(cdp, page.sessionId);
+  }
+
+  const failed = runner.summary('stream stability e2e');
+  cdp.close();
+  await stopChrome(chrome);
+  server.close();
+  process.exit(failed === 0 ? 0 : 1);
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(2);
+});

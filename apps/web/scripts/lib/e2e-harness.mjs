@@ -7,7 +7,7 @@
  */
 
 import { execFileSync, spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import net from 'node:net';
@@ -142,7 +142,51 @@ export function chromeBinary() {
   return found;
 }
 
+function swapUsage() {
+  try {
+    const out = execFileSync('sysctl', ['-n', 'vm.swapusage'], { encoding: 'utf8' });
+    const used = /used = ([\d.]+)M/.exec(out);
+    const total = /total = ([\d.]+)M/.exec(out);
+    if (!used || !total) return null;
+    return { used: Number(used[1]), total: Number(total[1]) };
+  } catch {
+    return null;
+  }
+}
+
+// 机器内存吃紧时（swap 用满）再起 headless Chrome 会把用户自己的浏览器拖到被
+// macOS 杀掉。默认拒绝启动，明确提示；确需跑用 NINI_E2E_ALLOW_HIGH_SWAP=1。
+export function assertMemoryHeadroom() {
+  if (process.env.NINI_E2E_ALLOW_HIGH_SWAP === '1') return;
+  const swap = swapUsage();
+  if (!swap || swap.total <= 0) return;
+  const ratio = swap.used / swap.total;
+  if (ratio < 0.85) return;
+  throw new Error(
+    `swap 已用 ${swap.used.toFixed(0)}M / ${swap.total.toFixed(0)}M（${(ratio * 100).toFixed(0)}%），` +
+      '为避免把系统内存打满、连带杀掉用户自己的 Chrome，已拒绝启动 e2e。\n' +
+      '先关掉不用的模拟器/容器，或显式设置 NINI_E2E_ALLOW_HIGH_SWAP=1。',
+  );
+}
+
+export async function stopChrome(chrome) {
+  if (!chrome) return;
+  try {
+    chrome.proc.kill('SIGTERM');
+  } catch {}
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  if (chrome.proc.exitCode === null) {
+    try {
+      chrome.proc.kill('SIGKILL');
+    } catch {}
+  }
+  try {
+    rmSync(chrome.userDataDir, { recursive: true, force: true });
+  } catch {}
+}
+
 export async function startChrome() {
+  assertMemoryHeadroom();
   const port = await freePort();
   const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'nini-e2e-chrome-'));
   const proc = spawn(
@@ -180,7 +224,7 @@ export async function startChrome() {
   }
 }
 
-export async function connectCdp(wsUrl) {
+export async function connectCdp(wsUrl, onEvent) {
   const socket = new WS(wsUrl);
   await new Promise((resolve, reject) => {
     socket.once('open', resolve);
@@ -195,7 +239,18 @@ export async function connectCdp(wsUrl) {
     } catch {
       return;
     }
-    if (message.id === undefined) return;
+    if (message.id === undefined) {
+      // Protocol notifications (console API calls, exceptions, …) are handed to
+      // the caller; requests we sent are resolved below.
+      if (onEvent) {
+        try {
+          onEvent(message);
+        } catch {
+          /* a broken listener must not take the CDP client down */
+        }
+      }
+      return;
+    }
     const entry = pending.get(message.id);
     if (!entry) return;
     pending.delete(message.id);
