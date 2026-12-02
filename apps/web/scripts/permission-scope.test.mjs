@@ -54,8 +54,14 @@ execFileSync(
 );
 
 const { applyEvents } = await import(pathToFileURL(path.join(outDir, 'store/events.js')).href);
-const { buildPermissionBody, permissionKeyAction, policyNoticeText, turnApprovalLabel } =
-  await import(pathToFileURL(path.join(outDir, 'lib/permissionScope.js')).href);
+const {
+  buildPermissionBody,
+  permissionKeyAction,
+  policyNoticeText,
+  policyScopeName,
+  policySummaryText,
+  turnApprovalLabel,
+} = await import(pathToFileURL(path.join(outDir, 'lib/permissionScope.js')).href);
 
 test.after(() => rmSync(outDir, { recursive: true, force: true }));
 
@@ -130,6 +136,16 @@ test('policy notice wording names the scope and the tool', () => {
   assert.equal(policyNoticeText(undefined, 'once'), '已按授权放行 该操作');
 });
 
+test('the aggregated summary names the scope, the tool and the count', () => {
+  assert.equal(policySummaryText('bash', 'session', 12), '已按「本会话」授权自动放行 bash ×12');
+  assert.equal(policySummaryText('bash', 'turn', 5), '已按「本回合」授权自动放行 bash ×5');
+  assert.equal(policySummaryText('*', 'turn', 2), '已按「本轮全部」授权自动放行 全部工具 ×2');
+  assert.equal(policyScopeName('bash', 'session'), '本会话');
+  assert.equal(policyScopeName(undefined, 'once'), '单次');
+  // A zero / NaN count still reads as one approval, never "×0".
+  assert.equal(policySummaryText('write', 'session', 0), '已按「本会话」授权自动放行 write ×1');
+});
+
 test('turn label counts from 1 and handles a cold store', () => {
   assert.equal(turnApprovalLabel(1), '本回合第 1 个审批');
   assert.equal(turnApprovalLabel(3), '本回合第 3 个审批');
@@ -151,6 +167,7 @@ const emptyState = () => ({
   permissions: [],
   policyNotices: [],
   turnPermissionCount: {},
+  turnKey: {},
   historyLoaded: {},
   history: {},
   sending: {},
@@ -234,6 +251,10 @@ test('by="policy" is a quiet transcript line: no toast, request removed', () => 
   assert.equal(state.policyNotices[0].tool, 'bash');
   assert.equal(state.policyNotices[0].scope, 'turn');
   assert.equal(state.policyNotices[0].session, 'ses_1');
+  assert.equal(state.policyNotices[0].count, 1, 'a single approval counts once');
+  assert.deepEqual(state.policyNotices[0].recent, [
+    { ts: state.policyNotices[0].ts, scope: 'turn' },
+  ]);
   assert.equal(state.toasts.length, 0, 'a policy approval must not interrupt with a toast');
 });
 
@@ -253,7 +274,118 @@ test('a policy grant with a never-requested id still leaves a notice (real §23 
   assert.equal(state.policyNotices.length, 1);
   assert.equal(state.policyNotices[0].session, 'ses_1');
   assert.equal(state.policyNotices[0].tool, 'bash');
+  assert.equal(state.policyNotices[0].count, 1);
   assert.equal(state.toasts.length, 0);
+});
+
+test('five policy approvals in one turn fold into one row counted ×5', () => {
+  let state = emptyState();
+  state = apply(state, [
+    envelope('message.created', {
+      message: {
+        id: 'msg_turn1',
+        session: 'ses_1',
+        role: 'user',
+        created_at: '2026-12-03T10:00:00.000Z',
+      },
+    }),
+  ]);
+  const five = Array.from({ length: 5 }, (_, index) =>
+    envelope('permission.resolved', {
+      request_id: `perm_auto_${index}`,
+      decision: 'allow',
+      by: 'policy',
+      scope: 'session',
+      tool: 'bash',
+    }),
+  );
+  state = apply(state, five);
+
+  assert.equal(state.policyNotices.length, 1, 'one row, not five');
+  assert.equal(state.policyNotices[0].count, 5);
+  assert.equal(state.policyNotices[0].turn, 'msg_turn1', 'bucketed under the opening turn');
+  assert.equal(
+    state.policyNotices[0].recent.length,
+    3,
+    'the expandable detail keeps the last three approvals',
+  );
+  assert.equal(state.toasts.length, 0);
+
+  const summary = policySummaryText(
+    state.policyNotices[0].tool,
+    state.policyNotices[0].scope,
+    state.policyNotices[0].count,
+  );
+  assert.equal(summary, '已按「本会话」授权自动放行 bash ×5');
+});
+
+test('a new turn restarts the count instead of growing the old row', () => {
+  let state = emptyState();
+  const prompt = (id) =>
+    envelope('message.created', {
+      message: { id, session: 'ses_1', role: 'user', created_at: '2026-12-03T10:00:00.000Z' },
+    });
+  const policy = (index) =>
+    envelope('permission.resolved', {
+      request_id: `perm_${index}`,
+      decision: 'allow',
+      by: 'policy',
+      scope: 'turn',
+      tool: 'bash',
+    });
+
+  state = apply(state, [prompt('msg_turn1'), policy(1), policy(2)]);
+  assert.equal(state.policyNotices.length, 1);
+  assert.equal(state.policyNotices[0].count, 2);
+
+  state = apply(state, [prompt('msg_turn2'), policy(3)]);
+  assert.equal(state.policyNotices.length, 2, 'the next turn gets its own row');
+  assert.equal(state.policyNotices[0].count, 2, 'the finished turn keeps its row');
+  assert.equal(state.policyNotices[1].count, 1);
+  assert.equal(state.policyNotices[1].turn, 'msg_turn2');
+});
+
+test('different tools in one turn stay on separate rows', () => {
+  let state = emptyState();
+  state = apply(state, [
+    envelope('message.created', {
+      message: {
+        id: 'msg_t',
+        session: 'ses_1',
+        role: 'user',
+        created_at: '2026-12-03T10:00:00.000Z',
+      },
+    }),
+    envelope('permission.resolved', {
+      request_id: 'perm_a',
+      decision: 'allow',
+      by: 'policy',
+      scope: 'turn',
+      tool: 'bash',
+    }),
+    envelope('permission.resolved', {
+      request_id: 'perm_b',
+      decision: 'allow',
+      by: 'policy',
+      scope: 'turn',
+      tool: 'write',
+    }),
+    envelope('permission.resolved', {
+      request_id: 'perm_c',
+      decision: 'allow',
+      by: 'policy',
+      scope: 'turn',
+      tool: 'bash',
+    }),
+  ]);
+  assert.equal(state.policyNotices.length, 2);
+  assert.deepEqual(
+    state.policyNotices.map((notice) => [notice.tool, notice.count]),
+    [
+      ['bash', 2],
+      ['write', 1],
+    ],
+  );
 });
 
 test('a human decision still shows the record toast, never a policy notice', () => {

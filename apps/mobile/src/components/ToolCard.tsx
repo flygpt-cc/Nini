@@ -31,12 +31,41 @@ function statusMeta(status: string): { label: string; color: string } {
 
 /** v1.1 §12: `Part.tool` is `string | object | null`. */
 function toolName(tool: Part['tool']): string {
-  if (typeof tool === 'string' && tool) return tool;
+  if (typeof tool === 'string' && tool.trim()) return tool.trim();
   if (tool && typeof tool === 'object') {
-    const name = (tool as Record<string, unknown>).name;
-    if (typeof name === 'string' && name) return name;
+    const record = tool as Record<string, unknown>;
+    const name = record.name ?? record.tool;
+    if (typeof name === 'string' && name.trim()) return name.trim();
   }
-  return 'tool';
+  return t('tool.fallback');
+}
+
+/** One-line argument summary for the card header (≤ 80 chars, empty ⇒ ''). */
+function argSummary(value: unknown, limit = 80): string {
+  if (value === undefined || value === null) return '';
+  let text: string;
+  if (typeof value === 'string') {
+    text = value;
+  } else if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const preferred = ['command', 'cmd', 'path', 'file', 'pattern', 'query', 'url']
+      .map((key) => record[key])
+      .find((item) => typeof item === 'string' || typeof item === 'number');
+    if (preferred !== undefined) {
+      text = String(preferred);
+    } else {
+      try {
+        text = JSON.stringify(value);
+      } catch {
+        text = String(value);
+      }
+    }
+  } else {
+    text = String(value);
+  }
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (!flat || flat === '{}' || flat === '[]') return '';
+  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
 }
 
 /** Collapsible tool-call card (tool.call / tool.result arrive separately). */
@@ -47,6 +76,7 @@ export function ToolCard({ part }: { part: Part }) {
   const meta = statusMeta(status);
   const input = pretty(state.input);
   const output = pretty(state.output);
+  const summary = argSummary(state.input);
   const duration =
     typeof state.duration_ms === 'number' ? `${Math.round(state.duration_ms)}ms` : '';
 
@@ -60,6 +90,11 @@ export function ToolCard({ part }: { part: Part }) {
         <Text style={styles.tool} numberOfLines={1}>
           {toolName(part.tool)}
         </Text>
+        {summary ? (
+          <Text style={styles.summary} numberOfLines={1}>
+            {summary}
+          </Text>
+        ) : null}
         <Text style={[styles.status, { color: meta.color }]}>{meta.label}</Text>
         {duration ? <Text style={styles.duration}>{duration}</Text> : null}
         <Text style={styles.chevron}>{expanded ? '⌄' : '›'}</Text>
@@ -125,6 +160,12 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: '600',
     color: colors.text,
+  },
+  summary: {
+    flexShrink: 1,
+    fontSize: 10,
+    color: colors.muted,
+    fontFamily: mono,
   },
   status: {
     fontSize: 11,

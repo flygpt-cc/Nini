@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { useState } from 'react';
 
-import { prettyJSON } from '../lib/format';
+import { prettyJSON, toolArgSummary } from '../lib/format';
 import { t } from '../lib/i18n';
 import type { ToolPart, ToolStatus } from '../lib/types';
 
@@ -12,10 +12,17 @@ const LABEL_KEY: Record<ToolStatus, string> = {
   error: 'tool.failed',
 };
 
+/** Legacy parts persisted with the placeholder name still read 「工具调用」. */
+function toolTitle(name: string): string {
+  const trimmed = (name ?? '').trim();
+  return !trimmed || trimmed === 'tool' ? t('tool.fallback') : trimmed;
+}
+
 export function ToolCard({ part }: { part: ToolPart }) {
   const [open, setOpen] = useState(part.state.status === 'error');
   const input = prettyJSON(part.state.input);
   const output = prettyJSON(part.state.output);
+  const summary = toolArgSummary(part.state.input);
   const hasBody = Boolean(input || output || part.state.error);
 
   return (
@@ -32,7 +39,12 @@ export function ToolCard({ part }: { part: ToolPart }) {
         <span className="tool-icon" aria-hidden="true">
           ⚙
         </span>
-        <span className="tool-name">{part.tool}</span>
+        <span className="tool-name">{toolTitle(part.tool)}</span>
+        {summary && (
+          <span className="tool-summary" title={summary}>
+            {summary}
+          </span>
+        )}
         <span className={clsx('tool-status', `is-${part.state.status}`)}>
           {t(LABEL_KEY[part.state.status])}
         </span>

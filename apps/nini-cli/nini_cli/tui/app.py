@@ -399,7 +399,11 @@ class NiniTUIApp(App[None]):
         self._refresh_status()
         if change.sessions_changed or not self._sidebar_ready:
             self._refresh_sidebar()
-        self.transcript.refresh_content(change.touched_messages, structural=change.structural)
+        self.transcript.refresh_content(
+            change.touched_messages,
+            structural=change.structural,
+            policy=change.policy_changed,
+        )
         self._refresh_hint()
         self._refresh_approval()
 
@@ -971,9 +975,7 @@ class NiniTUIApp(App[None]):
         session = self.store.active
         if title and session is not None:
             session.title = title
-            self.store.add_system_message(
-                "· " + t("tui.renamed", title=session.short_title)
-            )
+            self.store.add_system_message("· " + t("tui.renamed", title=session.short_title))
             self._refresh_views(Change(structural=True, sessions_changed=True))
         self.prompt.focus()
 
@@ -1027,9 +1029,7 @@ class NiniTUIApp(App[None]):
                 default=None,
             )
             hint = t("tui.unknownCommandHint", name=match[1]) if match else ""
-            self.store.add_system_message(
-                "! " + t("tui.unknownCommand", name=name, hint=hint)
-            )
+            self.store.add_system_message("! " + t("tui.unknownCommand", name=name, hint=hint))
             self._refresh_views(Change(structural=True))
             return
         self.run_worker(self.run_command(name, tail.strip()), name="command")

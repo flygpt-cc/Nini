@@ -80,10 +80,45 @@ export function permissionKeyAction(key: string, shiftKey = false): PermissionKe
 
 /** 「已按本轮授权放行 bash」 — the quiet inline record of a policy approval. */
 export function policyNoticeText(tool: string | undefined, scope: PermissionScope): string {
-  const name = tool === ALL_TOOLS ? t('approval.toolAll') : tool || t('approval.toolFallback');
+  const name = policyToolName(tool);
   if (scope === 'session') return t('approval.policyNotice.session', { tool: name });
   if (scope === 'turn') return t('approval.policyNotice', { tool: name });
   return t('approval.policyNotice.once', { tool: name });
+}
+
+/** Human name for the tool a grant covers (`*` = every tool). */
+export function policyToolName(tool: string | undefined): string {
+  return tool === ALL_TOOLS ? t('approval.toolAll') : tool || t('approval.toolFallback');
+}
+
+/**
+ * The name of the grant a policy approval was served from — shared wording for
+ * web / mobile / CLI / TUI: 本回合 / 本会话 / 本轮全部 / 单次.
+ */
+export function policyScopeName(tool: string | undefined, scope: PermissionScope): string {
+  if (scope === 'turn' && tool === ALL_TOOLS) return t('approval.scopeName.all');
+  if (scope === 'session') return t('approval.scopeName.session');
+  if (scope === 'turn') return t('approval.scopeName.turn');
+  return t('approval.scopeName.once');
+}
+
+/**
+ * 「已按「本会话」授权自动放行 bash ×12」 — the aggregated summary row.
+ *
+ * One row per `(turn, tool)`: a granted scope can serve a dozen tool calls in a
+ * single turn, and one line per event is what filled the transcript.
+ */
+export function policySummaryText(
+  tool: string | undefined,
+  scope: PermissionScope,
+  count: number,
+): string {
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;
+  return t('approval.policyAuto', {
+    scope: policyScopeName(tool, scope),
+    tool: policyToolName(tool),
+    count: n,
+  });
 }
 
 /** 「本回合第 N 个审批」 (N = 1 for the first request of a turn). */

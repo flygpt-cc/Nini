@@ -101,6 +101,20 @@ class PermissionEntry:
 
 
 @dataclass
+class PolicyGroup:
+    """One folded bucket of §23 policy approvals: ``(tool, scope) → count``."""
+
+    tool: str
+    scope: str
+    count: int
+    ts: str = ""
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return (self.tool, self.scope)
+
+
+@dataclass
 class Change:
     """What one batch of events changed, so the UI can repaint selectively."""
 
@@ -110,6 +124,8 @@ class Change:
     permissions_changed: bool = False
     usage_changed: bool = False
     resync: bool = False
+    #: A policy approval was folded: the transcript's summary block must re-render.
+    policy_changed: bool = False
     notices: list[str] = field(default_factory=list)
     new_prompt: bool = False
 
@@ -120,6 +136,7 @@ class Change:
         self.permissions_changed = self.permissions_changed or other.permissions_changed
         self.usage_changed = self.usage_changed or other.usage_changed
         self.resync = self.resync or other.resync
+        self.policy_changed = self.policy_changed or other.policy_changed
         self.new_prompt = self.new_prompt or other.new_prompt
         self.notices.extend(other.notices)
         return self
@@ -133,6 +150,7 @@ class Change:
             or self.permissions_changed
             or self.usage_changed
             or self.resync
+            or self.policy_changed
             or self.notices
         )
 
@@ -145,5 +163,6 @@ __all__ = [
     "MessageData",
     "PartData",
     "PermissionEntry",
+    "PolicyGroup",
     "SessionData",
 ]

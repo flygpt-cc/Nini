@@ -1,13 +1,22 @@
 import clsx from 'clsx';
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  Fragment,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { timeAgo } from '../lib/format';
 import { t } from '../lib/i18n';
-import { policyNoticeText } from '../lib/permissionScope';
-import type { Message } from '../lib/types';
+import type { Message, PolicyNotice } from '../lib/types';
 import { useStore } from '../store/useStore';
 import { Composer } from './Composer';
 import { Markdown } from './Markdown';
+import { PolicySummary } from './PolicySummary';
 import { ToolCard } from './ToolCard';
 
 const EMPTY_IDS: string[] = [];
@@ -112,6 +121,64 @@ export function ChatView() {
   const status = useStore((state) => state.status);
   const loadOlder = useStore((state) => state.loadOlder);
   const policyNotices = useStore((state) => state.policyNotices);
+  const messageById = useStore((state) => state.messageById);
+
+  /**
+   * A turn's policy summary belongs after the turn's *last assistant* message,
+   * never between the user prompt and the reply. Turn keys are the user message
+   * ids, so prepended history cannot relocate a summary.
+   */
+  const turnEnds = useMemo(() => {
+    const endForTurn = new Map<string, string>();
+    let turn = '';
+    let lastId = '';
+    let lastAssistantId: string | null = null;
+    const commit = () => {
+      if (turn) endForTurn.set(turn, lastAssistantId ?? lastId);
+    };
+    for (const id of messageIds) {
+      const message = messageById[id];
+      if (!message) continue;
+      if (message.role === 'user') {
+        commit();
+        turn = message.id;
+        lastAssistantId = null;
+        lastId = id;
+        continue;
+      }
+      if (!turn) continue;
+      lastId = id;
+      if (message.role === 'assistant') lastAssistantId = id;
+    }
+    commit();
+    return endForTurn;
+  }, [messageIds, messageById]);
+
+  /** `(turn, tool)` buckets, already folded by the reducer. */
+  const noticesByTurn = useMemo(() => {
+    const map = new Map<string, PolicyNotice[]>();
+    for (const notice of policyNotices) {
+      if (notice.session !== session?.id) continue;
+      const list = map.get(notice.turn);
+      if (list) list.push(notice);
+      else map.set(notice.turn, [notice]);
+    }
+    return map;
+  }, [policyNotices, session?.id]);
+
+  /** Message id → the turn it closes (so the row can be drawn right after it). */
+  const noticeAt = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [turn, messageId] of turnEnds) {
+      if (noticesByTurn.has(turn)) map.set(messageId, turn);
+    }
+    return map;
+  }, [turnEnds, noticesByTurn]);
+
+  const placedTurns = new Set(turnEnds.keys());
+  const unplaced = [...noticesByTurn.entries()]
+    .filter(([turn]) => !placedTurns.has(turn))
+    .map(([, notices]) => notices);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   /** True while the view sits at the tail (new messages follow). */
@@ -290,15 +357,19 @@ export function ChatView() {
             <p className="muted">{t('empty.messages')}</p>
           </div>
         ) : (
-          messageIds.map((id) => <MessageRow key={id} id={id} />)
+          messageIds.map((id) => {
+            const turn = noticeAt.get(id);
+            return (
+              <Fragment key={id}>
+                <MessageRow id={id} />
+                {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
+              </Fragment>
+            );
+          })
         )}
-        {policyNotices
-          .filter((notice) => notice.session === session.id)
-          .map((notice) => (
-            <div key={notice.id} className="policy-notice" data-policy-notice="1" role="status">
-              {policyNoticeText(notice.tool, notice.scope)}
-            </div>
-          ))}
+        {unplaced.map((notices) => (
+          <PolicySummary key={notices[0]?.turn ?? 'unplaced'} notices={notices} />
+        ))}
         {history?.loading && messageIds.length > 0 && (
           <div className="muted small chat-paging" aria-live="polite">
             {t('empty.history.loading')}

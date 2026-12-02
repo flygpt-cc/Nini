@@ -161,6 +161,11 @@ async def _consume(
                 idle = False
             elif etype == "permission.resolved":
                 pending.discard(str(data.get("request_id") or ""))
+                # §23: a grant from the scope table is silent (no human decided).
+                # Fold it and let `finish()` print one line per (tool, scope);
+                # one line per event is what used to fill the terminal.
+                if str(data.get("by") or "") == "policy":
+                    printer.policy(data.get("tool"), data.get("scope"))
             elif etype == "message.completed":
                 if data.get("message_id") == user_message_id:
                     continue

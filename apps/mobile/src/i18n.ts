@@ -244,6 +244,26 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已按本会话授权放行 {tool}',
     en: "Allowed {tool} under this session's grant",
   },
+  'approval.policyAuto': {
+    zh: '已按「{scope}」授权自动放行 {tool} ×{count}',
+    en: 'Auto-allowed {tool} ×{count} ({scope})',
+  },
+  'approval.scopeName.turn': {
+    zh: '本回合',
+    en: 'this turn',
+  },
+  'approval.scopeName.session': {
+    zh: '本会话',
+    en: 'this session',
+  },
+  'approval.scopeName.all': {
+    zh: '本轮全部',
+    en: 'all tools this turn',
+  },
+  'approval.scopeName.once': {
+    zh: '单次',
+    en: 'single approval',
+  },
   'approval.by': {
     zh: '由 {by} 批准',
     en: 'Approved by {by}',
@@ -625,8 +645,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Enter to send · Shift+Enter for a new line',
   },
   'composer.placeholder': {
-    zh: '描述你想让 agent 做的事…（mock 模式下提到「删除」会触发权限请求）',
-    en: 'Describe what you want the agent to do… (in mock mode, mentioning “delete” opens an approval)',
+    zh: '描述你想让 agent 做的事…',
+    en: 'Describe what you want the agent to do…',
   },
   'composer.placeholder.noSession': {
     zh: '先选择或新建一个会话',
@@ -1075,6 +1095,10 @@ export const MESSAGES: Record<string, Entry> = {
   'tool.empty': {
     zh: '暂无输出',
     en: 'No output yet',
+  },
+  'tool.fallback': {
+    zh: '工具调用',
+    en: 'Tool call',
   },
   'toast.close': {
     zh: '关闭提示',

@@ -24,8 +24,9 @@ from rich.text import Text
 from textual.strip import Strip
 
 from nini_cli.i18n import t
+from nini_cli.policy import policy_text
 from nini_cli.tui.markdown import RENDERER
-from nini_cli.tui.models import MessageData, PartData
+from nini_cli.tui.models import MessageData, PartData, PolicyGroup
 from nini_cli.tui.palette import (
     BODY,
     BRAND,
@@ -48,6 +49,8 @@ INDENT = "  "
 
 MAX_COLLAPSED_OUTPUT = 3
 MAX_EXPANDED_OUTPUT = 12
+#: At most this many tool kinds per turn; the rest folds into `… +N 类工具`.
+MAX_POLICY_ROWS = 3
 
 _MARKERS = ("#", "`", "*", ">", "[", "|", "~~", "\n- ", "\n1. ", "\n* ")
 
@@ -189,8 +192,7 @@ def strip_background(strip: Strip, background: str = INK) -> Strip:
 
     segments = list(strip)
     if segments and all(
-        segment.style is not None and segment.style.bgcolor is not None
-        for segment in segments
+        segment.style is not None and segment.style.bgcolor is not None for segment in segments
     ):
         return strip
     ink = Style(bgcolor=Color.parse(background))
@@ -404,6 +406,37 @@ def render_message(
     return lines.wrap(), lines.cards
 
 
+def render_policy_summary(
+    groups: Sequence[PolicyGroup],
+    console: Console,
+    width: int,
+) -> list[Strip]:
+    """The turn's folded auto-approvals: one quiet line per tool (max 3).
+
+    Same rule as the web console: a granted scope can answer a dozen tool calls,
+    but the transcript shows one row per `(turn, tool)` and folds the fourth tool
+    onward into `… +N 类工具`.
+    """
+
+    lines = _Lines(console, max(1, width))
+    shown = list(groups)[:MAX_POLICY_ROWS]
+    for group in shown:
+        row = Text()
+        row.append(INDENT)
+        row.append("· ", style=DIM)
+        row.append(policy_text(group.tool, group.scope, group.count), style=FAINT)
+        lines.add(row)
+    hidden = len(groups) - len(shown)
+    if hidden > 0:
+        row = Text()
+        row.append(INDENT)
+        row.append("· ", style=DIM)
+        row.append(t("tui.policyMore", n=hidden), style=FAINT)
+        lines.add(row)
+    lines.blank()
+    return lines.wrap()
+
+
 def render_system_notice(text: str, console: Console, width: int) -> list[Strip]:
     """A single CLI-local notice line (command output, hints, errors)."""
 
@@ -462,6 +495,7 @@ __all__ = [
     "output_lines",
     "relative_time",
     "render_message",
+    "render_policy_summary",
     "render_system_notice",
     "strip_background",
     "time_label",

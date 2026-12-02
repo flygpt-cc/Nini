@@ -391,20 +391,38 @@ async function runScenario({ runner, page, service }) {
     JSON.stringify(grantBody),
   );
 
-  // The other two bash calls must resolve silently through policy.
+  // The other two bash calls must resolve silently through policy — and fold
+  // into ONE summary row with a live count, not two lines.
   await must(
-    '后两段 bash 静默放行（出现 policy 提示）',
-    `document.querySelectorAll('.policy-notice[data-policy-notice]').length === 2`,
+    '后两段 bash 静默放行（折叠成一行汇总）',
+    `document.querySelectorAll('[data-policy-summary]').length === 1`,
     15000,
   );
   const notices = await evaluate(
-    `Array.from(document.querySelectorAll('.policy-notice')).map((el) => el.textContent)`,
+    `Array.from(document.querySelectorAll('[data-policy-summary]')).map((el) => el.textContent)`,
   );
   runner.check(
-    'policy 提示写明「已按本轮授权放行 bash」',
-    notices.every((text) => String(text).includes('已按本轮授权放行 bash')),
+    '汇总行写明「已按「本回合」授权自动放行 bash ×2」',
+    notices.length === 1 && String(notices[0]).includes('已按「本回合」授权自动放行 bash ×2'),
     JSON.stringify(notices),
   );
+  const placement = await evaluate(`(() => {
+      const rows = Array.from(document.querySelectorAll('.chat-scroll > *'));
+      let lastAssistant = -1;
+      rows.forEach((el, index) => {
+        if (el.matches('article.msg.msg-assistant')) lastAssistant = index;
+      });
+      const summary = rows.findIndex((el) => el.querySelector('[data-policy-summary]'));
+      return { lastAssistant, summary, rows: rows.length };
+    })()`);
+  runner.check(
+    '汇总行在该回合最后一条 assistant 消息之后',
+    Boolean(placement) &&
+      placement.lastAssistant >= 0 &&
+      placement.summary > placement.lastAssistant,
+    JSON.stringify(placement),
+  );
+
   runner.check(
     '全程只弹过一次审批（后两次没弹窗）',
     (await modalCount(page)) === 0 && service.permissionRequests === 1,
@@ -412,9 +430,7 @@ async function runScenario({ runner, page, service }) {
   );
   runner.check(
     'policy 放行没有用 toast 打断',
-    !(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)).includes(
-      '已按本轮授权放行',
-    ),
+    !(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)).includes('已按'),
   );
   runner.check(
     '服务端只发出 2 个 policy 放行事件',
@@ -449,9 +465,18 @@ async function runScenario({ runner, page, service }) {
     JSON.stringify(wildcardBody),
   );
   await must(
-    '本回合剩余 bash 静默放行（policy 提示增至 4 条）',
-    `document.querySelectorAll('.policy-notice[data-policy-notice]').length === 4`,
+    '第二回合也只剩一行汇总（共两行，第一回合的冻结）',
+    `document.querySelectorAll('[data-policy-summary]').length === 2`,
     15000,
+  );
+  const afterTwoTurns = await evaluate(
+    `Array.from(document.querySelectorAll('[data-policy-summary]')).map((el) => el.textContent)`,
+  );
+  runner.check(
+    '两行各记各的回合计数（×2 / ×2）',
+    afterTwoTurns.length === 2 &&
+      afterTwoTurns.every((text) => String(text).includes('已按「本回合」授权自动放行 bash ×2')),
+    JSON.stringify(afterTwoTurns),
   );
   runner.check(
     '第二回合只弹过一次审批',

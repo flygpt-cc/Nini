@@ -36,11 +36,21 @@ export function isSystemDecision(by?: string): boolean {
  * already granted this turn/session. It is *not* a rejection and needs no tap —
  * the phone just shows a one-line notice instead of the approval bar.
  *
- *   「已按本轮授权放行 bash」 / 「已按本会话授权放行 bash」
+ *   「已按「本回合」授权自动放行 bash ×12」
+ *
+ * `count` folds repeated approvals of the same tool in one turn: the phone must
+ * not show the same sentence a dozen times.
  */
-export function policyPermissionText(tool?: string, scope?: string): string {
+export function policyPermissionText(tool?: string, scope?: string, count = 1): string {
   const name = tool === '*' ? t('approval.toolAll') : tool || t('approval.toolFallback');
-  if (scope === 'session') return t('approval.policyNotice.session', { tool: name });
-  if (scope === 'turn') return t('approval.policyNotice', { tool: name });
-  return t('approval.policyNotice.once', { tool: name });
+  const n = Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;
+  const scopeName =
+    scope === 'session'
+      ? t('approval.scopeName.session')
+      : scope === 'turn'
+        ? tool === '*'
+          ? t('approval.scopeName.all')
+          : t('approval.scopeName.turn')
+        : t('approval.scopeName.once');
+  return t('approval.policyAuto', { scope: scopeName, tool: name, count: n });
 }

@@ -15,8 +15,10 @@ import {
   parseSession,
   rec,
   str,
+  toolNameFrom,
 } from '../lib/parse';
 import { permissionRecordText } from '../lib/permission';
+import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
 import type {
   Decision,
@@ -62,8 +64,9 @@ export interface DataState {
   partById: Record<string, Part>;
   permissions: PermissionEntry[];
   /**
-   * Contract §23: decisions the service served from the scope table. They are
-   * shown as quiet transcript lines — never as a toast (nothing to confirm).
+   * Contract §23: decisions the service served from the scope table, folded per
+   * `(session, turn, tool)`. They are shown as quiet summary rows — never as a
+   * toast and never one row per event (an auto-allowed turn can resolve dozens).
    */
   policyNotices: PolicyNotice[];
   /**
@@ -71,6 +74,12 @@ export interface DataState {
    * message opens a turn, so the modal can say 「本回合第 N 个审批」.
    */
   turnPermissionCount: Record<string, number>;
+  /**
+   * The user message that opened the current turn, per session. It is the
+   * stable turn key: policy summaries are bucketed by it, so prepending older
+   * history (or a snapshot rebuild) never re-labels an existing summary.
+   */
+  turnKey: Record<string, string>;
   historyLoaded: Record<string, boolean>;
   /** Paging state per session: the console only renders what it has loaded. */
   history: Record<string, HistoryPage>;
@@ -99,8 +108,10 @@ let policyNoticeSeq = 0;
 
 /** Decided permission records kept for the toast/history view (pending ones are never dropped). */
 const MAX_DECIDED_PERMISSIONS = 8;
-/** Quiet inline policy approvals kept in the transcript view. */
-const MAX_POLICY_NOTICES = 12;
+/** Quiet inline policy approvals kept in the transcript view (one per turn+tool). */
+const MAX_POLICY_NOTICES = 40;
+/** How many recent approvals the expandable summary keeps. */
+const POLICY_RECENT_LIMIT = 3;
 
 /**
  * `file.changed` dedupe window (per path). The watcher emits create+modify for
@@ -172,6 +183,49 @@ function patchSession(
 
 function findMessage(state: DataState, messageId: string): Message | undefined {
   return state.messageById[messageId];
+}
+
+/** The user message that opened the turn this policy approval belongs to. */
+function policyTurnKey(state: DataState, session: string): string {
+  const known = state.turnKey[session];
+  if (known) return known;
+  // A store hydrated from history may not have seen the user message event.
+  const order = state.messages[session] ?? [];
+  for (let index = order.length - 1; index >= 0; index -= 1) {
+    const message = state.messageById[order[index] ?? ''];
+    if (message?.role === 'user') return message.id;
+  }
+  return '';
+}
+
+/**
+ * Fold one policy approval into the `(session, turn, tool)` bucket.
+ *
+ * A granted scope can answer every tool call of a turn; appending a row per
+ * event fills the screen (a real report had 12 identical lines). Same bucket ⇒
+ * bump the counter and keep the last few timestamps for the expandable detail.
+ */
+export function foldPolicyNotice(notices: PolicyNotice[], incoming: PolicyNotice): PolicyNotice[] {
+  const index = notices.findIndex(
+    (item) =>
+      item.session === incoming.session &&
+      item.turn === incoming.turn &&
+      (item.tool ?? '') === (incoming.tool ?? ''),
+  );
+  if (index < 0) {
+    return [...notices, { ...incoming, id: (policyNoticeSeq += 1) }].slice(-MAX_POLICY_NOTICES);
+  }
+  const existing = notices[index]!;
+  const folded: PolicyNotice = {
+    ...existing,
+    scope: incoming.scope,
+    count: existing.count + 1,
+    ts: incoming.ts,
+    recent: [...existing.recent, { ts: incoming.ts, scope: incoming.scope }].slice(
+      -POLICY_RECENT_LIMIT,
+    ),
+  };
+  return notices.map((item) => (item.id === existing.id ? folded : item));
 }
 
 /**
@@ -303,11 +357,13 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const message = parseMessage(data.message, sessionId ?? '');
       if (!message) return null;
       const patch = upsertMessage(state, message);
-      // A new user message opens a turn: the approval counter starts at 1.
+      // A new user message opens a turn: the approval counter starts at 1 and
+      // policy approvals are bucketed under this message id from now on.
       if (message.role === 'user') {
         return {
           ...patch,
           turnPermissionCount: { ...state.turnPermissionCount, [message.session]: 0 },
+          turnKey: { ...state.turnKey, [message.session]: message.id },
         };
       }
       return patch;
@@ -368,10 +424,13 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const messageId = str(data.message_id);
       const partId = str(data.part_id);
       if (!partId) return null;
-      const tool = str(data.tool, 'tool');
       const existing = state.partById[partId];
       const prevState: ToolState =
         existing && existing.type === 'tool' ? existing.state : { status: 'running' };
+      const tool =
+        toolNameFrom(data.tool) ||
+        (existing?.type === 'tool' ? existing.tool : '') ||
+        t('tool.fallback');
       const nextState: ToolState = {
         ...prevState,
         status: 'running',
@@ -400,7 +459,10 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         error: typeof data.error === 'string' ? data.error : undefined,
         duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : undefined,
       };
-      const tool = existing && existing.type === 'tool' ? existing.tool : 'tool';
+      const tool =
+        toolNameFrom(data.tool) ||
+        (existing && existing.type === 'tool' ? existing.tool : '') ||
+        t('tool.fallback');
       return upsertPart(state, {
         id: partId,
         message_id: messageId || (existing?.message_id ?? ''),
@@ -439,24 +501,34 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
 
       // §23: a policy grant is announced with a *fresh* request id — the
       // service never asked anyone. So it may not be in `permissions` at all;
-      // that is exactly the case the transcript line explains. It must not be
-      // dropped, and it must not toast.
+      // that is exactly the case the transcript summary explains. It must not be
+      // dropped, and it must not toast — and it must not append one line per
+      // event either: same `(session, turn, tool)` folds into one row with a
+      // live count.
       if (by === 'policy') {
+        const session = str(data.session) || entry?.request.session || sessionId || '';
+        const ts = str((event as { ts?: unknown }).ts, new Date().toISOString());
+        const noticeTool = tool ?? entry?.request.tool;
         const notice: PolicyNotice = {
-          id: (policyNoticeSeq += 1),
-          session: str(data.session) || entry?.request.session || sessionId || '',
-          tool: tool ?? entry?.request.tool,
+          id: 0,
+          session,
+          turn: policyTurnKey(state, session),
+          tool: noticeTool,
           scope,
-          ts: str((event as { ts?: unknown }).ts, new Date().toISOString()),
+          count: 1,
+          ts,
+          recent: [{ ts, scope }],
         };
         const permissions = entry
           ? state.permissions.map((item) =>
-              item.request.id === requestId ? { ...item, decision, by, scope, tool } : item,
+              item.request.id === requestId
+                ? { ...item, decision, by, scope, tool: noticeTool }
+                : item,
             )
           : state.permissions;
         return {
           permissions,
-          policyNotices: [...state.policyNotices, notice].slice(-MAX_POLICY_NOTICES),
+          policyNotices: foldPolicyNotice(state.policyNotices, notice),
         };
       }
 

@@ -64,6 +64,14 @@ export interface ChatState {
   lastError: { code: string; message: string; ts: string; retryable?: boolean } | null;
   /** Contract §21: the last decision the *service* made on its own (e.g. timeout). */
   lastNotice: { text: string; reason?: string; ts: string } | null;
+  /** The user message that opened the current turn, per session (turn key). */
+  turnKey: Record<string, string>;
+  /**
+   * Policy approvals folded per `session|turn|tool|scope`. The phone shows one
+   * notice bar, so repeated auto-approvals of the same tool must become a
+   * count (`×12`), not twelve sentences replacing each other.
+   */
+  policyCounts: Record<string, number>;
 }
 
 export type ChatAction =
@@ -93,12 +101,26 @@ export const initialChatState: ChatState = {
   history: {},
   lastError: null,
   lastNotice: null,
+  turnKey: {},
+  policyCounts: {},
 };
 
 /* ------------------------------------------------------------------ helpers */
 
 function upsertSession(state: ChatState, session: Session): ChatState {
   return { ...state, sessions: { ...state.sessions, [session.id]: session } };
+}
+
+/** The user message that opened the turn this policy approval belongs to. */
+function turnKeyFor(state: ChatState, session: string): string {
+  const known = state.turnKey[session];
+  if (known) return known;
+  // A state hydrated from history may not have seen the user message event.
+  const list = state.messages[session] ?? [];
+  for (let index = list.length - 1; index >= 0; index -= 1) {
+    if (list[index]?.role === 'user') return list[index].id;
+  }
+  return '';
 }
 
 function findMessage(
@@ -246,7 +268,10 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
     case 'message.updated': {
       const message = (event.data as MessagePayload).message;
       if (!message || !message.id || !message.session) return base;
-      return withMessage(base, message);
+      const next = withMessage(base, message);
+      // A new user message opens a turn: policy counts start over under its id.
+      if (message.role !== 'user') return next;
+      return { ...next, turnKey: { ...next.turnKey, [message.session]: message.id } };
     }
     case 'part.updated': {
       const data = event.data as PartUpdatedPayload;
@@ -300,11 +325,19 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       // the user already granted — it must NOT render an approval bar (there is
       // nothing to answer) and must not read like a rejection either.
       if (payload.by === 'policy') {
+        const session = event.session || removed?.session || '';
+        const tool = payload.tool ?? removed?.tool;
+        const scope = payload.scope ?? 'once';
+        // One bucket per (session, turn, tool, scope): the bar shows the count
+        // for the tool it names instead of a new sentence per approval.
+        const bucket = `${session}|${turnKeyFor(base, session)}|${tool ?? ''}|${scope}`;
+        const count = (base.policyCounts[bucket] ?? 0) + 1;
         return {
           ...base,
           permissions,
+          policyCounts: { ...base.policyCounts, [bucket]: count },
           lastNotice: {
-            text: policyPermissionText(payload.tool ?? removed?.tool, payload.scope),
+            text: policyPermissionText(tool, scope, count),
             reason: 'policy',
             ts: event.ts,
           },

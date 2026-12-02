@@ -102,6 +102,20 @@ function parseToolStatus(value: unknown): ToolStatus {
   return 'pending';
 }
 
+/**
+ * Tool name from either wire shape: `tool: "bash"` or `tool: {name: "bash"}`.
+ *
+ * Older services shipped a full tool object; reading only the string form made
+ * every card read 「tool」. Returns `''` when neither shape names anything, so
+ * the caller can pick its own fallback.
+ */
+export function toolNameFrom(raw: unknown): string {
+  if (typeof raw === 'string') return raw.trim();
+  const value = rec(raw);
+  const nested = rec(value.call);
+  return str(value.name, str(value.tool, str(nested.name, str(nested.tool, '')))).trim();
+}
+
 export function parseToolState(raw: unknown): ToolState {
   const r = rec(raw);
   const errorValue = r.error;
@@ -128,7 +142,8 @@ export function parsePart(raw: unknown, fallbackMessage = ''): Part | null {
         id,
         message_id: messageId,
         type: 'tool',
-        tool: str(r.tool, str(rec(r.call).name, 'tool')),
+        // `tool` may be a name or a full tool object (both spellings ship).
+        tool: toolNameFrom(r.tool) || toolNameFrom(r.call) || 'tool',
         state: parseToolState(r.state),
       };
     case 'reasoning':

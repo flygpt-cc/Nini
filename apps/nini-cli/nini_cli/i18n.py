@@ -45,6 +45,18 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "approval.scope.once.label": ("允许", "Allow"),
     "approval.scope.turn.label": ("本轮都允许", "Allow this turn"),
     "approval.scope.session.label": ("本会话都允许", "Allow this session"),
+    # One aggregated line per (turn, tool) for §23 policy approvals. Same copy
+    # as web / mobile / TUI: 「已按「本会话」授权自动放行 bash ×12」.
+    "approval.policyAuto": (
+        "已按「{scope}」授权自动放行 {tool} ×{count}",
+        "Auto-allowed {tool} ×{count} ({scope})",
+    ),
+    "approval.scopeName.turn": ("本回合", "this turn"),
+    "approval.scopeName.session": ("本会话", "this session"),
+    "approval.scopeName.all": ("本轮全部", "all tools this turn"),
+    "approval.scopeName.once": ("单次", "single approval"),
+    "approval.toolAll": ("全部工具", "all tools"),
+    "approval.toolFallback": ("该操作", "this action"),
     "approval.deny.label": ("拒绝", "Deny"),
     # --------------------------------------------------------------- errors
     "error.unauthorized.title": ("连接被拒绝", "Connection refused"),
@@ -112,6 +124,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "This daemon version does not support import. Upgrade it.",
     ),
     # ------------------------------------------------------------------ TUI
+    "tui.policyMore": ("… +{n} 类工具", "… +{n} tool kinds"),
     "tui.approval.title": ("! 需要审批  ", "! Approval needed  "),
     "tui.approval.hint": (
         "`y` 允许 · `a` 本会话允许 · `n` 拒绝",
@@ -250,7 +263,6 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Run `nini import opencode` in a terminal (interactive import is not in the TUI yet).",
     ),
     "tui.commandNotImplemented": ("命令 /{name} 尚未实现", "command /{name} is not implemented"),
-
     # ------------------------------------------------------------ CLI: help
     "cli.help.root": (
         "Nini — 在任何地方控制你的编码 agent。",
@@ -526,7 +538,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "cli.attach.newSession": ("已新建会话 {session} · {title}", "new session {session} · {title}"),
     "cli.sessions.empty": (
-        "还没有会话 —— 用 `nini new` 或 `nini run \"...\"` 建一个",
+        '还没有会话 —— 用 `nini new` 或 `nini run "..."` 建一个',
         'no sessions yet — create one with `nini new` or `nini run "..."`',
     ),
     "cli.provider.imported": (

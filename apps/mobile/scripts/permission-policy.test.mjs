@@ -90,10 +90,10 @@ const resolved = (data) => ({
   data,
 });
 
-test('policy wording names the scope and tool', () => {
-  assert.equal(policyPermissionText('bash', 'turn'), '已按本轮授权放行 bash');
-  assert.equal(policyPermissionText('bash', 'session'), '已按本会话授权放行 bash');
-  assert.equal(policyPermissionText('*', 'turn'), '已按本轮授权放行 全部工具');
+test('policy wording names the scope, tool and count', () => {
+  assert.equal(policyPermissionText('bash', 'turn'), '已按「本回合」授权自动放行 bash ×1');
+  assert.equal(policyPermissionText('bash', 'session', 12), '已按「本会话」授权自动放行 bash ×12');
+  assert.equal(policyPermissionText('*', 'turn', 2), '已按「本轮全部」授权自动放行 全部工具 ×2');
 });
 
 test('by="policy" removes the approval bar and leaves a quiet notice', () => {
@@ -109,8 +109,68 @@ test('by="policy" removes the approval bar and leaves a quiet notice', () => {
   );
   assert.equal(state.permissions.length, 0, 'no approval bar may remain');
   assert.ok(state.lastNotice, 'a notice is shown');
-  assert.equal(state.lastNotice.text, '已按本轮授权放行 bash');
+  assert.equal(state.lastNotice.text, '已按「本回合」授权自动放行 bash ×1');
   assert.equal(state.lastNotice.reason, 'policy');
+});
+
+test('repeated policy approvals of one tool fold into a count, not new lines', () => {
+  let state = withRequest();
+  for (let index = 0; index < 5; index += 1) {
+    state = applyEvent(state, {
+      ...resolved({
+        request_id: index === 0 ? 'req_policy' : `req_auto_${index}`,
+        decision: 'allow',
+        by: 'policy',
+        scope: 'session',
+        tool: 'bash',
+      }),
+      seq: 2 + index,
+    });
+  }
+  assert.equal(state.lastNotice.text, '已按「本会话」授权自动放行 bash ×5');
+  assert.equal(
+    Object.values(state.policyCounts).reduce((a, b) => a + b, 0),
+    5,
+  );
+});
+
+test('a new user turn restarts the count', () => {
+  let state = applyEvent(
+    withRequest(),
+    resolved({
+      request_id: 'req_policy',
+      decision: 'allow',
+      by: 'policy',
+      scope: 'turn',
+      tool: 'bash',
+    }),
+  );
+  state = applyEvent(state, {
+    v: 1,
+    seq: 3,
+    ts: '2026-12-03T10:00:02.000Z',
+    type: 'message.created',
+    session: 'ses_1',
+    data: {
+      message: {
+        id: 'msg_turn2',
+        session: 'ses_1',
+        role: 'user',
+        created_at: '2026-12-03T10:00:02.000Z',
+      },
+    },
+  });
+  state = applyEvent(state, {
+    ...resolved({
+      request_id: 'req_next',
+      decision: 'allow',
+      by: 'policy',
+      scope: 'turn',
+      tool: 'bash',
+    }),
+    seq: 4,
+  });
+  assert.equal(state.lastNotice.text, '已按「本回合」授权自动放行 bash ×1');
 });
 
 test('a human approval drops the bar without any policy notice', () => {

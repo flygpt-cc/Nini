@@ -19,6 +19,7 @@ from rich.console import Console
 from rich.syntax import Syntax
 
 from nini_cli import ui
+from nini_cli.policy import PolicyTally, policy_text
 
 SYNTAX_THEMES = {"dark": "monokai", "light": "friendly", "mono": "bw"}
 
@@ -112,6 +113,9 @@ class EventPrinter:
         self.syntax_theme = SYNTAX_THEMES.get(theme, "monokai")
         self._line_open = False
         self._text_stream = FenceStream(self._write_text, self._render_code)
+        # §23: policy approvals fold into one line per (tool, scope) at turn end.
+        self.policy_tally = PolicyTally()
+        self._policy_flushed = False
 
     # ------------------------------------------------------------- plumbing
     @property
@@ -207,6 +211,35 @@ class EventPrinter:
         ui.line(f"  · permission {label}: {decision} ({source})", style="yellow")
         self._line_open = False
 
+    def policy(self, tool: str | None, scope: str | None) -> None:
+        """Record a ``permission.resolved{by:"policy"}`` for the turn summary.
+
+        Nothing is printed here: one line per event is exactly the noise this
+        replaces. ``finish`` writes the folded line(s) (or the NDJSON records).
+        """
+        self.policy_tally.add(tool, scope)
+
+    def flush_policy(self) -> None:
+        """Write the folded policy line(s); idempotent, called from ``finish``."""
+
+        if self._policy_flushed:
+            return
+        self._policy_flushed = True
+        groups = self.policy_tally.groups()
+        if not groups:
+            return
+        for tool, scope, count in groups:
+            if self.mode == "json":
+                # Structured record, one per bucket — never human prose on stdout.
+                self.local(
+                    "nini.policy",
+                    {"tool": tool or None, "scope": scope, "count": count},
+                )
+                continue
+            self._newline_if_needed()
+            ui.line(f"· {policy_text(tool, scope, count)}", style="dim")
+        self._line_open = False
+
     def notice(self, text: str, *, style: str | None = None) -> None:
         if not self._human:
             return
@@ -240,6 +273,7 @@ class EventPrinter:
 
     def finish(self) -> None:
         self._text_stream.finish()
+        self.flush_policy()
         self._newline_if_needed()
 
 

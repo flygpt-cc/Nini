@@ -30,6 +30,7 @@ from nini_cli.tui.models import (
     MessageData,
     PartData,
     PermissionEntry,
+    PolicyGroup,
     SessionData,
 )
 
@@ -89,6 +90,11 @@ class TuiStore:
         self.tokens: dict = {"input_tokens": 0, "output_tokens": 0}
         self.turn_started: bool = False
         self._local_seq: int = 0
+        # §23: the user message that opened the current turn, per session. It is
+        # the stable turn key for folded policy approvals.
+        self.turn_key: dict[str, str] = {}
+        #: ``(session, turn key) -> [PolicyGroup]`` — one row per (turn, tool).
+        self.policy_by_turn: dict[tuple[str, str], list[PolicyGroup]] = {}
 
     # ------------------------------------------------------------------ lookup
     @property
@@ -108,6 +114,14 @@ class TuiStore:
 
     def parts_of(self, message: MessageData) -> list[PartData]:
         return [self.parts[pid] for pid in message.parts if pid in self.parts]
+
+    def policy_groups(self, session: str, turn: str) -> list[PolicyGroup]:
+        """Folded policy approvals for one turn (insertion order = tool order)."""
+
+        return self.policy_by_turn.get((session, turn), [])
+
+    def policy_turns(self, session: str) -> list[str]:
+        return [turn for (sid, turn) in self.policy_by_turn if sid == session]
 
     def pending_permission(self) -> PermissionEntry | None:
         for entry in self.permissions:
@@ -194,15 +208,17 @@ class TuiStore:
 
         session_raw = payload.get("session")
         session = (
-            self._parse_session(_as_dict(session_raw))
-            if isinstance(session_raw, dict)
-            else None
+            self._parse_session(_as_dict(session_raw)) if isinstance(session_raw, dict) else None
         )
         sid = (session.id if session and session.id else session_id) or self.active_session
         if not sid:
             return Change()
 
-        # Drop the old transcript of this session (parts included).
+        # Drop the old transcript of this session (parts included). Folded policy
+        # approvals were derived from events, so they go with the old transcript.
+        for key in [item for item in self.policy_by_turn if item[0] == sid]:
+            self.policy_by_turn.pop(key, None)
+
         for mid in self.messages.get(sid, []):
             old = self.message_by_id.pop(mid, None)
             if old is not None:
@@ -252,12 +268,12 @@ class TuiStore:
         seq = event.get("seq")
         if isinstance(seq, int) and not isinstance(seq, bool) and 0 < seq <= self.last_seq:
             return Change()
-        change = self._dispatch(kind, data, session_id)
+        change = self._dispatch(kind, data, session_id, ts=_str(event.get("ts")))
         if isinstance(seq, int) and not isinstance(seq, bool):
             self.last_seq = max(self.last_seq, seq)
         return change
 
-    def _dispatch(self, kind: str, data: dict, session_id: str | None) -> Change:
+    def _dispatch(self, kind: str, data: dict, session_id: str | None, *, ts: str = "") -> Change:
         if kind == "server.hello":
             self.server = dict(data)
             self.workspace = _str(data.get("workspace")) or self.workspace
@@ -290,6 +306,11 @@ class TuiStore:
             if message.id not in order:
                 order.append(message.id)
                 structural = True
+            if message.role == "user" and sid:
+                # A new turn starts here: policy counts bucket under its id, so
+                # the previous turn's folded line stays frozen at its count.
+                self.turn_key[sid] = message.id
+                self.turn_started = True
             return Change(touched_messages={message.id}, structural=structural)
 
         if kind == "message.completed":
@@ -320,9 +341,7 @@ class TuiStore:
             part = _as_dict(data.get("part"))
             if not part:
                 return Change()
-            pid = self._ingest_part(
-                session_id or "", mid or _str(part.get("message_id")), part
-            )
+            pid = self._ingest_part(session_id or "", mid or _str(part.get("message_id")), part)
             if pid is None:
                 return Change()
             return Change(touched_messages={self.parts[pid].message_id})
@@ -347,12 +366,23 @@ class TuiStore:
         if kind == "permission.resolved":
             rid = _str(data.get("request_id"))
             changed = False
-            for entry in self.permissions:
-                if entry.id == rid and not entry.decision:
-                    entry.decision = _str(data.get("decision"), "deny")
-                    entry.by = _str(data.get("by"), "system")
-                    entry.reason = _str(data.get("reason")) or None
+            entry = next(
+                (item for item in self.permissions if item.id == rid and not item.decision),
+                None,
+            )
+            for item in self.permissions:
+                if item.id == rid and not item.decision:
+                    item.decision = _str(data.get("decision"), "deny")
+                    item.by = _str(data.get("by"), "system")
+                    item.reason = _str(data.get("reason")) or None
                     changed = True
+            if _str(data.get("by")) == "policy":
+                # §23: served from the scope table. Fold it into the turn's row —
+                # no approval bar, no per-event transcript line.
+                self._fold_policy(data, entry, session_id, ts=ts)
+                if changed:
+                    self._trim_permissions()
+                return Change(permissions_changed=changed, policy_changed=True)
             if not changed:
                 return Change()
             self._trim_permissions()
@@ -524,6 +554,26 @@ class TuiStore:
             message.parts.append(part_id)
 
     # ------------------------------------------------------------ permissions
+    def _fold_policy(
+        self,
+        data: dict,
+        entry: PermissionEntry | None,
+        session_id: str | None,
+        *,
+        ts: str = "",
+    ) -> None:
+        session = session_id or (entry.session if entry is not None else "")
+        tool = _str(data.get("tool")) or (entry.tool if entry is not None else "tool")
+        scope = _str(data.get("scope")) or "once"
+        turn = self.turn_key.get(session, "")
+        groups = self.policy_by_turn.setdefault((session, turn), [])
+        for group in groups:
+            if group.tool == tool and group.scope == scope:
+                group.count += 1
+                group.ts = ts or group.ts
+                return
+        groups.append(PolicyGroup(tool=tool, scope=scope, count=1, ts=ts))
+
     def _trim_permissions(self) -> None:
         pending = [entry for entry in self.permissions if not entry.decision]
         decided = [entry for entry in self.permissions if entry.decision][-8:]

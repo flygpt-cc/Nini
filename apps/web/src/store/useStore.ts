@@ -22,6 +22,7 @@ import {
   type RelayHooks,
 } from '../lib/api';
 import { t } from '../lib/i18n';
+import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
@@ -201,6 +202,7 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   permissions: [],
   policyNotices: [],
   turnPermissionCount: {},
+  turnKey: {},
   historyLoaded: {},
   history: {},
   sending: {},
@@ -340,6 +342,7 @@ function dataStateOf(state: WebStore): DataState {
     permissions: state.permissions,
     policyNotices: state.policyNotices,
     turnPermissionCount: state.turnPermissionCount,
+    turnKey: state.turnKey,
     historyLoaded: state.historyLoaded,
     history: state.history,
     sending: state.sending,
@@ -981,7 +984,9 @@ export const useStore = create<WebStore>()((set, get) => {
       } catch (error) {
         set({ sending: { ...get().sending, [id]: false } });
         if (session) set({ sessions: { ...get().sessions, [id]: { ...session, status: 'idle' } } });
-        get().notify(`发送失败：${errorMessage(error)}`, 'error');
+        // Success is visible on screen (the message row) — never toast it.
+        const failure = failureToast({ ok: false, message: errorMessage(error) }, '发送失败：');
+        if (failure) get().notify(failure.text, failure.kind);
       }
     },
 
@@ -1059,6 +1064,7 @@ export const useStore = create<WebStore>()((set, get) => {
         historyLoaded: {},
         permissions: [],
         policyNotices: [],
+        turnKey: {},
       });
       try {
         const sessions = await requests.run((signal) =>

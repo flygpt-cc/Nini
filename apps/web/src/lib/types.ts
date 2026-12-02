@@ -168,15 +168,26 @@ export interface PermissionEntry {
 export type PermissionScope = 'once' | 'turn' | 'session';
 
 /**
- * A decision the service served from the scope table (contract §23) — shown as
- * one quiet line in the transcript instead of a toast.
+ * One aggregated policy approval (contract §23). The service resolves every
+ * tool call inside a granted scope with `permission.resolved{by:"policy"}`; the
+ * console must not append a line per event, so events fold into
+ * `(session, turn, tool)` buckets and render as a single quiet summary row:
+ *
+ *   「已按「本会话」授权自动放行 bash ×12」
  */
 export interface PolicyNotice {
   id: number;
   session: string;
+  /** The user message that opened the turn (`''` before any user message). */
+  turn: string;
   tool?: string;
   scope: PermissionScope;
+  /** How many policy approvals this bucket absorbed. */
+  count: number;
+  /** Timestamp of the latest absorbed approval. */
   ts: string;
+  /** The last few approvals (newest last), for the expandable detail. */
+  recent: { ts: string; scope: PermissionScope }[];
 }
 
 /** Re-exported so parsers can name the wire shapes explicitly. */

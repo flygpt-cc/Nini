@@ -47,6 +47,7 @@ from nini_cli.tui.render import (
     empty_transcript,
     relative_time,
     render_message,
+    render_policy_summary,
     strip_background,
     truncate_cells,
 )
@@ -344,10 +345,16 @@ class _Block:
     height: int | None = None
     lines: list[Strip] | None = None
     cards: list[tuple[str, int, int]] = field(default_factory=list)
+    #: "message" | "policy" | "empty" — a policy block is one folded summary row
+    #: for the turn that owns it, updated in place when the count grows.
+    kind: str = "message"
+    turn: str = ""
 
 
 EMPTY_BLOCK_ID = "__empty__"
 """Pseudo message id for the "no messages yet" block (never sent to the service)."""
+POLICY_BLOCK_PREFIX = "policy:"
+"""Pseudo message id prefix for a turn's folded policy summary."""
 
 
 class TranscriptView(ScrollView):
@@ -393,13 +400,25 @@ class TranscriptView(ScrollView):
         *,
         structural: bool = False,
         force: bool = False,
+        policy: bool = False,
     ) -> None:
         if self.store is None:
             return
         messages = self.store.active_messages()
-        ids = [message.id for message in messages] or [EMPTY_BLOCK_ID]
+        layout = self._layout(messages)
+        ids = [
+            POLICY_BLOCK_PREFIX + turn if kind == "policy" else ident
+            for kind, ident, turn in layout
+        ]
         if force or structural or ids != [block.message_id for block in self._blocks]:
-            self._rebuild(messages)
+            self._rebuild(layout)
+        elif policy:
+            # Fold-in-place: the summary block re-renders with the new count and
+            # no line is appended, so the transcript does not grow per event.
+            for block in self._blocks:
+                if block.kind == "policy":
+                    block.lines = None
+                    block.height = None
         else:
             for message_id in touched or ():
                 block = self._by_id.get(message_id)
@@ -409,19 +428,69 @@ class TranscriptView(ScrollView):
         self._measure()
         self.refresh()
 
-    def _rebuild(self, messages: Sequence[MessageData]) -> None:
+    def _layout(self, messages: Sequence[MessageData]) -> list[tuple[str, str, str]]:
+        """Order blocks: messages, with each turn's policy row after its reply.
+
+        ``(kind, id, turn)``; a policy block sits after the turn's *last
+        assistant* message (falling back to the turn's last message), never
+        between the user prompt and the answer.
+        """
+
+        assert self.store is not None
+        session = self.store.active_session or ""
+        groups = {
+            turn: self.store.policy_groups(session, turn)
+            for turn in self.store.policy_turns(session)
+        }
+        groups = {turn: rows for turn, rows in groups.items() if rows}
+        if not messages:
+            return [("empty", EMPTY_BLOCK_ID, "")]
+
+        last_assistant: dict[str, int] = {}
+        last_index: dict[str, int] = {}
+        current = ""
+        for index, message in enumerate(messages):
+            if message.role == "user":
+                current = message.id
+            if not current:
+                continue
+            last_index[current] = index
+            if message.role == "assistant":
+                last_assistant[current] = index
+
+        insert_after: dict[int, list[str]] = {}
+        placed: set[str] = set()
+        for turn in groups:
+            if turn not in last_index:
+                continue
+            anchor = last_assistant.get(turn, last_index[turn])
+            insert_after.setdefault(anchor, []).append(turn)
+            placed.add(turn)
+
+        layout: list[tuple[str, str, str]] = []
+        for index, message in enumerate(messages):
+            layout.append(("message", message.id, ""))
+            for turn in insert_after.get(index, []):
+                layout.append(("policy", turn, turn))
+        # A policy bucket without a matching message (turn key missing from the
+        # loaded page) still shows, at the end, instead of being dropped.
+        for turn in groups:
+            if turn not in placed:
+                layout.append(("policy", turn, turn))
+        return layout
+
+    def _rebuild(self, layout: Sequence[tuple[str, str, str]]) -> None:
         blocks: list[_Block] = []
         by_id: dict[str, _Block] = {}
-        if not messages:
-            empty = _Block(EMPTY_BLOCK_ID)
-            blocks.append(empty)
-            by_id[EMPTY_BLOCK_ID] = empty
-        for message in messages:
-            block = self._by_id.get(message.id) or _Block(message.id)
+        for kind, ident, turn in layout:
+            key = POLICY_BLOCK_PREFIX + turn if kind == "policy" else ident
+            block = self._by_id.get(key) or _Block(key, kind=kind, turn=turn)
+            block.kind = kind
+            block.turn = turn
             block.lines = None
             block.height = None
             blocks.append(block)
-            by_id[message.id] = block
+            by_id[key] = block
         self._blocks = blocks
         self._by_id = by_id
 
@@ -448,10 +517,19 @@ class TranscriptView(ScrollView):
     def _render(self, block: _Block) -> list[Strip]:
         if self.store is None:
             return []
-        if block.message_id == EMPTY_BLOCK_ID:
+        if block.kind == "empty":
             block.cards = []
             width = self._width()
             return empty_transcript(width=width, console=self._ensure_console(width))
+        if block.kind == "policy":
+            block.cards = []
+            width = self._width()
+            session = self.store.active_session or ""
+            return render_policy_summary(
+                self.store.policy_groups(session, block.turn),
+                self._ensure_console(width),
+                width,
+            )
         message = self.store.message_by_id.get(block.message_id)
         if message is None:
             block.cards = []

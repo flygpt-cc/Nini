@@ -31,6 +31,37 @@ export function errorText(error: unknown): string {
   return String(error);
 }
 
+/**
+ * One-line argument summary for a tool card header (≤ `limit` characters).
+ * Empty-ish arguments return `''` so the header does not render a blank line.
+ */
+export function toolArgSummary(value: unknown, limit = 80): string {
+  if (value === undefined || value === null) return '';
+  let text: string;
+  if (typeof value === 'string') {
+    text = value;
+  } else if (typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const preferred = ['command', 'cmd', 'path', 'file', 'pattern', 'query', 'url']
+      .map((key) => record[key])
+      .find((item) => typeof item === 'string' || typeof item === 'number');
+    if (preferred !== undefined) {
+      text = String(preferred);
+    } else {
+      try {
+        text = JSON.stringify(value);
+      } catch {
+        text = String(value);
+      }
+    }
+  } else {
+    text = String(value);
+  }
+  const flat = text.replace(/\s+/g, ' ').trim();
+  if (!flat || flat === '{}' || flat === '[]') return '';
+  return flat.length > limit ? `${flat.slice(0, limit - 1)}…` : flat;
+}
+
 /** `1000000` → `1M`, `384000` → `384K`; missing/zero → `—`. */
 export function formatTokens(value?: number | null): string {
   if (!value || value <= 0) return '—';
