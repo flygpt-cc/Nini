@@ -7,6 +7,24 @@
 
 # A. English (copy-paste)
 
+## A.0 Primary path — built-in demo, no service (use this)
+
+```
+Nini needs no account and no external server for review: a scripted demo ships inside the app.
+
+1. Open Nini. On the "Connect" screen, tap "Try the demo" (bottom card, labelled NO SERVICE).
+2. Tap the session "demo: add retry to upload".
+3. When the approval bar appears, tap "允许" (Allow) — or "拒绝" (Deny).
+
+You will see a streamed reply, a `write` tool card going from pending to completed with output, your approval recorded in the conversation, and a second permission that the system denies by itself after a timeout ("系统超时，已自动拒绝该操作" = timed out, auto-denied). Back → "文件" (Files) → README.md / src/upload.ts to preview files.
+
+The demo is labelled "DEMO · Demo · no service" at the top and exits back to the connect screen. It makes no network requests (covered by the test suite).
+
+Optional, only if you want to exercise the real daemon path:
+- Direct: https://demo.nini.example.com — token {{DEMO_TOKEN}}
+- Relay: wss://relay.nini.example.com — pairing code {{DEMO_PAIRING_CODE}}
+```
+
 ## A.1 Short version (≤ 2,000 characters)
 
 ```

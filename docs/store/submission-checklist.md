@@ -80,7 +80,7 @@
 ### 2.1 账号与签名
 
 - [ ] Play Console 账号已注册（个人/组织）。
-- [ ] 包名归属确认（`com.nini.app` 或改为自有域名反写）。
+- [x] 包名已定稿：`cc.flygpt.nini`（`nini.flygpt.cc` 反写，自有域名；2026-12-02 定稿，`apps/mobile/app.json` 同步）。
 - [ ] 上传密钥生成并备份；启用 Play App Signing。
 - [ ] AAB 可上传，版本号单调递增。
 - [ ] `targetSdk` 满足 Play Console 当期提示（当前应至少 36）。

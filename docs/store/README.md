@@ -18,8 +18,8 @@
 
 | 端 | 渠道 | 形态 | 账号 | 审核 | 当前阻塞项 |
 | --- | --- | --- | --- | --- | --- |
-| iOS / iPadOS | App Store | Expo RN 原生客户端 | Apple Developer Program（**已有**） | 人工审核 + TestFlight | `ios.bundleIdentifier` 未设置；无中文/英文审核用演示环境；缺 `NSLocalNetworkUsageDescription` |
-| Android | Google Play | Expo RN 原生客户端 | Play Console（**待注册**） | 人工审核 + 封闭测试 | Play 账号未注册；个人新号需 12 人 × 14 天封闭测试；`com.nini.app` 包名未确认归属 |
+| iOS / iPadOS | App Store | Expo RN 原生客户端 | Apple Developer Program（**已有**） | 人工审核 + TestFlight | 中文/英文审核用演示路径（N26 改为 App 内 demo 模式）；截图待重做 |
+| Android | Google Play | Expo RN 原生客户端 | Play Console（**待注册**） | 人工审核 + 封闭测试 | Play 账号未注册；个人新号需 12 人 × 14 天封闭测试；包名已定稿 `cc.flygpt.nini` |
 | macOS | 官网直发 DMG | Tauri 2 原生壳 | Developer ID 证书 | Apple 公证（notarytool） | 未签名/未公证；当前只出 `aarch64`，需 universal |
 
 Web 控制台与 CLI 不走上架渠道，只在官网/文档分发，因此不在本清单内。
@@ -74,7 +74,7 @@ Web 控制台与 CLI 不走上架渠道，只在官网/文档分发，因此不�
 ### 3.2 Android
 
 - [ ] Play Console 账号（**待注册**；个人 $25 一次性，组织需 D-U-N-S）。
-- [ ] 包名：当前 `com.nini.app`，需确认 `nini.app` 域名归属；否则改为自有域名反写。
+- [x] 包名：已定稿 `cc.flygpt.nini`（自有域名 `flygpt.cc` 反写；2026-12-02，`apps/mobile/app.json` 同步）。
 - [ ] 上传密钥 + 启用 Play App Signing。
 - [ ] `targetSdk` 满足 Play 当期要求（以 Play Console 提示为准；新应用至少 API 35）。
 - [ ] 明文流量策略：直连模式是 `http://` 局域网地址，Android 9+ 默认禁止明文，**必须**加 network security config 仅放行私有网段，或强制 https。

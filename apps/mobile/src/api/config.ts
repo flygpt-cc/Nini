@@ -15,7 +15,12 @@ import { normalizePairingCode } from '@nini/sdk-ts';
 
 export type ConnectionConfig =
   | { mode: 'direct'; baseUrl: string; token: string }
-  | { mode: 'relay'; relayUrl: string; code: string; clientToken?: string };
+  | { mode: 'relay'; relayUrl: string; code: string; clientToken?: string }
+  /**
+   * Scripted in-app walkthrough for App Review (Guideline 2.1). Never persisted:
+   * the demo must not come back after a restart — see `isConfig`.
+   */
+  | { mode: 'demo' };
 
 const STORAGE_KEY = 'nini.connection.v1';
 // Crockford Base32 without the letters that are never emitted (I, L, O, U).
@@ -41,6 +46,8 @@ export function formatRelayCode(value: string): string {
 function isConfig(value: unknown): value is ConnectionConfig {
   if (typeof value !== 'object' || value === null) return false;
   const record = value as Record<string, unknown>;
+  // Deliberately reject `demo`: a stored demo record would reopen the walkthrough
+  // on every launch and hide the connect screen.
   if (record.mode === 'direct') {
     return typeof record.baseUrl === 'string' && typeof record.token === 'string';
   }
@@ -86,6 +93,7 @@ export async function clearConnection(): Promise<void> {
 
 /** Human readable summary for the connection header. */
 export function describeConfig(config: ConnectionConfig): string {
+  if (config.mode === 'demo') return 'Demo · no service';
   if (config.mode === 'direct') return config.baseUrl;
   return `${config.relayUrl} · 配对码 ${formatRelayCode(config.code)}`;
 }

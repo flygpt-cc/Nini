@@ -117,6 +117,21 @@ service → client  {"type":"rpc.result","id":"<uuid>","status":200,"body":{"mes
 | 真机              | 未做真机验证，仅 iOS 27.2 模拟器（iPhone 18 Pro）冒烟                                                                                    |
 | 未实现            | 附件上传、PTY 终端、文件编辑（只读即可）、多会话并行流（同一时刻只订阅全局事件流）                                                       |
 
+## Demo 模式（App Review 用，Guideline 2.1）
+
+连接页最下方「Try the demo →」进入一个**完全离线**的脚本化演示：预置会话、逐字流式回复、
+`write` 工具卡片（pending → completed）、由你点「允许/拒绝」的审批、一条 system 超时拒绝（契约
+v1.3 §21），以及一个内存假文件树和文件预览。顶部固定显示「DEMO · Demo · no service」，
+「Exit demo」回到连接页。
+
+- 实现：`src/demo/timeline.ts`（脚本数据）+ `src/demo/DemoTransport.ts`（实现 SDK 的
+  `Transport` 接口，`kind: 'mock'`）。`StoreProvider.connect({mode:'demo'})` 用
+  `NiniClient.fromTransport` 接入，屏幕层没有任何 demo 分支。
+- demo 配置不落盘（`loadConfig` 拒绝 `mode:'demo'`），重启不会意外进入演示。
+- 验证：`node apps/mobile/scripts/demo-mode.test.mjs`（汇编真实 SDK + demo 源码，用假时钟走完
+  时间轴，断言四类事件，并把 `fetch` / `WebSocket` 换成抛错桩后断言调用数为 0）。
+- 审核员操作说明与截图：`docs/store/demo-mode.md`、`docs/store/assets/demo-mode/`。
+
 ## 本地验证
 
 ```bash

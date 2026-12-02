@@ -1,6 +1,6 @@
 # Google Play — 商店条目、Data safety、分级与权限
 
-> 包名：`com.nini.app`（**待确认归属**；若 `nini.app` 非自有域名，改为自有域名反写，如 `com.<yourdomain>.nini`）。
+> 包名：`cc.flygpt.nini`（`nini.flygpt.cc` 的反写，自有域名；2026-12-02 定稿，见 `apps/mobile/app.json`）。
 > 账号：Play Console **待注册**。
 > 发布日期约束：个人新账号需 12 名测试者 × 连续 14 天封闭测试才能申请生产访问（详见 README §2）。
 

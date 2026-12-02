@@ -12,13 +12,13 @@ import {
 } from 'react-native';
 
 import { formatRelayCode, isRelayCode, normalizeRelayCode } from '../api/config';
+import { serviceUrlProblem } from '../api/network-policy';
 import { useStore } from '../store/StoreProvider';
 import { colors, mono, radius, spacing } from '../theme';
 
 type Mode = 'direct' | 'relay';
 
 const HINT = {
-  baseUrl: '地址需以 http:// 或 https:// 开头，例如 http://127.0.0.1:4096',
   token: '请填写 service 的 token（cat ~/.nini/token）',
   relayUrl: 'relay 地址需以 wss:// 或 https:// 开头',
   code: '配对码是 10 位（形如 XXXXX-XXXXX，nini pair 输出）',
@@ -30,7 +30,8 @@ export interface ConnectScreenProps {
 
 export function ConnectScreen({ onConnected }: ConnectScreenProps) {
   const { connect, config } = useStore();
-  const [mode, setMode] = useState<Mode>(config?.mode ?? 'direct');
+  const initialMode: Mode = config?.mode === 'relay' ? 'relay' : 'direct';
+  const [mode, setMode] = useState<Mode>(initialMode);
   const [baseUrl, setBaseUrl] = useState(
     config?.mode === 'direct' ? config.baseUrl : 'http://127.0.0.1:4096',
   );
@@ -43,8 +44,9 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
   const submit = async () => {
     setError(null);
     if (mode === 'direct') {
-      if (!/^https?:\/\//i.test(baseUrl.trim())) {
-        setError(HINT.baseUrl);
+      const problem = serviceUrlProblem(baseUrl);
+      if (problem) {
+        setError(problem);
         return;
       }
       if (!token.trim()) {
@@ -73,6 +75,19 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
           code: normalizeRelayCode(code),
         });
       }
+      onConnected();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const startDemo = async () => {
+    setError(null);
+    setBusy(true);
+    try {
+      await connect({ mode: 'demo' });
       onConnected();
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause));
@@ -216,6 +231,28 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
           </Pressable>
         </View>
 
+        <View style={styles.demoCard}>
+          <View style={styles.demoHeader}>
+            <Text style={styles.demoTitle}>Try the demo</Text>
+            <Text style={styles.demoBadge}>NO SERVICE</Text>
+          </View>
+          <Text style={styles.demoText}>
+            Walk through a scripted session with streamed text, a tool call, an approval and a file
+            preview. No network, no account, no daemon.
+          </Text>
+          <Pressable
+            onPress={startDemo}
+            disabled={busy}
+            style={({ pressed }) => [
+              styles.demoButton,
+              busy ? styles.buttonBusy : null,
+              pressed ? styles.demoButtonPressed : null,
+            ]}
+          >
+            <Text style={styles.demoButtonText}>Try the demo →</Text>
+          </Pressable>
+        </View>
+
         <Text style={styles.footer}>Nini protocol v1 · 所有状态由 service 持有</Text>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -339,6 +376,57 @@ const styles = StyleSheet.create({
     fontSize: 15,
     fontWeight: '700',
     color: '#fff',
+  },
+  demoCard: {
+    gap: spacing.sm,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.card,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.accent,
+  },
+  demoHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+  },
+  demoTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  demoBadge: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: radius.sm,
+    overflow: 'hidden',
+    backgroundColor: 'rgba(99, 102, 241, 0.16)',
+    fontSize: 9,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+    color: colors.accent,
+  },
+  demoText: {
+    fontSize: 11,
+    lineHeight: 17,
+    color: colors.textMuted,
+  },
+  demoButton: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 11,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.accent,
+    backgroundColor: 'rgba(99, 102, 241, 0.10)',
+  },
+  demoButtonPressed: {
+    backgroundColor: 'rgba(99, 102, 241, 0.20)',
+  },
+  demoButtonText: {
+    fontSize: 14,
+    fontWeight: '700',
+    color: colors.accent,
   },
   footer: {
     textAlign: 'center',

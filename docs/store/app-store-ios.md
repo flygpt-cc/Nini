@@ -200,7 +200,9 @@ coding agent,remote control,developer tools,terminal,self-hosted,approvals,relay
 4. **录屏**：`https://nini.example.com/demo`（3–5 分钟，含直连与中继两条路径）。
 5. **说明**：App 不需要登录；demo 服务是隔离实例，24 小时后销毁。
 
-**当前缺口（必须在上传前解决）**：App 内**没有** mock/demo 模式（Web 有 `?mock=1`，移动端没有）。因此在 demo 服务就绪前，审核必挂 2.1。若不想维护 demo 服务，需另开任务在 App 内加 demo 模式（改代码，不在本目录范围）。
+**已解决（N26，2026-12-02）**：App 内已内置**离线 demo 模式**（`Try the demo`，无网络、无 service、无账号），审核员 3 步内可走完会话 / 流式回复 / 工具调用 / 审批 / system 超时拒绝 / 文件浏览。操作说明与技术说明见 `demo-mode.md`，截图见 `assets/demo-mode/`，实现位于 `apps/mobile/src/demo/`（`DemoTransport` 实现与直连/relay 相同的 `Transport` 接口）。
+
+剩余可选事项：若仍希望提供公网 demo service（用于展示真实 relay 路径），按上面第 1–5 条准备；但**不再是提审的硬阻塞**。
 
 ---
 

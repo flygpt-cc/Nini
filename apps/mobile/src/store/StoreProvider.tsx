@@ -20,6 +20,7 @@ import type { PropsWithChildren } from 'react';
 import { clearClientToken, clearConnection, loadConnection, saveConnection } from '../api/config';
 import type { ConnectionConfig } from '../api/config';
 import type { ConnectionPhase, EventEnvelope, PermissionDecision, Session } from '../api/types';
+import { DemoTransport } from '../demo/DemoTransport';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
 
@@ -171,10 +172,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setConfig(nextConfig);
       setPhase('connecting');
       setPhaseDetail('');
-      await saveConnection(nextConfig);
+      // The demo is a scripted transport, not a connection: nothing is stored,
+      // so a restart never reopens the walkthrough (see `isConfig` in config.ts).
+      if (nextConfig.mode !== 'demo') await saveConnection(nextConfig);
 
       let client: NiniClient;
-      if (nextConfig.mode === 'direct') {
+      if (nextConfig.mode === 'demo') {
+        // Same `Transport` seam as direct/relay — screens cannot tell them apart.
+        client = NiniClient.fromTransport(new DemoTransport(), 'mobile');
+      } else if (nextConfig.mode === 'direct') {
         client = NiniClient.direct({
           baseUrl: nextConfig.baseUrl,
           token: nextConfig.token,

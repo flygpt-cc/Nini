@@ -5,6 +5,7 @@ import { StatusBar } from 'expo-status-bar';
 
 import { describeConfig } from './src/api/config';
 import { ConnectionBar } from './src/components/ConnectionBar';
+import { DemoBanner } from './src/components/DemoBanner';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
@@ -19,7 +20,7 @@ type Screen =
   | { name: 'files' };
 
 function Shell() {
-  const { state, phase, phaseDetail, config, ready, transport } = useStore();
+  const { state, phase, phaseDetail, config, ready, transport, disconnect } = useStore();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
   const insets = useSafeAreaInsets();
 
@@ -51,6 +52,7 @@ function Shell() {
     <View style={styles.root}>
       <StatusBar style="light" />
       <View style={{ paddingTop: insets.top }}>
+        {config?.mode === 'demo' ? <DemoBanner onExit={() => void disconnect()} /> : null}
         {screen.name !== 'connect' ? (
           <ConnectionBar
             phase={phase}

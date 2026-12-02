@@ -33,7 +33,13 @@ export function ConnectionBar({
   const meta = META[phase];
   const subtitle = [serverName, configLabel].filter(Boolean).join(' · ');
   const transportLabel =
-    transport === 'relay' ? 'relay · WS RPC' : transport === 'direct' ? '直连 · HTTP' : null;
+    transport === 'relay'
+      ? 'relay · WS RPC'
+      : transport === 'direct'
+        ? '直连 · HTTP'
+        : transport === 'mock'
+          ? 'demo · no service'
+          : null;
   return (
     <Pressable
       onPress={onPress}

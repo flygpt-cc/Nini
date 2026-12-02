@@ -32,7 +32,7 @@
 | **包名 / Bundle ID 已定稿** | 备案后不可改，改 = 重新备案 | 已上架应用需下架重传 |
 | **签名证书已固定** | 同一 keystore，SHA-256 不再变动 | 签名与包不一致 → 驳回（见 §7） |
 
-> **建议包名**：`cc.flygpt.nini`（`nini.flygpt.cc` 的反写）。当前 `com.nini.app` 依赖并不存在的 `nini.app` 域名，且与自有域名不一致，建议在备案前一并改掉。iOS Bundle ID 与 Android 包名可以不同，但**同一个平台上必须一次定死**。
+> **包名已定稿（2026-12-02）**：`cc.flygpt.nini`（`nini.flygpt.cc` 的反写）。原 `com.nini.app` 依赖并不存在的 `nini.app` 域名，已在备案前改掉；`apps/mobile/app.json` 的 iOS Bundle ID 与 Android 包名均为此值。iOS Bundle ID 与 Android 包名可以不同，但**同一个平台上必须一次定死**。
 
 ---
 
