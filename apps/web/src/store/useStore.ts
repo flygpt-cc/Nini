@@ -11,9 +11,10 @@ import { create } from 'zustand';
 
 import {
   HttpError,
-  LiveTransport,
+  createTransport,
   saveConnection,
   type ConnectionConfig,
+  type ConnectionMode,
   type ConnectionHandle,
   type Transport,
 } from '../lib/api';
@@ -33,6 +34,10 @@ export interface WebStore extends DataState {
   transport: Transport | null;
   stream: ConnectionHandle | null;
   mode: Mode | null;
+  /** How the live console reached the service — `direct` (HTTP/WS) or `relay`. */
+  connectionMode: ConnectionMode | null;
+  /** Machine id the relay routed us to (relay mode only). */
+  relayMachine?: string;
   status: ConnState;
   statusDetail?: string;
   error?: string;
@@ -114,16 +119,19 @@ export const useStore = create<WebStore>()((set, get) => {
     }
   };
 
-  const bootstrap = async (transport: Transport, mode: Mode): Promise<void> => {
+  const bootstrap = async (transport: Transport, mode: Mode, connectionMode: ConnectionMode | null): Promise<void> => {
     get().stream?.close();
+    get().transport?.dispose?.();
     set({
       transport,
       mode,
+      connectionMode,
       stream: null,
       status: 'connecting',
-      statusDetail: '校验 /health 与 /api/info',
+      statusDetail: connectionMode === 'relay' ? '连接 relay 并校验 /api/info' : '校验 /health 与 /api/info',
       error: undefined,
       server: undefined,
+      relayMachine: undefined,
       lastSeq: 0,
       ...emptyData,
     });
@@ -156,7 +164,16 @@ export const useStore = create<WebStore>()((set, get) => {
       set({ stream: openStream(transport, since), status: 'connected', statusDetail: undefined });
     } catch (error) {
       const message = errorMessage(error);
-      set({ transport: null, stream: null, mode: null, status: 'error', error: message, statusDetail: message });
+      transport.dispose?.();
+      set({
+        transport: null,
+        stream: null,
+        mode: null,
+        connectionMode: null,
+        status: 'error',
+        error: message,
+        statusDetail: message,
+      });
     }
   };
 
@@ -166,28 +183,44 @@ export const useStore = create<WebStore>()((set, get) => {
     transport: null,
     stream: null,
     mode: null,
+    connectionMode: null,
     status: 'idle',
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
       // connect would open a second stream and duplicate every event.
       if (get().status === 'connecting') return;
-      const transport = new LiveTransport(config.baseUrl, config.token);
-      await bootstrap(transport, 'live');
+      const transport = createTransport(config, {
+        onMachine: (machine) => set({ relayMachine: machine }),
+        onFatal: (message) => {
+          const state = get();
+          if (state.status === 'connecting' || state.status === 'idle') {
+            // Bootstrap's catch will surface it on the connect page.
+            set({ error: message, statusDetail: message });
+            return;
+          }
+          set({ status: 'error', statusDetail: message, error: message });
+          get().notify(`中继断开：${message}`, 'error');
+        },
+      });
+      await bootstrap(transport, 'live', config.mode);
       if (get().status === 'connected') saveConnection(config);
     },
 
     connectMock: async () => {
       if (get().status === 'connecting') return;
-      await bootstrap(new MockTransport(), 'mock');
+      await bootstrap(new MockTransport(), 'mock', null);
     },
 
     disconnect: () => {
       get().stream?.close();
+      get().transport?.dispose?.();
       set({
         transport: null,
         stream: null,
         mode: null,
+        connectionMode: null,
+        relayMachine: undefined,
         status: 'disconnected',
         statusDetail: undefined,
         server: undefined,

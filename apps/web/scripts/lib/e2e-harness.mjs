@@ -1,0 +1,285 @@
+/**
+ * Shared harness for the console's CDP end-to-end checks.
+ *
+ * No test runner, no Playwright: a static server for `dist`, headless Chrome
+ * launched with `--remote-debugging-port`, and a ~40-line CDP client. Keeps both
+ * e2e scripts (relay + direct/mock) on the same primitives.
+ */
+
+import { execFileSync, spawn } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, stat, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+
+import WS from 'ws';
+
+export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export function log(message) {
+  process.stdout.write(`${message}\n`);
+}
+
+export async function freePort() {
+  return await new Promise((resolve, reject) => {
+    const server = net.createServer();
+    server.unref();
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const { port } = server.address();
+      server.close(() => resolve(port));
+    });
+  });
+}
+
+export async function httpJson(url, init) {
+  const response = await fetch(url, init);
+  const text = await response.text();
+  try {
+    return { status: response.status, body: JSON.parse(text) };
+  } catch {
+    return { status: response.status, body: text };
+  }
+}
+
+export function createRunner() {
+  const results = [];
+  return {
+    results,
+    check(name, ok, detail) {
+      results.push({ name, ok, detail });
+      log(`${ok ? 'PASS' : 'FAIL'}  ${name}${!ok && detail ? `  — ${detail}` : ''}`);
+      return ok;
+    },
+    summary(label) {
+      const passed = results.filter((item) => item.ok).length;
+      const failed = results.length - passed;
+      log('');
+      log(`${label}: ${passed} passed, ${failed} failed, ${results.length} total`);
+      if (failed > 0) {
+        for (const item of results.filter((entry) => !entry.ok)) {
+          log(`  FAILED: ${item.name}${item.detail ? ` — ${item.detail}` : ''}`);
+        }
+      }
+      return failed;
+    },
+  };
+}
+
+export function buildWeb({ webDir, repoRoot }) {  if (process.env.E2E_SKIP_BUILD === '1') {
+    log('· skip build (E2E_SKIP_BUILD=1)');
+    return;
+  }
+  log('· pnpm -C apps/web build');
+  execFileSync(process.env.PNPM_BIN || 'pnpm', ['-C', webDir, 'build'], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+    cwd: repoRoot,
+  });
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.json': 'application/json',
+  '.map': 'application/json',
+};
+
+/**
+ * Serves `dist` with SPA fallback. `handleRequest(req,res,url)` may claim a
+ * request (return `true`) — the direct-mode test mounts its fake REST API here
+ * so the console talks to a same-origin service.
+ */
+export async function startStaticServer({ port, distDir, handleRequest }) {
+  const server = createServer(async (req, res) => {
+    const url = new URL(req.url || '/', 'http://local');
+    if (handleRequest && (await handleRequest(req, res, url)) === true) return;
+    let filePath = path.join(distDir, decodeURIComponent(url.pathname));
+    if (!filePath.startsWith(distDir)) {
+      res.writeHead(403).end('forbidden');
+      return;
+    }
+    try {
+      const info = await stat(filePath);
+      if (info.isDirectory()) filePath = path.join(filePath, 'index.html');
+      await readFile(filePath);
+    } catch {
+      // SPA fallback: BrowserRouter owns /connect, /, ...
+      filePath = path.join(distDir, 'index.html');
+    }
+    try {
+      const data = await readFile(filePath);
+      res.writeHead(200, { 'content-type': MIME[path.extname(filePath)] || 'application/octet-stream' });
+      res.end(data);
+    } catch {
+      res.writeHead(500).end('dist missing — run pnpm -C apps/web build');
+    }
+  });
+  await new Promise((resolve) => server.listen(port, '127.0.0.1', resolve));
+  return server;
+}
+
+export function chromeBinary() {
+  if (process.env.CHROME_BIN) return process.env.CHROME_BIN;
+  const candidates = [
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+  ];
+  const found = candidates.find((candidate) => existsSync(candidate));
+  if (!found) throw new Error('找不到 Chrome：请设置 CHROME_BIN');
+  return found;
+}
+
+export async function startChrome() {
+  const port = await freePort();
+  const userDataDir = await mkdtemp(path.join(os.tmpdir(), 'nini-e2e-chrome-'));
+  const proc = spawn(
+    chromeBinary(),
+    [
+      '--headless=new',
+      '--disable-gpu',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--disable-background-networking',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-dev-shm-usage',
+      '--window-size=1360,900',
+      `--remote-debugging-port=${port}`,
+      `--user-data-dir=${userDataDir}`,
+      'about:blank',
+    ],
+    { stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  const errors = [];
+  proc.stderr.on('data', (chunk) => errors.push(chunk.toString()));
+  const deadline = Date.now() + 20000;
+  for (;;) {
+    try {
+      const { status, body } = await httpJson(`http://127.0.0.1:${port}/json/version`);
+      if (status === 200 && body.webSocketDebuggerUrl) {
+        return { proc, port, userDataDir, wsUrl: body.webSocketDebuggerUrl };
+      }
+    } catch {
+      /* not up yet */
+    }
+    if (Date.now() > deadline) throw new Error(`Chrome 没起来：${errors.join('').slice(-400)}`);
+    await sleep(200);
+  }
+}
+
+export async function connectCdp(wsUrl) {
+  const socket = new WS(wsUrl);
+  await new Promise((resolve, reject) => {
+    socket.once('open', resolve);
+    socket.once('error', reject);
+  });
+  let nextId = 0;
+  const pending = new Map();
+  socket.on('message', (data) => {
+    let message;
+    try {
+      message = JSON.parse(data.toString());
+    } catch {
+      return;
+    }
+    if (message.id === undefined) return;
+    const entry = pending.get(message.id);
+    if (!entry) return;
+    pending.delete(message.id);
+    if (message.error) entry.reject(new Error(`${message.error.message} (${entry.method})`));
+    else entry.resolve(message.result);
+  });
+
+  const send = (method, params = {}, sessionId) =>
+    new Promise((resolve, reject) => {
+      const id = (nextId += 1);
+      pending.set(id, { resolve, reject, method });
+      socket.send(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }));
+    });
+
+  return { send, close: () => socket.close() };
+}
+
+export async function openPage(cdp, url) {
+  const { targetId } = await cdp.send('Target.createTarget', { url });
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  await cdp.send('Page.enable', {}, sessionId);
+  await cdp.send('Runtime.enable', {}, sessionId);
+
+  const evaluate = async (expression) => {
+    const result = await cdp.send(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true, userGesture: true },
+      sessionId,
+    );
+    if (result.exceptionDetails) {
+      throw new Error(result.exceptionDetails.exception?.description || 'evaluate 失败');
+    }
+    return result.result?.value;
+  };
+
+  const waitFor = async (expression, timeout = 10000) => {
+    const deadline = Date.now() + timeout;
+    for (;;) {
+      const value = await evaluate(expression).catch(() => undefined);
+      if (value) return value;
+      if (Date.now() > deadline) return undefined;
+      await sleep(100);
+    }
+  };
+
+  return { targetId, sessionId, evaluate, waitFor };
+}
+
+export async function captureFailure(cdp, sessionId) {  const dir = await mkdtemp(path.join(os.tmpdir(), 'nini-e2e-shot-'));
+  const file = path.join(dir, 'failure.png');
+  try {
+    const shot = await cdp.send('Page.captureScreenshot', { format: 'png' }, sessionId);
+    await writeFile(file, Buffer.from(shot.data, 'base64'));
+    log(`· 失败截图：${file}`);
+  } catch {
+    /* best effort */
+  }
+}
+
+/** React controls ignore `el.value = x`; go through the native setter. */
+export function setterExpression(selector, value) {
+  return `(() => {
+  const el = document.querySelector(${JSON.stringify(selector)});
+  if (!el) return false;
+  const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  const setter = Object.getOwnPropertyDescriptor(proto, 'value').set;
+  setter.call(el, ${JSON.stringify(value)});
+  el.dispatchEvent(new Event('input', { bubbles: true }));
+  return true;
+})()`;
+}
+
+export function clickExpression(selector) {
+  return `(() => {
+  const el = document.querySelector(${JSON.stringify(selector)});
+  if (!el) return false;
+  el.click();
+  return true;
+})()`;
+}
+
+/** A `waitFor` + pass/fail recorder; throws so the scenario stops at the first broken step. */
+export function makeMust(runner, waitFor) {
+  return async (name, expression, timeout = 10000, detail) => {
+    const value = await waitFor(expression, timeout);
+    runner.check(name, Boolean(value), detail ?? (value ? undefined : `超时未满足：${expression}`));
+    if (!value) throw new Error(`step failed: ${name}`);
+    return value;
+  };
+}

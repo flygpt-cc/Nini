@@ -39,7 +39,10 @@ function Shell() {
     else if (config) void connectLive(config);
   }, [mock, config, status, transport, connectLive, connectMock]);
 
-  if (status === 'error') return <ConnectPage />;
+  // A failed *bootstrap* (no transport) goes back to the connect form. A live
+  // session that dies later (relay fatal) keeps the console and shows the
+  // in-app relay banner instead of throwing the conversation away.
+  if (status === 'error' && !transport) return <ConnectPage />;
   if (status === 'disconnected') return <Navigate to="/connect" replace />;
   if (!mock && !config) return <Navigate to="/connect" replace />;
   if (!transport || status === 'idle' || status === 'connecting') {

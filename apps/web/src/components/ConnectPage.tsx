@@ -1,7 +1,16 @@
+import clsx from 'clsx';
 import { useEffect, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-import { DEFAULT_BASE_URL, loadConnection } from '../lib/api';
+import {
+  DEFAULT_BASE_URL,
+  DEFAULT_RELAY_URL,
+  RELAY_CODE_LENGTH,
+  isRelayCode,
+  loadConnectionForm,
+  type ConnectionConfig,
+  type ConnectionMode,
+} from '../lib/api';
 import { useStore } from '../store/useStore';
 
 export function ConnectPage() {
@@ -11,9 +20,17 @@ export function ConnectPage() {
   const connectLive = useStore((state) => state.connectLive);
   const connectMock = useStore((state) => state.connectMock);
 
-  const [initial] = useState(() => loadConnection());
-  const [baseUrl, setBaseUrl] = useState(initial?.baseUrl ?? DEFAULT_BASE_URL);
-  const [token, setToken] = useState(initial?.token ?? '');
+  const [initial] = useState(() => loadConnectionForm());
+  const [mode, setMode] = useState<ConnectionMode>(initial?.mode ?? 'direct');
+  const [baseUrl, setBaseUrl] = useState(
+    initial?.mode === 'direct' ? initial.baseUrl : DEFAULT_BASE_URL,
+  );
+  const [token, setToken] = useState(initial?.mode === 'direct' ? initial.token : '');
+  const [relayUrl, setRelayUrl] = useState(
+    initial?.mode === 'relay' ? initial.relayUrl : DEFAULT_RELAY_URL,
+  );
+  const [code, setCode] = useState(initial?.mode === 'relay' ? initial.code : '');
+  const [formError, setFormError] = useState('');
   const [busy, setBusy] = useState<'live' | 'mock' | null>(null);
 
   useEffect(() => {
@@ -22,8 +39,23 @@ export function ConnectPage() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    const config: ConnectionConfig =
+      mode === 'relay'
+        ? { mode: 'relay', relayUrl: relayUrl.trim(), code: code.trim() }
+        : { mode: 'direct', baseUrl: baseUrl.trim(), token: token.trim() };
+    if (config.mode === 'relay') {
+      if (!config.relayUrl) {
+        setFormError('请填写 relay 地址，例如 wss://relay.example.com');
+        return;
+      }
+      if (!isRelayCode(config.code)) {
+        setFormError(`配对码必须是 ${RELAY_CODE_LENGTH} 位数字（service 侧执行 nini pair 获取）`);
+        return;
+      }
+    }
+    setFormError('');
     setBusy('live');
-    await connectLive({ baseUrl: baseUrl.trim(), token: token.trim() });
+    await connectLive(config);
     setBusy(null);
   };
 
@@ -45,45 +77,113 @@ export function ConnectPage() {
           </div>
         </div>
 
-        <form onSubmit={submit} className="connect-form">
-          <label className="field">
-            <span>Service 地址</span>
-            <input
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-              placeholder={DEFAULT_BASE_URL}
-              spellCheck={false}
-              autoComplete="off"
-            />
-            <small>Vite dev 下可留空走同源代理（/api、/ws、/health 已转发到 127.0.0.1:4096）</small>
-          </label>
+        <div className="mode-switch" role="tablist" aria-label="连接方式">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'direct'}
+            className={clsx('mode-btn', mode === 'direct' && 'is-active')}
+            onClick={() => {
+              setMode('direct');
+              setFormError('');
+            }}
+          >
+            直连
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === 'relay'}
+            className={clsx('mode-btn', mode === 'relay' && 'is-active')}
+            onClick={() => {
+              setMode('relay');
+              setFormError('');
+            }}
+          >
+            中继（NAT 穿透）
+          </button>
+        </div>
 
-          <label className="field">
-            <span>Token</span>
-            <input
-              value={token}
-              onChange={(event) => setToken(event.target.value)}
-              placeholder="~/.nini/token 的内容"
-              type="password"
-              spellCheck={false}
-              autoComplete="off"
-            />
-            <small>
-              读取方式：<code>cat ~/.nini/token</code>
-            </small>
-          </label>
+        <form onSubmit={submit} className="connect-form">
+          {mode === 'direct' ? (
+            <>
+              <label className="field">
+                <span>Service 地址</span>
+                <input
+                  name="baseUrl"
+                  value={baseUrl}
+                  onChange={(event) => setBaseUrl(event.target.value)}
+                  placeholder={DEFAULT_BASE_URL}
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <small>Vite dev 下可留空走同源代理（/api、/ws、/health 已转发到 127.0.0.1:4096）</small>
+              </label>
+
+              <label className="field">
+                <span>Token</span>
+                <input
+                  name="token"
+                  value={token}
+                  onChange={(event) => setToken(event.target.value)}
+                  placeholder="~/.nini/token 的内容"
+                  type="password"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <small>
+                  读取方式：<code>cat ~/.nini/token</code>
+                </small>
+              </label>
+            </>
+          ) : (
+            <>
+              <label className="field">
+                <span>Relay 地址</span>
+                <input
+                  name="relayUrl"
+                  value={relayUrl}
+                  onChange={(event) => setRelayUrl(event.target.value)}
+                  placeholder="wss://relay.example.com"
+                  spellCheck={false}
+                  autoComplete="off"
+                />
+                <small>relay 的根地址，客户端会自动接 /v1/client?code=…；http(s) 会被换成 ws(s)。</small>
+              </label>
+
+              <label className="field">
+                <span>配对码</span>
+                <input
+                  name="code"
+                  value={code}
+                  onChange={(event) => setCode(event.target.value.replace(/\D/g, '').slice(0, RELAY_CODE_LENGTH))}
+                  placeholder="6 位数字"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  spellCheck={false}
+                />
+                <small>
+                  在 service 所在机器执行 <code>nini pair</code> 取码，300 秒内有效；同一台机器可被多个客户端接入。
+                </small>
+              </label>
+            </>
+          )}
 
           <button type="submit" className="btn primary block" disabled={busy !== null}>
-            {busy === 'live' ? '连接中…' : '连接'}
+            {busy === 'live' ? '连接中…' : mode === 'relay' ? '通过中继连接' : '连接'}
           </button>
         </form>
 
-        {error && (
+        {(formError || error) && (
           <p className="connect-error" role="alert">
-            连接失败：{error}
+            {formError || `连接失败：${error}`}
           </p>
         )}
-        {status === 'connecting' && <p className="muted">正在校验 /health 与 /api/info…</p>}
+        {status === 'connecting' && (
+          <p className="muted">
+            {mode === 'relay' ? '正在连接 relay 并等待机器路由…' : '正在校验 /health 与 /api/info…'}
+          </p>
+        )}
 
         <div className="connect-divider">
           <span>或者</span>

@@ -20,10 +20,13 @@ export function AppLayout() {
   const server = useStore((state) => state.server);
   const lastSeq = useStore((state) => state.lastSeq);
   const mode = useStore((state) => state.mode);
+  const connectionMode = useStore((state) => state.connectionMode);
+  const relayMachine = useStore((state) => state.relayMachine);
   const disconnect = useStore((state) => state.disconnect);
   const [panel, setPanel] = useState<Panel | null>('files');
 
   const openPanel = (next: Panel) => setPanel((current) => (current === next ? null : next));
+  const relayBroken = connectionMode === 'relay' && (status === 'error' || status === 'disconnected');
 
   return (
     <div className={clsx('shell', panel !== null && 'has-panel')}>
@@ -37,6 +40,11 @@ export function AppLayout() {
         </div>
         <div className="topbar-right">
           {mode === 'mock' && <span className="badge" title="内置假数据，不连接后端">mock</span>}
+          {connectionMode === 'relay' && (
+            <span className="badge badge-relay" title="事件流与全部 REST 调用都经 relay 桥接">
+              中继 · {relayMachine ?? '配对中'}
+            </span>
+          )}
           <StatusPill status={status} seq={lastSeq} detail={statusDetail} />
           <div className="seg">
             <button
@@ -66,6 +74,25 @@ export function AppLayout() {
           </button>
         </div>
       </header>
+
+      {relayBroken && (
+        <div className="relay-alert" role="alert">
+          <span>
+            中继连接已断开{statusDetail ? `：${statusDetail}` : ''}。重试会自动重连；如果配对码已过期，
+            请回 service 侧重新 <code>nini pair</code>。
+          </span>
+          <button
+            type="button"
+            className="btn small"
+            onClick={() => {
+              disconnect();
+              navigate('/connect', { replace: true });
+            }}
+          >
+            重新配对
+          </button>
+        </div>
+      )}
 
       <div className="main">
         <aside className="sessions">

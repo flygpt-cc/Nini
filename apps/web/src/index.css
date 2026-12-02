@@ -149,6 +149,33 @@ textarea {
   letter-spacing: 0.4px;
 }
 
+.badge-relay {
+  border-color: #2b5d8a;
+  background: #0f2233;
+  color: #9ccfff;
+}
+
+.relay-alert {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid #5c2622;
+  background: #241110;
+  color: #ffb4b0;
+}
+
+.relay-alert span {
+  flex: 1;
+}
+
+.relay-alert code {
+  background: rgb(0 0 0 / 35%);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
 .main {
   flex: 1;
   min-height: 0;
@@ -1362,6 +1389,29 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 14px;
+}
+
+.mode-switch {
+  display: flex;
+  margin-bottom: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  overflow: hidden;
+}
+
+.mode-btn {
+  flex: 1;
+  padding: 8px 0;
+  background: transparent;
+  border: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.mode-btn.is-active {
+  background: #1b2735;
+  color: var(--text);
+  font-weight: 500;
 }
 
 .field {
