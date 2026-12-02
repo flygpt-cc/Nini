@@ -58,10 +58,10 @@ xcrun simctl openurl booted 'exp://127.0.0.1:8081'
 
 ### 3) 经 relay 配对
 
-1. 电脑上 `nini pair` 拿到 6 位码（300s 有效）。
+1. 电脑上 `nini pair` 拿到 10 位 Crockford 码（如 `7K3QF-M9XZ2`，300s 有效）。
 2. 连接页切到「relay 配对」：
    - Relay 地址：`wss://<relay 域名>`（本地调试可 `ws://127.0.0.1:PORT`）
-   - 配对码：6 位数字
+   - 配对码：10 位 Crockford（`XXXXX-XXXXX`）
 3. 成功后顶部条显示「在线 · relay · WS RPC · <机器名> · 已路由到机器 · WS RPC 可写」。
 
 **relay 模式的能力（契约 v1.2 §15）**：读到 `route` 帧后拿到 `ch`，之后所有 REST 调用

@@ -41,7 +41,7 @@ Nini is MIT licensed.
 
 桌面端（macOS，Tauri 2）不新增协议链路：它内嵌 `apps/web`，复用图中的 web 链路。
 
-铁律（契约 `docs/nini/protocol/20261202-nini-contract-v1.md`）：
+铁律（契约 `docs/protocol/contract-v1.md`）：
 
 1. 所有状态变更只经 service；CLI / web / mobile / desktop / relay 不存业务状态。
 2. 每个事件带单调 `seq`；客户端用 `since=seq` 重放，各端看到同一条流。

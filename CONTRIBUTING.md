@@ -131,7 +131,7 @@ refactor(sdk): move http/relay transports into @nini/sdk-ts; web/mobile consume 
 3. **判断版本**：字段只增不改、旧端可忽略时不升 `PROTOCOL_VERSION`；改变已有字段语义、
    删除字段或改变事件顺序保证时，才升版本并在 PR 里写迁移说明。
 4. **同步契约文档**：更新本仓库引用的契约文档（README/ADR 中指向的
-   `docs/nini/protocol/20261202-nini-contract-v1.md`；该路径当前未随仓库提交，若文档在别处托管，
+   `docs/protocol/contract-v1.md`；
    请在 PR 里贴可访问链接与变更段落）。同时更新相关 ADR（`docs/adr/`）与
    `docs/ARCHITECTURE.md`。
 5. **同步 SDK 与各端类型**：`packages/nini-sdk-ts/src/types.ts`、`apps/web/src/lib/types.ts`、
