@@ -1,14 +1,13 @@
 """The three-zone Nini TUI (opencode-style) built on Textual.
 
-    ┌ Nini · workspace · model · ● connected · seq 42 ────────────────┐
-    │ sessions   │ transcript                                          │
-    │ ● today    │ ▌ You …                                             │
-    │ ○ earlier  │ ✦ Nini …                                            │
-    │            │   ╭─ ▸ bash · completed · 12ms                       │
-    │            │   ╰─ ctrl+t 展开                                     │
-    │            ├──────────────────────────────────────────────────────┤
-    │ ⌁ 1 client │ enter 发送 · shift+enter 换行 · ctrl+p 命令 …          │
-    └──────────────────────────────────────────────────────────────────┘
+    Nini   /repo                                doubao · ● 已连接 · seq 42
+    sessions                 │  ▏you ─────────────────────── 10:40
+    ▌ ▌把 TUI 重做…           │    markdown 现在按块渲染。
+      3m · 12 条             │  ▏nini ────────────────────── 10:41
+    · relay 断线重连          │    ## 渲染管线
+      2h · 4 条              │      ╭ ▸ bash · completed · 12ms
+    ⌁ 1 客户端               │      ╰ ctrl+t 展开 · 12 行
+                             │  tokens 0 in / 0 out · enter 发送 …
 
 Key handling is **entirely** driven by :mod:`nini_cli.tui.keymap`: the app
 installs one Textual ``Binding`` per configured key (leader chords go through a
@@ -46,6 +45,7 @@ from nini_cli.tui.keymap import (
     action_spec,
 )
 from nini_cli.tui.models import Change, PermissionEntry
+from nini_cli.tui.palette import DIM, FAINT, RULE, WARN
 from nini_cli.tui.render import flatten_tree
 from nini_cli.tui.store import TuiStore
 from nini_cli.tui.stream import EventPump
@@ -198,6 +198,7 @@ class NiniTUIApp(App[None]):
         self.transcript.attach_store(self.store)
         self.prompt.focus()
         self._refresh_all(force=True)
+        self.call_after_refresh(self._refresh_hint)
         for warning in self.keymap_warnings:
             self.store.add_system_message(f"! 键位配置：{warning}")
             self._toast(f"键位配置：{warning}", severity="warning")
@@ -429,20 +430,28 @@ class NiniTUIApp(App[None]):
         usage = self.store.tokens
         text = Text()
         text.append(
-            f"tokens in {usage.get('input_tokens', 0)} / out {usage.get('output_tokens', 0)}",
-            style="#8C8FA3",
-        )
-        text.append(
-            f"   {self._primary_key('input.submit')} 发送 · "
-            f"{self._primary_key('input.newline')} 换行 · "
-            f"{self._primary_key('command.palette.show')} 命令 · "
-            f"{self._primary_key('help.show')} 帮助",
-            style="#8C8FA3",
+            f"tokens {usage.get('input_tokens', 0)} in / {usage.get('output_tokens', 0)} out",
+            style=FAINT,
         )
         if self.store.turn_running:
-            text.append("  · 正在生成…", style="#E8C46A")
+            text.append("  ·  ", style=RULE)
+            text.append("正在生成…", style=WARN)
+        text.append("  ·  ", style=RULE)
+        text.append(
+            f"{self._primary_key('input.submit')} 发送 · "
+            f"{self._primary_key('input.newline')} 换行 · "
+            f"{self._primary_key('command.palette.show')} 命令",
+            style=DIM,
+        )
         if self._hint_extra:
-            text.append(f"  · {self._hint_extra}", style="#E8C46A")
+            text.append(f"  · {self._hint_extra}", style=WARN)
+        width = hint.size.width
+        if width <= 0:
+            # Not laid out yet: re-run once the compositor knows the width,
+            # otherwise the line gets clipped mid-separator by the widget.
+            self.call_after_refresh(self._refresh_hint)
+        else:
+            text.truncate(width, overflow="ellipsis")
         hint.update(text)
 
     def _set_hint_extra(self, value: str) -> None:

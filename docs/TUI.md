@@ -4,9 +4,11 @@
 > 代码为本仓库自研实现（未复制 opencode 源码）。键位表即实现：`nini_cli/tui/keymap.py::ACTIONS`
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
-- 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,tui_main}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34 条 pilot 用例）+ `test_tui_app.py`（23 条）
-- 截图：<http://127.0.0.1:8766/docs/nini/tui/keymap.png>（真实 service + 命令面板打开状态）
+- 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette}.py`
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_markdown.py`（24）
+- 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
+  <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
+  <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）
 
 ---
 
@@ -28,6 +30,36 @@ tui_main.py   nini（无子命令）入口 + --screenshot / palette 截图 harne
 | `prompt` | 输入框 | `PromptArea._on_key` 查 `keymap.lookup(key, scope="prompt")`（TextArea 自己消费按键，必须先查） |
 | `messages` | 消息区滚动 | `TranscriptView.on_mount` 绑定；输入框为空时 PromptArea 也把滚动键转发过来 |
 | `dialog` | 命令面板 / 会话列表 / 确认框 / 重命名 / 模型 / Agent | `KeymapDialog` 基类在 `on_mount` 按配置绑定，方向键与 `<leader>` 一样可改 |
+
+### 1.1 视觉与 Markdown 渲染（2026-12-02 视觉重做）
+
+渲染分三层，互不知道对方的实现：
+
+```
+render.py    一条消息 → 逻辑 Text 行 + 可点击卡片区间（纯函数）
+markdown.py  按块切分 markdown，缓存已闭合块，只重渲染尾部未闭合块
+palette.py   唯一调色板（hex 常量 + rich Theme），渲染层与 CSS 都从这里取值
+```
+
+配色纪律：**纯黑 `#000000`** 底、面板/代码块 `#0A0A0A`、分隔线 `#1A1A1A`、边线 `#2A2A2A`；
+正文 `#E0E0E0`（对 `#000` 15.9:1）、次级 `#8A8A8A`（6.1:1）、极弱 `#5A5A5A`（仅装饰性元信息）。
+彩色只留两处：`#5B5BF5`（焦点/选中/当前项竖条）与 `#3DDC97`（唯一一处「已连接」圆点）；
+警告 `#C9A227`、错误 `#C25B5B` 都是低饱和。**没有 `dim` 样式**，也没有主题变量（`$text-muted` 之类），
+全部真彩色 hex——浅色终端下也不会出现「白底浅灰字」。
+
+| 元素 | 呈现 |
+| --- | --- |
+| 消息头 | `▏you` / `▏nini`（冷灰小写）+ 细横线 + 右侧时间；系统行是 `· system`（无斜体、无时间） |
+| 正文 | 缩进 2 格；assistant 文本按 Markdown 渲染（标题加粗不放大、列表带 bullet、行内代码 `#D6D6D6 on #141414`、引用 dim+左竖线、链接下划线） |
+| 代码块 | `#0A0A0A` 底 + 1 格 `#2A2A2A` 左竖线，pygments 分词后映射成**单色**权重（关键字加粗、注释灰、字符串浅灰） |
+| 流式 | 按空行/围栏切块缓存；只有最后一块未闭合块每次重渲染；未闭合围栏按纯文本显示，闭合后才有高亮 |
+| reasoning | 默认折叠 `▸ thinking (N lines)`；展开为缩进 4 格的灰斜体 |
+| 工具卡 | `╭ ▸ bash · completed · 12ms` / 参数 dim / 输出前 3 行 + `… +N lines` / `╰ ctrl+t 展开` |
+| 侧栏 | 宽 34；每项两行（标题省略号 + `相对时间 · 消息数`）；当前项 `#1D1D33` 底 + 2 格 indigo 竖条 |
+
+侧栏、消息、工具卡的所有状态色都来自 `palette.py`；`app.tcss` 只负责表面（背景、边线、滚动条）。
+
+---
 
 leader 用状态机而不是 Textual 序列绑定：按下 `ctrl+x` → 记录 deadline + `set_timer(timeout)`；
 下一个 `Key` 事件在 `App.on_event()` 里**先于**输入框被拦截（`_consume_leader_key`）：
@@ -187,18 +219,36 @@ timeout = 1500
 
 ## 6. 验证记录
 
+视觉重做（`task-nini-n47-tui-markdown-2381ea`）后：
+
 ```console
+$ uv run pytest apps/nini-cli -q
+300 passed in 35.0s
+$ uv run ruff check apps/nini-cli
+All checks passed!
 $ uv run pytest apps/nini-cli/tests/test_tui_keymap.py -q
 34 passed
 $ uv run pytest apps/nini-cli/tests/test_tui_app.py apps/nini-cli/tests/test_tui_store.py -q
 35 passed
-$ uv run ruff check apps/nini-cli
-All checks passed!
+$ uv run pytest apps/nini-cli/tests/test_tui_markdown.py -q
+24 passed
 ```
 
-全量 `uv run pytest apps/nini-cli -q` 在本机有 15 条 `test_provider_cmd.py` 失败：它们受当前用户
-`~/.nini/providers.json`（并行 providers 任务刚生成）影响；用干净 HOME 复跑为
-`275 passed`（仅 1 条 `test_import_cmd` 用例依赖真实 opencode 历史目录，同样与本改动无关）。
+覆盖点（`test_tui_markdown.py`）：标题/列表/行内码/引用/链接/粗斜体渲染、代码块竖线与 `#0A0A0A` 底、
+未闭合围栏、流式只重渲染尾部块（`MarkdownRenderer.blocks_rendered` 计数）、侧栏省略与当前项底色、
+reasoning 折叠行数、工具卡参数与折叠提示、1000 条消息 < 2s 且仍虚拟化、
+system 提示既无 `dim` 也不低于 4.5:1（含 `#5A5A5A` 被排除的正反例）。
+
+截图（stub service，同一份会话内容，112×44）：
+
+| 文件 | 说明 |
+| --- | --- |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-before.png> | HEAD（`44b01a2`）渲染：markdown 原样显示、品牌色、侧栏换行裁切 |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-after.png> | 重做后：单色档案馆排版 + markdown |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-archive.png> | 同版本、reasoning 与工具卡展开态 |
+
+SVG 同名文件在同目录；生成方式为 `app.export_screenshot()` + 自写栅格化脚本（CJK 宽字符按 2 格推进，
+Rich 的 SVG 导出按等宽拉丁字宽度排字，中文会重叠，因此 PNG 不走 SVG 转码）。
 
 截图（真实 service，`NINI_RUNTIME=stub` echo 回复，命令面板打开）：
 

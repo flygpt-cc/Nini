@@ -27,15 +27,25 @@ from textual.widgets.option_list import Option
 
 from nini_cli.tui.keymap import ACTIONS, Keymap
 from nini_cli.tui.models import MessageData, PermissionEntry, SessionData
-from nini_cli.tui.render import (
+from nini_cli.tui.palette import (
     BRAND,
-    DANGER,
+    DIM,
+    ERR,
+    FAINT,
     MUTED,
+    OK,
+    SELECT,
     SUCCESS,
+    TEXT,
     WARN,
+    nini_theme,
+)
+from nini_cli.tui.render import (
     arg_summary,
     compact,
+    relative_time,
     render_message,
+    truncate_cells,
 )
 from nini_cli.tui.store import TuiStore
 
@@ -60,13 +70,17 @@ def fuzzy_score(query: str, text: str) -> int | None:
 
 # --------------------------------------------------------------------- status
 class StatusBar(Static):
-    """Top bar: brand, workspace, model, connection dot and the event cursor."""
+    """Top bar: brand + workspace on the left, model/health/cursor on the right.
+
+    The mint dot is the **only** chromatic element in the chrome; everything
+    else is cold grey so the eye lands on the transcript.
+    """
 
     DEFAULT_CSS = """
     StatusBar {
         height: 1;
-        background: #12121A;
-        color: #8C8FA3;
+        background: #000000;
+        color: #E0E0E0;
         padding: 0 1;
     }
     """
@@ -74,6 +88,9 @@ class StatusBar(Static):
     def __init__(self) -> None:
         super().__init__(id="status")
         self._plain = ""
+        self._left = Text()
+        self._right = Text()
+        self._state: dict[str, Any] = {}
 
     def update_view(
         self,
@@ -84,11 +101,11 @@ class StatusBar(Static):
         seq: int,
         detail: str = "",
     ) -> None:
-        colors = {
-            "connected": SUCCESS,
+        colours = {
+            "connected": OK,
             "connecting": WARN,
-            "reconnecting": DANGER,
-            "disconnected": DANGER,
+            "reconnecting": ERR,
+            "disconnected": FAINT,
         }
         marks = {"connected": "●", "connecting": "◌", "reconnecting": "◐", "disconnected": "○"}
         labels = {
@@ -97,21 +114,46 @@ class StatusBar(Static):
             "reconnecting": "重连中",
             "disconnected": "未连接",
         }
-        text = Text()
-        text.append("Nini", style=f"bold {BRAND}")
-        text.append("  ·  ", style=MUTED)
-        text.append(workspace or "(no workspace)", style=MUTED)
-        text.append("  ·  ", style=MUTED)
-        text.append(model, style=f"{MUTED}")
-        text.append("  ·  ", style=MUTED)
-        colour = colors.get(connection, MUTED)
-        text.append(marks.get(connection, "◌"), style=colour)
-        text.append(" " + labels.get(connection, connection), style=colour)
+        left = Text()
+        left.append("Nini", style=f"bold {TEXT}")
+        left.append("   ")
+        left.append(workspace or "(no workspace)", style=DIM)
+
+        right = Text()
+        right.append(model or "—", style=DIM)
+        right.append("  ·  ", style=FAINT)
+        colour = colours.get(connection, FAINT)
+        right.append(marks.get(connection, "◌"), style=colour)
+        right.append(" " + labels.get(connection, connection), style=DIM)
         if detail and connection != "connected":
-            text.append(f" ({compact(detail, 48)})", style=MUTED)
-        text.append(f"  ·  seq {seq}", style=MUTED)
-        self._plain = text.plain
+            right.append(f" ({compact(detail, 40)})", style=FAINT)
+        right.append("  ·  ", style=FAINT)
+        right.append(f"seq {seq}", style=FAINT)
+
+        self._state = {"left": left, "right": right}
+        self._plain = f"{left.plain}  {right.plain}"
+        self._paint()
+
+    def _paint(self) -> None:
+        left = self._state.get("left")
+        right = self._state.get("right")
+        if left is None or right is None:
+            return
+        width = self.size.width or 0
+        text = Text()
+        text.append_text(left)
+        gap = width - left.cell_len - right.cell_len - 2
+        if width <= 0:
+            text.append("  ·  ", style=FAINT)
+        elif gap >= 1:
+            text.append(" " * gap)
+        else:
+            text.append("  ·  ", style=FAINT)
+        text.append_text(right)
         self.update(text)
+
+    def on_resize(self) -> None:
+        self._paint()
 
     @property
     def plain_text(self) -> str:
@@ -125,18 +167,118 @@ class SessionSelected(Message):
         self.session_id = session_id
 
 
+@dataclass
+class _Row:
+    """One two-line sidebar entry."""
+
+    id: str
+    title: str
+    meta: str
+    status: str
+    active: bool
+
+
+class SessionList(ScrollView):
+    """Two-line rows: title over ``time · count``, painted straight to Strips."""
+
+    can_focus = True
+
+    DEFAULT_CSS = """
+    SessionList {
+        height: 1fr;
+        background: #000000;
+        padding: 0;
+        scrollbar-color: #2A2A2A;
+        scrollbar-color-hover: #3A3A3A;
+        scrollbar-color-active: #5A5A5A;
+        scrollbar-background: #000000;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__(id="session-list")
+        self._rows: list[_Row] = []
+        self._row_console = Console(width=40, color_system="truecolor", force_terminal=False)
+
+    # -- data ------------------------------------------------------------
+    def set_rows(self, rows: list[_Row]) -> None:
+        self._rows = rows
+        self._sync_size()
+        self.refresh()
+
+    def _sync_size(self) -> None:
+        self.virtual_size = Size(max(1, self.size.width), len(self._rows) * 2)
+
+    def on_resize(self) -> None:
+        self._sync_size()
+
+    # -- painting --------------------------------------------------------
+    @staticmethod
+    def _tint(style: str, background: str | None) -> str:
+        return f"{style} on {background}" if background else style
+
+    def _dot(self, row: _Row) -> tuple[str, str]:
+        if row.status in {"error", "failed"}:
+            return "●", ERR
+        if row.status in {"running", "pending"}:
+            return "●", BRAND
+        return "·", FAINT
+
+    def _row_line(self, row: _Row, sub: int, width: int) -> Strip:
+        background = SELECT if row.active else None
+        text = Text()
+        text.append(
+            "  ",
+            style=self._tint("", BRAND)
+            if row.active
+            else (background and f"on {background}") or "",
+        )
+        if sub == 0:
+            mark, colour = self._dot(row)
+            text.append(f"{mark} ", style=self._tint(colour, background))
+            limit = max(4, width - 5)
+            title = truncate_cells(row.title, limit)
+            text.append(title, style=self._tint(f"bold {TEXT}" if row.active else DIM, background))
+        else:
+            text.append("  ", style=background and f"on {background}" or "")
+            text.append(
+                truncate_cells(row.meta, max(4, width - 5)), style=self._tint(FAINT, background)
+            )
+        if background and text.cell_len < width:
+            text.append(" " * (width - text.cell_len), style=f"on {background}")
+        strip = Strip(list(text.render(self._row_console)))
+        return strip.adjust_cell_length(width)
+
+    def render_line(self, y: int) -> Strip:
+        width = self.size.width
+        if width <= 0:
+            return Strip.blank(1)
+        index, sub = divmod(y, 2)
+        if index >= len(self._rows):
+            return Strip.blank(width)
+        return self._row_line(self._rows[index], sub, width)
+
+    def on_click(self, event: Any) -> None:
+        y = int(event.y + self.scroll_offset.y)
+        index = y // 2
+        if 0 <= index < len(self._rows):
+            event.stop()
+            self.post_message(SessionSelected(self._rows[index].id))
+
+
 class SessionPanel(Vertical):
-    """Session list, current one highlighted, client count at the bottom."""
+    """Session ledger: current item tinted, 2-cell indigo bar, no wrapping."""
 
     DEFAULT_CSS = """
     SessionPanel {
-        width: 28;
-        border-right: solid #262636;
+        width: 34;
+        border-right: solid #1A1A1A;
         padding: 0 1;
-        background: #0B0B10;
+        background: #000000;
     }
-    #session-list { height: 1fr; background: #0B0B10; }
-    #session-footer { height: 1; color: #8C8FA3; }
+    .panel-title { height: 1; color: #5A5A5A; margin-bottom: 1; }
+    #session-list { height: 1fr; background: #000000; border: none; padding: 0; }
+    #session-footer { height: 1; color: #5A5A5A; }
     """
 
     def __init__(self) -> None:
@@ -145,40 +287,44 @@ class SessionPanel(Vertical):
         self._clients_text = ""
 
     def compose(self) -> ComposeResult:
-        yield Static("SESSIONS", classes="panel-title")
-        yield OptionList(id="session-list")
+        yield Static("sessions", classes="panel-title")
+        yield SessionList()
         yield Static("", id="session-footer")
 
     def update_view(self, store: TuiStore, clients: int) -> None:
-        sessions = [store.sessions[sid] for sid in store.session_order if sid in store.sessions]
-        options = self.query_one("#session-list", OptionList)
-        options.clear_options()
+        rows: list[_Row] = []
         self._titles = []
-        active_index = 0
-        for index, session in enumerate(sessions):
-            label = Text()
-            active = session.id == store.active_session
-            colour = {"running": WARN, "error": DANGER}.get(
-                session.status, SUCCESS if active else MUTED
+        for sid in store.session_order:
+            session = store.sessions.get(sid)
+            if session is None:
+                continue
+            count = len(store.messages.get(sid, []))
+            meta = " · ".join(
+                part
+                for part in (
+                    relative_time(session.updated_at),
+                    f"{count} 条" if count else "",
+                )
+                if part
             )
-            label.append("● ", style=colour)
-            label.append(session.short_title, style=f"bold {BRAND}" if active else "")
-            stamp = session.updated_at[11:16] if len(session.updated_at) >= 16 else ""
-            if stamp:
-                label.append(f"  {stamp}", style=MUTED)
-            options.add_option(Option(label, id=session.id))
-            self._titles.append(session.short_title)
-            if active:
-                active_index = index
-        if sessions:
-            options.highlighted = active_index
+            rows.append(
+                _Row(
+                    id=session.id,
+                    title=session.title or "New session",
+                    meta=meta,
+                    status=session.status or "idle",
+                    active=session.id == store.active_session,
+                )
+            )
+            self._titles.append(truncate_cells(session.title or "New session", 26))
+        self.query_one(SessionList).set_rows(rows)
         footer = self.query_one("#session-footer", Static)
         remote = max(0, clients - 1)
         label = f"⌁ {clients} 客户端"
         if remote:
             label += f"（远程 {remote}）"
         self._clients_text = label
-        footer.update(Text(label, style=MUTED))
+        footer.update(Text(label, style=FAINT))
 
     @property
     def titles(self) -> list[str]:
@@ -187,10 +333,6 @@ class SessionPanel(Vertical):
     @property
     def clients_text(self) -> str:
         return self._clients_text
-
-    def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
-        if event.option_list.id == "session-list" and event.option.id:
-            self.post_message(SessionSelected(str(event.option.id)))
 
 
 # ----------------------------------------------------------------- transcript
@@ -212,7 +354,16 @@ class TranscriptView(ScrollView):
     ]
 
     DEFAULT_CSS = """
-    TranscriptView { height: 1fr; background: #0B0B10; padding: 0 1; }
+    TranscriptView {
+        height: 1fr;
+        background: #000000;
+        color: #E0E0E0;
+        padding: 1 1 0 1;
+        scrollbar-color: #2A2A2A;
+        scrollbar-color-hover: #3A3A3A;
+        scrollbar-color-active: #5A5A5A;
+        scrollbar-background: #000000;
+    }
     """
 
     def __init__(self) -> None:
@@ -265,12 +416,21 @@ class TranscriptView(ScrollView):
         self._by_id = by_id
 
     def _width(self) -> int:
-        return max(10, self.size.width)
+        # The scrollbar is painted over the widget's right edge; wrapping into
+        # it would clip the last two cells of every line (timestamps vanished).
+        width = self.size.width
+        if self.show_vertical_scrollbar:
+            width -= self.scrollbar_size_vertical
+        return max(10, width)
 
     def _ensure_console(self, width: int) -> Console:
         if width != self._rich_width:
             self._rich_console = Console(
-                width=width, color_system="truecolor", force_terminal=False, legacy_windows=False
+                width=width,
+                color_system="truecolor",
+                force_terminal=False,
+                legacy_windows=False,
+                theme=nini_theme(),
             )
             self._rich_width = width
         return self._rich_console
@@ -438,9 +598,9 @@ class ApprovalBar(Static):
     DEFAULT_CSS = """
     ApprovalBar {
         height: auto;
-        background: #1F1A0F;
-        color: #E8C46A;
-        border: solid #E8C46A;
+        background: #0A0A0A;
+        color: #E0E0E0;
+        border-left: solid #C9A227;
         padding: 0 1;
         display: none;
     }
@@ -455,14 +615,14 @@ class ApprovalBar(Static):
         self.entry = entry
         title = entry.title or ""
         text = Text()
-        text.append("⚠ 需要审批  ", style=f"bold {WARN}")
-        text.append(entry.tool, style=f"bold {BRAND}")
+        text.append("! 需要审批  ", style=f"bold {WARN}")
+        text.append(entry.tool, style=f"bold {TEXT}")
         summary = arg_summary(entry.payload) or compact(entry.payload, 80)
         if summary:
-            text.append(f"  {summary}", style=MUTED)
+            text.append(f"  {summary}", style=DIM)
         if title and title != entry.tool:
-            text.append(f"  · {compact(title, 60)}", style=MUTED)
-        text.append("\n  [y] 允许   [n] 拒绝   [a] 本会话该工具全允许", style=MUTED)
+            text.append(f"  · {compact(title, 60)}", style=DIM)
+        text.append("\n  [y] 允许   [n] 拒绝   [a] 本会话该工具全允许", style=FAINT)
         self._plain = text.plain
         self.update(text)
         self.display = True
@@ -493,8 +653,9 @@ class PromptArea(TextArea):
     PromptArea {
         height: 3;
         max-height: 8;
-        border: solid #5B5BF5;
-        background: #12121A;
+        border: solid #1A1A1A;
+        background: #0A0A0A;
+        color: #E0E0E0;
         padding: 0 1;
     }
     PromptArea:focus { border: solid #5B5BF5; }
@@ -544,6 +705,7 @@ class PromptArea(TextArea):
 
     def action_insert_newline(self) -> None:
         self.insert("\n")
+
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if self._opening_palette:
             return

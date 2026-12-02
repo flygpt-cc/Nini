@@ -1,14 +1,18 @@
-/* Nini TUI — brand palette: ink #0B0B10, brand #5B5BF5, ok #3DDC97, muted #8C8FA3 */
+/* Nini TUI — archive palette.
+   ink #000 · plate #0A0A0A · rule #1A1A1A · edge #2A2A2A
+   type #E0E0E0 / #8A8A8A / #5A5A5A
+   accents: indigo #5B5BF5 (focus/selection only), mint #3DDC97 (connected dot only),
+            #C9A227 warn, #C25B5B error. */
 
 Screen {
-    background: #0B0B10;
-    color: #D7D9E4;
+    background: #000000;
+    color: #E0E0E0;
 }
 
 StatusBar {
     height: 1;
-    background: #12121A;
-    color: #8C8FA3;
+    background: #000000;
+    color: #E0E0E0;
     padding: 0 1;
 }
 
@@ -17,47 +21,39 @@ StatusBar {
 }
 
 SessionPanel {
-    width: 30;
-    border-right: solid #262636;
+    width: 34;
+    border-right: solid #1A1A1A;
     padding: 0 1;
-    background: #0B0B10;
+    background: #000000;
 }
 
 .panel-title {
     height: 1;
-    color: #5B5BF5;
-    text-style: bold;
+    color: #5A5A5A;
 }
 
 #session-list {
     height: 1fr;
-    background: #0B0B10;
+    background: #000000;
     border: none;
     padding: 0;
 }
 
-#session-list > .option-list--option {
-    padding: 0 1;
-}
-
-#session-list > .option-list--option-highlighted {
-    background: #1D1D33;
-}
-
 #session-footer {
     height: 1;
-    color: #8C8FA3;
+    color: #5A5A5A;
 }
 
 #chat {
     width: 1fr;
-    background: #0B0B10;
+    background: #000000;
 }
 
 TranscriptView {
     height: 1fr;
-    background: #0B0B10;
-    padding: 0 1;
+    background: #000000;
+    color: #E0E0E0;
+    padding: 1 1 0 1;
     border: none;
 }
 
@@ -68,9 +64,9 @@ TranscriptView:focus {
 ApprovalBar {
     height: auto;
     min-height: 2;
-    background: #1F1A0F;
-    color: #E8C46A;
-    border: solid #E8C46A;
+    background: #0A0A0A;
+    color: #E0E0E0;
+    border-left: solid #C9A227;
     padding: 0 1;
     display: none;
 }
@@ -78,15 +74,21 @@ ApprovalBar {
 PromptArea {
     height: 3;
     max-height: 8;
-    border: solid #5B5BF5;
-    background: #12121A;
+    border: solid #1A1A1A;
+    background: #0A0A0A;
+    color: #E0E0E0;
     padding: 0 1;
     margin: 0 1;
 }
 
+PromptArea:focus {
+    border: solid #5B5BF5;
+}
+
 #hint {
     height: 1;
-    color: #8C8FA3;
+    background: #000000;
+    color: #8A8A8A;
     padding: 0 2;
 }
 
@@ -95,17 +97,21 @@ PromptArea {
 CommandPaletteScreen,
 SessionsScreen,
 HelpScreen,
-FilesScreen {
+FilesScreen,
+ModelsScreen,
+AgentsScreen,
+ConfirmScreen,
+RenameScreen {
     align: center middle;
-    background: #000000 55%;
+    background: #000000 60%;
 }
 
 #palette {
     width: 68;
     height: auto;
     max-height: 20;
-    background: #12121A;
-    border: tall #5B5BF5;
+    background: #0A0A0A;
+    border: tall #2A2A2A;
     padding: 1 2;
 }
 
@@ -113,13 +119,13 @@ FilesScreen {
     height: 1;
     margin-bottom: 1;
     border: none;
-    background: #12121A;
+    background: #0A0A0A;
 }
 
 #palette-options {
     height: auto;
     max-height: 12;
-    background: #12121A;
+    background: #0A0A0A;
     border: none;
     padding: 0;
 }
@@ -128,15 +134,15 @@ FilesScreen {
     width: 72;
     height: auto;
     max-height: 24;
-    background: #12121A;
-    border: tall #5B5BF5;
+    background: #0A0A0A;
+    border: tall #2A2A2A;
     padding: 1 2;
 }
 
 #sessions-list {
     height: auto;
     max-height: 18;
-    background: #12121A;
+    background: #0A0A0A;
     border: none;
     padding: 0;
 }
@@ -145,8 +151,8 @@ FilesScreen {
     width: 64;
     height: auto;
     max-height: 24;
-    background: #12121A;
-    border: tall #5B5BF5;
+    background: #0A0A0A;
+    border: tall #2A2A2A;
     padding: 1 2;
 }
 
@@ -154,7 +160,7 @@ FilesScreen {
     width: 76;
     height: auto;
     max-height: 26;
-    background: #12121A;
-    border: tall #5B5BF5;
+    background: #0A0A0A;
+    border: tall #2A2A2A;
     padding: 1 2;
 }

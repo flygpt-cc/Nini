@@ -4,31 +4,48 @@ Everything here is pure: :func:`render_message` takes a message plus its parts
 and returns ``(lines, cards)``.  The transcript widget only caches the result
 and hands visible lines to the compositor, so a 1000-message session renders
 exactly one screenful.
+
+Layout is the archive ledger: a thin rule, a lowercase role, a hairline to the
+timestamp, then two columns of indent — no badges, no coloured bubbles.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Sequence
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from rich.console import Console
 from rich.text import Text
 from textual.strip import Strip
 
+from nini_cli.tui.markdown import RENDERER
 from nini_cli.tui.models import MessageData, PartData
+from nini_cli.tui.palette import (
+    BODY,
+    BRAND,
+    CODE_TEXT,
+    DANGER,
+    DIM,
+    EDGE,
+    ERR,
+    FAINT,
+    INK,
+    MUTED,
+    RULE,
+    SUCCESS,
+    TEXT,
+    WARN,
+)
 
-BRAND = "#5B5BF5"
-SUCCESS = "#3DDC97"
-MUTED = "#8C8FA3"
-WARN = "#E8C46A"
-DANGER = "#FF6B6B"
-BODY = "#D7D9E4"
-INK = "#0B0B10"
+INDENT = "  "
+"""Content indent under the role line."""
 
-MAX_COLLAPSED_OUTPUT = 2
+MAX_COLLAPSED_OUTPUT = 3
 MAX_EXPANDED_OUTPUT = 12
+
+_MARKERS = ("#", "`", "*", ">", "[", "|", "~~", "\n- ", "\n1. ", "\n* ")
 
 
 def time_label(iso: str) -> str:
@@ -43,6 +60,57 @@ def time_label(iso: str) -> str:
     if parsed.tzinfo is not None:
         parsed = parsed.astimezone()
     return parsed.strftime("%H:%M")
+
+
+def relative_time(iso: str, *, now: datetime | None = None) -> str:
+    """``3m`` / ``2h`` / ``昨天`` — a ledger column, not a clock face."""
+
+    if not iso:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return ""
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    current = now or datetime.now(UTC)
+    seconds = max(0, int((current - parsed).total_seconds()))
+    if seconds < 60:
+        return "刚刚"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    days = seconds // 86400
+    if days == 1:
+        return "昨天"
+    if days < 30:
+        return f"{days}d"
+    return parsed.astimezone().strftime("%m-%d")
+
+
+def truncate_cells(text: str, limit: int) -> str:
+    """Single-line ellipsis that respects display width (CJK counts as two)."""
+
+    if limit <= 0:
+        return ""
+    if _cells(text) <= limit:
+        return text
+    out = ""
+    budget = limit - 1
+    for char in text:
+        width = _cells(char)
+        if width > budget:
+            break
+        out += char
+        budget -= width
+    return out + "…"
+
+
+def _cells(text: str) -> int:
+    from rich.cells import cell_len
+
+    return cell_len(text)
 
 
 def compact(value: Any, limit: int = 120) -> str:
@@ -82,18 +150,18 @@ def output_lines(value: Any, limit: int) -> list[str]:
     lines = text.splitlines()
     shown = lines[:limit]
     if len(lines) > limit:
-        shown.append(f"… (+{len(lines) - limit} lines)")
+        shown.append(f"… +{len(lines) - limit} lines")
     return shown
 
 
 def _status_style(status: str) -> str:
     if status in {"error", "denied", "failed"}:
-        return DANGER
+        return ERR
     if status in {"running", "pending", "pending_approval"}:
         return WARN
     if status in {"completed", "done"}:
-        return SUCCESS
-    return MUTED
+        return DIM
+    return FAINT
 
 
 def _status_label(part: PartData) -> str:
@@ -124,108 +192,147 @@ class _Lines:
     def add_card(self, part: PartData, start: int, end: int) -> None:
         self.cards.append((part.id, start, end))
 
+    def indent(self, text: Text) -> Text:
+        row = Text(INDENT, style="")
+        row.append_text(text)
+        return row
+
     def wrap(self) -> list[Strip]:
         lines: list[Strip] = []
         for text in self.logical:
-            wrapped = list(text.wrap(self.console, self.width))
-            if not wrapped:
-                lines.append(Strip([]))
-                continue
+            wrapped = list(text.wrap(self.console, self.width)) or [Text("")]
             for line in wrapped:
                 lines.append(Strip(list(line.render(self.console))))
         return lines
 
 
-def _role_header(message: MessageData) -> Text:
+def _role_header(message: MessageData, width: int) -> Text:
+    """``▏you ───────────── 10:40`` — a rule, a lowercase label, a timestamp."""
+
     header = Text()
-    stamp = time_label(message.created_at)
-    if message.role == "user":
-        header.append("▌ You", style=f"bold {BRAND}")
-    elif message.role == "system":
-        header.append("· system", style=f"italic {MUTED}")
+    if message.role == "system":
+        # A system line is chrome, not prose: plain weight, never italic, and
+        # an explicit grey.  FAINT would be 3.0:1 on ink, under the 4.5:1 gate,
+        # so the label uses the same readable grey as the body.
+        header.append("·", style=DIM)
+        header.append(" system", style=DIM)
+        label = "system"
     else:
-        header.append("✦ Nini", style=f"bold {SUCCESS}")
+        header.append("▏", style=EDGE)
+        label = "you" if message.role == "user" else "nini"
+        header.append(label, style=DIM)
+    stamp = "" if message.role == "system" else time_label(message.created_at)
+    used = (2 if message.role == "system" else 1) + _cells(label)
+    trail = (2 + _cells(stamp)) if stamp else 0
+    fill = width - used - trail - 1
+    if fill >= 3 and message.role != "system":
+        header.append(" ")
+        header.append("─" * fill, style=RULE)
+        used += 1 + fill
     if stamp:
-        header.append(f"  {stamp}", style=MUTED)
+        header.append(" ")
+        header.append(stamp, style=FAINT)
     return header
 
 
-def _append_text(lines: _Lines, text: str) -> None:
-    chunks = text.split("\n")
-    for chunk in chunks:
-        line = Text()
-        line.append("  ", style=MUTED)
-        line.append(chunk, style=BODY)
-        lines.add(line)
+def _add_indented(lines: _Lines, indent: str, text: str, style: str = "") -> None:
+    """Prefix ``indent`` to every *wrapped* line, not just the first one."""
+
+    inner = max(4, lines.width - _cells(indent))
+    for chunk in text.split("\n"):
+        row = Text(chunk, style=style)
+        for piece in row.wrap(lines.console, inner) or [row]:
+            wrapped = Text(indent)
+            wrapped.append_text(piece)
+            lines.add(wrapped)
+
+
+def _append_text(lines: _Lines, text: str, style: str = BODY) -> None:
+    _add_indented(lines, INDENT, text or "", style)
+
+
+def _looks_like_markdown(text: str) -> bool:
+    """Cheap fast path: plain prose keeps the pre-markdown rendering cost."""
+
+    if len(text) < 3:
+        return False
+    if any(marker in text for marker in _MARKERS):
+        return True
+    stripped = text.lstrip()
+    return stripped[:3] in {"1. ", "2. ", "- ", "+ "}
+
+
+def _append_markdown(lines: _Lines, part: PartData) -> None:
+    text = part.text or ""
+    if not text.strip():
+        return
+    inner = max(8, lines.width - len(INDENT))
+    if not _looks_like_markdown(text):
+        _append_text(lines, text)
+        return
+    rendered = RENDERER.render(part.id, text, inner, lines.console)
+    for row in rendered:
+        lines.add(lines.indent(row))
 
 
 def _append_tool(lines: _Lines, part: PartData) -> None:
     expanded = part.expanded
     start = len(lines.logical)
     status = _status_label(part)
+
     header = Text()
-    header.append("  ╭─ ", style=MUTED)
-    header.append("▾ " if expanded else "▸ ", style=BRAND)
-    header.append(part.tool_name or "tool", style=f"bold {BRAND}")
-    header.append(f"  · {status}", style=_status_style(part.status))
+    header.append(INDENT)
+    header.append("╭ ", style=EDGE)
+    header.append("▾ " if expanded else "▸ ", style=DIM)
+    header.append(part.tool_name or "tool", style=f"bold {TEXT}")
+    header.append(f" · {status}", style=_status_style(part.status))
     if part.duration_ms is not None:
-        header.append(f" · {part.duration_ms}ms", style=MUTED)
+        header.append(f" · {part.duration_ms}ms", style=FAINT)
     lines.add(header)
 
     args = arg_summary(part.tool_input)
     if args:
-        arg_line = Text()
-        arg_line.append("  │ ", style=MUTED)
-        arg_line.append(args, style=MUTED)
-        lines.add(arg_line)
+        _add_indented(lines, INDENT + "│ ", args, DIM)
 
     limit = MAX_EXPANDED_OUTPUT if expanded else MAX_COLLAPSED_OUTPUT
-    output = output_lines(part.error if part.error else part.output, limit)
+    value = part.error if part.error else part.output
+    output = output_lines(value, limit)
     for row in output:
-        body = Text()
-        body.append("  │ ", style=MUTED)
-        body.append(row, style=DANGER if part.error else BODY)
-        lines.add(body)
+        _add_indented(lines, INDENT + "│ ", row, ERR if part.error else BODY)
 
     footer = Text()
-    footer.append("  ╰─ ", style=MUTED)
+    footer.append(INDENT)
+    footer.append("╰ ", style=EDGE)
     if expanded:
-        footer.append("ctrl+t 折叠", style=MUTED)
+        footer.append("ctrl+t 折叠", style=FAINT)
     else:
+        total = len(output_lines(part.error if part.error else part.output, 10_000))
         hint = "ctrl+t 展开"
-        count = len(output_lines(part.error if part.error else part.output, 10_000))
-        if count > MAX_COLLAPSED_OUTPUT:
-            hint = f"ctrl+t 展开 · {count} 行输出"
-        footer.append(hint, style=MUTED)
+        if total > MAX_COLLAPSED_OUTPUT:
+            hint = f"ctrl+t 展开 · {total} 行"
+        footer.append(hint, style=FAINT)
     lines.add(footer)
     lines.add_card(part, start, len(lines.logical) - 1)
 
 
 def _append_reasoning(lines: _Lines, part: PartData) -> None:
     start = len(lines.logical)
-    chars = len(part.text or "")
+    count = len((part.text or "").splitlines()) or 1
     header = Text()
-    header.append("  ~ ", style=MUTED)
-    header.append("▾ " if part.expanded else "▸ ", style=MUTED)
-    header.append("reasoning", style=f"italic {MUTED}")
-    header.append(f" · {chars} chars", style=MUTED)
+    header.append(INDENT)
+    header.append("▾ " if part.expanded else "▸ ", style=FAINT)
+    header.append("thinking", style=f"italic {DIM}")
+    header.append(f" ({count} lines)", style=DIM)
     lines.add(header)
     if part.expanded and part.text:
-        for chunk in part.text.split("\n"):
-            row = Text()
-            row.append("    ", style=MUTED)
-            row.append(chunk, style=f"italic {MUTED}")
-            lines.add(row)
+        _add_indented(lines, INDENT + INDENT, part.text, f"italic {FAINT}")
     lines.add_card(part, start, len(lines.logical) - 1)
 
 
 def _append_file(lines: _Lines, part: PartData) -> None:
     meta = part.meta or {}
     name = str(meta.get("name") or meta.get("path") or "attachment")
-    row = Text()
-    row.append("  [file] ", style=MUTED)
-    row.append(name, style=BODY)
-    lines.add(row)
+    _add_indented(lines, INDENT + "· ", name, BODY)
 
 
 def render_message(
@@ -237,20 +344,30 @@ def render_message(
     """Render one message block; returns wrapped lines and clickable card ranges."""
 
     lines = _Lines(console, width)
-    lines.add(_role_header(message))
-    for part in parts:
+    lines.add(_role_header(message, max(1, width)))
+    for index, part in enumerate(parts):
+        # Cards get a blank line on either side so prose never butts against a
+        # box; consecutive text parts (a streamed answer) stay glued together.
+        if index and (
+            part.type in {"tool", "reasoning"} or parts[index - 1].type in {"tool", "reasoning"}
+        ):
+            lines.blank()
         if part.type == "tool":
             _append_tool(lines, part)
         elif part.type == "reasoning":
             _append_reasoning(lines, part)
         elif part.type == "file":
             _append_file(lines, part)
+        elif message.role == "assistant":
+            _append_markdown(lines, part)
+        elif message.role == "system":
+            _append_text(lines, part.text or "", DIM)
         else:
             _append_text(lines, part.text or "")
     if not parts:
         placeholder = Text()
-        placeholder.append("  ", style=MUTED)
-        placeholder.append("…", style=MUTED)
+        placeholder.append(INDENT)
+        placeholder.append("…", style=FAINT)
         lines.add(placeholder)
     lines.blank()
     return lines.wrap(), lines.cards
@@ -260,9 +377,12 @@ def render_system_notice(text: str, console: Console, width: int) -> list[Strip]
     """A single CLI-local notice line (command output, hints, errors)."""
 
     lines = _Lines(console, max(1, width))
+    body = (text or "").strip()
+    error = body.startswith("!")
     row = Text()
-    row.append("· ", style=MUTED)
-    row.append(text, style=f"italic {MUTED}")
+    row.append("!" if error else "·", style=ERR if error else DIM)
+    row.append(" ")
+    row.append(body.lstrip("! "), style=ERR if error else DIM)
     lines.add(row)
     return lines.wrap()
 
@@ -285,6 +405,7 @@ def flatten_tree(nodes: Iterable[dict], prefix: str = "") -> list[str]:
 __all__ = [
     "BRAND",
     "BODY",
+    "CODE_TEXT",
     "DANGER",
     "INK",
     "MUTED",
@@ -294,7 +415,9 @@ __all__ = [
     "compact",
     "flatten_tree",
     "output_lines",
+    "relative_time",
     "render_message",
     "render_system_notice",
     "time_label",
+    "truncate_cells",
 ]

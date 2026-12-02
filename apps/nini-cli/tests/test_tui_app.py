@@ -361,12 +361,16 @@ async def test_tool_card_is_collapsible_and_shows_result() -> None:
         collapsed = transcript_text(app, 40)
         assert "completed" in collapsed
         assert "12ms" in collapsed
-        assert "line three" not in collapsed
+        # Collapsed cards show three lines and a plain "+N lines" tail.
+        assert "line three" in collapsed
+        assert "line four" not in collapsed
+        assert "+1 lines" in collapsed
 
         await pilot.press("ctrl+t")
         await settle(pilot, 0.08)
         expanded = transcript_text(app, 60)
-        assert "line three" in expanded
+        assert "line four" in expanded
+        assert "ctrl+t 折叠" in expanded
 
 
 # ----------------------------------------------------------------- permissions
