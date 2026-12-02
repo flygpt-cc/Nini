@@ -35,8 +35,10 @@ from nini_service import __version__
 from nini_service.bus import SlowSubscriber
 from nini_service.errors import ApiError
 from nini_service.models import envelope, iso, now
+from nini_service.routes import call_prompt
 from nini_service.rpc import handle_rpc
 from nini_service.stream import EventStream
+from nini_service.watcher import stats_of
 
 router = APIRouter()
 
@@ -183,18 +185,55 @@ async def _forward(sender: _Sender, stream: EventStream) -> None:
 
 
 async def _heartbeat(state: Any, sender: _Sender) -> None:
+    """30 s NAT keepalive, plus one extra beat when a file-event burst goes quiet.
+
+    The extra beat is what makes dropped `file.changed` visible without waiting for
+    the periodic timer: `file_events_dropped` is a cumulative count carried as an
+    additive field on `server.heartbeat` (contract §7), never a new event type and
+    never a persisted event.
+    """
     interval = float(state.settings.heartbeat_s or 30.0)
+    stats = stats_of(state.stream)
+    loop = asyncio.get_running_loop()
+    seen_burst = stats.burst_serial if stats is not None else 0
+    next_tick = loop.time() + interval
     while True:
-        await asyncio.sleep(interval)
-        started = state.started_at or time.monotonic()
+        timeout = max(0.0, next_tick - loop.time())
+        if stats is not None and stats.burst_serial != seen_burst:
+            timeout = 0.0  # a drop burst just ended: report it now
+        if timeout > 0.0:
+            if stats is not None:
+                # Snapshot the current signal: `finish_burst` swaps in a fresh
+                # event per burst, so this one wakes exactly once.
+                event = stats.burst_event
+                try:
+                    await asyncio.wait_for(event.wait(), timeout)
+                except TimeoutError:
+                    pass
+            else:
+                await asyncio.sleep(timeout)
         await sender.send(
             envelope(
                 state.stream.seq,
                 "server.heartbeat",
-                data={"uptime_s": int(time.monotonic() - started)},
+                data=heartbeat_data(state),
                 ephemeral=True,
             )
         )
+        if stats is not None:
+            seen_burst = stats.burst_serial
+        if loop.time() >= next_tick:
+            next_tick = loop.time() + interval
+
+
+def heartbeat_data(state: Any) -> dict[str, Any]:
+    """`server.heartbeat` payload; `file_events_dropped` only when non-zero."""
+    started = state.started_at or time.monotonic()
+    data: dict[str, Any] = {"uptime_s": int(time.monotonic() - started)}
+    stats = stats_of(state.stream)
+    if stats is not None and stats.dropped_total:
+        data["file_events_dropped"] = stats.dropped_total
+    return data
 
 
 async def _receive(socket: SocketLike, app: Any, sender: _Sender, ptys: PtyBridge) -> None:
@@ -226,11 +265,23 @@ async def _receive(socket: SocketLike, app: Any, sender: _Sender, ptys: PtyBridg
 async def _prompt(payload: dict[str, Any], state: Any, sender: _Sender) -> None:
     session = payload.get("session") or payload.get("session_id")
     text = payload.get("text") or ""
+    raw_key = payload.get("client_request_id")
+    # A malformed key is "no key" on the socket path: a bad frame must never
+    # take the whole event stream down.
+    client_request_id = raw_key if isinstance(raw_key, str) else None
     if not session:
         await _error(sender, state, "bad_request", "prompt needs a session")
         return
     try:
-        message_id = await state.runtime.prompt(session, text, payload.get("attachments"))
+        # Same retry semantics as REST: the WS shortcut is a convenience for the
+        # REST prompt, so it honours `client_request_id` identically.
+        message_id = await call_prompt(
+            state.runtime,
+            session,
+            text,
+            payload.get("attachments"),
+            client_request_id,
+        )
     except (LookupError, KeyError):
         await _error(sender, state, "not_found", f"unknown session {session}")
         return

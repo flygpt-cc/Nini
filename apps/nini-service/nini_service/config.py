@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import secrets
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +20,18 @@ def default_home() -> Path:
     return Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
 
 
+def parse_watch_subdirs(raw: str | None) -> tuple[str, ...]:
+    """`NINI_WATCH_SUBDIRS=src, packages` -> `("src", "packages")`.
+
+    Only consulted when the workspace is `$HOME`: watching all of a user's home
+    (Library, caches, every other project) is never what anybody wants.
+    """
+    if not raw:
+        return ()
+    return tuple(part.strip() for part in raw.split(",") if part.strip())
+
+
+
 @dataclass(slots=True)
 class Settings:
     """Everything the daemon needs to know before it starts accepting traffic."""
@@ -29,6 +42,9 @@ class Settings:
     port: int = 4096
     heartbeat_s: float = 30.0
     watch_files: bool = True
+    # Subdirectories of the workspace the watcher may watch when workspace == $HOME
+    # (`NINI_WATCH_SUBDIRS=src,packages`). Empty = do not watch $HOME at all.
+    watch_subdirs: tuple[str, ...] = ()
     name: str = "nini-service"
     # §17: `required` (default) seals every relay channel; `off` is test-only.
     e2e: str = "required"
@@ -97,6 +113,7 @@ class Settings:
         host: str = "127.0.0.1",
         port: int = 4096,
         watch: bool | None = None,
+        watch_subdirs: Sequence[str] | None = None,
         heartbeat_s: float = 30.0,
         e2e: str | None = None,
     ) -> Settings:
@@ -104,6 +121,8 @@ class Settings:
         workspace_value = workspace or os.environ.get("NINI_WORKSPACE") or Path.cwd()
         if watch is None:
             watch = os.environ.get("NINI_NO_WATCH", "") not in {"1", "true", "yes"}
+        if watch_subdirs is None:
+            watch_subdirs = parse_watch_subdirs(os.environ.get("NINI_WATCH_SUBDIRS"))
         return cls(
             home=Path(home_value).expanduser(),
             workspace=Path(workspace_value).expanduser().resolve(),
@@ -111,6 +130,7 @@ class Settings:
             port=port,
             heartbeat_s=heartbeat_s,
             watch_files=watch,
+            watch_subdirs=tuple(watch_subdirs),
             e2e=e2e or os.environ.get("NINI_E2E") or "required",
         )
 

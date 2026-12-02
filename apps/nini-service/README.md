@@ -10,8 +10,8 @@ uv run python -m nini_service --host 0.0.0.0 --port 4096   # prints a warning + 
 ```
 
 `--workspace` scopes the file API and PTYs (default: cwd). `--home` moves the
-state dir (default `~/.nini`). `NINI_HOME`, `NINI_WORKSPACE`, `NINI_NO_WATCH` and
-`NINI_RUNTIME=stub` are the environment equivalents.
+state dir (default `~/.nini`). `NINI_HOME`, `NINI_WORKSPACE`, `NINI_NO_WATCH`,
+`NINI_WATCH_SUBDIRS` and `NINI_RUNTIME=stub` are the environment equivalents.
 
 ## Auth
 
@@ -35,9 +35,9 @@ is re-read when it changes, so a rotated token takes effect without a restart.
 | DELETE | `/api/sessions/{id}`          | –                                 | `{ok,session_id}`                                                  |
 | GET    | `/api/sessions/{id}/messages` | `limit=200`                       | `{items: Message[]}` (with `parts`)                                |
 | GET    | `/api/sessions/{id}/snapshot` | –                                 | `{session, messages, last_seq}`                                    |
-| POST   | `/api/sessions/{id}/prompt`   | `{text,attachments?}`             | `{session,message_id}`                                             |
-| POST   | `/api/sessions/{id}/abort`    | –                                 | `{ok,session_id}`                                                  |
-| POST   | `/api/permissions/{id}`       | `{decision:"allow"\|"deny", by?}` | `{ok,request_id,decision}`                                         |
+| POST   | `/api/sessions/{id}/prompt`   | `{text,attachments?,client_request_id?}` | `{session,message_id}` (same id for a replayed `client_request_id`) |
+| POST   | `/api/sessions/{id}/abort`    | –                                 | `{ok,session_id,aborted}` (`aborted:false` ⇒ nothing was running, no event) |
+| POST   | `/api/permissions/{id}`       | `{decision:"allow"\|"deny", by?}` | `{ok,request_id,decision,status,by}` (the *effective* state) |
 | GET    | `/api/files/tree`             | `path=.&depth=2`                  | `{path, children\|entries: FileNode[]}`                            |
 | GET    | `/api/files/content`          | `path=`                           | `{path,content,hash,size}`                                         |
 | PUT    | `/api/files/content`          | `{path,content,expected_hash?}`   | `{path,hash,size,created}`                                         |
@@ -64,7 +64,9 @@ server.hello  ->  replay(seq > since)  ->  live
 - Client frames: `{"type":"ping"}` → `{"type":"pong","seq":n}`;
   `{"type":"prompt","session":...,"text":...}` (REST equivalent, answered with an
   `ack` event carrying `message_id`).
-- `server.heartbeat` every 30 s (`--heartbeat`), `seq` = current maximum.
+- `server.heartbeat` every 30 s (`--heartbeat`), `seq` = current maximum. When
+  the file watcher had to drop events, the beat carries an additive
+  `file_events_dropped` (cumulative) — see [File watcher](#file-watcher).
 - A client that stops reading is disconnected (bounded per-subscriber queue),
   never awaited by the publisher.
 
@@ -72,6 +74,48 @@ server.hello  ->  replay(seq > since)  ->  live
 `{"resize":{"cols":n,"rows":m}}` is the only control frame (plus `{"type":"ping"}`).
 PTY output is also mirrored into the event stream as `pty.data` (base64) so a
 `/ws`-only client renders the terminal; child exit is `pty.exit` with `code`.
+
+## File watcher
+
+`file.changed` is a **"the tree may have changed"** signal, not a path-by-path
+delta. Three layers keep a build that touches thousands of files from turning
+into thousands of events:
+
+| layer | behaviour |
+| --- | --- |
+| ignored directories | `.git`, `node_modules`, `.venv`, `__pycache__`, `Library`, `.nini`, `dist`, `target`, `.pytest_cache`, `.ruff_cache`, `.expo` never produce events |
+| `$HOME` guard | a workspace that *is* `$HOME` is not watched at all (one warning); only `NINI_WATCH_SUBDIRS=src,packages` (relative, comma-separated) is watched |
+| same-path merge | changes to one path within 1 s become a single `file.changed`; the first kind wins and `deleted` always wins |
+| rate limit | at most 20 `file.changed` per rolling second; the rest are dropped and counted |
+
+**Clients must treat `file.changed` as "re-read the tree", never as an
+incremental delete/apply.** Events for one path can be merged and events can be
+dropped under load, so a client that applied per-path deltas would miss changes
+after a drop. The web client's `fileVersion + 1` (full tree refresh) is the
+behaviour this depends on.
+
+Drops are not silent: `server.heartbeat` carries an additive
+`file_events_dropped` (cumulative, allowed by contract §7 — no new event type, no
+extra persisted event), and one extra heartbeat is sent as soon as a drop burst
+has been quiet for 1 s, so the counter does not wait for the 30 s timer.
+
+`seq` is unaffected: coalescing happens *before* `stream.publish`, so every
+published event still takes the bus's next `seq`, in order, **with no gaps**, and
+`file.changed` stays a durable (non-ephemeral) event. Dropped changes never had a
+`seq` assigned.
+
+5,000 writes into one directory, same machine (`tests/test_watch_burst.py`
+re-measures this in CI):
+
+| | `file.changed` | duplicate (path, kind) | peak |
+| --- | --- | --- | --- |
+| before (200 ms debounce only) | 5,030 | 3 | 3,123/s |
+| after (merge + 20/s + drop counter) | 40–80 (≈20 × write seconds) | 0 | 20/s |
+
+Every write is either published or counted as dropped (one run: 60 published +
+4,941 dropped = 5,001 = 5,000 files + the `src/` directory), and the dropped
+total rides on the next heartbeat (`file_events_dropped`), so the client still
+knows the tree changed and how noisy it was.
 
 ## WS RPC (contract §15)
 
@@ -153,16 +197,40 @@ seq), never a gap. If the runtime exposes `snapshot()` it is used, otherwise the
 service falls back to `get_session + list_messages`. `last_seq` is always the
 service's wire sequence, even if core returns its own.
 
+## Idempotency and deduplication（幂等与去重）
+
+**P0: a retried request must never create a second row.** The full contract lives
+in [`docs/API.md`](../../docs/API.md); the short version:
+
+- `POST /api/sessions/{id}/prompt` accepts `client_request_id` (body) or
+  `Idempotency-Key` (header). Same session + same key within 24 h ⇒ the **same
+  `message_id`**, no new message, no new agent turn. The guarantee is the sqlite
+  primary key `prompt_keys(session, key)` (schema v2), so it holds across
+  concurrent requests and across restarts; a key reused for *different* text is
+  `409 prompt_key_conflict`.
+- `?since=N` on `/ws` returns `seq > N` only, and `snapshot.last_seq` is read
+  before the state, so `snapshot` → `?since=last_seq` can only duplicate (clients
+  dedupe by `seq`), never gap.
+- A repeated `seq` in `events` is refused with `409 duplicate_event`, never
+  overwritten.
+- `POST /api/permissions/{id}` applies once and then reports the **stored**
+  decision; `POST …/abort` with nothing running appends no event.
+- The TS SDK retries *only* idempotent calls (`retry.ts`): `GET`, prompt-with-key,
+  permission decisions. `scripts/e2e_dedupe.py` proves all of it against a real
+  daemon.
+
 ## Tests
 
 ```bash
-uv run pytest apps/nini-service -q                 # 83 tests
+uv run pytest apps/nini-service -q                 # 171 tests
 uv run python apps/nini-service/scripts/e2e_relay_service.py   # real relay + service
 bash scripts/smoke_service.sh        # real daemon on :4096, falls back to a free port
 ```
 
-`tests/test_core_integration.py` runs against the real `nini_core.api.SqliteRuntime`
-(echo provider, no network); the rest of the suite uses the in-repo stub so it
+`tests/test_watch_burst.py` pins the watcher contract (merge / rate limit / drop
+counter / `$HOME` guard / dense `seq`). `tests/test_core_integration.py` runs
+against the real `nini_core.api.SqliteRuntime` (echo provider, no network); the
+rest of the suite uses the in-repo stub so it
 runs in milliseconds. `scripts/ws_probe.py` is the tiny WS listener the smoke
 script uses. `scripts/e2e_relay_service.py` starts `nini_relay` and
 `nini_service` on random 47xxx/49xxx ports, pairs, attaches through the relay and
