@@ -7,7 +7,7 @@
 #   python-dist    scripts/publish-pypi.sh --build-only           -> PyPI-ready wheels
 #   web-dist       vite build                                     -> nini-web-<tag>.tar.gz
 #   relay-image    relay Dockerfile                               -> ghcr.io/<owner>/<repo>/relay:<tag>
-#   desktop-dmg    Tauri macOS bundle                             -> Nini_<tag>_aarch64.dmg
+#   desktop-dmg    Tauri macOS universal bundle                   -> Nini_<tag>_universal.dmg
 #   desktop-windows Tauri Windows installers                      -> .exe / .msi
 #   publish-pypi   pypa/gh-action-pypi-publish (OIDC, opt-in)      -> pypi.org
 #   github-release collects the artifacts and creates the GitHub Release
@@ -406,6 +406,20 @@ jobs:
 
       # release-assets/ now holds the staged python dists, install.sh,
       # SHA256SUMS and latest.json (flat layout) plus the web bundle.
+      # The macOS bundle used to be arm64-only; drop any such leftover asset so
+      # the release page does not offer an Intel-incompatible download.
+      - name: Drop stale macOS assets
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/${{ github.repository }}/releases/tags/${{ env.RELEASE_TAG }}" \
+            --jq '.assets[] | select(.name | endswith(".dmg")) | select(.name | contains("_universal") | not) | .id' \
+          | while read -r id; do
+              [ -n "$id" ] && gh api -X DELETE "repos/${{ github.repository }}/releases/assets/$id"
+            done
+
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
