@@ -364,6 +364,8 @@ async def info(request: Request) -> dict[str, Any]:
         "version": __version__,
         "protocol": PROTOCOL_VERSION,
         "workspace": str(settings.workspace),
+        # Stable machine identity (docs/IDENTITY.md). Not a data key/account.
+        "user_id": getattr(getattr(request.app.state, "identity", None), "user_id", None),
         "capabilities": capabilities,
         "runtime": request.app.state.runtime_source,
         # Why an adapter fell back to the stub (null when nothing failed). Contract §25:

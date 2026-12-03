@@ -122,7 +122,7 @@ TS 端目前是手抄镜像（`packages/nini-sdk-ts/src/types.ts`、`apps/web/sr
 
 `GET /ws?since=<last_seq>`（`apps/nini-service/nini_service/ws.py`）：
 
-1. 先发 `server.hello`（含 `protocol`、`server_id`、`workspace` 等）；
+1. 先发 `server.hello`（含 `protocol`、`server_id`、`user_id`、`workspace` 等）；
 2. 重放 `seq > since` 的事件（最多 `REPLAY_LIMIT`，超限发 `resync.required`）；
 3. 切到 live 流；30s 心跳保 NAT；停止读取的客户端被丢弃而不是被 await。
 
@@ -286,6 +286,7 @@ daemon 的 home 是 `~/.nini/workspaces/<name>`。常见文件：
 | `providers.json` | 模型 provider 目录与默认模型 | 0600；机器级，workspace home 没有时会回退到根 `~/.nini/providers.json` |
 | `mcp.json` | MCP 连接器配置 | 0600；由 service 拥有，CLI/桌面只经 API 读写 |
 | `server_id` | `server.hello.server_id` | 变了客户端会认为换了机器 |
+| `identity.json` | `user_id`、`platform`、`platform_source`、`created_at` | 0600；只存 hash 结果与平台名，不含原始 UUID/用户名；见 [`IDENTITY.md`](IDENTITY.md) |
 | `service.pid` | 后台 service 的 pid | `nini serve --detach` 写 |
 | `logs/service.log` | 后台 service 日志 | 桌面托盘「打开日志」也指向这里 |
 | `workspaces/<name>/IDENTITY.md` 等 | 工作区身份四件套 | 0600，`nini identity` 编辑 |

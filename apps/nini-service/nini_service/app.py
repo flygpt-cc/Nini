@@ -15,6 +15,7 @@ from typing import Any
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from nini_core.identity import load_identity
 from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
@@ -45,6 +46,11 @@ def create_app(
     settings = settings or Settings.from_env()
     settings.ensure_home()
 
+    # Machine identity (docs/IDENTITY.md): stable per host + OS account, cached
+    # in `<home>/identity.json` (0600). `load_identity` never raises for a bad
+    # cache, so it cannot stop the daemon from booting.
+    identity = load_identity(settings.home / "identity.json")
+
     token_store = TokenStore(settings.token_path)
     token_store.ensure()
 
@@ -63,6 +69,9 @@ def create_app(
     app.state.settings = settings
     app.state.token_store = token_store
     app.state.token = token_store.read()
+    # Machine identity for /api/info.user_id and server.hello.user_id. Not a
+    # data key: sessions/messages keep their own ids.
+    app.state.identity = identity
     app.state.runtime = runtime
     app.state.runtime_source = runtime_source
     app.state.stream = stream

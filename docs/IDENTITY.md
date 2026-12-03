@@ -1,9 +1,10 @@
 # Identity and one local data source
 
-Status: design, 2026-12-03. Supersedes the per-project daemon/state model in
-`docs/PROJECTS.md` (step 1, N96) and the planned desktop project registry
-(N119). The machine has **one host, one database, one user id**; a project is
-metadata, not a separate process or file.
+Status: design + implementation, 2026-12-03. The machine has **one host, one
+database, one user id**; a project is metadata, not a separate process or file.
+Step 1 of the rollout below is implemented in
+`packages/nini-core/nini_core/identity.py` and exposed on `/api/info.user_id` and
+`server.hello.user_id`.
 
 ## Why
 
@@ -49,6 +50,20 @@ Rules:
 - Exposed as `GET /api/info.user_id`, in relay `server.hello`, `nini status`,
   and the desktop's "about/connection" sheet. It is **not** an account: no
   server-side profile, no sync, no multi-user permissions.
+
+Implementation notes (step 1):
+
+- `nini_core.identity.load_identity(path=None)` returns an `Identity`; the
+  service calls it with `<home>/identity.json` at startup and keeps it on
+  `app.state.identity`.
+- `changed=True` only when a *previously stored* id differs (a first run
+  creates the file silently); `previous` carries the old id for `identity.changed`
+  / the warning log.
+- A malformed or unwritable cache never blocks the daemon: the id is still
+  computed in memory and `cache_error` is set on failure.
+- `platform_source` is one of `macos.ioreg`, `linux.machine-id`,
+  `linux.dbus-machine-id`, `windows.registry`, `env` or `fallback.hostname`, so
+  a degraded fingerprint is visible instead of silently looking authoritative.
 
 ## One local host
 

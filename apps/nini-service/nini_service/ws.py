@@ -112,6 +112,10 @@ def _hello(app_state: Any) -> dict[str, Any]:
         "protocol": PROTOCOL_VERSION,
         "workspace": str(settings.workspace),
     }
+    # Machine identity, same value as `/api/info.user_id` (docs/IDENTITY.md).
+    identity = getattr(app_state, "identity", None)
+    if identity is not None:
+        data["user_id"] = identity.user_id
     # `/api/info` is not the only way clients learn the model: the mobile app
     # boots from `server.hello`, so mirror the three additive fields here.
     runtime = getattr(app_state, "runtime", None)

@@ -24,6 +24,7 @@ from .errors import (
     SkillNotFound,
     ToolFailure,
 )
+from .identity import Identity, compute_user_id, load_identity, os_username, platform_id
 from .mcp import McpConfigError, McpManager, load_mcp_config
 from .memory import MemoryRuntime
 from .permission import (
@@ -72,6 +73,7 @@ __all__ = [
     "EchoProvider",
     "ErrorEvent",
     "EventBus",
+    "Identity",
     "MemoryRuntime",
     "MemoryStore",
     "McpConfigError",
@@ -108,11 +110,15 @@ __all__ = [
     "ToolResult",
     "Usage",
     "call",
+    "compute_user_id",
     "default_registry",
     "default_tools",
     "expand_skills",
+    "load_identity",
     "load_skills",
+    "os_username",
     "parse_frontmatter",
+    "platform_id",
     "load_mcp_config",
     "normalize_decision",
     "normalize_scope",
