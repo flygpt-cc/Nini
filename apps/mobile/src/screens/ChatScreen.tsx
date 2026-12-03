@@ -56,6 +56,7 @@ import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
 import { getSession, messagesFor, permissionsFor, sessionStatusLabel } from '../store/selectors';
 import { shortModelLabel } from '../layout/details';
+import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface ChatScreenProps {
@@ -63,7 +64,11 @@ export interface ChatScreenProps {
   onBack(): void;
   /** `/sessions`, `/files`, `/model`, `/new` need the shell's navigation. */
   onOpenSession?(sessionId: string): void;
-  onOpenFiles?(): void;
+  /**
+   * Files / terminal are **this session's** tools. One callback for both keeps
+   * the header buttons and `/files` · `/terminal` on the same route.
+   */
+  onOpenTool?(tool: ChatTool): void;
   onOpenModel?(): void;
 }
 
@@ -94,7 +99,7 @@ export function ChatScreen({
   sessionId,
   onBack,
   onOpenSession,
-  onOpenFiles,
+  onOpenTool,
   onOpenModel,
 }: ChatScreenProps) {
   const { colors } = useTheme();
@@ -514,7 +519,10 @@ export function ChatScreen({
           onOpenModel?.();
           break;
         case 'files':
-          onOpenFiles?.();
+          onOpenTool?.('files');
+          break;
+        case 'terminal':
+          onOpenTool?.('terminal');
           break;
         case 'clear':
           break;
@@ -525,7 +533,7 @@ export function ChatScreen({
           setComposerNotice(t('mobile.composer.notice'));
       }
     },
-    [createSession, onBack, onOpenFiles, onOpenModel, onOpenSession],
+    [createSession, onBack, onOpenModel, onOpenSession, onOpenTool],
   );
 
   const pickRow = useCallback(
@@ -615,6 +623,10 @@ export function ChatScreen({
     setComposerHeight(event.nativeEvent.layout.height);
   }, []);
 
+  // Files / terminal belong to the open session; without one there is nothing
+  // for them to act on, so the header renders no tools at all.
+  const toolTabs = chatToolTabs(session !== null);
+
   return (
     <View style={[styles.flex, { paddingBottom: keyboard.inset }]} onLayout={onPaneLayout}>
       {/* Everything above the transcript, measured as one band. */}
@@ -631,13 +643,36 @@ export function ChatScreen({
             <Text style={styles.title} numberOfLines={1}>
               {session?.title || sessionId}
             </Text>
-            <Text style={styles.subtitle} numberOfLines={1}>
-              {session
-                ? `${sessionStatusLabel(session.status)}${
-                    session.model ? ` · ${shortModelLabel(session.model)}` : ''
-                  }`
-                : t('mobile.chat.syncing')}
-            </Text>
+            <View style={styles.subtitleRow}>
+              <Text style={styles.subtitle} numberOfLines={1}>
+                {session
+                  ? `${sessionStatusLabel(session.status)}${
+                      session.model ? ` · ${shortModelLabel(session.model)}` : ''
+                    }`
+                  : t('mobile.chat.syncing')}
+              </Text>
+              {toolTabs.length > 0 ? (
+                <View style={styles.tools} testID="chat-tools">
+                  {toolTabs.map((tab) => (
+                    <Pressable
+                      key={tab.tool}
+                      onPress={() => onOpenTool?.(tab.tool)}
+                      hitSlop={8}
+                      accessibilityRole="button"
+                      accessibilityLabel={t(tab.labelKey)}
+                      testID={tab.testID}
+                      style={({ pressed }) => [
+                        styles.toolButton,
+                        pressed ? styles.pressed : null,
+                      ]}
+                    >
+                      <Text style={styles.toolGlyph}>{tab.glyph}</Text>
+                      <Text style={styles.toolText}>{t(tab.labelKey)}</Text>
+                    </Pressable>
+                  ))}
+                </View>
+              ) : null}
+            </View>
           </View>
           {running ? (
             <Pressable
@@ -971,7 +1006,13 @@ const makeStyles = (colors: Palette) =>
     },
     headerTexts: {
       flex: 1,
+      minWidth: 0,
       gap: 1,
+    },
+    subtitleRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
     },
     back: {
       fontSize: 14,
@@ -983,8 +1024,36 @@ const makeStyles = (colors: Palette) =>
       color: colors.text,
     },
     subtitle: {
+      flexShrink: 1,
       fontSize: 11,
       color: colors.faint,
+    },
+    tools: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+      marginLeft: 'auto',
+    },
+    toolButton: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      paddingHorizontal: 7,
+      paddingVertical: 3,
+      borderRadius: radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+      backgroundColor: 'transparent',
+    },
+    toolGlyph: {
+      fontSize: 10,
+      fontWeight: '600',
+      color: colors.muted,
+    },
+    toolText: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.muted,
     },
     stop: {
       paddingHorizontal: spacing.md,

@@ -12,10 +12,7 @@ import { useSessionActions } from '../sessions/useSessionActions';
 
 export interface SessionsScreenProps {
   onOpenSession(sessionId: string): void;
-  onOpenFiles(): void;
-  /** PTY terminal, opened in the same pane as the files browser. */
-  onOpenTerminal(): void;
-  /** iPad `⌘K` chip; the phone toolbar shows files, terminal and new session. */
+  /** iPad `⌘K` chip; the phone toolbar only carries the new-session action. */
   onOpenPalette?(): void;
   paletteLabel?: string;
 }
@@ -24,11 +21,14 @@ export interface SessionsScreenProps {
  * Phone / narrow-window session screen: one column, original behaviour. The
  * row list itself lives in `SessionList` so the iPad sidebar cannot drift from
  * it. At `width >= 700` the shell renders `SessionsSidebar` instead.
+ *
+ * Deliberately no Files / Terminal here: they are tools *of the open session*
+ * and live in `ChatScreen`'s header (`layout/chat-tools.ts`). On the session
+ * list there is no session to run them against, and the header stays
+ * `Sessions` + `+ New`.
  */
 export function SessionsScreen({
   onOpenSession,
-  onOpenFiles,
-  onOpenTerminal,
   onOpenPalette,
   paletteLabel,
 }: SessionsScreenProps) {
@@ -95,26 +95,6 @@ export function SessionsScreen({
               </Text>
             </Pressable>
           ) : null}
-          <Pressable
-            onPress={onOpenFiles}
-            style={({ pressed }) => [styles.toolButton, pressed ? styles.toolButtonPressed : null]}
-            testID="sessions-files"
-          >
-            <Text style={styles.toolButtonText}>
-              {'▤ '}
-              {t('files.title')}
-            </Text>
-          </Pressable>
-          <Pressable
-            onPress={onOpenTerminal}
-            style={({ pressed }) => [styles.toolButton, pressed ? styles.toolButtonPressed : null]}
-            testID="sessions-terminal"
-          >
-            <Text style={styles.toolButtonText}>
-              {'>_ '}
-              {t('terminal.title')}
-            </Text>
-          </Pressable>
           <Pressable
             onPress={onCreate}
             disabled={creating || !writable}
@@ -191,15 +171,15 @@ const makeStyles = (colors: Palette) =>
     alignItems: 'center',
     gap: spacing.sm,
   },
+  toolButtonPressed: {
+    opacity: 0.65,
+  },
   toolButton: {
     paddingHorizontal: spacing.md,
     paddingVertical: 7,
     borderRadius: radius.md,
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.line,
-  },
-  toolButtonPressed: {
-    opacity: 0.65,
   },
   toolButtonText: {
     fontSize: 12,

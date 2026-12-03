@@ -17,12 +17,6 @@ export interface SessionsSidebarProps {
   onToggleCollapse(): void;
   activeSessionId: string | null;
   onOpenSession(sessionId: string): void;
-  /** Files are a secondary screen; shown in the right-hand pane. */
-  onOpenFiles(): void;
-  filesActive?: boolean;
-  /** PTY terminal, also a secondary screen in the right-hand pane. */
-  onOpenTerminal(): void;
-  terminalActive?: boolean;
   onOpenPalette(): void;
   /** `⌘K` chip label, platform-formatted. */
   paletteLabel: string;
@@ -33,8 +27,11 @@ export interface SessionsSidebarProps {
  * session screen (`sortedSessions` + the shared `SessionList`), rendered as a
  * fixed column so selecting a session only swaps the right-hand pane.
  *
- * Collapsed state keeps a 56pt icon rail: expand, new session, files, palette.
- * The width is animated by layout, not by this component.
+ * Files / terminal are **not** here: they are tools of the open session and
+ * live in `ChatScreen`'s header (`layout/chat-tools.ts`), exactly like the
+ * phone. On the session list there is no session to run them against.
+ *
+ * Collapsed state keeps a 56pt icon rail: expand, new session, palette.
  */
 export function SessionsSidebar({
   width,
@@ -42,10 +39,6 @@ export function SessionsSidebar({
   onToggleCollapse,
   activeSessionId,
   onOpenSession,
-  onOpenFiles,
-  filesActive = false,
-  onOpenTerminal,
-  terminalActive = false,
   onOpenPalette,
   paletteLabel,
 }: SessionsSidebarProps) {
@@ -100,13 +93,6 @@ export function SessionsSidebar({
           disabled={creating || !writable}
           primary
         />
-        <RailButton label={t('files.title')} glyph="▤" onPress={onOpenFiles} active={filesActive} />
-        <RailButton
-          label={t('terminal.title')}
-          glyph=">_"
-          onPress={onOpenTerminal}
-          active={terminalActive}
-        />
         <RailButton label={t('mobile.sidebar.palette')} glyph="⌘" onPress={onOpenPalette} />
       </View>
     );
@@ -156,30 +142,6 @@ export function SessionsSidebar({
             <Text style={styles.newButtonText}>{t('mobile.sessions.new')}</Text>
           )}
         </Pressable>
-        <Pressable
-          onPress={onOpenFiles}
-          style={({ pressed }) => [
-            styles.filesButton,
-            filesActive ? styles.filesButtonActive : null,
-            pressed ? styles.pressed : null,
-          ]}
-          testID="sidebar-files"
-        >
-          <Text style={styles.filesGlyph}>▤</Text>
-          <Text style={styles.filesText}>{t('files.title')}</Text>
-        </Pressable>
-        <Pressable
-          onPress={onOpenTerminal}
-          style={({ pressed }) => [
-            styles.filesButton,
-            terminalActive ? styles.filesButtonActive : null,
-            pressed ? styles.pressed : null,
-          ]}
-          testID="sidebar-terminal"
-        >
-          <Text style={styles.filesGlyph}>{'>_'}</Text>
-          <Text style={styles.filesText}>{t('terminal.title')}</Text>
-        </Pressable>
       </View>
 
       <Text style={styles.sectionLabel}>{t('session.title')}</Text>
@@ -226,14 +188,12 @@ function RailButton({
   onPress,
   disabled = false,
   primary = false,
-  active = false,
 }: {
   label: string;
   glyph: string;
   onPress(): void;
   disabled?: boolean;
   primary?: boolean;
-  active?: boolean;
 }) {
   const styles = useThemedStyles(makeStyles);
   return (
@@ -245,7 +205,6 @@ function RailButton({
       style={({ pressed }) => [
         styles.railButton,
         primary ? styles.railButtonPrimary : null,
-        active ? styles.railButtonActive : null,
         disabled ? styles.disabled : null,
         pressed ? styles.pressed : null,
       ]}
@@ -329,29 +288,6 @@ const makeStyles = (colors: Palette) =>
     fontWeight: '700',
     color: colors.onPrimary,
   },
-  filesButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: spacing.sm + 2,
-    paddingVertical: 8,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
-  },
-  filesButtonActive: {
-    backgroundColor: colors.selected,
-    borderColor: colors.lineStrong,
-  },
-  filesGlyph: {
-    fontSize: 12,
-    color: colors.muted,
-  },
-  filesText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.muted,
-  },
   sectionLabel: {
     fontFamily: mono,
     fontSize: 10,
@@ -379,9 +315,6 @@ const makeStyles = (colors: Palette) =>
   railButtonPrimary: {
     backgroundColor: colors.primary,
     borderColor: colors.primary,
-  },
-  railButtonActive: {
-    borderColor: colors.indigo,
   },
   railGlyph: {
     fontSize: 16,

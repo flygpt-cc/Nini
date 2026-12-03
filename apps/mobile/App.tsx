@@ -25,6 +25,7 @@ import { ModelSheet } from './src/components/ModelSheet';
 import { SessionsSidebar } from './src/components/SessionsSidebar';
 import { ThemeMenu } from './src/components/ThemeMenu';
 import { resolveLayout } from './src/layout/breakpoints';
+import type { ChatTool } from './src/layout/chat-tools';
 import { EntryOverlay } from './src/launch/EntryOverlay';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
@@ -53,12 +54,16 @@ import {
   type Palette,
 } from './src/theme';
 
+type ScreenBack =
+  | { name: 'sessions' }
+  | { name: 'chat'; sessionId: string };
+
 type Screen =
   | { name: 'connect'; updatePairingId?: string }
   | { name: 'sessions' }
   | { name: 'chat'; sessionId: string }
-  | { name: 'files' }
-  | { name: 'terminal' };
+  | { name: 'files'; backTo: ScreenBack }
+  | { name: 'terminal'; backTo: ScreenBack };
 
 /**
  * Shell layout.
@@ -239,6 +244,25 @@ function Shell() {
     setScreen({ name: 'chat', sessionId });
   }, []);
 
+  /**
+   * One entry point for the chat header tabs, `/files` · `/terminal`, the
+   * palette and the iPad rail. Files / terminal are tools of the *current*
+   * session, so going back returns to that chat instead of dropping the user
+   * on the session list. Opening one tool from another keeps the original
+   * return target.
+   */
+  const openTool = useCallback((tool: ChatTool) => {
+    setScreen((current) => {
+      const backTo: ScreenBack =
+        current.name === 'chat'
+          ? { name: 'chat', sessionId: current.sessionId }
+          : current.name === 'files' || current.name === 'terminal'
+            ? current.backTo
+            : { name: 'sessions' };
+      return tool === 'files' ? { name: 'files', backTo } : { name: 'terminal', backTo };
+    });
+  }, []);
+
   const newSession = useCallback(async () => {
     const id = await createSession();
     if (id) setScreen({ name: 'chat', sessionId: id });
@@ -254,10 +278,10 @@ function Shell() {
           setScreen({ name: 'sessions' });
           break;
         case 'files':
-          setScreen({ name: 'files' });
+          openTool('files');
           break;
         case 'terminal':
-          setScreen({ name: 'terminal' });
+          openTool('terminal');
           break;
         case 'model':
           openModelSheet();
@@ -270,7 +294,7 @@ function Shell() {
           break;
       }
     },
-    [newSession, openModelSheet],
+    [newSession, openModelSheet, openTool],
   );
 
   const onShortcut = useCallback(
@@ -367,10 +391,10 @@ function Shell() {
       );
     }
     if (screen.name === 'files') {
-      return <FilesScreen onBack={() => setScreen({ name: 'sessions' })} />;
+      return <FilesScreen onBack={() => setScreen(screen.backTo)} />;
     }
     if (screen.name === 'terminal') {
-      return <TerminalScreen onBack={() => setScreen({ name: 'sessions' })} />;
+      return <TerminalScreen onBack={() => setScreen(screen.backTo)} />;
     }
     if (screen.name === 'chat') {
       return (
@@ -378,7 +402,7 @@ function Shell() {
           sessionId={screen.sessionId}
           onBack={() => setScreen({ name: 'sessions' })}
           onOpenSession={openSession}
-          onOpenFiles={() => setScreen({ name: 'files' })}
+          onOpenTool={openTool}
           onOpenModel={openModelSheet}
         />
       );
@@ -388,11 +412,7 @@ function Shell() {
     if (showSidebar)
       return <EmptyPane onOpenPalette={() => setPaletteOpen(true)} paletteLabel={paletteLabel} />;
     return (
-      <SessionsScreen
-        onOpenSession={openSession}
-        onOpenFiles={() => setScreen({ name: 'files' })}
-        onOpenTerminal={() => setScreen({ name: 'terminal' })}
-      />
+      <SessionsScreen onOpenSession={openSession} />
     );
   };
 
@@ -427,10 +447,6 @@ function Shell() {
             onToggleCollapse={() => setSidebarCollapsed((value) => !value)}
             activeSessionId={activeSessionId}
             onOpenSession={openSession}
-            onOpenFiles={() => setScreen({ name: 'files' })}
-            filesActive={screen.name === 'files'}
-            onOpenTerminal={() => setScreen({ name: 'terminal' })}
-            terminalActive={screen.name === 'terminal'}
             onOpenPalette={() => setPaletteOpen(true)}
             paletteLabel={paletteLabel}
           />
