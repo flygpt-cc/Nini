@@ -1,22 +1,35 @@
 /**
  * `⋯` details sheet (phone homes the top bar's overflow here).
  *
- * Bottom sheet, three groups in this order:
+ * Bottom sheet, three groups in this order, then the disconnect action:
  *
  *   1. 外观   — follow system / light / dark, current one ticked; switching
  *              applies immediately (same `setPref` as the ⌘K palette action)
  *   2. 连接   — transport, server name, address, live status (relay status)
  *   3. 工作区 — the service's project path, long-press selectable so it can be
  *              copied without adding a clipboard dependency
+ *   4. 断开连接 — the *only* disconnect entry, a low-emphasis text action behind
+ *              a divider at the very bottom. It asks for confirmation in a
+ *              native `Alert`; nothing destructive lives in the thumb zone.
  *
  * A visible 44pt ✕ in the header *and* a filled Close button at the foot: the
  * sheet never traps the user, and dismissing is a single tap on either the
  * button, the scrim, or (iOS) the system back gesture.
  */
 
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  Alert,
+  Modal,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { disconnectAlertButtons, disconnectCopy } from '../connection/disconnect';
 import { t } from '../i18n';
 import { detailsModel, type ConnectionPhaseName, type TransportName } from '../layout/details';
 import {
@@ -39,6 +52,8 @@ export interface DetailsSheetProps {
   /** What the app dialled (`http://…` / `wss://… · code …`). */
   address?: string;
   workspace?: string;
+  /** Confirmed disconnect — the shell drops the connection and returns to connect. */
+  onDisconnect(): void;
 }
 
 /** Widest the sheet gets on an iPad; on a phone it is the full window width. */
@@ -53,6 +68,7 @@ export function DetailsSheet({
   serverName,
   address,
   workspace,
+  onDisconnect,
 }: DetailsSheetProps) {
   const { pref, resolved, setPref } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -75,6 +91,19 @@ export function DetailsSheet({
     // the sheet's own ✓ moves on the same frame. The sheet stays open so the
     // change can be judged in the panel itself.
     setPref(next);
+  };
+
+  const confirmDisconnect = () => {
+    const copy = disconnectCopy();
+    // Cancel carries no handler, so dismissing never touches the connection.
+    Alert.alert(
+      copy.title,
+      copy.message,
+      disconnectAlertButtons(() => {
+        onClose();
+        onDisconnect();
+      }),
+    );
   };
 
   return (
@@ -193,6 +222,22 @@ export function DetailsSheet({
             </View>
           </ScrollView>
 
+          {/* The only disconnect entry: a text action at the very bottom,
+              separated from the groups above and deliberately not a filled
+              button. Pinned above Close so it cannot hide behind the footer. */}
+          <View style={styles.disconnectDivider} />
+          <Pressable
+            onPress={confirmDisconnect}
+            testID="details-disconnect"
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.details.disconnect')}
+            accessibilityHint={t('mobile.details.disconnectHint')}
+            style={({ pressed }) => [styles.disconnectAction, pressed ? styles.pressedRow : null]}
+          >
+            <Text style={styles.disconnectLabel}>{t('mobile.details.disconnect')}</Text>
+            <Text style={styles.disconnectHint}>{t('mobile.details.disconnectHint')}</Text>
+          </Pressable>
+
           <Pressable
             onPress={onClose}
             testID="details-footer-close"
@@ -216,7 +261,7 @@ const makeStyles = (colors: Palette) =>
       backgroundColor: 'rgba(0,0,0,0.55)',
     },
     sheet: {
-      maxHeight: '78%',
+      maxHeight: '86%',
       backgroundColor: colors.elevated,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
@@ -270,6 +315,7 @@ const makeStyles = (colors: Palette) =>
     },
     body: {
       flexGrow: 0,
+      flexShrink: 1,
     },
     bodyContent: {
       paddingBottom: spacing.sm,
@@ -364,6 +410,29 @@ const makeStyles = (colors: Palette) =>
       paddingHorizontal: spacing.md,
       paddingVertical: 6,
       fontSize: 10,
+      color: colors.faint,
+    },
+    /** A hairline separates the groups from the (rarely used) disconnect. */
+    disconnectDivider: {
+      marginTop: spacing.md,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.lineStrong,
+    },
+    disconnectAction: {
+      marginTop: spacing.xs,
+      paddingVertical: spacing.sm,
+      paddingHorizontal: spacing.xs,
+      gap: 2,
+    },
+    /** Text, not a filled button — red ink is the only destructive cue. */
+    disconnectLabel: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.error,
+    },
+    disconnectHint: {
+      fontSize: 10,
+      lineHeight: 15,
       color: colors.faint,
     },
     footer: {

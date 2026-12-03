@@ -42,7 +42,6 @@ export function SessionsScreen({
     loadMoreSessions,
     sessionHasMore,
     createSession,
-    disconnect,
     clearError,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
@@ -157,12 +156,6 @@ export function SessionsScreen({
         }
       />
 
-      <Pressable
-        onPress={() => void disconnect()}
-        style={({ pressed }) => [styles.disconnect, pressed ? styles.toolButtonPressed : null]}
-      >
-        <Text style={styles.disconnectText}>{t('action.disconnect')}</Text>
-      </Pressable>
     </View>
   );
 }
@@ -225,16 +218,6 @@ const makeStyles = (colors: Palette) =>
     marginBottom: spacing.sm,
     fontSize: 11,
     lineHeight: 16,
-    color: colors.faint,
-  },
-  disconnect: {
-    alignSelf: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    marginBottom: spacing.md,
-  },
-  disconnectText: {
-    fontSize: 12,
     color: colors.faint,
   },
   });

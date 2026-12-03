@@ -1928,6 +1928,29 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '长按可复制',
     en: 'Long-press to copy',
   },
+  // --- disconnect moved into the sheet (N113): a low-emphasis text action at
+  // the very bottom, behind a native confirmation. Nothing destructive sits in
+  // the thumb zone of the session list any more.
+  'mobile.details.disconnect': {
+    zh: '断开连接',
+    en: 'Disconnect',
+  },
+  'mobile.details.disconnectHint': {
+    zh: '需要重新输入地址或配对码才能连接',
+    en: 'You will need the address or pairing code again to reconnect',
+  },
+  'mobile.details.disconnectTitle': {
+    zh: '断开当前连接？',
+    en: 'Disconnect the current connection?',
+  },
+  'mobile.details.disconnectBody': {
+    zh: '断开后需要重新输入地址或配对码；本地会话不会被删除。',
+    en: 'You will need to re-enter the address or pairing code; local sessions are not deleted.',
+  },
+  'mobile.details.disconnectConfirm': {
+    zh: '断开',
+    en: 'Disconnect',
+  },
   'mobile.palette.action.theme': {
     zh: '外观 / Theme',
     en: 'Appearance / Theme',

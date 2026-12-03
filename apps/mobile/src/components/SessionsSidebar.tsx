@@ -58,7 +58,6 @@ export function SessionsSidebar({
     loadMoreSessions,
     sessionHasMore,
     createSession,
-    disconnect,
     clearError,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
@@ -105,8 +104,6 @@ export function SessionsSidebar({
           active={terminalActive}
         />
         <RailButton label={t('mobile.sidebar.palette')} glyph="⌘" onPress={onOpenPalette} />
-        <View style={styles.railSpacer} />
-        <RailButton label={t('action.disconnect')} glyph="⏻" onPress={() => void disconnect()} />
       </View>
     );
   }
@@ -211,13 +208,6 @@ export function SessionsSidebar({
           emptyBody={empty.body}
         />
       </View>
-
-      <Pressable
-        onPress={() => void disconnect()}
-        style={({ pressed }) => [styles.disconnect, pressed ? styles.pressed : null]}
-      >
-        <Text style={styles.disconnectText}>{t('action.disconnect')}</Text>
-      </Pressable>
     </View>
   );
 }
@@ -368,16 +358,6 @@ const makeStyles = (colors: Palette) =>
   listWrap: {
     flex: 1,
   },
-  disconnect: {
-    alignSelf: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    marginBottom: spacing.sm,
-  },
-  disconnectText: {
-    fontSize: 12,
-    color: colors.faint,
-  },
   railButton: {
     width: 40,
     height: 40,
@@ -402,9 +382,6 @@ const makeStyles = (colors: Palette) =>
   },
   railGlyphPrimary: {
     color: colors.onPrimary,
-  },
-  railSpacer: {
-    flex: 1,
   },
   disabled: {
     opacity: 0.4,

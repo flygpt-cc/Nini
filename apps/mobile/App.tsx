@@ -69,6 +69,7 @@ function Shell() {
     phase,
     phaseDetail,
     config,
+    lastConfig,
     ready,
     transport,
     model,
@@ -246,7 +247,12 @@ function Shell() {
 
   const renderPane = () => {
     if (screen.name === 'connect') {
-      return <ConnectScreen onConnected={() => setScreen({ name: 'sessions' })} />;
+      return (
+        <ConnectScreen
+          onConnected={() => setScreen({ name: 'sessions' })}
+          reconnectConfig={lastConfig}
+        />
+      );
     }
     if (screen.name === 'files') {
       return <FilesScreen onBack={() => setScreen({ name: 'sessions' })} />;
@@ -339,6 +345,7 @@ function Shell() {
         serverName={state.hello?.name ?? null}
         address={headerLabel}
         workspace={state.hello?.workspace}
+        onDisconnect={() => void disconnect()}
       />
 
       <ModelSheet

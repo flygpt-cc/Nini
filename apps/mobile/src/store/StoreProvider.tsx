@@ -100,6 +100,12 @@ export interface StoreValue {
   phase: ConnectionPhase;
   phaseDetail: string;
   config: ConnectionConfig | null;
+  /**
+   * The connection the user last dialled, kept in memory after a manual
+   * disconnect so the connect screen can prefill it (storage is still cleared,
+   * so a restart does not silently reattach).
+   */
+  lastConfig: ConnectionConfig | null;
   ready: boolean;
   /** Incremented after a resync so open screens re-pull their snapshot. */
   epoch: number;
@@ -175,6 +181,7 @@ const StoreContext = createContext<StoreValue | null>(null);
 export function StoreProvider({ children }: PropsWithChildren) {
   const [state, dispatch] = useReducer(chatReducer, initialChatState);
   const [config, setConfig] = useState<ConnectionConfig | null>(null);
+  const [lastConfig, setLastConfig] = useState<ConnectionConfig | null>(null);
   const [phase, setPhase] = useState<ConnectionPhase>('idle');
   const [phaseDetail, setPhaseDetail] = useState('');
   const [ready, setReady] = useState(false);
@@ -400,12 +407,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
 
   const disconnect = useCallback(async () => {
     tearDown();
+    // Remember what we were on so the connect screen can prefill the fields and
+    // offer "reconnect"; the persisted record is still dropped below. The demo
+    // is not a real connection and must not overwrite a real prefill.
+    if (config && config.mode !== 'demo') setLastConfig(config);
     setConfig(null);
     setPhase('idle');
     setPhaseDetail('');
     dispatch({ type: 'reset-all' });
     await clearConnection();
-  }, [tearDown]);
+  }, [tearDown, config]);
 
   const refreshSessions = useCallback(
     async (options?: { fresh?: boolean }) => {
@@ -871,6 +882,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       phase,
       phaseDetail,
       config,
+      lastConfig,
       ready,
       epoch,
       canUseRest: api !== null,
@@ -907,6 +919,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       phase,
       phaseDetail,
       config,
+      lastConfig,
       ready,
       epoch,
       transport,

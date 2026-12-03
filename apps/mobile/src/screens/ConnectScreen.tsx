@@ -11,12 +11,14 @@ import {
 } from 'react-native';
 
 import { formatRelayCode, isRelayCode, normalizeRelayCode } from '../api/config';
+import type { ConnectionConfig } from '../api/config';
 import { serviceUrlProblem } from '../api/network-policy';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { canReconnectWith, connectFieldsFrom, type ConnectMode } from './connect-fields';
 
-type Mode = 'direct' | 'relay';
+type Mode = ConnectMode;
 
 /** Rendered lazily through `t()` so a language switch is picked up. */
 const HINT_KEY = {
@@ -27,20 +29,25 @@ const HINT_KEY = {
 
 export interface ConnectScreenProps {
   onConnected(): void;
+  /**
+   * Last connection used, kept in memory after a manual disconnect. When set,
+   * the form is prefilled and a "reconnect" shortcut is offered.
+   */
+  reconnectConfig?: ConnectionConfig | null;
 }
 
-export function ConnectScreen({ onConnected }: ConnectScreenProps) {
+export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectScreenProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { connect, config } = useStore();
-  const initialMode: Mode = config?.mode === 'relay' ? 'relay' : 'direct';
-  const [mode, setMode] = useState<Mode>(initialMode);
-  const [baseUrl, setBaseUrl] = useState(
-    config?.mode === 'direct' ? config.baseUrl : 'http://127.0.0.1:4096',
-  );
-  const [token, setToken] = useState(config?.mode === 'direct' ? config.token : '');
-  const [relayUrl, setRelayUrl] = useState(config?.mode === 'relay' ? config.relayUrl : '');
-  const [code, setCode] = useState(config?.mode === 'relay' ? config.code : '');
+  // Prefill from the last manual connection first (after disconnect `config` is
+  // null, but `lastConfig` survives in memory).
+  const prefill = connectFieldsFrom(reconnectConfig ?? config);
+  const [mode, setMode] = useState<Mode>(prefill.mode);
+  const [baseUrl, setBaseUrl] = useState(prefill.baseUrl);
+  const [token, setToken] = useState(prefill.token);
+  const [relayUrl, setRelayUrl] = useState(prefill.relayUrl);
+  const [code, setCode] = useState(prefill.code);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
@@ -101,6 +108,24 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
   };
 
   const touch = () => setError(null);
+
+  // After a manual disconnect the store keeps the last config in memory; offer
+  // a one-tap reconnect (the form below is already prefilled from it).
+  const reconnectTarget = canReconnectWith(reconnectConfig) ? reconnectConfig : null;
+
+  const reconnect = async () => {
+    if (!reconnectTarget) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await connect(reconnectTarget);
+      onConnected();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <View style={styles.flex}>
@@ -245,6 +270,22 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
               <Text style={styles.buttonText}>{t('mobile.connect')}</Text>
             )}
           </Pressable>
+
+          {reconnectTarget ? (
+            <Pressable
+              onPress={reconnect}
+              disabled={busy}
+              testID="connect-reconnect"
+              accessibilityRole="button"
+              style={({ pressed }) => [
+                styles.reconnectButton,
+                busy ? styles.buttonBusy : null,
+                pressed ? styles.reconnectPressed : null,
+              ]}
+            >
+              <Text style={styles.reconnectText}>{t('action.reconnect')}</Text>
+            </Pressable>
+          ) : null}
         </View>
 
         <View style={styles.demoCard}>
@@ -395,6 +436,21 @@ const makeStyles = (colors: Palette) =>
     fontSize: 15,
     fontWeight: '700',
     color: colors.onPrimary,
+  },
+  /** Low-emphasis shortcut under the primary action: text, not another button. */
+  reconnectButton: {
+    alignSelf: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 8,
+    borderRadius: radius.sm,
+  },
+  reconnectPressed: {
+    backgroundColor: colors.selected,
+  },
+  reconnectText: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.indigoText,
   },
   demoCard: {
     gap: spacing.sm,
