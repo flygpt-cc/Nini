@@ -28,7 +28,7 @@ First launch (no recent state) shows a **start screen**, not an empty console:
 
 ```
 ┌ Nini ───────────────────────────────────────────┐
-│  打开本机项目…        /Users/example/code/nini     │
+│  打开本机项目…        /Users/example/code/nini   │
 │  最近：nini (/Users/example/nini) · web (/Users/…) │
 │                                                 │
 │  连接远程…            URL + token / 配对码        │

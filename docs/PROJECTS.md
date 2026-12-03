@@ -49,7 +49,7 @@ Evidence (2026-12-03, merged DB: 753 sessions / 19 projects):
 ```
 $ cd /Users/example/nini   && nini status  → endpoint http://127.0.0.1:4096 · project nini-6a44f17c · /Users/example/nini
 $ cd /tmp/proj-a         && nini status  → endpoint http://127.0.0.1:4096 · project proj-a-8f6fb454 · /private/tmp/proj-a
-$ cd /Users/example        && nini status  → endpoint http://127.0.0.1:4096 · project jerry-ce6a8f5b · /Users/example
+$ cd /Users/example        && nini status  → endpoint http://127.0.0.1:4096 · project example-ce6a8f5b · /Users/example
 $ lsof -nP -iTCP:4096 -sTCP:LISTEN       → one python (pid 31421), --workspace /Users/example/nini
 ```
 

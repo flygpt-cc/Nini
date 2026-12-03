@@ -3,7 +3,7 @@
 # 域名：
 #   nini.flygpt.cc    → 静态控制台（/srv/nini）
 #   relay.flygpt.cc   → 中继（127.0.0.1:4097）
-#   api.flygpt.cc     → 原有业务（127.0.0.1:8443，上游自带 TLS）
+#   api.flygpt.cc     → 另一服务（127.0.0.1:8443，上游自带 TLS，非本栈托管）
 #
 # 证书：
 #   - api.flygpt.cc 沿用服务器上已有证书（acme.sh 签发），避免依赖其 DNS 指向

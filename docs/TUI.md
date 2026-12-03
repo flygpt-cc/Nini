@@ -1037,7 +1037,7 @@ $ uv run pytest apps/nini-cli/tests/test_tui_lazy_load.py -q
 16 passed
 $ uv run python apps/nini-cli/scripts/tui_lazy_bench.py \
     --service http://127.0.0.1:4096 --token-file ~/.nini/workspaces/default/token \
-    --session oc_ses_fixture0000000000000000001 --runs 3
+    --session oc_ses_fixture0000000000000000004 --runs 3
 指标                          修复前（eager）  现在（lazy）
 ----------------------------------------------------
 启动 → 可用（ms）                 1445.3       168.1
@@ -1095,7 +1095,7 @@ $ NINI_HOME=<tmp> .venv/bin/python -c "from nini_cli.tui_main import run_tui; ru
 ```
 
 - PNG：<http://127.0.0.1:8766/docs/nini/tui/keymap.png>
-- SVG：`/Users/example/example-workspace/docs/nini/tui/keymap.svg`
+- SVG：`~/work/example/docs/nini/tui/keymap.svg`
 
 进场与加载过渡（`task-nini-n103-tui-db5d39`，2026-12-03）：
 

@@ -185,7 +185,7 @@ lsof -nP -iTCP:4097 -sTCP:LISTEN
 ```
 
 - `nini serve` 启动前会自己探测端口，被占会直接报错退出（退出码 1）。
-- 同一台机器不要跑两个 demo-project/自动化 E2E；它们用 47xxx 随机端口，正常不会撞 4096，
+- 同一台机器不要跑两个自动化 E2E；它们用 47xxx 随机端口，正常不会撞 4096，
   但手动起的 relay 可能占着 4097。
 - 换端口时记得同步客户端（web 连接页的 Service 地址、CLI 的 `NINI_SERVICE_URL`、
   `NINI_RELAY_URL`）。

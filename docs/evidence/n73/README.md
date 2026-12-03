@@ -1,6 +1,6 @@
 # N73 模型引用归一 + 409 语义 — 证据
 
-任务 `task-nini-n73-409-469026`：桌面端向导入会话 `oc_ses_dc68d46b9ffew86g3NfQpQ0YHS` 发消息报
+任务 `task-nini-n73-409-469026`：桌面端向导入会话 `oc_ses_fixture0000000000000000005` 发消息报
 `HTTP 409`。两层原因：
 
 1. 会话 `model = deepseek-oversea/deepseek-flash`，当前默认 provider 是 `deepseek-mainland`；

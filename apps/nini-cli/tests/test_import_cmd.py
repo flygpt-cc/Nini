@@ -45,7 +45,7 @@ SCAN = {
         {
             "id": "ses_abc123",
             "title": "Refactor the import engine",
-            "directory": "/Users/example/nini",
+            "directory": str(Path.home() / "nini"),
             "created_at": "2026-12-01T09:30:00Z",
             "message_count": 42,
             "imported": False,
@@ -53,7 +53,7 @@ SCAN = {
         {
             "id": "ses_def456",
             "title": "Long conversation",
-            "directory": "/Users/example/projects/demo-project/cases/leno",
+            "directory": str(Path.home() / "work" / "example" / "cases" / "leno"),
             "created_at": "2026-11-20T08:00:00Z",
             "message_count": 900,
             "imported": True,

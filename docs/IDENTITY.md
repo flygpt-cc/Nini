@@ -138,13 +138,13 @@ Evidence on the merged database (753 sessions / 19 projects):
 ```
 $ (cd /Users/example/nini  && nini status) → endpoint http://127.0.0.1:4096 · project nini-6a44f17c · /Users/example/nini
 $ (cd /tmp/proj-a        && nini status) → endpoint http://127.0.0.1:4096 · project proj-a-8f6fb454 · /private/tmp/proj-a
-$ (cd /Users/example       && nini status) → endpoint http://127.0.0.1:4096 · project jerry-ce6a8f5b · /Users/example
+$ (cd /Users/example       && nini status) → endpoint http://127.0.0.1:4096 · project example-ce6a8f5b · /Users/example
 $ lsof -nP -iTCP:4096 -sTCP:LISTEN      → one pid (31421), --workspace /Users/example/nini
 $ find ~/.nini -newer <marker> -type f  → no file written by status/ls; projects.json untouched
 ```
 
 Screenshots: `apps/nini-cli/screenshots/single-host-{proj-a,home}.svg` (top bar
-`proj-a-8f6fb454 · /private/tmp/proj-a` / `jerry-ce6a8f5b · /Users/example`, same
+`proj-a-8f6fb454 · /private/tmp/proj-a` / `example-ce6a8f5b · /Users/example`, same
 host, same sessions). Tests: `tests/test_single_host.py` (14) plus the legacy
 `test_projects.py` (24, opt-in); full CLI suite 630 passed.
 
