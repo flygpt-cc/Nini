@@ -239,6 +239,11 @@ export class NiniClient {
     // deep-equal, .map/.filter) sees exactly the old array.
     Object.defineProperties(page, {
       items: { value: page, enumerable: false, configurable: true },
+      pinned: {
+        value: Array.isArray(record.pinned) ? (record.pinned as Session[]) : [],
+        enumerable: false,
+        configurable: true,
+      },
       hasMore: { value: record.has_more === true, enumerable: false, configurable: true },
       nextBefore: {
         value: typeof record.next_before === 'string' && record.next_before ? record.next_before : null,

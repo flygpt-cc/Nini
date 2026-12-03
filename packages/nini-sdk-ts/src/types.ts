@@ -96,6 +96,8 @@ export interface Session {
   status: SessionStatus;
   created_at: Timestamp;
   updated_at: Timestamp;
+  /** ISO timestamp when the user pinned it; null/absent means not pinned. */
+  pinned_at?: string | null;
   [key: string]: unknown;
 }
 
@@ -213,6 +215,8 @@ export interface Items<T> {
  */
 export interface SessionsPage extends Array<Session> {
   items: Session[];
+  /** Pinned sessions, newest pin first; not part of the paged `items` list. */
+  pinned: Session[];
   hasMore: boolean;
   nextBefore: string | null;
 }

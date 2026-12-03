@@ -218,4 +218,9 @@ async def test_list_sessions_page_tolerates_a_pre_cursor_service(respx_mock):
     )
     async with NiniClient(BASE, token="tok") as client:
         page = await client.list_sessions_page(30)
-    assert page == {"items": [{"id": "ses_1"}], "has_more": False, "next_before": None}
+    assert page == {
+        "items": [{"id": "ses_1"}],
+        "pinned": [],
+        "has_more": False,
+        "next_before": None,
+    }
