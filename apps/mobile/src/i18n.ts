@@ -1840,6 +1840,60 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '当前',
     en: 'Current',
   },
+  // --- `⋯` details sheet (N106): the phone header's overflow lives here -----
+  /** The 44pt `⋯` button at the right end of the top bar. */
+  'mobile.topbar.menuAria': {
+    zh: '连接与外观详情',
+    en: 'Connection and appearance',
+  },
+  'mobile.details.title': {
+    zh: '详情',
+    en: 'Details',
+  },
+  'mobile.details.subtitle': {
+    zh: '外观、连接与工作区',
+    en: 'Appearance, connection and workspace',
+  },
+  'mobile.details.close': {
+    zh: '关闭',
+    en: 'Close',
+  },
+  'mobile.details.connection': {
+    zh: '连接',
+    en: 'Connection',
+  },
+  'mobile.details.workspace': {
+    zh: '工作区',
+    en: 'Workspace',
+  },
+  'mobile.details.transport': {
+    zh: '传输方式',
+    en: 'Transport',
+  },
+  'mobile.details.server': {
+    zh: '服务器',
+    en: 'Server',
+  },
+  'mobile.details.address': {
+    zh: '地址',
+    en: 'Address',
+  },
+  'mobile.details.status': {
+    zh: '连接状态',
+    en: 'Status',
+  },
+  'mobile.details.relayStatus': {
+    zh: '中继状态',
+    en: 'Relay status',
+  },
+  'mobile.details.projectPath': {
+    zh: '项目路径',
+    en: 'Project path',
+  },
+  'mobile.details.copyHint': {
+    zh: '长按可复制',
+    en: 'Long-press to copy',
+  },
   'mobile.palette.action.theme': {
     zh: '外观 / Theme',
     en: 'Appearance / Theme',

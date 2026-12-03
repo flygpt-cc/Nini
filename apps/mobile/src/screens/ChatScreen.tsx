@@ -33,6 +33,7 @@ import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
 import { getSession, messagesFor, permissionsFor, sessionStatusLabel } from '../store/selectors';
+import { shortModelLabel } from '../layout/details';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface ChatScreenProps {
@@ -520,7 +521,9 @@ export function ChatScreen({
             </Text>
             <Text style={styles.subtitle} numberOfLines={1}>
               {session
-                ? `${sessionStatusLabel(session.status)}${session.model ? ` · ${session.model}` : ''}`
+                ? `${sessionStatusLabel(session.status)}${
+                    session.model ? ` · ${shortModelLabel(session.model)}` : ''
+                  }`
                 : t('mobile.chat.syncing')}
             </Text>
           </View>

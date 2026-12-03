@@ -1,0 +1,383 @@
+/**
+ * `⋯` details sheet (phone homes the top bar's overflow here).
+ *
+ * Bottom sheet, three groups in this order:
+ *
+ *   1. 外观   — follow system / light / dark, current one ticked; switching
+ *              applies immediately (same `setPref` as the ⌘K palette action)
+ *   2. 连接   — transport, server name, address, live status (relay status)
+ *   3. 工作区 — the service's project path, long-press selectable so it can be
+ *              copied without adding a clipboard dependency
+ *
+ * A visible 44pt ✕ in the header *and* a filled Close button at the foot: the
+ * sheet never traps the user, and dismissing is a single tap on either the
+ * button, the scrim, or (iOS) the system back gesture.
+ */
+
+import { Modal, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+
+import { t } from '../i18n';
+import { detailsModel, type ConnectionPhaseName, type TransportName } from '../layout/details';
+import {
+  mono,
+  radius,
+  spacing,
+  useTheme,
+  useThemedStyles,
+  type Palette,
+  type ThemePref,
+} from '../theme';
+
+export interface DetailsSheetProps {
+  visible: boolean;
+  onClose(): void;
+  phase: ConnectionPhaseName;
+  detail?: string;
+  transport?: TransportName;
+  serverName?: string | null;
+  /** What the app dialled (`http://…` / `wss://… · code …`). */
+  address?: string;
+  workspace?: string;
+}
+
+/** Widest the sheet gets on an iPad; on a phone it is the full window width. */
+const SHEET_MAX_WIDTH = 520;
+
+export function DetailsSheet({
+  visible,
+  onClose,
+  phase,
+  detail,
+  transport,
+  serverName,
+  address,
+  workspace,
+}: DetailsSheetProps) {
+  const { pref, resolved, setPref } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const model = detailsModel({
+    pref,
+    resolved,
+    phase,
+    detail,
+    transport,
+    serverName,
+    address,
+    workspace,
+  });
+  const sheetWidth = Math.min(width, SHEET_MAX_WIDTH);
+
+  const pick = (next: ThemePref) => {
+    // Applies immediately — the provider re-renders every screen in place, and
+    // the sheet's own ✓ moves on the same frame. The sheet stays open so the
+    // change can be judged in the panel itself.
+    setPref(next);
+  };
+
+  return (
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+      <View style={styles.overlay}>
+        <Pressable
+          style={StyleSheet.absoluteFill}
+          onPress={onClose}
+          testID="details-scrim"
+          accessibilityRole="button"
+          accessibilityLabel={t('mobile.details.close')}
+        />
+        <View
+          accessibilityViewIsModal
+          testID="details-sheet"
+          style={[
+            styles.sheet,
+            { width: sheetWidth, paddingBottom: Math.max(insets.bottom, spacing.md) },
+          ]}
+        >
+          <View style={styles.grab} />
+          <View style={styles.head}>
+            <View style={styles.headTexts}>
+              <Text style={styles.title}>{t('mobile.details.title')}</Text>
+              <Text style={styles.subtitle} numberOfLines={1}>
+                {t('mobile.details.subtitle')}
+              </Text>
+            </View>
+            <Pressable
+              onPress={onClose}
+              testID="details-close"
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.details.close')}
+              style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+            >
+              <Text style={styles.closeGlyph}>✕</Text>
+            </Pressable>
+          </View>
+
+          <ScrollView
+            style={styles.body}
+            contentContainerStyle={styles.bodyContent}
+            bounces={false}
+          >
+            <Text style={styles.groupTitle}>{t('mobile.theme.title')}</Text>
+            <View style={styles.card}>
+              {model.appearance.map((option, index) => (
+                <Pressable
+                  key={option.pref}
+                  onPress={() => pick(option.pref)}
+                  testID={`details-theme-${option.pref}`}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: option.selected }}
+                  accessibilityLabel={`${option.label} — ${option.hint}`}
+                  style={({ pressed }) => [
+                    styles.option,
+                    index > 0 ? styles.divider : null,
+                    pressed ? styles.pressedRow : null,
+                  ]}
+                >
+                  <Text style={styles.glyph}>{option.glyph}</Text>
+                  <View style={styles.optionTexts}>
+                    <Text
+                      style={[styles.optionLabel, option.selected ? styles.optionLabelOn : null]}
+                      numberOfLines={1}
+                    >
+                      {option.label}
+                    </Text>
+                    <Text style={styles.optionHint} numberOfLines={1}>
+                      {option.hint}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[styles.check, option.selected ? null : styles.checkOff]}
+                    accessibilityElementsHidden
+                  >
+                    ✓
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.groupTitle}>{t('mobile.details.connection')}</Text>
+            <View style={styles.card}>
+              {model.connection.map((row, index) => (
+                <View
+                  key={row.key}
+                  testID={`details-row-${row.key}`}
+                  style={[styles.row, index > 0 ? styles.divider : null]}
+                >
+                  <Text style={styles.rowLabel}>{row.label}</Text>
+                  <Text
+                    style={[styles.rowValue, row.mono ? styles.rowValueMono : null]}
+                    numberOfLines={2}
+                    selectable={row.selectable}
+                  >
+                    {row.value}
+                  </Text>
+                </View>
+              ))}
+            </View>
+
+            <Text style={styles.groupTitle}>{t('mobile.details.workspace')}</Text>
+            <View style={styles.card}>
+              <View testID="details-row-workspace" style={styles.row}>
+                <Text style={styles.rowLabel}>{t('mobile.details.projectPath')}</Text>
+                <Text
+                  style={[styles.rowValue, styles.rowValueMono]}
+                  numberOfLines={2}
+                  selectable={model.workspace.selectable}
+                >
+                  {model.workspace.value}
+                </Text>
+              </View>
+              <Text style={[styles.copyHint, styles.divider]}>{t('mobile.details.copyHint')}</Text>
+            </View>
+          </ScrollView>
+
+          <Pressable
+            onPress={onClose}
+            testID="details-footer-close"
+            accessibilityRole="button"
+            style={({ pressed }) => [styles.footer, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.footerText}>{t('mobile.details.close')}</Text>
+          </Pressable>
+        </View>
+      </View>
+    </Modal>
+  );
+}
+
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
+    overlay: {
+      flex: 1,
+      justifyContent: 'flex-end',
+      alignItems: 'center',
+      backgroundColor: 'rgba(0,0,0,0.55)',
+    },
+    sheet: {
+      maxHeight: '78%',
+      backgroundColor: colors.elevated,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      borderTopLeftRadius: radius.lg,
+      borderTopRightRadius: radius.lg,
+      paddingHorizontal: spacing.lg,
+    },
+    grab: {
+      alignSelf: 'center',
+      width: 36,
+      height: 4,
+      marginTop: spacing.sm,
+      borderRadius: radius.pill,
+      backgroundColor: colors.lineStrong,
+    },
+    head: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingTop: spacing.md,
+      paddingBottom: spacing.sm,
+    },
+    headTexts: {
+      flex: 1,
+      gap: 1,
+    },
+    title: {
+      fontSize: 16,
+      fontWeight: '700',
+      color: colors.text,
+    },
+    subtitle: {
+      fontSize: 11,
+      color: colors.faint,
+    },
+    /** 44×44 hit target that still reads as an icon, not a filled button. */
+    closeButton: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.md,
+    },
+    closeGlyph: {
+      fontSize: 17,
+      lineHeight: 20,
+      color: colors.muted,
+    },
+    pressed: {
+      opacity: 0.6,
+    },
+    body: {
+      flexGrow: 0,
+    },
+    bodyContent: {
+      paddingBottom: spacing.sm,
+      gap: 6,
+    },
+    groupTitle: {
+      marginTop: spacing.sm,
+      marginBottom: 2,
+      fontSize: 11,
+      fontWeight: '700',
+      letterSpacing: 0.4,
+      color: colors.faint,
+    },
+    card: {
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      backgroundColor: colors.surface,
+      overflow: 'hidden',
+    },
+    option: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      minHeight: 52,
+      paddingHorizontal: spacing.md,
+    },
+    divider: {
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line,
+    },
+    pressedRow: {
+      backgroundColor: colors.selected,
+    },
+    glyph: {
+      width: 22,
+      textAlign: 'center',
+      fontSize: 16,
+      color: colors.text,
+    },
+    optionTexts: {
+      flex: 1,
+      gap: 1,
+      minWidth: 0,
+    },
+    optionLabel: {
+      fontSize: 14,
+      color: colors.text,
+    },
+    optionLabelOn: {
+      fontWeight: '700',
+    },
+    optionHint: {
+      fontSize: 10,
+      color: colors.faint,
+    },
+    check: {
+      width: 18,
+      textAlign: 'center',
+      fontSize: 13,
+      color: colors.indigoText,
+    },
+    checkOff: {
+      opacity: 0,
+    },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 10,
+    },
+    rowLabel: {
+      width: 76,
+      fontSize: 11,
+      color: colors.faint,
+      lineHeight: 17,
+    },
+    rowValue: {
+      flex: 1,
+      minWidth: 0,
+      fontSize: 13,
+      lineHeight: 18,
+      color: colors.text,
+    },
+    rowValueMono: {
+      fontFamily: mono,
+      fontSize: 11,
+      lineHeight: 16,
+    },
+    copyHint: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: 6,
+      fontSize: 10,
+      color: colors.faint,
+    },
+    footer: {
+      marginTop: spacing.sm,
+      marginBottom: spacing.xs,
+      minHeight: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.lg,
+      backgroundColor: colors.primary,
+    },
+    footerText: {
+      fontSize: 14,
+      fontWeight: '700',
+      color: colors.onPrimary,
+    },
+  });

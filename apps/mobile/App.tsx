@@ -18,6 +18,7 @@ import {
 } from './src/components/CommandPalette';
 import { ConnectionBar } from './src/components/ConnectionBar';
 import { DemoBanner } from './src/components/DemoBanner';
+import { DetailsSheet } from './src/components/DetailsSheet';
 import { ModelSheet } from './src/components/ModelSheet';
 import { SessionsSidebar } from './src/components/SessionsSidebar';
 import { ThemeMenu } from './src/components/ThemeMenu';
@@ -83,6 +84,7 @@ function Shell() {
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
   const [modelSheet, setModelSheet] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const insets = useSafeAreaInsets();
@@ -272,8 +274,6 @@ function Shell() {
         onOpenSession={openSession}
         onOpenFiles={() => setScreen({ name: 'files' })}
         onOpenTerminal={() => setScreen({ name: 'terminal' })}
-        onOpenPalette={() => setPaletteOpen(true)}
-        paletteLabel={paletteLabel}
       />
     );
   };
@@ -286,7 +286,6 @@ function Shell() {
         {connected ? (
           <ConnectionBar
             phase={phase}
-            detail={phaseDetail}
             serverName={state.hello?.name ?? null}
             configLabel={headerLabel}
             transport={transport}
@@ -294,6 +293,8 @@ function Shell() {
             modelSource={modelSource}
             onPressModel={openModelSheet}
             onPressTheme={() => setThemeOpen(true)}
+            onPressMenu={() => setDetailsOpen(true)}
+            onPress={() => setDetailsOpen(true)}
           />
         ) : null}
       </View>
@@ -328,6 +329,17 @@ function Shell() {
       />
 
       <ThemeMenu visible={themeOpen} onClose={() => setThemeOpen(false)} />
+
+      <DetailsSheet
+        visible={detailsOpen}
+        onClose={() => setDetailsOpen(false)}
+        phase={phase}
+        detail={phaseDetail}
+        transport={transport}
+        serverName={state.hello?.name ?? null}
+        address={headerLabel}
+        workspace={state.hello?.workspace}
+      />
 
       <ModelSheet
         visible={modelSheet}
