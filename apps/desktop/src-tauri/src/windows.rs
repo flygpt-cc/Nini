@@ -711,6 +711,19 @@ fn close_start(app: &AppHandle) {
     }
 }
 
+/// Focus an existing client console, if one is open. Used by the host window's
+/// 「远程」 machine switcher (the row `↗ <machine>（已打开）`) so switching back
+/// to an already-open remote never re-seeds or reloads it.
+pub fn focus_client_window(app: &AppHandle) -> Option<String> {
+    let label = app
+        .state::<AppState>()
+        .labels_with_mode(WindowMode::Client)
+        .into_iter()
+        .find(|label| app.get_webview_window(label).is_some())?;
+    focus_window(app, &label);
+    Some(label)
+}
+
 fn focus_window(app: &AppHandle, label: &str) {
     if let Some(window) = app.get_webview_window(label) {
         if window.is_minimized().unwrap_or(false) {

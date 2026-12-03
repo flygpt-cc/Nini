@@ -11,7 +11,7 @@ import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { FilePanel } from './FilePanel';
 import { LangToggle } from './LangToggle';
-import { ModeBadge } from './ModeBadge';
+import { MachineSwitcher, ModeBadge, type RemotePrefill } from './ModeBadge';
 import { ModeSwitch } from './ModeSwitch';
 import { ModelPicker } from './ModelPicker';
 import { PermissionModal } from './PermissionModal';
@@ -43,6 +43,129 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
+/**
+ * The `⋯` menu of the responsive top bar. Everything that does not fit at
+ * 1024–1279 (theme/lang) or below 1024 (model/files/terminal/disconnect/machine
+ * switching) is rendered here; which rows are *visible* is decided by the same
+ * `@media` breakpoints in `index.css` (`more-item-mid` / `more-item-narrow`), so
+ * there is no JS width measurement.
+ */
+function TopbarMoreMenu({
+  panel,
+  onPanel,
+  onDisconnect,
+  onOpenMachines,
+}: {
+  panel: Panel | null;
+  onPanel: (next: Panel) => void;
+  onDisconnect: () => void;
+  onOpenMachines: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    const onPointer = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointerdown', onPointer);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointerdown', onPointer);
+    };
+  }, [open]);
+
+  return (
+    <div className="more-wrap" ref={rootRef}>
+      <button
+        type="button"
+        className="more-btn chip"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={t('app.more')}
+        title={t('app.more')}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span aria-hidden="true">⋯</span>
+      </button>
+      {open && (
+        <>
+          <button
+            className="more-scrim"
+            aria-label={t('app.more')}
+            onClick={() => setOpen(false)}
+          />
+          <div className="more-menu" role="menu" aria-label={t('app.more')}>
+            <div className="more-item more-item-mid more-row" role="none">
+              <span className="more-row-label">{t('app.moreTheme')}</span>
+              <ThemeToggle />
+            </div>
+            <div className="more-item more-item-mid more-row" role="none">
+              <span className="more-row-label">{t('lang.group')}</span>
+              <LangToggle />
+            </div>
+            <div className="more-item more-item-narrow more-row" role="none">
+              <span className="more-row-label">{t('app.moreModel')}</span>
+              <ModelPicker />
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              className="more-item more-item-narrow more-link"
+              aria-pressed={panel === 'files'}
+              onClick={() => {
+                onPanel('files');
+                setOpen(false);
+              }}
+            >
+              {t('files.title')}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="more-item more-item-narrow more-link"
+              aria-pressed={panel === 'terminal'}
+              onClick={() => {
+                onPanel('terminal');
+                setOpen(false);
+              }}
+            >
+              {t('terminal.title')}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="more-item more-item-narrow more-link"
+              onClick={() => {
+                setOpen(false);
+                onOpenMachines();
+              }}
+            >
+              {t('app.moreMachine')}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              className="more-item more-item-narrow more-link is-danger"
+              onClick={() => {
+                setOpen(false);
+                onDisconnect();
+              }}
+            >
+              {t('app.disconnectShort')}
+            </button>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function AppLayout() {
   const navigate = useNavigate();
   // The layout itself owns plenty of `t()` copy (top bar, tabs, toasts); the
@@ -51,11 +174,9 @@ export function AppLayout() {
   useLang();
   const status = useStore((state) => state.status);
   const statusDetail = useStore((state) => state.statusDetail);
-  const server = useStore((state) => state.server);
   const lastSeq = useStore((state) => state.lastSeq);
   const mode = useStore((state) => state.mode);
   const connectionMode = useStore((state) => state.connectionMode);
-  const relayMachine = useStore((state) => state.relayMachine);
   const disconnect = useStore((state) => state.disconnect);
   const watchVisibility = useStore((state) => state.watchVisibility);
   const visible = useStore((state) => state.visible);
@@ -81,6 +202,9 @@ export function AppLayout() {
   const windowMode = currentWindowMode();
   const switchView = modeSwitchView(windowMode);
   const [remoteOpen, setRemoteOpen] = useState(false);
+  const [remotePrefill, setRemotePrefill] = useState<RemotePrefill | null>(null);
+  /** 「远程机器」: the way back to an already-paired/open remote. */
+  const [machinesOpen, setMachinesOpen] = useState(false);
 
   // The tray's 「连接远程…」 lands here when a host window is open.
   useEffect(() => {
@@ -100,7 +224,9 @@ export function AppLayout() {
     async (target: WindowMode) => {
       if (!switchView || target === switchView.active) return;
       if (target === 'client') {
-        setRemoteOpen(true);
+        // Not the empty pairing form: the machine switcher lists open and
+        // paired remotes first, so 本机 → 远程 can land back on the same one.
+        setMachinesOpen(true);
         return;
       }
       const result = await focusHostWindow();
@@ -114,6 +240,23 @@ export function AppLayout() {
     },
     [switchView, notify],
   );
+
+  const openPairingForm = useCallback((prefill?: RemotePrefill) => {
+    setMachinesOpen(false);
+    setRemotePrefill(prefill ?? null);
+    setRemoteOpen(true);
+  }, []);
+
+  const closeRemoteSheet = useCallback(() => {
+    setRemoteOpen(false);
+    setRemotePrefill(null);
+  }, []);
+
+  const disconnectNow = useCallback(() => {
+    if (!window.confirm(t('app.disconnectConfirm'))) return;
+    disconnect();
+    navigate('/connect', { replace: true });
+  }, [disconnect, navigate]);
 
   const cancelClose = useCallback(() => {
     if (closeTimer.current !== null) {
@@ -207,6 +350,15 @@ export function AppLayout() {
 
   const relayBroken =
     connectionMode === 'relay' && (status === 'error' || status === 'disconnected');
+  // At 1024–1279 the `seq` text folds into the status dot's tooltip; keeping it
+  // in the title at every width is harmless and keyboard/screen-reader honest.
+  const statusTooltip = [
+    t(`status.connection.${status}`),
+    statusDetail,
+    lastSeq ? `seq ${lastSeq}` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
 
   return (
     <div
@@ -235,55 +387,60 @@ export function AppLayout() {
         <span className="topbar-title" title={activeSession?.title ?? t('app.openSessions')}>
           {activeSession?.title ?? t('app.noSession')}
         </span>
-        <div className="workspace" title={server?.workspace ?? t('status.connection.idle')}>
-          {server?.workspace ?? '—'}
-        </div>
-        <ModelPicker />
-        <div className="topbar-panel-btns" role="group" aria-label={t('app.filesTerminal')}>
-          <button
-            type="button"
-            className="panel-btn"
-            aria-label={t('files.title')}
-            aria-pressed={panel === 'files'}
-            title={t('files.title')}
-            onClick={() => openPanel('files')}
-          >
-            <span aria-hidden="true">▤</span>
-          </button>
-          <button
-            type="button"
-            className="panel-btn"
-            aria-label={t('terminal.title')}
-            aria-pressed={panel === 'terminal'}
-            title={t('terminal.title')}
-            onClick={() => openPanel('terminal')}
-          >
-            <span aria-hidden="true" className="panel-btn-glyph">
-              &gt;_
-            </span>
-          </button>
-        </div>
-        <div className="topbar-right">
+
+        {/* identity: role switch + one merged identity chip (no duplicate badges) */}
+        <div className="topbar-group topbar-identity">
           {switchView && (
-            <ModeSwitch
-              active={switchView.active}
-              onPick={(target) => void pickMode(target)}
-            />
+            <ModeSwitch active={switchView.active} onPick={(target) => void pickMode(target)} />
           )}
-          <ModeBadge onConnectRemote={() => setRemoteOpen(true)} />
+          <ModeBadge onOpenMachines={() => setMachinesOpen(true)} />
           {mode === 'mock' && (
             <span className="badge" title={t('app.mockBadgeTitle')}>
               mock
             </span>
           )}
-          {connectionMode === 'relay' && (
-            <span className="badge badge-relay" title={t('app.relayBadgeTitle')}>
-              {t('status.relayBadge', { machine: relayMachine ?? t('app.relayPending') })}
-            </span>
-          )}
-          <ThemeToggle />
-          <LangToggle />
-          <StatusPill status={status} seq={lastSeq} detail={statusDetail} />
+        </div>
+
+        {/* session state: connection dot + seq (seq text only ≥1280) */}
+        <div className="topbar-group topbar-status">
+          <StatusPill status={status} seq={lastSeq} detail={statusTooltip} />
+        </div>
+
+        {/* actions */}
+        <div className="topbar-group topbar-actions">
+          <div className="topbar-action topbar-action-model">
+            <ModelPicker />
+          </div>
+          <div className="topbar-action topbar-action-theme">
+            <ThemeToggle />
+          </div>
+          <div className="topbar-action topbar-action-lang">
+            <LangToggle />
+          </div>
+          <div className="topbar-panel-btns" role="group" aria-label={t('app.filesTerminal')}>
+            <button
+              type="button"
+              className="panel-btn"
+              aria-label={t('files.title')}
+              aria-pressed={panel === 'files'}
+              title={t('files.title')}
+              onClick={() => openPanel('files')}
+            >
+              <span aria-hidden="true">▤</span>
+            </button>
+            <button
+              type="button"
+              className="panel-btn"
+              aria-label={t('terminal.title')}
+              aria-pressed={panel === 'terminal'}
+              title={t('terminal.title')}
+              onClick={() => openPanel('terminal')}
+            >
+              <span aria-hidden="true" className="panel-btn-glyph">
+                &gt;_
+              </span>
+            </button>
+          </div>
           <div className="seg topbar-panel-toggle">
             <button
               type="button"
@@ -303,13 +460,16 @@ export function AppLayout() {
           <button
             type="button"
             className="btn small ghost topbar-disconnect"
-            onClick={() => {
-              disconnect();
-              navigate('/connect', { replace: true });
-            }}
+            onClick={disconnectNow}
           >
             {t('app.disconnectShort')}
           </button>
+          <TopbarMoreMenu
+            panel={panel}
+            onPanel={openPanel}
+            onDisconnect={disconnectNow}
+            onOpenMachines={() => setMachinesOpen(true)}
+          />
         </div>
       </header>
 
@@ -410,7 +570,12 @@ export function AppLayout() {
 
       <PermissionModal />
       <Toasts />
-      <RemoteSheet open={remoteOpen} onClose={() => setRemoteOpen(false)} />
+      <MachineSwitcher
+        open={machinesOpen}
+        onClose={() => setMachinesOpen(false)}
+        onOpenPairing={openPairingForm}
+      />
+      <RemoteSheet open={remoteOpen} onClose={closeRemoteSheet} prefill={remotePrefill} />
     </div>
   );
 }

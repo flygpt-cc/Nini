@@ -398,6 +398,34 @@ pub fn nini_desktop_show_host(app: AppHandle) -> Result<String, String> {
     Ok(label)
 }
 
+/// `{ open, label, machine }` — does a client console window exist right now?
+/// The host window's 「远程」 machine switcher uses it to show the
+/// `↗ <machine>（已打开）` row before the pairing address book.
+#[tauri::command]
+pub fn nini_desktop_client_window(app: AppHandle) -> Value {
+    let label = crate::windows::CLIENT_LABEL;
+    let open = app.get_webview_window(label).is_some();
+    let machine = app
+        .state::<AppState>()
+        .window_info(label)
+        .and_then(|info| info.machine)
+        .filter(|machine| !machine.trim().is_empty());
+    json!({
+        "open": open,
+        "label": if open { Value::String(label.to_string()) } else { Value::Null },
+        "machine": machine,
+    })
+}
+
+/// Focus the already-open client console without touching its connection.
+/// The host window's `↗ <machine>（已打开）` row calls this; an empty shell (no
+/// client window) is an error so the page can fall back to the pairing list.
+#[tauri::command]
+pub fn nini_desktop_focus_client(app: AppHandle) -> Result<String, String> {
+    crate::windows::focus_client_window(&app)
+        .ok_or_else(|| "没有打开的远程窗口".to_string())
+}
+
 /// Write a PNG of the main window's web content. No TCC permission required
 /// because the render happens in-process (`WKWebView.takeSnapshot`).
 #[tauri::command]

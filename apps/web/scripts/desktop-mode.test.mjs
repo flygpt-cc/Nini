@@ -34,10 +34,12 @@ const build = await compileForNode(
     path.join(libDir, 'desktop.ts'),
     path.join(libDir, 'desktopMode.ts'),
     path.join(libDir, 'desktopProjects.ts'),
+    path.join(libDir, 'mode.ts'),
   ],
   'nini-desktop-mode-',
 );
 const mode = await build.load('lib/desktopMode.js');
+const layout = await build.load('lib/mode.js');
 const projects = await build.load('lib/desktopProjects.js');
 const desktop = await build.load('lib/desktop.js');
 
@@ -387,5 +389,243 @@ test('select-project failure becomes copy', async () => {
   assert.deepEqual(await projects.selectProject('/nope'), {
     status: 'failed',
     message: '不是目录：/nope',
+  });
+});
+
+// ------------------------------------------------------------- top bar density
+
+test('the top bar keeps the same controls at each breakpoint', () => {
+  const full = [
+    'identity',
+    'status',
+    'seq',
+    'model',
+    'theme',
+    'lang',
+    'files',
+    'terminal',
+    'disconnect',
+  ];
+  const mid = ['identity', 'status', 'model', 'files', 'terminal', 'disconnect', 'more'];
+  const narrow = ['identity', 'status', 'more'];
+
+  assert.deepEqual(layout.topbarItems(1440), full);
+  assert.deepEqual(layout.topbarItems(1280), full, '1280 is the full bar');
+  assert.deepEqual(layout.topbarItems(1279), mid, 'seq leaves the bar');
+  assert.deepEqual(layout.topbarItems(1100), mid);
+  assert.deepEqual(layout.topbarItems(1024), mid);
+  assert.deepEqual(layout.topbarItems(1023), narrow, 'below 1024 only the ⋯ menu');
+  assert.deepEqual(layout.topbarItems(900), narrow);
+  assert.deepEqual(layout.topbarItems(390), narrow, 'the phone never shows the desktop groups');
+  assert.deepEqual(layout.topbarItems(Number.NaN), narrow, 'a bad width is the safe default');
+});
+
+test('the identity chip merges role, relay and direct into one label', () => {
+  assert.deepEqual(layout.identityOf({ mode: 'host', project: '/Users/example/nini' }), {
+    kind: 'host',
+    name: 'nini',
+  });
+  assert.deepEqual(layout.identityOf({ mode: 'host', project: '' }), {
+    kind: 'host',
+    name: '',
+  });
+  // Relay: the machine name wins over the short pairing-code label.
+  assert.deepEqual(
+    layout.identityOf({
+      mode: 'client',
+      connectionMode: 'relay',
+      relayMachine: 'leodemac-mini',
+      machine: '1KE6A5',
+    }),
+    { kind: 'relay', name: 'leodemac-mini' },
+  );
+  assert.deepEqual(
+    layout.identityOf({
+      mode: 'client',
+      connectionMode: 'relay',
+      relayMachine: '',
+      machine: '1KE6A5',
+    }),
+    { kind: 'relay', name: '1KE6A5' },
+  );
+  assert.deepEqual(
+    layout.identityOf({
+      mode: 'client',
+      connectionMode: 'direct',
+      directHost: 'mac-mini.local:4096',
+      machine: 'mac-mini',
+    }),
+    { kind: 'direct', name: 'mac-mini.local:4096' },
+  );
+  assert.deepEqual(layout.identityOf({ mode: 'client', machine: 'studio' }), {
+    kind: 'remote',
+    name: 'studio',
+  });
+});
+
+// ------------------------------------------------------ remote machines panel
+
+function pairingRow(id, machine, expired = false, lastUsedAt = '2026-12-03T12:00:00Z') {
+  return { id, machine, expired, lastUsedAt };
+}
+
+test('the remote machines panel is open window → pairings → connect', () => {
+  assert.deepEqual(
+    layout.remotePanelRows({ pairings: [] }).map((row) => row.kind),
+    ['connect'],
+    '0 pairings, no open window',
+  );
+  assert.deepEqual(
+    layout
+      .remotePanelRows({
+        openMachine: 'mac-mini',
+        pairings: [],
+      })
+      .map((row) => row.kind),
+    ['open', 'connect'],
+    '0 pairings + an open window',
+  );
+  assert.deepEqual(
+    layout
+      .remotePanelRows({
+        pairings: [pairingRow('a', 'mac-mini')],
+      })
+      .map((row) => row.kind),
+    ['paired', 'connect'],
+    '1 pairing, no open window',
+  );
+  assert.deepEqual(
+    layout
+      .remotePanelRows({
+        pairings: [pairingRow('a', 'mac-mini'), pairingRow('b', 'studio', true)],
+      })
+      .map((row) => row.kind),
+    ['paired', 'paired', 'connect'],
+    '2 pairings (one expired), no open window',
+  );
+  const both = layout.remotePanelRows({
+    openMachine: 'mac-mini',
+    pairings: [pairingRow('a', 'mac-mini'), pairingRow('b', 'studio', true)],
+  });
+  assert.deepEqual(
+    both.map((row) => row.kind),
+    ['open', 'paired', 'paired', 'connect'],
+    '2 pairings + an open window',
+  );
+  assert.deepEqual(
+    both.filter((row) => row.kind === 'paired').map((row) => [row.machine, row.state]),
+    [
+      ['mac-mini', 'paired'],
+      ['studio', 'expired'],
+    ],
+    'order and state are preserved',
+  );
+  assert.equal(both.at(-1).kind, 'connect', 'the code form is always last');
+});
+
+test('the panel lists at most eight pairings', () => {
+  const nine = Array.from({ length: 9 }, (_, index) => pairingRow(`p${index}`, `machine-${index}`));
+  const rows = layout.remotePanelRows({ openMachine: 'x', pairings: nine });
+  assert.equal(rows.filter((row) => row.kind === 'paired').length, 8);
+  assert.deepEqual(
+    rows.filter((row) => row.kind === 'paired').map((row) => row.id),
+    ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7'],
+  );
+  assert.equal(rows.at(-1).kind, 'connect');
+});
+
+// ------------------------------------------------- open/reopen a client window
+
+test('the shell client-window state is parsed defensively', () => {
+  assert.deepEqual(desktop.clientWindowFromPayload(null), {
+    open: false,
+    label: '',
+    machine: '',
+  });
+  assert.deepEqual(
+    desktop.clientWindowFromPayload({ open: true, label: 'client-1', machine: 'mac-mini' }),
+    { open: true, label: 'client-1', machine: 'mac-mini' },
+  );
+  assert.deepEqual(desktop.clientWindowFromPayload({ open: false }), {
+    open: false,
+    label: '',
+    machine: '',
+  });
+});
+
+test('a live pairing opens the client window with code + token', async () => {
+  const calls = stubShell((command) =>
+    command === 'nini_desktop_open_client' ? 'client-1' : null,
+  );
+  const pairing = {
+    id: 'pair_1',
+    machineId: 'mac-mini-1',
+    machine: 'mac-mini',
+    relayUrl: 'wss://relay.example.com',
+    code: 'ABCDE-FGHJK',
+    clientToken: 'secret-token-1234',
+    tokenHint: '••••1234',
+    pairedAt: '',
+    expiresAt: '',
+    lastUsedAt: '',
+    expired: false,
+  };
+  const target = desktop.pairingTarget(pairing);
+  assert.deepEqual(target, {
+    relay: 'wss://relay.example.com',
+    code: 'ABCDE-FGHJK',
+    clientToken: 'secret-token-1234',
+    machine: 'mac-mini',
+  });
+  // What the panel row calls: one pairing → `openPairing` (mock assertion).
+  assert.deepEqual(await desktop.openPairing(pairing), { ok: true, label: 'client-1' });
+  const call = calls.find((entry) => entry.command === 'nini_desktop_open_client');
+  assert.equal(call.args.relay, 'wss://relay.example.com');
+  assert.equal(call.args.code, 'ABCDE-FGHJK');
+  assert.equal(call.args.clientToken, 'secret-token-1234', 'the token is carried for reopening');
+});
+
+test('an expired pairing cannot reuse the old credential', () => {
+  const expired = {
+    relayUrl: 'wss://relay.example.com',
+    code: 'ABCDE-FGHJK',
+    clientToken: 'secret-token-1234',
+    machine: 'mac-mini',
+    expired: true,
+  };
+  assert.equal(desktop.pairingTarget(expired), null);
+  assert.equal(desktop.pairingTarget({ ...expired, expired: false, code: '' }), null);
+  assert.equal(desktop.pairingTarget({ ...expired, expired: false, clientToken: '' }), null);
+  // A direct-only pairing has no relay → the relay form is the honest path.
+  assert.equal(desktop.pairingTarget({ ...expired, expired: false, relayUrl: '' }), null);
+});
+
+test('focusing the open client window never re-seeds it', async () => {
+  const calls = stubShell((command) =>
+    command === 'nini_desktop_focus_client' ? 'client-1' : null,
+  );
+  assert.deepEqual(await desktop.focusClientWindow(), { ok: true, label: 'client-1' });
+  assert.deepEqual(
+    calls.map((call) => call.command),
+    ['nini_desktop_focus_client'],
+  );
+  assert.equal(calls[0].args, undefined, 'no remote payload on a focus-only call');
+
+  stubShell(() => {
+    throw new Error('没有打开的远程窗口');
+  });
+  assert.deepEqual(await desktop.focusClientWindow(), {
+    ok: false,
+    message: '没有打开的远程窗口',
+  });
+});
+
+test('opening a closed client window reports shell errors as copy', async () => {
+  stubShell(() => {
+    throw new Error('无法打开远程窗口');
+  });
+  assert.deepEqual(await desktop.openRemoteWindow({ relay: 'wss://r', code: 'ABCDE-FGHJK' }), {
+    ok: false,
+    message: '无法打开远程窗口',
   });
 });

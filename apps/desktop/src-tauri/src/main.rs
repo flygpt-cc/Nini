@@ -89,6 +89,8 @@ fn main() {
             commands::nini_desktop_pairing_remove,
             commands::nini_desktop_select_project,
             commands::nini_desktop_show_host,
+            commands::nini_desktop_client_window,
+            commands::nini_desktop_focus_client,
             commands::nini_desktop_snapshot,
             commands::nini_desktop_workspaces,
             commands::nini_desktop_workspace_create,

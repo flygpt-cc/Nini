@@ -36,13 +36,24 @@ const ERROR_COPY: Record<'direct-url' | 'relay-url' | 'code', string> = {
  * window's project, token or daemon: 「在远程窗口打开」 hands the remote to the
  * shell, which creates/focuses `client-1`.
  */
-export function RemoteSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function RemoteSheet({
+  open,
+  onClose,
+  prefill = null,
+}: {
+  open: boolean;
+  onClose: () => void;
+  /** An expired/legacy pairing: open on the relay tab with its URL filled. */
+  prefill?: { relayUrl?: string; machine?: string } | null;
+}) {
   const notify = useStore((state) => state.notify);
   const [draft, setDraft] = useState<RemoteDraft>(EMPTY_DRAFT);
   const [error, setError] = useState<'' | 'direct-url' | 'relay-url' | 'code'>('');
   const [busy, setBusy] = useState(false);
   const [recent, setRecent] = useState<DesktopRecent>({ projects: [], machines: [] });
   const firstField = useRef<HTMLInputElement | null>(null);
+  const prefillRelay = prefill?.relayUrl ?? '';
+  const prefillMachine = prefill?.machine ?? '';
 
   // Fresh recents every time the sheet opens; a stale list would hide a machine
   // connected to from another window a minute ago.
@@ -78,9 +89,13 @@ export function RemoteSheet({ open, onClose }: { open: boolean; onClose: () => v
       setBusy(false);
       return;
     }
+    // An expired pairing lands on the relay tab with its URL prefilled: the
+    // only honest action left is a fresh code. Everything else starts clean.
+    setDraft(prefillRelay ? { ...EMPTY_DRAFT, tab: 'relay', relayUrl: prefillRelay } : EMPTY_DRAFT);
+    setError('');
     const timer = window.setTimeout(() => firstField.current?.focus(), 30);
     return () => window.clearTimeout(timer);
-  }, [open]);
+  }, [open, prefillRelay, prefillMachine]);
 
   if (!open) return null;
 
@@ -150,8 +165,19 @@ export function RemoteSheet({ open, onClose }: { open: boolean; onClose: () => v
           <div>
             <h2>{t('remote.title')}</h2>
             <p className="muted small">{t('mode.connectRemoteHint')}</p>
+            {prefillRelay && (
+              <p className="muted small remote-prefill">
+                {prefillMachine ? `${prefillMachine} · ` : ''}
+                {t('machines.expiredHint')}
+              </p>
+            )}
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('remote.cancel')}>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            aria-label={t('remote.cancel')}
+          >
             ×
           </button>
         </div>

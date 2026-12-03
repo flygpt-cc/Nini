@@ -272,7 +272,7 @@ const main = async () => {
     // 恢复默认媒体，别把后续手工调试的窗口留在模拟状态
     await page.send('Emulation.setEmulatedMedia', { features: [] });
 
-    // ── E. 入口可见性：≥1024 图标 + 文字，<1024 44px 纯图标 ────────────────
+    // ── E. 入口可见性：≥1280 图标 + 文字；1024–1279 收进 ⋯；<1024 44px 图标 ──
     await page.send('Emulation.setDeviceMetricsOverride', {
       width: 1024,
       height: 768,
@@ -280,18 +280,59 @@ const main = async () => {
       mobile: false,
     });
     await reloadConsole(page, base);
-    const display1024 = await page.evaluate(labelDisplayOf);
-    const box1024 = await page.evaluate(toggleBoxOf);
-    const overflow1024 = await page.evaluate(overflowOf);
+    const midState = await page.evaluate(`(() => {
+      const theme = document.querySelector('.topbar-action-theme');
+      const more = document.querySelector('.more-btn');
+      const box = (el) => (el ? el.getBoundingClientRect() : null);
+      return {
+        themeHidden: !theme || getComputedStyle(theme).display === 'none' || box(theme).width === 0,
+        moreVisible: Boolean(more) && box(more).width > 0,
+      };
+    })()`);
     runner.check(
-      '1024 宽：主题按钮带文字标签（不是纯图标）',
-      display1024 !== 'none' && box1024.w > 70,
-      `display=${display1024} box=${JSON.stringify(box1024)}`,
+      '1024 宽：主题/语言收进 ⋯ 菜单',
+      midState.themeHidden && midState.moreVisible,
+      JSON.stringify(midState),
     );
+    await page.evaluate(clickExpression('.more-btn'));
+    const menuTheme = await page.waitFor(
+      `(() => {
+        const el = document.querySelector('.more-menu .theme-toggle');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return r.width > 0 ? { w: r.width } : null;
+      })()`,
+      3000,
+    );
+    runner.check('1024 宽：⋯ 菜单里有主题入口', Boolean(menuTheme), JSON.stringify(menuTheme));
+    await page.evaluate(`document.querySelector('.more-scrim')?.click()`);
+    const overflow1024 = await page.evaluate(overflowOf);
     runner.check(
       '1024 宽：顶栏不产生横向溢出',
       overflow1024.doc <= overflow1024.inner + 1,
       JSON.stringify(overflow1024),
+    );
+
+    // ≥1280: the label is back next to the glyph.
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 800,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await reloadConsole(page, base);
+    const display1280 = await page.evaluate(labelDisplayOf);
+    const box1280 = await page.evaluate(toggleBoxOf);
+    runner.check(
+      '1280 宽：主题按钮带文字标签（不是纯图标）',
+      display1280 !== 'none' && box1280.w > 70,
+      `display=${display1280} box=${JSON.stringify(box1280)}`,
+    );
+    const overflow1280 = await page.evaluate(overflowOf);
+    runner.check(
+      '1280 宽：顶栏不产生横向溢出',
+      overflow1280.doc <= overflow1280.inner + 1,
+      JSON.stringify(overflow1280),
     );
 
     // ── F. 命令面板：用文字「主题」搜到 /theme 并执行 ──────────────────────

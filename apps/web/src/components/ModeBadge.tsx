@@ -1,161 +1,340 @@
-import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import clsx from 'clsx';
+import { useEffect, useState } from 'react';
 
 import { loadConnectionForm } from '../lib/api';
-import { desktopBoot, isDesktop } from '../lib/desktop';
+import {
+  desktopBoot,
+  focusClientWindow,
+  loadClientWindow,
+  loadPairings,
+  openPairing,
+  pairingTarget,
+  type ClientWindowState,
+  type Pairing,
+} from '../lib/desktop';
 import { t } from '../lib/i18n';
-import { currentWindowMode, modeBadgeLabel, projectBasename } from '../lib/mode';
+import { currentWindowMode, identityOf, remotePanelRows } from '../lib/mode';
 import { useStore } from '../store/useStore';
 
-function maskToken(token: string): string {
-  if (!token) return '—';
-  if (token.length <= 8) return '••••';
-  return `${token.slice(0, 4)}…${token.slice(-4)}`;
+/** `2026-12-03T12:34:00Z` → `12-03 12:34`; an unusable date says 未使用. */
+function formatLastUsed(value: string): string {
+  if (!value) return t('machines.never');
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return t('machines.never');
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+    date.getMinutes(),
+  )}`;
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
 }
 
 /**
- * Top-bar role badge: `本机 · <project>` / `远程 · <machine>`.
+ * The single identity chip of the top bar.
  *
- * Small and dim on purpose (it is a hint, not an action); clicking opens the
- * connection details sheet. Host-only controls (service start/stop) are *not*
- * here — the desktop owns them through the tray/host window. The host sheet
- * does carry one quiet action, 「连接远程…」: a window never switches role in
- * place, so it opens the client window next to this one.
+ * It replaces the two badges the bar used to carry (`远程 · 1KE6A5` **and**
+ * `中继 · leodemac-mini`), because both were saying the same thing. One click
+ * opens the machine switcher: the way back to an already-paired remote lives
+ * there, so a host window can always return to the machine it came from.
  */
-export function ModeBadge({ onConnectRemote }: { onConnectRemote?: () => void } = {}) {
-  const navigate = useNavigate();
+export function ModeBadge({ onOpenMachines }: { onOpenMachines?: () => void } = {}) {
   const mode = currentWindowMode();
   const server = useStore((state) => state.server);
   const relayMachine = useStore((state) => state.relayMachine);
   const connectionMode = useStore((state) => state.connectionMode);
-  const status = useStore((state) => state.status);
-  const disconnect = useStore((state) => state.disconnect);
-  const [open, setOpen] = useState(false);
-
-  if (!mode) return null;
-
   const boot = desktopBoot();
+  // The live store wins; the bootstrap may carry a hint (the shell and the
+  // screenshot harness can describe a relay without opening a socket).
+  const hintedMode =
+    boot?.connectionMode === 'relay'
+      ? 'relay'
+      : boot?.connectionMode === 'direct'
+        ? 'direct'
+        : null;
+  const effectiveMode = connectionMode ?? hintedMode;
+  const effectiveMachine = relayMachine ?? boot?.relayMachine;
+
+  // A plain browser has no window role. A connected relay/direct console still
+  // gets the identity chip (the old separate relay badge did); anything else
+  // stays desktop-only.
+  if (!mode && effectiveMode !== 'relay' && effectiveMode !== 'direct') return null;
+
   const form = loadConnectionForm();
-  // Prefer an absolute path: the shell may seed a display label ("本机") in
-  // `project`, while `/api/info.workspace` is the real directory.
-  const candidates = [boot?.project, server?.workspace, boot?.workspace];
+  const projectCandidates = [boot?.project, server?.workspace, boot?.workspace];
   const project =
-    candidates.find((value): value is string => typeof value === 'string' && value.startsWith('/')) ||
-    candidates.find((value): value is string => typeof value === 'string' && value.length > 0) ||
+    projectCandidates.find(
+      (value): value is string => typeof value === 'string' && value.startsWith('/'),
+    ) ||
+    projectCandidates.find(
+      (value): value is string => typeof value === 'string' && value.length > 0,
+    ) ||
     '';
-  const remoteHost =
-    form?.mode === 'direct'
-      ? (() => {
-          try {
-            return new URL(form.baseUrl).host;
-          } catch {
-            return form.baseUrl;
-          }
-        })()
-      : '';
-  const machine =
-    boot?.machine || relayMachine || remoteHost || (connectionMode === 'relay' ? t('mode.relay') : '');
-  const label =
-    mode === 'host'
-      ? modeBadgeLabel('host', projectBasename(project))
-      : modeBadgeLabel('client', machine);
+  const remoteHost = form?.mode === 'direct' ? hostOf(form.baseUrl) : '';
+  const identity = identityOf({
+    mode: mode ?? 'client',
+    project,
+    machine: boot?.machine,
+    relayMachine: effectiveMachine,
+    connectionMode: effectiveMode,
+    directHost: remoteHost,
+  });
+  const prefix =
+    identity.kind === 'host'
+      ? t('mode.switch.host')
+      : identity.kind === 'relay'
+        ? t('mode.relay')
+        : identity.kind === 'direct'
+          ? t('mode.direct')
+          : t('mode.switch.client');
+  const fallbackName = identity.kind === 'relay' ? t('app.relayPending') : '';
+  const name = identity.name || fallbackName;
+  const label = name ? `${prefix} · ${name}` : prefix;
+  const title =
+    identity.kind === 'relay'
+      ? t('app.relayBadgeTitle')
+      : identity.kind === 'direct'
+        ? t('machines.pairedHint')
+        : t('machines.aria');
 
-  const close = () => setOpen(false);
+  return (
+    <button
+      type="button"
+      id="mode-badge"
+      className={clsx(
+        'identity-chip chip',
+        identity.kind === 'relay' && 'badge-relay',
+        `identity-chip-${identity.kind}`,
+      )}
+      data-window-mode={mode ?? undefined}
+      data-identity={identity.kind}
+      aria-haspopup="dialog"
+      aria-label={title}
+      title={title}
+      onClick={() => onOpenMachines?.()}
+    >
+      <span className="identity-chip-dot" aria-hidden="true" />
+      <span className="identity-chip-label">{label}</span>
+    </button>
+  );
+}
 
-  // The badge keeps one quiet shortcut to the remote sheet. The *primary* entry
-  // is the `本机 | 远程` switch; this only saves a click for people who already
-  // opened the details.
-  const showRemoteEntry = mode === 'host' && isDesktop() && Boolean(onConnectRemote);
-  const connectRemote = () => {
-    close();
-    onConnectRemote?.();
+export interface RemotePrefill {
+  relayUrl?: string;
+  machine?: string;
+}
+
+/**
+ * 「远程机器」 — the panel behind the host window's 「远程」 segment and the
+ * identity chip. Order is fixed (contract in `docs/DESKTOP-MODES.md`):
+ *
+ *   1. the open client window (`↗ <machine>（已打开）`) — focus, never re-seed;
+ *   2. up to eight pairings (`machine · 已配对/已过期 · 最近使用`) — open or focus;
+ *   3. 「用配对码连接…」 — the existing pairing-code sheet.
+ *
+ * A closed client window is re-opened with the pairing's code **and** token, so
+ * `本机 → 远程` lands back on the same machine instead of an empty form.
+ */
+export function MachineSwitcher({
+  open,
+  onClose,
+  onOpenPairing,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onOpenPairing: (prefill?: RemotePrefill) => void;
+}) {
+  const notify = useStore((state) => state.notify);
+  const [pairings, setPairings] = useState<Pairing[]>([]);
+  const [client, setClient] = useState<ClientWindowState>({
+    open: false,
+    label: '',
+    machine: '',
+  });
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState('');
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    setLoaded(false);
+    void Promise.all([loadPairings(), loadClientWindow()])
+      .then(([nextPairings, nextClient]) => {
+        if (!alive) return;
+        setPairings(nextPairings);
+        setClient(nextClient);
+        setLoaded(true);
+      })
+      .catch(() => {
+        if (!alive) return;
+        setPairings([]);
+        setClient({ open: false, label: '', machine: '' });
+        setLoaded(true);
+        notify(t('machines.loadFailed'), 'error');
+      });
+    return () => {
+      alive = false;
+    };
+  }, [open, notify]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open, onClose]);
+
+  if (!open) return null;
+
+  const rows = remotePanelRows({
+    openMachine: client.open ? client.machine || t('mode.switch.client') : '',
+    pairings,
+  });
+
+  const fail = (prefix: string, message: string) => {
+    const detail = message.trim();
+    notify(detail ? `${prefix}${detail}` : prefix.trim(), 'error');
+  };
+
+  const focusOpen = async (key: string) => {
+    setBusy(key);
+    const result = await focusClientWindow();
+    setBusy('');
+    if (!result.ok) {
+      fail(t('machines.focusFailed'), result.message);
+      return;
+    }
+    onClose();
+  };
+
+  const openPaired = async (pairing: Pairing, key: string) => {
+    // The same machine is already open: just bring it forward (no reload).
+    if (client.open && client.machine && client.machine === pairing.machine) {
+      await focusOpen(key);
+      return;
+    }
+    const target = pairingTarget(pairing);
+    if (!target) {
+      // Expired / legacy row: prefill the relay and ask for a new pairing code.
+      onClose();
+      onOpenPairing({ relayUrl: pairing.relayUrl, machine: pairing.machine });
+      return;
+    }
+    setBusy(key);
+    const result = await openPairing(pairing);
+    setBusy('');
+    if (!result.ok) {
+      fail(t('machines.failed'), result.message);
+      return;
+    }
+    onClose();
   };
 
   return (
-    <div className="mode-badge-wrap" data-window-mode={mode}>
-      <button
-        type="button"
-        id="mode-badge"
-        className="mode-badge"
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        title={t('mode.details')}
-        onClick={() => setOpen((value) => !value)}
+    <>
+      <button className="machines-scrim" aria-label={t('machines.close')} onClick={onClose} />
+      <div
+        className="machines-sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('machines.title')}
       >
-        <span className="mode-badge-dot" aria-hidden="true" />
-        {label}
-      </button>
-      {open && (
-        <>
-          <button className="mode-details-scrim" aria-label={t('mode.close')} onClick={close} />
-          <div className="mode-details" role="dialog" aria-label={t('mode.details')}>
-            <div className="mode-details-head">
-              <strong>{mode === 'host' ? t('mode.hostWindow') : t('mode.clientWindow')}</strong>
-              <button type="button" className="icon-btn" onClick={close} aria-label={t('mode.close')}>
-                ×
-              </button>
-            </div>
-            {mode === 'host' ? (
-              <>
-                <dl>
-                  <dt>{t('mode.project')}</dt>
-                  <dd>{project || '—'}</dd>
-                  <dt>{t('mode.port')}</dt>
-                  <dd>{boot?.port ?? '—'}</dd>
-                  <dt>{t('mode.token')}</dt>
-                  <dd>{form?.mode === 'direct' ? maskToken(form.token) : '—'}</dd>
-                  <dt>{t('mode.relay')}</dt>
-                  <dd>{connectionMode === 'relay' ? t('mode.relayOn') : t('mode.relayOff')}</dd>
-                </dl>
-                <p className="mode-hint">
-                  {t('mode.terminalHint')}{' '}
-                  <code>nini --project {projectBasename(project) || '<id>'}</code>
-                </p>
-                {showRemoteEntry && (
-                  <div className="mode-remote">
-                    <button
-                      type="button"
-                      id="mode-connect-remote"
-                      className="mode-remote-btn"
-                      onClick={connectRemote}
-                    >
-                      {t('mode.connectRemote')}
-                    </button>
-                    <p className="mode-remote-hint">{t('mode.connectRemoteHint')}</p>
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                <dl>
-                  <dt>{t('mode.connectedTo')}</dt>
-                  <dd>
-                    {form?.mode === 'direct'
-                      ? form.baseUrl
-                      : form?.mode === 'relay'
-                        ? form.relayUrl
-                        : '—'}
-                  </dd>
-                  <dt>{t('mode.machine')}</dt>
-                  <dd>{machine || '—'}</dd>
-                  <dt>{t('mode.status')}</dt>
-                  <dd>{t(`status.connection.${status}`)}</dd>
-                </dl>
+        <div className="machines-head">
+          <div>
+            <h2>{t('machines.title')}</h2>
+            <p className="muted small">{t('machines.aria')}</p>
+          </div>
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={onClose}
+            aria-label={t('machines.close')}
+          >
+            ×
+          </button>
+        </div>
+
+        <div className="machines-list" role="list">
+          {!loaded && <p className="muted small">{t('app.connecting.restore')}</p>}
+          {loaded && pairings.length === 0 && !client.open && (
+            <p className="muted small">{t('machines.empty')}</p>
+          )}
+          {rows.map((row) => {
+            if (row.kind === 'open') {
+              return (
                 <button
+                  key="open"
                   type="button"
-                  className="btn small block"
+                  role="listitem"
+                  className="machine-row is-open"
+                  title={t('machines.openHint')}
+                  disabled={busy === 'open'}
+                  onClick={() => void focusOpen('open')}
+                >
+                  <span className="machine-row-name">
+                    <span aria-hidden="true">↗</span> {row.machine}
+                  </span>
+                  <span className="machine-row-state is-open">{t('machines.openHint')}</span>
+                </button>
+              );
+            }
+            if (row.kind === 'paired') {
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  role="listitem"
+                  className={clsx('machine-row', row.state === 'expired' && 'is-expired')}
+                  title={
+                    row.state === 'expired' ? t('machines.expiredHint') : t('machines.pairedHint')
+                  }
+                  disabled={busy === row.id}
                   onClick={() => {
-                    disconnect();
-                    navigate('/connect?mode=client', { replace: true });
+                    const pairing = pairings.find((entry) => entry.id === row.id);
+                    if (pairing) void openPaired(pairing, row.id);
                   }}
                 >
-                  {t('mode.disconnect')}
+                  <span className="machine-row-name">{row.machine}</span>
+                  <span className="machine-row-meta">
+                    <span className={clsx('machine-row-state', `is-${row.state}`)}>
+                      {row.state === 'expired' ? t('pairing.expired') : t('pairing.paired')}
+                    </span>
+                    <span className="machine-row-used">
+                      {t('machines.lastUsed', { when: formatLastUsed(row.lastUsedAt) })}
+                    </span>
+                  </span>
                 </button>
-              </>
-            )}
-          </div>
-        </>
-      )}
-    </div>
+              );
+            }
+            return (
+              <button
+                key="connect"
+                type="button"
+                role="listitem"
+                className="machine-row is-connect"
+                onClick={() => {
+                  onClose();
+                  onOpenPairing();
+                }}
+              >
+                <span className="machine-row-name">
+                  <span aria-hidden="true">＋</span> {t('machines.connect')}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </>
   );
 }

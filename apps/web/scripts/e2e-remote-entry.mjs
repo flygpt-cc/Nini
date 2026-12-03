@@ -55,6 +55,21 @@ const OUT = path.join(WEB_DIR, 'screenshots');
 
 const PROJECT = '/Users/example/nini';
 
+/** One paired machine the shell's address book returns. */
+const PAIRING = {
+  id: 'pair_e2e0001',
+  machineId: 'mac-mini-abc123',
+  machine: 'mac-mini',
+  relayUrl: 'wss://relay.example.com',
+  code: 'ABCDE-FGHJK',
+  clientToken: 'secret-token-1234',
+  tokenHint: '••••1234',
+  pairedAt: '2026-12-01T00:00:00Z',
+  expiresAt: '2026-12-08T00:00:00Z',
+  lastUsedAt: '2026-12-03T00:00:00Z',
+  expired: false,
+};
+
 /** Recents the shell reports (`nini_desktop_recent`). */
 const RECENTS = {
   projects: [
@@ -88,6 +103,10 @@ function bootScript(mode, { project = PROJECT, projectSelected = true } = {}) {
     window.__desktopCalls.push({ command, args });
     if (command === 'nini_desktop_recent') return ${JSON.stringify(RECENTS)};
     if (command === 'nini_desktop_select_project') return { cancelled: false, path: ${JSON.stringify(PROJECT)} };
+    if (command === 'nini_desktop_pairings') return ${JSON.stringify({ now: 1733200000, pairings: [PAIRING] })};
+    if (command === 'nini_desktop_client_window') return { open: false, label: null, machine: null };
+    if (command === 'nini_desktop_focus_client') return 'client-1';
+    if (command === 'nini_desktop_open_client') return 'client-1';
     if (command === 'nini_desktop_connect_remote') return 'client-1';
     if (command === 'nini_desktop_show_host') return 'main';
     return null;
@@ -164,7 +183,9 @@ const main = async () => {
       '点最近项目调用 nini_desktop_select_project',
       `(window.__desktopCalls || []).some((c) => c.command === 'nini_desktop_select_project')`,
     );
-    const chooseCall = (await calls(empty)).find((c) => c.command === 'nini_desktop_select_project');
+    const chooseCall = (await calls(empty)).find(
+      (c) => c.command === 'nini_desktop_select_project',
+    );
     runner.check(
       'select_project 带上项目路径',
       chooseCall?.args?.path === PROJECT,
@@ -228,9 +249,39 @@ const main = async () => {
       mobile: false,
     });
 
-    // ----------------------------------------------------- 3. remote sheet
+    // ------------------------------------------------ 3. remote machines
     await host.evaluate(clickExpression('#mode-switch-remote'));
-    await hostMust('「远程」打开远程 sheet', `!!document.querySelector('.remote-sheet')`, 5000);
+    await hostMust('「远程」打开远程机器面板', `!!document.querySelector('.machines-sheet')`, 5000);
+    await hostMust(
+      '机器面板依次列出：已配对 1 条 + 用配对码连接',
+      `document.querySelectorAll('.machines-sheet .machine-row').length === 2
+       && document.querySelector('.machines-sheet .machine-row')?.textContent?.includes('mac-mini') === true
+       && document.querySelector('.machines-sheet .machine-row:last-child')?.classList.contains('is-connect') === true`,
+    );
+    await shot(host, path.join(OUT, 'remote-machines.png'));
+
+    // A live pairing reopens/refocuses the client window with code + token.
+    await host.evaluate(
+      `document.querySelector('.machines-sheet .machine-row:not(.is-connect)').click()`,
+    );
+    await hostMust(
+      '点已配对机器调用 nini_desktop_open_client（带 code + token）',
+      `(window.__desktopCalls || []).some((c) => c.command === 'nini_desktop_open_client' && c.args?.clientToken === 'secret-token-1234' && c.args?.code === 'ABCDE-FGHJK')`,
+    );
+    await hostMust('打开后机器面板关闭', `!document.querySelector('.machines-sheet')`);
+
+    // 「用配对码连接…」 is the only path to the existing pairing-code sheet.
+    await host.evaluate(clickExpression('#mode-switch-remote'));
+    await hostMust('重新打开机器面板', `!!document.querySelector('.machines-sheet')`, 5000);
+    await host.evaluate(
+      `document.querySelector('.machines-sheet .machine-row.is-connect').click()`,
+    );
+    await hostMust(
+      '「用配对码连接…」打开远程 sheet',
+      `!!document.querySelector('.remote-sheet')`,
+      5000,
+    );
+    await hostMust('机器面板让位给远程 sheet', `!document.querySelector('.machines-sheet')`);
     await hostMust(
       'sheet 有直连 / 中继两个 tab',
       `document.querySelectorAll('.remote-sheet .mode-switch .mode-btn').length === 2`,
@@ -261,7 +312,9 @@ const main = async () => {
       '空 URL 就地报错',
       `(document.querySelector('.remote-sheet .connect-error')?.textContent || '').includes('URL')`,
     );
-    const afterEmpty = (await calls(host)).filter((c) => c.command === 'nini_desktop_connect_remote');
+    const afterEmpty = (await calls(host)).filter(
+      (c) => c.command === 'nini_desktop_connect_remote',
+    );
     runner.check('空 URL 不发 IPC', afterEmpty.length === 0, String(afterEmpty.length));
 
     // Recent remote (first = relay) switches to the relay tab and fills it.
@@ -283,24 +336,32 @@ const main = async () => {
     await host.evaluate(
       `window.__desktopListeners['nini://remote-entry'] && window.__desktopListeners['nini://remote-entry']({ payload: { source: 'tray' } })`,
     );
-    await hostMust('托盘「连接远程…」打开 sheet', `!!document.querySelector('.remote-sheet')`, 5000);
+    await hostMust(
+      '托盘「连接远程…」打开 sheet',
+      `!!document.querySelector('.remote-sheet')`,
+      5000,
+    );
     await host.evaluate(clickExpression('.remote-sheet-scrim'));
     await hostMust('点遮罩关闭 sheet', `!document.querySelector('.remote-sheet')`);
 
     // Direct submit → the exact Rust payload, then the sheet closes.
     await host.evaluate(clickExpression('#mode-switch-remote'));
+    await hostMust('重新打开机器面板', `!!document.querySelector('.machines-sheet')`);
+    await host.evaluate(
+      `document.querySelector('.machines-sheet .machine-row.is-connect').click()`,
+    );
     await hostMust('重新打开 sheet', `!!document.querySelector('.remote-sheet')`);
     await host.evaluate(clickExpression('#remote-tab-direct'));
-    await host.evaluate(setterExpression('input[name="remoteBaseUrl"]', 'http://mac-mini.local:4096'));
+    await host.evaluate(
+      setterExpression('input[name="remoteBaseUrl"]', 'http://mac-mini.local:4096'),
+    );
     await host.evaluate(setterExpression('input[name="remoteToken"]', 'tok'));
     await host.evaluate(clickExpression('.remote-sheet button[type="submit"]'));
     await hostMust(
       '提交调用 nini_desktop_connect_remote',
       `(window.__desktopCalls || []).some((c) => c.command === 'nini_desktop_connect_remote')`,
     );
-    const submitCall = (await calls(host)).find(
-      (c) => c.command === 'nini_desktop_connect_remote',
-    );
+    const submitCall = (await calls(host)).find((c) => c.command === 'nini_desktop_connect_remote');
     runner.check(
       '提交内容 {remote:{url,token}}',
       JSON.stringify(submitCall?.args) ===

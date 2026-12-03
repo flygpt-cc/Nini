@@ -58,6 +58,10 @@ declare global {
       projectSelected?: boolean;
       /** Client: remote machine label shown as `远程 · <machine>`. */
       machine?: string;
+      /** Optional transport hint seeded by shell/e2e: `relay` | `direct`. */
+      connectionMode?: string;
+      /** Optional relay machine name (merged identity chip). */
+      relayMachine?: string;
     };
     /** Set by `desktop.ts` when a picker is in flight (e2e can wait on it). */
     __niniPicker?: number;
@@ -315,6 +319,107 @@ export function machineFromBadge(text: string | null | undefined): string {
   const value = (text ?? '').trim();
   const index = value.indexOf('·');
   return index >= 0 ? value.slice(index + 1).trim() : '';
+}
+
+// ------------------------------------------------ client window (host switcher)
+
+/** `nini_desktop_client_window` → is a remote console open right now? */
+export interface ClientWindowState {
+  open: boolean;
+  label: string;
+  machine: string;
+}
+
+export function clientWindowFromPayload(payload: unknown): ClientWindowState {
+  if (!payload || typeof payload !== 'object') {
+    return { open: false, label: '', machine: '' };
+  }
+  const row = payload as Record<string, unknown>;
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return {
+    open: row.open === true,
+    label: text(row.label),
+    machine: text(row.machine),
+  };
+}
+
+export async function loadClientWindow(): Promise<ClientWindowState> {
+  try {
+    return clientWindowFromPayload(await desktopInvoke<unknown>('nini_desktop_client_window'));
+  } catch {
+    return { open: false, label: '', machine: '' };
+  }
+}
+
+/** Focus the open client window without re-seeding it (no reload). */
+export async function focusClientWindow(): Promise<
+  { ok: true; label: string } | { ok: false; message: string }
+> {
+  try {
+    const label = await desktopInvoke<string>('nini_desktop_focus_client');
+    if (!label) return { ok: false, message: '' };
+    return { ok: true, label };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** What the shell needs to open (or refocus) one remote client window. */
+export interface RemoteWindowTarget {
+  url?: string;
+  token?: string;
+  relay?: string;
+  code?: string;
+  clientToken?: string;
+  machine?: string;
+}
+
+export async function openRemoteWindow(
+  target: RemoteWindowTarget,
+): Promise<{ ok: true; label: string } | { ok: false; message: string }> {
+  try {
+    const label = await desktopInvoke<string>('nini_desktop_open_client', {
+      url: target.url,
+      token: target.token,
+      relay: target.relay,
+      code: target.code,
+      clientToken: target.clientToken,
+      machine: target.machine,
+    });
+    if (!label) return { ok: false, message: '' };
+    return { ok: true, label };
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/**
+ * One pairing → the payload that opens its client window.
+ *
+ * A live pairing carries everything the shell needs (relay + code + 7-day
+ * `clientToken`), so clicking it does **not** show the pairing form again. An
+ * expired pairing (or one saved before tokens existed) cannot authenticate:
+ * return `null` and let the caller prefill the form and ask for a new code.
+ */
+export function pairingTarget(pairing: Pairing): RemoteWindowTarget | null {
+  const relay = pairing.relayUrl.trim();
+  const code = pairing.code.trim();
+  const token = pairing.clientToken.trim();
+  if (!relay || !code || !token || pairing.expired) return null;
+  return { relay, code, clientToken: token, machine: pairing.machine };
+}
+
+/**
+ * One pairing → open/refocus its client window **with the saved credential**.
+ * Returns `{ok:false, message:''}` for an unusable (expired/legacy) row; callers
+ * then prefill the pairing-code form instead.
+ */
+export async function openPairing(
+  pairing: Pairing,
+): Promise<{ ok: true; label: string } | { ok: false; message: string }> {
+  const target = pairingTarget(pairing);
+  if (!target) return { ok: false, message: '' };
+  return openRemoteWindow(target);
 }
 
 /** Normalise `{paths}` payloads from Rust (`string[]`) and arrays of one. */

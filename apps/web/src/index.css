@@ -5312,3 +5312,471 @@ html.nini-bg *::after {
 .connect-choice .btn {
   width: 100%;
 }
+
+/* ==========================================================================
+ * Desktop top bar (2026-12)
+ *
+ * One 48px row: identity (role switch + merged chip) · session state (dot +
+ * seq) · actions. Everything is `nowrap`, every control is 28px; the groups
+ * are separated by 24px, items inside a group by 8px. Breakpoints are pure
+ * `@media` (no JS measuring), matched by `topbarItems()` in `lib/mode.ts`:
+ *
+ *   ≥1280     everything
+ *   1024–1279 seq → tooltip; theme/lang → ⋯
+ *   <1024     identity + dot + ⋯ (model/files/terminal/disconnect/machine)
+ * ========================================================================== */
+
+.topbar-group {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+.topbar .identity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 220px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.topbar .identity-chip:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.topbar .identity-chip-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar .identity-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex: none;
+}
+
+.topbar .identity-chip-host .identity-chip-dot {
+  background: var(--mint);
+}
+
+/* shared quiet surface: no stacked pill borders, one look for chips + segments */
+.topbar .pill,
+.topbar .seg,
+.topbar .model-trigger,
+.topbar .theme-toggle,
+.topbar .lang-picker {
+  border-color: transparent;
+  background: var(--bg-raised-2);
+}
+
+.topbar .pill:hover,
+.topbar .seg:hover,
+.topbar .model-trigger:hover,
+.topbar .theme-toggle:hover,
+.topbar .lang-picker:hover {
+  border-color: var(--line-strong);
+}
+
+.topbar .seg-btn.is-active,
+.topbar .seg-btn[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.more-wrap {
+  position: relative;
+  display: none;
+  align-items: center;
+}
+
+.topbar .more-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.topbar .more-btn:hover,
+.topbar .more-btn[aria-expanded='true'] {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.more-scrim {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: default;
+  z-index: 44;
+}
+
+.more-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 45;
+  min-width: 220px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-menu);
+}
+
+.more-item {
+  display: none;
+  align-items: center;
+  gap: 10px;
+  min-height: 30px;
+  padding: 3px 8px;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.more-row {
+  justify-content: space-between;
+}
+
+.more-row-label {
+  color: var(--text-muted);
+}
+
+.more-link {
+  cursor: pointer;
+}
+
+.more-link:hover {
+  background: var(--bg-selected);
+}
+
+.more-link[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.more-link.is-danger {
+  color: var(--text-muted);
+}
+
+.more-menu .model-picker {
+  flex: none;
+}
+
+.more-menu .model-trigger {
+  max-width: 180px;
+}
+
+@media (min-width: 768px) {
+  .topbar {
+    height: 48px;
+    gap: 24px;
+    padding: 0 14px;
+    flex-wrap: nowrap;
+    white-space: nowrap;
+  }
+
+  .topbar-group {
+    gap: 8px;
+  }
+
+  .topbar-identity {
+    flex: none;
+  }
+
+  .topbar-actions {
+    margin-left: auto;
+    flex: none;
+  }
+
+  .topbar .topbar-action {
+    display: flex;
+    align-items: center;
+  }
+
+  /* one height for every control in the bar */
+  .topbar button,
+  .topbar .btn,
+  .topbar .seg,
+  .topbar .seg-btn,
+  .topbar .model-trigger,
+  .topbar .theme-toggle,
+  .topbar .lang-picker,
+  .topbar .identity-chip,
+  .topbar .more-btn,
+  .topbar .pill {
+    height: 28px;
+    line-height: 1;
+    white-space: nowrap;
+  }
+
+  .topbar .seg-btn {
+    padding: 0 10px;
+  }
+
+  .topbar .mode-switch-topbar .seg-btn {
+    height: 28px;
+  }
+
+  .topbar .pill {
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+  }
+
+  .topbar .btn.small {
+    display: inline-flex;
+    align-items: center;
+    padding: 0 10px;
+  }
+
+  .topbar .topbar-menu {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 8px;
+  }
+
+  .topbar .workspace {
+    display: none;
+  }
+
+  .topbar .topbar-title {
+    display: none;
+  }
+}
+
+/* ≥1280 keeps everything; the ⋯ trigger only exists below that. */
+@media (min-width: 768px) and (max-width: 1279.98px) {
+  .more-wrap {
+    display: inline-flex;
+  }
+
+  .topbar .topbar-action-theme,
+  .topbar .topbar-action-lang,
+  .topbar .pill-seq {
+    display: none;
+  }
+
+  .more-item-mid {
+    display: flex;
+  }
+}
+
+/* <1024: identity + dot + ⋯; all actions move into the menu. */
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  .topbar .topbar-action-model,
+  .topbar .topbar-panel-toggle,
+  .topbar .topbar-disconnect.btn {
+    display: none;
+  }
+
+  .topbar .pill {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  .topbar .pill-label {
+    display: none;
+  }
+
+  .more-item-narrow {
+    display: flex;
+  }
+
+  .more-menu .model-picker {
+    flex: 1;
+  }
+
+  .more-menu .model-trigger {
+    width: 100%;
+    max-width: none;
+  }
+}
+
+/* Phones keep the existing touch layout (44px targets, no identity group). */
+@media (max-width: 767.98px) {
+  .topbar-group.topbar-identity {
+    display: none;
+  }
+
+  .more-wrap {
+    display: none;
+  }
+}
+
+/* Small tablets (768–899) are still finger-driven: the sessions drawer button
+   keeps a 44px target while the rest of the bar follows the 28px rule. */
+@media (min-width: 768px) and (max-width: 899.98px) {
+  .topbar .topbar-menu {
+    height: 44px;
+    min-height: 44px;
+    padding: 0 10px;
+  }
+}
+
+/* ------------------------------------------------- remote machines switcher
+   The way back: open window → pairings → pairing-code sheet. */
+.machines-scrim {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: var(--scrim-soft);
+  cursor: default;
+  z-index: 58;
+}
+
+.machines-sheet {
+  position: absolute;
+  top: calc(48px + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 59;
+  width: 420px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 72px);
+  overflow: auto;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-pop);
+}
+
+@media (min-width: 768px) {
+  .machines-sheet {
+    position: fixed;
+  }
+}
+
+.machines-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.machines-head h2 {
+  margin: 0 0 3px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.machines-head p {
+  margin: 0;
+}
+
+.machines-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.machine-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 9px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.machine-row:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--bg-selected);
+}
+
+.machine-row:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.machine-row.is-connect {
+  background: none;
+  color: var(--text-muted);
+}
+
+.machine-row-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.machine-row-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.machine-row-state {
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.machine-row-state.is-expired {
+  color: var(--warn);
+}
+
+.machine-row-state.is-open {
+  color: var(--mint);
+}
+
+.machine-row-used {
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.remote-prefill {
+  margin: 4px 0 0;
+  color: var(--warn);
+}

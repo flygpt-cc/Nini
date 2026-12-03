@@ -1252,6 +1252,82 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '无法打开本机窗口：',
     en: 'Could not open the host window: ',
   },
+  'mode.direct': {
+    zh: '直连',
+    en: 'Direct',
+  },
+  'machines.title': {
+    zh: '远程机器',
+    en: 'Remote machines',
+  },
+  'machines.aria': {
+    zh: '切换远程机器',
+    en: 'Switch remote machine',
+  },
+  'machines.close': {
+    zh: '关闭远程机器',
+    en: 'Close remote machines',
+  },
+  'machines.openHint': {
+    zh: '已打开，点击切到那个窗口',
+    en: 'Open — click to bring that window forward',
+  },
+  'machines.pairedHint': {
+    zh: '点击打开或聚焦这个远程窗口',
+    en: 'Click to open or focus this remote window',
+  },
+  'machines.expiredHint': {
+    zh: '配对已过期，需要新的配对码',
+    en: 'Pairing expired — a new pairing code is needed',
+  },
+  'machines.empty': {
+    zh: '还没有已配对的机器，用配对码连接一次后会记住',
+    en: 'No paired machines yet. Connect once with a pairing code and it is remembered.',
+  },
+  'machines.connect': {
+    zh: '用配对码连接…',
+    en: 'Connect with a pairing code…',
+  },
+  'machines.lastUsed': {
+    zh: '最近使用 {when}',
+    en: 'Last used {when}',
+  },
+  'machines.never': {
+    zh: '未使用',
+    en: 'Never used',
+  },
+  'machines.failed': {
+    zh: '无法打开远程窗口：',
+    en: 'Could not open the remote window: ',
+  },
+  'machines.focusFailed': {
+    zh: '无法聚焦远程窗口：',
+    en: 'Could not focus the remote window: ',
+  },
+  'machines.loadFailed': {
+    zh: '无法读取已配对的机器',
+    en: 'Could not load the paired machines',
+  },
+  'app.disconnectConfirm': {
+    zh: '断开与这台机器的连接？',
+    en: 'Disconnect from this machine?',
+  },
+  'app.more': {
+    zh: '更多操作',
+    en: 'More actions',
+  },
+  'app.moreModel': {
+    zh: '模型',
+    en: 'Model',
+  },
+  'app.moreTheme': {
+    zh: '主题',
+    en: 'Theme',
+  },
+  'app.moreMachine': {
+    zh: '切换机器',
+    en: 'Switch machine',
+  },
   'remote.title': {
     zh: '连接远程',
     en: 'Connect to a remote machine',
