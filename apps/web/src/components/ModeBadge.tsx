@@ -34,7 +34,13 @@ export function ModeBadge() {
 
   const boot = desktopBoot();
   const form = loadConnectionForm();
-  const project = boot?.project || server?.workspace || boot?.workspace || '';
+  // Prefer an absolute path: the shell may seed a display label ("本机") in
+  // `project`, while `/api/info.workspace` is the real directory.
+  const candidates = [boot?.project, server?.workspace, boot?.workspace];
+  const project =
+    candidates.find((value): value is string => typeof value === 'string' && value.startsWith('/')) ||
+    candidates.find((value): value is string => typeof value === 'string' && value.length > 0) ||
+    '';
   const remoteHost =
     form?.mode === 'direct'
       ? (() => {

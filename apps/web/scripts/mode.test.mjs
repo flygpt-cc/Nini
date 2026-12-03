@@ -52,8 +52,8 @@ test('host and client records are separate storage keys', () => {
 test('badge labels carry the role and the target', () => {
   assert.equal(modeBadgeLabel('host', 'nini'), '本机 · nini');
   assert.equal(modeBadgeLabel('client', 'mac-mini'), '远程 · mac-mini');
-  assert.equal(modeBadgeLabel('host', ''), '本机 · 本机');
-  assert.equal(modeBadgeLabel('client', null), '远程 · 远程');
+  assert.equal(modeBadgeLabel('host', ''), '本机');
+  assert.equal(modeBadgeLabel('client', null), '远程');
   assert.equal(projectBasename('/Users/example/nini'), 'nini');
   assert.equal(projectBasename('C:\\code\\nini\\'), 'nini');
 });

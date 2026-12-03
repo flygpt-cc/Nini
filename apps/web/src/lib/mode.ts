@@ -79,7 +79,11 @@ export function storageKeyFor(mode: WindowMode | null): string {
 
 /** Small top-bar label: `本机 · nini` / `远程 · mac-mini`. */
 export function modeBadgeLabel(mode: WindowMode, name?: string | null): string {
-  const target = name && name.trim() ? name.trim() : mode === 'host' ? '本机' : '远程';
+  const fallback = mode === 'host' ? '本机' : '远程';
+  const target = name && name.trim() ? name.trim() : fallback;
+  // A host window whose project label is the generic fallback should not read
+  // "本机 · 本机"; the role alone is the honest label.
+  if (target === fallback) return fallback;
   return mode === 'host' ? `本机 · ${target}` : `远程 · ${target}`;
 }
 
