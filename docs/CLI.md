@@ -121,6 +121,27 @@
 - token / doctor：工作区模式下 `nini token` 的展示与 `--rotate`、`nini doctor` 的 token 检查都落在
   `<root>/workspaces/<active>/token`；根目录 `token` 只在没有 active 工作区时作为 legacy 回退。
 
+### 中继（relay）
+
+- **默认连官方中继 `wss://relay.flygpt.cc`**：什么都不配也能 `nini pair` 取码；
+  `nini status` 的 `relay` 行、`/api/relay/status`、`/api/info.relay` 都会带
+  `wss://relay.flygpt.cc/v1/agent (default)` 这样的 URL 与来源（`default|env|file|off`）。
+- 关闭：service 侧 `NINI_RELAY_URL=off` / `NINI_RELAY_ENABLED=0`，或 `machine.json`
+  里 `enabled: false` / `relay_url: null`；CLI 侧 `NINI_RELAY_URL=off` 只影响
+  `nini pair` 的 legacy 回退与展示。
+- 自托管：`NINI_RELAY_URL=wss://your-relay`（或 `machine.json.relay_url`），env 优先。
+- 最小命令行入口（写 daemon 的 `machine.json`——工作区模式下是当前工作区的 home；service 重启后生效）：
+
+  ```bash
+  nini config show                          # 服务端视角的中继（URL + default/env/file/off）
+  nini config set relay.url wss://my.relay  # 自托管
+  nini config set relay.url off             # 关闭（relay_url = null）
+  nini config set relay.url default         # 回到官方内置默认（删除 relay_url）
+  ```
+
+- 默认值只存在于代码里，`nini config set relay.url default` 会**删除** `machine.json`
+  里的 `relay_url` 而不是把官方地址钉死，官方域名变更时不需要迁移。
+
 ### MCP 连接器
 
 - 分层：`nini-core` 的 `McpManager` 管进程与工具注册表；`nini-service` 的

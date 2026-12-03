@@ -52,10 +52,10 @@
 | --- | --- | --- |
 | `NINI_HOME` | `~/.nini` | token、`machine.json`、sqlite 所在目录（0700） |
 | `NINI_WORKSPACE` | 当前目录 | 默认工作区；命令行 `--workspace` 优先 |
-| `NINI_RELAY_URL` | 空 | `wss://relay.example.com`；空 = 不连中继 |
+| `NINI_RELAY_URL` | `wss://relay.flygpt.cc` | 官方中继默认启用；写 `off`/`none`/`disabled`/空 = 不连中继，写 `wss://…` = 自托管 |
 | `NINI_MACHINE_ID` | 自动生成 | 机器可读名（`mac-1`），用于后台定位 |
 | `NINI_MACHINE_KEY` | 自动生成 | 32B urlsafe，写入 `~/.nini/machine.json`（0600） |
-| `NINI_RELAY_ENABLED` | `1` | `0` 关闭外联（`/api/relay/pair` 返回 503） |
+| `NINI_RELAY_ENABLED` | `1` | `0` 关闭外联（`/api/relay/pair` 返回 503），即使已配置 URL |
 | `NINI_E2E` | `required` | `off` 仅用于受信任的本机/测试链路 |
 | `NINI_RUNTIME` | `core` | `stub` 只用于测试 |
 | `NINI_NO_WATCH` | 空 | `1` 关闭文件监听 |

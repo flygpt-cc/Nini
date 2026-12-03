@@ -131,15 +131,20 @@ async def _relay_check(cfg: Config) -> Check:
     """Relay health comes from the service's own view (contract v1.2 §14)."""
     status = await relay_api.get_status(cfg)
     if status is None:
-        # Older service without /api/relay/status: probe the configured URL.
-        if not cfg.relay_url:
+        # Older service without /api/relay/status: probe only an **explicit**
+        # relay URL. The official default is never probed (no outbound network
+        # from `nini doctor`, and a pre-v1.2 daemon had no default relay).
+        url = cfg.relay_url
+        if not url:
             return Check(
                 "relay", True, t("cli.doctor.relayNotConfigured"), skipped=True
             )
-        return await _probe_relay(cfg.relay_url)
+        return await _probe_relay(url)
 
+    source = status.get("source")
+    where = f" · {source}" if isinstance(source, str) and source else ""
     if status.get("connected"):
-        url = status.get("relay_url") or cfg.relay_url or "?"
+        url = status.get("relay_url") or cfg.effective_relay_url or "?"
         machine = status.get("machine_id") or "?"
         clients = status.get("paired_clients")
         suffix = (
@@ -148,11 +153,17 @@ async def _relay_check(cfg: Config) -> Check:
         return Check(
             "relay",
             True,
-            t("cli.doctor.relayConnected", url=url, machine=machine, suffix=suffix),
+            t("cli.doctor.relayConnected", url=f"{url}{where}", machine=machine, suffix=suffix),
         )
 
-    if not status.get("enabled") and not cfg.relay_url:
-        return Check("relay", True, t("cli.doctor.relayNotConfigured"), skipped=True)
+    if not status.get("enabled"):
+        url = status.get("relay_url")
+        detail = (
+            t("cli.doctor.relayDisabled", relay=url)
+            if isinstance(url, str) and url
+            else t("cli.doctor.relayNotConfigured")
+        )
+        return Check("relay", True, detail, skipped=True)
 
     return Check("relay", False, t("error.relayOffline.body"))
 

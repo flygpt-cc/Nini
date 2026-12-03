@@ -7,6 +7,11 @@ The relay (`apps/nini-relay`) forwards opaque base64 frames between a machine
   `NINI_MACHINE_ID`, `NINI_MACHINE_KEY`), then `~/.nini/machine.json`, which is
   created on first use with a stable `machine_id` (`<hostname>-<6 chars>`) and a
   32-byte urlsafe `machine_key`, mode 0600.
+* The relay itself is **on by default**: with no env and no `relay_url` in
+  `machine.json` the daemon dials the official relay (`DEFAULT_RELAY_URL`).
+  `NINI_RELAY_URL=off|none|disabled|""`, `NINI_RELAY_ENABLED=0|false|no`, or
+  `"enabled": false` / `"relay_url": null` in `machine.json` turn it off. A
+  self-hosted URL (env or file) takes precedence over the default.
 * `RelayClient` — one long-lived connection with 1/2/4/8/16/30 s backoff that
   *never* gives up. It answers `ping`, turns every relay `open` into a virtual
   session and every relay `close` into that session's teardown.
@@ -48,6 +53,13 @@ from nini_service.pairing_store import PairingStore, pairing_path
 log = logging.getLogger("nini_service.relay")
 
 DEFAULT_BACKOFF: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0, 16.0, 30.0)
+#: The official relay every install dials unless configured otherwise. Kept out
+#: of `machine.json` on purpose: an upgrade can move it without a migration.
+DEFAULT_RELAY_URL = "wss://relay.flygpt.cc"
+#: `NINI_RELAY_URL` values that mean "do not connect at all" (the relay stays
+#: optional). An empty string counts as off too, so `NINI_RELAY_URL=` in a unit
+#: file cannot silently fall back to the official relay in a test.
+RELAY_OFF_VALUES = frozenset({"off", "none", "disabled"})
 MACHINE_KEY_BYTES = 32
 MACHINE_ID_SUFFIX = 6
 ID_ALPHABET = string.ascii_lowercase + string.digits
@@ -145,7 +157,15 @@ class RelayConfig:
     relay_url: str | None = None
     allow: bool = True  # persisted intent, `enabled` in machine.json
     enabled: bool = False  # computed: intent *and* a usable relay_url
-    source: str = "generated"
+    #: Where the effective URL came from: `env`, `file`, `default` (the official
+    #: relay below) or `generated` (first boot: `machine.json` was just created).
+    source: str = "default"
+    #: True when `relay_url` was explicitly configured (env or file) and should
+    #: therefore survive a rewrite of `machine.json`.
+    pinned: bool = False
+    #: Layer that explicitly turned the relay off (`env` / `file`); `None` when
+    #: it was never turned off. Only a file-level off is persisted.
+    disabled_by: str | None = None
 
     @property
     def agent_url(self) -> str | None:
@@ -156,13 +176,47 @@ class RelayConfig:
         agent = self.agent_url
         return http_base_of(agent) if agent else None
 
+    @property
+    def uses_default_url(self) -> bool:
+        """The effective URL is the built-in official relay, not a pinned one."""
+        return (
+            self.relay_url == DEFAULT_RELAY_URL
+            and not self.pinned
+            and self.source in {"default", "generated"}
+        )
+
+    @property
+    def source_label(self) -> str:
+        """`default` / `env` / `file` / `off` — what `status` and logs print."""
+        if self.relay_url is None:
+            return "off"
+        return "default" if self.source == "generated" else self.source
+
+    def describe(self) -> str:
+        """`wss://relay.flygpt.cc/v1/agent (default)` or `disabled (off)`."""
+        if not self.enabled:
+            detail = self.agent_url or self.relay_url
+            if detail:
+                return f"disabled — {detail} ({self.source_label})"
+            return f"disabled ({self.source_label})"
+        with contextlib.suppress(ValueError):
+            return f"{self.agent_url} ({self.source_label})"
+        return f"{self.relay_url} ({self.source_label})"
+
     def as_file(self) -> dict[str, Any]:
-        return {
-            "relay_url": self.relay_url,
+        payload: dict[str, Any] = {
             "machine_id": self.machine_id,
             "machine_key": self.machine_key,
             "enabled": self.allow,
         }
+        # Only pin what the user pinned: the official default stays out of the
+        # file so switching to a self-hosted relay later leaves no stale URL
+        # behind, and a one-run `NINI_RELAY_URL=off` writes nothing.
+        if self.pinned and self.relay_url:
+            payload["relay_url"] = self.relay_url
+        elif self.disabled_by == "file":
+            payload["relay_url"] = None
+        return payload
 
     @classmethod
     def resolve(
@@ -194,22 +248,21 @@ class RelayConfig:
             or (stored.get("machine_key") if isinstance(stored.get("machine_key"), str) else None)
             or generate_machine_key()
         )
-        relay_url = _env(environ, "NINI_RELAY_URL") or (
-            stored.get("relay_url") if isinstance(stored.get("relay_url"), str) else None
-        )
-        enabled_flag = _truthy(stored.get("enabled", True), True)
+        relay_url, source, pinned, disabled_by = cls._resolve_url(environ, stored)
+        allow = _truthy(stored.get("enabled", True), True)
         env_enabled = _env(environ, "NINI_RELAY_ENABLED")
         if env_enabled is not None:
-            enabled_flag = _truthy(env_enabled, True)
+            allow = _truthy(env_enabled, True)
 
-        env_url = _env(environ, "NINI_RELAY_URL")
         config = cls(
             machine_id=machine_id,
             machine_key=machine_key,
-            relay_url=relay_url or None,
-            allow=enabled_flag,
-            enabled=enabled_flag and bool(relay_url),
-            source="env" if env_url else ("file" if stored else "generated"),
+            relay_url=relay_url,
+            allow=allow,
+            enabled=allow and bool(relay_url),
+            source=source,
+            pinned=pinned,
+            disabled_by=disabled_by,
         )
         complete = isinstance(stored.get("machine_id"), str) and isinstance(
             stored.get("machine_key"), str
@@ -220,6 +273,39 @@ class RelayConfig:
         else:
             write_machine_file(path, config)
         return config
+
+    @staticmethod
+    def _resolve_url(
+        environ: dict[str, str], stored: dict[str, Any]
+    ) -> tuple[str | None, str, bool, str | None]:
+        """Pick the effective relay URL: env, then file, then the official default.
+
+        Returns `(url, source, pinned, disabled_by)`. `pinned` means a URL was
+        explicitly configured, so `machine.json` may keep it; `disabled_by` names
+        the layer that said "off" (only `file` is persisted).
+        """
+        raw_env = environ.get("NINI_RELAY_URL")
+        env_url = _env(environ, "NINI_RELAY_URL")
+        if raw_env is not None and (env_url is None or env_url.lower() in RELAY_OFF_VALUES):
+            # `NINI_RELAY_URL=off|none|disabled|""` — the strongest "do not dial".
+            return None, "env", False, "env"
+        if env_url is not None:
+            return env_url, "env", True, None
+
+        if "relay_url" in stored:
+            stored_url = stored.get("relay_url")
+            if stored_url is not None and not isinstance(stored_url, str):
+                log.warning(
+                    "machine.json relay_url=%r is not a string; treating the relay as off",
+                    stored_url,
+                )
+            file_url = stored_url.strip() if isinstance(stored_url, str) else ""
+            if file_url:
+                return file_url, "file", True, None
+            # `"relay_url": null` (or "") is a deliberate opt-out.
+            return None, "file", False, "file"
+
+        return DEFAULT_RELAY_URL, ("default" if stored else "generated"), False, None
 
 
 def machine_path(home: str | Path) -> Path:
@@ -425,6 +511,10 @@ class RelayClient:
             "relay_url": self.agent_url,
             "machine_id": self.config.machine_id,
             "paired_clients": self.paired_clients,
+            # Where the URL came from (`default` / `env` / `file` / `off`) so
+            # `nini status`, `/api/info` and clients can label "official relay".
+            "source": self.config.source_label,
+            "default_url": self.config.uses_default_url,
         }
 
     def bind(self, app: Any) -> RelayClient:
@@ -443,6 +533,7 @@ class RelayClient:
     async def start(self) -> None:
         if not self.enabled or self._task is not None:
             return
+        log.info("relay: %s", self.config.describe())
         self._stop = asyncio.Event()
         self._ready = asyncio.Event()
         self._send_lock = asyncio.Lock()
@@ -467,14 +558,24 @@ class RelayClient:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 - redial on *any* failure
-                log.warning("relay connection failed: %r", exc)
+                # The relay is on by default, so a machine with no network would
+                # otherwise print a warning every 30 s forever. Keep the first
+                # failures loud (the user just found out), then drop to debug
+                # with a periodic reminder.
+                if self._attempt < 3 or self._attempt % 20 == 0:
+                    log.warning("relay connection failed: %r", exc)
+                else:
+                    log.debug("relay connection failed: %r", exc)
             finally:
                 await self._teardown()
             if self._stop.is_set():
                 return
             delay = backoff_delay(self._attempt, self.backoff)
             self._attempt += 1
-            log.info("relay reconnect in %.1fs (attempt %d)", delay, self._attempt)
+            if self._attempt <= 3:
+                log.info("relay reconnect in %.1fs (attempt %d)", delay, self._attempt)
+            else:
+                log.debug("relay reconnect in %.1fs (attempt %d)", delay, self._attempt)
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._stop.wait(), delay)
 
@@ -520,7 +621,7 @@ class RelayClient:
             self._attempt = 0
             if self._ready is not None:
                 self._ready.set()
-            log.info("relay connected as %s at %s", self.config.machine_id, self.config.relay_url)
+            log.info("relay connected as %s at %s", self.config.machine_id, self.agent_url)
         elif kind == "open":
             await self._open_channel(str(message.get("ch") or ""))
         elif kind == "close":

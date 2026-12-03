@@ -21,7 +21,7 @@ import typer
 
 from nini_cli import relay_api, ui
 from nini_cli.cli_util import config as load_cli_config
-from nini_cli.config import Config
+from nini_cli.config import Config, relay_off
 from nini_cli.i18n import error_title, t
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 
@@ -30,7 +30,8 @@ def pair(
     relay: Annotated[
         str | None,
         typer.Option(
-            "--relay", help="Relay URL for the legacy /api/pair fallback (defaults to config)."
+            "--relay",
+            help="Relay URL for the legacy /api/pair fallback (default: official relay).",
         ),
     ] = None,
     no_auto_start: Annotated[
@@ -41,7 +42,14 @@ def pair(
     """Generate a pairing code through the service's relay (v1.2)."""
     cfg = load_cli_config()
     ensure_service_or_exit("nini pair", no_auto_start=no_auto_start, config=cfg)
-    raise typer.Exit(asyncio.run(_pair(cfg, relay or cfg.relay_url)))
+    raise typer.Exit(asyncio.run(_pair(cfg, _relay_for(cfg, relay))))
+
+
+def _relay_for(cfg: Config, explicit: str | None) -> str | None:
+    """`--relay` wins; otherwise the official default, unless it was turned off."""
+    if explicit is not None:
+        return None if relay_off(explicit) else explicit.strip()
+    return cfg.effective_relay_url
 
 
 async def _pair(cfg: Config, relay_url: str | None) -> int:
@@ -82,7 +90,7 @@ async def _pair(cfg: Config, relay_url: str | None) -> int:
 async def _legacy_pair(cfg: Config, relay_url: str | None) -> int:
     """v1 ``POST /api/pair`` — needs the relay URL from the client side."""
     if not relay_url:
-        ui.error(t("cli.pair.noRelay", path=cfg.home / "config.toml"))
+        ui.error(t("cli.pair.noRelay"))
         return 2
 
     try:

@@ -36,6 +36,18 @@ def isolated_identity_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.fixture(autouse=True)
+def offline_relay(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The relay is **on by default** (the official `wss://relay.flygpt.cc`).
+
+    No test may dial a real relay, so the shared fixtures pin the documented
+    opt-out. Tests that exercise the relay build an explicit `RelayConfig` with
+    a fake connector (`tests/test_relay.py`), which this env switch cannot
+    reach; config-resolution tests pass their own `environ` mapping.
+    """
+    monkeypatch.setenv("NINI_RELAY_ENABLED", "0")
+
+
+@pytest.fixture(autouse=True)
 def deterministic_pty_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the PTY shell so tests do not inherit the developer's shell profile.
 

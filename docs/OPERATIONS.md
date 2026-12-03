@@ -97,6 +97,7 @@ After=network-online.target
 [Service]
 WorkingDirectory=%h
 Environment=NINI_HOME=%h/.nini
+# 默认连官方中继，无需配置；自托管才需要这一行，关闭用 NINI_RELAY_URL=off。
 Environment=NINI_RELAY_URL=wss://relay.example.com
 ExecStart=%h/nini/.venv/bin/python -m nini_service --port 4096 --workspace %h/code/project
 Restart=always
@@ -129,19 +130,29 @@ runtime），不需要额外处理。
 
 ### 2.4 relay 配置
 
-优先级：环境变量 > `~/.nini/machine.json`。文件首次启动自动生成（0600）：
+优先级：环境变量 > `~/.nini/machine.json` > **官方内置默认**。默认值就是
+`wss://relay.flygpt.cc`（实际连 `/v1/agent`），也就是「不配置也能用」。
+
+文件首次启动自动生成（0600），默认**不写** `relay_url`：
 
 ```jsonc
 {
-  "relay_url": "wss://relay.example.com",
   "machine_id": "mac-1",
   "machine_key": "<32B urlsafe>",
   "enabled": true,
 }
 ```
 
-`relay_url` 写根地址 / `/v1/agent` / 带尾斜杠都可以。`enabled: false` 或
-`NINI_RELAY_ENABLED=0` 关闭外联（`/api/relay/pair` 会返回 503）。
+- 自托管：`NINI_RELAY_URL=wss://your-relay`（或文件里写 `"relay_url": "wss://your-relay"`）。
+  根地址 / `/v1/agent` / 带尾斜杠都可以。
+- 关闭中继：`NINI_RELAY_URL=off`（也接受 `none` / `disabled` / 空字符串）、
+  `NINI_RELAY_ENABLED=0`，或文件里 `"enabled": false` / `"relay_url": null`。
+  关闭后 `/api/relay/pair` 返回 503 `relay_offline`。
+- 默认 URL 只存在于代码里：改成自托管后不会在 `machine.json` 里留下官方地址，
+  官方域名变更也不需要迁移。`GET /api/relay/status` 的 `source` 字段区分
+  `default` / `env` / `file` / `off`。
+- 改完 `machine.json` 需要重启 service（配置在启动时读取）；`nini config set
+  relay.url <url|off|default>` 是它的最小命令行入口。
 
 ### 2.5 绑定地址
 
@@ -198,10 +209,12 @@ lsof -nP -iTCP:4097 -sTCP:LISTEN
 ```bash
 curl -s -H "Authorization: Bearer $(cat ~/.nini/token)" \
   http://127.0.0.1:4096/api/relay/status
-# {"enabled":true,"connected":false,"relay_url":"wss://…","machine_id":"…","paired_clients":0}
+# {"enabled":true,"connected":false,"relay_url":"wss://relay.flygpt.cc/v1/agent",
+#  "machine_id":"…","paired_clients":0,"source":"default","default_url":true}
 ```
 
-- `enabled: false` → 没配 `relay_url` 或 `enabled: false`。
+- `enabled: false` → 中继被关掉了（`NINI_RELAY_URL=off` / `NINI_RELAY_ENABLED=0` /
+  `machine.json` 里 `enabled: false` 或 `relay_url: null`）。`source` 说明来源。
 - `enabled: true, connected: false` → 看 service 日志的 `relay connection failed`：
   DNS、TLS、反代 WS upgrade、`machine_key` 不匹配（relay 回 401 `invalid_key`）。
 - service 使用 1/2/4/8/16/30s 退避**永不放弃**重连，relay 恢复后会自动连上。

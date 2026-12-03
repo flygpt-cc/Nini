@@ -45,7 +45,7 @@ is re-read when it changes, so a rotated token takes effect without a restart.
 | POST   | `/api/pty`                    | `{cwd?,cols,rows}`                | `{pty_id,pid,cwd,cols,rows}`                                       |
 | POST   | `/api/relay/pair`             | `{ttl?, single_use?}`             | `{code,expires_at,relay_url,machine_id,single_use}`                |
 | POST   | `/api/relay/rotate-key`       | –                                 | `{machine_key, rotated_at}`                                        |
-| GET    | `/api/relay/status`           | –                                 | `{enabled,connected,relay_url,machine_id,paired_clients}`          |
+| GET    | `/api/relay/status`           | –                                 | `{enabled,connected,relay_url,machine_id,paired_clients,source,default_url}` |
 | WS     | `/api/pty/{id}`               | –                                 | text = bytes, JSON = control                                       |
 | WS     | `/ws`                         | `since=<seq>&token=`              | event stream                                                       |
 
@@ -150,7 +150,16 @@ The daemon dials **out** to `nini-relay`, so users behind NAT are reachable.
 - Config is env first (`NINI_RELAY_URL`, `NINI_MACHINE_ID`, `NINI_MACHINE_KEY`,
   `NINI_RELAY_ENABLED`), then `~/.nini/machine.json`. On first start the file is
   created with a stable `machine_id` (`<hostname>-<6 chars>`) and a 32-byte
-  urlsafe `machine_key`, mode 0600. No `relay_url` ⇒ the relay stays disabled.
+  urlsafe `machine_key`, mode 0600.
+- **The relay is on by default**: with no env and no `relay_url` in the file the
+  daemon dials the official relay, `wss://relay.flygpt.cc` (`/v1/agent`). The
+  default URL is *not* written to `machine.json`, so a later official-domain
+  move needs no migration and self-hosting leaves no stale URL behind.
+- Turn it off with `NINI_RELAY_URL=off` (also `none` / `disabled` / empty),
+  `NINI_RELAY_ENABLED=0|false|no`, or `"enabled": false` / `"relay_url": null`
+  in `machine.json`. Self-host with an explicit URL in either place; env wins.
+  `GET /api/relay/status` reports `source: default|env|file|off` so callers can
+  label the official relay.
 - The client connects to `<relay_url>/v1/agent?machine=…&key=…`, waits for
   `ready`, answers relay `ping` with `pong`, and redials with **1/2/4/8/16/30 s**
   backoff forever. A drop closes every virtual session (and their subscriptions).
@@ -164,7 +173,9 @@ The daemon dials **out** to `nini-relay`, so users behind NAT are reachable.
 - `POST /api/relay/rotate-key` (§19) asks the relay to swap the key (authenticated
   by the old one), persists the new key to `~/.nini/machine.json` (0600) and
   redials; a refused rotation leaves the old key in place so access is never lost.
-- `GET /api/relay/status` reports `{enabled,connected,relay_url,machine_id,paired_clients}`.
+- `GET /api/relay/status` reports
+  `{enabled,connected,relay_url,machine_id,paired_clients,source,default_url}`
+  (`source` = `default|env|file|off`) and `/api/info` embeds the same block.
 - Every relay `open` becomes a **virtual `/ws` session**: `relay.RelayChannel`
   implements the same four socket methods as a real websocket
   (`send_json/send_text/receive_text/close`) and `ws.serve_stream()` runs on it,

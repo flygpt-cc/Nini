@@ -72,6 +72,11 @@ def main(argv: list[str] | None = None) -> int:
             f"nini-service {__version__} listening on http://{bind} (token: {settings.token_path})",
             file=sys.stderr,
         )
+    # One line so "which relay am I on?" is answerable from the daemon's own
+    # output, not just /api/relay/status: `wss://relay.flygpt.cc/v1/agent (default)`.
+    relay = getattr(app.state, "relay", None)
+    if relay is not None:
+        print(f"relay: {relay.config.describe()}", file=sys.stderr)
 
     uvicorn.run(
         app,

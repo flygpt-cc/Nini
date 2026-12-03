@@ -180,6 +180,23 @@ service → client  {"type":"rpc.result","id":"<uuid>","status":200,"body":{...}
 `path` 必须以 `/api/` 开头，`/api/pty` 被拒绝（PTY 用 `pty.open` 等控制帧走同一 WS），
 body 上限 8 MiB。`/health` 在 `/api/` 之外，所以中继用 `GET /api/info` 探活。
 
+### 4.4 默认中继与关闭
+
+**所有端默认使用官方中继 `wss://relay.flygpt.cc`**（机器侧实际拨 `/v1/agent`）：
+没有任何配置时，daemon 也连官方中继，`nini pair` 直接可用。
+
+- 默认值只存在于代码（`nini_service.relay.DEFAULT_RELAY_URL`），不写进
+  `machine.json`；改成自托管后不会残留官方地址，官方域名变更也不需要迁移。
+- 关闭（中继仍然可选）：`NINI_RELAY_URL=off`（也接受 `none` / `disabled` / 空字符串）、
+  `NINI_RELAY_ENABLED=0|false|no`，或 `machine.json` 里 `"enabled": false` /
+  `"relay_url": null`。
+- 自托管：`NINI_RELAY_URL=wss://your-relay` 或 `machine.json.relay_url`；env 优先。
+  URL 写根地址 / `/v1/agent` / 带尾斜杠都可以（`normalize_agent_url`）。
+- `GET /api/relay/status`（以及 `/api/info.relay`）用 `source` 说明来源：
+  `default`（内置官方）/ `env` / `file` / `off`，`default_url` 标出「这是官方默认」。
+  日志在启动时打印一行 `relay: wss://relay.flygpt.cc/v1/agent (default)`。
+- 离线时按 1/2/4/8/16/30 s 退避重连、永不放弃；中继不可用不影响直连。
+
 ---
 
 ## 5. relay 的 E2E 与配对
@@ -272,7 +289,7 @@ daemon 的 home 是 `~/.nini/workspaces/<name>`。常见文件：
 | `token` | 直连 Bearer token | 0600；`nini token rotate` 轮换；工作区模式下在 `<workspace>/token` |
 | `nini.db` | sessions / messages / parts / events | 事件 `seq` 的来源；备份的核心 |
 | `service-events.db` | stub runtime 的事件日志 | 仅 `NINI_RUNTIME=stub` 测试时用 |
-| `machine.json` | relay URL、`machine_id`、`machine_key`、`enabled` | 0600；首次启动生成 |
+| `machine.json` | relay URL（仅显式配置时）、`machine_id`、`machine_key`、`enabled` | 0600；首次启动生成；默认官方中继不写入 |
 | `pairing.json` | 配对码的 sha256 摘要 | 0600；service 重启后 `?ct=` 重连用 |
 | `providers.json` | 模型 provider 目录与默认模型 | 0600；机器级，workspace home 没有时会回退到根 `~/.nini/providers.json` |
 | `mcp.json` | MCP 连接器配置 | 0600；由 service 拥有，CLI/桌面只经 API 读写 |

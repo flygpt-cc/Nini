@@ -114,8 +114,10 @@ nini run "read the README and summarize this project"
 # 4. Open the full-screen TUI (same daemon, same session).
 nini
 
-# 5. Optional: connect another device through a relay. Start the daemon with
-#    NINI_RELAY_URL=wss://your-relay first (see docs/OPERATIONS.md), then:
+# 5. Optional: connect another device through a relay. The daemon dials the
+#    official relay (relay.flygpt.cc) by default, so `nini pair` just works.
+#    Self-host with NINI_RELAY_URL=wss://your-relay; turn it off with
+#    NINI_RELAY_URL=off (see docs/OPERATIONS.md).
 nini pair
 #    pairing code: 7K3QF-M9XZ2   (valid for 300 s by default)
 ```

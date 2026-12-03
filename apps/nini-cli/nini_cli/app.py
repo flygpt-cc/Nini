@@ -14,8 +14,8 @@ import typer
 
 from nini_cli import __version__
 from nini_cli.commands import attach as attach_cmd
+from nini_cli.commands import config_cmd, import_cmd, provider_cmd
 from nini_cli.commands import doctor as doctor_cmd
-from nini_cli.commands import import_cmd, provider_cmd
 from nini_cli.commands import mcp as mcp_cmd
 from nini_cli.commands import pair as pair_cmd
 from nini_cli.commands import run as run_cmd
@@ -134,6 +134,11 @@ app.add_typer(
     provider_cmd.model_app,
     name="model",
     help=t("cli.help.model"),
+)
+app.add_typer(
+    config_cmd.app,
+    name="config",
+    help=t("cli.help.config"),
 )
 
 

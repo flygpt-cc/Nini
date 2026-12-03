@@ -12,6 +12,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 DEFAULT_SERVICE_URL = "http://127.0.0.1:4096"
+#: The relay every install uses unless configured otherwise (mirrors the
+#: daemon's `nini_service.relay.DEFAULT_RELAY_URL`). Client-side only: it is what
+#: `nini pair` hands to a pre-v1.2 daemon and what `status` / `doctor` label.
+DEFAULT_RELAY_URL = "wss://relay.flygpt.cc"
+#: `relay_url = off` (and these aliases, or an empty env value) means "no relay".
+RELAY_OFF_VALUES = frozenset({"off", "none", "disabled"})
 
 SCROLLBAR_MODES = ("auto", "thin", "hidden")
 """Accepted values for ``[appearance].scrollbar`` (all one column wide)."""
@@ -34,7 +40,12 @@ def config_path() -> Path:
 class Config:
     service_url: str = DEFAULT_SERVICE_URL
     default_model: str | None = None
+    #: Explicit relay URL only (`relay_url` in the file or `NINI_RELAY_URL`);
+    #: `None` means "use ``DEFAULT_RELAY_URL`` unless ``relay_source == 'off'``".
     relay_url: str | None = None
+    #: Where the effective relay URL comes from: ``default`` | ``env`` |
+    #: ``file`` | ``off``. ``default`` is the official relay, on by default.
+    relay_source: str = "default"
     theme: str = "dark"
     #: TUI palette: ``auto`` | ``dark`` | ``light`` from ``[appearance] theme``.
     #: ``auto`` follows ``COLORFGBG``; ``NINI_THEME`` always wins at runtime.
@@ -58,6 +69,25 @@ class Config:
     @property
     def home(self) -> Path:
         return nini_home()
+
+    @property
+    def effective_relay_url(self) -> str | None:
+        """The relay this CLI would use: explicit URL, or the official default.
+
+        ``None`` only when the relay was explicitly turned off
+        (``relay_url = "off"`` / ``NINI_RELAY_URL=off``). This is the URL
+        `nini pair` hands to a pre-v1.2 daemon; a v1.2 daemon answers with its
+        own relay URL instead.
+        """
+        if self.relay_source == "off":
+            return None
+        return self.relay_url or DEFAULT_RELAY_URL
+
+    @property
+    def relay_source_label(self) -> str:
+        if self.relay_source == "off":
+            return "off"
+        return self.relay_source
 
     def describe_source(self) -> str:
         return str(self.source) if self.source else "(defaults)"
@@ -129,7 +159,9 @@ def load_config(path: str | Path | None = None) -> Config:
             config.service_url = service_url
             config.service_url_explicit = True
         config.default_model = _string(raw, "default_model", resolved) or None
-        config.relay_url = _string(raw, "relay_url", resolved) or None
+        relay = _string(raw, "relay_url", resolved)
+        if relay is not None:
+            _apply_relay(config, relay, "file")
         theme = _string(raw, "theme", resolved)
         if theme:
             config.theme = theme
@@ -144,18 +176,40 @@ def load_config(path: str | Path | None = None) -> Config:
     if env_model:
         config.default_model = env_model
     env_relay = os.environ.get("NINI_RELAY_URL")
-    if env_relay:
-        config.relay_url = env_relay
+    if env_relay is not None:
+        _apply_relay(config, env_relay, "env")
 
     config.service_url = config.service_url.rstrip("/")
     return config
 
 
+def _apply_relay(config: Config, value: str, source: str) -> None:
+    """Store an explicit relay URL, or turn the relay off (`off`/empty/alias)."""
+    cleaned = value.strip()
+    if not cleaned or cleaned.lower() in RELAY_OFF_VALUES:
+        config.relay_url = None
+        config.relay_source = "off"
+        return
+    config.relay_url = cleaned
+    config.relay_source = source
+
+
+def relay_off(value: str | None) -> bool:
+    """True when *value* is one of the documented "no relay" spellings."""
+    if value is None:
+        return False
+    cleaned = value.strip()
+    return not cleaned or cleaned.lower() in RELAY_OFF_VALUES
+
+
 __all__ = [
+    "DEFAULT_RELAY_URL",
     "DEFAULT_SERVICE_URL",
+    "RELAY_OFF_VALUES",
     "Config",
     "ConfigError",
     "config_path",
     "load_config",
     "nini_home",
+    "relay_off",
 ]

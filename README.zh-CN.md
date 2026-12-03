@@ -109,8 +109,10 @@ nini run "读一下 README，告诉我这个项目是做什么的"
 # 4. 打开全屏 TUI（同一个 daemon、同一个会话）。
 nini
 
-# 5. 可选：让另一台设备经中继接进来。启动 daemon 时先设
-#    NINI_RELAY_URL=wss://your-relay（见 docs/OPERATIONS.md），再：
+# 5. 可选：让另一台设备经中继接进来。daemon 默认连官方中继
+#    （relay.flygpt.cc），所以 `nini pair` 直接可用；自托管用
+#    NINI_RELAY_URL=wss://your-relay，关闭用 NINI_RELAY_URL=off
+#    （见 docs/OPERATIONS.md）。
 nini pair
 #    pairing code: 7K3QF-M9XZ2   （默认 300 秒内有效）
 ```

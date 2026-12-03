@@ -5,7 +5,12 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from nini_cli.config import ConfigError, load_config
+from nini_cli.config import (
+    DEFAULT_RELAY_URL,
+    ConfigError,
+    load_config,
+    relay_off,
+)
 
 
 def test_defaults_when_file_missing(tmp_path: Path, monkeypatch) -> None:
@@ -71,3 +76,54 @@ def test_auto_start_rejects_non_bool(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "config.toml").write_text('auto_start = "nope"\n', encoding="utf-8")
     with pytest.raises(ConfigError):
         load_config()
+
+
+# ---------------------------------------------------------------------- relay
+def test_relay_defaults_to_the_official_url(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    monkeypatch.delenv("NINI_RELAY_URL", raising=False)
+    config = load_config()
+    assert config.relay_url is None, "the default is not written anywhere"
+    assert config.relay_source == "default"
+    assert config.effective_relay_url == DEFAULT_RELAY_URL == "wss://relay.flygpt.cc"
+
+
+@pytest.mark.parametrize("value", ["off", "none", "disabled", "", "  OFF "])
+def test_relay_off_spellings_disable_it(
+    tmp_path: Path, monkeypatch, value: str
+) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    monkeypatch.setenv("NINI_RELAY_URL", value)
+    config = load_config()
+    assert config.relay_source == "off"
+    assert config.effective_relay_url is None
+    assert relay_off(value) is True
+
+
+def test_relay_env_url_wins(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    monkeypatch.setenv("NINI_RELAY_URL", "wss://my.relay.example")
+    config = load_config()
+    assert config.relay_url == "wss://my.relay.example"
+    assert config.relay_source == "env"
+    assert config.effective_relay_url == "wss://my.relay.example"
+
+
+def test_relay_off_in_the_file(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    monkeypatch.delenv("NINI_RELAY_URL", raising=False)
+    (tmp_path / "config.toml").write_text('relay_url = "off"\n', encoding="utf-8")
+    config = load_config()
+    assert config.relay_source == "off"
+    assert config.effective_relay_url is None
+
+
+def test_relay_explicit_file_url_is_file_sourced(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path))
+    monkeypatch.delenv("NINI_RELAY_URL", raising=False)
+    (tmp_path / "config.toml").write_text(
+        'relay_url = "wss://my.relay.example"\n', encoding="utf-8"
+    )
+    config = load_config()
+    assert config.relay_source == "file"
+    assert config.effective_relay_url == "wss://my.relay.example"

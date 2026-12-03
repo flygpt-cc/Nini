@@ -12,6 +12,7 @@ import httpx
 import pytest
 from nini_cli import ui
 from nini_cli.app import app
+from nini_cli.config import DEFAULT_RELAY_URL
 from nini_cli.i18n import t
 from nini_protocol import PROTOCOL_VERSION
 from typer.testing import CliRunner
@@ -210,7 +211,8 @@ def test_version() -> None:
 
 
 @pytest.mark.parametrize(
-    "command", ["serve", "status", "ls", "new", "run", "attach", "token", "pair", "doctor"]
+    "command",
+    ["serve", "status", "ls", "new", "run", "attach", "token", "pair", "doctor", "config"],
 )
 def test_subcommand_help(command: str) -> None:
     result = runner.invoke(app, [command, "--help"])
@@ -304,6 +306,28 @@ def test_status_relay_unavailable_is_disabled(respx_mock, tmp_path: Path) -> Non
     result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout
     assert "– 未启用" in result.stdout
+
+
+def test_status_shows_the_default_relay_url(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    mock_status(respx_mock, base)
+    respx_mock.get(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": []})
+    )
+    mock_relay_status(
+        respx_mock,
+        base,
+        enabled=True,
+        connected=False,
+        relay_url="wss://relay.flygpt.cc/v1/agent",
+        source="default",
+        default_url=True,
+    )
+
+    result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout
+    assert t("cli.status.relayWaiting") in result.stdout
+    assert "wss://relay.flygpt.cc/v1/agent (default)" in result.stdout
 
 
 def test_status_service_down(tmp_path: Path) -> None:
@@ -776,7 +800,8 @@ def test_pair_relay_offline_hint(respx_mock, tmp_path: Path) -> None:
     assert result.exit_code == 2
     output = result.stdout + result.stderr
     assert t("error.relayOffline.title") in output
-    assert "NINI_RELAY_URL" in output
+    assert "relay.flygpt.cc" in output
+    assert "relay.url default" in output
 
 
 def test_pair_falls_back_to_legacy(respx_mock, tmp_path: Path) -> None:
@@ -829,14 +854,31 @@ def test_pair_both_endpoints_missing(respx_mock, tmp_path: Path) -> None:
     assert "尚未支持 relay" in result.stdout + result.stderr
 
 
-def test_pair_legacy_fallback_needs_relay_url(respx_mock, tmp_path: Path) -> None:
+def test_pair_legacy_falls_back_with_the_official_default(respx_mock, tmp_path: Path) -> None:
+    """No relay configured client-side ⇒ the official relay, not an error."""
     base = "https://svc.test"
     respx_mock.post(f"{base}/api/relay/pair").mock(
         return_value=httpx.Response(404, json={"detail": "Not Found"})
     )
+    legacy = respx_mock.post(f"{base}/api/pair").mock(
+        return_value=httpx.Response(200, json={"code": "999000", "expires_in": 300})
+    )
     result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout + result.stderr
+    assert json.loads(legacy.calls[0].request.content)["relay_url"] == DEFAULT_RELAY_URL
+    assert "999000" in result.stdout
+
+
+def test_pair_legacy_fallback_needs_relay_url_when_off(respx_mock, tmp_path: Path) -> None:
+    base = "https://svc.test"
+    respx_mock.post(f"{base}/api/relay/pair").mock(
+        return_value=httpx.Response(404, json={"detail": "Not Found"})
+    )
+    result = runner.invoke(
+        app, ["pair"], env=env_for(tmp_path, base, NINI_RELAY_URL="off")
+    )
     assert result.exit_code == 2
-    assert "relay_url" in result.stdout + result.stderr
+    assert t("cli.pair.noRelay") in result.stdout + result.stderr
 
 
 def test_pair_service_unreachable(respx_mock, tmp_path: Path) -> None:

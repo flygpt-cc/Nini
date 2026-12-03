@@ -184,20 +184,28 @@ def _db_path(info: dict) -> str:
 def _relay_cell(status: dict | None) -> str:
     """Relay line for `status`: never affects the exit code (v1.2 §14)."""
     if not status or not status.get("enabled"):
+        url = (status or {}).get("relay_url")
+        if isinstance(url, str) and url:
+            return f"{t('cli.status.relayDisabled')} · {url}"
         return t("cli.status.relayDisabled")
+    url = status.get("relay_url")
+    source = status.get("source")
+    # `(default)` = the built-in official relay; `(env)` / `(file)` = self-hosted.
+    where = f" · {url} ({source})" if isinstance(url, str) and url and source else ""
     if status.get("connected"):
         machine = status.get("machine_id") or "?"
         clients = status.get("paired_clients")
         suffix = (
             t("cli.doctor.relayClients", n=clients) if isinstance(clients, int) else ""
         )
-        label = t("cli.status.relayConnected", machine=machine, suffix=suffix)
+        label = t("cli.status.relayConnected", machine=machine, suffix=suffix) + where
         if ui.is_plain():
             return label
         return f"[green]{label}[/green]"
+    label = t("cli.status.relayWaiting") + where
     if ui.is_plain():
-        return t("cli.status.relayWaiting")
-    return f"[yellow]{t('cli.status.relayWaiting')}[/yellow]"
+        return label
+    return f"[yellow]{label}[/yellow]"
 
 
 def _token_state() -> str:

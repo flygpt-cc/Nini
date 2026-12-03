@@ -114,6 +114,9 @@
 
 **细节**
 
+- **默认就用官方中继**：service 不配置也连 `wss://relay.flygpt.cc`，所有端开箱即可经中继
+  配对；`NINI_RELAY_URL=off` / `NINI_RELAY_ENABLED=0` 可关闭，自托管换成
+  `NINI_RELAY_URL=wss://your-relay`（详见 `docs/OPERATIONS.md` §2.4）。
 - service 主动外联 relay 的 `/v1/agent`，不需要入站端口；客户端用 10 位 Crockford 码
   （默认 300s，可多端复用）或 7 天 `client_token` 接入。
 - daemon 与客户端连接时协商一份独立的端到端会话密钥，之后每个业务帧在离开本机前就已加密；

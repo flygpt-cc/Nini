@@ -247,7 +247,8 @@ curl -s http://127.0.0.1:4097/health
   WebSocket upgrade；
 - 反代空闲超时要大于 `NINI_RELAY_PONG_TIMEOUT`（默认 60s）；
 - 按真实 IP 限流时设 `NINI_RELAY_TRUST_PROXY=1`，且只允许可信反代设 `X-Forwarded-For`；
-- service 侧设 `NINI_RELAY_URL=wss://relay.example.com`，`nini pair` 取码。
+- service 侧默认连官方中继（`wss://relay.flygpt.cc`），`nini pair` 直接取码；自托管设
+  `NINI_RELAY_URL=wss://relay.example.com`，关闭设 `NINI_RELAY_URL=off`。
 
 依据：`docs/OPERATIONS.md` §1；`deploy/docker-compose.yml`；`deploy/README.md`；
 `docs/DEPLOYMENT.md` §1。

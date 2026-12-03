@@ -72,9 +72,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "error.relayOffline.title": ("中继离线", "Relay offline"),
     "error.relayOffline.body": (
-        "service 没有连上 relay。确认它已启动并配置了 `NINI_RELAY_URL`。",
-        "The daemon is not connected to the relay. Check that it is running with "
-        "`NINI_RELAY_URL` set.",
+        "service 没有连上中继（默认连官方 relay.flygpt.cc）。确认它已启动且能出网；"
+        "若你主动关闭了中继，用 `nini config set relay.url default` 恢复。",
+        "The daemon is not connected to its relay (the official relay.flygpt.cc by "
+        "default). Check that it is running and can reach the network; if you turned "
+        "the relay off, restore it with `nini config set relay.url default`.",
     ),
     "error.invalidCode.title": ("配对码无效", "Invalid pairing code"),
     "error.invalidCode.body": (
@@ -432,6 +434,42 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "列出模型并选择默认（provider/model）。",
         "List models and choose the default (provider/model).",
     ),
+    "cli.help.config": (
+        "查看配置，或设置中继地址（relay.url）。",
+        "Show config, or set the relay URL (relay.url).",
+    ),
+    # ------------------------------------------------------------ CLI: config
+    "cli.config.file": ("machine.json：{path}", "machine.json: {path}"),
+    "cli.config.serviceDown": (
+        "service 未响应，先显示本地配置；daemon 的实际中继见启动日志或 `nini status`。",
+        "the daemon did not answer; showing local config — see its start log or "
+        "`nini status` for the effective relay.",
+    ),
+    "cli.config.unknownKey": (
+        "未知配置项 `{key}`（当前只支持 `{allowed}`）",
+        "unknown setting `{key}` (only `{allowed}` is supported)",
+    ),
+    "cli.config.relayOff": (
+        "已关闭中继（machine.json 里 relay_url = null），重启 nini-service 生效。",
+        "relay turned off (relay_url = null in machine.json); restart nini-service.",
+    ),
+    "cli.config.relayDefault": (
+        "已改回官方中继（删除 machine.json 里的 relay_url），重启 nini-service 生效。",
+        "back to the official relay (relay_url removed from machine.json); restart "
+        "nini-service.",
+    ),
+    "cli.config.relaySet": (
+        "已设置中继：{relay}，重启 nini-service 生效。",
+        "relay set to {relay}; restart nini-service to apply.",
+    ),
+    "cli.config.badRelay": (
+        "`{value}` 不是合法中继地址（需要 ws:// 或 wss://）",
+        "`{value}` is not a relay URL (ws:// or wss:// required)",
+    ),
+    "cli.config.restart": (
+        "修改在 nini-service 重启后生效（文件：{path}）",
+        "takes effect after nini-service restarts (file: {path})",
+    ),
     # -------------------------------------------------- CLI: service / boot
     "cli.service.started": (
         "· 已启动 nini-service（pid {pid}，{url}）",
@@ -565,6 +603,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "cli.doctor.relayClients": ("，{n} 个客户端", ", {n} client(s)"),
     "cli.doctor.relayNotConfigured": ("未配置（跳过）", "not configured (skipped)"),
+    "cli.doctor.relayDisabled": (
+        "已关闭（不连 {relay}）",
+        "turned off (not dialing {relay})",
+    ),
     "cli.doctor.relayUnreachable": (
         "{relay} 无法连接（{kind}）",
         "{relay} unreachable ({kind})",
@@ -593,6 +635,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.status.relayDisabled": ("– 未启用", "– not enabled"),
     "cli.status.relayConnected": ("已连接（{machine}{suffix}）", "connected ({machine}{suffix})"),
     "cli.status.relayWaiting": ("已启用，未连接", "enabled, not connected"),
+    "cli.status.relayConnectedShort": ("已连接", "connected"),
+    "cli.status.relayWaitingShort": ("已启用，未连接", "enabled, not connected"),
     "cli.status.tokenMissing": ("缺失（运行 `nini serve` 生成）", "missing (run `nini serve`)"),
     "cli.status.tokenMode": ("权限 {mode} —— 应为 600", "mode {mode} — should be 600"),
     "cli.status.pidStale": ("{pid}（过期 pid 文件 {path}）", "{pid} (stale pid file {path})"),
@@ -621,8 +665,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "(needs POST /api/relay/pair or /api/pair)",
     ),
     "cli.pair.noRelay": (
-        "未配置 relay —— 传 --relay wss://your-relay，或在 {path} 里设置 relay_url",
-        "no relay configured — pass --relay wss://your-relay or set relay_url in {path}",
+        "中继已关闭 —— 用 `nini config set relay.url default` 恢复官方中继，"
+        "或传 --relay wss://your-relay",
+        "the relay is turned off — run `nini config set relay.url default` for the "
+        "official relay, or pass --relay wss://your-relay",
     ),
     "cli.pair.failed": (
         "配对失败：HTTP {status} {message}",

@@ -381,10 +381,24 @@ async def info(request: Request) -> dict[str, Any]:
         # Present but null when every connector loaded; a string when
         # ~/.nini/mcp.json is unusable, so the desktop UI can point at the file.
         "mcp_error": getattr(request.app.state.mcp, "error", None),
+        # Relay reachability + where the URL came from (`default` = the built-in
+        # official relay). Additive: clients that ignore it keep working.
+        "relay": _relay_info(request),
         # True while a `POST /api/import/opencode` is running (desktop pill).
         "importing": bool(getattr(request.app.state, "importer", None))
         and bool(request.app.state.importer.active),
     }
+
+
+def _relay_info(request: Request) -> dict[str, Any] | None:
+    relay = getattr(request.app.state, "relay", None)
+    if relay is None or not hasattr(relay, "status"):
+        return None
+    try:
+        return dict(relay.status())
+    except Exception:  # noqa: BLE001 - a status read must never break /api/info
+        log.warning("relay.status() failed", exc_info=True)
+        return None
 
 
 # --------------------------------------------------------------------- sessions

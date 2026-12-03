@@ -13,11 +13,13 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from nini_service.app import create_app
 from nini_service.config import Settings
 from nini_service.pairing import pairing_code_hash
 from nini_service.relay import (
     DEFAULT_BACKOFF,
+    DEFAULT_RELAY_URL,
     RelayClient,
     RelayConfig,
     backoff_delay,
@@ -110,6 +112,8 @@ def relay_config(**overrides: Any) -> RelayConfig:
         "machine_key": "k" * 43,
         "relay_url": "ws://relay.test:47001",
         "enabled": True,
+        "source": "file",
+        "pinned": True,
     }
     values.update(overrides)
     return RelayConfig(**values)
@@ -170,7 +174,9 @@ async def relay_harness(
 
 
 # --------------------------------------------------------------------- config
-def test_config_generates_machine_file(tmp_path: Path) -> None:
+def test_config_generates_machine_file_and_defaults_to_the_official_relay(
+    tmp_path: Path,
+) -> None:
     config = RelayConfig.resolve(tmp_path, environ={})
     path = machine_path(tmp_path)
     assert path.exists()
@@ -180,12 +186,112 @@ def test_config_generates_machine_file(tmp_path: Path) -> None:
     assert stored["machine_key"] == config.machine_key
     assert re.fullmatch(r"[a-z0-9-]+-[a-z0-9]{6}", config.machine_id), config.machine_id
     assert len(config.machine_key) == 43, "32 bytes urlsafe"
-    assert config.enabled is False and config.relay_url is None
-    assert config.source == "generated"
+    # No config anywhere ⇒ the official relay is on by default.
+    assert config.enabled is True
+    assert config.relay_url == DEFAULT_RELAY_URL
+    assert config.agent_url == "wss://relay.flygpt.cc/v1/agent"
+    assert config.source == "generated", "machine.json was created by this call"
+    assert config.source_label == "default"
+    assert config.uses_default_url is True
+    # The default must not be pinned into the file: a later official-domain move
+    # (or a switch to self-hosting) must not leave a stale URL behind.
+    assert "relay_url" not in stored
+    assert stored["enabled"] is True
 
     again = RelayConfig.resolve(tmp_path, environ={})
     assert again.machine_id == config.machine_id, "identity must be stable"
     assert again.machine_key == config.machine_key
+    assert again.relay_url == DEFAULT_RELAY_URL
+    assert again.source == "default", "an existing file without relay_url is `default`"
+
+
+def test_config_stored_file_without_relay_url_still_uses_the_default(
+    tmp_path: Path,
+) -> None:
+    machine_path(tmp_path).write_text(
+        json.dumps({"machine_id": "mac-1", "machine_key": "k" * 43}), encoding="utf-8"
+    )
+    config = RelayConfig.resolve(tmp_path, environ={})
+    assert config.enabled is True
+    assert config.relay_url == DEFAULT_RELAY_URL
+    assert config.source == "default"
+
+
+@pytest.mark.parametrize("value", ["off", "none", "disabled", "", "  OFF  "])
+def test_config_env_url_off_values_disable_the_relay(tmp_path: Path, value: str) -> None:
+    config = RelayConfig.resolve(tmp_path, environ={"NINI_RELAY_URL": value})
+    assert config.enabled is False
+    assert config.relay_url is None
+    assert config.source_label == "off"
+    # A one-run opt-out must not be written into machine.json.
+    stored = json.loads(machine_path(tmp_path).read_text(encoding="utf-8"))
+    assert "relay_url" not in stored
+    assert stored["enabled"] is True
+
+
+def test_config_env_enabled_false_disables_the_default(tmp_path: Path) -> None:
+    for value in ("0", "false", "no", "off"):
+        config = RelayConfig.resolve(tmp_path, environ={"NINI_RELAY_ENABLED": value})
+        assert config.enabled is False, value
+        assert config.relay_url == DEFAULT_RELAY_URL, "the URL is still known, just unused"
+        assert config.allow is False
+
+
+def test_config_file_enabled_false_and_null_url_disable_the_relay(tmp_path: Path) -> None:
+    machine_path(tmp_path).write_text(
+        json.dumps(
+            {
+                "machine_id": "mac-file",
+                "machine_key": "file-key",
+                "enabled": False,
+            }
+        ),
+        encoding="utf-8",
+    )
+    disabled = RelayConfig.resolve(tmp_path, environ={})
+    assert disabled.enabled is False
+    assert disabled.relay_url == DEFAULT_RELAY_URL
+    assert disabled.allow is False
+
+    # `"relay_url": null` is a deliberate opt-out even with `enabled: true`.
+    machine_path(tmp_path).write_text(
+        json.dumps({"machine_id": "mac-file", "machine_key": "file-key", "relay_url": None}),
+        encoding="utf-8",
+    )
+    off = RelayConfig.resolve(tmp_path, environ={})
+    assert off.enabled is False
+    assert off.relay_url is None
+    assert off.source_label == "off"
+    assert off.disabled_by == "file"
+
+
+def test_config_env_override_wins_over_the_file_and_the_default(
+    tmp_path: Path,
+) -> None:
+    machine_path(tmp_path).write_text(
+        json.dumps({"machine_id": "mac-file", "machine_key": "file-key"}),
+        encoding="utf-8",
+    )
+    config = RelayConfig.resolve(
+        tmp_path, environ={"NINI_RELAY_URL": "wss://my.relay.example"}
+    )
+    assert config.enabled is True
+    assert config.agent_url == "wss://my.relay.example/v1/agent"
+    assert config.source == "env"
+    assert config.source_label == "env"
+    assert config.uses_default_url is False
+
+
+def test_config_a_bare_off_file_keeps_the_pin_after_identity_generation(
+    tmp_path: Path,
+) -> None:
+    """`nini config set relay.url off` may run before the daemon ever started."""
+    machine_path(tmp_path).write_text(json.dumps({"relay_url": None}), encoding="utf-8")
+    config = RelayConfig.resolve(tmp_path, environ={})
+    assert config.enabled is False
+    stored = json.loads(machine_path(tmp_path).read_text(encoding="utf-8"))
+    assert stored["relay_url"] is None, "identity generation must not re-enable the relay"
+    assert isinstance(stored["machine_id"], str) and isinstance(stored["machine_key"], str)
 
 
 def test_config_env_overrides_and_enables(tmp_path: Path) -> None:
@@ -207,7 +313,22 @@ def test_config_env_overrides_and_enables(tmp_path: Path) -> None:
     assert json.loads(machine_path(tmp_path).read_text())["machine_id"] == first.machine_id
 
 
-def test_config_file_can_be_disabled_and_env_can_reenable(tmp_path: Path) -> None:
+def test_config_file_url_is_used_and_survives_a_rewrite(tmp_path: Path) -> None:
+    machine_path(tmp_path).write_text(
+        json.dumps({"relay_url": "ws://relay.test:47001", "machine_id": "mac-file"}),
+        encoding="utf-8",
+    )
+    config = RelayConfig.resolve(tmp_path, environ={})
+    assert config.enabled is True
+    assert config.relay_url == "ws://relay.test:47001"
+    assert config.source == "file"
+    assert config.pinned is True
+    # The file was missing the key, so it is rewritten — and must keep the URL.
+    stored = json.loads(machine_path(tmp_path).read_text())
+    assert stored["relay_url"] == "ws://relay.test:47001"
+
+
+def test_config_env_can_reenable_a_file_disabled_relay(tmp_path: Path) -> None:
     machine_path(tmp_path).write_text(
         json.dumps(
             {
@@ -225,6 +346,7 @@ def test_config_file_can_be_disabled_and_env_can_reenable(tmp_path: Path) -> Non
 
     forced = RelayConfig.resolve(tmp_path, environ={"NINI_RELAY_ENABLED": "1"})
     assert forced.enabled is True
+    assert forced.agent_url == "ws://relay.test/v1/agent"
     off = RelayConfig.resolve(
         tmp_path, environ={"NINI_RELAY_URL": "ws://other.test", "NINI_RELAY_ENABLED": "0"}
     )
@@ -253,13 +375,51 @@ def test_status_and_pair_on_a_disabled_daemon(app, client) -> None:
     assert status == {
         "enabled": False,
         "connected": False,
-        "relay_url": None,
+        # The URL is still reported: `NINI_RELAY_ENABLED=0` switched it off.
+        "relay_url": "wss://relay.flygpt.cc/v1/agent",
         "machine_id": app.state.relay.config.machine_id,
         "paired_clients": 0,
+        "source": "default",
+        "default_url": True,
     }
     pair = client.post("/api/relay/pair")
     assert pair.status_code == 503
     assert pair.json()["code"] == "relay_offline"
+
+
+def test_info_and_status_label_the_official_default_relay(workspace, tmp_path) -> None:
+    """No config anywhere ⇒ `/api/info` + `status` say `default` + the URL."""
+
+    async def scenario() -> None:
+        # Resolve exactly like a stock install: empty environ, fresh home.
+        config = RelayConfig.resolve(tmp_path / "home", environ={})
+        assert config.enabled is True
+        settings = Settings(home=tmp_path / "home", workspace=workspace, e2e="off")
+        runtime = MemoryRuntime(workspace=workspace)
+        client = RelayClient(
+            settings,
+            config,
+            connect=FakeConnector(),
+            backoff=(0.01, 0.02),
+            resume_grace=0.05,
+            timeout=2.0,
+        )
+        app = create_app(settings=settings, runtime=runtime, relay=client)
+        async with app.router.lifespan_context(app):
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url="http://nini.test",
+                headers={"Authorization": f"Bearer {app.state.token}"},
+            ) as api:
+                status = (await api.get("/api/relay/status")).json()
+                info = (await api.get("/api/info")).json()
+            assert status["relay_url"] == "wss://relay.flygpt.cc/v1/agent"
+            assert status["source"] == "default"
+            assert status["default_url"] is True
+            assert info["relay"] == status
+            assert info["relay"]["enabled"] is True
+
+    asyncio.run(scenario())
 
 
 def test_connects_after_a_failed_attempt_and_reports_status(workspace, tmp_path) -> None:
@@ -278,6 +438,8 @@ def test_connects_after_a_failed_attempt_and_reports_status(workspace, tmp_path)
                 "relay_url": "ws://relay.test:47001/v1/agent",
                 "machine_id": "mac-test",
                 "paired_clients": 0,
+                "source": "file",
+                "default_url": False,
             }
 
     asyncio.run(scenario())
