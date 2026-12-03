@@ -690,3 +690,64 @@ idle --prompt--> running --turn.started--> (tool.call/tool.result/part.*) --mess
 - 两个事件是**新增**类型；旧客户端按 §7 忽略未知事件，行为不变。
 - `GET /api/sessions/{id}` 的 `last_turn` 为可选增量字段，runtime 不支持时该字段不出现。
 - `snapshot` 的 `{session, messages, last_seq}` 三键不变。
+
+## 30. 会话永久删除（`DELETE /api/sessions/{id}`）
+
+删除是**物理删除**：`DELETE /api/sessions/{id}` 之后，服务端不再持有该会话的任何行、
+任何图片字节、任何进程内状态。唯一的残留是**一条** `session.deleted` 事件（客户端需要它
+才知道这个 id 已经不存在，而不是「还没加载出来」）。
+
+### 30.1 执行顺序（不可调换）
+
+1. **停止写入**：清空该会话的提示队列（§28），`abort` 正在运行的回合并**等待其结束**，
+   清掉该会话的授权作用域（§23）。
+2. **收集引用**：扫描该会话**全部**消息（`message.data.attachments`）与 part
+   （`part.state`），得到 `sha256 -> mime` 集合。此时行还在，采集是完整的。
+3. **删行**：`messages` / `parts` / `permissions` / `events` / `prompt_keys` /
+   `import_state`（导入会话）/ `sessions` 中该会话的行全部删除。
+4. **广播墓碑**：行删除之后 publish `session.deleted{session_id}`——这是该会话
+   **唯一**保留的事件；旧事件（含 abort 产生的 `queue.cleared`、`turn.finished`）已随第 3 步消失。
+5. **删文件**：对第 2 步收集到的每个 `sha256`，重新检查**剩余**行是否还引用它；
+   只有**无引用**时才删除 `<uploads_dir>/<sha256>.<ext>`（ext 由 mime 决定：
+   `image/png→png`、`image/jpeg→jpg`、`image/webp→webp`、`image/gif→gif`）。
+
+### 30.2 上传引用的判定
+
+- 引用检查同时匹配 `sha256`（64 位小写十六进制）与上传 id（`up_<sha256 前 24 位>`）：
+  任一行/part 的 payload 里出现任一 needle，文件就**保留**。
+- 提示队列是进程内的、没有行：删除时会把**其他会话**仍在排队的 prompt 附件也算作引用，
+  避免删掉别人队列里还要用的图片；被删会话自己队列里的附件则会一并回收。
+- 判定偏保守：多留一个文件是可接受的泄漏，误删别人还在用的图片是数据丢失。
+- 只有 `POST /api/uploads` 产出的 `<sha256>.<ext>` 才是候选；必须是 uploads 目录的
+  **直接普通子文件**（拒绝符号链接、非普通文件、目录外路径）。**用户工作区文件永不参与删除**，
+  即使它与某张图片同名。
+
+### 30.3 进程内状态
+
+- 清空该会话的 `last_turn` 摘要、回合 id、回合级 system 追加、待处理的用户消息 id、
+  回合计时；`abort` 之后不再有任何 turn 任务存活。
+- 提示队列（内存 FIFO）随会话删除清空，客户端可用 abort 返回的 `cleared` 恢复草稿。
+
+### 30.4 404 语义
+
+- 会话不存在（含**第二次** DELETE）→ `404`，body 为路由既有的
+  `{"code":"not_found","message":"unknown session <id>"}`。
+- 并发两个 DELETE：只有一个执行真正删除，另一个 404——**不会**出现第二条
+  `session.deleted`。
+- 删除成功 → `200 {"ok":true,"session_id":"<id>"}`；随后 `GET` 该会话 / 消息 / 快照
+  一律 `404`，`GET /api/uploads/{id}` 也是 `404`（字节已删）。
+
+### 30.5 客户端规则
+
+1. 收到 `session.deleted{session_id}` → 从列表移除该会话并关闭其详情页；
+   **不要**再用旧 id 去拉消息（会 404），也不要把 404 当成「网络失败」重试。
+2. 本地若缓存了该会话的历史/图片，可一并清除（服务端不再提供）。
+3. 删除是幂等的**结果**（第二次 404），但客户端不应反复重试 404。
+
+### 30.6 兼容性与边界
+
+- 响应体、事件名、其它事件类型均不变；旧客户端忽略 `session.deleted` 也不会崩。
+- 会话删除**不影响**其它会话的事件序列（`seq` 单调，被删事件留下空隙，重放按 `seq > since` 取剩余行）。
+- **PTY 不在会话删除范围内**：`POST /api/pty` 创建的终端不绑定会话 id（`PtyHandle` 只有
+  cwd/pid），运行时无法按会话定位，故暂不关闭；PTY 仍由 `POST /api/pty` +
+  `WS /api/pty/{id}` 的既有生命周期（或 daemon 退出）回收。见 `pty.py` 的 TODO。

@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
@@ -312,6 +312,8 @@ class Store(Protocol):
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[dict[str, Any]]: ...
 
+    async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]: ...
+
     async def update_message(self, message_id: str, **fields: Any) -> None: ...
 
     # parts
@@ -388,6 +390,9 @@ class Store(Protocol):
     async def imported_counts(self, source: str) -> dict[str, int]: ...
 
     async def import_cursor(self, source: str) -> dict[str, Any] | None: ...
+
+    # uploads (contract §30)
+    async def referenced_uploads(self, needles: Iterable[str]) -> set[str]: ...
 
 
 # ---------------------------------------------------------------------------
@@ -540,6 +545,13 @@ class SqliteStore:
         await self.db.execute("DELETE FROM parts WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM messages WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM permissions WHERE session=?", (session_id,))
+        # Contract §30: a delete is physical — no event of the dead session may
+        # survive it. The runtime publishes `session.deleted` *after* this call,
+        # so exactly one row (the tombstone clients need) remains for the id.
+        await self.db.execute("DELETE FROM events WHERE session=?", (session_id,))
+        # Idempotency ledger: a deleted session must not answer a later retry
+        # with the message id of a row that no longer exists.
+        await self.db.execute("DELETE FROM prompt_keys WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
 
     # -- messages ----------------------------------------------------------
@@ -570,6 +582,35 @@ class SqliteStore:
         rows = [self._message_row(r) for r in await cursor.fetchall()]
         rows.reverse()
         return rows
+
+    async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]:
+        """Every message of one session, oldest first (no page limit).
+
+        Contract §30 needs the *whole* history to know which uploads a deleted
+        session referenced; :meth:`list_messages` is paged for the REST layer.
+        """
+        cursor = await self.db.execute(
+            "SELECT * FROM messages WHERE session=? ORDER BY rowid", (session_id,)
+        )
+        return [self._message_row(r) for r in await cursor.fetchall()]
+
+    async def referenced_uploads(self, needles: Iterable[str]) -> set[str]:
+        """Subset of `needles` still present in any message/part payload (§30).
+
+        ``instr`` is used instead of ``LIKE`` so no character of a sha256 or an
+        upload id is a wildcard; a hit only *keeps* a file (a false positive
+        leaks bytes, it never deletes something another row still uses).
+        """
+        found: set[str] = set()
+        for needle in {value for value in needles if value}:
+            for table in ("messages", "parts"):
+                cursor = await self.db.execute(
+                    f"SELECT 1 FROM {table} WHERE instr(data, ?) > 0 LIMIT 1", (needle,)
+                )
+                if await cursor.fetchone() is not None:
+                    found.add(needle)
+                    break
+        return found
 
     async def update_message(self, message_id: str, **fields: Any) -> None:
         updates = {k: v for k, v in fields.items() if k in _MESSAGE_FIELDS}
@@ -1095,6 +1136,11 @@ class MemoryStore:
             self._part_order = [x for x in self._part_order if x != pid]
         for pid in [p["id"] for p in self.permissions.values() if p.get("session") == session_id]:
             self.permissions.pop(pid, None)
+        # Contract §30: physical delete — no event or idempotency row survives.
+        self.events = [event for event in self.events if event.get("session") != session_id]
+        self.prompt_keys = {
+            slot: value for slot, value in self.prompt_keys.items() if slot[0] != session_id
+        }
         if imported.get("source") and imported.get("source_id"):
             slot = (str(imported["source"]), str(imported["source_id"]))
             self._import_sessions.pop(slot, None)
@@ -1129,6 +1175,23 @@ class MemoryStore:
         ]
         ids = ids[-max(int(limit), 0) :] if limit else []
         return [dict(self.messages[mid]) for mid in ids]
+
+    async def list_all_messages(self, session_id: str) -> list[dict[str, Any]]:
+        ids = [
+            mid for mid in self._message_order if self.messages[mid].get("session") == session_id
+        ]
+        return [dict(self.messages[mid]) for mid in ids]
+
+    async def referenced_uploads(self, needles: Iterable[str]) -> set[str]:
+        blobs = [
+            json.dumps(row, ensure_ascii=False, default=str)
+            for row in (*self.messages.values(), *self.parts.values())
+        ]
+        found: set[str] = set()
+        for needle in {value for value in needles if value}:
+            if any(needle in blob for blob in blobs):
+                found.add(needle)
+        return found
 
     async def update_message(self, message_id: str, **fields: Any) -> None:
         row = self.messages.get(message_id)

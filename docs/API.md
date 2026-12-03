@@ -515,3 +515,49 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID" | jq '{id,st
 - 队列**进程内**：daemon 重启即丢失。
 - 事件：`prompt.queued` / `prompt.dequeued` / `queue.cleared`，顺序按 `seq` 恢复即可。
 - 不带 `queue` 的老请求在忙时仍然 `409 session_busy`（行为完全不变）。
+
+## 11. 会话永久删除（`DELETE /api/sessions/{id}`，契约 §30）
+
+删除是**物理删除**，不是标记删除。这条接口的副作用清单（服务端顺序执行）：
+
+| 目标 | 处理 | 说明 |
+| --- | --- | --- |
+| 正在跑的回合 | 先 `abort` 并**等待结束** | 删除生效时不会再有 turn 任务写行/写事件 |
+| 提示队列（§28） | 清空 | 进程内 FIFO；abort 的 `cleared` 已在删除前返回给调用方 |
+| 授权作用域（§23） | 清空 | 该会话的 session / turn 授权全部丢弃 |
+| `messages` / `parts` | 全删 | 含所有历史与工具调用 part |
+| `permissions` | 全删 | 含 pending 与已决 |
+| `events` | 全删 | 随后只 publish **一条** `session.deleted`，它是该会话唯一保留的事件 |
+| `prompt_keys` | 全删 | 幂等账本不再应答一个已被删除的 message id |
+| `import_state` | 导入会话解除游标 | 删掉后可重新导入（幂等语义不变） |
+| `sessions` | 删行 | — |
+| 上传图片 | **无引用才删** `<NINI_HOME>/uploads/<sha256>.<ext>` | 同一张图其它会话/消息还在用则保留；工作区普通文件永不删 |
+| 进程内状态 | `last_turn` / 回合 id / 回合级 system / 暂存用户消息 | 同名 id 之后不会读到旧状态 |
+
+上传引用的判定：扫描该会话**全部**消息的 `data.attachments` 与 part 的 `state`，得到
+`sha256`（同时用 `up_<sha256 前 24 位>` 作为 needle）；删行后再检查**剩余**行，仍有引用就
+保留文件。**其他会话仍在排队的 prompt 附件也算引用**（队列在内存、没有行）；只有
+`uploads` 目录下的**直接普通文件**才是候选（拒绝符号链接与非普通文件）。
+
+```bash
+# 成功：物理删除；随后该会话的 GET/消息/快照/其图片全部 404
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID" | jq
+# → {"ok":true,"session_id":"ses_…"}
+
+# 第二次 DELETE（或本来就不存在的 id）→ 404，路由既有错误体
+curl -s -o /dev/null -w '%{http_code}\n' -X DELETE \
+  -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID"
+# → 404
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID" | jq
+# → {"code":"not_found","message":"unknown session ses_…"}
+
+# 图片已被删 → 读图也 404
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H "Authorization: Bearer $TOKEN" "$BASE/api/uploads/up_<sha256 前 24 位>"
+# → 404
+```
+
+- **404 不等于失败重试**：客户端收到 `session.deleted` 后应移除该会话，不要再用旧 id 拉数据。
+- 事件序列不为删除「回填」空隙：`seq` 单调，其它会话的事件不受影响（按 `seq > since` 重放即可）。
+- **PTY 不随会话关闭**：`POST /api/pty` 创建的终端不绑定会话 id，无法按会话定位；
+  终端仍按自身生命周期（`WS /api/pty/{id}` / daemon 退出）回收。

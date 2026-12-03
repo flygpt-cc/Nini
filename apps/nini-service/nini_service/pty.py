@@ -63,6 +63,16 @@ class PtyHandle:
 
 
 class PtyManager:
+    """Shell sessions, one per `POST /api/pty`.
+
+    TODO(contract §30): a PTY is **not** linked to a chat session — `PtyHandle`
+    carries no session id and `POST /api/pty` does not take one — so
+    `DELETE /api/sessions/{id}` cannot know "which terminal belongs to this
+    conversation" without guessing by cwd (wrong: several sessions share one
+    workspace). Closing them together needs an explicit `session` field on
+    `POST /api/pty` plus a contract change, not a heuristic here.
+    """
+
     def __init__(
         self, workspace: str | Path, stream: Publisher, *, shell: str | None = None
     ) -> None:

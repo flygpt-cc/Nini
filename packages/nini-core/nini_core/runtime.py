@@ -21,6 +21,7 @@ import hashlib
 import json
 import logging
 import os
+import stat
 from collections.abc import AsyncIterator, Sequence
 from datetime import timedelta
 from pathlib import Path
@@ -84,6 +85,26 @@ item is answered with ``429 queue_full`` instead of being silently accepted.
 
 MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
 """Contract §24: overrides the 32 tool-round default for one environment."""
+
+#: Contract §30: declared MIME -> the extension `POST /api/uploads` stores the
+#: bytes under (`<sha256>.<ext>`). Mirrors `nini_service.uploads.MIME_EXT`; a
+#: core runtime must not import the service, so the four values are duplicated.
+UPLOAD_MIME_EXT: dict[str, str] = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+
+
+def _is_sha256(value: Any) -> bool:
+    """A full lowercase hex sha256 — the only name an upload file may have."""
+
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
 
 
 def resolve_max_iterations(value: int | None = None) -> int:
@@ -270,6 +291,9 @@ class RuntimeBase:
         self._aborting: set[str] = set()
         self._queue_tasks: set[asyncio.Task[None]] = set()
         self._stopping = False
+        # Sessions whose physical delete is in flight (contract §30), so two
+        # concurrent DELETE requests cannot both publish `session.deleted`.
+        self._deleting: set[str] = set()
         # MCP is opt-in: no config path / manager means the runtime behaves
         # exactly as before (built-in tools only).
         # Skills are read lazily (first prompt / first /api/skills call): a
@@ -324,6 +348,7 @@ class RuntimeBase:
         self._stopping = True
         self._prompt_queues.clear()
         self._queue_keys.clear()
+        self._deleting.clear()
         for task in list(self._queue_tasks):
             task.cancel()
         self._queue_tasks.clear()
@@ -482,17 +507,184 @@ class RuntimeBase:
         return build_session(row)
 
     async def delete_session(self, session_id: str) -> None:
+        """Permanently delete a session and everything it owns (contract §30).
+
+        Order matters:
+
+        1. drop the queue and abort the live turn — no writer can add a row or
+           an event while the delete runs;
+        2. collect the upload references of this session *before* its rows go;
+        3. delete every DB row (messages/parts/permissions/events/prompt_keys/
+           session) and then publish the single ``session.deleted`` tombstone;
+        4. delete the upload files nothing else references, and nothing else.
+
+        Workspace files are never touched: only ``<uploads_dir>/<sha256>.<ext>``
+        paths that belong to this session's attachments are candidates, and each
+        one is re-checked against the remaining messages/parts first.
+        """
         row = await self.store.get_session(session_id)
         if row is None:
             raise SessionNotFound(session_id)
+        # Two concurrent DELETEs must not each publish a tombstone (§30: exactly
+        # one event survives). Check-and-add has no await between, so it is
+        # atomic on the event loop.
+        if session_id in self._deleting:
+            raise SessionNotFound(session_id)
+        self._deleting.add(session_id)
+        try:
+            await self._delete_session_locked(session_id)
+        finally:
+            self._deleting.discard(session_id)
+
+    async def _delete_session_locked(self, session_id: str) -> None:
+        # Queued prompts never became rows, so their attachments are collected
+        # from the in-memory queue before it is drained (contract §30).
+        queued = self._queue_uploads(session_id)
         # Contract §28: queued prompts die with the session; clearing first also
         # stops the turn-done hook from draining one into a deleted session.
         self._take_queue(session_id)
         await self.agent.abort(session_id, wait=True, timeout=5.0)
         # Contract §23: session scopes die with the session.
         self.permissions.clear_session(session_id)
+        uploads = await self._session_uploads(session_id)
+        for sha256, mime in queued.items():
+            uploads.setdefault(sha256, mime)
+        # Contract §29: the process-local last-turn summary goes with the rows.
+        self.agent.forget_session(session_id)
         await self.store.delete_session(session_id)
+        # Published *after* the rows are gone, so this is the only event the
+        # session keeps: clients still learn that the id was deleted.
         await self.bus.publish("session.deleted", session_id, {"session_id": session_id})
+        await self._prune_uploads(session_id, uploads)
+
+    # -- upload pruning (contract §30) -------------------------------------
+    @staticmethod
+    def _remember_upload(found: dict[str, str | None], attachment: Any) -> None:
+        """Record one attachment's upload as ``{sha256: mime}`` (ignore others)."""
+
+        if not isinstance(attachment, dict):
+            return
+        sha256 = attachment.get("sha256")
+        if not _is_sha256(sha256):
+            return
+        mime = attachment.get("mime")
+        found[sha256] = mime if mime in UPLOAD_MIME_EXT else None
+
+    def _queue_uploads(self, session_id: str) -> dict[str, str | None]:
+        """Uploads referenced by prompts still waiting in the queue.
+
+        A queued prompt never became a message row, so the DB scan cannot see
+        its attachments; without this pass its image would leak on delete.
+        """
+        found: dict[str, str | None] = {}
+        for item in self._prompt_queues.get(session_id) or []:
+            for attachment in item.get("attachments") or []:
+                self._remember_upload(found, attachment)
+        return found
+
+    def _queued_uploads_elsewhere(self, session_id: str) -> set[str]:
+        """sha256 values another session's prompt queue still waits on.
+
+        Those queues are in-process only (never rows), so a DB scan alone would
+        delete an image a *different* queued prompt still needs.
+        """
+        sha_values: set[str] = set()
+        for other, items in self._prompt_queues.items():
+            if other == session_id:
+                continue
+            for item in items:
+                for attachment in item.get("attachments") or []:
+                    sha256 = attachment.get("sha256") if isinstance(attachment, dict) else None
+                    if _is_sha256(sha256):
+                        sha_values.add(sha256)
+        return sha_values
+
+    async def _session_uploads(self, session_id: str) -> dict[str, str | None]:
+        """``{sha256: mime}`` for every image this session references.
+
+        Both places are scanned: ``message.data.attachments`` (the prompt body)
+        and ``part.state`` (the mirrored `file` part). Only well-formed
+        ``sha256`` values from the uploads API are collected — an arbitrary
+        attachment that happens to be a workspace path is never a candidate.
+        """
+        found: dict[str, str | None] = {}
+        for message in await self.store.list_all_messages(session_id):
+            for attachment in (message.get("data") or {}).get("attachments") or []:
+                self._remember_upload(found, attachment)
+        for part in await self.store.list_parts_for_session(session_id):
+            self._remember_upload(found, part.get("state"))
+        return found
+
+    async def _prune_uploads(
+        self, session_id: str, uploads: dict[str, str | None]
+    ) -> list[str]:
+        """Delete the upload files of a deleted session that nothing else uses.
+
+        Reference check: a file survives if any remaining message or part still
+        mentions its ``sha256`` or its ``up_<sha24>`` id (both are needles, so a
+        row that kept only the id is honoured), or if another session's in-memory
+        prompt queue still waits on it. Nothing outside ``uploads_dir`` is ever a
+        candidate, and a symlink/irregular file is left alone.
+        """
+        if not uploads:
+            return []
+        needles: dict[str, str] = {}
+        for sha256 in uploads:
+            needles[sha256] = sha256
+            needles[f"up_{sha256[:24]}"] = sha256
+        referenced = await self.store.referenced_uploads(list(needles))
+        live = {needles[needle] for needle in referenced}
+        live |= self._queued_uploads_elsewhere(session_id)
+        root = Path(self.uploads_dir)
+        removed: list[str] = []
+        for sha256, mime in uploads.items():
+            if sha256 in live:
+                continue
+            path = self._upload_path(root, sha256, mime)
+            if path is None:
+                continue
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:  # noqa: BLE001 - a file we cannot remove
+                log.warning("could not delete upload %s: %s", path.name, exc)
+                continue
+            removed.append(path.name)
+        return removed
+
+    @staticmethod
+    def _upload_path(root: Path, sha256: str, mime: str | None) -> Path | None:
+        """The regular file an upload id maps to, or ``None`` (never a symlink).
+
+        The name is rebuilt from the sha256 plus the extension of the declared
+        MIME; a stored file whose MIME was lost is still found by scanning for
+        ``<sha256>.<known ext>``. The result must be a direct regular child of
+        the uploads directory — the guard that keeps workspace files safe.
+        """
+        try:
+            root_resolved = root.resolve()
+        except OSError:  # pragma: no cover - defensive
+            return None
+        candidates: list[Path] = []
+        if mime in UPLOAD_MIME_EXT:
+            candidates.append(root / f"{sha256}.{UPLOAD_MIME_EXT[mime]}")
+        else:
+            for ext in UPLOAD_MIME_EXT.values():
+                candidates.append(root / f"{sha256}.{ext}")
+        for candidate in candidates:
+            try:
+                info = candidate.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                continue
+            if candidate.is_symlink():  # pragma: no cover - lstat already says no
+                continue
+            if candidate.parent.resolve() != root_resolved:
+                continue
+            return candidate
+        return None
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[Any]:
         if await self.store.get_session(session_id) is None:

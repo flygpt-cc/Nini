@@ -304,6 +304,23 @@ class Agent:
         summary = self._last_turns.get(session_id)
         return dict(summary) if summary is not None else None
 
+    def forget_session(self, session_id: str) -> None:
+        """Drop every process-local trace of a deleted session (contract §30).
+
+        A physical delete must not leave a ``last_turn`` summary, a turn-scoped
+        system append or a turn id behind for an id that no longer exists: a
+        client that recreates the same id would otherwise see the old state.
+        The turn task itself is already gone (the runtime aborts with
+        ``wait=True`` before calling this).
+        """
+        self._last_turns.pop(session_id, None)
+        self._state.pop(session_id, None)
+        self._turn_system.pop(session_id, None)
+        self._turn_ctx.pop(session_id, None)
+        self._pending_user_message.pop(session_id, None)
+        self._turn_started.pop(session_id, None)
+        self._turns.pop(session_id, None)
+
     def start(self, session_id: str, *, message_id: str | None = None) -> asyncio.Task[None]:
         if self.is_running(session_id):
             info = self.running_info(session_id)
