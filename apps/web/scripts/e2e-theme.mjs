@@ -24,11 +24,13 @@ import { fileURLToPath } from 'node:url';
 import {
   buildWeb,
   captureFailure,
+  clickExpression,
   connectCdp,
   createRunner,
   freePort,
   log,
   openPage,
+  setterExpression,
   sleep,
   startChrome,
   startStaticServer,
@@ -47,7 +49,22 @@ const storedOf = `localStorage.getItem('nini.theme')`;
 const mediaOf = `matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'`;
 const bodyBg = `getComputedStyle(document.body).backgroundColor`;
 const glyphOf = `document.querySelector('.theme-toggle [aria-hidden="true"]')?.textContent`;
+const labelOf = `document.querySelector('.theme-toggle-label')?.textContent`;
+const labelDisplayOf = `(() => {
+  const el = document.querySelector('.theme-toggle-label');
+  if (!el) return null;
+  return getComputedStyle(el).display;
+})()`;
+const titleOf = `document.querySelector('.theme-toggle')?.getAttribute('title')`;
+const toggleBoxOf = `(() => {
+  const el = document.querySelector('.theme-toggle');
+  if (!el) return null;
+  const r = el.getBoundingClientRect();
+  return { w: r.width, h: r.height };
+})()`;
+const overflowOf = `({ doc: document.documentElement.scrollWidth, inner: window.innerWidth })`;
 const metaColorOf = `document.querySelector('meta[name="theme-color"]')?.getAttribute('content')`;
+const LABELS = { system: '跟随系统', light: '浅色', dark: '深色' };
 
 /** Wait for a fresh console boot after a reload / navigation. */
 async function waitConsole(page) {
@@ -84,6 +101,12 @@ const main = async () => {
     );
 
     page = await openPage(cdp, `${base}/?mock=1`);
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1360,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
     await waitConsole(page);
     await page.evaluate(`localStorage.removeItem('nini.theme')`);
     await reloadConsole(page, base);
@@ -112,10 +135,18 @@ const main = async () => {
       media: await page.evaluate(mediaOf),
       glyph: await page.evaluate(glyphOf),
       meta: await page.evaluate(metaColorOf),
+      label: await page.evaluate(labelOf),
+      labelDisplay: await page.evaluate(labelDisplayOf),
+      title: await page.evaluate(titleOf),
     });
 
     const before = await read();
     runner.check('初始偏好是 system', before.pref === 'system', `pref=${before.pref}`);
+    runner.check(
+      '≥1024 顶栏主题按钮显示当前状态文字（跟随系统）',
+      before.labelDisplay !== 'none' && before.label === LABELS.system,
+      `display=${before.labelDisplay} label=${before.label}`,
+    );
 
     await click();
     await sleep(150);
@@ -134,6 +165,13 @@ const main = async () => {
       '浅色：图标是太阳 ☀，meta theme-color 跟着变',
       lightState.glyph === '☀' && lightState.meta === '#f4f4f0',
       `glyph=${lightState.glyph} meta=${lightState.meta}`,
+    );
+    runner.check(
+      '浅色：文字标签是「浅色」，tooltip 说明下一次是深色',
+      lightState.label === LABELS.light &&
+        (lightState.title ?? '').includes(LABELS.light) &&
+        (lightState.title ?? '').includes(LABELS.dark),
+      `label=${lightState.label} title=${lightState.title}`,
     );
 
     await click();
@@ -154,6 +192,13 @@ const main = async () => {
       darkState.glyph === '☾' && darkState.meta === '#000000',
       `glyph=${darkState.glyph} meta=${darkState.meta}`,
     );
+    runner.check(
+      '深色：文字标签是「深色」，tooltip 说明下一次是跟随系统',
+      darkState.label === LABELS.dark &&
+        (darkState.title ?? '').includes(LABELS.dark) &&
+        (darkState.title ?? '').includes(LABELS.system),
+      `label=${darkState.label} title=${darkState.title}`,
+    );
 
     await click();
     await sleep(150);
@@ -169,6 +214,13 @@ const main = async () => {
       '跟随系统：图标是半圆 ◐',
       backToSystem.glyph === '◐',
       `glyph=${backToSystem.glyph}`,
+    );
+    runner.check(
+      '跟随系统：文字标签是「跟随系统」，tooltip 说明下一次是浅色',
+      backToSystem.label === LABELS.system &&
+        (backToSystem.title ?? '').includes(LABELS.system) &&
+        (backToSystem.title ?? '').includes(LABELS.light),
+      `label=${backToSystem.label} title=${backToSystem.title}`,
     );
 
     // ── C. 刷新后保持 ──────────────────────────────────────────────────────
@@ -219,6 +271,145 @@ const main = async () => {
 
     // 恢复默认媒体，别把后续手工调试的窗口留在模拟状态
     await page.send('Emulation.setEmulatedMedia', { features: [] });
+
+    // ── E. 入口可见性：≥1024 图标 + 文字，<1024 44px 纯图标 ────────────────
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1024,
+      height: 768,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await reloadConsole(page, base);
+    const display1024 = await page.evaluate(labelDisplayOf);
+    const box1024 = await page.evaluate(toggleBoxOf);
+    const overflow1024 = await page.evaluate(overflowOf);
+    runner.check(
+      '1024 宽：主题按钮带文字标签（不是纯图标）',
+      display1024 !== 'none' && box1024.w > 70,
+      `display=${display1024} box=${JSON.stringify(box1024)}`,
+    );
+    runner.check(
+      '1024 宽：顶栏不产生横向溢出',
+      overflow1024.doc <= overflow1024.inner + 1,
+      JSON.stringify(overflow1024),
+    );
+
+    // ── F. 命令面板：用文字「主题」搜到 /theme 并执行 ──────────────────────
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 1360,
+      height: 900,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await reloadConsole(page, base);
+    await page.evaluate(clickExpression('.composer textarea'));
+    await page.evaluate(setterExpression('.composer textarea', '/主题'));
+    const themeRow = await page.waitFor(
+      `(() => {
+        const el = document.querySelector('.composer-menu [data-id="cmd:theme"]');
+        return el ? el.textContent : null;
+      })()`,
+      5000,
+    );
+    runner.check(
+      '命令面板能用「主题」搜到 /theme',
+      typeof themeRow === 'string' && themeRow.includes('/theme'),
+      String(themeRow),
+    );
+    runner.check(
+      '命中行的说明包含「主题」',
+      typeof themeRow === 'string' && themeRow.includes('主题'),
+      String(themeRow),
+    );
+
+    // Enter 是命令面板的主路径：第一项就是唯一的 /theme 命中行。
+    await page.evaluate(`(() => {
+      const el = document.querySelector('.composer textarea');
+      if (!el) return false;
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+      );
+      return true;
+    })()`);
+    const appearanceOpen = await page.waitFor(`!!document.querySelector('.theme-menu')`, 5000);
+    runner.check('按 Enter 执行 /theme 打开「外观」菜单', appearanceOpen);
+    const choices = await page.evaluate(
+      `[...document.querySelectorAll('.theme-menu [data-theme-choice]')]
+        .map((el) => el.getAttribute('data-theme-choice'))`,
+    );
+    runner.check(
+      '外观菜单有三个单选项（跟随系统 / 浅色 / 深色）',
+      choices.length === 3 &&
+        ['system', 'light', 'dark'].every((choice) => choices.includes(choice)),
+      JSON.stringify(choices),
+    );
+    runner.check(
+      '外观菜单标出当前项（跟随系统）',
+      (await page.evaluate(
+        `document.querySelector('.theme-menu [data-theme-choice="system"]')?.getAttribute('aria-checked')`,
+      )) === 'true',
+    );
+    runner.check(
+      '打开菜单后焦点落在当前选项（键盘可继续操作）',
+      Boolean(
+        await page.waitFor(
+          `document.activeElement?.getAttribute('data-theme-choice') === 'system'`,
+          2000,
+        ),
+      ),
+    );
+
+    await page.evaluate(clickExpression('.theme-menu [data-theme-choice="dark"]'));
+    await sleep(150);
+    const picked = await read();
+    runner.check(
+      '在「外观」菜单选深色 → 主题立即生效、写回 localStorage、按钮文字更新',
+      picked.pref === 'dark' &&
+        picked.theme === 'dark' &&
+        picked.stored === 'dark' &&
+        picked.label === LABELS.dark,
+      JSON.stringify(picked),
+    );
+    runner.check('选完菜单自动关闭', await page.evaluate(`!document.querySelector('.theme-menu')`));
+
+    // ── G. <1024（390 宽）：文字隐藏，保留 44px 图标按钮 ───────────────────
+    await page.send('Emulation.setDeviceMetricsOverride', {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await reloadConsole(page, base);
+    const displaySmall = await page.evaluate(labelDisplayOf);
+    const boxSmall = await page.evaluate(toggleBoxOf);
+    const overflowSmall = await page.evaluate(overflowOf);
+    runner.check(
+      '390 宽：主题按钮是 44px 纯图标（文字隐藏）',
+      displaySmall === 'none' && boxSmall.w >= 43.5 && boxSmall.h >= 43.5,
+      `display=${displaySmall} box=${JSON.stringify(boxSmall)}`,
+    );
+    runner.check(
+      '390 宽：顶栏不产生横向溢出',
+      overflowSmall.doc <= overflowSmall.inner + 1,
+      JSON.stringify(overflowSmall),
+    );
+
+    // 手机上的「外观」菜单也必须完整落在视口内（它是 absolute 浮层，不是抽屉）。
+    await page.evaluate(`window.dispatchEvent(new CustomEvent('nini:open-appearance'))`);
+    const menuBox = await page.waitFor(
+      `(() => {
+        const el = document.querySelector('.theme-menu');
+        if (!el) return null;
+        const r = el.getBoundingClientRect();
+        return { left: r.left, right: r.right, inner: window.innerWidth };
+      })()`,
+      3000,
+    );
+    runner.check(
+      '390 宽：外观菜单完整落在视口内',
+      Boolean(menuBox) && menuBox.left >= 0 && menuBox.right <= menuBox.inner + 1,
+      JSON.stringify(menuBox),
+    );
   } catch (error) {
     if (page) await captureFailure(cdp, page.sessionId);
     runner.check('e2e-theme 执行未抛错', false, String(error));

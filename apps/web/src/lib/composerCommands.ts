@@ -16,6 +16,7 @@ export type CommandId =
   | 'terminal'
   | 'mcp'
   | 'import'
+  | 'theme'
   | 'clear'
   | 'help';
 
@@ -35,6 +36,7 @@ export const COMMANDS: ComposerCommand[] = [
   { id: 'terminal', insert: '/terminal', descriptionKey: 'cmd.terminal.desc' },
   { id: 'mcp', insert: '/mcp', descriptionKey: 'cmd.mcp.desc' },
   { id: 'import', insert: '/import', descriptionKey: 'cmd.import.desc' },
+  { id: 'theme', insert: '/theme', descriptionKey: 'cmd.theme.desc' },
   { id: 'clear', insert: '/clear', descriptionKey: 'cmd.clear.desc' },
   { id: 'help', insert: '/help', descriptionKey: 'cmd.help.desc' },
 ];
@@ -42,4 +44,14 @@ export const COMMANDS: ComposerCommand[] = [
 export function findCommand(id: string): ComposerCommand | undefined {
   const name = id.startsWith('/') ? id.slice(1) : id;
   return COMMANDS.find((command) => command.id === name);
+}
+
+/**
+ * What the `/` menu filters against: the command name plus its localized
+ * description, so `/theme`, `/主题` and `/外观` all find the same row.
+ * The description is passed in (the caller owns the i18n lookup) to keep this
+ * module free of imports — node's type-stripping tests import it directly.
+ */
+export function commandSearchText(command: ComposerCommand, description: string): string {
+  return `${command.insert} ${command.id} ${description}`;
 }

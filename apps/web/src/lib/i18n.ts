@@ -721,8 +721,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'dir',
   },
   'composer.help.body': {
-    zh: '/new 新建会话 · /model 切换模型 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
-    en: '/new session · /model switch model · /files · /terminal · /clear · @ to reference a file',
+    zh: '/new 新建会话 · /model 切换模型 · /theme 外观 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
+    en: '/new session · /model switch model · /theme appearance · /files · /terminal · /clear · @ to reference a file',
   },
   'composer.notice.mcp': {
     zh: 'MCP 连接器请在桌面端「连接器」窗口管理，或运行 `nini mcp`。',
@@ -763,6 +763,10 @@ export const MESSAGES: Record<string, Entry> = {
   'cmd.clear.desc': {
     zh: '清空输入框',
     en: 'Clear the draft',
+  },
+  'cmd.theme.desc': {
+    zh: '切换主题（外观：跟随系统 / 浅色 / 深色）',
+    en: 'Switch theme (appearance: system / light / dark)',
   },
   'cmd.help.desc': {
     zh: '命令与快捷键',
@@ -889,8 +893,16 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Terminal',
   },
   'theme.toggle': {
-    zh: '主题：{mode}（点击切换）',
-    en: 'Theme: {mode} (click to switch)',
+    zh: '主题：{mode} · 点击切换到{next}',
+    en: 'Theme: {mode} · click to switch to {next}',
+  },
+  'theme.current': {
+    zh: '当前：{mode}',
+    en: 'Current: {mode}',
+  },
+  'appearance.title': {
+    zh: '外观',
+    en: 'Appearance',
   },
   'theme.light': {
     zh: '浅色',

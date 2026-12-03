@@ -30,9 +30,10 @@ const libDir = path.resolve(here, '..', 'src', 'lib');
 const { applyCompletion, fileInsertion, findTrigger, fuzzyScore } = await import(
   pathToFileURL(path.join(libDir, 'composerTrigger.ts')).href
 );
-const { COMMANDS, findCommand } = await import(
+const { COMMANDS, commandSearchText, findCommand } = await import(
   pathToFileURL(path.join(libDir, 'composerCommands.ts')).href
 );
+const { t } = await import(pathToFileURL(path.join(libDir, 'i18n.ts')).href);
 
 test('/ fires at the start and after whitespace, not inside a word', () => {
   assert.deepEqual(findTrigger('/', 1), { kind: 'slash', start: 0, query: '' });
@@ -89,13 +90,16 @@ test('fileInsertion: files get a space, directories keep the menu open', () => {
 test('command catalogue is the product set and fuzzy filtering is stable', () => {
   assert.deepEqual(
     COMMANDS.map((command) => command.id),
-    ['new', 'sessions', 'model', 'files', 'terminal', 'mcp', 'import', 'clear', 'help'],
+    ['new', 'sessions', 'model', 'files', 'terminal', 'mcp', 'import', 'theme', 'clear', 'help'],
   );
   assert.equal(findCommand('/model')?.id, 'model');
   assert.equal(findCommand('nope'), undefined);
 
   const ids = (query) =>
-    COMMANDS.map((command) => ({ command, score: fuzzyScore(query, command.id) }))
+    COMMANDS.map((command) => ({
+      command,
+      score: fuzzyScore(query, commandSearchText(command, t(command.descriptionKey))),
+    }))
       .filter((entry) => entry.score !== null)
       .sort((a, b) => (a.score ?? 0) - (b.score ?? 0))
       .map((entry) => entry.command.id);
@@ -105,4 +109,11 @@ test('command catalogue is the product set and fuzzy filtering is stable', () =>
   assert.deepEqual(ids('zzz'), []);
   // Subsequence, not prefix: /trm finds /terminal.
   assert.equal(ids('trm')[0], 'terminal');
+
+  // The localized description is part of the haystack: the theme command is
+  // reachable by either its name or its Chinese/English words.
+  assert.equal(ids('theme')[0], 'theme');
+  assert.equal(ids('主题')[0], 'theme');
+  assert.equal(ids('外观')[0], 'theme');
+  assert.equal(ids('浅色')[0], 'theme');
 });

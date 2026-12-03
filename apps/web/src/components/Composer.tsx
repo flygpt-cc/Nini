@@ -19,7 +19,7 @@ import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
-import { COMMANDS, type CommandId } from '../lib/composerCommands';
+import { COMMANDS, commandSearchText, type CommandId } from '../lib/composerCommands';
 import {
   applyCompletion,
   fileInsertion,
@@ -58,7 +58,9 @@ function fileGlyph(hit: FileHit): string {
   if (hit.kind === 'dir') return '▤';
   const name = hit.path.split('/').pop() ?? hit.path;
   const ext = name.includes('.') ? name.split('.').pop()?.toLowerCase() : '';
-  if (['ts', 'tsx', 'js', 'jsx', 'py', 'go', 'rs', 'java', 'rb', 'c', 'cpp', 'sh'].includes(ext ?? ''))
+  if (
+    ['ts', 'tsx', 'js', 'jsx', 'py', 'go', 'rs', 'java', 'rb', 'c', 'cpp', 'sh'].includes(ext ?? '')
+  )
     return '‹›';
   if (['md', 'mdx', 'txt'].includes(ext ?? '')) return '¶';
   if (ext === 'json' || ext === 'yaml' || ext === 'yml' || ext === 'toml') return '{}';
@@ -145,7 +147,7 @@ export function Composer() {
     if (trigger.kind === 'slash') {
       const matched = COMMANDS.map((command) => ({
         command,
-        score: fuzzyScore(trigger.query, command.id),
+        score: fuzzyScore(trigger.query, commandSearchText(command, t(command.descriptionKey))),
       }))
         .filter((entry) => entry.score !== null)
         .sort((a, b) => (a.score ?? 0) - (b.score ?? 0))
@@ -278,6 +280,12 @@ export function Composer() {
       case 'terminal':
         window.dispatchEvent(new CustomEvent('nini:open-panel', { detail: 'terminal' }));
         break;
+      case 'theme':
+        // Opens the top-bar appearance menu (three radio options); choosing a
+        // row goes through the same `applyTheme` used by the cycle button.
+        // The menu takes focus, so do not bounce focus back to the textarea.
+        window.dispatchEvent(new CustomEvent('nini:open-appearance'));
+        return;
       case 'clear':
         break;
       case 'help':
@@ -438,7 +446,9 @@ export function Composer() {
           }
         >
           <div className="composer-menu-head">
-            <span>{trigger?.kind === 'slash' ? t('composer.menu.commands') : t('composer.menu.files')}</span>
+            <span>
+              {trigger?.kind === 'slash' ? t('composer.menu.commands') : t('composer.menu.files')}
+            </span>
             <span className="composer-menu-keys">{t('composer.menu.keys')}</span>
           </div>
           {rows.map((row, index) => (
@@ -476,10 +486,7 @@ export function Composer() {
         disabled={!session || !connected}
         data-composer-input="1"
         onChange={(event) =>
-          onChange(
-            event.target.value,
-            event.target.selectionStart ?? event.target.value.length,
-          )
+          onChange(event.target.value, event.target.selectionStart ?? event.target.value.length)
         }
         onKeyDown={onKeyDown}
         onKeyUp={onCaretMove}

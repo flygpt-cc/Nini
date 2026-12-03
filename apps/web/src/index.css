@@ -1216,17 +1216,141 @@ textarea {
   cursor: not-allowed;
 }
 
-/* 主题切换：只换状态，不动布局；手机上沿用 .icon-btn 的 44px 触控尺寸。 */
-.theme-toggle {
+/* 主题切换：≥1024 是「图标 + 当前状态」的描边按钮，<1024 收成 44px 图标按钮。
+ * 只换状态，不动布局；点击仍走 system → light → dark → system 三态循环。 */
+.theme-picker {
+  position: relative;
   flex: none;
-  width: 28px;
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  flex: none;
   height: 28px;
-  font-size: 14px;
+  padding: 0 9px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-raised-2);
   color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    background 0.12s ease,
+    border-color 0.12s ease,
+    color 0.12s ease;
 }
 
 .theme-toggle:hover:not(:disabled) {
   color: var(--text);
+  border-color: var(--text-faint);
+  background: var(--bg-selected);
+}
+
+.theme-toggle:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 2px;
+}
+
+.theme-toggle-glyph {
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text);
+}
+
+/* 文字只在桌面出现；平板 / 手机保留 44px 纯图标触控目标。 */
+.theme-toggle-label {
+  display: none;
+}
+
+@media (min-width: 1024px) {
+  .theme-toggle-label {
+    display: inline;
+  }
+}
+
+@media (max-width: 1023.98px) {
+  .theme-toggle {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
+
+  .theme-toggle-glyph {
+    font-size: 17px;
+  }
+}
+
+/* 「外观」三选一菜单：由命令面板的 /theme 打开，锚在主题按钮下方。 */
+.theme-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 45;
+  min-width: 184px;
+  padding: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-menu);
+}
+
+.theme-menu-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 8px 7px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.theme-menu-current {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.theme-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 8px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  text-align: left;
+}
+
+.theme-menu-item:hover {
+  color: var(--text);
+  background: var(--bg-selected);
+}
+
+.theme-menu-item:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: -1px;
+}
+
+.theme-menu-item.is-active {
+  border-color: var(--border-strong);
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.theme-menu-check {
+  width: 12px;
+  flex: none;
+  color: var(--accent-text);
+  font-size: 12px;
+  line-height: 1;
 }
 
 .seg {
