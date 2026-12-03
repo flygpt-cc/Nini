@@ -20,56 +20,115 @@ Two different things were being conflated:
 | daemon workspace | `--workspace <path>`; the file/PTY root | chosen once, global to the port |
 | session cwd | per-session working directory | confined to the daemon workspace |
 
+## Prior art (verified 2026-12-03)
+
+| Product | Project key | Session scope | Resume | Multi-root |
+| --- | --- | --- | --- | --- |
+| **Claude Code** | exact working directory, encoded into `~/.claude/projects/<path>` | transcripts per directory; subdirectories do **not** find the parent's sessions | `--continue` current directory; `--resume` picker with `Ctrl+W` (repo worktrees) / `Ctrl+A` (all projects); `--add-dir` extra roots | `--add-dir`, `/add-dir` |
+| **opencode** | git **worktree root**, project id derived from the repo (remote / root commit) | `session.directory` (launch cwd) + `session.path` (relative to project); one global sqlite | project-scoped picker; worktrees are separate projects; `sandboxes` list extra dirs | `project.sandboxes` |
+| **Cursor** | folder path, or the `.code-workspace` **file** for multi-root | chats keyed to a workspace identity in a global index + per-workspace storage | Agents Window reads transcripts from disk; rename/move creates a new identity | `.code-workspace` (a set of folders) |
+| **Aider** | git root (or launch directory outside a repo) | one append-only `.aider.chat.history.md` per repo, all sessions in it; no global index | `--restore-chat-history` (whole file) | `--subtree-only` |
+| **Pi** | exact working directory, recorded on the session and never changed | sessions grouped by directory under `~/.pi/agent/sessions/` | `--continue` current dir; `--resume` can open any dir, runs in the session's recorded dir; missing dir → continue here / fork here / cancel | extension (`pi-workspaces`): named set of roots, one active |
+
+What we take:
+
+- **opencode / Aider**: the project root is the git worktree root, so launching
+  from `src/` still lands in the project instead of creating a second history
+  folder (Claude's exact-cwd split is a known annoyance).
+- **opencode**: keep both `directory` (the launch cwd, may be a subdirectory)
+  and `path` (relative to the project) on the session.
+- **Claude / Pi**: `--continue` is project-scoped; the picker can widen to the
+  repository's worktrees and then to every project.
+- **Pi**: if the recorded directory disappeared, ask *continue here / fork here
+  / cancel*; never silently run in the wrong tree.
+- **Cursor**: a global index (registry) plus per-project content, so listing
+  projects never scans every state directory.
+- **Pi**: the footer shows folder/session/model/context/cost, not just a spinner.
+
+What we deliberately do differently:
+
+- **Content isolation**: one state directory and one daemon per project
+  (tokens, sqlite, uploads, relay identity). opencode/Cursor use one global
+  database; we prefer crash/token isolation. The registry hides the extra
+  process/port from the user.
+- **V1 is single-root.** A project is one root; extra roots are a later,
+  explicit feature (a named workspace with `roots[]`), not an implicit
+  `--add-dir` that silently widens the file boundary.
+
 ## The model
 
-**A project is a directory.** One canonical absolute path maps to exactly one
-project id, one state directory and (when running) one daemon.
+**A project is a working tree.** The project root is the git worktree root when
+the directory is inside a repository, otherwise `realpath(cwd)`.
 
 ```
-project path   /Users/example/code/nini          (realpath, no trailing slash)
-project id     sha256(path)[:12]                e.g. 3f9c2a1b7d40
-project name   basename(path) + short id        e.g. nini-3f9c2a1b
-state dir      ~/.nini/projects/<id>/           token, nini.db, uploads/, IDENTITY.md …
-registry       ~/.nini/projects.json            path → {id, name, port, last_used}
-daemon         nini serve --workspace <path> --port <recorded port>
+launch cwd     /Users/example/code/nini/src     (subdirectory is allowed)
+project root   /Users/example/code/nini         (git worktree root, else cwd)
+project id     sha256(project root)[:12]      e.g. 3f9c2a1b7d40
+project name   basename(root) + short id      e.g. nini-3f9c2a1b
+state dir      ~/.nini/projects/<id>/         token, nini.db, uploads/, IDENTITY.md …
+registry       ~/.nini/projects.json          path → {id, name, port, last_used,
+                                               git_common_dir, remote}
+daemon         nini serve --workspace <root> --port <recorded port>
                  with NINI_HOME=~/.nini/projects/<id>
-session.cwd    defaults to <path>; file API and PTY are rooted at <path>
+session        directory = launch cwd, path = relative to root
+file API/PTY   rooted at <root>; a session cwd may be any subdirectory of it
 ```
 
 Rules:
 
-1. **cwd decides the project.** `nini` resolves the current directory with
-   `realpath`, never the parent and never "whatever daemon is running".
-2. **No silent cross-project attach.** If the daemon on 4096 belongs to another
-   project, start/attach the project for this cwd on its own port instead.
-3. **One daemon per project.** Ports are recorded; if the recorded port is
+1. **Root decides the project.** `nini` resolves `git rev-parse --show-toplevel`
+   first, then `realpath(cwd)`. Two shells in the same repo share a project;
+   two worktrees are two projects.
+2. **The session remembers where it started.** `directory` is the launch cwd
+   (may be `src/api`), `path` is relative to the root; `--continue` picks the
+   most recent session of the **project**, not of the exact subdirectory.
+3. **No silent cross-project attach.** If the daemon on 4096 belongs to another
+   project, start/attach this project on its own port.
+4. **One daemon per project.** Ports are recorded; if the recorded port is
    taken, allocate the next free port and update the registry. Two terminals in
-   two projects can run at the same time; they never share sqlite or tokens.
-4. **Sessions never cross the root.** A session's `cwd` may be a subdirectory
-   of the project path; it cannot point outside it. The file API resolves and
-   confines to the project root (existing 403 behaviour).
-5. **The UI always shows the mapping.** Status bar: `project · /abs/path`.
-   A switcher lists projects with path, running state and port; switching
-   starts/attaches, it does not rewrite the current project.
+   two projects run at the same time; they never share sqlite or tokens.
+5. **Sessions never cross the root.** A session's `cwd` may be a subdirectory
+   of the project root; it cannot point outside it. The file API resolves and
+   confines to the root (existing 403 behaviour).
+6. **The UI always shows the mapping.** Status bar: `project · /abs/path`.
+   The picker lists projects with path, running state and port; switching
+   starts/attaches, it never rewrites the current project.
+7. **Missing directory is a decision, not a guess.** If a project path no
+   longer exists: `c` continue in the current directory, `f` fork the session
+   into it, `Esc` cancel. Nothing is rewritten silently.
 
 ## Lifecycle
 
 ```
 nini (no subcommand)
-  cwd = realpath(getcwd())
-  entry = registry.find(cwd)
+  cwd  = realpath(getcwd())
+  root = git_toplevel(cwd) or cwd          # worktree root when inside a repo
+  entry = registry.find(root)
   if entry is None:
-      id = sha256(cwd)[:12]
+      id = sha256(root)[:12]
       create ~/.nini/projects/<id>/ (0700, token 0600)
-      entry = registry.add(cwd, id, name=basename+short, port=free_port())
-  if daemon(entry.port) is healthy and its /api/info.workspace == cwd:
+      entry = registry.add(root, id, name=basename+short, port=free_port(),
+                           git_common_dir, remote)
+  if daemon(entry.port) is healthy and its /api/info.workspace == root:
       attach
   else:
-      start `nini serve --workspace cwd --port entry.port` detached
+      start `nini serve --workspace root --port entry.port` detached
         (NINI_HOME=~/.nini/projects/<id>)
       wait for /health, attach
-  TUI shows entry.name + cwd
+  session.directory = cwd; session.path = relpath(cwd, root)
+  TUI shows entry.name + root
 ```
+
+Resume:
+
+- `nini --continue` → the newest session whose `project_id` is this project,
+  regardless of the subdirectory it started in.
+- `nini --resume` → picker: current project first, then the repository's other
+  worktrees (`git_common_dir`), then every project on the machine. Selecting a
+  session from another project runs it in that project's root; it never copies
+  the session into the current one unless the user asks to fork.
+- A session whose `directory` is missing triggers the continue/fork/cancel
+  choice described above.
 
 - `nini serve --workspace X` remains the explicit form; it registers `X` as a
   project if it is not already registered.
@@ -104,10 +163,13 @@ Existing installs have `~/.nini/workspaces/<name>/` and a daemon started with
 
 ## UI contract
 
-| Surface | Shows | On cwd mismatch |
+| Surface | Shows | On mismatch |
 | --- | --- | --- |
 | TUI status bar | `project · /abs/path` | never attaches silently; the path is the project's path |
+| TUI footer | session title · model · queue · turn status (`● 调用 bash · 12s`) | one line, dim when idle |
 | TUI switcher (`Ctrl+X p` / `/project`) | name, path, running/port, last used | Enter attaches; `n` creates a project for a typed path |
+| `--resume` picker | current project → repo worktrees → all projects | selecting another project runs it in that project's root |
+| Missing directory | continue here / fork here / cancel | no silent rewrite |
 | Web connect | a service URL + token | a project is a daemon; the connect page lists local projects when it can |
 | Mobile | same as web | no implicit switch |
 | Errors | "daemon on :4096 belongs to /other; using project /this on :4097" | actionable, never a silent wrong tree |
@@ -134,10 +196,14 @@ cwd unless they are the same string.
 
 ## Migration plan
 
-1. Registry + `realpath(cwd)` resolution + per-project daemon start/attach
-   (keeps `nini serve --workspace` working).
-2. TUI status bar reads the project path; add the switcher.
-3. Legacy adoption (reuse a running daemon whose workspace equals the cwd).
-4. Web/mobile project picker (optional; they already connect to a URL).
-5. Remove the global `service_url = 4096` assumption from the CLI; keep it as
+1. Registry + git-root detection (`git rev-parse --show-toplevel`, fallback
+   `realpath(cwd)`) + per-project daemon start/attach (keeps
+   `nini serve --workspace` working).
+2. Sessions get `project_id` and `path` (relative to the root), with a backfill
+   from `cwd` + the registry; `--continue` becomes project-scoped.
+3. TUI status bar/footer reads the project; add `/project` and the resume
+   picker (current project → worktrees → all projects).
+4. Legacy adoption (reuse a running daemon whose workspace equals the root).
+5. Web/mobile project picker (optional; they already connect to a URL).
+6. Remove the global `service_url = 4096` assumption from the CLI; keep it as
    the default for the first project.
