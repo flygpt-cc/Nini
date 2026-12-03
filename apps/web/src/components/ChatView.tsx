@@ -122,6 +122,9 @@ export function ChatView() {
   const loadOlder = useStore((state) => state.loadOlder);
   const policyNotices = useStore((state) => state.policyNotices);
   const messageById = useStore((state) => state.messageById);
+  const busyNotice = useStore((state) => state.busyNotice);
+  const retryBlockedSend = useStore((state) => state.retryBlockedSend);
+  const dismissBusy = useStore((state) => state.dismissBusy);
 
   /**
    * A turn's policy summary belongs after the turn's *last assistant* message,
@@ -389,6 +392,25 @@ export function ChatView() {
           </button>
         )}
       </div>
+      {busyNotice && busyNotice.sessionId === session.id && (
+        <div className="busy-turn" role="alert">
+          <div className="busy-turn-text">
+            <strong>{t('error.sessionBusy.title')}</strong>
+            <span className="muted small">
+              {' '}
+              {t('error.sessionBusy.body', { seconds: busyNotice.seconds })}
+            </span>
+          </div>
+          <div className="busy-turn-actions">
+            <button type="button" className="btn danger" onClick={() => void retryBlockedSend()}>
+              {t('action.abortTurn')}
+            </button>
+            <button type="button" className="btn" onClick={dismissBusy}>
+              {t('action.close')}
+            </button>
+          </div>
+        </div>
+      )}
       <Composer />
     </section>
   );

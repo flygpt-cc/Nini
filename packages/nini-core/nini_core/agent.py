@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +44,7 @@ from .context import (
     assemble_context,
     empty_stats,
 )
-from .errors import AgentFailure, SessionNotFound
+from .errors import AgentFailure, SessionBusy, SessionNotFound
 from .permission import PermissionManager
 from .provider.base import (
     Done,
@@ -54,6 +55,7 @@ from .provider.base import (
     ToolCallDelta,
     Usage,
 )
+from .providers import normalize_model_ref
 from .store import Store
 from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolContext, ToolRegistry
 
@@ -77,6 +79,21 @@ The old default (8) was low enough that ordinary multi-file work ran out and the
 turn ended mid-task with a silent stop. 32 covers a realistic refactor and is
 overridable with ``NINI_MAX_ITERATIONS``.
 """
+
+
+def _provider_catalog() -> Any:
+    """``providers.json`` as a catalogue, or ``None`` when it cannot be read.
+
+    A broken catalogue must never fail a turn: the caller then normalises with
+    "only this provider's prefix" and the gateway answers the real error.
+    """
+    try:
+        from .providers import load
+
+        return load()
+    except Exception:  # noqa: BLE001 - missing/corrupt file, permissions, JSON…
+        log.debug("providers.json is unusable; model refs are normalised without it")
+        return None
 
 
 def describe_call(call: ToolCall) -> str:
@@ -133,6 +150,8 @@ class Agent:
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._scopes: dict[str, anyio.CancelScope] = {}
         self._state: dict[str, dict[str, Any]] = {}
+        # Wall clock start of the current turn, for `409 session_busy` bodies.
+        self._turn_started: dict[str, float] = {}
         # Contract §23: the turn id scopes `turn` approvals; dropped when the
         # turn ends (idle *or* abort).
         self._turns: dict[str, str] = {}
@@ -145,9 +164,29 @@ class Agent:
     def running_sessions(self) -> list[str]:
         return [sid for sid, task in self._tasks.items() if not task.done()]
 
+    def running_info(self, session_id: str) -> dict[str, Any]:
+        """Whether a turn is live and for how long (milliseconds).
+
+        ``running_ms`` is ``0`` when nothing runs, so a client can tell a real
+        busy session from a status row that was never reset (it then calls
+        ``force-idle`` and retries once).
+        """
+        running = self.is_running(session_id)
+        started = self._turn_started.get(session_id)
+        running_ms = 0
+        if running and started is not None:
+            running_ms = max(0, int((time.monotonic() - started) * 1000))
+        return {
+            "running": running,
+            "turn_id": self._turns.get(session_id),
+            "running_ms": running_ms,
+        }
+
     def start(self, session_id: str) -> asyncio.Task[None]:
         if self.is_running(session_id):
-            raise AgentFailure(f"turn already running for {session_id}", code="session_busy")
+            info = self.running_info(session_id)
+            raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
+        self._turn_started[session_id] = time.monotonic()
         task = asyncio.create_task(self._turn(session_id), name=f"nini-turn-{session_id}")
         self._tasks[session_id] = task
         task.add_done_callback(lambda t, sid=session_id: self._forget(sid, t))
@@ -156,6 +195,7 @@ class Agent:
     def _forget(self, session_id: str, task: asyncio.Task[None]) -> None:
         if self._tasks.get(session_id) is task:
             self._tasks.pop(session_id, None)
+        self._turn_started.pop(session_id, None)
 
     async def abort(self, session_id: str, *, wait: bool = True, timeout: float = 10.0) -> bool:
         scope = self._scopes.get(session_id)
@@ -191,6 +231,7 @@ class Agent:
         self._tasks.clear()
         self._scopes.clear()
         self._state.clear()
+        self._turn_started.clear()
 
     # -- turn --------------------------------------------------------------
     async def _turn(self, session_id: str) -> None:
@@ -207,7 +248,14 @@ class Agent:
             await self._finish_aborted(session_id)
         except Exception as exc:  # noqa: BLE001 - a turn must not kill the runtime
             log.exception("turn failed for session %s", session_id)
-            await self._finish_failed(session_id, exc)
+            try:
+                await self._finish_failed(session_id, exc)
+            except Exception:  # noqa: BLE001 - the cleanup itself must not leave a stuck turn
+                log.exception("could not finish the failed turn for %s", session_id)
+                try:
+                    await self._set_status(session_id, "idle")
+                except Exception:  # noqa: BLE001 - last resort
+                    log.exception("could not reset %s to idle", session_id)
         finally:
             # Contract §23: `turn` grants die with the turn, whether it finished
             # normally, was aborted, or failed.
@@ -221,12 +269,7 @@ class Agent:
         if session is None:
             raise SessionNotFound(session_id)
         await self._set_status(session_id, "running")
-        model = session.get("model") or self.model
-        # Sessions may store "provider/model"; OpenAI-compatible
-        # endpoints expect the bare model id.
-        provider_id = getattr(self.provider, "provider_id", None)
-        if model and "/" in model and provider_id and model.split("/", 1)[0] == provider_id:
-            model = model.split("/", 1)[1]
+        model = self._wire_model(session.get("model") or self.model)
         ctx = ToolContext(
             workspace=self.workspace,
             bash_timeout=self.bash_timeout,
@@ -421,10 +464,19 @@ class Agent:
         *,
         aborted: bool = False,
         tool_calls: list[ToolCall] | None = None,
+        error: str | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         data = dict(message.get("data") or {})
         if tool_calls:
             data["tool_calls"] = [call.to_dict() for call in tool_calls]
+        if error:
+            # Contract §24 already reports a turned-off turn on the message
+            # (`error`); a failed turn uses the same field so the transcript says
+            # *why* it stopped instead of looking like a silent abort.
+            data["error"] = error
+        if extra:
+            data.update({key: value for key, value in extra.items() if value is not None})
         await self.store.update_message(message["id"], content=text, data=data)
         updated = dict(message, content=text, data=data)
         await self.bus.publish(
@@ -435,6 +487,10 @@ class Agent:
         payload: dict[str, Any] = {"message_id": message["id"], "usage": usage.to_dict()}
         if aborted:
             payload["aborted"] = True
+        if error:
+            payload["error"] = error
+        if extra:
+            payload.update({key: value for key, value in extra.items() if value is not None})
         await self.bus.publish("message.completed", session_id, payload)
 
     async def _persist_tool_calls(
@@ -664,6 +720,31 @@ class Agent:
             },
         )
 
+    # -- model reference ---------------------------------------------------
+    def wire_model(self, model: str | None = None) -> str | None:
+        """The bare model id a gateway expects (defaults to this agent's model)."""
+        return self._wire_model(self.model if model is None else model)
+
+    def _wire_model(self, model: str | None) -> str | None:
+        """Normalise a stored ``provider/model`` ref for the wire.
+
+        ``providers.json`` is consulted so a session imported from a *different*
+        provider (``deepseek-oversea/deepseek-flash`` while the default is
+        ``deepseek-mainland``) still sends ``deepseek-flash``; an aggregator model
+        such as OpenRouter's ``deepseek/deepseek-chat:free`` stays intact.
+        """
+        provider_id = getattr(self.provider, "provider_id", None)
+        catalog = _provider_catalog()
+        known: frozenset[str] = frozenset()
+        own: frozenset[str] = frozenset()
+        if catalog is not None:
+            providers = getattr(catalog, "providers", None) or {}
+            known = frozenset(providers)
+            entry = providers.get(provider_id) if provider_id else None
+            if entry is not None:
+                own = frozenset(spec.id for spec in getattr(entry, "models", ()) or ())
+        return normalize_model_ref(model, provider_id, known, own_models=own)
+
     # -- status / failure --------------------------------------------------
     async def _set_status(self, session_id: str, status: str) -> None:
         await self.store.update_session(session_id, status=status, updated_at=iso_now())
@@ -685,22 +766,118 @@ class Agent:
             message = await self.store.get_message(message_id)
             if message is not None:
                 await self._complete_message(session_id, message, text, Usage(), aborted=True)
+        await self._settle_pending_permissions(session_id, reason="aborted")
         await self._set_status(session_id, "idle")
 
     async def _finish_failed(self, session_id: str, exc: Exception) -> None:
+        """Close a failed turn *completely*: message, error event, idle status.
+
+        The turn must leave nothing behind that can answer the next prompt with
+        ``409 session_busy``. That means: the assistant message is completed with
+        its error, the event says which provider/model was being used (a bare
+        ``503 model_not_found`` is unfixable without it), any approval still
+        waiting is settled, and the session goes back to ``idle`` — not
+        ``error``, which clients render as a stuck, un-sendable conversation.
+        """
         code = getattr(exc, "code", "agent_error")
+        provider_model = self._failure_context()
         state = self._state.get(session_id) or {}
         message_id = state.get("message_id")
         text = "".join(state.get("text") or [])
         if message_id:
             message = await self.store.get_message(message_id)
             if message is not None:
-                await self._complete_message(session_id, message, text, Usage(), aborted=True)
-        await self.bus.publish("error", session_id, {"code": code, "message": str(exc)})
+                await self._complete_message(
+                    session_id,
+                    message,
+                    text,
+                    Usage(),
+                    error=code,
+                    extra=provider_model,
+                )
+        await self.bus.publish(
+            "error",
+            session_id,
+            {"code": code, "message": str(exc), **provider_model},
+        )
+        await self._settle_pending_permissions(session_id, reason="failed")
         try:
-            await self._set_status(session_id, "error")
+            await self._set_status(session_id, "idle")
         except Exception:  # noqa: BLE001 - never mask the original failure
-            log.exception("failed to mark session %s as error", session_id)
+            log.exception("failed to mark session %s as idle", session_id)
+
+    def _failure_context(self) -> dict[str, Any]:
+        """``{"provider_id", "model"}`` of the turn that failed (diagnosis only)."""
+        provider_id = getattr(self.provider, "provider_id", None)
+        model = None
+        try:
+            model = self._wire_model(self.model)
+        except Exception:  # noqa: BLE001 - diagnostics must never mask a failure
+            model = None
+        return {
+            "provider_id": provider_id,
+            "model": model or getattr(self.provider, "model", None),
+        }
+
+    async def _settle_pending_permissions(self, session_id: str, *, reason: str) -> None:
+        """Deny approvals still waiting when a turn ends abnormally.
+
+        The waiter itself is cancelled by the turn scope, but the *stored* row
+        stays ``pending``; a UI (or a later turn) would show a dialog nobody can
+        answer. Resolving it as ``deny/by=system`` is the honest state and the
+        event clears the clients' permission bars.
+        """
+        try:
+            rows = await self.store.list_permissions(session=session_id, status="pending")
+        except Exception:  # noqa: BLE001 - best effort, never fail the turn
+            log.debug("could not list pending permissions for %s", session_id, exc_info=True)
+            return
+        for row in rows:
+            request_id = row.get("id")
+            if not request_id:
+                continue
+            try:
+                changed = await self.store.resolve_permission(
+                    request_id, "deny", "system", iso_now()
+                )
+                if changed:
+                    await self.bus.publish(
+                        "permission.resolved",
+                        session_id,
+                        {
+                            "request_id": request_id,
+                            "decision": "deny",
+                            "by": "system",
+                            "reason": reason,
+                        },
+                    )
+            except Exception:  # noqa: BLE001 - one row must not stop the cleanup
+                log.debug("could not settle permission %s", request_id, exc_info=True)
+
+    async def force_idle(self, session_id: str) -> bool:
+        """Reset a session whose status row is stuck, *without* touching a live turn.
+
+        Returns whether the row changed. Raises :class:`SessionBusy` when a turn
+        really is running — the service turns that into a 409, so "force idle"
+        can never kill real work.
+        """
+        if self.is_running(session_id):
+            info = self.running_info(session_id)
+            raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
+        # A finished task that the event loop has not reaped yet is not a turn;
+        # drop the bookkeeping so the next prompt starts cleanly.
+        self._tasks.pop(session_id, None)
+        self._turn_started.pop(session_id, None)
+        self._scopes.pop(session_id, None)
+        self._state.pop(session_id, None)
+        await self._settle_pending_permissions(session_id, reason="forced_idle")
+        row = await self.store.get_session(session_id)
+        if row is None:
+            return False
+        changed = str(row.get("status") or "") != "idle"
+        if changed:
+            await self._set_status(session_id, "idle")
+        return changed
 
 
 __all__ = ["DEFAULT_SYSTEM_PROMPT", "Agent", "describe_call"]

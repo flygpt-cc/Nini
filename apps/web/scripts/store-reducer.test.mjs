@@ -110,8 +110,13 @@ const apply = (state, events) => {
 
 test('the same seq inside one batch is applied once (duplicate frames)', () => {
   let { state } = apply(emptyState(), [
-    envelope(1, 'message.created', { message: { id: MESSAGE, session: SESSION, role: 'assistant' } }),
-    envelope(2, 'part.updated', { message_id: MESSAGE, part: { id: PART, message_id: MESSAGE, type: 'text', text: '' } }),
+    envelope(1, 'message.created', {
+      message: { id: MESSAGE, session: SESSION, role: 'assistant' },
+    }),
+    envelope(2, 'part.updated', {
+      message_id: MESSAGE,
+      part: { id: PART, message_id: MESSAGE, type: 'text', text: '' },
+    }),
   ]);
 
   const delta = envelope(3, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'hello ' });
@@ -123,7 +128,10 @@ test('the same seq inside one batch is applied once (duplicate frames)', () => {
 
 test('a replay that overlaps the cursor (since too old) does not duplicate text', () => {
   const events = [
-    envelope(1, 'part.updated', { message_id: MESSAGE, part: { id: PART, message_id: MESSAGE, type: 'text', text: '' } }),
+    envelope(1, 'part.updated', {
+      message_id: MESSAGE,
+      part: { id: PART, message_id: MESSAGE, type: 'text', text: '' },
+    }),
     envelope(2, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'alpha ' }),
     envelope(3, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'beta ' }),
   ];
@@ -142,7 +150,10 @@ test('a replay that overlaps the cursor (since too old) does not duplicate text'
 
 test('deltas accumulate per (message_id, part_id); a foreign message cannot steal a part id', () => {
   let { state } = apply(emptyState(), [
-    envelope(1, 'part.updated', { message_id: MESSAGE, part: { id: PART, message_id: MESSAGE, type: 'text', text: '' } }),
+    envelope(1, 'part.updated', {
+      message_id: MESSAGE,
+      part: { id: PART, message_id: MESSAGE, type: 'text', text: '' },
+    }),
     envelope(2, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'mine ' }),
   ]);
   // A second message (different id) reuses the same part id: must be ignored.
@@ -165,7 +176,12 @@ test('snapshot + replay overlap keeps counts, merges by id and keeps the longer 
     parts: { msg_a: ['pa'], msg_b: ['pb'] },
     // Event-derived text is longer than the persisted snapshot copy.
     partById: {
-      pa: { id: 'pa', message_id: 'msg_a', type: 'text', text: 'streamed answer, not yet persisted' },
+      pa: {
+        id: 'pa',
+        message_id: 'msg_a',
+        type: 'text',
+        text: 'streamed answer, not yet persisted',
+      },
       pb: { id: 'pb', message_id: 'msg_b', type: 'text', text: 'short' },
     },
   };
@@ -185,24 +201,40 @@ test('snapshot + replay overlap keeps counts, merges by id and keeps the longer 
     ],
   );
   const merged = { ...state, ...patch };
-  assert.deepEqual(idsOf(merged.messages[SESSION]), ['msg_a', 'msg_b', 'msg_c'], 'no message is appended twice');
+  assert.deepEqual(
+    idsOf(merged.messages[SESSION]),
+    ['msg_a', 'msg_b', 'msg_c'],
+    'no message is appended twice',
+  );
   assert.equal(new Set(merged.messages[SESSION]).size, merged.messages[SESSION].length);
   assert.deepEqual(idsOf(merged.parts.msg_a), ['pa'], 'no duplicate part id in the order list');
   assert.deepEqual(idsOf(merged.parts.msg_b), ['pb']);
   assert.deepEqual(idsOf(merged.parts.msg_c), ['pc']);
-  assert.equal(merged.partById.pa.text, 'streamed answer, not yet persisted', 'longer streamed text wins');
+  assert.equal(
+    merged.partById.pa.text,
+    'streamed answer, not yet persisted',
+    'longer streamed text wins',
+  );
   assert.equal(Object.keys(merged.partById).length, 3);
 
   // Applying the same snapshot a second time (repeated resync) changes nothing.
-  const again = { ...merged, ...mergeHistory(merged, SESSION, [
-    { id: 'msg_a', session: SESSION, role: 'assistant', created_at: 'x' },
-    { id: 'msg_b', session: SESSION, role: 'assistant', created_at: 'x' },
-    { id: 'msg_c', session: SESSION, role: 'user', created_at: 'x' },
-  ], [
-    { id: 'pa', message_id: 'msg_a', type: 'text', text: 'streamed' },
-    { id: 'pb', message_id: 'msg_b', type: 'text', text: 'short' },
-    { id: 'pc', message_id: 'msg_c', type: 'text', text: 'question' },
-  ]) };
+  const again = {
+    ...merged,
+    ...mergeHistory(
+      merged,
+      SESSION,
+      [
+        { id: 'msg_a', session: SESSION, role: 'assistant', created_at: 'x' },
+        { id: 'msg_b', session: SESSION, role: 'assistant', created_at: 'x' },
+        { id: 'msg_c', session: SESSION, role: 'user', created_at: 'x' },
+      ],
+      [
+        { id: 'pa', message_id: 'msg_a', type: 'text', text: 'streamed' },
+        { id: 'pb', message_id: 'msg_b', type: 'text', text: 'short' },
+        { id: 'pc', message_id: 'msg_c', type: 'text', text: 'question' },
+      ],
+    ),
+  };
   assert.deepEqual(again.messages[SESSION], merged.messages[SESSION]);
   assert.equal(again.partById.pa.text, merged.partById.pa.text);
 });
@@ -212,7 +244,11 @@ test('duplicate file.changed frames for one path bump the version once inside th
     envelope(index + 1, 'file.changed', { path: 'src/dup.ts', kind: 'modified' }),
   );
   const { state } = apply(emptyState(), burst);
-  assert.equal(state.fileVersion, 1, `40 frames for one path inside 300ms → 1 bump, got ${state.fileVersion}`);
+  assert.equal(
+    state.fileVersion,
+    1,
+    `40 frames for one path inside 300ms → 1 bump, got ${state.fileVersion}`,
+  );
 
   // A different path is a different change.
   const { state: next } = apply(state, [envelope(41, 'file.changed', { path: 'src/other.ts' })]);
@@ -226,7 +262,10 @@ test('duplicate file.changed frames for one path bump the version once inside th
 
 test('resync.required supersedes the rest of the batch but keeps earlier patches', () => {
   const { state, resyncNeeded } = apply(emptyState(), [
-    envelope(1, 'part.updated', { message_id: MESSAGE, part: { id: PART, message_id: MESSAGE, type: 'text', text: '' } }),
+    envelope(1, 'part.updated', {
+      message_id: MESSAGE,
+      part: { id: PART, message_id: MESSAGE, type: 'text', text: '' },
+    }),
     envelope(2, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'kept ' }),
     envelope(3, 'resync.required', { since: 0, latest: 99 }),
     envelope(4, 'part.delta', { message_id: MESSAGE, part_id: PART, delta: 'dropped' }),
@@ -236,4 +275,29 @@ test('resync.required supersedes the rest of the batch but keeps earlier patches
   // The rebuild re-anchors the cursor on the snapshot's `last_seq`, so the
   // marker itself must not advance `lastSeq` (that would skip the gap).
   assert.equal(state.lastSeq, 2);
+});
+
+test('a failed turn names the provider and model (503 alone is undiagnosable)', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'error', {
+      code: 'http_503',
+      message: '503 model_not_found',
+      provider_id: 'deepseek-mainland',
+      model: 'deepseek-flash',
+    }),
+  ]);
+  const toast = state.toasts.at(-1);
+  assert.equal(toast.kind, 'error');
+  assert.match(toast.text, /http_503/);
+  assert.match(toast.text, /deepseek-mainland · deepseek-flash/);
+  assert.match(toast.text, /model_not_found/);
+});
+
+test('an abort notice is info and carries no provider suffix', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'error', { code: 'aborted', message: 'turn aborted' }),
+  ]);
+  const toast = state.toasts.at(-1);
+  assert.equal(toast.kind, 'info');
+  assert.equal(toast.text, 'turn aborted');
 });

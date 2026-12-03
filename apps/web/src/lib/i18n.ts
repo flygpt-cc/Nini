@@ -28,6 +28,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '停止',
     en: 'Stop',
   },
+  'action.abortTurn': {
+    zh: '中止',
+    en: 'Abort',
+  },
   'action.retry': {
     zh: '重试',
     en: 'Retry',
@@ -367,6 +371,22 @@ export const MESSAGES: Record<string, Entry> = {
   'error.conflict.body': {
     zh: '保存前文件在别处被改过。重新加载后再保存。',
     en: 'The file changed elsewhere before saving. Reload, then save.',
+  },
+  'error.sessionBusy.title': {
+    zh: '上一回合仍在运行',
+    en: 'A turn is still running',
+  },
+  'error.sessionBusy.body': {
+    zh: '已运行 {seconds} 秒，可等待或中止。',
+    en: 'It has been running for {seconds}s. Wait for it, or abort and resend.',
+  },
+  'error.sessionBusy.message': {
+    zh: '上一回合仍在运行（已 {seconds} 秒），可等待或中止。',
+    en: 'The previous turn has been running for {seconds}s. Wait for it, or abort and resend.',
+  },
+  'error.providerModel': {
+    zh: '{provider} · {model}',
+    en: '{provider} · {model}',
   },
   'error.rpcDisconnected.title': {
     zh: '连接中断',

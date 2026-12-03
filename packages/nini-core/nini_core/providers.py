@@ -183,9 +183,7 @@ def slugify_provider_id(name: str) -> str:
 
 def validate_provider_id(provider_id: str) -> str:
     if not isinstance(provider_id, str) or not PROVIDER_ID_RE.match(provider_id.strip()):
-        raise ProviderConfigError(
-            "provider id must match [A-Za-z0-9][A-Za-z0-9._-]*"
-        )
+        raise ProviderConfigError("provider id must match [A-Za-z0-9][A-Za-z0-9._-]*")
     return provider_id.strip()
 
 
@@ -547,6 +545,58 @@ def split_model_ref(ref: str) -> tuple[str, str]:
     return provider_id.strip(), model_id.strip()
 
 
+def normalize_model_ref(
+    model: str | None,
+    provider_id: str | None,
+    known_provider_ids: Iterable[str] = (),
+    *,
+    own_models: Iterable[str] = (),
+) -> str | None:
+    """Strip a ``provider/`` prefix that must not reach the gateway.
+
+    Sessions (including the ones imported from opencode) store a model as
+    ``provider/model``. An OpenAI-compatible gateway wants the bare model id, and
+    sending the full ref is exactly the ``503 model_not_found`` this function
+    exists to prevent:
+
+    * ``deepseek-mainland/deepseek-flash`` with ``provider_id=deepseek-mainland``
+      → ``deepseek-flash`` (the prefix is *this* provider);
+    * ``deepseek-oversea/deepseek-flash`` while the default provider is
+      ``deepseek-mainland`` → ``deepseek-flash`` (the prefix names *another*
+      provider in ``providers.json`` — the stub gateway of the old provider has
+      the same model names);
+    * ``anthropic/claude-sonnet-4`` with neither ``anthropic`` known nor equal to
+      the provider → untouched: OpenRouter-style namespaced ids are model ids,
+      not provider refs.
+
+    ``own_models`` is the catalogue entry of the *current* provider. When the
+    full ref is one of its models (an aggregator such as OpenRouter listing
+    ``deepseek/deepseek-chat:free``), the ref is kept verbatim even if a provider
+    with that name exists — the catalogue is the authority on what to send.
+
+    Anything without a slash, or with an empty side, is returned unchanged so a
+    plain model id or a malformed ref never loses characters.
+    """
+    if not model or not isinstance(model, str):
+        return model
+    prefix, sep, rest = model.partition("/")
+    if not sep or not prefix or not rest:
+        return model
+    if provider_id and prefix == provider_id:
+        return rest
+    known = (
+        known_provider_ids
+        if isinstance(known_provider_ids, (set, frozenset))
+        else set(known_provider_ids)
+    )
+    if prefix not in known:
+        return model
+    own = own_models if isinstance(own_models, (set, frozenset)) else set(own_models)
+    if model in own:
+        return model
+    return rest
+
+
 def _env_value(environ: Mapping[str, str], name: str) -> str | None:
     value = environ.get(name)
     if value is None:
@@ -555,9 +605,7 @@ def _env_value(environ: Mapping[str, str], name: str) -> str | None:
     return value or None
 
 
-def provider_api_key(
-    provider: Provider, environ: Mapping[str, str] | None = None
-) -> str | None:
+def provider_api_key(provider: Provider, environ: Mapping[str, str] | None = None) -> str | None:
     """The key the runtime would use: stored plaintext wins over the env var."""
     if provider.api_key:
         return provider.api_key
@@ -852,6 +900,7 @@ __all__ = [
     "models_from_payload",
     "nini_home",
     "normalize_base_url",
+    "normalize_model_ref",
     "preset_for_base_url",
     "provider_api_key",
     "provider_presets",

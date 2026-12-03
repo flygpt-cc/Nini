@@ -3385,3 +3385,44 @@ html.nini-bg *::after {
   animation-play-state: paused !important;
   transition: none !important;
 }
+
+/* ---------------------------------------------------------------------------
+ * `409 session_busy` banner (above the composer)
+ *
+ * A refused send because the previous turn is still running is a *wait or
+ * abort* decision, not an error toast: it stays visible, names the elapsed time
+ * and offers 中止（abort + resend）. Neutral surface + warn border, same language
+ * as the permission strip.
+ * ------------------------------------------------------------------------- */
+.busy-turn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 16px 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  background: var(--warn-soft);
+  color: var(--text);
+}
+
+.busy-turn-text {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+}
+
+.busy-turn-text strong {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.busy-turn-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}

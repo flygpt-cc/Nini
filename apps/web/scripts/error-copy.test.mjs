@@ -17,7 +17,7 @@ const build = await compileForNode(
   [path.join(webDir, 'src/lib/errorCopy.ts'), path.join(webDir, 'src/lib/i18n.ts')],
   'nini-errcopy-',
 );
-const { connectErrorCopy } = await build.load('lib/errorCopy.js');
+const { connectErrorCopy, promptBusyCopy } = await build.load('lib/errorCopy.js');
 const { setLang, t } = await build.load('lib/i18n.js');
 
 test.after(() => build.cleanup());
@@ -65,4 +65,45 @@ test('the body switches language with the console', () => {
   assert.equal(connectErrorCopy('', 'invalid_code').title, 'Invalid pairing code');
   setLang('zh');
   assert.equal(connectErrorCopy('', 'unauthorized').title, '连接被拒绝');
+});
+
+// ---------------------------------------------------------------------------
+// 409 session_busy — the old client printed `发送失败：<session>（HTTP 409）`
+// ---------------------------------------------------------------------------
+test('a busy prompt is copy with the elapsed seconds, not a raw HTTP status', () => {
+  const copy = promptBusyCopy(
+    { code: 'session_busy', message: 'a turn is still running', running_ms: 12400 },
+    'session_busy',
+  );
+  assert.equal(copy.title, t('error.sessionBusy.title'));
+  assert.equal(copy.seconds, 12);
+  assert.equal(copy.stale, false);
+  assert.equal(copy.body, t('error.sessionBusy.body', { seconds: 12 }));
+  assert.match(copy.body, /12/);
+  assert.doesNotMatch(copy.body, /HTTP/);
+});
+
+test('a busy body without a live turn is flagged stale (force-idle + retry)', () => {
+  assert.equal(promptBusyCopy({ code: 'session_busy' }, 'session_busy').stale, true);
+  assert.equal(promptBusyCopy({ code: 'session_busy', running_ms: 0 }, 'session_busy').stale, true);
+  assert.equal(
+    promptBusyCopy({ code: 'session_busy', running_ms: 250 }, 'session_busy').stale,
+    false,
+  );
+});
+
+test('any other failure is not classified as busy', () => {
+  assert.equal(promptBusyCopy({ code: 'agent_error' }, 'agent_error'), null);
+  assert.equal(promptBusyCopy(undefined, undefined), null);
+  assert.equal(promptBusyCopy('HTTP 500', 'http_500'), null);
+});
+
+test('the busy copy switches language too', () => {
+  setLang('en');
+  const copy = promptBusyCopy({ code: 'session_busy', running_ms: 3000 });
+  assert.equal(copy.title, 'A turn is still running');
+  assert.match(copy.body, /3s/);
+  assert.match(copy.body, /abort/i);
+  setLang('zh');
+  assert.equal(promptBusyCopy({ code: 'session_busy' }).title, '上一回合仍在运行');
 });

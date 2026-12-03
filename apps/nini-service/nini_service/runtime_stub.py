@@ -155,6 +155,8 @@ class MemoryRuntime:
         # (session, client_request_id) -> {message_id, body_hash, expires_at}
         self._prompt_keys: dict[tuple[str, str], dict[str, Any]] = {}
         self._tasks: dict[str, asyncio.Task[None]] = {}
+        # session -> monotonic start of the current stub turn (`409 running_ms`).
+        self._task_started: dict[str, float] = {}
         self._events: deque[dict[str, Any]] = deque(maxlen=10000)
         self._seq = 0
         self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -219,6 +221,7 @@ class MemoryRuntime:
         for task in list(self._tasks.values()):
             task.cancel()
         self._tasks.clear()
+        self._task_started.clear()
         if self._conn is not None:
             await self._conn.close()
             self._conn = None
@@ -339,17 +342,57 @@ class MemoryRuntime:
         await self._set_status(session, "running")
         task = asyncio.create_task(self._run_turn(session_id, text))
         self._tasks[session_id] = task
+        self._task_started[session_id] = time.monotonic()
         task.add_done_callback(lambda finished: self._forget_task(session_id, finished))
         return message.id
 
     def _forget_task(self, session_id: str, task: asyncio.Task[None]) -> None:
         if self._tasks.get(session_id) is task:
             self._tasks.pop(session_id, None)
+        self._task_started.pop(session_id, None)
+
+    def is_running(self, session_id: str) -> bool:
+        task = self._tasks.get(session_id)
+        return task is not None and not task.done()
+
+    def running_info(self, session_id: str) -> dict[str, Any]:
+        running = self.is_running(session_id)
+        started = self._task_started.get(session_id)
+        running_ms = 0
+        if running and started is not None:
+            running_ms = max(0, int((time.monotonic() - started) * 1000))
+        return {"running": running, "running_ms": running_ms}
+
+    async def force_idle(self, session_id: str) -> dict[str, Any]:
+        """Reset a stuck stub row; a live stub turn keeps its 409 (see routes)."""
+        session = await self.get_session(session_id)
+        if self.is_running(session_id):
+            info = self.running_info(session_id)
+            raise ApiError(
+                409,
+                "session_busy",
+                f"a turn is still running for this session ({info['running_ms'] // 1000}s)",
+                extra={"running_ms": int(info["running_ms"])},
+            )
+        self._tasks.pop(session_id, None)
+        self._task_started.pop(session_id, None)
+        previous = session.status
+        if previous != "idle":
+            await self._set_status(session, "idle")
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "status": "idle",
+            "previous_status": previous,
+            "reset": previous != "idle",
+            "running": False,
+        }
 
     async def abort(self, session_id: str) -> bool:
         """Cancel the stub turn. Idle ⇒ no event and ``False`` (idempotent)."""
         session = await self.get_session(session_id)
         task = self._tasks.pop(session_id, None)
+        self._task_started.pop(session_id, None)
         if task is not None:
             task.cancel()
         if session.status != "idle":

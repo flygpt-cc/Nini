@@ -22,6 +22,7 @@ import {
   type RelayHooks,
 } from '../lib/api';
 import { t } from '../lib/i18n';
+import { promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
@@ -156,6 +157,10 @@ export interface WebStore extends DataState {
   /** Pull the page of messages just before what is loaded (scroll-up paging). */
   loadOlder(sessionId: string): Promise<number>;
   sendPrompt(text: string): Promise<void>;
+  /** 409 banner action: abort the running turn, then resend the refused draft. */
+  retryBlockedSend(): Promise<void>;
+  /** Hide the 409 banner (the user chose to wait). */
+  dismissBusy(): void;
   abort(): Promise<void>;
   /**
    * `POST /api/permissions/{id}`. `scope` / `tool` (contract §23) are applied
@@ -249,6 +254,7 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   historyLoaded: {},
   history: {},
   sending: {},
+  busyNotice: null,
   fileVersion: 0,
   toasts: [],
   ptyVersion: 0,
@@ -390,6 +396,7 @@ function dataStateOf(state: WebStore): DataState {
     historyLoaded: state.historyLoaded,
     history: state.history,
     sending: state.sending,
+    busyNotice: state.busyNotice,
     fileVersion: state.fileVersion,
     toasts: state.toasts,
     ptyVersion: state.ptyVersion,
@@ -409,6 +416,69 @@ export const useStore = create<WebStore>()((set, get) => {
   /** Hooks from the active connection, reused when the stream is re-attached. */
   let streamHooks: StreamHooks = {};
   let visibilityWatching = false;
+
+  /** The 409 classifier for a caught send failure (`null` for other errors). */
+  const busyOf = (error: unknown) =>
+    error instanceof NiniApiError ? promptBusyCopy(error.body, error.code) : null;
+
+  /**
+   * Send one prompt, recovering from a *stale* `409 session_busy` once.
+   *
+   * When the body says no turn is live (`running_ms` 0/missing) the status row
+   * is stuck: `force-idle` clears it and the same text is retried exactly once.
+   * A genuinely running turn is *not* retried — the caller shows the readable
+   * banner with an abort action instead (the server would 409 again).
+   */
+  const deliverPrompt = async (
+    transport: NiniClient,
+    sessionId: string,
+    text: string,
+  ): Promise<void> => {
+    try {
+      await transport.prompt(sessionId, text);
+    } catch (error) {
+      const busy = busyOf(error);
+      if (!busy || !busy.stale) throw error;
+      try {
+        await transport.transport.request(
+          'POST',
+          `/api/sessions/${encodeURIComponent(sessionId)}/force-idle`,
+        );
+      } catch {
+        // force-idle answers 409 when a turn really is live; the retry decides.
+      }
+      await transport.prompt(sessionId, text);
+    }
+  };
+
+  /** Optimistic status + one send + the 409 / generic failure paths. */
+  const sendTo = async (sessionId: string, text: string, transport: NiniClient): Promise<void> => {
+    set({ sending: { ...get().sending, [sessionId]: true }, busyNotice: null });
+    const session = get().sessions[sessionId];
+    if (session) {
+      set({ sessions: { ...get().sessions, [sessionId]: { ...session, status: 'running' } } });
+    }
+    try {
+      await deliverPrompt(transport, sessionId, text);
+    } catch (error) {
+      set({ sending: { ...get().sending, [sessionId]: false } });
+      const current = get().sessions[sessionId] ?? session;
+      if (current) {
+        set({
+          sessions: { ...get().sessions, [sessionId]: { ...current, status: 'idle' } },
+        });
+      }
+      const busy = busyOf(error);
+      if (busy) {
+        // Readable banner + abort action; never `发送失败：<session>（HTTP 409）`.
+        set({ busyNotice: { sessionId, text, seconds: busy.seconds } });
+        return;
+      }
+      // Success is visible on screen (the message row) — never toast it.
+      const failure = failureToast({ ok: false, message: errorMessage(error) }, '发送失败：');
+      if (failure) get().notify(failure.text, failure.kind);
+    }
+  };
 
   /**
    * Refresh only the open conversation's newest page (foreground resume). It
@@ -1175,20 +1245,28 @@ export const useStore = create<WebStore>()((set, get) => {
       const transport = state.transport;
       const trimmed = text.trim();
       if (!id || !transport || !trimmed) return;
-      set({ sending: { ...state.sending, [id]: true } });
-      const session = state.sessions[id];
-      if (session)
-        set({ sessions: { ...state.sessions, [id]: { ...session, status: 'running' } } });
-      try {
-        await transport.prompt(id, trimmed);
-      } catch (error) {
-        set({ sending: { ...get().sending, [id]: false } });
-        if (session) set({ sessions: { ...get().sessions, [id]: { ...session, status: 'idle' } } });
-        // Success is visible on screen (the message row) — never toast it.
-        const failure = failureToast({ ok: false, message: errorMessage(error) }, '发送失败：');
-        if (failure) get().notify(failure.text, failure.kind);
-      }
+      await sendTo(id, trimmed, transport);
     },
+
+    retryBlockedSend: async () => {
+      const notice = get().busyNotice;
+      const transport = get().transport;
+      set({ busyNotice: null });
+      if (!notice || !transport) return;
+      try {
+        // The action is "中止后重发": cancel whatever is running, then send the
+        // draft that was refused. A failed abort (nothing running) is harmless.
+        await transport.abort(notice.sessionId);
+      } catch (error) {
+        if (!isAbortError(error)) {
+          get().notify(`中止失败：${errorMessage(error)}`, 'error');
+          return;
+        }
+      }
+      await sendTo(notice.sessionId, notice.text, transport);
+    },
+
+    dismissBusy: () => set({ busyNotice: null }),
 
     abort: async () => {
       const id = get().activeSessionId;
@@ -1265,6 +1343,7 @@ export const useStore = create<WebStore>()((set, get) => {
         permissions: [],
         policyNotices: [],
         turnKey: {},
+        busyNotice: null,
       });
       try {
         const sessions = await requests.run((signal) =>

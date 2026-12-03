@@ -43,6 +43,18 @@ export interface Toast {
   text: string;
 }
 
+/**
+ * A send that hit `409 session_busy`: the previous turn is genuinely running.
+ * The chat shows it with an abort action instead of a raw HTTP status.
+ */
+export interface BusyNotice {
+  sessionId: string;
+  /** The draft that was not sent; the abort action resends it. */
+  text: string;
+  /** How long the previous turn has been running (whole seconds). */
+  seconds: number;
+}
+
 export interface HistoryPage {
   /** Older messages exist before `oldestSeq`. */
   hasMore: boolean;
@@ -84,6 +96,8 @@ export interface DataState {
   /** Paging state per session: the console only renders what it has loaded. */
   history: Record<string, HistoryPage>;
   sending: Record<string, boolean>;
+  /** Set when a send was refused with `409 session_busy` (readable banner). */
+  busyNotice: BusyNotice | null;
   fileVersion: number;
   toasts: Toast[];
   /**
@@ -571,10 +585,20 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
     case 'error': {
       const code = str(data.code);
       const message = str(data.message, '未知错误');
+      // A failed turn used to read `http_503: 503: {...}` with no clue which
+      // provider/model produced it. The engine now sends both; show them.
+      const provider = str(data.provider_id);
+      const model = str(data.model);
+      const where =
+        model && provider
+          ? `（${t('error.providerModel', { provider, model })}）`
+          : model
+            ? `（${model}）`
+            : '';
       return withToast(
         state,
         code === 'aborted' ? 'info' : 'error',
-        code === 'aborted' ? message : `${code || 'error'}: ${message}`,
+        code === 'aborted' ? message : `${code || 'error'}${where}: ${message}`,
       );
     }
 

@@ -20,6 +20,7 @@ class ApiError(Exception):
         *,
         details: Any = None,
         headers: dict[str, str] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
@@ -27,11 +28,16 @@ class ApiError(Exception):
         self.message = message
         self.details = details
         self.headers = headers
+        # Top-level keys that belong on the body next to `code`/`message`
+        # (e.g. `session_busy` carries `running_ms` so the client can say
+        # "running for 12 s" instead of printing a bare HTTP status).
+        self.extra = dict(extra or {})
 
     def body(self) -> dict[str, Any]:
         body: dict[str, Any] = {"code": self.code, "message": self.message}
         if self.details is not None:
             body["details"] = self.details
+        body.update(self.extra)
         return body
 
 
@@ -53,6 +59,23 @@ def forbidden(message: str = "path escapes the workspace") -> ApiError:
 
 def unprocessable(message: str) -> ApiError:
     return ApiError(422, "unprocessable", message)
+
+
+def _running_ms(request: Request, exc: Exception) -> int:
+    """How long the busy turn has been running, from the runtime (0 if unknown)."""
+    value = getattr(exc, "running_ms", None)
+    if isinstance(value, int) and value >= 0:
+        return value
+    session = getattr(exc, "session", None)
+    runtime = getattr(request.app.state, "runtime", None)
+    agent = getattr(runtime, "agent", None)
+    if not session or agent is None or not hasattr(agent, "running_info"):
+        return 0
+    try:
+        info = agent.running_info(session)
+    except Exception:  # noqa: BLE001 - diagnostics only
+        return 0
+    return int(info.get("running_ms") or 0)
 
 
 def _core_error_class() -> type[Exception] | None:
@@ -89,7 +112,20 @@ def install_error_handlers(app: FastAPI) -> None:
     if engine_error is not None:
 
         @app.exception_handler(engine_error)
-        async def _engine_error(_: Request, exc: Exception) -> JSONResponse:
+        async def _engine_error(request: Request, exc: Exception) -> JSONResponse:
             status = int(getattr(exc, "http_status", 500) or 500)
             code = str(getattr(exc, "code", "engine_error") or "engine_error")
-            return JSONResponse({"code": code, "message": str(exc)}, status_code=status)
+            message = str(exc)
+            body: dict[str, Any] = {"code": code, "message": message}
+            if code == "session_busy":
+                # The raw message is the session id (unreadable to a user); send
+                # a human sentence plus how long the turn has been running so the
+                # client can say "still running (12 s)" and offer abort/retry.
+                running_ms = _running_ms(request, exc)
+                body["message"] = (
+                    f"a turn is still running for this session ({running_ms / 1000:.1f}s)"
+                    if running_ms
+                    else "a turn is still running for this session"
+                )
+                body["running_ms"] = running_ms
+            return JSONResponse(body, status_code=status)

@@ -98,3 +98,21 @@ preset 只是填好 baseURL 与模型名建议，**不会替用户申请额度**
   最优先（`provider_from_env`）；两者都没有时用内置 echo 演示模型。
 - `apps/nini-service/nini_service/providers_api.py` 暴露目录与 `PUT /api/providers/default`；
   `nini import opencode` 的 `include_config` 复用本模块的 provider 导入逻辑。
+
+## 8. 会话里存的 `provider/model` 怎么发出去
+
+会话（包括从 opencode 导入的历史会话）把模型存成 `provider/model`，而 OpenAI 兼容网关
+只认裸模型 id；整串发出去就是 `503 model_not_found`。发请求前统一走
+`nini_core.providers.normalize_model_ref`：
+
+| 会话里的 `model` | 当前 provider | `providers.json` | 实际发给网关 |
+| --- | --- | --- | --- |
+| `deepseek-mainland/deepseek-flash` | `deepseek-mainland` | 有 | `deepseek-flash`（前缀就是当前 provider） |
+| `deepseek-oversea/deepseek-flash` | `deepseek-mainland` | 有 `deepseek-oversea` | `deepseek-flash`（前缀是**另一个**已知 provider） |
+| `anthropic/claude-sonnet-4` | `deepseek-mainland` | 没有 `anthropic` | 原样保留（这是模型 id，不是 provider 引用） |
+| `deepseek/deepseek-chat:free` | `openrouter` | openrouter 的 `models` 里有这一条 | 原样保留（聚合商自己的命名空间） |
+| `deepseek-flash` | 任意 | 任意 | 原样保留（没有斜杠） |
+
+`providers.json` 读不出来时退化为「只剥当前 provider 前缀」，不会阻断回合；失败回合的
+`error` 事件与 `message.completed` 都带 `provider_id` / `model`，客户端据此显示是哪个
+provider/model 出的错。

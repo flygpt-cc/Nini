@@ -471,6 +471,37 @@ async def abort(request: Request, session_id: str) -> dict[str, Any]:
     return {"ok": True, "session_id": session_id, "aborted": bool(result)}
 
 
+@router.post("/sessions/{session_id}/force-idle")
+async def force_idle(request: Request, session_id: str) -> dict[str, Any]:
+    """Recover from a stuck ``running`` row — never from a live turn.
+
+    The client calls this after a ``409 session_busy`` whose body says the turn
+    has been running for 0 ms (a status row nobody reset), then retries once. A
+    runtime that still has a live task answers 409 here too, so this endpoint
+    cannot kill real work; it only clears bookkeeping + settles stale approvals.
+    """
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    reset = getattr(runtime, "force_idle", None)
+    if callable(reset):
+        return await reset(session_id)  # type: ignore[no-any-return]
+    agent = getattr(runtime, "agent", None)
+    if agent is not None and hasattr(agent, "is_running") and agent.is_running(session_id):
+        info = agent.running_info(session_id) if hasattr(agent, "running_info") else {}
+        running_ms = int(info.get("running_ms") or 0)
+        raise ApiError(
+            409,
+            "session_busy",
+            f"a turn is still running for this session ({running_ms / 1000:.1f}s)",
+            extra={"running_ms": running_ms},
+        )
+    raise ApiError(
+        501,
+        "force_idle_unsupported",
+        "this runtime cannot reset a session status",
+    )
+
+
 # --------------------------------------------------------------------- permissions
 @router.post("/permissions/{request_id}")
 async def resolve_permission(

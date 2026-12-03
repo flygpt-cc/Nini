@@ -38,10 +38,20 @@ class PermissionNotFound(NiniError, LookupError):
 
 
 class SessionBusy(NiniError):
-    """A turn is already running for this session."""
+    """A turn is already running for this session.
+
+    ``str(exc)`` stays the session id (older callers log it that way), but the
+    session and how long it has been running are attributes so the HTTP layer can
+    answer ``409 {"code": "session_busy", "running_ms": N}`` instead of a bare id.
+    """
 
     code = "session_busy"
     http_status = 409
+
+    def __init__(self, session_id: str = "", *, running_ms: int | None = None) -> None:
+        super().__init__(session_id)
+        self.session = session_id
+        self.running_ms = running_ms
 
 
 class DuplicateEvent(NiniError):

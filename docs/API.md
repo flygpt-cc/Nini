@@ -353,3 +353,42 @@ GET /api/providers/presets
 | 422 | `validation_error` | body 缺必填字段，或 PATCH 空 body |
 
 错误体统一为 `{"code": "...", "message": "..."}`（见 `nini_service/errors.py`）。
+
+---
+
+## 8. 回合失败与 `409 session_busy`
+
+### 8.1 失败回合不残留
+
+回合异常结束时（provider 报错、网关 404/503、内部异常）engine 保证：
+
+1. 当前 assistant 消息以 `message.completed{error:<code>, provider_id, model}` 收尾
+   （不是静默中断，也不再复用 `aborted:true`）；
+2. 会话状态回到 `idle`（旧行为是 `error`，客户端会渲染成「卡住、发不出去」）；
+3. 仍在等待的审批按 `deny` / `by:"system"` / `reason:"failed|aborted"` 结清并广播
+   `permission.resolved`，不会留下点了没反应的弹窗；
+4. `_tasks` / scope / turn 授权清理干净 —— 下一条 prompt 立刻可以发。
+
+### 8.2 409 的 body
+
+`POST /api/sessions/{id}/prompt` 在真有一回合在跑时返回 `409`：
+
+```json
+{ "code": "session_busy", "message": "a turn is still running for this session (12.4s)", "running_ms": 12400 }
+```
+
+`running_ms` 由 engine 的回合开始时间算出；`message` 是给人看的句子（不再把 session id
+当消息体）。客户端据此显示「上一回合仍在运行（已 N 秒），可等待或中止」，不再出现
+`发送失败：<session>（HTTP 409）`。
+
+### 8.3 `POST /api/sessions/{id}/force-idle`（需认证）
+
+状态行残留（daemon 在回合中途被杀、状态写失败）但**没有活任务**时，把它复位成 `idle`：
+
+```json
+{ "ok": true, "session_id": "ses_…", "status": "idle", "previous_status": "error", "reset": true, "running": false }
+```
+
+* 有活任务 → 同样 `409 session_busy`（**绝不杀真正在跑的回合**）；
+* 未知会话 → `404`；无 token → `401`；
+* 客户端只在 409 的 body 表明状态不一致（`running_ms` 为 0 或缺失）时调用它，并**只重试一次**。

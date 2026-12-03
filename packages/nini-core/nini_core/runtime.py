@@ -81,7 +81,9 @@ def resolve_max_iterations(value: int | None = None) -> int:
             try:
                 value = int(str(raw).strip())
             except ValueError:
-                log.warning("ignoring %s=%r (not an integer), using the default", MAX_ITERATIONS_ENV, raw)
+                log.warning(
+                    "ignoring %s=%r (not an integer), using the default", MAX_ITERATIONS_ENV, raw
+                )
                 value = None
     if value is None:
         return DEFAULT_MAX_ITERATIONS
@@ -488,7 +490,8 @@ class RuntimeBase:
                 return message_id
         try:
             if self.agent.is_running(session_id):
-                raise SessionBusy(session_id)
+                info = self.agent.running_info(session_id)
+                raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
             message = {
                 "id": message_id,
                 "session": session_id,
@@ -554,6 +557,32 @@ class RuntimeBase:
         a client that retries `POST .../abort` after a timeout is harmless.
         """
         return bool(await self.agent.abort(session_id))
+
+    async def force_idle(self, session_id: str) -> dict[str, Any]:
+        """Clear a stuck ``running``/``error`` row **only** when no turn is live.
+
+        Additive (non-contract) recovery for the case where a turn died without
+        resetting the session (daemon killed mid-turn, store write lost) and every
+        later prompt is answered with ``409 session_busy``. It never cancels a
+        real turn: a live task raises :class:`SessionBusy`, which the service maps
+        to the same 409 as ``prompt``. Returns a small description for the client.
+        """
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        previous = str(row.get("status") or "")
+        try:
+            changed = await self.agent.force_idle(session_id)
+        except NiniError:
+            raise
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "status": "idle",
+            "previous_status": previous or None,
+            "reset": bool(changed),
+            "running": self.agent.is_running(session_id),
+        }
 
     # -- permissions -------------------------------------------------------
     async def resolve_permission(
