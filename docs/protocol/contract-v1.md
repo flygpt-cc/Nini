@@ -63,7 +63,7 @@
 ### 核心对象
 
 ```jsonc
-Session { id, title, cwd, model, status: "idle|running|error", created_at, updated_at }
+Session { id, title, cwd, model, status: "idle|running|error", pinned_at, created_at, updated_at }
 Message { id, session, role: "user|assistant|system", created_at }
 Part    { id, message_id, type: "text|tool|reasoning|file", text?, tool?, state? }
 PermissionRequest { id, session, message_id, tool, title, payload, created_at, expires_at? }
@@ -77,10 +77,12 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 |---|---|---|
 | GET | `/health` | 免认证，`{ok,name,version}` |
 | GET | `/api/info` | `{server_id, version, protocol, workspace, capabilities[]}` |
-| GET | `/api/sessions?limit=30&before=<cursor>` | 列表（游标分页，§27）→ `{items, has_more, next_before}` |
+| GET | `/api/sessions?limit=30&before=<cursor>` | 列表（游标分页，§27；置顶块 §32）→ `{items, pinned, has_more, next_before}` |
 | POST | `/api/sessions` | `{title?, cwd?, model?}` → Session |
-| GET | `/api/sessions/{id}` | 详情 |
+| GET | `/api/sessions/{id}` | 详情（含 `pinned_at`） |
 | DELETE | `/api/sessions/{id}` | 删除 |
+| POST | `/api/sessions/{id}/pin` | 置顶（§32，幂等）→ `{ok, session}` |
+| DELETE | `/api/sessions/{id}/pin` | 取消置顶（§32，幂等）→ `{ok, session}` |
 | GET | `/api/sessions/{id}/messages?limit=200` | 历史消息 |
 | POST | `/api/sessions/{id}/prompt` | `{text, attachments?[]}` → `{message_id}`；立即返回，流走 WS |
 | POST | `/api/sessions/{id}/abort` | 中断当前回合 |
@@ -478,14 +480,17 @@ adapter 主动向 host 推送（stdio 时同样是 JSON-RPC notification）：
 | `before` | 无 | 不透明游标（推荐）；亦接受旧客户端的 `updated_at` 时间戳（§27.5）；不传即第一页 |
 
 - 排序是 **`updated_at DESC, id DESC`**（总序）。同一 `updated_at` 的多个会话由 `id` 定序，因此翻页**不跳、不重**。
-- 不传 `before` 时与旧版语义一致：`items` 仍是最新优先的数组（只多出下面两个字段）。
+- **置顶会话不参与本分页**（§32）：`items` 已排除置顶块里的会话；`has_more` / `next_before` 只描述 `items`。
+  置顶超过 50 条时，只把前 50 条放进 `pinned`，其余仍留在 `items` 且保留 `pinned_at`。
+- 不传 `before` 时与旧版语义一致：`items` 仍是最新优先的数组（只多出 `pinned` / `has_more` / `next_before` 字段）。
 
 ### 27.2 响应
 
 ```jsonc
 {
-  "items": [Session, ...],   // 与旧版同形
-  "has_more": true,          // 还有更早的会话
+  "items": [Session, ...],   // 未置顶会话，与旧版同形（置顶块另见 pinned）
+  "pinned": [Session, ...],  // §32 置顶块，最多 50 条，不参与分页
+  "has_more": true,          // 还有更早的（未置顶）会话
   "next_before": "MjAyNi0xMi0wM1QwNDo0NjoxNC43MzIyMzMrMDA6MDB8c2VzX2FiYw"
 }
 ```
@@ -751,3 +756,86 @@ idle --prompt--> running --turn.started--> (tool.call/tool.result/part.*) --mess
 - **PTY 不在会话删除范围内**：`POST /api/pty` 创建的终端不绑定会话 id（`PtyHandle` 只有
   cwd/pid），运行时无法按会话定位，故暂不关闭；PTY 仍由 `POST /api/pty` +
   `WS /api/pty/{id}` 的既有生命周期（或 daemon 退出）回收。见 `pty.py` 的 TODO。
+
+## 32. 会话置顶（增量，向后兼容）
+
+侧边栏需要「常用会话固定在顶部」，但会话列表本身是按 `updated_at` 排序的分页流。
+把置顶混进同一个排序会让游标语义变复杂（置顶项的 `updated_at` 可能很旧，翻页时会
+突然出现在第 3 页），因此置顶**单独成块**：列表响应多一个 `pinned` 数组，`items`
+只装未置顶（或超出置顶窗口）的会话。
+
+### 32.1 数据模型
+
+- `sessions` 新增 `pinned_at TEXT NULL`（ISO-8601 UTC）。`NULL` = 未置顶。
+- 旧库启动时自动迁移：先 `PRAGMA table_info(sessions)` 检查列是否存在，缺失才
+  `ALTER TABLE sessions ADD COLUMN pinned_at TEXT`；旧行保持 `NULL`，无需回填。
+- **置顶不修改 `updated_at`**：置顶/取消都不会让会话在 `items` 里换位置，也不会让
+  已签发的分页游标失效。
+
+`Session` 模型（§2）新增字段：
+
+```jsonc
+Session { id, title, cwd, model, status, pinned_at: string|null, created_at, updated_at }
+```
+
+`pinned_at` 为 `null` 表示未置顶；旧客户端忽略该字段即可。
+
+### 32.2 置顶 / 取消置顶
+
+| 方法 | 路径 | 响应 |
+|---|---|---|
+| POST | `/api/sessions/{id}/pin` | `{ok: true, session: Session}`（`pinned_at` 已设置） |
+| DELETE | `/api/sessions/{id}/pin` | `{ok: true, session: Session}`（`pinned_at: null`） |
+
+- **幂等**：已置顶再 POST 不变（保留首次 `pinned_at`），未置顶再 DELETE 不变；
+  两种重复调用都返回 `200` 与当前 session。
+- **404 仅当会话不存在**：`{"code":"not_found","message":"unknown session <id>"}`。
+- 状态**真正变化**时广播一条 `session.updated`，`data.session` 是完整 Session
+  （含 `pinned_at`）。重复调用不改变状态，因此不产生额外事件。
+- 并发：两个客户端同时 pin 同一会话，数据库层
+  `UPDATE ... WHERE pinned_at IS NULL` 只有一个生效（rowcount=1），
+  存储的 `pinned_at` 是首次写入的那个，不会出现重复行或第二个时间戳。
+- 运行时（adapter 代理）不支持置顶 → `501 pin_unsupported`；
+  `GET /api/info.capabilities` 含 `sessions.pin` 时才可调用。
+
+```bash
+# 置顶
+curl -s -X POST -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/pin" \
+  | jq '{ok, pinned_at: .session.pinned_at}'
+# → {"ok":true,"pinned_at":"2026-12-03T05:00:00.000Z"}
+
+# 取消
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/pin" \
+  | jq '{ok, pinned_at: .session.pinned_at}'
+# → {"ok":true,"pinned_at":null}
+```
+
+### 32.3 列表拆分（`pinned` + `items`）
+
+`GET /api/sessions?limit=&before=` 的响应新增 `pinned`，**其余字段语义不变**：
+
+```jsonc
+{
+  "items":   [Session, ...],  // 未置顶会话；按 updated_at DESC, id DESC 分页
+  "pinned":  [Session, ...],  // 置顶会话；按 pinned_at DESC, updated_at DESC（最多 50）
+  "has_more": false,          // 只描述 items
+  "next_before": null         // 只描述 items
+}
+```
+
+- `pinned` 每一页都返回（与 `before` 无关），客户端据此渲染顶部固定区；
+  它**不参与分页**，所以不需要、也不应该拿 `next_before` 去翻它。
+- `items` **排除** `pinned` 里的会话。`has_more` / `next_before` 只描述 `items`，
+  因此游标不需要把置顶混进排序。
+- `pinned` 最多 50 条：超过 50 个置顶会话时，按 `pinned_at DESC` 取前 50 进 `pinned`，
+  其余仍留在 `items`（并保留各自的 `pinned_at` 字段），保证任何会话都不会从列表消失。
+- 不带 `limit` 的旧调用同样返回 `pinned`；旧客户端只读 `items` 不受影响。
+
+### 32.4 兼容性
+
+- 纯增量：新增 `Session.pinned_at`、新增 `pinned` 响应字段、新增两个路由；
+  无字段改名、默认排序不变。
+- `GET /api/sessions/{id}`、`snapshot.session`、`session.created` / `session.updated`
+  携带同一个 `pinned_at`（未置顶为 `null`）。
+- `Queue` / 删除 / 导入等既有路径不受影响；置顶状态随会话行一起物理删除。
+- 存储迁移是追加式（`SCHEMA_VERSION` 3 → 4），旧数据库无损打开。

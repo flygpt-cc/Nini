@@ -440,7 +440,8 @@ def test_first_page_keeps_the_v1_shape_and_order(client: TestClient, app) -> Non
     for index, session in enumerate(created):
         sessions[session["id"]].updated_at = datetime(2026, 1, 1, 12, 0, index, tzinfo=UTC)
     body = client.get("/api/sessions").json()
-    assert set(body) == {"items", "has_more", "next_before"}
+    assert set(body) == {"items", "pinned", "has_more", "next_before"}
+    assert body["pinned"] == []  # Contract §32: empty pin block, additive field
     assert ids_of(body) == [session["id"] for session in reversed(created)]
     assert body["has_more"] is False
     assert body["next_before"] is None
@@ -450,6 +451,7 @@ def test_first_page_keeps_the_v1_shape_and_order(client: TestClient, app) -> Non
         "cwd",
         "model",
         "status",
+        "pinned_at",
         "created_at",
         "updated_at",
         # Contract §28: additive read-only derived field (defaults 0).

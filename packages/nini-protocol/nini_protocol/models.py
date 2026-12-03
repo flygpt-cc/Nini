@@ -188,13 +188,19 @@ PermissionReason = Literal["timeout", "client_lost", "policy"]
 
 
 class Session(NiniModel):
-    """``Session { id, title, cwd, model, status, created_at, updated_at }``."""
+    """``Session { id, title, cwd, model, status, pinned_at?, created_at, updated_at }``.
+
+    ``pinned_at`` (contract §32) is the pin instant; ``None``/absent means the
+    session is not pinned. It is *not* a status flag and does not affect
+    ``updated_at`` — pinning never reorders history.
+    """
 
     id: str
     title: str = "New session"
     cwd: str | None = None
     model: str | None = None
     status: SessionStatus = SessionStatus.IDLE
+    pinned_at: Timestamp | None = None
     created_at: Timestamp = Field(default_factory=utcnow)
     updated_at: Timestamp = Field(default_factory=utcnow)
 
@@ -291,7 +297,13 @@ class Items[T](NiniModel):
 
 
 class SessionPage(NiniModel):
-    """One page of ``GET /api/sessions`` (contract §27 — keyset pagination).
+    """One page of ``GET /api/sessions`` (contract §27 + §32).
+
+    ``pinned`` is the §32 pin block: up to 50 pinned sessions ordered by
+    ``pinned_at DESC, updated_at DESC``. It is **not** part of the pagination —
+    ``items`` already excludes those rows, and ``has_more`` / ``next_before``
+    only describe ``items``. Pinned sessions beyond the 50-item window stay in
+    ``items`` with their ``pinned_at`` intact.
 
     ``next_before`` is an **opaque** cursor: pass it back as the ``before`` query
     parameter to load the next page, or stop when it is ``None`` (last page).
@@ -302,6 +314,7 @@ class SessionPage(NiniModel):
     """
 
     items: list[Session] = Field(default_factory=list)
+    pinned: list[Session] = Field(default_factory=list)
     has_more: bool = False
     next_before: str | None = None
 

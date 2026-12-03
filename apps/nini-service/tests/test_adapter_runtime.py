@@ -107,6 +107,7 @@ def test_broken_adapter_falls_back_to_the_stub_with_a_reason(
         assert "cannot start adapter" in (info["runtime_error"] or "")
         assert client.get("/api/sessions").json() == {
             "items": [],
+            "pinned": [],
             "has_more": False,
             "next_before": None,
         }

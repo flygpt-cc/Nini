@@ -39,6 +39,7 @@ class _FallbackSession(BaseModel):
     cwd: str | None = None
     model: str | None = None
     status: str = "idle"
+    pinned_at: datetime | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -268,6 +269,7 @@ def build_session(row: dict[str, Any]) -> BaseModel:
             "status": row.get("status") or "idle",
             "created_at": row.get("created_at"),
             "updated_at": row.get("updated_at") or row.get("created_at"),
+            "pinned_at": row.get("pinned_at"),
         },
         context="session",
     )

@@ -105,7 +105,7 @@ async def test_v2_database_migrates_to_v3_without_losing_rows(tmp_path):
     store = SqliteStore(path)
     await store.open()
     try:
-        assert await store.schema_version() == SCHEMA_VERSION == 3
+        assert await store.schema_version() == SCHEMA_VERSION == 4
         row = await store.get_session("ses_local")
         assert row is not None and row["title"] == "mine" and row["source"] is None
         columns = {
@@ -113,6 +113,7 @@ async def test_v2_database_migrates_to_v3_without_losing_rows(tmp_path):
             for item in await (await store.db.execute("PRAGMA table_info(sessions)")).fetchall()
         }
         assert {"source", "source_id"} <= columns
+        assert "pinned_at" in columns  # v4
         indexes = {
             item[0]
             for item in await (

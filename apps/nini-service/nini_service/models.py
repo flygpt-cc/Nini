@@ -67,12 +67,15 @@ class Session(BaseModel):
     cwd: str | None = None
     model: str | None = None
     status: SessionStatus = "idle"
+    # Contract §32: pin instant; `None` = not pinned. Kept out of
+    # `updated_at` on purpose — pinning must not reorder the history list.
+    pinned_at: datetime | None = None
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
 
-    @field_serializer("created_at", "updated_at")
-    def _ts(self, value: datetime) -> str:
-        return iso(value)
+    @field_serializer("created_at", "updated_at", "pinned_at")
+    def _ts(self, value: datetime | None) -> str | None:
+        return iso(value) if value else None
 
 
 class PermissionRequest(BaseModel):

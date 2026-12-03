@@ -54,6 +54,7 @@ def test_create_list_get_delete(client: TestClient, workspace) -> None:
     # `items` keeps its shape so pre-cursor clients still read the array as before.
     assert client.get("/api/sessions").json() == {
         "items": [],
+        "pinned": [],
         "has_more": False,
         "next_before": None,
     }

@@ -353,6 +353,9 @@ async def info(request: Request) -> dict[str, Any]:
     # and an adapter that does not implement §29 stay honest).
     if "turn.events" in (runtime_info.get("capabilities") or []):
         capabilities.append("turn.events")
+    # Contract §32 is a runtime feature too (an adapter proxy may not pin).
+    if "sessions.pin" not in capabilities and callable(getattr(runtime, "pin_session", None)):
+        capabilities.append("sessions.pin")
     if not getattr(request.app.state, "pty_available", True):
         capabilities.remove("pty")
     return {
@@ -387,6 +390,8 @@ async def info(request: Request) -> dict[str, Any]:
 SESSIONS_DEFAULT_LIMIT = 30
 #: Hard cap on a single page; larger `limit` values are clamped, not rejected.
 SESSIONS_MAX_LIMIT = 200
+#: Contract §32: how many pinned sessions the `pinned` block may carry.
+PINNED_LIMIT = 50
 
 
 def _queue_len_of(runtime: Any, session_id: Any) -> int:
@@ -446,6 +451,24 @@ def _sessions_limit(raw: str | None) -> int:
     return min(value, SESSIONS_MAX_LIMIT)
 
 
+async def _pinned_block(runtime: Any) -> list[dict[str, Any]]:
+    """Contract §32: the `pinned` array for a session-list response.
+
+    Additive and optional: a runtime that predates §32 (adapter/proxy) simply
+    gets an empty block, exactly like it has no pinned sessions. A failure here
+    must never break the list, so it degrades to `[]` and logs.
+    """
+    lister = getattr(runtime, "list_pinned_sessions", None)
+    if not callable(lister):
+        return []
+    try:
+        sessions = await lister(PINNED_LIMIT)
+    except Exception:  # noqa: BLE001 - a decorated read model must not 500 the list
+        log.warning("runtime.list_pinned_sessions failed", exc_info=True)
+        return []
+    return [_dump_session(runtime, session) for session in sessions]
+
+
 @router.get("/sessions")
 async def list_sessions(
     request: Request, limit: str | None = None, before: str | None = None
@@ -464,6 +487,12 @@ async def list_sessions(
     pass as `before` for the next page and `null` on the last page. The order is
     a total order (id breaks timestamp ties), so paging never skips or repeats a
     session, even while new sessions are being created.
+
+    Contract §32 adds a separate `pinned` array (up to 50, `pinned_at DESC,
+    updated_at DESC`). Those sessions are **not** in `items`, and neither
+    `has_more` nor `next_before` describes them — the pin block never paginates.
+    Pinned sessions beyond the 50-item window still appear in `items` with their
+    `pinned_at` set.
     """
     size = _sessions_limit(limit)
     bound: tuple[str, str] | datetime | None = None
@@ -492,7 +521,12 @@ async def list_sessions(
         has_more, next_cursor = False, None
     items = [_dump_session(runtime, session) for session in sessions]
     next_before = encode_session_cursor(*next_cursor) if has_more and next_cursor else None
-    return {"items": items, "has_more": has_more, "next_before": next_before}
+    return {
+        "items": items,
+        "pinned": await _pinned_block(runtime),
+        "has_more": has_more,
+        "next_before": next_before,
+    }
 
 
 @router.post("/sessions", status_code=201)
@@ -527,6 +561,38 @@ async def delete_session(request: Request, session_id: str) -> dict[str, Any]:
     await _session_or_404(runtime_of(request), session_id)
     await runtime_of(request).delete_session(session_id)
     return {"ok": True, "session_id": session_id}
+
+
+@router.post("/sessions/{session_id}/pin")
+async def pin_session(request: Request, session_id: str) -> dict[str, Any]:
+    """Pin a session (contract §32). Idempotent: re-pinning changes nothing.
+
+    → ``{ok: true, session: Session}`` with `pinned_at` set. The runtime
+    publishes one `session.updated` carrying the full session when the stored
+    state actually changed; `updated_at` is deliberately left alone so pinning
+    never reorders `items`. Unknown session → `404 not_found`.
+    """
+    return await _set_pin(request, session_id, pinned=True)
+
+
+@router.delete("/sessions/{session_id}/pin")
+async def unpin_session(request: Request, session_id: str) -> dict[str, Any]:
+    """Unpin a session (contract §32). Idempotent: unpinning an unpinned session is a no-op."""
+    return await _set_pin(request, session_id, pinned=False)
+
+
+async def _set_pin(request: Request, session_id: str, *, pinned: bool) -> dict[str, Any]:
+    runtime = runtime_of(request)
+    pinner = getattr(runtime, "pin_session", None)
+    if not callable(pinner):
+        raise ApiError(
+            501,
+            "pin_unsupported",
+            "this runtime cannot pin sessions (no `pin_session` support)",
+        )
+    await _session_or_404(runtime, session_id)
+    session = await pinner(session_id, pinned=pinned)
+    return {"ok": True, "session": _dump_session(runtime, session)}
 
 
 @router.get("/sessions/{session_id}/messages")

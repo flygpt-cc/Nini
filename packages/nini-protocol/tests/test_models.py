@@ -443,6 +443,23 @@ def test_typed_payload_parsing() -> None:
     assert payload.session.title == "T"
 
 
+def test_session_pinned_at_defaults_to_null_and_round_trips() -> None:
+    """Contract §32: `pinned_at` is on the wire (null = not pinned)."""
+    plain = json.loads(Session(id="ses_1").model_dump_json())
+    assert plain["pinned_at"] is None
+
+    pinned = Session(id="ses_2", pinned_at=datetime(2026, 12, 3, 5, 0, tzinfo=UTC))
+    wire = json.loads(pinned.model_dump_json())
+    assert wire["pinned_at"] == "2026-12-03T05:00:00.000Z"
+    assert Session.model_validate(wire).pinned_at == pinned.pinned_at
+
+    # `SessionPage` carries the pin block next to the paged items.
+    page = SessionPage(items=[Session(id="ses_1")], pinned=[pinned], has_more=False)
+    page_wire = json.loads(page.model_dump_json())
+    assert [item["id"] for item in page_wire["pinned"]] == ["ses_2"]
+    assert page_wire["items"][0]["pinned_at"] is None
+
+
 def test_hello_resync_and_terminal_payloads() -> None:
     hello = Event.make(
         "server.hello",

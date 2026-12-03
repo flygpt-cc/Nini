@@ -136,6 +136,8 @@ CAPABILITIES = [
     "prompt.queue",
     # Contract §29: every turn publishes turn.started / turn.finished.
     "turn.events",
+    # Contract §32: POST/DELETE /api/sessions/{id}/pin + the `pinned` list block.
+    "sessions.pin",
     "abort",
     "permissions",
     "permission.scope",
@@ -478,6 +480,31 @@ class RuntimeBase:
         rows, has_more = await self.store.list_sessions_page(limit, before)
         cursor = (str(rows[-1].get("updated_at") or ""), str(rows[-1]["id"])) if rows else None
         return [build_session(row) for row in rows], has_more, cursor
+
+    async def list_pinned_sessions(self, limit: int = 50) -> list[Any]:
+        """Contract §32: the `pinned` block (`pinned_at DESC, updated_at DESC`)."""
+        rows = await self.store.list_pinned_sessions(limit)
+        return [build_session(row) for row in rows]
+
+    async def pin_session(self, session_id: str, pinned: bool = True) -> Any:
+        """Pin or unpin a session (contract §32). Idempotent by stored state.
+
+        `pinned_at` is set once (the first pin wins) and cleared on unpin; the
+        session's `updated_at` is *not* touched, so pinning never reorders the
+        `items` page or invalidates a client's cursor. The `session.updated`
+        event is published only when the stored state actually changed, so two
+        clients pinning at once produce one event, not two.
+        """
+        if await self.store.get_session(session_id) is None:
+            raise SessionNotFound(session_id)
+        changed = await self.store.set_session_pinned(session_id, iso_now() if pinned else None)
+        row = await self.store.get_session(session_id)
+        if row is None:  # deleted while pinning; do not publish a phantom event
+            raise SessionNotFound(session_id)
+        session = build_session(row)
+        if changed:
+            await self.bus.publish("session.updated", session_id, {"session": _json(session)})
+        return session
 
     async def create_session(
         self,

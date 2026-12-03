@@ -34,10 +34,11 @@ from .errors import DuplicateEvent, PromptKeyConflict
 
 # v2 adds `prompt_keys` (idempotency for POST .../prompt). v3 adds the import
 # provenance columns (`source`/`source_id` on sessions/messages/parts) and the
-# `import_state` cursor. Migrations are additive only: an existing v1/v2
-# database opens, gains the new columns/tables and is stamped v3 without
-# touching a single row (see `_migrate`).
-SCHEMA_VERSION = 3
+# `import_state` cursor. v4 adds `sessions.pinned_at` (contract §32 — pinned
+# sessions). Migrations are additive only: an existing v1/v2/v3 database opens,
+# gains the new columns/tables and is stamped v4 without touching a single row
+# (see `_migrate`).
+SCHEMA_VERSION = 4
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -162,9 +163,19 @@ _DDL_V3: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_import_state_updated ON import_state(source, updated_at DESC)",
 ]
 
-MIGRATIONS: dict[int, list[str]] = {1: _DDL_V1, 2: _DDL_V2, 3: _DDL_V3}
+_DDL_V4: list[str] = [
+    # Contract §32: a session is pinned when `pinned_at` is set (ISO-8601 UTC).
+    # NULL keeps the pre-§32 meaning, so every existing row stays unpinned. The
+    # column is added behind an explicit `PRAGMA table_info` check in `_migrate`
+    # because `ALTER TABLE ... ADD COLUMN` is not idempotent.
+    "ALTER TABLE sessions ADD COLUMN pinned_at TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_pinned"
+    " ON sessions(pinned_at DESC) WHERE pinned_at IS NOT NULL",
+]
 
-_SESSION_FIELDS = {"title", "cwd", "model", "status", "updated_at"}
+MIGRATIONS: dict[int, list[str]] = {1: _DDL_V1, 2: _DDL_V2, 3: _DDL_V3, 4: _DDL_V4}
+
+_SESSION_FIELDS = {"title", "cwd", "model", "status", "pinned_at", "updated_at"}
 _MESSAGE_FIELDS = {"content", "role", "data", "created_at"}
 
 
@@ -262,6 +273,16 @@ SessionBefore = SessionCursor | datetime
 #: sharing a timestamp can never be skipped or repeated across pages.
 SESSION_ORDER_BY = "updated_at DESC, id DESC"
 
+#: Contract §32: how many pinned sessions the `pinned` array may carry. Pinned
+#: rows beyond this window stay in `items` (with `pinned_at` intact), so a user
+#: with hundreds of pinned sessions never loses access to the rest of the list.
+PINNED_LIMIT = 50
+
+#: Order inside the pinned block: most recently pinned first, `updated_at` then
+#: `id` break ties (same total-order discipline as `SESSION_ORDER_BY`, so the
+#: array is stable between two reads of an unchanged database).
+PINNED_ORDER_BY = "pinned_at DESC, updated_at DESC, id DESC"
+
 #: SQLite allows at most 999 bound variables per statement; stay under it while
 #: keeping the number of round-trips low for large pages.
 _PARTS_ID_CHUNK = 900
@@ -300,6 +321,10 @@ class Store(Protocol):
     async def list_sessions_page(
         self, limit: int = 50, before: SessionBefore | None = None
     ) -> tuple[list[dict[str, Any]], bool]: ...
+
+    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[dict[str, Any]]: ...
+
+    async def set_session_pinned(self, session_id: str, pinned_at: str | None) -> bool: ...
 
     async def update_session(self, session_id: str, **fields: Any) -> None: ...
 
@@ -452,7 +477,7 @@ class SqliteStore:
                     await self.db.execute("COMMIT")
                     current = locked_version
                     continue
-                for statement in MIGRATIONS[version]:
+                for statement in self._statements_for(version, await self._session_columns()):
                     await self.db.execute(statement)
                 await self.db.execute(f"PRAGMA user_version={version}")
                 await self.db.execute("COMMIT")
@@ -466,11 +491,32 @@ class SqliteStore:
         row = await cursor.fetchone()
         return int(row[0]) if row else 0
 
+    async def _session_columns(self) -> set[str]:
+        """Column names of `sessions` (the v4 guard: `ADD COLUMN` is not idempotent)."""
+        cursor = await self.db.execute("PRAGMA table_info(sessions)")
+        return {str(row[1]) for row in await cursor.fetchall()}
+
+    @staticmethod
+    def _statements_for(version: int, columns: set[str]) -> list[str]:
+        """Migration statements for `version`, minus ones whose end state exists.
+
+        Only v4 needs this today: a database can legitimately carry
+        ``pinned_at`` while still stamped v3 (a hand-fixed file, a split-brain
+        backup). Re-running `ALTER TABLE` would abort the migration, so the
+        column is checked with `PRAGMA table_info` first.
+        """
+        statements = MIGRATIONS[version]
+        if version == 4 and "pinned_at" in columns:
+            return [
+                statement for statement in statements if "ADD COLUMN pinned_at" not in statement
+            ]
+        return statements
+
     # -- sessions ----------------------------------------------------------
     async def insert_session(self, row: dict[str, Any]) -> None:
         await self.db.execute(
-            "INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at)"
-            " VALUES(?,?,?,?,?,?,?)",
+            "INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at, pinned_at)"
+            " VALUES(?,?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("title") or "New session",
@@ -479,6 +525,7 @@ class SqliteStore:
                 row.get("status") or "idle",
                 row["created_at"],
                 row["updated_at"],
+                row.get("pinned_at"),
             ),
         )
 
@@ -510,20 +557,60 @@ class SqliteStore:
         size = max(int(limit), 0)
         if size == 0:
             return [], False
-        sql = "SELECT * FROM sessions"
+        # Contract §32: the pinned block is *not* part of this page. Only the
+        # first PINNED_LIMIT pinned rows are lifted out; pinned rows beyond that
+        # window remain in `items` (with `pinned_at` intact), so a client that
+        # pages through items can still reach them.
+        sql = "SELECT * FROM sessions WHERE id NOT IN ("
+        sql += "SELECT id FROM sessions WHERE pinned_at IS NOT NULL"
+        sql += f" ORDER BY {PINNED_ORDER_BY} LIMIT {PINNED_LIMIT})"
         args: list[Any] = []
         if isinstance(before, datetime):
-            sql += " WHERE updated_at < ?"
+            sql += " AND updated_at < ?"
             args.append(to_iso(before))
         elif before is not None:
             ts, session_id = before
-            sql += " WHERE updated_at < ? OR (updated_at = ? AND id < ?)"
+            sql += " AND (updated_at < ? OR (updated_at = ? AND id < ?))"
             args.extend([ts, ts, session_id])
         sql += f" ORDER BY {SESSION_ORDER_BY} LIMIT ?"
         args.append(size + 1)
         cursor = await self.db.execute(sql, args)
         rows = [dict(row) for row in await cursor.fetchall()]
         return rows[:size], len(rows) > size
+
+    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[dict[str, Any]]:
+        """Contract §32: pinned sessions, most recently pinned first."""
+        size = max(int(limit), 0)
+        if size == 0:
+            return []
+        cursor = await self.db.execute(
+            f"SELECT * FROM sessions WHERE pinned_at IS NOT NULL"
+            f" ORDER BY {PINNED_ORDER_BY} LIMIT ?",
+            (size,),
+        )
+        return [dict(row) for row in await cursor.fetchall()]
+
+    async def set_session_pinned(self, session_id: str, pinned_at: str | None) -> bool:
+        """Atomically pin (`pinned_at` set) or unpin (`None`); `True` if changed.
+
+        The `AND pinned_at IS [NOT] NULL` guard is the idempotency/concurrency
+        guarantee: two clients pinning the same session at once both run this
+        UPDATE, exactly one sees `rowcount == 1`, and the stored timestamp is the
+        first one — no second timestamp, no duplicate row.
+        """
+        if pinned_at is None:
+            cursor = await self.db.execute(
+                "UPDATE sessions SET pinned_at=NULL WHERE id=? AND pinned_at IS NOT NULL",
+                (session_id,),
+            )
+        else:
+            cursor = await self.db.execute(
+                "UPDATE sessions SET pinned_at=? WHERE id=? AND pinned_at IS NULL",
+                (pinned_at, session_id),
+            )
+        changed = cursor.rowcount > 0
+        await cursor.close()
+        return changed
 
     async def update_session(self, session_id: str, **fields: Any) -> None:
         updates = {k: v for k, v in fields.items() if k in _SESSION_FIELDS}
@@ -1084,7 +1171,9 @@ class MemoryStore:
 
     # sessions
     async def insert_session(self, row: dict[str, Any]) -> None:
-        self.sessions[row["id"]] = dict(row)
+        stored = dict(row)
+        stored.setdefault("pinned_at", None)
+        self.sessions[row["id"]] = stored
 
     async def get_session(self, session_id: str) -> dict[str, Any] | None:
         row = self.sessions.get(session_id)
@@ -1101,8 +1190,11 @@ class MemoryStore:
         size = max(int(limit), 0)
         if size == 0:
             return [], False
+        # Contract §32: lift only the top PINNED_LIMIT pinned rows out of the
+        # page; pinned rows beyond that window stay in `items` like sqlite does.
+        pinned_ids = {row["id"] for row in await self.list_pinned_sessions(PINNED_LIMIT)}
         rows = sorted(
-            self.sessions.values(),
+            (row for row in self.sessions.values() if row["id"] not in pinned_ids),
             key=lambda r: (r.get("updated_at") or "", r["id"]),
             reverse=True,
         )
@@ -1118,6 +1210,37 @@ class MemoryStore:
             rows = [row for row in rows if (row.get("updated_at") or "", row["id"]) < before]
         page = [dict(row) for row in rows[: size + 1]]
         return page[:size], len(page) > size
+
+    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[dict[str, Any]]:
+        """Contract §32: pinned sessions, most recently pinned first."""
+        size = max(int(limit), 0)
+        if size == 0:
+            return []
+        rows = [row for row in self.sessions.values() if row.get("pinned_at")]
+        rows.sort(
+            key=lambda row: (
+                row.get("pinned_at") or "",
+                row.get("updated_at") or "",
+                row["id"],
+            ),
+            reverse=True,
+        )
+        return [dict(row) for row in rows[:size]]
+
+    async def set_session_pinned(self, session_id: str, pinned_at: str | None) -> bool:
+        """Same atomic pin/unpin contract as :meth:`SqliteStore.set_session_pinned`."""
+        row = self.sessions.get(session_id)
+        if row is None:
+            return False
+        if pinned_at is None:
+            if row.get("pinned_at") is None:
+                return False
+            row["pinned_at"] = None
+            return True
+        if row.get("pinned_at") is not None:
+            return False
+        row["pinned_at"] = pinned_at
+        return True
 
     async def update_session(self, session_id: str, **fields: Any) -> None:
         row = self.sessions.get(session_id)

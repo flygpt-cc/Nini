@@ -443,7 +443,8 @@ jq -r '.items[].id' page1.json page2.json page3.json | sort | uniq -d   # → �
 ```
 
 错误码：`limit=0` / `limit=abc` → `400 invalid_limit`；`before=garbage` → `400 invalid_cursor`。
-不传 `before` 的响应仍是 `{items, has_more, next_before}`，`items` 与旧版同形。
+不传 `before` 的响应是 `{items, pinned, has_more, next_before}`：`items` 与旧版同形，
+`pinned` 是 §12 / 契约 §32 的置顶块（旧客户端忽略即可），`has_more` / `next_before` 只描述 `items`。
 
 ### 9.1 旧客户端（`before=<updated_at>`）仍可用
 
@@ -561,3 +562,51 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 - 事件序列不为删除「回填」空隙：`seq` 单调，其它会话的事件不受影响（按 `seq > since` 重放即可）。
 - **PTY 不随会话关闭**：`POST /api/pty` 创建的终端不绑定会话 id，无法按会话定位；
   终端仍按自身生命周期（`WS /api/pty/{id}` / daemon 退出）回收。
+
+---
+
+## 12. 会话置顶（`POST` / `DELETE /api/sessions/{id}/pin`，契约 §32）
+
+置顶会话固定显示在侧边栏顶部，但**不混入** `items` 的分页排序：列表响应多一个
+`pinned` 数组，`items` 只装未置顶（或超出置顶窗口）的会话。
+
+### 12.1 置顶与取消（幂等）
+
+```bash
+# 置顶：pinned_at 变为 ISO 时间戳；已置顶再调用仍是同一个值
+curl -s -X POST -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/pin" \
+  | jq '{ok, pinned_at: .session.pinned_at}'
+# → {"ok":true,"pinned_at":"2026-12-03T05:00:00.000Z"}
+
+# 取消：pinned_at 变为 null；未置顶再调用也返回 200
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/pin" \
+  | jq '{ok, pinned_at: .session.pinned_at}'
+# → {"ok":true,"pinned_at":null}
+
+# 会话不存在才 404（重复置顶/取消都不是 404）
+curl -s -X POST -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/ses_nope/pin" | jq
+# → {"code":"not_found","message":"unknown session ses_nope"}
+```
+
+- 状态**真正变化**时发一条 `session.updated`（`data.session` 是完整 Session，含
+  `pinned_at`）；重复调用不产生事件。
+- 置顶**不改 `updated_at`**：不会让会话在 `items` 里换位置，也不会让已签发的分页游标失效。
+- 两个客户端同时 pin 同一会话：只有一个生效，存储的是首次写入的 `pinned_at`，不会重复。
+
+### 12.2 列表：`pinned` 与 `items` 分开
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?limit=30" \
+  | jq '{items: (.items|map(.id)), pinned: (.pinned|map(.id)), has_more, next_before}'
+# → {"items":["ses_b","ses_a"],"pinned":["ses_fixed","ses_star"],"has_more":false,"next_before":null}
+```
+
+- `pinned`：全部置顶会话，`pinned_at DESC, updated_at DESC`，**最多 50 条**，与 `before` 无关；
+  它不参与分页，`has_more` / `next_before` 也不描述它。
+- `items`：**排除** `pinned` 里的会话，继续按 `updated_at DESC, id DESC` 分页。
+- 超过 50 个置顶时，只有前 50 个进 `pinned`；其余仍在 `items` 中且各自保留 `pinned_at`，
+  所以按 `items` 翻页不会丢会话。
+- 旧客户端只读 `items` 即可；新客户端把 `pinned` 渲染在顶部固定区，其余渲染 `items`。
+- `GET /api/sessions/{id}` 以及 `session.created` / `session.updated` 事件都带同一个
+  `pinned_at`。能力位：`GET /api/info.capabilities` 含 `sessions.pin` 时才支持调用
+  （adapter 代理运行时可能返回 `501 pin_unsupported`）。

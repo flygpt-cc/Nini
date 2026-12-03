@@ -2,7 +2,7 @@
   "$defs": {
     "Session": {
       "additionalProperties": true,
-      "description": "``Session { id, title, cwd, model, status, created_at, updated_at }``.",
+      "description": "``Session { id, title, cwd, model, status, pinned_at?, created_at, updated_at }``.\n\n``pinned_at`` (contract §32) is the pin instant; ``None``/absent means the\nsession is not pinned. It is *not* a status flag and does not affect\n``updated_at`` — pinning never reorders history.",
       "properties": {
         "created_at": {
           "title": "Created At",
@@ -36,6 +36,18 @@
           "default": null,
           "title": "Model"
         },
+        "pinned_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pinned At"
+        },
         "status": {
           "$ref": "#/$defs/SessionStatus",
           "default": "idle"
@@ -67,7 +79,7 @@
     }
   },
   "additionalProperties": true,
-  "description": "One page of ``GET /api/sessions`` (contract §27 — keyset pagination).\n\n``next_before`` is an **opaque** cursor: pass it back as the ``before`` query\nparameter to load the next page, or stop when it is ``None`` (last page).\nClients must not rebuild it from ``Session.updated_at`` — the wire timestamp\nis millisecond-truncated while the cursor carries the stored timestamp plus\nthe id, so a rebuilt cursor could skip a session written in the same\nmillisecond.",
+  "description": "One page of ``GET /api/sessions`` (contract §27 + §32).\n\n``pinned`` is the §32 pin block: up to 50 pinned sessions ordered by\n``pinned_at DESC, updated_at DESC``. It is **not** part of the pagination —\n``items`` already excludes those rows, and ``has_more`` / ``next_before``\nonly describe ``items``. Pinned sessions beyond the 50-item window stay in\n``items`` with their ``pinned_at`` intact.\n\n``next_before`` is an **opaque** cursor: pass it back as the ``before`` query\nparameter to load the next page, or stop when it is ``None`` (last page).\nClients must not rebuild it from ``Session.updated_at`` — the wire timestamp\nis millisecond-truncated while the cursor carries the stored timestamp plus\nthe id, so a rebuilt cursor could skip a session written in the same\nmillisecond.",
   "properties": {
     "has_more": {
       "default": false,
@@ -92,6 +104,13 @@
       ],
       "default": null,
       "title": "Next Before"
+    },
+    "pinned": {
+      "items": {
+        "$ref": "#/$defs/Session"
+      },
+      "title": "Pinned",
+      "type": "array"
     }
   },
   "title": "SessionPage",

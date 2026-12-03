@@ -42,6 +42,8 @@ from nini_service.models import (
 PROMPT_KEY_TTL_SECONDS = 24 * 3600
 # Contract §28: mirrors `nini_core.runtime.QUEUE_MAX` for the in-memory double.
 QUEUE_MAX = 10
+# Contract §32: mirrors `nini_core.store.PINNED_LIMIT` for the in-memory double.
+PINNED_LIMIT = 50
 
 
 def _attachment_summary(attachment: Any) -> dict[str, Any]:
@@ -67,7 +69,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     model TEXT,
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL
+    updated_at TEXT NOT NULL,
+    pinned_at TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
@@ -88,6 +91,10 @@ class Runtime(Protocol):
     async def stop(self) -> None: ...
 
     async def list_sessions(self, limit: int = 50) -> list[Session]: ...
+
+    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[Session]: ...
+
+    async def pin_session(self, session_id: str, pinned: bool = True) -> Session: ...
 
     async def create_session(
         self,
@@ -227,6 +234,13 @@ class MemoryRuntime:
         self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._conn = await aiosqlite.connect(self.db_path)
         await self._conn.executescript(_SCHEMA)
+        # Contract §32: a stub database written before the pin column existed
+        # gains it here (the same additive migration core performs). `CREATE
+        # TABLE IF NOT EXISTS` does not alter an existing table.
+        async with self._conn.execute("PRAGMA table_info(sessions)") as cur:
+            columns = {str(row[1]) for row in await cur.fetchall()}
+        if "pinned_at" not in columns:
+            await self._conn.execute("ALTER TABLE sessions ADD COLUMN pinned_at TEXT")
         await self._conn.commit()
         await self._load()
 
@@ -256,12 +270,17 @@ class MemoryRuntime:
         `?before=<updated_at>` (exclusive instant, no id tie-break). The stub
         stores whole `Session` models, so comparisons run on the models'
         timestamps and stay exact regardless of the text dialect.
+
+        Contract §32: the top `PINNED_LIMIT` pinned sessions are lifted into the
+        separate `pinned` block and therefore excluded here; pinned sessions
+        beyond that window stay in this page.
         """
         size = max(int(limit), 0)
         if size == 0:
             return [], False, None
+        pinned_ids = {session.id for session in self._ranked_pinned()[:PINNED_LIMIT]}
         ordered = sorted(
-            self._sessions.values(),
+            (session for session in self._sessions.values() if session.id not in pinned_ids),
             key=lambda session: (iso(session.updated_at), session.id),
             reverse=True,
         )
@@ -276,6 +295,35 @@ class MemoryRuntime:
         items = page[:size]
         cursor = (iso(items[-1].updated_at), items[-1].id) if items else None
         return items, len(page) > size, cursor
+
+    def _ranked_pinned(self) -> list[Session]:
+        """All pinned sessions in contract §32 order (before the 50 cap)."""
+        pinned = [session for session in self._sessions.values() if session.pinned_at is not None]
+        pinned.sort(
+            key=lambda session: (iso(session.pinned_at), iso(session.updated_at), session.id),
+            reverse=True,
+        )
+        return pinned
+
+    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[Session]:
+        """Contract §32: the `pinned` block (`pinned_at DESC, updated_at DESC`)."""
+        size = max(int(limit), 0)
+        return self._ranked_pinned()[:size] if size else []
+
+    async def pin_session(self, session_id: str, pinned: bool = True) -> Session:
+        """Pin/unpin idempotently and mirror core's `session.updated` contract §32."""
+        session = await self.get_session(session_id)
+        changed = False
+        if pinned and session.pinned_at is None:
+            session.pinned_at = now()
+            changed = True
+        elif not pinned and session.pinned_at is not None:
+            session.pinned_at = None
+            changed = True
+        if changed:
+            await self._save_session(session)
+            await self._emit("session.updated", session.id, {"session": dump(session)})
+        return session
 
     async def create_session(
         self,
@@ -824,8 +872,8 @@ class MemoryRuntime:
             return
         await self._conn.execute(
             "INSERT OR REPLACE INTO sessions"
-            " (id, title, cwd, model, status, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            " (id, title, cwd, model, status, created_at, updated_at, pinned_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session.id,
                 session.title,
@@ -834,6 +882,7 @@ class MemoryRuntime:
                 session.status,
                 iso(session.created_at),
                 iso(session.updated_at),
+                iso(session.pinned_at) if session.pinned_at else None,
             ),
         )
         await self._conn.commit()
@@ -857,7 +906,7 @@ class MemoryRuntime:
     async def _load(self) -> None:
         assert self._conn is not None
         async with self._conn.execute(
-            "SELECT id, title, cwd, model, status, created_at, updated_at FROM sessions"
+            "SELECT id, title, cwd, model, status, created_at, updated_at, pinned_at FROM sessions"
         ) as cur:
             for row in await cur.fetchall():
                 session = Session(
@@ -868,6 +917,7 @@ class MemoryRuntime:
                     status=row[4],
                     created_at=_parse(row[5]),
                     updated_at=_parse(row[6]),
+                    pinned_at=_parse(row[7]) if row[7] else None,
                 )
                 self._sessions[session.id] = session
                 self._messages.setdefault(session.id, [])

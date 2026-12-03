@@ -129,7 +129,7 @@
     },
     "Session": {
       "additionalProperties": true,
-      "description": "``Session { id, title, cwd, model, status, created_at, updated_at }``.",
+      "description": "``Session { id, title, cwd, model, status, pinned_at?, created_at, updated_at }``.\n\n``pinned_at`` (contract §32) is the pin instant; ``None``/absent means the\nsession is not pinned. It is *not* a status flag and does not affect\n``updated_at`` — pinning never reorders history.",
       "properties": {
         "created_at": {
           "title": "Created At",
@@ -162,6 +162,18 @@
           ],
           "default": null,
           "title": "Model"
+        },
+        "pinned_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pinned At"
         },
         "status": {
           "$ref": "#/$defs/SessionStatus",
