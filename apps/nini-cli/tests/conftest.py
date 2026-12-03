@@ -21,6 +21,12 @@ os.environ.setdefault("NINI_LANG", "zh")
 # dark here so the suite's hex assertions do not depend on the developer's
 # terminal; theme tests delete this variable to exercise `auto` explicitly.
 os.environ.setdefault("NINI_THEME", "dark")
+# The splash only paints the 24-bit half-block mark when rich reports a
+# truecolor console, i.e. when the terminal exports `COLORTERM=truecolor`.  CI
+# exports neither, which silently selected the five-row 16-colour fallback and
+# changed the frame layout the overlay assertions walk.  Pin it here; the
+# fallback has its own tests that pass `truecolor=False` explicitly.
+os.environ.setdefault("COLORTERM", "truecolor")
 
 
 class FakeWsServer:
