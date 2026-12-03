@@ -5,7 +5,7 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client,status_line}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（24）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）（整套 `uv run pytest apps/nini-cli -q` → 616 passed）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（25）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）（整套 `uv run pytest apps/nini-cli -q` → 631 passed）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -701,18 +701,21 @@ leader 用状态机而不是 Textual 序列绑定：按下 `ctrl+x` → 记录 d
 | 时间 | 帧 |
 | --- | --- |
 | 0–120 ms | mark 淡入（颜色向 ink 混合，等价 0→1 透明度） |
-| 120–280 ms | 下方 wordmark `nini` 淡入（直接取自 lockup 字标，28 列 ×6 行块字） |
+| 120–280 ms | 下方 wordmark `n i n i` 淡入（终端字体 bold + 1 空格字距，不做缩放） |
 | 280–460 ms | 一条 indigo 竖线（1 列）自左向右扫过 wordmark 一次 |
 | 460–480 ms | 保持 |
-| 480–600 ms | 整体淡出并移除 overlay；`NINI_REDUCED_MOTION=1` 时只有 120 ms 单次淡入淡出，无扫描、无循环 |
+| 480–560 ms | 整体淡出并移除 overlay（总预算 560 ms，给测量留一帧余量，仍 ≤600 ms）；`NINI_REDUCED_MOTION=1` 时只有 120 ms 单次淡入淡出，无扫描、无循环 |
 
 **mark 生成与终端降级**：`scripts/gen_mark.py` 用 stdlib PNG 解码器读
 `docs/brand/png/mark-{dark,light}-512.png`（先裁掉透明留白，让图形占满 28 列），
 盒式降采样到 **28×28 像素 = 28 列 ×14 行 half-block `▀`（fg/bg）**，alpha 先合成到
-主题 ink（终端没有 alpha）；wordmark 从 `lockup-{dark,light}-1200.png` 的透明 RGBA
-字标裁切，按覆盖率合成到 ink → **28 列 ×6 行**（不再手排文字）；加载行用小号
-12×8 像素（12 列 ×4 行，同样裁掉留白）。mark（14 行）+ 空行 + wordmark（6 行）
-= **21 行**，在 80×24 / 110×34 / 140×40 都居中且不溢出（见三尺寸截图）。
+主题 ink（终端没有 alpha）。mark 源裁切 368×368（1.000），渲染 28 列 ×28 px =
+**1.000**，不拉伸。源图裁切由脚本打印：wordmark 源 251×121（**2.074:1**）；
+之前的 28 列 ×12 px（2.333）纵向压缩约 13%，这正是「失真」的来源。现在 wordmark
+不再采样：直接用终端字体 **`n i n i` bold + 1 空格**，无栅格缩放，所以不可能被拉伸。
+加载行仍用小号 12×8 像素（12 列 ×4 行，同样裁掉留白）。mark（14 行）+ 空行 +
+wordmark（1 行）+ 扫描条（1 行 indigo 竖线 `▏`，窗口外保留空行）= **17 行**，在 80×24 / 110×34 / 140×40 都居中且不溢出
+（见三尺寸截图）。
 生成结果写进 `tui/mark_art.py`，并记录 mark 与 lockup 两个源文件的 sha256，
 `test_tui_splash.py` 校验 sha——品牌资产换了却没重跑生成器会直接失败。
 `COLORTERM` 不是 truecolor / `NO_COLOR` / 16 色终端回退 **5 行 Unicode 块**（indigo 块 +
@@ -736,16 +739,16 @@ mint `•` 点缀，加载行为 3 行小版），不依赖 24 位色、不输�
 动画只在上述状态存在时开 **10 fps** 定时器（`_motion_timer`，只失效 loading block，
 不重排 transcript）；空闲/进场结束后零定时器。
 
-**测试**：`test_tui_splash.py`（24）——时间线/相位、淡入淡出单调、扫描列单调一次、
+**测试**：`test_tui_splash.py`（25）——时间线/相位、淡入淡出单调、扫描列单调一次、
 pulse 与 sweep 环绕、truecolor/16 色两种 mark、80×24/110×34/140×40 与窄宽度
 16/24/40/80 不溢出、源资产 sha、
-`NINI_SPLASH=0`/pytest/screenshot 三路开关、600 ms 后 overlay 消失且无 timer、首键跳过
+`NINI_SPLASH=0`/pytest/screenshot 三路开关、560 ms（≤600）后 overlay 消失且无 timer、首键跳过
 且不丢字、点击跳过、打开会话 loading + 迟到响应、加载更早 sweep、等待首个 token 在 8 s
-后加字、reduced motion。600 ms 边界由测试直接驱动 `SplashScreen.advance(599/600)`
-（`splash_manual=True` 不启动真实 interval），打开会话用事件闸门 + 手动 `_tick_motion`，
-不依赖真实 sleep，重载机器上也不再抖动。
+后加字、reduced motion。边界由测试直接驱动 `SplashScreen.advance(total-1/total)`
+（`splash_manual=True` 不启动真实 interval，total=560 ms），打开会话用事件闸门 +
+手动 `_tick_motion`，不依赖真实 sleep，重载机器上也不再抖动。
 **真跑 pty**（`scripts/tui_splash_pty.py`，真实 Textual app + 真伪终端）：
-命中 mark 0.379 s → wordmark+扫描线 0.489 s → 正常 UI 0.974 s，**进场在屏 594.7 ms**；
+命中 mark 0.813 s → wordmark+扫描线 1.089 s → 正常 UI 1.374 s，**进场在屏 561.1 ms**；
 skip 组在 splash 出现后 0.10 s 输入 `h`/`i`，两键都在 composer 里、UI 正常出现；
 原始字节流存 `screenshots/splash-pty-{entry,skip}.log`，时间存 `splash-pty.json`。
 **截图**：`scripts/tui_splash_frames.py dark|light` → 80×24 / 110×34 / 140×40 三尺寸的
@@ -1096,7 +1099,7 @@ $ NINI_HOME=<tmp> .venv/bin/python -c "from nini_cli.tui_main import run_tui; ru
 
 ```console
 $ uv run pytest apps/nini-cli -q
-598 passed
+631 passed
 $ uv run ruff check apps/nini-cli
 All checks passed!
 $ uv run python apps/nini-cli/scripts/tui_splash_pty.py

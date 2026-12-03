@@ -28,18 +28,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[3]
 OUT = REPO / "apps" / "nini-cli" / "nini_cli" / "tui" / "mark_art.py"
 
-#: Splash mark: 28 cells wide × 28 sampled rows = 14 half-block rows.  At 80×24
-#: the mark + wordmark block is 21 rows, so it still centres with a margin.
+#: Splash mark: 28 cells wide × 28 sampled rows = 14 half-block rows (1:1, like
+#: the 512×512 source crop).  At 80×24: 14 (mark) + 1 (gap) + 1 (text) = 16.
 SPLASH_COLS = 28
 SPLASH_ROWS = 28
 #: Loading mark: small enough to sit beside a label in the transcript.
 LOADING_COLS = 12
 LOADING_ROWS = 8
-#: Wordmark: the actual lockup lettering, cropped from the transparent lockup
-#: SVG's raster (never re-typeset by hand).  28 cells × 12 sampled rows keeps
-#: the lockup's ~2:1 aspect at terminal cell proportions.
-WORDMARK_COLS = 28
-WORDMARK_ROWS = 12
 
 #: (mark source, lockup source, background the art is composited over).
 VARIANTS = {
@@ -117,6 +112,18 @@ def read_png(path: Path) -> tuple[int, int, int, bytes]:
 
 def parse_hex(value: str) -> tuple[int, int, int]:
     return (int(value[1:3], 16), int(value[3:5], 16), int(value[5:7], 16))
+
+
+def half_block_rows(cols: int, crop_w: int, crop_h: int) -> int:
+    """Rows of ``▀`` for ``cols`` cells so the rendered pixels keep the crop ratio.
+
+    One half-block row is 2 pixels tall, so the rendered pixel aspect is
+    ``cols : rows * 2``; solve for ``rows``.
+    """
+
+    if crop_w <= 0:
+        raise SystemExit("empty crop")
+    return max(1, round(cols * crop_h / crop_w / 2))
 
 
 def _distance(a: tuple[int, int, int], b: tuple[int, int, int]) -> int:
@@ -334,6 +341,8 @@ def format_rows(name: str, rows: list[list[tuple[str, str]]]) -> str:
 def main() -> int:
     sources: list[str] = []
     blocks: list[str] = []
+    mark_sizes: dict[str, tuple[int, int]] = {}
+    wordmark_sizes: dict[str, tuple[int, int]] = {}
     for name, (mark_rel, lockup_rel, background_hex) in VARIANTS.items():
         mark_path = REPO / mark_rel
         lockup_path = REPO / lockup_rel
@@ -345,6 +354,14 @@ def main() -> int:
         width, height, channels, pixels = read_png(mark_path)
         background = parse_hex(background_hex)
         mark_box = alpha_box(width, height, channels, pixels)
+        mark_w = mark_box[2] - mark_box[0] + 1
+        mark_h = mark_box[3] - mark_box[1] + 1
+        if abs(SPLASH_COLS / SPLASH_ROWS - mark_w / mark_h) > 0.02:
+            raise SystemExit(
+                f"mark crop {mark_w}×{mark_h} is not square enough for "
+                f"{SPLASH_COLS}×{SPLASH_ROWS}"
+            )
+        mark_sizes[name] = (mark_w, mark_h)
         splash = sample(
             width, height, channels, pixels, SPLASH_COLS, SPLASH_ROWS, background, mark_box
         )
@@ -356,10 +373,13 @@ def main() -> int:
 
         lw, lh, lc, lp = read_png(lockup_path)
         box = wordmark_box(lw, lh, lc, lp)
-        wordmark = sample_wordmark(
-            lw, lh, lc, lp, box, WORDMARK_COLS, WORDMARK_ROWS, background
+        crop_w = box[2] - box[0] + 1
+        crop_h = box[3] - box[1] + 1
+        print(
+            f"{name}: wordmark crop {crop_w}×{crop_h} (ratio {crop_w / crop_h:.3f}); "
+            "drawn with the terminal font (no raster scaling)"
         )
-        blocks.append(format_rows(f"WORDMARK_{name}", wordmark))
+        wordmark_sizes[name] = (crop_w, crop_h)
 
     header = (
         "# ruff: noqa: E501 — one literal line per art row keeps diffs readable.\n"
@@ -387,8 +407,8 @@ def main() -> int:
         f"SPLASH_HEIGHT = {SPLASH_ROWS // 2}\n"
         f"LOADING_WIDTH = {LOADING_COLS}\n"
         f"LOADING_HEIGHT = {LOADING_ROWS // 2}\n"
-        f"WORDMARK_WIDTH = {WORDMARK_COLS}\n"
-        f"WORDMARK_HEIGHT = {WORDMARK_ROWS // 2}\n"
+        f"SPLASH_SOURCE_SIZE = {mark_sizes['DARK']!r}\n"
+        f"WORDMARK_SOURCE_SIZE = {wordmark_sizes['DARK']!r}\n"
         "\n"
     )
     OUT.write_text(header + "\n".join(blocks), encoding="utf-8")

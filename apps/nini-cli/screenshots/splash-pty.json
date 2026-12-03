@@ -1,35 +1,35 @@
 {
-  "mark_at_ms": 379.0,
-  "scan_at_ms": 489.0,
-  "ui_at_ms": 973.7,
-  "skip_ui_at_ms": 406.0,
+  "mark_at_ms": 813.1,
+  "scan_at_ms": 1089.1,
+  "ui_at_ms": 1374.2,
+  "skip_ui_at_ms": 683.4,
   "typed_at_ms": [
-    400.3,
-    547.1
+    674.6,
+    823.0
   ],
-  "entry_on_screen_ms": 594.7,
-  "entry_bytes": 246493,
-  "skip_bytes": 128919,
+  "entry_on_screen_ms": 561.1,
+  "entry_bytes": 177848,
+  "skip_bytes": 99496,
   "checks": [
     {
       "name": "mark reaches the terminal",
       "pass": true,
-      "detail": 0.3790055001154542
+      "detail": 0.8131059999577701
     },
     {
       "name": "wordmark + scan bar reach the terminal",
       "pass": true,
-      "detail": 0.4889642079360783
+      "detail": 1.0891278330236673
     },
     {
       "name": "normal UI follows the entry",
       "pass": true,
-      "detail": 0.9736906671896577
+      "detail": 1.3741822079755366
     },
     {
       "name": "entry is on screen for at most ~600 ms",
       "pass": true,
-      "detail": 594.6851670742035
+      "detail": 561.0762080177665
     },
     {
       "name": "typed key survives the skip",
@@ -39,7 +39,7 @@
     {
       "name": "skip reaches the UI too",
       "pass": true,
-      "detail": 0.40601254208013415
+      "detail": 0.6834342908114195
     }
   ]
 }

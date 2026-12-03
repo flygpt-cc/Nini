@@ -162,9 +162,9 @@ def main() -> int:
     skip_plain = strip(skip_stream)
 
     mark_at = first_time(entry_chunks, "▀")
-    # The scan bar is the only run painted with the same indigo fg *and* bg;
-    # seeing it proves the wordmark frame (not just the mark) reached the pty.
-    scan_at = first_bytes(entry_chunks, b"\x1b[38;2;91;91;245;48;2;91;91;245m")
+    # The scan bar is the only vertical stroke glyph; seeing it proves the
+    # wordmark frame (not just the mark) reached the pty.
+    scan_at = first_time(entry_chunks, "▏")
     ui_at = first_time(entry_chunks, "在终端里工作")
     skip_ui_at = first_time(skip_chunks, "在终端里工作")
 

@@ -3085,6 +3085,7 @@ class SplashScreen(Screen):
         self._elapsed_ms = 0.0
         self._rendered: list[Text] = []
         self._timer: Any | None = None
+        self._deadline: Any | None = None
         self.frames = 0
         """How many frames this overlay painted (tests assert it is bounded)."""
 
@@ -3097,6 +3098,12 @@ class SplashScreen(Screen):
         if self._auto:
             interval = splash.FRAME_MS / 1000
             self._timer = self.set_interval(interval, self._tick)
+            # One-shot deadline: the interval may skip frames on a busy loop,
+            # but the overlay must never outlive its 600 ms budget.
+            self._deadline = self.set_timer(
+                splash.splash_total_ms(reduced=self.reduced) / 1000,
+                self._finish,
+            )
 
     @property
     def elapsed_ms(self) -> float:
@@ -3136,10 +3143,7 @@ class SplashScreen(Screen):
         """
 
         if not splash.splash_visible(elapsed_ms, reduced=self.reduced):
-            self._stop()
-            finish = getattr(self.app, "finish_splash", None)
-            if callable(finish):
-                finish()
+            self._finish()
             return False
         self._paint(elapsed_ms)
         return True
@@ -3154,11 +3158,19 @@ class SplashScreen(Screen):
 
     def _stop(self) -> None:
         timer, self._timer = self._timer, None
-        if timer is not None:
-            try:
-                timer.stop()
-            except Exception:  # noqa: BLE001 — already stopped
-                pass
+        deadline, self._deadline = self._deadline, None
+        for handle in (timer, deadline):
+            if handle is not None:
+                try:
+                    handle.stop()
+                except Exception:  # noqa: BLE001 — already stopped
+                    pass
+
+    def _finish(self) -> None:
+        self._stop()
+        finish = getattr(self.app, "finish_splash", None)
+        if callable(finish):
+            finish()
 
     def on_unmount(self) -> None:
         self._stop()

@@ -29,8 +29,12 @@ from nini_cli.tui import mark_art
 from nini_cli.tui import palette as pal
 
 # ------------------------------------------------------------------- timeline
-SPLASH_TOTAL_MS = 600
-"""Hard cap from MOTION.md: entry never adds input latency."""
+SPLASH_TOTAL_MS = 560
+"""Hard cap from MOTION.md (≤600 ms): entry never adds input latency.
+
+560 rather than 600 leaves one paint frame of headroom so the *measured*
+first-paint → UI window stays under 600 ms on a busy terminal.
+"""
 
 MARK_IN_END_MS = 120
 WORDMARK_IN_END_MS = 280
@@ -44,7 +48,12 @@ FRAME_MS = 60
 """The splash repaints at ~16 fps; 10 frames cover the whole entry."""
 
 WORDMARK = "nini"
-"""Lowercase lockup lettering, rendered as half-block art (never a second logo)."""
+"""Lowercase lockup lettering, drawn with the terminal font (never a block copy)."""
+
+WORDMARK_TRACKED = " ".join(WORDMARK)
+"""One space between letters, so the wordmark reads even at terminal sizes."""
+
+WORDMARK_CELLS = len(WORDMARK_TRACKED)
 
 PULSE_PERIOD_MS = 1200
 """Loading mark: opacity 0.45 → 1 → 0.45 over 1.2 s."""
@@ -316,47 +325,46 @@ def mark_rows(
 
 
 # -------------------------------------------------------------------- splash
-def wordmark_rows(
-    *, theme: str = "dark", truecolor: bool = True, alpha: float = 1.0
-) -> list[Text]:
-    """The lockup lettering as half-block rows, faded toward the ink."""
+def wordmark_text(
+    ms: float,
+    *,
+    theme: str = "dark",
+    reduced: bool = False,
+) -> Text:
+    """The wordmark as terminal text: bold ``n i n i`` (never a raster copy).
+
+    A raster copy of the lockup at 28–36 columns showed its ~2.07:1 crop as
+    blocky letter fragments; the terminal's own font keeps the wordmark crisp
+    and cannot be stretched.
+    """
 
     palette = pal.PALETTES.get(theme, pal.DARK)
-    if not truecolor:
-        return []
-    grid = (
-        mark_art.WORDMARK_DARK
-        if theme == "dark"
-        else mark_art.WORDMARK_LIGHT
+    alpha = wordmark_alpha(ms, reduced=reduced)
+    color = blend(palette.TEXT, palette.INK, alpha)
+    return Text(WORDMARK_TRACKED, style=f"bold {color}")
+
+
+def scan_rail(
+    ms: float,
+    *,
+    theme: str = "dark",
+    reduced: bool = False,
+) -> Text | None:
+    """One indigo vertical stroke sweeping under the wordmark.
+
+    It is drawn under the text (not over it) so the scan never hides a letter;
+    the row is reserved even outside the window to avoid a vertical jump.
+    """
+
+    palette = pal.PALETTES.get(theme, pal.DARK)
+    progress = scan_progress(ms, reduced=reduced)
+    if progress is None:
+        return None
+    column = scan_column(ms, WORDMARK_CELLS, reduced=reduced) or 0
+    return Text(
+        " " * column + "▏" + " " * (WORDMARK_CELLS - column - 1),
+        style=f"bold {palette.BRAND}",
     )
-    rows: list[Text] = []
-    for row in grid:
-        text = Text()
-        for foreground, cell_background in row:
-            fore = blend(foreground, palette.INK, alpha)
-            back = blend(cell_background, palette.INK, alpha)
-            text.append("▀", style=_style(fore, back))
-        rows.append(text)
-    return rows
-
-
-def _fallback_wordmark(scan: int | None, *, alpha: float) -> Text:
-    """16-colour terminals: the wordmark as one tracked line of bold letters."""
-
-    palette = pal.DARK
-    text = Text()
-    for index, char in enumerate(WORDMARK):
-        if char == " ":
-            text.append("  ")
-            continue
-        if scan is not None and index == scan:
-            colour = palette.BRAND
-        else:
-            colour = blend(palette.TEXT, palette.INK, alpha)
-        text.append(char, style=f"bold {colour}")
-        if index != len(WORDMARK) - 1:
-            text.append(" ")
-    return text
 
 
 def render_splash(
@@ -370,7 +378,6 @@ def render_splash(
 
     if not splash_visible(ms, reduced=reduced):
         return []
-    palette = pal.PALETTES.get(theme, pal.DARK)
     lines: list[Text] = list(
         mark_rows(
             theme=theme,
@@ -380,24 +387,10 @@ def render_splash(
         )
     )
     lines.append(Text(""))
-    progress = scan_progress(ms, reduced=reduced)
-    if not truecolor:
-        scan = scan_column(ms, len(WORDMARK), reduced=reduced)
-        lines.append(
-            _fallback_wordmark(scan, alpha=wordmark_alpha(ms, reduced=reduced))
-        )
-        return lines
-    rows = wordmark_rows(
-        theme=theme,
-        truecolor=True,
-        alpha=wordmark_alpha(ms, reduced=reduced),
-    )
-    if progress is not None:
-        column = scan_column(ms, mark_art.WORDMARK_WIDTH, reduced=reduced) or 0
-        for row in rows:
-            if 0 <= column < len(row.plain):
-                row.stylize(f"{palette.BRAND} on {palette.BRAND}", column, column + 1)
-    lines.extend(rows)
+    lines.append(wordmark_text(ms, theme=theme, reduced=reduced))
+    # The rail row is reserved even outside the scan window so the overlay
+    # never shifts vertically when the sweep starts or ends.
+    lines.append(scan_rail(ms, theme=theme, reduced=reduced) or Text(""))
     return lines
 
 
@@ -521,6 +514,7 @@ __all__ = [
     "running_under_pytest",
     "scan_column",
     "scan_progress",
+    "scan_rail",
     "splash_disabled_by_env",
     "splash_enabled",
     "splash_phase",
@@ -529,5 +523,7 @@ __all__ = [
     "sweep_index",
     "truecolor_console",
     "wordmark_alpha",
-    "wordmark_rows",
+    "wordmark_text",
+    "WORDMARK_CELLS",
+    "WORDMARK_TRACKED",
 ]

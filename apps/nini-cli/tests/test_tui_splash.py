@@ -35,7 +35,9 @@ REPO = Path(__file__).resolve().parents[3]
 # ---------------------------------------------------------------- pure timeline
 def test_the_entry_is_at_most_600ms_and_has_a_named_phase_per_window() -> None:
     assert splash.SPLASH_TOTAL_MS <= 600
-    assert [splash.splash_phase(ms) for ms in (0, 119, 120, 279, 280, 459, 460, 479, 480, 599)] == [
+    total = splash.SPLASH_TOTAL_MS
+    moments = (0, 119, 120, 279, 280, 459, 460, 479, 480, total - 1)
+    assert [splash.splash_phase(ms) for ms in moments] == [
         "mark",
         "mark",
         "wordmark",
@@ -47,9 +49,9 @@ def test_the_entry_is_at_most_600ms_and_has_a_named_phase_per_window() -> None:
         "dissolve",
         "dissolve",
     ]
-    assert splash.splash_phase(600) == "done"
-    assert splash.splash_visible(599) is True
-    assert splash.splash_visible(600) is False
+    assert splash.splash_phase(total) == "done"
+    assert splash.splash_visible(total - 1) is True
+    assert splash.splash_visible(total) is False
     assert splash.splash_visible(-1) is False
 
 
@@ -76,15 +78,15 @@ def test_mark_and_wordmark_fade_in_in_order() -> None:
 
 
 def test_the_scan_crosses_the_wordmark_once() -> None:
-    columns = [splash.scan_column(ms, mark_art.WORDMARK_WIDTH) for ms in (280, 320, 360, 400, 459)]
+    columns = [splash.scan_column(ms, splash.WORDMARK_CELLS) for ms in (280, 320, 360, 400, 459)]
     assert splash.scan_progress(279) is None
     assert splash.scan_progress(460) is None
     assert columns == sorted(columns)
     assert columns[0] == 0
-    assert columns[-1] == mark_art.WORDMARK_WIDTH - 1
-    # The wordmark is the lockup's lowercase "nini", rendered from the asset.
+    assert columns[-1] == splash.WORDMARK_CELLS - 1
+    # The wordmark is terminal text: bold lowercase with one space of tracking.
     assert splash.WORDMARK == "nini"
-    assert mark_art.WORDMARK_HEIGHT == 6
+    assert splash.WORDMARK_TRACKED == "n i n i"
 
 
 def test_the_loading_pulse_breathes_and_the_sweep_wraps() -> None:
@@ -99,21 +101,39 @@ def test_the_loading_pulse_breathes_and_the_sweep_wraps() -> None:
 
 
 # ------------------------------------------------------------------- rendering
-def test_truecolor_splash_draws_the_mark_then_the_large_wordmark() -> None:
+def test_truecolor_splash_draws_the_mark_then_the_text_wordmark() -> None:
     first = splash.render_splash(60, theme="dark", truecolor=True)
-    assert len(first) == mark_art.SPLASH_HEIGHT + 1 + mark_art.WORDMARK_HEIGHT
+    assert len(first) == mark_art.SPLASH_HEIGHT + 3 == 17
     assert all(len(line.plain) == mark_art.SPLASH_WIDTH for line in first[:14])
     assert all("▀" in line.plain for line in first[:14])
+    assert first[-2].plain == "n i n i"
+    assert first[-1].plain == ""  # rail row reserved, blank before the scan
     scan = splash.render_splash(340, theme="dark", truecolor=True)
     assert len(scan) == len(first)  # same height: no centring jump
-    styles = [str(span.style) for row in scan[-mark_art.WORDMARK_HEIGHT :] for span in row.spans]
-    assert any("5b5bf5" in style.lower() for style in styles)  # the indigo scan bar
-    assert any("e8e9f0" in style.lower() for style in styles)  # the lockup lettering
+    assert scan[-2].plain == "n i n i"
+    styles = _styles([scan[-2]])
+    assert any("e0e0e0" in style for style in styles)  # the terminal wordmark
+    rail = _styles([scan[-1]])
+    assert any("5b5bf5" in style for style in rail)  # the indigo scan line
+    assert scan[-1].plain.strip() == "▏"
     hold = splash.render_splash(470, theme="dark", truecolor=True)
     assert len(hold) == len(first)
-    # The wordmark ignores the scan outside its window.
-    early = [str(span.style) for row in first[-mark_art.WORDMARK_HEIGHT :] for span in row.spans]
-    assert not any("5b5bf5" in style.lower() for style in early)
+    # Outside the scan window the rail row is blank.
+    assert hold[-1].plain == ""
+
+
+def test_the_mark_keeps_the_source_square_and_the_wordmark_is_text() -> None:
+    mark_w, mark_h = mark_art.SPLASH_SOURCE_SIZE
+    word_w, word_h = mark_art.WORDMARK_SOURCE_SIZE
+    # Mark: 368×368 source crop → 28 cells × 28 pixels (14 half rows) = 1:1.
+    assert abs(mark_w / mark_h - 1.0) <= 0.02
+    mark_render = mark_art.SPLASH_WIDTH / (mark_art.SPLASH_HEIGHT * 2)
+    assert abs(mark_render - mark_w / mark_h) / (mark_w / mark_h) <= 0.10
+    # Wordmark: measured source crop is ~2.07:1; it is terminal text now, so
+    # there is no raster scaling that could stretch it.
+    assert word_w / word_h > 1.9
+    assert splash.WORDMARK_TRACKED == "n i n i"
+    assert all(len(line.plain) <= splash.WORDMARK_CELLS for line in splash.render_splash(340)[-1:])
 
 
 def test_the_splash_fits_80x24_110x34_and_140x40() -> None:
@@ -123,13 +143,15 @@ def test_the_splash_fits_80x24_110x34_and_140x40() -> None:
             assert len(frame) <= height
             assert all(cell_len(line.plain) <= width for line in frame)
         assert mark_art.SPLASH_WIDTH >= 24
+    # The 80×24 budget: mark 14 + gap 1 + wordmark 1 + rail 1 = 17.
+    assert mark_art.SPLASH_HEIGHT + 3 == 17
 
 
 def test_light_theme_uses_the_light_asset_and_ends_on_a_clean_frame() -> None:
     dark = splash.render_splash(340, theme="dark", truecolor=True)
     light = splash.render_splash(340, theme="light", truecolor=True)
-    dark_word = [str(span.style) for row in dark[-6:] for span in row.spans]
-    light_word = [str(span.style) for row in light[-6:] for span in row.spans]
+    dark_word = _styles([dark[-2]])
+    light_word = _styles([light[-2]])
     assert dark_word and light_word
     assert set(dark_word) != set(light_word)
     assert splash.render_splash(splash.SPLASH_TOTAL_MS) == []
@@ -139,8 +161,9 @@ def test_16_colour_fallback_is_five_unicode_lines_with_no_truecolor_cells() -> N
     rows = splash.mark_rows(theme="dark", truecolor=False, splash=True)
     assert len(rows) == 5 == len(splash.FALLBACK_SPLASH)
     frame = splash.render_splash(340, theme="dark", truecolor=False)
-    assert len(frame) == 7  # 5 mark + blank + one tracked wordmark line
-    assert "n i n i" in frame[-1].plain
+    assert len(frame) == 8  # 5 mark + blank + wordmark + rail
+    assert frame[-2].plain == "n i n i"
+    assert frame[-1].plain.strip() == "▏"
     body = "\n".join(row.plain for row in rows)
     assert "•" in body  # the mint dot survives as a glyph
     assert not any(" on " in str(span.style) for row in rows for span in row.spans)
@@ -182,8 +205,6 @@ def test_the_mark_art_is_generated_from_the_current_brand_assets() -> None:
     assert all(len(row) == 28 for row in mark_art.SPLASH_MARK_DARK)
     assert len(mark_art.LOADING_MARK_LIGHT) == 4
     assert all(len(row) == 12 for row in mark_art.LOADING_MARK_LIGHT)
-    assert len(mark_art.WORDMARK_DARK) == 6
-    assert all(len(row) == 28 for row in mark_art.WORDMARK_DARK)
 
 
 def test_blend_is_the_terminal_alpha_we_actually_paint() -> None:
@@ -247,16 +268,21 @@ async def _wait_until(predicate: Any, pilot: Any, *, timeout: float = 5.0) -> No
 
 
 def _brand_spans(lines: list[Any]) -> int:
-    return sum(
-        1
-        for line in lines
-        for span in line.spans
-        if "5b5bf5" in str(span.style).lower()
-    )
+    total = 0
+    for line in lines:
+        if "5b5bf5" in str(getattr(line, "style", "")).lower():
+            total += 1
+        total += sum(
+            1 for span in line.spans if "5b5bf5" in str(span.style).lower()
+        )
+    return total
 
 
 def _styles(lines: list[Any]) -> set[str]:
-    return {str(span.style).lower() for line in lines for span in line.spans}
+    styles = {str(getattr(line, "style", "")).lower() for line in lines}
+    styles |= {str(span.style).lower() for line in lines for span in line.spans}
+    styles.discard("")
+    return styles
 
 
 def test_the_entry_overlay_runs_mark_wordmark_scan_and_stops_at_600ms() -> None:
@@ -279,21 +305,24 @@ def test_the_entry_overlay_runs_mark_wordmark_scan_and_stops_at_600ms() -> None:
             # 1) mark only: wordmark rows are still ink, no indigo scan bar.
             assert screen.advance(60) is True
             assert app.splash_active is True
-            assert len(screen.frame_lines) == 21
-            assert _brand_spans(screen.frame_lines[-6:]) == 0
+            assert len(screen.frame_lines) == 17
+            assert screen.frame_lines[-2].plain == "n i n i"
+            assert _brand_spans(screen.frame_lines[-1:]) == 0
             assert "▀" in screen.frame_lines[0].plain
 
             # 2) wordmark + scan: lockup lettering and the indigo column exist.
             assert screen.advance(340) is True
-            word = screen.frame_lines[-6:]
-            assert any("e8e9f0" in style for style in _styles(word))
-            assert _brand_spans(word) >= 1
+            word = screen.frame_lines[-2:]
+            assert any("e0e0e0" in style for style in _styles(word))
+            assert _brand_spans(word[-1:]) >= 1
+            assert word[-1].plain.strip() == "▏"
             assert screen.frames >= frames + 2
 
             # 3) 599 ms: still the overlay; 600 ms: gone, UI underneath, no timer.
-            assert screen.advance(599) is True
+            total = splash.SPLASH_TOTAL_MS
+            assert screen.advance(total - 1) is True
             assert app.splash_active is True
-            assert screen.advance(600) is False
+            assert screen.advance(total) is False
             await pilot.pause()
             assert app.splash_active is False
             assert type(app.screen).__name__ == "Screen"
