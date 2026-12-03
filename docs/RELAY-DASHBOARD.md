@@ -32,6 +32,50 @@ shots above are the dark theme. English mode contains no Chinese characters:
 the test suite parses both packs and asserts identical key sets, no CJK in
 `en`, and that every `data-i18n*` hook resolves to a real key.
 
+## 安装手册 (Install guide)
+
+`/admin` 在页头之后、数据区之前常驻一块 **安装 / Install** 区块。它属于匿名 HTML
+壳，**不需要管理员令牌**就能查看、复制；令牌只影响它下面的计数器。7 张卡片按产品
+划分，每张只回答四件事：**是什么、给谁用、怎么装、怎么验证**，右上角带一个状态标签。
+
+| 产品 | 安装方式（卡片上的命令） | 验证 | 状态 |
+| --- | --- | --- | --- |
+| **CLI / TUI** | `curl -fsSL https://nini.flygpt.cc/install.sh \| bash -s -- --from-url https://nini.flygpt.cc` | `nini --version` | 已上线 |
+| **CLI（PyPI）** | `pipx install nini` / `uv tool install nini` | `nini --version` | 陆续上线 |
+| **桌面 · macOS** | `Nini_0.1.0_aarch64.dmg`（GitHub Releases）拖进 Applications | 首启出现「本机 / 远程」顶栏 | 已上线 |
+| **桌面 · Windows** | `Nini_0.1.0_x64-setup.exe`（另有 `.msi`，未签名） | 同上 | 已上线 |
+| **iOS / iPadOS** | App Store，暂无公开链接 | 「连接」页有「直连 / 中继」两个 tab | 待上架 |
+| **Android** | Google Play，暂无公开链接；APK 旁载随 Release | 同上 | 待上架 |
+| **自建中继** | `docker run -d -p 4097:4097 ghcr.io/xusai2014/nini-relay:0.1.0` | `curl -s localhost:4097/health` | 已上线 |
+
+版本取 `latest.json` 发布的 `0.1.0`。**状态标签的含义**：
+
+| 标签 | 含义 |
+| --- | --- |
+| **已上线** | 现在按卡片命令即可安装 |
+| **陆续上线** | 包名/产物已就绪，但渠道尚不可下载（例如 PyPI 的 `nini` 仍是 404） |
+| **审核中** | 已提交商店，等待审核 |
+| **待上架** | 商店尚无公开链接；卡片只写状态，不给 URL |
+
+**为什么卡片里几乎没有可点的外链：**
+
+- 页面 CSP 是 `default-src 'none'`，只允许内联样式/脚本和 `connect-src 'self'`。
+  加一个 `<img>`、`<link>`、`<script src>` 或 `@import` 都会引入第三方请求，直接违反
+  这条边界；测试会扫描这些标签，发现 `http(s)` 即失败。
+- 中继机器经常没有出网能力，安装手册必须离线也能渲染；安装命令按**纯文本**显示，
+  `https://nini.flygpt.cc` 只作为可复制的文本出现，不会变成被加载的资源。
+- 隐私：没有 CDN、字体、统计像素，打开 `/admin` 不会向任何第三方发请求。
+- App Store / Google Play 尚无可信链接时写「待上架」，**不编 URL**；PyPI 未上架时
+  保留命令但明确标注「陆续上线」，避免用户以为现在就能装。
+
+复制按钮是真正的 `<button type="button">`（可键盘聚焦），`aria-label` 随语言切换；
+点击走 `navigator.clipboard.writeText`，不可用时回退 `document.execCommand('copy')`，
+成功后 1.5 秒内显示「已复制 / copied」。切换语言会重渲染卡片文案、状态标签和按钮。
+
+| 中文（1440） | English（1440） | 390 单列 |
+| --- | --- | --- |
+| ![安装手册中文](assets/relay-install-zh.png) | ![Install guide English](assets/relay-install-en.png) | ![390px](assets/relay-install-390.png) |
+
 ## Enable it
 
 The dashboard is off unless a token is configured. Nothing is mounted without

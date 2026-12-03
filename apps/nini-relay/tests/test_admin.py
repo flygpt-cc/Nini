@@ -160,9 +160,94 @@ def test_admin_page_keeps_its_csp_and_has_no_external_references(make_client) ->
     )
     assert response.headers["x-frame-options"] == "DENY"
     # Self-contained: inline style/script only, nothing fetched from a URL.
-    assert "http://" not in page and "https://" not in page
+    # Install commands are plain text, so https://nini.flygpt.cc may appear in
+    # copy, but no resource-loading tag may carry a URL.
+    for tag in ("img", "link", "script", "source", "iframe"):
+        for match in re.finditer(rf"<{tag}\b[^>]*>", page, re.I):
+            assert not re.search(r"https?://", match.group(0)), match.group(0)
+    assert 'src="http' not in page and "src='http" not in page
+    assert 'href="http' not in page and "href='http" not in page
     assert "@import" not in page
     assert "url(http" not in page
+
+
+INSTALL_PRODUCTS = {
+    "install.cli.title": "product-cli",
+    "install.pypi.title": "product-pypi",
+    "install.macos.title": "product-macos",
+    "install.windows.title": "product-windows",
+    "install.ios.title": "product-ios",
+    "install.android.title": "product-android",
+    "install.relay.title": "product-relay",
+}
+
+
+def test_install_guide_is_visible_before_login(make_client) -> None:
+    """The install manual is anonymous: outside #login/#app, above the fold."""
+    _app, api = make_client(admin_token=TOKEN)
+    page = api.get("/admin").text
+    packs = _i18n_packs(page)
+
+    # One section, before the login form and the token-gated data area.
+    assert page.count('id="install"') == 1
+    install_at = page.index('id="install"')
+    assert install_at < page.index('id="login"')
+    assert install_at < page.index('id="app"')
+    assert 'data-i18n="install.heading"' in page
+
+    # Seven products, each a titled card with its own anchor.
+    for key, anchor in INSTALL_PRODUCTS.items():
+        assert key in packs["zh"] and key in packs["en"], key
+        assert f'id="{anchor}"' in page, anchor
+        assert f'data-i18n="{key}"' in page, key
+    assert page.count('class="install-card"') == 7
+
+    # Every new string is bilingual and the English pack stays ASCII.
+    install_keys = {key for key in packs["zh"] if key.startswith("install.")}
+    assert len(install_keys) >= 40
+    for key in install_keys:
+        assert packs["zh"][key].strip(), key
+        assert packs["en"][key].strip(), key
+        assert re.search(r"[\u4e00-\u9fff]", packs["en"][key]) is None, key
+
+    # Status labels exist for every state the manual can show.
+    for key in (
+        "install.status.shipped",
+        "install.status.rolling",
+        "install.status.review",
+        "install.status.pending",
+    ):
+        assert key in packs["zh"] and key in packs["en"], key
+
+    # Commands stay text (no link hijack) and are the ones we actually ship.
+    assert "https://nini.flygpt.cc/install.sh" in page
+    assert "pipx install nini" in page
+    assert "Nini_0.1.0_aarch64.dmg" in page
+    assert "Nini_0.1.0_x64-setup.exe" in page
+    assert "ghcr.io/xusai2014/nini-relay:0.1.0" in page
+    # Pending stores are named but carry no invented URL.
+    assert "App Store" in page and "Google Play" in page
+
+
+def test_install_cards_have_keyboard_copy_buttons(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    page = api.get("/admin").text
+
+    buttons = re.findall(r"<button[^>]*class=\"copy-btn\"[^>]*>", page)
+    assert len(buttons) == 5  # CLI, PyPI, macOS, Windows, relay
+    for button in buttons:
+        assert button.startswith('<button type="button"'), button
+        assert "data-copy-target=" in button, button
+        assert 'data-i18n-aria-label="install.copyAria"' in button, button
+    # The two mobile cards are pending, so they have no command to copy.
+    assert page.count('class="install-status pending"') == 2
+
+    # Clipboard with an execCommand fallback and a 1.5s label flip.
+    assert "navigator.clipboard.writeText" in page
+    assert "document.execCommand('copy')" in page
+    assert "install.copied" in page
+    assert "1500" in page
+
 
 
 def test_stats_requires_a_bearer_token(make_client) -> None:

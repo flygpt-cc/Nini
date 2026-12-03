@@ -156,6 +156,61 @@
   .hidden { display: none !important; }
   .mono-dim { color: var(--dim); }
   .footnote { margin-top: 22px; color: var(--dim); font-size: 11px; letter-spacing: 0.04em; }
+  .install-grid {
+    display: grid; gap: 14px;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  }
+  .install-card {
+    display: flex; flex-direction: column; gap: 10px; min-width: 0;
+    border: 1px solid var(--line); padding: 16px 16px 14px;
+  }
+  .install-head {
+    display: flex; align-items: center; justify-content: space-between;
+    gap: 10px; flex-wrap: wrap;
+  }
+  .install-head h3 {
+    margin: 0; font-size: 14px; font-weight: 600; letter-spacing: 0.02em;
+  }
+  .install-status {
+    font-size: 10px; letter-spacing: 0.12em; text-transform: uppercase;
+    border: 1px solid var(--line); padding: 2px 7px; color: var(--dim);
+    white-space: nowrap;
+  }
+  .install-status.shipped { color: var(--mint); border-color: rgba(127, 227, 176, 0.35); }
+  .install-status.rolling { color: var(--warn); border-color: rgba(255, 157, 110, 0.35); }
+  .install-status.pending { color: var(--dim); border-style: dashed; }
+  .install-card .tagline { margin: 0; font-size: 12px; line-height: 1.55; }
+  .install-card .who { margin: 0; font-size: 11px; color: var(--dim); line-height: 1.55; }
+  .install-card .who b { color: var(--paper); font-weight: 500; }
+  .install-code { border: 1px solid var(--line); background: #0b0b0a; min-width: 0; }
+  .install-code .code-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 5px 6px 5px 10px; border-bottom: 1px solid var(--line-soft);
+  }
+  .install-code .code-bar span {
+    font-size: 10px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--dim);
+  }
+  .install-code pre {
+    margin: 0; padding: 10px; overflow-x: auto;
+    font-size: 10.5px; line-height: 1.55;
+    white-space: pre-wrap; overflow-wrap: break-word;
+  }
+  .install-code .nowrap { white-space: nowrap; }
+  .copy-btn {
+    height: 24px; padding: 0 8px; border: 1px solid var(--line); background: transparent;
+    color: var(--dim); font-size: 10px; letter-spacing: 0.08em; text-transform: uppercase;
+    font-weight: 500;
+  }
+  .copy-btn:hover { color: var(--paper); border-color: #444442; filter: none; }
+  .copy-btn.is-copied { color: var(--mint); border-color: rgba(127, 227, 176, 0.4); }
+  .install-note { margin: 0; font-size: 11px; color: var(--dim); line-height: 1.55; }
+  .install-verify { margin: 0; font-size: 11px; color: var(--dim); line-height: 1.55; }
+  .install-verify b { color: var(--paper); font-weight: 500; }
+  .install-verify code {
+    color: var(--paper); background: #0b0b0a; border: 1px solid var(--line-soft);
+    padding: 1px 5px; font-family: var(--mono); font-size: 11px;
+    overflow-wrap: anywhere;
+  }
 </style>
 </head>
 <body>
@@ -179,6 +234,133 @@
   </header>
 
   <div id="error-bar" class="error" role="alert"></div>
+
+  <section id="install" aria-labelledby="h-install">
+    <div class="section-head">
+      <h2 id="h-install" data-i18n="install.heading">install</h2>
+      <span class="hint" data-i18n="install.hint">visible and copyable without a token · 7 products</span>
+    </div>
+    <div class="install-grid">
+      <article class="install-card">
+        <div class="install-head">
+          <h3 id="product-cli" data-i18n="install.cli.title">CLI / TUI</h3>
+          <span class="install-status shipped" data-i18n="install.status.shipped">available</span>
+        </div>
+        <p class="tagline" data-i18n="install.cli.tagline">Run the daemon and the console in your own terminal.</p>
+        <p class="who"><b data-i18n="install.whoLabel">For:</b> <span data-i18n="install.cli.who">people who want it working on macOS and Linux</span></p>
+        <div class="install-code">
+          <div class="code-bar">
+            <span data-i18n="install.command">command</span>
+            <button type="button" class="copy-btn" data-copy-target="code-cli" data-i18n="install.copy" data-i18n-aria-label="install.copyAria">copy</button>
+          </div>
+          <pre><code id="code-cli">curl -fsSL https://nini.flygpt.cc/install.sh | <span class="nowrap">bash -s --</span> <span class="nowrap">--from-url</span> <span class="nowrap">https://nini.flygpt.cc</span></code></pre>
+        </div>
+        <p class="install-verify"><b data-i18n="install.verifyLabel">Verify:</b> <code data-i18n="install.verify.cli">nini --version</code></p>
+      </article>
+
+      <article class="install-card">
+        <div class="install-head">
+          <h3 id="product-pypi" data-i18n="install.pypi.title">Nini CLI · PyPI</h3>
+          <span class="install-status rolling" data-i18n="install.status.rolling">rolling out</span>
+        </div>
+        <p class="tagline" data-i18n="install.pypi.tagline">The same CLI from PyPI, for people who already have a Python toolchain.</p>
+        <p class="who"><b data-i18n="install.whoLabel">For:</b> <span data-i18n="install.pypi.who">people who install with pipx or uv</span></p>
+        <div class="install-code">
+          <div class="code-bar">
+            <span data-i18n="install.command">command</span>
+            <button type="button" class="copy-btn" data-copy-target="code-pypi" data-i18n="install.copy" data-i18n-aria-label="install.copyAria">copy</button>
+          </div>
+          <pre><code id="code-pypi">pipx install nini
+uv tool install nini</code></pre>
+        </div>
+        <p class="install-note" data-i18n="install.pypi.note">The package name is reserved but not published yet; the command is listed for when it ships.</p>
+        <p class="install-verify"><b data-i18n="install.verifyLabel">Verify:</b> <code data-i18n="install.verify.cli">nini --version</code></p>
+      </article>
+
+      <article class="install-card">
+        <div class="install-head">
+          <h3 id="product-macos" data-i18n="install.macos.title">Desktop · macOS</h3>
+          <span class="install-status shipped" data-i18n="install.status.shipped">available</span>
+        </div>
+        <p class="tagline" data-i18n="install.macos.tagline">A menu-bar console for local and remote machines.</p>
+        <p class="who"><b data-i18n="install.whoLabel">For:</b> <span data-i18n="install.macos.who">people who want native windows for local and remote machines</span></p>
+        <div class="install-code">
+          <div class="code-bar">
+            <span data-i18n="install.fileLabel">file</span>
+            <button type="button" class="copy-btn" data-copy-target="code-macos" data-i18n="install.copy" data-i18n-aria-label="install.copyAria">copy</button>
+          </div>
+          <pre><code id="code-macos">Nini_0.1.0_aarch64.dmg</code></pre>
+        </div>
+        <p class="install-note" data-i18n="install.macos.note">Download it from GitHub Releases and drag it into Applications.</p>
+        <p class="install-verify"><b data-i18n="install.verifyLabel">Verify:</b> <span data-i18n="install.verify.desktop">The first launch shows the local / remote top bar.</span></p>
+      </article>
+
+      <article class="install-card">
+        <div class="install-head">
+          <h3 id="product-windows" data-i18n="install.windows.title">Desktop · Windows</h3>
+          <span class="install-status shipped" data-i18n="install.status.shipped">available</span>
+        </div>
+        <p class="tagline" data-i18n="install.windows.tagline">The same desktop console, built for Windows.</p>
+        <p class="who"><b data-i18n="install.whoLabel">For:</b> <span data-i18n="install.windows.who">Windows desktop users</span></p>
+        <div class="install-code">
+          <div class="code-bar">
+            <span data-i18n="install.fileLabel">file</span>
+            <button type="button" class="copy-btn" data-copy-target="code-windows" data-i18n="install.copy" data-i18n-aria-label="install.copyAria">copy</button>
+          </div>
+          <pre><code id="code-windows">Nini_0.1.0_x64-setup.exe</code></pre>
+        </div>
+        <p class="install-note" data-i18n="install.windows.note">Also ships as .msi; it is unsigned, so SmartScreen warns — choose "Run anyway".</p>
+        <p class="install-verify"><b data-i18n="install.verifyLabel">Verify:</b> <span data-i18n="install.verify.desktop">The first launch shows the local / remote top bar.</span></p>
+      </article>
+
+      <article class="install-card">
+        <div class="install-head">
+          <h3 id="product-ios" data-i18n="install.ios.title">iOS / iPadOS</h3>
+          <span class="install-status pending" data-i18n="install.status.pending">coming soon</span>
+        </div>
+        <p class="tagline" data-i18n="install.ios.tagline">Approve, read sessions and send commands from your phone.</p>
+        <p class="who"><b data-i18n="install.whoLabel">For:</b> <span data-i18n="install.ios.who">people who take over sessions on the go</span></p>
+        <div class="install-code">
+          <div class="code-bar"><span data-i18n="install.channelLabel">channel</span></div>
+          <pre><code data-i18n="install.ios.install">App Store · coming soon (no link yet)</code></pre>
+        </div>
+        <p class="install-note" data-i18n="install.ios.note">No link until it is live on the App Store; do not download it from third parties.</p>
+        <p class="install-verify"><b data-i18n="install.verifyLabel">Verify:</b> <span data-i18n="install.verify.mobile">The Connect screen has both Direct and Relay tabs.</span></p>
+      </article>
+
+      <article class="install-card">
+        <div class="install-head">
+          <h3 id="product-android" data-i18n="install.android.title">Android</h3>
+          <span class="install-status pending" data-i18n="install.status.pending">coming soon</span>
+        </div>
+        <p class="tagline" data-i18n="install.android.tagline">Approve, read sessions and send commands from your phone.</p>
+        <p class="who"><b data-i18n="install.whoLabel">For:</b> <span data-i18n="install.android.who">people who take over sessions on the go</span></p>
+        <div class="install-code">
+          <div class="code-bar"><span data-i18n="install.channelLabel">channel</span></div>
+          <pre><code data-i18n="install.android.install">Google Play · coming soon (no link yet); APK sideload optional</code></pre>
+        </div>
+        <p class="install-note" data-i18n="install.android.note">No link until it is live on Google Play; APK sideloads ship with the release.</p>
+        <p class="install-verify"><b data-i18n="install.verifyLabel">Verify:</b> <span data-i18n="install.verify.mobile">The Connect screen has both Direct and Relay tabs.</span></p>
+      </article>
+
+      <article class="install-card">
+        <div class="install-head">
+          <h3 id="product-relay" data-i18n="install.relay.title">Self-hosted relay</h3>
+          <span class="install-status shipped" data-i18n="install.status.shipped">available</span>
+        </div>
+        <p class="tagline" data-i18n="install.relay.tagline">Run your own relay so pairing codes travel through your server.</p>
+        <p class="who"><b data-i18n="install.whoLabel">For:</b> <span data-i18n="install.relay.who">teams that want their own data plane or an intranet deployment</span></p>
+        <div class="install-code">
+          <div class="code-bar">
+            <span data-i18n="install.command">command</span>
+            <button type="button" class="copy-btn" data-copy-target="code-relay" data-i18n="install.copy" data-i18n-aria-label="install.copyAria">copy</button>
+          </div>
+          <pre><code id="code-relay">docker run -d -p 4097:4097 ghcr.io/xusai2014/nini-relay:0.1.0</code></pre>
+        </div>
+        <p class="install-verify"><b data-i18n="install.verifyLabel">Verify:</b> <code data-i18n="install.verify.relay">curl -s localhost:4097/health</code></p>
+      </article>
+    </div>
+  </section>
 
   <div id="login" class="login hidden">
     <p data-i18n-html="login.intro">This dashboard reads counters over <code>/admin/api/stats</code>. Enter the
@@ -276,6 +458,53 @@ var I18N = {
     "lang.en": "English",
     "lang.switchTo": "切换到{lang}",
     "action.refresh": "刷新",
+    "install.heading": "安装",
+    "install.hint": "未登录也能查看与复制 · 共 7 个产品",
+    "install.whoLabel": "适合：",
+    "install.verifyLabel": "验证：",
+    "install.copy": "复制",
+    "install.copied": "已复制",
+    "install.copyAria": "复制安装命令",
+    "install.copiedAria": "安装命令已复制",
+    "install.command": "安装命令",
+    "install.fileLabel": "安装文件",
+    "install.channelLabel": "获取渠道",
+    "install.status.shipped": "已上线",
+    "install.status.rolling": "陆续上线",
+    "install.status.review": "审核中",
+    "install.status.pending": "待上架",
+    "install.cli.title": "CLI / TUI",
+    "install.cli.tagline": "在本机终端里跑 daemon 与控制台。",
+    "install.cli.who": "想在 macOS / Linux 上开箱即用的人",
+    "install.pypi.title": "Nini CLI · PyPI",
+    "install.pypi.tagline": "同一套 CLI 的 PyPI 安装，适合已有 Python 工具链的人。",
+    "install.pypi.who": "习惯用 pipx / uv 安装的人",
+    "install.pypi.note": "包名已预留、尚未发布；命令先列在这里，上架后即可使用。",
+    "install.macos.title": "桌面 · macOS",
+    "install.macos.tagline": "菜单栏常驻的本机 / 远程控制台。",
+    "install.macos.who": "想用原生窗口控制本机与远程机器的人",
+    "install.macos.note": "从 GitHub Releases 下载后拖进「应用程序」。",
+    "install.windows.title": "桌面 · Windows",
+    "install.windows.tagline": "同一个桌面控制台的 Windows 版本。",
+    "install.windows.who": "Windows 桌面用户",
+    "install.windows.note": "另有 .msi；未签名，SmartScreen 会提示，选「仍要运行」即可。",
+    "install.ios.title": "iOS / iPadOS",
+    "install.ios.tagline": "手机上审批、看会话、发指令。",
+    "install.ios.who": "需要随时随地接管会话的人",
+    "install.ios.install": "App Store · 待上架（暂无链接）",
+    "install.ios.note": "上架 App Store 前不提供链接，请勿从第三方下载。",
+    "install.android.title": "Android",
+    "install.android.tagline": "手机上审批、看会话、发指令。",
+    "install.android.who": "需要随时随地接管会话的人",
+    "install.android.install": "Google Play · 待上架（暂无链接）；可选 APK 旁载",
+    "install.android.note": "上架 Google Play 前不提供链接；APK 旁载随 Release 提供。",
+    "install.relay.title": "自建中继",
+    "install.relay.tagline": "自己跑一个 relay，配对码经由你的服务器。",
+    "install.relay.who": "想要数据面自持或内网部署的团队",
+    "install.verify.cli": "nini --version",
+    "install.verify.desktop": "首次启动出现「本机 / 远程」顶栏",
+    "install.verify.mobile": "「连接」页有「直连 / 中继」两个 tab",
+    "install.verify.relay": "curl -s localhost:4097/health",
     "login.intro": "此面板通过 <code>/admin/api/stats</code> 读取计数器。请输入中继上配置的管理员令牌（<code>NINI_RELAY_ADMIN_TOKEN</code>）。令牌只作为 <code>Authorization: Bearer</code> 请求头发送，绝不放进 URL。",
     "login.tokenLabel": "管理员令牌",
     "login.tokenPlaceholder": "粘贴令牌",
@@ -351,6 +580,53 @@ var I18N = {
     "lang.en": "English",
     "lang.switchTo": "Switch to {lang}",
     "action.refresh": "refresh",
+    "install.heading": "install",
+    "install.hint": "visible and copyable without a token · 7 products",
+    "install.whoLabel": "For:",
+    "install.verifyLabel": "Verify:",
+    "install.copy": "copy",
+    "install.copied": "copied",
+    "install.copyAria": "Copy install command",
+    "install.copiedAria": "Install command copied",
+    "install.command": "command",
+    "install.fileLabel": "file",
+    "install.channelLabel": "channel",
+    "install.status.shipped": "available",
+    "install.status.rolling": "rolling out",
+    "install.status.review": "in review",
+    "install.status.pending": "coming soon",
+    "install.cli.title": "CLI / TUI",
+    "install.cli.tagline": "Run the daemon and the console in your own terminal.",
+    "install.cli.who": "people who want it working on macOS and Linux",
+    "install.pypi.title": "Nini CLI · PyPI",
+    "install.pypi.tagline": "The same CLI from PyPI, for people who already have a Python toolchain.",
+    "install.pypi.who": "people who install with pipx or uv",
+    "install.pypi.note": "The package name is reserved but not published yet; the command is listed for when it ships.",
+    "install.macos.title": "Desktop · macOS",
+    "install.macos.tagline": "A menu-bar console for local and remote machines.",
+    "install.macos.who": "people who want native windows for local and remote machines",
+    "install.macos.note": "Download it from GitHub Releases and drag it into Applications.",
+    "install.windows.title": "Desktop · Windows",
+    "install.windows.tagline": "The same desktop console, built for Windows.",
+    "install.windows.who": "Windows desktop users",
+    "install.windows.note": "Also ships as .msi; it is unsigned, so SmartScreen warns — choose \"Run anyway\".",
+    "install.ios.title": "iOS / iPadOS",
+    "install.ios.tagline": "Approve, read sessions and send commands from your phone.",
+    "install.ios.who": "people who take over sessions on the go",
+    "install.ios.install": "App Store · coming soon (no link yet)",
+    "install.ios.note": "No link until it is live on the App Store; do not download it from third parties.",
+    "install.android.title": "Android",
+    "install.android.tagline": "Approve, read sessions and send commands from your phone.",
+    "install.android.who": "people who take over sessions on the go",
+    "install.android.install": "Google Play · coming soon (no link yet); APK sideload optional",
+    "install.android.note": "No link until it is live on Google Play; APK sideloads ship with the release.",
+    "install.relay.title": "Self-hosted relay",
+    "install.relay.tagline": "Run your own relay so pairing codes travel through your server.",
+    "install.relay.who": "teams that want their own data plane or an intranet deployment",
+    "install.verify.cli": "nini --version",
+    "install.verify.desktop": "The first launch shows the local / remote top bar.",
+    "install.verify.mobile": "The Connect screen has both Direct and Relay tabs.",
+    "install.verify.relay": "curl -s localhost:4097/health",
     "login.intro": "This dashboard reads counters over <code>/admin/api/stats</code>. Enter the admin token configured on the relay (<code>NINI_RELAY_ADMIN_TOKEN</code>). It is sent as an <code>Authorization: Bearer</code> header, never in a URL.",
     "login.tokenLabel": "admin token",
     "login.tokenPlaceholder": "paste token",
@@ -426,6 +702,7 @@ var I18N = {
   var timer = null;
   var lang = 'en';
   var lastData = null;
+  var copyTimers = [];
   var loginError = { key: '', vars: null };
   var pageError = { key: '', vars: null };
 
@@ -447,6 +724,47 @@ var I18N = {
   function setText(id, value) {
     var el = $(id);
     if (el) { el.textContent = value == null ? '—' : String(value); }
+  }
+  function clearCopyTimers() {
+    for (var i = 0; i < copyTimers.length; i += 1) { clearTimeout(copyTimers[i]); }
+    copyTimers = [];
+  }
+  function legacyCopy(text) {
+    var area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    var ok = false;
+    try {
+      area.select();
+      ok = document.execCommand('copy');
+    } catch (err) {
+      ok = false;
+    }
+    document.body.removeChild(area);
+    return ok;
+  }
+  function writeClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(
+        function () { return true; },
+        function () { return legacyCopy(text); }
+      );
+    }
+    return Promise.resolve(legacyCopy(text));
+  }
+  function markCopied(btn) {
+    btn.textContent = t('install.copied');
+    btn.setAttribute('aria-label', t('install.copiedAria'));
+    btn.classList.add('is-copied');
+    copyTimers.push(setTimeout(function () {
+      btn.textContent = t('install.copy');
+      btn.setAttribute('aria-label', t('install.copyAria'));
+      btn.classList.remove('is-copied');
+    }, 1500));
   }
   function fmtInt(value) {
     var n = Number(value) || 0;
@@ -510,6 +828,7 @@ var I18N = {
   function applyI18n() {
     document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
     document.title = t('app.title');
+    clearCopyTimers();
     var nodes = document.querySelectorAll('[data-i18n]');
     for (var i = 0; i < nodes.length; i += 1) {
       nodes[i].textContent = t(nodes[i].getAttribute('data-i18n'));
@@ -535,6 +854,10 @@ var I18N = {
       nodes[n].title = t('lang.switchTo', {
         lang: t(choice === 'zh' ? 'lang.zh' : 'lang.en')
       });
+    }
+    nodes = document.querySelectorAll('.copy-btn');
+    for (var c = 0; c < nodes.length; c += 1) {
+      nodes[c].classList.remove('is-copied');
     }
     renderLoginError();
     renderPageError();
@@ -747,6 +1070,18 @@ var I18N = {
   $('token').addEventListener('keydown', function (event) {
     if (event.key === 'Enter') { submit(); }
   });
+  var copyButtons = document.querySelectorAll('.copy-btn');
+  for (var cp = 0; cp < copyButtons.length; cp += 1) {
+    copyButtons[cp].addEventListener('click', function (event) {
+      var btn = event.currentTarget;
+      var target = $(btn.getAttribute('data-copy-target') || '');
+      if (!target) { return; }
+      var text = (target.textContent || '').trim();
+      writeClipboard(text).then(function (ok) {
+        if (ok) { markCopied(btn); }
+      });
+    });
+  }
   var langButtons = document.querySelectorAll('.lang-btn');
   for (var b = 0; b < langButtons.length; b += 1) {
     langButtons[b].addEventListener('click', function (event) {
