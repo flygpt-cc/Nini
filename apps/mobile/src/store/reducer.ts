@@ -22,6 +22,7 @@ import type {
 } from '../api/types';
 import { PROTOCOL_VERSION } from '../api/types';
 import { t } from '../i18n';
+import { applyQueueEventTo, normalizeQueueItems, type QueueItem } from '../queue/state';
 import { policyPermissionText, systemPermissionText } from './permission';
 import type {
   ErrorPayload,
@@ -72,6 +73,8 @@ export interface ChatState {
    * count (`×12`), not twelve sentences replacing each other.
    */
   policyCounts: Record<string, number>;
+  /** Contract §28: prompts waiting behind the running turn, oldest first. */
+  queues: Record<string, QueueItem[]>;
 }
 
 export type ChatAction =
@@ -83,9 +86,13 @@ export type ChatAction =
   | { type: 'history'; sessionId: string; hasMore: boolean; oldestSeq: number | null }
   | { type: 'history-loading'; sessionId: string; loading: boolean }
   | { type: 'session-status'; sessionId: string; status: SessionStatus }
+  /** Replace one session's waiting prompts (202 response, GET fallback). */
+  | { type: 'queue'; sessionId: string; items: QueueItem[] }
   | { type: 'permission-resolved'; id: string }
   | { type: 'resync-done' }
   | { type: 'error'; code: string; message: string; retryable?: boolean }
+  /** One-line notice (contract §21 system decisions, §28 queue results). */
+  | { type: 'notice'; text: string; reason?: string }
   | { type: 'clear-error' }
   | { type: 'clear-notice' }
   | { type: 'reset-all' };
@@ -103,6 +110,7 @@ export const initialChatState: ChatState = {
   lastNotice: null,
   turnKey: {},
   policyCounts: {},
+  queues: {},
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -262,7 +270,9 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       delete sessions[sessionId];
       const messages = { ...base.messages };
       delete messages[sessionId];
-      return { ...base, sessions, messages };
+      const queues = { ...base.queues };
+      delete queues[sessionId];
+      return { ...base, sessions, messages, queues };
     }
     case 'message.created':
     case 'message.updated': {
@@ -359,6 +369,17 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
     }
     case 'resync.required':
       return { ...base, resyncNeeded: true };
+    // Contract §28: the queue is authoritative on the wire, so every queue
+    // event patches this session's list; an unknown `queue.*` name is ignored.
+    case 'prompt.queued':
+    case 'prompt.dequeued':
+    case 'queue.reordered':
+    case 'queue.cleared': {
+      // The pure helper owns the session lookup + merge (unit-tested in
+      // `scripts/queue-state.test.mjs`); a non-queue event falls through.
+      const queues = applyQueueEventTo(base.queues, event);
+      return queues === null ? base : { ...base, queues };
+    }
     case 'error': {
       const data = event.data as ErrorPayload;
       return {
@@ -473,6 +494,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (!session) return state;
       return upsertSession(state, { ...session, status: action.status });
     }
+    case 'queue':
+      // `normalizeQueueItems` dedupes by `queue_id`: the 202 receipt and the
+      // `prompt.queued` event describe the same row, so a straight replace
+      // would otherwise paint it twice (duplicate React keys).
+      return {
+        ...state,
+        queues: {
+          ...state.queues,
+          [action.sessionId]: normalizeQueueItems(action.items),
+        },
+      };
     case 'permission-resolved':
       return { ...state, permissions: state.permissions.filter((item) => item.id !== action.id) };
     case 'resync-done':
@@ -485,6 +517,15 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           message: action.message,
           ts: new Date().toISOString(),
           retryable: action.retryable === true,
+        },
+      };
+    case 'notice':
+      return {
+        ...state,
+        lastNotice: {
+          text: action.text,
+          ...(action.reason ? { reason: action.reason } : {}),
+          ts: new Date().toISOString(),
         },
       };
     case 'clear-error':

@@ -50,6 +50,13 @@ import {
 /** Protocol version this script speaks; mirrors `PROTOCOL_VERSION` in the SDK. */
 const DEMO_PROTOCOL_VERSION = 1;
 
+/** One waiting prompt in the demo FIFO (contract §28). */
+interface DemoQueueItem {
+  queue_id: string;
+  text: string;
+  created_at: string;
+}
+
 /** Just enough of `setTimeout` to inject a fake clock in tests. */
 export interface DemoTimer {
   setTimeout(callback: () => void, ms: number): unknown;
@@ -75,7 +82,8 @@ export class DemoTransport implements Transport {
   readonly kind: TransportKind = 'mock';
 
   private readonly timer: DemoTimer;
-  private readonly queue: EventEnvelope[] = [];
+  /** Events waiting for the consumer (NOT the prompt queue — see `waiting`). */
+  private readonly pending: EventEnvelope[] = [];
   private readonly timers = new Set<unknown>();
 
   private waiter: ((event: EventEnvelope | null) => void) | null = null;
@@ -88,6 +96,14 @@ export class DemoTransport implements Transport {
 
   private session: Session = demoSession();
   private messages: Message[] = [];
+  /**
+   * Contract §28: prompts waiting behind the running turn. The demo seeds two
+   * so a reviewer can try `↑` / `×` without racing the scripted reply; they
+   * deliberately never auto-drain (the walkthrough is 60 s long, and a strip
+   * that empties itself mid-tap reads as a bug).
+   */
+  private waiting: DemoQueueItem[] = [];
+  private queueIds = 0;
 
   constructor(options: DemoTransportOptions = {}) {
     this.timer = options.timer ?? realTimer;
@@ -127,7 +143,7 @@ export class DemoTransport implements Transport {
     this.closed = true;
     for (const handle of this.timers) this.timer.clearTimeout(handle);
     this.timers.clear();
-    this.queue.length = 0;
+    this.pending.length = 0;
     const waiter = this.waiter;
     this.waiter = null;
     waiter?.(null);
@@ -198,12 +214,51 @@ export class DemoTransport implements Transport {
       const page = this.page(Number(param('limit') || 0), param('before'));
       return { items: page.items, has_more: page.hasMore, oldest_seq: page.oldestSeq };
     }
+    if (method === 'GET' && pathname === `/api/sessions/${DEMO_SESSION_ID}/queue`) {
+      return { items: this.queueItems() };
+    }
+    if (method === 'DELETE' && pathname === `/api/sessions/${DEMO_SESSION_ID}/queue`) {
+      const removed = this.waiting.length;
+      const cleared = this.takeQueue();
+      if (cleared.length) this.emit('queue.cleared', { reason: 'user', items: cleared });
+      return { removed, items: cleared };
+    }
+    if (method === 'DELETE' && pathname.startsWith(`/api/sessions/${DEMO_SESSION_ID}/queue/`)) {
+      const queueId = decodeURIComponent(
+        pathname.slice(`/api/sessions/${DEMO_SESSION_ID}/queue/`.length),
+      );
+      const item = this.waiting.find((entry) => entry.queue_id === queueId);
+      if (!item) throw new Error(`unknown queue item ${queueId}`);
+      this.waiting = this.waiting.filter((entry) => entry.queue_id !== queueId);
+      this.emit('queue.cleared', {
+        reason: 'user',
+        items: [{ queue_id: item.queue_id, text: item.text }],
+      });
+      return { removed: true };
+    }
+    if (
+      method === 'POST' &&
+      pathname.startsWith(`/api/sessions/${DEMO_SESSION_ID}/queue/`) &&
+      pathname.endsWith('/promote')
+    ) {
+      const queueId = decodeURIComponent(
+        pathname.slice(`/api/sessions/${DEMO_SESSION_ID}/queue/`.length, -'/promote'.length),
+      );
+      const index = this.waiting.findIndex((entry) => entry.queue_id === queueId);
+      if (index < 0) throw new Error(`unknown queue item ${queueId}`);
+      if (index > 0) this.waiting.unshift(this.waiting.splice(index, 1)[0]);
+      const items = this.waiting.map((entry) => entry.queue_id);
+      this.emit('queue.reordered', { items, reason: 'promote' });
+      return { ok: true, queue_id: queueId, position: 1, items };
+    }
     if (method === 'POST' && pathname === `/api/sessions/${DEMO_SESSION_ID}/prompt`) {
       return this.prompt(body);
     }
     if (method === 'POST' && pathname === `/api/sessions/${DEMO_SESSION_ID}/abort`) {
+      const cleared = this.takeQueue();
+      if (cleared.length) this.emit('queue.cleared', { reason: 'abort', items: cleared });
       this.emit('session.updated', { session: { ...this.session, status: 'idle' } });
-      return {};
+      return { ok: true, session_id: DEMO_SESSION_ID, aborted: true, cleared };
     }
     if (method === 'POST' && pathname.startsWith('/api/permissions/')) {
       const requestId = decodeURIComponent(pathname.slice('/api/permissions/'.length));
@@ -265,12 +320,79 @@ export class DemoTransport implements Transport {
     };
   }
 
+  /* -------------------------------------------------------------- §28 queue */
+
+  private queueItems(): Record<string, unknown>[] {
+    return this.waiting.map((item, index) => ({
+      queue_id: item.queue_id,
+      position: index + 1,
+      text: item.text,
+      attachments: [],
+      created_at: item.created_at,
+    }));
+  }
+
+  /** Drop every waiting prompt and return the `cleared` rows abort/429 report. */
+  private takeQueue(): { queue_id: string; text: string }[] {
+    const cleared = this.waiting.map((item) => ({ queue_id: item.queue_id, text: item.text }));
+    this.waiting = [];
+    return cleared;
+  }
+
+  /** Accept a prompt into the FIFO: `202 {queued, queue_id, position}`. */
+  private enqueue(text: string, priority: boolean): Record<string, unknown> {
+    this.queueIds += 1;
+    const item: DemoQueueItem = {
+      queue_id: `q_demo_${this.queueIds}`,
+      text,
+      created_at: new Date().toISOString(),
+    };
+    if (priority) this.waiting.unshift(item);
+    else this.waiting.push(item);
+    const position = this.waiting.indexOf(item) + 1;
+    this.emit('prompt.queued', {
+      queue_id: item.queue_id,
+      position,
+      text: item.text,
+      attachments: [],
+      created_at: item.created_at,
+    });
+    return { queued: true, queue_id: item.queue_id, position, message_id: null };
+  }
+
   /* --------------------------------------------------------------- playback */
 
   private startPlayback(): void {
     if (this.started) return;
     this.started = true;
+    // §28 fixture: the reviewer opens a session that already has two prompts
+    // waiting behind the scripted turn — the strip is visible from frame one,
+    // and `↑` / `×` mutate this same state through the real endpoints.
+    this.seedQueue();
     this.play(demoPreambleSteps());
+  }
+
+  private seedQueue(): void {
+    const texts = [
+      'Also cover the retry path in the upload test',
+      'Then add the changelog entry for the retry work',
+    ];
+    for (const text of texts) {
+      this.queueIds += 1;
+      const item: DemoQueueItem = {
+        queue_id: `q_demo_${this.queueIds}`,
+        text,
+        created_at: new Date().toISOString(),
+      };
+      this.waiting.push(item);
+      this.emit('prompt.queued', {
+        queue_id: item.queue_id,
+        position: this.waiting.length,
+        text: item.text,
+        attachments: [],
+        created_at: item.created_at,
+      });
+    }
   }
 
   /** Schedule timeline steps on the (possibly fake) clock. */
@@ -304,10 +426,17 @@ export class DemoTransport implements Transport {
     }
   }
 
-  private prompt(body: unknown): { message_id: string } {
-    this.promptCount += 1;
-    const raw = body && typeof body === 'object' ? (body as { text?: unknown }) : {};
+  private prompt(body: unknown): Record<string, unknown> {
+    const raw =
+      body && typeof body === 'object'
+        ? (body as { text?: unknown; queue?: unknown; priority?: unknown })
+        : {};
     const text = typeof raw.text === 'string' ? raw.text : '';
+    // §28: busy + queue ⇒ 202 receipt; idle keeps the scripted turn.
+    if (raw.queue === true && this.session.status === 'running') {
+      return this.enqueue(text, raw.priority === true);
+    }
+    this.promptCount += 1;
     const userId = `msg_demo_user_${this.promptCount}`;
     const assistantId = `msg_demo_assistant_${this.promptCount}`;
     const textPartId = `part_demo_text_${this.promptCount}`;
@@ -381,12 +510,12 @@ export class DemoTransport implements Transport {
       this.waiter = null;
       waiter(event);
     } else {
-      this.queue.push(event);
+      this.pending.push(event);
     }
   }
 
   private nextEvent(): Promise<EventEnvelope | null> {
-    const queued = this.queue.shift();
+    const queued = this.pending.shift();
     if (queued) return Promise.resolve(queued);
     if (this.closed) return Promise.resolve(null);
     return new Promise((resolve) => {

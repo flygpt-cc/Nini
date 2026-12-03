@@ -1,0 +1,162 @@
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+
+import { t } from '../i18n';
+import { QUEUE_ROW_HEIGHT, QUEUE_TEXT_MAX_CHARS, QUEUE_TITLE_HEIGHT } from '../queue/layout';
+import { queueTextPreview, type QueueItem } from '../queue/state';
+import { radius, spacing, useThemedStyles, type Palette } from '../theme';
+
+/**
+ * The waiting-prompt strip (contract §28), one line above the composer.
+ *
+ * `#1` is the head of the FIFO (the next prompt to run). Each row carries the
+ * first 50 characters of the draft plus two 30pt affordances:
+ *
+ *   ↑  promote → POST …/queue/{id}/promote  (moves the row to #1)
+ *   ×  remove  → DELETE …/queue/{id}
+ *
+ * The strip never grows past three rows (`queueBarHeight`); a fourth prompt
+ * scrolls inside it. Empty ⇒ the component renders nothing at all, so an idle
+ * session keeps the exact composer layout from N88 (no reserved gap).
+ */
+export interface QueueBarProps {
+  items: QueueItem[];
+  onPromote(queueId: string): void;
+  onRemove(queueId: string): void;
+  /** Height the strip may paint (from `queueLayout`); 0 = hidden. */
+  maxHeight: number;
+  /** Rows visible inside that height. */
+  rowsHeight: number;
+}
+
+export function QueueBar({ items, onPromote, onRemove, maxHeight, rowsHeight }: QueueBarProps) {
+  const styles = useThemedStyles(makeStyles);
+  if (items.length === 0 || maxHeight <= 0) return null;
+  return (
+    <View testID="composer-queue" style={[styles.bar, { maxHeight }]}>
+      <View style={styles.titleRow}>
+        <Text style={styles.title} numberOfLines={1} testID="composer-queue-title">
+          {t('mobile.queue.title', { count: items.length })}
+        </Text>
+        <Text style={styles.hint} numberOfLines={1}>
+          {t('mobile.queue.priorityHint')}
+        </Text>
+      </View>
+      <ScrollView
+        style={[styles.list, { maxHeight: Math.max(QUEUE_ROW_HEIGHT, rowsHeight) }]}
+        keyboardShouldPersistTaps="always"
+        keyboardDismissMode="none"
+        bounces={false}
+      >
+        {items.map((item, index) => {
+          const position = index + 1;
+          const preview = queueTextPreview(item.text, QUEUE_TEXT_MAX_CHARS);
+          return (
+            <View key={item.queue_id} style={styles.row} testID={`composer-queue-row-${position}`}>
+              <Text
+                style={styles.position}
+                accessibilityLabel={t('mobile.queue.item', { position })}
+              >
+                #{position}
+              </Text>
+              <Text style={styles.text} numberOfLines={1} ellipsizeMode="tail">
+                {preview}
+              </Text>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.queue.promote', { position })}
+                testID={`composer-queue-promote-${position}`}
+                hitSlop={8}
+                onPress={() => onPromote(item.queue_id)}
+                style={({ pressed }) => [styles.action, pressed ? styles.pressed : null]}
+              >
+                <Text style={styles.promoteIcon}>↑</Text>
+              </Pressable>
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.queue.remove', { position })}
+                testID={`composer-queue-remove-${position}`}
+                hitSlop={8}
+                onPress={() => onRemove(item.queue_id)}
+                style={({ pressed }) => [styles.action, pressed ? styles.pressed : null]}
+              >
+                <Text style={styles.removeIcon}>×</Text>
+              </Pressable>
+            </View>
+          );
+        })}
+      </ScrollView>
+    </View>
+  );
+}
+
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
+    bar: {
+      marginHorizontal: spacing.md,
+      marginBottom: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingBottom: 4,
+      borderRadius: radius.sm,
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      overflow: 'hidden',
+    },
+    titleRow: {
+      height: QUEUE_TITLE_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    title: {
+      flexShrink: 1,
+      fontSize: 10,
+      letterSpacing: 0.4,
+      color: colors.muted,
+    },
+    hint: {
+      marginLeft: 'auto',
+      fontSize: 10,
+      color: colors.faint,
+    },
+    list: {
+      flexGrow: 0,
+    },
+    row: {
+      height: QUEUE_ROW_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
+    },
+    position: {
+      width: 22,
+      fontSize: 11,
+      fontVariant: ['tabular-nums'],
+      color: colors.faint,
+    },
+    text: {
+      flex: 1,
+      fontSize: 12,
+      color: colors.text,
+    },
+    action: {
+      width: 30,
+      height: QUEUE_ROW_HEIGHT,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.sm,
+    },
+    pressed: {
+      backgroundColor: colors.selected,
+    },
+    promoteIcon: {
+      fontSize: 14,
+      lineHeight: 16,
+      color: colors.indigoText,
+    },
+    removeIcon: {
+      fontSize: 16,
+      lineHeight: 18,
+      color: colors.muted,
+    },
+  });

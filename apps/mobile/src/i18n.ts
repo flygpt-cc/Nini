@@ -1815,6 +1815,49 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '跟随系统 / 浅色 / 深色',
     en: 'System / Light / Dark',
   },
+  // --- prompt queue (contract §28) ---
+  'mobile.queue.title': {
+    zh: '队列 {count}',
+    en: 'Queue {count}',
+  },
+  /** The strip's own caption for the `↑` affordances it explains. */
+  'mobile.queue.priorityHint': {
+    zh: '↑ 插队',
+    en: '↑ Jump ahead',
+  },
+  /** Composer `↑` button: sends this draft to the head of the queue. */
+  'mobile.queue.prioritySend': {
+    zh: '插队发送',
+    en: 'Send to the front',
+  },
+  'mobile.queue.prioritySendHint': {
+    zh: '忙碌时排到队首；空闲时等同发送',
+    en: 'Runs first when busy; same as Send when idle',
+  },
+  'mobile.queue.item': {
+    zh: '第 {position} 位',
+    en: 'Position {position}',
+  },
+  'mobile.queue.promote': {
+    zh: '把第 {position} 条移到队首',
+    en: 'Move item {position} to the front',
+  },
+  'mobile.queue.remove': {
+    zh: '把第 {position} 条移出队列',
+    en: 'Remove item {position} from the queue',
+  },
+  'mobile.queue.full': {
+    zh: '队列已满（{count} 条），先删一条或中止当前回合',
+    en: 'The queue is full ({count} items). Remove one or abort the current turn.',
+  },
+  'mobile.queue.cleared': {
+    zh: '已清空 {count} 条排队',
+    en: 'Cleared {count} queued prompts',
+  },
+  'mobile.queue.failed': {
+    zh: '队列操作失败，请重试',
+    en: 'Queue action failed — try again',
+  },
 };
 
 /** Overrides: setLang() at runtime -> NINI_UI_LANG (node/tests) -> system -> zh. */

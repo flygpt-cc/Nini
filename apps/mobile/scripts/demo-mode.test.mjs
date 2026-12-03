@@ -370,3 +370,97 @@ test('app config carries the App Store / Play fields the demo relies on', () => 
   assert.equal(app.android.package, 'cc.flygpt.nini');
   assert.ok(app.plugins.includes('./plugins/withNetworkSecurityConfig'));
 });
+
+test('the demo serves the §28 queue: seed, priority send, promote, remove, abort', async () => {
+  const network = blockNetwork();
+  try {
+    const clock = new FakeClock();
+    const transport = new DemoTransport({ timer: clock });
+    const client = NiniClient.fromTransport(transport, 'demo-queue');
+    const events = [];
+    const consumer = (async () => {
+      for await (const event of client.events(0, {})) events.push(event);
+    })();
+    await flush();
+
+    const queuePath = `/api/sessions/${DEMO_SESSION_ID}/queue`;
+    const readQueue = () => client.transport.request('GET', queuePath);
+
+    // Opening the session starts the scripted turn and seeds two waiting prompts.
+    await client.snapshot(DEMO_SESSION_ID);
+    clock.advance(400);
+    await flush();
+
+    const seeded = events.filter((event) => event.type === 'prompt.queued');
+    assert.equal(seeded.length, 2, 'the demo fixture must paint two queue rows');
+    assert.deepEqual(
+      seeded.map((event) => event.data.position),
+      [1, 2],
+    );
+    let queue = await readQueue();
+    assert.deepEqual(
+      queue.items.map((item) => [item.position, item.text]),
+      [
+        [1, 'Also cover the retry path in the upload test'],
+        [2, 'Then add the changelog entry for the retry work'],
+      ],
+    );
+
+    // The scripted turn is running → a queued send answers 202, priority lands #1.
+    const receipt = await client.transport.request(
+      'POST',
+      `/api/sessions/${DEMO_SESSION_ID}/prompt`,
+      {
+        text: 'Newest question',
+        queue: true,
+        priority: true,
+      },
+    );
+    assert.equal(receipt.queued, true);
+    assert.equal(receipt.position, 1);
+    assert.equal(receipt.message_id, null);
+    queue = await readQueue();
+    assert.deepEqual(
+      queue.items.map((item) => item.text),
+      [
+        'Newest question',
+        'Also cover the retry path in the upload test',
+        'Then add the changelog entry for the retry work',
+      ],
+    );
+
+    // ↑ promotes the third row to #1 and streams `queue.reordered`.
+    const third = queue.items[2].queue_id;
+    await client.transport.request('POST', `${queuePath}/${third}/promote`, {});
+    await flush();
+    queue = await readQueue();
+    assert.equal(queue.items[0].queue_id, third);
+    assert.ok(events.some((event) => event.type === 'queue.reordered'));
+
+    // × removes one row and streams `queue.cleared` for just that row.
+    await client.transport.request('DELETE', `${queuePath}/${queue.items[1].queue_id}`);
+    await flush();
+    queue = await readQueue();
+    assert.equal(queue.items.length, 2);
+    assert.ok(
+      events.some((event) => event.type === 'queue.cleared' && event.data.items?.length === 1),
+    );
+
+    // Abort clears the rest and hands the dropped drafts back to the client.
+    const aborted = await client.transport.request(
+      'POST',
+      `/api/sessions/${DEMO_SESSION_ID}/abort`,
+      {},
+    );
+    await flush();
+    assert.equal(aborted.cleared.length, 2);
+    queue = await readQueue();
+    assert.deepEqual(queue.items, []);
+
+    assert.deepEqual(network.counters, { fetch: 0, websocket: 0 });
+    transport.close();
+    await consumer;
+  } finally {
+    network.restore();
+  }
+});

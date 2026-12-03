@@ -17,6 +17,7 @@ import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
+import { QueueBar } from '../components/QueueBar';
 import { composerLayout, chromeMaxHeight, menuWidth } from '../composer/menu-layout';
 import {
   applyCompletion,
@@ -27,6 +28,7 @@ import {
 } from '../composer/trigger';
 import { t } from '../i18n';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
+import { queueLayout } from '../queue/layout';
 import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
@@ -82,6 +84,8 @@ export function ChatScreen({
     permissionFlash,
     sendPrompt,
     abort,
+    promoteQueued,
+    removeQueued,
     resolvePermission,
     clearError,
     clearNotice,
@@ -96,6 +100,8 @@ export function ChatScreen({
   const newestFirst = useMemo(() => [...messages].reverse(), [messages]);
   const history = state.history[sessionId];
   const permissions = useMemo(() => permissionsFor(state, sessionId), [state, sessionId]);
+  // §28: the waiting prompts for this session, painted above the composer.
+  const queued = useMemo(() => state.queues[sessionId] ?? [], [state.queues, sessionId]);
   const listRef = useRef<FlatList<MessageView>>(null);
   const atBottomRef = useRef(true);
   const buttonShownRef = useRef(false);
@@ -207,19 +213,28 @@ export function ChatScreen({
     void loadOlder(sessionId);
   }, [loadOlder, sessionId]);
 
-  const send = useCallback(async () => {
-    const value = text.trim();
-    if (!value || sending) return;
-    setSending(true);
-    const ok = await sendPrompt(sessionId, value);
-    setSending(false);
-    if (ok) {
-      textRef.current = '';
-      setText('');
-      setTrigger(null);
-      setHits([]);
-    }
-  }, [sending, sendPrompt, sessionId, text]);
+  /**
+   * `priority` puts this draft at the head of the FIFO (§28). Idle sessions are
+   * unaffected: the service runs it as a normal turn either way.
+   */
+  const send = useCallback(
+    async (priority = false) => {
+      const value = text.trim();
+      if (!value || sending) return;
+      setSending(true);
+      const ok = await sendPrompt(sessionId, value, { priority });
+      setSending(false);
+      // `ok` covers both "ran now" and "accepted with 202": the draft is only
+      // cleared when the service took it. 429 / 409 keep it for a retry.
+      if (ok) {
+        textRef.current = '';
+        setText('');
+        setTrigger(null);
+        setHits([]);
+      }
+    },
+    [sending, sendPrompt, sessionId, text],
+  );
 
   const stop = useCallback(async () => {
     if (session?.status !== 'running') return;
@@ -232,7 +247,7 @@ export function ChatScreen({
   const abortAndResend = useCallback(async () => {
     clearError();
     await abort(sessionId);
-    if (text.trim()) await send();
+    if (text.trim()) await send(false);
   }, [abort, clearError, send, sessionId, text]);
 
   const running = session?.status === 'running';
@@ -244,7 +259,7 @@ export function ChatScreen({
   useEffect(
     () =>
       registerChatCommandHandler((command) => {
-        if (command === 'send') void send();
+        if (command === 'send') void send(false);
         else void stop();
       }),
     [send, stop],
@@ -422,6 +437,21 @@ export function ChatScreen({
   const sheetVisible = menuOpen && stack.showSheet;
   const sheetWidth = menuWidth(pane.width);
 
+  // §28: the queue strip is chrome too. Its height comes out of the same budget
+  // as the composer, so an appearing strip can never push the input under the
+  // keyboard — it hides (or loses rows) first.
+  const queue = useMemo(
+    () =>
+      queueLayout({
+        paneHeight: pane.height,
+        keyboardInset: keyboard.inset,
+        topHeight,
+        composerHeight,
+        items: queued.length,
+      }),
+    [pane.height, keyboard.inset, topHeight, composerHeight, queued.length],
+  );
+
   // A tall approval card must not push the composer under the keyboard: the
   // chrome above the composer scrolls instead. `null` until measured.
   const chromeMax = chromeMaxHeight({
@@ -429,7 +459,18 @@ export function ChatScreen({
     keyboardInset: keyboard.inset,
     topHeight,
     composerHeight,
+    reserved: queue.queueHeight,
   });
+
+  // `cleared` / `failed` notices render as a toast (contract §28): one line
+  // above the composer that disappears on its own, so the input is never
+  // blocked and the user does not have to dismiss anything.
+  const queueNotice = state.lastNotice?.reason?.startsWith('queue_') ? state.lastNotice : null;
+  useEffect(() => {
+    if (!queueNotice) return;
+    const timer = setTimeout(clearNotice, 2600);
+    return () => clearTimeout(timer);
+  }, [queueNotice, clearNotice]);
 
   const onPaneLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
@@ -489,7 +530,9 @@ export function ChatScreen({
             message={state.lastError.message}
             code={state.lastError.code}
             retryable={state.lastError.retryable}
-            actionLabel={state.lastError.code === 'session_busy' ? t('action.abortTurn') : undefined}
+            actionLabel={
+              state.lastError.code === 'session_busy' ? t('action.abortTurn') : undefined
+            }
             onAction={
               state.lastError.code === 'session_busy' ? () => void abortAndResend() : undefined
             }
@@ -499,7 +542,7 @@ export function ChatScreen({
         {state.protocolTooNew ? (
           <Text style={styles.protocolNotice}>{t('mobile.chat.protocolTooNew')}</Text>
         ) : null}
-        {state.lastNotice ? (
+        {state.lastNotice && !state.lastNotice.reason?.startsWith('queue_') ? (
           <Pressable onPress={clearNotice} style={styles.systemNotice}>
             <Text style={styles.systemNoticeText}>{state.lastNotice.text}</Text>
             <Text style={styles.systemNoticeClose}>✕</Text>
@@ -625,6 +668,15 @@ export function ChatScreen({
           ) : null}
         </ScrollView>
 
+        {/* §28: one compact line per waiting prompt, above the composer. */}
+        <QueueBar
+          items={queued}
+          maxHeight={queue.queueHeight}
+          rowsHeight={queue.rowsMaxHeight}
+          onPromote={(queueId) => void promoteQueued(sessionId, queueId)}
+          onRemove={(queueId) => void removeQueued(sessionId, queueId)}
+        />
+
         <View
           onLayout={onComposerLayout}
           style={[
@@ -658,8 +710,28 @@ export function ChatScreen({
             }}
             style={[styles.input, inputFocused ? styles.inputFocused : null]}
           />
+          {/* §28: send to the head of the FIFO. Idle sessions behave exactly
+              like Send, so the button is never a trap. */}
           <Pressable
-            onPress={send}
+            onPress={() => void send(true)}
+            disabled={!canSend || sending}
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.queue.prioritySend')}
+            accessibilityHint={t('mobile.queue.prioritySendHint')}
+            testID="composer-priority-send"
+            hitSlop={6}
+            style={({ pressed }) => [
+              styles.priority,
+              !canSend ? styles.priorityDisabled : null,
+              pressed ? styles.pressed : null,
+            ]}
+          >
+            <Text style={styles.priorityIcon}>↑</Text>
+          </Pressable>
+          <Pressable
+            onPress={() => void send(false)}
+            // Long-press is the same gesture for people who never find the ↑.
+            onLongPress={() => void send(true)}
             disabled={!canSend || sending}
             testID="composer-send"
             style={({ pressed }) => [
@@ -676,202 +748,252 @@ export function ChatScreen({
           </Pressable>
         </View>
       </View>
+
+      {/* §28 toast: "cleared N queued prompts" / "queue action failed". Sits
+          just above the bottom band, inside the keyboard-safe pane. */}
+      {queueNotice ? (
+        <Pressable
+          onPress={clearNotice}
+          accessibilityRole="alert"
+          testID="queue-toast"
+          style={[styles.toast, { bottom: bottomHeight + spacing.sm }]}
+        >
+          <Text style={styles.toastText} numberOfLines={2}>
+            {queueNotice.text}
+          </Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
 
 const makeStyles = (colors: Palette) =>
   StyleSheet.create({
-  flex: {
-    flex: 1,
-  },
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.sm,
-    borderBottomWidth: StyleSheet.hairlineWidth,
-    borderBottomColor: colors.line,
-  },
-  headerTexts: {
-    flex: 1,
-    gap: 1,
-  },
-  back: {
-    fontSize: 14,
-    color: colors.indigoText,
-  },
-  title: {
-    fontSize: 15,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  subtitle: {
-    fontSize: 11,
-    color: colors.faint,
-  },
-  stop: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 6,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.error,
-  },
-  stopText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.error,
-  },
-  pressed: {
-    opacity: 0.65,
-  },
-  listWrap: {
-    flex: 1,
-  },
-  listContainer: {
-    paddingTop: spacing.md,
-    paddingBottom: spacing.md,
-  },
-  pagingHint: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing.sm,
-    paddingVertical: spacing.sm,
-  },
-  jumpWrap: {
-    position: 'absolute',
-    right: spacing.md,
-    bottom: spacing.md,
-  },
-  jumpButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 22,
-    alignItems: 'center',
-    justifyContent: 'center',
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.lineStrong,
-  },
-  jumpIcon: {
-    fontSize: 18,
-    lineHeight: 20,
-    color: colors.text,
-  },
-  emptyContainer: {
-    flexGrow: 1,
-    justifyContent: 'center',
-  },
-  empty: {
-    alignItems: 'center',
-  },
-  emptyText: {
-    fontSize: 12,
-    color: colors.faint,
-  },
-  protocolNotice: {
-    marginHorizontal: spacing.md,
-    marginBottom: spacing.xs,
-    fontSize: 11,
-    color: colors.warn,
-  },
-  systemNotice: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    marginHorizontal: spacing.md,
-    marginBottom: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.warn,
-  },
-  systemNoticeText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
-    color: colors.text,
-  },
-  systemNoticeClose: {
-    fontSize: 13,
-    color: colors.muted,
-  },
-  relayRow: {
-    paddingHorizontal: spacing.md,
-    paddingBottom: spacing.xs,
-  },
-  relayHint: {
-    fontSize: 10,
-    lineHeight: 15,
-    color: colors.faint,
-  },
-  composerNotice: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-    marginHorizontal: spacing.md,
-    marginBottom: spacing.xs,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    borderRadius: radius.md,
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.lineStrong,
-  },
-  composerNoticeText: {
-    flex: 1,
-    fontSize: 12,
-    lineHeight: 17,
-    color: colors.text,
-  },
-  composerNoticeClose: {
-    fontSize: 13,
-    color: colors.muted,
-  },
-  composer: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: spacing.sm,
-    paddingHorizontal: spacing.md,
-    paddingTop: spacing.sm,
-    borderTopWidth: StyleSheet.hairlineWidth,
-    borderTopColor: colors.line,
-    backgroundColor: colors.surface,
-  },
-  input: {
-    flex: 1,
-    maxHeight: 120,
-    minHeight: 40,
-    paddingHorizontal: spacing.md,
-    paddingTop: 10,
-    paddingBottom: 10,
-    borderRadius: radius.lg,
-    backgroundColor: colors.inlineCodeBg,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.lineStrong,
-    fontSize: 14,
-    lineHeight: 19,
-    color: colors.text,
-  },
-  inputFocused: {
-    borderColor: colors.indigo,
-  },
-  send: {
-    paddingHorizontal: spacing.lg,
-    paddingVertical: 11,
-    borderRadius: radius.lg,
-    backgroundColor: colors.primary,
-  },
-  sendDisabled: {
-    opacity: 0.35,
-  },
-  sendText: {
-    fontSize: 13,
-    fontWeight: '700',
-    color: colors.onPrimary,
-  },
+    flex: {
+      flex: 1,
+    },
+    header: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.sm,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.line,
+    },
+    headerTexts: {
+      flex: 1,
+      gap: 1,
+    },
+    back: {
+      fontSize: 14,
+      color: colors.indigoText,
+    },
+    title: {
+      fontSize: 15,
+      fontWeight: '700',
+      color: colors.text,
+    },
+    subtitle: {
+      fontSize: 11,
+      color: colors.faint,
+    },
+    stop: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: 6,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.error,
+    },
+    stopText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.error,
+    },
+    pressed: {
+      opacity: 0.65,
+    },
+    listWrap: {
+      flex: 1,
+    },
+    listContainer: {
+      paddingTop: spacing.md,
+      paddingBottom: spacing.md,
+    },
+    pagingHint: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'center',
+      gap: spacing.sm,
+      paddingVertical: spacing.sm,
+    },
+    jumpWrap: {
+      position: 'absolute',
+      right: spacing.md,
+      bottom: spacing.md,
+    },
+    jumpButton: {
+      width: 44,
+      height: 44,
+      borderRadius: 22,
+      alignItems: 'center',
+      justifyContent: 'center',
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+    },
+    jumpIcon: {
+      fontSize: 18,
+      lineHeight: 20,
+      color: colors.text,
+    },
+    emptyContainer: {
+      flexGrow: 1,
+      justifyContent: 'center',
+    },
+    empty: {
+      alignItems: 'center',
+    },
+    emptyText: {
+      fontSize: 12,
+      color: colors.faint,
+    },
+    protocolNotice: {
+      marginHorizontal: spacing.md,
+      marginBottom: spacing.xs,
+      fontSize: 11,
+      color: colors.warn,
+    },
+    systemNotice: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      marginHorizontal: spacing.md,
+      marginBottom: spacing.sm,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.md,
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.warn,
+    },
+    systemNoticeText: {
+      flex: 1,
+      fontSize: 12,
+      lineHeight: 17,
+      color: colors.text,
+    },
+    systemNoticeClose: {
+      fontSize: 13,
+      color: colors.muted,
+    },
+    relayRow: {
+      paddingHorizontal: spacing.md,
+      paddingBottom: spacing.xs,
+    },
+    relayHint: {
+      fontSize: 10,
+      lineHeight: 15,
+      color: colors.faint,
+    },
+    composerNotice: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      marginHorizontal: spacing.md,
+      marginBottom: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.md,
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+    },
+    composerNoticeText: {
+      flex: 1,
+      fontSize: 12,
+      lineHeight: 17,
+      color: colors.text,
+    },
+    composerNoticeClose: {
+      fontSize: 13,
+      color: colors.muted,
+    },
+    composer: {
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.md,
+      paddingTop: spacing.sm,
+      borderTopWidth: StyleSheet.hairlineWidth,
+      borderTopColor: colors.line,
+      backgroundColor: colors.surface,
+    },
+    input: {
+      flex: 1,
+      maxHeight: 120,
+      minHeight: 40,
+      paddingHorizontal: spacing.md,
+      paddingTop: 10,
+      paddingBottom: 10,
+      borderRadius: radius.lg,
+      backgroundColor: colors.inlineCodeBg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      fontSize: 14,
+      lineHeight: 19,
+      color: colors.text,
+    },
+    inputFocused: {
+      borderColor: colors.indigo,
+    },
+    send: {
+      paddingHorizontal: spacing.lg,
+      paddingVertical: 11,
+      borderRadius: radius.lg,
+      backgroundColor: colors.primary,
+    },
+    sendDisabled: {
+      opacity: 0.35,
+    },
+    sendText: {
+      fontSize: 13,
+      fontWeight: '700',
+      color: colors.onPrimary,
+    },
+    priority: {
+      width: 34,
+      minHeight: 40,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.lg,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      backgroundColor: colors.surface,
+    },
+    priorityDisabled: {
+      opacity: 0.35,
+    },
+    priorityIcon: {
+      fontSize: 15,
+      lineHeight: 18,
+      color: colors.indigoText,
+    },
+    toast: {
+      position: 'absolute',
+      left: spacing.lg,
+      right: spacing.lg,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      borderRadius: radius.md,
+      backgroundColor: colors.elevated,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+    },
+    toastText: {
+      fontSize: 12,
+      lineHeight: 17,
+      color: colors.text,
+      textAlign: 'center',
+    },
   });

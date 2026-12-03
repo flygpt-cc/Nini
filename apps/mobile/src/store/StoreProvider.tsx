@@ -19,7 +19,14 @@ import {
 import type { PropsWithChildren } from 'react';
 
 import { clearClientToken, clearConnection, loadConnection, saveConnection } from '../api/config';
-import { promptWithRecovery, sessionBusyFrom } from '../api/session-busy';
+import {
+  abortWithCleared,
+  draftAccepted,
+  fetchQueue,
+  promoteQueueItem,
+  removeQueueItem,
+  sendPromptWithQueue,
+} from '../api/prompt-queue';
 import type { ConnectionConfig } from '../api/config';
 import type {
   ConnectionPhase,
@@ -32,6 +39,7 @@ import type {
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
 import { t } from '../i18n';
+import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
@@ -126,8 +134,19 @@ export interface StoreValue {
   openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
   loadOlder(sessionId: string): Promise<number>;
-  sendPrompt(sessionId: string, text: string): Promise<boolean>;
+  /**
+   * Send a prompt. §28: the queue is offered automatically, so a busy session
+   * accepts it with `202` instead of a 409. `priority` = insert at the head.
+   * `true` means "the draft can be cleared" (sent *or* queued).
+   */
+  sendPrompt(sessionId: string, text: string, options?: { priority?: boolean }): Promise<boolean>;
   abort(sessionId: string): Promise<boolean>;
+  /** Re-read `GET /sessions/{id}/queue` (open / reconnect / fallback). */
+  refreshQueue(sessionId: string): Promise<boolean>;
+  /** `↑` on a queue row (contract §28 promote). */
+  promoteQueued(sessionId: string, queueId: string): Promise<boolean>;
+  /** `×` on a queue row (contract §28 remove). */
+  removeQueued(sessionId: string, queueId: string): Promise<boolean>;
   /**
    * `POST /api/permissions/{id}`. `scope` / `tool` (contract §23) apply to an
    * allow only: `turn` = rest of this turn, `session` = whole session,
@@ -448,6 +467,21 @@ export function StoreProvider({ children }: PropsWithChildren) {
     }
   }, [reportError]);
 
+  /** Re-read the waiting prompts (open / reconnect / after a queue action). */
+  const refreshQueue = useCallback(async (sessionId: string) => {
+    const http = apiRef.current;
+    if (!http || !canRequest()) return false;
+    try {
+      const items = await fetchQueue(http, sessionId);
+      if (apiRef.current !== http) return false;
+      dispatch({ type: 'queue', sessionId, items });
+      return true;
+    } catch {
+      // Older service: no §28 endpoints. Keep whatever the events painted.
+      return false;
+    }
+  }, []);
+
   const openSession = useCallback(
     async (sessionId: string, options?: { fresh?: boolean }) => {
       const http = apiRef.current;
@@ -468,13 +502,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // `since=last_seq` and already-snapshotted events are not replayed.
         seqRef.current = Math.max(seqRef.current, snapshot.last_seq);
         dispatch({ type: 'snapshot', snapshot });
+        // §28: a cold open / reconnect has no queue events to replay, so the
+        // strip re-reads the FIFO. Older services answer 404 — ignored.
+        void refreshQueue(sessionId);
         return true;
       } catch (error) {
         reportError('snapshot', error);
         return false;
       }
     },
-    [reportError],
+    [refreshQueue, reportError],
   );
 
   /* App lifecycle: background = silent, foreground = resume from `seqRef`. */
@@ -552,35 +589,65 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   const sendPrompt = useCallback(
-    async (sessionId: string, text: string) => {
+    async (sessionId: string, text: string, options?: { priority?: boolean }) => {
       const http = apiRef.current;
       if (!http) {
         reportError('prompt', new Error(t('mobile.error.notConnected.prompt')));
         return false;
       }
-      try {
-        // A stale `409 session_busy` (no live turn) is cleared + retried once;
-        // a live one is rethrown, so the banner below says "wait or abort"
-        // instead of printing `HTTP 409` and the session id.
-        await promptWithRecovery(http, sessionId, text);
-        dispatch({ type: 'session-status', sessionId, status: 'running' });
-        return true;
-      } catch (error) {
-        const busy = sessionBusyFrom(error);
-        if (busy) {
+      // §28: always offer the queue. Idle → a normal turn; busy → 202 unless the
+      // service predates the field, in which case the 409 fallback below runs.
+      const outcome = await sendPromptWithQueue(http, sessionId, text, {
+        queue: true,
+        priority: options?.priority === true,
+      });
+      switch (outcome.kind) {
+        case 'sent':
+          dispatch({ type: 'session-status', sessionId, status: 'running' });
+          break;
+        case 'queued': {
+          // Paint the row immediately (the `prompt.queued` event may already
+          // have done it — upsert by queue_id keeps both idempotent), then let
+          // `GET /queue` reconcile positions with the service.
+          dispatch({
+            type: 'queue',
+            sessionId,
+            items: withQueueItem(stateRef.current.queues[sessionId] ?? [], {
+              queue_id: outcome.queueId || `local_${Date.now().toString(36)}`,
+              position: outcome.position,
+              text,
+              created_at: new Date().toISOString(),
+            }),
+          });
+          dispatch({ type: 'session-status', sessionId, status: 'running' });
+          void refreshQueue(sessionId);
+          break;
+        }
+        case 'full':
+          // Draft stays: the user can delete a queued prompt and send again.
+          dispatch({
+            type: 'error',
+            code: 'queue_full',
+            message: t('mobile.queue.full', { count: QUEUE_MAX_ITEMS }),
+            retryable: false,
+          });
+          break;
+        case 'busy':
           dispatch({
             type: 'error',
             code: 'session_busy',
-            message: t('error.sessionBusy.message', { seconds: busy.seconds }),
+            message: t('error.sessionBusy.message', { seconds: outcome.seconds }),
             retryable: false,
           });
-          return false;
-        }
-        reportError('prompt', error);
-        return false;
+          break;
+        default:
+          reportError('prompt', outcome.error);
+          break;
       }
+      // `true` = the composer may clear the draft (sent *or* queued).
+      return draftAccepted(outcome);
     },
-    [reportError],
+    [refreshQueue, reportError],
   );
 
   const abort = useCallback(
@@ -591,8 +658,18 @@ export function StoreProvider({ children }: PropsWithChildren) {
         return false;
       }
       try {
-        await http.abort(sessionId);
+        // §28: abort clears the queue too and reports what it dropped; the body
+        // is the only place that count lives (`client.abort()` discards it).
+        const cleared = await abortWithCleared(http, sessionId);
         dispatch({ type: 'session-status', sessionId, status: 'idle' });
+        dispatch({ type: 'queue', sessionId, items: [] });
+        if (cleared.length > 0) {
+          dispatch({
+            type: 'notice',
+            text: t('mobile.queue.cleared', { count: cleared.length }),
+            reason: 'queue_cleared',
+          });
+        }
         return true;
       } catch (error) {
         reportError('abort', error);
@@ -600,6 +677,67 @@ export function StoreProvider({ children }: PropsWithChildren) {
       }
     },
     [reportError],
+  );
+
+  /** `↑` on a queue row: move it to the head, then reconcile. */
+  const promoteQueued = useCallback(
+    async (sessionId: string, queueId: string) => {
+      const http = apiRef.current;
+      if (!http) return false;
+      // Optimistic: the row jumps to #1 immediately; the event + GET confirm.
+      const current = stateRef.current.queues[sessionId] ?? [];
+      const target = current.find((item) => item.queue_id === queueId);
+      if (target) {
+        dispatch({
+          type: 'queue',
+          sessionId,
+          items: [target, ...current.filter((item) => item.queue_id !== queueId)],
+        });
+      }
+      try {
+        await promoteQueueItem(http, sessionId, queueId);
+        void refreshQueue(sessionId);
+        return true;
+      } catch {
+        dispatch({
+          type: 'notice',
+          text: t('mobile.queue.failed'),
+          reason: 'queue_failed',
+        });
+        void refreshQueue(sessionId);
+        return false;
+      }
+    },
+    [refreshQueue],
+  );
+
+  /** `×` on a queue row. */
+  const removeQueued = useCallback(
+    async (sessionId: string, queueId: string) => {
+      const http = apiRef.current;
+      if (!http) return false;
+      dispatch({
+        type: 'queue',
+        sessionId,
+        items: (stateRef.current.queues[sessionId] ?? []).filter(
+          (item) => item.queue_id !== queueId,
+        ),
+      });
+      try {
+        await removeQueueItem(http, sessionId, queueId);
+        void refreshQueue(sessionId);
+        return true;
+      } catch {
+        dispatch({
+          type: 'notice',
+          text: t('mobile.queue.failed'),
+          reason: 'queue_failed',
+        });
+        void refreshQueue(sessionId);
+        return false;
+      }
+    },
+    [refreshQueue],
   );
 
   const resolvePermission = useCallback(
@@ -719,6 +857,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       loadOlder,
       sendPrompt,
       abort,
+      refreshQueue,
+      promoteQueued,
+      removeQueued,
       resolvePermission,
       clearError,
       clearNotice,
@@ -750,6 +891,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       loadOlder,
       sendPrompt,
       abort,
+      refreshQueue,
+      promoteQueued,
+      removeQueued,
       resolvePermission,
       clearError,
       clearNotice,

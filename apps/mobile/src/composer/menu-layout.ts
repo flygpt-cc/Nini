@@ -224,6 +224,11 @@ export interface BottomChromeInput {
   composerHeight: number;
   /** Rows of transcript to keep visible. */
   minTranscript?: number;
+  /**
+   * Chrome outside this scroll box that still eats the same budget — the §28
+   * queue strip (0 when the queue is empty).
+   */
+  reserved?: number;
 }
 
 /**
@@ -243,11 +248,13 @@ export function chromeMaxHeight({
   topHeight,
   composerHeight,
   minTranscript = MIN_TRANSCRIPT_HEIGHT,
+  reserved = 0,
 }: BottomChromeInput): number | null {
   const height = finite(paneHeight);
   const composer = finite(composerHeight);
   if (height <= 0 || composer <= 0) return null;
   const inset = clamp(keyboardInset, 0, height);
-  const room = height - inset - Math.max(0, finite(topHeight)) - composer;
+  const room =
+    height - inset - Math.max(0, finite(topHeight)) - composer - Math.max(0, finite(reserved));
   return Math.max(0, room - Math.max(0, finite(minTranscript)));
 }

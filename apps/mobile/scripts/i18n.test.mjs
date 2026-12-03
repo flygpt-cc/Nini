@@ -83,6 +83,24 @@ test('a key without the active language falls back to Chinese', () => {
   assert.equal(translate({ 'only.zh': entry }, 'zh', 'only.zh'), '只有中文');
 });
 
+test('the §28 queue copy is present in both languages', () => {
+  setLang('zh');
+  assert.equal(t('mobile.queue.title', { count: 2 }), '队列 2');
+  assert.equal(t('mobile.queue.priorityHint'), '↑ 插队');
+  assert.equal(t('mobile.queue.full', { count: 10 }), '队列已满（10 条），先删一条或中止当前回合');
+  assert.equal(t('mobile.queue.cleared', { count: 2 }), '已清空 2 条排队');
+
+  setLang('en');
+  assert.equal(t('mobile.queue.title', { count: 2 }), 'Queue 2');
+  assert.equal(t('mobile.queue.prioritySend'), 'Send to the front');
+  assert.equal(
+    t('mobile.queue.full', { count: 10 }),
+    'The queue is full (10 items). Remove one or abort the current turn.',
+  );
+  assert.equal(t('mobile.queue.cleared', { count: 2 }), 'Cleared 2 queued prompts');
+  setLang('zh');
+});
+
 test('every message has both languages and no empty value', () => {
   const broken = Object.entries(MESSAGES).filter(
     ([, entry]) => !entry.zh?.trim() || !entry.en?.trim(),
