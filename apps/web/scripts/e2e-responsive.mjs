@@ -181,7 +181,7 @@ async function phoneScenario({ runner, page, viewport, base }) {
   );
   await checkNoOverflow(runner, page, label);
 
-  // --- 顶栏： [☰ 会话] [标题] [文件] [终端] [●] --------------------------------
+  // --- 顶栏： [☰ 会话] [标题] [●]；文件/终端在会话头部 ------------------------
   runner.check(`${label} 顶栏有会话抽屉按钮`, await page.evaluate(visibleExpr('.topbar-menu')));
   runner.check(
     `${label} 顶栏有当前会话标题`,
@@ -189,14 +189,22 @@ async function phoneScenario({ runner, page, viewport, base }) {
       .length > 0,
   );
   runner.check(
-    `${label} 顶栏有文件/终端入口（各 ≥44px）`,
-    (await page.evaluate(`[...document.querySelectorAll('.panel-btn')]
+    `${label} 顶栏没有文件/终端入口`,
+    await page.evaluate(
+      `!document.querySelector('.topbar .panel-btn')
+       && !document.querySelector('.topbar .chat-panel-tab')
+       && !document.querySelector('.topbar-panel-btns')
+       && !document.querySelector('.topbar-panel-toggle')`,
+    ),
+  );
+  runner.check(
+    `${label} 会话头部有文件/终端（各 ≥44px）`,
+    (await page.evaluate(`[...document.querySelectorAll('.chat-head .chat-panel-tab')]
       .filter((el) => el.getBoundingClientRect().height >= 43.5).length`)) === 2,
   );
   runner.check(
-    `${label} 顶栏只剩这五项（隐藏工作区/旧 seg/断开/徽标）`,
+    `${label} 顶栏只剩这四项（隐藏工作区/旧 seg/断开/徽标）`,
     !(await page.evaluate(visibleExpr('.topbar .workspace'))) &&
-      !(await page.evaluate(visibleExpr('.topbar-panel-toggle'))) &&
       !(await page.evaluate(visibleExpr('.topbar-disconnect'))) &&
       !(await page.evaluate(visibleExpr('.topbar .badge'))),
   );
@@ -316,8 +324,12 @@ async function phoneScenario({ runner, page, viewport, base }) {
     scrollH: document.querySelector('.chat-scroll').clientHeight,
     composerTop: document.querySelector('.composer').getBoundingClientRect().top,
   }))()`);
-  await page.evaluate(clickExpression('.panel-btn[aria-label="文件"]'));
-  await must(`${label} 顶栏文件按钮打开底部面板`, `!!document.querySelector('.right-panel')`, 3000);
+  await page.evaluate(clickExpression('.chat-head .chat-panel-tab[data-panel-tab="files"]'));
+  await must(
+    `${label} 会话头部文件按钮打开底部面板`,
+    `!!document.querySelector('.right-panel')`,
+    3000,
+  );
   await sleep(320);
 
   const afterOpen = await page.evaluate(`(() => ({
@@ -517,8 +529,8 @@ async function tabletScenario({ runner, page, viewport }) {
     3000,
   );
 
-  // 右侧面板：浮层，不挤占主区
-  await page.evaluate(clickByText('.topbar .seg-btn', '文件'));
+  // 右侧面板：浮层，不挤占主区（入口在会话头部）
+  await page.evaluate(clickExpression('.chat-head .chat-panel-tab[data-panel-tab="files"]'));
   await must(`${label} 右侧面板展开`, `!!document.querySelector('.right-panel')`, 3000);
   await sleep(200);
   const sheet = await page.evaluate(rectExpr('.right-panel'));
@@ -613,21 +625,21 @@ async function desktopScenario({ runner, page, viewport }) {
       !(await page.evaluate(visibleExpr('.session-drawer-close'))),
   );
 
-  // 桌面交互不变：seg 打开终端 → 再点同一按钮收起
-  await page.evaluate(clickByText('.topbar .seg-btn', '终端'));
-  await must(`${label} 顶栏终端按钮可用`, `!!document.querySelector('.terminal-panel')`, 3000);
+  // 桌面交互不变：会话头部分片打开终端 → 再点同一按钮收起
+  await page.evaluate(clickExpression('.chat-head .chat-panel-tab[data-panel-tab="terminal"]'));
+  await must(`${label} 会话头部终端按钮可用`, `!!document.querySelector('.terminal-panel')`, 3000);
   runner.check(
     `${label} 终端面板可见`,
     await page.evaluate(visibleExpr('.terminal-panel .term-status')),
   );
-  await page.evaluate(clickByText('.topbar .seg-btn', '终端'));
+  await page.evaluate(clickExpression('.chat-head .chat-panel-tab[data-panel-tab="terminal"]'));
   await must(
     `${label} 再点一次收起面板（桌面手势不变）`,
     `!document.querySelector('.right-panel')`,
     3000,
   );
-  await page.evaluate(clickByText('.topbar .seg-btn', '文件'));
-  await must(`${label} 顶栏文件按钮重新展开`, `!!document.querySelector('.right-panel')`, 3000);
+  await page.evaluate(clickExpression('.chat-head .chat-panel-tab[data-panel-tab="files"]'));
+  await must(`${label} 会话头部文件按钮重新展开`, `!!document.querySelector('.right-panel')`, 3000);
 
   const composer = await page.evaluate(rectExpr('.composer'));
   const viewportHeight = await page.evaluate('window.innerHeight');

@@ -13,6 +13,7 @@ import {
 import { timeAgo } from '../lib/format';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
+import { panelTabs, type PanelKind } from '../lib/panelTabs';
 import type { FilePart, Message, PolicyNotice } from '../lib/types';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
@@ -152,7 +153,15 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
   );
 });
 
-export function ChatView() {
+export function ChatView({
+  panel,
+  onPanel,
+}: {
+  /** Which side panel is open (`AppLayout` owns the state). */
+  panel: PanelKind | null;
+  /** Same handler as `/files` / `/terminal` and the panel tabs themselves. */
+  onPanel: (next: PanelKind) => void;
+}) {
   const session = useStore((state) =>
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
@@ -172,6 +181,9 @@ export function ChatView() {
   const dismissBusy = useStore((state) => state.dismissBusy);
   const imageNotice = useStore((state) => state.imageNotice);
   const dismissImageNotice = useStore((state) => state.dismissImageNotice);
+
+  // 「文件 / 终端」只属于一个真实会话；空态页（下面提前 return）没有它们。
+  const tabs = panelTabs(Boolean(session));
 
   /**
    * The notice keeps the raw fields, so the banner reads in whatever language
@@ -403,6 +415,23 @@ export function ChatView() {
         {status === 'reconnecting' && (
           <span className="chat-warning">{t('status.reconnectBanner')}</span>
         )}
+        {/* Session-scoped side panels: these used to sit in the global top bar,
+            which the user reported as crowded and out of place. */}
+        <div className="chat-panel-tabs" role="group" aria-label={t('app.filesTerminal')}>
+          {tabs.map((tab) => (
+            <button
+              key={tab.kind}
+              type="button"
+              className={clsx('chat-panel-tab', panel === tab.kind && 'is-active')}
+              data-panel-tab={tab.kind}
+              aria-pressed={panel === tab.kind}
+              title={t(tab.labelKey)}
+              onClick={() => onPanel(tab.kind)}
+            >
+              {t(tab.labelKey)}
+            </button>
+          ))}
+        </div>
       </header>
       <div
         className="chat-scroll"

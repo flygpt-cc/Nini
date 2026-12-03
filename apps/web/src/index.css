@@ -2126,6 +2126,58 @@ textarea {
   flex: none;
 }
 
+.chat-title {
+  flex: 1;
+  min-width: 0;
+}
+
+/* 会话头部右侧的「文件 / 终端」分片：这两个面板属于当前会话，不属于全局顶栏。
+ * 未选中是 ghost（不抢视觉），选中时一层 indigo 描边 + 极浅底。 */
+.chat-panel-tabs {
+  display: inline-flex;
+  flex: none;
+  align-self: center;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+}
+
+.chat-panel-tab {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 44px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.chat-panel-tab:hover {
+  background: var(--bg-raised-2);
+  color: var(--text);
+}
+
+.chat-panel-tab.is-active {
+  border-color: var(--indigo);
+  background: var(--indigo-soft-bg);
+  color: var(--text);
+}
+
+.chat-panel-tab:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 1px;
+}
+
 .chat-title h2 {
   margin: 0;
   font-size: 15px;
@@ -3930,7 +3982,6 @@ kbd {
 /* 小屏才出现的结构，桌面端保持 display:none（不影响现有交互与 e2e 选择器）。 */
 .topbar-menu,
 .topbar-title,
-.topbar-panel-btns,
 .sheet-grab,
 .sheet-scrim,
 .drawer-backdrop {
@@ -3941,7 +3992,7 @@ kbd {
   display: none;
 }
 
-/* 移动端顶栏： [☰ 会话] [当前会话标题] [文件] [终端] [● 连接] */
+/* 移动端顶栏： [☰ 会话] [当前会话标题] [主题] [● 连接]（文件/终端在对话区标题行） */
 .topbar-menu {
   align-items: center;
   gap: 5px;
@@ -3970,41 +4021,6 @@ kbd {
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 14px;
-}
-
-.topbar-panel-btns {
-  flex: none;
-  gap: 6px;
-}
-
-.panel-btn {
-  display: inline-grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border: 1px solid var(--line-strong);
-  border-radius: 9px;
-  background: transparent;
-  color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 14px;
-  line-height: 1;
-}
-
-.panel-btn:hover {
-  border-color: var(--text-faint);
-  color: var(--text);
-}
-
-.panel-btn[aria-pressed='true'] {
-  background: var(--bg-selected);
-  border-color: var(--text-faint);
-  color: var(--text);
-}
-
-.panel-btn-glyph {
-  font-size: 12px;
-  letter-spacing: -0.5px;
 }
 
 @keyframes sheet-in {
@@ -4157,7 +4173,7 @@ kbd {
     font-size: 15px;
   }
 
-  /* 顶栏： [☰ 会话] [当前会话标题] [文件] [终端] [● 连接] */
+  /* 顶栏： [☰ 会话] [当前会话标题] [● 连接]（文件/终端在会话头部） */
   .topbar {
     height: 52px;
     gap: 8px;
@@ -4167,7 +4183,6 @@ kbd {
   .brand-name,
   .workspace,
   .topbar .badge,
-  .topbar-panel-toggle,
   .topbar-disconnect {
     display: none;
   }
@@ -4183,10 +4198,6 @@ kbd {
   .topbar-title {
     display: block;
     flex: 1;
-  }
-
-  .topbar-panel-btns {
-    display: flex;
   }
 
   .topbar-right {
@@ -4328,6 +4339,12 @@ kbd {
 
   .chat-title {
     min-width: 0;
+  }
+
+  /* 会话头部的文件/终端分片在手机上是 44px 触控目标（位置不变，仍在标题行）。 */
+  .chat-panel-tab {
+    min-height: 44px;
+    padding: 0 12px;
   }
 
   .chat-title h2 {
@@ -5323,7 +5340,7 @@ html.nini-bg *::after {
  *
  *   ≥1280     everything
  *   1024–1279 seq → tooltip; theme/lang → ⋯
- *   <1024     identity + dot + ⋯ (model/files/terminal/disconnect/machine)
+ *   <1024     identity + dot + ⋯ (model/disconnect/machine switching)
  * ========================================================================== */
 
 .topbar-group {
@@ -5594,10 +5611,9 @@ html.nini-bg *::after {
   }
 }
 
-/* <1024: identity + dot + ⋯; all actions move into the menu. */
+/* <1024: identity + dot + ⋯; model/disconnect/machine switch move into the menu. */
 @media (min-width: 768px) and (max-width: 1023.98px) {
   .topbar .topbar-action-model,
-  .topbar .topbar-panel-toggle,
   .topbar .topbar-disconnect.btn {
     display: none;
   }

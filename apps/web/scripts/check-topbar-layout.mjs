@@ -13,7 +13,10 @@
  *      lines and pills were 28–40px tall);
  *   3. 1440 = everything, 1100 = seq/theme/lang folded away + ⋯,
  *      900 = identity + status dot + ⋯ only;
- *   4. the ⋯ menu contains the right rows at each step.
+ *   4. the ⋯ menu contains the right rows at each step — 5 rows at 900
+ *      (模型/主题/语言/切换机器/断开; 文件/终端 moved to the chat head);
+ *   5. 「文件 / 终端」 live in the **chat head**, open the same panel state as
+ *      `/files` / `/terminal`, and disappear with the empty state (no session).
  *
  * Exit code 0 only when every check passes.
  */
@@ -109,6 +112,29 @@ const MENU_ROWS = `(() => [...document.querySelectorAll('.more-menu .more-item')
   })
   .map((el) => (el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 20)))()`;
 
+/** The session-scoped 「文件 / 终端」 tabs in the chat head. */
+const CHAT_TABS = `(() => {
+  const tabs = [...document.querySelectorAll('.chat-head .chat-panel-tab')];
+  return {
+    count: tabs.length,
+    labels: tabs.map((el) => (el.textContent || '').trim()),
+    pressed: tabs
+      .filter((el) => el.getAttribute('aria-pressed') === 'true')
+      .map((el) => (el.textContent || '').trim()),
+  };
+})()`;
+
+/** Nothing panel-related may live in the bar (or its ⋯ menu). */
+const NO_TOPBAR_PANEL = `(() => !document.querySelector('.topbar .panel-btn')
+  && !document.querySelector('.topbar .chat-panel-tab')
+  && !document.querySelector('.topbar .topbar-panel-btns')
+  && !document.querySelector('.topbar .topbar-panel-toggle'))()`;
+
+const OPEN_PANEL = `document.querySelector('.shell')?.dataset.panel ?? 'none'`;
+const clickTab = (kind) =>
+  `(() => { const el = document.querySelector('.chat-head .chat-panel-tab[data-panel-tab="${kind}"]');
+    if (!el) return false; el.click(); return true; })()`;
+
 async function openConsole(cdp, url) {
   const page = await openPage(cdp, 'about:blank');
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: BOOT });
@@ -159,13 +185,40 @@ const main = async () => {
       '.topbar-action-model',
       '.topbar-action-theme',
       '.topbar-action-lang',
-      '.topbar-panel-toggle',
       '.topbar-disconnect',
       '.pill-seq',
     ]) {
       runner.check(`1440：${selector} 可见`, Boolean(await page.evaluate(VISIBLE(selector))));
     }
     runner.check('1440：⋯ 不出现', (await page.evaluate(VISIBLE('.more-btn'))) === false);
+    runner.check('1440：顶栏没有文件/终端入口', await page.evaluate(NO_TOPBAR_PANEL));
+
+    // 「文件 / 终端」在会话头部：两个分片，默认面板是文件 → 文件选中。
+    const fullTabs = await page.evaluate(CHAT_TABS);
+    runner.check(
+      '1440：会话头部有 文件/终端 两个分片',
+      fullTabs.count === 2 && fullTabs.labels.join('/') === '文件/终端',
+      JSON.stringify(fullTabs),
+    );
+    runner.check(
+      '1440：默认打开的「文件」为选中态',
+      (await page.evaluate(OPEN_PANEL)) === 'files' && fullTabs.pressed.join('/') === '文件',
+      JSON.stringify({ panel: await page.evaluate(OPEN_PANEL), pressed: fullTabs.pressed }),
+    );
+    await page.evaluate(clickTab('terminal'));
+    await sleep(120);
+    runner.check(
+      '1440：点「终端」切到终端（同一 panel 状态）',
+      (await page.evaluate(OPEN_PANEL)) === 'terminal' &&
+        (await page.evaluate(CHAT_TABS)).pressed.join('/') === '终端',
+      JSON.stringify(await page.evaluate(CHAT_TABS)),
+    );
+    await page.evaluate(clickTab('terminal'));
+    await sleep(120);
+    runner.check('1440：再点「终端」关闭面板', (await page.evaluate(OPEN_PANEL)) === 'none');
+    await page.evaluate(clickTab('files'));
+    await sleep(120);
+    runner.check('1440：点「文件」重新打开面板', (await page.evaluate(OPEN_PANEL)) === 'files');
 
     // ---- 1100: seq + theme/lang folded away ------------------------------
     const mid = await measure(page, 1100, 800);
@@ -176,9 +229,15 @@ const main = async () => {
       mid.ok,
       JSON.stringify({ bad: mid.bad, wrapped: mid.wrapped }),
     );
-    for (const selector of ['.topbar-action-model', '.topbar-panel-toggle', '.topbar-disconnect']) {
+    for (const selector of ['.topbar-action-model', '.topbar-disconnect']) {
       runner.check(`1100：${selector} 仍可见`, Boolean(await page.evaluate(VISIBLE(selector))));
     }
+    runner.check('1100：顶栏没有文件/终端入口', await page.evaluate(NO_TOPBAR_PANEL));
+    runner.check(
+      '1100：会话头部分片仍在',
+      (await page.evaluate(CHAT_TABS)).count === 2,
+      JSON.stringify(await page.evaluate(CHAT_TABS)),
+    );
     runner.check(
       '1100：主题/语言收进 ⋯',
       (await page.evaluate(VISIBLE('.topbar-action-theme'))) === false &&
@@ -216,19 +275,66 @@ const main = async () => {
         Boolean(await page.evaluate(VISIBLE('.more-btn'))) &&
         (await page.evaluate(VISIBLE('.pill-label'))) === false &&
         (await page.evaluate(VISIBLE('.topbar-action-model'))) === false &&
-        (await page.evaluate(VISIBLE('.topbar-panel-toggle'))) === false &&
-        (await page.evaluate(VISIBLE('.topbar-disconnect'))) === false,
+        (await page.evaluate(VISIBLE('.topbar-disconnect'))) === false &&
+        (await page.evaluate(NO_TOPBAR_PANEL)),
     );
     await page.evaluate(clickExpression('.more-btn'));
     await page.waitFor(`!!document.querySelector('.more-menu')`, 3000);
     const narrowMenu = await page.evaluate(MENU_ROWS);
     await page.evaluate(`document.querySelector('.more-scrim')?.click()`);
     runner.check(
-      '900：⋯ 菜单有模型/主题/语言/文件/终端/切换机器/断开',
-      ['模型', '主题', '语言', '文件', '终端', '切换机器', '断开'].every((label) =>
-        narrowMenu.some((row) => row.includes(label)),
-      ),
+      '900：⋯ 菜单只有 5 项（模型/主题/语言/切换机器/断开）',
+      narrowMenu.length === 5 &&
+        ['模型', '主题', '语言', '切换机器', '断开'].every((label) =>
+          narrowMenu.some((row) => row.includes(label)),
+        ) &&
+        !narrowMenu.some((row) => /文件|终端/.test(row)),
       JSON.stringify(narrowMenu),
+    );
+    runner.check(
+      '900：会话头部分片仍在（窄屏位置不变）',
+      (await page.evaluate(CHAT_TABS)).count === 2,
+      JSON.stringify(await page.evaluate(CHAT_TABS)),
+    );
+
+    // ---- 900: the tabs open the sheet, then vanish with the empty state ---
+    if ((await page.evaluate(OPEN_PANEL)) !== 'none') {
+      await page.evaluate(clickTab('files'));
+      await sleep(150);
+    }
+    await page.evaluate(clickTab('files'));
+    await page.waitFor(`document.querySelector('.shell')?.dataset.panel === 'files'`, 3000);
+    runner.check(
+      '900：点会话头部「文件」打开面板（窄屏是底部 sheet）',
+      (await page.evaluate(OPEN_PANEL)) === 'files' &&
+        Boolean(await page.evaluate(VISIBLE('.right-panel'))),
+    );
+    await page.evaluate(`document.querySelector('.sheet-scrim')?.click()`);
+    await page.waitFor(`document.querySelector('.shell')?.dataset.panel === 'none'`, 4000);
+
+    // Delete every session → the empty console has no file/terminal context.
+    for (let guard = 0; guard < 8; guard += 1) {
+      const left = await page.evaluate(`document.querySelectorAll('.session-row').length`);
+      if (left === 0) break;
+      await page.evaluate(
+        `document.querySelector('.session-row .session-delete')?.click() || null`,
+      );
+      await page.waitFor(
+        `!!document.querySelector('[data-testid="session-delete-confirm"]')`,
+        4000,
+      );
+      await page.evaluate(
+        `document.querySelector('[data-testid="session-delete-confirm"]').click()`,
+      );
+      await page.waitFor(`document.querySelectorAll('.session-row').length < ${left}`, 6000);
+    }
+    const emptyTabs = await page.evaluate(CHAT_TABS);
+    runner.check(
+      '900：无会话（空态）时不再渲染 文件/终端',
+      (await page.evaluate(`document.querySelectorAll('.session-row').length`)) === 0 &&
+        emptyTabs.count === 0 &&
+        Boolean(await page.evaluate(`!!document.querySelector('.chat > .empty')`)),
+      JSON.stringify(emptyTabs),
     );
 
     const failed = runner.summary('topbar layout');

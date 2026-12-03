@@ -395,18 +395,8 @@ test('select-project failure becomes copy', async () => {
 // ------------------------------------------------------------- top bar density
 
 test('the top bar keeps the same controls at each breakpoint', () => {
-  const full = [
-    'identity',
-    'status',
-    'seq',
-    'model',
-    'theme',
-    'lang',
-    'files',
-    'terminal',
-    'disconnect',
-  ];
-  const mid = ['identity', 'status', 'model', 'files', 'terminal', 'disconnect', 'more'];
+  const full = ['identity', 'status', 'seq', 'model', 'theme', 'lang', 'disconnect'];
+  const mid = ['identity', 'status', 'model', 'disconnect', 'more'];
   const narrow = ['identity', 'status', 'more'];
 
   assert.deepEqual(layout.topbarItems(1440), full);
@@ -418,6 +408,16 @@ test('the top bar keeps the same controls at each breakpoint', () => {
   assert.deepEqual(layout.topbarItems(900), narrow);
   assert.deepEqual(layout.topbarItems(390), narrow, 'the phone never shows the desktop groups');
   assert.deepEqual(layout.topbarItems(Number.NaN), narrow, 'a bad width is the safe default');
+});
+
+test('文件 / 终端 are session tools, never top-bar items', () => {
+  // They live in the chat head (see `panel-tabs.test.mjs`); a global entry
+  // point at any width would be the crowding the user reported.
+  for (const width of [390, 900, 1023, 1024, 1100, 1280, 1440, 1920, Number.NaN]) {
+    const items = layout.topbarItems(width);
+    assert.equal(items.includes('files'), false, `files leaked into topbarItems(${width})`);
+    assert.equal(items.includes('terminal'), false, `terminal leaked into topbarItems(${width})`);
+  }
 });
 
 test('the identity chip merges role, relay and direct into one label', () => {

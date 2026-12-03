@@ -102,40 +102,24 @@ export function projectBasename(path?: string | null): string {
  * three breakpoints are asserted by a unit test, while the actual layout is
  * driven by the matching `@media` blocks in `index.css` (no JS measuring).
  *
- *   ≥1280    identity · status(+seq) · model · theme · lang · files · terminal · disconnect
- *   1024–1279 identity · status(dot) · model · files · terminal · disconnect · ⋯
- *   <1024    identity · status(dot) · ⋯   (model/theme/lang/files/terminal/
- *            disconnect/machine switching live in the ⋯ menu)
+ *   ≥1280    identity · status(+seq) · model · theme · lang · disconnect
+ *   1024–1279 identity · status(dot) · model · disconnect · ⋯
+ *   <1024    identity · status(dot) · ⋯   (model/theme/lang/disconnect/
+ *            machine switching live in the ⋯ menu)
+ *
+ * 「文件 / 终端」 are deliberately absent: they act on the *session*, so they
+ * live in the chat head (`ChatView`), not in global navigation.
  */
 export type TopbarItem =
-  | 'identity'
-  | 'status'
-  | 'seq'
-  | 'model'
-  | 'theme'
-  | 'lang'
-  | 'files'
-  | 'terminal'
-  | 'disconnect'
-  | 'more';
+  'identity' | 'status' | 'seq' | 'model' | 'theme' | 'lang' | 'disconnect' | 'more';
 
 export function topbarItems(width: number): TopbarItem[] {
   if (!Number.isFinite(width)) return ['identity', 'status', 'more'];
   if (width >= 1280) {
-    return [
-      'identity',
-      'status',
-      'seq',
-      'model',
-      'theme',
-      'lang',
-      'files',
-      'terminal',
-      'disconnect',
-    ];
+    return ['identity', 'status', 'seq', 'model', 'theme', 'lang', 'disconnect'];
   }
   if (width >= 1024) {
-    return ['identity', 'status', 'model', 'files', 'terminal', 'disconnect', 'more'];
+    return ['identity', 'status', 'model', 'disconnect', 'more'];
   }
   return ['identity', 'status', 'more'];
 }

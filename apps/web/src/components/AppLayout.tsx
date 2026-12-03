@@ -6,6 +6,7 @@ import { listenDesktop } from '../lib/desktop';
 import { focusHostWindow, modeSwitchView } from '../lib/desktopMode';
 import { t } from '../lib/i18n';
 import { currentWindowMode, type WindowMode } from '../lib/mode';
+import { togglePanel, type PanelKind } from '../lib/panelTabs';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
@@ -22,7 +23,7 @@ import { TerminalPanel } from './TerminalPanel';
 import { ThemeToggle } from './ThemeToggle';
 import { Toasts } from './Toasts';
 
-type Panel = 'files' | 'terminal';
+type Panel = PanelKind;
 
 /** Phone breakpoint — mirrors the `@media (max-width: 767px)` block in index.css. */
 const PHONE_QUERY = '(max-width: 767px)';
@@ -45,19 +46,18 @@ function useMediaQuery(query: string): boolean {
 
 /**
  * The `⋯` menu of the responsive top bar. Everything that does not fit at
- * 1024–1279 (theme/lang) or below 1024 (model/files/terminal/disconnect/machine
- * switching) is rendered here; which rows are *visible* is decided by the same
- * `@media` breakpoints in `index.css` (`more-item-mid` / `more-item-narrow`), so
- * there is no JS width measurement.
+ * 1024–1279 (theme/lang) or below 1024 (model/machine switching/disconnect) is
+ * rendered here; which rows are *visible* is decided by the same `@media`
+ * breakpoints in `index.css` (`more-item-mid` / `more-item-narrow`), so there
+ * is no JS width measurement.
+ *
+ * 「文件 / 终端」 are **not** here any more: they are session-scoped tools and
+ * live in the chat head (see `ChatView`), never in the global bar or its menu.
  */
 function TopbarMoreMenu({
-  panel,
-  onPanel,
   onDisconnect,
   onOpenMachines,
 }: {
-  panel: Panel | null;
-  onPanel: (next: Panel) => void;
   onDisconnect: () => void;
   onOpenMachines: () => void;
 }) {
@@ -113,30 +113,6 @@ function TopbarMoreMenu({
               <span className="more-row-label">{t('app.moreModel')}</span>
               <ModelPicker />
             </div>
-            <button
-              type="button"
-              role="menuitem"
-              className="more-item more-item-narrow more-link"
-              aria-pressed={panel === 'files'}
-              onClick={() => {
-                onPanel('files');
-                setOpen(false);
-              }}
-            >
-              {t('files.title')}
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              className="more-item more-item-narrow more-link"
-              aria-pressed={panel === 'terminal'}
-              onClick={() => {
-                onPanel('terminal');
-                setOpen(false);
-              }}
-            >
-              {t('terminal.title')}
-            </button>
             <button
               type="button"
               role="menuitem"
@@ -298,10 +274,11 @@ export function AppLayout() {
   // that owns a live connection.
   useEffect(() => watchVisibility(), [watchVisibility]);
 
+  /** Session-head tabs and the composer commands share this one toggle rule. */
   const openPanel = (next: Panel) => {
     cancelClose();
     if (next === 'terminal') setTerminalMounted(true);
-    setPanel((current) => (current === next ? null : next));
+    setPanel((current) => togglePanel(current, next));
   };
   const selectPanel = (next: Panel) => {
     cancelClose();
@@ -316,8 +293,8 @@ export function AppLayout() {
 
   /**
    * Composer commands reach the layout through window events, because the
-   * panel is owned here and `/files` must behave exactly like the top-bar
-   * button (including the phone bottom sheet and the lazy terminal mount).
+   * panel is owned here and `/files` must behave exactly like the chat-head
+   * tab (including the phone bottom sheet and the lazy terminal mount).
    */
   useEffect(() => {
     const onPanel = (event: Event) => {
@@ -417,46 +394,6 @@ export function AppLayout() {
           <div className="topbar-action topbar-action-lang">
             <LangToggle />
           </div>
-          <div className="topbar-panel-btns" role="group" aria-label={t('app.filesTerminal')}>
-            <button
-              type="button"
-              className="panel-btn"
-              aria-label={t('files.title')}
-              aria-pressed={panel === 'files'}
-              title={t('files.title')}
-              onClick={() => openPanel('files')}
-            >
-              <span aria-hidden="true">▤</span>
-            </button>
-            <button
-              type="button"
-              className="panel-btn"
-              aria-label={t('terminal.title')}
-              aria-pressed={panel === 'terminal'}
-              title={t('terminal.title')}
-              onClick={() => openPanel('terminal')}
-            >
-              <span aria-hidden="true" className="panel-btn-glyph">
-                &gt;_
-              </span>
-            </button>
-          </div>
-          <div className="seg topbar-panel-toggle">
-            <button
-              type="button"
-              className={clsx('seg-btn', panel === 'files' && 'is-active')}
-              onClick={() => openPanel('files')}
-            >
-              {t('files.title')}
-            </button>
-            <button
-              type="button"
-              className={clsx('seg-btn', panel === 'terminal' && 'is-active')}
-              onClick={() => openPanel('terminal')}
-            >
-              {t('terminal.title')}
-            </button>
-          </div>
           <button
             type="button"
             className="btn small ghost topbar-disconnect"
@@ -465,8 +402,6 @@ export function AppLayout() {
             {t('app.disconnectShort')}
           </button>
           <TopbarMoreMenu
-            panel={panel}
-            onPanel={openPanel}
             onDisconnect={disconnectNow}
             onOpenMachines={() => setMachinesOpen(true)}
           />
@@ -510,7 +445,7 @@ export function AppLayout() {
           <SessionList onPick={() => setDrawerOpen(false)} onClose={() => setDrawerOpen(false)} />
         </aside>
         <main className="chat-col">
-          <ChatView />
+          <ChatView panel={panel} onPanel={openPanel} />
         </main>
         {panel !== null && (
           <>
