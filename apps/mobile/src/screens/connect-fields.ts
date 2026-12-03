@@ -25,6 +25,17 @@ export type ConnectConfigLike =
 /** Fallback dialled by the direct form when nothing was used before. */
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:4096';
 
+/**
+ * Relay endpoint shared with the web console and the desktop shell. It is only
+ * the *initial* value of the relay field: the last self-hosted URL always wins,
+ * and a field the user cleared is not refilled (placeholder keeps the default
+ * visible; submit shows the validation hint).
+ */
+export const DEFAULT_RELAY_URL = 'wss://relay.flygpt.cc';
+
+/** Display form (no scheme) for the relay input placeholder. */
+export const DEFAULT_RELAY_HOST = 'relay.flygpt.cc';
+
 export interface ConnectFields {
   mode: ConnectMode;
   baseUrl: string;
@@ -37,7 +48,9 @@ const EMPTY: ConnectFields = {
   mode: 'direct',
   baseUrl: DEFAULT_BASE_URL,
   token: '',
-  relayUrl: '',
+  // Hidden in direct mode (never submitted); switching to relay shows the
+  // shared default instead of a blank field.
+  relayUrl: DEFAULT_RELAY_URL,
   code: '',
 };
 
@@ -55,7 +68,9 @@ export function connectFieldsFrom(config: ConnectConfigLike | null | undefined):
     return {
       ...EMPTY,
       mode: 'relay',
-      relayUrl: config.relayUrl,
+      // A self-hosted URL from the last success is kept; only a blank history
+      // falls back to the shared default.
+      relayUrl: config.relayUrl || DEFAULT_RELAY_URL,
       code: config.code,
     };
   }

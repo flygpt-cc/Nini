@@ -154,7 +154,7 @@
         </div>
         <div id="relay-fields" style="display:none">
           <label>Relay
-            <input id="relay-url" placeholder="wss://relay.example.com" spellcheck="false" autocomplete="off" />
+            <input id="relay-url" placeholder="relay.flygpt.cc" value="wss://relay.flygpt.cc" spellcheck="false" autocomplete="off" />
           </label>
           <label>配对码
             <input id="relay-code" placeholder="XXXXX-XXXXX" spellcheck="false" autocomplete="one-time-code" />
@@ -269,7 +269,7 @@
             return;
           }
           if (mode === 'relay' && (!remote.relay || !remote.code)) {
-            fail('请填写 relay 与配对码');
+            fail('请填写 relay（默认 relay.flygpt.cc）与配对码');
             return;
           }
           call('nini_desktop_connect_remote', { remote }).catch(fail);

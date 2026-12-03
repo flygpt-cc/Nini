@@ -305,8 +305,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Relay offline',
   },
   'error.relayOffline.body': {
-    zh: 'service 没有连上 relay。确认它已启动并配置了 `NINI_RELAY_URL`。',
-    en: 'The daemon is not connected to the relay. Check that it is running with `NINI_RELAY_URL` set.',
+    zh: '中继没有路由到这台机器。确认 daemon 已连上中继，或在本页填写自托管中继地址。',
+    en: 'The relay has no route to this machine. Check that the daemon is connected to the relay, or enter a self-hosted relay URL on this page.',
   },
   'error.invalidCode.title': {
     zh: '配对码无效',
@@ -926,8 +926,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Preparing fake data…',
   },
   'connect.error.relayUrlRequired': {
-    zh: '请填写 relay 地址，例如 wss://relay.example.com',
-    en: 'Enter a relay URL, for example wss://relay.example.com',
+    zh: '请填写 relay 地址，例如默认的 relay.flygpt.cc，或你的自托管地址',
+    en: 'Enter a relay URL, for example the default relay.flygpt.cc or your self-hosted one',
   },
   'connect.error.retry': {
     zh: '重试',
@@ -1366,8 +1366,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Enter the service token (cat ~/.nini/token)',
   },
   'mobile.relayUrlInvalid': {
-    zh: 'relay 地址需以 wss:// 或 https:// 开头',
-    en: 'The relay URL must start with wss:// or https://',
+    zh: 'relay 地址需以 wss:// 或 https:// 开头（默认 relay.flygpt.cc）',
+    en: 'The relay URL must start with wss:// or https:// (default relay.flygpt.cc)',
   },
   'mobile.codeInvalid': {
     zh: '配对码是 10 位（形如 XXXXX-XXXXX，nini pair 输出）',

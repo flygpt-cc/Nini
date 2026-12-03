@@ -17,6 +17,8 @@ import { NiniClient, normalizePairingCode } from '@nini/sdk-ts';
 import { t } from './i18n';
 import { currentWindowMode, storageKeyFor } from './mode';
 
+export { DEFAULT_RELAY_HOST, DEFAULT_RELAY_URL } from './relayDefaults';
+
 export interface DirectConfig {
   mode: 'direct';
   baseUrl: string;
@@ -35,7 +37,6 @@ export type ConnectionConfig = DirectConfig | RelayConfig;
 export type ConnectionMode = ConnectionConfig['mode'];
 
 export const DEFAULT_BASE_URL = 'http://127.0.0.1:4096';
-export const DEFAULT_RELAY_URL = '';
 export const RELAY_CODE_LENGTH = 10;
 
 /** The console refuses to render files above this size (relay frames allow 8 MiB). */

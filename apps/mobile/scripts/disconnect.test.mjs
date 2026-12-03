@@ -61,9 +61,13 @@ execFileSync(
 const { disconnectAlertButtons, disconnectCopy } = await import(
   pathToFileURL(path.join(outDir, 'connection', 'disconnect.js')).href
 );
-const { canReconnectWith, connectFieldsFrom, DEFAULT_BASE_URL } = await import(
-  pathToFileURL(path.join(outDir, 'screens', 'connect-fields.js')).href
-);
+const {
+  canReconnectWith,
+  connectFieldsFrom,
+  DEFAULT_BASE_URL,
+  DEFAULT_RELAY_HOST,
+  DEFAULT_RELAY_URL,
+} = await import(pathToFileURL(path.join(outDir, 'screens', 'connect-fields.js')).href);
 const { setLang } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
 
 const source = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
@@ -147,18 +151,24 @@ test('the details sheet owns the only disconnect entry and asks first', () => {
 
 /* --------------------------------------------------- prefill / reconnect */
 
-test('connect fields: default form is blank direct at 127.0.0.1:4096', () => {
+test('connect fields: default form is direct at 127.0.0.1:4096 with the shared relay seeded', () => {
   setLang('zh');
   const fields = connectFieldsFrom(null);
   assert.deepEqual(fields, {
     mode: 'direct',
     baseUrl: DEFAULT_BASE_URL,
     token: '',
-    relayUrl: '',
+    // Not shown in direct mode, but switching to relay must not start blank.
+    relayUrl: DEFAULT_RELAY_URL,
     code: '',
   });
   // A demo connection is not prefilled — the walkthrough never persists.
   assert.deepEqual(connectFieldsFrom({ mode: 'demo' }), fields);
+});
+
+test('the shared relay default is the flygpt endpoint', () => {
+  assert.equal(DEFAULT_RELAY_URL, 'wss://relay.flygpt.cc');
+  assert.equal(DEFAULT_RELAY_HOST, 'relay.flygpt.cc');
 });
 
 test('connect fields: the last direct connection fills URL and token', () => {
@@ -170,7 +180,9 @@ test('connect fields: the last direct connection fills URL and token', () => {
   assert.equal(fields.mode, 'direct');
   assert.equal(fields.baseUrl, 'http://192.168.1.10:4096');
   assert.equal(fields.token, 'secret');
-  assert.equal(fields.relayUrl, '');
+  // A direct history does not own the relay field: it still shows the shared
+  // default if the user switches tabs.
+  assert.equal(fields.relayUrl, DEFAULT_RELAY_URL);
   assert.equal(fields.code, '');
 });
 
@@ -186,6 +198,21 @@ test('connect fields: the last relay connection fills relay URL and code', () =>
   assert.equal(fields.code, 'ABCDE12345');
   assert.equal(fields.baseUrl, DEFAULT_BASE_URL);
   assert.equal(fields.token, '');
+});
+
+test('connect fields: a blank relay history falls back to the default, not blank', () => {
+  const fields = connectFieldsFrom({ mode: 'relay', relayUrl: '', code: 'ABCDE12345' });
+  assert.equal(fields.mode, 'relay');
+  assert.equal(fields.relayUrl, DEFAULT_RELAY_URL);
+  assert.equal(fields.code, 'ABCDE12345');
+});
+
+test('the connect screen only writes the relay field from user input', () => {
+  const screen = source('src/screens/ConnectScreen.tsx');
+  assert.ok(screen.includes('placeholder={DEFAULT_RELAY_HOST}'));
+  // No effect re-seeds the default after the user clears the field.
+  const writers = [...screen.matchAll(/setRelayUrl\(([^)]*)\)/g)].map((match) => match[1].trim());
+  assert.deepEqual(writers, ['value']);
 });
 
 test('reconnect is offered for direct/relay only', () => {

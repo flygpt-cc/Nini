@@ -313,8 +313,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Relay offline',
   },
   'error.relayOffline.body': {
-    zh: 'service 没有连上 relay。确认它已启动并配置了 `NINI_RELAY_URL`。',
-    en: 'The daemon is not connected to the relay. Check that it is running with `NINI_RELAY_URL` set.',
+    zh: '中继没有路由到这台机器。确认 daemon 已连上中继，或在本页填写自托管中继地址。',
+    en: 'The relay has no route to this machine. Check that the daemon is connected to the relay, or enter a self-hosted relay URL on this page.',
   },
   'error.invalidCode.title': {
     zh: '配对码无效',
@@ -1309,8 +1309,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Enter a URL, e.g. http://mac-mini.local:4096',
   },
   'remote.error.relayUrl': {
-    zh: '请填写中继地址，例如 wss://relay.example.com',
-    en: 'Enter a relay URL, e.g. wss://relay.example.com',
+    zh: '请填写中继地址，例如默认的 relay.flygpt.cc，或你的自托管地址',
+    en: 'Enter a relay URL, e.g. the default relay.flygpt.cc or your self-hosted one',
   },
   'remote.error.code': {
     zh: '配对码是 10 位字母数字（XXXXX-XXXXX）',
@@ -1441,8 +1441,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Relay URL',
   },
   'connect.field.relayUrlHint': {
-    zh: 'relay 的根地址，客户端会自动接 /v1/client?h=…；http(s) 会被换成 ws(s)。',
-    en: 'The relay root URL; the client appends /v1/client?h=… automatically and rewrites http(s) to ws(s).',
+    zh: '默认 relay.flygpt.cc；自托管可改成自己的地址，清空后需填写才能连接（客户端会自动接 /v1/client?h=…）。',
+    en: 'Defaults to relay.flygpt.cc; use your own self-hosted address — a cleared field must be filled before connecting (the client appends /v1/client?h=…).',
   },
   'connect.field.code': {
     zh: '配对码',
@@ -1525,8 +1525,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Preparing fake data…',
   },
   'connect.error.relayUrlRequired': {
-    zh: '请填写 relay 地址，例如 wss://relay.example.com',
-    en: 'Enter a relay URL, for example wss://relay.example.com',
+    zh: '请填写 relay 地址，例如默认的 relay.flygpt.cc，或你的自托管地址',
+    en: 'Enter a relay URL, for example the default relay.flygpt.cc or your self-hosted one',
   },
   'connect.error.retry': {
     zh: '重试',

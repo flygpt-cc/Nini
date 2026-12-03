@@ -4,7 +4,7 @@ import { useNavigate } from 'react-router-dom';
 
 import {
   DEFAULT_BASE_URL,
-  DEFAULT_RELAY_URL,
+  DEFAULT_RELAY_HOST,
   formatRelayCode,
   isRelayCode,
   loadConnectionForm,
@@ -16,6 +16,7 @@ import { desktopInvoke } from '../lib/desktop';
 import { connectErrorCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { currentWindowMode } from '../lib/mode';
+import { initialRelayUrl } from '../lib/relayDefaults';
 import { useStore } from '../store/useStore';
 
 function isLocalEndpoint(config: ConnectionConfig): boolean {
@@ -48,8 +49,10 @@ export function ConnectPage() {
     initial?.mode === 'direct' ? initial.baseUrl : DEFAULT_BASE_URL,
   );
   const [token, setToken] = useState(initial?.mode === 'direct' ? initial.token : '');
+  // History wins; the shared default is only seeded when there is none. Editing
+  // the field (including clearing it) is local state — nothing re-seeds it.
   const [relayUrl, setRelayUrl] = useState(
-    initial?.mode === 'relay' ? initial.relayUrl : DEFAULT_RELAY_URL,
+    initialRelayUrl(initial?.mode === 'relay' ? initial.relayUrl : null),
   );
   const [code, setCode] = useState(initial?.mode === 'relay' ? initial.code : '');
   const [formError, setFormError] = useState('');
@@ -209,7 +212,7 @@ export function ConnectPage() {
                   name="relayUrl"
                   value={relayUrl}
                   onChange={(event) => setRelayUrl(event.target.value)}
-                  placeholder="wss://relay.example.com"
+                  placeholder={DEFAULT_RELAY_HOST}
                   spellCheck={false}
                   autoComplete="off"
                 />

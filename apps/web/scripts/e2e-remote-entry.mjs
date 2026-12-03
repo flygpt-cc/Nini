@@ -23,7 +23,8 @@
  *
  * Screenshots: `apps/web/screenshots/desktop-host-empty.png`,
  * `desktop-mode-switch-host.png`, `desktop-remote-sheet-direct.png`,
- * `desktop-remote-sheet-relay.png`, `desktop-mode-switch-client.png`.
+ * `desktop-remote-sheet-relay-default.png`, `desktop-remote-sheet-relay.png`,
+ * `desktop-mode-switch-client.png`.
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -243,6 +244,15 @@ const main = async () => {
       `document.querySelector('.mode-switch-topbar')?.getAttribute('data-window-mode') === 'host'`,
     );
     await shot(host, path.join(OUT, 'desktop-remote-sheet-direct.png'));
+
+    // A fresh relay tab starts from the shared default (no history yet).
+    await host.evaluate(clickExpression('#remote-tab-relay'));
+    await hostMust(
+      '中继 tab 预填默认地址',
+      `document.querySelector('input[name="remoteRelayUrl"]')?.value === 'wss://relay.flygpt.cc'`,
+    );
+    await shot(host, path.join(OUT, 'desktop-remote-sheet-relay-default.png'));
+    await host.evaluate(clickExpression('#remote-tab-direct'));
 
     // Empty URL: refused in place, nothing invoked.
     await host.evaluate(setterExpression('input[name="remoteBaseUrl"]', ''));

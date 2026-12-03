@@ -16,7 +16,12 @@ import { serviceUrlProblem } from '../api/network-policy';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
-import { canReconnectWith, connectFieldsFrom, type ConnectMode } from './connect-fields';
+import {
+  DEFAULT_RELAY_HOST,
+  canReconnectWith,
+  connectFieldsFrom,
+  type ConnectMode,
+} from './connect-fields';
 
 type Mode = ConnectMode;
 
@@ -216,7 +221,7 @@ export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectSc
                   setRelayUrl(value);
                   touch();
                 }}
-                placeholder="wss://relay.example.com"
+                placeholder={DEFAULT_RELAY_HOST}
                 placeholderTextColor={colors.faint}
                 autoCapitalize="none"
                 autoCorrect={false}

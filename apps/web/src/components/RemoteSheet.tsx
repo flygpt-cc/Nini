@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 
+import { DEFAULT_RELAY_HOST, DEFAULT_RELAY_URL } from '../lib/api';
 import {
   checkRemoteDraft,
   draftFromRecent,
@@ -15,7 +16,9 @@ const EMPTY_DRAFT: RemoteDraft = {
   tab: 'direct',
   baseUrl: '',
   token: '',
-  relayUrl: '',
+  // Same default as the connect page; switching to the relay tab shows it, and a
+  // typed/cleared value is never overwritten afterwards.
+  relayUrl: DEFAULT_RELAY_URL,
   code: '',
 };
 
@@ -186,7 +189,7 @@ export function RemoteSheet({ open, onClose }: { open: boolean; onClose: () => v
                   name="remoteRelayUrl"
                   value={draft.relayUrl}
                   onChange={(event) => update({ relayUrl: event.target.value })}
-                  placeholder="wss://relay.example.com"
+                  placeholder={DEFAULT_RELAY_HOST}
                   spellCheck={false}
                   autoComplete="off"
                 />
