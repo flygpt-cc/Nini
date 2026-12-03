@@ -2168,6 +2168,68 @@ textarea {
   font-size: 11px;
 }
 
+/* `@` panel groups: 「文件」 then 「Skills」. The header is inert (never a row
+ * for ↑↓), archive-style mono caps, and a hairline separates the two blocks. */
+.composer-menu-group-block {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.composer-menu-group-block + .composer-menu-group-block {
+  margin-top: 2px;
+  padding-top: 2px;
+  border-top: 1px solid var(--line);
+}
+
+.composer-menu-group {
+  padding: 6px 8px 4px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+/* Skill rows stack `◆ name` over a single truncated description line — the
+ * inline `.composer-menu-detail` slot would squeeze the name at 390 px. */
+.composer-menu-item.is-skill {
+  align-items: flex-start;
+  gap: 7px;
+  padding-top: 5px;
+  padding-bottom: 5px;
+}
+
+.composer-menu-item.is-skill .composer-menu-icon {
+  margin-top: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.composer-menu-skill {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.35;
+}
+
+.composer-menu-skill-name {
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.composer-menu-skill-desc {
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .composer textarea {
   width: 100%;
   resize: none;
@@ -3549,6 +3611,18 @@ kbd {
     min-height: 44px;
     padding: 10px 10px;
     font-size: 13px;
+  }
+
+  .composer-menu-group {
+    padding: 8px 10px 4px;
+  }
+
+  .composer-menu-skill-name {
+    font-size: 13px;
+  }
+
+  .composer-menu-skill-desc {
+    font-size: 11.5px;
   }
 
   .composer-menu-keys {

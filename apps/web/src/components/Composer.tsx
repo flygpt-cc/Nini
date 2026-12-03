@@ -9,6 +9,11 @@
  *  - `@` at the start of a word → workspace file completion fed by
  *    `GET /api/files/search` (150 ms debounce). Enter inserts `@path`; a
  *    directory inserts `@dir/` and immediately re-opens on the new segment.
+ *    The same panel lists Skills from `GET /api/skills` under a second group;
+ *    a pick inserts `@skill:<name> ` (the service turns that token into this
+ *    turn's system append — the wire protocol is untouched). Skills are fetched
+ *    lazily, once, the first time `@` opens the panel; a daemon that answers
+ *    404 just leaves the file group behind (no toast).
  *
  * The menu is anchored above the textarea (`bottom: 100%`) so it never covers
  * what the user is typing, and every row is a real `<button>` for keyboard and
@@ -30,6 +35,14 @@ import {
 import { listenFileDrop, pickFiles } from '../lib/desktop';
 import { t } from '../lib/i18n';
 import {
+  matchSkills,
+  normalizeSkills,
+  skillDetail,
+  skillInsertion,
+  skillQuery,
+  type SkillHit,
+} from '../lib/skillsMenu';
+import {
   IMAGE_ACCEPT,
   MAX_DIRECT_IMAGES,
   MAX_RELAY_IMAGES,
@@ -47,6 +60,7 @@ import {
   type UploadErrorCode,
   type UploadMode,
 } from '../lib/upload';
+import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 
 /** One staged attachment chip: preview + upload state + the prompt object. */
@@ -100,7 +114,16 @@ interface MenuRowBase {
 type MenuRow =
   | (MenuRowBase & { kind: 'command'; command: CommandId })
   | (MenuRowBase & { kind: 'file'; file: FileHit })
+  | (MenuRowBase & { kind: 'skill'; skill: SkillHit })
   | (MenuRowBase & { kind: 'hint' });
+
+/** One titled block inside the `@` panel (`文件` / `Skills`). */
+interface MenuSection {
+  key: string;
+  /** Header text; dropped for a lone file group (the old header-less look). */
+  label?: string;
+  rows: MenuRow[];
+}
 
 const FILE_LIMIT = 20;
 const DEBOUNCE_MS = 150;
@@ -137,6 +160,9 @@ export function Composer() {
   const newSession = useStore((state) => state.newSession);
   const notify = useStore((state) => state.notify);
   const abort = useStore((state) => state.abort);
+  /** Menu copy (group titles, hints) is `t()`-built inside a memo: re-render
+   *  and re-compute when the language flips. */
+  const lang = useLang();
 
   const [text, setText] = useState('');
   const [trigger, setTrigger] = useState<Trigger | null>(null);
@@ -148,7 +174,12 @@ export function Composer() {
   const [hits, setHits] = useState<FileHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(false);
+  /** `null` until the first `@` triggered the one-shot fetch; `[]` = none installed. */
+  const [skills, setSkills] = useState<SkillHit[] | null>(null);
+  const [skillsFailed, setSkillsFailed] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  /** IME composing: a half-typed pinyin buffer must never open the menu. */
+  const composingRef = useRef(false);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -156,6 +187,8 @@ export function Composer() {
   /** Mirror of `attachments` so a batch validation sees the real slot count. */
   const attachmentsRef = useRef<PendingAttachment[]>([]);
   const requestSeq = useRef(0);
+  /** `/api/skills` is fetched at most once per composer mount. */
+  const skillsRequested = useRef(false);
 
   /** Demo mode has no service to upload to. */
   const mock = mode === 'mock';
@@ -211,6 +244,12 @@ export function Composer() {
 
   const onChange = (value: string, caret: number) => {
     setText(value);
+    // A pinyin buffer can contain `@` (`@` is typed by shift+2 on some IMEs);
+    // the panel must stay shut until the composition commits.
+    if (composingRef.current) {
+      setTrigger(null);
+      return;
+    }
     setMenuSuppressed(false);
     syncTrigger(value, caret);
   };
@@ -218,12 +257,13 @@ export function Composer() {
   /** Caret moved without typing (arrows, click): follow the new position. */
   const onCaretMove = () => {
     const element = textareaRef.current;
-    if (!element || suppressedRef.current) return;
+    if (!element || suppressedRef.current || composingRef.current) return;
     syncTrigger(element.value, element.selectionStart ?? element.value.length);
   };
 
-  // Menu rows: commands are filtered locally, files come from the service.
-  const rows = useMemo<MenuRow[]>(() => {
+  // Menu rows: commands are filtered locally, files come from the service and
+  // skills from the lazily-fetched registry. `@` renders them as titled groups.
+  const sections = useMemo<MenuSection[]>(() => {
     if (!trigger) return [];
     if (trigger.kind === 'slash') {
       const matched = COMMANDS.map((command) => ({
@@ -239,37 +279,96 @@ export function Composer() {
           detail: t(entry.command.descriptionKey),
           command: entry.command.id,
         }));
-      if (matched.length > 0) return matched;
+      if (matched.length > 0) return [{ key: 'commands', rows: matched }];
       return [
         {
-          key: 'hint:unknown',
-          kind: 'hint',
-          label: t('composer.menu.unknown', { name: trigger.query }),
-          detail: t('composer.menu.unknownHint'),
+          key: 'commands',
+          rows: [
+            {
+              key: 'hint:unknown',
+              kind: 'hint',
+              label: t('composer.menu.unknown', { name: trigger.query }),
+              detail: t('composer.menu.unknownHint'),
+            },
+          ],
         },
       ];
     }
-    if (trigger.query.trim().length === 0) {
-      return [{ key: 'hint:type', kind: 'hint', label: t('composer.menu.filesHint') }];
+
+    const mode = skillQuery(trigger.query);
+    const query = trigger.query.trim();
+
+    const fileRows: MenuRow[] = (() => {
+      if (query.length === 0) {
+        return [{ key: 'hint:type', kind: 'hint', label: t('composer.menu.filesHint') }];
+      }
+      if (searching) {
+        return [{ key: 'hint:loading', kind: 'hint', label: t('composer.menu.searching') }];
+      }
+      if (searchError) {
+        return [{ key: 'hint:error', kind: 'hint', label: t('composer.menu.searchFailed') }];
+      }
+      if (hits.length === 0) {
+        return [{ key: 'hint:none', kind: 'hint', label: t('composer.menu.noFiles') }];
+      }
+      return hits.map((hit) => ({
+        key: `file:${hit.path}`,
+        kind: 'file' as const,
+        label: hit.path,
+        icon: fileGlyph(hit),
+        detail: hit.kind === 'dir' ? t('composer.menu.dirTag') : undefined,
+        file: hit,
+      }));
+    })();
+
+    const skillRows: MenuRow[] = (() => {
+      // A failed / still-running fetch is silent in the mixed view: the file
+      // group already answers, and toasting would fire on every `@`.
+      if (skillsFailed) {
+        return mode.skillsOnly
+          ? [{ key: 'hint:skills-failed', kind: 'hint', label: t('composer.skills.unavailable') }]
+          : [];
+      }
+      if (skills === null) {
+        return mode.skillsOnly
+          ? [{ key: 'hint:skills-loading', kind: 'hint', label: t('composer.skills.loading') }]
+          : [];
+      }
+      if (skills.length === 0) {
+        return [{ key: 'hint:skills-empty', kind: 'hint', label: t('composer.skills.empty') }];
+      }
+      const matched = matchSkills(skills, mode.needle);
+      if (matched.length === 0) {
+        return mode.skillsOnly
+          ? [{ key: 'hint:skills-none', kind: 'hint', label: t('composer.skills.noMatch') }]
+          : [];
+      }
+      return matched.map((skill) => ({
+        key: `skill:${skill.name}`,
+        kind: 'skill' as const,
+        label: skill.name,
+        icon: '◆',
+        detail: skillDetail(skill, t('composer.skills.noDescription')),
+        skill,
+      }));
+    })();
+
+    const out: MenuSection[] = [];
+    if (!mode.skillsOnly) {
+      out.push({ key: 'files', label: t('composer.menu.groupFiles'), rows: fileRows });
     }
-    if (searching) {
-      return [{ key: 'hint:loading', kind: 'hint', label: t('composer.menu.searching') }];
+    if (skillRows.length > 0) {
+      out.push({ key: 'skills', label: t('composer.menu.groupSkills'), rows: skillRows });
     }
-    if (searchError) {
-      return [{ key: 'hint:error', kind: 'hint', label: t('composer.menu.searchFailed') }];
-    }
-    if (hits.length === 0) {
-      return [{ key: 'hint:none', kind: 'hint', label: t('composer.menu.noFiles') }];
-    }
-    return hits.map((hit) => ({
-      key: `file:${hit.path}`,
-      kind: 'file' as const,
-      label: hit.path,
-      icon: fileGlyph(hit),
-      detail: hit.kind === 'dir' ? t('composer.menu.dirTag') : undefined,
-      file: hit,
-    }));
-  }, [trigger, hits, searching, searchError]);
+    // The lone file group keeps the old header-less look; a Skills list always
+    // says so (that is the new thing in the panel).
+    return out.length < 2 && out[0]?.key === 'files'
+      ? out.map((section) => ({ ...section, label: undefined }))
+      : out;
+  }, [trigger, hits, searching, searchError, skills, skillsFailed, lang]);
+
+  /** Flat, selectable-in-order view (group headers are not rows). */
+  const rows = useMemo(() => sections.flatMap((section) => section.rows), [sections]);
 
   // A new trigger (typing, or clicking into another `@`) restarts the cursor.
   useEffect(() => {
@@ -277,11 +376,41 @@ export function Composer() {
   }, [trigger?.kind, trigger?.start, trigger?.query]);
 
   const menuOpen = trigger !== null && !suppressed && rows.length > 0;
+  /** Rows can shrink under the cursor (typing); clamp instead of going blank. */
+  const activeIndex = rows.length === 0 ? 0 : Math.min(active, rows.length - 1);
+
+  // Skills: one lazy fetch the first time `@` opens the panel. A daemon that
+  // predates `/api/skills` degrades to files only — no retry, no toast.
+  useEffect(() => {
+    if (trigger?.kind !== 'at' || skillsRequested.current || !client) return;
+    skillsRequested.current = true;
+    void (async () => {
+      try {
+        const body = await client.transport.request<{ items: unknown }>(
+          'GET',
+          '/api/skills',
+          undefined,
+          { cache: false },
+        );
+        setSkills(normalizeSkills(body?.items));
+      } catch {
+        setSkillsFailed(true);
+        setSkills([]);
+      }
+    })();
+  }, [trigger?.kind, client]);
 
   // 150 ms debounce; responses that lost the race are dropped by sequence.
   useEffect(() => {
     if (!trigger || trigger.kind !== 'at' || suppressed) return;
     const query = trigger.query.trim();
+    // `@sk` / `@skill:` asked for skills alone — do not spend a file search.
+    if (skillQuery(trigger.query).skillsOnly) {
+      setHits([]);
+      setSearching(false);
+      setSearchError(false);
+      return;
+    }
     if (!query || !client) {
       setHits([]);
       setSearching(false);
@@ -341,6 +470,23 @@ export function Composer() {
     if (hit.kind === 'dir') setTrigger(findTrigger(next.text, next.caret));
   };
 
+  /**
+   * A skill pick inserts `@skill:<name> ` and closes the panel. The service
+   * (not this composer) expands the token into a turn-scoped system append, so
+   * the draft is plain text all the way to `POST /prompt`.
+   */
+  const insertSkill = (skill: SkillHit) => {
+    const element = textareaRef.current;
+    const caret = element?.selectionStart ?? text.length;
+    const live = findTrigger(text, caret) ?? trigger;
+    if (!live) return;
+    const next = applyCompletion(text, caret, live, skillInsertion(skill.name));
+    setText(next.text);
+    setMenuSuppressed(true);
+    setTrigger(null);
+    focusEnd(next.caret);
+  };
+
   const runCommand = (id: CommandId) => {
     setText('');
     setTrigger(null);
@@ -392,6 +538,10 @@ export function Composer() {
       runCommand(row.command);
       return;
     }
+    if (row.kind === 'skill' && row.skill) {
+      insertSkill(row.skill);
+      return;
+    }
   };
 
   /** Tab completes the command *name* into the draft, without executing. */
@@ -399,6 +549,10 @@ export function Composer() {
     if (!row) return;
     if (row.kind === 'file' && row.file) {
       insertFile(row.file);
+      return;
+    }
+    if (row.kind === 'skill' && row.skill) {
+      insertSkill(row.skill);
       return;
     }
     if (row.kind === 'command' && trigger) {
@@ -591,6 +745,9 @@ export function Composer() {
   }, [insertPaths]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    // While an IME composition is in flight every key belongs to the candidate
+    // window: Enter must not send, arrows must not move the menu highlight.
+    if (composingRef.current || event.nativeEvent.isComposing) return;
     const open = menuOpen;
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'o') {
       event.preventDefault();
@@ -616,19 +773,20 @@ export function Composer() {
       }
       if (event.key === 'Tab') {
         event.preventDefault();
-        completeRow(rows[active]);
+        completeRow(rows[activeIndex]);
         return;
       }
       if (event.key === 'Enter' && !event.shiftKey) {
         event.preventDefault();
         if (trigger?.kind === 'slash') {
-          const row = rows[active];
+          const row = rows[activeIndex];
           if (row?.kind === 'command') runCommand(row.command);
           else unknownCommand();
           return;
         }
-        const row = rows[active];
+        const row = rows[activeIndex];
         if (row?.kind === 'file') insertFile(row.file);
+        else if (row?.kind === 'skill') insertSkill(row.skill);
         else closeMenu();
         return;
       }
@@ -666,40 +824,77 @@ export function Composer() {
           data-kind={trigger?.kind}
           role="listbox"
           aria-label={
-            trigger?.kind === 'slash' ? t('composer.menu.commands') : t('composer.menu.files')
+            trigger?.kind === 'slash' ? t('composer.menu.commands') : t('composer.menu.mention')
           }
         >
           <div className="composer-menu-head">
             <span>
-              {trigger?.kind === 'slash' ? t('composer.menu.commands') : t('composer.menu.files')}
+              {trigger?.kind === 'slash' ? t('composer.menu.commands') : t('composer.menu.mention')}
             </span>
             <span className="composer-menu-keys">{t('composer.menu.keys')}</span>
           </div>
-          {rows.map((row, index) => (
-            <button
-              key={row.key}
-              type="button"
-              role="option"
-              aria-selected={index === active}
-              className={clsx(
-                'composer-menu-item',
-                index === active && 'is-active',
-                row.kind === 'hint' && 'is-hint',
-              )}
-              data-id={row.key}
-              onMouseDown={(event) => event.preventDefault()}
-              onMouseEnter={() => setActive(index)}
-              onClick={() => acceptRow(row)}
-            >
-              {row.icon ? (
-                <span className="composer-menu-icon" aria-hidden="true">
-                  {row.icon}
-                </span>
-              ) : null}
-              <span className="composer-menu-label">{row.label}</span>
-              {row.detail && <span className="composer-menu-detail">{row.detail}</span>}
-            </button>
-          ))}
+          {sections.map((section, sectionIndex) => {
+            // Group headers are inert; the flat index into `rows` keeps ↑↓ and
+            // Enter in step with what is actually selectable.
+            const offset = sections
+              .slice(0, sectionIndex)
+              .reduce((total, item) => total + item.rows.length, 0);
+            return (
+              <div className="composer-menu-group-block" key={`section:${section.key}`}>
+                {section.label && (
+                  <div
+                    className="composer-menu-group"
+                    role="group"
+                    aria-label={section.label}
+                    data-group={section.key}
+                  >
+                    {section.label}
+                  </div>
+                )}
+                {section.rows.map((row, rowIndex) => {
+                  const index = offset + rowIndex;
+                  return (
+                    <button
+                      key={row.key}
+                      type="button"
+                      role="option"
+                      aria-selected={index === activeIndex}
+                      className={clsx(
+                        'composer-menu-item',
+                        index === activeIndex && 'is-active',
+                        row.kind === 'hint' && 'is-hint',
+                        row.kind === 'skill' && 'is-skill',
+                      )}
+                      data-id={row.key}
+                      data-group={section.key}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onMouseEnter={() => setActive(index)}
+                      onClick={() => acceptRow(row)}
+                    >
+                      {row.icon ? (
+                        <span className="composer-menu-icon" aria-hidden="true">
+                          {row.icon}
+                        </span>
+                      ) : null}
+                      {row.kind === 'skill' ? (
+                        <span className="composer-menu-skill">
+                          <span className="composer-menu-skill-name">{row.label}</span>
+                          <span className="composer-menu-skill-desc">
+                            {row.detail ?? t('composer.skills.noDescription')}
+                          </span>
+                        </span>
+                      ) : (
+                        <span className="composer-menu-label">{row.label}</span>
+                      )}
+                      {row.detail && row.kind !== 'skill' && (
+                        <span className="composer-menu-detail">{row.detail}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
         </div>
       )}
       {attachments.length > 0 && (
@@ -767,6 +962,19 @@ export function Composer() {
         onKeyDown={onKeyDown}
         onKeyUp={onCaretMove}
         onClick={onCaretMove}
+        onCompositionStart={() => {
+          composingRef.current = true;
+          // A composition can start inside an already-open panel (user hit
+          // shift+2 for `@` in pinyin input); put the panel away.
+          setTrigger(null);
+        }}
+        onCompositionEnd={(event) => {
+          composingRef.current = false;
+          onChange(
+            event.currentTarget.value,
+            event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+          );
+        }}
         onPaste={(event) => {
           if (mock) return;
           const images = transferImages(event.clipboardData);

@@ -8,7 +8,7 @@
  * A fake `nini-service` is served on the **same origin** as `dist`, so the
  * console runs its real store/transport (no stubs inside React). What is pinned:
  *
- *   1. typing `/` opens the command menu with the nine product commands;
+ *   1. typing `/` opens the command menu with the ten product commands;
  *   2. fuzzy typing narrows it (`/mo` → `/model` first);
  *   3. Enter on `/new` really calls `POST /api/sessions` and activates the new
  *      session, then clears the draft;
@@ -325,8 +325,8 @@ async function main() {
     await must('输入 / 出现命令面板', `!!document.querySelector('.composer-menu[data-kind="slash"]')`, 5000);
     const commands = await page.evaluate(menuRows('slash'));
     runner.check(
-      '面板列出九条命令',
-      commands.length === 9,
+      '面板列出十条命令',
+      commands.length === 10,
       `got ${commands.length}: ${commands.join(' | ')}`,
     );
     const labels = commands.map((row) => row.split(/[\u4e00-\u9fff]/)[0].trim());

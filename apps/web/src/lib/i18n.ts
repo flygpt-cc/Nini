@@ -720,6 +720,38 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '目录',
     en: 'dir',
   },
+  'composer.menu.mention': {
+    zh: '引用',
+    en: 'Mention',
+  },
+  'composer.menu.groupFiles': {
+    zh: '文件',
+    en: 'Files',
+  },
+  'composer.menu.groupSkills': {
+    zh: 'Skills',
+    en: 'Skills',
+  },
+  'composer.skills.loading': {
+    zh: '加载 Skills…',
+    en: 'Loading skills…',
+  },
+  'composer.skills.unavailable': {
+    zh: 'Skills 不可用（服务版本过旧或已断开）',
+    en: 'Skills unavailable (older service or disconnected)',
+  },
+  'composer.skills.empty': {
+    zh: '未安装 Skills',
+    en: 'No skills installed',
+  },
+  'composer.skills.noMatch': {
+    zh: '没有匹配的 Skills',
+    en: 'No matching skills',
+  },
+  'composer.skills.noDescription': {
+    zh: '无描述',
+    en: 'No description',
+  },
   'composer.help.body': {
     zh: '/new 新建会话 · /model 切换模型 · /theme 外观 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
     en: '/new session · /model switch model · /theme appearance · /files · /terminal · /clear · @ to reference a file',
