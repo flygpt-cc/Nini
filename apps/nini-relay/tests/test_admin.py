@@ -10,6 +10,7 @@ Two product rules are pinned here:
 from __future__ import annotations
 
 import json
+import re
 
 from relay_helpers import (
     HASH_CLIENT_URL,
@@ -81,6 +82,87 @@ def test_admin_page_is_a_shell_and_needs_no_token(make_client) -> None:
     for marker in ('src="http', "src='http", 'href="http', "href='http", "<link", "<img"):
         assert marker not in page, marker
     assert "cdn" not in page.lower()
+
+
+def _i18n_packs(page: str) -> dict[str, dict[str, str]]:
+    """Extract the inline I18N object (kept as strict JSON so tests can read it)."""
+    match = re.search(r"var I18N = (\{.*?\});\n", page, re.S)
+    assert match is not None, "admin.html must define `var I18N = {...};`"
+    return json.loads(match.group(1))
+
+
+def test_admin_page_ships_zh_and_en_packs(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    page = api.get("/admin").text
+    packs = _i18n_packs(page)
+
+    # Two complete packs with identical keys: no half-translated UI.
+    assert set(packs) == {"zh", "en"}
+    assert list(packs["zh"]) == list(packs["en"])
+    assert len(packs["zh"]) >= 60
+    for key, value in packs["zh"].items():
+        assert value.strip(), key
+        assert packs["en"][key].strip(), key
+    # English mode carries no Chinese characters at all.
+    for key, value in packs["en"].items():
+        assert re.search(r"[\u4e00-\u9fff]", value) is None, (key, value)
+    # Chinese mode really is Chinese for the chrome and the cards.
+    for key in (
+        "status.idle",
+        "status.live",
+        "live.heading",
+        "metrics.machinesOnline",
+        "machines.empty",
+    ):
+        assert re.search(r"[\u4e00-\u9fff]", packs["zh"][key]), key
+
+    # Every element that asks for a translation references a real key.
+    attr_keys = set(
+        re.findall(
+            r'data-i18n(?:-html|-aria-label|-placeholder)?="([^"]+)"',
+            page,
+        )
+    )
+    assert attr_keys, "static copy must go through data-i18n* attributes"
+    assert attr_keys <= set(packs["zh"]), sorted(attr_keys - set(packs["zh"]))
+
+
+def test_admin_page_ships_a_language_switcher(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    page = api.get("/admin").text
+
+    # Two-segment 中 / EN control, announced as a group and stateful per button.
+    assert 'role="group"' in page
+    assert 'data-lang-choice="zh"' in page and 'data-lang-choice="en"' in page
+    assert page.count("data-lang-choice=") == 2
+    assert "aria-pressed" in page
+    assert ">中</button>" in page and ">EN</button>" in page
+    # Keyboard reachable = real <button type="button"> elements.
+    assert page.count('class="lang-btn"') == 2
+    assert 'type="button" class="lang-btn"' in page
+
+    # Persistence key + navigator default + <html lang> synchronisation.
+    assert "nini.relay.lang" in page
+    assert "localStorage.getItem(LANG_KEY)" in page
+    assert "localStorage.setItem(LANG_KEY, lang)" in page
+    assert "navigator.language" in page
+    assert "document.documentElement.lang" in page
+
+
+def test_admin_page_keeps_its_csp_and_has_no_external_references(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    response = api.get("/admin")
+    page = response.text
+
+    assert response.headers["content-security-policy"] == (
+        "default-src 'none'; style-src 'unsafe-inline'; "
+        "script-src 'unsafe-inline'; connect-src 'self'; img-src data:"
+    )
+    assert response.headers["x-frame-options"] == "DENY"
+    # Self-contained: inline style/script only, nothing fetched from a URL.
+    assert "http://" not in page and "https://" not in page
+    assert "@import" not in page
+    assert "url(http" not in page
 
 
 def test_stats_requires_a_bearer_token(make_client) -> None:

@@ -44,7 +44,23 @@
   .brand .tag {
     color: var(--dim); font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase;
   }
-  .top-right { text-align: right; }
+  .top-right { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .top-tools { display: flex; align-items: center; gap: 10px; }
+  .lang-picker {
+    display: inline-flex; align-items: center; gap: 1px;
+    height: 30px; padding: 2px;
+    border: 1px solid var(--line); border-radius: 7px; background: #101010;
+  }
+  .lang-btn {
+    display: inline-flex; align-items: center; justify-content: center;
+    height: 24px; min-width: 28px; padding: 0 8px;
+    border: 0; border-radius: 5px; background: transparent;
+    color: var(--dim); font-family: var(--mono); font-size: 12px; line-height: 1;
+    cursor: pointer;
+  }
+  .lang-btn:hover { color: var(--paper); background: #1b1b1a; }
+  .lang-btn.is-active { background: #232322; color: var(--paper); font-weight: 600; }
+  .lang-btn:focus-visible { outline: 2px solid var(--indigo); outline-offset: 1px; }
   .uptime { font-size: 12px; color: var(--dim); }
   .uptime strong { color: var(--paper); font-weight: 500; }
   .dot {
@@ -126,7 +142,11 @@
     cursor: pointer; font-weight: 600;
   }
   button:hover { filter: brightness(1.08); }
+  button:focus-visible { outline: 2px solid var(--indigo); outline-offset: 2px; }
   button.ghost { background: transparent; color: var(--dim); border: 1px solid var(--line); }
+  button.ghost:hover { color: var(--paper); }
+  button.ghost.small { height: 30px; padding: 0 12px; font-size: 11px; }
+  button:disabled { opacity: 0.4; cursor: default; }
   .error { color: var(--warn); font-size: 12px; min-height: 18px; margin-top: 10px; }
   .notice {
     border: 1px solid var(--line); padding: 12px 14px; color: var(--dim);
@@ -143,26 +163,33 @@
   <header class="top">
     <div class="brand">
       <h1>Nini Relay</h1>
-      <span class="tag">archive · process-local counters</span>
+      <span class="tag" data-i18n="brand.tag">archive · process-local counters</span>
     </div>
     <div class="top-right">
+      <div class="top-tools">
+        <div class="lang-picker" role="group" aria-label="Language" data-i18n-aria-label="lang.group">
+          <button type="button" class="lang-btn" data-lang-choice="zh" aria-pressed="false" aria-label="中文" data-i18n-aria-label="lang.zh">中</button>
+          <button type="button" class="lang-btn" data-lang-choice="en" aria-pressed="true" aria-label="English" data-i18n-aria-label="lang.en">EN</button>
+        </div>
+        <button id="refresh-btn" class="ghost small" type="button" data-i18n="action.refresh" disabled>refresh</button>
+      </div>
       <div class="uptime"><span id="status-dot" class="dot"></span><span id="status-text">no data</span></div>
-      <div class="uptime">uptime <strong id="uptime">—</strong> · since <span id="since">—</span></div>
+      <div class="uptime"><span data-i18n="meta.uptime">uptime</span> <strong id="uptime">—</strong> · <span data-i18n="meta.since">since</span> <span id="since">—</span></div>
     </div>
   </header>
 
   <div id="error-bar" class="error" role="alert"></div>
 
   <div id="login" class="login hidden">
-    <p>This dashboard reads counters over <code>/admin/api/stats</code>. Enter the
+    <p data-i18n-html="login.intro">This dashboard reads counters over <code>/admin/api/stats</code>. Enter the
        admin token configured on the relay (<code>NINI_RELAY_ADMIN_TOKEN</code>).
        It is sent as an <code>Authorization: Bearer</code> header, never in a URL.</p>
-    <label class="field-label" for="token">admin token</label>
-    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="paste token">
+    <label class="field-label" for="token" data-i18n="login.tokenLabel">admin token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="paste token" data-i18n-placeholder="login.tokenPlaceholder">
     <div class="row">
-      <label class="remember"><input id="remember" type="checkbox"> remember in this tab</label>
-      <button id="login-btn" type="button">open</button>
-      <button id="forget-btn" class="ghost" type="button">forget</button>
+      <label class="remember"><input id="remember" type="checkbox"> <span data-i18n="login.remember">remember in this tab</span></label>
+      <button id="login-btn" type="button" data-i18n="login.open">open</button>
+      <button id="forget-btn" class="ghost" type="button" data-i18n="login.forget">forget</button>
     </div>
     <div id="login-error" class="error" role="alert"></div>
   </div>
@@ -170,85 +197,260 @@
   <div id="app" class="hidden">
     <section aria-labelledby="h-live">
       <div class="section-head">
-        <h2 id="h-live">live now</h2>
-        <span class="hint">machines = service daemons · clients = bridged channel sockets</span>
+        <h2 id="h-live" data-i18n="live.heading">live now</h2>
+        <span class="hint" data-i18n="live.hint">machines = service daemons · clients = bridged channel sockets</span>
       </div>
       <div class="grid hero">
-        <div class="cell live"><span class="label">machines online</span><div class="value" id="m-machines">—</div><div class="sub"><span id="m-machines-seen">—</span> seen · <span id="m-machines-connects">—</span> connects</div></div>
-        <div class="cell live"><span class="label">clients online</span><div class="value" id="m-clients">—</div><div class="sub"><span id="m-clients-seen">—</span> sessions seen</div></div>
-        <div class="cell"><span class="label">channels live</span><div class="value small" id="m-channels">—</div><div class="sub"><span id="m-channels-opened">—</span> opened since start</div></div>
+        <div class="cell live"><span class="label" data-i18n="metrics.machinesOnline">machines online</span><div class="value" id="m-machines">—</div><div class="sub" id="m-machines-sub">—</div></div>
+        <div class="cell live"><span class="label" data-i18n="metrics.clientsOnline">clients online</span><div class="value" id="m-clients">—</div><div class="sub" id="m-clients-sub">—</div></div>
+        <div class="cell"><span class="label" data-i18n="metrics.channelsLive">channels live</span><div class="value small" id="m-channels">—</div><div class="sub" id="m-channels-sub">—</div></div>
       </div>
     </section>
 
     <section aria-labelledby="h-totals">
-      <div class="section-head"><h2 id="h-totals">totals since start</h2><span class="hint">frames counted by direction and length only</span></div>
+      <div class="section-head"><h2 id="h-totals" data-i18n="totals.heading">totals since start</h2><span class="hint" data-i18n="totals.hint">frames counted by direction and length only</span></div>
       <div class="grid cards">
-        <div class="cell accent"><span class="label">frames bridged</span><div class="value" id="c-frames">—</div><div class="sub"><span id="c-frames-sub">—</span></div></div>
-        <div class="cell"><span class="label">bytes bridged</span><div class="value small" id="c-bytes">—</div><div class="sub"><span id="c-bytes-sub">—</span></div></div>
-        <div class="cell"><span class="label">pairings registered</span><div class="value" id="c-pair-reg">—</div><div class="sub"><span id="c-pair-sub">—</span></div></div>
-        <div class="cell"><span class="label">pairings consumed</span><div class="value" id="c-pair-cons">—</div><div class="sub"><span id="c-pair-active">—</span></div></div>
-        <div class="cell"><span class="label">errors</span><div class="value" id="c-errors">—</div><div class="sub" id="c-errors-sub">—</div></div>
-        <div class="cell"><span class="label">http pairing requests</span><div class="value" id="c-http">—</div><div class="sub">register + legacy mint</div></div>
+        <div class="cell accent"><span class="label" data-i18n="cards.frames">frames bridged</span><div class="value" id="c-frames">—</div><div class="sub"><span id="c-frames-sub">—</span></div></div>
+        <div class="cell"><span class="label" data-i18n="cards.bytes">bytes bridged</span><div class="value small" id="c-bytes">—</div><div class="sub"><span id="c-bytes-sub">—</span></div></div>
+        <div class="cell"><span class="label" data-i18n="cards.pairRegistered">pairings registered</span><div class="value" id="c-pair-reg">—</div><div class="sub"><span id="c-pair-sub">—</span></div></div>
+        <div class="cell"><span class="label" data-i18n="cards.pairConsumed">pairings consumed</span><div class="value" id="c-pair-cons">—</div><div class="sub"><span id="c-pair-active">—</span></div></div>
+        <div class="cell"><span class="label" data-i18n="cards.errors">errors</span><div class="value" id="c-errors">—</div><div class="sub" id="c-errors-sub">—</div></div>
+        <div class="cell"><span class="label" data-i18n="cards.http">http pairing requests</span><div class="value" id="c-http">—</div><div class="sub" data-i18n="cards.httpSub">register + legacy mint</div></div>
       </div>
     </section>
 
     <section aria-labelledby="h-series">
-      <div class="section-head"><h2 id="h-series">last 60 minutes</h2><span class="hint">one bucket per minute · resets with the process</span></div>
+      <div class="section-head"><h2 id="h-series" data-i18n="series.heading">last 60 minutes</h2><span class="hint" data-i18n="series.hint">one bucket per minute · resets with the process</span></div>
       <div class="panel spark-block">
         <div>
-          <div class="spark-title"><span>frames / min</span><span class="now" id="spark-frames-now">—</span></div>
-          <svg id="spark-frames" class="spark" viewBox="0 0 240 84" preserveAspectRatio="none" role="img" aria-label="frames per minute"></svg>
+          <div class="spark-title"><span data-i18n="series.framesTitle">frames / min</span><span class="now" id="spark-frames-now">—</span></div>
+          <svg id="spark-frames" class="spark" viewBox="0 0 240 84" preserveAspectRatio="none" role="img" aria-label="frames per minute" data-i18n-aria-label="series.framesAria"></svg>
         </div>
         <div>
-          <div class="spark-title"><span>clients online / min</span><span class="now" id="spark-clients-now">—</span></div>
-          <svg id="spark-clients" class="spark client" viewBox="0 0 240 84" preserveAspectRatio="none" role="img" aria-label="peak clients per minute"></svg>
+          <div class="spark-title"><span data-i18n="series.clientsTitle">clients online / min</span><span class="now" id="spark-clients-now">—</span></div>
+          <svg id="spark-clients" class="spark client" viewBox="0 0 240 84" preserveAspectRatio="none" role="img" aria-label="peak clients per minute" data-i18n-aria-label="series.clientsAria"></svg>
         </div>
       </div>
     </section>
 
     <section aria-labelledby="h-machines">
-      <div class="section-head"><h2 id="h-machines">machines</h2><span class="hint">keyed by machine_id only — no address, no peer</span></div>
+      <div class="section-head"><h2 id="h-machines" data-i18n="machines.heading">machines</h2><span class="hint" data-i18n="machines.hint">keyed by machine_id only — no address, no peer</span></div>
       <div class="panel">
         <table>
           <thead>
             <tr>
-              <th>machine</th><th>state</th><th class="num">connections</th>
-              <th class="num">frames</th><th class="num">bytes</th><th>last seen</th>
+              <th data-i18n="table.machine">machine</th><th data-i18n="table.state">state</th><th class="num" data-i18n="table.connections">connections</th>
+              <th class="num" data-i18n="table.frames">frames</th><th class="num" data-i18n="table.bytes">bytes</th><th data-i18n="table.lastSeen">last seen</th>
             </tr>
           </thead>
           <tbody id="machine-rows"></tbody>
         </table>
-        <div id="machine-empty" class="empty hidden">no machine has connected yet</div>
+        <div id="machine-empty" class="empty hidden" data-i18n="machines.empty">no machine has connected yet</div>
       </div>
     </section>
 
-    <div class="notice">
+    <div class="notice" data-i18n-html="notice.privacy">
       <strong>Privacy boundary.</strong> The relay never parses a payload, never persists traffic,
       never stores a client address or a user id. This page only counts connections, channels,
       pairing events, frame counts, byte counts and error codes. Counters live in process memory
       and return to zero on restart.
     </div>
-    <div class="footnote">generated <span id="generated">—</span> · polled every 5s</div>
+    <div class="footnote"><span data-i18n="foot.generated">generated</span> <span id="generated">—</span> · <span data-i18n="foot.polled">polled every 5s</span></div>
   </div>
 
-  <noscript><div class="notice">This dashboard needs JavaScript to fetch counters.</div></noscript>
+  <noscript><div class="notice" data-i18n="noscript">This dashboard needs JavaScript to fetch counters.</div></noscript>
 </div>
 
 <script>
+var I18N = {
+  "zh": {
+    "app.title": "Nini Relay — 运行档案",
+    "brand.tag": "运行档案 · 进程内计数器",
+    "status.nodata": "暂无数据",
+    "status.live": "中继在线",
+    "status.idle": "中继空闲",
+    "meta.uptime": "运行时长",
+    "meta.since": "启动于",
+    "lang.group": "语言",
+    "lang.zh": "中文",
+    "lang.en": "English",
+    "lang.switchTo": "切换到{lang}",
+    "action.refresh": "刷新",
+    "login.intro": "此面板通过 <code>/admin/api/stats</code> 读取计数器。请输入中继上配置的管理员令牌（<code>NINI_RELAY_ADMIN_TOKEN</code>）。令牌只作为 <code>Authorization: Bearer</code> 请求头发送，绝不放进 URL。",
+    "login.tokenLabel": "管理员令牌",
+    "login.tokenPlaceholder": "粘贴令牌",
+    "login.remember": "在本标签页记住",
+    "login.open": "打开",
+    "login.forget": "清除",
+    "login.errorEmpty": "令牌为空",
+    "login.errorRejected": "中继拒绝了该令牌",
+    "live.heading": "实时",
+    "live.hint": "机器 = 服务守护进程 · 客户端 = 已桥接的通道套接字",
+    "metrics.machinesOnline": "在线机器",
+    "metrics.machinesSub": "{seen} 台见过 · {connects} 次连接",
+    "metrics.clientsOnline": "在线客户端",
+    "metrics.clientsSub": "{seen} 个会话曾连接",
+    "metrics.channelsLive": "活跃通道",
+    "metrics.channelsSub": "自启动以来打开 {opened} 个",
+    "totals.heading": "自启动以来的累计",
+    "totals.hint": "仅按方向与长度统计帧",
+    "cards.frames": "已桥接帧",
+    "cards.framesSub": "客户端 → 机器 {c2m} 帧 · 机器 → 客户端 {m2c} 帧",
+    "cards.bytes": "已桥接字节",
+    "cards.bytesSub": "上行 {c2m} · 下行 {m2c}",
+    "cards.pairRegistered": "已注册配对码",
+    "cards.pairRegisteredActive": "{n} 个有效配对码",
+    "cards.pairRegisteredUnknown": "有效数未知（共享后端）",
+    "cards.pairConsumed": "已使用配对码",
+    "cards.pairConsumedSub": "{n} 次失败尝试",
+    "cards.errors": "错误",
+    "cards.errorsSub": "{bad} 坏帧 · {rate} 限流 · {auth} 鉴权 · {other} 其他",
+    "cards.http": "HTTP 配对请求",
+    "cards.httpSub": "register + 旧版 mint",
+    "series.heading": "最近 60 分钟",
+    "series.hint": "每分钟一个桶 · 随进程重置",
+    "series.framesTitle": "帧 / 分钟",
+    "series.clientsTitle": "在线客户端 / 分钟",
+    "series.framesAria": "每分钟帧数",
+    "series.clientsAria": "每分钟峰值客户端数",
+    "series.now": "当前 {n}",
+    "series.peak": "峰值 {n}",
+    "machines.heading": "机器",
+    "machines.hint": "仅以 machine_id 为键 —— 无地址、无对端",
+    "table.machine": "机器",
+    "table.state": "状态",
+    "table.connections": "连接数",
+    "table.frames": "帧",
+    "table.bytes": "字节",
+    "table.lastSeen": "最近活动",
+    "table.online": "在线",
+    "table.offline": "离线",
+    "machines.empty": "还没有机器连接过",
+    "notice.privacy": "<strong>隐私边界。</strong>中继从不解析载荷，从不持久化流量，也不存储客户端地址或用户 id。本页只统计连接、通道、配对事件、帧数、字节数与错误码。计数器存放在进程内存中，重启即归零。",
+    "foot.generated": "生成于",
+    "foot.polled": "每 5 秒轮询",
+    "noscript": "此面板需要 JavaScript 才能获取计数器。",
+    "error.unavailable": "统计不可用：{detail}",
+    "error.disabled": "该中继未配置管理员令牌，面板已停用（404）",
+    "error.network": "无法连接中继：{detail}",
+    "duration.days": "{n} 天",
+    "duration.hours": "{n} 小时",
+    "duration.minutes": "{n} 分",
+    "duration.seconds": "{n} 秒"
+  },
+  "en": {
+    "app.title": "Nini Relay — archive",
+    "brand.tag": "archive · process-local counters",
+    "status.nodata": "no data",
+    "status.live": "relay live",
+    "status.idle": "relay idle",
+    "meta.uptime": "uptime",
+    "meta.since": "since",
+    "lang.group": "Language",
+    "lang.zh": "Chinese",
+    "lang.en": "English",
+    "lang.switchTo": "Switch to {lang}",
+    "action.refresh": "refresh",
+    "login.intro": "This dashboard reads counters over <code>/admin/api/stats</code>. Enter the admin token configured on the relay (<code>NINI_RELAY_ADMIN_TOKEN</code>). It is sent as an <code>Authorization: Bearer</code> header, never in a URL.",
+    "login.tokenLabel": "admin token",
+    "login.tokenPlaceholder": "paste token",
+    "login.remember": "remember in this tab",
+    "login.open": "open",
+    "login.forget": "forget",
+    "login.errorEmpty": "token is empty",
+    "login.errorRejected": "token rejected by the relay",
+    "live.heading": "live now",
+    "live.hint": "machines = service daemons · clients = bridged channel sockets",
+    "metrics.machinesOnline": "machines online",
+    "metrics.machinesSub": "{seen} seen · {connects} connects",
+    "metrics.clientsOnline": "clients online",
+    "metrics.clientsSub": "{seen} sessions seen",
+    "metrics.channelsLive": "channels live",
+    "metrics.channelsSub": "{opened} opened since start",
+    "totals.heading": "totals since start",
+    "totals.hint": "frames counted by direction and length only",
+    "cards.frames": "frames bridged",
+    "cards.framesSub": "{c2m} client → machine · {m2c} machine → client",
+    "cards.bytes": "bytes bridged",
+    "cards.bytesSub": "{c2m} up · {m2c} down",
+    "cards.pairRegistered": "pairings registered",
+    "cards.pairRegisteredActive": "{n} active code(s)",
+    "cards.pairRegisteredUnknown": "active unknown (shared backend)",
+    "cards.pairConsumed": "pairings consumed",
+    "cards.pairConsumedSub": "{n} failed attempt(s)",
+    "cards.errors": "errors",
+    "cards.errorsSub": "{bad} bad frame · {rate} rate limited · {auth} auth · {other} other",
+    "cards.http": "http pairing requests",
+    "cards.httpSub": "register + legacy mint",
+    "series.heading": "last 60 minutes",
+    "series.hint": "one bucket per minute · resets with the process",
+    "series.framesTitle": "frames / min",
+    "series.clientsTitle": "clients online / min",
+    "series.framesAria": "frames per minute",
+    "series.clientsAria": "peak clients per minute",
+    "series.now": "{n} now",
+    "series.peak": "{n} peak",
+    "machines.heading": "machines",
+    "machines.hint": "keyed by machine_id only — no address, no peer",
+    "table.machine": "machine",
+    "table.state": "state",
+    "table.connections": "connections",
+    "table.frames": "frames",
+    "table.bytes": "bytes",
+    "table.lastSeen": "last seen",
+    "table.online": "online",
+    "table.offline": "offline",
+    "machines.empty": "no machine has connected yet",
+    "notice.privacy": "<strong>Privacy boundary.</strong> The relay never parses a payload, never persists traffic, never stores a client address or a user id. This page only counts connections, channels, pairing events, frame counts, byte counts and error codes. Counters live in process memory and return to zero on restart.",
+    "foot.generated": "generated",
+    "foot.polled": "polled every 5s",
+    "noscript": "This dashboard needs JavaScript to fetch counters.",
+    "error.unavailable": "stats unavailable: {detail}",
+    "error.disabled": "this relay has no admin token configured (dashboard disabled, 404)",
+    "error.network": "cannot reach the relay: {detail}",
+    "duration.days": "{n}d",
+    "duration.hours": "{n}h",
+    "duration.minutes": "{n}m",
+    "duration.seconds": "{n}s"
+  }
+};
+
 (function () {
   var TOKEN_KEY = 'nini_relay_admin_token';
+  var LANG_KEY = 'nini.relay.lang';
   var POLL_MS = 5000;
+  var SVG_W = 240;
+  var SVG_H = 84;
+  var SVG_PAD = 2;
   var token = '';
   var timer = null;
+  var lang = 'en';
+  var lastData = null;
+  var loginError = { key: '', vars: null };
+  var pageError = { key: '', vars: null };
 
   function $(id) { return document.getElementById(id); }
+  function has(object, key) {
+    return Object.prototype.hasOwnProperty.call(object, key);
+  }
+  function t(key, vars) {
+    var pack = has(I18N, lang) ? I18N[lang] : I18N.en;
+    var text = has(pack, key) ? pack[key] : (has(I18N.en, key) ? I18N.en[key] : key);
+    if (vars) {
+      Object.keys(vars).forEach(function (name) {
+        text = text.split('{' + name + '}').join(String(vars[name]));
+      });
+    }
+    return text;
+  }
+  function locale() { return lang === 'zh' ? 'zh-CN' : 'en-US'; }
   function setText(id, value) {
     var el = $(id);
     if (el) { el.textContent = value == null ? '—' : String(value); }
   }
   function fmtInt(value) {
     var n = Number(value) || 0;
-    return n.toLocaleString('en-US');
+    return n.toLocaleString(locale());
   }
   function fmtBytes(value) {
     var n = Number(value) || 0;
@@ -263,30 +465,102 @@
     var d = Math.floor(s / 86400); s -= d * 86400;
     var h = Math.floor(s / 3600); s -= h * 3600;
     var m = Math.floor(s / 60); s -= m * 60;
-    if (d) { return d + 'd ' + h + 'h'; }
-    if (h) { return h + 'h ' + m + 'm'; }
-    if (m) { return m + 'm ' + s + 's'; }
-    return s + 's';
+    if (d) { return t('duration.days', { n: d }) + ' ' + t('duration.hours', { n: h }); }
+    if (h) { return t('duration.hours', { n: h }) + ' ' + t('duration.minutes', { n: m }); }
+    if (m) { return t('duration.minutes', { n: m }) + ' ' + t('duration.seconds', { n: s }); }
+    return t('duration.seconds', { n: s });
   }
   function fmtTime(iso) {
     if (!iso) { return '—'; }
     var date = new Date(iso);
     if (isNaN(date.getTime())) { return String(iso); }
-    var pad = function (v) { return String(v).padStart(2, '0'); };
-    return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
-      pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    try {
+      return date.toLocaleString(locale(), {
+        month: '2-digit', day: '2-digit',
+        hour: '2-digit', minute: '2-digit', second: '2-digit',
+        hour12: false
+      });
+    } catch (err) {
+      var pad = function (v) { return String(v).padStart(2, '0'); };
+      return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
+        pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+    }
   }
-  function showLogin(message) {
+
+  function detectLang() {
+    try {
+      var stored = localStorage.getItem(LANG_KEY);
+      if (stored === 'zh' || stored === 'en') { return stored; }
+    } catch (err) { /* private mode / disabled storage */ }
+    var nav = String(navigator.language || navigator.userLanguage || '').toLowerCase();
+    return nav.indexOf('en') === 0 ? 'en' : 'zh';
+  }
+
+  function renderLoginError() {
+    setText('login-error', loginError.key ? t(loginError.key, loginError.vars) : '');
+  }
+  function renderPageError() {
+    setText('error-bar', pageError.key ? t(pageError.key, pageError.vars) : '');
+  }
+  function showPageError(key, vars) {
+    pageError = { key: key || '', vars: vars || null };
+    renderPageError();
+  }
+
+  function applyI18n() {
+    document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+    document.title = t('app.title');
+    var nodes = document.querySelectorAll('[data-i18n]');
+    for (var i = 0; i < nodes.length; i += 1) {
+      nodes[i].textContent = t(nodes[i].getAttribute('data-i18n'));
+    }
+    nodes = document.querySelectorAll('[data-i18n-html]');
+    for (var j = 0; j < nodes.length; j += 1) {
+      nodes[j].innerHTML = t(nodes[j].getAttribute('data-i18n-html'));
+    }
+    nodes = document.querySelectorAll('[data-i18n-aria-label]');
+    for (var k = 0; k < nodes.length; k += 1) {
+      nodes[k].setAttribute('aria-label', t(nodes[k].getAttribute('data-i18n-aria-label')));
+    }
+    nodes = document.querySelectorAll('[data-i18n-placeholder]');
+    for (var m = 0; m < nodes.length; m += 1) {
+      nodes[m].setAttribute('placeholder', t(nodes[m].getAttribute('data-i18n-placeholder')));
+    }
+    nodes = document.querySelectorAll('.lang-btn');
+    for (var n = 0; n < nodes.length; n += 1) {
+      var choice = nodes[n].getAttribute('data-lang-choice');
+      var active = choice === lang;
+      nodes[n].classList.toggle('is-active', active);
+      nodes[n].setAttribute('aria-pressed', active ? 'true' : 'false');
+      nodes[n].title = t('lang.switchTo', {
+        lang: t(choice === 'zh' ? 'lang.zh' : 'lang.en')
+      });
+    }
+    renderLoginError();
+    renderPageError();
+    if (!lastData) { setText('status-text', t('status.nodata')); }
+  }
+
+  function setLang(next) {
+    lang = next === 'en' ? 'en' : 'zh';
+    try { localStorage.setItem(LANG_KEY, lang); } catch (err) { /* ignore */ }
+    applyI18n();
+    if (lastData) { render(lastData); }
+  }
+
+  function showLogin(errorKey) {
     stop();
     $('login').classList.remove('hidden');
     $('app').classList.add('hidden');
     $('token').value = token;
-    var el = $('login-error');
-    if (el) { el.textContent = message || ''; }
+    $('refresh-btn').disabled = true;
+    loginError = { key: errorKey || '', vars: null };
+    renderLoginError();
   }
   function showApp() {
     $('login').classList.add('hidden');
     $('app').classList.remove('hidden');
+    $('refresh-btn').disabled = false;
   }
   function stop() {
     if (timer) { clearTimeout(timer); timer = null; }
@@ -297,28 +571,18 @@
   }
 
   function drawSpark(svg, values, minValue) {
-    while (svg.firstChild) { svg.removeChild(svg.firstChild); }
-    var W = 240, H = 84, PAD = 2;
     var max = Math.max(minValue || 1, Math.max.apply(null, values.concat([1])));
     var n = values.length;
     var points = values.map(function (v, i) {
-      var x = n <= 1 ? W : (i / (n - 1)) * W;
-      var y = H - PAD - (v / max) * (H - PAD * 2);
+      var x = n <= 1 ? SVG_W : (i / (n - 1)) * SVG_W;
+      var y = SVG_H - SVG_PAD - (v / max) * (SVG_H - SVG_PAD * 2);
       return x.toFixed(2) + ',' + y.toFixed(2);
     });
-    var base = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    base.setAttribute('class', 'base');
-    base.setAttribute('x1', '0'); base.setAttribute('x2', String(W));
-    base.setAttribute('y1', String(H - PAD)); base.setAttribute('y2', String(H - PAD));
-    svg.appendChild(base);
-    var area = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
-    area.setAttribute('class', 'area');
-    area.setAttribute('points', '0,' + (H - PAD) + ' ' + points.join(' ') + ' ' + W + ',' + (H - PAD));
-    svg.appendChild(area);
-    var line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
-    line.setAttribute('class', 'line');
-    line.setAttribute('points', points.join(' '));
-    svg.appendChild(line);
+    var base = SVG_H - SVG_PAD;
+    svg.innerHTML =
+      '<line class="base" x1="0" x2="' + SVG_W + '" y1="' + base + '" y2="' + base + '"></line>' +
+      '<polygon class="area" points="0,' + base + ' ' + points.join(' ') + ' ' + SVG_W + ',' + base + '"></polygon>' +
+      '<polyline class="line" points="' + points.join(' ') + '"></polyline>';
   }
 
   function renderMachineRows(rows) {
@@ -347,7 +611,7 @@
           dot.className = 'dot ' + (row.online ? 'on' : 'off');
           var label = document.createElement('span');
           label.className = 'badge ' + (row.online ? 'on' : 'off');
-          label.textContent = row.online ? 'online' : 'offline';
+          label.textContent = t(row.online ? 'table.online' : 'table.offline');
           td.appendChild(dot);
           td.appendChild(label);
         } else {
@@ -361,6 +625,7 @@
   }
 
   function render(data) {
+    lastData = data;
     showApp();
     var machines = data.machines || {};
     var clients = data.clients || {};
@@ -372,33 +637,40 @@
 
     var dot = $('status-dot');
     dot.className = 'dot ' + ((machines.online || clients.online) ? 'on' : 'off');
-    setText('status-text', (machines.online || clients.online) ? 'relay live' : 'relay idle');
+    setText('status-text', t((machines.online || clients.online) ? 'status.live' : 'status.idle'));
     setText('uptime', fmtDuration(data.uptime_seconds));
     setText('since', fmtTime(data.since));
 
     setText('m-machines', fmtInt(machines.online));
-    setText('m-machines-seen', fmtInt(machines.seen));
-    setText('m-machines-connects', fmtInt(machines.total_connects));
+    setText('m-machines-sub', t('metrics.machinesSub', {
+      seen: fmtInt(machines.seen), connects: fmtInt(machines.total_connects)
+    }));
     setText('m-clients', fmtInt(clients.online));
-    setText('m-clients-seen', fmtInt(clients.seen));
+    setText('m-clients-sub', t('metrics.clientsSub', { seen: fmtInt(clients.seen) }));
     setText('m-channels', fmtInt(clients.online));
-    setText('m-channels-opened', fmtInt(clients.channels_total));
+    setText('m-channels-sub', t('metrics.channelsSub', { opened: fmtInt(clients.channels_total) }));
 
     setText('c-frames', fmtInt(frames.total));
-    setText('c-frames-sub', fmtInt(frames.c2m) + ' client → machine · ' + fmtInt(frames.m2c) + ' machine → client');
+    setText('c-frames-sub', t('cards.framesSub', {
+      c2m: fmtInt(frames.c2m), m2c: fmtInt(frames.m2c)
+    }));
     setText('c-bytes', fmtBytes(bytes.total));
-    setText('c-bytes-sub', fmtBytes(bytes.c2m) + ' up · ' + fmtBytes(bytes.m2c) + ' down');
+    setText('c-bytes-sub', t('cards.bytesSub', {
+      c2m: fmtBytes(bytes.c2m), m2c: fmtBytes(bytes.m2c)
+    }));
     setText('c-pair-reg', fmtInt(pairings.registered));
-    setText('c-pair-sub', pairings.active == null ? 'active unknown (shared backend)' : fmtInt(pairings.active) + ' active code(s)');
+    setText('c-pair-sub', pairings.active == null
+      ? t('cards.pairRegisteredUnknown')
+      : t('cards.pairRegisteredActive', { n: fmtInt(pairings.active) }));
     setText('c-pair-cons', fmtInt(pairings.consumed));
-    setText('c-pair-active', fmtInt(pairings.failed) + ' failed attempt(s)');
+    setText('c-pair-active', t('cards.pairConsumedSub', { n: fmtInt(pairings.failed) }));
     setText('c-errors', fmtInt(errors.total));
-    setText('c-errors-sub', [
-      fmtInt(errors.bad_frame) + ' bad frame',
-      fmtInt(errors.rate_limited) + ' rate limited',
-      fmtInt(errors.auth) + ' auth',
-      fmtInt(errors.other) + ' other'
-    ].join(' · '));
+    setText('c-errors-sub', t('cards.errorsSub', {
+      bad: fmtInt(errors.bad_frame),
+      rate: fmtInt(errors.rate_limited),
+      auth: fmtInt(errors.auth),
+      other: fmtInt(errors.other)
+    }));
     setText('c-http', fmtInt(http.pairing_requests));
 
     var series = data.series || [];
@@ -406,12 +678,16 @@
     var clientValues = series.map(function (b) { return b.clients || 0; });
     drawSpark($('spark-frames'), frameValues, 1);
     drawSpark($('spark-clients'), clientValues, 1);
-    setText('spark-frames-now', fmtInt(frameValues[frameValues.length - 1]) + ' now');
-    setText('spark-clients-now', fmtInt(clientValues[clientValues.length - 1]) + ' peak');
+    setText('spark-frames-now', t('series.now', {
+      n: fmtInt(frameValues[frameValues.length - 1])
+    }));
+    setText('spark-clients-now', t('series.peak', {
+      n: fmtInt(clientValues[clientValues.length - 1])
+    }));
 
     renderMachineRows(data.machine_table || []);
     setText('generated', fmtTime(data.generated_at));
-    setText('error-bar', '');
+    showPageError('');
   }
 
   async function load() {
@@ -425,7 +701,12 @@
       if (response.status === 401) {
         token = '';
         try { sessionStorage.removeItem(TOKEN_KEY); } catch (err) { /* ignore */ }
-        showLogin('token rejected by the relay');
+        showLogin('login.errorRejected');
+        return;
+      }
+      if (response.status === 404) {
+        stop();
+        showPageError('error.disabled');
         return;
       }
       if (!response.ok) { throw new Error('HTTP ' + response.status); }
@@ -433,14 +714,18 @@
       render(data);
       schedule();
     } catch (err) {
-      setText('error-bar', 'stats unavailable: ' + (err && err.message ? err.message : err));
+      var detail = err && err.message ? err.message : String(err);
+      showPageError(
+        err && err.name === 'TypeError' ? 'error.network' : 'error.unavailable',
+        { detail: detail }
+      );
       schedule();
     }
   }
 
   function submit() {
     var value = ($('token').value || '').trim();
-    if (!value) { showLogin('token is empty'); return; }
+    if (!value) { showLogin('login.errorEmpty'); return; }
     token = value;
     try {
       if ($('remember').checked) { sessionStorage.setItem(TOKEN_KEY, token); }
@@ -458,10 +743,19 @@
 
   $('login-btn').addEventListener('click', submit);
   $('forget-btn').addEventListener('click', forget);
+  $('refresh-btn').addEventListener('click', function () { load(); });
   $('token').addEventListener('keydown', function (event) {
     if (event.key === 'Enter') { submit(); }
   });
+  var langButtons = document.querySelectorAll('.lang-btn');
+  for (var b = 0; b < langButtons.length; b += 1) {
+    langButtons[b].addEventListener('click', function (event) {
+      setLang(event.currentTarget.getAttribute('data-lang-choice'));
+    });
+  }
 
+  lang = detectLang();
+  applyI18n();
   try { token = sessionStorage.getItem(TOKEN_KEY) || ''; } catch (err) { token = ''; }
   if (token) { load(); } else { showLogin(''); }
 })();

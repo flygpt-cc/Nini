@@ -5,7 +5,32 @@ The dashboard answers the next ones — how much traffic moved, how many machine
 and clients there were, whether pairing or framing is failing — **without**
 collecting anything that identifies a person.
 
-![Relay dashboard](assets/relay-dashboard.png)
+![Relay dashboard](assets/relay-dashboard-en.png)
+
+## Language (中文 / English)
+
+Every string on the page goes through one inline `I18N` object with two complete
+packs (`zh`, `en`); the header carries the same two-segment `中 / EN` switcher
+as the Nini web console (30px tall, hover/focus visible, real `<button>`s so it
+is keyboard reachable).
+
+- **Default** follows `navigator.language`: anything starting with `en` is
+  English, everything else is Chinese.
+- **Persisted** in `localStorage["nini.relay.lang"]`; an explicit click wins over
+  the browser language on later visits.
+- **Applied** by rewriting the static copy and re-rendering the live values, and
+  `<html lang>` is kept in sync (`zh-CN` / `en`).
+- **Numbers and times** use `toLocaleString` with `zh-CN` / `en-US`, and the
+  uptime/duration units are translated too (`3 天 2 小时` vs `3d 2h`).
+
+| 中文 | English |
+| --- | --- |
+| ![中文大盘](assets/relay-dashboard-zh.png) | ![English dashboard](assets/relay-dashboard-en.png) |
+
+The dashboard is dark-only (the archive palette has no light variant), so both
+shots above are the dark theme. English mode contains no Chinese characters:
+the test suite parses both packs and asserts identical key sets, no CJK in
+`en`, and that every `data-i18n*` hook resolves to a real key.
 
 ## Enable it
 
@@ -147,6 +172,8 @@ rules:
   evicted first), and dropped on restart;
 - the token is a bearer secret: it is never put in a URL, never logged, and the
   page only stores it in `sessionStorage` after an explicit opt-in.
+- the only value kept in `localStorage` is the UI language flag
+  (`nini.relay.lang`); the token never touches `localStorage`.
 
 Operational note: `/admin` should be reached over a loopback interface, a
 private network or TLS at the edge — the dashboard itself adds authentication,
