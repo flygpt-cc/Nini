@@ -171,7 +171,6 @@ export function ConnectPage() {
       }
     })();
     // Runs once for the shell-seeded prefill.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
@@ -179,7 +178,6 @@ export function ConnectPage() {
     setMode('relay');
     setPairingNote(t('pairing.expiredHint'));
     window.setTimeout(() => codeField.current?.focus(), 80);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {

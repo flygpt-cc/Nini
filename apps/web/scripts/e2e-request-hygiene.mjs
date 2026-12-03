@@ -40,7 +40,6 @@ import WS from 'ws';
 import {
   buildWeb,
   captureFailure,
-  clickExpression,
   connectCdp,
   createRunner,
   freePort,

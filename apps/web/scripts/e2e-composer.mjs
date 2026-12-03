@@ -55,7 +55,6 @@ const SHOOT_HEIGHT = 900;
 
 const SEND = `[data-composer-send]`;
 const STOP = `[data-composer-stop]`;
-const RAIL = `document.querySelector('.composer-rail')`;
 const LABEL = `document.querySelector('.composer-label')`;
 
 async function shoot(page, name) {

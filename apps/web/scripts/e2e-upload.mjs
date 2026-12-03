@@ -520,7 +520,7 @@ async function main() {
   const cdp = await connectCdp(chrome.wsUrl);
   const page = await openPage(cdp, `${base}/connect`);
   const must = makeMust(runner, page.waitFor);
-  const { evaluate, waitFor } = page;
+  const { evaluate } = page;
 
   try {
     await must('连接页渲染', `!!document.querySelector('.mode-switch')`);

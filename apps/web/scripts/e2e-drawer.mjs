@@ -61,8 +61,6 @@ const OUT = path.join(WEB_DIR, 'screenshots');
 const TOKEN = 'e2e-drawer-token';
 /** Fixed local clock: 2026-12-03 12:00 (the day labels are derived from it). */
 const FIXED_CLOCK = new Date(2026, 11, 3, 12, 0, 0);
-const TODAY = '2026-12-03';
-const YESTERDAY = '2026-12-02';
 const TWO_DAYS_AGO = '2026-12-01';
 const PAGE = 30;
 /** 40 today + 20 yesterday + 15 two days ago = 3 pages (30 / 30 / 15). */
