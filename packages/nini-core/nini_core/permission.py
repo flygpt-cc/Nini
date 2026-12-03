@@ -83,9 +83,7 @@ def normalize_scope(scope: str | None) -> str:
         return DEFAULT_SCOPE
     value = str(scope).strip().lower()
     if value not in SCOPES:
-        raise ValueError(
-            f"invalid permission scope: {scope!r} (expected one of {sorted(SCOPES)})"
-        )
+        raise ValueError(f"invalid permission scope: {scope!r} (expected one of {sorted(SCOPES)})")
     return value
 
 

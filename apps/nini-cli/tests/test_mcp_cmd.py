@@ -43,6 +43,7 @@ def put_document(route) -> dict:
     assert payload["raw"].endswith("\n")
     return json.loads(payload["raw"])
 
+
 SERVERS = {
     "servers": [
         {"name": "filesystem", "state": "running", "tool_count": 3},
@@ -103,9 +104,7 @@ def test_mcp_group_help(tmp_path: Path) -> None:
 
 
 def test_ls_renders_name_state_tools_and_error(respx_mock, tmp_path: Path) -> None:
-    respx_mock.get(f"{BASE}/api/mcp/servers").mock(
-        return_value=httpx.Response(200, json=SERVERS)
-    )
+    respx_mock.get(f"{BASE}/api/mcp/servers").mock(return_value=httpx.Response(200, json=SERVERS))
     result = invoke(tmp_path, ["mcp", "ls"])
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "filesystem" in result.stdout
@@ -183,9 +182,7 @@ def test_add_merges_into_the_existing_config(respx_mock, tmp_path: Path) -> None
 
 
 def test_add_refuses_a_duplicate_without_force(respx_mock, tmp_path: Path) -> None:
-    respx_mock.get(f"{BASE}/api/mcp/config").mock(
-        return_value=httpx.Response(200, json=snapshot())
-    )
+    respx_mock.get(f"{BASE}/api/mcp/config").mock(return_value=httpx.Response(200, json=snapshot()))
     result = invoke(tmp_path, ["mcp", "add", "filesystem", "--command", "node"])
     assert result.exit_code == 1
     assert "already exists" in result.stdout + result.stderr
@@ -218,9 +215,7 @@ def test_add_rejects_a_malformed_env(tmp_path: Path) -> None:
 
 
 def test_rm_stops_then_deletes_from_the_config(respx_mock, tmp_path: Path) -> None:
-    respx_mock.get(f"{BASE}/api/mcp/config").mock(
-        return_value=httpx.Response(200, json=snapshot())
-    )
+    respx_mock.get(f"{BASE}/api/mcp/config").mock(return_value=httpx.Response(200, json=snapshot()))
     respx_mock.post(f"{BASE}/api/mcp/servers/filesystem/stop").mock(
         return_value=httpx.Response(200, json={"state": "stopped"})
     )
@@ -233,9 +228,7 @@ def test_rm_stops_then_deletes_from_the_config(respx_mock, tmp_path: Path) -> No
 
 
 def test_rm_unknown_server_exits_1(respx_mock, tmp_path: Path) -> None:
-    respx_mock.get(f"{BASE}/api/mcp/config").mock(
-        return_value=httpx.Response(200, json=snapshot())
-    )
+    respx_mock.get(f"{BASE}/api/mcp/config").mock(return_value=httpx.Response(200, json=snapshot()))
     result = invoke(tmp_path, ["mcp", "rm", "ghost"])
     assert result.exit_code == 1
     assert "not in the config" in result.stdout + result.stderr
@@ -245,9 +238,7 @@ def test_rm_unknown_server_exits_1(respx_mock, tmp_path: Path) -> None:
 def test_enable_disable_flips_the_disabled_flag(
     respx_mock, tmp_path: Path, command: str, flag: bool
 ) -> None:
-    respx_mock.get(f"{BASE}/api/mcp/config").mock(
-        return_value=httpx.Response(200, json=snapshot())
-    )
+    respx_mock.get(f"{BASE}/api/mcp/config").mock(return_value=httpx.Response(200, json=snapshot()))
     put = respx_mock.put(f"{BASE}/api/mcp/config").mock(
         return_value=httpx.Response(200, json={"path": "/tmp/mcp.json", "warnings": []})
     )

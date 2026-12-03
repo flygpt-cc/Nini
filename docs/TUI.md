@@ -757,6 +757,67 @@ skip 组在 splash 出现后 0.10 s 输入 `h`/`i`，两键都在 composer 里�
 **CPU**：`tui_bench.py` idle 0.06 %（门槛 1 %，空闲零定时器）；bench 自身显式
 `splash=False`，因为进场有独立的 pty 计时，且它从不阻塞输入。
 
+### 1.8 会话选择器：完整时间线（2026-12-03）
+
+用户口径：**`<leader>l` 的「会话列表」不是时间线的所有会话**——截图里是一行行
+`○ N93 Web 队列与插队  oc_ses_dc5 · idle` 的扁平列表，没有时间、没有分组、没有置顶，
+而且只有 30 条（`SESSION_LIST_LIMIT`，启动拉完就不再拉）。Web / App 早就是「按时间排的
+完整列表」，TUI 必须对齐。
+
+**数据**：启动仍只要一页（`GET /api/sessions?limit=30`），但改成走契约 §27 的分页响应，
+把 `items` 与 §32 的 `pinned[]` 一起并入 store（服务端把置顶行**排除在 items 之外**，
+不并进来会在侧栏凭空少掉置顶会话），并记下游标 `next_before` / `has_more`
+（`TuiStore.sessions_cursor` / `sessions_has_more`）。没有游标能力的老服务（测试 double）
+自动退回 `list_sessions(limit=30)`，面板只是没有「加载更早」行。
+
+**面板结构**（`widgets.py::SessionsScreen` + `tui/session_timeline.py`，后者是纯逻辑）：
+
+```
+┌ 切换会话 ─────────────────────────────────────────────┐
+│ 搜索标题 / 项目 / id                                  │ ← `/` 聚焦，输入即过滤（只过滤已加载行）
+│  置顶 ───────────────────────────────────────────     │ ← 不可选的分组标题行
+│  ● 21:19  TUI 会话列表改成时间线 · 001      nini-web  │ ← 状态点 · HH:MM · 标题 · 项目名
+│  ● 21:25  Web 队列与插队 · 000              nini      │
+│  今天 ───────────────────────────────────────────     │
+│  · 21:11  N93 置顶与日分组 · 002            testwow   │
+│  昨天 ───────────────────────────────────────────     │
+│  …                                                    │
+│  2026-12-01 ──────────────────────────────────────    │
+│  加载更早…                                            │ ← 可选；选中/滚到底触发下一页
+│ 62 个会话 · 继续下滚加载更早                            │ ← 已加载计数
+│ enter 打开 · / 搜索 · ctrl+d 删除 · esc 关闭            │
+└───────────────────────────────────────────────────────┘
+```
+
+| 规则 | 值 / 行为 | 说明 |
+| --- | --- | --- |
+| 排序 | 置顶（`pinned_at` 倒序）在前，其余 `updated_at` 倒序，`id` 破同毫秒 | 与 Web `SessionList` / `sessionGroups` 同序（`store._sort_sessions` 同口径） |
+| 分组 | `置顶` / `今天` / `昨天` / 本地 `YYYY-MM-DD` / `—`（时间戳坏） | 用**本地日历日**，分组由已加载行生成，空日不出现；语言切换时重算（`_relocalize` → `SessionsScreen.relocalize`） |
+| 行内容 | `状态点 HH:MM 标题  项目名` | 项目名 = `cwd` 的 basename（`SessionData.project`），同标题前缀的会话靠它区分；不再显示截断 id |
+| 分页 | 打开面板**不发请求**（用启动页 + 游标），每页 30，`?before=<next_before>` | 游标是服务端下发的不透明串，客户端不重建 |
+| 触发 | 选中「加载更早…」/ 方向键落到该行 / 滚到底（`TimelineOptionList.NearBottom`） | 加载中有占位行，失败是「加载失败：… · enter 重试」行（同一游标重试） |
+| 搜索 | 标题 / 项目名 / id 子串，大小写不敏感，只在**已加载**行里 | 底部「搜索更早的会话…」从当前游标继续翻页直到命中/到底 |
+| 搜索上限 | 每个关键词最多再走 **10 页**（`MAX_SEARCH_PAGES`），到顶显示「只搜索了最近 10 页…」 | 700+ 会话的机器不会被一次搜索全量拉下来 |
+| 删除 | `ctrl+d` → 确认框（默认「否」）→ 原地删除该行，游标与高亮/滚动位置都不重置 | 搜索框有焦点时 `ctrl+d` 不删（避免误删看不到的行） |
+| 空态 | 0 条：`还没有会话`；过滤 0 条：`没有匹配的会话` | |
+| 首屏性能 | 只渲染已加载页（30 行 + 分组标题 + 分页行，~5 ms） | 实测：30 与 700 会话的「打开面板」耗时都在 104–172 ms（headless Textual 的 screen push 本身，与档案无关），列表绘制 4.8 / 5.3 ms；把 700 行一次性塞进 OptionList 要 110 ms，所以只画已加载页。`test_first_frame_paints_only_the_loaded_page_not_the_archive` 钉住 `option_count ≤ 40` 与 < 250 ms |
+
+**与 Web / App 的一致性点**：排序（置顶→时间倒序）、分组（置顶 / 今天 / 昨天 / 日期）、
+行信息（时间 + 标题 + 项目 + 状态点）、分页（30/页、`has_more` + 不透明游标）、
+「搜索只过滤已加载、要继续得往下翻」、删除二次确认。差异只有呈现层：TUI 用终端行，
+没有 Web 的置顶按钮（TUI 只读展示置顶，不在本轮加写操作）。
+
+**截图**（stub 分页 double，320 会话：2 置顶 + 今天 + 昨天 + 更早，104×32）：
+
+| 文件 | 说明 |
+| --- | --- |
+| <http://127.0.0.1:8766/docs/nini/tui/sessions-full.png> | `<leader>l`：置顶 + 今天 + 昨天，行内是时间/标题/项目名，底部 `62 个会话 · 继续下滚加载更早` |
+| <http://127.0.0.1:8766/docs/nini/tui/sessions-search.png> | 输入 `nini-web`：只剩项目名匹配的行，分组标题跟着重算（今天 / 昨天 / 2026-12-01 / 2026-11-30） |
+| <http://127.0.0.1:8766/docs/nini/tui/sessions-full-en.png> | 英文：Pinned / Today / Yesterday |
+| <http://127.0.0.1:8766/docs/nini/tui/sessions-search-en.png> | 英文搜索 |
+
+复现：`uv run python apps/nini-cli/scripts/tui_sessions_screenshot.py zh` / `… en -en`。
+
 ---
 
 ## 2. 键位表（默认值 = opencode 默认值）
@@ -1137,11 +1198,45 @@ wrote apps/nini-cli/screenshots/lang-tui-en.{svg,png}
 - 两个负载敏感用例（`test_leader_timeout_expires…`、`test_thousand_messages_stay_virtualised…`）
   在本轮全量里通过，未单独重跑。
 
+会话选择器 = 完整时间线（2026-12-03）：
+
+```console
+$ uv run pytest apps/nini-cli -q
+690 passed in 198.62s (0:03:18)      # 基线 665 + 新增 25（tests/test_tui_sessions.py）
+$ uv run pytest apps/nini-cli/tests/test_tui_sessions.py -q
+25 passed
+$ uv run ruff check apps/nini-cli
+All checks passed!
+$ uv run python apps/nini-cli/scripts/tui_sessions_screenshot.py zh
+wrote apps/nini-cli/screenshots/sessions-full.{svg,png}
+wrote apps/nini-cli/screenshots/sessions-search.{svg,png}
+$ uv run python apps/nini-cli/scripts/tui_sessions_screenshot.py en -en
+wrote apps/nini-cli/screenshots/sessions-full-en.{svg,png}
+wrote apps/nini-cli/screenshots/sessions-search-en.{svg,png}
+```
+
+共享机器 load 50–300 时，中间几轮全量偶发过既有 transcript / 计时用例
+（`test_scrolling_to_the_top_loads_one_older_page`、`test_a_failed_page_shows_a_retry_row_and_retry_succeeds`、
+`test_leader_timeout_expires_and_the_next_key_goes_to_the_prompt`），单跑全过；
+上表是 load 回落后的一次全量，全绿。
+
+覆盖点（`test_tui_sessions.py`，25 条）：置顶优先 + `updated_at` 倒序（含 store 排序）、
+日分组标题（今天/昨天/更早，固定 `now`）与切语言重算、分组标题不可选且方向键跳过、
+分页（首屏 30 → 60 → 65 到底不再请求、打开面板不重拉第一页、`/` 聚焦搜索、
+方向键落到「加载更早」触发一页、滚到底触发一页且过期报告不重复翻页）、
+越界与重复页去重、删除保留游标、搜索（标题/项目/id）、「搜索更早」翻页直到命中、
+10 页上限后显示上限行、删除原地移除（游标与高亮不变）、空态、失败原因 + 重试行、
+首帧只画已加载页（`option_count ≤ 40` 且 `_refresh_list` < 250 ms）、
+服务端 `pinned[]` 启动即并入（置顶排在侧栏与面板首位）、没有游标能力的
+老服务（无 `page_sessions`）打开面板但不出「加载更早」行、真实
+`NiniClientAdapter.page_sessions` 发出 `?limit=30&before=<cursor>` 并带回 `pinned` / `next_before`
+且只计 1 次 `sessions` 请求。
+
 ---
 
 ## 7. 语言与文案
 
-TUI 与 CLI 共用 `nini_cli/i18n.py::t(key, **params)`（`CATALOG` 401 条，37 条沿用
+TUI 与 CLI 共用 `nini_cli/i18n.py::t(key, **params)`（`CATALOG` 426 条，37 条沿用
 `docs/brand/COPY.md` 的 key）。
 
 **语言解析顺序**（`i18n.resolve()`，从高到低）：

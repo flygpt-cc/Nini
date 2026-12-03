@@ -78,9 +78,7 @@ def test_peer_is_only_shared_when_explicitly_enabled(make_client) -> None:
 
     with agent(client) as agent_ws:
         code = issue_code(client)
-        with client.websocket_connect(
-            CLIENT_URL.format(code=code), headers=FAKE_HDR
-        ) as client_ws:
+        with client.websocket_connect(CLIENT_URL.format(code=code), headers=FAKE_HDR) as client_ws:
             assert recv(client_ws)["t"] == "route"
             opened = recv_type(agent_ws, "open")
             assert opened["peer"] == FAKE_IP
@@ -130,9 +128,7 @@ def test_structured_logs_never_contain_a_client_address(make_client) -> None:
             assert recv(agent_ws)["t"] == "ready"
 
             # client.rejected (bad code)
-            with client.websocket_connect(
-                "/v1/client?code=000000", headers=FAKE_HDR
-            ) as bad_ws:
+            with client.websocket_connect("/v1/client?code=000000", headers=FAKE_HDR) as bad_ws:
                 assert recv(bad_ws)["code"] == "invalid_code"
 
             # a full bridge: channel.opened / channel.closed
@@ -221,9 +217,7 @@ def test_access_log_handler_masks_the_client_address() -> None:
     buffer = io.StringIO()
     try:
         configure_access_log(stream=buffer)
-        logger.info(
-            '%s - "%s %s HTTP/%s" %d', f"{FAKE_IP}:51234", "GET", "/health", "1.1", 200
-        )
+        logger.info('%s - "%s %s HTTP/%s" %d', f"{FAKE_IP}:51234", "GET", "/health", "1.1", 200)
     finally:
         logger.handlers[:], logger.filters[:], logger.level, logger.propagate = saved
 

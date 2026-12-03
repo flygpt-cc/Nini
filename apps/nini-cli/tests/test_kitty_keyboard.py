@@ -76,9 +76,7 @@ def test_explicit_user_value_is_not_overwritten() -> None:
         "    'constant': bool(constants.DISABLE_KITTY_KEY),\n"
         "}))\n"
     )
-    completed = _run_python(
-        source, env=_clean_env(TEXTUAL_DISABLE_KITTY_KEY="0")
-    )
+    completed = _run_python(source, env=_clean_env(TEXTUAL_DISABLE_KITTY_KEY="0"))
     assert completed.returncode == 0, completed.stderr
     result = json.loads(completed.stdout)
     assert result["env"] == "0"  # setdefault did not clobber the user's choice
@@ -126,9 +124,7 @@ class _Pty:
         # Strip CSI / OSC sequences so needles match the visible screen.
         import re
 
-        cleaned = re.sub(
-            rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07", b"", cleaned
-        )
+        cleaned = re.sub(rb"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07", b"", cleaned)
         return cleaned.decode("utf-8", "replace").replace("\r", "")
 
     def wait_for(self, needle: str, timeout: float = 20.0) -> bool:

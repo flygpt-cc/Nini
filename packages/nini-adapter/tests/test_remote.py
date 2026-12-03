@@ -124,9 +124,7 @@ async def test_session_busy_is_typed(runtime: RemoteRuntime) -> None:
     await runtime.abort("ses_echo_0")
 
 
-async def test_events_are_forwarded_with_fresh_wire_seq(
-    echo_command: list[str], tmp_path
-) -> None:
+async def test_events_are_forwarded_with_fresh_wire_seq(echo_command: list[str], tmp_path) -> None:
     """Two counters: the adapter resumes at 501, the host's wire log starts at 1."""
     state = tmp_path / "echo-state"
     state.mkdir(parents=True, exist_ok=True)

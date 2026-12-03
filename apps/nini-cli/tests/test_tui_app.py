@@ -263,8 +263,7 @@ class FakeClient:
         if self.queue_refuse == "busy":
             raise NiniHTTPError(
                 409,
-                '{"code":"session_busy","message":"a turn is still running"'
-                ',"running_ms":32300}',
+                '{"code":"session_busy","message":"a turn is still running","running_ms":32300}',
             )
         position = len(self.accepted_queue) + 1
         receipt = {
@@ -334,9 +333,7 @@ class FakeClient:
         self.queue_remove_calls.append((session_id, queue_id))
         if self.queue_remove_404:
             raise NiniHTTPError(404, '{"code":"not_found"}')
-        self.queue_items = [
-            item for item in self.queue_items if item["queue_id"] != queue_id
-        ]
+        self.queue_items = [item for item in self.queue_items if item["queue_id"] != queue_id]
         return {"removed": True}
 
     async def abort(self, session_id: str) -> dict[str, Any]:
@@ -861,4 +858,3 @@ async def test_thousand_message_session_loads_only_its_newest_page() -> None:
         # Only the viewport blocks materialise Strips; the rest are heights.
         assert app.transcript.rendered_lines < app.transcript.total_lines
         assert app.transcript.region.height < 40
-

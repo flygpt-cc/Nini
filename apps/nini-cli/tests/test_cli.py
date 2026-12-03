@@ -539,9 +539,7 @@ def test_run_yes_allows_everything(respx_mock, ws_server, tmp_path: Path) -> Non
     assert "allow (yes)" in result.stdout
 
 
-def test_run_permission_timeout_denies(
-    respx_mock, ws_server, tmp_path: Path, monkeypatch
-) -> None:
+def test_run_permission_timeout_denies(respx_mock, ws_server, tmp_path: Path, monkeypatch) -> None:
     server = ws_server(permission_late_events())
     base = f"http://127.0.0.1:{server.port}"
     mock_session_run(respx_mock, base)
@@ -717,9 +715,7 @@ def test_attach_always_allows_only_the_same_tool(respx_mock, ws_server, tmp_path
     decisions: list[str] = []
     mock_permissions(respx_mock, base, server, decisions, ids=["perm_1", "perm_2", "perm_3"])
 
-    result = runner.invoke(
-        app, ["attach"], input="hi\na\nn\n/exit\n", env=env_for(tmp_path, base)
-    )
+    result = runner.invoke(app, ["attach"], input="hi\na\nn\n/exit\n", env=env_for(tmp_path, base))
     assert result.exit_code == 0, result.stdout + result.stderr
     assert decisions == ["allow", "allow", "deny"]
     # the second write reused "always": only the first one asked
@@ -874,9 +870,7 @@ def test_pair_legacy_fallback_needs_relay_url_when_off(respx_mock, tmp_path: Pat
     respx_mock.post(f"{base}/api/relay/pair").mock(
         return_value=httpx.Response(404, json={"detail": "Not Found"})
     )
-    result = runner.invoke(
-        app, ["pair"], env=env_for(tmp_path, base, NINI_RELAY_URL="off")
-    )
+    result = runner.invoke(app, ["pair"], env=env_for(tmp_path, base, NINI_RELAY_URL="off"))
     assert result.exit_code == 2
     assert t("cli.pair.noRelay") in result.stdout + result.stderr
 

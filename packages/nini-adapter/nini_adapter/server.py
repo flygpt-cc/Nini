@@ -305,9 +305,7 @@ class AdapterServer(ABC):
             raise
         except Exception as exc:  # never let one bad call kill the adapter
             log.exception("adapter method %s failed", method)
-            await self._send(
-                error(request_id, ADAPTER_FAILED, f"{type(exc).__name__}: {exc}")
-            )
+            await self._send(error(request_id, ADAPTER_FAILED, f"{type(exc).__name__}: {exc}"))
         else:
             self.requests_served += 1
             await self._send(result(request_id, payload))

@@ -221,8 +221,7 @@ _DDL_V6: list[str] = [
     " ON sessions(updated_at DESC) WHERE parent_id IS NULL",
     # `kind` follows `parent_id` (contract §33): no parent → root, parent →
     # subagent. Written once here so every legacy row is consistent at v6.
-    "UPDATE sessions SET kind = CASE WHEN parent_id IS NULL THEN 'root'"
-    " ELSE 'subagent' END",
+    "UPDATE sessions SET kind = CASE WHEN parent_id IS NULL THEN 'root' ELSE 'subagent' END",
 ]
 
 MIGRATIONS: dict[int, list[str]] = {
@@ -249,6 +248,7 @@ def statements_for(version: int, session_columns: set[str]) -> list[str]:
             continue
         statements.append(statement)
     return statements
+
 
 _SESSION_FIELDS = {
     "title",
@@ -523,9 +523,7 @@ class Store(Protocol):
     # subagents (contract §33)
     async def descendant_ids(self, session_id: str) -> list[str]: ...
 
-    async def subagent_summaries(
-        self, parent_ids: Sequence[str]
-    ) -> dict[str, dict[str, Any]]: ...
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]: ...
 
     async def subagent_summary(self, parent_id: str) -> dict[str, Any]: ...
 
@@ -904,9 +902,7 @@ class SqliteStore:
             parent_id, {"total": 0, "running": 0, "descendants": 0, "children": []}
         )
 
-    async def subagent_summaries(
-        self, parent_ids: Sequence[str]
-    ) -> dict[str, dict[str, Any]]:
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Aggregate subagent rows for many parents in a **fixed** number of queries.
 
         Three reads total regardless of parent count (never N+1):
@@ -923,8 +919,7 @@ class SqliteStore:
             return {}
         marks = ",".join("?" for _ in ids)
         cursor = await self.db.execute(
-            f"SELECT * FROM sessions WHERE parent_id IN ({marks})"
-            " ORDER BY created_at ASC, id ASC",
+            f"SELECT * FROM sessions WHERE parent_id IN ({marks}) ORDER BY created_at ASC, id ASC",
             ids,
         )
         children: dict[str, list[dict[str, Any]]] = {}
@@ -1015,9 +1010,7 @@ class SqliteStore:
             kind = derive_kind(parent)
             label = session_label(parent, row.get("label"))
             metadata = (
-                _metadata_text(row.get("metadata"))
-                if "metadata" in row
-                else current["metadata"]
+                _metadata_text(row.get("metadata")) if "metadata" in row else current["metadata"]
             )
             if (
                 current["parent_id"] == parent
@@ -1737,9 +1730,7 @@ class MemoryStore:
             parent_id, {"total": 0, "running": 0, "descendants": 0, "children": []}
         )
 
-    async def subagent_summaries(
-        self, parent_ids: Sequence[str]
-    ) -> dict[str, dict[str, Any]]:
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Same aggregate shape as sqlite, computed from the in-memory dicts."""
         ids = {str(item) for item in parent_ids if item}
         if not ids:

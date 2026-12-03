@@ -610,3 +610,79 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?limit=30" \
 - `GET /api/sessions/{id}` 以及 `session.created` / `session.updated` 事件都带同一个
   `pinned_at`。能力位：`GET /api/info.capabilities` 含 `sessions.pin` 时才支持调用
   （adapter 代理运行时可能返回 `501 pin_unsupported`）。
+
+---
+
+## 13. 子代理会话（契约 §33）
+
+子代理会话（subagent session）是某个父会话的子任务：有自己的消息与工具调用，
+但**默认不出现在主会话列表**，父会话行显示 `↳ N 个子代理`；点开卡片看子会话的
+独立时间线。客户端对子代理**只读**，不能启动/停止。协议全文见
+`docs/protocol/contract-v1.md` §33。
+
+### 13.1 列表：默认只含 root
+
+```bash
+# 默认：只返回 root（老客户端行为不变）
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?limit=30" \
+  | jq '{items: (.items|map({id, kind, label, subagents: .subagent_summary.descendants}))}'
+# → {"items":[{"id":"ses_parent","kind":null,"label":null,"subagents":3},
+#            {"id":"ses_other","kind":null,"label":null,"subagents":null}]}
+
+# 全部（管理视图，含子代理）
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?include=all&limit=200" \
+  | jq '[.items[] | {id, kind, label, parent_id}]'
+
+# 某个父的直接子级
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?parent_id=$SID" \
+  | jq '[.items[] | {id, kind, label}]'
+```
+
+- `include` 只接受 `root`（缺省）/ `all`，其它值 → `400 invalid_include`。
+- 有子代理的会话在列表项里附 `subagent_summary`；没有子代理的会话没有该键
+  （root 的旧 payload 形状保持不变）。
+- `pinned` 块同样只含 root；`limit` / `before` 游标语义不变。
+
+### 13.2 父会话详情与子级端点
+
+```bash
+# 父会话详情：带 subagent_summary
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID" | jq .subagent_summary
+# → {"total":2,"running":1,"descendants":3,
+#    "children":[{"id":"ses_child","label":"explore","status":"running",
+#                 "started_at":"…","finished_at":null,"tool_calls":14,"tokens":8120}]}
+
+# 直接子级（只读；与 session.subagents 的 data 同形）
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/children" | jq
+# → {"session_id":"ses_parent","total":2,"running":1,"descendants":3,"children":[…]}
+```
+
+- `children` 只列直接子级；`descendants` 是所有层级总数（折叠行用它）。
+- 子代理不存在 → `404 not_found`；运行时（adapter）不支持 → `501 subagents_unsupported`。
+- 能力位：`GET /api/info.capabilities` 含 `sessions.subagents`。
+
+### 13.3 事件 `session.subagents`
+
+父会话的事件流里收到（子代理创建 / 状态变化 / 删除时各一条，`seq` 连续）：
+
+```jsonc
+{"v":1,"seq":42,"ts":"2026-12-03T05:00:00.000Z","type":"session.subagents",
+ "session":"ses_parent",
+ "data":{"session_id":"ses_parent","total":2,"running":1,"descendants":3,
+         "children":[{"id":"ses_child","label":"explore","status":"running",
+                      "started_at":"…","finished_at":null,"tool_calls":14,"tokens":8120}]}}
+```
+
+客户端只靠这条事件更新折叠行，不必加载子会话。子代理自己的 `message.*` /
+`tool.*` 事件仍挂在子会话 id 下，**不会**进入父会话时间线。
+
+### 13.4 删除与导入
+
+- `DELETE /api/sessions/{parent}` → **级联删除**该父的所有后代（含多级嵌套），
+  每个被删会话各发一条 `session.deleted`。
+- `nini import opencode` 把源 `session_v2.parent_id` 映射为子代理；报告区分根/子代理：
+  `753 个会话（其中 646 个子代理 / 107 个根）`，`--json` 含
+  `sessions_root` / `sessions_subagent` / `subagents_imported` / `orphaned_parents`。
+- 父不存在（孤儿）的会话降级为 root 并计入 `orphaned_parents`。
+- `nini import opencode --relink`：只回填已导入行的 `parent_id`/`kind`/`label`，
+  不重复插入、不重读消息、幂等；报告 `扫描 766 · 回填 646 · 已是根 107 · 未匹配 N`。

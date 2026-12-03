@@ -433,9 +433,7 @@ class MemoryRuntime:
     async def publish_subagents(self, parent_id: str) -> dict[str, Any]:
         """Emit `session.subagents` for a parent (contract §33)."""
         summary = await self.subagent_summary(parent_id)
-        await self._emit(
-            "session.subagents", parent_id, {"session_id": parent_id, **summary}
-        )
+        await self._emit("session.subagents", parent_id, {"session_id": parent_id, **summary})
         return summary
 
     async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
@@ -443,9 +441,7 @@ class MemoryRuntime:
             parent_id, {"total": 0, "running": 0, "descendants": 0, "children": []}
         )
 
-    async def subagent_summaries(
-        self, parent_ids: Sequence[str]
-    ) -> dict[str, dict[str, Any]]:
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         wanted = [item for item in parent_ids if item]
         children: dict[str, list[Session]] = {}
         for session in self._sessions.values():
@@ -537,9 +533,7 @@ class MemoryRuntime:
         session = await self.get_session(session_id)
         key = (client_request_id or "").strip()
         if queue and (self.is_running(session_id) or self._prompt_queues.get(session_id)):
-            return await self._enqueue_prompt(
-                session_id, text, attachments, key, priority=priority
-            )
+            return await self._enqueue_prompt(session_id, text, attachments, key, priority=priority)
         if key:
             claim = self._prompt_keys.get((session_id, key))
             if claim is not None and claim["expires_at"] > time.time():
@@ -744,9 +738,7 @@ class MemoryRuntime:
             if index != 0:
                 waiting.insert(0, waiting.pop(index))
             items = [entry["queue_id"] for entry in waiting]
-            await self._emit(
-                "queue.reordered", session_id, {"items": items, "reason": "promote"}
-            )
+            await self._emit("queue.reordered", session_id, {"items": items, "reason": "promote"})
             return {"ok": True, "queue_id": queue_id, "position": 1, "items": items}
         return None
 

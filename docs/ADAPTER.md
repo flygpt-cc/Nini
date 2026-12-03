@@ -146,11 +146,12 @@ import asyncio
 from nini_adapter import AdapterServer
 from nini_protocol import Message, Part, Session
 
+
 class MyAgent(AdapterServer):
     capabilities = {"tools": True, "pty": False, "resume": True}
 
     async def list_sessions(self, limit=50):
-        return await self.store.recent(limit)              # list[Session]
+        return await self.store.recent(limit)  # list[Session]
 
     async def create_session(self, *, title=None, cwd=None, model=None):
         return await self.store.create(title or "New session", cwd, model)
@@ -158,7 +159,7 @@ class MyAgent(AdapterServer):
     async def get_session(self, session_id):
         found = await self.store.get(session_id)
         if found is None:
-            raise self.not_found(session_id)               # -> -32010
+            raise self.not_found(session_id)  # -> -32010
         return found
 
     async def delete_session(self, session_id):
@@ -170,12 +171,14 @@ class MyAgent(AdapterServer):
 
     async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
         message = Message(id=self.new_id("msg"), session=session_id, role="user")
-        message.parts = [Part(id=self.new_id("prt"), message_id=message.id,
-                              type="text", text=text)]
-        await self.emit("message.created", session_id,
-                        {"message": message.model_dump(mode="json", exclude={"parts"})})
-        asyncio.create_task(self.run_turn(session_id, message))   # 后台跑一轮
-        return message.id                                  # 立刻返回
+        message.parts = [Part(id=self.new_id("prt"), message_id=message.id, type="text", text=text)]
+        await self.emit(
+            "message.created",
+            session_id,
+            {"message": message.model_dump(mode="json", exclude={"parts"})},
+        )
+        asyncio.create_task(self.run_turn(session_id, message))  # 后台跑一轮
+        return message.id  # 立刻返回
 
     async def abort(self, session_id):
         task = self.turns.pop(session_id, None)
@@ -186,19 +189,30 @@ class MyAgent(AdapterServer):
 
     async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
         self.decisions[request_id] = decision
-        await self.emit("permission.resolved", self.sessions_of[request_id],
-                        {"request_id": request_id, "decision": decision,
-                         "by": by or "cli", "scope": scope, "tool": tool})
+        await self.emit(
+            "permission.resolved",
+            self.sessions_of[request_id],
+            {
+                "request_id": request_id,
+                "decision": decision,
+                "by": by or "cli",
+                "scope": scope,
+                "tool": tool,
+            },
+        )
         return {"ok": True, "decision": decision, "by": by or "cli"}
 
     async def run_turn(self, session_id, user_message):
         # ... 调模型，逐个 self.emit("part.delta", ...) ...
         # 需要审批时：emit("permission.requested", {"request": {...}})，等 decision
-        await self.emit("message.completed", session_id,
-                        {"message_id": assistant_id, "usage": {"output_tokens": 12}})
+        await self.emit(
+            "message.completed",
+            session_id,
+            {"message_id": assistant_id, "usage": {"output_tokens": 12}},
+        )
 
-asyncio.run(MyAgent(name="my-agent", version="1.0.0",
-                    seq_path="~/.my-agent/seq.json").run_stdio())
+
+asyncio.run(MyAgent(name="my-agent", version="1.0.0", seq_path="~/.my-agent/seq.json").run_stdio())
 ```
 
 要点（踩过就知道）：

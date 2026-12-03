@@ -358,9 +358,7 @@ def test_token_falls_back_to_the_root_file_without_an_active_workspace(
 
 
 @pytest.mark.respx(assert_all_called=False)
-def test_token_rotate_writes_the_active_workspace_file(
-    respx_mock, tmp_path: Path
-) -> None:
+def test_token_rotate_writes_the_active_workspace_file(respx_mock, tmp_path: Path) -> None:
     base = "https://svc.test"
     assert invoke(tmp_path, ["workspace", "new", "alpha"]).exit_code == 0
     activate_directly(tmp_path, "alpha")
@@ -374,9 +372,7 @@ def test_token_rotate_writes_the_active_workspace_file(
         return_value=httpx.Response(200, json={"protocol": 1, "capabilities": []})
     )
 
-    result = runner.invoke(
-        app, ["token", "--rotate"], env=env_for(tmp_path, NINI_SERVICE_URL=base)
-    )
+    result = runner.invoke(app, ["token", "--rotate"], env=env_for(tmp_path, NINI_SERVICE_URL=base))
     assert result.exit_code == 0, result.stdout + result.stderr
     rotated = workspace_token.read_text(encoding="utf-8").strip()
     assert rotated and rotated != "old-workspace-token"
@@ -387,9 +383,7 @@ def test_token_rotate_writes_the_active_workspace_file(
 
 
 @pytest.mark.respx(assert_all_called=False)
-def test_doctor_passes_the_token_check_in_workspace_mode(
-    respx_mock, tmp_path: Path
-) -> None:
+def test_doctor_passes_the_token_check_in_workspace_mode(respx_mock, tmp_path: Path) -> None:
     base = "https://svc.test"
     assert invoke(tmp_path, ["workspace", "new", "alpha"]).exit_code == 0
     activate_directly(tmp_path, "alpha")

@@ -100,5 +100,3 @@ def service_factory(nini_home: Path, fake_helper: FakeHelperFixture):
 @pytest.fixture
 def service(service_factory):
     return service_factory()
-
-

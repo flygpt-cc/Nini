@@ -268,8 +268,7 @@ async def wait_turn_finished(runtime, session_id: str, timeout: float = 10.0) ->
     while asyncio.get_running_loop().time() - start < timeout:
         events = await runtime.replay(0)
         if any(
-            event["type"] == "turn.finished" and event["session"] == session_id
-            for event in events
+            event["type"] == "turn.finished" and event["session"] == session_id for event in events
         ):
             return
         await asyncio.sleep(0.01)

@@ -558,9 +558,7 @@ class NiniTUIApp(App[None]):
             self._stop_motion_timer()
             return
         if self._motion_timer is None:
-            self._motion_timer = self.set_interval(
-                MOTION_FRAME_MS / 1000, self._tick_motion
-            )
+            self._motion_timer = self.set_interval(MOTION_FRAME_MS / 1000, self._tick_motion)
 
     def _stop_motion_timer(self) -> None:
         timer, self._motion_timer = self._motion_timer, None
@@ -612,9 +610,7 @@ class NiniTUIApp(App[None]):
                 self.store.set_sessions(rows)
                 self.store.sessions_has_more = bool(payload.get("has_more"))
                 cursor = payload.get("next_before")
-                self.store.sessions_cursor = (
-                    cursor if isinstance(cursor, str) and cursor else None
-                )
+                self.store.sessions_cursor = cursor if isinstance(cursor, str) and cursor else None
             else:
                 sessions = await client.list_sessions(limit=SESSION_LIST_LIMIT)
                 self.store.set_sessions(sessions)
@@ -1163,9 +1159,7 @@ class NiniTUIApp(App[None]):
                     chain = list(widget.ancestors_with_self) if widget is not None else []
                 except Exception:  # noqa: BLE001
                     chain = []
-                if not any(
-                    isinstance(node, (PromptArea, CompletionPanel)) for node in chain
-                ):
+                if not any(isinstance(node, (PromptArea, CompletionPanel)) for node in chain):
                     self.prompt.focus()
             return
         self.completion_blurred = False
@@ -1952,18 +1946,14 @@ class NiniTUIApp(App[None]):
             # Typing before picking a session is not an error: open the newest
             # one and send the draft there (same as Enter on an empty prompt).
             worker = (
-                self._open_recent_then_send_priority
-                if priority
-                else self._open_recent_then_send
+                self._open_recent_then_send_priority if priority else self._open_recent_then_send
             )
             self.run_worker(worker(text), name="turn")
             return
         if priority:
             # Alt+Enter: send with `priority: true` so a busy service puts it at
             # the head of the queue; when idle the service just runs it.
-            self.run_worker(
-                self._send_priority(text), name="send-priority", group="send-priority"
-            )
+            self.run_worker(self._send_priority(text), name="send-priority", group="send-priority")
             return
         if busy:
             # A turn is already running: ask the service to queue this prompt
@@ -2070,9 +2060,7 @@ class NiniTUIApp(App[None]):
         # The turn finished between the busy check and the POST: the service
         # ran the prompt normally, and message events will render it.
 
-    def _handle_prompt_error(
-        self, exc: Exception, text: str, *, was_running: bool
-    ) -> None:
+    def _handle_prompt_error(self, exc: Exception, text: str, *, was_running: bool) -> None:
         """One readable outcome for every prompt refusal (429 / 409 / other)."""
 
         code = getattr(exc, "code", None)
@@ -2165,9 +2153,7 @@ class NiniTUIApp(App[None]):
             draft = str(item.get("text") or "")
             if not draft:
                 continue
-            self.store.add_system_message(
-                "· " + t("tui.queue.cleared", text=_snippet(draft))
-            )
+            self.store.add_system_message("· " + t("tui.queue.cleared", text=_snippet(draft)))
         if len(cleared) == 1 and str(cleared[0].get("text") or ""):
             # Exactly one draft: restore it so a single Enter re-sends it.
             self._restore_draft(str(cleared[0]["text"]))

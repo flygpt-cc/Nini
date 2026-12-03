@@ -85,9 +85,7 @@ async def test_completed_message_ends_turn(respx_mock, ws_server) -> None:
     assert result.usage == {"input_tokens": 1, "output_tokens": 2}
 
 
-async def test_permission_after_completion_keeps_the_turn_open(
-    respx_mock, ws_server
-) -> None:
+async def test_permission_after_completion_keeps_the_turn_open(respx_mock, ws_server) -> None:
     """The reported defect: the tool asks for approval *after* message.completed."""
     events = [
         {

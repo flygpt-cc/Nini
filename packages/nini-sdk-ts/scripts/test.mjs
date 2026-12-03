@@ -1308,7 +1308,7 @@ async function startFakePromptService({ failures = 1, status = 200 } = {}) {
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
-      let body = null;
+      let body;
       try {
         body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
       } catch {

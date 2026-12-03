@@ -71,7 +71,6 @@ class ProviderPatchIn(BaseModel):
     enabled: bool | None = None
 
 
-
 def _runtime(request: Request) -> Any:
     return getattr(request.app.state, "runtime", None)
 
@@ -326,9 +325,7 @@ async def _probe(base_url: str, api_key: str | None) -> dict[str, Any]:
     headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
     started = time.perf_counter()
     try:
-        async with httpx.AsyncClient(
-            timeout=TEST_TIMEOUT_SECONDS, follow_redirects=True
-        ) as client:
+        async with httpx.AsyncClient(timeout=TEST_TIMEOUT_SECONDS, follow_redirects=True) as client:
             response = await client.get(url, headers=headers)
     except httpx.TimeoutException:
         return _probe_result(False, None, started, [], "timeout")

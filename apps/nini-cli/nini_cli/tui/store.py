@@ -63,9 +63,7 @@ DEFAULT_CACHE_SIZE = 3
 TURN_RUNNING_STATES = frozenset({"thinking", "tool", "generating"})
 """States that mean a turn is live (the status line animates at 10 fps)."""
 
-TURN_FINAL_STATES = frozenset(
-    {"completed", "aborted", "error", "max_iterations", "empty"}
-)
+TURN_FINAL_STATES = frozenset({"completed", "aborted", "error", "max_iterations", "empty"})
 """``turn.finished`` reasons (§N95) — each has its own status-line copy."""
 
 MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
@@ -88,7 +86,6 @@ def env_max_iterations(environ: Mapping[str, str] | None = None) -> int | None:
     except ValueError:
         return None
     return value if value > 0 else None
-
 
 
 def _as_dict(value: Any) -> dict:
@@ -248,9 +245,7 @@ class TuiStore:
         sid = session_id or self.active_session
         if sid is None:
             return 0
-        return sum(
-            1 for mid in self.messages.get(sid, []) if not mid.startswith("local_")
-        )
+        return sum(1 for mid in self.messages.get(sid, []) if not mid.startswith("local_"))
 
     def _touch_cache(self, session_id: str) -> list[str]:
         """Mark ``session_id`` as most-recently-used; returns the evicted ids."""
@@ -449,9 +444,7 @@ class TuiStore:
         waiting = self.queues.get(sid)
         if not waiting:
             return Change()
-        index = next(
-            (i for i, item in enumerate(waiting) if item.queue_id == queue_id), None
-        )
+        index = next((i for i, item in enumerate(waiting) if item.queue_id == queue_id), None)
         if index is None or index == 0:
             return Change()
         item = waiting.pop(index)
@@ -489,9 +482,7 @@ class TuiStore:
         queue_id = _str(raw.get("queue_id"))
         position = _seq_or_none(raw.get("position"))
         if queue_id and position:
-            index = next(
-                (i for i, item in enumerate(waiting) if item.queue_id == queue_id), None
-            )
+            index = next((i for i, item in enumerate(waiting) if item.queue_id == queue_id), None)
             if index is None:
                 return Change()
             target = min(max(0, position - 1), len(waiting) - 1)
@@ -839,9 +830,7 @@ class TuiStore:
 
         items = payload.get("items")
         raws: list[Mapping[str, Any]] = (
-            [item for item in items if isinstance(item, Mapping)]
-            if isinstance(items, list)
-            else []
+            [item for item in items if isinstance(item, Mapping)] if isinstance(items, list) else []
         )
         order = self.messages.setdefault(sid, [])
         fresh: list[str] = []
@@ -909,8 +898,10 @@ class TuiStore:
         """Whether an incremental event belongs to a transcript that is in memory."""
 
         raw_message = data.get("message")
-        sid = _str(data.get("session")) or _str(_as_dict(raw_message).get("session")) or (
-            session_id or ""
+        sid = (
+            _str(data.get("session"))
+            or _str(_as_dict(raw_message).get("session"))
+            or (session_id or "")
         )
         if sid:
             return self.has_transcript(sid) or sid == self.active_session
@@ -974,8 +965,14 @@ class TuiStore:
             sid = _str(data.get("session")) or _str(data.get("session_id")) or session_id
             return self.reorder_queue(sid, data)
 
-        if kind in {"message.created", "message.updated", "part.updated", "part.delta",
-                    "tool.call", "tool.result"} and not self._tracked(session_id, data):
+        if kind in {
+            "message.created",
+            "message.updated",
+            "part.updated",
+            "part.delta",
+            "tool.call",
+            "tool.result",
+        } and not self._tracked(session_id, data):
             # No transcript in memory for this session: a page fetched on open
             # is the source of truth, so there is nothing to accumulate here.
             return Change()
@@ -1052,9 +1049,7 @@ class TuiStore:
                     else:
                         reason = "completed"
                     steps = _seq_or_none(data.get("iterations"))
-                    turn_change = self.finish_turn(
-                        reason, steps=steps, error=raw_error
-                    )
+                    turn_change = self.finish_turn(reason, steps=steps, error=raw_error)
                 if session is not None:
                     session.status = "idle"
                 self.turn_started = False
@@ -1126,8 +1121,10 @@ class TuiStore:
                 self.turn_started = False
                 turn_change = self.finish_turn("error", error=message)
             title = error_title(code)
-            notice = f"{title} — {message}" if title is not None else (
-                f"{code}: {message}" if code else message
+            notice = (
+                f"{title} — {message}"
+                if title is not None
+                else (f"{code}: {message}" if code else message)
             )
             return Change(notices=[notice], turn_changed=turn_change.turn_changed)
 

@@ -221,9 +221,7 @@ def test_no_config_disables_the_config_half(respx_mock, tmp_path: Path) -> None:
     assert sent_body(route)["include_config"] is False
 
 
-def test_relink_sends_the_flag_and_renders_backfill_counts(
-    respx_mock, tmp_path: Path
-) -> None:
+def test_relink_sends_the_flag_and_renders_backfill_counts(respx_mock, tmp_path: Path) -> None:
     payload = {
         "dry_run": False,
         "relink": True,

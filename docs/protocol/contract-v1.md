@@ -153,13 +153,15 @@ class Runtime(Protocol):
     async def start(self) -> None: ...
     async def stop(self) -> None: ...
     async def list_sessions(self, limit: int = 50) -> list[Session]: ...
-    async def create_session(self, title: str | None = None, cwd: str | None = None,
-                             model: str | None = None) -> Session: ...
+    async def create_session(
+        self, title: str | None = None, cwd: str | None = None, model: str | None = None
+    ) -> Session: ...
     async def get_session(self, session_id: str) -> Session: ...
     async def delete_session(self, session_id: str) -> None: ...
     async def list_messages(self, session_id: str, limit: int = 200) -> list[Message]: ...
-    async def prompt(self, session_id: str, text: str,
-                     attachments: list[dict] | None = None) -> str:  # 返回 message_id
+    async def prompt(
+        self, session_id: str, text: str, attachments: list[dict] | None = None
+    ) -> str:  # 返回 message_id
         ...
     async def abort(self, session_id: str) -> None: ...
     async def resolve_permission(self, request_id: str, decision: str) -> None: ...
@@ -839,3 +841,147 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/pin
   携带同一个 `pinned_at`（未置顶为 `null`）。
 - `Queue` / 删除 / 导入等既有路径不受影响；置顶状态随会话行一起物理删除。
 - 存储迁移是追加式（`SCHEMA_VERSION` 3 → 4），旧数据库无损打开。
+
+## 33. 子代理会话（增量，向后兼容）
+
+opencode / 各类 agent 会把子任务写成**子代理会话**：它们有自己的消息与工具调用，
+但属于某个父会话，不应该出现在主会话列表里。产品口径（2026-12-03 定）：
+
+1. **默认折叠**：子代理不出现于主列表，父会话行显示 `↳ N 个子代理`；
+2. **只看**：客户端只能读，不能启动/停止子代理；
+3. **细节收进卡片**：子代理的工具调用不进父会话时间线，点开卡片看独立时间线。
+
+### 33.1 数据模型
+
+`sessions` 新增三列（迁移 `SCHEMA_VERSION` 5 → 6，追加式）：
+
+| 列 | 类型 | 语义 |
+|---|---|---|
+| `parent_id` | `TEXT NULL` | 父会话 id；`NULL` = root |
+| `kind` | `TEXT NOT NULL DEFAULT 'root'` | `root` / `subagent`，**由 `parent_id` 推导** |
+| `label` | `TEXT NULL` | 短显示名（`explore` / `plan` / …），root 为 `NULL` |
+
+- 索引：`(parent_id)` 与 `(parent_id IS NULL, updated_at DESC)` 部分索引；
+  默认列表与 `parent_id=` 查询都走索引，不做全表扫描后再过滤。
+- `kind` 与 `parent_id` 必须一致：有父 → `subagent`，无父 → `root`。
+  迁移与每次写入都会以 `parent_id` 为准修复 `kind`。
+- 导入来源的额外字段（opencode `fork_session_id`、token 拆分、`cost`）存进
+  `sessions.metadata`（JSON），不进入 contract 核心字段；本地会话为 `NULL`。
+- 旧库自动加列：先 `PRAGMA table_info(sessions)`，缺列才 `ALTER TABLE`；
+  753 条既有会话保持数据不变（`parent_id=NULL`、`kind='root'`、`label=NULL`）。
+
+`Session` 模型新增三个**可选**字段（缺省即 root，旧客户端忽略即可）：
+
+```jsonc
+Session {
+  id, title, cwd, model, status, pinned_at, created_at, updated_at,
+  parent_id?: string | null,   // 缺省 = root
+  kind?: "root" | "subagent",  // 缺省 = root
+  label?: string | null        // 子代理短名；root 不出现
+}
+```
+
+序列化规则：root 会话的 `parent_id` / `label` / `kind` **不出现在 JSON 里**，
+因此 root 的 wire 形状与 §32 完全一致；子代理才携带这三个字段。
+
+`subagent_summary`（父会话聚合，见 33.4）：
+
+```jsonc
+{ "total": 2, "running": 1, "descendants": 3,
+  "children": [
+    { "id": "ses_…", "label": "explore", "status": "running",
+      "started_at": "2026-12-03T05:00:00.000Z", "finished_at": null,
+      "tool_calls": 14, "tokens": 8120, "cost": 0.0123 },
+    { "id": "ses_…", "label": "plan", "status": "idle",
+      "started_at": "…", "finished_at": "…", "tool_calls": 3, "tokens": 900 }
+  ] }
+```
+
+- `children` 只列**直接**子级（点开卡片展示的层级）；
+- `total` = 直接子级数；`descendants` = 所有层级总数（折叠行 `↳ N` 用这个）；
+- `running` 统计直接子级中 `status="running"` 的数量；
+- `tokens` 优先用导入源汇总（`metadata.tokens`），本地会话用消息里持久化的
+  `usage` 求和；`cost` 仅在来源提供时出现。
+
+### 33.2 端点
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/sessions` | 默认**只返回 root**；`?include=all` 返回全部；`?parent_id=<id>` 返回该父的直接子级 |
+| GET | `/api/sessions/{id}/children` | 直接子级 + 每个状态摘要（只读） |
+| GET | `/api/sessions/{id}` | 父会话的响应带 `subagent_summary` |
+
+- `include` 只接受 `root` / `all`（缺省 `root`）；其它值 → `400 invalid_include`。
+- 列表每项若确有子代理，附加 `subagent_summary`；没有子代理的会话**不出现该键**
+  （保持旧 payload 形状）。摘要由一次批量聚合查询得到，不做 N+1。
+- `GET /api/sessions/{id}/children` → `{session_id, total, running, descendants, children: [...]}`
+  （与 `session.subagents` 的 `data` 同形）。
+- 子代理不能通过 `POST /api/sessions` 创建：HTTP 层不暴露 `parent_id`；
+  引擎内部（core / import）才写这个字段。客户端对子代理**只读**。
+- 运行时（adapter 代理）不支持 → `501 subagents_unsupported`；
+  `GET /api/info.capabilities` 含 `sessions.subagents` 时才可调用。
+
+### 33.3 事件 `session.subagents`
+
+父会话的事件流里新事件（客户端据此更新折叠行，不必加载子会话）：
+
+```jsonc
+{
+  "v": 1, "seq": 42, "ts": "2026-12-03T05:00:00.000Z",
+  "type": "session.subagents",
+  "session": "ses_parent",
+  "data": {
+    "session_id": "ses_parent",
+    "total": 2, "running": 1, "descendants": 3,
+    "children": [ { "id": "ses_child", "label": "explore", "status": "running",
+                    "started_at": "…", "finished_at": null,
+                    "tool_calls": 14, "tokens": 8120 } ]
+  }
+}
+```
+
+- 触发点：子会话**创建**、**状态变化**（running/idle/error）、**删除**时各推一条，
+  都发在父会话的 `session` 下；`seq` 与其它事件共享同一条连续序列，不跳号。
+- 子代理自己的消息 / 工具事件仍用子会话的 `session_id`，**从不**进入父会话流。
+- 删除父会话会级联删除所有后代（含多级嵌套），并对每个被删会话各发一条
+  `session.deleted`。
+
+### 33.4 列表与摘要语义
+
+- 默认 `GET /api/sessions` 等价于 `WHERE parent_id IS NULL`；`pinned` 块同样只含 root。
+- `?include=all` 用于「显示全部」的管理视图；`?parent_id=` 用于展开某个父级。
+  两者与 `limit` / `before` 游标可以组合，游标语义不变（仍按 `updated_at DESC, id DESC`）。
+- `subagent_summary` 的聚合在固定次数查询内完成：
+  子会话行（一次）、工具调用计数（一次）、token 汇总（一次）、后代计数（一次递归 CTE）。
+
+### 33.5 导入与 `--relink`
+
+opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）事实：
+
+- 表 `session_v2`，`parent_id` 非空即子代理；2026-12-03 实测 766 会话 / 646 子代理。
+- 映射：`parent_id` → `Session.parent_id`；`kind = parent_id ? subagent : root`；
+  `label` 优先取 `agent` 列，空则取标题首个 `·` / `(` / `（` / `/` 之前的片段，
+  再空则 `subagent`。
+- `tokens = tokens_input + tokens_output + tokens_reasoning`，连同 `cost`、
+  `fork_session_id` 存入 `metadata`；`fork_session_id` 非空当前按 root 处理
+  （实测 0 条），但字段不丢。
+- 导入报告区分根/子代理：`N 个会话（其中 M 个子代理 / K 个根）`，`--json` 里是
+  `sessions_root`、`sessions_subagent`、`subagents_imported`、`subagents_updated`、
+  `orphaned_parents`。
+- 孤儿：`parent_id` 指向源里不存在的会话时**降级为 root**并计入 `orphaned_parents`，
+  不产生悬空 `parent_id`。
+- `nini import opencode --relink`：只按源 `id` 匹配已导入的 `oc_*` 行，回填
+  `parent_id` / `kind` / `label`（并把源的 token/cost 写回 `metadata`）；不重复插入、
+  不重读消息，幂等（两次结果一致）。
+  报告：`扫描 766 · 回填 646 · 已是根 107 · 未匹配 N`（`relinked` / `roots` /
+  `unmatched` / `orphaned_parents`）。
+
+### 33.6 兼容性
+
+- 纯增量：新增可选字段、三个路由与一个事件；无字段改名、默认列表在全是 root 的
+  库上行为与 §32 完全相同。
+- 老客户端不发送 `include` / `parent_id` 时只拿到 root 列表，行为不变；
+  老客户端忽略 `parent_id` / `kind` / `label` / `subagent_summary` /
+  `session.subagents` 也照常工作。
+- 删除父会话 → 级联删除后代（选定策略）；删除子会话 → 只影响自身，并刷新父摘要。
+- 存储迁移是追加式（`SCHEMA_VERSION` 5 → 6），旧数据库无损打开。

@@ -73,14 +73,14 @@ async def test_two_sources_merge_and_nini_wins_on_name_clash(tmp_path) -> None:
     write_skill(
         opencode,
         "shared",
-        '---\nname: shared\ndescription: from opencode\ntriggers: [o]\n---\nopencode body\n',
+        "---\nname: shared\ndescription: from opencode\ntriggers: [o]\n---\nopencode body\n",
     )
     write_skill(
         home / "skills",
         "shared",
-        '---\nname: shared\ndescription: from nini\ntriggers: [n]\n---\nnini body\n',
+        "---\nname: shared\ndescription: from nini\ntriggers: [n]\n---\nnini body\n",
     )
-    write_skill(opencode, "only-opencode", '---\nname: only-opencode\ndescription: o\n---\nx\n')
+    write_skill(opencode, "only-opencode", "---\nname: only-opencode\ndescription: o\n---\nx\n")
     skills = load_skills(home=home, opencode_dir=opencode)
     by_name = {skill.name: skill for skill in skills}
     assert by_name["shared"].source == "nini"
@@ -185,9 +185,7 @@ async def test_prompt_with_unknown_skill_fails_before_persisting(tmp_path) -> No
         await runtime.stop()
 
 
-async def test_runtime_scans_the_configured_home_not_the_environment(
-    tmp_path, monkeypatch
-) -> None:
+async def test_runtime_scans_the_configured_home_not_the_environment(tmp_path, monkeypatch) -> None:
     write_skill(
         tmp_path / "home" / "skills",
         "from-home",

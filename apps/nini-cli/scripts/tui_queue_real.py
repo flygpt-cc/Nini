@@ -123,9 +123,7 @@ async def main() -> None:
 
                 second_text = "真跑：第二条消息在回合运行中排队"
                 app.submit_text(second_text)
-                queued = await wait_until(
-                    lambda: app.store.queue_count(sid) >= 1, timeout=5
-                )
+                queued = await wait_until(lambda: app.store.queue_count(sid) >= 1, timeout=5)
                 print(f"[2] TUI shows a queue row: {queued} ({app.queue_panel.plain_text!r})")
                 ok = ok and queued and "已排队 #1" in app.queue_panel.plain_text
 
@@ -138,8 +136,10 @@ async def main() -> None:
                 print(f"[4] screenshot: {shot}")
 
                 drained = await wait_until(
-                    lambda: app.store.queue_count(sid) == 0
-                    and second_text in app.transcript.visible_text(400),
+                    lambda: (
+                        app.store.queue_count(sid) == 0
+                        and second_text in app.transcript.visible_text(400)
+                    ),
                     timeout=20,
                 )
                 print(f"[5] dequeued + second turn streamed: {drained}")
@@ -160,9 +160,7 @@ async def main() -> None:
                     await asyncio.sleep(0.05)
                 draft = "abort me: 这条排队消息应该回到输入框"
                 app.submit_text(draft)
-                queued2 = await wait_until(
-                    lambda: app.store.queue_count(sid) >= 1, timeout=5
-                )
+                queued2 = await wait_until(lambda: app.store.queue_count(sid) >= 1, timeout=5)
                 print(f"[6] queued before abort: {running and queued2}")
                 ok = ok and running and queued2
 

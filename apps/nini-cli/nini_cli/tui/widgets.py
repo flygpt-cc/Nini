@@ -514,10 +514,7 @@ class SessionList(ScrollView):
         if not (region.x <= int(screen_x) < region.right):
             return None
         local = (
-            int(screen_y)
-            - self.region.y
-            - int(self.styles.padding.top)
-            + int(self.scroll_offset.y)
+            int(screen_y) - self.region.y - int(self.styles.padding.top) + int(self.scroll_offset.y)
         )
         if local < 0:
             return None
@@ -1568,12 +1565,7 @@ class TranscriptView(ScrollView):
         # The scrollbar column is not a card: the hand belongs to the content.
         if not (region.x <= int(screen_x) < region.right - self._scrollbar_cols):
             return None
-        local = (
-            int(screen_y)
-            - region.y
-            - int(self.styles.padding.top)
-            + int(self.scroll_offset.y)
-        )
+        local = int(screen_y) - region.y - int(self.styles.padding.top) + int(self.scroll_offset.y)
         found = self._block_at(local)
         if found is None:
             return None

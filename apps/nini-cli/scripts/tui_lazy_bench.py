@@ -112,9 +112,7 @@ async def run_child(
             "total_requests": client.requests.total,
             "sessions_listed": len(app.store.sessions),
             "sessions_with_transcript": app.store.cached_sessions(),
-            "loaded_messages": sum(
-                app.store.loaded_count(sid) for sid in app.store.session_order
-            ),
+            "loaded_messages": sum(app.store.loaded_count(sid) for sid in app.store.session_order),
             "rss_mb": rss_mb(),
         }
 
@@ -315,9 +313,7 @@ def main() -> int:
         os.environ["NINI_LAZY_BENCH_SESSION"] = args.session
 
     if os.environ.get(CHILD_ENV):
-        result = asyncio.run(
-            run_child(args.mode or "lazy", args.service, token, args.session)
-        )
+        result = asyncio.run(run_child(args.mode or "lazy", args.service, token, args.session))
         print(json.dumps(result, ensure_ascii=False))
         return 0
 
@@ -328,8 +324,10 @@ def main() -> int:
             payload = spawn(mode, args.service, token)
             payload["process_ms"] = round((time.perf_counter() - started) * 1000, 1)
             runs[mode].append(payload)
-            print(f"run {index + 1}/{args.runs} {mode}: {payload.get('wall_ms')} ms in-process",
-                  file=sys.stderr)
+            print(
+                f"run {index + 1}/{args.runs} {mode}: {payload.get('wall_ms')} ms in-process",
+                file=sys.stderr,
+            )
 
     if args.json:
         print(json.dumps(runs, ensure_ascii=False, indent=2))

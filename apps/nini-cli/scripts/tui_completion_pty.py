@@ -98,9 +98,7 @@ class Daemon:
         while time.time() < deadline:
             if self.proc.poll() is not None:
                 error = (
-                    self.proc.stderr.read().decode("utf-8", "replace")
-                    if self.proc.stderr
-                    else ""
+                    self.proc.stderr.read().decode("utf-8", "replace") if self.proc.stderr else ""
                 )
                 raise RuntimeError(f"daemon died:\n{error}")
             try:

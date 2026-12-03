@@ -44,11 +44,7 @@ def session(index: int) -> dict[str, Any]:
     minute = 59 - index
     return {
         "id": f"ses_{index:03d}",
-        "title": (
-            "TUI 数据加载生命周期"
-            if index == 0
-            else f"会话 {index}：把长会话拆成窗口"
-        ),
+        "title": ("TUI 数据加载生命周期" if index == 0 else f"会话 {index}：把长会话拆成窗口"),
         "status": "idle",
         "model": "deepseek-flash",
         "cwd": "/Users/example/nini",

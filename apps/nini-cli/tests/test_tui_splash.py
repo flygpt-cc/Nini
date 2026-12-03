@@ -272,9 +272,7 @@ def _brand_spans(lines: list[Any]) -> int:
     for line in lines:
         if "5b5bf5" in str(getattr(line, "style", "")).lower():
             total += 1
-        total += sum(
-            1 for span in line.spans if "5b5bf5" in str(span.style).lower()
-        )
+        total += sum(1 for span in line.spans if "5b5bf5" in str(span.style).lower())
     return total
 
 
@@ -497,9 +495,7 @@ def test_waiting_for_the_first_token_explains_itself_after_8s() -> None:
                     {"message_id": "m_u", "part": text_part("p_u", "m_u", "hi")},
                 ),
             )
-            await _wait_until(
-                lambda: "等待模型…" in app.transcript.visible_text(40), pilot
-            )
+            await _wait_until(lambda: "等待模型…" in app.transcript.visible_text(40), pilot)
             text = app.transcript.visible_text(40)
             assert "仍在等待" not in text
             assert app.motion_timer_active is True
@@ -507,14 +503,10 @@ def test_waiting_for_the_first_token_explains_itself_after_8s() -> None:
             # Fake clock: nine seconds in, the row says so instead of stalling.
             app.store.turn_started_at = time.monotonic() - 9
             app._tick_motion()
-            await _wait_until(
-                lambda: "仍在等待…" in app.transcript.visible_text(40), pilot
-            )
+            await _wait_until(lambda: "仍在等待…" in app.transcript.visible_text(40), pilot)
 
             client.push(*client.assistant_stream(["答", "案"], complete=True))
-            await _wait_until(
-                lambda: "答案" in app.transcript.visible_text(40), pilot
-            )
+            await _wait_until(lambda: "答案" in app.transcript.visible_text(40), pilot)
             text = app.transcript.visible_text(40)
             assert "等待模型" not in text
             assert app.motion_timer_active is False

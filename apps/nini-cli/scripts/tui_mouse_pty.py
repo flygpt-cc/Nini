@@ -317,8 +317,7 @@ def main() -> int:
         writes = session.probe.get("writes", [])
         check(
             "OSC 22 只在翻转时写（text→default→pointer→default→pointer→default→text）",
-            writes
-            == ["text", "default", "pointer", "default", "pointer", "default", "text"],
+            writes == ["text", "default", "pointer", "default", "pointer", "default", "text"],
             str(writes),
         )
         wire = session.osc22()

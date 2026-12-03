@@ -72,32 +72,44 @@ except ImportError:  # pragma: no cover - only when the venv is missing deps
     print("FATAL: websockets missing; run via `uv run python scripts/e2e_three_ends.py`")
     raise SystemExit(2) from None
 
-# Contract §2: the 19 event types. `server.heartbeat` is deliberately *not* used
-# for sequence checks — it is ephemeral and reuses the current seq (contract §4
-# heartbeat semantics), so counting it would produce false duplicates.
-EVENT_TYPES = frozenset(
-    {
-        "server.hello",
-        "server.heartbeat",
-        "session.created",
-        "session.updated",
-        "session.deleted",
-        "message.created",
-        "message.updated",
-        "message.completed",
-        "part.updated",
-        "part.delta",
-        "tool.call",
-        "tool.result",
-        "permission.requested",
-        "permission.resolved",
-        "pty.data",
-        "pty.exit",
-        "file.changed",
-        "error",
-        "resync.required",
-    }
-)
+# Contract §2 event types plus the §29 turn lifecycle pair. Kept in sync with the
+# protocol enum rather than hand-copied: a new event type used to be silently
+# dropped here, which showed up as `settle()` waiting forever on a seq the ends
+# were never allowed to record. Fall back to the literal list if the package is
+# not importable (the script is also run against a bare venv).
+try:
+    from nini_protocol.models import KNOWN_EVENT_TYPES as EVENT_TYPES
+except ImportError:  # pragma: no cover - only without the workspace installed
+    EVENT_TYPES = frozenset(
+        {
+            "server.hello",
+            "server.heartbeat",
+            "session.created",
+            "session.updated",
+            "session.deleted",
+            "session.subagents",
+            "message.created",
+            "message.updated",
+            "message.completed",
+            "part.updated",
+            "part.delta",
+            "tool.call",
+            "tool.result",
+            "permission.requested",
+            "permission.resolved",
+            "pty.data",
+            "pty.exit",
+            "file.changed",
+            "turn.started",
+            "turn.finished",
+            "error",
+            "resync.required",
+        }
+    )
+
+# `server.heartbeat` is deliberately excluded from sequence checks: it is
+# ephemeral and reuses the current seq (contract §4), so counting it would
+# produce false duplicates. `server.hello` is the connect frame, also unsequenced.
 SEQUENCED_TYPES = EVENT_TYPES - {"server.hello", "server.heartbeat", "ack"}
 
 WRITE_PATH = "e2e-written.txt"
@@ -603,7 +615,10 @@ class Harness:
                 stable = 0
             last = latest
             await asyncio.sleep(0.12)
-        raise AssertionError(f"events never settled (latest={last}, ends={len(ends)})")
+        # Name the laggard: "ends=3" alone cannot tell an end that is behind
+        # from an end that stopped streaming altogether.
+        detail = ", ".join(f"{end.name}={end.seqs()[-1] if end.seqs() else 0}" for end in ends)
+        raise AssertionError(f"events never settled (latest={last}, {detail})")
 
     # -- cleanup -----------------------------------------------------------
     def stop(self) -> None:
@@ -700,6 +715,9 @@ async def run(harness: Harness, steps_total: int) -> None:
             "NINI_TOKEN": token,
             "NINI_SERVICE_URL": api,
             "NO_COLOR": "1",
+            # Pin the CLI language: the code line is parsed below, and a Chinese
+            # or English host both have to yield the same, matchable output.
+            "NINI_LANG": "en",
             "PATH": os.environ.get("PATH", ""),
         }
         proc = await asyncio.to_thread(
@@ -712,7 +730,12 @@ async def run(harness: Harness, steps_total: int) -> None:
             timeout=30,
         )
         output = (proc.stdout or "") + (proc.stderr or "")
-        match = re.search(r"pairing code:\s*([0-9A-Z]{5}-[0-9A-Z]{5})", output)
+        match = re.search(r"pairing code:\s*([0-9A-Z]{5}-[0-9A-Z]{5})", output) or re.search(
+            # ...and stay locale-proof: the code is Crockford base32 and is the
+            # only XXXXX-XXXXX token the command prints, whatever the label says.
+            r"\b([0-9A-HJKMNP-TV-Z]{5}-[0-9A-HJKMNP-TV-Z]{5})\b",
+            output,
+        )
         step.check("nini pair exit 0", proc.returncode == 0, output.strip()[-400:])
         step.check(
             "nini pair printed a 10-char Crockford code",

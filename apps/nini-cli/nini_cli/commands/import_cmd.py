@@ -137,9 +137,7 @@ def opencode(
         bool,
         typer.Option("--relink", help=t("cli.import.optRelink")),
     ] = False,
-    json_output: Annotated[
-        bool, typer.Option("--json", help=t("cli.import.optJson"))
-    ] = False,
+    json_output: Annotated[bool, typer.Option("--json", help=t("cli.import.optJson"))] = False,
     no_auto_start: Annotated[
         bool,
         typer.Option("--no-auto-start", help=t("cli.autoStartOff")),
@@ -279,8 +277,9 @@ def _render_scan(report: import_api.Report) -> None:
 
     _render_config(report, dry_run=True)
     _render_skipped(report)
-    ui.line(t("cli.import.scanElapsed", elapsed=ui.fmt_duration(report.elapsed_ms / 1000)),
-            style="dim")
+    ui.line(
+        t("cli.import.scanElapsed", elapsed=ui.fmt_duration(report.elapsed_ms / 1000)), style="dim"
+    )
     ui.line(t("cli.import.dryRunNote"), style="dim")
 
 

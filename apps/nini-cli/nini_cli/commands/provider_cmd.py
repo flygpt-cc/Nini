@@ -29,6 +29,7 @@ def echo_notice() -> str:
     """``nini provider ls`` / ``model`` footer: "this is the echo demo"."""
     return t("cli.provider.echoNotice")
 
+
 app = typer.Typer(
     help="管理模型 provider（~/.nini/providers.json）。",
     no_args_is_help=True,

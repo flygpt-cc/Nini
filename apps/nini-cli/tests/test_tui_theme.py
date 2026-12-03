@@ -127,7 +127,7 @@ async def test_config_bad_appearance_theme_is_a_warning_not_an_error(
     tmp_path: Path, monkeypatch: Any
 ) -> None:
     monkeypatch.setenv("NINI_HOME", str(tmp_path))
-    (tmp_path / "config.toml").write_text('[appearance]\ntheme = 42\n', encoding="utf-8")
+    (tmp_path / "config.toml").write_text("[appearance]\ntheme = 42\n", encoding="utf-8")
     config = load_config()
     assert config.appearance_theme == "auto"
     assert config.warnings and "appearance.theme" in config.warnings[0]
@@ -183,6 +183,7 @@ async def test_light_theme_survives_switching_back_to_dark() -> None:
     text = "```py\nx = 1\n```\n"
     pal.activate("light")
     light_lines = renderer.render("k", text, 40, _console(40))
+
     def plates(lines: Any) -> set[tuple[int, int, int]]:
         out = set()
         for line in lines:
@@ -271,9 +272,7 @@ async def test_invalid_config_theme_raises_a_visible_warning(monkeypatch: Any) -
         await pilot.pause()
         # No transcript is open at startup, so chrome lines live in the welcome
         # pane until a session is opened.
-        text = "\n".join(
-            [app.transcript.visible_text(20), *app.store.pending_notices]
-        )
+        text = "\n".join([app.transcript.visible_text(20), *app.store.pending_notices])
         assert "neon" in text
 
 
@@ -293,9 +292,7 @@ async def test_config_warnings_are_announced_after_bootstrap(monkeypatch: Any) -
     async with app.run_test(size=(80, 24)) as pilot:
         await app.wait_bootstrap()
         await pilot.pause()
-        text = "\n".join(
-            [app.transcript.visible_text(20), *app.store.pending_notices]
-        )
+        text = "\n".join([app.transcript.visible_text(20), *app.store.pending_notices])
         assert "appearance must be a table" in text
 
 

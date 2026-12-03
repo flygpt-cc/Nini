@@ -311,9 +311,7 @@ class Report:
             sessions_imported=_first_int(payload, "sessions_imported") or 0,
             sessions_updated=_first_int(payload, "sessions_updated") or 0,
             sessions_root=_first_int(payload, "sessions_root", "root_sessions_scanned") or 0,
-            sessions_subagent=_first_int(
-                payload, "sessions_subagent", "subagent_sessions_scanned"
-            )
+            sessions_subagent=_first_int(payload, "sessions_subagent", "subagent_sessions_scanned")
             or 0,
             subagents_imported=_first_int(payload, "subagents_imported") or 0,
             subagents_updated=_first_int(payload, "subagents_updated") or 0,

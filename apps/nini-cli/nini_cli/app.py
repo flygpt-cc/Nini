@@ -150,9 +150,7 @@ app.command("run", help=t("cli.help.run"))(run_cmd.run)
 app.command("attach", help=t("cli.help.attach"))(attach_cmd.attach)
 app.command("token", help=t("cli.help.token"))(token_cmd.token)
 app.command("pair", help=t("cli.help.pair"))(pair_cmd.pair)
-app.command("doctor", help=t("cli.help.doctor"))(
-    doctor_cmd.doctor
-)
+app.command("doctor", help=t("cli.help.doctor"))(doctor_cmd.doctor)
 app.add_typer(
     workspace_cmd.workspace_app,
     name="workspace",

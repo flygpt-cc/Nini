@@ -386,9 +386,7 @@ def logs_text(payload: Any, response_text: str = "") -> str:
 
 async def fetch_logs_async(cfg: Config, name: str, limit: int = 200) -> str:
     async with client(cfg) as http:
-        response = await http.get(
-            f"/api/mcp/servers/{_quote(name)}/logs", params={"limit": limit}
-        )
+        response = await http.get(f"/api/mcp/servers/{_quote(name)}/logs", params={"limit": limit})
     check(response, per_server=True)
     return logs_text(json_body(response), response.text)
 

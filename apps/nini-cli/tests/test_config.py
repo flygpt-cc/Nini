@@ -89,9 +89,7 @@ def test_relay_defaults_to_the_official_url(tmp_path: Path, monkeypatch) -> None
 
 
 @pytest.mark.parametrize("value", ["off", "none", "disabled", "", "  OFF "])
-def test_relay_off_spellings_disable_it(
-    tmp_path: Path, monkeypatch, value: str
-) -> None:
+def test_relay_off_spellings_disable_it(tmp_path: Path, monkeypatch, value: str) -> None:
     monkeypatch.setenv("NINI_HOME", str(tmp_path))
     monkeypatch.setenv("NINI_RELAY_URL", value)
     config = load_config()

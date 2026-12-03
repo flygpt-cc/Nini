@@ -476,9 +476,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             # A different key claimed the machine: every client token dies with it.
             await ctx.registry.revoke_machine_tokens(machine)
         if replaced is not None:
-            log_event(
-                "machine.replaced", machine=machine, old=replaced.conn_id, new=conn.conn_id
-            )
+            log_event("machine.replaced", machine=machine, old=replaced.conn_id, new=conn.conn_id)
             await _kick_replaced(ctx, replaced)
 
         await conn.send({"t": T_READY, "machine": machine, "v": 1})
@@ -1090,9 +1088,7 @@ async def _deny(
             )
 
 
-async def _reject_client(
-    websocket: WebSocket, code: str, message: str, close_code: int
-) -> None:
+async def _reject_client(websocket: WebSocket, code: str, message: str, close_code: int) -> None:
     await websocket.send_text(dumps(error(code, message)))
     with suppress(Exception):
         await websocket.close(code=close_code)

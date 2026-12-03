@@ -443,9 +443,7 @@ class RemoteRuntime:
             return
         log.debug("ignoring adapter frame %r", method)
 
-    async def _on_disconnect(
-        self, transport: _StdioTransport | _WsTransport, reason: str
-    ) -> None:
+    async def _on_disconnect(self, transport: _StdioTransport | _WsTransport, reason: str) -> None:
         if self._transport is transport:
             self._transport = None
         self._ready.clear()
@@ -609,9 +607,7 @@ class RemoteRuntime:
         try:
             await asyncio.wait_for(self._ready.wait(), timeout=self.reconnect_wait)
         except TimeoutError:
-            raise AdapterUnavailable(
-                self._runtime_error or "adapter is restarting"
-            ) from None
+            raise AdapterUnavailable(self._runtime_error or "adapter is restarting") from None
 
     async def _rpc(self, method: str, params: Mapping[str, Any] | None = None) -> Any:
         await self._ensure_ready()
@@ -650,9 +646,7 @@ class RemoteRuntime:
         cwd: str | None = None,
         model: str | None = None,
     ) -> WireSession:
-        payload = await self._rpc(
-            "sessions.create", {"title": title, "cwd": cwd, "model": model}
-        )
+        payload = await self._rpc("sessions.create", {"title": title, "cwd": cwd, "model": model})
         session = session_from_wire(payload)
         self._sessions[session.id] = session
         return session

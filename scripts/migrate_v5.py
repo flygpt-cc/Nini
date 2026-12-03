@@ -96,9 +96,7 @@ def sources_from_paths(paths: list[str], registry: dict[str, dict[str, object]])
     return sources
 
 
-def _registry_entry_for(
-    registry: dict[str, dict[str, object]], home: Path
-) -> dict[str, object]:
+def _registry_entry_for(registry: dict[str, dict[str, object]], home: Path) -> dict[str, object]:
     """Registry row whose ``state_dir`` (or id) is this state directory."""
     real = os.path.realpath(home)
     for entry in registry.values():
@@ -121,15 +119,19 @@ def human_bytes(count: int) -> str:
 
 def print_plan(report: dict[str, object]) -> None:
     target = report["target"]
-    print(f"target      {target['path']}  v{target['schema_version']}"
-          f"  sessions={target['sessions']}  events={target['events']}")
+    print(
+        f"target      {target['path']}  v{target['schema_version']}"
+        f"  sessions={target['sessions']}  events={target['events']}"
+    )
     if target.get("daemon"):
         for item in target["daemon"]:
             print(f"  ! daemon   {item['path']}: {item['reason']}")
     print("\nsources")
-    print(f"  {'name':<28} {'ver':>3} {'sessions':>8} {'messages':>9} {'parts':>8}"
-          f" {'events':>8} {'db':>9} {'uploads':>8} {'dup>target':>10} {'dup>others':>10}"
-          f" {'wins':>5}")
+    print(
+        f"  {'name':<28} {'ver':>3} {'sessions':>8} {'messages':>9} {'parts':>8}"
+        f" {'events':>8} {'db':>9} {'uploads':>8} {'dup>target':>10} {'dup>others':>10}"
+        f" {'wins':>5}"
+    )
     for name, entry in report["per_source"].items():
         if not entry["exists"]:
             print(f"  {name:<28}  missing ({entry['db']})")
@@ -151,25 +153,37 @@ def print_plan(report: dict[str, object]) -> None:
     uploads = report["uploads"]
     print("\nmerge")
     print(f"  unique sessions   {report['unique_sessions']}")
-    print(f"  duplicate ids     {duplicates['total']} (cross-source {duplicates['cross_source']},"
-          f" dropped rows {duplicates['dropped_rows']}, already in target"
-          f" {duplicates['already_in_target']})")
-    print(f"  import            sessions={report['import_counts']['sessions']}"
-          f" messages={report['import_counts']['messages']}"
-          f" parts={report['import_counts']['parts']}")
-    print(f"  events            {events['to_import']} rows, seq {events['target_max_seq'] + 1}"
-          f"..{events['final_max_seq']} ({events['unscoped_skipped']} unscoped skipped)")
-    print(f"  uploads           {uploads['unique_files']} files"
-          f" / {human_bytes(uploads['unique_bytes'])} unique"
-          f" ({uploads['duplicate_files']} duplicate files)")
+    print(
+        f"  duplicate ids     {duplicates['total']} (cross-source {duplicates['cross_source']},"
+        f" dropped rows {duplicates['dropped_rows']}, already in target"
+        f" {duplicates['already_in_target']})"
+    )
+    print(
+        f"  import            sessions={report['import_counts']['sessions']}"
+        f" messages={report['import_counts']['messages']}"
+        f" parts={report['import_counts']['parts']}"
+    )
+    print(
+        f"  events            {events['to_import']} rows, seq {events['target_max_seq'] + 1}"
+        f"..{events['final_max_seq']} ({events['unscoped_skipped']} unscoped skipped)"
+    )
+    print(
+        f"  uploads           {uploads['unique_files']} files"
+        f" / {human_bytes(uploads['unique_bytes'])} unique"
+        f" ({uploads['duplicate_files']} duplicate files)"
+    )
     print(f"  backup estimate   {human_bytes(report['backup_bytes'])}")
-    print(f"  relay rebind      {report['relay_rebind_needed']}"
-          f" ({report['relay']['distinct']} distinct server ids)")
+    print(
+        f"  relay rebind      {report['relay_rebind_needed']}"
+        f" ({report['relay']['distinct']} distinct server ids)"
+    )
     print(f"\nprojects ({len(report['projects'])})")
     for project in report["projects"]:
         origin = project.get("origin")
-        print(f"  {project['sessions']:>4}  {project['name']:<36} {project['path'] or '(legacy)'}"
-              f"  [{origin}]")
+        print(
+            f"  {project['sessions']:>4}  {project['name']:<36} {project['path'] or '(legacy)'}"
+            f"  [{origin}]"
+        )
     if report["warnings"]:
         print("\nwarnings")
         for warning in report["warnings"]:
@@ -181,11 +195,7 @@ def main(argv: list[str] | None = None) -> int:
     home = home_dir(args.home).resolve()
     registry = read_registry(home)
     target = Path(args.target).expanduser() if args.target else home / "nini.db"
-    sources = (
-        sources_from_paths(args.source, registry)
-        if args.source
-        else discover_sources(home)
-    )
+    sources = sources_from_paths(args.source, registry) if args.source else discover_sources(home)
 
     if args.apply:
         if not args.yes:

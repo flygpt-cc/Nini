@@ -66,9 +66,7 @@ def read_png(path: Path) -> tuple[int, int, int, bytes]:
         kind = data[pos + 4 : pos + 8]
         payload = data[pos + 8 : pos + 8 + length]
         if kind == b"IHDR":
-            width, height, depth, color, _, _, interlace = struct.unpack(
-                ">IIBBBBB", payload
-            )
+            width, height, depth, color, _, _, interlace = struct.unpack(">IIBBBBB", payload)
             if depth != 8 or interlace != 0:
                 raise SystemExit(f"{path}: only 8-bit non-interlaced PNGs")
             channels = {0: 1, 2: 3, 4: 2, 6: 4}[color]
@@ -160,18 +158,14 @@ def wordmark_box(
     threshold = max(2, (bottom - top + 1) // 20)
     while left < right:
         hits = sum(
-            1
-            for y in range(top, bottom + 1)
-            if pixels[(y * width + left) * channels + 3] > 40
+            1 for y in range(top, bottom + 1) if pixels[(y * width + left) * channels + 3] > 40
         )
         if hits >= threshold:
             break
         left += 1
     while right > left:
         hits = sum(
-            1
-            for y in range(top, bottom + 1)
-            if pixels[(y * width + right) * channels + 3] > 40
+            1 for y in range(top, bottom + 1) if pixels[(y * width + right) * channels + 3] > 40
         )
         if hits >= threshold:
             break
@@ -358,8 +352,7 @@ def main() -> int:
         mark_h = mark_box[3] - mark_box[1] + 1
         if abs(SPLASH_COLS / SPLASH_ROWS - mark_w / mark_h) > 0.02:
             raise SystemExit(
-                f"mark crop {mark_w}×{mark_h} is not square enough for "
-                f"{SPLASH_COLS}×{SPLASH_ROWS}"
+                f"mark crop {mark_w}×{mark_h} is not square enough for {SPLASH_COLS}×{SPLASH_ROWS}"
             )
         mark_sizes[name] = (mark_w, mark_h)
         splash = sample(
@@ -399,9 +392,7 @@ def main() -> int:
         "\n"
         "#: (mark source, sha256, lockup source, sha256) — a test fails when a\n"
         "#: brand asset changes without regenerating this module.\n"
-        "SOURCES: dict[str, tuple[str, str, str, str]] = {\n"
-        + "\n".join(sources)
-        + "\n}\n"
+        "SOURCES: dict[str, tuple[str, str, str, str]] = {\n" + "\n".join(sources) + "\n}\n"
         "\n"
         f"SPLASH_WIDTH = {SPLASH_COLS}\n"
         f"SPLASH_HEIGHT = {SPLASH_ROWS // 2}\n"

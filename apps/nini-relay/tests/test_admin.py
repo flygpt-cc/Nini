@@ -249,7 +249,6 @@ def test_install_cards_have_keyboard_copy_buttons(make_client) -> None:
     assert "1500" in page
 
 
-
 def test_stats_requires_a_bearer_token(make_client) -> None:
     _app, api = make_client(admin_token=TOKEN)
 

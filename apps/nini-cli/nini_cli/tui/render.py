@@ -805,9 +805,7 @@ def render_earlier(
         row.append(t("tui.history.loading"), style=palette.WARN)
         row.append("  ")
         cells = max(1, min(12, width - 14))
-        position = splash.sweep_index(
-            elapsed_ms, cells, reduced=splash.reduced_motion()
-        )
+        position = splash.sweep_index(elapsed_ms, cells, reduced=splash.reduced_motion())
         for index in range(cells):
             near = abs(index - position) <= 1
             row.append(

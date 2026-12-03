@@ -49,9 +49,13 @@ from nini_cli.i18n import t
 
 DEFAULT_PROMPT_TIMEOUT = 30.0
 PARAM_PREVIEW_CHARS = 500
+
+
 def choices() -> str:
     """The letters are stable; only the labels are localized (contract §23)."""
     return t("cli.permission.choices")
+
+
 ALL_TOOLS = "*"
 
 Reader = Callable[[str, float], Awaitable[str | None]]
@@ -158,9 +162,7 @@ class PermissionBroker:
             else:  # 0 = wait forever
                 answer = await call
         except TimeoutError:
-            self.notice(
-                t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=tool)
-            )
+            self.notice(t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=tool))
             return Decision("deny", "timeout")
         except asyncio.CancelledError:
             # Ctrl-C with the prompt up: deny *this* request and keep the turn
@@ -173,9 +175,7 @@ class PermissionBroker:
 
         if answer is None:
             # The reader's own timeout fired (e.g. select() saw nothing to read).
-            self.notice(
-                t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=tool)
-            )
+            self.notice(t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=tool))
             return Decision("deny", "timeout")
 
         # Case-sensitive on purpose: `a` (this tool, this session) and `A` (every
@@ -200,9 +200,7 @@ _READER_SLACK = 0.25
 """Extra time allowed on top of the prompt timeout before we force a deny."""
 
 
-def _render_request(
-    request: dict[str, Any], notice: Callable[[str], None]
-) -> None:
+def _render_request(request: dict[str, Any], notice: Callable[[str], None]) -> None:
     notice(t("cli.permission.requested", label=request_label(request)))
     preview = parameter_preview(request)
     if preview:

@@ -266,8 +266,10 @@ class BenchClient:
                 ),
                 self._event(
                     "part.updated",
-                    {"message_id": mid, "part": {"id": pid, "message_id": mid, "type": "text",
-                                                 "text": ""}},
+                    {
+                        "message_id": mid,
+                        "part": {"id": pid, "message_id": mid, "type": "text", "text": ""},
+                    },
                 ),
             ]
         return [
@@ -308,9 +310,7 @@ def run_child(*, messages: int, stream_rate: float) -> int:
     # The bench measures the steady-state UI: the 600 ms entry overlay has its
     # own pty evidence (``tui_splash_pty.py``) and would otherwise be timed as
     # startup latency even though it never blocks the composer.
-    app = NiniTUIApp(
-        client=client, keymap=Keymap.default(), reconnect_initial=0.05, splash=False
-    )
+    app = NiniTUIApp(client=client, keymap=Keymap.default(), reconnect_initial=0.05, splash=False)
 
     stop = threading.Event()
     request: dict[str, Any] = {"label": "", "seconds": 0.0}
@@ -540,9 +540,10 @@ def one_run(*, messages: int, stream_rate: float, verbose: bool) -> Reading:
     reading = Reading()
     session = Session(messages=messages, stream_rate=stream_rate)
     try:
-        reading.first_paint_ms = session.wait_for(
-            lambda: bool(session.output), 15.0, label="first paint"
-        ) or 0.0
+        reading.first_paint_ms = (
+            session.wait_for(lambda: bool(session.output), 15.0, label="first paint") or 0.0
+        )
+
         # Startup lists sessions but opens none (lazy loading), so the bench asks
         # for a transcript the way a user does: Enter on the empty prompt. The
         # keystroke is repeated because the very first frame can land before the

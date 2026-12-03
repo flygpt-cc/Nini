@@ -42,19 +42,41 @@ def source_db(tmp_path: Path) -> Path:
     )
     rows = [
         # id, title, dir, model, created, updated, parent, agent, in, out, reasoning, cost, fork
-        ("ses_root", "Root A", "/w", json.dumps({"id": "m", "providerID": "p"}), 1000, 9000,
-         None, "build", 5, 5, 0, 0.001, None),
+        (
+            "ses_root",
+            "Root A",
+            "/w",
+            json.dumps({"id": "m", "providerID": "p"}),
+            1000,
+            9000,
+            None,
+            "build",
+            5,
+            5,
+            0,
+            0.001,
+            None,
+        ),
         ("ses_root_b", "Root B", "/w", None, 1000, 8000, None, None, 0, 0, 0, 0, None),
-        ("ses_sub", "定位图片水印", "/w", None, 2000, 7000, "ses_root", "explore",
-         100, 20, 5, 0.01, None),
-        ("ses_grand", "评审·架构方案", "/w", None, 3000, 6000, "ses_sub", None,
-         10, 2, 0, 0, None),
-        ("ses_orphan", "孤儿(任务", "/w", None, 4000, 5000, "ses_missing", None,
-         0, 0, 0, 0, None),
+        (
+            "ses_sub",
+            "定位图片水印",
+            "/w",
+            None,
+            2000,
+            7000,
+            "ses_root",
+            "explore",
+            100,
+            20,
+            5,
+            0.01,
+            None,
+        ),
+        ("ses_grand", "评审·架构方案", "/w", None, 3000, 6000, "ses_sub", None, 10, 2, 0, 0, None),
+        ("ses_orphan", "孤儿(任务", "/w", None, 4000, 5000, "ses_missing", None, 0, 0, 0, 0, None),
     ]
-    conn.executemany(
-        "INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows
-    )
+    conn.executemany("INSERT INTO session_v2 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rows)
     conn.commit()
     conn.close()
     return path
@@ -95,9 +117,7 @@ def test_map_session_reads_parent_agent_tokens_and_fork(source_db: Path):
         assert session["metadata"]["tokens_reasoning"] == 5
         assert session["metadata"]["cost"] == pytest.approx(0.01)
 
-        root = map_session(
-            conn.execute("SELECT * FROM session_v2 WHERE id='ses_root'").fetchone()
-        )
+        root = map_session(conn.execute("SELECT * FROM session_v2 WHERE id='ses_root'").fetchone())
         assert root["parent_id"] is None and root["kind"] == "root", "roots carry no parent"
         assert root["label"] is None
     finally:
@@ -184,9 +204,7 @@ async def test_import_keeps_nesting_and_degrades_orphans(source_db: Path, tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_relink_backfills_existing_rows_and_is_idempotent(
-    source_db: Path, tmp_path: Path
-):
+async def test_relink_backfills_existing_rows_and_is_idempotent(source_db: Path, tmp_path: Path):
     importer = importer_for(source_db, tmp_path)
     store = await make_store(tmp_path)
     try:

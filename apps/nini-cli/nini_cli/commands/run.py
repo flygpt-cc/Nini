@@ -146,9 +146,7 @@ async def _run(
             notice=printer.notice,
         )
         guarded = with_interrupt_guard(
-            lambda: run_turn(
-                client, sid, prompt, printer, permissions=broker, timeout=timeout
-            )
+            lambda: run_turn(client, sid, prompt, printer, permissions=broker, timeout=timeout)
         )
         result = await guarded()
         printer.finish()

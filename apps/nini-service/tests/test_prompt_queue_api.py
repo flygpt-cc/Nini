@@ -184,14 +184,10 @@ def test_priority_and_promote_http(core_live) -> None:
             assert slow.status_code == 200, slow.text
 
             a = (
-                await api.post(
-                    f"/api/sessions/{sid}/prompt", json={"text": "A", "queue": True}
-                )
+                await api.post(f"/api/sessions/{sid}/prompt", json={"text": "A", "queue": True})
             ).json()
             b = (
-                await api.post(
-                    f"/api/sessions/{sid}/prompt", json={"text": "B", "queue": True}
-                )
+                await api.post(f"/api/sessions/{sid}/prompt", json={"text": "B", "queue": True})
             ).json()
             c_response = await api.post(
                 f"/api/sessions/{sid}/prompt",

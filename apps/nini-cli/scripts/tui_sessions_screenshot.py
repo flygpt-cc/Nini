@@ -119,9 +119,7 @@ class TimelineFake:
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         return [dict(row) for row in self.timeline_rows[:limit]]
 
-    async def page_sessions(
-        self, limit: int = PAGE, before: str | None = None
-    ) -> dict[str, Any]:
+    async def page_sessions(self, limit: int = PAGE, before: str | None = None) -> dict[str, Any]:
         self.calls.append(before)
         start = 0 if before is None else int(before)
         items = [dict(row) for row in self.timeline_rows[start : start + limit]]

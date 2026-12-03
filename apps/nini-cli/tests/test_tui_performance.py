@@ -47,9 +47,7 @@ def long_history(count: int = 200) -> list[dict[str, Any]]:
             "session": "ses_1",
             "role": "user" if index % 2 == 0 else "assistant",
             "created_at": "2026-12-02T10:00:00Z",
-            "parts": [
-                text_part(f"p{index}", f"m{index}", f"line {index} of the transcript")
-            ],
+            "parts": [text_part(f"p{index}", f"m{index}", f"line {index} of the transcript")],
         }
         for index in range(count)
     ]
@@ -518,8 +516,7 @@ async def test_markdown_renderer_hands_back_the_same_lines_when_unchanged() -> N
     from nini_cli.tui.palette import nini_theme
 
     renderer = MarkdownRenderer()
-    console = Console(width=50, color_system="truecolor", force_terminal=False,
-                      theme=nini_theme())
+    console = Console(width=50, color_system="truecolor", force_terminal=False, theme=nini_theme())
     text = "## heading\n\nparagraph\n"
     first = renderer.render("k", text, 50, console)
     parsed = renderer.blocks_rendered

@@ -109,9 +109,7 @@ async def test_newest_user_message_carries_two_images(tmp_path):
 
 
 async def test_older_user_images_are_not_resent(tmp_path):
-    runtime, provider = await make_runtime(
-        tmp_path, [text_turn("one"), text_turn("two")]
-    )
+    runtime, provider = await make_runtime(tmp_path, [text_turn("one"), text_turn("two")])
     session = await runtime.create_session("history")
 
     await runtime.prompt(session.id, "first", attachments=[data_attachment()])

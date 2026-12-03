@@ -312,8 +312,14 @@ def test_patch_default_provider_hot_swaps_the_runtime(
     admin_client, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, _, app = admin_client
-    _create(client, id="live", name="Live", base_url="https://live.test/v1", api_key=SECRET,
-            models=[{"id": "m1"}])
+    _create(
+        client,
+        id="live",
+        name="Live",
+        base_url="https://live.test/v1",
+        api_key=SECRET,
+        models=[{"id": "m1"}],
+    )
     assert client.put("/api/providers/default", json={"model": "live/m1"}).status_code == 200
 
     calls: list[str] = []
@@ -348,8 +354,14 @@ def test_delete_unknown_is_404(admin_client) -> None:
 
 def test_delete_default_clears_it_and_falls_back_to_echo(admin_client) -> None:
     client, home, _ = admin_client
-    _create(client, id="doomed", name="Doomed", base_url="https://d.test/v1", api_key=SECRET,
-            models=[{"id": "m1"}])
+    _create(
+        client,
+        id="doomed",
+        name="Doomed",
+        base_url="https://d.test/v1",
+        api_key=SECRET,
+        models=[{"id": "m1"}],
+    )
     assert client.put("/api/providers/default", json={"model": "doomed/m1"}).status_code == 200
     assert client.get("/api/info").json()["model"] == "m1"
 
@@ -370,8 +382,14 @@ def test_delete_default_clears_it_and_falls_back_to_echo(admin_client) -> None:
 
 def test_delete_non_default_keeps_the_current_default(admin_client) -> None:
     client, home, _ = admin_client
-    _create(client, id="keep", name="Keep", base_url="https://keep.test/v1", api_key=SECRET,
-            models=[{"id": "m1"}])
+    _create(
+        client,
+        id="keep",
+        name="Keep",
+        base_url="https://keep.test/v1",
+        api_key=SECRET,
+        models=[{"id": "m1"}],
+    )
     _create(client, id="drop", name="Drop", base_url="https://drop.test/v1", api_key=SECRET)
     assert client.put("/api/providers/default", json={"model": "keep/m1"}).status_code == 200
 
@@ -391,8 +409,7 @@ def test_delete_non_default_keeps_the_current_default(admin_client) -> None:
 
 def test_probe_success_returns_models_and_latency(admin_client, stub_openai) -> None:
     client, _, _ = admin_client
-    _create(client, id="probe", name="Probe", base_url=f"{stub_openai.http}/ok/v1",
-            api_key=SECRET)
+    _create(client, id="probe", name="Probe", base_url=f"{stub_openai.http}/ok/v1", api_key=SECRET)
     response = client.post("/api/providers/probe/test")
     assert response.status_code == 200, response.text
     body = response.json()
@@ -407,8 +424,9 @@ def test_probe_success_returns_models_and_latency(admin_client, stub_openai) -> 
 
 def test_probe_401_is_reported_without_leaking_the_key(admin_client, stub_openai) -> None:
     client, _, _ = admin_client
-    _create(client, id="denied", name="Denied", base_url=f"{stub_openai.http}/unauth/v1",
-            api_key=SECRET)
+    _create(
+        client, id="denied", name="Denied", base_url=f"{stub_openai.http}/unauth/v1", api_key=SECRET
+    )
     response = client.post("/api/providers/denied/test")
     assert response.status_code == 200, response.text
     body = response.json()
@@ -423,8 +441,9 @@ def test_probe_401_is_reported_without_leaking_the_key(admin_client, stub_openai
 def test_probe_timeout_is_reported(admin_client, stub_openai, monkeypatch) -> None:
     client, _, _ = admin_client
     monkeypatch.setattr(providers_api, "TEST_TIMEOUT_SECONDS", 0.2)
-    _create(client, id="slowpoke", name="Slow", base_url=f"{stub_openai.http}/slow/v1",
-            api_key=SECRET)
+    _create(
+        client, id="slowpoke", name="Slow", base_url=f"{stub_openai.http}/slow/v1", api_key=SECRET
+    )
     response = client.post("/api/providers/slowpoke/test")
     assert response.status_code == 200, response.text
     body = response.json()

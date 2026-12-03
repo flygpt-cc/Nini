@@ -167,9 +167,7 @@ async def test_queue_is_bounded_and_enqueue_is_idempotent(tmp_path):
 
     await runtime.prompt(session.id, "hold the turn open with a long first question")
     first = await runtime.prompt(session.id, "queued 1", queue=True, client_request_id="k1")
-    duplicate = await runtime.prompt(
-        session.id, "queued 1", queue=True, client_request_id="k1"
-    )
+    duplicate = await runtime.prompt(session.id, "queued 1", queue=True, client_request_id="k1")
     assert duplicate["queue_id"] == first["queue_id"]
     assert duplicate["position"] == first["position"]
 
@@ -248,9 +246,7 @@ async def test_queue_items_delete_and_session_delete(tmp_path):
     assert [item["position"] for item in runtime.queue_items(session.id)] == [1, 2]
     assert await runtime.remove_queue_item(session.id, "q_missing") is False
     assert await runtime.remove_queue_item(session.id, second["queue_id"]) is True
-    assert [item["queue_id"] for item in runtime.queue_items(session.id)] == [
-        first["queue_id"]
-    ]
+    assert [item["queue_id"] for item in runtime.queue_items(session.id)] == [first["queue_id"]]
 
     cleared = await runtime.clear_queue(session.id)
     assert cleared["removed"] == 1

@@ -137,9 +137,7 @@ async def test_invalid_answer_denies(notices) -> None:
     decision = await broker.decide(WRITE)
 
     assert (decision.decision, decision.source) == ("deny", "you")
-    assert any(
-        t("cli.permission.unrecognised", choice=repr("maybe")) == line for line in notices
-    )
+    assert any(t("cli.permission.unrecognised", choice=repr("maybe")) == line for line in notices)
 
 
 async def test_empty_answer_denies(notices) -> None:

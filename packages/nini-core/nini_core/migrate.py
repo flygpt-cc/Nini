@@ -162,11 +162,7 @@ def read_registry(home: str | Path) -> dict[str, dict[str, Any]]:
         return {}
     if not isinstance(raw, dict):
         return {}
-    return {
-        os.path.realpath(key): value
-        for key, value in raw.items()
-        if isinstance(value, dict)
-    }
+    return {os.path.realpath(key): value for key, value in raw.items() if isinstance(value, dict)}
 
 
 def discover_sources(home: str | Path) -> list[Source]:
@@ -428,8 +424,9 @@ def _http_alive(port: int, timeout: float = 0.25) -> bool:
         return False
 
 
-def daemon_activity(home: str | Path, *, registry: dict[str, dict[str, Any]] | None = None,
-                    port: int | None = None) -> list[dict[str, Any]]:
+def daemon_activity(
+    home: str | Path, *, registry: dict[str, dict[str, Any]] | None = None, port: int | None = None
+) -> list[dict[str, Any]]:
     """Reasons why a state directory is (probably) owned by a live daemon.
 
     Three independent signals, because each one can be stale on its own:
@@ -597,8 +594,15 @@ class ProjectIndex:
         # Legacy rows have no path, so they cannot collide in `by_path`.
         return project
 
-    def register(self, path: str | None, name: str | None, *, git_common_dir: str | None = None,
-                 remote: str | None = None, last_used: str | None = None) -> Project | None:
+    def register(
+        self,
+        path: str | None,
+        name: str | None,
+        *,
+        git_common_dir: str | None = None,
+        remote: str | None = None,
+        last_used: str | None = None,
+    ) -> Project | None:
         """Seed a project from the registry so its name/remote are preserved."""
         if not path:
             return None
@@ -666,9 +670,9 @@ class MergeModel:
     project_of_session: dict[str, str] = field(default_factory=dict)
     session_path: dict[str, str | None] = field(default_factory=dict)
     duplicates: list[dict[str, Any]] = field(default_factory=list)
-    import_counts: dict[str, int] = field(default_factory=lambda: {
-        "sessions": 0, "messages": 0, "parts": 0, "events": 0
-    })
+    import_counts: dict[str, int] = field(
+        default_factory=lambda: {"sessions": 0, "messages": 0, "parts": 0, "events": 0}
+    )
     uploads_per_source: list[UploadIndex] = field(default_factory=list)
     target_uploads: UploadIndex = field(default_factory=UploadIndex)
     unscoped_events: dict[int, int] = field(default_factory=dict)
@@ -749,9 +753,7 @@ def _build_model(target: str | Path, sources: Sequence[Source], *, now: str) -> 
         model.sessions_by_source.append(ids)
 
     model.winners = {session_id: entry[2] for session_id, entry in best.items()}
-    model.winner_source = {
-        session_id: entry[1] for session_id, entry in best.items()
-    }
+    model.winner_source = {session_id: entry[1] for session_id, entry in best.items()}
 
     # Duplicate report: every id that existed more than once.
     for session_id, seen in occurrences.items():
@@ -764,9 +766,7 @@ def _build_model(target: str | Path, sources: Sequence[Source], *, now: str) -> 
                 "id": session_id,
                 "kept": kept,
                 "dropped": [
-                    {"source": name, "updated_at": ts}
-                    for name, ts in seen
-                    if not (name == kept)
+                    {"source": name, "updated_at": ts} for name, ts in seen if not (name == kept)
                 ],
             }
         )
@@ -894,9 +894,11 @@ def _model_to_plan(model: MergeModel, *, duplicate_limit: int = 200) -> dict[str
     for index, source in enumerate(model.sources):
         stats = model.source_stats[index]
         ids = model.sessions_by_source[index]
-        others = set().union(
-            *(value for name, value in all_source_ids.items() if name != source.name)
-        ) if len(all_source_ids) > 1 else set()
+        others = (
+            set().union(*(value for name, value in all_source_ids.items() if name != source.name))
+            if len(all_source_ids) > 1
+            else set()
+        )
         identity_local = _offer_probe(source.home / "identity.json")
         token_local = _offer_probe(source.home / "token")
         per_source[source.name] = {
@@ -918,16 +920,16 @@ def _model_to_plan(model: MergeModel, *, duplicate_limit: int = 200) -> dict[str
                 "vs_other_sources": len(set(ids) & others),
             },
             "identity": {
-                "source": "global" if identity_global["exists"] else (
-                    "source" if identity_local["exists"] else "none"
-                ),
+                "source": "global"
+                if identity_global["exists"]
+                else ("source" if identity_local["exists"] else "none"),
                 "global": identity_global,
                 "local": identity_local,
             },
             "token": {
-                "source": "global" if token_global["exists"] else (
-                    "source" if token_local["exists"] else "none"
-                ),
+                "source": "global"
+                if token_global["exists"]
+                else ("source" if token_local["exists"] else "none"),
                 "global": token_global,
                 "local": token_local,
             },
@@ -1013,9 +1015,7 @@ def plan(
     for entry in report["per_source"].values():
         if not entry["exists"]:
             continue
-        entry["daemon"] = daemon_activity(
-            Path(entry["db"]).parent, registry=registry
-        )
+        entry["daemon"] = daemon_activity(Path(entry["db"]).parent, registry=registry)
     return report
 
 
@@ -1043,9 +1043,7 @@ def _unique(path: Path) -> Path:
     raise MigrationError(f"cannot find a free backup name for {path}")
 
 
-def backup_database(
-    db: str | Path, backup_dir: str | Path | None, *, stamp: str
-) -> dict[str, Any]:
+def backup_database(db: str | Path, backup_dir: str | Path | None, *, stamp: str) -> dict[str, Any]:
     """Copy one sqlite database with the backup API (WAL-safe, atomic pages).
 
     A plain ``shutil.copy`` of a WAL database can miss the ``-wal`` file and
@@ -1149,9 +1147,11 @@ def _copy_uploads(model: MergeModel, target_home: Path) -> dict[str, Any]:
             if not entry.is_file(follow_symlinks=False):
                 continue
             stem = entry.name.split(".", 1)[0]
-            digest = stem if _SHA_RE.match(stem) else hashlib.sha256(
-                Path(entry.path).read_bytes()
-            ).hexdigest()
+            digest = (
+                stem
+                if _SHA_RE.match(stem)
+                else hashlib.sha256(Path(entry.path).read_bytes()).hexdigest()
+            )
             size = entry.stat().st_size
             if digest in seen:
                 skipped += 1
@@ -1300,9 +1300,7 @@ def apply(  # noqa: C901 - the steps are sequential and each one is documented
         conn.execute("BEGIN IMMEDIATE")
         try:
             now_iso = (
-                datetime.fromisoformat(stamp.replace("Z", "+00:00"))
-                .astimezone(UTC)
-                .isoformat()
+                datetime.fromisoformat(stamp.replace("Z", "+00:00")).astimezone(UTC).isoformat()
             )
             _insert_projects(conn, model, now_iso)
 
@@ -1315,18 +1313,19 @@ def apply(  # noqa: C901 - the steps are sequential and each one is documented
                 for session_id in model.sessions_by_source[index]:
                     if model.winner_source.get(session_id) != index:
                         continue
-                    if conn.execute(
-                        "SELECT 1 FROM sessions WHERE id=?", (session_id,)
-                    ).fetchone() is None:
+                    if (
+                        conn.execute("SELECT 1 FROM sessions WHERE id=?", (session_id,)).fetchone()
+                        is None
+                    ):
                         continue
                     for table in _SESSION_CHILD_TABLES:
                         conn.execute(f"DELETE FROM {table} WHERE session=?", (session_id,))
                     conn.execute("DELETE FROM sessions WHERE id=?", (session_id,))
                     replaced += 1
 
-            next_seq = int(
-                conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]
-            ) + 1
+            next_seq = (
+                int(conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events").fetchone()[0]) + 1
+            )
             first_event_seq: int | None = None
             last_event_seq: int | None = None
             imported: dict[str, int] = {
@@ -1385,9 +1384,7 @@ def apply(  # noqa: C901 - the steps are sequential and each one is documented
                         source_columns = _read_columns(source_conn, "events", event_columns)
                         if "seq" not in source_columns:
                             continue
-                        rows = _fetch_session_rows(
-                            source_conn, "events", source_columns, winners
-                        )
+                        rows = _fetch_session_rows(source_conn, "events", source_columns, winners)
                         seq_at = source_columns.index("seq")
                         rows.sort(key=lambda row: int(row[seq_at] or 0))
                         prepared = []

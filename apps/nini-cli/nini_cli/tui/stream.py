@@ -101,9 +101,7 @@ class EventPump:
                 continue
             connected = False
             try:
-                async for event in self.client.events(
-                    since=self.store.last_seq, reconnect=False
-                ):
+                async for event in self.client.events(since=self.store.last_seq, reconnect=False):
                     if self._closed:
                         return
                     if not connected:

@@ -36,9 +36,7 @@ def card_history() -> list[dict[str, Any]]:
             "session": "ses_1",
             "role": "user",
             "created_at": "2026-12-02T10:00:00Z",
-            "parts": [
-                {"id": "p_user", "message_id": "m_user", "type": "text", "text": "run it"}
-            ],
+            "parts": [{"id": "p_user", "message_id": "m_user", "type": "text", "text": "run it"}],
         },
         {
             "id": "m_assistant",
@@ -228,6 +226,7 @@ async def test_copy_falls_back_to_a_readable_error_when_no_channel_exists(
     import nini_cli.tui.clipboard as clipboard
 
     async with tui(FakeClient()) as (app, pilot):
+
         def boom(text: str) -> None:
             raise RuntimeError("no clipboard")
 

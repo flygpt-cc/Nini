@@ -337,9 +337,7 @@ async def test_queue_reordered_event_refreshes_panel_and_status() -> None:
         assert [item.queue_id for item in screen._items] == ["q2", "q1"]
 
         # The single-item spelling (`queue_id` + `position`) reorders too.
-        fake.push(
-            fake.make("queue.reordered", {"queue_id": "q1", "position": 1})
-        )
+        fake.push(fake.make("queue.reordered", {"queue_id": "q1", "position": 1}))
         await settle(pilot, 0.12)
         assert [item.queue_id for item in app.store.queue_items("ses_1")] == ["q1", "q2"]
         assert "队列 2" in app.status_bar.plain_text
@@ -441,9 +439,7 @@ async def test_prompt_caret_is_a_brand_block_while_focused() -> None:
         await pilot.pause()
         prompt.refresh()
         blurred = prompt.render_line(0)
-        assert not any(
-            seg.style is not None and seg.style.bgcolor == brand for seg in blurred
-        )
+        assert not any(seg.style is not None and seg.style.bgcolor == brand for seg in blurred)
 
 
 @pytest.mark.parametrize("theme", ["dark", "light"])

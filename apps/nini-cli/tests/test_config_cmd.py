@@ -62,9 +62,7 @@ def test_show_reports_the_service_relay(respx_mock, tmp_path: Path) -> None:
 def test_show_falls_back_to_the_default_when_the_service_is_down(
     respx_mock, tmp_path: Path
 ) -> None:
-    respx_mock.get(f"{BASE}/api/relay/status").mock(
-        side_effect=httpx.ConnectError("nobody home")
-    )
+    respx_mock.get(f"{BASE}/api/relay/status").mock(side_effect=httpx.ConnectError("nobody home"))
     result = runner.invoke(app, ["config", "show"], env=env_for(tmp_path))
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "wss://relay.flygpt.cc (default)" in result.stdout
@@ -88,9 +86,7 @@ def test_set_relay_url_writes_machine_json(tmp_path: Path) -> None:
 
 
 def test_set_relay_url_off_pins_null(tmp_path: Path) -> None:
-    result = runner.invoke(
-        app, ["config", "set", "relay.url", "off"], env=env_for(tmp_path)
-    )
+    result = runner.invoke(app, ["config", "set", "relay.url", "off"], env=env_for(tmp_path))
     assert result.exit_code == 0, result.stdout + result.stderr
     assert machine(tmp_path)["relay_url"] is None
 
@@ -106,9 +102,7 @@ def test_set_relay_url_default_removes_the_pin(tmp_path: Path) -> None:
         ),
         encoding="utf-8",
     )
-    result = runner.invoke(
-        app, ["config", "set", "relay.url", "default"], env=env_for(tmp_path)
-    )
+    result = runner.invoke(app, ["config", "set", "relay.url", "default"], env=env_for(tmp_path))
     assert result.exit_code == 0, result.stdout + result.stderr
     stored = machine(tmp_path)
     assert "relay_url" not in stored, "the official URL must never be pinned"
@@ -116,9 +110,7 @@ def test_set_relay_url_default_removes_the_pin(tmp_path: Path) -> None:
 
 
 def test_set_rejects_an_unknown_key(tmp_path: Path) -> None:
-    result = runner.invoke(
-        app, ["config", "set", "relay.port", "1"], env=env_for(tmp_path)
-    )
+    result = runner.invoke(app, ["config", "set", "relay.port", "1"], env=env_for(tmp_path))
     assert result.exit_code == 2
     assert t("cli.config.unknownKey", key="relay.port", allowed="relay.url") in (
         result.stdout + result.stderr

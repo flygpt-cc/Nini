@@ -248,8 +248,9 @@ class PtyClient:
     async def open_pty(self, handle_id: str, **extra: Any) -> str:
         await self.send_sealed({"type": "pty.open", "id": handle_id, **extra})
         opened = await self.wait_event(
-            lambda event: event.get("type") in {"pty.opened", "error"}
-            and event.get("id") == handle_id
+            lambda event: (
+                event.get("type") in {"pty.opened", "error"} and event.get("id") == handle_id
+            )
         )
         if opened.get("type") == "error":
             raise AssertionError(f"pty.open refused: {opened}")
@@ -319,9 +320,11 @@ async def run(check: list[str]) -> None:
         assert code, "service never produced a pairing code"
         check.append(f"pair -> code {code} (machine {machine_id})")
 
-        code_hash = base64.urlsafe_b64encode(
-            hashlib.sha256(canonical_code(code).encode()).digest()
-        ).decode().rstrip("=")
+        code_hash = (
+            base64.urlsafe_b64encode(hashlib.sha256(canonical_code(code).encode()).digest())
+            .decode()
+            .rstrip("=")
+        )
         client = PtyClient(f"{relay_url}/v1/client?h={code_hash}", code)
         await client.connect()
         check.append(f"§17 handshake done on ch {client.ch} (sealed)")
@@ -381,9 +384,7 @@ async def run(check: list[str]) -> None:
         await client.close()
         client = None
         await asyncio.sleep(0.3)
-        status, body = await asyncio.to_thread(
-            http_json, f"{api}/api/relay/status", None, token
-        )
+        status, body = await asyncio.to_thread(http_json, f"{api}/api/relay/status", None, token)
         assert status == 200 and body["paired_clients"] == 0, body
         check.append("client left -> relay reports 0 paired clients")
     except BaseException:

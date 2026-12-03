@@ -362,9 +362,7 @@ async def wait_idle(
         if len(items) >= at_least and session.get("status") == "idle":
             return items
         await asyncio.sleep(0.05)
-    raise Failure(
-        f"session {session_id} never went idle (messages={len(items)}, want>={at_least})"
-    )
+    raise Failure(f"session {session_id} never went idle (messages={len(items)}, want>={at_least})")
 
 
 async def read_events(ws, timeout: float = 0.3) -> list[dict[str, Any]]:
@@ -628,9 +626,7 @@ async def step_snapshot_boundary(service: Service, steps: Steps) -> None:
             f"replayed seq <= last_seq: {[s for s in durable_seen if s <= last_seq]}",
         )
         check(last_seq not in durable_seen, f"last_seq={last_seq} was re-sent")
-        timer.pass_(
-            f"last_seq={last_seq} frames={len(seen)} min_durable_seq={min(durable_seen)}"
-        )
+        timer.pass_(f"last_seq={last_seq} frames={len(seen)} min_durable_seq={min(durable_seen)}")
     except Failure as exc:
         timer.fail(str(exc))
         raise
@@ -713,9 +709,7 @@ async def step_abort_idempotency(service: Service, steps: Steps) -> None:
             session = (await api.post("/api/sessions", json={"title": "abort"})).json()
             sid = session["id"]
             before = (await api.get(f"/api/sessions/{sid}/snapshot")).json()["last_seq"]
-            results = [
-                (await api.post(f"/api/sessions/{sid}/abort")).json() for _ in range(3)
-            ]
+            results = [(await api.post(f"/api/sessions/{sid}/abort")).json() for _ in range(3)]
             after = (await api.get(f"/api/sessions/{sid}/snapshot")).json()["last_seq"]
             check([r["aborted"] for r in results] == [False] * 3, results)
             check(after == before, f"an idle abort appended an event ({before} -> {after})")
@@ -734,9 +728,7 @@ async def step_abort_idempotency(service: Service, steps: Steps) -> None:
             check(first["aborted"] is True, f"the running abort did not cancel: {first}")
             await wait_idle(api, sid, at_least=2)
             quiet = (await api.get(f"/api/sessions/{sid}/snapshot")).json()["last_seq"]
-            again = [
-                (await api.post(f"/api/sessions/{sid}/abort")).json() for _ in range(2)
-            ]
+            again = [(await api.post(f"/api/sessions/{sid}/abort")).json() for _ in range(2)]
             final = (await api.get(f"/api/sessions/{sid}/snapshot")).json()["last_seq"]
             check([r["aborted"] for r in again] == [False, False], again)
             check(final == quiet, f"a no-op abort appended an event ({quiet} -> {final})")

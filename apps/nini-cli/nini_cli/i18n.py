@@ -243,8 +243,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.status.priority": ("{key} 插队", "{key} jump the queue"),
     "tui.hint.keys": (
         "{submit} 发送 · {priority} 插队 · {newline} 换行 · {palette} 命令",
-        "{submit} send · {priority} jump the queue · {newline} newline · "
-        "{palette} commands",
+        "{submit} send · {priority} jump the queue · {newline} newline · {palette} commands",
     ),
     "tui.card.collapse": ("ctrl+t 折叠", "ctrl+t collapse"),
     "tui.card.expand": ("ctrl+t 展开", "ctrl+t expand"),
@@ -501,8 +500,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "cli.config.relayDefault": (
         "已改回官方中继（删除 machine.json 里的 relay_url），重启 nini-service 生效。",
-        "back to the official relay (relay_url removed from machine.json); restart "
-        "nini-service.",
+        "back to the official relay (relay_url removed from machine.json); restart nini-service.",
     ),
     "cli.config.relaySet": (
         "已设置中继：{relay}，重启 nini-service 生效。",

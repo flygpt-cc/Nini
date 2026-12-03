@@ -101,4 +101,3 @@ def configure_access_log(stream: Any = None) -> None:
     logger.propagate = False
     if not any(isinstance(existing, MaskClientAddressFilter) for existing in logger.filters):
         logger.addFilter(MaskClientAddressFilter())
-

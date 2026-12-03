@@ -127,8 +127,9 @@ def event(seq: int, session_id: str | None, *, type_: str, ts: str, data: str = 
     return {"seq": seq, "v": 1, "type": type_, "session": session_id, "data": data, "ts": ts}
 
 
-def make_source(tmp_path: Path, name: str, *, version: int = 4, project_path: str | None = None,
-                **rows) -> Source:
+def make_source(
+    tmp_path: Path, name: str, *, version: int = 4, project_path: str | None = None, **rows
+) -> Source:
     home = tmp_path / name
     db = create_db(home / "nini.db", version=version, **rows)
     return Source(name=name, db=db, home=home, project_path=project_path)
@@ -435,10 +436,7 @@ async def test_project_inference_from_git_root_cwd_and_legacy(tmp_path: Path) ->
     target = tmp_path / "merged" / "nini.db"
     apply(target, [source], now=NOW)
 
-    projects = {
-        row[0]: row[1]
-        for row in read_rows(target, "SELECT id, path FROM projects")
-    }
+    projects = {row[0]: row[1] for row in read_rows(target, "SELECT id, path FROM projects")}
     by_session = {
         row[0]: (row[1], row[2])
         for row in read_rows(target, "SELECT id, project_id, path FROM sessions")

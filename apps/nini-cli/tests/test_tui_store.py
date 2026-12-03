@@ -8,9 +8,7 @@ from typing import Any
 from nini_cli.tui.store import TuiStore
 
 
-def event(
-    seq: int, type_: str, data: dict[str, Any], session: str = "ses_1"
-) -> dict[str, Any]:
+def event(seq: int, type_: str, data: dict[str, Any], session: str = "ses_1") -> dict[str, Any]:
     return {
         "v": 1,
         "seq": seq,

@@ -68,7 +68,8 @@ async def open_ws(live):
 async def open_pty_on(ws, handle_id: str, **extra: Any) -> str:
     await ws.send(json.dumps(open_frame(handle_id, **extra)))
     frame = await recv_until(
-        ws, lambda f: f.get("type") in {"pty.opened", "error"} and f.get("id") == handle_id,
+        ws,
+        lambda f: f.get("type") in {"pty.opened", "error"} and f.get("id") == handle_id,
         label=f"pty.opened {handle_id}",
     )
     assert frame["type"] == "pty.opened", frame

@@ -87,9 +87,7 @@ def _token_check() -> Check:
         return Check("token file", False, t("cli.doctor.tokenEmpty", path=path))
     mode = stat.S_IMODE(stat_result.st_mode)
     if mode & 0o077:
-        return Check(
-            "token file", False, t("cli.doctor.tokenMode", path=path, mode=f"{mode:03o}")
-        )
+        return Check("token file", False, t("cli.doctor.tokenMode", path=path, mode=f"{mode:03o}"))
     return Check("token file", True, f"{path} (mode {mode:03o})")
 
 
@@ -98,9 +96,7 @@ async def _service_check(cfg: Config) -> Check:
         async with client_for(cfg, timeout=3.0) as client:
             health = await client.health()
     except NiniConnectionError as exc:
-        return Check(
-            "service", False, t("cli.doctor.serviceDown", url=cfg.service_url, detail=exc)
-        )
+        return Check("service", False, t("cli.doctor.serviceDown", url=cfg.service_url, detail=exc))
     name = health.get("name") or "nini-service"
     version = health.get("version") or "?"
     return Check("service", True, f"{name} {version} at {cfg.service_url}")
@@ -117,9 +113,7 @@ async def _protocol_check(cfg: Config) -> Check:
                 False,
                 t("cli.doctor.unauthorized", title=t("error.unauthorized.title")),
             )
-        return Check(
-            "protocol", False, t("cli.doctor.infoFailed", status=exc.status_code)
-        )
+        return Check("protocol", False, t("cli.doctor.infoFailed", status=exc.status_code))
     except NiniClientError as exc:
         return Check("protocol", False, t("cli.doctor.infoError", detail=exc))
     protocol = info.get("protocol")
@@ -141,9 +135,7 @@ async def _relay_check(cfg: Config) -> Check:
         # from `nini doctor`, and a pre-v1.2 daemon had no default relay).
         url = cfg.relay_url
         if not url:
-            return Check(
-                "relay", True, t("cli.doctor.relayNotConfigured"), skipped=True
-            )
+            return Check("relay", True, t("cli.doctor.relayNotConfigured"), skipped=True)
         return await _probe_relay(url)
 
     source = status.get("source")
@@ -152,9 +144,7 @@ async def _relay_check(cfg: Config) -> Check:
         url = status.get("relay_url") or cfg.effective_relay_url or "?"
         machine = status.get("machine_id") or "?"
         clients = status.get("paired_clients")
-        suffix = (
-            t("cli.doctor.relayClients", n=clients) if isinstance(clients, int) else ""
-        )
+        suffix = t("cli.doctor.relayClients", n=clients) if isinstance(clients, int) else ""
         return Check(
             "relay",
             True,
@@ -225,20 +215,14 @@ async def _opencode_import_check(cfg: Config) -> Check:
     try:
         size = path.stat().st_size
     except OSError:
-        return Check(
-            "opencode import", True, t("cli.doctor.importMissing", path=path)
-        )
+        return Check("opencode import", True, t("cli.doctor.importMissing", path=path))
 
     state, payload = await import_api.status_probe(cfg, timeout=3.0)
     db_cell = f"db {size // 1024} KiB"
     if state == "unsupported":
-        return Check(
-            "opencode import", True, t("cli.doctor.importUnsupported", db=db_cell)
-        )
+        return Check("opencode import", True, t("cli.doctor.importUnsupported", db=db_cell))
     if payload is None:
-        return Check(
-            "opencode import", True, t("cli.doctor.importUnknown", db=db_cell)
-        )
+        return Check("opencode import", True, t("cli.doctor.importUnknown", db=db_cell))
 
     last_run = payload.get("last_run_at")
     counts = payload.get("counts") if isinstance(payload.get("counts"), dict) else {}

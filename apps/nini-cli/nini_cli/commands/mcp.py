@@ -356,9 +356,10 @@ def test(
     except (mcp_api.McpError, httpx.HTTPError) as exc:
         raise _exit_for(exc, cfg) from exc
     if entries:
-        ui.table(["TOOL", "DESCRIPTION"], [
-            [entry["name"], _ellipsis(entry["description"], 72)] for entry in entries
-        ])
+        ui.table(
+            ["TOOL", "DESCRIPTION"],
+            [[entry["name"], _ellipsis(entry["description"], 72)] for entry in entries],
+        )
     ui.ok(f"{name}: {len(entries)} tool(s) in {elapsed:.2f}s (start → tools → stop)")
 
 

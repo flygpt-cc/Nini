@@ -272,9 +272,7 @@ def test_config_env_override_wins_over_the_file_and_the_default(
         json.dumps({"machine_id": "mac-file", "machine_key": "file-key"}),
         encoding="utf-8",
     )
-    config = RelayConfig.resolve(
-        tmp_path, environ={"NINI_RELAY_URL": "wss://my.relay.example"}
-    )
+    config = RelayConfig.resolve(tmp_path, environ={"NINI_RELAY_URL": "wss://my.relay.example"})
     assert config.enabled is True
     assert config.agent_url == "wss://my.relay.example/v1/agent"
     assert config.source == "env"

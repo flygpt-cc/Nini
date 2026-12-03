@@ -172,9 +172,9 @@ def test_core_runtime_concurrent_retries_create_one_message_and_one_turn(
                 deadline = time.monotonic() + 20
                 items: list = []
                 while time.monotonic() < deadline:
-                    items = (
-                        await api.get(f"/api/sessions/{session['id']}/messages")
-                    ).json()["items"]
+                    items = (await api.get(f"/api/sessions/{session['id']}/messages")).json()[
+                        "items"
+                    ]
                     if len(users(items)) == 1 and len(assistants(items)) == 1:
                         break
                     await asyncio.sleep(0.05)
@@ -232,9 +232,7 @@ def test_core_runtime_abort_is_silent_when_idle(core_live) -> None:
         ) as api:
             session = (await api.post("/api/sessions", json={"title": "abort"})).json()
             before = (await api.get(f"/api/sessions/{session['id']}/snapshot")).json()["last_seq"]
-            results = [
-                await api.post(f"/api/sessions/{session['id']}/abort") for _ in range(3)
-            ]
+            results = [await api.post(f"/api/sessions/{session['id']}/abort") for _ in range(3)]
             after = (await api.get(f"/api/sessions/{session['id']}/snapshot")).json()["last_seq"]
 
         assert [result.status_code for result in results] == [200, 200, 200]
@@ -285,9 +283,7 @@ def test_duplicate_permission_resolution_reports_effective_state(live) -> None:
             request = await live.app.state.runtime.create_permission(
                 session["id"], "bash", title="Run `ls`", payload={"cmd": "ls"}
             )
-            first = await api.post(
-                f"/api/permissions/{request.id}", json={"decision": "allow"}
-            )
+            first = await api.post(f"/api/permissions/{request.id}", json={"decision": "allow"})
             second = await api.post(
                 f"/api/permissions/{request.id}", json={"decision": "deny", "by": "web"}
             )

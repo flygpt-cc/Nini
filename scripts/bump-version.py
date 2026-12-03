@@ -88,7 +88,7 @@ def rewrite_version(text: str, new_version: str) -> str:
     pattern = re.compile(r'(?m)^(version\s*=\s*)"([^"]+)"')
     new_text, count = pattern.subn(rf'\1"{new_version}"', text, count=1)
     if count != 1:
-        die("could not find a line `version = \"x.y.z\"` to rewrite")
+        die('could not find a line `version = "x.y.z"` to rewrite')
     return new_text
 
 
@@ -117,7 +117,7 @@ def report_literals(expected: str) -> int:
             drifted.append((rel, got))
     for rel, got in drifted:
         print(
-            f"warning: {rel} hardcodes __version__ = \"{got}\" (expected \"{expected}\"); "
+            f'warning: {rel} hardcodes __version__ = "{got}" (expected "{expected}"); '
             "`nini --version` / /health will report the old number until it is updated",
             file=sys.stderr,
         )

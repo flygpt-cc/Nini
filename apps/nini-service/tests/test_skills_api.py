@@ -64,9 +64,7 @@ def test_empty_home_lists_nothing(
     assert response.json()["items"] == []
 
 
-def test_both_sources_are_scanned_and_tagged(
-    client_factory: Any, tmp_path: Path
-) -> None:
+def test_both_sources_are_scanned_and_tagged(client_factory: Any, tmp_path: Path) -> None:
     home = tmp_path / "home"
     opencode = tmp_path / "opencode"
     write_skill(home / "skills", "mine", description="from nini", trigger="m")
@@ -100,9 +98,7 @@ def test_same_name_prefers_the_nini_copy(client_factory: Any, tmp_path: Path) ->
         client.__exit__(None, None, None)
 
 
-def test_query_filters_name_description_and_triggers(
-    client_factory: Any, tmp_path: Path
-) -> None:
+def test_query_filters_name_description_and_triggers(client_factory: Any, tmp_path: Path) -> None:
     home = tmp_path / "home"
     opencode = tmp_path / "opencode"
     write_skill(home / "skills", "release-notes", description="changelog helper")
@@ -204,9 +200,7 @@ def test_prompt_injects_the_skill_as_a_system_append_for_one_turn(
         client.__exit__(None, None, None)
 
 
-def test_prompt_with_unknown_skill_is_400_skill_not_found(
-    tmp_path: Path, workspace: Path
-) -> None:
+def test_prompt_with_unknown_skill_is_400_skill_not_found(tmp_path: Path, workspace: Path) -> None:
     client, provider = core_client(tmp_path, workspace, [])
     try:
         session = client.post("/api/sessions", json={"title": "skills"}).json()

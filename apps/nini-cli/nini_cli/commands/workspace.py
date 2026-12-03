@@ -275,9 +275,7 @@ def _pid_files(store: WorkspaceStore) -> list[Path]:
     candidates = [store.root / "service.pid"]
     if store.workspaces_dir.is_dir():
         candidates.extend(
-            entry / "service.pid"
-            for entry in store.workspaces_dir.iterdir()
-            if entry.is_dir()
+            entry / "service.pid" for entry in store.workspaces_dir.iterdir() if entry.is_dir()
         )
     return candidates
 

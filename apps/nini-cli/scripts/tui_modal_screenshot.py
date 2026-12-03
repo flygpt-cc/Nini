@@ -121,9 +121,7 @@ async def main() -> None:
         # 1. a drag selection over prose (brand tint plate)
         transcript = app.transcript
         start = next(
-            index
-            for index, line in enumerate(transcript.plain_lines())
-            if "drag me" in line
+            index for index, line in enumerate(transcript.plain_lines()) if "drag me" in line
         )
         # Pilot has no "drag with the button held" helper (its MouseMove carries
         # no button, which Textual does not treat as a drag), so set the very
@@ -133,9 +131,7 @@ async def main() -> None:
 
         transcript.scroll_to(y=max(0, start - 6), animate=False)
         await pilot.pause()
-        app.screen.selections = {
-            transcript: Selection(Offset(2, start), Offset(40, start + 2))
-        }
+        app.screen.selections = {transcript: Selection(Offset(2, start), Offset(40, start + 2))}
         transcript.refresh()
         await pilot.pause()
         write(app, f"tui-selection{SUFFIX}")

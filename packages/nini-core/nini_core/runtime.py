@@ -578,9 +578,7 @@ class RuntimeBase:
     async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
         return await self.store.subagent_summary(parent_id)
 
-    async def subagent_summaries(
-        self, parent_ids: Sequence[str]
-    ) -> dict[str, dict[str, Any]]:
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         return await self.store.subagent_summaries(parent_ids)
 
     async def get_session(self, session_id: str) -> Any:
@@ -719,9 +717,7 @@ class RuntimeBase:
             self._remember_upload(found, part.get("state"))
         return found
 
-    async def _prune_uploads(
-        self, session_id: str, uploads: dict[str, str | None]
-    ) -> list[str]:
+    async def _prune_uploads(self, session_id: str, uploads: dict[str, str | None]) -> list[str]:
         """Delete the upload files of a deleted session that nothing else uses.
 
         Reference check: a file survives if any remaining message or part still
@@ -1218,9 +1214,7 @@ class RuntimeBase:
         finally:
             self._draining.discard(session_id)
 
-    async def _deliver_queued_prompt(
-        self, session_id: str, item: dict[str, Any]
-    ) -> str:
+    async def _deliver_queued_prompt(self, session_id: str, item: dict[str, Any]) -> str:
         """Persist a dequeued item as a normal user message; return its id."""
         text = item["text"]
         normalized_attachments = item["attachments"]

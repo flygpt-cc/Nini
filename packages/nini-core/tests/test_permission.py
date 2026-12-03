@@ -91,8 +91,12 @@ async def test_timeout_wire_payload_is_system_and_reason(monkeypatch):
 
     assert [event for event, _ in published] == ["permission.requested", "permission.resolved"]
     wire = published[1][1]
-    assert wire == {"request_id": outcome.request_id, "decision": "deny", "by": "system",
-                    "reason": "timeout"}
+    assert wire == {
+        "request_id": outcome.request_id,
+        "decision": "deny",
+        "by": "system",
+        "reason": "timeout",
+    }
     assert persisted == [(outcome.request_id, "deny", "system")]
 
     # and it survives the protocol model unchanged (the UI reads by+reason)

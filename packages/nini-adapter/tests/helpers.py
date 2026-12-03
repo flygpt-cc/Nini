@@ -82,9 +82,7 @@ class FakeAgent(AdapterServer):
             raise SessionBusy(f"session {session_id} is busy")
         self.prompts.append((session_id, text))
         message = Message(id=self.new_id("msg"), session=session_id, role="user")
-        message.parts = [
-            Part(id=self.new_id("prt"), message_id=message.id, type="text", text=text)
-        ]
+        message.parts = [Part(id=self.new_id("prt"), message_id=message.id, type="text", text=text)]
         self.messages[session_id].append(message)
         await self.emit(
             "message.created",

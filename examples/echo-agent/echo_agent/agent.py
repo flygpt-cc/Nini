@@ -177,9 +177,7 @@ class EchoAgent(AdapterServer):
             raise SessionBusy(f"session {session_id} already has a turn running")
 
         message = Message(id=self.new_id("msg"), session=session_id, role="user")
-        message.parts = [
-            Part(id=self.new_id("prt"), message_id=message.id, type="text", text=text)
-        ]
+        message.parts = [Part(id=self.new_id("prt"), message_id=message.id, type="text", text=text)]
         for item in attachments or []:
             message.parts.append(
                 Part(

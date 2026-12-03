@@ -196,9 +196,7 @@ def _relay_cell(status: dict | None) -> str:
     if status.get("connected"):
         machine = status.get("machine_id") or "?"
         clients = status.get("paired_clients")
-        suffix = (
-            t("cli.doctor.relayClients", n=clients) if isinstance(clients, int) else ""
-        )
+        suffix = t("cli.doctor.relayClients", n=clients) if isinstance(clients, int) else ""
         label = t("cli.status.relayConnected", machine=machine, suffix=suffix) + where
         if ui.is_plain():
             return label

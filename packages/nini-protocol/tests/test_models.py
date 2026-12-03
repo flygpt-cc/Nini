@@ -591,7 +591,10 @@ def _samples() -> dict[str, BaseModel]:
             total=1, running=1, descendants=1, children=[SubagentInfo(id="ses_2", label="explore")]
         ),
         "SessionSubagentsData": SessionSubagentsData(
-            session_id="ses_1", total=1, running=0, descendants=1,
+            session_id="ses_1",
+            total=1,
+            running=0,
+            descendants=1,
             children=[SubagentInfo(id="ses_2", label="plan")],
         ),
         "MessageCreatedData": MessageCreatedData(message=message),

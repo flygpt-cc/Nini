@@ -65,7 +65,7 @@ class AdapterSpec:
     def __post_init__(self) -> None:
         if not self.command and not self.url:
             raise AdapterConfigError(
-                "adapter runtime needs either `command = [...]` or `url = \"ws://...\"` "
+                'adapter runtime needs either `command = [...]` or `url = "ws://..."` '
                 "under [runtime] in ~/.nini/config.toml (or NINI_ADAPTER_CMD)"
             )
         if self.command and self.url:
