@@ -676,9 +676,37 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '内嵌终端尚未实现，请用 Web 或桌面端。',
     en: 'The embedded terminal is not implemented here. Use the web or desktop console.',
   },
+  'queue.title': {
+    zh: '队列 {n}',
+    en: 'Queue {n}',
+  },
+  'queue.promote': {
+    zh: '↑ 插队',
+    en: '↑ Jump',
+  },
+  'queue.remove': {
+    zh: '× 删除',
+    en: '× Delete',
+  },
+  'queue.removeAria': {
+    zh: '从队列删除：{text}',
+    en: 'Remove from queue: {text}',
+  },
+  'queue.full': {
+    zh: '队列已满（{n} 条）',
+    en: 'The queue is full ({n})',
+  },
+  'queue.promoteFailed': {
+    zh: '插队失败：{message}',
+    en: 'Could not jump the queue: {message}',
+  },
+  'queue.removeFailed': {
+    zh: '删除排队项失败：{message}',
+    en: 'Could not remove the queued prompt: {message}',
+  },
   'composer.hint': {
-    zh: 'Enter 发送 · Shift+Enter 换行 · / 命令 · @ 文件',
-    en: 'Enter to send · Shift+Enter newline · / commands · @ files',
+    zh: 'Enter 发送 · Shift+Enter 换行 · Alt+Enter 插队 · / 命令 · @ 文件',
+    en: 'Enter to send · Shift+Enter newline · Alt+Enter to jump the queue · / commands · @ files',
   },
   'composer.placeholder': {
     zh: '描述你想让 agent 做的事…',

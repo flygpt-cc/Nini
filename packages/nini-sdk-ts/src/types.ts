@@ -220,6 +220,16 @@ export interface PromptInput {
   clientRequestId?: string;
   /** Wire alias of {@link clientRequestId} (what the HTTP body actually uses). */
   client_request_id?: string;
+  /**
+   * Contract §28: when the previous turn is running, queue this prompt instead of
+   * failing with `409 session_busy`. Ignored while the session is idle.
+   */
+  queue?: boolean;
+  /**
+   * Contract §28: jump the queue (insert at the head). Only meaningful together
+   * with `queue: true` and a busy session.
+   */
+  priority?: boolean;
 }
 
 export interface PromptResult {

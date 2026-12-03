@@ -20,6 +20,7 @@ import { Composer } from './Composer';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
+import { QueueBar } from './QueueBar';
 import { ToolCard } from './ToolCard';
 
 const EMPTY_IDS: string[] = [];
@@ -471,6 +472,7 @@ export function ChatView() {
           </div>
         </div>
       )}
+      <QueueBar />
       <Composer />
     </section>
   );

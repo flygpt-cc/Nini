@@ -2395,6 +2395,7 @@ textarea {
 
 .composer-hint {
   flex: 1;
+  min-width: 0;
 }
 
 .empty {
@@ -3563,6 +3564,10 @@ kbd {
     padding: 8px 12px max(10px, env(safe-area-inset-bottom, 0px));
   }
 
+  .queue-bar {
+    margin: 0 12px 6px;
+  }
+
   .composer textarea {
     min-height: 48px;
     font-size: 15px;
@@ -3853,6 +3858,96 @@ html.nini-bg *::after {
   display: flex;
   gap: 8px;
   flex-shrink: 0;
+}
+
+/* ---------------------------------------------------------------------------
+ * Prompt queue strip (contract §28), directly above the composer
+ *
+ * Prompts sent while a turn is running wait in a FIFO instead of 409-ing. The
+ * strip is compact: at most three rows are visible and the rest scroll, so a
+ * full queue never eats the transcript. Header = 「队列 N」; each row offers
+ * 「↑ 插队」 (promote) and 「× 删除」 (drop).
+ * ------------------------------------------------------------------------- */
+.queue-bar {
+  flex: none;
+  margin: 0 16px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-soft);
+  overflow: hidden;
+}
+
+.queue-bar-head {
+  padding: 5px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+
+.queue-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  /* Three ~33px rows are visible; a fourth scrolls. */
+  max-height: 99px;
+  overflow-y: auto;
+}
+
+.queue-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 33px;
+  padding: 5px 10px;
+}
+
+.queue-row + .queue-row {
+  border-top: 1px solid var(--line);
+}
+
+.queue-pos {
+  flex: none;
+  min-width: 20px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.queue-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.queue-btn {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.queue-btn:hover:not(:disabled) {
+  border-color: var(--text-faint);
+  color: var(--text);
+}
+
+.queue-promote {
+  color: var(--indigo-soft);
+}
+
+.queue-remove {
+  color: var(--text-muted);
 }
 
 /* ---------------------------------------------------------------------------

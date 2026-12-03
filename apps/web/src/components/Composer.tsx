@@ -224,11 +224,12 @@ export function Composer() {
   );
   const uploadingAttachment = attachments.some((item) => item.status === 'uploading');
   // An image-only turn is valid; uploads in flight block send because clearing
-  // the chips would orphan the request the user cannot retry.
+  // the chips would orphan the request the user cannot retry. A *running* turn
+  // no longer blocks send: the prompt is queued (§28) instead of refused.
   const canSend =
     Boolean(session) &&
     connected &&
-    !running &&
+    !sending &&
     !uploadingAttachment &&
     canSendPrompt(text, readyAttachments);
 
@@ -704,14 +705,26 @@ export function Composer() {
     [],
   );
 
-  const submit = async () => {
+  const submit = async (options?: { priority?: boolean }) => {
     if (!canSend) return;
     const value = text;
     const images = readyAttachments;
+    // Keep the staged chips (and their object URLs) aside: a full queue (429)
+    // hands the exact same draft back, so nothing the user attached is lost.
+    const staged = attachmentsRef.current;
+    // Clear optimistically, like before: a service that answers only through the
+    // event stream must never leave the composer stuck with a sent draft.
     setText('');
     setTrigger(null);
-    clearAttachments();
-    await sendPrompt(value, images);
+    commitAttachments([]);
+    const outcome = await sendPrompt(value, images, options);
+    if (outcome === 'queue-full') {
+      // 「队列已满」 is not a send: restore the text and the uploaded chips.
+      setText(value);
+      commitAttachments(staged);
+    } else {
+      for (const item of staged) URL.revokeObjectURL(item.preview);
+    }
     focusEnd();
   };
 
@@ -793,7 +806,9 @@ export function Composer() {
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      void submit();
+      // Alt+Enter (and ⌘+Enter on macOS) = priority send: jump the queue when
+      // the turn is busy, behave exactly like a normal send when it is idle.
+      void submit({ priority: event.altKey || event.metaKey });
     }
   };
 
@@ -1013,20 +1028,19 @@ export function Composer() {
         <span className="muted small composer-hint">
           {mock ? t('composer.attach.mock') : t('composer.hint')}
         </span>
-        {running ? (
+        {running && (
           <button type="button" className="btn danger" onClick={() => void abort()}>
             {t('action.stop')}
           </button>
-        ) : (
-          <button
-            type="button"
-            className="btn primary"
-            disabled={!canSend}
-            onClick={() => void submit()}
-          >
-            {t('action.send')}
-          </button>
         )}
+        <button
+          type="button"
+          className="btn primary"
+          disabled={!canSend}
+          onClick={() => void submit()}
+        >
+          {t('action.send')}
+        </button>
       </div>
     </div>
   );

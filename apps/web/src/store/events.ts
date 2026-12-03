@@ -21,6 +21,7 @@ import { permissionRecordText } from '../lib/permission';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
+import { applyQueueOrder, insertQueueItem, parseQueueItem } from '../lib/queue';
 import type { PromptAttachment } from '../lib/upload';
 import type {
   Decision,
@@ -31,6 +32,7 @@ import type {
   PermissionRequest,
   PermissionScope,
   PolicyNotice,
+  QueueItem,
   Session,
   ServerInfo,
   TextPart,
@@ -114,6 +116,12 @@ export interface DataState {
   historyLoaded: Record<string, boolean>;
   /** Paging state per session: the console only renders what it has loaded. */
   history: Record<string, HistoryPage>;
+  /**
+   * Contract §28: prompts queued while the session's turn is running, per
+   * session, ordered by FIFO position. Fed by events + `GET /queue` and never
+   * rendered as messages until `prompt.dequeued` creates the real turn.
+   */
+  queues: Record<string, QueueItem[]>;
   sending: Record<string, boolean>;
   /** Set when a send was refused with `409 session_busy` (readable banner). */
   busyNotice: BusyNotice | null;
@@ -225,6 +233,23 @@ function patchSession(
   const session = state.sessions[sessionId];
   if (!session) return {};
   return { sessions: { ...state.sessions, [sessionId]: { ...session, ...patch } } };
+}
+
+/**
+ * Write one session's queue back into `state.queues` (tolerates a legacy state).
+ * The array order is authoritative here; positions are renumbered in order.
+ */
+function withQueue(
+  state: DataState,
+  sessionId: string,
+  items: QueueItem[],
+): Partial<DataState> {
+  return {
+    queues: {
+      ...(state.queues ?? {}),
+      [sessionId]: items.map((item, index) => ({ ...item, position: index + 1 })),
+    },
+  };
 }
 
 function findMessage(state: DataState, messageId: string): Message | undefined {
@@ -391,8 +416,11 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       if (!id) return null;
       const sessions = { ...state.sessions };
       delete sessions[id];
+      const queues = { ...(state.queues ?? {}) };
+      delete queues[id];
       return {
         sessions,
+        queues,
         sessionOrder: state.sessionOrder.filter((item) => item !== id),
         activeSessionId: state.activeSessionId === id ? undefined : state.activeSessionId,
       };
@@ -436,6 +464,56 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         }),
       );
       return patch;
+    }
+
+    case 'prompt.queued': {
+      // §28: a prompt was accepted into the session FIFO. Insert at the reported
+      // position (priority sends report 1) and upsert by id, so a replayed event
+      // cannot duplicate the row.
+      if (!sessionId) return null;
+      const item = parseQueueItem(data);
+      if (!item) return null;
+      const current = state.queues?.[sessionId] ?? [];
+      return withQueue(state, sessionId, insertQueueItem(current, item));
+    }
+
+    case 'prompt.dequeued': {
+      // §28: the head left the queue and became a normal turn; the message events
+      // that follow render it. Removing the row is enough here.
+      if (!sessionId) return null;
+      const queueId = str(data.queue_id);
+      if (!queueId) return null;
+      const current = state.queues?.[sessionId] ?? [];
+      const next = current.filter((entry) => entry.queue_id !== queueId);
+      if (next.length === current.length) return null;
+      return withQueue(state, sessionId, next);
+    }
+
+    case 'queue.reordered': {
+      // §28: a promote (or any server-side reorder) ships the new order. The
+      // service sends bare queue ids, so reorder what we already hold.
+      if (!sessionId) return null;
+      const next = applyQueueOrder(state.queues?.[sessionId] ?? [], data.items);
+      if (!next) return null;
+      return withQueue(state, sessionId, next);
+    }
+
+    case 'queue.cleared': {
+      // §28.5: abort / user clear / session delete empties the queue (either the
+      // whole FIFO or the ids carried in `items`). An item-targeted clear (e.g. a
+      // single delete that also broadcasts this) drops only those rows.
+      if (!sessionId) return null;
+      const current = state.queues?.[sessionId] ?? [];
+      const raw = Array.isArray(data.items) ? data.items : [];
+      const ids = new Set(
+        raw.map((entry) => str(rec(entry).queue_id)).filter((id) => id.length > 0),
+      );
+      if (ids.size === 0) return withQueue(state, sessionId, []);
+      return withQueue(
+        state,
+        sessionId,
+        current.filter((entry) => !ids.has(entry.queue_id)),
+      );
     }
 
     case 'part.updated': {

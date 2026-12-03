@@ -49,6 +49,7 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
   const id = str(r.id, fallbackId);
   if (!id) return null;
   const status = str(r.status, 'idle') as SessionStatus;
+  const queueLen = num(r.queue_len, 0);
   return {
     id,
     title: str(r.title, '未命名会话'),
@@ -57,6 +58,9 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
     status: SESSION_STATUS.includes(status) ? status : 'idle',
     created_at: str(r.created_at, new Date().toISOString()),
     updated_at: str(r.updated_at, str(r.created_at, new Date().toISOString())),
+    // Contract §28.6: read-only derived `queue_len` (0 when absent). Kept so a
+    // session switch knows whether a queue fetch is worth making.
+    queue_len: queueLen > 0 ? queueLen : 0,
   };
 }
 

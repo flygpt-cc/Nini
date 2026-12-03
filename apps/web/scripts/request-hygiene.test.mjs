@@ -187,6 +187,9 @@ async function fakeFetch(url, init) {
   if (/^\/api\/sessions\/[^/]+\/messages$/.test(pathname)) {
     return jsonResponse({ items: [], has_more: false, oldest_seq: null });
   }
+  if (/^\/api\/sessions\/[^/]+\/queue$/.test(pathname)) {
+    return jsonResponse({ items: [] });
+  }
   return jsonResponse({ code: 'not_found', message: pathname }, 404);
 }
 

@@ -210,6 +210,24 @@ export interface Message {
   parts?: Part[] | null;
 }
 
+/** Attachment metadata exposed by the queue API/events (never base64, §28.1). */
+export interface QueueAttachmentMeta {
+  name?: string;
+  mime?: string;
+  size?: number;
+}
+
+/** One prompt waiting in a session's FIFO (contract §28). */
+export interface QueueItem {
+  queue_id: string;
+  /** 1-based FIFO position; always normalised to 1..n on the client. */
+  position: number;
+  /** The prompt text (truncated for display by the queue bar). */
+  text: string;
+  attachments?: QueueAttachmentMeta[];
+  created_at?: string;
+}
+
 /** `GET /api/sessions/{id}/snapshot`, flattened for the store's history merge. */
 export interface SessionSnapshot {
   session: Session;

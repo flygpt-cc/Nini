@@ -28,6 +28,15 @@ import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
 import { mergeModels } from '../lib/providerSetup';
+import {
+  applyQueueOrder,
+  insertQueueItem,
+  isQueueFull,
+  normalizeQueue,
+  parsePromptResponse,
+  parseQueueItems,
+  QUEUE_MAX,
+} from '../lib/queue';
 import type { PromptAttachment } from '../lib/upload';
 import type {
   ConnState,
@@ -44,6 +53,7 @@ import type {
   ProviderPreset,
   ProviderTestResult,
   ProviderUpdatePayload,
+  QueueItem,
   SelectModelResult,
   Session,
   SessionSnapshot,
@@ -59,6 +69,16 @@ import {
 } from './events';
 
 export type Mode = 'live' | 'mock';
+
+/**
+ * How a `sendPrompt` attempt ended (contract §28 aware):
+ * - `sent`   — a turn started now (`200`);
+ * - `queued` — the prompt joined the busy session's FIFO (`202`);
+ * - `busy`   — an older service refused it (`409 session_busy`, banner shown);
+ * - `queue-full` — the FIFO is full (`429`); the composer keeps the draft;
+ * - `failed` — anything else (toast shown).
+ */
+export type SendOutcome = 'sent' | 'queued' | 'busy' | 'queue-full' | 'failed';
 
 /** Delete outcome; `result` is the contract §26 body (fallback model included). */
 export interface ProviderDeleteOutcome {
@@ -168,8 +188,27 @@ export interface WebStore extends DataState {
   /**
    * Send a prompt. `text` may be empty when `attachments` is non-empty — an
    * image-only message is a valid turn (the store must not trim-drop it).
+   *
+   * Contract §28: the request always declares `queue:true`, so a prompt sent
+   * while a turn is running is queued (`202`) instead of refused (`409`); an
+   * older service still answers `409` and falls back to the busy banner.
+   * `options.priority` (Alt/Cmd+Enter) asks the service to jump the queue.
+   *
+   * Returns what happened so the composer only clears the draft on a real
+   * accept — a full queue (`429`) must keep the user's text.
    */
-  sendPrompt(text: string, attachments?: PromptAttachment[]): Promise<void>;
+  sendPrompt(
+    text: string,
+    attachments?: PromptAttachment[],
+    options?: { priority?: boolean },
+  ): Promise<SendOutcome>;
+
+  /** Contract §28: refresh a session's queue (`GET /queue`, failures silent). */
+  loadQueue(sessionId?: string): Promise<void>;
+  /** Contract §28: move a queued prompt to the head (`POST …/queue/{id}/promote`). */
+  promoteQueueItem(sessionId: string, queueId: string): Promise<void>;
+  /** Contract §28: drop one queued prompt (`DELETE …/queue/{id}`). */
+  removeQueueItem(sessionId: string, queueId: string): Promise<void>;
   /** 409 banner action: abort the running turn, then resend the refused draft. */
   retryBlockedSend(): Promise<void>;
   /** Hide the 409 banner (the user chose to wait). */
@@ -206,6 +245,16 @@ function errorMessage(error: unknown): string {
   }
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+/**
+ * Contract §28.6: a session carries a read-only `queue_len`. Only a non-zero
+ * count is worth a `GET /queue` on connect/switch, which keeps request hygiene
+ * intact (an idle conversation still costs exactly one snapshot).
+ */
+function queueLenOf(session: Session | undefined): number {
+  const value = (session as { queue_len?: unknown } | undefined)?.queue_len;
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
 }
 
 /** Keep the machine code (copy lookup) and the message (diagnosis) apart. */
@@ -268,6 +317,7 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   turnKey: {},
   historyLoaded: {},
   history: {},
+  queues: {},
   sending: {},
   busyNotice: null,
   imageNotice: null,
@@ -411,6 +461,7 @@ function dataStateOf(state: WebStore): DataState {
     turnKey: state.turnKey,
     historyLoaded: state.historyLoaded,
     history: state.history,
+    queues: state.queues,
     sending: state.sending,
     busyNotice: state.busyNotice,
     imageNotice: state.imageNotice,
@@ -464,23 +515,58 @@ export const useStore = create<WebStore>()((set, get) => {
     return { code: error.code, message: error.message, detail, provider, model };
   };
 
+  /** One idempotency key per send (contract §28.1 dedupes retries by it). */
+  const newClientRequestId = (): string => {
+    const uuid = globalThis.crypto?.randomUUID?.();
+    return uuid ?? `web-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+  };
+
+  /**
+   * The exact body sent to `POST …/prompt`. It **always** declares `queue:true`:
+   * an idle session runs it immediately (`200`), a busy one queues it (`202`) —
+   * so a send racing a just-started turn is never refused with a `409`.
+   */
+  const promptBody = (
+    text: string,
+    attachments: PromptAttachment[] | undefined,
+    priority: boolean,
+  ): Record<string, unknown> => ({
+    text,
+    ...(attachments && attachments.length > 0 ? { attachments } : {}),
+    client_request_id: newClientRequestId(),
+    queue: true,
+    ...(priority ? { priority: true } : {}),
+  });
+
+  const postPrompt = async (
+    transport: NiniClient,
+    sessionId: string,
+    body: Record<string, unknown>,
+  ) =>
+    parsePromptResponse(
+      await transport.transport.request<unknown>(
+        'POST',
+        `/api/sessions/${encodeURIComponent(sessionId)}/prompt`,
+        body,
+      ),
+    );
+
   /**
    * Send one prompt, recovering from a *stale* `409 session_busy` once.
    *
    * When the body says no turn is live (`running_ms` 0/missing) the status row
-   * is stuck: `force-idle` clears it and the same text is retried exactly once.
-   * A genuinely running turn is *not* retried — the caller shows the readable
-   * banner with an abort action instead (the server would 409 again).
+   * is stuck: `force-idle` clears it and the same body is retried exactly once
+   * (the same `client_request_id` makes the retry idempotent). A genuinely
+   * running turn is *not* retried — the caller shows the readable banner with an
+   * abort action instead (the server would 409 again).
    */
   const deliverPrompt = async (
     transport: NiniClient,
     sessionId: string,
-    text: string,
-    attachments?: PromptAttachment[],
-  ): Promise<void> => {
-    const input = attachments && attachments.length > 0 ? { text, attachments } : text;
+    body: Record<string, unknown>,
+  ) => {
     try {
-      await transport.prompt(sessionId, input);
+      return await postPrompt(transport, sessionId, body);
     } catch (error) {
       const busy = busyOf(error);
       if (!busy || !busy.stale) throw error;
@@ -492,53 +578,92 @@ export const useStore = create<WebStore>()((set, get) => {
       } catch {
         // force-idle answers 409 when a turn really is live; the retry decides.
       }
-      await transport.prompt(sessionId, input);
+      return postPrompt(transport, sessionId, body);
     }
   };
 
-  /** Optimistic status + one send + the 409 / generic failure paths. */
+  /** Optimistic status + one send + the queued / busy / image / 429 paths. */
   const sendTo = async (
     sessionId: string,
     text: string,
     transport: NiniClient,
     attachments?: PromptAttachment[],
-  ): Promise<void> => {
+    priority = false,
+  ): Promise<SendOutcome> => {
+    const previous = get().sessions[sessionId];
+    const previousStatus = previous?.status;
     set({
       sending: { ...get().sending, [sessionId]: true },
       busyNotice: null,
       imageNotice: null,
     });
-    const session = get().sessions[sessionId];
-    if (session) {
-      set({ sessions: { ...get().sessions, [sessionId]: { ...session, status: 'running' } } });
+    if (previous) {
+      set({ sessions: { ...get().sessions, [sessionId]: { ...previous, status: 'running' } } });
     }
-    try {
-      await deliverPrompt(transport, sessionId, text, attachments);
-    } catch (error) {
-      set({ sending: { ...get().sending, [sessionId]: false } });
-      const current = get().sessions[sessionId] ?? session;
-      if (current) {
+    // A queued / failed send never started a turn: put the status back so the
+    // composer does not show a phantom 「停止」.
+    const restoreStatus = (): void => {
+      const current = get().sessions[sessionId];
+      if (current && previousStatus && previousStatus !== 'running') {
         set({
-          sessions: { ...get().sessions, [sessionId]: { ...current, status: 'idle' } },
+          sessions: { ...get().sessions, [sessionId]: { ...current, status: previousStatus } },
         });
       }
+    };
+    try {
+      const result = await deliverPrompt(
+        transport,
+        sessionId,
+        promptBody(text, attachments, priority),
+      );
+      if (result.queued) {
+        // 202: the prompt is in the FIFO — no turn started, so release 「发送」.
+        set({ sending: { ...get().sending, [sessionId]: false } });
+        restoreStatus();
+        const item: QueueItem = {
+          queue_id: result.queue_id ?? `${sessionId}:${Date.now().toString(36)}`,
+          position: result.position ?? 1,
+          text,
+          created_at: new Date().toISOString(),
+        };
+        set((state) => ({
+          queues: {
+            ...state.queues,
+            // Insert at the reported position: `priority` (position 1) lands at
+            // the head instead of being appended behind the current head.
+            [sessionId]: insertQueueItem(state.queues[sessionId] ?? [], item),
+          },
+        }));
+        return 'queued';
+      }
+      return 'sent';
+    } catch (error) {
+      set({ sending: { ...get().sending, [sessionId]: false } });
+      restoreStatus();
       const busy = busyOf(error);
       if (busy) {
         // Readable banner + abort action; never `发送失败：<session>（HTTP 409）`.
         // The attachments ride along so the retry resends the same turn.
         set({ busyNotice: { sessionId, text, seconds: busy.seconds, attachments } });
-        return;
+        return 'busy';
       }
       const image = imageOf(error);
       if (image) {
         // A text-only model refused the attached image: say so (and which
         // model), never the raw provider 400 body.
         set({ imageNotice: { ...image, sessionId } });
-        return;
+        return 'failed';
+      }
+      const status = error instanceof NiniApiError ? error.status : undefined;
+      if (isQueueFull(status, errorCodeOf(error))) {
+        // §28.1: the FIFO holds 10. Keep the draft — this is not a send failure.
+        get().notify(t('queue.full', { n: QUEUE_MAX }), 'error');
+        return 'queue-full';
       }
       // Success is visible on screen (the message row) — never toast it.
       const failure = failureToast({ ok: false, message: errorMessage(error) }, '发送失败：');
       if (failure) get().notify(failure.text, failure.kind);
+      return 'failed';
     }
   };
 
@@ -724,6 +849,11 @@ export const useStore = create<WebStore>()((set, get) => {
         sessionHasMore: sessions.length >= SESSION_PAGE,
         sessionCursor: cursor,
       });
+      // Contract §28: restore the FIFO for the session that is now open. Only a
+      // non-zero `queue_len` is worth the read (silent on an older service).
+      if (activeSessionId && queueLenOf(index[activeSessionId]) > 0) {
+        void get().loadQueue(activeSessionId);
+      }
 
       // Cold start: snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
@@ -926,8 +1056,18 @@ export const useStore = create<WebStore>()((set, get) => {
         });
       }
       // Two visible areas, two refreshes: the session list and the open
-      // conversation's tail. The snapshot is paged, never the whole history.
-      await Promise.allSettled([get().refreshSessions({ cache: false }), refreshActiveTail()]);
+      // conversation's tail. A queue restore piggybacks only when the session
+      // says it has waiting prompts (keeps the resume at exactly 2 reads).
+      const activeId = get().activeSessionId;
+      const queueRestore =
+        activeId && queueLenOf(get().sessions[activeId]) > 0
+          ? get().loadQueue(activeId)
+          : Promise.resolve();
+      await Promise.allSettled([
+        get().refreshSessions({ cache: false }),
+        refreshActiveTail(),
+        queueRestore,
+      ]);
     },
 
     loadProviders: async () => {
@@ -1133,6 +1273,12 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!get().sessions[id]) return;
       const previous = get().activeSessionId;
       set({ activeSessionId: id });
+      // Contract §28: the queue bar follows the open session. Only a real switch
+      // with a non-zero `queue_len` needs a fetch (an idle session stays at one
+      // snapshot request, as request hygiene expects).
+      if (previous !== id && queueLenOf(get().sessions[id]) > 0) {
+        void get().loadQueue(id);
+      }
       const { transport, historyLoaded, visible } = get();
       if (!transport || historyLoaded[id]) return;
       // Switching sessions cancels the read that belonged to the old one.
@@ -1252,14 +1398,94 @@ export const useStore = create<WebStore>()((set, get) => {
         const state = get();
         const sessions = { ...state.sessions };
         delete sessions[id];
+        const queues = { ...state.queues };
+        delete queues[id];
         const sessionOrder = state.sessionOrder.filter((item) => item !== id);
         set({
           sessions,
+          queues,
           sessionOrder,
           activeSessionId: state.activeSessionId === id ? sessionOrder[0] : state.activeSessionId,
         });
       } catch (error) {
         get().notify(`删除会话失败：${errorMessage(error)}`, 'error');
+      }
+    },
+
+    loadQueue: async (sessionId) => {
+      const transport = get().transport;
+      const id = sessionId ?? get().activeSessionId;
+      if (!transport || !id || !get().visible) return;
+      try {
+        const raw = await requests.run((signal) =>
+          transport.transport.request<unknown>(
+            'GET',
+            `/api/sessions/${encodeURIComponent(id)}/queue`,
+            undefined,
+            { cache: false, signal },
+          ),
+        );
+        if (get().transport !== transport) return;
+        set((state) => ({
+          queues: { ...state.queues, [id]: parseQueueItems(raw) },
+        }));
+      } catch {
+        // An older service (404) or a transient failure: keep whatever events
+        // already told us. Restoring the bar is best-effort by contract.
+      }
+    },
+
+    promoteQueueItem: async (sessionId, queueId) => {
+      const transport = get().transport;
+      if (!transport) return;
+      try {
+        const raw = await transport.transport.request<unknown>(
+          'POST',
+          `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}/promote`,
+          {},
+        );
+        if (get().transport !== transport) return;
+        // The service answers `{ok, position, items:[queue_id…]}` — only the new
+        // order, so reorder what we hold. A body without `items` re-reads.
+        const items = (raw as { items?: unknown } | null)?.items;
+        const next = applyQueueOrder(get().queues[sessionId] ?? [], items);
+        if (next) {
+          set((state) => ({ queues: { ...state.queues, [sessionId]: next } }));
+        } else {
+          await get().loadQueue(sessionId);
+        }
+      } catch (error) {
+        if (isAbortError(error)) return;
+        get().notify(
+          t('queue.promoteFailed', { message: errorMessage(error) }),
+          'error',
+        );
+      }
+    },
+
+    removeQueueItem: async (sessionId, queueId) => {
+      const transport = get().transport;
+      if (!transport) return;
+      try {
+        await transport.transport.request<void>(
+          'DELETE',
+          `/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(queueId)}`,
+        );
+        if (get().transport !== transport) return;
+        set((state) => ({
+          queues: {
+            ...state.queues,
+            [sessionId]: normalizeQueue(
+              (state.queues[sessionId] ?? []).filter((entry) => entry.queue_id !== queueId),
+            ),
+          },
+        }));
+      } catch (error) {
+        if (isAbortError(error)) return;
+        get().notify(
+          t('queue.removeFailed', { message: errorMessage(error) }),
+          'error',
+        );
       }
     },
 
@@ -1313,7 +1539,7 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
-    sendPrompt: async (text, attachments) => {
+    sendPrompt: async (text, attachments, options) => {
       const state = get();
       const id = state.activeSessionId;
       const transport = state.transport;
@@ -1321,8 +1547,14 @@ export const useStore = create<WebStore>()((set, get) => {
       const images = attachments?.filter((item) => item && item.type === 'image') ?? [];
       // Only-image turns are valid: trim may empty the text but the attachment
       // still has to reach the service.
-      if (!id || !transport || (!trimmed && images.length === 0)) return;
-      await sendTo(id, trimmed, transport, images.length > 0 ? images : undefined);
+      if (!id || !transport || (!trimmed && images.length === 0)) return 'failed';
+      return sendTo(
+        id,
+        trimmed,
+        transport,
+        images.length > 0 ? images : undefined,
+        options?.priority === true,
+      );
     },
 
     retryBlockedSend: async () => {
@@ -1354,6 +1586,8 @@ export const useStore = create<WebStore>()((set, get) => {
       try {
         await transport.abort(id);
         get().notify('已请求中断当前回合', 'info');
+        // §28.5: abort clears the FIFO. The service broadcasts
+        // `queue.cleared{reason:"abort"}` (seq-ordered), which empties the strip.
       } catch (error) {
         get().notify(`中断失败：${errorMessage(error)}`, 'error');
       }
@@ -1422,6 +1656,7 @@ export const useStore = create<WebStore>()((set, get) => {
         permissions: [],
         policyNotices: [],
         turnKey: {},
+        queues: {},
         busyNotice: null,
         imageNotice: null,
       });
@@ -1487,6 +1722,7 @@ export const useStore = create<WebStore>()((set, get) => {
           lastSeq: since,
           historyLoaded,
         });
+        if (active && queueLenOf(get().sessions[active]) > 0) void get().loadQueue(active);
       } catch (error) {
         if (isAbortError(error)) return;
         const message = errorMessage(error);
