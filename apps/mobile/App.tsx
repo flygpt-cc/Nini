@@ -24,6 +24,7 @@ import { ModelSheet } from './src/components/ModelSheet';
 import { SessionsSidebar } from './src/components/SessionsSidebar';
 import { ThemeMenu } from './src/components/ThemeMenu';
 import { resolveLayout } from './src/layout/breakpoints';
+import { EntryOverlay } from './src/launch/EntryOverlay';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
@@ -448,15 +449,25 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <ThemeProvider>
-        <LangGate>
-          <StoreProvider>
-            <Shell />
-          </StoreProvider>
-        </LangGate>
+        <View style={appStyles.root}>
+          <LangGate>
+            <StoreProvider>
+              <Shell />
+            </StoreProvider>
+          </LangGate>
+          {/* Plays over the live tree: LangGate and the store hydrate behind it. */}
+          <EntryOverlay />
+        </View>
       </ThemeProvider>
     </SafeAreaProvider>
   );
 }
+
+const appStyles = StyleSheet.create({
+  root: {
+    flex: 1,
+  },
+});
 
 const makeStyles = (colors: Palette) =>
   StyleSheet.create({
