@@ -217,7 +217,7 @@ class NiniClient:
         next_before = data.get("next_before")
         return {
             "items": _as_list(data, "sessions"),
-            "pinned": _as_list(data, "pinned"),
+            "pinned": data.get("pinned") if isinstance(data.get("pinned"), list) else [],
             "has_more": bool(data.get("has_more")) if "has_more" in data else False,
             "next_before": next_before if isinstance(next_before, str) and next_before else None,
         }
