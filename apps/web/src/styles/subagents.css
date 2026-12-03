@@ -1,0 +1,450 @@
+/**
+ * Sub-session folding (N146) — the inline fold under a parent row and the
+ * 「全部子代理」 sheet. Kept out of `index.css` on purpose: the timeline owns its
+ * own file and this feature must not fight the screens it sits next to.
+ *
+ * Visual rules (from the request):
+ *   - the indented block hangs off a 1px cool-white rail;
+ *   - a row is 28–32px tall (the timeline rows above stay 48px);
+ *   - 390px wide never overflows: every text cell ellipsises, the rail is the
+ *     only decoration, nothing is absolutely positioned;
+ *   - dark (default) and light (`:root[data-theme='light']`) both read the same
+ *     tokens, so there is no second palette to keep in sync.
+ */
+
+:root {
+  /* Cool white, not warm: the rail is a hairline, the row hover is a lift. */
+  --subagent-rail: rgb(224 224 224 / 26%);
+  --subagent-hover: var(--bg-raised-2);
+  --subagent-chip-bg: rgb(224 224 224 / 6%);
+  --subagent-chip-line: var(--line-strong);
+}
+
+:root[data-theme='light'] {
+  --subagent-rail: rgb(0 0 0 / 20%);
+  --subagent-chip-bg: rgb(0 0 0 / 4%);
+}
+
+/* ------------------------------------------------------------- inline fold */
+
+/* One extra list item under the parent row; the rail starts here. */
+.session-subagents {
+  list-style: none;
+  margin: 0;
+  padding: 0 8px 2px 14px;
+}
+
+.subagent-fold-toggle {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+  cursor: pointer;
+}
+
+.subagent-fold-toggle:hover,
+.subagent-fold-toggle:focus-visible {
+  background: var(--subagent-hover);
+  color: var(--text);
+}
+
+.subagent-fold-caret {
+  flex: none;
+  width: 9px;
+  font-size: 9px;
+  line-height: 1;
+  color: var(--text-faint);
+}
+
+.subagent-fold-label {
+  flex: none;
+}
+
+.subagent-fold-running {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--run);
+}
+
+/* The 1px cool-white rail: children only, so a collapsed parent stays clean. */
+.subagent-inline {
+  list-style: none;
+  margin: 0 0 2px 9px;
+  padding: 0 0 2px 8px;
+  border-left: 1px solid var(--subagent-rail);
+}
+
+.subagent-inline-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.subagent-inline-item:hover,
+.subagent-inline-item:focus-visible {
+  background: var(--subagent-hover);
+}
+
+.subagent-inline .dot,
+.subagent-sheet-row .dot {
+  width: 6px;
+  height: 6px;
+}
+
+.subagent-inline-label {
+  /* Never the flexible one: a squeezed row must ellipsise the meta, not the
+     agent name (the desktop sidebar is narrower than the phone drawer). */
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.subagent-inline-meta {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+
+/* Tool count stays whole (never a truncated number); tokens live in the sheet. */
+.subagent-inline-tools {
+  flex: none;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+.subagent-inline-all {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  margin: 0;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.subagent-inline-all:hover,
+.subagent-inline-all:focus-visible {
+  background: var(--subagent-hover);
+  color: var(--text);
+}
+
+/* ------------------------------------------------------------------- sheet */
+
+.subagent-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 62;
+  padding: 0;
+  border: 0;
+  background: var(--scrim-soft);
+  cursor: default;
+}
+
+.subagent-sheet {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 63;
+  display: flex;
+  flex-direction: column;
+  width: min(430px, 100vw);
+  min-width: 0;
+  border-left: 1px solid var(--line-strong);
+  background: var(--bg-raised);
+  box-shadow: var(--shadow-aside);
+}
+
+.subagent-sheet-head {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 14px 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.subagent-sheet-head h2 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+
+.subagent-sheet-hint {
+  margin: 4px 0 0;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.subagent-sheet-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 6px 8px 10px;
+}
+
+.subagent-sheet-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.subagent-sheet-row {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  grid-template-areas:
+    'dot label status'
+    '.   meta  meta';
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 1px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.subagent-sheet-row:hover,
+.subagent-sheet-row:focus-visible {
+  background: var(--subagent-hover);
+}
+
+.subagent-sheet-row .dot {
+  grid-area: dot;
+  align-self: center;
+}
+
+.subagent-sheet-label {
+  grid-area: label;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12.5px;
+}
+
+.subagent-sheet-status {
+  grid-area: status;
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--subagent-chip-line);
+  border-radius: 999px;
+  background: var(--subagent-chip-bg);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.subagent-sheet-status.is-running {
+  color: var(--run);
+  border-color: var(--run-glow);
+}
+
+.subagent-sheet-meta {
+  grid-area: meta;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  letter-spacing: 0.02em;
+}
+
+.subagent-sheet-empty,
+.subagent-sheet-retry,
+.subagent-sheet-loading {
+  margin: 12px 6px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.subagent-sheet-retry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+/* ------------------------------------------------------- child transcript */
+
+.subagent-crumb {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.subagent-crumb-back {
+  flex: none;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.subagent-crumb-back:hover,
+.subagent-crumb-back:focus-visible {
+  background: var(--subagent-hover);
+}
+
+.subagent-crumb-trail {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.subagent-crumb-trail strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.subagent-crumb-sep {
+  padding: 0 2px;
+  color: var(--text-faint);
+}
+
+.subagent-readonly {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--subagent-chip-line);
+  border-radius: 999px;
+  background: var(--subagent-chip-bg);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  white-space: nowrap;
+}
+
+.subagent-transcript {
+  padding: 10px 12px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.subagent-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.subagent-msg-role {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.subagent-msg.is-assistant .subagent-msg-role {
+  color: var(--text-muted);
+}
+
+.subagent-msg .md {
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.subagent-tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 2px 7px;
+  border: 1px solid var(--subagent-chip-line);
+  border-radius: 5px;
+  background: var(--subagent-chip-bg);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* -------------------------------------------------------------- breakpoints */
+
+@media (max-width: 767px) {
+  /* Phone: a bottom sheet, never a full-height side panel. */
+  .subagent-sheet {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: auto;
+    max-height: min(78vh, 620px);
+    border-left: 0;
+    border-top: 1px solid var(--line-strong);
+    border-radius: 14px 14px 0 0;
+    box-shadow: var(--shadow-sheet);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+
+  .session-subagents {
+    padding-right: 4px;
+    padding-left: 12px;
+  }
+}

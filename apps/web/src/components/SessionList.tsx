@@ -1,19 +1,32 @@
 import clsx from 'clsx';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
 
 import { formatClock } from '../lib/format';
 import { t } from '../lib/i18n';
-import { useLang } from '../lib/useLang';
 import {
   filterSessions,
   groupSessionList,
   isPinnedSession,
   projectNameOf,
 } from '../lib/sessionGroups';
+import {
+  childElapsedMs,
+  formatSpan,
+  hasOverflowChildren,
+  inlineChildList,
+  isSubagentSession,
+  statusDotClass,
+  subagentCopy,
+  subagentSummaryOf,
+  type SubagentChild,
+  type SubagentSummary,
+} from '../lib/sessions';
 import type { Session } from '../lib/types';
+import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { PinIcon } from './PinIcon';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
+import { SubagentSheet, useSubagentIndex } from './SubagentSheet';
 
 /** Load the next page when the list is this close to the bottom. */
 const LOAD_MORE_THRESHOLD_PX = 120;
@@ -70,6 +83,20 @@ export function SessionList({
   /** Element that opened the dialog; focus goes back there on cancel. */
   const triggerRef = useRef<HTMLElement | null>(null);
 
+  /* --------------------------------------------------- sub-session folding */
+  const transport = useStore((state) => state.transport);
+  // Raw-row index (see SubagentSheet.tsx): the store's parsed `Session` drops
+  // `parent_id` / `subagent_summary`, so the fold reads them from the same page.
+  const subagentIndex = useSubagentIndex(transport);
+  /** Which parents have their inline list open. */
+  const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
+  /** The sheet: parent + the summary it opened with (stable per open). */
+  const [sheet, setSheet] = useState<{
+    parent: Session;
+    summary: SubagentSummary | null;
+    childId: string | null;
+  } | null>(null);
+
   const sorted = useMemo(
     () =>
       order
@@ -89,17 +116,62 @@ export function SessionList({
         .filter((session): session is Session => Boolean(session)),
     [pinnedIds, sessions],
   );
+
+  // A sub-session never becomes a timeline row. Two belts: the raw index (a
+  // service that has not started filtering `/api/sessions` yet) and the row's
+  // own fields (true once the store keeps them).
+  const roots = useMemo(
+    () =>
+      sorted.filter(
+        (session) => !subagentIndex.childIds.has(session.id) && !isSubagentSession(session),
+      ),
+    [sorted, subagentIndex],
+  );
+  const pinnedRoots = useMemo(
+    () =>
+      pinnedRows.filter(
+        (session) => !subagentIndex.childIds.has(session.id) && !isSubagentSession(session),
+      ),
+    [pinnedRows, subagentIndex],
+  );
+
+  // One stable summary object per parent (the sheet uses it as an effect dep).
+  const summaries = useMemo(() => {
+    const map = new Map(subagentIndex.summaries);
+    for (const row of [...roots, ...pinnedRoots]) {
+      if (map.has(row.id)) continue;
+      const summary = subagentSummaryOf(row);
+      if (summary) map.set(row.id, summary);
+    }
+    return map;
+  }, [subagentIndex, roots, pinnedRoots]);
+  const copy = subagentCopy();
+
+  /** Inline row meta: the elapsed span; the tool count is its own cell. */
+  const inlineSpan = (child: SubagentChild): string => {
+    const elapsed = childElapsedMs(child);
+    return elapsed === null ? '' : formatSpan(elapsed);
+  };
+
+  const openSheet = (
+    parent: Session,
+    summary: SubagentSummary | null,
+    childId: string | null,
+  ) => {
+    setActionsFor(null);
+    setSheet({ parent, summary, childId });
+  };
   const canPin = connected && Boolean(server?.capabilities?.includes('sessions.pin'));
 
   const searching = query.trim().length > 0;
   // Search filters both halves; the group builder then removes any id that the
   // service listed twice and lifts >50 overflow pins into the pin group.
-  const shownPinned = filterSessions(pinnedRows, query);
-  const shown = filterSessions(sorted, query);
+  const shownPinned = filterSessions(pinnedRoots, query);
+  const shown = filterSessions(roots, query);
   // Recomputed every render: cheap for ≤ a few hundred rows, and the day
   // boundary (plus a language switch) is always current.
   const groups = groupSessionList({ pinned: shownPinned, items: shown });
-  const loadedCount = new Set([...sorted, ...pinnedRows].map((session) => session.id)).size;
+  const loadedCount = new Set([...roots, ...pinnedRoots].map((session) => session.id)).size;
 
   const create = async () => {
     await newSession(title);
@@ -284,83 +356,162 @@ export function SessionList({
                 const sessionProject = projectNameOf(session.cwd);
                 const pinned = isPinnedSession(session);
                 const active = session.id === activeId;
+                const summary = summaries.get(session.id) ?? null;
+                const unfoldedHere = Boolean(unfolded[session.id]);
+                const inlineChildren = summary ? inlineChildList(summary) : [];
                 return (
-                  <li
-                    key={session.id}
-                    className={clsx(
-                      'session-row',
-                      active && 'is-active',
-                      actionsFor === session.id && 'is-actions',
-                    )}
-                    data-session-id={session.id}
-                    data-pinned={pinned ? 'true' : undefined}
-                  >
-                    <button
-                      type="button"
-                      className={clsx('session-item', active && 'is-active')}
-                      aria-current={active ? 'true' : undefined}
-                      onClick={() => {
-                        void selectSession(session.id);
-                        onPick?.();
-                      }}
+                  <Fragment key={session.id}>
+                    <li
+                      className={clsx(
+                        'session-row',
+                        active && 'is-active',
+                        actionsFor === session.id && 'is-actions',
+                      )}
+                      data-session-id={session.id}
+                      data-pinned={pinned ? 'true' : undefined}
+                      data-subagents={summary ? summary.total : undefined}
                     >
-                      <span className="session-title" title={session.title}>
-                        {pinned && (
-                          <span className="session-pin" aria-hidden="true">
-                            <PinIcon filled size={11} />
-                          </span>
-                        )}
-                        {session.title}
-                      </span>
-                      <span className="session-meta">
-                        <span className={clsx('dot', `dot-${session.status}`)} aria-hidden="true" />
-                        <span className="session-time">{formatClock(session.updated_at)}</span>
-                        {sessionProject && <span className="session-project">{sessionProject}</span>}
-                      </span>
-                    </button>
-                    {canPin && (
                       <button
                         type="button"
-                        className="session-action session-pin-toggle"
-                        title={pinned ? t('session.unpin') : t('session.pin')}
-                        aria-label={
-                          pinned
-                            ? t('session.unpinAria', { title: session.title })
-                            : t('session.pinAria', { title: session.title })
-                        }
-                        data-testid={`session-pin-${session.id}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          setActionsFor(null);
-                          void setSessionPinned(session.id, !pinned);
+                        className={clsx('session-item', active && 'is-active')}
+                        aria-current={active ? 'true' : undefined}
+                        onClick={() => {
+                          void selectSession(session.id);
+                          onPick?.();
                         }}
                       >
-                        <PinIcon filled={pinned} size={14} />
+                        <span className="session-title" title={session.title}>
+                          {pinned && (
+                            <span className="session-pin" aria-hidden="true">
+                              <PinIcon filled size={11} />
+                            </span>
+                          )}
+                          {session.title}
+                        </span>
+                        <span className="session-meta">
+                          <span className={clsx('dot', `dot-${session.status}`)} aria-hidden="true" />
+                          <span className="session-time">{formatClock(session.updated_at)}</span>
+                          {sessionProject && <span className="session-project">{sessionProject}</span>}
+                        </span>
                       </button>
+                      {canPin && (
+                        <button
+                          type="button"
+                          className="session-action session-pin-toggle"
+                          title={pinned ? t('session.unpin') : t('session.pin')}
+                          aria-label={
+                            pinned
+                              ? t('session.unpinAria', { title: session.title })
+                              : t('session.pinAria', { title: session.title })
+                          }
+                          data-testid={`session-pin-${session.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setActionsFor(null);
+                            void setSessionPinned(session.id, !pinned);
+                          }}
+                        >
+                          <PinIcon filled={pinned} size={14} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="session-action session-delete"
+                        title={t('session.delete')}
+                        aria-label={t('session.deleteAria', { title: session.title })}
+                        data-testid={`session-delete-${session.id}`}
+                        onClick={(event) => openDelete(session, event.currentTarget)}
+                      >
+                        ⌫
+                      </button>
+                      <button
+                        type="button"
+                        className="session-action session-dots"
+                        title={t('session.actions')}
+                        aria-label={t('session.actions')}
+                        data-testid={`session-actions-${session.id}`}
+                        onClick={() =>
+                          setActionsFor((current) => (current === session.id ? null : session.id))
+                        }
+                      >
+                        ⋯
+                      </button>
+                    </li>
+                    {summary && (
+                      <li
+                        className="session-subagents"
+                        data-testid={`session-subagents-${session.id}`}
+                        data-subagent-parent={session.id}
+                      >
+                        <button
+                          type="button"
+                          className={clsx('subagent-fold-toggle', unfoldedHere && 'is-open')}
+                          aria-expanded={unfoldedHere}
+                          aria-label={copy.badgeAria(summary.total, summary.running)}
+                          data-testid={`session-subagents-toggle-${session.id}`}
+                          onClick={() =>
+                            setUnfolded((current) => ({
+                              ...current,
+                              [session.id]: !current[session.id],
+                            }))
+                          }
+                        >
+                          <span className="subagent-fold-caret" aria-hidden="true">
+                            {unfoldedHere ? '▾' : '▸'}
+                          </span>
+                          <span className="subagent-fold-label">{copy.badge(summary.total)}</span>
+                          {summary.running > 0 && (
+                            <span className="subagent-fold-running">
+                              {summary.running} {copy.status('running')}
+                            </span>
+                          )}
+                        </button>
+                        {unfoldedHere && (
+                          <ul
+                            className="subagent-inline"
+                            aria-label={copy.inlineListAria(session.title)}
+                          >
+                            {inlineChildren.map((child) => (
+                              <li key={child.id}>
+                                <button
+                                  type="button"
+                                  className="subagent-inline-item"
+                                  data-testid={`subagent-inline-${child.id}`}
+                                  title={`${session.title} › ${child.label} · ${copy.meta(child)}`}
+                                  onClick={() => openSheet(session, summary, child.id)}
+                                >
+                                  <span
+                                    className={clsx('dot', statusDotClass(child.status))}
+                                    aria-hidden="true"
+                                  />
+                                  <span className="subagent-inline-label">{child.label}</span>
+                                  <span className="subagent-inline-meta">{inlineSpan(child)}</span>
+                                  <span
+                                    className="subagent-inline-tools"
+                                    title={copy.meta(child)}
+                                  >
+                                    ⚙{child.tool_calls}
+                                  </span>
+                                </button>
+                              </li>
+                            ))}
+                            {hasOverflowChildren(summary) && (
+                              <li>
+                                <button
+                                  type="button"
+                                  className="subagent-inline-all"
+                                  data-testid={`subagent-viewall-${session.id}`}
+                                  onClick={() => openSheet(session, summary, null)}
+                                >
+                                  {copy.viewAll(summary.total)}
+                                </button>
+                              </li>
+                            )}
+                          </ul>
+                        )}
+                      </li>
                     )}
-                    <button
-                      type="button"
-                      className="session-action session-delete"
-                      title={t('session.delete')}
-                      aria-label={t('session.deleteAria', { title: session.title })}
-                      data-testid={`session-delete-${session.id}`}
-                      onClick={(event) => openDelete(session, event.currentTarget)}
-                    >
-                      ⌫
-                    </button>
-                    <button
-                      type="button"
-                      className="session-action session-dots"
-                      title={t('session.actions')}
-                      aria-label={t('session.actions')}
-                      data-testid={`session-actions-${session.id}`}
-                      onClick={() =>
-                        setActionsFor((current) => (current === session.id ? null : session.id))
-                      }
-                    >
-                      ⋯
-                    </button>
-                  </li>
+                  </Fragment>
                 );
               })}
             </ul>
@@ -411,6 +562,15 @@ export function SessionList({
           error={deleteError}
           onCancel={closeDelete}
           onConfirm={() => void confirmDelete()}
+        />
+      )}
+
+      {sheet && (
+        <SubagentSheet
+          parent={sheet.parent}
+          summary={sheet.summary}
+          initialChildId={sheet.childId}
+          onClose={() => setSheet(null)}
         />
       )}
     </div>

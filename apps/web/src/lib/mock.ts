@@ -16,6 +16,7 @@ import {
 } from '@nini/sdk-ts';
 import { createTwoFilesPatch } from 'diff';
 
+import { summaryFromChildren, type SubagentChild } from './sessions';
 import type {
   FileNode,
   Message,
@@ -152,6 +153,8 @@ export class MockTransport implements Transport {
   private partOrder = new Map<string, string[]>();
   private permissions = new Map<string, PermissionRequest>();
   private permissionWaiters = new Map<string, (decision: 'allow' | 'deny') => void>();
+  /** parent session id → its subagents (`/api/sessions/{id}/children`, N140). */
+  private childSummaries = new Map<string, SubagentChild[]>();
   private listeners = new Set<MockQueue>();
   private aborted = new Set<string>();
   private runs = new Map<string, { assistantId: string; textPartId: string }>();
@@ -202,6 +205,151 @@ export class MockTransport implements Transport {
 
     this.seedExchange(sessionB.id, '事件重放是怎么保证三端一致的？', [
       { type: 'text', text: REPLAY_ANSWER },
+    ]);
+
+    this.seedSubagents();
+  }
+
+  /* ------------------------------------------------------------ subagents */
+
+  /**
+   * N146 demo fixture. Three parents so one reload shows every state:
+   *
+   *   - `ses_demo_fanout` — 3 subagents, one still running (the badge shows
+   *     「↳ 3 个子代理」 + a running count, the sheet shows a live elapsed time);
+   *   - `ses_demo_single` — 1 subagent (a one-line fold);
+   *   - `ses_demo_solo`   — an honest `total: 0` (no badge at all).
+   *
+   * The child rows are real `Session`s with `parent_id` + `kind: "subagent"`, so
+   * the list's client-side hide is exercised by `?mock=1` too (the mock does not
+   * filter `/api/sessions`, exactly like a pre-N140 service).
+   */
+  private seedSubagents(): void {
+    const base = Date.now();
+    const ago = (ms: number) => new Date(base - ms).toISOString();
+
+    const seedParent = (
+      id: string,
+      title: string,
+      status: Session['status'],
+      updatedMsAgo: number,
+      children: SubagentChild[],
+    ): void => {
+      const summary = summaryFromChildren(children);
+      this.sessions.set(id, {
+        id,
+        title,
+        cwd: WORKSPACE,
+        model: 'claude-sonnet-4-6',
+        status,
+        created_at: ago(900_000),
+        updated_at: ago(updatedMsAgo),
+        parent_id: null,
+        kind: 'root',
+        // `total: 0` is a summary a service may send; it must render no badge.
+        subagent_summary:
+          summary ?? { total: 0, running: 0, descendants: 0, children: [] },
+      });
+      this.childSummaries.set(id, children);
+      for (const child of children) {
+        this.sessions.set(child.id, {
+          id: child.id,
+          title: `${child.label} · 子代理`,
+          cwd: WORKSPACE,
+          model: 'claude-sonnet-4-6',
+          status: child.status === 'running' ? 'running' : 'idle',
+          created_at: child.started_at ?? ago(600_000),
+          updated_at: child.finished_at ?? ago(60_000),
+          parent_id: id,
+          kind: 'subagent',
+          label: child.label,
+        });
+      }
+    };
+
+    seedParent('ses_demo_fanout', '排查构建缓存失效', 'running', 60_000, [
+      {
+        id: 'ses_demo_fanout_explore',
+        label: 'explore',
+        status: 'done',
+        started_at: ago(540_000),
+        finished_at: ago(420_000),
+        tool_calls: 14,
+        tokens: 8120,
+      },
+      {
+        id: 'ses_demo_fanout_plan',
+        label: 'plan',
+        status: 'done',
+        started_at: ago(410_000),
+        finished_at: ago(300_000),
+        tool_calls: 6,
+        tokens: 3120,
+      },
+      {
+        id: 'ses_demo_fanout_review',
+        label: 'review',
+        status: 'running',
+        started_at: ago(150_000),
+        finished_at: null,
+        tool_calls: 9,
+        tokens: 5400,
+      },
+    ]);
+
+    seedParent('ses_demo_single', '补齐接口文档', 'idle', 240_000, [
+      {
+        id: 'ses_demo_single_explore',
+        label: 'explore',
+        status: 'done',
+        started_at: ago(700_000),
+        finished_at: ago(560_000),
+        tool_calls: 8,
+        tokens: 4300,
+      },
+    ]);
+
+    seedParent('ses_demo_solo', '整理发布检查单', 'idle', 420_000, []);
+
+    // The parents' own turns, so opening one is not an empty conversation.
+    this.seedExchange('ses_demo_fanout', '让两个子代理分别看路由和计划，再让 review 检查依赖方向。', [
+      {
+        type: 'text',
+        text: '已经拆给 3 个子代理：`explore`、`plan`、`review`；review 还在跑，结果会落回这个会话。',
+      },
+    ]);
+    this.seedExchange('ses_demo_single', '顺手让子代理把 README 的脚本一节摘出来。', [
+      { type: 'text', text: '`explore` 已完成，结论在子代理列表里。' },
+    ]);
+    this.seedExchange('ses_demo_solo', '发布前要检查哪些项？', [
+      { type: 'text', text: '这个会话没有子代理：检查单、版本号、回滚脚本三项就够了。' },
+    ]);
+
+    // Read-only transcripts: the sheet's child view renders these.
+    this.seedExchange('ses_demo_fanout_explore', '找出路由分发的所有入口。', [
+      { type: 'text', text: '入口共 2 处：`src/app.ts` 的 `createApp()`，`src/server.ts` 的启动。' },
+      {
+        type: 'tool',
+        tool: 'grep',
+        state: {
+          status: 'done',
+          input: { pattern: 'createApp' },
+          output: 'src/app.ts\nsrc/server.ts',
+          duration_ms: 9,
+        },
+      },
+    ]);
+    this.seedExchange('ses_demo_fanout_plan', '给这次拆分列一个三步计划。', [
+      {
+        type: 'text',
+        text: '1. 抽出 `handle()` 纯函数\n2. 错误映射单独一层\n3. 用现有 snapshot 用例做回归',
+      },
+    ]);
+    this.seedExchange('ses_demo_fanout_review', '检查一下拆分后的依赖方向。', [
+      { type: 'text', text: '正在读 `src/app.ts` 的 import 图…（这个子代理还在运行）' },
+    ]);
+    this.seedExchange('ses_demo_single_explore', '把 README 的脚本一节摘出来。', [
+      { type: 'text', text: 'README 里只有 `pnpm dev` / `pnpm test` 两条脚本。' },
     ]);
   }
 
@@ -380,7 +528,7 @@ export class MockTransport implements Transport {
       );
     }
 
-    const sessionMatch = /^\/api\/sessions\/([^/]+)(?:\/(snapshot|messages|prompt|abort))?$/.exec(
+    const sessionMatch = /^\/api\/sessions\/([^/]+)(?:\/(snapshot|messages|prompt|abort|children))?$/.exec(
       pathname,
     );
     if (sessionMatch) {
@@ -413,6 +561,11 @@ export class MockTransport implements Transport {
       if (method === 'POST' && action === 'abort') {
         this.abort(sessionId);
         return ok(undefined);
+      }
+      if (method === 'GET' && action === 'children') {
+        // N140: every subagent of one parent. Unknown parents answer `[]` so an
+        // older row cannot make the drawer spin.
+        return ok({ items: this.childSummaries.get(sessionId) ?? [] });
       }
     }
 

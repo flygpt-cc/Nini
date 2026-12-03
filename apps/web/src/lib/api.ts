@@ -6,6 +6,33 @@
  * barrel exists so views import one stable module.
  */
 
+import type { NiniClient as NiniClientType, RequestOptions } from '@nini/sdk-ts';
+
+import { parseChildrenResponse, type SubagentChild } from './sessions';
+
+/**
+ * `GET /api/sessions/{id}/children` (N140) — every subagent of one parent, in
+ * service order. Only the 「查看全部」 drawer calls this: the inline fold uses
+ * the `subagent_summary` that already travelled with the session list.
+ *
+ * Direct HTTP and relay both go through `transport.request`, so the console
+ * needs no SDK method for a field it can treat as optional. A 404 (service
+ * without the endpoint) rejects — the drawer renders its retry row.
+ */
+export async function fetchSessionChildren(
+  client: NiniClientType,
+  parentId: string,
+  options?: RequestOptions,
+): Promise<SubagentChild[]> {
+  const raw = await client.transport.request<unknown>(
+    'GET',
+    `/api/sessions/${encodeURIComponent(parentId)}/children`,
+    undefined,
+    options,
+  );
+  return parseChildrenResponse(raw);
+}
+
 export {
   NiniClient,
   NiniApiError,
