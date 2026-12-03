@@ -41,6 +41,7 @@ fn main() {
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
             Some(vec!["--autostart"]),
@@ -320,10 +321,15 @@ fn main() {
 
     builder.run(|handle, event| {
         // Clicking the dock icon (or activating from Notification Center) with
-        // no visible window brings the console back.
+        // no visible window brings the console back. `Reopen` only exists on
+        // macOS; on Windows a second launch arrives through the single-instance
+        // plugin instead (see `main`).
+        #[cfg(target_os = "macos")]
         if let RunEvent::Reopen { .. } = event {
             windows::show_main(handle);
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (handle, event);
     });
 }
 

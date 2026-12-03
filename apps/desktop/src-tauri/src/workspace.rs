@@ -22,8 +22,7 @@
 //! the root, names are validated against `[a-z0-9-]{1,32}` and nothing can
 //! escape `<root>/workspaces`.
 
-use std::fs::{self, DirBuilder, OpenOptions};
-use std::io::Read;
+use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -37,6 +36,8 @@ pub const NAME_MAX: usize = 32;
 pub const IDENTITY_FILES: [&str; 4] = ["IDENTITY.md", "SOUL.md", "USER.md", "MEMORY.md"];
 
 /// 0700 for directories, 0600 for files: only this user can read a workspace.
+/// Windows has no POSIX mode bits — a file under `%USERPROFILE%` already gets
+/// the profile ACL, so everything below is a no-op there.
 const DIR_MODE: u32 = 0o700;
 const FILE_MODE: u32 = 0o600;
 
@@ -405,16 +406,28 @@ fn create_dir_mode(path: &Path, mode: u32) -> Result<(), String> {
         // Keep an existing directory's mode (a user may intentionally widen it).
         return Ok(());
     }
-    let mut builder = DirBuilder::new();
-    builder.recursive(true);
-    use std::os::unix::fs::DirBuilderExt;
-    builder.mode(mode);
-    builder
-        .create(path)
-        .map_err(|error| format!("无法创建 {}: {error}", path.display()))?;
-    set_mode(path, mode)
+    #[cfg(unix)]
+    {
+        use std::fs::DirBuilder;
+        use std::os::unix::fs::DirBuilderExt;
+        let mut builder = DirBuilder::new();
+
+        builder.recursive(true);
+        builder.mode(mode);
+        builder
+            .create(path)
+            .map_err(|error| format!("无法创建 {}: {error}", path.display()))?;
+        set_mode(path, mode)
+    }
+    #[cfg(not(unix))]
+    {
+        // No mode bits on Windows: the profile ACL is the boundary.
+        let _ = mode;
+        fs::create_dir_all(path).map_err(|error| format!("无法创建 {}: {error}", path.display()))
+    }
 }
 
+#[cfg(unix)]
 fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     let mut perms = fs::metadata(path)
@@ -424,11 +437,18 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), String> {
     fs::set_permissions(path, perms).map_err(|error| format!("无法设置权限 {mode:o}: {error}"))
 }
 
+/// Windows equivalent is deliberately empty: `%USERPROFILE%\...` is already
+/// owner-only through the profile ACL and `SetFileAttributes` has no useful
+/// analogue. Kept as a function so call sites stay platform-neutral.
+#[cfg(not(unix))]
+fn set_mode(_path: &Path, _mode: u32) -> Result<(), String> {
+    Ok(())
+}
+
 /// Write a private file atomically: temp file (0600) + rename in the same dir,
 /// so a crash never leaves a half-written token or identity file.
 fn write_private(path: &Path, body: &str) -> Result<(), String> {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
 
     if let Some(parent) = path.parent() {
         create_dir_mode(parent, DIR_MODE)?;
@@ -439,10 +459,14 @@ fn write_private(path: &Path, body: &str) -> Result<(), String> {
         std::process::id()
     ));
     let _ = fs::remove_file(&tmp);
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(FILE_MODE)
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(FILE_MODE);
+    }
+    let mut file = options
         .open(&tmp)
         .map_err(|error| format!("无法写入 {}: {error}", tmp.display()))?;
     file.write_all(body.as_bytes())
@@ -489,14 +513,28 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
+/// 32 OS-random bytes as hex. `/dev/urandom` is the natural source on Unix;
+/// Windows has no device file, so ask the platform RNG (`getrandom` →
+/// `BCryptGenRandom`), never a time-based fallback.
 fn random_token() -> Result<String, String> {
     let mut bytes = [0u8; 32];
-    let mut source = fs::File::open("/dev/urandom")
-        .map_err(|error| format!("无法读取 /dev/urandom: {error}"))?;
-    source
-        .read_exact(&mut bytes)
-        .map_err(|error| format!("无法生成 token: {error}"))?;
+    fill_random(&mut bytes)?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[cfg(unix)]
+fn fill_random(bytes: &mut [u8]) -> Result<(), String> {
+    use std::io::Read;
+    let mut source =
+        fs::File::open("/dev/urandom").map_err(|error| format!("无法读取 /dev/urandom: {error}"))?;
+    source
+        .read_exact(bytes)
+        .map_err(|error| format!("无法生成 token: {error}"))
+}
+
+#[cfg(windows)]
+fn fill_random(bytes: &mut [u8]) -> Result<(), String> {
+    getrandom::getrandom(bytes).map_err(|error| format!("无法生成 token: {error}"))
 }
 
 // --------------------------------------------------------------------- time
@@ -702,8 +740,18 @@ mod tests {
     }
 
     fn mode_of(path: &Path) -> u32 {
-        use std::os::unix::fs::PermissionsExt;
-        fs::metadata(path).expect("stat").permissions().mode() & 0o777
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::metadata(path).expect("stat").permissions().mode() & 0o777
+        }
+        // Windows has no POSIX mode bits; the assertion sites are cfg-gated, so
+        // this only needs to exist for the non-unix type-check.
+        #[cfg(not(unix))]
+        {
+            let _ = path;
+            0
+        }
     }
 
     #[test]
@@ -716,10 +764,15 @@ mod tests {
 
         let dir = manager.dir(DEFAULT_WORKSPACE);
         assert!(dir.is_dir());
-        assert_eq!(mode_of(&dir), 0o700, "workspace dir must be 0700");
-        assert_eq!(mode_of(&dir.join("token")), 0o600, "token must be 0600");
-        assert_eq!(mode_of(&dir.join("IDENTITY.md")), 0o600);
-        assert_eq!(mode_of(&manager.active_path()), 0o600);
+        // POSIX permission bits are the whole point on Unix; Windows relies on
+        // the profile ACL instead, so those asserts only exist here.
+        #[cfg(unix)]
+        {
+            assert_eq!(mode_of(&dir), 0o700, "workspace dir must be 0700");
+            assert_eq!(mode_of(&dir.join("token")), 0o600, "token must be 0600");
+            assert_eq!(mode_of(&dir.join("IDENTITY.md")), 0o600);
+            assert_eq!(mode_of(&manager.active_path()), 0o600);
+        }
         assert_eq!(
             fs::read_to_string(manager.active_path()).unwrap().trim(),
             "default"
@@ -840,6 +893,7 @@ mod tests {
             fs::read_to_string(dir.join("token")).unwrap().trim(),
             "legacy-token"
         );
+        #[cfg(unix)]
         assert_eq!(mode_of(&dir.join("token")), 0o600, "token stays 0600");
         assert_eq!(fs::read(dir.join("nini.db")).unwrap(), b"sqlite-bytes");
         assert!(dir.join("logs/service.log").exists());
@@ -885,6 +939,7 @@ mod tests {
         );
         assert!(dir.join("IDENTITY.md").is_file());
         assert!(dir.join("workspace.json").is_file());
+        #[cfg(unix)]
         assert_eq!(mode_of(&dir.join("IDENTITY.md")), 0o600);
 
         // Still idempotent.
@@ -909,6 +964,7 @@ mod tests {
             manager.read_identity("default", "USER.md").unwrap(),
             "# 我的偏好\n"
         );
+        #[cfg(unix)]
         assert_eq!(mode_of(&manager.dir("default").join("USER.md")), 0o600);
 
         // Anything that is not one of the four files is refused.

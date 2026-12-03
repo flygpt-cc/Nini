@@ -18,6 +18,7 @@
     "global-shortcut:default",
     "deep-link:default",
     "autostart:default",
-    "opener:default"
+    "opener:default",
+    "dialog:default"
   ]
 }

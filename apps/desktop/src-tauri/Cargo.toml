@@ -17,9 +17,11 @@ tauri-plugin-global-shortcut = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
 tauri-plugin-deep-link = "2"
+tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+dirs = "6"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
 tokio-tungstenite = { version = "0.24", default-features = false, features = [
     "connect",
@@ -27,6 +29,10 @@ tokio-tungstenite = { version = "0.24", default-features = false, features = [
 ] }
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 url = "2"
+
+[target.'cfg(windows)'.dependencies]
+# OS entropy for the workspace token: there is no `/dev/urandom` on Windows.
+getrandom = "0.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

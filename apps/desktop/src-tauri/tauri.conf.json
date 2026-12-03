@@ -19,19 +19,30 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
+    "targets": "all",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.icns"
+      "icons/icon.icns",
+      "icons/icon.ico"
     ],
     "category": "DeveloperTool",
     "shortDescription": "Nini desktop console",
-    "longDescription": "Native macOS shell for the Nini web console: local service management, tray, notifications, global shortcut, deep links and multiple windows.",
+    "longDescription": "Native desktop shell for the Nini web console (macOS, Windows, Linux): local service management, tray, notifications, global shortcut, deep links and multiple windows.",
     "macOS": {
       "minimumSystemVersion": "11.0",
       "infoPlist": "Info.plist"
+    },
+    "windows": {
+      "webviewInstallMode": {
+        "type": "embedBootstrapper",
+        "silent": true
+      },
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "allowDowngrades": true
     }
   },
   "plugins": {

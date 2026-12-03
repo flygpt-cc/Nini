@@ -340,9 +340,16 @@ pub fn dispatch_pair(app: &AppHandle, payload: Value) {
 }
 
 /// Handle `nini://` arguments (second launch and CLI-style opens).
+///
+/// A protocol launch on Windows hands the URL to the exe as a plain argv entry,
+/// and shells quote it inconsistently (`"nini://..."`, `--nini://...`), so every
+/// argument is normalised before parsing; anything that is still not a `nini://`
+/// URL is ignored.
 pub fn handle_args(app: &AppHandle, args: impl IntoIterator<Item = String>) {
-    for arg in args {
-        if let Some(payload) = parse_pair_url(&arg) {
+    for raw in args {
+        let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
+        let candidate = trimmed.strip_prefix("--").unwrap_or(trimmed);
+        if let Some(payload) = parse_pair_url(candidate) {
             dispatch_pair(app, payload);
         }
     }

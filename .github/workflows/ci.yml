@@ -131,6 +131,55 @@ jobs:
       - name: cargo check
         run: cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
 
+  desktop-windows:
+    name: desktop (cargo check, Windows)
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web assets
+        run: pnpm -C apps/web build
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Point cargo at a mirror (optional)
+        if: env.CARGO_MIRROR != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ~/.cargo
+          cat > ~/.cargo/config.toml <<EOF
+          [source.crates-io]
+          replace-with = "mirror"
+          [source.mirror]
+          registry = "sparse+${CARGO_MIRROR}/index/"
+          EOF
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop/src-tauri -> target
+
+      - name: cargo check
+        run: cargo check --locked --manifest-path apps/desktop/src-tauri/Cargo.toml
+
   e2e:
     name: e2e (relay + service + 3 clients)
     # Only on main, pull requests, tags or a manual run: the E2E spawns real

@@ -94,9 +94,15 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         ],
     )?;
 
+    // macOS wants a monochrome template image (the system recolours it for light
+    // / dark menu bars); Windows and Linux show the icon as-is, so they get the
+    // colour logo — a black template glyph is invisible on a dark taskbar.
+    #[cfg(target_os = "macos")]
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?;
-    TrayIconBuilder::with_id("nini")
-        .icon_templated(icon)
+    #[cfg(not(target_os = "macos"))]
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+
+    let builder = TrayIconBuilder::with_id("nini")
         .tooltip("Nini")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -110,8 +116,14 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             {
                 windows::show_main(tray.app_handle());
             }
-        })
-        .build(app)?;
+        });
+    // `icon_templated` is the macOS switch (the system recolours the glyph);
+    // elsewhere the icon is drawn verbatim, so the colour logo is used.
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(icon);
+    #[cfg(not(target_os = "macos"))]
+    let builder = builder.icon(icon);
+    builder.build(app)?;
 
     if let Ok(mut guard) = app.state::<AppState>().items.lock() {
         *guard = Some(TrayItems {

@@ -296,15 +296,19 @@ impl ServiceManager {
             ));
         };
 
-        signal(pid, "TERM");
-        for _ in 0..50 {
+        // Polite attempt first: SIGTERM on Unix, `taskkill` without `/F` on
+        // Windows. A windowless daemon usually ignores the latter, so the grace
+        // period there is shorter — the forced pass follows immediately.
+        terminate(pid, false);
+        let grace = if cfg!(windows) { 15 } else { 50 };
+        for _ in 0..grace {
             if !pid_alive(pid) {
                 let _ = std::fs::remove_file(self.pid_path());
                 return Ok(format!("已停止 nini-service（pid {pid}）"));
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        signal(pid, "KILL");
+        terminate(pid, true);
         for _ in 0..20 {
             if !pid_alive(pid) {
                 let _ = std::fs::remove_file(self.pid_path());
@@ -312,7 +316,7 @@ impl ServiceManager {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        Err(format!("pid {pid} 在 SIGKILL 后仍然存活"))
+        Err(format!("pid {pid} 在强制终止后仍然存活"))
     }
 
     pub fn open_logs(&self, app: &AppHandle) -> Result<(), String> {
@@ -359,8 +363,15 @@ impl ServiceManager {
             args.extend(base);
             return Ok((uv, args));
         }
+        // The candidate list differs per OS: a venv puts the entry point in
+        // `Scripts\` on Windows and in `bin/` everywhere else.
+        let venv_hint = if cfg!(windows) {
+            r".venv\Scripts\nini.exe（含 nini.cmd）"
+        } else {
+            ".venv/bin/nini"
+        };
         Err(format!(
-            "找不到 nini 可执行文件（试过 PATH、{}/.venv/bin/nini、/opt/homebrew/bin/nini），也找不到 uv。\
+            "找不到 nini 可执行文件（试过 PATH、{}/{venv_hint}、用户目录下的 .local/bin），也找不到 uv。\
              请先 `make dev` 或 `uv sync` 准备环境。",
             self.repo_root.display()
         ))
@@ -371,10 +382,32 @@ impl ServiceManager {
         if let Some(found) = which("nini") {
             candidates.push(PathBuf::from(found));
         }
-        candidates.push(self.repo_root.join(".venv/bin/nini"));
-        candidates.push(home_dir().join(".local/bin/nini"));
-        candidates.push(PathBuf::from("/opt/homebrew/bin/nini"));
-        candidates.push(PathBuf::from("/usr/local/bin/nini"));
+        // `uv sync` layout: `bin/nini` on Unix, `Scripts\nini.exe` on Windows.
+        let venv = self.repo_root.join(".venv");
+        #[cfg(unix)]
+        {
+            candidates.push(venv.join("bin").join("nini"));
+            candidates.push(home_dir().join(".local/bin/nini"));
+            candidates.push(PathBuf::from("/opt/homebrew/bin/nini"));
+            candidates.push(PathBuf::from("/usr/local/bin/nini"));
+        }
+        #[cfg(windows)]
+        {
+            let scripts = venv.join("Scripts");
+            candidates.push(scripts.join("nini.exe"));
+            // Fallback for a console script that only exists as a shim.
+            candidates.push(scripts.join("nini.cmd"));
+            candidates.push(home_dir().join(".local").join("bin").join("nini.exe"));
+            if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+                candidates.push(
+                    PathBuf::from(local)
+                        .join("Microsoft")
+                        .join("WinGet")
+                        .join("Links")
+                        .join("nini.exe"),
+                );
+            }
+        }
         candidates
     }
 }
@@ -437,9 +470,15 @@ fn http_get(
     Ok((status, body))
 }
 
+/// Is `pid` a live process we could signal?
+///
+/// Unix: `kill -0` (its "No such process" goes to stderr, which is the normal
+/// "not alive" answer here, not something the user should see).
+/// Windows: `tasklist` in CSV mode prints one quoted row per match and a
+/// (localized) `INFO:` line when nothing matches, so the leading quote is the
+/// language-independent "still alive" test.
+#[cfg(unix)]
 fn pid_alive(pid: u32) -> bool {
-    // `/bin/kill -0` writes "No such process" to stderr for a stale pid; that is
-    // the normal "not alive" answer here, not something the user should see.
     Command::new("kill")
         .arg("-0")
         .arg(pid.to_string())
@@ -450,7 +489,27 @@ fn pid_alive(pid: u32) -> bool {
         .unwrap_or(false)
 }
 
-fn signal(pid: u32, signal: &str) {
+#[cfg(windows)]
+fn pid_alive(pid: u32) -> bool {
+    let output = Command::new("tasklist")
+        .arg("/FI")
+        .arg(format!("PID eq {pid}"))
+        .arg("/NH")
+        .arg("/FO")
+        .arg("CSV")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match output {
+        Ok(output) if output.status.success() => output.stdout.starts_with(b"\""),
+        _ => false,
+    }
+}
+
+/// Ask `pid` to stop; `force` escalates to an unconditional kill.
+#[cfg(unix)]
+fn terminate(pid: u32, force: bool) {
+    let signal = if force { "KILL" } else { "TERM" };
     let _ = Command::new("kill")
         .arg(format!("-{signal}"))
         .arg(pid.to_string())
@@ -459,22 +518,57 @@ fn signal(pid: u32, signal: &str) {
         .status();
 }
 
-pub fn home_dir() -> PathBuf {
-    std::env::var("HOME")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/"))
+/// Windows has no signals: `taskkill /T` walks the process tree (the daemon may
+/// run under a `uv` parent, and an orphaned child would keep holding the port),
+/// and `/F` is the only way to end a windowless console process.
+#[cfg(windows)]
+fn terminate(pid: u32, force: bool) {
+    let mut command = Command::new("taskkill");
+    command.arg("/PID").arg(pid.to_string()).arg("/T");
+    if force {
+        command.arg("/F");
+    }
+    let _ = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
 }
 
-fn expand_home(value: &str) -> PathBuf {
-    if let Some(rest) = value.strip_prefix("~/") {
-        home_dir().join(rest)
-    } else {
-        PathBuf::from(value)
+/// The user's home directory: `dirs` asks the platform (the Win32 profile known
+/// folder on Windows, `$HOME` on Unix), so no separator or env var is hard-coded.
+pub fn home_dir() -> PathBuf {
+    if let Some(dir) = dirs::home_dir() {
+        if !dir.as_os_str().is_empty() {
+            return dir;
+        }
+    }
+    // Fallback for a stripped environment (CI, a service account).
+    let raw = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
+    match raw.filter(|value| !value.is_empty()) {
+        Some(value) => PathBuf::from(value),
+        None if cfg!(windows) => PathBuf::from(r"C:\"),
+        None => PathBuf::from("/"),
     }
 }
 
+fn expand_home(value: &str) -> PathBuf {
+    if value == "~" {
+        return home_dir();
+    }
+    // `~\...` appears when a Windows shell expands the tilde itself.
+    if let Some(rest) = value
+        .strip_prefix("~/")
+        .or_else(|| value.strip_prefix("~\\"))
+    {
+        return home_dir().join(rest);
+    }
+    PathBuf::from(value)
+}
+
+/// Executable test: the `+x` bit matters on Unix only; on Windows a regular file
+/// with a known extension is what `CreateProcess` will accept.
+#[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     match std::fs::metadata(path) {
@@ -483,51 +577,99 @@ fn is_executable(path: &Path) -> bool {
     }
 }
 
-/// GUI apps launched from Finder inherit launchd's minimal PATH, which misses
-/// `/opt/homebrew/bin` and `~/.cargo/bin`; the daemon needs both.
-pub fn merged_path() -> String {
-    let mut parts: Vec<String> = Vec::new();
-    for dir in [
-        home_dir().join(".cargo/bin"),
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-        PathBuf::from("/usr/bin"),
-        PathBuf::from("/bin"),
-        PathBuf::from("/usr/sbin"),
-        PathBuf::from("/sbin"),
-    ] {
-        parts.push(dir.to_string_lossy().to_string());
+#[cfg(windows)]
+fn is_executable(path: &Path) -> bool {
+    std::fs::metadata(path)
+        .map(|meta| meta.is_file())
+        .unwrap_or(false)
+}
+
+/// Directories a Finder / Explorer launch misses but that hold the tools the
+/// daemon needs (`cargo`, Homebrew, `uv`, pipx-style shims).
+fn extra_bin_dirs() -> Vec<PathBuf> {
+    #[cfg(unix)]
+    {
+        vec![
+            home_dir().join(".cargo/bin"),
+            PathBuf::from("/opt/homebrew/bin"),
+            PathBuf::from("/usr/local/bin"),
+            PathBuf::from("/usr/bin"),
+            PathBuf::from("/bin"),
+            PathBuf::from("/usr/sbin"),
+            PathBuf::from("/sbin"),
+        ]
     }
-    if let Ok(existing) = std::env::var("PATH") {
-        for part in existing.split(':') {
-            if !part.is_empty() && !parts.iter().any(|value| value == part) {
-                parts.push(part.to_string());
+    #[cfg(windows)]
+    {
+        let mut dirs = vec![
+            home_dir().join(".cargo").join("bin"),
+            home_dir().join(".local").join("bin"),
+        ];
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(
+                PathBuf::from(local)
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links"),
+            );
+        }
+        dirs
+    }
+}
+
+/// GUI apps launched from Finder inherit launchd's minimal PATH, which misses
+/// `/opt/homebrew/bin` and `~/.cargo/bin`; the daemon needs both. Explorer on
+/// Windows hands out a normal PATH, but the merged list is harmless there and
+/// keeps `uv` / `cargo` reachable when the app is started from a shortcut.
+pub fn merged_path() -> String {
+    let mut parts: Vec<PathBuf> = extra_bin_dirs();
+    if let Some(existing) = std::env::var_os("PATH") {
+        for part in std::env::split_paths(&existing) {
+            if part.as_os_str().is_empty() || parts.iter().any(|dir| dir == &part) {
+                continue;
             }
+            parts.push(part);
         }
     }
-    parts.join(":")
+    // `join_paths` uses `;` on Windows and `:` everywhere else.
+    std::env::join_paths(&parts)
+        .map(|joined| joined.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
+/// File names to try for `program` in one directory. Windows resolves through
+/// `PATHEXT`; `CreateProcess` does not, so `.exe` / `.cmd` / `.bat` are explicit.
+fn program_names(program: &str) -> Vec<String> {
+    #[cfg(unix)]
+    {
+        vec![program.to_string()]
+    }
+    #[cfg(windows)]
+    {
+        let mut names = vec![format!("{program}.exe")];
+        names.push(format!("{program}.cmd"));
+        names.push(format!("{program}.bat"));
+        names.push(program.to_string());
+        names
+    }
 }
 
 fn which(program: &str) -> Option<String> {
-    let path = std::env::var("PATH").unwrap_or_default();
-    for dir in path.split(':') {
-        if dir.is_empty() {
-            continue;
-        }
-        let candidate = Path::new(dir).join(program);
-        if is_executable(&candidate) {
-            return Some(candidate.to_string_lossy().to_string());
-        }
+    let mut dirs: Vec<PathBuf> = Vec::new();
+    if let Some(path) = std::env::var_os("PATH") {
+        dirs.extend(std::env::split_paths(&path));
     }
     // `which` also looks at the merged dirs even when launched from Finder.
-    for dir in [
-        home_dir().join(".cargo/bin"),
-        PathBuf::from("/opt/homebrew/bin"),
-        PathBuf::from("/usr/local/bin"),
-    ] {
-        let candidate = dir.join(program);
-        if is_executable(&candidate) {
-            return Some(candidate.to_string_lossy().to_string());
+    dirs.extend(extra_bin_dirs());
+    for dir in dirs {
+        if dir.as_os_str().is_empty() {
+            continue;
+        }
+        for name in program_names(program) {
+            let candidate = dir.join(name);
+            if is_executable(&candidate) {
+                return Some(candidate.to_string_lossy().to_string());
+            }
         }
     }
     None
