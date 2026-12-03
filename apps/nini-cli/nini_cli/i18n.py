@@ -6,10 +6,16 @@ single wheel, and a dict keeps ``nini --help`` free of file IO at import time.
 
 Language resolution, in order:
 
-1. ``NINI_LANG=zh|en`` — explicit, wins over everything (also accepts ``zh-CN``);
-2. ``LC_ALL`` / ``LC_MESSAGES`` / ``LANG`` — ``zh*`` means Chinese, anything else
+1. the runtime override — ``/lang zh`` inside the TUI, or the CLI's ``--lang``
+   flag (process-scoped, never written to the config file);
+2. ``NINI_LANG=zh|en`` — explicit, wins over the config file (also accepts
+   ``zh-CN``);
+3. ``[appearance] language`` from ``~/.nini/config.toml`` (``zh`` / ``en`` /
+   ``auto``); the config file is read once at startup, never from :func:`t`, so
+   a redraw stays free of file IO;
+4. ``LC_ALL`` / ``LC_MESSAGES`` / ``LANG`` — ``zh*`` means Chinese, anything else
    that is set means English;
-3. default ``en``.
+5. default ``en``.
 
 A key that is missing from the active language falls back to English and emits a
 :class:`UserWarning`; a key that is missing everywhere returns the key itself so
@@ -21,12 +27,23 @@ from __future__ import annotations
 import os
 import warnings
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Final
 
 ZH: Final = "zh"
 EN: Final = "en"
 SUPPORTED: Final[tuple[str, ...]] = (ZH, EN)
 DEFAULT_LANGUAGE: Final = EN
+AUTO: Final = "auto"
+"""``[appearance] language = "auto"`` — follow the environment (the default)."""
+
+LANGUAGES: Final[tuple[str, ...]] = (AUTO, ZH, EN)
+"""What ``/lang`` and ``[appearance] language`` accept."""
+
+SOURCE_FLAG: Final = "--lang"
+SOURCE_RUNTIME: Final = "/lang"
+SOURCE_CONFIG: Final = "config"
+SOURCE_DEFAULT: Final = "default"
 
 #: ``key -> (zh, en)``. Keys from ``docs/brand/COPY.md`` keep their published
 #: name (``error.connect.title``); CLI/TUI-only copy uses ``cli.*`` / ``tui.*``.
@@ -815,7 +832,119 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Model keys are not migrated from auth.json; configure them in "
         "~/.nini/config.toml or an environment variable.",
     ),
+    # ----------------------------------------------------- language switching
+    "cli.help.lang": (
+        "本次进程使用指定界面语言（zh / en），不改配置。",
+        "Use this interface language for this process (zh / en); the config file stays as it is.",
+    ),
+    "cli.lang.invalid": (
+        "`--lang` 需要 zh 或 en，收到 `{value}`",
+        "`--lang` expects zh or en, got `{value}`",
+    ),
+    "cli.status.language": ("语言", "language"),
+    "cli.doctor.language": ("语言", "language"),
+    "tui.cmd.new": ("新建会话", "New session"),
+    "tui.cmd.sessions": ("切换会话", "Switch session"),
+    "tui.cmd.model": ("查看当前模型", "Model"),
+    "tui.cmd.queue": ("发送队列（插队 / 删除）", "Prompt queue"),
+    "tui.cmd.files": ("查看工作区文件", "Files"),
+    "tui.cmd.terminal": ("内嵌终端", "Terminal"),
+    "tui.cmd.mcp": ("MCP 连接器", "Connectors"),
+    "tui.cmd.import": ("导入 opencode 历史", "Import"),
+    "tui.cmd.stop": ("停止当前回合", "Stop"),
+    "tui.cmd.copy": ("复制选区（无选区则最后一条回复）", "Copy selection / last reply"),
+    "tui.cmd.clear": ("清空输入", "Clear"),
+    "tui.cmd.help": ("帮助", "Help"),
+    "tui.cmd.quit": ("退出", "Quit"),
+    "tui.cmd.lang": (
+        "切换界面语言（zh / en / auto）",
+        "Switch the interface language (zh / en / auto)",
+    ),
+    "tui.lang.usage": (
+        "当前语言：{active}。用法：/lang zh 中文 · /lang en English · /lang auto 跟随环境",
+        "Current language: {active}. Usage: /lang zh 中文 · /lang en English · "
+        "/lang auto follow the environment",
+    ),
+    "tui.lang.switched": (
+        "已切换为中文，写入 {path}",
+        "Switched to English; saved to {path}",
+    ),
+    "tui.lang.auto": (
+        "已恢复跟随环境：{active}",
+        "Following the environment again: {active}",
+    ),
+    "tui.lang.unsaved": (
+        "界面已切换，但写入 {path} 失败：{detail}",
+        "Interface switched, but saving to {path} failed: {detail}",
+    ),
+    "tui.lang.invalid": (
+        "未知语言 `{value}`：可用 zh / en / auto",
+        "Unknown language `{value}`: use zh / en / auto",
+    ),
+    # --------------------------------------------- TUI help: action groups
+    "tui.group.app": ("应用", "App"),
+    "tui.group.session": ("会话", "Sessions"),
+    "tui.group.model": ("模型与 Agent", "Models & agents"),
+    "tui.group.input": ("输入", "Input"),
+    "tui.group.view": ("视图", "Views"),
+    "tui.group.dialog": ("对话框", "Dialogs"),
+    "tui.group.general": ("其他", "Other"),
+    # ------------------------------------------- TUI help: action descriptions
+    "tui.action.app.exit": ("退出 Nini", "Exit Nini"),
+    "tui.action.command.palette.show": ("命令面板", "Command palette"),
+    "tui.action.help.show": ("快捷键帮助", "Keyboard shortcuts"),
+    "tui.action.session.new": ("新建会话", "New session"),
+    "tui.action.session.list": ("会话列表", "Session list"),
+    "tui.action.session.sidebar.toggle": ("显示 / 隐藏侧栏", "Toggle the sidebar"),
+    "tui.action.session.interrupt": (
+        "中断当前回合 / 关闭弹窗",
+        "Interrupt the turn / close a dialog",
+    ),
+    "tui.action.session.rename": ("重命名当前会话", "Rename the current session"),
+    "tui.action.session.delete": ("删除会话（二次确认）", "Delete a session (with confirmation)"),
+    "tui.action.session.tab.next": ("下一个会话", "Next session"),
+    "tui.action.session.tab.previous": ("上一个会话", "Previous session"),
+    "tui.action.model.list": ("模型列表", "Model list"),
+    "tui.action.model.cycle_recent": ("循环最近使用的模型", "Cycle recent models"),
+    "tui.action.agent.list": ("Agent 列表", "Agent list"),
+    "tui.action.agent.cycle": ("切换 Agent", "Cycle the agent"),
+    "tui.action.input.submit": ("发送消息", "Send the message"),
+    "tui.action.input.submitPriority": (
+        "插队发送（忙时排到队首）",
+        "Send first in line when busy",
+    ),
+    "tui.action.input.newline": ("输入换行", "Insert a newline"),
+    "tui.action.prompt.clear": ("清空草稿", "Clear the draft"),
+    "tui.action.prompt.editor": ("用 $EDITOR 编辑草稿", "Edit the draft in $EDITOR"),
+    "tui.action.prompt.history.previous": ("上一条输入历史", "Previous prompt"),
+    "tui.action.prompt.history.next": ("下一条输入历史", "Next prompt"),
+    "tui.action.prompt.history.search": ("搜索输入历史", "Search prompt history"),
+    "tui.action.queue.open": ("打开发送队列", "Open the prompt queue"),
+    "tui.action.files.open": ("打开文件列表", "Open the file list"),
+    "tui.action.terminal.toggle": ("切换终端面板", "Toggle the terminal panel"),
+    "tui.action.import.open": ("导入 opencode 历史", "Import opencode history"),
+    "tui.action.diff.open": ("查看改动 diff", "Show the diff"),
+    "tui.action.messages.copy": ("复制最后一条回复", "Copy the last reply"),
+    "tui.action.messages.toggle_card": ("展开 / 折叠最近一张卡片", "Toggle the latest card"),
+    "tui.action.messages.page_up": ("上翻一页", "Page up"),
+    "tui.action.messages.page_down": ("下翻一页", "Page down"),
+    "tui.action.messages.half_page_up": ("上翻半页", "Half page up"),
+    "tui.action.messages.half_page_down": ("下翻半页", "Half page down"),
+    "tui.action.messages.top": ("跳到顶部", "Jump to the top"),
+    "tui.action.messages.bottom": ("跳到底部", "Jump to the bottom"),
+    "tui.action.dialog.previous": ("上一项", "Previous item"),
+    "tui.action.dialog.next": ("下一项", "Next item"),
+    "tui.action.dialog.accept": ("选中", "Select"),
+    "tui.action.dialog.close": ("关闭", "Close"),
 }
+
+# The nine quick-switch rows share one template; expanding them keeps every key
+# explicit so the "paired placeholder" coverage test still applies.
+for _index in range(1, 10):
+    CATALOG[f"tui.action.session.quick_switch.{_index}"] = (
+        f"切换到第 {_index} 个会话",
+        f"Switch to session {_index}",
+    )
 
 #: Event ``code`` values that have published copy; the TUI/CLI show the title
 #: instead of the raw code when one matches (the code itself stays in the text).
@@ -845,8 +974,30 @@ def _match(value: str) -> str | None:
     return None
 
 
+def parse_language(value: str | None) -> str | None:
+    """``auto`` / ``zh`` / ``en`` (any spelling) → the canonical value, else ``None``.
+
+    ``""`` and ``None`` mean "no opinion" and return ``None`` as well: an absent
+    key is not the same thing as an explicit ``auto``.
+    """
+
+    if value is None:
+        return None
+    cleaned = value.strip().lower()
+    if not cleaned:
+        return None
+    if cleaned in ("auto", "system", "env", "environment", "跟随", "自动"):
+        return AUTO
+    return _match(cleaned)
+
+
 def detect_language(environ: Mapping[str, str] | None = None) -> str:
-    """Resolve the active language from the environment (see the module docstring)."""
+    """Resolve the active language from the environment (see the module docstring).
+
+    Environment only: the config file and the runtime override are not consulted
+    here — :func:`resolve` layers those on top.
+    """
+
     env = os.environ if environ is None else environ
     override = env.get("NINI_LANG") or ""
     if override.strip():
@@ -866,9 +1017,119 @@ def detect_language(environ: Mapping[str, str] | None = None) -> str:
     return DEFAULT_LANGUAGE
 
 
+# -- runtime state -----------------------------------------------------------
+# Two module-level slots, both written at most once per language change and only
+# read by :func:`resolve` — ``t()`` therefore never touches the filesystem.
+_runtime_language: str | None = None
+"""``/lang zh`` / ``nini --lang en``: wins over everything for this process."""
+
+_runtime_source: str = ""
+"""``--lang`` or ``/lang`` — what :func:`resolve` reports as the source."""
+
+_config_language: str | None = None
+"""``[appearance] language`` (``zh`` / ``en``); ``None`` for ``auto``."""
+
+
+@dataclass(frozen=True, slots=True)
+class ActiveLanguage:
+    """What :func:`resolve` decided, and where it came from."""
+
+    language: str
+    source: str
+
+    def __str__(self) -> str:  # pragma: no cover - display helper
+        return f"{self.language} ({self.source})"
+
+
+def set_language(value: str | None, *, source: str = SOURCE_RUNTIME) -> bool:
+    """Switch the runtime language (``zh`` / ``en`` / ``auto``); ``False`` if invalid.
+
+    ``auto`` (and ``None`` / an empty string) drops the override, so the next
+    :func:`resolve` falls back to ``NINI_LANG`` → config → locale → ``en``.
+    """
+
+    global _runtime_language, _runtime_source
+    parsed = parse_language(value)
+    if parsed is None:
+        return False
+    if parsed == AUTO:
+        clear_language()
+        return True
+    _runtime_language = parsed
+    _runtime_source = source or SOURCE_RUNTIME
+    return True
+
+
+def clear_language() -> None:
+    """Forget the runtime override (back to the environment / config order)."""
+
+    global _runtime_language, _runtime_source
+    _runtime_language = None
+    _runtime_source = ""
+
+
+def set_config_preference(value: str | None) -> None:
+    """Apply ``[appearance] language``; ``auto`` / unknown clears the preference."""
+
+    global _config_language
+    parsed = parse_language(value)
+    _config_language = parsed if parsed in SUPPORTED else None
+
+
+def runtime_language() -> str | None:
+    """The override in force right now (``None`` when there is none)."""
+
+    return _runtime_language
+
+
+def _active(environ: Mapping[str, str] | None = None) -> tuple[str, str]:
+    """``(language, source)`` — the hot path behind :func:`t` (no dataclass)."""
+
+    if _runtime_language is not None:
+        return _runtime_language, _runtime_source or SOURCE_RUNTIME
+    env = os.environ if environ is None else environ
+    explicit = (env.get("NINI_LANG") or "").strip()
+    matched = _match(explicit)
+    if matched is not None:
+        return matched, "NINI_LANG"
+    if explicit:
+        # Invalid value: warn exactly as `detect_language` does, then fall through
+        # to the config file instead of jumping straight to English.
+        warn_once(
+            f"NINI_LANG={explicit!r} 不是 zh/en，忽略该变量 / not zh|en, ignoring it",
+            key="NINI_LANG",
+        )
+    if _config_language in SUPPORTED:
+        return _config_language, SOURCE_CONFIG
+    for variable in ("LC_ALL", "LC_MESSAGES", "LANG"):
+        matched = _match(env.get(variable) or "")
+        if matched is not None:
+            return matched, variable
+    return DEFAULT_LANGUAGE, SOURCE_DEFAULT
+
+
+def resolve(environ: Mapping[str, str] | None = None) -> ActiveLanguage:
+    """The language the next :func:`t` call renders, plus where it came from."""
+
+    return ActiveLanguage(*_active(environ))
+
+
 def language() -> str:
     """The language the next :func:`t` call will render."""
-    return detect_language()
+
+    return _active()[0]
+
+
+def active_source() -> str:
+    """``NINI_LANG`` / ``config`` / ``LC_ALL`` / ``LANG`` / ``default`` / ``--lang`` / ``/lang``."""
+
+    return resolve().source
+
+
+def describe_active() -> str:
+    """``zh (NINI_LANG)`` — the one-line form `nini status` / `/lang` print."""
+
+    return str(resolve())
 
 
 def warn_once(message: str, *, key: str | None = None) -> None:
@@ -928,17 +1189,32 @@ def keys() -> tuple[str, ...]:
 
 
 __all__ = [
+    "AUTO",
     "CATALOG",
     "DEFAULT_LANGUAGE",
     "EN",
     "ERROR_CODES",
+    "LANGUAGES",
+    "SOURCE_CONFIG",
+    "SOURCE_DEFAULT",
+    "SOURCE_FLAG",
+    "SOURCE_RUNTIME",
     "SUPPORTED",
     "ZH",
+    "ActiveLanguage",
+    "active_source",
+    "clear_language",
+    "describe_active",
     "detect_language",
     "error_title",
     "keys",
     "language",
+    "parse_language",
+    "resolve",
     "reset_warnings",
+    "runtime_language",
+    "set_config_preference",
+    "set_language",
     "t",
     "warn_once",
 ]

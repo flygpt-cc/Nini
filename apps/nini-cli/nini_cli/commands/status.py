@@ -14,7 +14,7 @@ from nini_cli import relay_api, ui
 from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
-from nini_cli.i18n import t
+from nini_cli.i18n import describe_active, t
 
 
 def status() -> None:
@@ -97,6 +97,7 @@ async def _status(cfg: Config) -> int:
     if pid:
         pairs.append(("pid", pid))
     pairs.append(("config", cfg.describe_source()))
+    pairs.append((t("cli.status.language"), describe_active()))
 
     ui.kv(pairs, title="nini")
     if isinstance(info_error, NiniHTTPError) and info_error.status_code == 401:

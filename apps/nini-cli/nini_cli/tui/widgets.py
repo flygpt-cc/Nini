@@ -1786,6 +1786,12 @@ class ApprovalBar(Static):
         self.remove_class("hovered")
         self.app.hover_leave()
 
+    def relocalize(self) -> None:
+        """Repaint the same request in the active language (``/lang`` switch)."""
+
+        if self.entry is not None:
+            self.show(self.entry)
+
     def on_mouse_move(self, event: Any) -> None:
         if not self.has_class("hovered"):
             self.add_class("hovered")
@@ -2132,23 +2138,30 @@ class KeymapDialog(ModalScreen):
 @dataclass(frozen=True)
 class PaletteCommand:
     name: str
-    description: str
+    description_key: str
+
+    @property
+    def description(self) -> str:
+        """Localized one-liner, resolved per read so ``/lang`` applies at once."""
+
+        return t(self.description_key)
 
 
 COMMANDS: tuple[PaletteCommand, ...] = (
-    PaletteCommand("new", "新建会话 / New session"),
-    PaletteCommand("sessions", "切换会话 / Switch session"),
-    PaletteCommand("model", "查看当前模型 / Model"),
-    PaletteCommand("queue", "发送队列（插队 / 删除）/ Prompt queue"),
-    PaletteCommand("files", "查看工作区文件 / Files"),
-    PaletteCommand("terminal", "内嵌终端 / Terminal"),
-    PaletteCommand("mcp", "MCP 连接器 / Connectors"),
-    PaletteCommand("import", "导入 opencode 历史 / Import"),
-    PaletteCommand("stop", "停止当前回合 / Stop"),
-    PaletteCommand("copy", "复制选区（无选区则最后一条回复）/ Copy"),
-    PaletteCommand("clear", "清空输入 / Clear"),
-    PaletteCommand("help", "帮助 / Help"),
-    PaletteCommand("quit", "退出 / Quit"),
+    PaletteCommand("new", "tui.cmd.new"),
+    PaletteCommand("sessions", "tui.cmd.sessions"),
+    PaletteCommand("model", "tui.cmd.model"),
+    PaletteCommand("queue", "tui.cmd.queue"),
+    PaletteCommand("files", "tui.cmd.files"),
+    PaletteCommand("terminal", "tui.cmd.terminal"),
+    PaletteCommand("mcp", "tui.cmd.mcp"),
+    PaletteCommand("import", "tui.cmd.import"),
+    PaletteCommand("stop", "tui.cmd.stop"),
+    PaletteCommand("copy", "tui.cmd.copy"),
+    PaletteCommand("clear", "tui.cmd.clear"),
+    PaletteCommand("lang", "tui.cmd.lang"),
+    PaletteCommand("help", "tui.cmd.help"),
+    PaletteCommand("quit", "tui.cmd.quit"),
 )
 
 
@@ -2932,9 +2945,10 @@ class AgentsScreen(KeymapDialog):
         self.finish(option_id)
 
 
-HELP_KEYS: tuple[tuple[str, str], ...] = tuple(
-    (action.default, action.description) for action in ACTIONS
-)
+def help_keys() -> tuple[tuple[str, str], ...]:
+    """``(default_chord, description)`` rows, localized on every call."""
+
+    return tuple((action.default, action.description) for action in ACTIONS)
 
 
 class HelpScreen(KeymapDialog):
@@ -3013,7 +3027,7 @@ class FilesScreen(KeymapDialog):
 
 __all__ = [
     "COMMANDS",
-    "HELP_KEYS",
+    "help_keys",
     "AgentsScreen",
     "ApprovalBar",
     "CommandPaletteScreen",

@@ -983,8 +983,8 @@ def test_doctor_relay_connected(respx_mock, tmp_path: Path) -> None:
     assert result.exit_code == 0, result.stdout + result.stderr
     assert "wss://relay.test/v1/agent" in result.stdout
     assert "0 skipped" not in result.stdout  # summary omits the skipped clause entirely
-    # token / service / protocol / relay / workspace / opencode
-    assert t("cli.doctor.summary", ok=6) in result.stdout
+    # language / token / service / protocol / relay / workspace / opencode
+    assert t("cli.doctor.summary", ok=7) in result.stdout
 
 
 def test_doctor_relay_not_connected(respx_mock, tmp_path: Path) -> None:

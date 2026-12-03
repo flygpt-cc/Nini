@@ -112,14 +112,31 @@ def normalize_key(key: str) -> str:
 
 @dataclass(frozen=True)
 class ActionSpec:
-    """One row of the action table."""
+    """One row of the action table.
+
+    ``description_key`` / ``group_key`` are i18n catalog keys; the ``description``
+    and ``group`` properties resolve them *at read time* so the help overlay and
+    the palette follow a ``/lang`` switch without rebuilding the table.
+    """
 
     id: str
     default: str
-    description: str
+    description_key: str
     handler: str
     scope: str = "app"
-    group: str = "general"
+    group_key: str = "tui.group.general"
+
+    @property
+    def description(self) -> str:
+        """Localized one-liner for this action."""
+
+        return t(self.description_key)
+
+    @property
+    def group(self) -> str:
+        """Localized group heading this action is listed under."""
+
+        return t(self.group_key)
 
 
 ACTIONS: tuple[ActionSpec, ...] = (
@@ -127,183 +144,310 @@ ACTIONS: tuple[ActionSpec, ...] = (
     ActionSpec(
         "app.exit",
         "ctrl+c,ctrl+d",
-        "退出 Nini",
+        "tui.action.app.exit",
         "_act_app_exit",
-        group="应用",
+        group_key="tui.group.app",
     ),
     ActionSpec(
         "command.palette.show",
         "ctrl+p,ctrl+k",
-        "命令面板",
+        "tui.action.command.palette.show",
         "_act_command_palette",
-        group="应用",
+        group_key="tui.group.app",
     ),
-    ActionSpec("help.show", "?", "快捷键帮助", "_act_help", group="应用"),
+    ActionSpec("help.show", "?", "tui.action.help.show", "_act_help", group_key="tui.group.app"),
     # -- sessions -------------------------------------------------------
     ActionSpec(
         "session.new",
         "<leader>n,ctrl+n",
-        "新建会话",
+        "tui.action.session.new",
         "_act_session_new",
-        group="会话",
+        group_key="tui.group.session",
     ),
     ActionSpec(
         "session.list",
         "<leader>l",
-        "会话列表",
+        "tui.action.session.list",
         "_act_session_list",
-        group="会话",
+        group_key="tui.group.session",
     ),
     ActionSpec(
         "session.sidebar.toggle",
         "<leader>b,ctrl+b",
-        "显示 / 隐藏侧栏",
+        "tui.action.session.sidebar.toggle",
         "_act_sidebar_toggle",
-        group="会话",
+        group_key="tui.group.session",
     ),
     ActionSpec(
         "session.interrupt",
         "escape",
-        "中断当前回合 / 关闭弹窗",
+        "tui.action.session.interrupt",
         "_act_session_interrupt",
-        group="会话",
+        group_key="tui.group.session",
     ),
-    ActionSpec("session.rename", "ctrl+r", "重命名当前会话", "_act_session_rename", group="会话"),
+    ActionSpec(
+        "session.rename",
+        "ctrl+r",
+        "tui.action.session.rename",
+        "_act_session_rename",
+        group_key="tui.group.session",
+    ),
     ActionSpec(
         "session.delete",
         "ctrl+d",
-        "删除会话（二次确认）",
+        "tui.action.session.delete",
         "_act_session_delete",
         scope="dialog",
-        group="会话",
+        group_key="tui.group.session",
     ),
-    ActionSpec("session.tab.next", "alt+down", "下一个会话", "_act_session_next", group="会话"),
     ActionSpec(
-        "session.tab.previous", "alt+up", "上一个会话", "_act_session_previous", group="会话"
+        "session.tab.next",
+        "alt+down",
+        "tui.action.session.tab.next",
+        "_act_session_next",
+        group_key="tui.group.session",
+    ),
+    ActionSpec(
+        "session.tab.previous",
+        "alt+up",
+        "tui.action.session.tab.previous",
+        "_act_session_previous",
+        group_key="tui.group.session",
     ),
     *(
         ActionSpec(
             f"session.quick_switch.{index}",
             f"<leader>{index}",
-            f"切换到第 {index} 个会话",
+            f"tui.action.session.quick_switch.{index}",
             "_act_session_quick_switch",
-            group="会话",
+            group_key="tui.group.session",
         )
         for index in range(1, 10)
     ),
     # -- model / agent ---------------------------------------------------
-    ActionSpec("model.list", "<leader>m", "模型列表", "_act_model_list", group="模型与 Agent"),
     ActionSpec(
-        "model.cycle_recent", "f2", "循环最近使用的模型", "_act_model_cycle", group="模型与 Agent"
+        "model.list",
+        "<leader>m",
+        "tui.action.model.list",
+        "_act_model_list",
+        group_key="tui.group.model",
     ),
-    ActionSpec("agent.list", "<leader>a", "Agent 列表", "_act_agent_list", group="模型与 Agent"),
-    ActionSpec("agent.cycle", "shift+tab", "切换 Agent", "_act_agent_cycle", group="模型与 Agent"),
+    ActionSpec(
+        "model.cycle_recent",
+        "f2",
+        "tui.action.model.cycle_recent",
+        "_act_model_cycle",
+        group_key="tui.group.model",
+    ),
+    ActionSpec(
+        "agent.list",
+        "<leader>a",
+        "tui.action.agent.list",
+        "_act_agent_list",
+        group_key="tui.group.model",
+    ),
+    ActionSpec(
+        "agent.cycle",
+        "shift+tab",
+        "tui.action.agent.cycle",
+        "_act_agent_cycle",
+        group_key="tui.group.model",
+    ),
     # -- input -----------------------------------------------------------
-    ActionSpec("input.submit", "return", "发送消息", "_act_submit", scope="prompt", group="输入"),
+    ActionSpec(
+        "input.submit",
+        "return",
+        "tui.action.input.submit",
+        "_act_submit",
+        scope="prompt",
+        group_key="tui.group.input",
+    ),
     ActionSpec(
         "input.submitPriority",
         "alt+return",
-        "插队发送（忙时排到队首）",
+        "tui.action.input.submitPriority",
         "_act_submit_priority",
         scope="prompt",
-        group="输入",
+        group_key="tui.group.input",
     ),
     ActionSpec(
         "input.newline",
         "shift+return,ctrl+return,ctrl+j",
-        "输入换行",
+        "tui.action.input.newline",
         "_act_newline",
         scope="prompt",
-        group="输入",
+        group_key="tui.group.input",
     ),
     ActionSpec(
-        "prompt.clear", "ctrl+c", "清空草稿", "_act_prompt_clear", scope="prompt", group="输入"
+        "prompt.clear",
+        "ctrl+c",
+        "tui.action.prompt.clear",
+        "_act_prompt_clear",
+        scope="prompt",
+        group_key="tui.group.input",
     ),
     ActionSpec(
-        "prompt.editor", "<leader>e", "用 $EDITOR 编辑草稿", "_act_prompt_editor", group="输入"
+        "prompt.editor",
+        "<leader>e",
+        "tui.action.prompt.editor",
+        "_act_prompt_editor",
+        group_key="tui.group.input",
     ),
     ActionSpec(
         "prompt.history.previous",
         "up",
-        "上一条输入历史",
+        "tui.action.prompt.history.previous",
         "_act_prompt_history_previous",
         scope="prompt",
-        group="输入",
+        group_key="tui.group.input",
     ),
     ActionSpec(
         "prompt.history.next",
         "down",
-        "下一条输入历史",
+        "tui.action.prompt.history.next",
         "_act_prompt_history_next",
         scope="prompt",
-        group="输入",
+        group_key="tui.group.input",
     ),
     ActionSpec(
         "prompt.history.search",
         "ctrl+r",
-        "搜索输入历史",
+        "tui.action.prompt.history.search",
         "_act_history_search",
         scope="prompt",
-        group="输入",
+        group_key="tui.group.input",
     ),
     # -- views -----------------------------------------------------------
     ActionSpec(
         "queue.open",
         "<leader>q",
-        "打开发送队列",
+        "tui.action.queue.open",
         "_act_queue_open",
-        group="视图",
+        group_key="tui.group.view",
     ),
-    ActionSpec("files.open", "<leader>f", "打开文件列表", "_act_files_open", group="视图"),
     ActionSpec(
-        "terminal.toggle", "<leader>t", "切换终端面板", "_act_terminal_toggle", group="视图"
+        "files.open",
+        "<leader>f",
+        "tui.action.files.open",
+        "_act_files_open",
+        group_key="tui.group.view",
     ),
-    ActionSpec("import.open", "<leader>i", "导入 opencode 历史", "_act_import_open", group="视图"),
-    ActionSpec("diff.open", "<leader>d", "查看改动 diff", "_act_diff_open", group="视图"),
     ActionSpec(
-        "messages.copy", "<leader>y", "复制最后一条回复", "_act_messages_copy", group="视图"
+        "terminal.toggle",
+        "<leader>t",
+        "tui.action.terminal.toggle",
+        "_act_terminal_toggle",
+        group_key="tui.group.view",
+    ),
+    ActionSpec(
+        "import.open",
+        "<leader>i",
+        "tui.action.import.open",
+        "_act_import_open",
+        group_key="tui.group.view",
+    ),
+    ActionSpec(
+        "diff.open",
+        "<leader>d",
+        "tui.action.diff.open",
+        "_act_diff_open",
+        group_key="tui.group.view",
+    ),
+    ActionSpec(
+        "messages.copy",
+        "<leader>y",
+        "tui.action.messages.copy",
+        "_act_messages_copy",
+        group_key="tui.group.view",
     ),
     ActionSpec(
         "messages.toggle_card",
         "ctrl+t",
-        "展开 / 折叠最近一张卡片",
+        "tui.action.messages.toggle_card",
         "_act_toggle_card",
-        group="视图",
+        group_key="tui.group.view",
     ),
     ActionSpec(
-        "messages.page_up", "pageup", "上翻一页", "_act_page_up", scope="messages", group="视图"
+        "messages.page_up",
+        "pageup",
+        "tui.action.messages.page_up",
+        "_act_page_up",
+        scope="messages",
+        group_key="tui.group.view",
     ),
     ActionSpec(
         "messages.page_down",
         "pagedown",
-        "下翻一页",
+        "tui.action.messages.page_down",
         "_act_page_down",
         scope="messages",
-        group="视图",
+        group_key="tui.group.view",
     ),
     ActionSpec(
         "messages.half_page_up",
         "ctrl+u",
-        "上翻半页",
+        "tui.action.messages.half_page_up",
         "_act_half_page_up",
         scope="messages",
-        group="视图",
+        group_key="tui.group.view",
     ),
     ActionSpec(
         "messages.half_page_down",
         "ctrl+d",
-        "下翻半页",
+        "tui.action.messages.half_page_down",
         "_act_half_page_down",
         scope="messages",
-        group="视图",
+        group_key="tui.group.view",
     ),
-    ActionSpec("messages.top", "ctrl+g", "跳到顶部", "_act_top", scope="messages", group="视图"),
-    ActionSpec("messages.bottom", "end", "跳到底部", "_act_bottom", scope="messages", group="视图"),
+    ActionSpec(
+        "messages.top",
+        "ctrl+g",
+        "tui.action.messages.top",
+        "_act_top",
+        scope="messages",
+        group_key="tui.group.view",
+    ),
+    ActionSpec(
+        "messages.bottom",
+        "end",
+        "tui.action.messages.bottom",
+        "_act_bottom",
+        scope="messages",
+        group_key="tui.group.view",
+    ),
     # -- dialogs (bound by the screens themselves) -----------------------
-    ActionSpec("dialog.previous", "up,ctrl+p", "上一项", "", scope="dialog", group="对话框"),
-    ActionSpec("dialog.next", "down,ctrl+n", "下一项", "", scope="dialog", group="对话框"),
-    ActionSpec("dialog.accept", "return", "选中", "", scope="dialog", group="对话框"),
-    ActionSpec("dialog.close", "escape", "关闭", "", scope="dialog", group="对话框"),
+    ActionSpec(
+        "dialog.previous",
+        "up,ctrl+p",
+        "tui.action.dialog.previous",
+        "",
+        scope="dialog",
+        group_key="tui.group.dialog",
+    ),
+    ActionSpec(
+        "dialog.next",
+        "down,ctrl+n",
+        "tui.action.dialog.next",
+        "",
+        scope="dialog",
+        group_key="tui.group.dialog",
+    ),
+    ActionSpec(
+        "dialog.accept",
+        "return",
+        "tui.action.dialog.accept",
+        "",
+        scope="dialog",
+        group_key="tui.group.dialog",
+    ),
+    ActionSpec(
+        "dialog.close",
+        "escape",
+        "tui.action.dialog.close",
+        "",
+        scope="dialog",
+        group_key="tui.group.dialog",
+    ),
 )
 
 ACTIONS_BY_ID: dict[str, ActionSpec] = {action.id: action for action in ACTIONS}

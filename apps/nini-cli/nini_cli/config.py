@@ -7,6 +7,8 @@ single shell can point at a different daemon without editing the file.
 from __future__ import annotations
 
 import os
+import re
+import stat
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -21,6 +23,9 @@ RELAY_OFF_VALUES = frozenset({"off", "none", "disabled"})
 
 SCROLLBAR_MODES = ("auto", "thin", "hidden")
 """Accepted values for ``[appearance].scrollbar`` (all one column wide)."""
+
+LANGUAGE_MODES = ("auto", "zh", "en")
+"""Accepted values for ``[appearance].language`` (``auto`` = follow the locale)."""
 
 
 class ConfigError(Exception):
@@ -55,6 +60,10 @@ class Config:
     #: content overflows, ``thin`` reserves it permanently (zero layout shift),
     #: ``hidden`` paints no thumb at all (wheel / PgUp still scroll).
     appearance_scrollbar: str = "auto"
+    #: Interface language: ``auto`` | ``zh`` | ``en`` from ``[appearance] language``.
+    #: ``auto`` follows ``NINI_LANG`` / the locale; ``--lang`` and ``/lang`` win
+    #: over it at runtime without rewriting the file.
+    appearance_language: str = "auto"
     #: Non-fatal problems (e.g. an unknown ``[appearance].theme`` value).
     warnings: list[str] = field(default_factory=list)
     #: Start `nini serve --detach` from commands that need the service
@@ -136,6 +145,14 @@ def _appearance(data: dict[str, object], source: Path, config: Config) -> None:
             )
         else:
             config.appearance_scrollbar = scrollbar.strip().lower()
+    language = section.get("language")
+    if language is not None:
+        if not isinstance(language, str) or language.strip().lower() not in LANGUAGE_MODES:
+            config.warnings.append(
+                f"{source}: `appearance.language` must be auto | zh | en — using auto"
+            )
+        else:
+            config.appearance_language = language.strip().lower()
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -202,14 +219,110 @@ def relay_off(value: str | None) -> bool:
     return not cleaned or cleaned.lower() in RELAY_OFF_VALUES
 
 
+# ------------------------------------------------------------------ writing
+_SECTION_RE = re.compile(r"^[ \t]*\[([^\[\]]+)\][ \t]*(?:#.*)?$")
+"""A table header line; anything indented/commonly spelled still matches."""
+
+_LANGUAGE_LINE_RE = re.compile(r"^(?P<indent>[ \t]*)language[ \t]*=.*$")
+
+
+def _rewrite_appearance_language(text: str, value: str) -> str:
+    """Write ``language`` into ``[appearance]`` without touching any other byte.
+
+    Line-based on purpose: the file is hand-written and carries comments and a
+    deliberate key order, which a parse-and-dump round trip would destroy. Only
+    the ``language`` line is replaced (or inserted right under the header); an
+    inline comment on that one line is not preserved.
+    """
+
+    newline = "\r\n" if "\r\n" in text else "\n"
+    lines = text.splitlines()
+    entry = f'language = "{value}"'
+
+    header: int | None = None
+    end = len(lines)
+    for index, line in enumerate(lines):
+        match = _SECTION_RE.match(line)
+        if match is None:
+            continue
+        if header is not None:
+            end = index
+            break
+        if match.group(1).strip() == "appearance":
+            header = index
+
+    if header is None:
+        body = list(lines)
+        while body and not body[-1].strip():
+            body.pop()
+        if body:
+            body.append("")
+        body.extend(["[appearance]", entry])
+        return newline.join(body) + newline
+
+    for index in range(header + 1, end):
+        match = _LANGUAGE_LINE_RE.match(lines[index])
+        if match is not None:
+            lines[index] = f"{match.group('indent')}{entry}"
+            break
+    else:
+        lines.insert(header + 1, entry)
+    trailing = newline if text.endswith(("\n", "\r")) else ""
+    return newline.join(lines) + trailing
+
+
+def set_appearance_language(value: str, path: str | Path | None = None) -> Path:
+    """Persist ``[appearance] language`` and return the file that was written.
+
+    The file is created when missing and everything already in it (other keys,
+    comments, blank lines) stays exactly where it was. Raises :class:`ConfigError`
+    when the file cannot be read or the result would not parse.
+    """
+
+    language_mode = (value or "").strip().lower()
+    if language_mode not in LANGUAGE_MODES:
+        raise ValueError(f"language must be one of {' | '.join(LANGUAGE_MODES)}")
+    target = Path(path).expanduser() if path else config_path()
+    try:
+        text = target.read_text(encoding="utf-8")
+        permissions: int | None = stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        text = ""
+        permissions = None
+    except OSError as exc:
+        raise ConfigError(f"cannot read {target}: {exc}") from exc
+
+    updated = _rewrite_appearance_language(text, language_mode)
+    try:
+        tomllib.loads(updated)
+    except tomllib.TOMLDecodeError as exc:  # pragma: no cover - defensive
+        raise ConfigError(f"{target} would become invalid TOML: {exc}") from exc
+
+    try:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        temporary = target.with_name(target.name + ".tmp")
+        temporary.write_text(updated, encoding="utf-8")
+        if permissions is not None:
+            # Keep the file's permissions (0600 configs stay 0600) — the rewrite
+            # goes through a temp file, which would otherwise be 0644.
+            os.chmod(temporary, permissions)
+        os.replace(temporary, target)
+    except OSError as exc:
+        raise ConfigError(f"cannot write {target}: {exc}") from exc
+    return target
+
+
 __all__ = [
     "DEFAULT_RELAY_URL",
     "DEFAULT_SERVICE_URL",
+    "LANGUAGE_MODES",
     "RELAY_OFF_VALUES",
+    "SCROLLBAR_MODES",
     "Config",
     "ConfigError",
     "config_path",
     "load_config",
     "nini_home",
     "relay_off",
+    "set_appearance_language",
 ]

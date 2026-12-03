@@ -281,17 +281,42 @@
 CLI 的终端文案统一走 `nini_cli/i18n.py::t(key, **params)`，文案真源是
 [`docs/brand/COPY.md`](brand/COPY.md)（150 条，key 唯一、zh / en 成对）。
 
-**语言解析顺序**（`detect_language()`）：
+**语言解析顺序**（`i18n.resolve()`，从高到低）：
 
-1. `NINI_LANG=zh|en`（也接受 `zh-CN` / `en_US` 这类带地区后缀的值）；
-2. `LC_ALL` → `LC_MESSAGES` → `LANG`：`zh*` 取中文，其他已设置的值取英文；
-3. 都没设 → 英文（`LANG=C.UTF-8`、`ja_JP` 这类一律英文）。
+1. 本次进程的运行时覆盖：`nini --lang zh|en …`（TUI 内是 `/lang zh|en`）；
+2. `NINI_LANG=zh|en`（也接受 `zh-CN` / `en_US` 这类带地区后缀的值）；
+3. `~/.nini/config.toml` 的 `[appearance] language`（`zh` / `en` / `auto`；`auto` = 不下判断）；
+4. `LC_ALL` → `LC_MESSAGES` → `LANG`：`zh*` 取中文，其他已设置的值取英文；
+5. 都没设 → 英文（`LANG=C.UTF-8`、`ja_JP` 这类一律英文）。
 
 ```console
 $ LANG=en_US.UTF-8 nini --help        # 英文
-$ NINI_LANG=zh nini --help            # 中文（覆盖 LANG / LC_ALL）
-$ NINI_LANG=en nini status            # 英文
+$ NINI_LANG=zh nini --help            # 中文（覆盖 LANG / LC_ALL 与配置文件）
+$ nini --lang en status               # 本次进程英文：优先级最高，且不写配置
+$ nini --lang zh doctor               # 本次进程中文
 ```
+
+**配置里固定语言**（TUI 与 CLI 都生效，`$NINI_HOME` 可改目录）：
+
+```toml
+[appearance]
+# auto（默认，跟随 NINI_LANG / locale）| zh | en
+language = "zh"
+```
+
+写入由 `config.set_appearance_language()` 完成（TUI 的 `/lang` 用它）：**按行替换** `language`
+这一行，其他键、注释与顺序原样保留，文件不存在则创建；唯一会被覆盖的是 `language` 行自己的行尾注释。
+
+`nini status` / `nini doctor` 会打印当前语言与来源，便于排查「为什么界面是英文」：
+
+```console
+$ nini --lang en status
+...
+language        en (--lang)          # 或 zh (NINI_LANG) / zh (config) / en (LC_ALL) / en (default)
+```
+
+`--lang` 只作用于本次进程（`ctx.call_on_close` 会清掉覆盖值），校验失败时是 Typer 的参数错误
+（退出码 2，`--lang expects zh or en, got fr`），不会静默回落。
 
 **回退规则**：
 
@@ -299,7 +324,7 @@ $ NINI_LANG=en nini status            # 英文
 - 两种语言都没有 → 直接把 key 打出来并告警（便于在 UI 里一眼看到缺口，而不是空白）；
 - 占位符缺失 / 拼错 → 原样返回模板并告警，不会抛异常打断命令。
 
-**覆盖范围**（`apps/nini-cli/nini_cli/i18n.py`，`CATALOG` 共 235 key，其中 37 条直接沿用 `COPY.md`）：
+**覆盖范围**（`apps/nini-cli/nini_cli/i18n.py`，`CATALOG` 共 401 key，其中 37 条直接沿用 `COPY.md`）：
 
 | 位置 | key 前缀 / 举例 |
 | --- | --- |
@@ -316,6 +341,16 @@ $ NINI_LANG=en nini status            # 英文
 | `nini import opencode` | `import.progress`、`import.done.title`、`cli.import.*`（表头、行标签、跳过、MCP、模型 key 提示、`--opt*` 选项说明） |
 | 审批提示 | `cli.permission.*`（`[y]允许 [a]本会话… [t]本轮… [A]本轮全部 [N]拒绝`、超时、中断、无法识别的回答） |
 | 其他 | `cli.sessions.empty`、`cli.provider.echoNotice`、`cli.mcp.unsupported`、`cli.attach.header`、`cli.turn.*` |
+| 语言本身 | `cli.help.lang`（`--lang` 的选项说明）、`cli.lang.invalid`、`cli.status.language` / `cli.doctor.language`（语言来源那一行）；TUI 侧是 `tui.lang.*`、`tui.cmd.*`、`tui.group.*`、`tui.action.*` |
+
+新增的语言相关测试：`apps/nini-cli/tests/test_i18n_runtime.py`（`/lang` 运行时切换、配置写入与保留、
+`--lang` 全局选项、五级优先级、`status` / `doctor` 的来源行）。
+
+**已知边界**：Typer 的各命令 help 文本在**导入时**注册，`--lang` 通过
+`startup.apply_startup_language()` 在注册前读取 `argv`（因此 `nini --lang en --help` 是英文），
+但 `[appearance] language` 是在回调里应用的，所以**只改配置文件时 `--help` 正文仍是环境语言**，
+命令的实际输出（`status` / `doctor` / 报错行）会跟随配置。要在 `--help` 里也生效，用
+`nini --lang zh --help` 或 `NINI_LANG=zh`。
 
 **排版约束**：`nini --help` 在 `COLUMNS=80` 下两种语言都不超过 80 列（实测 en 最长 74 格、zh 77 格），
 `nini import opencode --help` 的选项表也 ≤80；`test_i18n.py::test_help_fits_eighty_columns` /

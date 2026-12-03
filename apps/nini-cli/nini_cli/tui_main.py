@@ -51,6 +51,13 @@ def run_tui(
         except Exception:  # noqa: BLE001 — a bad config is reported on bootstrap
             config = None
 
+    from nini_cli.startup import apply_config_language
+
+    # `[appearance] language` decides what `t()` renders for the whole session.
+    # Applied here (not in `t`) so a redraw never reads the config file, and here
+    # (not only in the CLI callback) so a direct `run_tui(config=...)` matches.
+    apply_config_language(config)
+
     if screenshot is None:
         NiniTUIApp(
             client=client,

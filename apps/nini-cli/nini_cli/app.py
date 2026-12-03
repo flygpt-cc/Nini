@@ -13,18 +13,24 @@ from typing import Annotated
 import typer
 
 from nini_cli import __version__
-from nini_cli.commands import attach as attach_cmd
-from nini_cli.commands import config_cmd, import_cmd, provider_cmd
-from nini_cli.commands import doctor as doctor_cmd
-from nini_cli.commands import mcp as mcp_cmd
-from nini_cli.commands import pair as pair_cmd
-from nini_cli.commands import run as run_cmd
-from nini_cli.commands import serve as serve_cmd
-from nini_cli.commands import sessions as sessions_cmd
-from nini_cli.commands import status as status_cmd
-from nini_cli.commands import token as token_cmd
-from nini_cli.commands import workspace as workspace_cmd
-from nini_cli.i18n import t
+from nini_cli.startup import apply_config_language, apply_startup_language
+
+# `nini --lang zh --help` has to answer in Chinese *before* the helps below are
+# registered: Typer renders them from the string captured at import time.
+apply_startup_language()
+
+from nini_cli.commands import attach as attach_cmd  # noqa: E402
+from nini_cli.commands import config_cmd, import_cmd, provider_cmd  # noqa: E402
+from nini_cli.commands import doctor as doctor_cmd  # noqa: E402
+from nini_cli.commands import mcp as mcp_cmd  # noqa: E402
+from nini_cli.commands import pair as pair_cmd  # noqa: E402
+from nini_cli.commands import run as run_cmd  # noqa: E402
+from nini_cli.commands import serve as serve_cmd  # noqa: E402
+from nini_cli.commands import sessions as sessions_cmd  # noqa: E402
+from nini_cli.commands import status as status_cmd  # noqa: E402
+from nini_cli.commands import token as token_cmd  # noqa: E402
+from nini_cli.commands import workspace as workspace_cmd  # noqa: E402
+from nini_cli.i18n import SOURCE_FLAG, clear_language, set_language, t  # noqa: E402
 
 app = typer.Typer(
     # Second paragraph is COPY.md `onboard.tui.body`: `nini` with no subcommand
@@ -42,10 +48,41 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+def _lang_callback(ctx: typer.Context, value: str | None) -> str | None:
+    """``--lang zh|en``: this process only — the config file is never written."""
+
+    if not value:
+        return None
+    if not set_language(value, source=SOURCE_FLAG):
+        raise typer.BadParameter(t("cli.lang.invalid", value=value))
+    # A CLI invocation may run several commands in one process (`CliRunner`);
+    # hand the previous language back when this context closes.
+    ctx.call_on_close(clear_language)
+    return value.strip().lower()
+
+
 def _is_tty() -> bool:
     import sys
 
     return bool(sys.stdin.isatty() and sys.stdout.isatty())
+
+
+def _apply_configured_language(ctx: typer.Context) -> None:
+    """Apply ``[appearance] language`` for the duration of this invocation.
+
+    Read here, once per process — never from :func:`nini_cli.i18n.t`. The
+    preference is dropped again when the context closes so one ``CliRunner``
+    call cannot leak a language into the next.
+    """
+
+    from nini_cli.config import ConfigError, load_config
+
+    try:
+        config = load_config()
+    except ConfigError:
+        return
+    apply_config_language(config)
+    ctx.call_on_close(lambda: apply_config_language(None))
 
 
 @app.callback(invoke_without_command=True)
@@ -57,6 +94,16 @@ def main(
             "--version", callback=_version_callback, is_eager=True, help=t("cli.help.version")
         ),
     ] = False,
+    lang: Annotated[
+        str | None,
+        typer.Option(
+            "--lang",
+            callback=_lang_callback,
+            is_eager=True,
+            help=t("cli.help.lang"),
+            metavar="<zh|en>",
+        ),
+    ] = None,
     project: Annotated[
         str | None,
         typer.Option(
@@ -72,6 +119,7 @@ def main(
     """
     from nini_cli.projects import set_requested_project
 
+    _apply_configured_language(ctx)
     set_requested_project(project)
     if ctx.invoked_subcommand is not None:
         return

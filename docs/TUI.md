@@ -838,6 +838,8 @@ skip 组在 splash 出现后 0.10 s 输入 `h`/`i`，两键都在 composer 里�
 [appearance]
 # auto（默认，跟随终端）| dark | light；NINI_THEME 可临时覆盖
 theme = "auto"
+# auto（默认，跟随 NINI_LANG / locale）| zh | en；TUI 里 `/lang`、CLI 的 `--lang` 可直接切换
+language = "auto"
 
 [keybinds]
 # leader 键本身（默认 ctrl+x）；写 false / "none" 表示禁用所有 <leader> 组合
@@ -877,7 +879,7 @@ timeout = 1500
 - `ctrl+p`（别名 `ctrl+k`）打开；模糊过滤 ID + 描述 + 键位。输入 `/` 现在打开的是**内联**补全（见 4.1），不是这个弹窗。
 - **列出全部 action（含未绑定项）**，每行显示 `keymap.display(action.id)` 解析后的键位——leader 展开成
   `ctrl+x n`；未绑定的显示 `(未绑定)`。选中后走同一个 `dispatch()`，与快捷键完全等价。
-- 同时保留 `/new` `/sessions` `/files` `/mcp` `/model` `/import` `/quit` 斜杠命令。
+- 同时保留 `/new` `/sessions` `/files` `/mcp` `/model` `/import` `/lang` `/quit` 斜杠命令。
 - 弹窗键位：`up/ctrl+p`、`down/ctrl+n`、`enter`、`escape`，全部来自 `keymap` 的 `dialog` scope。
 
 ---
@@ -906,7 +908,7 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 
 ### 4.1.2 `/` 命令（回车立即执行）
 
-`/new` `/sessions` `/model` `/files` `/copy` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal`（外加 `/quit`、`/queue`）。
+`/new` `/sessions` `/model` `/files` `/copy` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal` `/lang`（外加 `/quit`、`/queue`）。
 `/copy` 复制当前选区；没有选区时复制最后一条回复（与 `<leader>y`、`ctrl+shift+c` 同一实现）。
 命令名匹配 **前缀优先**（`/mo` → `/model`，不会被 `fuzzy` 误配到 `/import`）。
 
@@ -1114,19 +1116,79 @@ $ uv run python apps/nini-cli/scripts/tui_bench.py --runs 1
 （`tui_bench.py` 的 startup 数字在共享机器 load 很高时会波动；本轮只把 idle CPU 当门槛，
 进场时长由上面的 pty 脚本单独计时。）
 
+TUI / CLI 运行时语言切换（`task-nini-n127-tui-cli-lang-16fdb5`，2026-12-03）：
+
+```console
+$ uv run pytest apps/nini-cli -q
+665 passed, 3 warnings in 361.43s (0:06:01)      # 基线 650 + 新增 15（tests/test_i18n_runtime.py）
+$ uv run ruff check apps/nini-cli
+All checks passed!
+$ uv run python apps/nini-cli/scripts/tui_lang_screenshot.py
+wrote apps/nini-cli/screenshots/lang-tui-zh.{svg,png}
+wrote apps/nini-cli/screenshots/lang-tui-en.{svg,png}
+```
+
+- 新增用例覆盖：`/lang zh|en|auto` 的界面重绘（状态栏 / 输入占位 / 侧栏标题 / 空态 / 命令说明 /
+  快捷键浮层）、`/lang fr` 报错且不改配置、写配置保留 `theme` / `scrollbar` / 注释与 0600 权限、
+  五级优先级（`--lang` > `NINI_LANG` > `config` > `LC_ALL` > 默认）、`--lang` 的 CLI 输出与
+  `status` / `doctor` 的来源行。
+- 3 条 warning 都是既有的 `coroutine 'NiniTUIApp._load_queue' was never awaited`（GC 时机随机落点，
+  与本次改动无关）。
+- 两个负载敏感用例（`test_leader_timeout_expires…`、`test_thousand_messages_stay_virtualised…`）
+  在本轮全量里通过，未单独重跑。
+
 ---
 
 ## 7. 语言与文案
 
-TUI 与 CLI 共用 `nini_cli/i18n.py::t(key, **params)`（`CATALOG` 235 条，37 条沿用
+TUI 与 CLI 共用 `nini_cli/i18n.py::t(key, **params)`（`CATALOG` 401 条，37 条沿用
 `docs/brand/COPY.md` 的 key）。
-语言解析：`NINI_LANG=zh|en` → `LC_ALL` / `LC_MESSAGES` / `LANG`（`zh*` 中文，其余英文）→ 默认英文。
-换语言不需要改任何配置，重启 `nini` 即可：
+
+**语言解析顺序**（`i18n.resolve()`，从高到低）：
+
+1. **运行时覆盖**：TUI 里的 `/lang zh|en`，或 CLI 的 `--lang zh|en`（只对本次进程有效）；
+2. `NINI_LANG=zh|en`（也接受 `zh-CN` / `en_US` 这类带地区后缀的值）；
+3. `~/.nini/config.toml` 的 `[appearance] language`（`zh` / `en`；`auto` = 不下判断）；
+4. `LC_ALL` → `LC_MESSAGES` → `LANG`：`zh*` 取中文，其他已设置的值取英文；
+5. 都没设 → 英文（`LANG=C.UTF-8`、`ja_JP` 这类一律英文）。
+
+配置文件只在启动时读一次（`config.load_config()` → `startup.apply_config_language()`），
+`t()` 里不碰文件系统，所以切换语言不会给每次重绘加 IO。
+
+### 7.1 `/lang`：运行时切换（N127，2026-12-03）
 
 ```console
-$ NINI_LANG=en nini      # 英文界面
-$ NINI_LANG=zh nini      # 中文界面
+/lang          # 显示当前语言与来源（例如 zh (config)）+ 用法
+/lang zh       # 立即切中文并重绘
+/lang en       # switch to English, repaint immediately
+/lang auto     # 回到「跟随环境」：NINI_LANG / locale → 默认 en
 ```
+
+- **立即生效**：`i18n.set_language()` 只改内存里的覆盖值，随后 `_relocalize()` 重画三类「一次成文」
+  的部件——输入框占位、侧栏标题、审批条；transcript 用 `refresh_content(force=True)` 丢弃行缓存重建；
+  其余（状态栏、底栏提示、回合状态、命令面板/帮助浮层——后两者每次打开都是新实例）本来就在渲染时调 `t()`，
+  不需要额外处理。不存在 `lru_cache` / 模块级常量缓存旧文案（`COMMANDS`、`ACTIONS` 的说明改成了
+  key，读取时解析）。
+- **写回配置**：`~/.nini/config.toml` 的 `[appearance] language = "zh" | "en" | "auto"`
+  （`config.set_appearance_language()`）。写入是**按行替换**：只改 `language` 这一行，
+  其他键、注释、空行与顺序原样保留；文件不存在则创建（`$NINI_HOME` 可改目录）。
+  该行原有的行尾注释会随这一行一起被替换掉。
+- **非法值**（`/lang fr`）→ 输入框上方一行红字「未知语言 `fr`：可用 zh / en / auto」，
+  不改配置、不崩、不回退语言。
+- 写盘失败（权限 / 只读目录）→ 界面照样切换，红字提示「界面已切换，但写入 <path> 失败：…」。
+
+### 7.2 CLI 的全局 `--lang`
+
+```console
+$ nini --lang en status        # 本次进程英文（不写配置）
+$ nini --lang zh doctor        # 本次进程中文
+```
+
+`--lang` 是 Typer 全局选项（`nini_cli.app::_lang_callback`），优先级最高、只作用于本次进程，
+`ctx.call_on_close` 在命令结束时把覆盖值清掉，所以一个 `CliRunner` 进程里连续调用不会互相污染。
+它在 `nini_cli/app.py` 导入命令模块**之前**就被读一遍（`startup.apply_startup_language()`），
+因此 `nini --lang en --help` 的 `--help` 正文也是英文。
+`nini status` / `nini doctor` 会打印当前语言与来源：`zh (NINI_LANG)`、`en (config)`、`en (--lang)`。
 
 **TUI 内已接入的文案**：
 
@@ -1141,30 +1203,32 @@ $ NINI_LANG=zh nini      # 中文界面
 | 工具卡 / 时间列 | `tui.card.collapse` / `expand` / `expandCount`、`tui.time.now` / `yesterday` |
 | 底栏提示 | `tui.hint.generating`、`tui.hint.keys` |
 | 弹窗与命令 | `tui.help.title` / `tui.help.heading`、`tui.key.unbound`、`tui.leader.*`、`tui.mcpNotice`、`tui.modelNotice`、`tui.importNotice`、`tui.commandNotImplemented`、`tui.unknownCommand*` |
+| 斜杠命令说明（补全 / 命令面板） | `tui.cmd.{new,sessions,model,queue,files,terminal,mcp,import,stop,copy,clear,lang,help,quit}` |
+| 快捷键帮助（分组 + 44 条动作） | `tui.group.{app,session,model,input,view,dialog}`、`tui.action.<action id>` |
+| 语言切换 | `tui.lang.{usage,switched,auto,unsaved,invalid}`、`cli.help.lang`、`cli.lang.invalid` |
 
 服务端错误事件带 `code` 时（`unauthorized` / `relay_offline` / `invalid_code` / `rate_limited` /
 `max_iterations` / `context_truncated` / …），消息流里显示对应标题（`error.*.title`）而不是裸 code；
 裸 code 仍保留在 `nini run --json` 的结构化输出里（TUI 不改协议）。
 
-**截图**（同一份 stub 会话，104×30，审批条挂起态）：
+**截图**（同一份 stub 会话、同一个待审批请求，104×30，只有语言不同）：
 
 | 文件 | 说明 |
 | --- | --- |
-| [`assets/i18n/tui-en.png`](assets/i18n/tui-en.png) | `NINI_LANG=en`：`Connected` / `sessions` / `Message Nini… (/ for commands)` / `! Approval needed` / `` `y` allow · `a` allow this session · `n` deny `` |
-| [`assets/i18n/tui-zh.png`](assets/i18n/tui-zh.png) | `NINI_LANG=zh`：`已连接` / `会话` / `给 Nini 发消息…（/ 打开命令）` / `! 需要审批` / `` `y` 允许 · `a` 本会话允许 · `n` 拒绝 `` |
+| `apps/nini-cli/screenshots/lang-tui-zh.svg` / `.png` | 中文：`审批` / `会话` / `昨天 · 2 条` / `已连接` / `! 需要审批` / `` `y` 允许 · `a` 本会话允许 · `n` 拒绝 `` / `给 Nini 发消息…（/ 打开命令）` / `已加载 2 条 / 共 2 条` |
+| `apps/nini-cli/screenshots/lang-tui-en.svg` / `.png` | 英文：`approval` / `sessions` / `yesterday · 2 msgs` / `Connected` / `! Approval needed` / `` `y` allow · `a` allow this session · `n` deny `` / `Message Nini… (/ for commands)` / `2 loaded / 2 total` |
 
-生成方式：`uv run python apps/nini-cli/scripts/tui_screenshot.py <zh|en> <out.svg>` 导出
-`app.export_screenshot()`，再由浏览器把 SVG 栅格化。脚本会按 `rich.cells.cell_len` 重排每个
-`<text>` 的 `x`：Rich 的 SVG 导出用 `len()` 量宽度，CJK 会被压进一格并与后一个 run 重叠，
-重排后与真实终端一致（布局本身没有改动）。
+生成：`uv run python apps/nini-cli/scripts/tui_lang_screenshot.py`（一个 app 实例，拍完中文后切英文再拍，
+两份 still 只差语言）。启动期的中英对照仍在 `docs/assets/i18n/tui-{zh,en}.png`
+（`scripts/tui_screenshot.py <zh|en> <out.svg>`，`NINI_LANG` 决定语言）。
 
 **保持终端宽度**：侧栏固定宽度、状态栏单行、底栏 `truncate(overflow="ellipsis")` 都不变；
 英文串比中文长，`tui.hint.keys` 之类会被底栏按既有逻辑省略，不会换行顶开布局。
 
-**没接的（仍是中英并排或中文）**：命令面板条目（`新建会话 / New session` 这种双语写法是既有约定）、
-弹窗标题（`重命名会话 / Rename`、`模型 / Models`、`文件 / Files`）、`keymap.py::ACTIONS` 里的 44 条
-动作描述（快捷键面板/面板搜索直接显示它们）。这些是 `docs/brand/COPY.md` 之外的自有文案，
-批量改成 key 会同时改变命令面板搜索的命中词，留到下批处理。
+**仍未接的**：弹窗标题（`重命名会话 / Rename`、`模型 / Models`、`文件 / Files`、`Agent / Agents`）
+与命令面板的空查询占位（`输入动作或命令…`）仍是中英并排写法——它们是 `docs/brand/COPY.md`
+之外的自有文案，改 key 会同时改变面板搜索的命中词，留到下批处理。
+（N127 之后命令说明与 44 条动作描述已经是 `t()` 驱动的，会随 `/lang` 一起变。）
 
 内联补全 / Skills（`task-nini-n75-tui-e4045f`，2026-12-03）：
 

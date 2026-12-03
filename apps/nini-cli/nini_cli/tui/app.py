@@ -2665,6 +2665,9 @@ class NiniTUIApp(App[None]):
         if name == "stop":
             self._interrupt()
             return
+        if name == "lang":
+            await self._set_interface_language(argument)
+            return
         if name == "import":
             await self._notice(t("tui.importNotice"))
             return
@@ -2692,6 +2695,77 @@ class NiniTUIApp(App[None]):
         self.store.add_system_message(f"· {text}")
         self._refresh_views(Change(structural=True))
         self.prompt.focus()
+
+    # -------------------------------------------------------------- language
+    def _config_file(self) -> Path:
+        """The config file ``/lang`` writes: the loaded one, else the default path."""
+
+        source = getattr(self._config, "source", None)
+        if source:
+            return Path(source).expanduser()
+        from nini_cli.config import config_path
+
+        return config_path()
+
+    async def _set_interface_language(self, argument: str) -> None:
+        """``/lang`` — show the current language, or switch it (``zh``/``en``/``auto``).
+
+        The switch is immediate: :mod:`nini_cli.i18n` holds the override in memory
+        (``t()`` never reads a file) and :meth:`_relocalize` repaints the widgets
+        that built their copy once — placeholder, sidebar heading, transcript
+        blocks, approval bar. Everything else renders through ``t()`` per frame.
+        """
+
+        from nini_cli import i18n
+
+        value = argument.strip().lower()
+        if not value:
+            await self._notice(t("tui.lang.usage", active=i18n.describe_active()))
+            return
+        mode = i18n.parse_language(value)
+        if mode is None:
+            self.prompt_notice.show(t("tui.lang.invalid", value=value))
+            self.prompt.focus()
+            return
+
+        i18n.set_language(mode, source=i18n.SOURCE_RUNTIME)
+        i18n.set_config_preference(None if mode == i18n.AUTO else mode)
+        self._relocalize()
+
+        from nini_cli.config import ConfigError, set_appearance_language
+
+        path = self._config_file()
+        try:
+            set_appearance_language(mode, path)
+        except (ConfigError, OSError, ValueError) as exc:
+            self.prompt_notice.show(t("tui.lang.unsaved", path=path, detail=exc))
+            self.prompt.focus()
+            return
+
+        if mode == i18n.AUTO:
+            await self._notice(t("tui.lang.auto", active=i18n.describe_active()))
+        else:
+            await self._notice(t("tui.lang.switched", path=path))
+        self.prompt.focus()
+
+    def _relocalize(self) -> None:
+        """Repaint every piece of chrome that captured its copy at build time."""
+
+        try:
+            self.prompt.placeholder = t("tui.prompt.placeholder")
+        except Exception:  # noqa: BLE001 — before mount / teardown
+            pass
+        try:
+            self.sidebar.query_one(".panel-title", Static).update(t("tui.sidebar.title"))
+        except Exception:  # noqa: BLE001 — sidebar not built yet
+            pass
+        self._refresh_all(force=True)
+        # `_refresh_approval` only re-renders when the request id changes; a
+        # pending approval must follow the switch too.
+        try:
+            self.approval.relocalize()
+        except Exception:  # noqa: BLE001 — no bar / not mounted
+            pass
 
     def action_escape(self) -> None:
         self._act_session_interrupt("session.interrupt")

@@ -18,7 +18,7 @@ from nini_protocol import PROTOCOL_VERSION
 from nini_cli import import_api, relay_api, ui
 from nini_cli.cli_util import client_for, token_path
 from nini_cli.config import Config, ConfigError, load_config
-from nini_cli.i18n import t
+from nini_cli.i18n import describe_active, t
 
 
 @dataclass(slots=True)
@@ -64,7 +64,12 @@ def doctor() -> None:
 
 
 async def _checks(cfg: Config) -> list[Check]:
-    checks: list[Check] = [_token_check(), await _service_check(cfg), await _protocol_check(cfg)]
+    checks: list[Check] = [
+        Check(t("cli.doctor.language"), True, describe_active()),
+        _token_check(),
+        await _service_check(cfg),
+        await _protocol_check(cfg),
+    ]
     checks.append(await _relay_check(cfg))
     checks.append(await _workspace_check(cfg))
     checks.append(await _opencode_import_check(cfg))
