@@ -1364,6 +1364,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'relay 模式：发送 / 停止 / 审批经 WS RPC 发出（30s 无响应会提示可重试）。',
     en: 'Relay mode: send, stop and approve go out over WS RPC (a 30 s silence is reported as retryable).',
   },
+  'mobile.chat.relayHintShort': {
+    zh: 'relay · 发送/停止/审批走 WS RPC',
+    en: 'relay · send/stop/approve over WS RPC',
+  },
   'mobile.composer.menu.commands': {
     zh: '命令',
     en: 'Commands',
@@ -1391,6 +1395,18 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.composer.menu.unknown': {
     zh: '未知命令 {name}',
     en: 'Unknown command {name}',
+  },
+  'mobile.composer.menu.noCommands': {
+    zh: '没有匹配的命令',
+    en: 'No matching commands',
+  },
+  'mobile.composer.menu.captionFilter': {
+    zh: '继续输入筛选',
+    en: 'type to filter',
+  },
+  'mobile.composer.menu.dismiss': {
+    zh: '关闭命令菜单',
+    en: 'Dismiss the command menu',
   },
   'mobile.composer.menu.dirTag': {
     zh: '目录',

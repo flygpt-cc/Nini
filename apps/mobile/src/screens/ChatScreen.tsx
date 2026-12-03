@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import type { NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
+import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import {
   ActivityIndicator,
   Animated,
   FlatList,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -16,6 +17,7 @@ import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
+import { composerLayout, chromeMaxHeight, menuWidth } from '../composer/menu-layout';
 import {
   applyCompletion,
   fileInsertion,
@@ -104,6 +106,16 @@ export function ChatScreen({
   const [aborting, setAborting] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const insets = useSafeAreaInsets();
+  // -- measured bands for the keyboard-avoiding stack ---------------------
+  // The sheet height is derived from what is actually left over, so these are
+  // measured (`onLayout`) rather than assumed: the pane can shrink (rotation,
+  // iPad Split View), the header grows when a banner appears, and the composer
+  // grows with a multiline draft.
+  const [pane, setPane] = useState({ width: 0, height: 0 });
+  const [topHeight, setTopHeight] = useState(0);
+  const [bottomHeight, setBottomHeight] = useState(0);
+  const [composerHeight, setComposerHeight] = useState(0);
+  const [relayExpanded, setRelayExpanded] = useState(false);
   // -- composer completion (`/` commands, `@` files) -----------------------
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [hits, setHits] = useState<FileHit[]>([]);
@@ -118,14 +130,21 @@ export function ChatScreen({
    * menu the moment the caret moves.
    */
   const textRef = useRef('');
+  /**
+   * Set when the user taps outside the sheet. Blurring the input fires
+   * `onSelectionChange` again, which would otherwise re-open the sheet the user
+   * just dismissed; typing or focusing the input clears the flag.
+   */
+  const menuDismissed = useRef(false);
   const searchSeq = useRef(0);
 
   const syncTrigger = useCallback((value: string, caret: number) => {
-    setTrigger(findTrigger(value, caret));
+    setTrigger(menuDismissed.current ? null : findTrigger(value, caret));
   }, []);
 
   const changeText = useCallback(
     (value: string) => {
+      menuDismissed.current = false;
       textRef.current = value;
       caretRef.current = value.length;
       setText(value);
@@ -274,13 +293,9 @@ export function ChatScreen({
     if (trigger.kind === 'slash') {
       const commands = filterCommands(trigger.query);
       if (commands.length === 0) {
-        return [
-          {
-            key: 'hint:unknown',
-            kind: 'hint',
-            label: t('mobile.composer.menu.unknown', { name: trigger.query }),
-          },
-        ];
+        // One grey line inside the same panel — no separate "unknown command"
+        // banner, no empty 210pt block.
+        return [{ key: 'hint:none', kind: 'hint', label: t('mobile.composer.menu.noCommands') }];
       }
       return commands.map((command) => ({
         key: `cmd:${command.id}`,
@@ -314,6 +329,12 @@ export function ChatScreen({
   }, [trigger, hits, searching]);
 
   const menuOpen = trigger !== null && menuRows.length > 0;
+
+  /** A tap outside the sheet (the transcript) closes it but keeps the keyboard. */
+  const dismissMenu = useCallback(() => {
+    menuDismissed.current = true;
+    setTrigger(null);
+  }, []);
 
   const insertFile = useCallback(
     (path: string, kind: 'file' | 'dir') => {
@@ -384,62 +405,107 @@ export function ChatScreen({
   const keyboard = useKeyboardInset();
   const keyboardVisible = keyboard.inset > 0;
 
+  // Keyboard avoidance for the *whole* bottom stack: the sheet takes whatever
+  // the composer does not need (never a hard-coded 264), so the input and Send
+  // stay above the keyboard even at 380pt (Chinese 9-key) on a 667pt phone.
+  const stack = useMemo(
+    () =>
+      composerLayout({
+        paneHeight: pane.height,
+        keyboardInset: keyboard.inset,
+        topHeight,
+        bottomHeight,
+        rows: menuOpen ? menuRows.length : 0,
+      }),
+    [pane.height, keyboard.inset, topHeight, bottomHeight, menuOpen, menuRows.length],
+  );
+  const sheetVisible = menuOpen && stack.showSheet;
+  const sheetWidth = menuWidth(pane.width);
+
+  // A tall approval card must not push the composer under the keyboard: the
+  // chrome above the composer scrolls instead. `null` until measured.
+  const chromeMax = chromeMaxHeight({
+    paneHeight: pane.height,
+    keyboardInset: keyboard.inset,
+    topHeight,
+    composerHeight,
+  });
+
+  const onPaneLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    setPane((previous) =>
+      previous.width === width && previous.height === height ? previous : { width, height },
+    );
+  }, []);
+  const onTopLayout = useCallback((event: LayoutChangeEvent) => {
+    setTopHeight(event.nativeEvent.layout.height);
+  }, []);
+  const onBottomLayout = useCallback((event: LayoutChangeEvent) => {
+    setBottomHeight(event.nativeEvent.layout.height);
+  }, []);
+  const onComposerLayout = useCallback((event: LayoutChangeEvent) => {
+    setComposerHeight(event.nativeEvent.layout.height);
+  }, []);
+
   return (
-    <View style={[styles.flex, { paddingBottom: keyboard.inset }]}>
-      <View style={styles.header}>
-        <Pressable
-          onPress={onBack}
-          hitSlop={12}
-          style={({ pressed }) => (pressed ? styles.pressed : null)}
-        >
-          <Text style={styles.back}>{t('mobile.chat.back')}</Text>
-        </Pressable>
-        <View style={styles.headerTexts}>
-          <Text style={styles.title} numberOfLines={1}>
-            {session?.title || sessionId}
-          </Text>
-          <Text style={styles.subtitle} numberOfLines={1}>
-            {session
-              ? `${sessionStatusLabel(session.status)}${session.model ? ` · ${session.model}` : ''}`
-              : t('mobile.chat.syncing')}
-          </Text>
-        </View>
-        {running ? (
+    <View style={[styles.flex, { paddingBottom: keyboard.inset }]} onLayout={onPaneLayout}>
+      {/* Everything above the transcript, measured as one band. */}
+      <View onLayout={onTopLayout}>
+        <View style={styles.header}>
           <Pressable
-            onPress={stop}
-            disabled={aborting}
-            style={({ pressed }) => [styles.stop, pressed ? styles.pressed : null]}
+            onPress={onBack}
+            hitSlop={12}
+            style={({ pressed }) => (pressed ? styles.pressed : null)}
           >
-            {aborting ? (
-              <ActivityIndicator size="small" color={colors.error} />
-            ) : (
-              <Text style={styles.stopText}>{t('action.stop')}</Text>
-            )}
+            <Text style={styles.back}>{t('mobile.chat.back')}</Text>
+          </Pressable>
+          <View style={styles.headerTexts}>
+            <Text style={styles.title} numberOfLines={1}>
+              {session?.title || sessionId}
+            </Text>
+            <Text style={styles.subtitle} numberOfLines={1}>
+              {session
+                ? `${sessionStatusLabel(session.status)}${session.model ? ` · ${session.model}` : ''}`
+                : t('mobile.chat.syncing')}
+            </Text>
+          </View>
+          {running ? (
+            <Pressable
+              onPress={stop}
+              disabled={aborting}
+              style={({ pressed }) => [styles.stop, pressed ? styles.pressed : null]}
+            >
+              {aborting ? (
+                <ActivityIndicator size="small" color={colors.error} />
+              ) : (
+                <Text style={styles.stopText}>{t('action.stop')}</Text>
+              )}
+            </Pressable>
+          ) : null}
+        </View>
+
+        {state.lastError ? (
+          <ErrorBanner
+            message={state.lastError.message}
+            code={state.lastError.code}
+            retryable={state.lastError.retryable}
+            actionLabel={state.lastError.code === 'session_busy' ? t('action.abortTurn') : undefined}
+            onAction={
+              state.lastError.code === 'session_busy' ? () => void abortAndResend() : undefined
+            }
+            onDismiss={clearError}
+          />
+        ) : null}
+        {state.protocolTooNew ? (
+          <Text style={styles.protocolNotice}>{t('mobile.chat.protocolTooNew')}</Text>
+        ) : null}
+        {state.lastNotice ? (
+          <Pressable onPress={clearNotice} style={styles.systemNotice}>
+            <Text style={styles.systemNoticeText}>{state.lastNotice.text}</Text>
+            <Text style={styles.systemNoticeClose}>✕</Text>
           </Pressable>
         ) : null}
       </View>
-
-      {state.lastError ? (
-        <ErrorBanner
-          message={state.lastError.message}
-          code={state.lastError.code}
-          retryable={state.lastError.retryable}
-          actionLabel={state.lastError.code === 'session_busy' ? t('action.abortTurn') : undefined}
-          onAction={
-            state.lastError.code === 'session_busy' ? () => void abortAndResend() : undefined
-          }
-          onDismiss={clearError}
-        />
-      ) : null}
-      {state.protocolTooNew ? (
-        <Text style={styles.protocolNotice}>{t('mobile.chat.protocolTooNew')}</Text>
-      ) : null}
-      {state.lastNotice ? (
-        <Pressable onPress={clearNotice} style={styles.systemNotice}>
-          <Text style={styles.systemNoticeText}>{state.lastNotice.text}</Text>
-          <Text style={styles.systemNoticeClose}>✕</Text>
-        </Pressable>
-      ) : null}
 
       <View style={styles.listWrap}>
         <FlatList
@@ -448,6 +514,8 @@ export function ChatScreen({
           inverted
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => <MessageBubble message={item} />}
+          // Tap-to-close the sheet must not also drop the keyboard.
+          keyboardShouldPersistTaps="handled"
           contentContainerStyle={
             newestFirst.length === 0 ? styles.emptyContainer : styles.listContainer
           }
@@ -488,22 +556,22 @@ export function ChatScreen({
             <Text style={styles.jumpIcon}>↓</Text>
           </Pressable>
         </Animated.View>
+
+        {/* Tap anywhere in the transcript closes the sheet (and keeps the
+            keyboard); a scrim is used instead of a touch handler on the list so
+            the ScrollView keeps owning its own gestures. */}
+        {sheetVisible ? (
+          <Pressable
+            testID="composer-menu-scrim"
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.composer.menu.dismiss')}
+            onPress={dismissMenu}
+            style={StyleSheet.absoluteFill}
+          />
+        ) : null}
       </View>
 
-      <PermissionBar requests={permissions} onResolve={resolvePermission} flash={permissionFlash} />
-
-      {transport === 'relay' ? (
-        <Text style={styles.relayHint}>{t('mobile.chat.relayHint')}</Text>
-      ) : null}
-
-      {composerNotice ? (
-        <Pressable onPress={() => setComposerNotice(null)} style={styles.composerNotice}>
-          <Text style={styles.composerNoticeText}>{composerNotice}</Text>
-          <Text style={styles.composerNoticeClose}>✕</Text>
-        </Pressable>
-      ) : null}
-
-      {menuOpen ? (
+      {sheetVisible ? (
         <ComposerMenu
           title={
             trigger?.kind === 'slash'
@@ -512,52 +580,101 @@ export function ChatScreen({
           }
           rows={menuRows}
           onPick={pickRow}
+          maxHeight={stack.menuMaxHeight}
+          width={sheetWidth}
         />
       ) : null}
 
-      <View
-        style={[
-          styles.composer,
-          {
-            // Keyboard up: the screen already carries the keyboard overlap, so
-            // only an 8pt breathing room is added. Hidden: respect the home
-            // indicator so the input never sits under it.
-            paddingBottom: keyboardVisible ? spacing.sm : Math.max(insets.bottom, spacing.sm),
-          },
-        ]}
-      >
-        <TextInput
-          value={text}
-          onChangeText={changeText}
-          placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
-          placeholderTextColor={colors.faint}
-          editable={ready}
-          multiline
-          testID="composer-input"
-          onFocus={() => setInputFocused(true)}
-          onBlur={() => setInputFocused(false)}
-          onSelectionChange={(event) => {
-            const caret = event.nativeEvent.selection.end;
-            caretRef.current = caret;
-            syncTrigger(textRef.current, caret);
-          }}
-          style={[styles.input, inputFocused ? styles.inputFocused : null]}
-        />
-        <Pressable
-          onPress={send}
-          disabled={!canSend || sending}
-          style={({ pressed }) => [
-            styles.send,
-            !canSend ? styles.sendDisabled : null,
-            pressed ? styles.pressed : null,
+      {/* Everything below the transcript, measured as one band: the sheet is
+          sized from what this band and the header leave over. */}
+      <View onLayout={onBottomLayout}>
+        <ScrollView
+          // Approval cards / relay notice can be tall; they scroll instead of
+          // pushing the composer off screen (SE + keyboard is the tight case).
+          style={chromeMax === null ? undefined : { maxHeight: chromeMax }}
+          keyboardShouldPersistTaps="always"
+          bounces={false}
+        >
+          <PermissionBar
+            requests={permissions}
+            onResolve={resolvePermission}
+            flash={permissionFlash}
+          />
+
+          {transport === 'relay' ? (
+            <Pressable
+              onPress={() => setRelayExpanded((value) => !value)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.chat.relayHint')}
+              style={styles.relayRow}
+            >
+              {/* One line by default so the relay notice never eats the input
+                  area; tap to read the full sentence. */}
+              <Text style={styles.relayHint} numberOfLines={relayExpanded ? undefined : 1}>
+                {relayExpanded ? t('mobile.chat.relayHint') : t('mobile.chat.relayHintShort')}
+              </Text>
+            </Pressable>
+          ) : null}
+
+          {composerNotice ? (
+            <Pressable onPress={() => setComposerNotice(null)} style={styles.composerNotice}>
+              <Text style={styles.composerNoticeText}>{composerNotice}</Text>
+              <Text style={styles.composerNoticeClose}>✕</Text>
+            </Pressable>
+          ) : null}
+        </ScrollView>
+
+        <View
+          onLayout={onComposerLayout}
+          style={[
+            styles.composer,
+            {
+              // Keyboard up: the screen already carries the keyboard overlap, so
+              // only an 8pt breathing room is added. Hidden: respect the home
+              // indicator so the input never sits under it.
+              paddingBottom: keyboardVisible ? spacing.sm : Math.max(insets.bottom, spacing.sm),
+            },
           ]}
         >
-          {sending ? (
-            <ActivityIndicator size="small" color={colors.onPrimary} />
-          ) : (
-            <Text style={styles.sendText}>{t('action.send')}</Text>
-          )}
-        </Pressable>
+          <TextInput
+            value={text}
+            onChangeText={changeText}
+            placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
+            placeholderTextColor={colors.faint}
+            editable={ready}
+            multiline
+            testID="composer-input"
+            onFocus={() => {
+              // Coming back to the input re-opens the sheet for a live trigger.
+              menuDismissed.current = false;
+              setInputFocused(true);
+            }}
+            onBlur={() => setInputFocused(false)}
+            onSelectionChange={(event) => {
+              const caret = event.nativeEvent.selection.end;
+              caretRef.current = caret;
+              syncTrigger(textRef.current, caret);
+            }}
+            style={[styles.input, inputFocused ? styles.inputFocused : null]}
+          />
+          <Pressable
+            onPress={send}
+            disabled={!canSend || sending}
+            testID="composer-send"
+            style={({ pressed }) => [
+              styles.send,
+              !canSend ? styles.sendDisabled : null,
+              pressed ? styles.pressed : null,
+            ]}
+          >
+            {sending ? (
+              <ActivityIndicator size="small" color={colors.onPrimary} />
+            ) : (
+              <Text style={styles.sendText}>{t('action.send')}</Text>
+            )}
+          </Pressable>
+        </View>
       </View>
     </View>
   );
@@ -683,9 +800,11 @@ const makeStyles = (colors: Palette) =>
     fontSize: 13,
     color: colors.muted,
   },
+  relayRow: {
+    paddingHorizontal: spacing.md,
+    paddingBottom: spacing.xs,
+  },
   relayHint: {
-    marginHorizontal: spacing.md,
-    marginBottom: spacing.xs,
     fontSize: 10,
     lineHeight: 15,
     color: colors.faint,
