@@ -8,7 +8,7 @@ import logging
 from datetime import datetime
 from typing import Any, Literal
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Request, Response
 from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
 
@@ -42,6 +42,13 @@ class PromptIn(BaseModel):
     # same session + same id within 24 h returns the first message_id and never
     # creates a second user message. `Idempotency-Key` header works too.
     client_request_id: str | None = Field(default=None, max_length=CLIENT_REQUEST_ID_MAX)
+    # Contract §28: when a turn is already running, `queue=true` puts this prompt
+    # in the session FIFO (202 + queue_id) instead of answering 409. Absent/false
+    # keeps the old busy behaviour byte-for-byte.
+    queue: bool = False
+    # §28: only meaningful with `queue=true` while busy — insert at the head so
+    # it runs right after the current turn instead of at the tail.
+    priority: bool = False
 
 
 class PermissionIn(BaseModel):
@@ -201,27 +208,50 @@ def _accepts_client_request_id(func: Any) -> bool:
         return False
 
 
+@functools.cache
+def _accepts_queue(func: Any) -> bool:
+    """Feature-detect the additive `queue` kwarg (contract §28)."""
+    try:
+        return "queue" in inspect.signature(func).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+
+
+@functools.cache
+def _accepts_priority(func: Any) -> bool:
+    """Feature-detect the additive `priority` kwarg (contract §28)."""
+    try:
+        return "priority" in inspect.signature(func).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+
+
 async def call_prompt(
     runtime: Runtime,
     session_id: str,
     text: str,
     attachments: list[dict[str, Any]] | None = None,
     client_request_id: str | None = None,
-) -> str:
-    """Call `runtime.prompt`, passing the idempotency key only when supported.
+    *,
+    queue: bool = False,
+    priority: bool = False,
+) -> Any:
+    """Call `runtime.prompt`, passing only the optional kwargs it supports.
 
     The REST route and the WS `{"type":"prompt"}` shortcut both go through here,
-    so the two entry points cannot drift on retry semantics.
+    so the two entry points cannot drift on retry / queue semantics. A runtime
+    without the §28 extension ignores `queue` and keeps answering 409 when busy.
     """
     fn = runtime.prompt
-    if client_request_id and _accepts_client_request_id(getattr(fn, "__func__", fn)):
-        return await fn(  # type: ignore[call-arg]
-            session_id,
-            text,
-            attachments=attachments,
-            client_request_id=client_request_id,
-        )
-    return await fn(session_id, text, attachments=attachments)
+    inner = getattr(fn, "__func__", fn)
+    kwargs: dict[str, Any] = {}
+    if client_request_id and _accepts_client_request_id(inner):
+        kwargs["client_request_id"] = client_request_id
+    if queue and _accepts_queue(inner):
+        kwargs["queue"] = True
+        if priority and _accepts_priority(inner):
+            kwargs["priority"] = True
+    return await fn(session_id, text, attachments=attachments, **kwargs)
 
 
 def client_request_id_of(body: Any, request: Request) -> str | None:
@@ -301,6 +331,7 @@ async def info(request: Request) -> dict[str, Any]:
         "permissions",
         "permission.scope",
         "prompt.idempotency",
+        "prompt.queue",
         "files.tree",
         "files.content",
         "files.diff",
@@ -351,6 +382,26 @@ async def info(request: Request) -> dict[str, Any]:
 SESSIONS_DEFAULT_LIMIT = 30
 #: Hard cap on a single page; larger `limit` values are clamped, not rejected.
 SESSIONS_MAX_LIMIT = 200
+
+
+def _queue_len_of(runtime: Any, session_id: Any) -> int:
+    """Derived ``queue_len`` (contract §28); 0 for v1 runtimes without a queue."""
+    if not isinstance(session_id, str) or not session_id:
+        return 0
+    fn = getattr(runtime, "queue_len", None)
+    if not callable(fn):
+        return 0
+    try:
+        return max(0, int(fn(session_id)))
+    except Exception:  # noqa: BLE001 - a read-only decoration must never 500
+        return 0
+
+
+def _dump_session(runtime: Any, session: Any) -> dict[str, Any]:
+    """Session payload plus the additive read-only ``queue_len`` (§28)."""
+    payload = dump(session)
+    payload["queue_len"] = _queue_len_of(runtime, payload.get("id"))
+    return payload
 
 
 def _sessions_limit(raw: str | None) -> int:
@@ -414,7 +465,7 @@ async def list_sessions(
             )
         sessions = await runtime.list_sessions(limit=size)
         has_more, next_cursor = False, None
-    items = [dump(session) for session in sessions]
+    items = [_dump_session(runtime, session) for session in sessions]
     next_before = encode_session_cursor(*next_cursor) if has_more and next_cursor else None
     return {"items": items, "has_more": has_more, "next_before": next_before}
 
@@ -431,13 +482,13 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
     session = await runtime_of(request).create_session(
         title=payload.title or "New session", cwd=cwd, model=payload.model
     )
-    return dump(session)
+    return _dump_session(runtime_of(request), session)
 
 
 @router.get("/sessions/{session_id}")
 async def get_session(request: Request, session_id: str) -> dict[str, Any]:
     session = await _session_or_404(runtime_of(request), session_id)
-    return dump(session)
+    return _dump_session(runtime_of(request), session)
 
 
 @router.delete("/sessions/{session_id}")
@@ -504,7 +555,7 @@ async def session_snapshot(
             window, max(1, min(int(limit), MESSAGE_PAGE_MAX))
         )
     return {
-        "session": dump(session),
+        "session": _dump_session(state.runtime, session),
         "messages": [
             _dump_page_item(message, start + index + 1) for index, message in enumerate(page)
         ],
@@ -515,28 +566,106 @@ async def session_snapshot(
 
 
 @router.post("/sessions/{session_id}/prompt")
-async def prompt(request: Request, session_id: str, body: PromptIn) -> dict[str, Any]:
+async def prompt(
+    request: Request, session_id: str, body: PromptIn, response: Response
+) -> dict[str, Any]:
     if not body.text.strip():
         raise unprocessable("prompt text must not be empty")
     client_request_id = client_request_id_of(body, request)
     await _session_or_404(runtime_of(request), session_id)
-    message_id = await call_prompt(
+    result = await call_prompt(
         runtime_of(request),
         session_id,
         body.text,
         body.attachments,
         client_request_id,
+        queue=body.queue,
+        priority=body.priority,
     )
-    return {"session": session_id, "message_id": message_id}
+    if isinstance(result, dict):
+        # Contract §28: an accepted queue item answers 202 with the queue id and
+        # position; `message_id` stays null until the item is dequeued.
+        response.status_code = 202
+        return result
+    return {"session": session_id, "message_id": result}
+
+
+async def _maybe_await(value: Any) -> Any:
+    """Runtimes may expose queue helpers as sync (in-memory) or async methods."""
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+@router.get("/sessions/{session_id}/queue")
+async def get_queue(request: Request, session_id: str) -> dict[str, Any]:
+    """Contract §28: the waiting prompts, oldest first (never base64)."""
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    fn = getattr(runtime, "queue_items", None)
+    if not callable(fn):
+        return {"items": []}
+    return {"items": list(await _maybe_await(fn(session_id)) or [])}
+
+
+@router.delete("/sessions/{session_id}/queue")
+async def clear_queue(request: Request, session_id: str) -> dict[str, Any]:
+    """Contract §28: drop every waiting prompt and report what was removed."""
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    fn = getattr(runtime, "clear_queue", None)
+    if not callable(fn):
+        return {"removed": 0, "items": []}
+    result = await _maybe_await(fn(session_id, reason="user"))
+    return {"removed": int(result.get("removed") or 0), "items": result.get("items") or []}
+
+
+@router.delete("/sessions/{session_id}/queue/{queue_id}")
+async def remove_queue_item(request: Request, session_id: str, queue_id: str) -> dict[str, Any]:
+    """Contract §28: drop one waiting prompt (404 when it is not queued)."""
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    fn = getattr(runtime, "remove_queue_item", None)
+    if not callable(fn):
+        raise not_found(f"unknown queue item {queue_id}")
+    removed = bool(await _maybe_await(fn(session_id, queue_id, reason="user")))
+    if not removed:
+        raise not_found(f"unknown queue item {queue_id}")
+    return {"removed": True}
+
+
+@router.post("/sessions/{session_id}/queue/{queue_id}/promote")
+async def promote_queue_item(request: Request, session_id: str, queue_id: str) -> dict[str, Any]:
+    """Contract §28: move one waiting prompt to the head (stable move)."""
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    fn = getattr(runtime, "promote_queue_item", None)
+    if not callable(fn):
+        raise ApiError(404, "queue_item_not_found", f"unknown queue item {queue_id}")
+    result = await _maybe_await(fn(session_id, queue_id))
+    if not result:
+        raise ApiError(404, "queue_item_not_found", f"unknown queue item {queue_id}")
+    return result
 
 
 @router.post("/sessions/{session_id}/abort")
 async def abort(request: Request, session_id: str) -> dict[str, Any]:
     await _session_or_404(runtime_of(request), session_id)
+    runtime = runtime_of(request)
+    # Contract §28: abort also clears the queue and reports the dropped drafts.
+    detailed = getattr(runtime, "abort_with_cleared", None)
+    if callable(detailed):
+        result = await detailed(session_id)
+        return {
+            "ok": True,
+            "session_id": session_id,
+            "aborted": bool(result.get("aborted")),
+            "cleared": result.get("cleared") or [],
+        }
     # Idempotent: with no turn running this publishes nothing and reports
     # `aborted: false`, so a client that retries after a timeout is harmless.
-    result = await runtime_of(request).abort(session_id)
-    return {"ok": True, "session_id": session_id, "aborted": bool(result)}
+    result = await runtime.abort(session_id)
+    return {"ok": True, "session_id": session_id, "aborted": bool(result), "cleared": []}
 
 
 @router.post("/sessions/{session_id}/force-idle")

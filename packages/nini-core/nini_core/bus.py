@@ -18,6 +18,7 @@ Guarantees
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from collections import deque
 from typing import Any
 
@@ -183,14 +184,30 @@ class EventBus:
                 v=v if v is not None else self.version,
             )
             if self._store is not None:
-                await self._store.append_event(
-                    seq=seq,
-                    v=event["v"],
-                    type=type,
-                    session=session,
-                    data=event["data"],
-                    ts=event["ts"],
+                # Shield the write: aborting a turn can cancel this coroutine at
+                # any await point, and a cancel *between* the INSERT and the
+                # counter advance would leave the row in sqlite while `_seq`
+                # still pointed at it — the next publish would then reuse that
+                # seq and hit DuplicateEvent. Waiting for the shielded write on
+                # cancellation keeps the "row and counter advance together"
+                # invariant intact (abort is exactly when this race shows up).
+                write = asyncio.ensure_future(
+                    self._store.append_event(
+                        seq=seq,
+                        v=event["v"],
+                        type=type,
+                        session=session,
+                        data=event["data"],
+                        ts=event["ts"],
+                    )
                 )
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    with contextlib.suppress(Exception):
+                        await write
+                    self._seq = max(self._seq, seq)
+                    raise
             else:
                 self._ring.append(event)
             # Only advance after the durable write succeeded: no gaps on failure.

@@ -67,6 +67,20 @@ class DuplicateEvent(NiniError):
     http_status = 409
 
 
+class QueueFull(NiniError):
+    """The per-session prompt queue already holds :data:`QUEUE_MAX` items.
+
+    Queueing is an explicit opt-in (``POST /api/sessions/{id}/prompt`` with
+    ``queue=true``): the client asked for "run this after the current turn", and
+    a queue that grows without bound is a memory leak in a long-lived daemon.
+    The service answers ``429 {"code": "queue_full"}`` and the client decides
+    whether to retry or surface the message now.
+    """
+
+    code = "queue_full"
+    http_status = 429
+
+
 class PromptKeyConflict(NiniError):
     """A ``client_request_id`` was presented with a different prompt body.
 

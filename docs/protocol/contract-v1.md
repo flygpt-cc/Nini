@@ -538,3 +538,94 @@ curl -s -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/sessions?limit=30&before=2026-12-03T04:46:14.732Z" | jq '{n:(.items|length), has_more, next_before}'
 # → next_before 是 base64url 游标，后续请求原样回传即可精确翻页
 ```
+
+## 28. 提示队列（忙时排队，增量，向后兼容）
+
+回合运行中再发 prompt 目前返回 `409 session_busy`。契约 §28 增加**服务端队列**：
+客户端显式声明 `queue=true`，消息进入会话 FIFO，当前回合正常结束后自动按顺序执行。
+
+### 28.1 入队（`POST /api/sessions/{id}/prompt`）
+
+请求体在 §3 的基础上多一个可选字段：
+
+```jsonc
+{
+  "text": "接下来做这个",
+  "attachments": [],
+  "client_request_id": "01J…",
+  "queue": true,
+  "priority": false
+}
+```
+
+`priority`（可选，默认 `false`）只在 `queue=true` 且忙时生效：
+
+| `priority` | 位置 |
+|---|---|
+| `false`（默认） | 追加到队尾（原 FIFO 行为） |
+| `true` | **插到队首**（position 1），当前回合结束后先跑它；原队首及之后整体后移 |
+
+| 条件 | 行为 |
+|---|---|
+| 不带 / `queue=false`，且回合在跑 | **完全保持旧行为**：`409 session_busy`（带 `running_ms`） |
+| `queue=true`，且回合**空闲**且队列为空 | 正常立刻执行，`200 {session, message_id}` |
+| `queue=true`，且回合在跑（或已有排队项） | **不创建 message 行**，入内存队列，返回 `202`： |
+
+```json
+{ "queued": true, "queue_id": "q_…", "position": 1, "message_id": null }
+```
+
+- 入队时**不写库**：当前回合的 provider transcript 不会看到下一条问题（关键）。
+- 队列上限 **10**；第 11 条 → `429 {"code":"queue_full"}`。
+- 同一 `client_request_id` 重复提交 → 返回**同一个 `queue_id` 与 position**，不重复排队。
+- `attachments` 在队列里保留完整对象（含 `data` base64），但事件 / 查询只暴露
+  `{name, mime, size}`，**不在事件里广播 base64**。
+- 队列是**进程内**的：daemon 重启即丢失（不假装持久化）。
+
+### 28.2 出队时序（严格 FIFO，一次只跑一条）
+
+当前回合结束（`message.completed` / `error` / `aborted`，工具循环不算结束）后：
+
+1. 取队首；
+2. 创建 user message + parts（与 idle 时发 prompt 完全一致：`message.created`、`part.updated`、
+   `skill_append`、幂等键、attachments 都保留）；
+3. 发 `prompt.dequeued`；
+4. 启动下一回合。
+
+下一条只会在这一回合结束后再出队，因此任何时刻最多一条 running。
+
+### 28.3 事件
+
+| type | data |
+|---|---|
+| `prompt.queued` | `{queue_id, position, text, attachments:[{name,mime,size}], created_at}` |
+| `prompt.dequeued` | `{queue_id, position, message_id}` |
+| `queue.cleared` | `{reason: "abort"\|"user", items:[{queue_id, text}]}` |
+| `queue.reordered` | `{items:[queue_id…], reason: "promote"}`（`items` 是新的执行顺序，队首在前） |
+
+事件走同一条 `seq` 总线（可 replay），客户端按 `seq` 恢复即可。
+
+### 28.4 查询 / 删除队列
+
+| 方法 | 路径 | 响应 |
+|---|---|---|
+| GET | `/api/sessions/{id}/queue` | `{items:[{queue_id, position, text, attachments:[{name,mime,size}], created_at}]}`（不含 base64） |
+| DELETE | `/api/sessions/{id}/queue` | `{removed: N, items:[…]}`，并广播 `queue.cleared{reason:"user"}` |
+| DELETE | `/api/sessions/{id}/queue/{queue_id}` | `{removed: true}`；不存在 → `404 not_found`，并广播对应 `queue.cleared` |
+| POST | `/api/sessions/{id}/queue/{queue_id}/promote` | `{ok:true, queue_id, position:1, items:[queue_id…]}`，并广播 `queue.reordered{reason:"promote"}`；不存在 → `404 queue_item_not_found` |
+
+`GET /queue` 的 `items` 顺序**就是执行顺序**（队首在前），每条 `position` 从 1 开始。
+`promote` 是稳定移动：把目标移到队首，其余条目的相对顺序不变；目标已在队首时同样返回 200
+并广播一次 `queue.reordered`。已经出队 / 被清空 / 不在本会话的 id → `404 queue_item_not_found`。
+
+### 28.5 abort 与删除会话
+
+- `POST /api/sessions/{id}/abort`：停止当前回合**并清空队列**。响应增加
+  `cleared:[{queue_id, text}]`，同时广播 `queue.cleared{reason:"abort"}`；客户端据此把
+  未执行的问题恢复成草稿。
+- `DELETE /api/sessions/{id}`：会话删除时清掉它的队列（不再尝试出队）。
+
+### 28.6 只读派生字段
+
+`GET /api/sessions/{id}` 与 `GET /api/sessions` 的每个 session 增加 `queue_len`（缺省 0，
+不改变任何旧字段）。客户端可用它显示「排队中 N 条」。

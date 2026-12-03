@@ -148,6 +148,7 @@ class Agent:
         tool_arguments_chars: int = DEFAULT_TOOL_ARGUMENTS_CHARS,
         env: dict[str, str] | None = None,
         uploads_dir: str | Path | None = None,
+        on_turn_end: Any = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
         # Where `POST /api/uploads` stores `<sha256>.<ext>`. The daemon passes
@@ -189,6 +190,11 @@ class Agent:
         # runtime right before `start()`, consumed by every `_transcript()` call
         # of that turn and dropped when the turn ends — never persisted.
         self._turn_system: dict[str, str] = {}
+        # Contract §28: called (synchronously, in the loop) once a turn task has
+        # fully finished — normal completion, provider error or abort. The
+        # runtime uses it to drain the prompt queue; it is deliberately *not*
+        # called between tool rounds (the task is still alive then).
+        self.on_turn_end = on_turn_end
 
     def set_turn_system(self, session_id: str, text: str | None) -> None:
         """Attach a system append that only this turn's request can see."""
@@ -244,6 +250,12 @@ class Agent:
         if self._tasks.get(session_id) is task:
             self._tasks.pop(session_id, None)
         self._turn_started.pop(session_id, None)
+        # `is_running` is now False, so the queue drain may start the next turn.
+        if self.on_turn_end is not None:
+            try:
+                self.on_turn_end(session_id)
+            except Exception:  # noqa: BLE001 - a hook must never kill the loop
+                log.exception("turn-end hook failed for %s", session_id)
 
     async def abort(self, session_id: str, *, wait: bool = True, timeout: float = 10.0) -> bool:
         scope = self._scopes.get(session_id)

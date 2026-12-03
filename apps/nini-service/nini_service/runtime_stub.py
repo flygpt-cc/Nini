@@ -40,6 +40,13 @@ from nini_service.models import (
 # Mirrors `nini_core.runtime.PROMPT_KEY_TTL_SECONDS`; duplicated on purpose so
 # the stub keeps working when nini-core is not installed (see module docstring).
 PROMPT_KEY_TTL_SECONDS = 24 * 3600
+# Contract §28: mirrors `nini_core.runtime.QUEUE_MAX` for the in-memory double.
+QUEUE_MAX = 10
+
+
+def _attachment_summary(attachment: Any) -> dict[str, Any]:
+    item = attachment if isinstance(attachment, dict) else {}
+    return {"name": item.get("name"), "mime": item.get("mime"), "size": item.get("size")}
 
 
 def _body_hash(text: str, attachments: list[dict[str, Any]] | None) -> str:
@@ -155,6 +162,11 @@ class MemoryRuntime:
         self._deciders: dict[str, str] = {}
         # (session, client_request_id) -> {message_id, body_hash, expires_at}
         self._prompt_keys: dict[tuple[str, str], dict[str, Any]] = {}
+        # Contract §28: in-process FIFO per session (+ idempotent queue ids).
+        self._prompt_queues: dict[str, list[dict[str, Any]]] = {}
+        self._queue_keys: dict[tuple[str, str], str] = {}
+        self._draining: set[str] = set()
+        self._aborting: set[str] = set()
         self._tasks: dict[str, asyncio.Task[None]] = {}
         # session -> monotonic start of the current stub turn (`409 running_ms`).
         self._task_started: dict[str, float] = {}
@@ -219,6 +231,8 @@ class MemoryRuntime:
         await self._load()
 
     async def stop(self) -> None:
+        self._prompt_queues.clear()
+        self._queue_keys.clear()
         for task in list(self._tasks.values()):
             task.cancel()
         self._tasks.clear()
@@ -289,6 +303,7 @@ class MemoryRuntime:
 
     async def delete_session(self, session_id: str) -> None:
         session = await self.get_session(session_id)
+        self._take_queue(session_id)
         task = self._tasks.pop(session_id, None)
         if task is not None:
             task.cancel()
@@ -322,7 +337,9 @@ class MemoryRuntime:
         attachments: list[dict[str, Any]] | None = None,
         *,
         client_request_id: str | None = None,
-    ) -> str:
+        queue: bool = False,
+        priority: bool = False,
+    ) -> str | dict[str, Any]:
         """Stub turn. Honours `client_request_id` like the real runtime does.
 
         The ledger is process-local here (the stub is a test double, not a
@@ -330,9 +347,16 @@ class MemoryRuntime:
         `message_id`, no second message, no second turn. The check and the
         insert are separated by no `await`, so `asyncio.gather` of N identical
         prompts still creates exactly one message.
+
+        ``queue=True`` mirrors contract §28: a busy session gets a 202-shaped
+        receipt and the prompt starts automatically when the current turn ends.
         """
         session = await self.get_session(session_id)
         key = (client_request_id or "").strip()
+        if queue and (self.is_running(session_id) or self._prompt_queues.get(session_id)):
+            return await self._enqueue_prompt(
+                session_id, text, attachments, key, priority=priority
+            )
         if key:
             claim = self._prompt_keys.get((session_id, key))
             if claim is not None and claim["expires_at"] > time.time():
@@ -343,6 +367,19 @@ class MemoryRuntime:
                         f"client_request_id {key!r} was already used for a different prompt",
                     )
                 return claim["message_id"]  # type: ignore[no-any-return]
+        message = await self._persist_user_message(session_id, text, attachments)
+        if key:
+            self._prompt_keys[(session_id, key)] = {
+                "message_id": message.id,
+                "body_hash": _body_hash(text, attachments),
+                "expires_at": time.time() + PROMPT_KEY_TTL_SECONDS,
+            }
+        await self._start_turn(session, text)
+        return message.id
+
+    async def _persist_user_message(
+        self, session_id: str, text: str, attachments: list[dict[str, Any]] | None
+    ) -> Message:
         message = Message(id=_new_id("msg"), session=session_id, role="user")
         message.parts.append(Part(id=_new_id("prt"), message_id=message.id, type="text", text=text))
         for item in attachments or []:
@@ -354,12 +391,6 @@ class MemoryRuntime:
                     state=dict(item),
                 )
             )
-        if key:
-            self._prompt_keys[(session_id, key)] = {
-                "message_id": message.id,
-                "body_hash": _body_hash(text, attachments),
-                "expires_at": time.time() + PROMPT_KEY_TTL_SECONDS,
-            }
         self._messages[session_id].append(message)
         await self._save_message(message)
         await self._emit(
@@ -371,17 +402,229 @@ class MemoryRuntime:
                 session_id,
                 {"message_id": message.id, "part": dump(part)},
             )
+        return message
+
+    async def _start_turn(self, session: Session, text: str) -> None:
         await self._set_status(session, "running")
-        task = asyncio.create_task(self._run_turn(session_id, text))
-        self._tasks[session_id] = task
-        self._task_started[session_id] = time.monotonic()
-        task.add_done_callback(lambda finished: self._forget_task(session_id, finished))
-        return message.id
+        task = asyncio.create_task(self._run_turn(session.id, text))
+        self._tasks[session.id] = task
+        self._task_started[session.id] = time.monotonic()
+        task.add_done_callback(lambda finished: self._forget_task(session.id, finished))
 
     def _forget_task(self, session_id: str, task: asyncio.Task[None]) -> None:
         if self._tasks.get(session_id) is task:
             self._tasks.pop(session_id, None)
         self._task_started.pop(session_id, None)
+        if session_id not in self._aborting and self._prompt_queues.get(session_id):
+            self._schedule_drain(session_id)
+
+    # ------------------------------------------------------------------ queue
+    def queue_len(self, session_id: str) -> int:
+        return len(self._prompt_queues.get(session_id) or [])
+
+    def queue_items(self, session_id: str) -> list[dict[str, Any]]:
+        return [
+            {
+                "queue_id": item["queue_id"],
+                "position": index + 1,
+                "text": item["text"],
+                "attachments": [
+                    _attachment_summary(attachment) for attachment in item["attachments"]
+                ],
+                "created_at": item["created_at"],
+            }
+            for index, item in enumerate(self._prompt_queues.get(session_id) or [])
+        ]
+
+    def _forget_queue_key(self, session_id: str, item: dict[str, Any]) -> None:
+        key = item.get("client_request_id")
+        if key and self._queue_keys.get((session_id, key)) == item.get("queue_id"):
+            self._queue_keys.pop((session_id, key), None)
+
+    async def _enqueue_prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None,
+        key: str,
+        *,
+        priority: bool = False,
+    ) -> dict[str, Any]:
+        waiting = self._prompt_queues.setdefault(session_id, [])
+        if key:
+            existing_id = self._queue_keys.get((session_id, key))
+            if existing_id is not None:
+                for index, item in enumerate(waiting):
+                    if item["queue_id"] == existing_id:
+                        return {
+                            "queued": True,
+                            "queue_id": existing_id,
+                            "position": index + 1,
+                            "message_id": None,
+                        }
+                self._queue_keys.pop((session_id, key), None)
+        if len(waiting) >= QUEUE_MAX:
+            raise ApiError(429, "queue_full", f"prompt queue is full ({QUEUE_MAX} items)")
+        item = {
+            "queue_id": _new_id("q"),
+            "text": text,
+            "attachments": [dict(attachment) for attachment in attachments or []],
+            "client_request_id": key,
+            "skill_append": None,
+            "created_at": iso(now()),
+        }
+        if priority:
+            waiting.insert(0, item)
+            position = 1
+        else:
+            waiting.append(item)
+            position = len(waiting)
+        if key:
+            self._queue_keys[(session_id, key)] = item["queue_id"]
+        await self._emit(
+            "prompt.queued",
+            session_id,
+            {
+                "queue_id": item["queue_id"],
+                "position": position,
+                "text": text,
+                "attachments": [
+                    _attachment_summary(attachment) for attachment in item["attachments"]
+                ],
+                "created_at": item["created_at"],
+            },
+        )
+        if not self.is_running(session_id):
+            self._schedule_drain(session_id)
+        return {
+            "queued": True,
+            "queue_id": item["queue_id"],
+            "position": position,
+            "message_id": None,
+        }
+
+    def _take_queue(self, session_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        waiting = self._prompt_queues.pop(session_id, None) or []
+        for item in waiting:
+            self._forget_queue_key(session_id, item)
+        rest = [
+            {
+                "queue_id": item["queue_id"],
+                "position": index + 1,
+                "text": item["text"],
+                "attachments": [
+                    _attachment_summary(attachment) for attachment in item["attachments"]
+                ],
+                "created_at": item["created_at"],
+            }
+            for index, item in enumerate(waiting)
+        ]
+        cleared = [{"queue_id": item["queue_id"], "text": item["text"]} for item in waiting]
+        return rest, cleared
+
+    async def clear_queue(
+        self, session_id: str, *, reason: str = "user", publish: bool = True
+    ) -> dict[str, Any]:
+        items, cleared = self._take_queue(session_id)
+        if cleared and publish:
+            await self._emit("queue.cleared", session_id, {"reason": reason, "items": cleared})
+        return {"removed": len(items), "items": items, "cleared": cleared}
+
+    async def remove_queue_item(
+        self, session_id: str, queue_id: str, *, reason: str = "user"
+    ) -> bool:
+        waiting = self._prompt_queues.get(session_id)
+        if not waiting:
+            return False
+        for index, item in enumerate(list(waiting)):
+            if item["queue_id"] != queue_id:
+                continue
+            waiting.pop(index)
+            self._forget_queue_key(session_id, item)
+            if not waiting:
+                self._prompt_queues.pop(session_id, None)
+            await self._emit(
+                "queue.cleared",
+                session_id,
+                {"reason": reason, "items": [{"queue_id": queue_id, "text": item["text"]}]},
+            )
+            return True
+        return False
+
+    async def promote_queue_item(self, session_id: str, queue_id: str) -> dict[str, Any] | None:
+        waiting = self._prompt_queues.get(session_id)
+        if not waiting:
+            return None
+        for index, item in enumerate(waiting):
+            if item["queue_id"] != queue_id:
+                continue
+            if index != 0:
+                waiting.insert(0, waiting.pop(index))
+            items = [entry["queue_id"] for entry in waiting]
+            await self._emit(
+                "queue.reordered", session_id, {"items": items, "reason": "promote"}
+            )
+            return {"ok": True, "queue_id": queue_id, "position": 1, "items": items}
+        return None
+
+    def _schedule_drain(self, session_id: str) -> None:
+        asyncio.get_running_loop().create_task(self._drain_queue(session_id))
+
+    async def _drain_queue(self, session_id: str) -> None:
+        if session_id in self._aborting or session_id in self._draining:
+            return
+        self._draining.add(session_id)
+        try:
+            while True:
+                waiting = self._prompt_queues.get(session_id)
+                if not waiting or self.is_running(session_id):
+                    return
+                item = waiting.pop(0)
+                self._forget_queue_key(session_id, item)
+                if not waiting:
+                    self._prompt_queues.pop(session_id, None)
+                try:
+                    session = await self.get_session(session_id)
+                except LookupError:
+                    return
+                message = await self._persist_user_message(
+                    session_id, item["text"], item["attachments"]
+                )
+                if item.get("client_request_id"):
+                    self._prompt_keys[(session_id, item["client_request_id"])] = {
+                        "message_id": message.id,
+                        "body_hash": _body_hash(item["text"], item["attachments"]),
+                        "expires_at": time.time() + PROMPT_KEY_TTL_SECONDS,
+                    }
+                await self._emit(
+                    "prompt.dequeued",
+                    session_id,
+                    {"queue_id": item["queue_id"], "position": 1, "message_id": message.id},
+                )
+                await self._start_turn(session, item["text"])
+                return
+        finally:
+            self._draining.discard(session_id)
+
+    async def abort_with_cleared(self, session_id: str) -> dict[str, Any]:
+        session = await self.get_session(session_id)
+        _, first_cleared = self._take_queue(session_id)
+        self._aborting.add(session_id)
+        try:
+            task = self._tasks.pop(session_id, None)
+            self._task_started.pop(session_id, None)
+            live = task is not None and not task.done()
+            if task is not None:
+                task.cancel()
+            _, second_cleared = self._take_queue(session_id)
+        finally:
+            self._aborting.discard(session_id)
+        cleared = first_cleared + second_cleared
+        if session.status != "idle":
+            await self._set_status(session, "idle")
+        if cleared:
+            await self._emit("queue.cleared", session_id, {"reason": "abort", "items": cleared})
+        return {"aborted": live, "cleared": cleared}
 
     def is_running(self, session_id: str) -> bool:
         task = self._tasks.get(session_id)
@@ -421,16 +664,9 @@ class MemoryRuntime:
         }
 
     async def abort(self, session_id: str) -> bool:
-        """Cancel the stub turn. Idle ⇒ no event and ``False`` (idempotent)."""
-        session = await self.get_session(session_id)
-        task = self._tasks.pop(session_id, None)
-        self._task_started.pop(session_id, None)
-        if task is not None:
-            task.cancel()
-        if session.status != "idle":
-            await self._set_status(session, "idle")
-            return True
-        return False
+        """Cancel the stub turn + clear its queue (§28). Idle ⇒ ``False``."""
+        result = await self.abort_with_cleared(session_id)
+        return bool(result["aborted"])
 
     async def _run_turn(self, session_id: str, text: str) -> None:
         session = self._sessions[session_id]

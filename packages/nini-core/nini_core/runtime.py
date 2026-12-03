@@ -42,7 +42,14 @@ from .context import (
     DEFAULT_TOOL_ARGUMENTS_CHARS,
     DEFAULT_TOOL_OUTPUT_CHARS,
 )
-from .errors import NiniError, PermissionNotFound, SessionBusy, SessionNotFound, SkillNotFound
+from .errors import (
+    NiniError,
+    PermissionNotFound,
+    QueueFull,
+    SessionBusy,
+    SessionNotFound,
+    SkillNotFound,
+)
 from .mcp.config import McpConfigError
 from .mcp.manager import McpManager
 from .permission import PermissionManager, normalize_decision
@@ -66,6 +73,14 @@ app killed, laptop closed) may retry for a day and still get the original
 """
 PROMPT_KEY_MAX_LENGTH = 200
 """Reject absurd keys at the edge; anything a UUID/ULID needs fits easily."""
+
+QUEUE_MAX = 10
+"""Contract §28: how many queued prompts one session may hold.
+
+``queue=true`` is an explicit "run this after the current turn" opt-in. A queue
+that grows without a bound is a memory leak in a long-lived daemon, so the 11th
+item is answered with ``429 queue_full`` instead of being silently accepted.
+"""
 
 MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
 """Contract §24: overrides the 32 tool-round default for one environment."""
@@ -97,6 +112,7 @@ CAPABILITIES = [
     "messages",
     "prompt",
     "prompt.idempotency",
+    "prompt.queue",
     "abort",
     "permissions",
     "permission.scope",
@@ -116,6 +132,23 @@ def _attachment_dict(attachment: Any) -> dict[str, Any]:
     if callable(dump):
         return dump(mode="json")
     return {"value": attachment}
+
+
+def _attachment_summary(attachment: Any) -> dict[str, Any]:
+    """The wire-safe view of one attachment (never the inline base64).
+
+    Contract §28: queued items keep the *full* attachment object in memory so the
+    turn can dequeue it verbatim, but every event / REST read only exposes
+    ``name``/``mime``/``size``. Echoing megabytes of base64 on the event bus
+    would make every queue read a bandwidth problem.
+    """
+
+    item = attachment if isinstance(attachment, dict) else {}
+    return {
+        "name": item.get("name"),
+        "mime": item.get("mime"),
+        "size": item.get("size"),
+    }
 
 
 def _prompt_key(client_request_id: str | None) -> str | None:
@@ -221,8 +254,20 @@ class RuntimeBase:
             tool_arguments_chars=tool_arguments_chars,
             env=env,
             uploads_dir=uploads_dir,
+            on_turn_end=self._on_turn_end,
         )
         self.uploads_dir = self.agent.uploads_dir
+        # Contract §28: prompt queue (per session, in-process only). A daemon
+        # restart loses it on purpose — this is "run the next question after the
+        # current turn", not a durable job store.
+        self._prompt_queues: dict[str, list[dict[str, Any]]] = {}
+        # (session, client_request_id) -> queue_id, so a retried enqueue answers
+        # with the same queue_id instead of stacking a duplicate.
+        self._queue_keys: dict[tuple[str, str], str] = {}
+        self._draining: set[str] = set()
+        self._aborting: set[str] = set()
+        self._queue_tasks: set[asyncio.Task[None]] = set()
+        self._stopping = False
         # MCP is opt-in: no config path / manager means the runtime behaves
         # exactly as before (built-in tools only).
         # Skills are read lazily (first prompt / first /api/skills call): a
@@ -272,6 +317,14 @@ class RuntimeBase:
         self._started = True
 
     async def stop(self) -> None:
+        # Contract §28: a stopping daemon must not start a queued turn while the
+        # agent is being torn down; the queue is in-process and dies with it.
+        self._stopping = True
+        self._prompt_queues.clear()
+        self._queue_keys.clear()
+        for task in list(self._queue_tasks):
+            task.cancel()
+        self._queue_tasks.clear()
         await self.agent.stop()
         if self.mcp is not None:
             await self.mcp.stop_all()
@@ -430,6 +483,9 @@ class RuntimeBase:
         row = await self.store.get_session(session_id)
         if row is None:
             raise SessionNotFound(session_id)
+        # Contract §28: queued prompts die with the session; clearing first also
+        # stops the turn-done hook from draining one into a deleted session.
+        self._take_queue(session_id)
         await self.agent.abort(session_id, wait=True, timeout=5.0)
         # Contract §23: session scopes die with the session.
         self.permissions.clear_session(session_id)
@@ -503,7 +559,9 @@ class RuntimeBase:
         attachments: list[dict] | None = None,
         *,
         client_request_id: str | None = None,
-    ) -> str:
+        queue: bool = False,
+        priority: bool = False,
+    ) -> str | dict[str, Any]:
         """Create one user message and start the turn. Returns the message id.
 
         **Idempotent when ``client_request_id`` is given** (backend for
@@ -518,6 +576,15 @@ class RuntimeBase:
         never burns the key), then the key is claimed, and only a *fresh* claim
         goes on to hit the busy check. A retry of an in-flight prompt therefore
         answers with the original id instead of a spurious 409.
+
+        **Contract §28 queue opt-in** (``queue=True``): when a turn is already
+        running (or this session already has queued items), the prompt is *not*
+        persisted — it goes into the in-process FIFO and this method returns
+        ``{"queued": True, "queue_id", "position", "message_id": None}``. The
+        message row is only created when the item is dequeued after the current
+        turn ends, so the running turn's transcript can never see the next
+        question. ``queue=False`` keeps the old behaviour exactly: a busy session
+        raises :class:`SessionBusy` (HTTP 409).
         """
         if await self.store.get_session(session_id) is None:
             raise SessionNotFound(session_id)
@@ -536,6 +603,13 @@ class RuntimeBase:
                 raise
         key = _prompt_key(client_request_id)
         normalized_attachments = [_attachment_dict(item) for item in attachments or []]
+        # Contract §28: intercept *before* the busy check. An idle session with
+        # an empty queue still runs immediately, so `queue=true` is safe to send
+        # unconditionally.
+        if queue and (self.agent.is_running(session_id) or self._prompt_queues.get(session_id)):
+            return await self._enqueue_prompt(
+                session_id, text, normalized_attachments, key, skill_append, priority=priority
+            )
         message_id = new_id("msg")
         if key is not None:
             claimed_at = now()
@@ -554,27 +628,9 @@ class RuntimeBase:
             if self.agent.is_running(session_id):
                 info = self.agent.running_info(session_id)
                 raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
-            message = {
-                "id": message_id,
-                "session": session_id,
-                "role": "user",
-                "content": text,
-                "data": {"attachments": normalized_attachments},
-                "created_at": iso_now(),
-            }
-            await self.store.insert_message(message)
-            await self.bus.publish(
-                "message.created",
-                session_id,
-                {"message": _json(build_message(message))},
+            await self._insert_user_message(
+                session_id, text, normalized_attachments, message_id, skill_append
             )
-            # The prompt text and attachments are stored as parts too, so REST
-            # history and the snapshot render a user message without a special case.
-            await self._add_part(message, 0, "text", text=text)
-            for index, attachment in enumerate(normalized_attachments, start=1):
-                await self._add_part(message, index, "file", state=attachment)
-            if skill_append:
-                self.agent.set_turn_system(session_id, skill_append)
             self.agent.start(session_id)
         except BaseException:
             # The message did not land: release the key so an honest retry can
@@ -582,7 +638,309 @@ class RuntimeBase:
             if key is not None:
                 await self.store.release_prompt_key(session_id, key, message_id)
             raise
-        return message["id"]
+        return message_id
+
+    async def _insert_user_message(
+        self,
+        session_id: str,
+        text: str,
+        normalized_attachments: list[dict[str, Any]],
+        message_id: str,
+        skill_append: str | None,
+    ) -> dict[str, Any]:
+        """Persist one user message + parts and publish ``message.created``.
+
+        Shared by the immediate path and the dequeue path so a queued question
+        lands in history exactly like one typed into an idle session.
+        """
+        message = {
+            "id": message_id,
+            "session": session_id,
+            "role": "user",
+            "content": text,
+            "data": {"attachments": normalized_attachments},
+            "created_at": iso_now(),
+        }
+        await self.store.insert_message(message)
+        await self.bus.publish(
+            "message.created",
+            session_id,
+            {"message": _json(build_message(message))},
+        )
+        # The prompt text and attachments are stored as parts too, so REST
+        # history and the snapshot render a user message without a special case.
+        await self._add_part(message, 0, "text", text=text)
+        for index, attachment in enumerate(normalized_attachments, start=1):
+            await self._add_part(message, index, "file", state=attachment)
+        if skill_append:
+            self.agent.set_turn_system(session_id, skill_append)
+        return message
+
+    # -- prompt queue (contract §28) --------------------------------------
+    def queue_len(self, session_id: str) -> int:
+        """How many prompts are waiting behind the current turn (0 for unknown)."""
+        return len(self._prompt_queues.get(session_id) or [])
+
+    def queue_items(self, session_id: str) -> list[dict[str, Any]]:
+        """Rest view of the queue: no base64, positions recomputed 1..n."""
+        return [
+            {
+                "queue_id": item["queue_id"],
+                "position": index + 1,
+                "text": item["text"],
+                "attachments": [
+                    _attachment_summary(attachment) for attachment in item["attachments"]
+                ],
+                "created_at": item["created_at"],
+            }
+            for index, item in enumerate(self._prompt_queues.get(session_id) or [])
+        ]
+
+    def _forget_queue_key(self, session_id: str, item: dict[str, Any]) -> None:
+        key = item.get("client_request_id")
+        if key and self._queue_keys.get((session_id, key)) == item.get("queue_id"):
+            self._queue_keys.pop((session_id, key), None)
+
+    async def _enqueue_prompt(
+        self,
+        session_id: str,
+        text: str,
+        normalized_attachments: list[dict[str, Any]],
+        key: str | None,
+        skill_append: str | None,
+        *,
+        priority: bool = False,
+    ) -> dict[str, Any]:
+        """Add one prompt to the per-session queue (idempotent on the key).
+
+        ``priority=True`` inserts at the head so it runs right after the current
+        turn ("插队"); normal prompts append to the tail. Either way the stored
+        order *is* the execution order and positions are 1-based from the head.
+        """
+        waiting = self._prompt_queues.setdefault(session_id, [])
+        if key is not None:
+            existing_id = self._queue_keys.get((session_id, key))
+            if existing_id is not None:
+                for index, item in enumerate(waiting):
+                    if item["queue_id"] == existing_id:
+                        # Contract §28: a retried enqueue answers with the first
+                        # queue_id instead of stacking the same question twice.
+                        return {
+                            "queued": True,
+                            "queue_id": existing_id,
+                            "position": index + 1,
+                            "message_id": None,
+                        }
+                self._queue_keys.pop((session_id, key), None)  # stale mapping
+        if len(waiting) >= QUEUE_MAX:
+            raise QueueFull(f"prompt queue is full ({QUEUE_MAX} items)")
+        item = {
+            "queue_id": new_id("q"),
+            "text": text,
+            "attachments": normalized_attachments,
+            "client_request_id": key,
+            "skill_append": skill_append,
+            "created_at": iso_now(),
+        }
+        if priority:
+            waiting.insert(0, item)
+            position = 1
+        else:
+            waiting.append(item)
+            position = len(waiting)
+        if key is not None:
+            self._queue_keys[(session_id, key)] = item["queue_id"]
+        await self.bus.publish(
+            "prompt.queued",
+            session_id,
+            {
+                "queue_id": item["queue_id"],
+                "position": position,
+                "text": text,
+                "attachments": [
+                    _attachment_summary(attachment) for attachment in normalized_attachments
+                ],
+                "created_at": item["created_at"],
+            },
+        )
+        if not self.agent.is_running(session_id):
+            # Only possible when the caller enqueued during the tiny window after
+            # a turn ended but before the done-hook drained; keep FIFO anyway.
+            self._schedule_drain(session_id)
+        return {
+            "queued": True,
+            "queue_id": item["queue_id"],
+            "position": position,
+            "message_id": None,
+        }
+
+    def _take_queue(self, session_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Remove the queue; return ``(rest_items, cleared_items)``."""
+        waiting = self._prompt_queues.pop(session_id, None) or []
+        for item in waiting:
+            self._forget_queue_key(session_id, item)
+        rest = [
+            {
+                "queue_id": item["queue_id"],
+                "position": index + 1,
+                "text": item["text"],
+                "attachments": [
+                    _attachment_summary(attachment) for attachment in item["attachments"]
+                ],
+                "created_at": item["created_at"],
+            }
+            for index, item in enumerate(waiting)
+        ]
+        cleared = [{"queue_id": item["queue_id"], "text": item["text"]} for item in waiting]
+        return rest, cleared
+
+    async def clear_queue(
+        self, session_id: str, *, reason: str = "user", publish: bool = True
+    ) -> dict[str, Any]:
+        """Drop every waiting prompt (``DELETE /api/sessions/{id}/queue``).
+
+        Emits ``queue.cleared`` unless ``publish=False`` (abort publishes one
+        combined event after it has also collected anything enqueued while the
+        turn was unwinding).
+        """
+        items, cleared = self._take_queue(session_id)
+        if cleared and publish:
+            await self.bus.publish(
+                "queue.cleared", session_id, {"reason": reason, "items": cleared}
+            )
+        return {"removed": len(items), "items": items, "cleared": cleared}
+
+    async def remove_queue_item(
+        self, session_id: str, queue_id: str, *, reason: str = "user"
+    ) -> bool:
+        """Remove one waiting prompt; ``False`` when it is not in the queue."""
+        waiting = self._prompt_queues.get(session_id)
+        if not waiting:
+            return False
+        for index, item in enumerate(list(waiting)):
+            if item["queue_id"] != queue_id:
+                continue
+            waiting.pop(index)
+            self._forget_queue_key(session_id, item)
+            if not waiting:
+                self._prompt_queues.pop(session_id, None)
+            await self.bus.publish(
+                "queue.cleared",
+                session_id,
+                {"reason": reason, "items": [{"queue_id": queue_id, "text": item["text"]}]},
+            )
+            return True
+        return False
+
+    async def promote_queue_item(self, session_id: str, queue_id: str) -> dict[str, Any] | None:
+        """Move one waiting prompt to the head (``POST .../promote``).
+
+        The rest keeps its relative order (a stable move), and the returned
+        ``items`` list is the new execution order. ``None`` means the id is not
+        in this session's queue (unknown or already dequeued) → the route answers
+        404 ``queue_item_not_found``.
+        """
+        waiting = self._prompt_queues.get(session_id)
+        if not waiting:
+            return None
+        for index, item in enumerate(waiting):
+            if item["queue_id"] != queue_id:
+                continue
+            if index != 0:
+                waiting.insert(0, waiting.pop(index))
+            items = [entry["queue_id"] for entry in waiting]
+            await self.bus.publish(
+                "queue.reordered", session_id, {"items": items, "reason": "promote"}
+            )
+            return {"ok": True, "queue_id": queue_id, "position": 1, "items": items}
+        return None
+
+    # -- queue draining ----------------------------------------------------
+    def _on_turn_end(self, session_id: str) -> None:
+        """Agent done-hook: schedule a drain after any turn end (ok/error/abort)."""
+        if self._stopping or session_id in self._aborting:
+            return
+        if not self._prompt_queues.get(session_id):
+            return
+        try:
+            self._schedule_drain(session_id)
+        except RuntimeError:  # pragma: no cover - loop already gone during shutdown
+            log.debug("could not schedule queue drain for %s", session_id)
+
+    def _schedule_drain(self, session_id: str) -> None:
+        if self._stopping:
+            return
+        task = asyncio.get_running_loop().create_task(self._drain_queue(session_id))
+        self._queue_tasks.add(task)
+        task.add_done_callback(self._queue_tasks.discard)
+
+    async def _drain_queue(self, session_id: str) -> None:
+        """Start the next queued prompt, exactly one per finished turn."""
+        if self._stopping or session_id in self._aborting or session_id in self._draining:
+            return
+        self._draining.add(session_id)
+        try:
+            while True:
+                waiting = self._prompt_queues.get(session_id)
+                if not waiting:
+                    return
+                # Strict FIFO and one turn at a time: never start a second task.
+                if self.agent.is_running(session_id):
+                    return
+                item = waiting.pop(0)
+                self._forget_queue_key(session_id, item)
+                if not waiting:
+                    self._prompt_queues.pop(session_id, None)
+                try:
+                    message_id = await self._deliver_queued_prompt(session_id, item)
+                except SessionNotFound:
+                    log.debug("queued prompt for deleted session %s dropped", session_id)
+                    self._prompt_queues.pop(session_id, None)
+                    return
+                except Exception:  # noqa: BLE001 - one bad item must not stall the queue
+                    log.exception("could not deliver a queued prompt for %s", session_id)
+                    continue
+                await self.bus.publish(
+                    "prompt.dequeued",
+                    session_id,
+                    {"queue_id": item["queue_id"], "position": 1, "message_id": message_id},
+                )
+                self.agent.start(session_id)
+                return
+        finally:
+            self._draining.discard(session_id)
+
+    async def _deliver_queued_prompt(
+        self, session_id: str, item: dict[str, Any]
+    ) -> str:
+        """Persist a dequeued item as a normal user message; return its id."""
+        text = item["text"]
+        normalized_attachments = item["attachments"]
+        key = item.get("client_request_id")
+        message_id = new_id("msg")
+        if key is not None:
+            claimed_at = now()
+            message_id, created = await self.store.claim_prompt_key(
+                session=session_id,
+                key=key,
+                message_id=message_id,
+                body_hash=_prompt_body_hash(text, normalized_attachments),
+                created_at=claimed_at.isoformat(),
+                expires_at=(claimed_at + timedelta(seconds=PROMPT_KEY_TTL_SECONDS)).isoformat(),
+            )
+            if not created:
+                # Already delivered by an identical request that won the key;
+                # do not insert a second user row.
+                return message_id
+        try:
+            await self._insert_user_message(
+                session_id, text, normalized_attachments, message_id, item.get("skill_append")
+            )
+        except BaseException:
+            if key is not None:
+                await self.store.release_prompt_key(session_id, key, message_id)
+            raise
+        return message_id
 
     async def _add_part(
         self,
@@ -619,8 +977,42 @@ class RuntimeBase:
         Returns whether a turn was actually cancelled. With nothing running this
         publishes **no** event, so N aborts in a row can never append an event —
         a client that retries `POST .../abort` after a timeout is harmless.
+
+        Contract §28: aborting also drops the prompt queue (the user changed
+        their mind, not just "stop this turn"), collected by
+        :meth:`abort_with_cleared`; the bool return is preserved for v1 callers.
         """
-        return bool(await self.agent.abort(session_id))
+        result = await self.abort_with_cleared(session_id)
+        return bool(result["aborted"])
+
+    async def abort_with_cleared(self, session_id: str) -> dict[str, Any]:
+        """Abort the live turn *and* clear the queue, reporting what was dropped.
+
+        The queue is cleared *before* cancelling so the turn-done hook cannot
+        drain a prompt the user just cancelled; items enqueued while the turn
+        unwinds are collected in a second pass. ``queue.cleared{reason:"abort"}``
+        carries ``{queue_id, text}`` so clients can restore the drafts.
+        """
+        _, first_cleared = self._take_queue(session_id)
+        # Publish *before* cancelling: the turn's own cleanup (`message.completed`
+        # aborted, `session.updated`) then runs strictly after this event, so the
+        # abort cannot race a turn that is mid-publish on the same bus.
+        if first_cleared:
+            await self.bus.publish(
+                "queue.cleared", session_id, {"reason": "abort", "items": first_cleared}
+            )
+        self._aborting.add(session_id)
+        try:
+            aborted = bool(await self.agent.abort(session_id))
+            # Anything enqueued while the turn was unwinding is cancelled too.
+            _, second_cleared = self._take_queue(session_id)
+        finally:
+            self._aborting.discard(session_id)
+        if second_cleared:
+            await self.bus.publish(
+                "queue.cleared", session_id, {"reason": "abort", "items": second_cleared}
+            )
+        return {"aborted": aborted, "cleared": first_cleared + second_cleared}
 
     async def force_idle(self, session_id: str) -> dict[str, Any]:
         """Clear a stuck ``running``/``error`` row **only** when no turn is live.

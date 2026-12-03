@@ -452,7 +452,10 @@ def test_first_page_keeps_the_v1_shape_and_order(client: TestClient, app) -> Non
         "status",
         "created_at",
         "updated_at",
+        # Contract §28: additive read-only derived field (defaults 0).
+        "queue_len",
     }
+    assert body["items"][0]["queue_len"] == 0
     assert client.get("/api/sessions?limit=2").json()["items"] == body["items"][:2]
 
 

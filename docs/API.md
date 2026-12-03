@@ -439,3 +439,59 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 语义：legacy 边界没有 id，**同一毫秒内、上一页没显示过的会话会被跳过**（不会重复）；
 要精确分页必须用 `next_before`。详见契约 §27.5。
+
+---
+
+## 10. 提示队列（`queue=true`，契约 §28）
+
+回合运行中直接再发 prompt 会 `409 session_busy`。想「等这一回合跑完自动接着跑」，
+在 body 加 `"queue": true`：服务端不写 message 行，先把问题放进会话 FIFO，返回 202。
+
+```bash
+# 1) 忙时入队（202；position 从 1 开始，message_id 为 null）
+curl -s -X POST "$BASE/api/sessions/$SID/prompt" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text":"跑完上一回合后做这个","queue":true,"client_request_id":"q-001"}' | jq
+# → {"queued":true,"queue_id":"q_ab12…","position":1,"message_id":null}
+
+# 同一个 client_request_id 重试 → 同一个 queue_id（不会排两条）
+curl -s -X POST "$BASE/api/sessions/$SID/prompt" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text":"跑完上一回合后做这个","queue":true,"client_request_id":"q-001"}' | jq
+# → {"queued":true,"queue_id":"q_ab12…","position":1,"message_id":null}
+
+# 插队：priority=true 放到队首（当前回合结束先跑它），position=1
+curl -s -X POST "$BASE/api/sessions/$SID/prompt" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text":"这条更急","queue":true,"priority":true}' | jq
+# → {"queued":true,"queue_id":"q_cd34…","position":1,"message_id":null}
+
+# 2) 查队列（顺序=执行顺序，队首在前；不含 base64，只有 name/mime/size）
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/queue" | jq
+# → {"items":[{"queue_id":"q_ab12…","position":1,"text":"…","attachments":[],"created_at":"…"}]}
+
+# 3) 把已排队的一条提到队首（稳定移动，其余相对顺序不变）
+curl -s -X POST -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/sessions/$SID/queue/q_cd34…/promote" | jq
+# → {"ok":true,"queue_id":"q_cd34…","position":1,"items":["q_cd34…","q_ab12…"]}
+# 不存在 / 已出队 → 404 {"code":"queue_item_not_found","message":"…"}
+
+# 4) 删一条 / 清空全部
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/sessions/$SID/queue/q_ab12…" | jq          # → {"removed":true}
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/sessions/$SID/queue" | jq                  # → {"removed":1,"items":[…]}
+
+# 5) abort：停止当前回合并清空队列，客户端可把 cleared 恢复成草稿
+curl -s -X POST -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/abort" | jq
+# → {"ok":true,"session_id":"ses_…","aborted":true,
+#     "cleared":[{"queue_id":"q_ab12…","text":"跑完上一回合后做这个"}]}
+
+# 6) 会话对象多一个只读 queue_len（缺省 0）
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID" | jq '{id,status,queue_len}'
+```
+
+- 上限 **10**：第 11 条 → `429 {"code":"queue_full"}`。
+- 队列**进程内**：daemon 重启即丢失。
+- 事件：`prompt.queued` / `prompt.dequeued` / `queue.cleared`，顺序按 `seq` 恢复即可。
+- 不带 `queue` 的老请求在忙时仍然 `409 session_busy`（行为完全不变）。

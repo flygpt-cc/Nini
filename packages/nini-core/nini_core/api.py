@@ -63,7 +63,8 @@ class Runtime(Protocol):
         attachments: list[dict] | None = None,
         *,
         client_request_id: str | None = None,
-    ) -> str:  # returns message_id
+        queue: bool = False,
+    ) -> str | dict:  # message_id, or a §28 queue receipt when queue=True
         ...
 
     async def abort(self, session_id: str) -> bool | None: ...
