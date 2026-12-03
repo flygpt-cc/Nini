@@ -38,6 +38,8 @@ export type PermissionReason = 'timeout' | 'client_lost' | 'policy' | string;
 export interface Usage {
   input_tokens?: number;
   output_tokens?: number;
+  reasoning_tokens?: number;
+  cached_tokens?: number;
   cache_read_tokens?: number;
   cache_write_tokens?: number;
 }

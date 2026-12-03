@@ -54,6 +54,7 @@ from .provider.base import (
     Done,
     ErrorEvent,
     Provider,
+    ReasoningDelta,
     TextDelta,
     ToolCall,
     ToolCallDelta,
@@ -553,13 +554,18 @@ class Agent:
             self._state[session_id] = {
                 "message_id": assistant["id"],
                 "text_part_id": None,
+                "reasoning_part_id": None,
                 "text": [],
+                "reasoning": [],
                 "tool_calls": 0,
             }
             text, usage, tool_calls = await self._stream_assistant(
                 session_id, assistant, transcript, model
             )
             await self._flush_text(session_id, assistant, text)
+            await self._flush_reasoning(
+                session_id, assistant, "".join(self._state[session_id].get("reasoning", []))
+            )
             last_assistant, last_usage = assistant, usage
             if not tool_calls:
                 exhausted = False
@@ -667,6 +673,20 @@ class Agent:
                         "delta": event.text,
                     },
                 )
+            elif isinstance(event, ReasoningDelta):
+                if not event.text:
+                    continue
+                part_id = await self._ensure_reasoning_part(session_id, assistant["id"])
+                self._state[session_id]["reasoning"].append(event.text)
+                await self.bus.publish(
+                    "part.delta",
+                    session_id,
+                    {
+                        "message_id": assistant["id"],
+                        "part_id": part_id,
+                        "delta": event.text,
+                    },
+                )
             elif isinstance(event, ToolCallDelta):
                 slot = fragments.setdefault(
                     event.index, {"id": None, "name": None, "arguments": ""}
@@ -741,6 +761,46 @@ class Agent:
             "session": session_id,
             "idx": 0,
             "type": "text",
+            "text": text,
+            "created_at": iso_now(),
+        }
+        await self._upsert_part(part)
+        await self.bus.publish(
+            "part.updated",
+            session_id,
+            {"message_id": message["id"], "part": build_part(part).model_dump(mode="json")},
+        )
+
+    async def _ensure_reasoning_part(self, session_id: str, message_id: str) -> str:
+        state = self._state[session_id]
+        if state.get("reasoning_part_id"):
+            return state["reasoning_part_id"]
+        part_id = new_id("part")
+        state["reasoning_part_id"] = part_id
+        await self._upsert_part(
+            {
+                "id": part_id,
+                "message_id": message_id,
+                "session": session_id,
+                "idx": 0,
+                "type": "reasoning",
+                "text": "",
+                "created_at": iso_now(),
+            }
+        )
+        return part_id
+
+    async def _flush_reasoning(self, session_id: str, message: dict[str, Any], text: str) -> None:
+        state = self._state.get(session_id) or {}
+        part_id = state.get("reasoning_part_id")
+        if not part_id or not text:
+            return
+        part = {
+            "id": part_id,
+            "message_id": message["id"],
+            "session": session_id,
+            "idx": 0,
+            "type": "reasoning",
             "text": text,
             "created_at": iso_now(),
         }

@@ -89,6 +89,8 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
         ? {
             input_tokens: num(usage.input_tokens),
             output_tokens: num(usage.output_tokens),
+            reasoning_tokens: num(usage.reasoning_tokens),
+            cached_tokens: num(usage.cached_tokens),
             cache_read_tokens:
               typeof usage.cache_read_tokens === 'number' ? usage.cache_read_tokens : undefined,
             cache_write_tokens:

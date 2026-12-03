@@ -100,7 +100,12 @@ export interface MessagePayload {
 }
 export interface MessageCompletedPayload {
   message_id?: string;
-  usage?: { input_tokens?: number; output_tokens?: number };
+  usage?: {
+    input_tokens?: number;
+    output_tokens?: number;
+    reasoning_tokens?: number;
+    cached_tokens?: number;
+  };
 }
 export interface PartUpdatedPayload {
   message_id?: string;

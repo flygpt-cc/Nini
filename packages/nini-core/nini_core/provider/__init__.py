@@ -10,12 +10,13 @@ from .base import (
     Provider,
     ProviderConfig,
     ProviderEvent,
+    ReasoningDelta,
     TextDelta,
     ToolCall,
     ToolCallDelta,
     Usage,
 )
-from .echo import EchoProvider, call, text_turn, tool_turn
+from .echo import EchoProvider, call, reasoning_turn, text_turn, tool_turn
 from .openai import OpenAICompatProvider
 
 __all__ = [
@@ -26,12 +27,14 @@ __all__ = [
     "Provider",
     "ProviderConfig",
     "ProviderEvent",
+    "ReasoningDelta",
     "TextDelta",
     "ToolCall",
     "ToolCallDelta",
     "Usage",
     "call",
     "provider_from_env",
+    "reasoning_turn",
     "text_turn",
     "tool_turn",
 ]

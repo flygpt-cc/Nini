@@ -136,7 +136,8 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
         </time>
         {message.usage?.output_tokens !== undefined && (
           <span className="muted small">
-            {message.usage.input_tokens ?? 0} → {message.usage.output_tokens} tokens
+            {message.usage.input_tokens ?? 0} → {message.usage.output_tokens}
+            {message.usage.reasoning_tokens ? ` (r ${message.usage.reasoning_tokens})` : ''} tokens
           </span>
         )}
       </header>

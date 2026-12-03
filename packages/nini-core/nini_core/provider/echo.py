@@ -20,7 +20,15 @@ from collections import deque
 from collections.abc import AsyncIterator, Iterable, Sequence
 from typing import Any
 
-from .base import Done, ProviderEvent, TextDelta, ToolCall, ToolCallDelta, Usage
+from .base import (
+    Done,
+    ProviderEvent,
+    ReasoningDelta,
+    TextDelta,
+    ToolCall,
+    ToolCallDelta,
+    Usage,
+)
 
 Turn = Sequence[ProviderEvent]
 TurnSource = Iterable[Turn]
@@ -30,6 +38,36 @@ def divide(text: str, size: int) -> list[str]:
     if size <= 0:
         return [text]
     return [text[i : i + size] for i in range(0, len(text), size)] or [""]
+
+
+def reasoning_turn(
+    text: str,
+    *,
+    answer: str = "",
+    chunk_size: int = 8,
+    usage: Usage | None = None,
+) -> list[ProviderEvent]:
+    """A reasoning turn, streamed as ``reasoning`` pieces then an optional answer.
+
+    With ``answer=""`` this is a chain-of-thought-only turn; providers that
+    never emit final text make the agent report an empty turn.
+    """
+    events: list[ProviderEvent] = [ReasoningDelta(text=piece) for piece in divide(text, chunk_size)]
+    if answer:
+        events.extend(TextDelta(text=piece) for piece in divide(answer, chunk_size))
+    output = max(len(text) // 4, 1) if text else 0
+    output += max(len(answer) // 4, 1) if answer else 0
+    events.append(
+        Done(
+            usage=usage
+            or Usage(
+                input_tokens=8,
+                output_tokens=output,
+                reasoning_tokens=max(len(text) // 4, 1) if text else 0,
+            )
+        )
+    )
+    return events
 
 
 def text_turn(text: str, *, chunk_size: int = 8, usage: Usage | None = None) -> list[ProviderEvent]:
@@ -124,4 +162,11 @@ class EchoProvider:
             yield event
 
 
-__all__ = ["EchoProvider", "call", "divide", "text_turn", "tool_turn"]
+__all__ = [
+    "EchoProvider",
+    "call",
+    "divide",
+    "reasoning_turn",
+    "text_turn",
+    "tool_turn",
+]

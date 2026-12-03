@@ -144,6 +144,8 @@ export interface Attachment {
 export interface Usage {
   input_tokens: number;
   output_tokens: number;
+  reasoning_tokens?: number;
+  cached_tokens?: number;
   [key: string]: unknown;
 }
 

@@ -21,7 +21,16 @@ from typing import Any
 
 import httpx
 
-from .base import Done, ErrorEvent, ProviderEvent, TextDelta, ToolCall, ToolCallDelta, Usage
+from .base import (
+    Done,
+    ErrorEvent,
+    ProviderEvent,
+    ReasoningDelta,
+    TextDelta,
+    ToolCall,
+    ToolCallDelta,
+    Usage,
+)
 
 
 class OpenAICompatProvider:
@@ -74,6 +83,7 @@ class OpenAICompatProvider:
             "model": model or self.model,
             "messages": messages,
             "stream": True,
+            "stream_options": {"include_usage": True},
         }
         if tools:
             payload["tools"] = tools
@@ -114,14 +124,28 @@ class OpenAICompatProvider:
                     except json.JSONDecodeError:
                         continue
                     if isinstance(obj.get("usage"), dict):
+                        completion_details = obj["usage"].get("completion_tokens_details") or {}
+                        prompt_details = obj["usage"].get("prompt_tokens_details") or {}
                         usage = Usage(
                             input_tokens=int(obj["usage"].get("prompt_tokens") or 0),
                             output_tokens=int(obj["usage"].get("completion_tokens") or 0),
+                            reasoning_tokens=int(completion_details.get("reasoning_tokens") or 0),
+                            cached_tokens=int(prompt_details.get("cached_tokens") or 0),
                         )
                     for choice in obj.get("choices") or []:
                         delta = choice.get("delta") or {}
                         if choice.get("finish_reason"):
                             finish_reason = choice["finish_reason"]
+                        reasoning = next(
+                            (
+                                delta.get(field)
+                                for field in ("reasoning_content", "reasoning", "reasoning_text")
+                                if isinstance(delta.get(field), str) and delta[field]
+                            ),
+                            None,
+                        )
+                        if reasoning:
+                            yield ReasoningDelta(text=reasoning)
                         content = delta.get("content")
                         if isinstance(content, list):
                             content = "".join(

@@ -247,11 +247,7 @@ function patchSession(
  * Write one session's queue back into `state.queues` (tolerates a legacy state).
  * The array order is authoritative here; positions are renumbered in order.
  */
-function withQueue(
-  state: DataState,
-  sessionId: string,
-  items: QueueItem[],
-): Partial<DataState> {
+function withQueue(state: DataState, sessionId: string, items: QueueItem[]): Partial<DataState> {
   return {
     queues: {
       ...(state.queues ?? {}),
@@ -543,6 +539,8 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const usageValue = {
         input_tokens: num(usage.input_tokens),
         output_tokens: num(usage.output_tokens),
+        reasoning_tokens: num(usage.reasoning_tokens),
+        cached_tokens: num(usage.cached_tokens),
       };
       const patch: Partial<DataState> = {
         ...upsertMessage(state, { ...message, status: 'completed', usage: usageValue }),

@@ -14,7 +14,15 @@ from core_helpers import (
     wait_for_event,
     wait_until,
 )
-from nini_core import EchoProvider, MemoryRuntime, SqliteRuntime, call, text_turn, tool_turn
+from nini_core import (
+    EchoProvider,
+    MemoryRuntime,
+    SqliteRuntime,
+    call,
+    reasoning_turn,
+    text_turn,
+    tool_turn,
+)
 from nini_core.api import Runtime
 from nini_core.errors import NiniError, SessionBusy, SessionNotFound
 
@@ -70,6 +78,34 @@ async def test_full_turn_with_tool_call(tmp_path):
     messages = await runtime.list_messages(session.id)
     assert [m.role for m in messages] == ["user", "assistant", "assistant"]
     assert str((await runtime.get_session(session.id)).status) == "idle"
+    await runtime.stop()
+
+
+async def test_reasoning_part_is_streamed_and_persisted(tmp_path):
+    runtime, workspace = await make_runtime(
+        tmp_path,
+        [reasoning_turn("thinking...", answer="done", chunk_size=4)],
+        auto_allow=AUTO_ALL,
+    )
+    session = await runtime.create_session("demo")
+    await runtime.prompt(session.id, "think about it")
+
+    await wait_idle(runtime, session.id)
+
+    events = await runtime.replay(0)
+    deltas = [event_data(item) for item in events if event_type(item) == "part.delta"]
+    # The reasoning delta stream reaches clients before the final text turn.
+    assert [item["delta"] for item in deltas][:3] == ["thin", "king", "..."]
+
+    messages = await runtime.list_messages(session.id)
+    assistant = messages[1]
+    assert assistant.parts is not None
+    assert [part.type for part in assistant.parts] == ["reasoning", "text"]
+    assert assistant.parts[0].text == "thinking..."
+    assert assistant.parts[1].text == "done"
+
+    completed = [item for item in events if event_type(item) == "message.completed"]
+    assert event_data(completed[-1])["usage"]["reasoning_tokens"] == 2
     await runtime.stop()
 
 

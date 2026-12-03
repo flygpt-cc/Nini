@@ -11,9 +11,11 @@ from nini_core.provider import (
     EchoProvider,
     ErrorEvent,
     OpenAICompatProvider,
+    ReasoningDelta,
     TextDelta,
     ToolCallDelta,
     call,
+    reasoning_turn,
     text_turn,
     tool_turn,
 )
@@ -38,6 +40,18 @@ async def test_echo_script_turns_are_consumed_in_order():
     second = [event async for event in provider.stream([{"role": "user", "content": "x"}])]
     assert "".join(e.text for e in first if isinstance(e, TextDelta)) == "first"
     assert "".join(e.text for e in second if isinstance(e, TextDelta)) == "second"
+
+
+async def test_echo_reasoning_turn_streams_reasoning_then_answer():
+    provider = EchoProvider([reasoning_turn("think", answer="ok", chunk_size=2)])
+    events = [event async for event in provider.stream([{"role": "user", "content": "x"}])]
+    reasoning = "".join(e.text for e in events if isinstance(e, ReasoningDelta))
+    text = "".join(e.text for e in events if isinstance(e, TextDelta))
+    assert reasoning == "think"
+    assert text == "ok"
+    done = events[-1]
+    assert isinstance(done, Done)
+    assert done.usage.reasoning_tokens == 1
 
 
 async def test_echo_tool_turn_assembles_tool_calls():
@@ -105,6 +119,37 @@ async def test_openai_sse_text_and_tool_call_assembly(respx_mock):
     assert body["model"] == "override"
     assert body["stream"] is True
     assert body["tools"] == tools
+    await provider.aclose()
+
+
+async def test_openai_sse_reasoning_content_and_usage_details(respx_mock):
+    body = "\n\n".join(
+        [
+            'data: {"choices":[{"delta":{"reasoning_content":"thi"}}]}',
+            'data: {"choices":[{"delta":{"reasoning_content":"nking"}}]}',
+            'data: {"choices":[{"delta":{"content":"ok"}}]}',
+            'data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,'
+            '"completion_tokens_details":{"reasoning_tokens":3},'
+            '"prompt_tokens_details":{"cached_tokens":2}}}',
+            "data: [DONE]",
+        ]
+    )
+    respx_mock.post("https://api.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+    )
+    provider = OpenAICompatProvider(base_url="https://api.test/v1", api_key="secret", model="m")
+    events = [event async for event in provider.stream([{"role": "user", "content": "hi"}])]
+
+    reasoning = "".join(e.text for e in events if isinstance(e, ReasoningDelta))
+    text = "".join(e.text for e in events if isinstance(e, TextDelta))
+    assert reasoning == "thinking"
+    assert text == "ok"
+    done = events[-1]
+    assert isinstance(done, Done)
+    assert done.usage.input_tokens == 10
+    assert done.usage.output_tokens == 5
+    assert done.usage.reasoning_tokens == 3
+    assert done.usage.cached_tokens == 2
     await provider.aclose()
 
 

@@ -32,6 +32,19 @@ class ToolCallDelta:
 
 
 @dataclass(slots=True)
+class ReasoningDelta:
+    """Incremental chain-of-thought produced by reasoning models.
+
+    OpenAI-compatible APIs expose this as ``delta.reasoning_content``
+    (DeepSeek) or the newer ``delta.reasoning`` / ``delta.reasoning_text``
+    fields. Some providers also ship the encrypted ``delta.reasoning_details``
+    array, which stays provider-private and is intentionally ignored here.
+    """
+
+    text: str
+
+
+@dataclass(slots=True)
 class ToolCall:
     id: str
     name: str
@@ -51,9 +64,16 @@ class ToolCall:
 class Usage:
     input_tokens: int = 0
     output_tokens: int = 0
+    reasoning_tokens: int = 0
+    cached_tokens: int = 0
 
     def to_dict(self) -> dict[str, int]:
-        return {"input_tokens": self.input_tokens, "output_tokens": self.output_tokens}
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "reasoning_tokens": self.reasoning_tokens,
+            "cached_tokens": self.cached_tokens,
+        }
 
 
 @dataclass(slots=True)
@@ -69,7 +89,7 @@ class ErrorEvent:
     message: str = ""
 
 
-ProviderEvent = TextDelta | ToolCallDelta | Done | ErrorEvent
+ProviderEvent = TextDelta | ReasoningDelta | ToolCallDelta | Done | ErrorEvent
 
 
 @runtime_checkable
@@ -100,6 +120,7 @@ __all__ = [
     "Provider",
     "ProviderConfig",
     "ProviderEvent",
+    "ReasoningDelta",
     "TextDelta",
     "ToolCall",
     "ToolCallDelta",

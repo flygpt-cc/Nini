@@ -216,7 +216,11 @@ class _FailingProvider:
 
 
 @pytest.mark.asyncio
-async def test_failed_turn_is_idle_and_promptable_again(tmp_path):
+async def test_failed_turn_is_idle_and_promptable_again(tmp_path, monkeypatch):
+    # The diagnostic line names the model as it went on the wire, which needs the
+    # catalogue: without `providers.json` the foreign prefix is (correctly) left
+    # alone.  Pin the catalogue instead of inheriting the machine's ~/.nini.
+    monkeypatch.setenv("NINI_HOME", str(_write_providers(tmp_path)))
     runtime = await _make_runtime(tmp_path, [], provider=_FailingProvider())
     session = await runtime.create_session(model="deepseek-oversea/deepseek-flash")
     await runtime.prompt(session.id, "hello")
