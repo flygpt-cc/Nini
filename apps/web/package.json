@@ -19,7 +19,8 @@
     "e2e:drawer": "node scripts/e2e-drawer.mjs",
     "e2e:pin": "node scripts/e2e-pin.mjs",
     "e2e:mode-remote": "node scripts/e2e-remote-entry.mjs",
-    "e2e:composer": "node scripts/e2e-composer-safe-area.mjs"
+    "e2e:composer": "node scripts/e2e-composer-safe-area.mjs",
+    "e2e:lang": "node scripts/e2e-lang.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

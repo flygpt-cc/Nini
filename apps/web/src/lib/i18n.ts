@@ -1352,6 +1352,26 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '未选择项目',
     en: 'No project',
   },
+  'lang.group': {
+    zh: '语言',
+    en: 'Language',
+  },
+  'lang.zh': {
+    zh: '中文',
+    en: 'Chinese',
+  },
+  'lang.en': {
+    zh: 'English',
+    en: 'English',
+  },
+  'lang.switchTo': {
+    zh: '切换到{lang}',
+    en: 'Switch to {lang}',
+  },
+  'lang.current': {
+    zh: '当前语言：{lang}',
+    en: 'Current language: {lang}',
+  },
   'theme.toggle': {
     zh: '主题：{mode} · 点击切换到{next}',
     en: 'Theme: {mode} · click to switch to {next}',
@@ -2594,14 +2614,28 @@ export function resolveLang(): Lang {
   return readQuery() ?? readStored() ?? readBrowser() ?? 'zh';
 }
 
+/** Keep `<html lang>` in step with the copy layer (a11y, spellcheck, CSS). */
+function syncDocumentLang(lang: Lang): void {
+  try {
+    const root = globalThis.document?.documentElement;
+    if (root) root.lang = lang === 'zh' ? 'zh-CN' : 'en';
+  } catch {
+    /* no DOM (node tests) — nothing to sync */
+  }
+}
+
 export function getLang(): Lang {
-  if (active === null) active = resolveLang();
+  if (active === null) {
+    active = resolveLang();
+    syncDocumentLang(active);
+  }
   return active;
 }
 
 /** Pin a language for this page (`null` = back to auto-detection). */
 export function setLang(lang: Lang | null): void {
   active = lang ?? resolveLang();
+  syncDocumentLang(active);
   try {
     if (lang) globalThis.localStorage?.setItem(LANG_STORAGE_KEY, lang);
     else globalThis.localStorage?.removeItem(LANG_STORAGE_KEY);

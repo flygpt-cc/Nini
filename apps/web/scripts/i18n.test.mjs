@@ -22,9 +22,17 @@ import test from 'node:test';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const libDir = path.resolve(here, '..', 'src', 'lib');
 
-const { MESSAGES, interpolate, resolveLang, setDev, setLang, translate, t } = await import(
-  pathToFileURL(path.join(libDir, 'i18n.ts')).href
-);
+const {
+  MESSAGES,
+  getLang,
+  interpolate,
+  resolveLang,
+  setDev,
+  setLang,
+  subscribeLang,
+  translate,
+  t,
+} = await import(pathToFileURL(path.join(libDir, 'i18n.ts')).href);
 
 test('Chinese is the default outside a browser', () => {
   setLang(null);
@@ -109,4 +117,118 @@ test('every message has both languages and no empty value', () => {
     broken.map(([key]) => key),
     [],
   );
+});
+
+/* ───────────────────────── browser-side language plumbing ─────────────────
+ * `resolveLang` / `setLang` read `location`, `localStorage` and
+ * `document.documentElement` through `globalThis`, so these tests install
+ * throwaway stubs and put the real globals back afterwards. Order matters:
+ * `?lang=` beats the stored choice, which beats the browser, which beats `zh`.
+ */
+
+function installBrowser({ search = '', stored = null, language = 'zh-CN' } = {}) {
+  const saved = {
+    location: Object.getOwnPropertyDescriptor(globalThis, 'location'),
+    localStorage: Object.getOwnPropertyDescriptor(globalThis, 'localStorage'),
+    document: Object.getOwnPropertyDescriptor(globalThis, 'document'),
+    navigator: Object.getOwnPropertyDescriptor(globalThis, 'navigator'),
+  };
+  const store = new Map();
+  if (stored !== null) store.set('nini.web.lang', stored);
+  const localStorage = {
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => store.set(key, String(value)),
+    removeItem: (key) => store.delete(key),
+  };
+  const document = { documentElement: { lang: '' } };
+  const location = { search };
+  const navigator = { language };
+
+  const define = (key, value) => {
+    Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
+  };
+  define('location', location);
+  define('localStorage', localStorage);
+  define('document', document);
+  define('navigator', navigator);
+
+  return {
+    store,
+    document,
+    restore() {
+      // Recompute while the stubs are still installed: after they are gone node's
+      // built-in `localStorage` getter would warn, and `active` must not stay
+      // pinned to the language of the test that just ran.
+      setLang(null);
+      for (const [key, descriptor] of Object.entries(saved)) {
+        if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+        else delete globalThis[key];
+      }
+    },
+  };
+}
+
+test('?lang= wins over the stored choice and the browser language', () => {
+  const env = installBrowser({ search: '?lang=en', stored: 'zh', language: 'zh-CN' });
+  try {
+    setLang(null);
+    assert.equal(getLang(), 'en');
+    assert.equal(env.document.documentElement.lang, 'en');
+    assert.equal(t('empty.sessions.title'), 'No sessions yet');
+  } finally {
+    env.restore();
+  }
+});
+
+test('the stored choice beats the browser language', () => {
+  const env = installBrowser({ search: '', stored: 'zh', language: 'en-US' });
+  try {
+    setLang(null);
+    assert.equal(getLang(), 'zh');
+    assert.equal(env.document.documentElement.lang, 'zh-CN');
+  } finally {
+    env.restore();
+  }
+});
+
+test('the browser language is the fallback (en* → en, anything else → zh)', () => {
+  const en = installBrowser({ language: 'en-GB' });
+  try {
+    setLang(null);
+    assert.equal(getLang(), 'en');
+  } finally {
+    en.restore();
+  }
+  const fr = installBrowser({ language: 'fr-FR' });
+  try {
+    setLang(null);
+    assert.equal(getLang(), 'zh');
+  } finally {
+    fr.restore();
+  }
+});
+
+test('setLang persists the choice, syncs document.lang and notifies subscribers', () => {
+  const env = installBrowser({ language: 'zh-CN' });
+  const calls = [];
+  const unsubscribe = subscribeLang(() => calls.push(getLang()));
+  try {
+    setLang('en');
+    assert.equal(env.store.get('nini.web.lang'), 'en');
+    assert.equal(env.document.documentElement.lang, 'en');
+    assert.equal(getLang(), 'en');
+    assert.deepEqual(calls, ['en']);
+
+    setLang('zh');
+    assert.equal(env.store.get('nini.web.lang'), 'zh');
+    assert.equal(env.document.documentElement.lang, 'zh-CN');
+    assert.deepEqual(calls, ['en', 'zh']);
+
+    setLang(null);
+    assert.equal(env.store.has('nini.web.lang'), false, 'null clears the stored choice');
+    assert.deepEqual(calls, ['en', 'zh', 'zh']);
+  } finally {
+    unsubscribe();
+    env.restore();
+  }
 });

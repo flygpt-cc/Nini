@@ -15,6 +15,7 @@ import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import type { FilePart, Message, PolicyNotice } from '../lib/types';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
+import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { Composer } from './Composer';
 import { ImageLightbox } from './ImageLightbox';
@@ -59,6 +60,8 @@ const PART_FILE_FALLBACK = '';
  * and future file kinds never regress.
  */
 const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart }) {
+  // `memo` compares props only; the copy must re-render on a language flip.
+  useLang();
   const baseUrl = useStore((state) => state.uploadBaseUrl);
   const token = useStore((state) => state.uploadToken);
   const [open, setOpen] = useState(false);
@@ -68,7 +71,9 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
     : null;
   if (!src) {
     return (
-      <div className="file-part">{t('chat.attachment', { path: part.path ?? part.text ?? '' })}</div>
+      <div className="file-part">
+        {t('chat.attachment', { path: part.path ?? part.text ?? '' })}
+      </div>
     );
   }
   return (
@@ -93,6 +98,8 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
  * markdown on each delta.
  */
 const PartView = memo(function PartView({ id }: { id: string }) {
+  // See ImageAttachment: memoised rows still need the language subscription.
+  useLang();
   const part = useStore((state) => state.partById[id]);
   if (!part) return null;
   switch (part.type) {
@@ -113,6 +120,8 @@ const PartView = memo(function PartView({ id }: { id: string }) {
 });
 
 const MessageRow = memo(function MessageRow({ id }: { id: string }) {
+  // Role labels + relative time are copy: resubscribe so a switch updates them.
+  useLang();
   const message = useStore((state) => state.messageById[id]);
   const partIds = useStore((state) => state.parts[id] ?? EMPTY_IDS);
   if (!message) return null;

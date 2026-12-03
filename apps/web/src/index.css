@@ -1289,6 +1289,86 @@ textarea {
   }
 }
 
+/* 语言切换：主题按钮左侧的两段小按钮。≥1024 显示完整词，窄屏只留 中 / EN。
+ * 高度与主题按钮对齐；<1024 保持 44px 触控高度，避免在 390 宽挤压状态胶囊。 */
+.lang-picker {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--border-strong);
+  border-radius: 7px;
+  background: var(--bg-raised-2);
+}
+
+.lang-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  transition:
+    background 0.12s ease,
+    color 0.12s ease;
+}
+
+.lang-btn:hover {
+  color: var(--text);
+}
+
+.lang-btn.is-active {
+  background: var(--bg-selected);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.lang-btn:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 1px;
+}
+
+/* 宽屏完整词；窄屏回到 中 / EN。 */
+.lang-btn-long {
+  display: inline;
+}
+
+.lang-btn-short {
+  display: none;
+}
+
+@media (max-width: 1023.98px) {
+  .lang-picker {
+    height: 44px;
+    padding: 2px;
+    border-radius: 9px;
+  }
+
+  .lang-btn {
+    height: 38px;
+    min-width: 30px;
+    padding: 0 6px;
+    font-size: 13px;
+  }
+
+  .lang-btn-long {
+    display: none;
+  }
+
+  .lang-btn-short {
+    display: inline;
+  }
+}
+
 /* 「外观」三选一菜单：由命令面板的 /theme 打开，锚在主题按钮下方。 */
 .theme-menu {
   position: absolute;
@@ -2030,7 +2110,6 @@ textarea {
     animation-duration: 2s;
   }
 }
-
 
 .empty-hint {
   padding: 10px 12px;

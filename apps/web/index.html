@@ -6,6 +6,23 @@
     <meta name="color-scheme" content="dark light" />
     <meta name="theme-color" content="#000000" />
     <!--
+      首屏语言：与 src/lib/i18n.ts 的 resolveLang() 同序（?lang= → 已存选择 →
+      浏览器 → 中文），只同步 <html lang>，让读屏/拼写在 bundle 前就用对语言。
+    -->
+    <script>
+      (function () {
+        var lang = 'zh';
+        try {
+          var q = new URLSearchParams(window.location.search).get('lang');
+          var stored = window.localStorage.getItem('nini.web.lang');
+          if (q === 'en' || q === 'zh') lang = q;
+          else if (stored === 'en' || stored === 'zh') lang = stored;
+          else if (/^en\b/i.test(navigator.language || '')) lang = 'en';
+        } catch (error) {}
+        document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+      })();
+    </script>
+    <!--
       首屏主题：在样式表/React 之前把 data-theme 写进 <html>，深色机器上刷新
       不会闪一下白底。规则与 src/lib/theme.ts 一致：
       localStorage['nini.theme'] → prefers-color-scheme → dark。

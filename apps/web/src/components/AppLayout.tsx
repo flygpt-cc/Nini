@@ -6,9 +6,11 @@ import { listenDesktop } from '../lib/desktop';
 import { focusHostWindow, modeSwitchView } from '../lib/desktopMode';
 import { t } from '../lib/i18n';
 import { currentWindowMode, type WindowMode } from '../lib/mode';
+import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { FilePanel } from './FilePanel';
+import { LangToggle } from './LangToggle';
 import { ModeBadge } from './ModeBadge';
 import { ModeSwitch } from './ModeSwitch';
 import { ModelPicker } from './ModelPicker';
@@ -43,6 +45,10 @@ function useMediaQuery(query: string): boolean {
 
 export function AppLayout() {
   const navigate = useNavigate();
+  // The layout itself owns plenty of `t()` copy (top bar, tabs, toasts); the
+  // root App also subscribes, but re-rendering here keeps the shell in step even
+  // if a parent ever memoises the route element.
+  useLang();
   const status = useStore((state) => state.status);
   const statusDetail = useStore((state) => state.statusDetail);
   const server = useStore((state) => state.server);
@@ -276,6 +282,7 @@ export function AppLayout() {
             </span>
           )}
           <ThemeToggle />
+          <LangToggle />
           <StatusPill status={status} seq={lastSeq} detail={statusDetail} />
           <div className="seg topbar-panel-toggle">
             <button
