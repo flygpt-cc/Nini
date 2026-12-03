@@ -2,11 +2,24 @@
 name = "nini"
 version = "0.1.0"
 description = "Nini — remote control for coding agents (CLI + local daemon in one install)"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Jerry xu", email = "jerryxu521@gmail.com" }]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
 requires-python = ">=3.12"
 dependencies = [
     "nini-cli",
     "nini-service",
 ]
+
+[project.urls]
+Homepage = "https://nini.flygpt.cc"
+Repository = "https://github.com/xusai2014/Nini"
 
 [tool.uv.sources]
 nini-cli = { workspace = true }

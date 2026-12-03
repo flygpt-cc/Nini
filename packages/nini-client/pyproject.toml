@@ -2,12 +2,25 @@
 name = "nini-client"
 version = "0.1.0"
 description = "Python client SDK for nini-service (skeleton)"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Jerry xu", email = "jerryxu521@gmail.com" }]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
 requires-python = ">=3.12"
 dependencies = [
     "nini-protocol",
     "httpx>=0.28",
     "websockets>=13",
 ]
+
+[project.urls]
+Homepage = "https://nini.flygpt.cc"
+Repository = "https://github.com/xusai2014/Nini"
 
 [tool.uv.sources]
 nini-protocol = { workspace = true }

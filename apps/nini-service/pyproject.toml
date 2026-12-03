@@ -2,6 +2,15 @@
 name = "nini-service"
 version = "0.1.0"
 description = "Nini daemon: the single source of truth for sessions, events and tools"
+readme = "README.pypi.md"
+license = { text = "MIT" }
+authors = [{ name = "Jerry xu", email = "jerryxu521@gmail.com" }]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
@@ -15,6 +24,10 @@ dependencies = [
     "nini-adapter",
     "cryptography>=51.0.0",
 ]
+
+[project.urls]
+Homepage = "https://nini.flygpt.cc"
+Repository = "https://github.com/xusai2014/Nini"
 
 [project.scripts]
 nini-service = "nini_service.__main__:main"

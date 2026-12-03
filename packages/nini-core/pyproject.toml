@@ -2,6 +2,15 @@
 name = "nini-core"
 version = "0.1.0"
 description = "Nini session engine, event bus, tools and permissions (skeleton)"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Jerry xu", email = "jerryxu521@gmail.com" }]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
 requires-python = ">=3.12"
 dependencies = [
     "nini-protocol",
@@ -10,6 +19,10 @@ dependencies = [
     "aiosqlite>=0.20",
     "anyio>=4.6",
 ]
+
+[project.urls]
+Homepage = "https://nini.flygpt.cc"
+Repository = "https://github.com/xusai2014/Nini"
 
 [tool.uv.sources]
 nini-protocol = { workspace = true }

@@ -2,6 +2,15 @@
 name = "nini-relay"
 version = "0.1.0"
 description = "Stateless public relay for NAT traversal (skeleton)"
+readme = "README.pypi.md"
+license = { text = "MIT" }
+authors = [{ name = "Jerry xu", email = "jerryxu521@gmail.com" }]
+classifiers = [
+    "Programming Language :: Python :: 3.12",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Environment :: Console",
+]
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115",
@@ -9,6 +18,10 @@ dependencies = [
     "uvicorn[standard]>=0.32",
     "websockets>=13",
 ]
+
+[project.urls]
+Homepage = "https://nini.flygpt.cc"
+Repository = "https://github.com/xusai2014/Nini"
 
 [project.scripts]
 nini-relay = "nini_relay.__main__:main"

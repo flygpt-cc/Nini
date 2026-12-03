@@ -1,12 +1,21 @@
 # Release pipeline for Nini. Triggered by pushing a semver tag created by
-# `scripts/release.sh` (v0.2.0, v1.0.0-rc.1, ...).
+# `scripts/release.sh` (v0.2.0, v1.0.0-rc.1, ...), or manually with
+# `workflow_dispatch` + an existing tag.
 #
 # Jobs
-#   python-wheels  uv build --all-packages  -> python-dist artifact
-#   web-dist       vite build               -> nini-web-<tag>.tar.gz artifact
-#   relay-image    relay Dockerfile         -> ghcr.io/<owner>/<repo>/relay:<tag>
-#   desktop-dmg    Tauri macOS bundle       -> Nini_<tag>_aarch64.dmg artifact
+#   version-check  scripts/bump-version.py --check --expect <tag>  (tag == pyproject)
+#   python-dist    scripts/publish-pypi.sh --build-only           -> PyPI-ready wheels
+#   web-dist       vite build                                     -> nini-web-<tag>.tar.gz
+#   relay-image    relay Dockerfile                               -> ghcr.io/<owner>/<repo>/relay:<tag>
+#   desktop-dmg    Tauri macOS bundle                             -> Nini_<tag>_aarch64.dmg
+#   desktop-windows Tauri Windows installers                      -> .exe / .msi
+#   publish-pypi   pypa/gh-action-pypi-publish (OIDC, opt-in)      -> pypi.org
 #   github-release collects the artifacts and creates the GitHub Release
+#
+# PyPI is opt-in on purpose: the upload job only runs when the repository
+# variable `PUBLISH_TO_PYPI` is `true`, and it authenticates with OIDC trusted
+# publishing against the `pypi` environment — there is no API token secret.
+# See docs/PUBLISH.md.
 #
 # Signing
 # -------
@@ -25,10 +34,18 @@ name: release
 on:
   push:
     tags: ['v[0-9]*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing git tag to build and release (e.g. v0.1.0)'
+        required: true
+        type: string
 
 permissions:
   contents: write
   packages: write
+  # OIDC for PyPI trusted publishing (the publish-pypi job narrows this further).
+  id-token: write
 
 concurrency:
   group: release-${{ github.ref }}
@@ -38,14 +55,38 @@ env:
   UV_HTTP_TIMEOUT: '120'
   NPM_REGISTRY: ${{ vars.NPM_REGISTRY }}
   CARGO_MIRROR: ${{ vars.CARGO_MIRROR }}
+  # Tag being released: the pushed tag, or the one typed into workflow_dispatch.
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
 
 jobs:
-  python-wheels:
-    name: python wheels
+  version-check:
+    name: tag matches pyproject versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+
+      - name: Install Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # Refuses to build a wheel whose [project].version is not the tag: PyPI
+      # cannot overwrite a version, so a mismatched upload is unrecoverable.
+      - name: Every pyproject matches the tag
+        run: python3 scripts/bump-version.py --check --expect "$RELEASE_TAG"
+
+  python-dist:
+    name: python dists (PyPI-ready)
+    needs: version-check
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Install uv
         uses: astral-sh/setup-uv@v5
@@ -53,15 +94,18 @@ jobs:
           version: '0.9.x'
           enable-cache: true
           cache-dependency-glob: uv.lock
+          python-version: '3.12'
 
-      - name: Build all workspace wheels + sdists
-        run: uv build --all-packages --out-dir dist
+      # Staging build: internal deps pinned to ==<version> and [tool.uv.sources]
+      # removed, otherwise `pip install nini` cannot resolve nini-core on PyPI.
+      - name: Build staged dists + twine check + install smoke test
+        run: ./scripts/publish-pypi.sh --build-only --smoke --out-dir "dist/pypi/${RELEASE_TAG}"
 
       - name: Upload python artifacts
         uses: actions/upload-artifact@v4
         with:
           name: python-dist
-          path: dist/*
+          path: dist/pypi/${{ env.RELEASE_TAG }}/
           if-no-files-found: error
           retention-days: 30
 
@@ -71,6 +115,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -111,6 +157,8 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -151,6 +199,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -216,6 +266,8 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Install pnpm
         uses: pnpm/action-setup@v4
@@ -259,12 +311,42 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+  # Public discovery channel. Opt-in, OIDC-only, no token secret:
+  #   Settings -> Environments -> `pypi` -> trusted publisher for
+  #   <owner>/Nini / release.yml / environment `pypi` on pypi.org.
+  publish-pypi:
+    name: upload to PyPI (opt-in)
+    needs: [version-check, python-dist]
+    if: vars.PUBLISH_TO_PYPI == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/p/nini
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Download the built dists
+        uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist
+          print-hash: true
+
   github-release:
     name: GitHub release
-    needs: [python-wheels, web-dist, relay-image, desktop-dmg, desktop-windows]
+    needs: [python-dist, web-dist, relay-image, desktop-dmg, desktop-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.RELEASE_TAG }}
 
       - name: Download artifacts
         uses: actions/download-artifact@v4
@@ -272,10 +354,21 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      # release-assets/ now holds the staged python dists, install.sh,
+      # SHA256SUMS and latest.json (flat layout) plus the web bundle.
       - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.ref_name }}
+          tag_name: ${{ env.RELEASE_TAG }}
           generate_release_notes: true
-          files: release-assets/*
+          files: |
+            release-assets/*.whl
+            release-assets/*.tar.gz
+            release-assets/install.sh
+            release-assets/SHA256SUMS
+            release-assets/latest.json
+            release-assets/nini-web-*.tar.gz
+            release-assets/*.dmg
+            release-assets/*.exe
+            release-assets/*.msi
           fail_on_unmatched_files: false
