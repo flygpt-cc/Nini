@@ -116,11 +116,11 @@
 
 - service 主动外联 relay 的 `/v1/agent`，不需要入站端口；客户端用 10 位 Crockford 码
   （默认 300s，可多端复用）或 7 天 `client_token` 接入。
-- 握手：X25519 临时密钥 + 16B salt；`HKDF-SHA256(ikm = shared || sha256(code))` 派生 32B
-  密钥；每帧 `nonce(12) || AES-256-GCM(key, plaintext, aad=channel_id)`；握手失败或密文
-  被篡改返回 `e2e_failed`，不降级。
-- relay 只存 `code_hash = base64url(sha256(code))`，不解析 payload、不落库、不存 IP（IP 只进
-  限流器）；`machine_key` 可轮换，旧连接被 4409 顶掉。
+- daemon 与客户端连接时协商一份独立的端到端会话密钥，之后每个业务帧在离开本机前就已加密；
+  握手失败、密文被篡改或 channel 不匹配都会拒绝并断开，没有明文降级。
+- relay 只转发不透明密文，不解析 payload、不落库、不存 IP（IP 只进限流器）；配对码只以
+  单向指纹形式存在 relay，`machine_key` 可轮换，旧连接被 4409 顶掉。
+- 具体密钥构造、生命周期与威胁模型见 `docs/adr/0002-relay-security.md`，产品介绍不展开。
 
 **适用场景**：家里 / 公司的常开工作站没有公网 IP；不想为远程访问开端口、配证书；代码不能
 经过第三方隧道明文。

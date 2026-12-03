@@ -35,9 +35,9 @@ Nini 不重写 opencode 的模型生态：它可以导入 opencode 的 provider 
 
 ## 3. 安全吗？relay 能看到我的代码和对话吗？
 
-设计目标是 relay **只见密文**：TLS 之上再做 X25519 + HKDF-SHA256 + AES-256-GCM 的端到端加密，
-relay 只转发 base64 payload 与 channel id，不解析业务帧；配对码只以
-`base64url(sha256(code))` 形式存在 relay；relay 不落库、不存 IP（IP 只用于限流）。
+设计目标是 relay **只见密文**：daemon 与客户端做端到端加密，relay 只转发不透明密文与
+channel id，不解析业务帧；配对码只以单向指纹形式存在 relay；relay 不落库、不存 IP
+（IP 只用于限流）。具体的密钥构造与威胁模型见 ADR-0002，产品介绍不展开。
 
 但必须知道边界（ADR-0002 明确列出，不是「以后再说」）：
 

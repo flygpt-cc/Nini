@@ -188,28 +188,19 @@ body 上限 8 MiB。`/health` 在 `/api/` 之外，所以中继用 `GET /api/inf
 relay 侧 `apps/nini-relay/nini_relay/{app,registry,pairing,protocol}.py`。
 默认 `NINI_E2E=required`；`off` 只用于测试/受信本机链路，且没有明文降级路径。
 
-### 5.1 握手
+### 5.1 端到端加密
 
-```text
-e2e.hello  service → client : 临时 X25519 公钥 + 16B salt
-e2e.init   client  → service: 临时 X25519 公钥
-shared = X25519(own_priv, peer_pub)
-key    = HKDF-SHA256(ikm = shared || sha256(utf8(code)),
-                     salt, info = "nini-e2e-v1", len = 32)
-e2e.ready  client → service: HMAC(key, "client-ready")
-e2e.ok     service → client: HMAC(key, "server-ok")
-```
+daemon 与客户端在配对后协商一份独立的会话密钥；每条业务帧在发送前就已加密，relay 只
+转发密文。错误的配对码、被篡改的密文或属于其他 channel 的帧都会失败并断开，**不降级**。
 
-错误的配对码或被篡改的握手在这里失败。此后每个桥接 payload 为
-`nonce(12) || AES-256-GCM(key, plaintext, aad = channel_id)`；明文业务帧、被篡改的密文、
-为其他 channel 封装的 payload 都会得到 `e2e_failed` 并断开，**不降级**。
+具体密钥构造、生命周期与威胁模型集中在
+[ADR-0002](adr/0002-relay-security.md)，本文不展开。
 
 ### 5.2 配对码与重连凭据
 
 - 服务端是唯一见过明文配对码的地方；码为 10 位 Crockford Base32（50 bit），显示为
   `XXXXX-XXXXX`，输入时折叠 `I/L→1`、`O→0`。
-- relay 只拿到 `code_hash = base64url(sha256(utf8(canonical_code)))`，只存哈希、
-  日志也只记哈希。
+- relay 只拿到配对码的单向指纹，只存指纹，日志也不记录明文配对码。
 - 默认 TTL 300s（上限 3600s），默认 `single_use=false`：一个码可同时接入 CLI + Web + 手机，
   断线客户端在码有效期内可重连；`single_use=true` 首次路由即消费。
 - 首次路由时 relay 签发 `client_token`（只存 sha256，默认 TTL 7 天），客户端用 `?ct=` 重连，
@@ -301,7 +292,7 @@ relay 不需要备份：它无库、无 volume、无 payload。备份与迁移�
 | ADR | 主题 | 关键结论 |
 | --- | --- | --- |
 | [`0001-architecture.md`](adr/0001-architecture.md) | 总体架构 | service 是唯一状态源；协议只在 `nini-protocol`；事件按 `seq` 重放；relay 无业务状态；五端 + relay；客户端可替换 |
-| [`0002-relay-security.md`](adr/0002-relay-security.md) | relay 安全 | TLS + X25519/HKDF/AES-GCM E2E；配对码只存哈希；`client_token` 7 天；`machine_key` 可轮换；明确无 PFS 轮换、无通道内重放保护、可被 DoS、码可共享 |
+| [`0002-relay-security.md`](adr/0002-relay-security.md) | relay 安全 | 端到端加密与明确威胁模型；配对码只存指纹；`client_token` 7 天；`machine_key` 可轮换 |
 | [`0003-desktop-cli-parity.md`](adr/0003-desktop-cli-parity.md) | 桌面 / CLI 对等 | 能力必须两端可达；桌面只做体验增强；CLI 做自动化增强；computer-use 以 MCP 工具提供；配置落 `~/.nini/*` 且两端可改 |
 
 尚未收敛的偏差（TS 类型手抄、relay 帧计数器、relay 多实例路由、mobile/web 未接

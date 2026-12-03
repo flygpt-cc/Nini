@@ -154,9 +154,9 @@ agent 能力为卖点；不是云端 IDE，不是专家市场。
 - **痛**：工作站没有公网 IP；端口转发 + 动态 DNS + 自签证书暴露面大；第三方隧道端点能看到
   prompt、文件内容和 token。
 - **做法**：service 主动外联 relay，不需要入站端口；客户端用 10 位 Crockford 配对码接入
-  （默认 300s，可多端同时使用）；通道先做 X25519，HKDF-SHA256 派生密钥，之后每帧
-  `nonce(12) || AES-256-GCM`；relay 只拿 `code_hash` 路由，不解析 payload、不落库、不存 IP；
-  首次路由签发 7 天 `client_token` 供重连。
+  （默认 300s，可多端同时使用）；daemon 与客户端端到端加密，relay 只转发不透明密文，
+  不解析 payload、不落库、不存 IP；首次路由签发 7 天 `client_token` 供重连。详细构造与威胁模型
+  见 `docs/adr/0002-relay-security.md`。
 - **证据**：
   - `docs/adr/0002-relay-security.md`；
   - `apps/nini-service/nini_service/e2e.py`、`apps/nini-relay/nini_relay/protocol.py`；

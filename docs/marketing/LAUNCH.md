@@ -32,7 +32,7 @@ Nini 的架构里只有一个地方存状态：跑在你机器上的 `nini-servi
 
 **第二，审批不再绑在一个终端上。** 工具调用分两类：`read`/`grep`/`glob` 自动放行，`write`/`edit`/`bash` 需要审批。权限请求会广播到所有在线端，你在手机上点「允许」，其他端的事件流里同时出现结果，事件里记着是谁批的（`by`）。对个人开发者，这是「人不在也能放行」；对小团队，这是「谁批的能查到」。
 
-**第三，代码不用搬到别人的云上。** 工作站通常在 NAT 后面，没有公网 IP。Nini 的做法是让 service 主动外联一个 relay，客户端用 10 位配对码接进来，默认 300 秒有效，一个码可以同时接 CLI、网页和手机。通道不是「TLS 到 relay 就完事」：客户端和服务端先做 X25519 握手，HKDF 派生密钥，之后每个业务帧都用 AES-256-GCM 加密。relay 只按配对码的哈希路由，不看 payload、不持久化内容。我们写了一个专门的验证脚本：让一个检查代理站在 relay 的位置，记录它看到的每一个字节，结果是 22 个 payload 里 0 个包含 prompt、事件名或配对码。
+**第三，代码不用搬到别人的云上。** 工作站通常在 NAT 后面，没有公网 IP。Nini 的做法是让 service 主动外联一个 relay，客户端用 10 位配对码接进来，默认 300 秒有效，一个码可以同时接 CLI、网页和手机。通道不是「TLS 到 relay 就完事」：客户端和服务端做端到端加密，relay 只转发密文，不看 payload、不持久化内容。我们写了一个专门的验证脚本：让一个检查代理站在 relay 的位置，记录它看到的每一个字节，结果是 22 个 payload 里 0 个包含 prompt、事件名或配对码。
 
 ### 它现在能做到什么程度
 
@@ -113,7 +113,7 @@ Three things that mattered to me:
 
 - **Reconnect, don't restart.** Every event has a monotonic `seq`; clients reconnect with `since=seq` and replay the gap. Our three-client E2E asserts zero missing and zero duplicate frames after a reconnect.
 - **Approve from anywhere.** `read`/`grep`/`glob` auto-run; `write`/`edit`/`bash` ask. The request fans out to every connected client, and the resolution event records who approved it.
-- **NAT without exposing a port.** The service dials out to a relay; clients join with a 10-char pairing code (5 min; one code can attach several clients). The channel does X25519 + HKDF + AES-256-GCM per frame, so the relay only sees ciphertext. A verification script records every relay-side payload and asserts none contains the prompt.
+- **NAT without exposing a port.** The service dials out to a relay; clients join with a 10-char pairing code (5 min; one code can attach several clients). The channel is end-to-end encrypted, so the relay only sees ciphertext. A verification script records every relay-side payload and asserts none contains the prompt.
 
 Status: early. 1115 Python tests, 8/8 three-client E2E steps, 49/49 web real-chain checks, 13/13 relay-crypto checks, 11 PTY-over-relay checks. Known gaps: no app-store build or push for mobile yet, relay needs Redis for multi-instance, Windows is unsupported.
 
@@ -131,7 +131,7 @@ Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol desig
 
 4/ Permissions fan out. read/grep/glob auto-run; write/edit/bash ask. Any GUI client (web, mobile, desktop) can approve, and the resolution event records `by`. Approve from your phone, watch the terminal event stream update.
 
-5/ NAT: the service dials out to a relay, so no inbound port. Clients join with a 10-char code (5 min; it can attach several clients at once). X25519 + HKDF + AES-256-GCM per frame — the relay routes on a code hash and sees ciphertext only.
+5/ NAT: the service dials out to a relay, so no inbound port. Clients join with a 10-char code (5 min; it can attach several clients at once). The channel is end-to-end encrypted — the relay sees ciphertext only.
 
 6/ We verified that claim instead of asserting it: a proxy sits where the relay sits and records every payload. 22 payloads, 0 containing the prompt, event names, or the code. Tampered ciphertext fails closed.
 
@@ -167,7 +167,7 @@ Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol desig
 
 1. **事件即状态。** 每个事件带单调 `seq` 并落 sqlite，客户端用 `since=seq` 重放，冷启动先 `snapshot` 再订阅。这样「断线」只是「少订阅了一段」，不需要补一套业务层的对账逻辑。
 2. **权限是广播，不是回调。** `permission.requested` 发给所有在线端，Web / 手机 / 桌面任一端 `allow`/`deny`（CLI 可继续对话），结果事件带 `by`。多端并发审批时，先到先得，其余端收到 `permission.resolved` 自动收起弹窗。
-3. **relay 只做路由，不做内容。** service 主动外联，客户端用 10 位 Crockford 码接入；X25519 握手 + HKDF + AES-256-GCM 逐帧加密，relay 只保存路由所需的状态（`code_hash`、机器标识）。我们用一个检查代理验证：22 个 relay 侧 payload，0 个包含明文标记。
+3. **relay 只做路由，不做内容。** service 主动外联，客户端用 10 位 Crockford 码接入；端到端加密，relay 只保存路由所需的状态（配对码指纹、机器标识）。我们用一个检查代理验证：22 个 relay 侧 payload，0 个包含明文标记。
 
 踩过的坑：PTY 原先只有直连的独立 WebSocket，后来用 `pty.open/input/resize/close` 控制帧复用了同一条桥接 WS（契约 §18）；Web 读大文件会卡，超过 2 MiB 直接提示用 CLI；relay 单进程内存态，扩多实例要接 Redis。
 
@@ -199,7 +199,7 @@ opencode 是一个跑在终端里的编码 agent，也自带 web 控制台；Nin
 
 ### 2. 安全吗？relay 能看到我的代码吗？
 
-默认配置下看不到。service 和客户端先做 X25519 握手，HKDF 派生密钥，之后每个业务帧用 AES-256-GCM 加密；relay 只拿到路由所需的状态（配对码哈希、机器标识），不解析 payload、不持久化内容。仓库里有验证脚本（`scripts/e2e_e2e_crypto.py`）：检查代理记录 relay 侧全部 22 个 payload，0 个包含 prompt、事件名或配对码；篡改密文会直接断链，没有明文回退。
+默认配置下看不到。service 和客户端做端到端加密，relay 只拿到路由所需的状态（配对码指纹、机器标识），不解析 payload、不持久化内容。仓库里有验证脚本（`scripts/e2e_e2e_crypto.py`）：检查代理记录 relay 侧全部 22 个 payload，0 个包含 prompt、事件名或配对码；篡改密文会直接断链，没有明文回退。
 
 另外几条边界：service 默认只绑 `127.0.0.1`；token 文件权限 600；文件 API 和工具路径都被限制在工作区内，越界返回 403；写入用 `expected_hash` 防覆盖。要更强的隔离，就自建 relay，或只用直连/VPN。
 

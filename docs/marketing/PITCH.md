@@ -24,7 +24,7 @@ Nini 把「控制层」从 agent 里拆出来：
 - **客户端是瘦的**：CLI、Web、手机（Expo，iOS/Android）、macOS 桌面读同一份协议、同一条事件流。
 - **断线是补订阅，不是重来**：事件带单调 `seq`，客户端 `since=seq` 重放，冷启动先快照再订阅。
 - **审批是广播**：`read`/`grep`/`glob` 自动放行，`write`/`edit`/`bash` 请求广播到所有端，Web / 手机 / 桌面任一端决定（CLI 可继续对话），事件记录 `by`。
-- **NAT 后可用**：service 主动外联 relay，10 位配对码（默认 5 分钟，可同时接入多个客户端）；X25519 + HKDF + AES-256-GCM 逐帧加密，relay 只按哈希路由、只见密文。
+- **NAT 后可用**：service 主动外联 relay，10 位配对码（默认 5 分钟，可同时接入多个客户端）；端到端加密，relay 只按配对码指纹路由、只见密文。
 - **可自托管**：relay 有 Docker / systemd / Caddy 示例，单进程内存态开箱即用，多实例可接 Redis。
 
 一句话：**Agent 留在你的机器上，会话跟着你走。**

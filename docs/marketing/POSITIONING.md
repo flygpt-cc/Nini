@@ -49,7 +49,7 @@
 - **痛**：工作站没有公网 IP；端口转发、动态 DNS、自签证书暴露面大；第三方隧道端点能看到
   prompt、文件内容和 token。
 - **做法**：service 主动外联 relay，不需要入站端口；10 位 Crockford 配对码（默认 300s，可
-  多端复用）；X25519 + HKDF-SHA256 + AES-256-GCM 逐帧加密；relay 只按 `code_hash` 路由，
+  多端复用）；daemon 与客户端端到端加密；relay 只按配对码指纹路由，
   不解析 payload、不落库、不存 IP；PTY 也走同一条加密通道。
 - **证据**：`e2e_e2e_crypto` 13/13、relay 侧 22 个 payload 0 泄露、握手 7.2ms、单帧 seal
   0.002ms / open 0.001ms；`e2e_pty_relay` 11 项检查（2026-12-03）。
