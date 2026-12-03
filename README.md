@@ -1,16 +1,31 @@
-# Nini
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/brand/png/lockup-dark-1200.png">
+    <img src="./docs/brand/png/lockup-light-1200.png" alt="Nini — remote control for coding agents" width="560">
+  </picture>
+</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
-[![Protocol: v1](https://img.shields.io/badge/protocol-v1-5B5BF5.svg)](./docs/protocol/contract-v1.md)
-[中文](./README.zh-CN.md)
+<p align="center">
+  <a href="https://demo.flygpt.cc"><img alt="Live demo" src="https://img.shields.io/badge/live_demo-demo.flygpt.cc-5B5BF5?style=flat-square"></a>
+  <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow?style=flat-square"></a>
+  <a href="./docs/protocol/contract-v1.md"><img alt="Protocol v1" src="https://img.shields.io/badge/protocol-v1-5B5BF5?style=flat-square"></a>
+  <a href="./docs/ARCHITECTURE.md"><img alt="Clients" src="https://img.shields.io/badge/clients-5-2F2F2F?style=flat-square"></a>
+  <a href="./README.md"><img alt="Tests" src="https://img.shields.io/badge/tests-1359%20passing-2F2F2F?style=flat-square"></a>
+  <a href="./README.zh-CN.md">中文</a>
+</p>
 
-**Your agent stays on your machine. The session goes with you.**
+<p align="center"><strong>Your agent stays on your machine. The session goes with you.</strong></p>
+
+<p align="center">
+  <img src="./docs/assets/readme/hero-web.png" alt="Nini web console: session sidebar, streaming markdown answer, tool card and permission toast" width="920">
+</p>
+<p align="center"><sub>The web console on a running session — sidebar, streaming answer, tool call and an approval waiting in the corner.</sub></p>
 
 Nini is the remote control plane for the coding agent you already run. One local daemon
 owns the session — events, tool calls, approvals, files, PTYs and sqlite. CLI, web,
-iOS/Android and a macOS shell are thin clients over the same protocol. Clients reconnect
-from the exact `seq`; an approval can be delegated for one call, one turn or one session;
-a machine behind NAT is reached through a relay that only sees ciphertext.
+iOS/Android and macOS/Windows shells are thin clients over the same protocol. Clients
+reconnect from the exact `seq`; an approval can be delegated for one call, one turn or one
+session; a machine behind NAT is reached through a relay that only sees ciphertext.
 
 Nini is not a fork of opencode: it imports opencode sessions and local configuration (MCP
 servers and a default-model suggestion), and leaves the agent itself in place.
@@ -28,6 +43,15 @@ nini pair          # only after the daemon is connected to a relay
 ```
 
 Nini is MIT licensed. It does not ship a model and does not host your code.
+
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#five-ends-one-protocol">Clients</a> ·
+  <a href="#what-it-does">Features</a> ·
+  <a href="#security-model">Security</a> ·
+  <a href="#status-limits-and-roadmap">Limits</a> ·
+  <a href="#repository">Repository</a>
+</p>
 
 ---
 
@@ -111,7 +135,20 @@ If `:4096` is already taken by the daemon from the quickstart, start only the fr
 The connect page supports direct (`http://127.0.0.1:4096` + token) and relay (relay URL +
 pairing code). `?mock=1` runs the UI against an in-memory service for design work only.
 
+<p align="center">
+  <img src="./docs/assets/readme/web-connect.png" alt="Nini connect page with direct and relay tabs, server URL and token fields" width="420">
+</p>
+<p align="center"><sub>Two ways in: a local URL and token, or a relay URL and a 10-character pairing code.</sub></p>
+
 ## Five ends, one protocol
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/architecture-dark.svg">
+    <img src="./docs/assets/readme/architecture-light.svg" alt="Architecture: four clients reach one local nini-service over direct REST and WebSocket, or through an optional end-to-end encrypted relay; the daemon owns sqlite, workspace files, providers and MCP" width="920">
+  </picture>
+</p>
+<p align="center"><sub>Thin clients, one state owner. The relay is optional and never holds plaintext.</sub></p>
 
 | End | What it is | Transport | Status |
 | --- | --- | --- | --- |
@@ -120,19 +157,43 @@ pairing code). `?mock=1` runs the UI against an in-memory service for design wor
 | **iOS** | Expo React Native client | Direct, or relay | Dev build; no App Store package yet |
 | **Android** | Same Expo codebase | Direct, or relay | Dev build; no Play package yet |
 | **macOS** | Tauri 2 shell embedding the web console; tray, notifications, shortcuts, deep links | Reuses the web transport | Debug build; unsigned and not notarized |
+| **Windows** | Same Tauri 2 shell; NSIS/MSI installers, tray and autostart | Reuses the web transport | Preview; unsigned, no code-signing certificate |
 
 The relay is not an end. It is a stateless forwarder: the daemon dials out to it, clients
 join with a pairing code, and it routes opaque frames by `code_hash`.
 
-```text
-CLI / TUI    Web    iOS / Android    macOS
-     \        |          |            /
-      \       |          |           /
-       REST + WS (direct)  |  one relay WS (NAT)
-                 \         |         /
-                  nini-service :4096
-       sessions · events · tools · approvals · files · PTY · sqlite
-```
+### One session, five surfaces
+
+<table>
+  <tr>
+    <td colspan="2">
+      <a href="./docs/assets/readme/tui-dark.png"><img src="./docs/assets/readme/tui-dark.png" alt="Nini TUI in the archive dark theme, with session sidebar, streaming markdown and tool cards" width="900"></a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2"><sub><b>CLI / TUI</b> — full-screen terminal, no browser needed. Same daemon, same session, same approvals.</sub></td>
+  </tr>
+  <tr>
+    <td width="34%" valign="top">
+      <a href="./docs/assets/readme/mobile-chat.png"><img src="./docs/assets/readme/mobile-chat.png" alt="Nini on iPhone rendering markdown: headings, lists, inline code, code block and a link" width="300"></a>
+    </td>
+    <td width="66%" valign="top">
+      <a href="./docs/assets/readme/ipad.png"><img src="./docs/assets/readme/ipad.png" alt="Nini on iPad in landscape with a two-column session list and conversation layout" width="560"></a>
+    </td>
+  </tr>
+  <tr>
+    <td><sub><b>iOS / Android</b> — streaming markdown, approvals, files, and a real PTY.</sub></td>
+    <td><sub><b>iPad</b> — two-column layout, keyboard shortcuts, no stretched phone UI.</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <a href="./docs/assets/readme/desktop.png"><img src="./docs/assets/readme/desktop.png" alt="Nini desktop app on macOS with the embedded web console and native window chrome" width="900"></a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2"><sub><b>macOS / Windows</b> — a Tauri shell around the same console: tray, native notifications, deep links, autostart.</sub></td>
+  </tr>
+</table>
 
 ## What it does
 
@@ -167,6 +228,11 @@ When a scope matches, the daemon allows the call and emits
 disguised as a human approval. The default tool-round limit is 32 per turn and is
 overridable with `NINI_MAX_ITERATIONS`.
 
+<p align="center">
+  <img src="./docs/assets/readme/web-approval.png" alt="Approval dialog in the web console: tool name, parameters, allow/deny and scope choices for this call or the rest of the turn" width="820">
+</p>
+<p align="center"><sub>One request, several scopes: this call, this tool for the turn, every tool for the turn, or the whole session.</sub></p>
+
 ### Reach a machine behind NAT without opening a port
 
 The daemon makes an outbound WebSocket to a relay. A client joins with a 10-character
@@ -190,6 +256,11 @@ PTYs are real shells. Direct mode uses `POST /api/pty` plus a PTY WebSocket; rel
 uses `pty.open/input/resize/close` control frames on the same encrypted bridge. A single
 connection can hold four PTYs, and each frame is capped at 32 KiB.
 
+<p align="center">
+  <img src="./docs/assets/readme/mobile-terminal.png" alt="A real shell inside the Nini mobile app: ls output, echo hi, Ctrl+C button and a command line above the keyboard" width="300">
+</p>
+<p align="center"><sub>The same PTY from a phone: real shell, real output, <code>Ctrl+C</code> one tap away.</sub></p>
+
 ### Keep workspaces and identities apart
 
 A workspace profile is a directory under `~/.nini/workspaces/<name>` with its own token,
@@ -210,6 +281,17 @@ the choice and hot-swaps the runtime for **new** sessions. `nini model use` writ
 file and asks you to restart the daemon. Keys are never required to be stored: an
 `api_key_env` reference is the default.
 
+<table>
+  <tr>
+    <td width="52%"><a href="./docs/assets/readme/web-provider.png"><img src="./docs/assets/readme/web-provider.png" alt="Add a provider in the web console: name, base URL, API key, model ids and a connection test" width="100%"></a></td>
+    <td width="48%"><a href="./docs/assets/readme/web-model.png"><img src="./docs/assets/readme/web-model.png" alt="Model picker grouped by provider, showing context and output limits" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td><sub><b>Bring a provider</b> — name, base URL, key and model ids; test before saving.</sub></td>
+    <td><sub><b>Switch a model</b> — grouped by provider, with context and output limits; new sessions pick it up.</sub></td>
+  </tr>
+</table>
+
 ### Import opencode instead of migrating by hand
 
 `nini import opencode` reads `~/.local/share/opencode/opencode.db` read-only and maps
@@ -223,6 +305,20 @@ A local run imported 685 sessions and 108,994 messages (100,797 mapped after ski
 non-conversation records) in 14.9 s; re-importing added 0 rows. See
 [`docs/IMPORT_OPENCODE.md`](./docs/IMPORT_OPENCODE.md).
 
+### Compose with commands and context
+
+The composer is a command line, not a form. `/` lists commands inline (`/new`, `/model`,
+`/sessions`, `/clear`, `/stop`, `/import`…), `@` lists files, and `!cmd` runs a one-shot
+command in the session's PTY. The list sits above the input, is never modal, and closes on
+`Esc`; `Enter` sends, `Shift+Enter` adds a line. In the TUI, `@` also lists **Skills**, and
+`@skill:<name>` injects that `SKILL.md` as a one-turn system appendix; `#note` appends to
+the workspace `MEMORY.md`.
+
+<p align="center">
+  <img src="./docs/assets/readme/web-at.png" alt="Web composer with an inline @ file list showing directories, files and keyboard hints" width="860">
+</p>
+<p align="center"><sub><code>@</code> opens an inline file list above the composer. No modal, no lost draft.</sub></p>
+
 ### Work in a TUI that speaks opencode's keys
 
 `nini` with no subcommand opens a full-screen TUI: sessions sidebar, streaming markdown,
@@ -230,8 +326,25 @@ tool cards, command palette, model and agent lists. The action IDs and default k
 aligned with opencode (MIT), and every binding can be overridden in `~/.nini/config.toml`.
 The TUI is implemented in this repository, not copied from opencode.
 
-Two panels are deliberately described as stubs: the TUI diff viewer and the embedded
-terminal panel only show a notice. Use the web/desktop console for those.
+It is lazy by design: startup fetches the session list and nothing else, opening a session
+fetches its newest 50 messages, and scrolling up pages backwards while keeping the reading
+position. Three sessions are cached in memory and one session is capped at 500 loaded
+messages. On a library of 703 sessions and 103k messages, cold start to a usable prompt is
+**168 ms** with a 56 MB RSS.
+
+<table>
+  <tr>
+    <td width="50%"><a href="./docs/assets/readme/tui-slash.png"><img src="./docs/assets/readme/tui-slash.png" alt="TUI dark theme with an inline slash command list" width="100%"></a></td>
+    <td width="50%"><a href="./docs/assets/readme/tui-light.png"><img src="./docs/assets/readme/tui-light.png" alt="TUI paper light theme with streaming markdown and a tool card" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td><sub><b>Dark</b> — <code>/</code> completes commands inline.</sub></td>
+    <td><sub><b>Paper</b> — the same session in the light palette; <code>NINI_THEME</code> or config.</sub></td>
+  </tr>
+</table>
+
+The TUI diff viewer and the persistent terminal panel are still stubs; `!cmd` runs a
+one-shot PTY, and the web/desktop console has the full diff and terminal panels.
 
 ### Let the agent drive macOS, opt-in
 
@@ -305,7 +418,7 @@ noted; every command is in the repository.
 
 | Evidence | Result | Source |
 | --- | --- | --- |
-| Python tests | **1115 passed**, 97.19 s | `uv run pytest -q` (2026-12-03) |
+| Python tests | **1359 passed**, 142.05 s | `uv run pytest -q` (2026-12-03) |
 | Three-end relay E2E | **8/8 steps, 75 checks**, 4.8 s; reconnect 0 missing / 0 duplicate | `scripts/e2e_three_ends.py` (2026-12-03) |
 | Relay E2E crypto | **13/13 checks**; 22 relay-side payloads, 0 leak; handshake 7.2 ms; seal 0.002 ms / open 0.001 ms | `scripts/e2e_e2e_crypto.py` (2026-12-03) |
 | PTY over relay | **11 checks**; 5th PTY rejected, socket stays usable | `scripts/e2e_pty_relay.py` (2026-12-03) |
@@ -317,7 +430,7 @@ noted; every command is in the repository.
 
 | Area | Limit |
 | --- | --- |
-| Windows | Not supported. No Windows build, test job or desktop shell. |
+| Windows | Preview: the same Tauri shell with NSIS/MSI installers, tray and autostart; unsigned, so SmartScreen warns. No code-signing certificate yet. |
 | Mobile | Expo project only; no App Store / Play package, no push channel. Local notifications require adding `expo-notifications`. |
 | macOS app | Unsigned and not notarized; open with right-click → Open or clear the quarantine attribute. |
 | Team use | No accounts, roles or per-user isolation. Anyone with the same token/code has the same access. |

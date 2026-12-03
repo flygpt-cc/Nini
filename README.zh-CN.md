@@ -1,15 +1,30 @@
-# Nini
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/brand/png/lockup-dark-1200.png">
+    <img src="./docs/brand/png/lockup-light-1200.png" alt="Nini —— coding agent 的远程控制台" width="560">
+  </picture>
+</p>
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
-[![Protocol: v1](https://img.shields.io/badge/protocol-v1-5B5BF5.svg)](./docs/protocol/contract-v1.md)
-[English](./README.md)
+<p align="center">
+  <a href="https://demo.flygpt.cc"><img alt="在线演示" src="https://img.shields.io/badge/在线演示-demo.flygpt.cc-5B5BF5?style=flat-square"></a>
+  <a href="./LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-yellow?style=flat-square"></a>
+  <a href="./docs/protocol/contract-v1.md"><img alt="Protocol v1" src="https://img.shields.io/badge/protocol-v1-5B5BF5?style=flat-square"></a>
+  <a href="./docs/ARCHITECTURE.md"><img alt="Clients" src="https://img.shields.io/badge/clients-5-2F2F2F?style=flat-square"></a>
+  <a href="./README.zh-CN.md"><img alt="Tests" src="https://img.shields.io/badge/tests-1359%20passing-2F2F2F?style=flat-square"></a>
+  <a href="./README.md">English</a>
+</p>
 
-**Agent 留在你的机器上，会话跟着你走。**
+<p align="center"><strong>Agent 留在你的机器上，会话跟着你走。</strong></p>
+
+<p align="center">
+  <img src="./docs/assets/readme/hero-web.png" alt="Nini 网页控制台：会话侧栏、流式 Markdown 回答、工具卡与右下角等待处理的审批" width="920">
+</p>
+<p align="center"><sub>网页控制台的一条真实会话 —— 侧栏、流式回答、工具调用，以及角落里等待你决定的审批。</sub></p>
 
 Nini 是你已经在跑的那个 coding agent 的远程控制面。一个本地 daemon 独占会话：事件、工具
-调用、审批、文件、PTY 与 sqlite 都在你自己的机器。CLI、网页、iOS / Android 与 macOS 桌面是
-同一份协议上的瘦客户端。客户端按 `seq` 从断点续传；审批可以按一次、一轮或整个会话授权；
-机器在 NAT 后面时，经只看得到密文的中继接入。
+调用、审批、文件、PTY 与 sqlite 都在你自己的机器。CLI、网页、iOS / Android 与 macOS / Windows
+桌面是同一份协议上的瘦客户端。客户端按 `seq` 从断点续传；审批可以按一次、一轮或整个会话
+授权；机器在 NAT 后面时，经只看得到密文的中继接入。
 
 Nini 不是 opencode 的 fork：它导入 opencode 的会话与部分配置（MCP、默认模型建议），
 agent 本身留在原处。
@@ -27,6 +42,15 @@ nini pair          # 仅在 daemon 已连上 relay 后可用
 ```
 
 Nini 是 MIT 许可。它不自带模型，也不托管你的代码。
+
+<p align="center">
+  <a href="#安装">安装</a> ·
+  <a href="#五端一份协议">客户端</a> ·
+  <a href="#它能做什么">功能</a> ·
+  <a href="#安全模型">安全</a> ·
+  <a href="#状态限制与路线">限制</a> ·
+  <a href="#仓库结构">仓库</a>
+</p>
 
 ---
 
@@ -106,7 +130,20 @@ daemon。
 连接页支持直连（`http://127.0.0.1:4096` + token）与中继（relay 地址 + 配对码）。
 `?mock=1` 用内存假 service 跑 UI，只用于设计调试。
 
+<p align="center">
+  <img src="./docs/assets/readme/web-connect.png" alt="Nini 连接页：直连与中继两个入口，服务器地址与 token 输入框" width="420">
+</p>
+<p align="center"><sub>两条接入路径：本地地址 + token，或中继地址 + 10 位配对码。</sub></p>
+
 ## 五端，一份协议
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./docs/assets/readme/architecture-dark.svg">
+    <img src="./docs/assets/readme/architecture-light.svg" alt="架构：四个客户端经直连 REST + WebSocket 或可选的端到端加密中继接入同一个本地 nini-service；daemon 独占 sqlite、工作区文件、provider 与 MCP" width="920">
+  </picture>
+</p>
+<p align="center"><sub>瘦客户端，一个状态所有者。中继是可选的，且永远拿不到明文。</sub></p>
 
 | 端 | 是什么 | 传输 | 状态 |
 | --- | --- | --- | --- |
@@ -115,19 +152,43 @@ daemon。
 | **iOS** | Expo React Native 客户端 | 直连，或中继 | 开发构建；尚无 App Store 包 |
 | **Android** | 同一份 Expo 代码 | 直连，或中继 | 开发构建；尚无 Play 包 |
 | **macOS** | Tauri 2 外壳，内嵌 Web 控制台；托盘、通知、快捷键、深链 | 复用 Web 传输 | 调试构建；未签名、未公证 |
+| **Windows** | 同一个 Tauri 2 外壳；NSIS / MSI 安装包、托盘与自启 | 复用 Web 传输 | 预览；未签名，无代码签名证书 |
 
 relay 不是端。它是无状态转发器：daemon 主动外联，客户端用配对码接入，它按 `code_hash`
 转发不透明帧。
 
-```text
-CLI / TUI    Web    iOS / Android    macOS
-     \        |          |            /
-      \       |          |           /
-       REST + WS（直连）  |  一条 relay WS（NAT）
-                 \         |         /
-                  nini-service :4096
-       会话 · 事件 · 工具 · 审批 · 文件 · PTY · sqlite
-```
+### 同一个会话，五种界面
+
+<table>
+  <tr>
+    <td colspan="2">
+      <a href="./docs/assets/readme/tui-dark.png"><img src="./docs/assets/readme/tui-dark.png" alt="档案馆深色主题下的 Nini TUI：会话侧栏、流式 Markdown 与工具卡" width="900"></a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2"><sub><b>CLI / TUI</b> —— 全屏终端，不需要浏览器。同一个 daemon、同一个会话、同一套审批。</sub></td>
+  </tr>
+  <tr>
+    <td width="34%" valign="top">
+      <a href="./docs/assets/readme/mobile-chat.png"><img src="./docs/assets/readme/mobile-chat.png" alt="iPhone 上的 Nini 渲染 Markdown：标题、列表、行内代码、代码块与链接" width="300"></a>
+    </td>
+    <td width="66%" valign="top">
+      <a href="./docs/assets/readme/ipad.png"><img src="./docs/assets/readme/ipad.png" alt="横屏 iPad 上的 Nini：会话列表与对话两栏布局" width="560"></a>
+    </td>
+  </tr>
+  <tr>
+    <td><sub><b>iOS / Android</b> —— 流式 Markdown、审批、文件，以及真 PTY。</sub></td>
+    <td><sub><b>iPad</b> —— 两栏布局、键盘快捷键，不是拉伸的手机界面。</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <a href="./docs/assets/readme/desktop.png"><img src="./docs/assets/readme/desktop.png" alt="macOS 上的 Nini 桌面端：原生窗口内嵌同一份 Web 控制台" width="900"></a>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2"><sub><b>macOS / Windows</b> —— Tauri 外壳包住同一份控制台：托盘、原生通知、深链、开机自启。</sub></td>
+  </tr>
+</table>
 
 ## 它能做什么
 
@@ -158,6 +219,11 @@ diff、PTY、provider 与 MCP 进程都在这里，落本地 sqlite 与工作区
 `by:"system", reason:"timeout"`，不会伪装成人类批准。单回合工具轮次默认 32，可用
 `NINI_MAX_ITERATIONS` 覆盖。
 
+<p align="center">
+  <img src="./docs/assets/readme/web-approval.png" alt="网页控制台的审批弹窗：工具名、参数、允许 / 拒绝，以及本次或本回合的作用域选项" width="820">
+</p>
+<p align="center"><sub>一次请求，多种作用域：只批这次、本回合这个工具、本回合所有工具，或整个会话。</sub></p>
+
 ### 不开放端口，也能连到 NAT 后面的机器
 
 daemon 主动向 relay 发起出站 WebSocket。客户端用 10 位 Crockford 配对码接入（默认 300 秒），
@@ -175,6 +241,11 @@ payload、不持久化内容、不存客户端 IP（IP 只用于限流）。PTY 
 PTY 是真 shell。直连走 `POST /api/pty` 加独立 PTY WebSocket；中继走同一条加密桥上的
 `pty.open/input/resize/close` 控制帧。单连接最多 4 个 PTY，单帧上限 32 KiB。
 
+<p align="center">
+  <img src="./docs/assets/readme/mobile-terminal.png" alt="手机 App 里的真 shell：ls 输出、echo hi、Ctrl+C 按钮与键盘上方的命令行" width="300">
+</p>
+<p align="center"><sub>同一台机器上的 PTY 搬到手机上：真 shell、真输出，<code>Ctrl+C</code> 一键可达。</sub></p>
+
 ### 隔离工作区与身份
 
 一个工作区 profile 是 `~/.nini/workspaces/<name>` 下的目录，带自己的 token、sqlite 与身份
@@ -191,6 +262,17 @@ MCP 连接器由 daemon 管理（`/api/mcp/**`、`~/.nini/mcp.json`，0600），
 `PUT /api/providers/default`，写入配置并热切换运行时，**对新会话生效**。`nini model use`
 写同一个文件，并提示重启 daemon。密钥不要求落盘：默认写 `api_key_env` 引用。
 
+<table>
+  <tr>
+    <td width="52%"><a href="./docs/assets/readme/web-provider.png"><img src="./docs/assets/readme/web-provider.png" alt="在网页控制台添加 provider：名称、Base URL、API Key、模型清单与连接测试" width="100%"></a></td>
+    <td width="48%"><a href="./docs/assets/readme/web-model.png"><img src="./docs/assets/readme/web-model.png" alt="按 provider 分组的模型选择器，显示上下文与输出上限" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td><sub><b>接入 provider</b> —— 名称、Base URL、密钥、模型清单；先测再存。</sub></td>
+    <td><sub><b>切换模型</b> —— 按 provider 分组，带上下文与输出上限；新会话立即生效。</sub></td>
+  </tr>
+</table>
+
 ### 导入 opencode，而不是手工迁移
 
 `nini import opencode` 只读 `~/.local/share/opencode/opencode.db`，把会话、消息与 part 映射
@@ -202,13 +284,42 @@ MCP 连接器由 daemon 管理（`/api/mcp/**`、`~/.nini/mcp.json`，0600），
 本地一次实测：685 个会话、108,994 条消息（跳过非对话记录后映射 100,797 条）导入耗时
 14.9 秒；重跑新增 0 行。细节见 [`docs/IMPORT_OPENCODE.md`](./docs/IMPORT_OPENCODE.md)。
 
+### 用指令与上下文来写
+
+输入框是一条命令行，不是一张表单。`/` 在输入框上方内联列出命令（`/new`、`/model`、
+`/sessions`、`/clear`、`/stop`、`/import`…），`@` 列出文件，`!cmd` 在当前会话的 PTY 里
+执行一次性命令。列表贴在输入框上方、不是模态窗口，`Esc` 收起；`Enter` 发送，
+`Shift+Enter` 换行。在 TUI 里 `@` 还会列出 **Skills**，`@skill:<name>` 把对应的
+`SKILL.md` 作为**本轮** system 追加注入；`#note` 追加到工作区的 `MEMORY.md`。
+
+<p align="center">
+  <img src="./docs/assets/readme/web-at.png" alt="网页输入框上方的 @ 文件内联列表：目录、文件与键位提示" width="860">
+</p>
+<p align="center"><sub><code>@</code> 在输入框上方打开内联文件列表。不弹模态，不丢草稿。</sub></p>
+
 ### 用一套与 opencode 对齐键位的 TUI 工作
 
 不带子命令的 `nini` 打开全屏 TUI：会话侧栏、流式 markdown、工具卡、命令面板、模型与 agent
 列表。action ID 与默认键位对齐 opencode（MIT），所有绑定都能在 `~/.nini/config.toml` 覆盖。
 TUI 是本仓库自己实现的，不是复制 opencode 源码。
 
-两个面板明确是 stub：TUI 的 diff 查看器与内嵌终端只给提示。这两项请用 Web / 桌面控制台。
+它天生是懒加载的：启动只拉会话列表，打开会话才拉最新 50 条，上滚按页向前补并保持阅读位置；
+内存里只缓存 3 个会话，单会话最多 500 条。在 703 个会话、10.3 万条消息的库上，冷启动到可
+输入是 **168ms**，RSS 56MB。
+
+<table>
+  <tr>
+    <td width="50%"><a href="./docs/assets/readme/tui-slash.png"><img src="./docs/assets/readme/tui-slash.png" alt="档案馆深色主题 TUI，输入框上方是内联斜杠命令列表" width="100%"></a></td>
+    <td width="50%"><a href="./docs/assets/readme/tui-light.png"><img src="./docs/assets/readme/tui-light.png" alt="纸感浅色主题 TUI，流式 Markdown 与工具卡" width="100%"></a></td>
+  </tr>
+  <tr>
+    <td><sub><b>深色</b> —— <code>/</code> 在输入框上方补全命令。</sub></td>
+    <td><sub><b>纸感</b> —— 同一个会话的浅色配色；<code>NINI_THEME</code> 或配置切换。</sub></td>
+  </tr>
+</table>
+
+TUI 的 diff 查看器与常驻终端面板仍是 stub；`!cmd` 跑的是一次性 PTY，完整的 diff 与终端
+面板在 Web / 桌面控制台。
 
 ### 让 agent 操作 macOS（需主动开启）
 
@@ -270,7 +381,7 @@ Nini 不复制 opencode 的托管免费模型，也不声称自己是更好的 a
 
 | 证据 | 结果 | 来源 |
 | --- | --- | --- |
-| Python 测试 | **1115 passed**，97.19 秒 | `uv run pytest -q`（2026-12-03） |
+| Python 测试 | **1359 passed**，142.05 秒 | `uv run pytest -q`（2026-12-03） |
 | 三端中继 E2E | **8/8 步、75 项检查**，4.8 秒；重连 0 缺帧 / 0 重复 | `scripts/e2e_three_ends.py`（2026-12-03） |
 | 中继加密 | **13/13 检查**；relay 侧 22 个 payload，0 泄露；握手 7.2ms；seal 0.002ms / open 0.001ms | `scripts/e2e_e2e_crypto.py`（2026-12-03） |
 | 中继 PTY | **11 项检查**；第 5 个 PTY 被拒，连接仍可用 | `scripts/e2e_pty_relay.py`（2026-12-03） |
@@ -282,7 +393,7 @@ Nini 不复制 opencode 的托管免费模型，也不声称自己是更好的 a
 
 | 领域 | 限制 |
 | --- | --- |
-| Windows | 未支持。没有 Windows 构建、测试任务或桌面外壳。 |
+| Windows | 预览：同一个 Tauri 外壳，NSIS / MSI 安装包、托盘与自启；未签名，SmartScreen 会警告。尚无代码签名证书。 |
 | 移动端 | 只有 Expo 工程；没有 App Store / Play 包，没有推送通道。本地通知需要自行加入 `expo-notifications`。 |
 | macOS App | 未签名、未公证；需要右键 → 打开，或清除 quarantine 属性。 |
 | 团队使用 | 没有账号、角色或按用户隔离。拿到同一个 token / 配对码的人权限相同。 |
