@@ -30,6 +30,42 @@ nini-client     nini-protocol   nini-adapter    nini-relay
 `nini-computer-use` 与 `examples/echo-agent` **不发布**：前者是 macOS 专用 MCP server，
 后者是示例。它们的版本号仍由 `bump-version.py` 一起 bump，保持 workspace 一致。
 
+## 1b. 发布矩阵：什么是对外产品，什么只是依赖
+
+对外只有 **4 个产品入口**；其余 Python 包之所以上 PyPI，只是因为 `pip` 必须能解析到它们，
+用户不会直接安装，也不需要单独宣传。
+
+| 产物 | 用户拿到的方式 | 渠道 | 独立版本线 |
+| --- | --- | --- | --- |
+| **CLI / TUI** | `pipx install nini`、`install.sh`、`brew install` | PyPI + 自建站 + Homebrew | 跟随 `nini` 版本 |
+| **桌面 macOS** | `.dmg` | GitHub Releases + 自建站 | 跟随 `nini` 版本 |
+| **桌面 Windows** | `.msi` / `.exe` | GitHub Releases + 自建站 | 跟随 `nini` 版本 |
+| **iOS + iPadOS** | App Store（同一 binary，`supportsTablet`） | App Store | 商店版本号，可独立 |
+| **Android** | Google Play（AAB）+ 可选 APK 旁载 | Play / 直接下载 | 商店版本号，可独立 |
+
+不出独立产物的：**TUI 就在 CLI 包里**，**iPad 就是 iOS 那个包**，**Web 控制台是托管的**
+（`nini.flygpt.cc`，自建用户取 CI 的 `nini-web-*.tar.gz`）。
+
+| 包 | 上 PyPI 的理由 | 要不要宣传 |
+| --- | --- | --- |
+| `nini` | 元包，`pipx install nini` 的唯一入口 | 要（这是安装命令） |
+| `nini-cli` | 提供 `nini` 命令与 TUI | 间接（被 `nini` 依赖） |
+| `nini-service` | daemon，`nini` 依赖它 | 不要 |
+| `nini-core` / `nini-client` / `nini-protocol` / `nini-adapter` | 内部库，依赖解析需要 | 不要，PyPI 页只需不空白 |
+| `nini-relay` | 自建中继的人才装 | **主推 Docker 镜像**，pip 包是附带 |
+
+### 对外发布的前置条件
+
+| 平台 | 阻塞项 | 影响 |
+| --- | --- | --- |
+| macOS 桌面 | Apple Developer Program（$99/年）+ 公证 | 未签名 dmg 会被 Gatekeeper 拦 |
+| iOS / iPadOS | 同上 | 当前是 7 天个人签名，无法上架 |
+| Windows 桌面 | 代码签名证书（可选） | 未签名会有 SmartScreen 警告，可先发 |
+| Android | Google Play 开发者账号（$25 一次性） | 没有账号只能旁载 APK |
+
+推荐顺序：CLI（自建站已可用 → PyPI 补完 → 贴 GitHub Release 链接）→ 桌面（等 Apple 账号做
+签名与公证）→ iOS/iPadOS 与 Android（等商店账号）。
+
 ## 2. 一次性人工动作（只做一次）
 
 以下都需要人在网页上操作，脚本不代劳，也需要凭证：
