@@ -42,6 +42,8 @@ export const EVENT_TYPES = [
   'pty.exit',
   'file.changed',
   'error',
+  'turn.started',
+  'turn.finished',
   'resync.required',
 ] as const;
 
@@ -49,7 +51,7 @@ export type EventType = (typeof EVENT_TYPES)[number];
 
 const EVENT_TYPE_SET: ReadonlySet<string> = new Set<string>(EVENT_TYPES);
 
-/** True when `type` is one of the 19 types this protocol version knows. */
+/** True when `type` is one of the 21 types this protocol version knows. */
 export function isKnownEventType(type: string): type is EventType {
   return EVENT_TYPE_SET.has(type);
 }
@@ -61,6 +63,26 @@ export type FileChangeKind = 'created' | 'modified' | 'deleted';
 export type FileNodeType = 'file' | 'dir';
 export type PermissionDecision = 'allow' | 'deny';
 export type ClientKind = 'cli' | 'web' | 'mobile';
+
+/** How a turn ended (contract §29). `steps` is the number of model rounds. */
+export type TurnReason = 'completed' | 'aborted' | 'error' | 'max_iterations' | 'empty';
+
+export interface TurnStartedData {
+  message_id: string;
+  started_at: string;
+}
+
+export interface TurnFinishedData {
+  message_id: string;
+  reason: TurnReason;
+  duration_ms: number;
+  steps: number;
+  /** Present only when reason is `max_iterations`. */
+  iterations?: number;
+  /** One-line provider/agent summary, present only when reason is `error`. */
+  error?: string;
+  finished_at?: string;
+}
 
 /* -------------------------------------------------------------------------- */
 /* Core objects (contract §2)                                                 */
@@ -432,6 +454,8 @@ export interface EventDataMap {
   'pty.exit': PtyExitData;
   'file.changed': FileChangedData;
   error: ErrorData;
+  'turn.started': TurnStartedData;
+  'turn.finished': TurnFinishedData;
   'resync.required': ResyncRequiredData;
 }
 
