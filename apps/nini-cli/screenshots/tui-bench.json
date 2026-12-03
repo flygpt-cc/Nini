@@ -1,0 +1,20 @@
+{
+  "runs": 3,
+  "startup_first_paint_ms": 122.29,
+  "startup_ready_ms": 191.02,
+  "echo_ms": 17.55,
+  "scroll_frame_ms": 8.93,
+  "idle_cpu_pct": 0.7,
+  "stream_cpu_pct": 25.39,
+  "stream_fps": 33.4,
+  "stream_bytes_per_s": 255160.56,
+  "ok": true,
+  "notes": [],
+  "scroll": {
+    "before": 6473,
+    "after_wheel": 6461,
+    "after_pgup": 6433,
+    "after_pgdn": 6461,
+    "bottom": 6473
+  }
+}

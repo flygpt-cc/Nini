@@ -1,9 +1,13 @@
 """Event pump: read the stream, coalesce writes, expose connection health.
 
 One reader task pulls from ``client.events(since=store.last_seq)``; one flusher
-task applies the buffer to the store at most every ``flush_interval`` (40 ms by
-default).  A torrent of ``part.delta`` frames therefore causes ~25 repaints per
-second instead of one per token.
+task applies the buffer to the store at most once per ``flush_interval`` (16 ms,
+i.e. one display frame).  A torrent of ``part.delta`` frames therefore costs one
+repaint per frame instead of one per token.
+
+The flusher is **event driven**: it sleeps on an ``asyncio.Event`` that the reader
+sets, so an idle TUI wakes up zero times per second.  The old fixed 40 ms sleep
+polled forever, which burned CPU (and battery) on an empty session.
 
 The SDK's own ``events()`` is asked for ``reconnect=False`` on purpose: the TUI
 needs to *see* the drop so the status dot can turn red and say 「重连中」, and it
@@ -21,8 +25,8 @@ from typing import Any
 from nini_cli.tui.models import Change
 from nini_cli.tui.store import TuiStore
 
-FLUSH_INTERVAL = 0.04
-"""Seconds between UI folds; inside the 30–50 ms budget from the task spec."""
+FLUSH_INTERVAL = 0.016
+"""Seconds between UI folds: one 60 Hz frame, the shortest worth repainting."""
 
 INITIAL_BACKOFF = 0.5
 MAX_BACKOFF = 5.0
@@ -52,6 +56,7 @@ class EventPump:
 
         self._buffer: list[Mapping[str, Any]] = []
         self._tasks: list[asyncio.Task[None]] = []
+        self._wake = asyncio.Event()
         self._closed = False
         self.reader_alive = False
         self.last_error = ""
@@ -67,6 +72,7 @@ class EventPump:
 
     async def stop(self) -> None:
         self._closed = True
+        self._wake.set()
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -77,6 +83,10 @@ class EventPump:
     @property
     def buffered(self) -> int:
         return len(self._buffer)
+
+    def _queue(self, event: Mapping[str, Any]) -> None:
+        self._buffer.append(event)
+        self._wake.set()
 
     # ---------------------------------------------------------------- reader
     def _status(self, state: str, detail: str = "") -> None:
@@ -101,7 +111,7 @@ class EventPump:
                         backoff = self.initial_backoff
                         self._status("connected", "")
                     if isinstance(event, Mapping):
-                        self._buffer.append(event)
+                        self._queue(event)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001 — a dropped socket is normal
@@ -117,7 +127,13 @@ class EventPump:
     # --------------------------------------------------------------- flusher
     async def _flush_loop(self) -> None:
         while not self._closed:
-            await asyncio.sleep(self.flush_interval)
+            # Zero wakeups while idle: the reader rings the bell, not a timer.
+            await self._wake.wait()
+            self._wake.clear()
+            if self.flush_interval > 0:
+                # One frame's worth of coalescing: a burst of deltas becomes a
+                # single store.apply + a single repaint.
+                await asyncio.sleep(self.flush_interval)
             if not self._buffer:
                 continue
             batch = self._buffer

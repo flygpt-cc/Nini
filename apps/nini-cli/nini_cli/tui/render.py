@@ -165,6 +165,19 @@ def _status_label(part: PartData) -> str:
     return status
 
 
+_INK_STYLES: dict[str, Style] = {}
+
+
+def _ink_style(background: str) -> Style:
+    """One ``Style`` per background: ``strip_background`` runs per painted line."""
+
+    style = _INK_STYLES.get(background)
+    if style is None:
+        style = Style(bgcolor=Color.parse(background))
+        _INK_STYLES[background] = style
+    return style
+
+
 def strip_background(strip: Strip, background: str | None = None) -> Strip:
     """Stamp an explicit background on every cell of a strip.
 
@@ -181,7 +194,7 @@ def strip_background(strip: Strip, background: str | None = None) -> Strip:
         segment.style is not None and segment.style.bgcolor is not None for segment in segments
     ):
         return strip
-    ink = Style(bgcolor=Color.parse(background))
+    ink = _ink_style(background)
     styled: list[Segment] = []
     for segment in segments:
         style = segment.style
@@ -189,6 +202,13 @@ def strip_background(strip: Strip, background: str | None = None) -> Strip:
             style = (style or Style()) + ink
         styled.append(Segment(segment.text, style))
     return Strip(styled)
+
+
+def tint_row(strip: Strip, background: str) -> Strip:
+    """Recolour one row's background (hover feedback), keeping every foreground."""
+
+    tint = _ink_style(background)
+    return Strip([Segment(segment.text, (segment.style or Style()) + tint) for segment in strip])
 
 
 class _Lines:
@@ -477,5 +497,6 @@ __all__ = [
     "render_system_notice",
     "strip_background",
     "time_label",
+    "tint_row",
     "truncate_cells",
 ]

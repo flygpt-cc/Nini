@@ -7,6 +7,7 @@ session costs the same as a 10-message one.
 
 from __future__ import annotations
 
+import asyncio
 from bisect import bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -37,6 +38,7 @@ from nini_cli.tui.render import (
     render_message,
     render_policy_summary,
     strip_background,
+    tint_row,
     truncate_cells,
 )
 from nini_cli.tui.store import TuiStore
@@ -195,6 +197,8 @@ class SessionList(ScrollView):
     """Two-line rows: title over ``time · count``, painted straight to Strips."""
 
     can_focus = True
+    FOCUS_ON_CLICK = False
+    """Clicking a row switches session; it must not steal the prompt's focus."""
 
     DEFAULT_CSS = """
     SessionList {
@@ -267,13 +271,14 @@ class SessionList(ScrollView):
         width = self.size.width
         if width <= 0:
             return strip_background(Strip.blank(1))
-        index, sub = divmod(y, 2)
+        # ``y`` is viewport-relative: add the scroll offset to reach the row.
+        index, sub = divmod(y + int(self.scroll_offset.y), 2)
         if index >= len(self._rows):
             return strip_background(Strip.blank(width))
         return self._row_line(self._rows[index], sub, width)
 
     def on_click(self, event: Any) -> None:
-        y = int(event.y + self.scroll_offset.y)
+        y = int(event.y) - int(self.styles.padding.top) + int(self.scroll_offset.y)
         index = y // 2
         if 0 <= index < len(self._rows):
             event.stop()
@@ -369,9 +374,29 @@ POLICY_BLOCK_PREFIX = "policy:"
 
 
 class TranscriptView(ScrollView):
-    """Virtualised message flow (only visible lines are rendered)."""
+    """Virtualised message flow (only the lines in view are built).
+
+    Three invariants keep a 1000-turn session as light as a 10-turn one:
+
+    1. **Lazy heights.**  Opening a session measures only the tail that fits on
+       screen (the part the user is looking at, since the view starts pinned to
+       the bottom); the rest of the transcript is measured by a background
+       worker that yields to the event loop between batches.  Startup therefore
+       does not depend on how much history the session has.
+    2. **Incremental reflow.**  A streamed delta invalidates one block and fixes
+       up the line offsets from that block onwards — never a full walk.
+    3. **Follow is a position, not a mode.**  ``_follow`` mirrors the actual
+       scroll offset (``watch_scroll_y``), so a wheel tick that leaves the
+       bottom stays where the user put it, even while a reply streams in.
+
+    Clicks never take focus away from the prompt (``FOCUS_ON_CLICK``), and the
+    only hover feedback is on the tool/thinking cards that a click can toggle.
+    """
 
     can_focus = True
+    FOCUS_ON_CLICK = False
+    """A click must never eat the next keystroke of the prompt."""
+
     BINDINGS = [
         Binding("enter", "toggle_selected", "Toggle card", show=False),
         Binding("space", "toggle_selected", "Toggle card", show=False),
@@ -383,6 +408,8 @@ class TranscriptView(ScrollView):
         background: $nini-ink;
         color: $nini-text;
         padding: 1 1 0 1;
+        scrollbar-size-vertical: 2;
+        scrollbar-gutter: stable;
         scrollbar-color: $nini-edge;
         scrollbar-color-hover: $nini-edge-hover;
         scrollbar-color-active: $nini-edge-active;
@@ -390,16 +417,41 @@ class TranscriptView(ScrollView):
     }
     """
 
+    #: Below this many blocks a cold layout measures everything at once: the
+    #: bookkeeping for a deferred measure costs more than it saves.
+    COLD_LAYOUT_THRESHOLD = 48
+    #: Blocks measured per worker slice before yielding to the event loop.
+    MEASURE_BATCH = 24
+
     def __init__(self) -> None:
         super().__init__(id="transcript")
         self.store: TuiStore | None = None
         self._blocks: list[_Block] = []
         self._by_id: dict[str, _Block] = {}
         self._starts: list[int] = []
+        self._total = 0
         self._rich_console = Console(width=80, color_system="truecolor", force_terminal=False)
         self._rich_width = 0
-        self._total = 0
         self._follow = True
+        self._partial = False
+        """True while the blocks *above* the measured tail still lack heights."""
+        self._tail_from = 0
+        """Index of the first block whose height is known (0 = whole layout)."""
+        self._hover: tuple[str, str] | None = None
+        """``(block key, part id)`` of the card under the pointer, if any."""
+        self._measure_worker: Any = None
+        self._anchor_abs = 0
+        """Absolute line the reader was on when a cold layout started."""
+        self._from_bottom = 0
+        """Lines between the reader and the end (used when the wrap changes)."""
+        self._anchor_width = 0
+        """Render width at capture time: a different width means a re-wrap."""
+        # -- counters (tests / benchmark read these) ----------------------
+        self.lines_painted = 0
+        self.reflows = 0
+        self.blocks_measured = 0
+        self.first_frame_blocks = 0
+        """Blocks measured for the very first frame (0 until the first layout)."""
 
     # -- data ------------------------------------------------------------
     def attach_store(self, store: TuiStore) -> None:
@@ -413,30 +465,30 @@ class TranscriptView(ScrollView):
         force: bool = False,
         policy: bool = False,
     ) -> None:
+        """Re-render what changed.  Called once per event batch, never per token."""
+
         if self.store is None:
             return
-        messages = self.store.active_messages()
-        layout = self._layout(messages)
-        ids = [
-            POLICY_BLOCK_PREFIX + turn if kind == "policy" else ident
-            for kind, ident, turn in layout
-        ]
-        if force or structural or ids != [block.message_id for block in self._blocks]:
-            self._rebuild(layout)
-        elif policy:
-            # Fold-in-place: the summary block re-renders with the new count and
-            # no line is appended, so the transcript does not grow per event.
-            for block in self._blocks:
-                if block.kind == "policy":
-                    block.lines = None
-                    block.height = None
+        cold = force
+        if force or structural or policy:
+            # Only a structural change can move blocks around, so the O(n)
+            # layout walk is skipped for the (much more common) plain delta.
+            messages = self.store.active_messages()
+            layout = self._layout(messages)
+            ids = [
+                POLICY_BLOCK_PREFIX + turn if kind == "policy" else ident
+                for kind, ident, turn in layout
+            ]
+            if ids != [block.message_id for block in self._blocks]:
+                self._rebuild(layout)
+                cold = cold or len(self._blocks) > self.COLD_LAYOUT_THRESHOLD
+            if policy:
+                self._invalidate_policy()
+        if force:
+            self._invalidate_all()
         else:
-            for message_id in touched or ():
-                block = self._by_id.get(message_id)
-                if block is not None:
-                    block.lines = None
-                    block.height = None
-        self._measure()
+            self._invalidate(touched)
+        self._reflow(cold=cold)
         self.refresh()
 
     def _layout(self, messages: Sequence[MessageData]) -> list[tuple[str, str, str]]:
@@ -491,6 +543,8 @@ class TranscriptView(ScrollView):
         return layout
 
     def _rebuild(self, layout: Sequence[tuple[str, str, str]]) -> None:
+        """Keep every block object that survives, with its measured height."""
+
         blocks: list[_Block] = []
         by_id: dict[str, _Block] = {}
         for kind, ident, turn in layout:
@@ -498,20 +552,38 @@ class TranscriptView(ScrollView):
             block = self._by_id.get(key) or _Block(key, kind=kind, turn=turn)
             block.kind = kind
             block.turn = turn
-            block.lines = None
-            block.height = None
             blocks.append(block)
             by_id[key] = block
         self._blocks = blocks
         self._by_id = by_id
 
+    def _invalidate(self, ids: Iterable[str] | None) -> None:
+        for ident in ids or ():
+            block = self._by_id.get(ident)
+            if block is not None:
+                block.lines = None
+                block.height = None
+
+    def _invalidate_all(self) -> None:
+        for block in self._blocks:
+            block.lines = None
+            block.height = None
+        self._partial = False
+        self._tail_from = 0
+
+    def _invalidate_policy(self) -> None:
+        for block in self._blocks:
+            if block.kind == "policy":
+                block.lines = None
+                block.height = None
+
+    # -- geometry --------------------------------------------------------
     def _width(self) -> int:
-        # The scrollbar is painted over the widget's right edge; wrapping into
-        # it would clip the last two cells of every line (timestamps vanished).
-        width = self.size.width
-        if self.show_vertical_scrollbar:
-            width -= self.scrollbar_size_vertical
-        return max(10, width)
+        # The scrollbar gutter is reserved unconditionally (``scrollbar-gutter:
+        # stable``): reserving it only while the bar is visible made every cached
+        # wrap flip 72 → 70 the moment the transcript passed one screen, which
+        # clipped the last two cells (timestamps vanished) until the next resize.
+        return max(10, self.size.width - self.scrollbar_size_vertical)
 
     def _ensure_console(self, width: int) -> Console:
         if width != self._rich_width:
@@ -557,78 +629,276 @@ class TranscriptView(ScrollView):
             block.height = len(block.lines)
         return block.lines
 
-    def _measure(self) -> None:
-        """Compute heights only; strips are built when a line is actually shown."""
+    def _measure(self, block: _Block, *, keep: bool = False) -> int:
+        """Exact wrap height of one block.
+
+        ``keep`` retains the strips: the block an event touched is the one on
+        screen, so dropping them would render it a second time on the next
+        ``render_line`` — i.e. twice per streamed delta.
+        """
+
+        if block.height is None or block.lines is None:
+            block.lines = self._render(block)
+            block.height = len(block.lines)
+            self.blocks_measured += 1
+            if not keep:
+                block.lines = None
+        return block.height
+
+    # -- reflow ----------------------------------------------------------
+    def _reflow(self, *, cold: bool = False) -> None:
+        """Fix up heights, line offsets and ``virtual_size``; cheap when nothing moved."""
 
         if self.size.width <= 0:
-            # Not laid out yet. Measuring here would wrap every block at the
-            # 10-column fallback and then throw the work away on the first
-            # resize; leave heights pending until the real width is known.
-            self._starts = [0 for _ in self._blocks]
+            # Not laid out yet: measuring now would wrap at the 10-column
+            # fallback and throw the work away on the first real resize.
+            self._starts = [0] * (len(self._blocks) + 1)
             self._total = 0
-            self.virtual_size = Size(0, 0)
+            self._partial = False
+            if self.virtual_size != Size(0, 0):
+                self.virtual_size = Size(0, 0)
             return
 
-        starts: list[int] = []
-        total = 0
-        for block in self._blocks:
-            starts.append(total)
-            if block.height is None:
-                # Render once for an exact wrap height, then drop the strips: a
-                # 1000-message session keeps 1000 ints, not 3000 Strip objects.
-                block.height = len(self._render(block))
-                block.lines = None
-            total += block.height
-        self._starts = starts
-        self._total = total
-        self.virtual_size = Size(self._width(), max(total, 0))
+        self.reflows += 1
+        if cold and len(self._blocks) > self.COLD_LAYOUT_THRESHOLD:
+            if not self._partial:
+                # Remember where the reader was: measuring only the tail shrinks
+                # ``virtual_size`` for a moment, and Textual clamps the offset —
+                # without an anchor a resize would silently jump to the bottom.
+                self._anchor_abs = int(self.scroll_offset.y)
+                self._from_bottom = int(self.max_scroll_y - self.scroll_offset.y)
+                self._anchor_width = self._width()
+            self._measure_tail()
+            if self.first_frame_blocks == 0:
+                self.first_frame_blocks = self.blocks_measured
+            if self._partial:
+                self._schedule_measure()
+        elif self._partial:
+            for index, block in enumerate(self._blocks):
+                if index >= self._tail_from and block.height is None:
+                    self._measure(block)
+            self._reindex_tail()
+        else:
+            dirty = [index for index, block in enumerate(self._blocks) if block.height is None]
+            if not dirty:
+                return  # nothing changed: no virtual-size churn, no scroll jump
+            for index in dirty:
+                self._measure(self._blocks[index], keep=len(dirty) <= 4)
+            self._reindex_from(min(dirty))
+
+        width = self._width()
+        height = max(0, self._total)
+        if self.virtual_size != Size(width, height):
+            self.virtual_size = Size(width, height)
+        if self._follow and self._total > 0:
+            self.scroll_end(animate=False)
+
+    def _measure_tail(self) -> None:
+        """Measure the bottom of the transcript — the part the view starts on."""
+
+        height = max(1, self.size.height)
+        covered = 0
+        index = len(self._blocks) - 1
+        while index >= 0 and covered < height + 2:
+            covered += self._measure(self._blocks[index])
+            index -= 1
+        self._tail_from = max(0, index + 1)
+        self._partial = self._tail_from > 0
+        if len(self._starts) != len(self._blocks) + 1:
+            self._starts = [0] * (len(self._blocks) + 1)
+        if self._partial:
+            for position in range(self._tail_from):
+                self._starts[position] = 0
+        self._reindex_tail()
+
+    def _reindex_tail(self) -> None:
+        """Offsets relative to the measured tail (the unseen prefix occupies 0 lines)."""
+
+        if len(self._starts) != len(self._blocks) + 1:
+            self._starts = [0] * (len(self._blocks) + 1)
+        starts = self._starts
+        starts[self._tail_from] = 0
+        offset = 0
+        for position in range(self._tail_from, len(self._blocks)):
+            offset += self._blocks[position].height or 0
+            starts[position + 1] = offset
+        self._total = offset
+
+    def _reindex_from(self, index: int) -> None:
+        """Recompute line offsets from ``index`` onwards (O(rest), not O(all))."""
+
+        if len(self._starts) != len(self._blocks) + 1:
+            self._starts = [0] * (len(self._blocks) + 1)
+            index = 0
+        starts = self._starts
+        offset = starts[index]
+        for position in range(index, len(self._blocks)):
+            offset += self._blocks[position].height or 0
+            starts[position + 1] = offset
+        self._total = starts[len(self._blocks)] if self._blocks else 0
+
+    def _schedule_measure(self) -> None:
+        if self._measure_worker is not None:
+            self._measure_worker.cancel()
+        self._measure_worker = self.run_worker(
+            self._measure_prefix(), name="transcript-measure", group="transcript-measure",
+            exclusive=True,
+        )
+
+    async def _measure_prefix(self) -> None:
+        """Measure the older blocks a batch at a time; the UI stays interactive."""
+
+        while self._partial:
+            pending = [
+                index
+                for index, block in enumerate(self._blocks)
+                if index < self._tail_from and block.height is None
+            ]
+            if not pending:
+                break
+            for index in pending[: self.MEASURE_BATCH]:
+                self._measure(self._blocks[index])
+            await asyncio.sleep(0)
+        if not self._partial:
+            return
+        if any(block.height is None for block in self._blocks):
+            return
+        self._finish_measure()
+
+    def _finish_measure(self) -> None:
+        """Full layout known: widen ``virtual_size`` and keep the view anchored."""
+
+        self._partial = False
+        self._tail_from = 0
+        self._reindex_from(0)
+        width = self._width()
+        total = max(0, self._total)
+        if self.virtual_size != Size(width, total):
+            self.virtual_size = Size(width, total)
         if self._follow:
             self.scroll_end(animate=False)
+        elif width != self._anchor_width:
+            # The wrap changed (a resize): the same line number now holds other
+            # text, so keep the distance from the newest message instead.
+            self.scroll_to(y=max(0, self.max_scroll_y - self._from_bottom), animate=False)
+        else:
+            # Same wrap: only content below the reader moved (an append), so the
+            # line number still points at what they were reading.
+            self.scroll_to(y=min(self._anchor_abs, self.max_scroll_y), animate=False)
+        self.refresh()
 
     # -- rendering -------------------------------------------------------
     def _block_at(self, line: int) -> tuple[_Block, int] | None:
-        if not self._blocks or self._total <= 0:
+        if not self._blocks or self._total <= 0 or line < 0 or line >= self._total:
             return None
         index = bisect_right(self._starts, line) - 1
         if index < 0 or index >= len(self._blocks):
             return None
-        return self._blocks[index], line - self._starts[index]
+        block = self._blocks[index]
+        if block.height is None:  # unmeasured prefix (a cold layout in flight)
+            return None
+        return block, line - self._starts[index]
+
+    def _card_at(self, block: _Block, local: int) -> str | None:
+        for part_id, start, end in block.cards:
+            if start <= local < end:
+                return part_id
+        return None
 
     def render_line(self, y: int) -> Strip:
+        """Paint one viewport row.
+
+        ``y`` is *viewport*-relative (Textual already subtracted the padding):
+        the transcript line the user is looking at is ``y + scroll_offset``.
+        Treating ``y`` as an absolute line — which the first implementation did —
+        makes the scrollbar move while the content stays pinned to line 0, i.e.
+        the wheel and PageUp/PageDown appear to do nothing at all.
+        """
+
+        self.lines_painted += 1
+        return self._strip_at(y + int(self.scroll_offset.y))
+
+    def _strip_at(self, line: int) -> Strip:
         width = self.size.width
-        found = self._block_at(y)
+        found = self._block_at(line)
         if found is None:
             return strip_background(Strip.blank(width))
         block, local = found
         lines = self._block_lines(block)
-        if 0 <= local < len(lines):
-            return strip_background(lines[local].adjust_cell_length(width))
-        return strip_background(Strip.blank(width))
+        if not 0 <= local < len(lines):
+            return strip_background(Strip.blank(width))
+        strip = lines[local]
+        if self._hover is not None and self._hover[0] == block.message_id:
+            if self._card_at(block, local) == self._hover[1]:
+                strip = tint_row(strip, pal.SELECT)
+        return strip_background(strip.adjust_cell_length(width))
 
     def on_resize(self) -> None:
         # Width changed: every cached wrap (and height) is stale.
-        for block in self._blocks:
-            block.lines = None
-            block.height = None
-        self._measure()
+        self._invalidate_all()
+        self._reflow(cold=True)
         self.refresh()
 
-    def on_scroll(self) -> None:
-        bottom = max(0, self.virtual_size.height - self.size.height - 1)
-        self._follow = self.scroll_offset.y >= bottom
+    def watch_scroll_y(self, old_value: float, new_value: float) -> None:
+        super().watch_scroll_y(old_value, new_value)
+        # The only source of truth for "stick to the bottom": the offset itself.
+        # (Textual does not emit a ``Scroll`` message, so a handler could never
+        # have noticed a wheel tick — the view snapped back on the next delta.)
+        if self._partial:
+            # ``virtual_size`` only covers the measured tail right now, so the
+            # offset is clamped: it can tell us the reader went *up*, never that
+            # they are at the bottom.
+            if new_value < self.max_scroll_y:
+                self._follow = False
+            return
+        self._follow = new_value >= self.max_scroll_y
+
+    def _line_offset(self, event: Any) -> int:
+        """Mouse event → transcript line (widget y includes padding, + scroll)."""
+
+        padding = self.styles.padding
+        return int(event.y) - int(padding.top) + int(self.scroll_offset.y)
 
     def on_click(self, event: Any) -> None:
-        y = int(event.y + self.scroll_offset.y)
-        found = self._block_at(y)
+        if not self._blocks:
+            return
+        found = self._block_at(self._line_offset(event))
         if found is None or self.store is None:
             return
         block, local = found
-        for part_id, start, end in block.cards:
-            if start <= local < end:
-                change = self.store.toggle_part(part_id)
-                if change.touched_messages:
-                    self.refresh_content(change.touched_messages)
-                return
+        if block.kind != "message":
+            return
+        part_id = self._card_at(block, local)
+        if part_id is None:
+            return
+        event.stop()
+        change = self.store.toggle_part(part_id)
+        self._hover = None
+        if change.touched_messages:
+            self.refresh_content(change.touched_messages)
+
+    def on_mouse_move(self, event: Any) -> None:
+        """Hover feedback, but only on the cards a click can actually toggle.
+
+        Repainting happens when the hovered *card* changes, never per mouse
+        move: sweeping across a card costs nothing, and a mouse move over prose
+        is a pure no-op (zero bytes on the wire).
+        """
+
+        hovered = None
+        if self._blocks and self.store is not None:
+            found = self._block_at(self._line_offset(event))
+            if found is not None:
+                block, local = found
+                if block.kind == "message":
+                    self._block_lines(block)
+                    part_id = self._card_at(block, local)
+                    if part_id is not None:
+                        hovered = (block.message_id, part_id)
+        if hovered == self._hover:
+            return
+        self._hover = hovered
+        self.refresh()
 
     def action_toggle_selected(self) -> None:
         if self.store is not None:
@@ -666,12 +936,20 @@ class TranscriptView(ScrollView):
         self._follow = True
 
     # -- test / inspection helpers --------------------------------------
+    @property
+    def layout_complete(self) -> bool:
+        """True once every block has an exact height (a cold layout finished)."""
+
+        return not self._partial and all(block.height is not None for block in self._blocks)
+
     def visible_text(self, lines: int = 24) -> str:
+        """The text a user would read on screen (viewport rows, not absolute)."""
+
         height = max(1, min(lines, self.size.height or lines))
         out = []
         base = int(self.scroll_offset.y)
         for offset in range(height):
-            strip = self.render_line(base + offset)
+            strip = self._strip_at(base + offset)
             if strip.text:
                 out.append(strip.text)
         return "\n".join(out)

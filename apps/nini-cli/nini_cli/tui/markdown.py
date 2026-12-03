@@ -14,25 +14,17 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from typing import Any
 
-from pygments.lexers import TextLexer, get_lexer_by_name
-from pygments.token import (
-    Comment,
-    Keyword,
-    Name,
-    Number,
-    Operator,
-    String,
-)
-from pygments.token import (
-    Token as PygmentsToken,
-)
-from pygments.util import ClassNotFound
 from rich.console import Console
-from rich.markdown import Heading, Markdown
 from rich.text import Text
 
 from nini_cli.tui import palette as pal
+
+# ``rich.markdown`` drags in markdown-it (and linkify's compiled URL regexes);
+# ``pygments`` drags in a lexer registry.  Both are only needed the first time a
+# message with a code fence or a markdown marker is painted, so they are imported
+# lazily: a plain ``nini`` start must not pay for them.
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _MAX_PARTS = 512
@@ -99,19 +91,73 @@ def split_blocks(text: str) -> list[MdBlock]:
 
 
 # ------------------------------------------------------------------- markdown
-class _LeftHeading(Heading):
-    """Archive headings are left aligned; ``rich`` centres ``h1``/``h2``."""
-
-    LEVEL_ALIGN = {f"h{level}": "left" for level in range(1, 7)}
+_MARKDOWN_CLASS: type | None = None
+_PARSER: Any = None
 
 
-class ArchiveMarkdown(Markdown):
-    elements = {**Markdown.elements, "heading_open": _LeftHeading}
+def _markdown_class() -> type:
+    """``rich.markdown.Markdown`` with left-aligned headings, built once.
+
+    Rich builds a fresh ``MarkdownIt`` parser (and recompiles linkify's URL
+    regexes) inside every ``Markdown.__init__``.  At ~0.3 ms per block that is
+    a third of the cost of laying out a 1000-turn transcript, and it is paid
+    again on every streamed delta of the open block.  One process-wide parser is
+    enough: ``parse`` is a pure function of its source.
+    """
+
+    global _MARKDOWN_CLASS
+    if _MARKDOWN_CLASS is None:
+        from rich.markdown import Heading, Markdown
+
+        class _LeftHeading(Heading):
+            """Archive headings are left aligned; ``rich`` centres ``h1``/``h2``."""
+
+            LEVEL_ALIGN = {f"h{level}": "left" for level in range(1, 7)}
+
+        class _ArchiveMarkdown(Markdown):
+            elements = {**Markdown.elements, "heading_open": _LeftHeading}
+
+            def __init__(self, markup: str, **kwargs: Any) -> None:
+                # ``Markdown.__init__`` builds a ``MarkdownIt`` parser and makes
+                # linkify compile its URL regexes — for *every* block.  Set the
+                # same attributes it sets, with the shared parser instead.  A
+                # test pins this against the stock class so a rich upgrade that
+                # moves the fields fails loudly rather than silently.
+                self.markup = markup
+                self.parsed = _shared_parser().parse(markup)
+                self.code_theme = kwargs.get("code_theme", "monokai")
+                self.justify = kwargs.get("justify")
+                self.style = kwargs.get("style", "none")
+                self.hyperlinks = kwargs.get("hyperlinks", True)
+                self.inline_code_lexer = kwargs.get("inline_code_lexer")
+                self.inline_code_theme = kwargs.get("inline_code_theme") or self.code_theme
+
+        _MARKDOWN_CLASS = _ArchiveMarkdown
+    return _MARKDOWN_CLASS
+
+
+def _shared_parser() -> Any:
+    global _PARSER
+    if _PARSER is None:
+        from markdown_it import MarkdownIt
+
+        _PARSER = MarkdownIt().enable("strikethrough").enable("table")
+    return _PARSER
+
+
+def __getattr__(name: str) -> Any:
+    """``ArchiveMarkdown`` stays importable without importing rich.markdown."""
+
+    if name == "ArchiveMarkdown":
+        return _markdown_class()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 # ----------------------------------------------------------------------- code
-def _token_style(token: PygmentsToken) -> str:
+def _token_style(token: Any) -> str:
     """Monochrome syntax: weight and luminance carry the meaning, not hue."""
+
+    from pygments.token import Comment, Keyword, Name, Number, Operator, String
 
     if token in Comment:
         return f"italic {pal.FAINT}"
@@ -146,6 +192,9 @@ def _fence_body(source: str) -> tuple[str, str]:
 def highlight(source: str, lang: str) -> list[Text]:
     """Pygments token stream → one ``Text`` per line (no bar, no plate)."""
 
+    from pygments.lexers import TextLexer, get_lexer_by_name
+    from pygments.util import ClassNotFound
+
     lexer = TextLexer()
     if lang:
         try:
@@ -174,12 +223,20 @@ def _plain(source: str) -> list[Text]:
 
 
 # -------------------------------------------------------------------- renderer
+_BLANK = Text("")
+"""Shared empty separator line (never mutated: callers copy it on insert)."""
+
+
 @dataclass
 class _Cached:
     width: int
     theme: str
     blocks: list[tuple[str, str, list[Text]]]
     lines: int = 0
+    #: ``blocks`` joined with the blank separator line the caller expects.  Kept
+    #: so an unchanged part is returned without copying a single ``Text``.
+    out: list[Text] | None = None
+    source: str = ""
 
 
 class MarkdownRenderer:
@@ -194,11 +251,23 @@ class MarkdownRenderer:
     # -- public ----------------------------------------------------------
     def render(self, key: str, text: str, width: int, console: Console) -> list[Text]:
         width = max(8, width)
-        blocks = split_blocks(text)
+        theme = pal.active().name
         cached = self._parts.get(key)
+        if (
+            cached is not None
+            and cached.width == width
+            and cached.theme == theme
+            and cached.source == text
+            and cached.out is not None
+        ):
+            # Nothing changed (a repaint of an idle transcript): hand back the
+            # previous result as-is.  No parse, no copy, no allocation.
+            return cached.out
+
+        blocks = split_blocks(text)
         rendered: list[tuple[str, str, list[Text]]] = []
         reuse = 0
-        if cached is not None and cached.width == width and cached.theme == pal.active().name:
+        if cached is not None and cached.width == width and cached.theme == theme:
             old = cached.blocks
             # Everything but the trailing (open) block can be reused verbatim.
             limit = min(len(old), max(0, len(blocks) - 1))
@@ -208,24 +277,20 @@ class MarkdownRenderer:
                 and old[reuse][1] == blocks[reuse].source
             ):
                 reuse += 1
-            rendered = [
-                (kind, source, [line.copy() for line in lines])
-                for kind, source, lines in old[:reuse]
-            ]
+            rendered = old[:reuse]
         for block in blocks[reuse:]:
             rendered.append((block.kind, block.source, self._render_block(block, width, console)))
-        previous = self._parts.get(key)
-        if previous is not None:
-            self._lines -= previous.lines
+        if cached is not None:
+            self._lines -= cached.lines
         count = sum(len(lines) for _, _, lines in rendered)
-        self._parts[key] = _Cached(width, pal.active().name, rendered, count)
-        self._lines += count
-        self._trim()
         out: list[Text] = []
         for index, (_, _, lines) in enumerate(rendered):
             if index:
-                out.append(Text(""))
+                out.append(_BLANK)
             out.extend(lines)
+        self._parts[key] = _Cached(width, theme, rendered, count, out, text)
+        self._lines += count
+        self._trim()
         return out
 
     def _trim(self) -> None:
@@ -256,7 +321,7 @@ class MarkdownRenderer:
 
     def _markdown_lines(self, source: str, width: int, console: Console) -> list[Text]:
         options = console.options.update(max_width=width, min_width=1)
-        segments = console.render_lines(ArchiveMarkdown(source), options=options, pad=False)
+        segments = console.render_lines(_markdown_class()(source), options=options, pad=False)
         lines: list[Text] = []
         for line in segments:
             text = Text()
@@ -293,8 +358,10 @@ RENDERER = MarkdownRenderer()
 """Process-wide cache; part ids are unique, so sharing is safe."""
 
 
+# ``ArchiveMarkdown`` is deliberately absent: it is built on first use by the
+# module-level ``__getattr__`` above, so importing this module never imports
+# ``rich.markdown``.
 __all__ = [
-    "ArchiveMarkdown",
     "MarkdownRenderer",
     "MdBlock",
     "RENDERER",

@@ -5,10 +5,12 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_markdown.py`（29）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
-  <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）
+  <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
+  <http://127.0.0.1:8766/docs/assets/theme/tui-dark.svg>（深色，2026-12-03）·
+  <http://127.0.0.1:8766/docs/assets/theme/tui-light.svg>（浅色，同一会话）
 
 ---
 
@@ -38,20 +40,40 @@ tui_main.py   nini（无子命令）入口 + --screenshot / palette 截图 harne
 ```
 render.py    一条消息 → 逻辑 Text 行 + 可点击卡片区间（纯函数）
 markdown.py  按块切分 markdown，缓存已闭合块，只重渲染尾部未闭合块
-palette.py   唯一调色板（hex 常量 + rich Theme），渲染层与 CSS 都从这里取值
+palette.py   两套调色板（dark / light）+ rich Theme；渲染层与 CSS 都从这里取值
 ```
 
-配色纪律：**纯黑 `#000000`** 底、面板/代码块 `#0A0A0A`、分隔线 `#1A1A1A`、边线 `#2A2A2A`；
-正文 `#E0E0E0`（对 `#000` 15.9:1）、次级 `#8A8A8A`（6.1:1）、极弱 `#5A5A5A`（仅装饰性元信息）。
-彩色只留两处：`#5B5BF5`（焦点/选中/当前项竖条）与 `#3DDC97`（唯一一处「已连接」圆点）；
-警告 `#C9A227`、错误 `#C25B5B` 都是低饱和。**没有 `dim` 样式**，也没有主题变量（`$text-muted` 之类），
-全部真彩色 hex——浅色终端下也不会出现「白底浅灰字」。
+配色纪律：**没有装饰色**。深色是档案馆（纯黑底、冷白字），浅色是纸（暖白底、近黑字），
+彩色只留两处：indigo（焦点/选中/当前项竖条）与绿（唯一一处「已连接」圆点）；
+警告、错误都是低饱和。**没有 `dim` 样式**，所有颜色都是显式 hex（真彩色），
+渲染层禁止依赖终端默认色——浅色终端下也不会出现「白底浅灰字」。
 
-**背景是不透明契约**：`render.py::strip_background()` 在每条 Strip 出口补齐 `bgcolor`
-（默认 `#000000`，代码块/选中/行内码已有的底色原样保留），空白行与滚动条列同样补齐；
-`NiniTUIApp` 另把 `theme` 钉死为 `textual-dark`。原因是 Rich 对未设置底色的 run 给的是
-`bgcolor=None`，而 Textual 不会为 `ScrollView.render_line` 的输出补画控件底色——浅色终端下
-这些格子会直接透出终端的白底（曾在真实终端上出现「消息区白底黑字」）。
+两套色板（`palette.py::DARK` / `LIGHT`，字段一一对应）：
+
+| 角色 | 深色（现状） | 浅色（纸） | 说明 |
+| --- | --- | --- | --- |
+| 底 `INK` | `#000000` | `#F4F4F0` | 全屏背景、消息区、侧栏 |
+| 面板 `PANEL` | `#0A0A0A` | `#FFFFFF` | 输入框、代码块、审批条 |
+| 弹层 `OVERLAY` | `#12121A` | `#FFFFFF` | 命令面板 / 会话列表 / `@` 面板 |
+| 分隔线 `RULE` | `#1A1A1A` | `#DCDCD6` | 消息头横线、边框 |
+| 边线 `EDGE` | `#2A2A2A` | `#C6C6BE` | 卡片角、代码块竖线 |
+| 正文 `TEXT` | `#E0E0E0`（15.9:1） | `#141414`（16.7:1） | ≥7:1 |
+| 次级 `DIM` | `#8A8A8A`（6.1:1） | `#5F5F5F`（5.8:1） | ≥4.5:1 |
+| 极弱 `FAINT` | `#5A5A5A` | `#6E6E6E`（4.6:1） | 元信息；浅色也过 4.5:1 |
+| indigo `BRAND` | `#5B5BF5` | `#4B4BE0` | 焦点 / 选中 / 当前项竖条 |
+| 成功 `OK` | `#3DDC97` | `#1F8A5F` | 只用于「已连接」圆点 |
+| 警告 `WARN` | `#C9A227` | `#8A6A12`（4.6:1） | 低饱和 |
+| 错误 `ERR` | `#C25B5B` | `#A33A3A`（5.9:1） | 低饱和 |
+| 行内码底 `INLINE_BG` | `#141414` | `#E8E8E2` | 行内 `code` |
+| 选中行 `SELECT` | `#1D1D33` | `#E4E4F5` | 侧栏当前项 |
+
+对比度门槛由 `test_tui_theme.py` 断言：浅色正文 ≥7:1、次级/警告/错误/极弱 ≥4.5:1。
+
+**背景是不透明契约**：`render.py::strip_background()` 在每条 Strip 出口补齐当前主题的 `bgcolor`
+（默认取 `palette.INK`，代码块/选中/行内码已有的底色原样保留），空白行与滚动条列同样补齐。
+原因是 Rich 对未设置底色的 run 给的是 `bgcolor=None`，而 Textual 不会为
+`ScrollView.render_line` 的输出补画控件底色——浅色终端下这些格子会直接透出终端的白底
+（曾在真实终端上出现「消息区白底黑字」）。
 
 | 元素 | 呈现 |
 | --- | --- |
@@ -64,6 +86,91 @@ palette.py   唯一调色板（hex 常量 + rich Theme），渲染层与 CSS 都
 | 侧栏 | 宽 34；每项两行（标题省略号 + `相对时间 · 消息数`）；当前项 `#1D1D33` 底 + 2 格 indigo 竖条 |
 
 侧栏、消息、工具卡的所有状态色都来自 `palette.py`；`app.tcss` 只负责表面（背景、边线、滚动条）。
+
+### 1.2 主题：深色 / 浅色（2026-12-03）
+
+```
+palette.py    Palette(dataclass) × {DARK, LIGHT}；resolve_theme() 决定用哪套
+app.py        App.theme = textual-dark / textual-light；get_theme_variable_defaults() 注入 $nini-*
+app.tcss      DEFAULT_CSS 只写 $nini-ink / $nini-panel / …，不写死 hex
+```
+
+- **解析规则**（`palette.resolve_theme`）：
+  1. `NINI_THEME`（`auto` | `dark` | `light`）最高优先，覆盖配置；
+  2. 否则读 `~/.nini/config.toml` 的 `[appearance].theme`；
+  3. `auto` 看 `COLORFGBG`（格式 `fg;bg`，取**最后一个**字段）：`7` 或 `9–15` 视为浅底
+     （`COLORFGBG="0;15"` → 浅色）；缺省、无法解析或 `0/8` → 深色；
+  4. 非法值（`NINI_THEME=blue`、`theme = "neon"`、`theme = 42`）**不崩溃**：回落 `auto`，
+     右上角 toast + 一条 `!` 系统消息说明原因。
+- **两套都要切换**：`App.theme` 跟主题走（`textual-light` / `textual-dark`），
+  保证 Input / OptionList / Screen 等 Textual 默认控件不下沉成另一套；我们自己的显式 hex
+  通过 CSS 变量 `$nini-*`（`App.get_theme_variable_defaults()`）注入，**任何 `#000000`
+  都不允许直接写在 `app.tcss` / `DEFAULT_CSS` 里**——那正是浅色下「黑底白字残留」的来源。
+- **渲染层**：`render.py` / `markdown.py` / `widgets.py` 通过 `palette.TEXT` 这类模块属性取色
+  （`palette.activate()` 后才生效，避免 `from … import TEXT` 在导入时快照成深色）；
+  markdown 的块缓存 key 里带 palette 名，切主题不会复用旧颜色的行。
+- 浅色下必须无黑底残留在 transcript（含空白行）、代码块、工具卡、状态栏、输入框、侧栏与弹层；
+  `test_tui_theme.py` 逐 segment 断言背景为浅色，并断言 `app.theme == "textual-light"`。
+
+截图：<http://127.0.0.1:8766/docs/assets/theme/tui-dark.svg> ·
+<http://127.0.0.1:8766/docs/assets/theme/tui-light.svg>（同一会话、同一尺寸，只切 `NINI_THEME`）。
+
+### 1.3 滚动、鼠标与「轻」（2026-12-03 性能修复）
+
+用户反馈三条：**滚轮/翻页滚不动**、**鼠标状态怪**、**卡顿**。三个都是实现缺陷，不是观感偏好：
+
+| 现象 | 真因 | 修法 |
+| --- | --- | --- |
+| 滚不动（滚轮 / PgUp / PgDn 都「没反应」） | `TranscriptView.render_line(y)` 收到的是**视口坐标**（Textual 已减掉 padding），却被当成绝对内容行去索引 block → 滚动条与 `scroll_offset` 在动，屏幕永远画第 0 行 | `render_line` 加 `scroll_offset.y`；新增 `_strip_at(内容行)` 给所有内部调用 |
+| 往上滚了一下，下一段流式输出又弹回底部 | Textual 8 **没有 `Scroll` 消息**，`on_scroll()` 永远不会被调用 → `_follow` 恒为 True，每个 delta 的 `_measure()` 都 `scroll_end()` | `watch_scroll_y()` 直接用偏移判定 follow（`offset >= max_scroll_y`）；冷布局期间只允许「向上」清掉 follow |
+| PgUp/PgDn 只有点过消息区才生效，点完还不能打字 | 滚动键绑在 `TranscriptView` 上（widget 级 binding），要先抢焦点；而点击抢焦点又吃掉了下一次击键 | `FOCUS_ON_CLICK = False`（transcript + 侧栏）；`pageup/pagedown` 改为 App 级 priority binding，输入框有焦点时也能滚 |
+| 卡片点不准 / hover 到处闪 | 点击按 `event.y + scroll` 换算，漏了 `padding.top`；且没有 hover 概念 | 点击换算减 padding；hover 只作用于**可点击卡片**，用 `SELECT` 底色，且只有「进入/离开卡片」才重绘 |
+| 打开 1000 条会话要 0.6s 才可输入 | 首帧把所有 block 都 `render` 一遍算高度（每块约 0.3ms） | 首帧只量**底部一屏**；其余由后台 worker 每批 24 块补量（`await asyncio.sleep(0)` 让出事件循环），量完按「距底部行数」保持阅读位置 |
+| 流式输出吃 CPU | ① 事件泵每 40ms 轮询一次（空闲也在轮询）；② 每块 markdown 都新建 `MarkdownIt`（含 linkify 正则编译）；③ `rich.markdown` / `pygments` / `httpx` 在导入期就到场 | ① 事件驱动 + 16ms 合并窗；② 进程级共享 parser；③ 三者改懒导入；④ 每次 delta 只失效被触碰的 block，且保留它的 Strips（不再渲染两遍） |
+
+**滚动契约**（`test_tui_performance.py` 断言）：
+
+- `render_line(y)` = 视口第 `y` 行 = 内容第 `y + scroll_offset.y` 行；滚轮、PgUp/PgDn、
+  `messages.*` 动作、`go_top/go_bottom` 共用同一条换算。
+- `_follow` 是**位置**不是模式：只有「滚到底」才跟随；用户停在上面时，新消息、换宽、
+  后台补量都不得改变阅读位置（按 `max_scroll_y - offset` 锚定）。
+- 滚动条 gutter 恒留 2 格（`scrollbar-gutter: stable`）：否则会话一旦超过一屏，
+  换行宽度会在 72/70 之间跳，最后两格（时间戳）被裁掉。
+
+**「轻」的口径**（`apps/nini-cli/scripts/tui_bench.py`，真实 pty，3 次中位数，
+110×34，1000 条消息，50 δ/s）：
+
+| 指标 | 修复前 | 修复后 | 目标 |
+| --- | --- | --- | --- |
+| 启动 → 首帧 | 168 ms | **120 ms** | — |
+| 启动 → 可输入 | 622 ms | **183 ms** | < 300 ms |
+| 按键回显（1 字节 → 屏上出现） | 23.4 ms | **21.5 ms** | < 30 ms |
+| 滚轮 → 重绘一帧 | 8.8 ms | **8.0 ms** | < 16 ms |
+| 空闲 CPU（一个核的 %） | 1.11% | **0.66%** | ≈ 0 |
+| 50 δ/s 流式 CPU / 帧率 | 35.8% / — | **25.9% / 33 fps** | 不卡 |
+
+以上 6 个「修复后」数字取自同一次 `--runs 3`；同一台机器上重复跑，启动首帧/可输入落在
+120–142 ms / 180–210 ms，基线 622 ms 与之不在一个量级，差值来自「首帧是否量完 1000 块」。
+
+- 首帧之前基线要 622ms 是因为「先量完 1000 块再画」，与机器无关；
+  修复后首帧与历史长度解耦（首帧只量 ~53 块）。
+- 空闲时唯一的周期性工作是输入框光标闪烁（0.5s，2 次/秒，单格重绘）与 Textual
+  每秒一次的 `Update`；事件泵已无轮询（`EventPump` 挂在 `asyncio.Event` 上）。
+  纯 Textual 空 App 的地板是 0.07%。
+- 回显 23.4→21.5ms 都在 30ms 门内且差异在噪声范围；这一项的瓶颈是终端逐帧 diff，不在 Python。
+
+截图（stub service，同一会话的滚动中间态与卡片 hover 态）：
+
+| 文件 | 说明 |
+| --- | --- |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-scroll-mid.png> | 停在 turn 28–31（非底部），右侧滚动条 thumb 在中间 |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-scroll-card.png> | 工具卡展开 + hover（`SELECT` 底），页脚变 `ctrl+t 折叠` |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-scroll-card-light.png> | 同上，浅色主题（`NINI_THEME=light`）：纸底、hover 为 `#E4E4F5`、无黑底残留 |
+
+复现命令：`uv run python apps/nini-cli/scripts/tui_bench.py --runs 3`
+（`--json` 出机器可读的 `screenshots/tui-bench.json`；`--stream-rate 0` 关掉压力阶段）。
+截图：`uv run python apps/nini-cli/scripts/tui_scroll_screenshot.py [zh|en] [suffix]`
+（`NINI_THEME=light … zh -light` 出浅色版）。
 
 ---
 
@@ -149,6 +256,10 @@ leader 用状态机而不是 Textual 序列绑定：按下 `ctrl+x` → 记录 d
 `~/.nini/config.toml`（`NINI_HOME` 可改目录）：
 
 ```toml
+[appearance]
+# auto（默认，跟随终端）| dark | light；NINI_THEME 可临时覆盖
+theme = "auto"
+
 [keybinds]
 # leader 键本身（默认 ctrl+x）；写 false / "none" 表示禁用所有 <leader> 组合
 leader = "ctrl+x"
@@ -238,11 +349,55 @@ $ uv run pytest apps/nini-cli/tests/test_tui_markdown.py -q
 29 passed
 ```
 
+主题（`task-nini-n69c-tui-f502d8`，2026-12-03）：
+
+```console
+$ uv run pytest apps/nini-cli -q
+382 passed in 47.6s
+$ uv run ruff check apps/nini-cli
+All checks passed!
+$ uv run pytest apps/nini-cli/tests/test_tui_theme.py -q
+21 passed
+```
+
+滚动 / 鼠标 / 性能（`task-nini-n72-tui-a103ed`，2026-12-03）：
+
+```console
+$ uv run pytest apps/nini-cli -q
+402 passed in 53.2s
+$ uv run ruff check apps/nini-cli
+All checks passed!
+$ uv run pytest apps/nini-cli/tests/test_tui_performance.py -q
+20 passed
+$ uv run python apps/nini-cli/scripts/tui_bench.py --runs 3
+  startup: first paint         120.36 ms
+  startup: ready to type       182.88 ms   启动到可输入 target ≤300ms: PASS
+  key echo                      21.54 ms   按键回显 target ≤30ms: PASS
+  scroll: wheel → frame          8.02 ms   滚动每帧 target ≤16ms: PASS
+  idle CPU                       0.66 %   空闲 CPU target ≤1%: PASS
+  stream CPU (50 δ/s)           25.85 %
+  stream frames (50 δ/s)        32.90 fps
+  scroll offsets           6473 → 6461 (wheel) → 6433 (pgup) → 6461 (pgdn) → 6473 (bottom)
+  verdict: OK
+```
+
+覆盖点（`test_tui_performance.py`，20 条）：`render_line` 跟随滚动偏移（滚动前后视口内容必须不同）、
+滚轮上滚后**不会被下一段 delta 弹回底部**、`follow` 在回底后恢复、输入框有焦点时 PgUp/PgDn 仍可滚、
+浅色主题下滚动与底色、冷布局首帧只量一屏（`first_frame_blocks < 100`）且 `wait_layout()` 后补齐、
+一次 delta 只量 1 块、纯重绘不重新解析 markdown、点击卡片既展开又**不抢输入焦点**（含 padding 换算）、
+hover 只在卡片上且同卡内移动零重绘、hover 底色为 `SELECT`、事件泵把 60 帧合并成 ≤6 次、
+空闲泵 200ms 内 CPU < 20ms、启动/回显预算（宽松阈值，真实 pty 数字见上表）、
+共享 parser 与 stock `rich.markdown` 输出一致、markdown 缓存命中返回同一对象、窗口缩放时保持测完且不掉到底。
+
+覆盖点（`test_tui_theme.py`）：`NINI_THEME` 覆盖配置、`auto` 读 `COLORFGBG`（`0;15` → 浅色）、
+非法值回落 auto + warning、`[appearance].theme` 解析与坏值降级、浅色对比度门槛、
+浅色 transcript 无黑底残留、深→浅切换不复用旧缓存、`App.theme` 与状态栏/输入框/transcript 实际背景。
+
 覆盖点（`test_tui_markdown.py`）：标题/列表/行内码/引用/链接/粗斜体渲染、代码块竖线与 `#0A0A0A` 底、
 未闭合围栏、流式只重渲染尾部块（`MarkdownRenderer.blocks_rendered` 计数）、侧栏省略与当前项底色、
 reasoning 折叠行数、工具卡参数与折叠提示、1000 条消息 < 2s 且仍虚拟化、
 system 提示既无 `dim` 也不低于 4.5:1（含 `#5A5A5A` 被排除的正反例）、
-浅色终端下 transcript/侧栏每条 Strip 都带显式 `#000000` 底色（`COLORFGBG=0;15`）。
+显式 `NINI_THEME=dark` 时，浅色终端（`COLORFGBG=0;15`）下 transcript/侧栏每条 Strip 仍带显式 `#000000` 底色。
 
 截图（stub service，同一份会话内容，112×44）：
 
@@ -251,7 +406,9 @@ system 提示既无 `dim` 也不低于 4.5:1（含 `#5A5A5A` 被排除的正反�
 | <http://127.0.0.1:8766/docs/nini/tui/tui-before.png> | HEAD（`44b01a2`）渲染：markdown 原样显示、品牌色、侧栏换行裁切 |
 | <http://127.0.0.1:8766/docs/nini/tui/tui-after.png> | 重做后：单色档案馆排版 + markdown |
 | <http://127.0.0.1:8766/docs/nini/tui/tui-archive.png> | 同版本、reasoning 与工具卡展开态 |
-| <http://127.0.0.1:8766/docs/nini/tui/tui-light-terminal.png> | 浅色终端模拟（`COLORFGBG=0;15`，画布白色）：应用自身仍全黑，未透出一格终端底色 |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-light-terminal.png> | 浅色终端模拟（`COLORFGBG=0;15`，画布白色）：显式深色主题下应用自身仍全黑，未透出一格终端底色 |
+| <http://127.0.0.1:8766/docs/assets/theme/tui-dark.svg> | 主题：深色（`NINI_THEME=dark`，104×30） |
+| <http://127.0.0.1:8766/docs/assets/theme/tui-light.svg> | 主题：浅色（`NINI_THEME=light`，同一会话同一尺寸） |
 
 SVG 同名文件在同目录；生成方式为 `app.export_screenshot()` + 自写栅格化脚本（CJK 宽字符按 2 格推进，
 Rich 的 SVG 导出按等宽拉丁字宽度排字，中文会重叠，因此 PNG 不走 SVG 转码）。

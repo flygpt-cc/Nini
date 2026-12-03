@@ -162,7 +162,18 @@ class NiniTUIApp(App[None]):
 
     # ------------------------------------------------------------- bindings
     def _install_bindings(self) -> None:
-        for key, action_id in self.keymap.single_bindings().items():
+        bindings: dict[str, str] = dict(self.keymap.single_bindings())
+        # Transcript scrolling has to work *while the prompt has focus* — that is
+        # where the cursor spends its life, and the old widget-scope bindings on
+        # TranscriptView only fired after a click had stolen focus, which is why
+        # scrolling read as "broken".  PageUp/PageDown are no-ops in a three-line
+        # TextArea, so claiming them here costs nothing and wins the scroll.
+        for action_id in ("messages.page_up", "messages.page_down"):
+            for key in self.keymap.keys_for(action_id):
+                if self.keymap.leader is not None and key == self.keymap.leader:
+                    continue
+                bindings.setdefault(key, action_id)
+        for key, action_id in bindings.items():
             self._bindings.bind(key, f"dispatch({action_id!r})", priority=True)
 
     def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
@@ -1280,6 +1291,19 @@ class NiniTUIApp(App[None]):
 
     async def wait_bootstrap(self, timeout: float = 8.0) -> None:
         await asyncio.wait_for(self.bootstrap_done.wait(), timeout)
+
+    async def wait_layout(self, timeout: float = 10.0) -> None:
+        """Wait until the transcript has measured its whole history.
+
+        Only the tail is measured on the first frame (a 1000-turn session must not
+        delay the first keystroke); the rest follows in a background worker.
+        """
+
+        async def _wait() -> None:
+            while not self.transcript.layout_complete:
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(_wait(), timeout)
 
     async def wait_turn(self, timeout: float = 8.0) -> None:
         """Wait until the optimistic turn flag clears (message.completed / abort)."""

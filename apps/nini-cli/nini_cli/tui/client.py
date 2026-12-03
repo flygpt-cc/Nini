@@ -9,9 +9,10 @@ command palette says so instead of the TUI crashing.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator, Mapping
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
-from nini_client import NiniClient
+if TYPE_CHECKING:  # pragma: no cover - typing only
+    from nini_client import NiniClient
 
 
 @runtime_checkable
@@ -56,7 +57,6 @@ class NiniClientAdapter:
     @property
     def raw(self) -> NiniClient:
         return self._client
-
     async def info(self) -> dict[str, Any]:
         return await self._client.info()
 
@@ -127,6 +127,10 @@ class NiniClientAdapter:
 
 
 def make_client(service_url: str, *, token: str | None, timeout: float = 30.0) -> TuiClient:
+    # ``nini_client`` pulls in httpx (~50 ms of import) which a pure ``nini``
+    # start would otherwise pay before the first frame is painted.
+    from nini_client import NiniClient
+
     return NiniClientAdapter(NiniClient(service_url, token=token, timeout=timeout))
 
 
