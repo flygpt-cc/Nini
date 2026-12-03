@@ -50,7 +50,8 @@ from nini_cli.tui.keymap import (
 from nini_cli.tui.models import Change, PermissionEntry
 from nini_cli.tui.pointer import PointerCursor
 from nini_cli.tui.render import flatten_tree
-from nini_cli.tui.store import TuiStore
+from nini_cli.tui.status_line import FRAME_MS, StatusKeys
+from nini_cli.tui.store import TuiStore, env_max_iterations
 from nini_cli.tui.stream import EventPump
 from nini_cli.tui.widgets import (
     COMMANDS,
@@ -94,6 +95,36 @@ PROMPT_QUEUE_MAX = 10
 """The service's per-session queue cap (contract §28): the 11th is 429."""
 
 _BUSY_SECONDS_RE = re.compile(r'(?:running_ms"?\s*:\s*(\d+)|\((\d+)s\))', re.IGNORECASE)
+
+_MODEL_LABELS: dict[str, str] | None = None
+"""``provider/model`` → display name, read from ``providers.json`` once."""
+
+
+def _catalog_model_labels() -> dict[str, str]:
+    """Friendly model names for the status row (cached for the process).
+
+    Read-only and fully guarded: a corrupt catalogue just means the row shows
+    the model id, which is still correct.
+    """
+
+    global _MODEL_LABELS
+    if _MODEL_LABELS is not None:
+        return dict(_MODEL_LABELS)
+    labels: dict[str, str] = {}
+    try:
+        from nini_core import providers as catalog
+
+        config = catalog.load()
+        for provider_id, provider in getattr(config, "providers", {}).items():
+            for model in getattr(provider, "models", []):
+                name = getattr(model, "name", None)
+                model_id = getattr(model, "id", None)
+                if name and model_id:
+                    labels[f"{provider_id}/{model_id}"] = name
+    except Exception:  # noqa: BLE001 — labels are cosmetic, never fatal
+        labels = {}
+    _MODEL_LABELS = labels
+    return dict(labels)
 
 
 def _busy_seconds(exc: BaseException) -> int | None:
@@ -189,6 +220,10 @@ class NiniTUIApp(App[None]):
         self._flush_interval = flush_interval
 
         self.store = TuiStore()
+        # Contract §24: the daemon started from this environment honours
+        # `NINI_MAX_ITERATIONS`; knowing it turns the progress bar determinate.
+        # `server.hello` (or `turn.finished{iterations}`) can refine it later.
+        self.store.max_iterations = env_max_iterations()
         self.pump: EventPump | None = None
         self.connection = "connecting"
         self.connection_detail = ""
@@ -214,10 +249,13 @@ class NiniTUIApp(App[None]):
         self._notices_announced = False
         self._loading_earlier = False
         self._hint_plain = ""
-        # Turn status ticking: one interval only while a turn runs; the fade
-        # after `turn.finished` is a single one-shot timer (idle = no timer).
+        # Turn status: one 10 fps interval while a turn runs (the status row
+        # animates), and a single one-shot hold timer after it ends.  Idle keeps
+        # no timer at all — the N72 CPU budget.
         self._turn_timer: Any | None = None
         self._fade_timer: Any | None = None
+        self._turn_second: int | None = None
+        """Last whole second painted onto running tool cards (1 Hz, not 10 Hz)."""
 
         # -- keymap / leader state machine ------------------------------
         self.keymap = keymap or Keymap.load()
@@ -369,6 +407,7 @@ class NiniTUIApp(App[None]):
         self.transcript.set_scrollbar_mode(self._scrollbar_mode)
         self.sidebar.set_scrollbar_mode(self._scrollbar_mode)
         self.prompt.focus()
+        self._load_model_labels()
         self._refresh_all(force=True)
         self.call_after_refresh(self._refresh_hint)
         for warning in self.keymap_warnings:
@@ -387,6 +426,9 @@ class NiniTUIApp(App[None]):
             info = await client.info()
             if isinstance(info, dict):
                 self.store.server = dict(info)
+                # `/api/info` carries the live budget (§24); the ws hello may
+                # not.  Either way the bar goes determinate only when told.
+                self.store.set_max_iterations(info.get("max_iterations"))
                 workspace = info.get("workspace")
                 if isinstance(workspace, str) and workspace:
                     self.store.workspace = workspace
@@ -441,6 +483,19 @@ class NiniTUIApp(App[None]):
         self.store.default_model = getattr(self._config, "default_model", "") or ""
         self._client = make_client(url, token=service_token())
         return self._client
+
+    # ------------------------------------------------------ model labels
+    def _load_model_labels(self) -> None:
+        """``provider/model`` → display name from ``providers.json`` (one read).
+
+        The status row shows ``Build · DeepSeek V4.1 Flash · deepseek-mainland``
+        like opencode instead of the raw id.  A missing / broken catalogue is not
+        an error: the row falls back to the ref's own id.
+        """
+
+        if self.store.model_display:
+            return
+        self.store.model_display = _catalog_model_labels()
 
     def _start_pump(self) -> None:
         if self.pump is not None:
@@ -684,6 +739,12 @@ class NiniTUIApp(App[None]):
         if change.queue_changed:
             self._refresh_queue()
         if change.turn_changed:
+            if self.store.turn_is_running():
+                self._turn_second = None
+            self._sync_turn_status()
+        elif change.queue_changed and self.store.turn_is_running():
+            # The right edge of the status row advertises `alt+enter 插队` only
+            # while something is queued — so a queue change repaints it.
             self._sync_turn_status()
         self.transcript.refresh_content(
             change.touched_messages,
@@ -864,23 +925,46 @@ class NiniTUIApp(App[None]):
             pass
 
     # ---------------------------------------------------------- turn status
-    def _sync_turn_status(self) -> None:
-        """Render the turn line and own its timers (1 s while running).
+    #: How long a finished turn keeps its colour before fading (contract §1.6.1:
+    #: the `✓` stays OK for two seconds; a failure is worth reading for longer).
+    HOLD_SECONDS = {"completed": 2.0}
+    DEFAULT_HOLD_SECONDS = 8.0
 
-        Running: a repeating 1 s timer repaints only this line plus any running
-        tool card.  Finished: the timer stops and a single 30 s fade timer is
-        armed.  Idle before any turn: no timer at all (N72 idle CPU goal).
+    def _status_keys(self) -> StatusKeys:
+        """The real bindings, so a hint can never advertise a dead key."""
+
+        interrupt = self._primary_key("session.interrupt") or "esc"
+        if interrupt == "escape":
+            interrupt = "esc"  # same key, one cell cheaper and universally read
+        priority = self._primary_key("input.submitPriority") or "alt+enter"
+        queue = self._primary_key("queue.open") or "ctrl+x q"
+        return StatusKeys(interrupt=interrupt, priority=priority, queue=queue)
+
+    def _sync_turn_status(self) -> None:
+        """Render the turn row and own its timers.
+
+        Running: a 10 fps interval repaints **only** this row (tool cards get
+        their clock at 1 Hz from the same tick).  Finished: the tick stops and a
+        single hold timer is armed.  Idle before any turn: no timer at all.
         """
 
         store = self.store
+        elapsed = store.turn_elapsed_ms() or 0
+        model, provider = store.model_label()
         try:
             self.turn_status.update_state(
                 state=store.turn_state,
                 tool=store.turn_tool,
-                elapsed_ms=store.turn_elapsed_ms(),
+                elapsed_ms=elapsed,
                 steps=store.turn_steps,
                 error=store.turn_error,
                 faded=store.turn_faded,
+                frame=elapsed // FRAME_MS,
+                model=model,
+                provider=provider,
+                queue_len=store.queue_count(),
+                max_iterations=store.max_iterations,
+                keys=self._status_keys(),
             )
         except Exception:  # noqa: BLE001 — not mounted yet / teardown
             return
@@ -895,7 +979,7 @@ class NiniTUIApp(App[None]):
     def _ensure_turn_timer(self) -> None:
         if self._turn_timer is not None:
             return
-        self._turn_timer = self.set_interval(1.0, self._tick_turn)
+        self._turn_timer = self.set_interval(FRAME_MS / 1000, self._tick_turn)
 
     def _stop_turn_timer(self) -> None:
         timer, self._turn_timer = self._turn_timer, None
@@ -908,7 +992,9 @@ class NiniTUIApp(App[None]):
     def _ensure_fade_timer(self) -> None:
         if self._fade_timer is not None:
             return
-        self._fade_timer = self.set_timer(30.0, self._fade_turn_status)
+        state = self.store.turn_state
+        delay = self.HOLD_SECONDS.get(state, self.DEFAULT_HOLD_SECONDS)
+        self._fade_timer = self.set_timer(delay, self._fade_turn_status)
 
     def _cancel_fade_timer(self) -> None:
         timer, self._fade_timer = self._fade_timer, None
@@ -925,12 +1011,23 @@ class NiniTUIApp(App[None]):
             self._sync_turn_status()
 
     def _tick_turn(self) -> None:
-        """Once per second: repaint the status line and the running tool cards."""
+        """One animation frame (10 fps): the status row, and cards at 1 Hz.
 
+        The transcript is *not* touched every frame: a long ``bash`` run only
+        needs its own clock to move once a second, and re-laying out a block ten
+        times a second would show up as jitter on a big transcript.
+        """
+
+        if not self.store.turn_is_running():
+            self._stop_turn_timer()
+            return
         self._sync_turn_status()
-        touched = self.store.running_tool_messages()
-        if touched:
-            self.transcript.refresh_content(touched)
+        elapsed = (self.store.turn_elapsed_ms() or 0) // 1000
+        if elapsed != self._turn_second:
+            self._turn_second = elapsed
+            touched = self.store.running_tool_messages()
+            if touched:
+                self.transcript.refresh_content(touched)
 
     def _reset_turn_status(self) -> None:
         """Session switch: forget the previous turn (and its timers)."""
@@ -938,6 +1035,7 @@ class NiniTUIApp(App[None]):
         self.store.reset_turn()
         self._cancel_fade_timer()
         self._stop_turn_timer()
+        self._turn_second = None
         if self.store.active is not None and self.store.active.status == "running":
             self.store.begin_turn()
         self.store.turn_started = self.store.turn_is_running()

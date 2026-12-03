@@ -201,8 +201,9 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.hover.approval": ("↗ 点击聚焦，y/a/n 选择", "↗ click to focus, y/a/n to choose"),
     "tui.opening": ("正在打开 {title}…", "Opening {title}…"),
     "tui.hint.generating": ("正在生成…", "Generating…"),
-    # Turn status line (contract N95): running states + finished reasons.
+    # Turn status line (contract N95/N97): running states + finished reasons.
     "tui.turn.thinking": ("思考中", "Thinking"),
+    "tui.turn.thinkingSecs": ("思考中 · {seconds}s", "Thinking · {seconds}s"),
     "tui.turn.tool": (
         "调用 {tool} · {seconds}s · 第 {steps} 步",
         "Calling {tool} · {seconds}s · step {steps}",
@@ -213,6 +214,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.turn.error": ("失败: {detail}", "Failed: {detail}"),
     "tui.turn.empty": ("模型空响应", "Model returned an empty response"),
     "tui.turn.maxIterations": ("达到 {steps} 轮上限", "Hit the {steps}-round limit"),
+    # §1.6.1: the animated row's model tag and the key hints on its right edge.
+    "tui.status.build": ("Build", "Build"),
+    "tui.status.interrupt": ("{key} 中断", "{key} interrupt"),
+    "tui.status.queue": ("{key} 队列", "{key} queue"),
+    "tui.status.priority": ("{key} 插队", "{key} jump the queue"),
     "tui.hint.keys": (
         "{submit} 发送 · {priority} 插队 · {newline} 换行 · {palette} 命令",
         "{submit} send · {priority} jump the queue · {newline} newline · "

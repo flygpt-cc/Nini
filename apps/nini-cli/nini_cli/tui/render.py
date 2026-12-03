@@ -12,6 +12,7 @@ timestamp, then two columns of indent — no badges, no coloured bubbles.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -28,6 +29,7 @@ from nini_cli.policy import policy_text
 from nini_cli.tui import palette as pal
 from nini_cli.tui.markdown import RENDERER
 from nini_cli.tui.models import MessageData, PartData, PolicyGroup
+from nini_cli.tui.status_line import clip, spinner_glyph
 
 INDENT = "  "
 """Content indent under the role line."""
@@ -105,13 +107,136 @@ def _cells(text: str) -> int:
     return cell_len(text)
 
 
+#: CSI sequences: colours, cursor moves, erase-line (``\x1b[2K``), …
+ANSI_RE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+#: OSC sequences (window titles, hyperlinks): ``\x1b]8;;url\x07``.
+OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
+#: Anything else escape-y, plus the C0 controls that break a one-row cell grid.
+CONTROL_RE = re.compile(r"\x1b[@-Z\\-_]|\x1b[()#][0-9A-Za-z]|[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+TAB = "    "
+"""A tab in tool output: four cells, so wrapping stays cell-accurate."""
+
+MAX_ARG_LINES = 2
+"""A tool's command card shows at most two lines, then ``…``."""
+
+
+def _strip_controls(text: str) -> str:
+    text = ANSI_RE.sub("", text)
+    text = OSC_RE.sub("", text)
+    return CONTROL_RE.sub("", text)
+
+
+def _resolve_cr(line: str) -> str:
+    """Apply carriage-return overwrites the way a terminal does.
+
+    Each segment after a ``\\r`` is written from column 0 and overwrites the
+    text already there — a shorter write leaves the previous tail visible, and a
+    trailing ``\\r`` on its own changes nothing.  That is exactly how progress
+    bars (``10%\\r100%``) and echoed commands behave on screen.
+    """
+
+    if "\r" not in line:
+        return line
+    visible = ""
+    for segment in line.split("\r"):
+        visible = segment + visible[len(segment) :]
+    return visible
+
+
+def clean_line(text: str) -> str:
+    """One line of terminal output with the control layer removed.
+
+    Progress bars and ``git`` rewrite their line with ``\\r``; the terminal shows
+    the *last* write, so that is what we keep.  ANSI colours / OSC titles / C0
+    controls would otherwise land in the cell grid and shift every glyph after
+    them.  Tabs become four spaces (Rich would expand them inconsistently).
+    """
+
+    if not isinstance(text, str):
+        text = str(text)
+    text = _strip_controls(text)
+    text = text.replace("\r\n", " ")
+    return _resolve_cr(text).replace("\t", TAB).rstrip()
+
+
+def clean_lines(value: Any) -> list[str]:
+    """Split terminal output on newlines only, cleaning every line.
+
+    ``str.splitlines`` would also split on ``\\r`` (one carriage return per
+    spinner frame ⇒ hundreds of "lines"); a carriage return is an overwrite, so
+    only the last write on that line survives — what the terminal shows.
+    """
+
+    if value in (None, "", {}, []):
+        return []
+    text = value if isinstance(value, str) else str(value)
+    text = _strip_controls(text).replace("\r\n", "\n")
+    return [_resolve_cr(line).replace("\t", TAB).rstrip() for line in text.split("\n")]
+
+
+def output_lines(value: Any, limit: int) -> list[str]:
+    if value in (None, "", {}, []):
+        return []
+    if isinstance(value, str):
+        lines = clean_lines(value)
+    else:
+        lines = clean_lines(compact(value, limit=4000))
+    while lines and not lines[-1]:
+        lines.pop()  # trailing blank lines are padding, not output
+    shown = lines[:limit]
+    if len(lines) > limit:
+        shown.append(f"… +{len(lines) - limit} lines")
+    return shown
+
+
+def last_output_line(value: Any) -> str:
+    """The most recent non-empty output line (the running card's live tail)."""
+
+    for line in reversed(clean_lines(value)):
+        if line.strip():
+            return line
+    return ""
+
+
+def command_lines(value: Any, *, limit: int = MAX_ARG_LINES) -> list[str]:
+    """The tool's main argument as at most ``limit`` cleaned lines.
+
+    A ``bash`` heredoc keeps its first two lines; everything beyond that folds
+    into a trailing ``…`` so the card never grows a third row for the command
+    and never has to wrap one.
+    """
+
+    if isinstance(value, dict):
+        for key in ("command", "cmd", "path", "file", "pattern", "query", "url"):
+            candidate = value.get(key)
+            if isinstance(candidate, (str, int, float)) and str(candidate).strip():
+                return _clip_lines(clean_lines(str(candidate)), limit)
+        return _clip_lines(clean_lines(compact(value)), limit)
+    if isinstance(value, str):
+        return _clip_lines(clean_lines(value), limit)
+    return _clip_lines(clean_lines(compact(value)), limit)
+
+
+def _clip_lines(lines: list[str], limit: int) -> list[str]:
+    while lines and not lines[0].strip():
+        lines.pop(0)  # leading blank lines would render as an empty first row
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if len(lines) <= limit:
+        return lines
+    shown = lines[:limit]
+    shown[-1] = shown[-1].rstrip() + " …"
+    return shown
+
+
 def compact(value: Any, limit: int = 120) -> str:
     """One-line summary of tool arguments / results."""
 
     if value is None:
         return ""
     if isinstance(value, str):
-        text = value.strip()
+        text = clean_line(value).strip()
     else:
         try:
             text = json.dumps(value, ensure_ascii=False, separators=(",", ":"))
@@ -130,20 +255,6 @@ def arg_summary(value: Any) -> str:
             if isinstance(candidate, (str, int, float)) and str(candidate).strip():
                 return compact(candidate)
     return compact(value)
-
-
-def output_lines(value: Any, limit: int) -> list[str]:
-    if value in (None, "", {}, []):
-        return []
-    if isinstance(value, str):
-        text = value.rstrip("\n")
-    else:
-        text = compact(value, limit=4000)
-    lines = text.splitlines()
-    shown = lines[:limit]
-    if len(lines) > limit:
-        shown.append(f"… +{len(lines) - limit} lines")
-    return shown
 
 
 def _status_style(status: str) -> str:
@@ -302,16 +413,37 @@ def _role_header(message: MessageData, width: int) -> Text:
     return header
 
 
-def _add_indented(lines: _Lines, indent: str, text: str, style: str = "") -> None:
-    """Prefix ``indent`` to every *wrapped* line, not just the first one."""
+def _add_indented(
+    lines: _Lines,
+    indent: str,
+    text: str,
+    style: str = "",
+    *,
+    max_lines: int | None = None,
+) -> None:
+    """Prefix ``indent`` to every *wrapped* line, not just the first one.
+
+    ``max_lines`` caps the block (a command card shows two rows at most) and
+    marks the cut with ``…``; the last piece is re-truncated so the ellipsis
+    still fits inside the viewport.
+    """
 
     inner = max(4, lines.width - _cells(indent))
+    rows: list[Text] = []
     for chunk in text.split("\n"):
         row = Text(chunk, style=style)
         for piece in row.wrap(lines.console, inner) or [row]:
-            wrapped = Text(indent)
-            wrapped.append_text(piece)
-            lines.add(wrapped)
+            rows.append(piece)
+    if max_lines is not None and len(rows) > max_lines:
+        rows = rows[:max_lines]
+        last = rows[-1]
+        if _cells(last.plain) >= inner:
+            last.truncate(max(1, inner - 1))
+        last.append("…")
+    for piece in rows:
+        wrapped = Text(indent)
+        wrapped.append_text(piece)
+        lines.add(wrapped)
 
 
 def _append_text(lines: _Lines, text: str, style: str | None = None) -> None:
@@ -342,11 +474,25 @@ def _append_markdown(lines: _Lines, part: PartData) -> None:
         lines.add(lines.indent(row))
 
 
+def _add_clipped_line(lines: _Lines, indent: str, text: str, style: str = "") -> None:
+    """One output row, truncated (never wrapped) to the available width.
+
+    Tool output is log data: a 400-column JSON line must stay one row, or the
+    card's height would change every time a long line scrolls in.
+    """
+
+    inner = max(4, lines.width - _cells(indent))
+    row = Text(indent)
+    row.append(clip(text.rstrip(), inner), style=style)
+    lines.add(row)
+
+
 def _append_tool(lines: _Lines, part: PartData, *, now: float | None = None) -> None:
     expanded = part.expanded
     start = len(lines.logical)
     status = _status_label(part)
     elapsed = ""
+    seconds = 0
     if part.running and part.started_at is not None and now is not None:
         seconds = max(0, int(now - part.started_at))
         if seconds >= 1:
@@ -355,7 +501,12 @@ def _append_tool(lines: _Lines, part: PartData, *, now: float | None = None) -> 
     header = Text()
     header.append(INDENT)
     header.append("│ ", style=pal.EDGE)
-    header.append("▾ " if expanded else "▸ ", style=pal.DIM)
+    if part.running:
+        # `⠹ bash · 12s`: the card owns a spinner too, but it advances once per
+        # second — the 1 Hz tick repaints this card, never the 10 fps one.
+        header.append(f"{spinner_glyph(seconds)} ", style=pal.BRAND)
+    else:
+        header.append("▾ " if expanded else "▸ ", style=pal.DIM)
     header.append(part.tool_name or "tool", style=f"bold {pal.TEXT}")
     if elapsed:
         # A running card shows the live clock instead of the static "running"
@@ -367,15 +518,33 @@ def _append_tool(lines: _Lines, part: PartData, *, now: float | None = None) -> 
             header.append(f" · {duration_label(part.duration_ms)}", style=pal.FAINT)
     lines.add(header)
 
-    args = arg_summary(part.tool_input)
+    # The command itself: cleaned, at most two rows, cut with `…`.
+    args = "\n".join(command_lines(part.tool_input))
     if args:
-        _add_indented(lines, INDENT + "│ ", args, pal.DIM)
+        _add_indented(
+            lines,
+            INDENT + "│ ",
+            args,
+            pal.DIM,
+            max_lines=MAX_ARG_LINES,
+        )
 
-    limit = MAX_EXPANDED_OUTPUT if expanded else MAX_COLLAPSED_OUTPUT
-    value = part.error if part.error else part.output
-    output = output_lines(value, limit)
-    for row in output:
-        _add_indented(lines, INDENT + "│ ", row, pal.ERR if part.error else pal.BODY)
+    if part.running:
+        # The last line the tool has printed so far — the live tail of a long
+        # `bash` run, one row, always truncated.
+        tail = last_output_line(part.output)
+        if tail:
+            _add_clipped_line(lines, INDENT + "│ ", tail, pal.FAINT)
+    else:
+        limit = MAX_EXPANDED_OUTPUT if expanded else MAX_COLLAPSED_OUTPUT
+        value = part.error if part.error else part.output
+        for row in output_lines(value, limit):
+            _add_clipped_line(
+                lines,
+                INDENT + "│ ",
+                row,
+                pal.ERR if part.error else pal.BODY,
+            )
 
     footer = Text()
     footer.append(INDENT)
@@ -590,11 +759,16 @@ def render_earlier(state: str, *, width: int, console: Console, limit: int = 500
 
 
 __all__ = [
+    "ANSI_RE",
     "arg_summary",
+    "clean_line",
+    "clean_lines",
+    "command_lines",
     "compact",
     "duration_label",
     "empty_transcript",
     "flatten_tree",
+    "last_output_line",
     "output_lines",
     "relative_time",
     "render_earlier",

@@ -49,6 +49,7 @@ from nini_cli.tui.render import (
     strip_background,
     truncate_cells,
 )
+from nini_cli.tui.status_line import compose_status_line
 from nini_cli.tui.store import TuiStore
 
 
@@ -235,12 +236,17 @@ class StatusBar(Static):
 
 
 class TurnStatus(Static):
-    """One line of turn state above the hint: `● 调用 bash · 12s · 第 3 步`.
+    """One animated row of turn state above the hint (contract §1.6 / §1.6.1).
 
-    It is **not** the transcript: the line repaints once per second while a turn
-    runs (the transcript is only touched on real events), and it freezes on the
-    final ``turn.finished`` reason.  Thirty seconds after the turn ended it fades
-    to ``FAINT`` (a one-shot timer — no recurring idle tick).
+    It is **not** the transcript.  While a turn runs the app ticks at 10 fps and
+    rebuilds only this row — the braille spinner advances, the bar fills (or
+    sweeps when the tool-round budget is unknown) and the elapsed seconds tick.
+    Tool cards are repainted at 1 Hz by the same tick, so a long ``bash`` run
+    never re-lays out the transcript.
+
+    Finished turns freeze on one line (``✓ 完成 · 18.4s · 5 步``), hold it in
+    ``OK`` for two seconds and then fade to ``FAINT`` — a single one-shot timer,
+    never a recurring one.  Idle keeps **no** timer at all (the N72 CPU budget).
     """
 
     DEFAULT_CSS = """
@@ -249,18 +255,29 @@ class TurnStatus(Static):
         background: $nini-ink;
         color: $nini-dim;
         padding: 0 1;
+        text-wrap: nowrap;
     }
     """
 
     #: Final reasons that carry their own copy (contract N95).
     FINAL_REASONS = ("completed", "aborted", "error", "empty", "max_iterations")
 
+    #: Used before the compositor knows the width (first paint, headless tests).
+    FALLBACK_WIDTH = 108
+
     def __init__(self) -> None:
         super().__init__("", id="turn-status")
         self._plain = ""
+        self._params: dict[str, Any] = {}
+        self._key: tuple[Any, ...] | None = None
+        self.renders = 0
+        """How many times the row was actually rebuilt (tests: 0 while idle)."""
 
+    # -- data ------------------------------------------------------------
     def clear(self) -> None:
         self._plain = ""
+        self._params = {}
+        self._key = None
         self.update("")
 
     def update_state(
@@ -272,59 +289,72 @@ class TurnStatus(Static):
         steps: int = 0,
         error: str = "",
         faded: bool = False,
+        frame: int = 0,
+        model: str = "",
+        provider: str = "",
+        queue_len: int = 0,
+        max_iterations: int | None = None,
+        keys: Any = None,
     ) -> None:
         if state == "idle":
             self.clear()
             return
-        elapsed_ms = max(0, int(elapsed_ms or 0))
-        running = state in {"thinking", "tool", "generating"}
-        if running:
-            seconds = str(elapsed_ms // 1000)
-        else:
-            seconds = f"{elapsed_ms / 1000:.1f}"
+        self._params = {
+            "state": state,
+            "tool": tool,
+            "elapsed_ms": max(0, int(elapsed_ms or 0)),
+            "steps": max(0, int(steps or 0)),
+            "error": error,
+            "faded": bool(faded),
+            "frame": max(0, int(frame or 0)),
+            "model": model,
+            "provider": provider,
+            "queue_len": max(0, int(queue_len or 0)),
+            "max_iterations": max_iterations,
+            "keys": keys,
+        }
+        self._repaint()
 
-        if state == "thinking":
-            symbol, body = "●", t("tui.turn.thinking")
-        elif state == "tool":
-            symbol, body = "●", t(
-                "tui.turn.tool",
-                tool=tool or "tool",
-                seconds=seconds,
-                steps=max(0, steps),
-            )
-        elif state == "generating":
-            symbol, body = "●", t("tui.turn.generating", seconds=seconds)
-        elif state == "completed":
-            symbol, body = "✓", t("tui.turn.completed", seconds=seconds, steps=max(0, steps))
-        elif state == "aborted":
-            symbol, body = "■", t("tui.turn.aborted")
-        elif state == "error":
-            symbol = "!"
-            body = t("tui.turn.error", detail=compact(error, 48) or t("tui.unknownError"))
-        elif state == "empty":
-            symbol, body = "!", t("tui.turn.empty")
-        elif state == "max_iterations":
-            symbol, body = "!", t("tui.turn.maxIterations", steps=steps or 32)
-        else:
-            self.clear()
+    # -- painting --------------------------------------------------------
+    @property
+    def content_width(self) -> int:
+        """Cells actually available for the row (padding already removed).
+
+        ``content_size`` is the compositor's own answer; ``size`` can still be
+        the *region* width during a layout pass, which would let the row borrow
+        two padding cells and clip the last glyph.
+        """
+
+        try:
+            width = self.content_size.width
+        except Exception:  # noqa: BLE001 — not laid out yet
+            width = 0
+        if width <= 0:
+            width = self.size.width
+        return max(1, width) if width > 0 else self.FALLBACK_WIDTH
+
+    def _repaint(self) -> None:
+        if not self._params:
             return
-
-        if faded:
-            symbol_style = text_style = pal.FAINT
-        elif running:
-            symbol_style, text_style = pal.BRAND, pal.TEXT
-        elif state in {"error", "empty"}:
-            symbol_style = text_style = pal.ERR
-        elif state in {"aborted", "max_iterations"}:
-            symbol_style, text_style = pal.WARN, pal.WARN
-        else:  # completed
-            symbol_style, text_style = pal.OK, pal.DIM
-
-        text = Text()
-        text.append(symbol, style=symbol_style)
-        text.append(" " + body, style=text_style)
+        try:
+            text = compose_status_line(width=self.content_width, **self._params)
+        except Exception:  # noqa: BLE001 — a status row must never break the app
+            return
+        key = (text.plain, self._params.get("state"), self._params.get("faded"))
+        if key == self._key:
+            # Same frame (the tick can fire twice inside one 100 ms bucket):
+            # nothing to repaint, so the compositor stays idle.
+            return
+        self._key = key
+        self.renders += 1
         self._plain = text.plain
         self.update(text)
+
+    def on_resize(self) -> None:
+        # A different width needs a different layout (the tail drops segments in
+        # a fixed order), so re-render the row we already have.
+        self._key = None
+        self._repaint()
 
     @property
     def plain_text(self) -> str:

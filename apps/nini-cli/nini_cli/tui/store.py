@@ -32,6 +32,7 @@ the pump can be reasoned about without a terminal.
 
 from __future__ import annotations
 
+import os
 import time
 from collections.abc import Iterable, Mapping
 from typing import Any
@@ -60,12 +61,34 @@ DEFAULT_CACHE_SIZE = 3
 """How many sessions keep a warm transcript (LRU); the rest are re-snapshotted."""
 
 TURN_RUNNING_STATES = frozenset({"thinking", "tool", "generating"})
-"""States that mean a turn is live (the status line ticks every second)."""
+"""States that mean a turn is live (the status line animates at 10 fps)."""
 
 TURN_FINAL_STATES = frozenset(
     {"completed", "aborted", "error", "max_iterations", "empty"}
 )
 """``turn.finished`` reasons (§N95) — each has its own status-line copy."""
+
+MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
+"""Contract §24: the same variable the daemon uses for one turn's tool budget."""
+
+
+def env_max_iterations(environ: Mapping[str, str] | None = None) -> int | None:
+    """The budget the daemon started from this environment honours, if set.
+
+    A malformed value is ignored (a typo must not silently change the bar into
+    something absurd); an unset variable means "unknown", which keeps the
+    progress bar indeterminate rather than pretending to know.
+    """
+
+    raw = (environ if environ is not None else os.environ).get(MAX_ITERATIONS_ENV)
+    if raw is None or not str(raw).strip():
+        return None
+    try:
+        value = int(str(raw).strip())
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
 
 
 def _as_dict(value: Any) -> dict:
@@ -161,6 +184,13 @@ class TuiStore:
         self.turn_finished_at: float | None = None
         self.turn_duration_ms: int | None = None
         self.turn_faded: bool = False
+        #: Tool rounds one turn gets (contract §24): ``None`` = the daemon never
+        #: told us, so the status bar runs its indeterminate sweep instead of
+        #: drawing a percentage it cannot back up.
+        self.max_iterations: int | None = None
+        #: ``provider/model`` → display name from ``providers.json``
+        #: (``DeepSeek V4.1 Flash``); filled once by the app, never by the store.
+        self.model_display: dict[str, str] = {}
         # -- memory bound -------------------------------------------------
         self.cache_size = max(1, int(cache_size))
         self.message_limit = max(1, int(message_limit))
@@ -508,6 +538,42 @@ class TuiStore:
         if session is not None and session.model:
             return session.model
         return self.default_model or "default"
+
+    def model_label(self) -> tuple[str, str]:
+        """``(model, provider)`` for the status line's ``Build · …`` tag.
+
+        A session model is a ``provider/model`` ref; the friendly name comes from
+        ``providers.json`` when it has one (``DeepSeek V4.1 Flash``), otherwise
+        the ref's own id is shown.  ``provider`` may be empty — the tag then
+        prints just the model rather than inventing a provider.
+        """
+
+        ref = self.model_name()
+        provider = ""
+        model = ref
+        if "/" in ref:
+            head, _, tail = ref.partition("/")
+            if head and tail:
+                provider, model = head, tail
+        advertised = _str(self.server.get("provider_id"))
+        if advertised and not provider:
+            provider = advertised
+        display = self.model_display.get(ref) or self.model_display.get(model)
+        return display or model, provider
+
+    def set_max_iterations(self, value: Any) -> bool:
+        """Record the daemon's tool-round budget (contract §24) when it says it.
+
+        ``None`` / junk leaves the current value alone: unknown must stay unknown
+        so the progress bar keeps sweeping instead of inventing a percentage.
+        """
+
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            return False
+        if self.max_iterations == value:
+            return False
+        self.max_iterations = int(value)
+        return True
 
     @property
     def turn_running(self) -> bool:
@@ -870,6 +936,7 @@ class TuiStore:
         if kind == "server.hello":
             self.server = dict(data)
             self.workspace = _str(data.get("workspace")) or self.workspace
+            self.set_max_iterations(data.get("max_iterations"))
             protocol = data.get("protocol")
             if isinstance(protocol, int) and protocol > 1:
                 return Change(notices=[t("tui.protocolTooNew", protocol=protocol)])

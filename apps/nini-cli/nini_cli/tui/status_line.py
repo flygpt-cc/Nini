@@ -1,0 +1,406 @@
+"""The one-line turn status: spinner, progress bar and segment layout.
+
+Contract §1.6.1 ("运行态要有生命感").  Everything here is **pure**: the line is
+a function of ``(state, elapsed_ms, steps, frame)`` only, with no timer and no
+Textual widget, so a fake clock can assert the animation frame by frame.
+
+Layout while a turn runs (one row, never wrapped)::
+
+    ⠹ 调用 bash · 12s · 第 3 步  ▰▰▱▱▱▱  Build · DeepSeek V4.1 Flash · deepseek-mainland  esc 中断
+
+The head (glyph + what is happening) is left aligned, the tail (progress bar,
+model tag, key hints) is right aligned.  When the row is too narrow the
+segments degrade in a fixed order — see :func:`compose_status_line` — so the
+phase text and ``esc 中断`` survive longest and nothing is ever clipped by the
+terminal (which would wrap the row and push the composer down).
+
+Finished turns get a single line and no bar or hints::
+
+    ✓ 完成 · 18.4s · 5 步
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from rich.cells import cell_len
+from rich.text import Text
+
+from nini_cli.i18n import t
+from nini_cli.tui import palette as pal
+
+SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+"""Braille spinner: 10 frames, one per 100 ms tick (10 fps)."""
+
+FRAME_MS = 100
+"""One animation frame — the status timer ticks at exactly this interval."""
+
+BAR_CELLS = 6
+BAR_FILLED = "▰"
+BAR_EMPTY = "▱"
+SWEEP_FRAMES_PER_CELL = 3
+"""Indeterminate bar: one cell every 3 frames (300 ms), never a fake percent."""
+
+GAP = "  "
+"""Minimum gap between the head and the right-aligned tail."""
+
+RUNNING_STATES = frozenset({"thinking", "tool", "generating"})
+FINAL_STATES = frozenset({"completed", "aborted", "error", "empty", "max_iterations"})
+
+
+@dataclass(frozen=True, slots=True)
+class StatusKeys:
+    """Real key bindings, so a hint can never advertise a key that does nothing."""
+
+    interrupt: str = "esc"
+    priority: str = "alt+enter"
+    queue: str = "ctrl+x q"
+
+
+# ------------------------------------------------------------------ primitives
+def spinner_glyph(frame: int) -> str:
+    """``frame`` 0 → ``⠋``; the sequence loops every 10 frames (~1 s)."""
+
+    return SPINNER_FRAMES[max(0, int(frame)) % len(SPINNER_FRAMES)]
+
+
+def progress_cells(
+    *,
+    steps: int = 0,
+    max_iterations: int | None = None,
+    frame: int = 0,
+) -> str:
+    """Six cells — determinate when the tool-round budget is known.
+
+    * known budget: ``steps / max_iterations`` cells filled (never a percentage
+      that the data cannot back up, and never zero once a step has landed);
+    * unknown budget: a two-cell window sweeping right one cell every 3 frames.
+
+    A full bar means the budget really is spent — no invented progress.
+    """
+
+    if isinstance(max_iterations, int) and not isinstance(max_iterations, bool):
+        if max_iterations > 0:
+            done = max(0, min(int(steps), max_iterations))
+            # No step yet means an empty bar; any step at all means at least one
+            # lit cell (a 3/32 budget would otherwise look frozen at zero), and
+            # a full bar only when the budget is really spent.
+            filled = 0
+            if done > 0:
+                filled = max(1, min(BAR_CELLS, round(done * BAR_CELLS / max_iterations)))
+            return BAR_FILLED * filled + BAR_EMPTY * (BAR_CELLS - filled)
+    start = (max(0, int(frame)) // SWEEP_FRAMES_PER_CELL) % BAR_CELLS
+    cells = [BAR_EMPTY] * BAR_CELLS
+    cells[start] = BAR_FILLED
+    cells[(start + 1) % BAR_CELLS] = BAR_FILLED
+    return "".join(cells)
+
+
+def clip(text: str, width: int) -> str:
+    """Cut to ``width`` cells with a trailing ``…`` (CJK safe, never pads)."""
+
+    if width <= 0:
+        return ""
+    if cell_len(text) <= width:
+        return text
+    if width == 1:
+        return "…"
+    out: list[str] = []
+    used = 0
+    for char in text:
+        step = cell_len(char)
+        if used + step > width - 1:
+            break
+        out.append(char)
+        used += step
+    return "".join(out).rstrip() + "…"
+
+
+# ---------------------------------------------------------------------- pieces
+def _seconds(elapsed_ms: int) -> int:
+    return max(0, int(elapsed_ms)) // 1000
+
+
+def _one_decimal(elapsed_ms: int) -> str:
+    return f"{max(0, int(elapsed_ms)) / 1000:.1f}"
+
+
+def phase_text(
+    *,
+    state: str,
+    tool: str = "",
+    elapsed_ms: int = 0,
+    steps: int = 0,
+    error: str = "",
+) -> str:
+    """The words after the glyph — one per contract state."""
+
+    if state == "thinking":
+        return t("tui.turn.thinkingSecs", seconds=_seconds(elapsed_ms))
+    if state == "tool":
+        return t(
+            "tui.turn.tool",
+            tool=tool or "tool",
+            seconds=_seconds(elapsed_ms),
+            steps=max(0, int(steps)),
+        )
+    if state == "generating":
+        return t("tui.turn.generating", seconds=_seconds(elapsed_ms))
+    if state == "completed":
+        return t(
+            "tui.turn.completed",
+            seconds=_one_decimal(elapsed_ms),
+            steps=max(0, int(steps)),
+        )
+    if state == "aborted":
+        return t("tui.turn.aborted")
+    if state == "error":
+        detail = " ".join(str(error or "").split())
+        return t("tui.turn.error", detail=clip(detail, 48) or t("tui.unknownError"))
+    if state == "empty":
+        return t("tui.turn.empty")
+    if state == "max_iterations":
+        return t("tui.turn.maxIterations", steps=max(0, int(steps)) or 32)
+    return ""
+
+
+def _glyph(state: str, frame: int, faded: bool) -> tuple[str, str]:
+    if state in RUNNING_STATES:
+        return spinner_glyph(frame), pal.FAINT if faded else pal.BRAND
+    if state == "completed":
+        return "✓", pal.FAINT if faded else pal.OK
+    if state in {"aborted", "max_iterations"}:
+        return "■" if state == "aborted" else "!", pal.FAINT if faded else pal.WARN
+    if state in {"error", "empty"}:
+        return "!", pal.FAINT if faded else pal.ERR
+    return "·", pal.FAINT
+
+
+def _body_style(state: str, faded: bool) -> str:
+    if faded:
+        return pal.FAINT
+    if state in RUNNING_STATES:
+        return pal.TEXT
+    if state in {"error", "empty"}:
+        return pal.ERR
+    if state in {"aborted", "max_iterations"}:
+        return pal.WARN
+    return pal.DIM
+
+
+def model_tag(model: str, provider: str) -> str:
+    """``Build · DeepSeek V4.1 Flash · deepseek-mainland`` (provider optional)."""
+
+    model = " ".join(str(model or "").split())
+    provider = " ".join(str(provider or "").split())
+    if not model:
+        return ""
+    tag = f"{t('tui.status.build')} · {model}"
+    if provider and provider != model:
+        tag += f" · {provider}"
+    return tag
+
+
+def _tag_variants(tag: str) -> list[str]:
+    """Full → provider dropped → model clipped → no tag (the drop order)."""
+
+    if not tag:
+        return [""]
+    variants = [tag]
+    parts = tag.split(" · ")
+    if len(parts) > 2:
+        variants.append(" · ".join(parts[:2]))  # provider truncated away first
+    base = parts[0] + " · " + clip(parts[1], 18) if len(parts) > 1 else tag
+    if base not in variants:
+        variants.append(base)  # model itself clipped, still recognisable
+    variants.append("")
+    return variants
+
+
+def _hint_variants(queue_len: int, keys: StatusKeys) -> list[str]:
+    """Full → queue key → jump-the-queue key → interrupt only → none."""
+
+    interrupt = t("tui.status.interrupt", key=keys.interrupt)
+    queue = t("tui.status.queue", key=keys.queue)
+    priority = t("tui.status.priority", key=keys.priority)
+    variants: list[str] = []
+    if queue_len > 0:
+        variants.append(" · ".join((interrupt, queue, priority)))
+    variants.append(" · ".join((interrupt, queue)))
+    if queue_len > 0:
+        variants.append(" · ".join((interrupt, priority)))
+    variants.append(interrupt)
+    variants.append("")
+    seen: list[str] = []
+    for item in variants:
+        if item not in seen:
+            seen.append(item)
+    return seen
+
+
+def _bar_text(cells: str) -> Text:
+    text = Text()
+    for char in cells:
+        text.append(char, style=pal.FAINT if char == BAR_EMPTY else pal.BRAND)
+    return text
+
+
+def _tail_width(text: Text) -> int:
+    return cell_len(text.plain)
+
+
+def _assemble(
+    *,
+    glyph: str,
+    glyph_style: str,
+    body: str,
+    body_style: str,
+    tail: list[Text],
+    width: int,
+) -> Text | None:
+    """Head + right-aligned tail, or ``None`` when it does not fit."""
+
+    head_width = 1 + 1 + cell_len(body)
+    tail_width = sum(_tail_width(item) for item in tail)
+    tail_width += len(GAP) * max(0, len(tail) - 1)
+
+    if not tail:
+        if head_width > width:
+            return None
+        text = Text()
+        text.append(glyph, style=glyph_style)
+        text.append(" ")
+        text.append(body, style=body_style)
+        return text
+
+    gap = width - head_width - tail_width
+    if gap < len(GAP):
+        return None
+
+    text = Text()
+    text.append(glyph, style=glyph_style)
+    text.append(" ")
+    text.append(body, style=body_style)
+    text.append(" " * gap)
+    for index, item in enumerate(tail):
+        if index:
+            text.append(GAP)
+        text.append_text(item)
+    return text
+
+
+def _finished_line(
+    *,
+    glyph: str,
+    glyph_style: str,
+    body: str,
+    body_style: str,
+    width: int,
+) -> Text:
+    """A finished turn: ``✓ 完成 · 18.4s · 5 步`` — no bar, no hints."""
+
+    text = Text()
+    text.append(glyph, style=glyph_style)
+    text.append(" ")
+    text.append(body, style=body_style)
+    if cell_len(text.plain) > width:
+        text.truncate(width)
+    return text
+
+
+# ----------------------------------------------------------------------- line
+def compose_status_line(
+    *,
+    state: str,
+    width: int,
+    frame: int = 0,
+    elapsed_ms: int = 0,
+    steps: int = 0,
+    tool: str = "",
+    model: str = "",
+    provider: str = "",
+    queue_len: int = 0,
+    max_iterations: int | None = None,
+    error: str = "",
+    faded: bool = False,
+    keys: StatusKeys | None = None,
+) -> Text:
+    """Build the one status row for ``state`` at ``width`` cells.
+
+    Deterministic: same inputs → same ``Text`` (the animation is ``frame``).
+    Idle / unknown states return an empty ``Text`` (the row is blank, saving a
+    row of chrome in the composer).
+    """
+
+    width = max(1, int(width))
+    if state not in RUNNING_STATES and state not in FINAL_STATES:
+        return Text("")
+
+    keys = keys or StatusKeys()
+    glyph, glyph_style = _glyph(state, frame, faded)
+    body = phase_text(state=state, tool=tool, elapsed_ms=elapsed_ms, steps=steps, error=error)
+    body_style = _body_style(state, faded)
+
+    if state not in RUNNING_STATES:
+        return _finished_line(
+            glyph=glyph,
+            glyph_style=glyph_style,
+            body=body,
+            body_style=body_style,
+            width=width,
+        )
+
+    bar = _bar_text(progress_cells(steps=steps, max_iterations=max_iterations, frame=frame))
+    tag_text = model_tag(model, provider)
+    hints = _hint_variants(queue_len, keys)
+
+    # Degrade in a fixed order: help affordances first (they are how the user
+    # gets unstuck), then the model tag (provider first), then the bar.
+    for hint in hints:
+        for tag in _tag_variants(tag_text):
+            for bar_variant in (bar, None):
+                tail: list[Text] = []
+                if bar_variant is not None:
+                    tail.append(bar_variant)
+                if tag:
+                    tail.append(Text(tag, style=pal.DIM))
+                if hint:
+                    tail.append(Text(hint, style=pal.DIM))
+                line = _assemble(
+                    glyph=glyph,
+                    glyph_style=glyph_style,
+                    body=body,
+                    body_style=body_style,
+                    tail=tail,
+                    width=width,
+                )
+                if line is not None:
+                    return line
+
+    # Last resort: the phase text alone, clipped to the row.
+    return _finished_line(
+        glyph=glyph,
+        glyph_style=glyph_style,
+        body=clip(body, max(1, width - 2)),
+        body_style=body_style,
+        width=width,
+    )
+
+
+__all__ = [
+    "BAR_CELLS",
+    "BAR_EMPTY",
+    "BAR_FILLED",
+    "FINAL_STATES",
+    "FRAME_MS",
+    "RUNNING_STATES",
+    "SPINNER_FRAMES",
+    "SWEEP_FRAMES_PER_CELL",
+    "StatusKeys",
+    "clip",
+    "compose_status_line",
+    "model_tag",
+    "phase_text",
+    "progress_cells",
+    "spinner_glyph",
+]

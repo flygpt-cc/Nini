@@ -4,8 +4,8 @@
 > 代码为本仓库自研实现（未复制 opencode 源码）。键位表即实现：`nini_cli/tui/keymap.py::ACTIONS`
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
-- 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）
+- 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client,status_line}.py`
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -13,6 +13,12 @@
   <http://127.0.0.1:8766/docs/assets/theme/tui-light.svg>（浅色，同一会话）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-lazy-empty.png>（启动空状态）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-lazy-earlier.png>（滚到顶部「加载更早」）
+- 运行态动画（§1.6.1，N97）：<http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-a.png>（第 3 步）·
+  <http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-b.png>（第 4 步 + 队列插队提示）·
+  <http://127.0.0.1:8766/docs/nini/tui/turn-anim-completed.png>（完成态）·
+  <http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-a-light.png>（浅色，同一帧）·
+  <http://127.0.0.1:8766/docs/nini/tui/turn-anim-real-running.png>（真 service，不定式进度条）·
+  <http://127.0.0.1:8766/docs/nini/tui/turn-anim-real.png>（真 service，完成态）
 
 ---
 
@@ -472,9 +478,9 @@ abort `cleared` 协议双；`scripts/tui_queue_real.py` 是真实 service 的 E2
 hint 上方，固定 1 行）：
 
 ```
-运行中：  ● 思考中
-          ● 调用 bash · 12s · 第 3 步      ← 收到 tool.call 后
-          ● 生成中 · 18s                  ← 文本开始流式
+运行中：  ⠋ 思考中 · 3s
+          ⠹ 调用 bash · 12s · 第 3 步      ← 收到 tool.call 后
+          ⠸ 生成中 · 18s                  ← 文本开始流式
 结束：    ✓ 完成 · 18.4s · 5 步
           ■ 已停止
           ! 失败: <短原因>
@@ -489,17 +495,83 @@ turn 事件时，用 `message.created(user)` 起步、`message.completed`（含 
 
 计时纪律：
 
-* **运行中**才有 1 s 间隔定时器；每次只重绘状态行 + 运行中的工具卡（`refresh_content`
-  只失效这些消息块），不改 transcript 布局。
-* **结束后**停掉间隔定时器；只留一个 30 s 的一次性 fade 定时器，到点把状态行转 `FAINT`
-  （保留一行 dim，不永久高亮）。
+* **运行中**才有 10 fps（100 ms）间隔定时器：每次只 `update()` 状态行那一行；运行中的
+  工具卡按**整秒**节流（`refresh_content` 只失效 running 的卡片块），不改 transcript 布局。
+* **结束后**停掉间隔定时器；只留一个一次性保持定时器（完成 2 s / 其余 8 s），到点把状态行
+  转 `FAINT`（保留一行 dim，不永久高亮）。
 * **空闲**（无回合）**零循环定时器**，保持 N72 的 idle CPU 目标。
 
-工具卡：运行中显示 `bash · 12s`（每秒刷新该卡），结束后 `bash · completed · 1.2s`
-（<1s 仍显示 `12ms`）。
+工具卡：运行中显示 `⠹ bash · 12s` + 最后一行输出（每秒刷新该卡），结束后
+`bash · completed · 1.2s`（<1s 仍显示 `12ms`）。
+
+#### 1.6.1 运行态要有生命感（N97，2026-12-03 用户要求）
+
+用户对比 opencode 的状态行：`Build · DeepSeek V4.1 Flash deepseek-mainland · high` +
+动态进度条 + `esc interrupt`，认为 Nini 现在的静态 `●` 「很没有交互性」。运行态必须
+一眼看出「在动、在做什么、怎么打断」。实现：`tui/status_line.py`（纯函数，无 Textual
+import，帧号是入参，可用假时钟断言）+ `widgets.py::TurnStatus`（只负责 `update()` 这一行）。
+
+```
+运行中（1 行，10 fps 只重绘这一行；150 列终端）：
+  ⠹ 调用 bash · 12s · 第 3 步   ▰▰▱▱▱▱   Build · DeepSeek V4.1 Flash · deepseek-mainland   esc 中断 · ctrl+x q 队列
+  ⠴ 调用 bash · 15s · 第 4 步   ▰▰▰▱▱▱   Build · DeepSeek V4.1 Flash   esc 中断 · ctrl+x q 队列 · alt+enter 插队
+完成（✓ 保持 2s，再淡出）：
+  ✓ 完成 · 18.4s · 5 步
+```
+
+版面：左侧是**正在做什么**（glyph + 阶段文案，永远最先保留），右侧是**右对齐的尾巴**
+（进度条 → 模型标签 → 键位提示）。窄了按固定顺序降级，绝不换行（`text-wrap: nowrap`，
+高度固定 1 行，行宽按 `content_size` 计算，从不借 padding 的 2 格）：
+
+1. 提示降级：`esc 中断 · ctrl+x q 队列 · alt+enter 插队` → 去 `插队` → 去 `队列` → 只留 `esc 中断`
+2. 模型标签：先砍 provider（`Build · <model>`）→ 再截断 model 名（18 格 + `…`）→ 整个丢弃
+3. 进度条：最后才丢；再不行就只留被裁剪的阶段文案
+
+规则：
+
+- **spinner**：braille `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`，帧号 = `elapsed_ms // 100`（10 fps）；
+  只 `update()` 状态行，不触发 transcript 重排。空闲/结束后零循环定时器；同一 100 ms
+  桶内的重复 tick 直接跳过（`TurnStatus.renders` 不减）。
+- **进度条**：6 格 `▰▱`，填充格用 indigo、空格用 `FAINT`。工具轮次预算**已知**时
+  （`server.hello` / `GET /api/info` 的 `max_iterations`，否则 `NINI_MAX_ITERATIONS`，
+  也是 daemon 自己读的那个变量）按 `steps/max_iterations` 填充（有步数至少 1 格，
+  满格 = 真的用尽）；**未知**时做不定式推进：2 格窗口每 3 帧右移一格并环绕。
+  **不做假百分比**——不知道预算就永远不定式。
+- **模型信息**：`Build · <model> · <provider>`。`<model>` 取会话的 `provider/model` ref，
+  名字优先用 `~/.nini/providers.json` 的 display name（`DeepSeek V4.1 Flash`），没有就用
+  id；没有 effort 字段就不编 `high`。provider 在收窄时**先被截断**。
+- **可交互提示**：运行中固定 `esc 中断`；队列非空时加 `alt+enter 插队`；`ctrl+x q` 打开队列。
+  三个键都从 `Keymap` 查（`session.interrupt` / `input.submitPriority` / `queue.open`），
+  改键后提示跟着变，`escape` 显示为 `esc`。
+- **工具卡**：运行中 `⠹ bash · 12s`（spinner 按卡片自身的秒数推进，1 Hz 刷新）+ 最后一行
+  输出；完成后 `bash · completed · 1.2s`。
+- **输出清理**（`render.clean_line` / `clean_lines`）：去 CSI 颜色、OSC 标题/超链接、
+  其余 C0 控制字符；`\r` 按终端语义处理——**同一行后写的覆盖先写的**（`10%\r100%` →
+  `100%`，行尾孤立的 `\r` 不擦除），`\r\n` 当换行；tab 展开成 4 空格；逐行 rstrip。
+  输出行**单行截断**（不折行，`…` 结尾），命令最多 2 行、超出 `…`，绝不横向溢出/错位。
+- **完成反馈**：`✓` 用 OK 色保持 2 s 再转 `FAINT`；`■ 已停止` / `! 达到 N 轮上限` 用 WARN，
+  `! 失败` / `! 模型空响应` 用 ERR，8 s 后同样淡出。
+- 测试：`test_tui_turn_animate.py`（49）——spinner 帧序列、进度填充与不定式、10 fps 定时器
+  只在运行中存在、idle 零定时器/零重绘、提示随队列变化且随改键变化、完成 2 s → FAINT、
+  崩溃/空/上限文案与颜色、ANSI/OSC/CR/控制字符清理、命令 2 行截断、各宽度（24…140）不溢出、
+  12 s 后只有该卡重测（`blocks_measured +1`）。
+- 截图（150×36，真实 app + 协议替身，深色 + 浅色各一组）：
+  `turn-anim-running-a` / `turn-anim-running-b`（不同 spinner 帧与进度：3/8 → 4/8）、
+  `turn-anim-completed`，浅色为同名 `-light`。
+- 真跑（`scripts/tui_turn_animate_real.py`，live `nini-service` + 真 WS §29 事件）：
+  13/13 项通过——spinner 在 0.75 s 内走过 7 个不同帧、`生成中 · Ns` 的整秒 0→3 自动递增、
+  因为该 daemon 不广播 `max_iterations`、env 也没设，进度条走**不定式**（`max_iterations=None`）、
+  `✓ 完成 · 4.4s · 1 步` 后 10 fps 定时器停止、只剩一个保持定时器；截图
+  `turn-anim-real-running`（运行中）与 `turn-anim-real`（完成）。
+- CPU：`scripts/tui_bench.py` idle 0.06%（门槛 1.0%，无回合零定时器）；运行中 10 fps
+  约 3.5%（单核，进程内测量，仅回合存活期间）。
+
+旧 service 没有 turn 事件时仍走 §1.6 的推断路径，动画不会卡在 spinner（`message.completed`
+→ 终态 → 停表）。
 
 测试：`test_tui_turn_status.py`（13，含 fake clock 12s、各 reason 文案、无 idle timer、
-旧 service 推断）；截图：`turn-running.png` / `turn-empty.png` / `turn-completed.png`。
+旧 service 推断）；截图：`turn-running.png` / `turn-empty.png` / `turn-completed.png`
+（N95）与上面 N97 的六张。
 
 ---
 
