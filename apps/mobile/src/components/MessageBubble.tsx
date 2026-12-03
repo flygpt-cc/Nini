@@ -5,6 +5,7 @@ import { t } from '../i18n';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
 import { colors, radius, spacing } from '../theme';
+import { Markdown } from './Markdown';
 import { ToolCard } from './ToolCard';
 
 function TextPart({ part }: { part: Part }) {
@@ -13,6 +14,11 @@ function TextPart({ part }: { part: Part }) {
       {part.text ?? ''}
     </Text>
   );
+}
+
+/** Assistant copy is markdown; user copy stays literal (what you typed is what you see). */
+function AssistantTextPart({ part }: { part: Part }) {
+  return <Markdown text={part.text ?? ''} />;
 }
 
 function ReasoningPart({ part }: { part: Part }) {
@@ -61,7 +67,11 @@ export function MessageBubble({ message }: { message: MessageView }) {
               </View>
             );
           }
-          return <TextPart key={part.id} part={part} />;
+          return isUser ? (
+            <TextPart key={part.id} part={part} />
+          ) : (
+            <AssistantTextPart key={part.id} part={part} />
+          );
         })}
         {!hasContent && !isUser ? <Text style={styles.dots}>…</Text> : null}
       </View>

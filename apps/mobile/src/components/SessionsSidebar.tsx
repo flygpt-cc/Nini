@@ -18,6 +18,9 @@ export interface SessionsSidebarProps {
   /** Files are a secondary screen; shown in the right-hand pane. */
   onOpenFiles(): void;
   filesActive?: boolean;
+  /** PTY terminal, also a secondary screen in the right-hand pane. */
+  onOpenTerminal(): void;
+  terminalActive?: boolean;
   onOpenPalette(): void;
   /** `⌘K` chip label, platform-formatted. */
   paletteLabel: string;
@@ -39,6 +42,8 @@ export function SessionsSidebar({
   onOpenSession,
   onOpenFiles,
   filesActive = false,
+  onOpenTerminal,
+  terminalActive = false,
   onOpenPalette,
   paletteLabel,
 }: SessionsSidebarProps) {
@@ -89,6 +94,12 @@ export function SessionsSidebar({
           primary
         />
         <RailButton label={t('files.title')} glyph="▤" onPress={onOpenFiles} active={filesActive} />
+        <RailButton
+          label={t('terminal.title')}
+          glyph=">_"
+          onPress={onOpenTerminal}
+          active={terminalActive}
+        />
         <RailButton label={t('mobile.sidebar.palette')} glyph="⌘" onPress={onOpenPalette} />
         <View style={styles.railSpacer} />
         <RailButton label={t('action.disconnect')} glyph="⏻" onPress={() => void disconnect()} />
@@ -151,6 +162,18 @@ export function SessionsSidebar({
         >
           <Text style={styles.filesGlyph}>▤</Text>
           <Text style={styles.filesText}>{t('files.title')}</Text>
+        </Pressable>
+        <Pressable
+          onPress={onOpenTerminal}
+          style={({ pressed }) => [
+            styles.filesButton,
+            terminalActive ? styles.filesButtonActive : null,
+            pressed ? styles.pressed : null,
+          ]}
+          testID="sidebar-terminal"
+        >
+          <Text style={styles.filesGlyph}>{'>_'}</Text>
+          <Text style={styles.filesText}>{t('terminal.title')}</Text>
         </Pressable>
       </View>
 

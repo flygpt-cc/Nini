@@ -13,7 +13,7 @@ import type { Session } from '../api/types';
 import { t } from '../i18n';
 import { colors, mono, radius, spacing } from '../theme';
 
-export type PaletteActionId = 'new' | 'sessions' | 'files' | 'model' | 'stop';
+export type PaletteActionId = 'new' | 'sessions' | 'files' | 'terminal' | 'model' | 'stop';
 
 export interface PaletteAction {
   id: PaletteActionId;

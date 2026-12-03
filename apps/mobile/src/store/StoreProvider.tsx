@@ -19,6 +19,7 @@ import {
 import type { PropsWithChildren } from 'react';
 
 import { clearClientToken, clearConnection, loadConnection, saveConnection } from '../api/config';
+import { promptWithRecovery, sessionBusyFrom } from '../api/session-busy';
 import type { ConnectionConfig } from '../api/config';
 import type {
   ConnectionPhase,
@@ -558,10 +559,23 @@ export function StoreProvider({ children }: PropsWithChildren) {
         return false;
       }
       try {
-        await http.prompt(sessionId, text);
+        // A stale `409 session_busy` (no live turn) is cleared + retried once;
+        // a live one is rethrown, so the banner below says "wait or abort"
+        // instead of printing `HTTP 409` and the session id.
+        await promptWithRecovery(http, sessionId, text);
         dispatch({ type: 'session-status', sessionId, status: 'running' });
         return true;
       } catch (error) {
+        const busy = sessionBusyFrom(error);
+        if (busy) {
+          dispatch({
+            type: 'error',
+            code: 'session_busy',
+            message: t('error.sessionBusy.message', { seconds: busy.seconds }),
+            retryable: false,
+          });
+          return false;
+        }
         reportError('prompt', error);
         return false;
       }

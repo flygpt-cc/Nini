@@ -25,7 +25,10 @@ apps/mobile
     │   ├── selectors.ts        # 排序 / 取数 / 时间格式化
     │   └── StoreProvider.tsx   # 客户端 + socket + reducer 的唯一入口，screens 只依赖它
     ├── components              # ConnectionBar / MessageBubble / ToolCard / PermissionBar / ErrorBanner
-    └── screens                 # ConnectScreen / SessionsScreen / ChatScreen / FilesScreen
+    │                           # Markdown（assistant 文本，自写小解析器，无重型依赖）
+    ├── markdown                # parse.ts：标题 / 列表 / 代码块 / 行内样式 / 链接（纯函数，可 node 单测）
+    ├── terminal                # ansi.ts（ANSI/\r/\b → 纯文本）/ input.ts（行提交）/ size.ts（cols×rows）
+    └── screens                 # ConnectScreen / SessionsScreen / ChatScreen / FilesScreen / TerminalScreen
 ```
 
 ## 启动
@@ -155,7 +158,7 @@ RN 0.88 的 iOS Fabric **不派发** `View.onKeyDown`（`ViewPropTypes` 里只�
 | 文件预览上限      | relay 单帧上限 8 MiB，但移动端预览仍限制 **1 MiB**（`FILE_PREVIEW_MAX_BYTES`）；超出提示「文件过大，请用 CLI 查看」，不进入预览          |
 | Android 明文 HTTP | 需 `usesCleartextTraffic`（expo-build-properties 插件 + 重新 prebuild）；iOS 已通过 `ios.infoPlist.NSAllowsLocalNetworking` 放开本地明文 |
 | 真机              | 未做真机验证，仅 iOS 27.2 模拟器（iPhone 18 Pro）冒烟                                                                                    |
-| 未实现            | 附件上传、PTY 终端、文件编辑（只读即可）、多会话并行流（同一时刻只订阅全局事件流）                                                       |
+| 未实现            | 附件上传、文件编辑（只读即可）、多会话并行流（同一时刻只订阅全局事件流）                                                                  |
 
 ## Demo 模式（App Review 用，Guideline 2.1）
 

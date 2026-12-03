@@ -207,6 +207,13 @@ export function ChatScreen({
     setAborting(false);
   }, [abort, session?.status, sessionId]);
 
+  /** `409 session_busy` → 中止（abort）then resend the refused draft. */
+  const abortAndResend = useCallback(async () => {
+    clearError();
+    await abort(sessionId);
+    if (text.trim()) await send();
+  }, [abort, clearError, send, sessionId, text]);
+
   const running = session?.status === 'running';
   const ready = canUseRest && phase === 'online';
   const canSend = ready && text.trim().length > 0;
@@ -415,6 +422,10 @@ export function ChatScreen({
           message={state.lastError.message}
           code={state.lastError.code}
           retryable={state.lastError.retryable}
+          actionLabel={state.lastError.code === 'session_busy' ? t('action.abortTurn') : undefined}
+          onAction={
+            state.lastError.code === 'session_busy' ? () => void abortAndResend() : undefined
+          }
           onDismiss={clearError}
         />
       ) : null}

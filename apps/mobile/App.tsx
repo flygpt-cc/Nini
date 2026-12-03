@@ -25,6 +25,7 @@ import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
+import { TerminalScreen } from './src/screens/TerminalScreen';
 import { dispatchChatCommand } from './src/shortcuts/chat-commands';
 import { shortcutLabel, type ShortcutAction } from './src/shortcuts/keys';
 import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
@@ -37,7 +38,8 @@ type Screen =
   | { name: 'connect' }
   | { name: 'sessions' }
   | { name: 'chat'; sessionId: string }
-  | { name: 'files' };
+  | { name: 'files' }
+  | { name: 'terminal' };
 
 /**
  * Shell layout.
@@ -117,6 +119,9 @@ function Shell() {
         case 'files':
           setScreen({ name: 'files' });
           break;
+        case 'terminal':
+          setScreen({ name: 'terminal' });
+          break;
         case 'model':
           openModelSheet();
           break;
@@ -160,6 +165,7 @@ function Shell() {
       },
       { id: 'sessions', label: t('mobile.palette.action.sessions') },
       { id: 'files', label: t('mobile.palette.action.files') },
+      { id: 'terminal', label: t('mobile.palette.action.terminal') },
       { id: 'model', label: t('mobile.palette.action.model') },
       {
         id: 'stop',
@@ -194,6 +200,9 @@ function Shell() {
     if (screen.name === 'files') {
       return <FilesScreen onBack={() => setScreen({ name: 'sessions' })} />;
     }
+    if (screen.name === 'terminal') {
+      return <TerminalScreen onBack={() => setScreen({ name: 'sessions' })} />;
+    }
     if (screen.name === 'chat') {
       return (
         <ChatScreen
@@ -213,6 +222,7 @@ function Shell() {
       <SessionsScreen
         onOpenSession={openSession}
         onOpenFiles={() => setScreen({ name: 'files' })}
+        onOpenTerminal={() => setScreen({ name: 'terminal' })}
         onOpenPalette={() => setPaletteOpen(true)}
         paletteLabel={paletteLabel}
       />
@@ -248,6 +258,8 @@ function Shell() {
             onOpenSession={openSession}
             onOpenFiles={() => setScreen({ name: 'files' })}
             filesActive={screen.name === 'files'}
+            onOpenTerminal={() => setScreen({ name: 'terminal' })}
+            terminalActive={screen.name === 'terminal'}
             onOpenPalette={() => setPaletteOpen(true)}
             paletteLabel={paletteLabel}
           />

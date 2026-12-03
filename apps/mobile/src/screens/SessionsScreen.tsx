@@ -11,7 +11,9 @@ import { sortedSessions } from '../store/selectors';
 export interface SessionsScreenProps {
   onOpenSession(sessionId: string): void;
   onOpenFiles(): void;
-  /** iPad `⌘K` chip; the phone toolbar keeps its original two buttons. */
+  /** PTY terminal, opened in the same pane as the files browser. */
+  onOpenTerminal(): void;
+  /** iPad `⌘K` chip; the phone toolbar shows files, terminal and new session. */
   onOpenPalette?(): void;
   paletteLabel?: string;
 }
@@ -24,6 +26,7 @@ export interface SessionsScreenProps {
 export function SessionsScreen({
   onOpenSession,
   onOpenFiles,
+  onOpenTerminal,
   onOpenPalette,
   paletteLabel,
 }: SessionsScreenProps) {
@@ -87,8 +90,22 @@ export function SessionsScreen({
           <Pressable
             onPress={onOpenFiles}
             style={({ pressed }) => [styles.toolButton, pressed ? styles.toolButtonPressed : null]}
+            testID="sessions-files"
           >
-            <Text style={styles.toolButtonText}>{t('files.title')}</Text>
+            <Text style={styles.toolButtonText}>
+              {'▤ '}
+              {t('files.title')}
+            </Text>
+          </Pressable>
+          <Pressable
+            onPress={onOpenTerminal}
+            style={({ pressed }) => [styles.toolButton, pressed ? styles.toolButtonPressed : null]}
+            testID="sessions-terminal"
+          >
+            <Text style={styles.toolButtonText}>
+              {'>_ '}
+              {t('terminal.title')}
+            </Text>
           </Pressable>
           <Pressable
             onPress={onCreate}

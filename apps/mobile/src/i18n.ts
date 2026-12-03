@@ -28,6 +28,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '停止',
     en: 'Stop',
   },
+  'action.abortTurn': {
+    zh: '中止',
+    en: 'Abort',
+  },
   'action.retry': {
     zh: '重试',
     en: 'Retry',
@@ -359,6 +363,18 @@ export const MESSAGES: Record<string, Entry> = {
   'error.conflict.body': {
     zh: '保存前文件在别处被改过。重新加载后再保存。',
     en: 'The file changed elsewhere before saving. Reload, then save.',
+  },
+  'error.sessionBusy.title': {
+    zh: '上一回合仍在运行',
+    en: 'A turn is still running',
+  },
+  'error.sessionBusy.body': {
+    zh: '已运行 {seconds} 秒，可等待或中止。',
+    en: 'It has been running for {seconds}s. Wait for it, or abort and resend.',
+  },
+  'error.sessionBusy.message': {
+    zh: '上一回合仍在运行（已 {seconds} 秒），可等待或中止。',
+    en: 'The previous turn has been running for {seconds}s. Wait for it, or abort and resend.',
   },
   'error.rpcDisconnected.title': {
     zh: '连接中断',
@@ -948,6 +964,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '清屏',
     en: 'Clear screen',
   },
+  'terminal.placeholder': {
+    zh: '输入命令，回车发送',
+    en: 'Type a command',
+  },
+  'terminal.ctrlC': {
+    zh: '发送 Ctrl+C',
+    en: 'Send Ctrl+C',
+  },
   'terminal.reconnect': {
     zh: '重连终端',
     en: 'Reconnect the terminal',
@@ -1488,6 +1512,10 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.palette.action.files': {
     zh: '浏览文件（只读）',
     en: 'Browse files (read-only)',
+  },
+  'mobile.palette.action.terminal': {
+    zh: '打开终端',
+    en: 'Open the terminal',
   },
   'mobile.palette.action.model': {
     zh: '切换模型',

@@ -8,10 +8,20 @@ export interface ErrorBannerProps {
   code?: string;
   /** v1.2 §15: timeouts / dropped links are safe-ish to retry — say so. */
   retryable?: boolean;
+  /** Optional action (`409 session_busy` → 中止): label + handler. */
+  actionLabel?: string;
+  onAction?: () => void;
   onDismiss?: () => void;
 }
 
-export function ErrorBanner({ message, code, retryable, onDismiss }: ErrorBannerProps) {
+export function ErrorBanner({
+  message,
+  code,
+  retryable,
+  actionLabel,
+  onAction,
+  onDismiss,
+}: ErrorBannerProps) {
   if (!message) return null;
   return (
     <View style={styles.wrap}>
@@ -24,6 +34,15 @@ export function ErrorBanner({ message, code, retryable, onDismiss }: ErrorBanner
           {message}
         </Text>
       </View>
+      {actionLabel && onAction ? (
+        <Pressable
+          onPress={onAction}
+          hitSlop={8}
+          style={({ pressed }) => (pressed ? styles.pressed : null)}
+        >
+          <Text style={styles.action}>{actionLabel}</Text>
+        </Pressable>
+      ) : null}
       {onDismiss ? (
         <Pressable
           onPress={onDismiss}
@@ -85,6 +104,11 @@ const styles = StyleSheet.create({
   close: {
     fontSize: 14,
     color: colors.muted,
+  },
+  action: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.error,
   },
   pressed: {
     opacity: 0.6,

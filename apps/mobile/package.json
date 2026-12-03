@@ -7,7 +7,7 @@
     "start": "expo start",
     "android": "expo run:android",
     "ios": "expo run:ios",
-    "test": "tsc --noEmit && node scripts/i18n.test.mjs && node scripts/appstate-lifecycle.test.mjs && node scripts/crypto-polyfill.test.mjs && node scripts/demo-mode.test.mjs && node scripts/keyboard-inset.test.mjs && node scripts/layout.test.mjs && node scripts/permission-timeout.test.mjs && node scripts/permission-policy.test.mjs && node scripts/relay-rpc.test.mjs && node scripts/composer-trigger.test.mjs",
+    "test": "tsc --noEmit && node scripts/i18n.test.mjs && node scripts/appstate-lifecycle.test.mjs && node scripts/crypto-polyfill.test.mjs && node scripts/demo-mode.test.mjs && node scripts/keyboard-inset.test.mjs && node scripts/layout.test.mjs && node scripts/permission-timeout.test.mjs && node scripts/permission-policy.test.mjs && node scripts/relay-rpc.test.mjs && node scripts/composer-trigger.test.mjs && node scripts/session-busy.test.mjs && node scripts/markdown.test.mjs && node scripts/terminal.test.mjs",
     "typecheck": "tsc --noEmit",
     "test:lifecycle": "node scripts/appstate-lifecycle.test.mjs"
   },
