@@ -128,22 +128,61 @@ pub(crate) fn host_bootstrap_script(
     )
 }
 
+/// Storage keys the client bootstrap shares with the web console.
+/// `nini.desktop.lastClient` is the *prefill* copy of the connection record;
+/// `autoConnect` says whether a page load may reconnect without the user.
+pub const AUTO_CONNECT_KEY: &str = "nini.desktop.autoConnect";
+pub const LAST_CLIENT_KEY: &str = "nini.desktop.lastClient";
+pub const RESEED_KEY: &str = "nini.desktop.reseed";
+
 fn client_init_script(info: &WindowInfo, remote: Option<&ClientRemote>) -> String {
     let machine = info.machine.clone().unwrap_or_default();
-    let record = remote
-        .and_then(ClientRemote::storage_record)
+    let key = launch::CLIENT_STORAGE_KEY;
+    let stored = remote.and_then(ClientRemote::storage_record);
+    let is_relay = stored
+        .as_ref()
+        .and_then(|value| value.get("mode").and_then(|mode| mode.as_str()))
+        == Some("relay");
+    let record = stored
         .map(|value| serde_json::to_string(&value).unwrap_or_default());
-    let seed = match record {
-        Some(record) => format!(
-            "try {{ localStorage.setItem('{key}', JSON.stringify({record})); }} catch (error) {{}}\n",
-            key = launch::CLIENT_STORAGE_KEY,
-            record = record,
+    // A reload can follow `reseed_client` (a second remote lands on the open
+    // window). Never treat that reload as "a blank window opened": keep what
+    // `reseed_client` wrote — except a relay record, which the connect page must
+    // handle itself (it is the only place that reads the daemon's machine id).
+    let keep_reseed = format!(
+        "if (localStorage.getItem('{reseed}') === '1') {{ localStorage.setItem('{reseed}', '0'); let raw = localStorage.getItem('{key}'); let relay = false; if (raw) {{ try {{ const parsed = JSON.parse(raw); relay = !!parsed && parsed.mode === 'relay'; }} catch (error) {{ relay = false; }} }} if (relay) {{ localStorage.setItem('{last}', raw); localStorage.setItem('{key}', 'null'); }} localStorage.setItem('{auto}', 'true'); return; }}",
+        reseed = RESEED_KEY,
+        auto = AUTO_CONNECT_KEY,
+        last = LAST_CLIENT_KEY,
+    );
+    let seed = match (record, is_relay) {
+        // A direct remote can reconnect from the shell-seeded record; the client
+        // window is the identity (its URL came from the user).
+        (Some(record), false) => format!(
+            "try {{ {keep_reseed} localStorage.setItem('{key}', JSON.stringify({record})); localStorage.setItem('{auto}', 'true'); localStorage.setItem('{reseed}', '0'); }} catch (error) {{}}\n",
+            auto = AUTO_CONNECT_KEY,
+            reseed = RESEED_KEY,
         ),
-        // A blank client window starts on the connect page: drop the previous
-        // remote record instead of silently reconnecting to it.
-        None => format!(
-            "try {{ localStorage.removeItem('{key}'); }} catch (error) {{}}\n",
-            key = launch::CLIENT_STORAGE_KEY,
+        // A relay record is a **prefill**: the connect page connects it (it is
+        // the only place that knows the daemon's `machine_id`, the pairing
+        // dedupe key). `autoConnect=true` because the user explicitly picked it.
+        (Some(record), true) => format!(
+            "// The connect page connects this relay record itself; autoConnect=true (explicit pick).\n\
+             try {{ {keep_reseed} localStorage.setItem('{last}', JSON.stringify({record})); localStorage.setItem('{key}', 'null'); localStorage.setItem('{auto}', 'true'); localStorage.setItem('{reseed}', '0'); }} catch (error) {{}}\n",
+            auto = AUTO_CONNECT_KEY,
+            reseed = RESEED_KEY,
+            last = LAST_CLIENT_KEY,
+        ),
+        // A blank client window keeps the previous connection **for prefill**
+        // but must never reconnect on its own: move the record to the prefill
+        // key and leave `null` where the auto-connect path looks
+        // (autoConnect=false — the connect page then asks the user).
+        (None, _) => format!(
+            "// autoConnect=false: keep the last record for prefill, never reconnect on its own.\n\
+             try {{ {keep_reseed} const raw = localStorage.getItem('{key}'); let usable = false; if (raw) {{ try {{ const parsed = JSON.parse(raw); usable = !!parsed && typeof parsed === 'object'; }} catch (error) {{ usable = false; }} }} if (usable) {{ localStorage.setItem('{last}', raw); }} localStorage.setItem('{key}', 'null'); localStorage.setItem('{auto}', 'false'); localStorage.setItem('{reseed}', '0'); }} catch (error) {{}}\n",
+            last = LAST_CLIENT_KEY,
+            auto = AUTO_CONNECT_KEY,
+            reseed = RESEED_KEY,
         ),
     };
     format!(
@@ -161,20 +200,70 @@ fn reseed_client(window: &WebviewWindow, info: &WindowInfo, remote: &ClientRemot
     let machine = serde_json::to_string(&info.machine.clone().unwrap_or_default())
         .unwrap_or_else(|_| "\"\"".to_string());
     let key = launch::CLIENT_STORAGE_KEY;
+    let header = format!(
+        "window.__NINI_DESKTOP__ = Object.assign({{}}, window.__NINI_DESKTOP__ || {{}}, {{ shell: 'tauri', mode: 'client', machine: {machine} }});\n\
+         location.reload();"
+    );
     let script = match remote.storage_record() {
         Some(record) => format!(
-            "try {{ localStorage.setItem('{key}', JSON.stringify({})); }} catch (error) {{}}\n\
-             window.__NINI_DESKTOP__ = Object.assign({{}}, window.__NINI_DESKTOP__ || {{}}, {{ shell: 'tauri', mode: 'client', machine: {machine} }});\n\
-             location.reload();",
+            "try {{ localStorage.setItem('{key}', JSON.stringify({})); localStorage.setItem('{auto}', 'true'); localStorage.setItem('{reseed}', '1'); }} catch (error) {{}}\n{header}",
             serde_json::to_string(&record).unwrap_or_default(),
+            auto = AUTO_CONNECT_KEY,
+            reseed = RESEED_KEY,
         ),
+        // autoConnect=false: keep the last record for prefill, do not reconnect.
         None => format!(
-            "try {{ localStorage.removeItem('{key}'); }} catch (error) {{}}\n\
-             location.reload();"
+            "// autoConnect=false: keep the last record, never reconnect on its own.\n\
+             try {{ localStorage.setItem('{auto}', 'false'); localStorage.setItem('{reseed}', '0'); }} catch (error) {{}}\n{header}",
+            auto = AUTO_CONNECT_KEY,
+            reseed = RESEED_KEY,
         ),
     };
     if let Err(error) = window.eval(&script) {
         eprintln!("[nini-desktop] cannot reseed client window: {error}");
+    }
+}
+
+/// What a remote looks like in a log line — no token, no pairing code.
+fn describe_remote(remote: &ClientRemote) -> String {
+    format!(
+        "url={:?} relay={:?} machine={:?} (credential redacted)",
+        remote.url,
+        remote.relay,
+        remote.machine
+    )
+}
+
+/// Mask `"clientToken":"…"` / `"token":"…"` / `"code":"…"` values in a script
+/// before it is logged. A small scanner (no regex dependency) that never copies
+/// the secret into the output.
+pub(crate) fn redact_secrets(script: &str) -> String {
+    let mut out = String::with_capacity(script.len());
+    let mut rest = script;
+    loop {
+        let next = [
+            "\"clientToken\":\"",
+            "\"token\":\"",
+            "\"code\":\"",
+            "clientToken: \"",
+            "token: \"",
+        ]
+        .iter()
+        .filter_map(|needle| rest.find(needle).map(|index| (index, *needle)))
+        .min_by_key(|(index, _)| *index);
+        let Some((index, needle)) = next else {
+            out.push_str(rest);
+            return out;
+        };
+        out.push_str(&rest[..index + needle.len()]);
+        let tail = &rest[index + needle.len()..];
+        // Only a quoted string value is redacted; the closing quote ends it.
+        if let Some(end) = tail.find('"') {
+            out.push('•');
+            rest = &tail[end..];
+        } else {
+            rest = tail;
+        }
     }
 }
 
@@ -522,6 +611,25 @@ pub fn open_remote_entry(app: &AppHandle) {
     }
 }
 
+/// Remember a successful remote connection and tell every native surface.
+///
+/// Called by `open_client_window` (host sheet / deep link / tray) **and** by the
+/// client console itself (`nini_desktop_record_remote`) after a connect made
+/// inside the window — otherwise that path never reached `desktop-recent.json`
+/// and 「最近」 / the tray kept showing nothing.
+pub fn record_remote_connection(app: &AppHandle, remote: &ClientRemote) {
+    app.state::<AppState>().record_client(remote);
+    let machine = remote.machine_label();
+    if let Some(window) = app.get_webview_window(CLIENT_LABEL) {
+        let info = WindowInfo::client(Some(machine.clone()));
+        app.state::<AppState>().register_window(CLIENT_LABEL, info.clone());
+        let lang = app.state::<AppState>().lang();
+        let _ = window.set_title(&window_title(&info, lang));
+    }
+    app.state::<AppState>().set_last_client_open(true);
+    crate::tray::refresh_remotes(app);
+}
+
 /// Open/update the client console window. `remote = None` keeps the connect page
 /// blank (tray 「连接远程…」); `Some` seeds that remote and records it.
 pub fn open_client_window(app: &AppHandle, remote: Option<ClientRemote>) -> String {
@@ -529,10 +637,10 @@ pub fn open_client_window(app: &AppHandle, remote: Option<ClientRemote>) -> Stri
         focus_window(app, CLIENT_LABEL);
         if let Some(remote) = remote {
             let machine = remote.machine_label();
-            let info = WindowInfo::client(Some(machine.clone()));
+            let info = WindowInfo::client(Some(machine));
             app.state::<AppState>().register_window(CLIENT_LABEL, info.clone());
             reseed_client(&window, &info, &remote);
-            app.state::<AppState>().record_client(&remote);
+            record_remote_connection(app, &remote);
         }
         close_start(app);
         return CLIENT_LABEL.to_string();
@@ -542,8 +650,8 @@ pub fn open_client_window(app: &AppHandle, remote: Option<ClientRemote>) -> Stri
     let info = WindowInfo::client(machine);
     match create_console_window(app, CLIENT_LABEL, info, remote.as_ref()) {
         Ok(_) => {
-            if let Some(remote) = remote {
-                app.state::<AppState>().record_client(&remote);
+            if let Some(remote) = &remote {
+                record_remote_connection(app, remote);
             }
             close_start(app);
             CLIENT_LABEL.to_string()
@@ -622,9 +730,13 @@ fn create_console_window(
     let script = init_script(app, &info, remote);
     let lang = app.state::<AppState>().lang();
     if std::env::var("NINI_DESKTOP_DUMP_SCRIPTS").map(|value| value == "1").unwrap_or(false) {
+        // The bootstrap contains the connection record (a token / clientToken):
+        // never print a credential, even under a QA env var.
         eprintln!(
-            "[nini-desktop] window {label} mode={:?} remote={:?}\n{}",
-            info.mode, remote, script
+            "[nini-desktop] window {label} mode={:?} remote={}\n{}",
+            info.mode,
+            remote.map(describe_remote).unwrap_or_else(|| "none".to_string()),
+            redact_secrets(&script)
         );
     }
     let launch_hidden = std::env::args().any(|arg| arg == "--autostart");
@@ -682,6 +794,7 @@ fn create_console_window(
             // Client: closing only drops the socket. Let the window go.
             WindowMode::Client => {
                 handler_app.state::<AppState>().unregister_window(&window_label);
+                handler_app.state::<AppState>().set_last_client_open(false);
             }
             WindowMode::Host => {
                 let others = handler_app
@@ -699,6 +812,9 @@ fn create_console_window(
             }
         },
         WindowEvent::Destroyed => {
+            // The user opening/closing the client window is tracked by
+            // `CloseRequested` only: a window destroyed while the app is quitting
+            // must keep `last_client_open` so the next launch restores it.
             handler_app.state::<AppState>().unregister_window(&window_label);
         }
         _ => {}
@@ -760,6 +876,27 @@ fn ask_last_host_close(app: &AppHandle, window: &WebviewWindow) {
 
 /// Focus the first host window, or open one (project from recents/registry).
 pub fn show_main(app: &AppHandle) {
+    // A client console that was open when the app last quit comes back first:
+    // that is the window the user was last working in. `nini_desktop_show_host`
+    // (the client's 「本机」 button) keeps using `focus_or_open_host` below.
+    let state = app.state::<AppState>();
+    if state.settings_snapshot().last_client_open {
+        if let Some(label) = state
+            .labels_with_mode(WindowMode::Client)
+            .into_iter()
+            .next()
+        {
+            focus_window(app, &label);
+            return;
+        }
+        if !state.client_process() && !state.recent_snapshot().machines.is_empty() {
+            // Recreate it blank: the last connection is prefilled by the shell,
+            // but a stored record cannot authenticate by itself (the token /
+            // pairing code may have rotated), so do not auto-connect.
+            open_client_window(app, None);
+            return;
+        }
+    }
     focus_or_open_host(app);
 }
 
@@ -1033,5 +1170,87 @@ mod tests {
             assert!(title.contains("主机") || title.contains("Host"), "{title}");
             assert!(!title.contains("远程") && !title.contains("Client"), "{title}");
         }
+    }
+
+    #[test]
+    fn a_blank_client_window_keeps_history_but_never_auto_connects() {
+        let info = WindowInfo::client(None);
+        let script = client_init_script(&info, None);
+        assert!(
+            !script.contains("removeItem"),
+            "the old record must survive for prefill: {script}"
+        );
+        assert!(
+            script.contains("autoConnect=false"),
+            "the script documents/records that it will not reconnect: {script}"
+        );
+        assert!(script.contains(AUTO_CONNECT_KEY), "{script}");
+        assert!(script.contains(LAST_CLIENT_KEY), "the prefill copy is written: {script}");
+        assert!(
+            script.contains("localStorage.setItem('nini.web.connection.client', 'null')"),
+            "the auto-connect path must find nothing: {script}"
+        );
+    }
+
+    #[test]
+    fn a_seeded_client_window_writes_the_record_and_may_reconnect() {
+        let remote = ClientRemote {
+            url: Some("http://mac-mini.local:4096".into()),
+            token: Some("tok".into()),
+            ..Default::default()
+        };
+        let info = WindowInfo::client(Some("mac-mini.local".into()));
+        let script = client_init_script(&info, Some(&remote));
+        assert!(script.contains("nini.web.connection.client"), "{script}");
+        assert!(script.contains("mac-mini.local"), "{script}");
+        assert!(
+            script.contains("localStorage.setItem('nini.web.connection.client', JSON.stringify("),
+            "a picked direct remote is seeded, not neutralised: {script}"
+        );
+        assert!(script.contains(AUTO_CONNECT_KEY), "{script}");
+        // A reload caused by `reseed_client` (another remote) must win.
+        assert!(script.contains(RESEED_KEY), "{script}");
+        assert!(!script.contains("removeItem"), "{script}");
+    }
+
+    #[test]
+    fn a_relay_record_is_only_a_prefill() {
+        let remote = ClientRemote {
+            relay: Some("wss://relay.example".into()),
+            code: Some("ABCDE-FGHJK".into()),
+            ..Default::default()
+        };
+        let info = WindowInfo::client(Some("relay.example".into()));
+        let script = client_init_script(&info, Some(&remote));
+        // The pairing address book needs the daemon's machine id, which only the
+        // connect page can read, so the shell must not auto-connect a relay.
+        assert!(!script.contains("removeItem"), "{script}");
+        assert!(
+            script.contains("localStorage.setItem('nini.desktop.lastClient', JSON.stringify("),
+            "the relay record is the prefill copy: {script}"
+        );
+        assert!(
+            script.contains("localStorage.setItem('nini.web.connection.client', 'null')"),
+            "the auto-connect path stays empty: {script}"
+        );
+    }
+
+    #[test]
+    fn script_dumps_never_contain_a_credential() {
+        let remote = ClientRemote {
+            relay: Some("wss://relay.example".into()),
+            client_token: Some("super-secret-token-1234".into()),
+            ..Default::default()
+        };
+        let script = client_init_script(&WindowInfo::client(None), Some(&remote));
+        assert!(script.contains("super-secret-token-1234"), "precondition");
+        let shown = redact_secrets(&script);
+        assert!(!shown.contains("super-secret-token"), "{shown}");
+        assert!(shown.contains("clientToken"), "the field name may stay: {shown}");
+        // The host preseed shape (`token: "…"`) is redacted too.
+        let host = host_bootstrap_script(Some("/tmp/p"), 4096, Some("host-token"), "default");
+        assert!(!redact_secrets(&host).contains("host-token"));
+        // The describe line never includes a credential.
+        assert!(!describe_remote(&remote).contains("super-secret"));
     }
 }

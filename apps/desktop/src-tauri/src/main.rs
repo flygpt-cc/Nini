@@ -14,6 +14,7 @@ mod import_window;
 mod lang;
 mod launch;
 mod notify;
+mod pairings;
 mod service;
 mod settings;
 mod snapshot;
@@ -81,6 +82,11 @@ fn main() {
             commands::nini_desktop_open_project,
             commands::nini_desktop_connect_remote,
             commands::nini_desktop_open_client,
+            commands::nini_desktop_record_remote,
+            commands::nini_desktop_pairings,
+            commands::nini_desktop_pairing_record,
+            commands::nini_desktop_pairing_rename,
+            commands::nini_desktop_pairing_remove,
             commands::nini_desktop_select_project,
             commands::nini_desktop_show_host,
             commands::nini_desktop_snapshot,
@@ -238,6 +244,20 @@ fn main() {
                         // Fallback only (NINI_DESKTOP_FORCE_START=1).
                         windows::open_start_window(&handle);
                     }
+                }
+            }
+
+            // Restore the client console that was open when the app last quit.
+            // It is recreated blank (the shell prefills the last connection)
+            // because a stored record cannot authenticate on its own.
+            {
+                let state = handle.state::<AppState>();
+                if !state.client_process()
+                    && state.settings_snapshot().last_client_open
+                    && handle.get_webview_window(windows::CLIENT_LABEL).is_none()
+                {
+                    eprintln!("[nini-desktop] restoring the client console from the last session");
+                    windows::open_client_window(&handle, None);
                 }
             }
 
@@ -496,6 +516,7 @@ fn main() {
                         token: std::env::var("NINI_DESKTOP_CLIENT_TOKEN").ok(),
                         relay: std::env::var("NINI_DESKTOP_CLIENT_RELAY").ok(),
                         code: std::env::var("NINI_DESKTOP_CLIENT_CODE").ok(),
+                        client_token: std::env::var("NINI_DESKTOP_CLIENT_TOKEN_CREDENTIAL").ok(),
                         machine: std::env::var("NINI_DESKTOP_CLIENT_MACHINE").ok(),
                     };
                     let remote = if remote.is_empty() { None } else { Some(remote) };

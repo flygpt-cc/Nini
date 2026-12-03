@@ -7,9 +7,10 @@
 
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 use crate::launch::ClientRemote;
+use crate::pairings::PairingBook;
 use crate::service::ServiceStatus;
 use crate::state::AppState;
 use crate::workspace::IDENTITY_FILES;
@@ -233,18 +234,119 @@ pub fn nini_desktop_open_client(
     token: Option<String>,
     relay: Option<String>,
     code: Option<String>,
+    client_token: Option<String>,
 ) -> Result<String, String> {
     let remote = ClientRemote {
         url,
         token,
         relay,
         code,
+        client_token,
         machine: None,
     };
     if remote.is_empty() {
         return Err("缺少远程地址".to_string());
     }
     Ok(crate::windows::open_client_window(&app, Some(remote)))
+}
+
+/// The client console finished a connection it made itself (`ConnectPage`).
+/// Records the machine so 「最近」, the tray submenu and the next launch see it.
+#[tauri::command]
+pub fn nini_desktop_record_remote(app: AppHandle, remote: ClientRemote) -> Result<(), String> {
+    if remote.is_empty() {
+        return Err("缺少远程地址".to_string());
+    }
+    crate::windows::record_remote_connection(&app, &remote);
+    Ok(())
+}
+
+// ---------------------------------------------------------- pairing address book
+
+/// `{ now, pairings: [{ id, machineId, machine, relayUrl, clientToken, tokenHint,
+/// pairedAt, expiresAt, lastUsedAt, expired }] }`.
+///
+/// The full `clientToken` is returned here on purpose (the console needs it to
+/// reconnect); everything user-visible is the masked `tokenHint`.
+#[tauri::command]
+pub fn nini_desktop_pairings(app: AppHandle) -> Value {
+    let path = app.state::<AppState>().language_path();
+    PairingBook::load(&path).to_json(crate::launch::now_secs())
+}
+
+/// Upsert one pairing after a relay connection produced a `client_token`.
+/// `machineId` is the daemon's immutable id — without it nothing is written.
+#[tauri::command]
+pub fn nini_desktop_pairing_record(
+    app: AppHandle,
+    machine_id: String,
+    machine: String,
+    relay_url: String,
+    code: String,
+    client_token: String,
+) -> Result<Value, String> {
+    let path = app.state::<AppState>().language_path();
+    let mut book = PairingBook::load(&path);
+    let now = crate::launch::now_secs();
+    book.upsert(&machine_id, &machine, &relay_url, &code, &client_token, now)?;
+    book.save(&path)?;
+    crate::tray::refresh_remotes(&app);
+    Ok(book.to_json(now))
+}
+
+/// Rename (display name only; the credential and machine id are unchanged).
+#[tauri::command]
+pub fn nini_desktop_pairing_rename(
+    app: AppHandle,
+    id: String,
+    machine: String,
+) -> Result<Value, String> {
+    let path = app.state::<AppState>().language_path();
+    let mut book = PairingBook::load(&path);
+    book.rename(&id, &machine)?;
+    book.save(&path)?;
+    crate::tray::refresh_remotes(&app);
+    Ok(book.to_json(crate::launch::now_secs()))
+}
+
+/// Delete one pairing after a **native** confirmation dialog.
+#[tauri::command]
+pub async fn nini_desktop_pairing_remove(app: AppHandle, id: String) -> Result<Value, String> {
+    let path = app.state::<AppState>().language_path();
+    let book = PairingBook::load(&path);
+    let Some(pairing) = book.find(&id).cloned() else {
+        return Err(format!("没有这条配对：{id}"));
+    };
+    let lang = app.state::<AppState>().lang();
+    let title = crate::copy::tr(lang, "dialog.pairingRemoveTitle").to_string();
+    let body = crate::copy::text(
+        lang,
+        "dialog.pairingRemoveBody",
+        &[("machine", &pairing.machine)],
+    );
+    let ok = crate::copy::tr(lang, "dialog.pairingRemoveOk").to_string();
+    let cancel = crate::copy::tr(lang, "dialog.cancel").to_string();
+    let dialog_app = app.clone();
+    let confirmed = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .message(body)
+            .title(title)
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom(ok, cancel))
+            .blocking_show()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    if !confirmed {
+        return Ok(PairingBook::load(&path).to_json(crate::launch::now_secs()));
+    }
+    let mut book = PairingBook::load(&path);
+    book.remove(&id)?;
+    book.save(&path)?;
+    crate::tray::refresh_remotes(&app);
+    eprintln!("[nini-desktop] pairing removed: {}", pairing.machine);
+    Ok(book.to_json(crate::launch::now_secs()))
 }
 
 /// Pick a project directory (or adopt `path`) and host it: daemon first, then

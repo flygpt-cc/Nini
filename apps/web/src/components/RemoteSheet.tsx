@@ -5,10 +5,12 @@ import {
   checkRemoteDraft,
   draftFromRecent,
   formatRelayCode,
+  isRelayCode,
+  remoteFromRecent,
   submitRemote,
   type RemoteDraft,
 } from '../lib/desktopMode';
-import { loadDesktopRecent, type DesktopRecent } from '../lib/desktopProjects';
+import { loadDesktopRecent, type DesktopRecent, type RecentMachine } from '../lib/desktopProjects';
 import { t } from '../lib/i18n';
 import { useStore } from '../store/useStore';
 
@@ -99,6 +101,31 @@ export function RemoteSheet({ open, onClose }: { open: boolean; onClose: () => v
     setBusy(false);
     if (result.ok) {
       // The client window takes focus — that *is* the feedback.
+      onClose();
+      return;
+    }
+    const detail = result.message.trim();
+    notify(
+      detail ? `${t('mode.connectRemoteFailed')}${detail}` : t('mode.connectRemoteFailed').trim(),
+      'error',
+    );
+  };
+
+  /** 「最近」 one click: open/refocus the client window with that record. */
+  const connectRecent = async (entry: RecentMachine) => {
+    const target = remoteFromRecent(entry);
+    // A relay code is short lived: without a valid one the only honest action is
+    // to prefill the form so it can be pasted again.
+    if (target.relay && !isRelayCode(target.code ?? '')) {
+      setDraft(draftFromRecent(entry));
+      setError('code');
+      window.setTimeout(() => firstField.current?.focus(), 0);
+      return;
+    }
+    setBusy(true);
+    const result = await submitRemote(target);
+    setBusy(false);
+    if (result.ok) {
       onClose();
       return;
     }
@@ -234,24 +261,42 @@ export function RemoteSheet({ open, onClose }: { open: boolean; onClose: () => v
             <ul>
               {recent.machines.map((machine) => (
                 <li key={machine.machine}>
-                  <button
-                    type="button"
-                    className="remote-recent-item"
-                    onClick={() => {
-                      const next = draftFromRecent({ url: machine.url, relay: machine.relay });
-                      setDraft(next);
-                      setError('');
-                      window.setTimeout(() => firstField.current?.focus(), 0);
-                    }}
-                  >
-                    <span className="remote-recent-machine">{machine.machine}</span>
-                    <span className="remote-recent-target">
-                      {machine.relay || machine.url || '—'}
-                    </span>
-                    <span className="remote-recent-kind">
-                      {machine.relay ? t('remote.tab.relay') : t('remote.tab.direct')}
-                    </span>
-                  </button>
+                  <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="remote-recent-item"
+                      title={t('remote.recent.fill')}
+                      style={{ flex: 1, minWidth: 0 }}
+                      onClick={() => {
+                        const next = draftFromRecent({
+                          url: machine.url,
+                          relay: machine.relay,
+                          code: machine.code,
+                          token: machine.token,
+                        });
+                        setDraft(next);
+                        setError('');
+                        window.setTimeout(() => firstField.current?.focus(), 0);
+                      }}
+                    >
+                      <span className="remote-recent-machine">{machine.machine}</span>
+                      <span className="remote-recent-target">
+                        {machine.relay || machine.url || '—'}
+                      </span>
+                      <span className="remote-recent-kind">
+                        {machine.relay ? t('remote.tab.relay') : t('remote.tab.direct')}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn small"
+                      disabled={busy}
+                      title={t('remote.recent.connectHint')}
+                      onClick={() => void connectRecent(machine)}
+                    >
+                      {t('remote.recent.connect')}
+                    </button>
+                  </div>
                 </li>
               ))}
             </ul>

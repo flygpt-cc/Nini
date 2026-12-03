@@ -1296,6 +1296,62 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '还没有连接过的远程',
     en: 'No remotes yet',
   },
+  'remote.recent.fill': {
+    zh: '填入右侧表单（可改 token / 配对码）',
+    en: 'Fill the form (edit the token or code)',
+  },
+  'remote.recent.connect': {
+    zh: '连接',
+    en: 'Connect',
+  },
+  'remote.recent.connectHint': {
+    zh: '直接用这条记录打开远程窗口',
+    en: 'Open the remote window with this record',
+  },
+  'pairing.title': {
+    zh: '已配对的远程',
+    en: 'Paired remotes',
+  },
+  'pairing.empty': {
+    zh: '还没有配对过的远程。输入配对码连接一次后会自动记住。',
+    en: 'No paired remotes yet. Connect once with a pairing code and this machine is remembered.',
+  },
+  'pairing.paired': {
+    zh: '已配对',
+    en: 'Paired',
+  },
+  'pairing.expired': {
+    zh: '已过期',
+    en: 'Expired',
+  },
+  'pairing.connectHint': {
+    zh: '用保存的凭证直接连接（不需要配对码）',
+    en: 'Connect with the saved credential (no pairing code needed)',
+  },
+  'pairing.expiredHint': {
+    zh: '配对已过期：需要新的配对码（在远程机器上运行 nini pair）。',
+    en: 'This pairing expired: a new pairing code is needed (run nini pair on the remote machine).',
+  },
+  'pairing.rekey': {
+    zh: '更新',
+    en: 'Update',
+  },
+  'pairing.rekeyHint': {
+    zh: '输入新的配对码后连接，会更新这条配对（token 与到期时间）。',
+    en: 'Enter a new pairing code and connect: this pairing’s token and expiry are updated.',
+  },
+  'pairing.rename': {
+    zh: '重命名',
+    en: 'Rename',
+  },
+  'pairing.renameSave': {
+    zh: '保存',
+    en: 'Save',
+  },
+  'pairing.delete': {
+    zh: '删除',
+    en: 'Delete',
+  },
   'remote.submit': {
     zh: '在远程窗口打开',
     en: 'Open in a remote window',

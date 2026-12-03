@@ -24,7 +24,12 @@ export interface RecentMachine {
   machine: string;
   url: string;
   relay: string;
-  opened_at: number;
+  /** Relay pairing code, when remembered (lets the sheet reconnect). */
+  code: string;
+  /** Direct token, when remembered. */
+  token: string;
+  /** Unix seconds; the shell used to call this `opened_at`. */
+  last_used: number;
 }
 
 export interface DesktopRecent {
@@ -70,7 +75,9 @@ export function parseDesktopRecent(payload: unknown): DesktopRecent {
             machine,
             url: text(entry.url),
             relay: text(entry.relay),
-            opened_at: num(entry.opened_at),
+            code: text(entry.code),
+            token: text(entry.token),
+            last_used: num(entry.last_used) || num(entry.opened_at),
           };
         })
         .filter((row): row is RecentMachine => row !== null)

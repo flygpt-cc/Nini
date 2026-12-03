@@ -18,6 +18,9 @@ fn default_true() -> bool {
 pub struct Settings {
     pub global_shortcut: bool,
     pub autostart: bool,
+    /// True when the client console window was open the last time the app was
+    /// running. Lets a restart / Dock click bring the remote window back.
+    pub last_client_open: bool,
 }
 
 impl Default for Settings {
@@ -25,6 +28,7 @@ impl Default for Settings {
         Self {
             global_shortcut: default_true(),
             autostart: false,
+            last_client_open: false,
         }
     }
 }

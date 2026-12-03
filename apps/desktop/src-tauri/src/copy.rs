@@ -26,6 +26,10 @@ pub const STRINGS: &[Entry] = &[
     Entry { key: "tray.open", zh: "打开控制台", en: "Open console" },
     Entry { key: "tray.openProject", zh: "打开项目…", en: "Open project…" },
     Entry { key: "tray.connectRemote", zh: "连接远程…", en: "Connect to remote…" },
+    Entry { key: "tray.recentRemote", zh: "最近的远程", en: "Recent remotes" },
+    Entry { key: "tray.recentRemote.empty", zh: "（无）", en: "(none)" },
+    Entry { key: "tray.recentRemote.paired", zh: "已配对", en: "Paired" },
+    Entry { key: "tray.recentRemote.expired", zh: "已过期", en: "Expired" },
     Entry { key: "tray.newWindow", zh: "新建本机窗口", en: "New host window" },
     Entry { key: "tray.hostService", zh: "本机服务", en: "Host service" },
     Entry { key: "tray.startService", zh: "启动服务", en: "Start service" },
@@ -74,6 +78,13 @@ pub const STRINGS: &[Entry] = &[
     Entry { key: "dialog.closeKeep", zh: "保持后台运行", en: "Keep in background" },
     Entry { key: "dialog.closeStop", zh: "停止服务", en: "Stop service" },
     Entry { key: "dialog.cancel", zh: "取消", en: "Cancel" },
+    Entry { key: "dialog.pairingRemoveTitle", zh: "删除配对", en: "Remove pairing" },
+    Entry {
+        key: "dialog.pairingRemoveBody",
+        zh: "删除后，「{machine}」需要重新配对（新的配对码）。",
+        en: "After removal, “{machine}” needs a new pairing code.",
+    },
+    Entry { key: "dialog.pairingRemoveOk", zh: "删除", en: "Remove" },
 
     // Notification titles + bodies for the tray actions.
     Entry { key: "error.switchWorkspace", zh: "切换工作区失败", en: "Could not switch workspace" },
@@ -148,6 +159,7 @@ pub fn menu_labels(lang: Lang) -> Value {
         "tray.open",
         "tray.openProject",
         "tray.connectRemote",
+        "tray.recentRemote",
         "tray.newWindow",
         "tray.hostService",
         "tray.connectors",

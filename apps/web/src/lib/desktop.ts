@@ -111,6 +111,212 @@ function tauri(): TauriGlobal | null {
   return window.__TAURI__ ?? null;
 }
 
+// ------------------------------------------------ "last client" storage keys
+
+/** Set by the shell when it opens a blank client window (autoConnect=false). */
+export const AUTO_CONNECT_KEY = 'nini.desktop.autoConnect';
+/**
+ * The prefill copy of `nini.web.connection.client`. A blank client window moves
+ * the record here (and leaves `null` where the auto-connect path looks) so the
+ * connect page can prefill the last address **without** reconnecting by itself.
+ */
+export const LAST_CLIENT_KEY = 'nini.desktop.lastClient';
+
+/** What the connect page needs to prefill itself from the last connection. */
+export interface ClientPrefill {
+  mode: 'direct' | 'relay';
+  baseUrl: string;
+  token: string;
+  relayUrl: string;
+  code: string;
+  clientToken?: string;
+}
+
+function readRecord(key: string): Record<string, unknown> | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The last connection remembered for prefill (`nini.desktop.lastClient`).
+ * Deliberately separate from `loadConnectionForm()`: the latter is the
+ * auto-connect record, which a blank client window neutralises.
+ */
+export function loadLastClientForm(): ClientPrefill | null {
+  const parsed = readRecord(LAST_CLIENT_KEY);
+  if (!parsed) return null;
+  if (parsed.mode === 'relay') {
+    if (typeof parsed.relayUrl !== 'string' || !parsed.relayUrl) return null;
+    return {
+      mode: 'relay',
+      baseUrl: '',
+      token: '',
+      relayUrl: parsed.relayUrl,
+      code: typeof parsed.code === 'string' ? parsed.code : '',
+      clientToken: typeof parsed.clientToken === 'string' ? parsed.clientToken : undefined,
+    };
+  }
+  if (typeof parsed.mode === 'string' && parsed.mode !== 'direct') return null;
+  if (typeof parsed.baseUrl !== 'string' || !parsed.baseUrl) return null;
+  return {
+    mode: 'direct',
+    baseUrl: parsed.baseUrl,
+    token: typeof parsed.token === 'string' ? parsed.token : '',
+    relayUrl: '',
+    code: '',
+  };
+}
+
+/** A real connection was made: a reload may reconnect from now on. */
+export function markClientConnected(): void {
+  try {
+    if (typeof window === 'undefined') return;
+    window.localStorage.setItem(AUTO_CONNECT_KEY, 'true');
+  } catch {
+    /* storage disabled — nothing to remember */
+  }
+}
+
+/**
+ * `true` only when the shell/user explicitly picked this remote. A blank client
+ * window sets it to `false`: the connect page prefills the last address but must
+ * not reconnect on its own.
+ */
+export function autoConnectEnabled(): boolean {
+  try {
+    if (typeof window === 'undefined') return false;
+    return window.localStorage.getItem(AUTO_CONNECT_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
+
+// ------------------------------------------------------- pairings (address book)
+
+/**
+ * One row of the relay pairing address book (`nini_desktop_pairings`).
+ * `machineId` is the immutable dedupe key; `machine` is only a display name.
+ * `clientToken` is a credential: render `tokenHint` (or `maskToken`) instead.
+ */
+export interface Pairing {
+  id: string;
+  machineId: string;
+  machine: string;
+  relayUrl: string;
+  /** Needed for the §17 E2E handshake on a token reconnect. Never displayed. */
+  code: string;
+  clientToken: string;
+  tokenHint: string;
+  pairedAt: string;
+  expiresAt: string;
+  lastUsedAt: string;
+  expired: boolean;
+}
+
+/** `••••1234` — the only form the token may take in the UI. */
+export function maskToken(token: unknown): string {
+  const value = typeof token === 'string' ? token.trim() : '';
+  if (value.length < 8) return '••••';
+  return `••••${value.slice(-4)}`;
+}
+
+function pairingRow(row: unknown): Pairing | null {
+  if (!row || typeof row !== 'object') return null;
+  const entry = row as Record<string, unknown>;
+  const id = typeof entry.id === 'string' ? entry.id : '';
+  const machineId = typeof entry.machineId === 'string' ? entry.machineId : '';
+  // No identity → the row cannot be used (and was not written by this build).
+  if (!id || !machineId) return null;
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  return {
+    id,
+    machineId,
+    machine: text(entry.machine) || machineId,
+    relayUrl: text(entry.relayUrl),
+    code: text(entry.code),
+    clientToken: text(entry.clientToken),
+    tokenHint: text(entry.tokenHint) || maskToken(entry.clientToken),
+    pairedAt: text(entry.pairedAt),
+    expiresAt: text(entry.expiresAt),
+    lastUsedAt: text(entry.lastUsedAt),
+    expired: entry.expired === true,
+  };
+}
+
+/** Parse the command payload defensively; a broken row is dropped, not thrown. */
+export function pairingsFromPayload(payload: unknown): Pairing[] {
+  if (!payload || typeof payload !== 'object') return [];
+  const rows = (payload as { pairings?: unknown }).pairings;
+  if (!Array.isArray(rows)) return [];
+  return rows.map(pairingRow).filter((row): row is Pairing => row !== null);
+}
+
+export async function loadPairings(): Promise<Pairing[]> {
+  try {
+    return pairingsFromPayload(await desktopInvoke<unknown>('nini_desktop_pairings'));
+  } catch {
+    return [];
+  }
+}
+
+export interface PairingInput {
+  machineId: string;
+  machine: string;
+  relayUrl: string;
+  code: string;
+  clientToken: string;
+}
+
+/** Upsert one pairing after a relay connection issued a token. */
+export async function recordPairing(input: PairingInput): Promise<Pairing[] | null> {
+  try {
+    const payload = await desktopInvoke<unknown>('nini_desktop_pairing_record', {
+      machineId: input.machineId,
+      machine: input.machine,
+      relayUrl: input.relayUrl,
+      code: input.code,
+      clientToken: input.clientToken,
+    });
+    return payload === null ? null : pairingsFromPayload(payload);
+  } catch {
+    return null;
+  }
+}
+
+export async function renamePairing(id: string, machine: string): Promise<Pairing[] | null> {
+  try {
+    const payload = await desktopInvoke<unknown>('nini_desktop_pairing_rename', { id, machine });
+    return payload === null ? null : pairingsFromPayload(payload);
+  } catch {
+    return null;
+  }
+}
+
+/** Deletes after the shell's native confirmation; `null` = cancelled/failed. */
+export async function removePairing(id: string): Promise<Pairing[] | null> {
+  try {
+    const payload = await desktopInvoke<unknown>('nini_desktop_pairing_remove', { id });
+    return payload === null ? null : pairingsFromPayload(payload);
+  } catch {
+    return null;
+  }
+}
+
+/** `远程 · mac-mini-home` / `Client · mac-mini-home` → `mac-mini-home`. */
+export function machineFromBadge(text: string | null | undefined): string {
+  const value = (text ?? '').trim();
+  const index = value.indexOf('·');
+  return index >= 0 ? value.slice(index + 1).trim() : '';
+}
+
 /** Normalise `{paths}` payloads from Rust (`string[]`) and arrays of one. */
 export function fileDropPaths(payload: unknown): string[] {
   const source =

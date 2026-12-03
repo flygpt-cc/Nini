@@ -86,10 +86,22 @@ test('the connect page seeds the default once and never refills a cleared field'
   );
   assert.ok(page.includes('initialRelayUrl('), 'initial value comes from the tested helper');
   assert.ok(page.includes('placeholder={DEFAULT_RELAY_HOST}'));
-  // The only write after mount is the user's typing; no effect re-applies the
-  // default, so clearing the field stays cleared until submit validates it.
+  // The only writes after mount are the user's typing and picking a remembered
+  // pairing; no effect re-applies the default, so clearing the field stays
+  // cleared until submit validates it.
   const writers = [...page.matchAll(/setRelayUrl\(([^)]*)\)/g)].map((match) => match[1].trim());
-  assert.deepEqual(writers, ['event.target.value']);
+  assert.ok(writers.includes('event.target.value'), 'typing still updates the field');
+  for (const writer of writers) {
+    assert.ok(
+      ['event.target.value', 'entry.relayUrl'].includes(writer),
+      `unexpected setRelayUrl argument: ${writer}`,
+    );
+  }
+  assert.equal(
+    writers.some((writer) => writer.includes('initialRelayUrl') || writer.includes('DEFAULT')),
+    false,
+    'nothing re-seeds the field after mount',
+  );
 });
 
 test('the connection module re-exports the shared default instead of a blank', () => {

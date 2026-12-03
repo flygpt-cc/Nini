@@ -39,6 +39,7 @@ const build = await compileForNode(
 );
 const mode = await build.load('lib/desktopMode.js');
 const projects = await build.load('lib/desktopProjects.js');
+const desktop = await build.load('lib/desktop.js');
 
 test.after(() => build.cleanup());
 test.afterEach(() => {
@@ -131,6 +132,154 @@ test('a remembered remote refills the matching tab', () => {
   assert.equal(relay.code, 'ABCDE-FGHJK');
 });
 
+test('a remembered remote connects in one click with what was stored', () => {
+  // The sheet used to fill the form and lose the token/code; the record now
+  // carries them, so one click is enough.
+  assert.deepEqual(
+    mode.remoteFromRecent({ machine: 'mac-mini', url: 'http://mini:4096', token: 'tok' }),
+    { url: 'http://mini:4096', token: 'tok', machine: 'mac-mini' },
+  );
+  assert.deepEqual(
+    mode.remoteFromRecent({ machine: 'ABCDEF', relay: 'wss://r.example', code: 'abcdefghjk' }),
+    { relay: 'wss://r.example', code: 'ABCDE-FGHJK', machine: 'ABCDEF' },
+  );
+});
+
+// ------------------------------------------- blank client window (reopen) state
+
+test('a blank client window prefills the last record but does not auto-connect', () => {
+  // What `client_init_script(None)` leaves behind: the auto-connect key holds
+  // `null`, the record moved to the prefill key, and autoConnect is false.
+  const store = new Map([
+    ['nini.web.connection.client', 'null'],
+    [
+      'nini.desktop.lastClient',
+      JSON.stringify({ mode: 'direct', baseUrl: 'http://mini:4096', token: 'tok' }),
+    ],
+    ['nini.desktop.autoConnect', 'false'],
+  ]);
+  globalThis.window = {
+    __NINI_DESKTOP__: { shell: 'tauri', mode: 'client' },
+    localStorage: {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => store.set(key, String(value)),
+      removeItem: (key) => store.delete(key),
+    },
+  };
+  assert.deepEqual(desktop.loadLastClientForm(), {
+    mode: 'direct',
+    baseUrl: 'http://mini:4096',
+    token: 'tok',
+    relayUrl: '',
+    code: '',
+  });
+  // `loadConnection()` reads this key; JSON `null` means "nothing to restore".
+  assert.equal(JSON.parse(store.get('nini.web.connection.client')), null);
+  assert.equal(store.get('nini.desktop.autoConnect'), 'false');
+
+  // A relay pairing keeps the relay URL and code for the form.
+  store.set(
+    'nini.desktop.lastClient',
+    JSON.stringify({ mode: 'relay', relayUrl: 'wss://r.example', code: 'ABCDE-FGHJK' }),
+  );
+  assert.deepEqual(desktop.loadLastClientForm(), {
+    mode: 'relay',
+    baseUrl: '',
+    token: '',
+    relayUrl: 'wss://r.example',
+    code: 'ABCDE-FGHJK',
+    clientToken: undefined,
+  });
+
+  // A real connection clears the "do not reconnect" marker.
+  desktop.markClientConnected();
+  assert.equal(store.get('nini.desktop.autoConnect'), 'true');
+  assert.equal(desktop.autoConnectEnabled(), true);
+  store.delete('nini.desktop.lastClient');
+  assert.equal(desktop.loadLastClientForm(), null);
+
+  // A blank window marks autoConnect=false: prefill yes, reconnect no.
+  store.set('nini.desktop.autoConnect', 'false');
+  assert.equal(desktop.autoConnectEnabled(), false);
+});
+
+// ------------------------------------------------------ pairing address book
+
+test('the pairing address book is keyed by machineId and masks its token', () => {
+  const pairings = desktop.pairingsFromPayload({
+    now: 1000,
+    pairings: [
+      {
+        id: 'pair_aaaa1111',
+        machineId: 'mac-mini-home-abc123',
+        machine: 'mac-mini-home',
+        relayUrl: 'wss://relay.flygpt.cc',
+        code: 'ABCDE-FGHJK',
+        clientToken: 'secret-token-1234',
+        tokenHint: '••••1234',
+        pairedAt: '2026-12-03T00:00:00Z',
+        expiresAt: '2026-12-10T00:00:00Z',
+        lastUsedAt: '2026-12-03T00:00:00Z',
+        expired: false,
+      },
+      // Two machines behind one relay are two rows (not merged).
+      {
+        id: 'pair_bbbb2222',
+        machineId: 'studio-def456',
+        machine: 'studio',
+        relayUrl: 'wss://relay.flygpt.cc',
+        code: 'ZZZZZ-YYYYY',
+        clientToken: 'other-token-9876',
+        expired: true,
+      },
+      // No machineId → not a usable row (the shell never writes one like this).
+      { id: 'pair_cccc3333', machine: 'legacy', relayUrl: 'wss://r' },
+      null,
+    ],
+  });
+  assert.equal(pairings.length, 2);
+  assert.deepEqual(
+    pairings.map((row) => row.machineId),
+    ['mac-mini-home-abc123', 'studio-def456'],
+  );
+  assert.equal(pairings[0].tokenHint, '••••1234');
+  assert.equal(pairings[0].code, 'ABCDE-FGHJK', 'the E2E code is carried for reconnect');
+  assert.equal(pairings[1].expired, true);
+  assert.equal(pairings[1].tokenHint, '••••9876', 'a missing hint is derived');
+  assert.equal(desktop.maskToken('secret-token-1234'), '••••1234');
+  assert.equal(desktop.maskToken('short'), '••••');
+  assert.equal(desktop.maskToken(undefined), '••••');
+  assert.deepEqual(desktop.pairingsFromPayload(null), []);
+});
+
+test('recording a pairing sends machineId + relayUrl + clientToken', async () => {
+  const calls = stubShell((command) =>
+    command === 'nini_desktop_pairing_record' ? { now: 1, pairings: [] } : null,
+  );
+  await desktop.recordPairing({
+    machineId: 'mac-mini-home-abc123',
+    machine: 'mac-mini-home',
+    relayUrl: 'wss://relay.flygpt.cc',
+    code: 'ABCDE-FGHJK',
+    clientToken: 'tok-1234',
+  });
+  assert.equal(calls[0].command, 'nini_desktop_pairing_record');
+  assert.deepEqual(calls[0].args, {
+    machineId: 'mac-mini-home-abc123',
+    machine: 'mac-mini-home',
+    relayUrl: 'wss://relay.flygpt.cc',
+    code: 'ABCDE-FGHJK',
+    clientToken: 'tok-1234',
+  });
+});
+
+test('a machine label can be read back from the role badge', () => {
+  assert.equal(desktop.machineFromBadge('远程 · mac-mini-home'), 'mac-mini-home');
+  assert.equal(desktop.machineFromBadge('Client · studio'), 'studio');
+  assert.equal(desktop.machineFromBadge('远程'), '');
+  assert.equal(desktop.machineFromBadge(null), '');
+});
+
 test('submitting the sheet invokes the right command with the remote', async () => {
   const calls = stubShell();
   const result = await mode.submitRemote({ url: 'http://mini:4096', token: 't' });
@@ -179,7 +328,18 @@ test('the shell recents payload is parsed defensively', () => {
       null,
       { path: '/tmp/demo/' },
     ],
-    machines: [{ machine: 'mac-mini', url: 'http://mini:4096', relay: '', opened_at: 2 }, {}],
+    machines: [
+      {
+        machine: 'mac-mini',
+        url: 'http://mini:4096',
+        relay: '',
+        code: '',
+        token: 'tok',
+        last_used: 2,
+      },
+      { machine: 'ABCDEF', relay: 'wss://r', code: 'ABCDE-FGHJK', opened_at: 5 },
+      {},
+    ],
   });
   assert.deepEqual(
     parsed.projects.map((row) => row.path),
@@ -187,8 +347,13 @@ test('the shell recents payload is parsed defensively', () => {
   );
   // A missing name falls back to the last path component.
   assert.equal(parsed.projects[1].name, 'demo');
-  assert.equal(parsed.machines.length, 1);
+  assert.equal(parsed.machines.length, 2);
   assert.equal(parsed.machines[0].machine, 'mac-mini');
+  assert.equal(parsed.machines[0].token, 'tok');
+  assert.equal(parsed.machines[0].last_used, 2);
+  // `opened_at` is the old spelling of `last_used`; both load.
+  assert.equal(parsed.machines[1].last_used, 5);
+  assert.equal(parsed.machines[1].code, 'ABCDE-FGHJK');
   // Anything that is not an object is an empty list, never a throw.
   assert.deepEqual(projects.parseDesktopRecent(null), { projects: [], machines: [] });
   assert.deepEqual(projects.parseDesktopRecent('nope'), { projects: [], machines: [] });

@@ -250,19 +250,44 @@ impl AppState {
         }
     }
 
-    pub fn record_machine(&self, machine: &str, url: &str, relay: &str) {
+    pub fn record_machine(&self, entry: launch::RecentMachine) {
         if let Ok(mut guard) = self.recent.lock() {
-            guard.record_machine(machine, url, relay, launch::now_secs());
+            guard.record_machine(entry);
             guard.save(&self.recent_path);
         }
     }
 
+    /// Remember one remote connection: every path (host sheet, client connect
+    /// page, deep link, tray) ends here so the tray and 「最近」 agree.
     pub fn record_client(&self, remote: &ClientRemote) {
-        let machine = remote.machine_label();
-        self.record_machine(
-            &machine,
-            remote.url.as_deref().unwrap_or(""),
-            remote.relay.as_deref().unwrap_or(""),
-        );
+        // A relay remote has **no machine identity yet**: the only thing known
+        // here is the relay URL, and using its host as a key made every machine
+        // behind one relay overwrite the others. Relay history lives in the
+        // pairing address book (`pairings.rs`), written by the client window
+        // once it has the daemon's `machine_id`.
+        if remote
+            .relay
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|value| !value.is_empty())
+        {
+            return;
+        }
+        self.record_machine(remote.to_recent(launch::now_secs()));
+    }
+
+    /// Mirror "a client window is open" into the shell settings so the next
+    /// launch / Dock click can bring it back. A client-only process never
+    /// writes settings (it must not create a workspace layout).
+    pub fn set_last_client_open(&self, open: bool) {
+        if self.client_process() {
+            return;
+        }
+        let mut settings = self.settings_snapshot();
+        if settings.last_client_open == open {
+            return;
+        }
+        settings.last_client_open = open;
+        self.update_settings(settings);
     }
 }

@@ -119,6 +119,29 @@ export function draftFromRecent(entry: {
   };
 }
 
+/**
+ * A remembered remote → the exact payload `submitRemote` sends, so one click on
+ * 「最近」 opens/refocuses the client window instead of only filling the form.
+ */
+export function remoteFromRecent(entry: {
+  machine?: string;
+  url?: string;
+  relay?: string;
+  code?: string;
+  token?: string;
+}): RemoteTarget {
+  const relay = (entry.relay ?? '').trim();
+  const machine = (entry.machine ?? '').trim() || undefined;
+  if (relay) {
+    return { relay, code: formatRelayCode(entry.code ?? ''), machine };
+  }
+  return {
+    url: (entry.url ?? '').trim(),
+    token: (entry.token ?? '').trim(),
+    machine,
+  };
+}
+
 export async function submitRemote(
   remote: RemoteTarget,
 ): Promise<{ ok: true; label: string } | { ok: false; message: string }> {

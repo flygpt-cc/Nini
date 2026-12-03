@@ -13,6 +13,8 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::copy::{self, tr};
 use crate::lang::{self, Lang};
+use crate::launch::ClientRemote;
+use crate::pairings::PairingBook;
 use crate::service::ServiceStatus;
 use crate::state::AppState;
 use crate::windows;
@@ -22,6 +24,10 @@ pub const SHORTCUT: &str = "CmdOrCtrl+Shift+N";
 const WS_PREFIX: &str = "ws:";
 const WS_NEW: &str = "ws-new";
 const WS_EDIT: &str = "ws-edit-identity";
+/// 「最近的远程」 entries are the pairing address book: `pairing:<pair_id>`.
+const PAIRING_PREFIX: &str = "pairing:";
+/// The tray lists at most this many pairings (the file keeps all of them).
+pub const PAIRING_MENU_LIMIT: usize = 8;
 
 #[derive(Clone)]
 pub struct TrayItems {
@@ -33,8 +39,46 @@ pub struct TrayItems {
     pub logs: MenuItem<Wry>,
     pub host_menu: Submenu<Wry>,
     pub workspace_menu: Submenu<Wry>,
+    /// 「最近的远程」 — rebuilt whenever a connection is recorded.
+    pub remote_menu: Submenu<Wry>,
     pub shortcut: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
+}
+
+/// One row of 「最近的远程」, built without any native handle so the shape
+/// (limit, label, empty placeholder) is unit-testable.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteMenuRow {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+}
+
+/// The rows the tray should show: the pairing address book, newest first, at
+/// most `PAIRING_MENU_LIMIT`, or one disabled 「（无）」 when nothing is paired.
+/// Labels are `machine · 已配对 / 已过期` and never contain the token.
+pub fn pairing_menu_rows(
+    lang: Lang,
+    pairings: &[crate::pairings::Pairing],
+    now: u64,
+) -> Vec<RemoteMenuRow> {
+    let rows: Vec<RemoteMenuRow> = pairings
+        .iter()
+        .take(PAIRING_MENU_LIMIT)
+        .map(|entry| RemoteMenuRow {
+            id: format!("{PAIRING_PREFIX}{}", entry.id),
+            label: entry.label(lang, now),
+            enabled: true,
+        })
+        .collect();
+    if rows.is_empty() {
+        return vec![RemoteMenuRow {
+            id: format!("{PAIRING_PREFIX}-"),
+            label: tr(lang, "tray.recentRemote.empty").to_string(),
+            enabled: false,
+        }];
+    }
+    rows
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
@@ -196,6 +240,11 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, TrayItems)> {
     let workspace_menu = Submenu::with_id(app, "workspace", tr(lang, "tray.workspaces"), true)?;
     fill_workspace_menu(app, &workspace_menu)?;
 
+    // 「最近的远程」: the last connected machines, straight from
+    // `desktop-recent.json` (loaded at startup), so a restart still lists them.
+    let remote_menu = Submenu::with_id(app, "recent-remote", tr(lang, "tray.recentRemote"), true)?;
+    fill_remote_menu(app, &remote_menu)?;
+
     // 语言 / Language: the native entry point for the same switch the web top
     // bar offers. Checked item = the active language.
     let language_menu = Submenu::with_id(app, "language", tr(lang, "tray.language"), true)?;
@@ -242,6 +291,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, TrayItems)> {
             &open,
             &open_project,
             &connect_remote,
+            &remote_menu,
             &new_window,
             &PredefinedMenuItem::separator(app)?,
             &host_menu,
@@ -271,6 +321,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, TrayItems)> {
             logs,
             host_menu,
             workspace_menu,
+            remote_menu,
             shortcut,
             autostart,
         },
@@ -357,6 +408,35 @@ pub fn refresh_workspaces(app: &AppHandle) {
     if let Some(submenu) = submenu {
         if let Err(error) = fill_workspace_menu(app, &submenu) {
             eprintln!("[nini-desktop] cannot refresh workspace menu: {error}");
+        }
+    }
+}
+
+/// Replace 「最近的远程」 with the current pairing address book.
+pub fn fill_remote_menu(app: &AppHandle, submenu: &Submenu<Wry>) -> tauri::Result<()> {
+    for item in submenu.items()? {
+        let _ = submenu.remove(&item);
+    }
+    let state = app.state::<AppState>();
+    let book = PairingBook::load(&state.language_path());
+    let rows = pairing_menu_rows(state.lang(), &book.pairings, crate::launch::now_secs());
+    for row in rows {
+        submenu.append(&MenuItem::with_id(app, row.id, row.label, row.enabled, None::<&str>)?)?;
+    }
+    Ok(())
+}
+
+/// Called after a connection is recorded so the tray lists it immediately.
+pub fn refresh_remotes(app: &AppHandle) {
+    let submenu = app
+        .state::<AppState>()
+        .items
+        .lock()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|items| items.remote_menu.clone()));
+    if let Some(submenu) = submenu {
+        if let Err(error) = fill_remote_menu(app, &submenu) {
+            eprintln!("[nini-desktop] cannot refresh recent remotes: {error}");
         }
     }
 }
@@ -499,6 +579,43 @@ pub fn activate(app: &AppHandle, id: &str) {
                 Err(error) => notify_error(&handle, tr(lang, "error.switchWorkspace"), &error),
             }
         });
+        return;
+    }
+    if let Some(pairing_id) = id.strip_prefix(PAIRING_PREFIX) {
+        let pairing_id = pairing_id.to_string();
+        let state = app.state::<AppState>();
+        let path = state.language_path();
+        let mut book = PairingBook::load(&path);
+        let Some(pairing) = book.find(&pairing_id).cloned() else {
+            eprintln!("[nini-desktop] tray pairing {pairing_id} is gone");
+            return;
+        };
+        let now = crate::launch::now_secs();
+        let expired = pairing.expired_at(now);
+        eprintln!(
+            "[nini-desktop] tray pairing → {} ({})",
+            pairing.machine,
+            if expired { "expired" } else { "paired" }
+        );
+        // An expired pairing opens the relay prefilled and asks for a new code
+        // (it is never deleted automatically). A live one connects with the
+        // stored token — no pairing code.
+        // The §17 E2E key comes from the pairing code, so a reconnect needs the
+        // stored code as well as the token (the user never types it again).
+        let usable = !expired && !pairing.code.trim().is_empty() && !pairing.client_token.trim().is_empty();
+        let remote = ClientRemote {
+            relay: Some(pairing.relay_url.clone()),
+            machine: Some(pairing.machine.clone()),
+            code: if usable { Some(pairing.code.clone()) } else { None },
+            client_token: if usable { Some(pairing.client_token.clone()) } else { None },
+            ..Default::default()
+        };
+        windows::open_client_window(app, Some(remote));
+        if !expired {
+            book.mark_used(&pairing_id, now);
+            let _ = book.save(&path);
+            refresh_remotes(app);
+        }
         return;
     }
     match id.as_str() {
@@ -731,4 +848,82 @@ pub fn notify_error(app: &AppHandle, title: &str, body: &str) {
         .title(title)
         .body(body)
         .show();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pairings::{iso_secs, Pairing, PAIRING_TTL_SECS};
+
+    fn pairing(machine_id: &str, machine: &str, relay: &str, now: u64) -> Pairing {
+        Pairing {
+            id: crate::pairings::pairing_id(relay, machine_id),
+            machine_id: machine_id.into(),
+            machine: machine.into(),
+            relay_url: relay.into(),
+            code: format!("CODE-{machine_id}"),
+            client_token: format!("token-{machine_id}-1234"),
+            paired_at: iso_secs(now),
+            expires_at: iso_secs(now + PAIRING_TTL_SECS),
+            last_used_at: iso_secs(now),
+        }
+    }
+
+    #[test]
+    fn no_pairings_shows_one_disabled_placeholder() {
+        for lang in [Lang::Zh, Lang::En] {
+            let rows = pairing_menu_rows(lang, &[], 1_000);
+            assert_eq!(rows.len(), 1, "{lang:?}");
+            assert!(!rows[0].enabled, "the empty row is disabled: {rows:?}");
+            assert_eq!(rows[0].label, tr(lang, "tray.recentRemote.empty"));
+            assert_eq!(rows[0].id, "pairing:-");
+        }
+    }
+
+    #[test]
+    fn one_pairing_is_one_enabled_row_with_its_state() {
+        let rows = pairing_menu_rows(Lang::Zh, &[pairing("mac-1", "mac-mini", "wss://r", 1_000)], 1_001);
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].enabled);
+        assert_eq!(rows[0].id, format!("pairing:{}", crate::pairings::pairing_id("wss://r", "mac-1")));
+        assert_eq!(rows[0].label, "mac-mini · 已配对");
+        assert!(!rows[0].label.contains("token"), "never leak the token: {rows:?}");
+
+        let expired = pairing_menu_rows(Lang::En, &[pairing("mac-1", "mac-mini", "wss://r", 1_000)], 1_000 + PAIRING_TTL_SECS + 1);
+        assert_eq!(expired[0].label, "mac-mini · Expired");
+    }
+
+    #[test]
+    fn eight_pairings_fit_and_a_ninth_is_truncated() {
+        let eight: Vec<Pairing> = (0..8)
+            .map(|index| pairing(&format!("m{index}"), &format!("machine-{index}"), "wss://r", 1_000 + index as u64))
+            .collect();
+        let rows = pairing_menu_rows(Lang::Zh, &eight, 2_000);
+        assert_eq!(rows.len(), 8);
+        assert!(rows.iter().all(|row| row.enabled));
+        assert_eq!(rows[0].label, "machine-0 · 已配对", "input order is kept");
+
+        let nine: Vec<Pairing> = (0..9)
+            .map(|index| pairing(&format!("m{index}"), &format!("machine-{index}"), "wss://r", 1_000 + index as u64))
+            .collect();
+        let rows = pairing_menu_rows(Lang::Zh, &nine, 2_000);
+        assert_eq!(rows.len(), PAIRING_MENU_LIMIT, "the tray caps at eight");
+        assert_eq!(rows[7].label, "machine-7 · 已配对", "the ninth is dropped");
+    }
+
+    #[test]
+    fn two_machines_on_one_relay_are_two_rows() {
+        let rows = pairing_menu_rows(
+            Lang::Zh,
+            &[
+                pairing("mac-1", "mac-mini-home", "wss://relay.example", 3_000),
+                pairing("mac-2", "studio", "wss://relay.example", 2_000),
+            ],
+            3_001,
+        );
+        assert_eq!(rows.len(), 2);
+        assert_ne!(rows[0].id, rows[1].id);
+        assert_eq!(rows[0].label, "mac-mini-home · 已配对");
+        assert_eq!(rows[1].label, "studio · 已配对");
+    }
 }
