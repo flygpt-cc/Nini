@@ -165,7 +165,58 @@ node apps/web/scripts/capture-i18n-shots.mjs # 空状态 + 审批弹窗截图（
 
 按钮以描边/纯文字为主，主按钮是冷白底黑字；工具卡、权限弹窗、会话选中态只靠边框、
 留白与字重区分，没有彩色填充。对比度门槛由 `scripts/check-brand-contrast.mjs`
-（正文 ≥7:1、次级 ≥4.5:1、图形 ≥3:1，26 组）守住。
+（正文 ≥7:1、次级 ≥4.5:1、图形 ≥3:1，深/浅两套各 28 组）守住。
+
+### 主题（2026-12-03：深色「档案馆」 / 浅色「纸」）
+
+两套 token 都在 `src/index.css`：`:root` 是深色（默认，深色观感一格未动），
+`:root[data-theme='light']` 是浅色。**组件只消费变量**，不写字面色值——要改色只改 token。
+
+| token                             | 深色（档案馆）        | 浅色（纸）               | 用途                     |
+| --------------------------------- | --------------------- | ------------------------ | ------------------------ |
+| `--bg`                            | `#000000`             | `#F4F4F0`                | 页面底（暖白纸）         |
+| `--bg-raised` / `--bg-raised-2`   | `#0A0A0A` / `#101010` | `#FFFFFF` / `#FAFAF8`    | 面板卡片 / 悬浮层        |
+| `--bg-selected`                   | `#161616`             | `#EAEAE4`                | 选中行 / 激活分片        |
+| `--bg-sunken` / `--code-bg`       | `#0A0A0A` / `#141414` | `#FFFFFF` / `#EEEEE8`    | 代码块与终端 / 行内码    |
+| `--line` / `--line-strong`        | `#1A1A1A` / `#2A2A2A` | `#DCDCD6` / `#C4C4BC`    | 分隔线 / 强边框          |
+| `--text` / `--text-muted`         | `#E0E0E0` / `#8A8A8A` | `#141414` / `#5F5F5F`    | 正文 / 次级              |
+| `--text-faint`                    | `#5A5A5A`             | `#8A8A8A`                | 极弱元信息（≥3:1）       |
+| `--indigo` / `--indigo-soft`      | `#5B5BF5` / `#6666FF` | `#4B4BE0`                | 焦点环 + 选中竖条 / 链接 |
+| `--ok`（mint）                    | `#3DDC97`             | `#1F8A5F`                | **仅**「已连接」状态点   |
+| `--warn` / `--err`                | `#C9A227` / `#C25B5B` | `#856610` / `#A33A3A`    | 警告 / 错误文字          |
+| `--code-line` / `--code-rule`     | `var(--line)` / `1px` | `#E6E6E0` / `3px`        | 代码块左边线             |
+| `--diff-add-bg` / `--diff-del-bg` | `#161616` / `#0A0A0A` | `#EDF4EF` / `#F7ECEC`    | diff 增 / 删行底         |
+| `--shadow-*`                      | `rgb(0 0 0 / 40–65%)` | `rgb(60 56 46 / 10–16%)` | 浮层 / 弹窗 / 抽屉投影   |
+
+浅色不是反相：正文是 `#141414` 而不是纯黑，纸底是暖白 `#F4F4F0` 而不是纯白，
+投影是「纸叠起来」的轻阴影。两处按对比度门禁做了 1–2 个色阶的微调：
+`--text-faint` `#8C8C8C → #8A8A8A`（纸底 2.97 → 3.13:1）、
+`--warn` `#8A6A12 → #856610`（纸底 4.47 → 4.88:1）。
+
+**解析优先级**（`src/lib/theme.ts`，`index.html` 内联脚本是它的首屏副本）：
+
+1. `localStorage['nini.theme']` = `light | dark | system`（用户选择）；
+2. 系统 `prefers-color-scheme`（选择为 `system` 或没有选择时）；
+3. `dark`（品牌基准）。
+
+**切换**：顶栏状态条左边的 ◦/☀/☾ 按钮，点一次走一格
+`system → light → dark → system`，`<html data-theme>` 立即生效并写回 localStorage。
+`<meta name="theme-color">`、`color-scheme`、xterm 的 canvas 颜色和 Tauri 窗口
+标题栏（`lib/desktop.ts` 的 `setWindowTheme`）都跟着变。
+
+**无闪烁**：`index.html` 在 `<head>` 里内联一段极简脚本，先按上面三步写好
+`data-theme` 再加载样式与 bundle，所以深色机器刷新不会闪白底
+（`scripts/e2e-theme.mjs` 会校验内联脚本在 module 之前、且首屏 data-theme 已是系统偏好）。
+
+**测试与截图**：
+
+```bash
+node apps/web/scripts/e2e-theme.mjs          # 三态循环 / 刷新保持 / 系统深色默认
+node apps/web/scripts/capture-theme-shots.mjs # theme-{dark,light}-{session,approval}.png
+```
+
+无头 Chrome 的 `prefers-color-scheme` 是浅色，所以脚本要截某一套时先写
+`localStorage['nini.theme'] = 'dark'` 再 reload（`capture-brand-shots.mjs` 固定深色基准）。
 
 ## 协议实现要点
 
@@ -257,6 +308,7 @@ src/
     types.ts              协议类型 mirror（1:1 契约 v1.1）
     format.ts             时间/JSON 小工具
     i18n.ts               文案表（COPY.md 的 key）+ t() / 语言解析（无依赖）
+    theme.ts              双主题解析/持久化 + data-theme / meta / 桌面窗口同步（无 React）
     useLang.ts            React 订阅：切换语言后重渲染整棵树
     errorCopy.ts          连接失败 → error.* 文案（401 / invalid_code / invalid_token / relay）
     diff.d.ts             diff@7 的本地类型垫片（无 @types/diff）
@@ -268,6 +320,8 @@ scripts/
   e2e-direct-web.mjs      直连（REST+WS 假 service）与 mock 回归
   e2e-real-service.mjs    真 service（直连 + 经 relay）+ 真写工具/权限/文件/PTY
   e2e-responsive.mjs      390/430/768/1024/1440 五视口响应式回归（零横向溢出 + 抽屉/底部面板/权限卡片）
+  e2e-theme.mjs           三态切换 / 刷新保持 / 系统深色默认 / 首屏无闪烁
+  capture-theme-shots.mjs 深色 + 浅色 × 会话页 / 审批弹窗截图
   i18n.test.mjs           缺失 key 回退 / 参数插值 / zh↔en 切换
   error-copy.test.mjs     连接失败分类（401 / invalid_code / invalid_token / relay 离线）
   capture-i18n-shots.mjs  空状态（真 service）+ 审批弹窗（mock）截图
@@ -283,6 +337,7 @@ pnpm -C apps/web exec eslint src  # 0 error
 pnpm -C apps/web dev              # http://localhost:5173
 
 # e2e（无头 Chrome + CDP，需要本机 Chrome；E2E_SKIP_BUILD=1 可复用 dist）
+node apps/web/scripts/e2e-theme.mjs        # 双主题：三态 / 持久化 / 系统默认
 node apps/web/scripts/e2e-relay-web.mjs    # 真实 nini-relay + 假 service + RPC/resume
 node apps/web/scripts/e2e-direct-web.mjs   # 直连 REST/WS 回归 + mock 回归
 node apps/web/scripts/e2e-real-service.mjs # 真 service：直连 + 中继各跑一遍（make e2e-web）

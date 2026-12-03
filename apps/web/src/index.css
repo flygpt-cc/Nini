@@ -1,6 +1,11 @@
 /* ------------------------------------------------------------------ tokens
  * 品牌色板唯一来源：docs/brand/BRAND.md §2。
  * 2026-12-02 用户拍板改为「身体改造档案馆」：纯黑 + 冷白，零点缀色。
+ * 2026-12-03 双主题：`:root` 是深色（默认，值一格未动），
+ * `:root[data-theme='light']` 是「纸」浅色。组件只消费变量，不写字面色值。
+ * 主题解析：localStorage['nini.theme'] → 系统 prefers-color-scheme → dark，
+ * 由 `index.html` 的内联脚本在首屏前设置 data-theme（无闪烁），
+ * 运行时由 `src/lib/theme.ts` 维护。
  * 类名 / 结构不动，只把颜色换成本节 token；旧变量名保留为别名。
  */
 :root {
@@ -45,6 +50,33 @@
   --indigo-line: #2a2a2a;
   --focus-ring: rgb(91 91 245 / 40%);
 
+  /* 双主题补充 token：深色保持 2026-12-02 的观感不变 */
+  --on-text: #000000; /* 反色按钮 / 徽标上的字 */
+  --chip-bg: rgb(0 0 0 / 35%); /* 提示条里的行内码底 */
+  --scrim: rgb(0 0 0 / 72%); /* 弹窗遮罩 */
+  --scrim-strong: rgb(0 0 0 / 85%); /* 终端覆盖层 */
+  --scrim-soft: rgb(0 0 0 / 48%); /* 底部面板遮罩 */
+  --float-bg: rgb(16 16 16 / 96%); /* 回到底部浮钮 */
+  --float-border: rgb(224 224 224 / 55%);
+  --run-glow: rgb(91 91 245 / 25%);
+  --ok-glow: rgb(61 220 151 / 22%);
+  --code-line: var(--line); /* 代码块描边 */
+  --code-rule: 1px; /* 代码块左边线宽度（浅色 3px） */
+  --diff-add-bg: var(--bg-selected);
+  --diff-add-text: var(--text);
+  --diff-del-bg: var(--bg-sunken);
+  --diff-del-text: var(--err);
+  --shadow-float: 0 8px 22px rgb(0 0 0 / 55%);
+  --shadow-toast: 0 10px 26px rgb(0 0 0 / 40%);
+  --shadow-pop: 0 18px 44px rgb(0 0 0 / 62%);
+  --shadow-menu: 0 24px 60px rgb(0 0 0 / 65%);
+  --shadow-dialog: 0 24px 60px rgb(0 0 0 / 55%);
+  --shadow-connect: 0 26px 70px rgb(0 0 0 / 45%);
+  --shadow-permission: 0 10px 30px rgb(0 0 0 / 45%);
+  --shadow-drawer: 24px 0 60px rgb(0 0 0 / 55%);
+  --shadow-aside: -24px 0 60px rgb(0 0 0 / 50%);
+  --shadow-sheet: 0 -18px 48px rgb(0 0 0 / 55%);
+
   /* 兼容别名：类名依赖这些变量名，值全部指向品牌 token */
   --bg-soft: var(--bg-raised);
   --panel: var(--bg-raised);
@@ -61,6 +93,80 @@
   --sans:
     system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
     sans-serif;
+}
+
+/* ------------------------------------------------------------------- paper
+ * 浅色不是深色反相：档案馆的浅色 = 纸。暖白底 + 纯白卡片，正文近黑但不纯黑，
+ * 分隔线是纸纤维的灰，indigo 只出现在焦点 / 选中 / 链接。
+ * 只覆盖基础 token；上方 `--bg-soft` / `--panel` / `--border` 等别名全部走
+ * var()，因此自动跟随，不需要在这里重写一遍。
+ */
+:root[data-theme='light'] {
+  color-scheme: light;
+
+  --bg: #f4f4f0; /* 暖白纸 */
+  --bg-raised: #ffffff; /* 卡片 */
+  --bg-raised-2: #fafaf8; /* 悬浮 / 次级卡片 */
+  --bg-selected: #eaeae4; /* 选中行 / 激活分片 */
+  --bg-sunken: #ffffff; /* 代码块 / 终端底 */
+  --code-bg: #eeeee8; /* 行内码底 */
+  --line: #dcdcd6;
+  --line-strong: #c4c4bc;
+
+  --text: #141414; /* 不用纯黑，避免大面积刺眼 */
+  --text-muted: #5f5f5f;
+  /* 设计稿 #8C8C8C 在 #F4F4F0 上只有 2.97:1，过不了图形 3:1，
+   * 抬到 #8A8A8A（3.05:1）——只差两个色阶，肉眼不可分。 */
+  --text-faint: #8a8a8a;
+
+  --indigo: #4b4be0;
+  --indigo-soft: #4b4be0; /* 浅色下同一个 indigo 已有 5.49:1，不需要再提亮 */
+  --mint: #1f8a5f;
+
+  --ok: var(--mint);
+  /* 设计稿 #8A6A12 在纸底是 4.47:1（差 0.03），压暗到 #856610 → 4.76:1。 */
+  --warn: #856610;
+  --err: #a33a3a;
+  --run: var(--indigo);
+
+  --ok-soft: #edf4ef;
+  --ok-line: #cfe3d8;
+  --warn-soft: #f6f1e3;
+  --warn-line: #e3d9bd;
+  --err-soft: #f7ecec;
+  --err-line: #e5cece;
+  --indigo-soft-bg: #eeeef8;
+  --indigo-line: #d3d3ef;
+  --focus-ring: rgb(75 75 224 / 32%);
+
+  --on-text: #f4f4f0;
+  --chip-bg: rgb(20 20 20 / 6%);
+  --scrim: rgb(20 18 12 / 32%);
+  --scrim-strong: rgb(20 18 12 / 46%);
+  --scrim-soft: rgb(20 18 12 / 22%);
+  --float-bg: rgb(255 255 255 / 96%);
+  --float-border: rgb(196 196 188 / 70%);
+  --run-glow: rgb(75 75 224 / 18%);
+  --ok-glow: rgb(31 138 95 / 16%);
+
+  --code-line: #e6e6e0;
+  --code-rule: 3px;
+  --diff-add-bg: #edf4ef;
+  --diff-add-text: #141414;
+  --diff-del-bg: #f7ecec;
+  --diff-del-text: #a33a3a;
+
+  /* 纸上的投影很轻：阴影是「纸叠起来」的层次，不是黑窟窿 */
+  --shadow-float: 0 8px 22px rgb(60 56 46 / 12%);
+  --shadow-toast: 0 10px 26px rgb(60 56 46 / 10%);
+  --shadow-pop: 0 18px 44px rgb(60 56 46 / 14%);
+  --shadow-menu: 0 24px 60px rgb(60 56 46 / 16%);
+  --shadow-dialog: 0 24px 60px rgb(60 56 46 / 14%);
+  --shadow-connect: 0 26px 70px rgb(60 56 46 / 12%);
+  --shadow-permission: 0 10px 30px rgb(60 56 46 / 12%);
+  --shadow-drawer: 24px 0 60px rgb(60 56 46 / 14%);
+  --shadow-aside: -24px 0 60px rgb(60 56 46 / 12%);
+  --shadow-sheet: 0 -18px 48px rgb(60 56 46 / 14%);
 }
 
 * {
@@ -147,7 +253,7 @@ textarea {
   height: 34px;
   border-radius: 9px;
   background: var(--text);
-  color: #000000;
+  color: var(--on-text);
   font-weight: 700;
   font-size: 18px;
   line-height: 1;
@@ -250,7 +356,7 @@ textarea {
   border: 1px solid var(--line-strong);
   border-radius: 12px;
   background: var(--bg-raised-2);
-  box-shadow: 0 24px 60px rgb(0 0 0 / 65%);
+  box-shadow: var(--shadow-menu);
 }
 
 .model-pop-head {
@@ -469,7 +575,7 @@ textarea {
 }
 
 .relay-alert code {
-  background: rgb(0 0 0 / 35%);
+  background: var(--chip-bg);
   border-radius: 4px;
   padding: 0 4px;
 }
@@ -558,7 +664,7 @@ textarea {
 .btn.primary {
   background: var(--text);
   border-color: var(--text);
-  color: #000000;
+  color: var(--on-text);
   font-weight: 600;
 }
 
@@ -611,6 +717,19 @@ textarea {
   cursor: not-allowed;
 }
 
+/* 主题切换：只换状态，不动布局；手机上沿用 .icon-btn 的 44px 触控尺寸。 */
+.theme-toggle {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  font-size: 14px;
+  color: var(--text-muted);
+}
+
+.theme-toggle:hover:not(:disabled) {
+  color: var(--text);
+}
+
 .seg {
   display: flex;
   border: 1px solid var(--border-strong);
@@ -660,7 +779,7 @@ textarea {
 
 .dot-running {
   background: var(--run);
-  box-shadow: 0 0 0 3px rgb(91 91 245 / 25%);
+  box-shadow: 0 0 0 3px var(--run-glow);
 }
 
 .dot-error {
@@ -701,7 +820,7 @@ textarea {
 
 .pill-connected .pill-dot {
   background: var(--ok);
-  box-shadow: 0 0 0 3px rgb(61 220 151 / 22%);
+  box-shadow: 0 0 0 3px var(--ok-glow);
 }
 
 .pill-connecting .pill-dot,
@@ -900,11 +1019,11 @@ textarea {
   margin: 8px 0 0 auto;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid rgb(224 224 224 / 55%);
-  background: rgb(16 16 16 / 96%);
+  border: 1px solid var(--float-border);
+  background: var(--float-bg);
   color: var(--text);
   cursor: pointer;
-  box-shadow: 0 8px 22px rgb(0 0 0 / 55%);
+  box-shadow: var(--shadow-float);
   backdrop-filter: blur(6px);
   transition:
     background 120ms ease,
@@ -1069,7 +1188,8 @@ textarea {
 
 .md pre {
   background: var(--bg-sunken);
-  border: 1px solid var(--border);
+  border: 1px solid var(--code-line);
+  border-left-width: var(--code-rule);
   border-radius: 8px;
   padding: 10px 12px;
   overflow-x: auto;
@@ -1219,7 +1339,8 @@ textarea {
   overflow: auto;
   font-size: 12px;
   background: var(--bg-sunken);
-  border: 1px solid var(--border);
+  border: 1px solid var(--code-line);
+  border-left-width: var(--code-rule);
   border-radius: 6px;
   padding: 7px 9px;
   white-space: pre-wrap;
@@ -1275,7 +1396,7 @@ textarea {
   background: var(--bg-raised-2);
   border: 1px solid var(--line-strong);
   border-radius: 10px;
-  box-shadow: 0 18px 44px rgb(0 0 0 / 62%);
+  box-shadow: var(--shadow-pop);
   padding: 4px;
 }
 
@@ -1602,13 +1723,13 @@ textarea {
 }
 
 .diff-line.is-add {
-  background: var(--bg-selected);
-  color: var(--text);
+  background: var(--diff-add-bg);
+  color: var(--diff-add-text);
 }
 
 .diff-line.is-del {
-  background: var(--bg-sunken);
-  color: var(--err);
+  background: var(--diff-del-bg);
+  color: var(--diff-del-text);
 }
 
 .diff-line.is-meta {
@@ -1648,7 +1769,8 @@ textarea {
   position: relative;
   flex: 1;
   min-height: 0;
-  background: var(--bg);
+  /* 与 xterm 的 background token（--bg-sunken）一致，浅色下是纯白终端 */
+  background: var(--bg-sunken);
 }
 
 .term-host {
@@ -1667,7 +1789,7 @@ textarea {
   place-content: center;
   justify-items: center;
   gap: 4px;
-  background: rgb(0 0 0 / 85%);
+  background: var(--scrim-strong);
   text-align: center;
   padding: 16px;
 }
@@ -1681,7 +1803,7 @@ textarea {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgb(0 0 0 / 72%);
+  background: var(--scrim);
   backdrop-filter: blur(2px);
   display: grid;
   place-items: center;
@@ -1695,7 +1817,7 @@ textarea {
   border: 1px solid var(--border-strong);
   border-radius: 12px;
   padding: 18px 20px 16px;
-  box-shadow: 0 24px 60px rgb(0 0 0 / 55%);
+  box-shadow: var(--shadow-dialog);
 }
 
 .modal-eyebrow {
@@ -1861,7 +1983,7 @@ kbd {
   border-radius: 999px;
   padding: 7px 13px;
   font-size: 12px;
-  box-shadow: 0 10px 30px rgb(0 0 0 / 45%);
+  box-shadow: var(--shadow-permission);
 }
 
 .permission-reopen:hover {
@@ -1956,7 +2078,7 @@ kbd {
   border: 1px solid var(--border-strong);
   background: var(--bg-raised-2);
   font-size: 12.5px;
-  box-shadow: 0 10px 26px rgb(0 0 0 / 40%);
+  box-shadow: var(--shadow-toast);
 }
 
 .toast-error {
@@ -2001,7 +2123,7 @@ kbd {
   border: 1px solid var(--border-strong);
   border-radius: 14px;
   padding: 22px 24px;
-  box-shadow: 0 26px 70px rgb(0 0 0 / 45%);
+  box-shadow: var(--shadow-connect);
 }
 
 .connect-card.centered {
@@ -2280,6 +2402,13 @@ kbd {
     min-height: 48px;
   }
 
+  /* 平板也是手指操作：顶栏图标按 44px 触控目标给。 */
+  .theme-toggle {
+    width: 44px;
+    height: 44px;
+    font-size: 17px;
+  }
+
   .session-delete {
     width: 44px;
     height: 44px;
@@ -2296,7 +2425,7 @@ kbd {
     transition: transform 200ms ease-in;
     border-right: 1px solid var(--line-strong);
     background: var(--bg-raised);
-    box-shadow: 24px 0 60px rgb(0 0 0 / 55%);
+    box-shadow: var(--shadow-drawer);
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
@@ -2311,7 +2440,7 @@ kbd {
     position: fixed;
     inset: 0;
     z-index: 34;
-    background: rgb(0 0 0 / 62%);
+    background: var(--scrim-soft);
     backdrop-filter: blur(1px);
   }
 
@@ -2324,7 +2453,7 @@ kbd {
     z-index: 25;
     width: min(380px, 88vw);
     border-left: 1px solid var(--line-strong);
-    box-shadow: -24px 0 60px rgb(0 0 0 / 50%);
+    box-shadow: var(--shadow-aside);
   }
 
   .badge-relay {
@@ -2424,7 +2553,7 @@ kbd {
     transition: transform 200ms ease-in;
     border-right: 1px solid var(--line-strong);
     background: var(--bg-raised);
-    box-shadow: 24px 0 60px rgb(0 0 0 / 55%);
+    box-shadow: var(--shadow-drawer);
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
@@ -2439,7 +2568,7 @@ kbd {
     position: fixed;
     inset: 0;
     z-index: 34;
-    background: rgb(0 0 0 / 65%);
+    background: var(--scrim-soft);
     backdrop-filter: blur(1px);
   }
 
@@ -2579,7 +2708,7 @@ kbd {
     position: fixed;
     inset: 0;
     z-index: 28;
-    background: rgb(0 0 0 / 48%);
+    background: var(--scrim-soft);
   }
 
   .right-panel {
@@ -2595,7 +2724,7 @@ kbd {
     border-top: 1px solid var(--line-strong);
     border-radius: 16px 16px 0 0;
     background: var(--bg-raised);
-    box-shadow: 0 -18px 48px rgb(0 0 0 / 55%);
+    box-shadow: var(--shadow-sheet);
     padding: 0 max(12px, env(safe-area-inset-right, 0px))
       max(12px, env(safe-area-inset-bottom, 0px)) max(12px, env(safe-area-inset-left, 0px));
     overflow: hidden;

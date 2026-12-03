@@ -868,6 +868,22 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '终端',
     en: 'Terminal',
   },
+  'theme.toggle': {
+    zh: '主题：{mode}（点击切换）',
+    en: 'Theme: {mode} (click to switch)',
+  },
+  'theme.light': {
+    zh: '浅色',
+    en: 'Light',
+  },
+  'theme.dark': {
+    zh: '深色',
+    en: 'Dark',
+  },
+  'theme.system': {
+    zh: '跟随系统',
+    en: 'Follow system',
+  },
   'connect.title': {
     zh: '先连上一台机器',
     en: 'Connect a machine first',

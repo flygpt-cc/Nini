@@ -13,6 +13,7 @@
     "core:default",
     "core:event:default",
     "core:window:default",
+    "core:window:allow-set-theme",
     "core:webview:default",
     "notification:default",
     "global-shortcut:default",

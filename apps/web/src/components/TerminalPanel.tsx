@@ -7,9 +7,28 @@ import { useEffect, useRef, useState } from 'react';
 import type { PtyHandle } from '../lib/api';
 import { errorText } from '../lib/format';
 import { t } from '../lib/i18n';
+import { onThemeChange } from '../lib/theme';
 import { useStore } from '../store/useStore';
 
 type PtyStatus = 'connecting' | 'ready' | 'disconnected' | 'error';
+
+/**
+ * xterm needs concrete colours, and it renders to canvas — CSS variables never
+ * reach it. Read the live tokens so a theme switch repaints the terminal with
+ * the same palette as the rest of the console (dark archive / light paper).
+ */
+function readTerminalTheme() {
+  const styles =
+    typeof document === 'undefined' ? null : getComputedStyle(document.documentElement);
+  const token = (name: string, fallback: string) =>
+    styles?.getPropertyValue(name).trim() || fallback;
+  return {
+    background: token('--bg-sunken', '#0a0a0a'),
+    foreground: token('--text', '#e0e0e0'),
+    cursor: token('--text', '#e0e0e0'),
+    selectionBackground: token('--line-strong', '#2a2a2a'),
+  };
+}
 
 const STATUS_KEY: Record<PtyStatus, string> = {
   connecting: 'terminal.connecting',
@@ -37,14 +56,9 @@ export function TerminalPanel() {
       cursorBlink: true,
       fontSize: 12,
       fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace',
-      // xterm 自己解析颜色，拿不到 CSS 变量；这里与 index.css 的 token 一一对应
-      // （2026-12-02 冷白/纯黑：--bg #000000 / --bg-sunken #0A0A0A / --text #E0E0E0）。
-      theme: {
-        background: '#0a0a0a',
-        foreground: '#e0e0e0',
-        cursor: '#e0e0e0',
-        selectionBackground: '#2a2a2a',
-      },
+      // xterm 自己解析颜色，拿不到 CSS 变量：从 :root 读当前主题的 token，
+      // 再在 `nini:theme` 事件里重算（见下方 effect）。
+      theme: readTerminalTheme(),
       scrollback: 3000,
     });
     const fit = new FitAddon();
@@ -120,6 +134,16 @@ export function TerminalPanel() {
       termRef.current = null;
     };
   }, [transport, epoch]);
+
+  // Repaint the terminal when the theme flips — xterm cannot read CSS variables.
+  useEffect(
+    () =>
+      onThemeChange(() => {
+        const term = termRef.current;
+        if (term) term.options.theme = readTerminalTheme();
+      }),
+    [],
+  );
 
   return (
     <div className="terminal-panel">

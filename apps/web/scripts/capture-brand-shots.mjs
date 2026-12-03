@@ -6,6 +6,10 @@
  *
  * 输出到 `apps/web/screenshots/brand-*.png`（2x、1360×900 视口），
  * 用同一份 `dist`，所以颜色就是用户看到的颜色。
+ *
+ * 品牌基准是深色（纯黑 + 冷白），而主题默认跟随系统、无头 Chrome 是浅色，
+ * 所以截图前显式写入 `localStorage['nini.theme'] = 'dark'` 再刷新。
+ * 浅色版见 `capture-theme-shots.mjs`。
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';
@@ -40,6 +44,13 @@ const shoot = async (page, name) => {
   return file;
 };
 
+/** 固定成深色品牌基准（写 localStorage 再 reload，走真实的主题解析）。 */
+const forceDark = async (page, readySelector) => {
+  await page.evaluate(`localStorage.setItem('nini.theme', 'dark')`);
+  await page.send('Page.reload', {});
+  await page.waitFor(readySelector, 20000);
+};
+
 const main = async () => {
   await mkdir(OUT, { recursive: true });
   const port = await freePort();
@@ -61,6 +72,7 @@ const main = async () => {
     const connect = await openPage(cdp, `${base}/connect`);
     await viewport(connect);
     await connect.waitFor(`!!document.querySelector('.connect-card')`, 15000);
+    await forceDark(connect, `!!document.querySelector('.connect-card')`);
     await sleep(600);
     await shoot(connect, 'brand-connect.png');
 
@@ -68,7 +80,7 @@ const main = async () => {
     const consolePage = await openPage(cdp, `${base}/?mock=1`);
     await viewport(consolePage);
     await consolePage.waitFor(`!!document.querySelector('.topbar')`, 20000);
-    await consolePage.waitFor(`!!document.querySelector('.session-item')`, 15000);
+    await forceDark(consolePage, `!!document.querySelector('.session-item')`);
     await sleep(600);
 
     await consolePage.evaluate(

@@ -11,6 +11,7 @@ import { PermissionModal } from './PermissionModal';
 import { SessionList } from './SessionList';
 import { StatusPill } from './StatusPill';
 import { TerminalPanel } from './TerminalPanel';
+import { ThemeToggle } from './ThemeToggle';
 import { Toasts } from './Toasts';
 
 type Panel = 'files' | 'terminal';
@@ -222,6 +223,7 @@ export function AppLayout() {
               {t('status.relayBadge', { machine: relayMachine ?? t('app.relayPending') })}
             </span>
           )}
+          <ThemeToggle />
           <StatusPill status={status} seq={lastSeq} detail={statusDetail} />
           <div className="seg topbar-panel-toggle">
             <button

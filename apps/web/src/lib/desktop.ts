@@ -26,11 +26,21 @@ interface TauriCoreApi {
   invoke<T>(command: string, args?: Record<string, unknown>): Promise<T>;
 }
 
+/** Minimal slice of `@tauri-apps/api/window` exposed by `withGlobalTauri`. */
+interface TauriWindowHandle {
+  setTheme?(theme: 'light' | 'dark' | null): Promise<void>;
+}
+
+interface TauriWindowApi {
+  getCurrentWindow?(): TauriWindowHandle;
+}
+
 interface TauriGlobal {
   event?: TauriEventApi;
   dialog?: TauriDialogApi;
   /** `withGlobalTauri` always exposes the core IPC entry point. */
   core?: TauriCoreApi;
+  window?: TauriWindowApi;
 }
 
 declare global {
@@ -45,6 +55,24 @@ declare global {
 /** True inside the desktop shell (the Tauri bootstrap seeds `__NINI_DESKTOP__`). */
 export function isDesktop(): boolean {
   return typeof window !== 'undefined' && window.__NINI_DESKTOP__?.shell === 'tauri';
+}
+
+/**
+ * Repaint the native window chrome (macOS title bar / Windows caption) to match
+ * the console's theme. `null` hands control back to the OS, which is exactly
+ * what "跟随系统" means. A browser, a missing plugin or a denied capability is a
+ * silent no-op: the in-page theme has already switched, only the title bar
+ * would keep the old colour.
+ */
+export function setWindowTheme(theme: 'light' | 'dark' | null): void {
+  if (!isDesktop()) return;
+  try {
+    const handle = tauri()?.window?.getCurrentWindow?.();
+    const pending = handle?.setTheme?.(theme);
+    if (pending && typeof pending.catch === 'function') void pending.catch(() => {});
+  } catch {
+    /* capability not granted / older shell — keep the page theme */
+  }
 }
 
 function tauri(): TauriGlobal | null {

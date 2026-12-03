@@ -75,7 +75,9 @@ pub fn create_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindo
         .min_inner_size(960.0, 600.0)
         .center()
         .visible(!launch_hidden)
-        .theme(Some(tauri::Theme::Dark))
+        // 主题交给页面：web 端解析出 light|dark 后通过 `set_theme` 通知窗口；
+        // `None` 表示默认跟随系统，避免深色机器上启动瞬间闪一下。
+        .theme(None)
         .initialization_script(&script)
         .on_page_load(|window, _payload| {
             // A deep link may have arrived before this page existed.
