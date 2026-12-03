@@ -3,7 +3,9 @@ import { BrowserRouter, Navigate, Route, Routes, useSearchParams } from 'react-r
 
 import { AppLayout } from './components/AppLayout';
 import { ConnectPage } from './components/ConnectPage';
+import { HostSetup } from './components/HostSetup';
 import { loadConnection } from './lib/api';
+import { desktopBoot } from './lib/desktop';
 import { t } from './lib/i18n';
 import { useLang } from './lib/useLang';
 import { useStore } from './store/useStore';
@@ -33,14 +35,25 @@ function Shell() {
   const connectLive = useStore((state) => state.connectLive);
   const connectMock = useStore((state) => state.connectMock);
 
+  // A host window with no project yet: the inline picker, *not* the connect
+  // form. The shell seeds `projectSelected: false` and starts no daemon until a
+  // project is chosen (`docs/DESKTOP-MODES.md`).
+  const boot = desktopBoot();
+  const needsProject =
+    boot?.shell === 'tauri' && boot.mode === 'host' && boot.projectSelected === false;
+
   useEffect(() => {
     // Read live store state (not the render closure): StrictMode runs effects
     // twice back-to-back, before a re-render would refresh `status`/`transport`.
+    // No project → no connection attempt, not even a stale saved one.
+    if (needsProject) return;
     const current = useStore.getState();
     if (current.status !== 'idle' || current.transport) return;
     if (mock) void connectMock();
     else if (config) void connectLive(config);
-  }, [mock, config, status, transport, connectLive, connectMock]);
+  }, [needsProject, mock, config, status, transport, connectLive, connectMock]);
+
+  if (needsProject) return <HostSetup />;
 
   // A failed *bootstrap* (no transport) goes back to the connect form. A live
   // session that dies later (relay fatal) keeps the console and shows the

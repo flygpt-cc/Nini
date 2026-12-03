@@ -27,6 +27,7 @@ pub struct TrayItems {
     pub start: MenuItem<Wry>,
     pub stop: MenuItem<Wry>,
     pub restart: MenuItem<Wry>,
+    pub logs: MenuItem<Wry>,
     pub host_menu: Submenu<Wry>,
     pub workspace_menu: Submenu<Wry>,
     pub shortcut: CheckMenuItem<Wry>,
@@ -142,6 +143,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             start,
             stop,
             restart,
+            logs,
             host_menu,
             workspace_menu,
             shortcut,
@@ -232,6 +234,21 @@ pub fn refresh(app: &AppHandle, status: &ServiceStatus) {
         refresh_remote_items(&items);
         return;
     }
+
+    // No project yet (first launch, inline picker): there is no daemon to name,
+    // so say exactly that instead of a port that belongs to a workspace.
+    if !app.state::<AppState>().has_project() {
+        let _ = items.status.set_text("○ 未选择项目");
+        let _ = items.start.set_enabled(false);
+        let _ = items.stop.set_enabled(false);
+        let _ = items.restart.set_enabled(false);
+        let _ = items.logs.set_enabled(false);
+        if let Some(tray) = app.tray_by_id("nini") {
+            let _ = tray.set_tooltip(Some("Nini — 未选择项目"));
+        }
+        return;
+    }
+    let _ = items.logs.set_enabled(true);
 
     let _ = items.status.set_text(status.summary());
     let running = status.state() == "running";
@@ -339,7 +356,9 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             });
         }
         "connect-remote" => {
-            windows::open_client_window(app, None);
+            // With a host window: configure the remote in its sheet. Without
+            // one: the client console, which is its own connect page.
+            windows::open_remote_entry(app);
         }
         "new-window" => new_window(app),
         "start" => run_service_action(app, "start"),
@@ -364,7 +383,14 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 }
 
 fn new_window(app: &AppHandle) {
-    windows::open_host_window(app, None);
+    // A second window belongs to the project already being hosted; with no
+    // project yet, focus the picker window instead of opening a workspace one.
+    match app.state::<AppState>().host_project() {
+        Some(project) => {
+            windows::open_host_window(app, Some(std::path::PathBuf::from(project)));
+        }
+        None => windows::show_main(app),
+    }
 }
 
 fn run_service_action(app: &AppHandle, action: &'static str) {
@@ -464,6 +490,11 @@ fn toggle_autostart(app: &AppHandle) {
 fn connect_local(app: &AppHandle) {
     if app.state::<AppState>().client_process() {
         notify_error(app, "无法连接本地服务", "这是远程客户端窗口，不控制本机服务。");
+        return;
+    }
+    if !app.state::<AppState>().has_project() {
+        notify_error(app, "无法连接本地服务", "还没有选择项目，先在窗口里选择项目目录。");
+        windows::show_main(app);
         return;
     }
     let service = app.state::<AppState>().service();

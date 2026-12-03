@@ -76,6 +76,8 @@ fn main() {
             commands::nini_desktop_open_project,
             commands::nini_desktop_connect_remote,
             commands::nini_desktop_open_client,
+            commands::nini_desktop_select_project,
+            commands::nini_desktop_show_host,
             commands::nini_desktop_snapshot,
             commands::nini_desktop_workspaces,
             commands::nini_desktop_workspace_create,
@@ -168,9 +170,12 @@ fn main() {
                     std::env::var("NINI_WORKSPACE").ok().as_deref(),
                 );
                 let recent = handle.state::<AppState>().recent_snapshot();
+                let registry =
+                    launch::read_project_registry(&launch::project_registry_path());
                 let target = launch::resolve_launch(
                     env_mode.as_deref(),
                     &recent,
+                    &registry,
                     std::env::var("NINI_WORKSPACE").ok().as_deref(),
                     &[],
                     force_host,
@@ -182,6 +187,13 @@ fn main() {
                     .unwrap_or(false)
                 {
                     launch::LaunchTarget::Start
+                } else if std::env::var("NINI_DESKTOP_FORCE_EMPTY_HOST")
+                    .map(|value| value == "1")
+                    .unwrap_or(false)
+                {
+                    // QA: first-install host window (no project) even on a
+                    // machine that does have recents/registry entries.
+                    launch::LaunchTarget::HostEmpty
                 } else {
                     target
                 };
@@ -191,9 +203,34 @@ fn main() {
                         windows::open_client_window(&handle, None);
                     }
                     launch::LaunchTarget::Host(project) => {
-                        boot_host(&handle, project);
+                        windows::boot_host(&handle, project);
+                    }
+                    launch::LaunchTarget::HostEmpty => {
+                        // A fresh install lands **in a host window**, not in a
+                        // configuration wizard: pick a project once natively,
+                        // and if that is cancelled the window's inline picker
+                        // takes over (no daemon in either case until chosen).
+                        windows::open_empty_host_window(&handle);
+                        // Never pop a folder picker on a login item: the tray
+                        // and the (hidden) window are enough until the user acts.
+                        let autostart = std::env::args().any(|arg| arg == "--autostart");
+                        if std::env::var("NINI_DESKTOP_NO_PICKER")
+                            .map(|value| value == "1")
+                            .unwrap_or(false)
+                            || autostart
+                        {
+                            let reason = if autostart {
+                                "--autostart"
+                            } else {
+                                "NINI_DESKTOP_NO_PICKER=1"
+                            };
+                            eprintln!("[nini-desktop] first launch: picker skipped ({reason})");
+                        } else {
+                            windows::prompt_first_project(&handle);
+                        }
                     }
                     launch::LaunchTarget::Start => {
+                        // Fallback only (NINI_DESKTOP_FORCE_START=1).
                         windows::open_start_window(&handle);
                     }
                 }
@@ -410,40 +447,6 @@ fn main() {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (handle, event);
-    });
-}
-
-/// Start (or reuse) the daemon for a host launch, then open its window. The
-/// daemon is started **before** the webview exists so the injected connection
-/// points at a healthy service on first paint (same reason as the old boot).
-fn boot_host(handle: &AppHandle, project: std::path::PathBuf) {
-    let boot_handle = handle.clone();
-    tauri::async_runtime::spawn(async move {
-        let service = boot_handle.state::<AppState>().service();
-        match service.status().state() {
-            "running" => eprintln!("[nini-desktop] reused the running nini-service"),
-            "stopped" => match service.start(&boot_handle).await {
-                Ok(outcome) => eprintln!("[nini-desktop] {}", outcome.describe()),
-                Err(error) => {
-                    eprintln!("[nini-desktop] cannot start nini-service: {error}");
-                    tray::notify_error(&boot_handle, "无法启动 nini-service", &error);
-                }
-            },
-            other => {
-                let message = format!("{}（{}）", service.status().summary(), other);
-                eprintln!("[nini-desktop] {message}");
-                tray::notify_error(&boot_handle, "本地服务不可用", &message);
-            }
-        }
-        let status = service.status();
-        tray::refresh(&boot_handle, &status);
-        let _ = boot_handle.emit("nini://service", status.to_json());
-
-        let project = project.clone();
-        let window_handle = boot_handle.clone();
-        let _ = boot_handle.run_on_main_thread(move || {
-            windows::open_host_window(&window_handle, Some(project));
-        });
     });
 }
 

@@ -1216,6 +1216,142 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '断开连接',
     en: 'Disconnect',
   },
+  'mode.connectRemote': {
+    zh: '连接远程…',
+    en: 'Connect to remote…',
+  },
+  'mode.connectRemoteHint': {
+    zh: '在新窗口连接另一台机器，本机服务保持运行',
+    en: 'Connect another machine in a new window; this service keeps running',
+  },
+  'mode.connectRemoteFailed': {
+    zh: '无法打开远程窗口：',
+    en: 'Could not open the remote window: ',
+  },
+  'mode.switch': {
+    zh: '窗口角色',
+    en: 'Window role',
+  },
+  'mode.switch.host': {
+    zh: '本机',
+    en: 'Host',
+  },
+  'mode.switch.client': {
+    zh: '远程',
+    en: 'Remote',
+  },
+  'mode.switch.toHost': {
+    zh: '回到本机窗口',
+    en: 'Go to the host window',
+  },
+  'mode.switch.toRemote': {
+    zh: '连接远程机器',
+    en: 'Connect to a remote machine',
+  },
+  'mode.switch.hostFailed': {
+    zh: '无法打开本机窗口：',
+    en: 'Could not open the host window: ',
+  },
+  'remote.title': {
+    zh: '连接远程',
+    en: 'Connect to a remote machine',
+  },
+  'remote.tab.direct': {
+    zh: '直连',
+    en: 'Direct',
+  },
+  'remote.tab.relay': {
+    zh: '中继',
+    en: 'Relay',
+  },
+  'remote.field.baseUrl': {
+    zh: 'Service 地址',
+    en: 'Service URL',
+  },
+  'remote.field.token': {
+    zh: 'Token',
+    en: 'Token',
+  },
+  'remote.field.relayUrl': {
+    zh: '中继地址',
+    en: 'Relay URL',
+  },
+  'remote.field.code': {
+    zh: '配对码',
+    en: 'Pairing code',
+  },
+  'remote.field.tokenHint': {
+    zh: '远程机器上的 ~/.nini/token',
+    en: 'The token on the remote machine: ~/.nini/token',
+  },
+  'remote.field.codeHint': {
+    zh: '在远程机器上运行 nini pair 获取',
+    en: 'Run nini pair on the remote machine',
+  },
+  'remote.recent': {
+    zh: '最近远程',
+    en: 'Recent remotes',
+  },
+  'remote.recentEmpty': {
+    zh: '还没有连接过的远程',
+    en: 'No remotes yet',
+  },
+  'remote.submit': {
+    zh: '在远程窗口打开',
+    en: 'Open in a remote window',
+  },
+  'remote.cancel': {
+    zh: '取消',
+    en: 'Cancel',
+  },
+  'remote.error.directUrl': {
+    zh: '请填写 URL，例如 http://mac-mini.local:4096',
+    en: 'Enter a URL, e.g. http://mac-mini.local:4096',
+  },
+  'remote.error.relayUrl': {
+    zh: '请填写中继地址，例如 wss://relay.example.com',
+    en: 'Enter a relay URL, e.g. wss://relay.example.com',
+  },
+  'remote.error.code': {
+    zh: '配对码是 10 位字母数字（XXXXX-XXXXX）',
+    en: 'A pairing code is 10 letters or digits (XXXXX-XXXXX)',
+  },
+  'project.title': {
+    zh: '选择一个项目',
+    en: 'Choose a project',
+  },
+  'project.body': {
+    zh: '本机窗口要知道服务在哪个项目里运行。选择之后才会启动本机服务，现在什么都没在跑。',
+    en: 'A host window needs a project before it can start this machine’s service. Nothing is running yet.',
+  },
+  'project.choose': {
+    zh: '选择项目目录…',
+    en: 'Choose a project folder…',
+  },
+  'project.recent': {
+    zh: '最近项目',
+    en: 'Recent projects',
+  },
+  'project.recentEmpty': {
+    zh: '这台机器还没有最近项目',
+    en: 'No recent projects on this machine',
+  },
+  'project.open': {
+    zh: '打开',
+    en: 'Open',
+  },
+  'project.opening': {
+    zh: '正在打开…',
+    en: 'Opening…',
+  },
+  'project.failed': {
+    zh: '无法选择项目：',
+    en: 'Could not choose a project: ',
+  },
+  'project.none': {
+    zh: '未选择项目',
+    en: 'No project',
+  },
   'theme.toggle': {
     zh: '主题：{mode} · 点击切换到{next}',
     en: 'Theme: {mode} · click to switch to {next}',

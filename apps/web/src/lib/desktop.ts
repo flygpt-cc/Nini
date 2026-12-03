@@ -54,6 +54,8 @@ declare global {
       workspace?: string;
       /** Host: project path shown as `本机 · <project>`. */
       project?: string;
+      /** Host: `false` → no project yet, the console shows its inline picker. */
+      projectSelected?: boolean;
       /** Client: remote machine label shown as `远程 · <machine>`. */
       machine?: string;
     };
@@ -131,6 +133,23 @@ export async function listenFileDrop(handler: (paths: string[]) => void): Promis
       const paths = fileDropPaths(event?.payload);
       if (paths.length > 0) handler(paths);
     });
+  } catch {
+    return () => {};
+  }
+}
+
+/**
+ * Subscribe to a shell → page event (`nini://remote-entry` from the tray, …).
+ * A browser (or a failed registration) gets a no-op teardown.
+ */
+export async function listenDesktop(
+  event: string,
+  handler: (payload: unknown) => void,
+): Promise<() => void> {
+  const bridge = tauri();
+  if (!bridge?.event?.listen) return () => {};
+  try {
+    return await bridge.event.listen(event, (message) => handler(message?.payload));
   } catch {
     return () => {};
   }

@@ -205,20 +205,30 @@ export function Composer() {
 
   // Publish the composer's height as `--composer-h` so the phone bottom sheet
   // (permission card) and the floating panel dock can sit exactly above it
-  // instead of guessing a magic number.
+  // instead of guessing a magic number. The **bottom margin** counts: it holds
+  // the page's breathing room + `env(safe-area-inset-bottom)`, and a sheet that
+  // ignored it would be pushed off-screen by exactly that much.
   useEffect(() => {
     const element = rootRef.current;
     if (!element) return;
     const publish = () => {
+      const height = element.getBoundingClientRect().height;
+      const margin = Number.parseFloat(window.getComputedStyle(element).marginBottom) || 0;
       document.documentElement.style.setProperty(
         '--composer-h',
-        `${Math.ceil(element.getBoundingClientRect().height)}px`,
+        `${Math.ceil(height + margin)}px`,
       );
     };
     publish();
     const observer = new ResizeObserver(publish);
     observer.observe(element);
-    return () => observer.disconnect();
+    // A resize that only changes the margin (safe-area / breakpoint) still has
+    // to be picked up: `ResizeObserver` reports content boxes, not margins.
+    window.addEventListener('resize', publish);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', publish);
+    };
   }, []);
 
   const running = sending || session?.status === 'running';

@@ -51,14 +51,39 @@ pub fn init_script(
 
 fn host_init_script(app: &AppHandle, info: &WindowInfo) -> String {
     let service = app.state::<AppState>().service();
-    let port_text = service.port.to_string();
-    let project = info
-        .project
-        .clone()
-        .or_else(|| Some(service.workspace.to_string_lossy().to_string()))
+    let workspace = app
+        .state::<AppState>()
+        .workspaces
+        .active_name()
         .unwrap_or_default();
-    let preseed = match &service.token() {
-        Some(token) => format!(
+    host_bootstrap_script(
+        info.project.as_deref(),
+        service.port,
+        service.token().as_deref(),
+        &workspace,
+    )
+}
+
+/// The host bootstrap (`window.__NINI_DESKTOP__` + the connection preseed).
+///
+/// Pure on purpose: the two branches that matter — "project selected, seed the
+/// local token" and "no project yet, drop a stale local record and seed
+/// nothing" — are asserted by unit tests, because a first launch must never
+/// point an empty window at a daemon it does not own.
+pub(crate) fn host_bootstrap_script(
+    project: Option<&str>,
+    port: u16,
+    token: Option<&str>,
+    workspace: &str,
+) -> String {
+    let port_text = port.to_string();
+    // No project (first launch, inline picker): the console shows its project
+    // empty state and the daemon is *not* started. `projectSelected` is what the
+    // web reads; `project` stays an empty string so nothing renders a fake path.
+    let selected = project.map(str::trim).filter(|value| !value.is_empty());
+    let project_text = selected.unwrap_or("");
+    let preseed = match (selected, token) {
+        (Some(_), Some(token)) => format!(
             r#"try {{
   const KEY = '{host_key}';
   const LOCAL = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/;
@@ -75,21 +100,23 @@ fn host_init_script(app: &AppHandle, info: &WindowInfo) -> String {
             host_key = launch::HOST_STORAGE_KEY,
             token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string()),
         ),
-        None => String::new(),
+        // A token from an earlier workspace must not point this window at a
+        // daemon it no longer owns when there is no project yet.
+        _ => format!(
+            "try {{ const raw = localStorage.getItem('{host_key}'); const record = raw ? JSON.parse(raw) : null; if (record && record.mode === 'direct' && /^https?:\\/\\/(127\\.0\\.0\\.1|localhost)(:\\d+)?\\/?$/.test(record.baseUrl || '')) {{ localStorage.removeItem('{host_key}'); }} }} catch (error) {{}}\n",
+            host_key = launch::HOST_STORAGE_KEY,
+        ),
     };
     format!(
         "(function () {{\n\
-         window.__NINI_DESKTOP__ = {{ shell: 'tauri', mode: 'host', port: {port_text}, workspace: {workspace_json}, project: {project_json} }};\n\
+         window.__NINI_DESKTOP__ = {{ shell: 'tauri', mode: 'host', port: {port_text}, workspace: {workspace_json}, project: {project_json}, projectSelected: {selected_flag} }};\n\
          {preseed}\
          }})();\n",
-        workspace_json = serde_json::to_string(
-            &app.state::<AppState>()
-                .workspaces
-                .active_name()
-                .unwrap_or_default()
-        )
-        .unwrap_or_else(|_| "\"\"".to_string()),
-        project_json = serde_json::to_string(&project).unwrap_or_else(|_| "\"\"".to_string()),
+        workspace_json =
+            serde_json::to_string(workspace).unwrap_or_else(|_| "\"\"".to_string()),
+        project_json =
+            serde_json::to_string(project_text).unwrap_or_else(|_| "\"\"".to_string()),
+        selected_flag = selected.is_some(),
     )
 }
 
@@ -149,10 +176,14 @@ fn window_title(info: &WindowInfo) -> String {
             let name = info
                 .project
                 .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
                 .and_then(|path| std::path::Path::new(path).file_name())
                 .map(|name| name.to_string_lossy().to_string())
                 .filter(|name| !name.is_empty())
-                .unwrap_or_else(|| "本机".to_string());
+                // A host window without a project says so, instead of claiming
+                // "本机 · workspace" for a daemon that is not running.
+                .unwrap_or_else(|| "未选择项目".to_string());
             format!("本机 · {name} · Nini")
         }
         WindowMode::Client => {
@@ -169,7 +200,13 @@ fn window_title(info: &WindowInfo) -> String {
 /// Create (or focus) a host console window. `main` is the first one; later ones
 /// are `host-N`. Two host windows on the same project share one daemon.
 pub fn open_host_window(app: &AppHandle, project: Option<std::path::PathBuf>) -> String {
+    let requested = project.clone();
     let project = project.unwrap_or_else(|| app.state::<AppState>().service().workspace);
+    eprintln!(
+        "[nini-desktop] open_host_window requested={:?} → {}",
+        requested.as_deref().map(|path| path.display().to_string()),
+        project.display()
+    );
     // N119 owns the project registry; for now we only make the title honest.
     let project = if project.is_dir() {
         launch::worktree_root(&project)
@@ -199,6 +236,8 @@ pub fn open_host_window(app: &AppHandle, project: Option<std::path::PathBuf>) ->
         format!("host-{seq}")
     };
     let info = WindowInfo::host(project_text.clone());
+    app.state::<AppState>()
+        .set_host_project(Some(&project_text));
     match create_console_window(app, &label, info, None) {
         Ok(_) => {
             let name = launch::project_label(&project);
@@ -222,9 +261,14 @@ pub fn answer_host_boot(app: &AppHandle) {
     if app.state::<AppState>().client_process() {
         return;
     }
+    if !app.state::<AppState>().has_project() {
+        eprintln!("[nini-desktop] answer_host_boot skipped: no project selected");
+        return;
+    }
     if app.state::<AppState>().service().status().state() == "running" {
         return;
     }
+    eprintln!("[nini-desktop] answer_host_boot: starting the daemon for the host window");
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let service = handle.state::<AppState>().service();
@@ -246,6 +290,192 @@ pub fn answer_host_boot(app: &AppHandle) {
             }
         }
     });
+}
+
+/// Open a **host window without a project** — the first-launch empty state.
+///
+/// No daemon, no token, no name: the window exists so the user can pick a
+/// project inline (「选择项目目录…」) instead of meeting a configuration wizard.
+pub fn open_empty_host_window(app: &AppHandle) -> String {
+    let label = if app.get_webview_window("main").is_none() {
+        "main".to_string()
+    } else {
+        let seq = app
+            .state::<AppState>()
+            .window_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        format!("host-{seq}")
+    };
+    let info = WindowInfo {
+        mode: WindowMode::Host,
+        project: None,
+        machine: None,
+    };
+    match create_console_window(app, &label, info, None) {
+        Ok(_) => {
+            close_start(app);
+            eprintln!("[nini-desktop] host window {label} (no project yet)");
+            label
+        }
+        Err(error) => {
+            eprintln!("[nini-desktop] cannot create host window {label}: {error}");
+            crate::tray::notify_error(app, "无法打开窗口", &error.to_string());
+            String::new()
+        }
+    }
+}
+
+/// Start/reuse the daemon for `project`, then host it in a window.
+///
+/// The daemon comes first so the webview's injected connection points at a
+/// healthy service on first paint. Any empty host window (the inline picker) is
+/// replaced, so "choose project" does not leave a duplicate window behind.
+pub fn boot_host(app: &AppHandle, project: std::path::PathBuf) {
+    if app.state::<AppState>().client_process() {
+        crate::tray::notify_error(app, "无法打开本机项目", "这是远程客户端窗口，不控制本机服务。");
+        return;
+    }
+    let project = if project.is_dir() {
+        launch::worktree_root(&project)
+    } else {
+        project
+    };
+    app.state::<AppState>()
+        .set_host_project(Some(&project.to_string_lossy()));
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let service = handle.state::<AppState>().service();
+        match service.status().state() {
+            "running" => eprintln!("[nini-desktop] reused the running nini-service"),
+            "stopped" => match service.start(&handle).await {
+                Ok(outcome) => eprintln!("[nini-desktop] {}", outcome.describe()),
+                Err(error) => {
+                    eprintln!("[nini-desktop] cannot start nini-service: {error}");
+                    crate::tray::notify_error(&handle, "无法启动 nini-service", &error);
+                }
+            },
+            other => {
+                let message = format!("{}（{}）", service.status().summary(), other);
+                eprintln!("[nini-desktop] {message}");
+                crate::tray::notify_error(&handle, "本地服务不可用", &message);
+            }
+        }
+        let status = service.status();
+        crate::tray::refresh(&handle, &status);
+        let _ = handle.emit("nini://service", status.to_json());
+
+        let target = project.clone();
+        let window_handle = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            drop_empty_host_windows(&window_handle);
+            open_host_window(&window_handle, Some(target));
+        });
+    });
+}
+
+/// Destroy host windows that have no project (the placeholder). Called right
+/// before a real host window replaces them.
+fn drop_empty_host_windows(app: &AppHandle) {
+    for label in app.state::<AppState>().labels_with_mode(WindowMode::Host) {
+        let empty = app
+            .state::<AppState>()
+            .window_info(&label)
+            .is_some_and(|info| info.project.as_deref().filter(|v| !v.is_empty()).is_none());
+        if !empty {
+            continue;
+        }
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.destroy();
+        }
+        app.state::<AppState>().unregister_window(&label);
+    }
+}
+
+/// Ask the OS once for a project directory (first launch). Picking one hosts it;
+/// cancelling leaves the empty host window in place.
+pub fn prompt_first_project(app: &AppHandle) {
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        // Let the window paint first: on macOS the sheet must have a parent.
+        tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+        eprintln!("[nini-desktop] first launch: showing the folder picker");
+        let picker = handle.clone();
+        let picked = tauri::async_runtime::spawn_blocking(move || {
+            picker
+                .dialog()
+                .file()
+                .set_title("选择项目目录")
+                .blocking_pick_folder()
+        })
+        .await
+        .ok()
+        .flatten();
+        match picked.and_then(|path| path.into_path().ok()) {
+            Some(dir) => {
+                eprintln!("[nini-desktop] first launch picked {}", dir.display());
+                boot_host(&handle, dir);
+            }
+            None => eprintln!("[nini-desktop] first launch: no project picked (inline picker)"),
+        }
+    });
+}
+
+/// Focus the host console, or open one (project from recents/registry, else the
+/// inline picker). Used by the client window's 「本机」 segment and the dock icon.
+pub fn focus_or_open_host(app: &AppHandle) -> String {
+    if let Some(label) = app
+        .state::<AppState>()
+        .labels_with_mode(WindowMode::Host)
+        .into_iter()
+        .next()
+    {
+        focus_window(app, &label);
+        return label;
+    }
+    if app.state::<AppState>().client_process() {
+        // A client-only process has no daemon to host: bring its own console
+        // back (or the start page) instead of pretending a host window exists.
+        if let Some(label) = app
+            .state::<AppState>()
+            .labels_with_mode(WindowMode::Client)
+            .into_iter()
+            .next()
+        {
+            focus_window(app, &label);
+            return label;
+        }
+        return open_start_window(app);
+    }
+    let recent = app.state::<AppState>().recent_snapshot();
+    let registry = launch::read_project_registry(&launch::project_registry_path());
+    match launch::default_project(&recent, &registry) {
+        Some(project) => {
+            boot_host(app, project);
+            String::from("main")
+        }
+        None => open_empty_host_window(app),
+    }
+}
+
+/// Tray 「连接远程…」: configure the remote inside the host window when there is
+/// one, otherwise open the client console on its connect page.
+pub fn open_remote_entry(app: &AppHandle) {
+    let host = app
+        .state::<AppState>()
+        .labels_with_mode(WindowMode::Host)
+        .into_iter()
+        .find(|label| app.get_webview_window(label).is_some());
+    match host {
+        Some(label) => {
+            focus_window(app, &label);
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.emit("nini://remote-entry", json!({ "source": "tray" }));
+            }
+        }
+        None => {
+            open_client_window(app, None);
+        }
+    }
 }
 
 /// Open/update the client console window. `remote = None` keeps the connect page
@@ -479,18 +709,9 @@ fn ask_last_host_close(app: &AppHandle, window: &WebviewWindow) {
     });
 }
 
-/// Focus the first host window, or show the start screen when there is none.
+/// Focus the first host window, or open one (project from recents/registry).
 pub fn show_main(app: &AppHandle) {
-    if let Some(label) = app
-        .state::<AppState>()
-        .labels_with_mode(WindowMode::Host)
-        .into_iter()
-        .next()
-    {
-        focus_window(app, &label);
-        return;
-    }
-    open_start_window(app);
+    focus_or_open_host(app);
 }
 
 /// Used by notification handling: `true` when the user can already see a window.
@@ -683,4 +904,49 @@ pub fn handle_args(app: &AppHandle, args: impl IntoIterator<Item = String>) -> u
         }
     }
     handled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_host_window_says_it_has_no_project() {
+        let script = host_bootstrap_script(None, 4096, Some("tok"), "default");
+        assert!(
+            script.contains("projectSelected: false"),
+            "the web must know there is no project: {script}"
+        );
+        assert!(script.contains("project: \"\""), "no fake project path: {script}");
+        assert!(
+            !script.contains("localStorage.setItem('nini.web.connection'"),
+            "an empty window must not seed a connection: {script}"
+        );
+        assert!(
+            script.contains("localStorage.removeItem('nini.web.connection')"),
+            "a stale local record is dropped: {script}"
+        );
+    }
+
+    #[test]
+    fn a_host_window_with_a_project_seeds_the_local_token() {
+        let script = host_bootstrap_script(Some("/Users/example/nini"), 4096, Some("tok"), "default");
+        assert!(script.contains("projectSelected: true"));
+        assert!(script.contains("project: \"/Users/example/nini\""));
+        assert!(
+            script.contains("const KEY = 'nini.web.connection'"),
+            "the preseed writes the host record: {script}"
+        );
+        assert!(script.contains("token: \"tok\""));
+        assert!(script.contains("http://127.0.0.1:4096"));
+        // A host bootstrap never carries a remote payload.
+        assert!(!script.contains("nini.web.connection.client"));
+    }
+
+    #[test]
+    fn a_blank_project_string_is_treated_as_no_project() {
+        let script = host_bootstrap_script(Some("   "), 4096, None, "default");
+        assert!(script.contains("projectSelected: false"));
+        assert!(script.contains("project: \"\""));
+    }
 }

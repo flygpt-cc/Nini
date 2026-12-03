@@ -33,7 +33,23 @@ pub fn nini_desktop_status(state: State<'_, AppState>) -> Value {
     if state.client_process() {
         return remote_status();
     }
-    state.service().status().to_json()
+    let mut value = state.service().status().to_json();
+    if let Some(object) = value.as_object_mut() {
+        match state.host_project() {
+            Some(project) => {
+                object.insert("project".to_string(), Value::String(project));
+                object.insert("projectSelected".to_string(), Value::Bool(true));
+            }
+            None => {
+                // A host window without a project: honest about it instead of
+                // reporting on a daemon that was never started.
+                object.insert("project".to_string(), Value::Null);
+                object.insert("projectSelected".to_string(), Value::Bool(false));
+                object.insert("summary".to_string(), Value::String("未选择项目".to_string()));
+            }
+        }
+    }
+    value
 }
 
 /// `action`: `start` | `stop` | `restart`. Returns the fresh status JSON.
@@ -45,7 +61,13 @@ pub async fn nini_desktop_service(
     if app.state::<AppState>().client_process() {
         return Err("这个窗口是远程客户端，没有本地服务可控制".to_string());
     }
-    let service = app.state::<AppState>().service();
+    let state = app.state::<AppState>();
+    // No project = nothing to serve: starting a daemon here would invent a home
+    // the user never picked (first launch, inline picker).
+    if !state.has_project() && action != "stop" {
+        return Err("还没有选择项目，先在窗口里选择项目目录".to_string());
+    }
+    let service = state.service();
     match action.as_str() {
         "start" => {
             service.start(&app).await?;
@@ -172,6 +194,55 @@ pub fn nini_desktop_open_client(
         return Err("缺少远程地址".to_string());
     }
     Ok(crate::windows::open_client_window(&app, Some(remote)))
+}
+
+/// Pick a project directory (or adopt `path`) and host it: daemon first, then
+/// the window. Cancelling returns `{cancelled: true}` and leaves the inline
+/// project picker of the empty host window untouched.
+#[tauri::command]
+pub async fn nini_desktop_select_project(
+    app: AppHandle,
+    path: Option<String>,
+) -> Result<Value, String> {
+    let chosen = match path.map(|value| value.trim().to_string()).filter(|value| !value.is_empty())
+    {
+        Some(value) => Some(std::path::PathBuf::from(value)),
+        None => {
+            let picker = app.clone();
+            let picked = tauri::async_runtime::spawn_blocking(move || {
+                picker
+                    .dialog()
+                    .file()
+                    .set_title("选择项目目录")
+                    .blocking_pick_folder()
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+            picked
+                .and_then(|path| path.into_path().ok())
+        }
+    };
+    let Some(dir) = chosen else {
+        eprintln!("[nini-desktop] select_project cancelled");
+        return Ok(json!({ "cancelled": true }));
+    };
+    eprintln!("[nini-desktop] select_project → {}", dir.display());
+    if !dir.is_dir() {
+        return Err(format!("不是目录：{}", dir.display()));
+    }
+    let path_text = dir.to_string_lossy().to_string();
+    crate::windows::boot_host(&app, dir);
+    Ok(json!({ "cancelled": false, "path": path_text }))
+}
+
+/// The client window's 「本机」 segment: focus the host console or open one.
+#[tauri::command]
+pub fn nini_desktop_show_host(app: AppHandle) -> Result<String, String> {
+    let label = crate::windows::focus_or_open_host(&app);
+    if label.is_empty() {
+        return Err("无法打开本机窗口".to_string());
+    }
+    Ok(label)
 }
 
 /// Write a PNG of the main window's web content. No TCC permission required

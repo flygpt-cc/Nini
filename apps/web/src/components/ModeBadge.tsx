@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { loadConnectionForm } from '../lib/api';
-import { desktopBoot } from '../lib/desktop';
+import { desktopBoot, isDesktop } from '../lib/desktop';
 import { t } from '../lib/i18n';
 import { currentWindowMode, modeBadgeLabel, projectBasename } from '../lib/mode';
 import { useStore } from '../store/useStore';
@@ -18,9 +18,11 @@ function maskToken(token: string): string {
  *
  * Small and dim on purpose (it is a hint, not an action); clicking opens the
  * connection details sheet. Host-only controls (service start/stop) are *not*
- * here — the desktop owns them through the tray/host window.
+ * here — the desktop owns them through the tray/host window. The host sheet
+ * does carry one quiet action, 「连接远程…」: a window never switches role in
+ * place, so it opens the client window next to this one.
  */
-export function ModeBadge() {
+export function ModeBadge({ onConnectRemote }: { onConnectRemote?: () => void } = {}) {
   const navigate = useNavigate();
   const mode = currentWindowMode();
   const server = useStore((state) => state.server);
@@ -59,6 +61,15 @@ export function ModeBadge() {
       : modeBadgeLabel('client', machine);
 
   const close = () => setOpen(false);
+
+  // The badge keeps one quiet shortcut to the remote sheet. The *primary* entry
+  // is the `本机 | 远程` switch; this only saves a click for people who already
+  // opened the details.
+  const showRemoteEntry = mode === 'host' && isDesktop() && Boolean(onConnectRemote);
+  const connectRemote = () => {
+    close();
+    onConnectRemote?.();
+  };
 
   return (
     <div className="mode-badge-wrap" data-window-mode={mode}>
@@ -100,6 +111,19 @@ export function ModeBadge() {
                   {t('mode.terminalHint')}{' '}
                   <code>nini --project {projectBasename(project) || '<id>'}</code>
                 </p>
+                {showRemoteEntry && (
+                  <div className="mode-remote">
+                    <button
+                      type="button"
+                      id="mode-connect-remote"
+                      className="mode-remote-btn"
+                      onClick={connectRemote}
+                    >
+                      {t('mode.connectRemote')}
+                    </button>
+                    <p className="mode-remote-hint">{t('mode.connectRemoteHint')}</p>
+                  </div>
+                )}
               </>
             ) : (
               <>

@@ -12,7 +12,9 @@
         --line: #1a1a1a;
         --text: #e0e0e0;
         --muted: #8a8a8a;
-        --accent: #5b5bf5;
+        --faint: #5a5a5a;
+        --mint: #3ddc97;
+        --indigo: #6666ff;
         --danger: #c25b5b;
         --radius: 10px;
       }
@@ -23,7 +25,9 @@
           --line: #d8d8d2;
           --text: #141414;
           --muted: #5f5f5f;
-          --accent: #4b4be0;
+          --faint: #8a8a8a;
+          --mint: #1f9c68;
+          --indigo: #4b4be0;
           --danger: #a33b3b;
         }
       }
@@ -41,10 +45,11 @@
         gap: 16px;
       }
       header { display: flex; align-items: center; gap: 10px; }
+      /* Same mark as the console: inverted square, no brand colour. */
       .mark {
         width: 34px; height: 34px; border-radius: 9px;
         display: grid; place-items: center; font-weight: 700;
-        background: var(--accent); color: #ffffff;
+        background: var(--text); color: var(--bg);
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       }
       h1 { font-size: 16px; margin: 0; font-weight: 600; }
@@ -58,7 +63,14 @@
         flex-direction: column;
         gap: 10px;
       }
-      .card h2 { font-size: 10px; margin: 0; color: var(--muted); font-weight: 500; letter-spacing: .12em; text-transform: uppercase; }
+      .card h2 {
+        font-size: 10px; margin: 0; color: var(--muted); font-weight: 500;
+        letter-spacing: .12em; text-transform: uppercase;
+        display: flex; align-items: center; gap: 6px;
+      }
+      .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+      .dot-host { background: var(--mint); }
+      .dot-remote { background: var(--indigo); }
       .actions { display: flex; gap: 10px; flex-wrap: wrap; }
       button {
         font: inherit;
@@ -69,7 +81,7 @@
         padding: 9px 14px;
         cursor: pointer;
       }
-      button:hover { border-color: var(--accent); }
+      button:hover { border-color: var(--faint); }
       button.primary { background: var(--text); border-color: var(--text); color: var(--bg); font-weight: 600; }
       button.primary:hover { opacity: .88; }
       button.ghost { color: var(--muted); }
@@ -87,13 +99,13 @@
       form.remote.open { display: flex; }
       .tabs { display: flex; gap: 6px; }
       .tabs button { padding: 5px 10px; font-size: 12px; }
-      .tabs button.active { border-color: var(--accent); color: var(--text); }
+      .tabs button.active { border-color: var(--text); color: var(--text); }
       label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
       input {
         font: inherit; color: var(--text); background: var(--bg);
         border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
       }
-      input:focus { outline: none; border-color: var(--accent); }
+      input:focus { outline: none; border-color: var(--faint); }
       .row { display: flex; gap: 8px; }
       .row > * { flex: 1; }
       .error { color: var(--danger); font-size: 12px; min-height: 16px; }
@@ -111,7 +123,7 @@
     </header>
 
     <section class="card">
-      <h2>本机项目</h2>
+      <h2><span class="dot dot-host"></span>本机项目</h2>
       <div class="actions">
         <button id="pick-project" class="primary">打开本机项目…</button>
       </div>
@@ -120,7 +132,7 @@
     </section>
 
     <section class="card">
-      <h2>远程机器</h2>
+      <h2><span class="dot dot-remote"></span>远程机器</h2>
       <div class="actions">
         <button id="connect-remote" class="primary">连接远程…</button>
       </div>
@@ -156,7 +168,10 @@
       </form>
     </section>
 
-    <footer>宿主窗口会启动本机服务；远程窗口只连出去，不启动任何本地进程。</footer>
+    <footer>
+      首次启动会直接进入本机窗口（选中项目即启动服务）。这个页面只是备用入口：
+      本机窗口启动服务，远程窗口只连出去，不启动任何本地进程。
+    </footer>
 
     <script>
       (function () {
@@ -203,7 +218,7 @@
             console.warn('recent list failed', error);
           }
           const hasProjects = renderList($('recent-projects'), data.projects || [], (item) => {
-            void call('nini_desktop_open_project', { path: item.path }).catch(fail);
+            void call('nini_desktop_select_project', { path: item.path }).catch(fail);
           });
           $('projects-empty').style.display = hasProjects ? 'none' : 'block';
           const hasMachines = renderList($('recent-machines'), data.machines || [], (item) => {
@@ -215,7 +230,7 @@
 
         $('pick-project').addEventListener('click', () => {
           $('remote-error').textContent = '';
-          call('nini_desktop_pick_project').catch(fail);
+          call('nini_desktop_select_project').catch(fail);
         });
 
         $('connect-remote').addEventListener('click', () => {

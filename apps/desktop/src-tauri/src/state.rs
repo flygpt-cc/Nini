@@ -37,6 +37,9 @@ pub struct AppState {
     /// `NINI_HOME`.
     recent: Mutex<RecentStore>,
     recent_path: PathBuf,
+    /// The project the host side is serving (set by `boot_host` / `open_host_window`).
+    /// `None` = a host window with no project yet: no daemon, tray says so.
+    host_project: Mutex<Option<String>>,
 }
 
 impl AppState {
@@ -82,6 +85,7 @@ impl AppState {
             windows: Mutex::new(HashMap::new()),
             recent: Mutex::new(recent),
             recent_path,
+            host_project: Mutex::new(None),
         }
     }
 
@@ -167,6 +171,34 @@ impl AppState {
 
     pub fn host_window_count(&self) -> usize {
         self.labels_with_mode(WindowMode::Host).len()
+    }
+
+    // ---------------------------------------------------------- host project
+
+    /// Record the project the host side is serving. Only ever set to `Some` in
+    /// normal use; the empty host window simply never sets it.
+    pub fn set_host_project(&self, project: Option<&str>) {
+        let value = project
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string);
+        if let Ok(mut guard) = self.host_project.lock() {
+            if value.is_some() || guard.is_none() {
+                *guard = value;
+            }
+        }
+    }
+
+    pub fn host_project(&self) -> Option<String> {
+        self.host_project
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    /// `false` → the tray shows 「未选择项目」 and the service controls are off.
+    pub fn has_project(&self) -> bool {
+        self.host_project().is_some()
     }
 
     // -------------------------------------------------------------- recents

@@ -2,18 +2,23 @@ import clsx from 'clsx';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
+import { listenDesktop } from '../lib/desktop';
+import { focusHostWindow, modeSwitchView } from '../lib/desktopMode';
 import { t } from '../lib/i18n';
+import { currentWindowMode, type WindowMode } from '../lib/mode';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { FilePanel } from './FilePanel';
+import { ModeBadge } from './ModeBadge';
+import { ModeSwitch } from './ModeSwitch';
 import { ModelPicker } from './ModelPicker';
 import { PermissionModal } from './PermissionModal';
+import { RemoteSheet } from './RemoteSheet';
 import { SessionList } from './SessionList';
 import { StatusPill } from './StatusPill';
 import { TerminalPanel } from './TerminalPanel';
 import { ThemeToggle } from './ThemeToggle';
 import { Toasts } from './Toasts';
-import { ModeBadge } from './ModeBadge';
 
 type Panel = 'files' | 'terminal';
 
@@ -64,6 +69,45 @@ export function AppLayout() {
   const [terminalMounted, setTerminalMounted] = useState(false);
   const isPhone = useMediaQuery(PHONE_QUERY);
   const closeTimer = useRef<number | null>(null);
+  // `本机 | 远程` and the remote sheet. The switch never changes this window's
+  // role (`docs/DESKTOP-MODES.md`); it opens the other window.
+  const notify = useStore((state) => state.notify);
+  const windowMode = currentWindowMode();
+  const switchView = modeSwitchView(windowMode);
+  const [remoteOpen, setRemoteOpen] = useState(false);
+
+  // The tray's 「连接远程…」 lands here when a host window is open.
+  useEffect(() => {
+    let teardown: (() => void) | undefined;
+    let alive = true;
+    void listenDesktop('nini://remote-entry', () => setRemoteOpen(true)).then((off) => {
+      if (alive) teardown = off;
+      else off();
+    });
+    return () => {
+      alive = false;
+      teardown?.();
+    };
+  }, []);
+
+  const pickMode = useCallback(
+    async (target: WindowMode) => {
+      if (!switchView || target === switchView.active) return;
+      if (target === 'client') {
+        setRemoteOpen(true);
+        return;
+      }
+      const result = await focusHostWindow();
+      if (!result.ok) {
+        const detail = result.message.trim();
+        notify(
+          detail ? `${t('mode.switch.hostFailed')}${detail}` : t('mode.switch.hostFailed').trim(),
+          'error',
+        );
+      }
+    },
+    [switchView, notify],
+  );
 
   const cancelClose = useCallback(() => {
     if (closeTimer.current !== null) {
@@ -214,7 +258,13 @@ export function AppLayout() {
           </button>
         </div>
         <div className="topbar-right">
-          <ModeBadge />
+          {switchView && (
+            <ModeSwitch
+              active={switchView.active}
+              onPick={(target) => void pickMode(target)}
+            />
+          )}
+          <ModeBadge onConnectRemote={() => setRemoteOpen(true)} />
           {mode === 'mock' && (
             <span className="badge" title={t('app.mockBadgeTitle')}>
               mock
@@ -353,6 +403,7 @@ export function AppLayout() {
 
       <PermissionModal />
       <Toasts />
+      <RemoteSheet open={remoteOpen} onClose={() => setRemoteOpen(false)} />
     </div>
   );
 }

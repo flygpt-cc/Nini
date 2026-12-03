@@ -2527,7 +2527,9 @@ textarea {
   position: relative;
   width: 100%;
   max-width: 940px;
-  margin: 0 auto;
+  /* Page background must show under the rounded card: never flush with the
+     window edge (and never inside a notch / home indicator). */
+  margin: 0 auto max(14px, env(safe-area-inset-bottom, 0px));
   padding: 6px 20px 8px 22px;
   background: var(--bg-raised-2);
   border-top: 1px solid var(--border);
@@ -4025,6 +4027,7 @@ kbd {
     background: var(--drawer-bg);
     box-shadow: var(--shadow-drawer);
     padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .sessions.is-open {
@@ -4159,6 +4162,7 @@ kbd {
     background: var(--drawer-bg);
     box-shadow: var(--shadow-drawer);
     padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 
   .sessions.is-open {
@@ -4289,10 +4293,12 @@ kbd {
     padding: 28px 16px;
   }
 
-  /* 输入框贴底，独占底部安全区（没有别的底栏抢 env()）。 */
+  /* 输入框是贴着底部的卡片，但不贴边：外边距吃掉 safe-area + 呼吸区，
+     卡片内部仍保留自己的 8px 内边距（否则 home 指示条会顶进输入行）。 */
   .composer {
     max-width: none;
-    padding: 6px 12px max(8px, env(safe-area-inset-bottom, 0px)) 16px;
+    margin: 0 0 max(12px, env(safe-area-inset-bottom, 0px));
+    padding: 6px 12px 8px 16px;
   }
 
   .composer-rail {
@@ -4511,8 +4517,10 @@ kbd {
     overflow: auto;
     border-radius: 16px 16px 0 0;
     border-bottom: 0;
-    padding: 16px max(16px, env(safe-area-inset-right, 0px))
-      calc(16px + env(safe-area-inset-bottom, 0px)) max(16px, env(safe-area-inset-left, 0px));
+    /* 卡片停在输入框上沿（backdrop 已经减掉了 --composer-h，其中含
+       safe-area），所以这里不再重复加 env(bottom)。 */
+    padding: 16px max(16px, env(safe-area-inset-right, 0px)) 16px
+      max(16px, env(safe-area-inset-left, 0px));
   }
 
   .modal-actions {
@@ -4886,6 +4894,325 @@ html.nini-bg *::after {
   margin: 0;
   font-size: 11px;
   color: var(--text-muted);
+}
+
+/* 「连接远程…」 — a quiet secondary action, not a primary button: the badge
+   sheet is a status panel, and switching machines is rare. */
+.mode-remote {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line-strong);
+}
+
+.mode-remote-btn {
+  align-self: flex-start;
+  font: inherit;
+  font-size: 12px;
+  padding: 3px 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--line-strong);
+  text-underline-offset: 3px;
+}
+
+.mode-remote-btn:hover:not(:disabled) {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}
+
+.mode-remote-btn:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.mode-remote-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+/* ------------------------------------------------- `本机 | 远程` switch + sheet
+   The switch is the primary way to move between window roles. It reads as one
+   control, not two buttons: same height as the badge, one segment lit. */
+.mode-switch-topbar .seg-btn {
+  height: 26px;
+  padding: 0 10px;
+  line-height: 1;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.mode-switch-topbar .seg-btn:hover {
+  color: var(--text);
+}
+
+.mode-switch-topbar .seg-btn.is-active {
+  color: var(--text);
+  background: var(--bg-selected);
+  cursor: default;
+}
+
+.mode-switch-topbar[data-window-mode='host'] .seg-btn.is-active {
+  box-shadow: inset 0 -2px 0 var(--mint);
+}
+
+.mode-switch-topbar[data-window-mode='client'] .seg-btn.is-active {
+  box-shadow: inset 0 -2px 0 var(--indigo-soft);
+}
+
+.remote-sheet-scrim {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: var(--scrim-soft);
+  cursor: default;
+  z-index: 60;
+}
+
+/* Overlays the host window instead of navigating: the console behind it keeps
+   its project, its token and its daemon. */
+.remote-sheet {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 460px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+  padding: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-dialog);
+  z-index: 61;
+}
+
+.remote-sheet-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.remote-sheet-head h2 {
+  margin: 0 0 4px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.remote-sheet-head p {
+  margin: 0;
+}
+
+.remote-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.remote-sheet-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.remote-recent {
+  border-top: 1px solid var(--line-strong);
+  padding-top: 12px;
+}
+
+.remote-recent h3 {
+  margin: 0 0 8px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.remote-recent ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.remote-recent-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) auto;
+  gap: 8px;
+  align-items: baseline;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.remote-recent-item:hover {
+  border-color: var(--line-strong);
+  background: var(--bg-raised);
+}
+
+.remote-recent-machine {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.remote-recent-target {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.remote-recent-kind {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+/* ------------------------------------------------ host window, no project yet
+   Not an onboarding page: the console's own top bar, one card, no daemon. */
+.host-setup {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.host-setup-role {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.host-setup-noproject {
+  color: var(--text-muted);
+}
+
+.host-setup-body {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px 64px;
+}
+
+.host-setup-card {
+  width: 520px;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
+  background: var(--bg-raised);
+}
+
+.host-setup-card h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.host-setup-card p {
+  margin: 0;
+}
+
+.host-setup-recents h2 {
+  margin: 6px 0 8px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.host-setup-recents ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 260px;
+  overflow: auto;
+}
+
+.host-setup-recent {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) auto;
+  gap: 10px;
+  align-items: baseline;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--bg-raised-2);
+  font: inherit;
+  font-size: 12px;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.host-setup-recent:hover:not(:disabled) {
+  border-color: var(--text-faint);
+}
+
+.host-setup-recent:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.host-setup-recent-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.host-setup-recent-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.host-setup-recent-action {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+@media (max-width: 767px) {
+  /* The phone console hides the badge; the switch would eat the top bar. */
+  .mode-switch-topbar {
+    display: none;
+  }
 }
 
 /* Host window pointing at a remote URL: never switch silently. */
