@@ -61,12 +61,15 @@ def check(response: httpx.Response) -> None:
 def request_body(
     *,
     dry_run: bool = False,
+    relink: bool = False,
     since: str | None = None,
     session_ids: list[str] | None = None,
     include_config: bool = True,
 ) -> dict[str, Any]:
     """The POST body, with absent filters omitted rather than sent as ``null``."""
     body: dict[str, Any] = {"dry_run": dry_run, "include_config": include_config}
+    if relink:
+        body["relink"] = True
     if since:
         body["since"] = since
     if session_ids:
@@ -103,6 +106,7 @@ async def scan(
 async def run(
     cfg: Config,
     *,
+    relink: bool = False,
     since: str | None = None,
     session_ids: list[str] | None = None,
     include_config: bool = True,
@@ -111,7 +115,11 @@ async def run(
     return await _post(
         cfg,
         request_body(
-            dry_run=False, since=since, session_ids=session_ids, include_config=include_config
+            dry_run=False,
+            relink=relink,
+            since=since,
+            session_ids=session_ids,
+            include_config=include_config,
         ),
     )
 
@@ -171,6 +179,7 @@ async def watch_progress(
 def import_with_progress(
     cfg: Config,
     *,
+    relink: bool = False,
     since: str | None = None,
     session_ids: list[str] | None = None,
     include_config: bool = True,
@@ -186,7 +195,11 @@ def import_with_progress(
             watcher = asyncio.create_task(watch_progress(cfg, sink, interval=interval, stop=stop))
         try:
             return await run(
-                cfg, since=since, session_ids=session_ids, include_config=include_config
+                cfg,
+                relink=relink,
+                since=since,
+                session_ids=session_ids,
+                include_config=include_config,
             )
         finally:
             stop.set()
@@ -213,6 +226,9 @@ class SessionRow:
     created_at: str | None = None
     message_count: int | None = None
     imported: bool | None = None
+    parent_id: str | None = None
+    kind: str | None = None
+    label: str | None = None
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> SessionRow:
@@ -224,6 +240,9 @@ class SessionRow:
             created_at=_first_str(payload, "created_at", "time_created", "updated_at"),
             message_count=_first_int(payload, "message_count", "messages", "messages_total"),
             imported=_first_bool(payload, "imported", "already_imported"),
+            parent_id=_first_str(payload, "parent_id"),
+            kind=_first_str(payload, "kind"),
+            label=_first_str(payload, "label"),
         )
 
     def to_json(self) -> dict[str, Any]:
@@ -234,6 +253,9 @@ class SessionRow:
             "created_at": self.created_at,
             "message_count": self.message_count,
             "imported": self.imported,
+            "parent_id": self.parent_id,
+            "kind": self.kind,
+            "label": self.label,
         }
 
 
@@ -242,8 +264,18 @@ class Report:
     """A normalised import/scan response (missing fields default to zero/empty)."""
 
     dry_run: bool = False
+    relink: bool = False
     sessions_imported: int = 0
     sessions_updated: int = 0
+    sessions_root: int = 0
+    sessions_subagent: int = 0
+    subagents_imported: int = 0
+    subagents_updated: int = 0
+    orphaned_parents: int = 0
+    relinked: int = 0
+    roots: int = 0
+    unmatched: int = 0
+    matched: int = 0
     messages_imported: int = 0
     parts_imported: int = 0
     sessions_scanned: int | None = None
@@ -275,8 +307,21 @@ class Report:
         ]
         report = cls(
             dry_run=bool(payload.get("dry_run", dry_run)),
+            relink=bool(payload.get("relink", False)),
             sessions_imported=_first_int(payload, "sessions_imported") or 0,
             sessions_updated=_first_int(payload, "sessions_updated") or 0,
+            sessions_root=_first_int(payload, "sessions_root", "root_sessions_scanned") or 0,
+            sessions_subagent=_first_int(
+                payload, "sessions_subagent", "subagent_sessions_scanned"
+            )
+            or 0,
+            subagents_imported=_first_int(payload, "subagents_imported") or 0,
+            subagents_updated=_first_int(payload, "subagents_updated") or 0,
+            orphaned_parents=_first_int(payload, "orphaned_parents") or 0,
+            relinked=_first_int(payload, "relinked") or 0,
+            roots=_first_int(payload, "roots") or 0,
+            unmatched=_first_int(payload, "unmatched") or 0,
+            matched=_first_int(payload, "matched") or 0,
             messages_imported=_first_int(payload, "messages_imported") or 0,
             parts_imported=_first_int(payload, "parts_imported") or 0,
             sessions_scanned=_first_int(
@@ -314,8 +359,18 @@ class Report:
     def to_json(self) -> dict[str, Any]:
         return {
             "dry_run": self.dry_run,
+            "relink": self.relink,
             "sessions_imported": self.sessions_imported,
             "sessions_updated": self.sessions_updated,
+            "sessions_root": self.sessions_root,
+            "sessions_subagent": self.sessions_subagent,
+            "subagents_imported": self.subagents_imported,
+            "subagents_updated": self.subagents_updated,
+            "orphaned_parents": self.orphaned_parents,
+            "relinked": self.relinked,
+            "roots": self.roots,
+            "unmatched": self.unmatched,
+            "matched": self.matched,
             "messages_imported": self.messages_imported,
             "parts_imported": self.parts_imported,
             "sessions_scanned": self.sessions_scanned,

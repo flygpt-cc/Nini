@@ -161,8 +161,8 @@ async def test_v3_database_upgrades_to_v5_in_place(tmp_path: Path) -> None:
     store = SqliteStore(db)
     await store.open()
     try:
-        assert SCHEMA_VERSION == 5
-        assert await store.schema_version() == 5
+        assert SCHEMA_VERSION == 6
+        assert await store.schema_version() == 6
         row = await store.get_session("ses_old")
         assert row is not None and row["project_id"] is None
     finally:
@@ -185,8 +185,8 @@ async def test_v4_database_upgrades_and_keeps_rows(tmp_path: Path) -> None:
     )
     conn = writable(db)
     try:
-        assert ensure_v5(conn) == 5
-        assert ensure_v5(conn) == 5  # idempotent
+        assert ensure_v5(conn) == SCHEMA_VERSION
+        assert ensure_v5(conn) == SCHEMA_VERSION  # idempotent
         count = conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0]
     finally:
         conn.close()
@@ -502,9 +502,9 @@ async def test_apply_backs_up_every_database_before_merging(tmp_path: Path) -> N
     source_backup = Path(str(source.db) + f".pre-merge-{STAMP}")
     assert read_rows(source_backup, "SELECT COUNT(*) FROM sessions") == [(1,)]
     assert read_rows(target, "SELECT id FROM sessions ORDER BY id") == [("ses_1",), ("ses_keep",)]
-    assert db_stats(target)["schema_version"] == 5
+    assert db_stats(target)["schema_version"] == SCHEMA_VERSION
     marker = json.loads((target.parent / "migration.json").read_text(encoding="utf-8"))
-    assert marker["version"] == 5
+    assert marker["version"] == SCHEMA_VERSION
     assert marker["counts"]["sessions"] == 1
     assert marker["counts"]["sessions_total"] == 2
 

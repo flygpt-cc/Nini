@@ -55,10 +55,14 @@ from nini_protocol import (
     SessionCreatedData,
     SessionDeletedData,
     SessionItems,
+    SessionKind,
     SessionPage,
     SessionSnapshot,
     SessionStatus,
+    SessionSubagentsData,
     SessionUpdatedData,
+    SubagentInfo,
+    SubagentSummary,
     ToolCallData,
     ToolResultData,
     TurnFinishedData,
@@ -86,6 +90,7 @@ def test_event_catalogue_covers_every_contract_type() -> None:
         "session.created",
         "session.updated",
         "session.deleted",
+        "session.subagents",
         "message.created",
         "message.updated",
         "message.completed",
@@ -443,6 +448,24 @@ def test_typed_payload_parsing() -> None:
     assert payload.session.title == "T"
 
 
+def test_subagent_fields_are_optional_and_root_wire_is_unchanged() -> None:
+    """Contract §33: a root session serialises exactly like §32 (no new keys)."""
+    root = json.loads(Session(id="ses_1").model_dump_json())
+    assert "parent_id" not in root and "kind" not in root and "label" not in root
+
+    child = Session(id="ses_2", parent_id="ses_1", kind=SessionKind.SUBAGENT, label="explore")
+    wire = json.loads(child.model_dump_json())
+    assert wire["parent_id"] == "ses_1"
+    assert wire["kind"] == "subagent"
+    assert wire["label"] == "explore"
+    restored = Session.model_validate(wire)
+    assert (restored.parent_id, restored.kind, restored.label) == (
+        "ses_1",
+        SessionKind.SUBAGENT,
+        "explore",
+    )
+
+
 def test_session_pinned_at_defaults_to_null_and_round_trips() -> None:
     """Contract §32: `pinned_at` is on the wire (null = not pinned)."""
     plain = json.loads(Session(id="ses_1").model_dump_json())
@@ -563,6 +586,14 @@ def _samples() -> dict[str, BaseModel]:
         "SessionCreatedData": SessionCreatedData(session=session),
         "SessionUpdatedData": SessionUpdatedData(session=session),
         "SessionDeletedData": SessionDeletedData(session_id="ses_1"),
+        "SubagentInfo": SubagentInfo(id="ses_2", label="explore", status="running"),
+        "SubagentSummary": SubagentSummary(
+            total=1, running=1, descendants=1, children=[SubagentInfo(id="ses_2", label="explore")]
+        ),
+        "SessionSubagentsData": SessionSubagentsData(
+            session_id="ses_1", total=1, running=0, descendants=1,
+            children=[SubagentInfo(id="ses_2", label="plan")],
+        ),
         "MessageCreatedData": MessageCreatedData(message=message),
         "MessageUpdatedData": MessageUpdatedData(message=message),
         "MessageCompletedData": MessageCompletedData(message_id="msg_1"),

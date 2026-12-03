@@ -1,0 +1,118 @@
+{
+  "$defs": {
+    "SessionStatus": {
+      "enum": [
+        "idle",
+        "running",
+        "error"
+      ],
+      "title": "SessionStatus",
+      "type": "string"
+    },
+    "SubagentInfo": {
+      "additionalProperties": true,
+      "description": "One row of ``subagent_summary.children`` (contract §33).\n\n``status`` reuses :class:`SessionStatus`; ``started_at`` is the child's\ncreation instant and ``finished_at`` is its last update once it is no longer\n``running`` (absent while it still runs). ``tool_calls`` / ``tokens`` are\naggregates over the child's own rows and events — the parent timeline never\nloads the child transcript to draw the collapsed row.",
+      "properties": {
+        "cost": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Cost"
+        },
+        "finished_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Finished At"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "started_at": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Started At"
+        },
+        "status": {
+          "$ref": "#/$defs/SessionStatus",
+          "default": "idle"
+        },
+        "tokens": {
+          "default": 0,
+          "title": "Tokens",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "SubagentInfo",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``subagent_summary`` on a parent session (contract §33).\n\n``children`` lists **direct** children (what the expanded card shows);\n``total`` is their count and ``descendants`` counts every level below this\nparent (what the collapsed `↳ N 个子代理` row shows).",
+  "properties": {
+    "children": {
+      "items": {
+        "$ref": "#/$defs/SubagentInfo"
+      },
+      "title": "Children",
+      "type": "array"
+    },
+    "descendants": {
+      "default": 0,
+      "title": "Descendants",
+      "type": "integer"
+    },
+    "running": {
+      "default": 0,
+      "title": "Running",
+      "type": "integer"
+    },
+    "total": {
+      "default": 0,
+      "title": "Total",
+      "type": "integer"
+    }
+  },
+  "title": "SubagentSummary",
+  "type": "object"
+}

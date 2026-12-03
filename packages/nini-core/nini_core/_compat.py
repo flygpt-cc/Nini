@@ -40,6 +40,9 @@ class _FallbackSession(BaseModel):
     model: str | None = None
     status: str = "idle"
     pinned_at: datetime | None = None
+    parent_id: str | None = None
+    kind: str = "root"
+    label: str | None = None
     created_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
     updated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
@@ -270,6 +273,9 @@ def build_session(row: dict[str, Any]) -> BaseModel:
             "created_at": row.get("created_at"),
             "updated_at": row.get("updated_at") or row.get("created_at"),
             "pinned_at": row.get("pinned_at"),
+            "parent_id": row.get("parent_id"),
+            "kind": row.get("kind") or "root",
+            "label": row.get("label"),
         },
         context="session",
     )

@@ -17,7 +17,7 @@ import json
 import time
 import uuid
 from collections import deque
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
@@ -70,7 +70,11 @@ CREATE TABLE IF NOT EXISTS sessions (
     status TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    pinned_at TEXT
+    pinned_at TEXT,
+    parent_id TEXT,
+    kind TEXT NOT NULL DEFAULT 'root',
+    label TEXT,
+    metadata TEXT
 );
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
@@ -241,6 +245,20 @@ class MemoryRuntime:
             columns = {str(row[1]) for row in await cur.fetchall()}
         if "pinned_at" not in columns:
             await self._conn.execute("ALTER TABLE sessions ADD COLUMN pinned_at TEXT")
+        # Contract §33: same additive upgrade the core store performs.
+        if "parent_id" not in columns:
+            await self._conn.execute("ALTER TABLE sessions ADD COLUMN parent_id TEXT")
+        if "kind" not in columns:
+            await self._conn.execute(
+                "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'root'"
+            )
+        if "label" not in columns:
+            await self._conn.execute("ALTER TABLE sessions ADD COLUMN label TEXT")
+        if "metadata" not in columns:
+            await self._conn.execute("ALTER TABLE sessions ADD COLUMN metadata TEXT")
+        await self._conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id)"
+        )
         await self._conn.commit()
         await self._load()
 
@@ -261,7 +279,12 @@ class MemoryRuntime:
         return rows
 
     async def page_sessions(
-        self, limit: int = 50, before: tuple[str, str] | datetime | None = None
+        self,
+        limit: int = 50,
+        before: tuple[str, str] | datetime | None = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
     ) -> tuple[list[Session], bool, tuple[str, str] | None]:
         """Keyset page over the in-memory sessions (same contract as nini-core).
 
@@ -280,7 +303,16 @@ class MemoryRuntime:
             return [], False, None
         pinned_ids = {session.id for session in self._ranked_pinned()[:PINNED_LIMIT]}
         ordered = sorted(
-            (session for session in self._sessions.values() if session.id not in pinned_ids),
+            (
+                session
+                for session in self._sessions.values()
+                if session.id not in pinned_ids
+                and (
+                    session.parent_id == parent_id
+                    if parent_id is not None
+                    else (include_all or not session.parent_id)
+                )
+            ),
             key=lambda session: (iso(session.updated_at), session.id),
             reverse=True,
         )
@@ -330,17 +362,27 @@ class MemoryRuntime:
         title: str | None = None,
         cwd: str | None = None,
         model: str | None = None,
+        *,
+        parent_id: str | None = None,
+        label: str | None = None,
     ) -> Session:
+        if parent_id is not None and parent_id not in self._sessions:
+            raise LookupError(f"unknown session {parent_id}")
         session = Session(
             id=_new_id("ses"),
             title=title or "New session",
             cwd=cwd or self.workspace,
             model=model,
+            parent_id=parent_id or None,
+            kind="subagent" if parent_id else "root",
+            label=label,
         )
         self._sessions[session.id] = session
         self._messages[session.id] = []
         await self._save_session(session)
         await self._emit("session.created", session.id, {"session": dump(session)})
+        if session.parent_id:
+            await self.publish_subagents(session.parent_id)
         return session
 
     async def get_session(self, session_id: str) -> Session:
@@ -351,17 +393,110 @@ class MemoryRuntime:
 
     async def delete_session(self, session_id: str) -> None:
         session = await self.get_session(session_id)
+        parent_id = session.parent_id
+        # Contract §33: cascade to every descendant, then the parent.
+        descendants = self._descendant_ids(session_id)
+        for target in [*descendants, session_id]:
+            self._delete_session_rows(target)
+        if self._conn is not None:
+            for target in [*descendants, session_id]:
+                await self._conn.execute("DELETE FROM messages WHERE session = ?", (target,))
+                await self._conn.execute("DELETE FROM sessions WHERE id = ?", (target,))
+            await self._conn.commit()
+        for target in descendants:
+            await self._emit("session.deleted", target, {"session_id": target})
+        await self._emit("session.deleted", session_id, {"session_id": session.id})
+        if parent_id and parent_id in self._sessions:
+            await self.publish_subagents(parent_id)
+
+    def _descendant_ids(self, session_id: str) -> list[str]:
+        found: list[str] = []
+        frontier = [session_id]
+        while frontier:
+            parent = frontier.pop(0)
+            for child in sorted(
+                item.id for item in self._sessions.values() if item.parent_id == parent
+            ):
+                found.append(child)
+                frontier.append(child)
+        return found
+
+    def _delete_session_rows(self, session_id: str) -> None:
         self._take_queue(session_id)
         task = self._tasks.pop(session_id, None)
         if task is not None:
             task.cancel()
+        self._task_started.pop(session_id, None)
         self._sessions.pop(session_id, None)
         self._messages.pop(session_id, None)
-        if self._conn is not None:
-            await self._conn.execute("DELETE FROM messages WHERE session = ?", (session_id,))
-            await self._conn.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
-            await self._conn.commit()
-        await self._emit("session.deleted", session_id, {"session_id": session.id})
+
+    async def publish_subagents(self, parent_id: str) -> dict[str, Any]:
+        """Emit `session.subagents` for a parent (contract §33)."""
+        summary = await self.subagent_summary(parent_id)
+        await self._emit(
+            "session.subagents", parent_id, {"session_id": parent_id, **summary}
+        )
+        return summary
+
+    async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
+        return (await self.subagent_summaries([parent_id])).get(
+            parent_id, {"total": 0, "running": 0, "descendants": 0, "children": []}
+        )
+
+    async def subagent_summaries(
+        self, parent_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        wanted = [item for item in parent_ids if item]
+        children: dict[str, list[Session]] = {}
+        for session in self._sessions.values():
+            if session.parent_id in wanted:
+                children.setdefault(str(session.parent_id), []).append(session)
+        result: dict[str, dict[str, Any]] = {}
+        for parent_id, rows in children.items():
+            rows.sort(key=lambda item: (iso(item.created_at), item.id))
+            tool_calls = {
+                row.id: sum(
+                    1
+                    for message in self._messages.get(row.id, [])
+                    for part in message.parts
+                    if part.type == "tool"
+                )
+                for row in rows
+            }
+            tokens = {
+                row.id: sum(
+                    int(getattr(part, "state", None).get("tokens", 0) or 0)
+                    if isinstance(getattr(part, "state", None), dict)
+                    else 0
+                    for message in self._messages.get(row.id, [])
+                    for part in message.parts
+                )
+                for row in rows
+            }
+            items = [
+                {
+                    "id": row.id,
+                    "label": row.label or "subagent",
+                    "status": row.status,
+                    "started_at": iso(row.created_at),
+                    "finished_at": None if row.status == "running" else iso(row.updated_at),
+                    "tool_calls": tool_calls[row.id],
+                    "tokens": tokens[row.id],
+                }
+                for row in rows
+            ]
+            result[parent_id] = {
+                "total": len(items),
+                "running": sum(1 for item in items if item["status"] == "running"),
+                "descendants": len(self._descendant_ids(parent_id)),
+                "children": items,
+            }
+        return result
+
+    async def relink_import_sessions(  # pragma: no cover - stub has no import
+        self, source: str, rows: Sequence[dict[str, Any]]
+    ) -> dict[str, int]:
+        return {"updated": 0, "unchanged": 0, "matched": 0}
 
     # ------------------------------------------------------------------ messages
     async def list_messages(self, session_id: str, limit: int = 200) -> list[Message]:
@@ -865,6 +1000,8 @@ class MemoryRuntime:
         session.updated_at = now()
         await self._save_session(session)
         await self._emit("session.updated", session.id, {"session": dump(session)})
+        if session.parent_id:
+            await self.publish_subagents(session.parent_id)
 
     # ------------------------------------------------------------------ storage
     async def _save_session(self, session: Session) -> None:
@@ -872,8 +1009,9 @@ class MemoryRuntime:
             return
         await self._conn.execute(
             "INSERT OR REPLACE INTO sessions"
-            " (id, title, cwd, model, status, created_at, updated_at, pinned_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            " (id, title, cwd, model, status, created_at, updated_at, pinned_at,"
+            "  parent_id, kind, label)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 session.id,
                 session.title,
@@ -883,6 +1021,9 @@ class MemoryRuntime:
                 iso(session.created_at),
                 iso(session.updated_at),
                 iso(session.pinned_at) if session.pinned_at else None,
+                session.parent_id,
+                session.kind,
+                session.label,
             ),
         )
         await self._conn.commit()
@@ -906,7 +1047,8 @@ class MemoryRuntime:
     async def _load(self) -> None:
         assert self._conn is not None
         async with self._conn.execute(
-            "SELECT id, title, cwd, model, status, created_at, updated_at, pinned_at FROM sessions"
+            "SELECT id, title, cwd, model, status, created_at, updated_at, pinned_at,"
+            " parent_id, kind, label FROM sessions"
         ) as cur:
             for row in await cur.fetchall():
                 session = Session(
@@ -918,6 +1060,9 @@ class MemoryRuntime:
                     created_at=_parse(row[5]),
                     updated_at=_parse(row[6]),
                     pinned_at=_parse(row[7]) if row[7] else None,
+                    parent_id=row[8],
+                    kind=row[9] or "root",
+                    label=row[10],
                 )
                 self._sessions[session.id] = session
                 self._messages.setdefault(session.id, [])

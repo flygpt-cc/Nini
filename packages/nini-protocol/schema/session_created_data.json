@@ -2,7 +2,7 @@
   "$defs": {
     "Session": {
       "additionalProperties": true,
-      "description": "``Session { id, title, cwd, model, status, pinned_at?, created_at, updated_at }``.\n\n``pinned_at`` (contract §32) is the pin instant; ``None``/absent means the\nsession is not pinned. It is *not* a status flag and does not affect\n``updated_at`` — pinning never reorders history.",
+      "description": "``Session { id, title, cwd, model, status, pinned_at?, created_at, updated_at }``.\n\n``pinned_at`` (contract §32) is the pin instant; ``None``/absent means the\nsession is not pinned. It is *not* a status flag and does not affect\n``updated_at`` — pinning never reorders history.\n\nContract §33 adds the subagent linkage. All three fields are optional and\nonly serialised when they carry information, so a root session keeps the\nexact pre-§33 wire shape (a missing ``kind`` means ``root``)::\n\n    parent_id  # parent session id, or absent for a root\n    kind       # \"root\" | \"subagent\"; absent ⇒ root\n    label      # short subagent name (e.g. \"explorer\"), or absent",
       "properties": {
         "created_at": {
           "title": "Created At",
@@ -24,6 +24,22 @@
           "title": "Id",
           "type": "string"
         },
+        "kind": {
+          "$ref": "#/$defs/SessionKind",
+          "default": "root"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
         "model": {
           "anyOf": [
             {
@@ -35,6 +51,18 @@
           ],
           "default": null,
           "title": "Model"
+        },
+        "parent_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Id"
         },
         "pinned_at": {
           "anyOf": [
@@ -67,6 +95,15 @@
       ],
       "title": "Session",
       "type": "object"
+    },
+    "SessionKind": {
+      "description": "Contract §33: a root session or a subagent session.\n\n``kind`` is always derived from ``parent_id`` — a session with a parent is a\nsubagent, one without is a root. The wire field is informational; clients\nmust treat a missing ``kind`` as ``root`` (pre-§33 payloads).",
+      "enum": [
+        "root",
+        "subagent"
+      ],
+      "title": "SessionKind",
+      "type": "string"
     },
     "SessionStatus": {
       "enum": [

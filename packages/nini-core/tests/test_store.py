@@ -28,7 +28,7 @@ async def make_store(cls, tmp_path):
 async def test_schema_version_tables_and_indexes(cls, tmp_path):
     store = await make_store(cls, tmp_path)
     if cls is SqliteStore:
-        assert await store.schema_version() == SCHEMA_VERSION == 5
+        assert await store.schema_version() == SCHEMA_VERSION == 6
         cursor = await store.db.execute("SELECT name, type FROM sqlite_master")
         objects = {(row["name"], row["type"]) for row in await cursor.fetchall()}
         tables = {name for name, kind in objects if kind == "table"}

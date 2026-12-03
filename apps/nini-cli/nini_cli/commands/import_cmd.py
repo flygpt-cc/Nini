@@ -133,6 +133,10 @@ def opencode(
         bool,
         typer.Option("--no-config", help=t("cli.import.optNoConfig")),
     ] = False,
+    relink: Annotated[
+        bool,
+        typer.Option("--relink", help=t("cli.import.optRelink")),
+    ] = False,
     json_output: Annotated[
         bool, typer.Option("--json", help=t("cli.import.optJson"))
     ] = False,
@@ -154,13 +158,15 @@ def opencode(
     def _report(report: import_api.Report) -> None:
         if json_output:
             _emit_json(report)
+        elif report.relink:
+            _render_relink(report)
         elif report.dry_run:
             _render_scan(report)
         else:
             _render_report(report)
 
     try:
-        if dry_run:
+        if dry_run and not relink:
             report = asyncio.run(
                 import_api.scan(
                     cfg,
@@ -178,6 +184,7 @@ def opencode(
         try:
             report = import_api.import_with_progress(
                 cfg,
+                relink=relink,
                 since=since_value,
                 session_ids=session_ids,
                 include_config=not no_config,
@@ -232,6 +239,19 @@ def _render_scan(report: import_api.Report) -> None:
     ]
     if report.sessions_scanned is not None and report.sessions_scanned != report.sessions_imported:
         rows.append([t("cli.import.rundown"), str(report.sessions_scanned)])
+    if report.sessions_root or report.sessions_subagent:
+        rows.append(
+            [
+                t("cli.import.breakdown"),
+                t(
+                    "cli.import.breakdownValue",
+                    subagents=report.sessions_subagent,
+                    roots=report.sessions_root,
+                ),
+            ]
+        )
+    if report.orphaned_parents:
+        rows.append([t("cli.import.orphaned"), str(report.orphaned_parents)])
     ui.table(
         [t("cli.import.item"), t("cli.import.count")],
         rows,
@@ -239,7 +259,8 @@ def _render_scan(report: import_api.Report) -> None:
     )
 
     if report.sessions:
-        preview = report.sessions[:10]
+        roots = [row for row in report.sessions if (row.kind or "root") != "subagent"]
+        preview = roots[:10]
         ui.table(
             ["SESSION", "TITLE", "PATH", "UPDATED"],
             [
@@ -252,8 +273,8 @@ def _render_scan(report: import_api.Report) -> None:
                 for row in preview
             ],
         )
-        if len(report.sessions) > len(preview):
-            rest = len(report.sessions) - len(preview)
+        if len(roots) > len(preview):
+            rest = len(roots) - len(preview)
             ui.line(t("cli.import.moreSessions", n=rest), style="dim")
 
     _render_config(report, dry_run=True)
@@ -272,6 +293,18 @@ def _render_report(report: import_api.Report) -> None:
         [t("cli.import.skippedSessions"), str(len(report.skipped))],
         [t("cli.import.elapsed"), ui.fmt_duration(report.elapsed_ms / 1000)],
     ]
+    if report.sessions_root or report.sessions_subagent:
+        rows.insert(
+            2,
+            [
+                t("cli.import.breakdown"),
+                t(
+                    "cli.import.breakdownValue",
+                    subagents=report.sessions_subagent,
+                    roots=report.sessions_root,
+                ),
+            ],
+        )
     ui.table(
         [t("cli.import.item"), t("cli.import.count")],
         rows,
@@ -289,6 +322,33 @@ def _render_report(report: import_api.Report) -> None:
             messages=report.messages_imported,
             parts=report.parts_imported,
             elapsed=ui.fmt_duration(report.elapsed_ms / 1000),
+        )
+    )
+
+
+def _render_relink(report: import_api.Report) -> None:
+    rows = [
+        [t("cli.import.relinkScanned"), str(report.matched + report.unmatched)],
+        [t("cli.import.relinkBackfilled"), str(report.relinked)],
+        [t("cli.import.relinkRoots"), str(report.roots)],
+        [t("cli.import.relinkUnmatched"), str(report.unmatched)],
+        [t("cli.import.relinkUnchanged"), str(report.matched - report.relinked)],
+        [t("cli.import.elapsed"), ui.fmt_duration(report.elapsed_ms / 1000)],
+    ]
+    if report.orphaned_parents:
+        rows.append([t("cli.import.orphaned"), str(report.orphaned_parents)])
+    ui.table(
+        [t("cli.import.item"), t("cli.import.count")],
+        rows,
+        title=t("cli.import.relinkTitle"),
+    )
+    ui.ok(
+        t(
+            "cli.import.relinkComplete",
+            scanned=report.matched + report.unmatched,
+            relinked=report.relinked,
+            roots=report.roots,
+            unmatched=report.unmatched,
         )
     )
 

@@ -221,6 +221,35 @@ def test_no_config_disables_the_config_half(respx_mock, tmp_path: Path) -> None:
     assert sent_body(route)["include_config"] is False
 
 
+def test_relink_sends_the_flag_and_renders_backfill_counts(
+    respx_mock, tmp_path: Path
+) -> None:
+    payload = {
+        "dry_run": False,
+        "relink": True,
+        "sessions_scanned": 766,
+        "subagent_sessions": 646,
+        "root_sessions": 107,
+        "relinked": 646,
+        "unchanged": 0,
+        "matched": 753,
+        "roots": 107,
+        "unmatched": 13,
+        "orphaned_parents": 0,
+        "elapsed_ms": 160,
+        "sessions": [],
+    }
+    route = respx_mock.post(f"{BASE}/api/import/opencode").mock(
+        return_value=httpx.Response(200, json=payload)
+    )
+    result = invoke(tmp_path, ["import", "opencode", "--relink"])
+    assert result.exit_code == 0, result.stdout + result.stderr
+    body = sent_body(route)
+    assert body["relink"] is True and body["dry_run"] is False
+    output = result.stdout
+    assert "646" in output and "107" in output and "13" in output
+
+
 # --------------------------------------------------------------- unsupported
 
 

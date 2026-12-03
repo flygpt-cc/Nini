@@ -1,5 +1,5 @@
 {
-  "count": 48,
+  "count": 51,
   "models": {
     "Attachment": "attachment.json",
     "CreateSessionInput": "create_session_input.json",
@@ -41,7 +41,10 @@
     "SessionDeletedData": "session_deleted_data.json",
     "SessionPage": "session_page.json",
     "SessionSnapshot": "session_snapshot.json",
+    "SessionSubagentsData": "session_subagents_data.json",
     "SessionUpdatedData": "session_updated_data.json",
+    "SubagentInfo": "subagent_info.json",
+    "SubagentSummary": "subagent_summary.json",
     "ToolCallData": "tool_call_data.json",
     "ToolResultData": "tool_result_data.json",
     "TurnFinishedData": "turn_finished_data.json",

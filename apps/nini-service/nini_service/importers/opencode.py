@@ -23,6 +23,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import sqlite3
 import tempfile
 import time
@@ -53,6 +54,22 @@ CONTENT_PART_TYPES = ("text", "reasoning", "tool")
 
 DEFAULT_CONFIG_PATH = "~/.config/opencode/opencode.json"
 
+#: `session_v2` columns this importer understands on top of the v1 skeleton.
+#: Older opencode databases lack them; every reader detects columns with
+#: `PRAGMA table_info` and selects only what exists.
+_SESSION_BASE_COLUMNS = ("id", "title", "directory", "model", "time_created", "time_updated")
+_SESSION_OPTIONAL_COLUMNS = (
+    "parent_id",
+    "fork_session_id",
+    "agent",
+    "tokens_input",
+    "tokens_output",
+    "tokens_reasoning",
+    "cost",
+)
+#: First-fragment separators for a subagent label when `agent` is empty.
+_LABEL_SEPARATORS = re.compile(r"[·/(（]")
+
 
 class ImportUnavailable(Exception):
     """The runtime has no durable store that supports import (e.g. the stub)."""
@@ -68,6 +85,8 @@ class ImportOptions:
     since: date | None = None
     session_ids: list[str] | None = None
     include_config: bool = True
+    #: `--relink`: only backfill `parent_id`/`kind`/`label` on existing rows.
+    relink: bool = False
 
 
 @dataclass(slots=True)
@@ -79,6 +98,11 @@ class _Counters:
     parts_created: int = 0
     parts_updated: int = 0
     messages_read: int = 0
+    subagents_created: int = 0
+    subagents_updated: int = 0
+    roots_created: int = 0
+    roots_updated: int = 0
+    orphans: int = 0
     skipped_types: Counter[str] = field(default_factory=Counter)
 
     def add(self, counts: dict[str, int]) -> None:
@@ -262,20 +286,104 @@ def session_title(title: Any, directory: Any) -> str:
     return "opencode session"
 
 
+def subagent_label(agent: Any, title: Any, parent_id: Any = None) -> str | None:
+    """Short display label for a subagent (contract §33).
+
+    Priority: the opencode ``agent`` column (``explore``/``plan``/``build``) →
+    the first fragment of the title before ``·``/``(``/``（``/``/`` → ``subagent``.
+    Roots carry no label.
+    """
+    if not parent_id:
+        return None
+    text = str(agent).strip() if isinstance(agent, str) else ""
+    if text:
+        return text
+    if isinstance(title, str):
+        head = _LABEL_SEPARATORS.split(title.strip(), maxsplit=1)[0].strip()
+        if head:
+            return head
+    return "subagent"
+
+
+def _session_columns(conn: sqlite3.Connection) -> set[str]:
+    return {str(row[1]) for row in conn.execute("PRAGMA table_info(session_v2)").fetchall()}
+
+
+def _session_select(columns: set[str]) -> str:
+    selected = list(_SESSION_BASE_COLUMNS)
+    selected.extend(name for name in _SESSION_OPTIONAL_COLUMNS if name in columns)
+    return ", ".join(selected)
+
+
+def _int_or_zero(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def session_metadata(row: Any) -> tuple[int | None, float | None, dict[str, Any]]:
+    """``(tokens, cost, metadata)`` for one source session row.
+
+    Tokens are ``input + output + reasoning`` (what the card shows as "tokens");
+    the split is kept in metadata so a client can render it differently. The
+    source's ``fork_session_id`` is preserved there too — today every value is
+    null, so forks stay roots, but the field is not dropped.
+    """
+    keys = row.keys() if hasattr(row, "keys") else ()
+    tokens_parts = [
+        _int_or_zero(row[name])
+        for name in ("tokens_input", "tokens_output", "tokens_reasoning")
+        if name in keys
+    ]
+    tokens = sum(tokens_parts) if tokens_parts else None
+    cost = None
+    if "cost" in keys and row["cost"] is not None:
+        try:
+            cost = float(row["cost"])
+        except (TypeError, ValueError):
+            cost = None
+    metadata: dict[str, Any] = {}
+    if tokens is not None:
+        metadata["tokens"] = tokens
+        if "tokens_input" in keys:
+            metadata["tokens_input"] = _int_or_zero(row["tokens_input"])
+        if "tokens_output" in keys:
+            metadata["tokens_output"] = _int_or_zero(row["tokens_output"])
+        if "tokens_reasoning" in keys:
+            metadata["tokens_reasoning"] = _int_or_zero(row["tokens_reasoning"])
+    if cost is not None:
+        metadata["cost"] = cost
+    if "fork_session_id" in keys and row["fork_session_id"]:
+        # Forks are treated as roots for now (0 rows in the source); keep the
+        # original id so a later release can link them without re-importing.
+        metadata["fork_session_id"] = str(row["fork_session_id"])
+    return tokens, cost, metadata
+
+
 def map_session(row: Any) -> dict[str, Any]:
     """One ``session_v2`` row -> a Nini session row (``id = oc_<opencode id>``)."""
+    keys = row.keys()
     source_id = str(row["id"])
-    directory = row["directory"] if "directory" in row.keys() else None
-    model = _json_or_none(row["model"]) if "model" in row.keys() else None
+    directory = row["directory"] if "directory" in keys else None
+    model = _json_or_none(row["model"]) if "model" in keys else None
+    parent_source = row["parent_id"] if "parent_id" in keys else None
+    parent_id = f"oc_{parent_source}" if parent_source else None
+    title = session_title(row["title"] if "title" in keys else None, directory)
+    _tokens, _cost, metadata = session_metadata(row)
     return {
         "id": f"oc_{source_id}",
         "source_id": source_id,
-        "title": session_title(row["title"] if "title" in row.keys() else None, directory),
+        "title": title,
         "cwd": directory,
         "model": model_display(model),
         "status": "idle",
         "created_at": _ms_to_iso(row["time_created"]),
         "updated_at": _ms_to_iso(row["time_updated"]),
+        "parent_id": parent_id,
+        "kind": "subagent" if parent_id else "root",
+        "label": subagent_label(row["agent"] if "agent" in keys else None, title, parent_id),
+        "metadata": metadata,
     }
 
 
@@ -491,25 +599,37 @@ class OpencodeImporter:
 
     # -- scan --------------------------------------------------------------
     def scan_sessions(
-        self, *, since: date | None = None, session_ids: Sequence[str] | None = None
+        self,
+        *,
+        since: date | None = None,
+        session_ids: Sequence[str] | None = None,
+        with_counts: bool = True,
     ) -> list[tuple[dict[str, Any], dict[str, int]]]:
-        """Sessions that match the filters, with raw message/part counts."""
+        """Sessions that match the filters, with raw message/part counts.
+
+        ``with_counts=False`` skips the per-session SQL aggregation; `--relink`
+        only needs linkage/labels, so it must not pay to scan the message table.
+        """
         if not self.db_path.exists():
             raise ImportSourceError(f"opencode database not found: {self.db_path}")
-        sql = "SELECT id, title, directory, model, time_created, time_updated FROM session_v2"
-        params: list[Any] = []
-        if since is not None:
-            midnight = datetime(since.year, since.month, since.day, tzinfo=UTC)
-            sql += " WHERE time_updated >= ?"
-            params.append(int(midnight.timestamp() * 1000))
-        sql += " ORDER BY time_updated DESC, id"
         conn = _connect_readonly(self.db_path)
         try:
+            select = _session_select(_session_columns(conn))
+            sql = f"SELECT {select} FROM session_v2"
+            params: list[Any] = []
+            if since is not None:
+                midnight = datetime(since.year, since.month, since.day, tzinfo=UTC)
+                sql += " WHERE time_updated >= ?"
+                params.append(int(midnight.timestamp() * 1000))
+            sql += " ORDER BY time_updated DESC, id"
             rows = [dict(row) for row in conn.execute(sql, params).fetchall()]
             if session_ids:
                 wanted = {str(item) for item in session_ids}
                 rows = [row for row in rows if str(row["id"]) in wanted]
-            counts = _message_counts(conn, [str(row["id"]) for row in rows])
+            if with_counts:
+                counts = _message_counts(conn, [str(row["id"]) for row in rows])
+            else:
+                counts = {}
         finally:
             conn.close()
         return [(row, counts.get(str(row["id"]), _empty_counts())) for row in rows]
@@ -520,9 +640,9 @@ class OpencodeImporter:
             raise ImportSourceError(f"opencode database not found: {self.db_path}")
         conn = _connect_readonly(self.db_path)
         try:
+            select = _session_select(_session_columns(conn))
             session_row = conn.execute(
-                "SELECT id, title, directory, model, time_created, time_updated"
-                " FROM session_v2 WHERE id=?",
+                f"SELECT {select} FROM session_v2 WHERE id=?",
                 (oc_session_id,),
             ).fetchone()
             if session_row is None:
@@ -660,20 +780,41 @@ class OpencodeImporter:
                 "created_at": _ms_to_iso(row.get("time_created")),
                 "message_count": int(counts["total"]),
                 "imported": str(row["id"]) in existing,
+                "parent_id": _mapped_parent(row, present),
+                "kind": "subagent" if _mapped_parent(row, present) else "root",
+                "label": subagent_label(
+                    row.get("agent"),
+                    session_title(row.get("title"), row.get("directory")),
+                    _mapped_parent(row, present),
+                ),
             }
             for row, counts in scanned
         ]
         messages_scanned = sum(int(counts["total"]) for _, counts in scanned)
         messages_mapped = sum(int(counts["mapped"]) for _, counts in scanned)
         parts_planned = sum(int(counts["parts"]) for _, counts in scanned)
+        subagent_sessions = sum(1 for item in sessions_report if item["kind"] == "subagent")
+        orphan_parents = sum(
+            1
+            for row, _ in scanned
+            if row.get("parent_id") and str(row.get("parent_id")) not in present
+        )
+        root_sessions = len(sessions_report) - subagent_sessions
 
         report: dict[str, Any] = {
             "dry_run": bool(options.dry_run),
             "sessions_imported": 0,
             "sessions_updated": 0,
+            "sessions_root": root_sessions,
+            "sessions_subagent": subagent_sessions,
+            "subagents_imported": 0,
+            "subagents_updated": 0,
+            "orphaned_parents": orphan_parents,
             "messages_imported": 0,
             "parts_imported": 0,
             "sessions_scanned": len(scanned),
+            "root_sessions_scanned": root_sessions,
+            "subagent_sessions_scanned": subagent_sessions,
             "messages_scanned": messages_scanned,
             "messages_read": 0,
             "messages_skipped": messages_scanned - messages_mapped,
@@ -699,6 +840,12 @@ class OpencodeImporter:
         if options.dry_run:
             report["sessions_imported"] = sum(1 for row in sessions_report if not row["imported"])
             report["sessions_updated"] = sum(1 for row in sessions_report if row["imported"])
+            report["subagents_imported"] = sum(
+                1 for row in sessions_report if not row["imported"] and row["kind"] == "subagent"
+            )
+            report["subagents_updated"] = sum(
+                1 for row in sessions_report if row["imported"] and row["kind"] == "subagent"
+            )
             report["messages_imported"] = messages_mapped
             report["parts_imported"] = parts_planned
             report["elapsed_ms"] = int((time.perf_counter() - started) * 1000)
@@ -716,6 +863,16 @@ class OpencodeImporter:
                 payload = await asyncio.to_thread(
                     self.import_session_rows, oc_id, after_seq=after_seq
                 )
+                # Orphan rule: a parent that is not part of this import (deleted
+                # or filtered out of the source) degrades the child to a root
+                # instead of creating a dangling parent_id.
+                session = payload["session"]
+                if session.get("parent_id"):
+                    if str(row.get("parent_id")) not in present:
+                        session.update(parent_id=None, kind="root", label=None)
+                        counters.orphans += 1
+                    else:
+                        session["kind"] = "subagent"
                 await self._write_session(
                     store, payload, counters, previous_state=state is not None
                 )
@@ -730,12 +887,74 @@ class OpencodeImporter:
 
         report["sessions_imported"] = counters.sessions_created
         report["sessions_updated"] = counters.sessions_updated
+        report["subagents_imported"] = counters.subagents_created
+        report["subagents_updated"] = counters.subagents_updated
+        report["orphaned_parents"] = counters.orphans
         report["messages_imported"] = counters.messages_created
         report["parts_imported"] = counters.parts_created
         report["messages_read"] = counters.messages_read
         report["skipped_types"] = dict(sorted(counters.skipped_types.items()))
         report["elapsed_ms"] = int((time.perf_counter() - started) * 1000)
         return report
+
+    # -- relink (backfill parent_id/label on already imported rows) ---------
+    async def relink(
+        self,
+        store: Any,
+        *,
+        session_ids: Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        """Repair `parent_id`/`kind`/`label` of rows imported before §33.
+
+        Reads the source linkage once and hands the whole batch to
+        ``store.relink_import_sessions`` (one fetch + one executemany). No
+        message is re-read and no row is inserted, so a second run reports
+        ``relinked: 0`` and the same ``roots``/``unmatched`` counts.
+        """
+        if not hasattr(store, "relink_import_sessions"):
+            raise ImportUnavailable("current runtime does not support relink")
+        started = time.perf_counter()
+        scanned = await asyncio.to_thread(
+            self.scan_sessions, session_ids=session_ids, with_counts=False
+        )
+        present = {str(row["id"]) for row, _ in scanned}
+        rows: list[dict[str, Any]] = []
+        orphans = 0
+        for row, _counts in scanned:
+            parent_source = row.get("parent_id")
+            parent_id = (
+                f"oc_{parent_source}" if parent_source and str(parent_source) in present else None
+            )
+            if parent_source and parent_id is None:
+                orphans += 1
+            title = session_title(row.get("title"), row.get("directory"))
+            _tokens, _cost, metadata = session_metadata(row)
+            rows.append(
+                {
+                    "source_id": str(row["id"]),
+                    "parent_id": parent_id,
+                    "label": subagent_label(row.get("agent"), title, parent_id),
+                    "metadata": metadata,
+                }
+            )
+        result = await store.relink_import_sessions(SOURCE, rows)
+        total = len(rows)
+        subagent_total = sum(1 for row in rows if row["parent_id"])
+        return {
+            "dry_run": False,
+            "relink": True,
+            "sessions_scanned": total,
+            "subagent_sessions": subagent_total,
+            "root_sessions": total - subagent_total,
+            "relinked": int(result.get("updated") or 0),
+            "unchanged": int(result.get("unchanged") or 0),
+            "matched": int(result.get("matched") or 0),
+            "roots": int(result.get("matched_roots") or 0),
+            "unmatched": total - int(result.get("matched") or 0),
+            "orphaned_parents": orphans,
+            "elapsed_ms": int((time.perf_counter() - started) * 1000),
+            "sessions": [],
+        }
 
     async def _write_session(
         self,
@@ -746,7 +965,18 @@ class OpencodeImporter:
         previous_state: bool,
     ) -> None:
         session = payload["session"]
-        counters.add(await store.import_upsert(source=SOURCE, sessions=[session]))
+        result = await store.import_upsert(source=SOURCE, sessions=[session])
+        counters.add(result)
+        created = int(result.get("sessions_created") or 0) > 0
+        if session.get("kind") == "subagent":
+            if created:
+                counters.subagents_created += 1
+            else:
+                counters.subagents_updated += 1
+        elif created:
+            counters.roots_created += 1
+        else:
+            counters.roots_updated += 1
         messages: list[dict[str, Any]] = payload["messages"]
         parts_by_message: dict[str, list[dict[str, Any]]] = {}
         for part in payload["parts"]:
@@ -788,6 +1018,15 @@ class OpencodeImporter:
 
 def _empty_counts() -> dict[str, int]:
     return {"total": 0, "mapped": 0, "parts": 0}
+
+
+def _mapped_parent(row: Any, present: set[str]) -> str | None:
+    """Local parent id, or ``None`` when the parent is absent (orphan)."""
+    keys = row.keys() if hasattr(row, "keys") else ()
+    if "parent_id" not in keys or not row["parent_id"]:
+        return None
+    source_parent = str(row["parent_id"])
+    return f"oc_{source_parent}" if source_parent in present else None
 
 
 def _as_list(value: Any) -> list[Any]:

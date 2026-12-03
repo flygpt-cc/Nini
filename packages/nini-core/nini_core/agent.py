@@ -820,6 +820,9 @@ class Agent:
         extra: dict[str, Any] | None = None,
     ) -> None:
         data = dict(message.get("data") or {})
+        # Contract §33: persist the turn's usage on the message so the parent's
+        # subagent summary can aggregate tokens without replaying events.
+        data["usage"] = usage.to_dict()
         if tool_calls:
             data["tool_calls"] = [call.to_dict() for call in tool_calls]
         if error:
@@ -1262,6 +1265,17 @@ class Agent:
                 session_id,
                 {"session": build_session(row).model_dump(mode="json")},
             )
+            parent_id = row.get("parent_id")
+            if parent_id:
+                # Contract §33: a subagent status change is visible on the
+                # *parent* stream as a refreshed collapsed row. The child's own
+                # events are not copied into the parent timeline.
+                summary = await self.store.subagent_summary(str(parent_id))
+                await self.bus.publish(
+                    "session.subagents",
+                    str(parent_id),
+                    {"session_id": str(parent_id), **summary},
+                )
 
     async def _finish_aborted(self, session_id: str) -> None:
         turn = self._turn_ctx.get(session_id)

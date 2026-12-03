@@ -96,7 +96,10 @@ class ImportManager:
         try:
             importer = self._importer_factory()
             store = self._store()
-            report = await importer.run(store, options=options, progress=self._progress)
+            if options.relink:
+                report = await importer.relink(store, session_ids=options.session_ids)
+            else:
+                report = await importer.run(store, options=options, progress=self._progress)
         except ApiError:
             raise
         except (ImportUnavailable, ImportSourceError) as exc:

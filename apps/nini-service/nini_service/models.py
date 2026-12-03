@@ -70,6 +70,10 @@ class Session(BaseModel):
     # Contract §32: pin instant; `None` = not pinned. Kept out of
     # `updated_at` on purpose — pinning must not reorder the history list.
     pinned_at: datetime | None = None
+    # Contract §33: subagent linkage (absent for a root session).
+    parent_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    kind: str = Field(default="root", exclude_if=lambda value: value == "root")
+    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
 

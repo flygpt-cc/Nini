@@ -459,12 +459,25 @@ class RuntimeBase:
         return self.bus.latest_seq
 
     # -- sessions ----------------------------------------------------------
-    async def list_sessions(self, limit: int = 50) -> list[Any]:
-        rows = await self.store.list_sessions(limit)
-        return [build_session(row) for row in rows]
+    async def list_sessions(
+        self,
+        limit: int = 50,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+    ) -> list[Any]:
+        page, _ = await self.store.list_sessions_page(
+            limit, include_all=include_all, parent_id=parent_id
+        )
+        return [build_session(row) for row in page]
 
     async def page_sessions(
-        self, limit: int = 50, before: SessionBefore | None = None
+        self,
+        limit: int = 50,
+        before: SessionBefore | None = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
     ) -> tuple[list[Any], bool, SessionCursor | None]:
         """One page of sessions plus the cursor the next page resumes from.
 
@@ -477,7 +490,9 @@ class RuntimeBase:
         used to resume). A bare `datetime` is the legacy `?before=<updated_at>`
         form (no id to break ties, see :data:`nini_core.store.SessionBefore`).
         """
-        rows, has_more = await self.store.list_sessions_page(limit, before)
+        rows, has_more = await self.store.list_sessions_page(
+            limit, before, include_all=include_all, parent_id=parent_id
+        )
         cursor = (str(rows[-1].get("updated_at") or ""), str(rows[-1]["id"])) if rows else None
         return [build_session(row) for row in rows], has_more, cursor
 
@@ -511,7 +526,20 @@ class RuntimeBase:
         title: str | None = None,
         cwd: str | None = None,
         model: str | None = None,
+        *,
+        parent_id: str | None = None,
+        label: str | None = None,
     ) -> Any:
+        """Create a session. Additive §33: `parent_id`/`label` make a subagent.
+
+        The HTTP surface never passes them (clients are read-only towards
+        subagents); the engine and tests do. `kind` is derived from `parent_id`
+        by the store, so a caller cannot create an inconsistent row.
+        """
+        if parent_id is not None:
+            parent = await self.store.get_session(parent_id)
+            if parent is None:
+                raise SessionNotFound(parent_id)
         directory = self._resolve_cwd(cwd)
         stamp = iso_now()
         row = {
@@ -522,10 +550,38 @@ class RuntimeBase:
             "status": "idle",
             "created_at": stamp,
             "updated_at": stamp,
+            "parent_id": parent_id or None,
+            "kind": "subagent" if parent_id else "root",
+            "label": (label or "subagent") if parent_id else None,
         }
         await self.store.insert_session(row)
         await self.bus.publish("session.created", row["id"], {"session": _json(build_session(row))})
+        if row["parent_id"]:
+            await self.publish_subagents(row["parent_id"])
         return build_session(row)
+
+    async def publish_subagents(self, parent_id: str) -> dict[str, Any]:
+        """Emit one ``session.subagents`` on the parent stream (contract §33).
+
+        Called on child create/status change/delete. The payload is the same
+        aggregate REST shape, so a client updates the collapsed row without
+        loading any child transcript.
+        """
+        summary = await self.store.subagent_summary(parent_id)
+        await self.bus.publish(
+            "session.subagents",
+            parent_id,
+            {"session_id": parent_id, **summary},
+        )
+        return summary
+
+    async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
+        return await self.store.subagent_summary(parent_id)
+
+    async def subagent_summaries(
+        self, parent_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        return await self.store.subagent_summaries(parent_ids)
 
     async def get_session(self, session_id: str) -> Any:
         row = await self.store.get_session(session_id)
@@ -564,6 +620,18 @@ class RuntimeBase:
             self._deleting.discard(session_id)
 
     async def _delete_session_locked(self, session_id: str) -> None:
+        row = await self.store.get_session(session_id) or {}
+        parent_id = row.get("parent_id") or None
+        # Contract §33: deleting a parent cascades. Descendants are collected
+        # first (the recursive query needs the rows), then each child's live
+        # turn/queue is stopped so nothing writes after the delete.
+        descendants = await self.store.descendant_ids(session_id)
+        child_uploads: dict[str, dict[str, str | None]] = {}
+        for child_id in descendants:
+            self._take_queue(child_id)
+            await self.agent.abort(child_id, wait=True, timeout=5.0)
+            self.permissions.clear_session(child_id)
+            child_uploads[child_id] = await self._session_uploads(child_id)
         # Queued prompts never became rows, so their attachments are collected
         # from the in-memory queue before it is drained (contract §30).
         queued = self._queue_uploads(session_id)
@@ -578,11 +646,20 @@ class RuntimeBase:
             uploads.setdefault(sha256, mime)
         # Contract §29: the process-local last-turn summary goes with the rows.
         self.agent.forget_session(session_id)
+        for child_id in descendants:
+            self.agent.forget_session(child_id)
         await self.store.delete_session(session_id)
-        # Published *after* the rows are gone, so this is the only event the
-        # session keeps: clients still learn that the id was deleted.
+        # Published *after* the rows are gone, so this is the only event each
+        # session keeps: clients still learn that the id was deleted. Children
+        # first, then the parent (the tombstone the caller asked for).
+        for child_id in descendants:
+            await self.bus.publish("session.deleted", child_id, {"session_id": child_id})
         await self.bus.publish("session.deleted", session_id, {"session_id": session_id})
+        if parent_id and await self.store.get_session(parent_id) is not None:
+            await self.publish_subagents(parent_id)
         await self._prune_uploads(session_id, uploads)
+        for child_id, child_refs in child_uploads.items():
+            await self._prune_uploads(child_id, child_refs)
 
     # -- upload pruning (contract §30) -------------------------------------
     @staticmethod

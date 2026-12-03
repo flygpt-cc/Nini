@@ -38,10 +38,11 @@ from .errors import DuplicateEvent, PromptKeyConflict
 # `import_state` cursor. v4 adds `sessions.pinned_at` (contract §32 — pinned
 # sessions). v5 adds the `projects` table plus `sessions.project_id` /
 # `sessions.path`, the shape one daemon needs to serve every project on the
-# machine (docs/IDENTITY.md "Data migration (v5)"). Migrations are additive
-# only: an existing v1..v4 database opens, gains the new columns/tables and is
-# stamped v5 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 5
+# machine (docs/IDENTITY.md "Data migration (v5)"). v6 adds the subagent
+# columns (`parent_id`/`kind`/`label`, contract §33) plus their indexes.
+# Migrations are additive only: an existing v1..v5 database opens, gains the new
+# columns/tables and is stamped v6 without touching a single row (see `_migrate`).
+SCHEMA_VERSION = 6
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -200,7 +201,38 @@ _DDL_V5: list[str] = [
     " ON sessions(project_id, updated_at DESC)",
 ]
 
-MIGRATIONS: dict[int, list[str]] = {1: _DDL_V1, 2: _DDL_V2, 3: _DDL_V3, 4: _DDL_V4, 5: _DDL_V5}
+_DDL_V6: list[str] = [
+    # Contract §33 — subagent sessions. `parent_id` NULL means root; `kind` is
+    # derived from it, `label` is the short display name. All three are added
+    # behind the same `PRAGMA table_info` guard as v4/v5 (`ADD COLUMN` is not
+    # idempotent), and the final UPDATE repairs any pre-existing mismatch so the
+    # invariant "parent_id IS NULL <=> kind = 'root'" holds from the first open.
+    "ALTER TABLE sessions ADD COLUMN parent_id TEXT",
+    "ALTER TABLE sessions ADD COLUMN kind TEXT NOT NULL DEFAULT 'root'",
+    "ALTER TABLE sessions ADD COLUMN label TEXT",
+    # Import-only provenance (opencode `fork_session_id`, token split, cost) as a
+    # JSON object. Local sessions keep it NULL; no reader depends on it for the
+    # core contract, but dropping the source fields would lose information.
+    "ALTER TABLE sessions ADD COLUMN metadata TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id)",
+    # Root listing is the default; a partial index keeps `WHERE parent_id IS
+    # NULL ORDER BY updated_at DESC` off the full-table sort.
+    "CREATE INDEX IF NOT EXISTS idx_sessions_root_updated"
+    " ON sessions(updated_at DESC) WHERE parent_id IS NULL",
+    # `kind` follows `parent_id` (contract §33): no parent → root, parent →
+    # subagent. Written once here so every legacy row is consistent at v6.
+    "UPDATE sessions SET kind = CASE WHEN parent_id IS NULL THEN 'root'"
+    " ELSE 'subagent' END",
+]
+
+MIGRATIONS: dict[int, list[str]] = {
+    1: _DDL_V1,
+    2: _DDL_V2,
+    3: _DDL_V3,
+    4: _DDL_V4,
+    5: _DDL_V5,
+    6: _DDL_V6,
+}
 
 
 def statements_for(version: int, session_columns: set[str]) -> list[str]:
@@ -227,6 +259,10 @@ _SESSION_FIELDS = {
     "updated_at",
     "project_id",
     "path",
+    "parent_id",
+    "kind",
+    "label",
+    "metadata",
 }
 _MESSAGE_FIELDS = {"content", "role", "data", "created_at"}
 
@@ -239,6 +275,15 @@ def _dumps(value: Any) -> str:
     return json.dumps(value if value is not None else {}, ensure_ascii=False, default=str)
 
 
+def _metadata_text(value: Any) -> str | None:
+    """Session ``metadata`` column: dict → JSON text, everything else as-is."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return json.dumps(value, ensure_ascii=False, default=str)
+    return str(value)
+
+
 def _loads(raw: str | None) -> dict[str, Any]:
     if not raw:
         return {}
@@ -247,6 +292,85 @@ def _loads(raw: str | None) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {"value": value}
+
+
+SESSION_KIND_ROOT = "root"
+SESSION_KIND_SUBAGENT = "subagent"
+
+
+def wire_ts(value: Any) -> str | None:
+    """Stored timestamp → contract envelope form (UTC, milliseconds, ``Z``)."""
+    if value is None or value == "":
+        return None
+    try:
+        parsed = (
+            value
+            if isinstance(value, datetime)
+            else datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        )
+    except (TypeError, ValueError):
+        return str(value)
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    parsed = parsed.astimezone(UTC)
+    return parsed.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def derive_kind(parent_id: Any) -> str:
+    """Contract §33: ``kind`` is a function of ``parent_id``, never the reverse."""
+    return SESSION_KIND_SUBAGENT if parent_id else SESSION_KIND_ROOT
+
+
+def session_label(parent_id: Any, label: Any) -> str | None:
+    """Roots carry no label; a subagent falls back to ``"subagent"``."""
+    if not parent_id:
+        return None
+    text = str(label).strip() if label is not None else ""
+    return text or SESSION_KIND_SUBAGENT
+
+
+def summarise_children(
+    children: Sequence[dict[str, Any]],
+    tool_calls: dict[str, int],
+    tokens: dict[str, int],
+    descendants: dict[str, int] | None = None,
+    costs: dict[str, float] | None = None,
+) -> dict[str, Any]:
+    """One parent's ``subagent_summary`` from its child rows + aggregates.
+
+    Pure function shared by both stores so sqlite and the in-memory double can
+    never answer a different shape. ``children`` must already be ordered
+    (creation order); `running` counts ``status == "running"``; a finished child
+    exposes ``updated_at`` as ``finished_at``. ``descendants`` is the transitive
+    count under this parent (direct children included); it defaults to the
+    direct count when a caller has no deeper information.
+    """
+    items: list[dict[str, Any]] = []
+    running = 0
+    for row in children:
+        status = str(row.get("status") or "idle")
+        if status == "running":
+            running += 1
+        child_id = str(row["id"])
+        items.append(
+            {
+                "id": child_id,
+                "label": row.get("label") or SESSION_KIND_SUBAGENT,
+                "status": status,
+                "started_at": wire_ts(row.get("created_at")),
+                "finished_at": None if status == "running" else wire_ts(row.get("updated_at")),
+                "tool_calls": int(tool_calls.get(child_id) or 0),
+                "tokens": int(tokens.get(child_id) or 0),
+                "cost": (costs or {}).get(child_id),
+            }
+        )
+    parent_key = str(children[0].get("parent_id")) if children else None
+    return {
+        "total": len(items),
+        "running": running,
+        "descendants": int((descendants or {}).get(parent_key, len(items))),
+        "children": items,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -260,14 +384,19 @@ def _loads(raw: str | None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 _IMPORT_SESSION_SQL = """
-    INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at, source, source_id)
-    VALUES(?,?,?,?,?,?,?,?,?)
+    INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at,
+                         parent_id, kind, label, metadata, source, source_id)
+    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)
     ON CONFLICT(source, source_id) WHERE source IS NOT NULL DO UPDATE SET
         title=excluded.title,
         cwd=excluded.cwd,
         model=excluded.model,
         updated_at=excluded.updated_at,
-        status=excluded.status
+        status=excluded.status,
+        parent_id=excluded.parent_id,
+        kind=excluded.kind,
+        label=excluded.label,
+        metadata=excluded.metadata
 """
 
 _IMPORT_MESSAGE_SQL = """
@@ -375,7 +504,12 @@ class Store(Protocol):
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]: ...
 
     async def list_sessions_page(
-        self, limit: int = 50, before: SessionBefore | None = None
+        self,
+        limit: int = 50,
+        before: SessionBefore | None = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
     async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[dict[str, Any]]: ...
@@ -385,6 +519,19 @@ class Store(Protocol):
     async def update_session(self, session_id: str, **fields: Any) -> None: ...
 
     async def delete_session(self, session_id: str) -> None: ...
+
+    # subagents (contract §33)
+    async def descendant_ids(self, session_id: str) -> list[str]: ...
+
+    async def subagent_summaries(
+        self, parent_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]: ...
+
+    async def subagent_summary(self, parent_id: str) -> dict[str, Any]: ...
+
+    async def relink_import_sessions(
+        self, source: str, rows: Sequence[dict[str, Any]]
+    ) -> dict[str, int]: ...
 
     # messages
     async def insert_message(self, row: dict[str, Any]) -> None: ...
@@ -566,9 +713,11 @@ class SqliteStore:
 
     # -- sessions ----------------------------------------------------------
     async def insert_session(self, row: dict[str, Any]) -> None:
+        parent_id = row.get("parent_id") or None
         await self.db.execute(
             "INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at,"
-            " pinned_at, project_id, path) VALUES(?,?,?,?,?,?,?,?,?,?)",
+            " pinned_at, project_id, path, parent_id, kind, label, metadata)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("title") or "New session",
@@ -580,6 +729,10 @@ class SqliteStore:
                 row.get("pinned_at"),
                 row.get("project_id"),
                 row.get("path"),
+                parent_id,
+                derive_kind(parent_id),
+                session_label(parent_id, row.get("label")),
+                _metadata_text(row.get("metadata")),
             ),
         )
 
@@ -593,9 +746,20 @@ class SqliteStore:
         return rows
 
     async def list_sessions_page(
-        self, limit: int = 50, before: SessionBefore | None = None
+        self,
+        limit: int = 50,
+        before: SessionBefore | None = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """One page of sessions, newest first, resuming strictly after `before`.
+
+        Contract §33: the list is **roots only** by default. `include_all=True`
+        returns every session; `parent_id="ses_…"` returns that parent's
+        subagents. Both filters ride the `idx_sessions_parent` /
+        `idx_sessions_root_updated` indexes — no "select everything then filter
+        in Python".
 
         `LIMIT ?` asks for `limit + 1` rows: the extra row is only there to
         answer `has_more` exactly (a page that happens to end on the last row
@@ -619,6 +783,11 @@ class SqliteStore:
         sql += "SELECT id FROM sessions WHERE pinned_at IS NOT NULL"
         sql += f" ORDER BY {PINNED_ORDER_BY} LIMIT {PINNED_LIMIT})"
         args: list[Any] = []
+        if parent_id is not None:
+            sql += " AND parent_id = ?"
+            args.append(parent_id)
+        elif not include_all:
+            sql += " AND parent_id IS NULL"
         if isinstance(before, datetime):
             sql += " AND updated_at < ?"
             args.append(to_iso(before))
@@ -670,6 +839,17 @@ class SqliteStore:
         updates = {k: v for k, v in fields.items() if k in _SESSION_FIELDS}
         if not updates:
             return
+        # Contract §33: `kind`/`label` never contradict `parent_id`. A caller
+        # that moves a session between parents (or back to root) gets the
+        # derived kind in the same UPDATE, so the invariant cannot drift.
+        if "parent_id" in updates:
+            updates["parent_id"] = updates["parent_id"] or None
+            updates["kind"] = derive_kind(updates["parent_id"])
+        if "kind" in updates:
+            parent = updates.get("parent_id")
+            updates["kind"] = derive_kind(parent) if "parent_id" in updates else updates["kind"]
+        if "metadata" in updates:
+            updates["metadata"] = _metadata_text(updates["metadata"])
         assignments = ", ".join(f"{key}=?" for key in updates)
         await self.db.execute(
             f"UPDATE sessions SET {assignments} WHERE id=?",
@@ -677,6 +857,17 @@ class SqliteStore:
         )
 
     async def delete_session(self, session_id: str) -> None:
+        """Delete a session and **every descendant subagent** (contract §33).
+
+        Cascade is the chosen policy: a child has no meaning without the parent
+        that owns its task, and leaving it behind would leak hidden rows into
+        the database (and into `include=all`). Children are discovered with a
+        recursive CTE, so multi-level subagents are covered too.
+        """
+        for target in [*await self.descendant_ids(session_id), session_id]:
+            await self._delete_session_rows(target)
+
+    async def _delete_session_rows(self, session_id: str) -> None:
         row = await self.get_session(session_id)
         if row and row.get("source") and row.get("source_id"):
             await self.db.execute(
@@ -694,6 +885,161 @@ class SqliteStore:
         # with the message id of a row that no longer exists.
         await self.db.execute("DELETE FROM prompt_keys WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM sessions WHERE id=?", (session_id,))
+
+    # -- subagents (contract §33) -----------------------------------------
+    async def descendant_ids(self, session_id: str) -> list[str]:
+        """Every transitive child of `session_id`, parent-before-child order."""
+        cursor = await self.db.execute(
+            "WITH RECURSIVE tree(id, depth) AS ("
+            " SELECT id, 0 FROM sessions WHERE parent_id=?"
+            " UNION ALL"
+            " SELECT s.id, tree.depth + 1 FROM sessions s JOIN tree ON s.parent_id=tree.id"
+            ") SELECT id FROM tree ORDER BY depth, id",
+            (session_id,),
+        )
+        return [str(row[0]) for row in await cursor.fetchall()]
+
+    async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
+        return (await self.subagent_summaries([parent_id])).get(
+            parent_id, {"total": 0, "running": 0, "descendants": 0, "children": []}
+        )
+
+    async def subagent_summaries(
+        self, parent_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Aggregate subagent rows for many parents in a **fixed** number of queries.
+
+        Three reads total regardless of parent count (never N+1):
+
+        1. child session rows (status/label/timestamps),
+        2. tool-part counts per child (`parts.type='tool'`),
+        3. token totals per child (sum of persisted `data.usage`).
+
+        Parents with no children are absent from the result; callers treat a
+        missing key as `{total: 0, running: 0, children: []}`.
+        """
+        ids = [str(item) for item in parent_ids if item]
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        cursor = await self.db.execute(
+            f"SELECT * FROM sessions WHERE parent_id IN ({marks})"
+            " ORDER BY created_at ASC, id ASC",
+            ids,
+        )
+        children: dict[str, list[dict[str, Any]]] = {}
+        for row in await cursor.fetchall():
+            children.setdefault(str(row["parent_id"]), []).append(dict(row))
+        child_ids = [str(row["id"]) for rows in children.values() for row in rows]
+        tool_calls: dict[str, int] = {}
+        tokens: dict[str, int] = {}
+        costs: dict[str, float] = {}
+        descendants: dict[str, int] = {}
+        if child_ids:
+            marks = ",".join("?" for _ in child_ids)
+            cursor = await self.db.execute(
+                f"SELECT session, COUNT(*) AS n FROM parts"
+                f" WHERE type='tool' AND session IN ({marks}) GROUP BY session",
+                child_ids,
+            )
+            tool_calls = {str(row["session"]): int(row["n"]) for row in await cursor.fetchall()}
+            # Descendant counts per *root* (every level, direct children
+            # included). One recursive CTE, no per-parent query.
+            root_marks = ",".join("?" for _ in ids)
+            cursor = await self.db.execute(
+                "WITH RECURSIVE tree(root, id) AS ("
+                f" SELECT parent_id, id FROM sessions WHERE parent_id IN ({root_marks})"
+                " UNION ALL"
+                " SELECT tree.root, s.id FROM sessions s JOIN tree ON s.parent_id = tree.id"
+                ") SELECT root, COUNT(*) AS n FROM tree GROUP BY root",
+                ids,
+            )
+            descendants = {str(row["root"]): int(row["n"]) for row in await cursor.fetchall()}
+            # Imported sessions carry their source's token/cost split inside
+            # `metadata`; fall back to persisted message usage for live ones.
+            for row in (r for rows in children.values() for r in rows):
+                meta = _loads(row.get("metadata"))
+                if meta.get("tokens") is not None:
+                    tokens[str(row["id"])] = int(meta.get("tokens") or 0)
+                if meta.get("cost") is not None:
+                    costs[str(row["id"])] = float(meta.get("cost") or 0)
+            measured = [cid for cid in child_ids if cid not in tokens]
+            if measured:
+                marks_measured = ",".join("?" for _ in measured)
+                cursor = await self.db.execute(
+                    f"SELECT session,"
+                    f" SUM(CASE WHEN json_valid(data) THEN"
+                    f"   COALESCE(CAST(json_extract(data,'$.usage.input_tokens') AS INTEGER),0)"
+                    f"  + COALESCE(CAST(json_extract(data,'$.usage.output_tokens') AS INTEGER),0)"
+                    f" ELSE 0 END) AS tokens"
+                    f" FROM messages WHERE session IN ({marks_measured}) GROUP BY session",
+                    measured,
+                )
+                for row in await cursor.fetchall():
+                    tokens.setdefault(str(row["session"]), int(row["tokens"] or 0))
+        return {
+            parent_id: summarise_children(rows, tool_calls, tokens, descendants, costs)
+            for parent_id, rows in children.items()
+        }
+
+    async def relink_import_sessions(
+        self, source: str, rows: Sequence[dict[str, Any]]
+    ) -> dict[str, int]:
+        """Backfill `parent_id`/`kind`/`label` on already-imported rows.
+
+        Two queries total regardless of row count (fetch existing, executemany
+        the changed rows). ``--relink`` must never insert or re-read messages;
+        comparing the stored values first makes a second run report
+        ``unchanged`` instead of rewriting the same rows.
+        """
+        cursor = await self.db.execute(
+            "SELECT id, source_id, parent_id, label, kind, metadata FROM sessions WHERE source=?",
+            (source,),
+        )
+        existing = {str(row["source_id"]): dict(row) for row in await cursor.fetchall()}
+        updates: list[tuple[Any, ...]] = []
+        unchanged = 0
+        matched = 0
+        matched_roots = 0
+        matched_subagents = 0
+        for row in rows:
+            current = existing.get(str(row["source_id"]))
+            if current is None:
+                continue
+            matched += 1
+            parent = row.get("parent_id") or None
+            if parent:
+                matched_subagents += 1
+            else:
+                matched_roots += 1
+            kind = derive_kind(parent)
+            label = session_label(parent, row.get("label"))
+            metadata = (
+                _metadata_text(row.get("metadata"))
+                if "metadata" in row
+                else current["metadata"]
+            )
+            if (
+                current["parent_id"] == parent
+                and current["label"] == label
+                and current["kind"] == kind
+                and current["metadata"] == metadata
+            ):
+                unchanged += 1
+                continue
+            updates.append((parent, kind, label, metadata, current["id"]))
+        if updates:
+            await self.db.executemany(
+                "UPDATE sessions SET parent_id=?, kind=?, label=?, metadata=? WHERE id=?",
+                updates,
+            )
+        return {
+            "updated": len(updates),
+            "unchanged": unchanged,
+            "matched": matched,
+            "matched_roots": matched_roots,
+            "matched_subagents": matched_subagents,
+        }
 
     # -- messages ----------------------------------------------------------
     async def insert_message(self, row: dict[str, Any]) -> None:
@@ -1080,6 +1426,10 @@ class SqliteStore:
                             row.get("status") or "idle",
                             row["created_at"],
                             row["updated_at"],
+                            row.get("parent_id") or None,
+                            derive_kind(row.get("parent_id")),
+                            session_label(row.get("parent_id"), row.get("label")),
+                            _metadata_text(row.get("metadata")),
                             source,
                             row["source_id"],
                         )
@@ -1227,6 +1577,10 @@ class MemoryStore:
     async def insert_session(self, row: dict[str, Any]) -> None:
         stored = dict(row)
         stored.setdefault("pinned_at", None)
+        parent_id = stored.get("parent_id") or None
+        stored["parent_id"] = parent_id
+        stored["kind"] = derive_kind(parent_id)
+        stored["label"] = session_label(parent_id, stored.get("label"))
         self.sessions[row["id"]] = stored
 
     async def get_session(self, session_id: str) -> dict[str, Any] | None:
@@ -1238,7 +1592,12 @@ class MemoryStore:
         return rows
 
     async def list_sessions_page(
-        self, limit: int = 50, before: SessionBefore | None = None
+        self,
+        limit: int = 50,
+        before: SessionBefore | None = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Same keyset contract as :meth:`SqliteStore.list_sessions_page`."""
         size = max(int(limit), 0)
@@ -1247,8 +1606,18 @@ class MemoryStore:
         # Contract §32: lift only the top PINNED_LIMIT pinned rows out of the
         # page; pinned rows beyond that window stay in `items` like sqlite does.
         pinned_ids = {row["id"] for row in await self.list_pinned_sessions(PINNED_LIMIT)}
+        rows = [
+            row
+            for row in self.sessions.values()
+            if row["id"] not in pinned_ids
+            and (
+                row.get("parent_id") == parent_id
+                if parent_id is not None
+                else (include_all or not row.get("parent_id"))
+            )
+        ]
         rows = sorted(
-            (row for row in self.sessions.values() if row["id"] not in pinned_ids),
+            rows,
             key=lambda r: (r.get("updated_at") or "", r["id"]),
             reverse=True,
         )
@@ -1300,9 +1669,34 @@ class MemoryStore:
         row = self.sessions.get(session_id)
         if row is None:
             return
-        row.update({k: v for k, v in fields.items() if k in _SESSION_FIELDS})
+        updates = {k: v for k, v in fields.items() if k in _SESSION_FIELDS}
+        if "parent_id" in updates:
+            updates["parent_id"] = updates["parent_id"] or None
+            updates["kind"] = derive_kind(updates["parent_id"])
+        row.update(updates)
 
     async def delete_session(self, session_id: str) -> None:
+        """Cascade to every descendant, mirroring :class:`SqliteStore`."""
+        for target in [*self.descendant_ids_sync(session_id), session_id]:
+            self._delete_session_rows(target)
+
+    def descendant_ids_sync(self, session_id: str) -> list[str]:
+        found: list[str] = []
+        frontier = [session_id]
+        while frontier:
+            parent = frontier.pop(0)
+            children = sorted(
+                row["id"] for row in self.sessions.values() if row.get("parent_id") == parent
+            )
+            for child in children:
+                found.append(child)
+                frontier.append(child)
+        return found
+
+    async def descendant_ids(self, session_id: str) -> list[str]:
+        return self.descendant_ids_sync(session_id)
+
+    def _delete_session_rows(self, session_id: str) -> None:
         imported = self.sessions.get(session_id) or {}
         self.sessions.pop(session_id, None)
         for mid in [m["id"] for m in self.messages.values() if m.get("session") == session_id]:
@@ -1335,6 +1729,99 @@ class MemoryStore:
             key: value
             for key, value in self.import_states.items()
             if value["session_id"] != session_id
+        }
+
+    # subagents (contract §33)
+    async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
+        return (await self.subagent_summaries([parent_id])).get(
+            parent_id, {"total": 0, "running": 0, "descendants": 0, "children": []}
+        )
+
+    async def subagent_summaries(
+        self, parent_ids: Sequence[str]
+    ) -> dict[str, dict[str, Any]]:
+        """Same aggregate shape as sqlite, computed from the in-memory dicts."""
+        ids = {str(item) for item in parent_ids if item}
+        if not ids:
+            return {}
+        children: dict[str, list[dict[str, Any]]] = {}
+        for row in self.sessions.values():
+            parent = row.get("parent_id")
+            if parent in ids:
+                children.setdefault(str(parent), []).append(dict(row))
+        tool_calls: dict[str, int] = {}
+        for part in self.parts.values():
+            if part.get("type") == "tool" and part.get("session"):
+                key = str(part["session"])
+                tool_calls[key] = tool_calls.get(key, 0) + 1
+        tokens: dict[str, int] = {}
+        costs: dict[str, float] = {}
+        descendants: dict[str, int] = {}
+        for parent_id in children:
+            descendants[parent_id] = len(self.descendant_ids_sync(parent_id))
+        for message in self.messages.values():
+            session = message.get("session")
+            if not session:
+                continue
+            data = message.get("data")
+            usage = data.get("usage") if isinstance(data, dict) else None
+            if not isinstance(usage, dict):
+                continue
+            total = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+            if total:
+                tokens[str(session)] = tokens.get(str(session), 0) + total
+        for row in (r for rows in children.values() for r in rows):
+            meta = row.get("metadata")
+            if isinstance(meta, dict):
+                if meta.get("tokens") is not None:
+                    tokens[str(row["id"])] = int(meta.get("tokens") or 0)
+                if meta.get("cost") is not None:
+                    costs[str(row["id"])] = float(meta.get("cost") or 0)
+        result: dict[str, dict[str, Any]] = {}
+        for parent_id, rows in children.items():
+            rows.sort(key=lambda row: (row.get("created_at") or "", row["id"]))
+            result[parent_id] = summarise_children(rows, tool_calls, tokens, descendants, costs)
+        return result
+
+    async def relink_import_sessions(
+        self, source: str, rows: Sequence[dict[str, Any]]
+    ) -> dict[str, int]:
+        updated = unchanged = matched = 0
+        matched_roots = matched_subagents = 0
+        for row in rows:
+            local_id = self._import_sessions.get((source, str(row["source_id"])))
+            if local_id is None:
+                continue
+            existing = self.sessions.get(local_id)
+            if existing is None:
+                continue
+            matched += 1
+            parent = row.get("parent_id") or None
+            if parent:
+                matched_subagents += 1
+            else:
+                matched_roots += 1
+            kind = derive_kind(parent)
+            label = session_label(parent, row.get("label"))
+            metadata = row.get("metadata") if "metadata" in row else existing.get("metadata")
+            if (
+                existing.get("parent_id") == parent
+                and existing.get("label") == label
+                and existing.get("kind") == kind
+                and existing.get("metadata") == metadata
+            ):
+                unchanged += 1
+                continue
+            existing.update(
+                {"parent_id": parent, "kind": kind, "label": label, "metadata": metadata}
+            )
+            updated += 1
+        return {
+            "updated": updated,
+            "unchanged": unchanged,
+            "matched": matched,
+            "matched_roots": matched_roots,
+            "matched_subagents": matched_subagents,
         }
 
     # messages
@@ -1532,13 +2019,30 @@ class MemoryStore:
             stored = dict(row)
             stored["source"] = source
             stored["source_id"] = row["source_id"]
+            parent = stored.get("parent_id") or None
+            stored["parent_id"] = parent
+            stored["kind"] = derive_kind(parent)
+            stored["label"] = session_label(parent, stored.get("label"))
             if local_id is not None:
                 current = self.sessions[local_id]
-                for field in ("title", "cwd", "model", "status", "updated_at"):
+                for field in (
+                    "title",
+                    "cwd",
+                    "model",
+                    "status",
+                    "updated_at",
+                    "parent_id",
+                    "kind",
+                    "label",
+                ):
                     if field in stored:
                         current[field] = stored[field]
                 counts["sessions_updated"] += 1
                 continue
+            parent = stored.get("parent_id") or None
+            stored["parent_id"] = parent
+            stored["kind"] = derive_kind(parent)
+            stored["label"] = session_label(parent, stored.get("label"))
             self.sessions[row["id"]] = stored
             self._import_sessions[key] = row["id"]
             counts["sessions_created"] += 1

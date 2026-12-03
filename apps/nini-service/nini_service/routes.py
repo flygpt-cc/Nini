@@ -80,6 +80,8 @@ class ImportIn(BaseModel):
     """Body of ``POST /api/import/opencode`` (docs/IMPORT_OPENCODE.md §5)."""
 
     dry_run: bool = False
+    # Contract §33: repair parent_id/kind/label of already-imported rows only.
+    relink: bool = False
     # `YYYY-MM-DD` (CLI) or an ISO timestamp; parsed by `parse_since`.
     since: str | None = None
     session_ids: list[str] | None = None
@@ -356,6 +358,9 @@ async def info(request: Request) -> dict[str, Any]:
     # Contract §32 is a runtime feature too (an adapter proxy may not pin).
     if "sessions.pin" not in capabilities and callable(getattr(runtime, "pin_session", None)):
         capabilities.append("sessions.pin")
+    # Contract §33: read-only subagent listing (stub/core both implement it).
+    if callable(getattr(runtime, "subagent_summaries", None)):
+        capabilities.append("sessions.subagents")
     if not getattr(request.app.state, "pty_available", True):
         capabilities.remove("pty")
     return {
@@ -430,6 +435,38 @@ def _dump_session(runtime: Any, session: Any) -> dict[str, Any]:
     return payload
 
 
+async def _subagent_summaries(runtime: Any, session_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """``runtime.subagent_summaries(ids)`` when available, else ``{}``.
+
+    One aggregate call for a whole page — the per-session ``subagent_summary``
+    is never called in a loop (contract §33: no N+1).
+    """
+    getter = getattr(runtime, "subagent_summaries", None)
+    if not callable(getter) or not session_ids:
+        return {}
+    try:
+        result = getter(session_ids)
+        if inspect.isawaitable(result):
+            result = await result
+    except Exception:  # noqa: BLE001 - a read model must never fail the list
+        log.warning("runtime.subagent_summaries failed", exc_info=True)
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+async def _attach_summaries(runtime: Any, payloads: list[dict[str, Any]]) -> None:
+    """Attach ``subagent_summary`` to sessions that actually have children.
+
+    A session with no children keeps its pre-§33 payload byte-for-byte; only a
+    parent gains the extra key.
+    """
+    summaries = await _subagent_summaries(runtime, [str(item["id"]) for item in payloads])
+    for payload in payloads:
+        summary = summaries.get(str(payload.get("id")))
+        if summary and summary.get("total"):
+            payload["subagent_summary"] = summary
+
+
 async def _last_turn_of(runtime: Any, session_id: str) -> dict[str, Any] | None:
     """``runtime.last_turn(session_id)`` when the runtime offers it (contract §29).
 
@@ -482,12 +519,20 @@ async def _pinned_block(runtime: Any) -> list[dict[str, Any]]:
     except Exception:  # noqa: BLE001 - a decorated read model must not 500 the list
         log.warning("runtime.list_pinned_sessions failed", exc_info=True)
         return []
-    return [_dump_session(runtime, session) for session in sessions]
+    payloads = [_dump_session(runtime, session) for session in sessions]
+    # Contract §33: the pin block is a root-session surface; a subagent can never
+    # be pinned through the UI, and showing one inline would break the collapsed
+    # row. Filter defensively (pre-§33 payloads have no kind = root).
+    return [item for item in payloads if item.get("kind") != "subagent"]
 
 
 @router.get("/sessions")
 async def list_sessions(
-    request: Request, limit: str | None = None, before: str | None = None
+    request: Request,
+    limit: str | None = None,
+    before: str | None = None,
+    include: str | None = None,
+    parent_id: str | None = None,
 ) -> dict[str, Any]:
     """One page of sessions, newest first (`updated_at DESC, id DESC`).
 
@@ -511,6 +556,10 @@ async def list_sessions(
     `pinned_at` set.
     """
     size = _sessions_limit(limit)
+    include_all = (include or "").strip().lower() == "all"
+    if include and include.strip() and include.strip().lower() not in ("all", "root"):
+        raise bad_request("include must be 'root' or 'all'", code="invalid_include")
+    parent_filter = (parent_id or "").strip() or None
     bound: tuple[str, str] | datetime | None = None
     if before is not None and before.strip():
         try:
@@ -522,7 +571,9 @@ async def list_sessions(
     runtime = runtime_of(request)
     pager = getattr(runtime, "page_sessions", None)
     if callable(pager):
-        sessions, has_more, next_cursor = await pager(size, bound)
+        sessions, has_more, next_cursor = await pager(
+            size, bound, include_all=include_all, parent_id=parent_filter
+        )
     else:
         # A v1 runtime (adapter/proxy) has no keyset support. The first page still
         # works; asking to resume must fail loudly instead of replaying page one
@@ -533,13 +584,22 @@ async def list_sessions(
                 "paging_unsupported",
                 "this runtime cannot page the session list (no `before` support)",
             )
+        if parent_filter is not None:
+            raise ApiError(
+                501,
+                "subagents_unsupported",
+                "this runtime cannot list subagents (no `parent_id` support)",
+            )
         sessions = await runtime.list_sessions(limit=size)
         has_more, next_cursor = False, None
     items = [_dump_session(runtime, session) for session in sessions]
+    await _attach_summaries(runtime, items)
+    pinned = await _pinned_block(runtime)
+    await _attach_summaries(runtime, pinned)
     next_before = encode_session_cursor(*next_cursor) if has_more and next_cursor else None
     return {
         "items": items,
-        "pinned": await _pinned_block(runtime),
+        "pinned": pinned,
         "has_more": has_more,
         "next_before": next_before,
     }
@@ -565,10 +625,40 @@ async def get_session(request: Request, session_id: str) -> dict[str, Any]:
     runtime = runtime_of(request)
     session = await _session_or_404(runtime, session_id)
     payload = _dump_session(runtime, session)
+    # Contract §33: a parent session carries the collapsed-row aggregate.
+    await _attach_summaries(runtime, [payload])
     # Contract §29: read-only turn summary for cold start ("完成 · N 步" / "空响应").
     last_turn = await _last_turn_of(runtime, session_id)
     if last_turn is not None:
         payload["last_turn"] = last_turn
+    return payload
+
+
+@router.get("/sessions/{session_id}/children")
+async def list_children(request: Request, session_id: str) -> dict[str, Any]:
+    """Direct subagents of a parent + each child's status summary (contract §33).
+
+    → ``{session_id, total, running, descendants, children: [...]}``. Clients
+    cannot start/stop a subagent; this route is strictly read-only. ``descendants``
+    counts every level below the session, ``children`` only the direct level.
+    """
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    getter = getattr(runtime, "subagent_summary", None)
+    if not callable(getter):
+        raise ApiError(
+            501,
+            "subagents_unsupported",
+            "this runtime cannot list subagents (no `subagent_summary` support)",
+        )
+    summary = getter(session_id)
+    if inspect.isawaitable(summary):
+        summary = await summary
+    payload = {"session_id": session_id, **(summary if isinstance(summary, dict) else {})}
+    payload.setdefault("total", 0)
+    payload.setdefault("running", 0)
+    payload.setdefault("descendants", 0)
+    payload.setdefault("children", [])
     return payload
 
 
@@ -947,6 +1037,7 @@ async def import_opencode(request: Request, body: ImportIn | None = None) -> dic
         since=parse_since(payload.since),
         session_ids=[item.strip() for item in (payload.session_ids or []) if item.strip()] or None,
         include_config=payload.include_config,
+        relink=payload.relink,
     )
     return await request.app.state.importer.run(options)
 

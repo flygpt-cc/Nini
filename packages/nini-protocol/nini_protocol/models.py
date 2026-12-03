@@ -108,6 +108,7 @@ class EventType(StrEnum):
     SESSION_CREATED = "session.created"
     SESSION_UPDATED = "session.updated"
     SESSION_DELETED = "session.deleted"
+    SESSION_SUBAGENTS = "session.subagents"
     MESSAGE_CREATED = "message.created"
     MESSAGE_UPDATED = "message.updated"
     MESSAGE_COMPLETED = "message.completed"
@@ -134,6 +135,18 @@ class SessionStatus(StrEnum):
     IDLE = "idle"
     RUNNING = "running"
     ERROR = "error"
+
+
+class SessionKind(StrEnum):
+    """Contract §33: a root session or a subagent session.
+
+    ``kind`` is always derived from ``parent_id`` — a session with a parent is a
+    subagent, one without is a root. The wire field is informational; clients
+    must treat a missing ``kind`` as ``root`` (pre-§33 payloads).
+    """
+
+    ROOT = "root"
+    SUBAGENT = "subagent"
 
 
 class MessageRole(StrEnum):
@@ -193,6 +206,14 @@ class Session(NiniModel):
     ``pinned_at`` (contract §32) is the pin instant; ``None``/absent means the
     session is not pinned. It is *not* a status flag and does not affect
     ``updated_at`` — pinning never reorders history.
+
+    Contract §33 adds the subagent linkage. All three fields are optional and
+    only serialised when they carry information, so a root session keeps the
+    exact pre-§33 wire shape (a missing ``kind`` means ``root``)::
+
+        parent_id  # parent session id, or absent for a root
+        kind       # "root" | "subagent"; absent ⇒ root
+        label      # short subagent name (e.g. "explorer"), or absent
     """
 
     id: str
@@ -203,6 +224,46 @@ class Session(NiniModel):
     pinned_at: Timestamp | None = None
     created_at: Timestamp = Field(default_factory=utcnow)
     updated_at: Timestamp = Field(default_factory=utcnow)
+    parent_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    kind: SessionKind = Field(
+        default=SessionKind.ROOT,
+        exclude_if=lambda value: value in (SessionKind.ROOT, "root"),
+    )
+    label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class SubagentInfo(NiniModel):
+    """One row of ``subagent_summary.children`` (contract §33).
+
+    ``status`` reuses :class:`SessionStatus`; ``started_at`` is the child's
+    creation instant and ``finished_at`` is its last update once it is no longer
+    ``running`` (absent while it still runs). ``tool_calls`` / ``tokens`` are
+    aggregates over the child's own rows and events — the parent timeline never
+    loads the child transcript to draw the collapsed row.
+    """
+
+    id: str
+    label: str | None = None
+    status: SessionStatus = SessionStatus.IDLE
+    started_at: Timestamp | None = None
+    finished_at: Timestamp | None = Field(default=None, exclude_if=lambda value: value is None)
+    tool_calls: int = 0
+    tokens: int = 0
+    cost: float | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class SubagentSummary(NiniModel):
+    """``subagent_summary`` on a parent session (contract §33).
+
+    ``children`` lists **direct** children (what the expanded card shows);
+    ``total`` is their count and ``descendants`` counts every level below this
+    parent (what the collapsed `↳ N 个子代理` row shows).
+    """
+
+    total: int = 0
+    running: int = 0
+    descendants: int = 0
+    children: list[SubagentInfo] = Field(default_factory=list)
 
 
 class Part(NiniModel):
@@ -500,6 +561,21 @@ class SessionDeletedData(NiniModel):
     session_id: str
 
 
+class SessionSubagentsData(NiniModel):
+    """``session.subagents`` — pushed on the **parent** stream (contract §33).
+
+    Clients update the collapsed row (`↳ N 个子代理`) from this event without
+    loading any child session. Child messages/tools keep the child's
+    ``session_id`` and never enter the parent stream.
+    """
+
+    session_id: str
+    total: int = 0
+    running: int = 0
+    descendants: int = 0
+    children: list[SubagentInfo] = Field(default_factory=list)
+
+
 class MessageCreatedData(NiniModel):
     message: Message
 
@@ -648,6 +724,7 @@ EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.SESSION_CREATED: SessionCreatedData,
     EventType.SESSION_UPDATED: SessionUpdatedData,
     EventType.SESSION_DELETED: SessionDeletedData,
+    EventType.SESSION_SUBAGENTS: SessionSubagentsData,
     EventType.MESSAGE_CREATED: MessageCreatedData,
     EventType.MESSAGE_UPDATED: MessageUpdatedData,
     EventType.MESSAGE_COMPLETED: MessageCompletedData,
@@ -749,6 +826,8 @@ class Event(NiniModel):
 CORE_MODELS: tuple[type[NiniModel], ...] = (
     # core objects
     Session,
+    SubagentInfo,
+    SubagentSummary,
     Part,
     Message,
     Attachment,
@@ -766,6 +845,7 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     SessionCreatedData,
     SessionUpdatedData,
     SessionDeletedData,
+    SessionSubagentsData,
     MessageCreatedData,
     MessageUpdatedData,
     MessageCompletedData,
