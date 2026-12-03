@@ -1,40 +1,66 @@
 //! Window creation, focus helpers, the desktop bootstrap script and drag/drop.
 //!
-//! Two kinds of windows exist:
-//! * `main` / `win-N` — the web console (`frontendDist`), bootstrapped with the
-//!   active workspace's token.
-//! * `identity` — the workspace + identity editor. It is served from a tiny
-//!   in-process custom protocol (`nini-shell://`) that returns one embedded HTML
-//!   page; a custom scheme registered by the app counts as a *local* origin for
-//!   Tauri's IPC, so the page can call the `nini_desktop_identity_*` commands
-//!   without exposing the asset protocol or any filesystem path.
+//! Four kinds of windows exist:
+//! * **host console** (`main`, `host-N`) — the web console for a project on this
+//!   machine. Bootstrapped with the active workspace token; owns the daemon.
+//! * **client console** (`client-1`) — the web console for a remote machine. It
+//!   is bootstrapped with `?mode=client` and a *separate* localStorage record; it
+//!   never sees the local token and never calls `service.start`.
+//! * **start screen** (`start`) — embedded `start_ui.html`; picks a project or a
+//!   remote. Shown when there is no recent project.
+//! * `identity` / `connectors` / `import` — embedded operator pages served from
+//!   the in-process `nini-shell://` protocol (a local origin for Tauri IPC).
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
+use crate::launch::{self, ClientRemote, WindowInfo, WindowMode};
 use crate::state::AppState;
 
-/// Scheme of the embedded identity page (never `nini`, that is the deep link).
+/// Scheme of the embedded operator pages (never `nini`, that is the deep link).
 pub const SHELL_SCHEME: &str = "nini-shell";
 pub const IDENTITY_LABEL: &str = "identity";
 pub const CONNECTORS_LABEL: &str = "connectors";
 pub const IMPORT_LABEL: &str = "import";
+pub const START_LABEL: &str = "start";
+/// One client window is reused; a new remote updates it (`docs/DESKTOP-MODES`).
+pub const CLIENT_LABEL: &str = "client-1";
 const IDENTITY_HTML: &[u8] = include_bytes!("identity_ui.html");
 const CONNECTORS_HTML: &[u8] = include_bytes!("connectors_ui.html");
 const IMPORT_HTML: &[u8] = include_bytes!("import_ui.html");
+const START_HTML: &[u8] = include_bytes!("start_ui.html");
 
-/// Injected before any page script runs. Seeds the console's connection record
-/// with the local token so a first launch lands in the console instead of the
-/// connect form. Relay pairings and non-local service URLs are left untouched;
-/// a previous local record is refreshed so token rotation / a workspace switch
-/// does not strand the window on a 401.
-pub fn init_script(app: &AppHandle) -> String {
+/// Injected before any page script runs.
+///
+/// Host: seeds the local token so a first launch lands in the console, and marks
+/// `mode: 'host'`.
+/// Client: seeds **only** `nini.web.connection.client` (a host window keeps its
+/// record under the plain key) and marks `mode: 'client'`. It never reads the
+/// token file, the pid file or `NINI_HOME`.
+pub fn init_script(
+    app: &AppHandle,
+    info: &WindowInfo,
+    remote: Option<&ClientRemote>,
+) -> String {
+    match info.mode {
+        WindowMode::Client => client_init_script(info, remote),
+        WindowMode::Host => host_init_script(app, info),
+    }
+}
+
+fn host_init_script(app: &AppHandle, info: &WindowInfo) -> String {
     let service = app.state::<AppState>().service();
     let port_text = service.port.to_string();
+    let project = info
+        .project
+        .clone()
+        .or_else(|| Some(service.workspace.to_string_lossy().to_string()))
+        .unwrap_or_default();
     let preseed = match &service.token() {
         Some(token) => format!(
             r#"try {{
-  const KEY = 'nini.web.connection';
+  const KEY = '{host_key}';
   const LOCAL = /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/;
   let existing = null;
   try {{ existing = JSON.parse(localStorage.getItem(KEY) || 'null'); }} catch (error) {{ existing = null; }}
@@ -46,13 +72,14 @@ pub fn init_script(app: &AppHandle) -> String {
   }}
 }} catch (error) {{}}
 "#,
+            host_key = launch::HOST_STORAGE_KEY,
             token_json = serde_json::to_string(token).unwrap_or_else(|_| "\"\"".to_string()),
         ),
         None => String::new(),
     };
     format!(
         "(function () {{\n\
-         window.__NINI_DESKTOP__ = {{ shell: 'tauri', port: {port_text}, workspace: {workspace_json} }};\n\
+         window.__NINI_DESKTOP__ = {{ shell: 'tauri', mode: 'host', port: {port_text}, workspace: {workspace_json}, project: {project_json} }};\n\
          {preseed}\
          }})();\n",
         workspace_json = serde_json::to_string(
@@ -61,16 +88,278 @@ pub fn init_script(app: &AppHandle) -> String {
                 .active_name()
                 .unwrap_or_default()
         )
-        .unwrap_or_else(|_| "\"\"".to_string())
+        .unwrap_or_else(|_| "\"\"".to_string()),
+        project_json = serde_json::to_string(&project).unwrap_or_else(|_| "\"\"".to_string()),
     )
 }
 
-pub fn create_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
-    let script = init_script(app);
-    // A login-item launch goes straight to the tray; don't steal focus.
+fn client_init_script(info: &WindowInfo, remote: Option<&ClientRemote>) -> String {
+    let machine = info.machine.clone().unwrap_or_default();
+    let record = remote
+        .and_then(ClientRemote::storage_record)
+        .map(|value| serde_json::to_string(&value).unwrap_or_default());
+    let seed = match record {
+        Some(record) => format!(
+            "try {{ localStorage.setItem('{key}', JSON.stringify({record})); }} catch (error) {{}}\n",
+            key = launch::CLIENT_STORAGE_KEY,
+            record = record,
+        ),
+        // A blank client window starts on the connect page: drop the previous
+        // remote record instead of silently reconnecting to it.
+        None => format!(
+            "try {{ localStorage.removeItem('{key}'); }} catch (error) {{}}\n",
+            key = launch::CLIENT_STORAGE_KEY,
+        ),
+    };
+    format!(
+        "(function () {{\n\
+         window.__NINI_DESKTOP__ = {{ shell: 'tauri', mode: 'client', machine: {machine_json} }};\n\
+         {seed}\
+         }})();\n",
+        machine_json = serde_json::to_string(&machine).unwrap_or_else(|_| "\"\"".to_string()),
+    )
+}
+
+/// Rebuild the storage record of a live client window, then reload it. Used when
+/// a second `nini://pair` or a "connect to this remote" lands on the open window.
+fn reseed_client(window: &WebviewWindow, info: &WindowInfo, remote: &ClientRemote) {
+    let machine = serde_json::to_string(&info.machine.clone().unwrap_or_default())
+        .unwrap_or_else(|_| "\"\"".to_string());
+    let key = launch::CLIENT_STORAGE_KEY;
+    let script = match remote.storage_record() {
+        Some(record) => format!(
+            "try {{ localStorage.setItem('{key}', JSON.stringify({})); }} catch (error) {{}}\n\
+             window.__NINI_DESKTOP__ = Object.assign({{}}, window.__NINI_DESKTOP__ || {{}}, {{ shell: 'tauri', mode: 'client', machine: {machine} }});\n\
+             location.reload();",
+            serde_json::to_string(&record).unwrap_or_default(),
+        ),
+        None => format!(
+            "try {{ localStorage.removeItem('{key}'); }} catch (error) {{}}\n\
+             location.reload();"
+        ),
+    };
+    if let Err(error) = window.eval(&script) {
+        eprintln!("[nini-desktop] cannot reseed client window: {error}");
+    }
+}
+
+fn window_title(info: &WindowInfo) -> String {
+    match info.mode {
+        WindowMode::Host => {
+            let name = info
+                .project
+                .as_deref()
+                .and_then(|path| std::path::Path::new(path).file_name())
+                .map(|name| name.to_string_lossy().to_string())
+                .filter(|name| !name.is_empty())
+                .unwrap_or_else(|| "本机".to_string());
+            format!("本机 · {name} · Nini")
+        }
+        WindowMode::Client => {
+            let machine = info
+                .machine
+                .clone()
+                .filter(|value| !value.is_empty())
+                .unwrap_or_else(|| "远程".to_string());
+            format!("远程 · {machine} · Nini")
+        }
+    }
+}
+
+/// Create (or focus) a host console window. `main` is the first one; later ones
+/// are `host-N`. Two host windows on the same project share one daemon.
+pub fn open_host_window(app: &AppHandle, project: Option<std::path::PathBuf>) -> String {
+    let project = project.unwrap_or_else(|| app.state::<AppState>().service().workspace);
+    // N119 owns the project registry; for now we only make the title honest.
+    let project = if project.is_dir() {
+        launch::worktree_root(&project)
+    } else {
+        project
+    };
+    let project_text = project.to_string_lossy().to_string();
+
+    // Focus an existing host window for the same project.
+    for label in app.state::<AppState>().labels_with_mode(WindowMode::Host) {
+        if let Some(info) = app.state::<AppState>().window_info(&label) {
+            if info.project.as_deref() == Some(project_text.as_str()) {
+                focus_window(app, &label);
+                close_start(app);
+                return label;
+            }
+        }
+    }
+
+    let label = if app.get_webview_window("main").is_none() {
+        "main".to_string()
+    } else {
+        let seq = app
+            .state::<AppState>()
+            .window_seq
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        format!("host-{seq}")
+    };
+    let info = WindowInfo::host(project_text.clone());
+    match create_console_window(app, &label, info, None) {
+        Ok(_) => {
+            let name = launch::project_label(&project);
+            app.state::<AppState>().record_project(&project_text, &name);
+            answer_host_boot(app);
+            close_start(app);
+            label
+        }
+        Err(error) => {
+            eprintln!("[nini-desktop] cannot create host window {label}: {error}");
+            crate::tray::notify_error(app, "无法打开项目窗口", &error.to_string());
+            String::new()
+        }
+    }
+}
+
+/// If no daemon is running (first window from the start screen), start it and
+/// hand the token to every host console. Called right after a host window opens.
+/// A no-op once the service is running, so `boot_host` keeps its ordering.
+pub fn answer_host_boot(app: &AppHandle) {
+    if app.state::<AppState>().client_process() {
+        return;
+    }
+    if app.state::<AppState>().service().status().state() == "running" {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let service = handle.state::<AppState>().service();
+        match service.start(&handle).await {
+            Ok(outcome) => eprintln!("[nini-desktop] {}", outcome.describe()),
+            Err(error) => {
+                eprintln!("[nini-desktop] cannot start nini-service: {error}");
+                crate::tray::notify_error(&handle, "无法启动 nini-service", &error);
+            }
+        }
+        let status = service.status();
+        crate::tray::refresh(&handle, &status);
+        let _ = handle.emit("nini://service", status.to_json());
+        for label in handle.state::<AppState>().labels_with_mode(WindowMode::Host) {
+            if let Some(window) = handle.get_webview_window(&label) {
+                if let Err(error) = inject_connection(&handle, &window) {
+                    eprintln!("[nini-desktop] cannot connect {label} after start: {error}");
+                }
+            }
+        }
+    });
+}
+
+/// Open/update the client console window. `remote = None` keeps the connect page
+/// blank (tray 「连接远程…」); `Some` seeds that remote and records it.
+pub fn open_client_window(app: &AppHandle, remote: Option<ClientRemote>) -> String {
+    if let Some(window) = app.get_webview_window(CLIENT_LABEL) {
+        focus_window(app, CLIENT_LABEL);
+        if let Some(remote) = remote {
+            let machine = remote.machine_label();
+            let info = WindowInfo::client(Some(machine.clone()));
+            app.state::<AppState>().register_window(CLIENT_LABEL, info.clone());
+            reseed_client(&window, &info, &remote);
+            app.state::<AppState>().record_client(&remote);
+        }
+        close_start(app);
+        return CLIENT_LABEL.to_string();
+    }
+
+    let machine = remote.as_ref().map(ClientRemote::machine_label);
+    let info = WindowInfo::client(machine);
+    match create_console_window(app, CLIENT_LABEL, info, remote.as_ref()) {
+        Ok(_) => {
+            if let Some(remote) = remote {
+                app.state::<AppState>().record_client(&remote);
+            }
+            close_start(app);
+            CLIENT_LABEL.to_string()
+        }
+        Err(error) => {
+            eprintln!("[nini-desktop] cannot create client window: {error}");
+            crate::tray::notify_error(app, "无法打开远程窗口", &error.to_string());
+            String::new()
+        }
+    }
+}
+
+/// Show the embedded start screen (no recent project / first launch).
+pub fn open_start_window(app: &AppHandle) -> String {
+    if let Some(window) = app.get_webview_window(START_LABEL) {
+        let _ = window.show();
+        let _ = window.set_focus();
+        return START_LABEL.to_string();
+    }
+    let url = format!("{SHELL_SCHEME}://localhost/start.html");
+    let parsed = match url::Url::parse(&url) {
+        Ok(parsed) => parsed,
+        Err(error) => {
+            crate::tray::notify_error(app, "无法打开启动页", &error.to_string());
+            return String::new();
+        }
+    };
+    let result = WebviewWindowBuilder::new(app, START_LABEL, WebviewUrl::CustomProtocol(parsed))
+        .title("Nini — 打开项目或连接远程")
+        .inner_size(760.0, 620.0)
+        .min_inner_size(560.0, 460.0)
+        .center()
+        .theme(None)
+        .build();
+    match result {
+        Ok(window) => {
+            let handle = window.clone();
+            window.on_window_event(move |event| {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    // Tray app: hide instead of quitting.
+                    api.prevent_close();
+                    let _ = handle.hide();
+                }
+            });
+            START_LABEL.to_string()
+        }
+        Err(error) => {
+            crate::tray::notify_error(app, "无法打开启动页", &error.to_string());
+            String::new()
+        }
+    }
+}
+
+fn close_start(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(START_LABEL) {
+        let _ = window.destroy();
+    }
+}
+
+fn focus_window(app: &AppHandle, label: &str) {
+    if let Some(window) = app.get_webview_window(label) {
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn create_console_window(
+    app: &AppHandle,
+    label: &str,
+    info: WindowInfo,
+    remote: Option<&ClientRemote>,
+) -> tauri::Result<WebviewWindow> {
+    let script = init_script(app, &info, remote);
+    if std::env::var("NINI_DESKTOP_DUMP_SCRIPTS").map(|value| value == "1").unwrap_or(false) {
+        eprintln!(
+            "[nini-desktop] window {label} mode={:?} remote={:?}\n{}",
+            info.mode, remote, script
+        );
+    }
     let launch_hidden = std::env::args().any(|arg| arg == "--autostart");
-    let window = WebviewWindowBuilder::new(app, label, WebviewUrl::default())
-        .title("Nini")
+    let url = format!("index.html?mode={}", info.mode.as_str());
+    let mode = info.mode;
+    let window_label = label.to_string();
+    app.state::<AppState>().register_window(label, info.clone());
+
+    let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
+        .title(window_title(&info))
         .inner_size(1280.0, 860.0)
         .min_inner_size(960.0, 600.0)
         .center()
@@ -80,7 +369,11 @@ pub fn create_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindo
         .theme(None)
         .initialization_script(&script)
         .on_page_load(|window, _payload| {
-            // A deep link may have arrived before this page existed.
+            // Only a client window replays a deep link; a host window must never
+            // pick up a remote pairing.
+            if window.label() != CLIENT_LABEL {
+                return;
+            }
             if let Some(payload) = window
                 .app_handle()
                 .state::<AppState>()
@@ -91,10 +384,17 @@ pub fn create_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindo
             {
                 let _ = window.emit("nini://pair", payload);
             }
-        })
-        .build()?;
+        });
+    let window = match builder.build() {
+        Ok(window) => window,
+        Err(error) => {
+            app.state::<AppState>().unregister_window(label);
+            return Err(error);
+        }
+    };
 
     let handler_window = window.clone();
+    let handler_app = app.clone();
     window.on_window_event(move |event| match event {
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
             let files: Vec<String> = paths
@@ -103,10 +403,28 @@ pub fn create_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindo
                 .collect();
             let _ = handler_window.emit("nini://files", json!({ "paths": files }));
         }
-        WindowEvent::CloseRequested { api, .. } => {
-            // Tray apps stay alive with no visible window: hide instead of quit.
-            api.prevent_close();
-            let _ = handler_window.hide();
+        WindowEvent::CloseRequested { api, .. } => match mode {
+            // Client: closing only drops the socket. Let the window go.
+            WindowMode::Client => {
+                handler_app.state::<AppState>().unregister_window(&window_label);
+            }
+            WindowMode::Host => {
+                let others = handler_app
+                    .state::<AppState>()
+                    .host_window_count()
+                    .saturating_sub(1);
+                if others > 0 {
+                    // Another host window keeps the daemon alive; just close.
+                    handler_app.state::<AppState>().unregister_window(&window_label);
+                    return;
+                }
+                // Last host window: ask keep-in-tray / stop / cancel.
+                api.prevent_close();
+                ask_last_host_close(&handler_app, &handler_window);
+            }
+        },
+        WindowEvent::Destroyed => {
+            handler_app.state::<AppState>().unregister_window(&window_label);
         }
         _ => {}
     });
@@ -114,22 +432,65 @@ pub fn create_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindo
     Ok(window)
 }
 
-pub fn show_window(app: &AppHandle, label: &str) {
-    if let Some(window) = app.get_webview_window(label) {
-        if window.is_minimized().unwrap_or(false) {
-            let _ = window.unminimize();
+/// Three-way prompt for the last host window. Default (close button / cancel)
+/// keeps the app in the tray so a running turn is never lost.
+fn ask_last_host_close(app: &AppHandle, window: &WebviewWindow) {
+    let dialog = app
+        .dialog()
+        .message("关闭本机窗口？nini-service 可能正在处理会话。")
+        .title("Nini")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            "保持后台运行".to_string(),
+            "停止服务".to_string(),
+            "取消".to_string(),
+        ));
+    let app_cb = app.clone();
+    let window_cb = window.clone();
+    dialog.show_with_result(move |result| {
+        let choice = match result {
+            MessageDialogResult::Custom(text) => text,
+            MessageDialogResult::Yes => "保持后台运行".to_string(),
+            MessageDialogResult::No => "停止服务".to_string(),
+            _ => "取消".to_string(),
+        };
+        match choice.as_str() {
+            "保持后台运行" => {
+                let _ = window_cb.hide();
+            }
+            "停止服务" => {
+                let handle = app_cb.clone();
+                let target = window_cb.clone();
+                tauri::async_runtime::spawn(async move {
+                    let service = handle.state::<AppState>().service();
+                    match service.stop(&handle).await {
+                        Ok(message) => eprintln!("[nini-desktop] {message}"),
+                        Err(error) => {
+                            eprintln!("[nini-desktop] stop on close failed: {error}");
+                            crate::tray::notify_error(&handle, "停止服务失败", &error);
+                        }
+                    }
+                    let _ = target.destroy();
+                });
+            }
+            // 取消: window stays open, nothing changes.
+            _ => {}
         }
-        let _ = window.show();
-        let _ = window.set_focus();
-        return;
-    }
-    if let Err(error) = create_window(app, label) {
-        eprintln!("[nini-desktop] cannot create window {label}: {error}");
-    }
+    });
 }
 
+/// Focus the first host window, or show the start screen when there is none.
 pub fn show_main(app: &AppHandle) {
-    show_window(app, "main");
+    if let Some(label) = app
+        .state::<AppState>()
+        .labels_with_mode(WindowMode::Host)
+        .into_iter()
+        .next()
+    {
+        focus_window(app, &label);
+        return;
+    }
+    open_start_window(app);
 }
 
 /// Used by notification handling: `true` when the user can already see a window.
@@ -140,8 +501,11 @@ pub fn any_window_focused(app: &AppHandle) -> bool {
 }
 
 /// Rewrite the stored connection to the active workspace's token and reload.
-/// Returns an error only when the script cannot be evaluated.
+/// Host-only: a client window must never receive the local token.
 pub fn inject_connection(app: &AppHandle, window: &WebviewWindow) -> Result<(), String> {
+    if window.label() == CLIENT_LABEL {
+        return Ok(());
+    }
     let service = app.state::<AppState>().service();
     let Some(token) = service.token() else {
         return Err(format!(
@@ -152,34 +516,40 @@ pub fn inject_connection(app: &AppHandle, window: &WebviewWindow) -> Result<(), 
     let token_json = serde_json::to_string(&token).unwrap_or_else(|_| "\"\"".to_string());
     let script = format!(
         "try {{\n\
-         localStorage.setItem('nini.web.connection', JSON.stringify({{ mode: 'direct', baseUrl: 'http://127.0.0.1:{port}', token: {token_json} }}));\n\
+         localStorage.setItem('{key}', JSON.stringify({{ mode: 'direct', baseUrl: 'http://127.0.0.1:{port}', token: {token_json} }}));\n\
          location.reload();\n\
          }} catch (error) {{}}\n",
+        key = launch::HOST_STORAGE_KEY,
         port = service.port
     );
     window.eval(&script).map_err(|error| error.to_string())
 }
 
-/// After a workspace switch: every console window gets the new token.
-/// The identity editor is skipped — reloading it would drop unsaved edits.
+/// After a workspace switch: every **host** console window gets the new token.
+/// Client windows, the identity editor and the embedded operator pages are
+/// skipped (reloading a client would point it at the local daemon).
 pub fn reconnect_all(app: &AppHandle) {
-    for (label, window) in app.webview_windows() {
+    for label in app.state::<AppState>().labels_with_mode(WindowMode::Host) {
         if label == IDENTITY_LABEL || label == CONNECTORS_LABEL || label == IMPORT_LABEL {
             continue;
         }
+        let Some(window) = app.get_webview_window(&label) else {
+            continue;
+        };
         if let Err(error) = inject_connection(app, &window) {
             eprintln!("[nini-desktop] cannot reconnect {label}: {error}");
         }
     }
 }
 
-/// Serve the embedded identity page. Only `/` and `/identity.html` exist; there
-/// is no filesystem mapping at all, so no path traversal is possible.
+/// Serve the embedded operator pages. Only exact paths exist; there is no
+/// filesystem mapping at all, so no path traversal is possible.
 pub fn serve_shell(path: &str) -> tauri::http::Response<Vec<u8>> {
     let body: Vec<u8> = match path {
         "" | "/" | "/identity.html" | "/index.html" => IDENTITY_HTML.to_vec(),
         "/connectors.html" | "/connectors" => CONNECTORS_HTML.to_vec(),
         "/import.html" | "/import" => IMPORT_HTML.to_vec(),
+        "/start.html" | "/start" => START_HTML.to_vec(),
         other => format!("not found: {other}\n").into_bytes(),
     };
     let status = if body.starts_with(b"not found") {
@@ -196,9 +566,6 @@ pub fn serve_shell(path: &str) -> tauri::http::Response<Vec<u8>> {
 }
 
 /// Open (or focus) the workspace + identity editor window.
-///
-/// `focus` is passed through as `?focus=new` so the page can put the cursor in
-/// the "new workspace" field when opened from the tray's 「新建工作区…」 item.
 pub fn open_identity_window(app: &AppHandle, focus: Option<&str>) {
     let url = match focus {
         Some(anchor) => format!("{SHELL_SCHEME}://localhost/identity.html?focus={anchor}"),
@@ -210,7 +577,6 @@ pub fn open_identity_window(app: &AppHandle, focus: Option<&str>) {
         if let Some(anchor) = focus {
             let _ = window.emit("nini://identity-focus", json!({ "anchor": anchor }));
         }
-        // The workspace list may have changed while the window was hidden.
         let _ = window.emit("nini://workspace", Value::Null);
         return;
     }
@@ -235,16 +601,10 @@ pub fn open_identity_window(app: &AppHandle, focus: Option<&str>) {
 }
 
 /// Open (or focus) the connector market window.
-///
-/// Same local-origin mechanism as the identity editor: the page is embedded in
-/// the binary and served from `nini-shell://`, so its `nini_desktop_mcp_*` IPC
-/// works without exposing any filesystem path.
 pub fn open_connectors_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(CONNECTORS_LABEL) {
         let _ = window.show();
         let _ = window.set_focus();
-        // Let the page re-read the live servers (the service may have restarted
-        // on another workspace while the window was hidden).
         let _ = window.emit("nini://connectors-refresh", Value::Null);
         return;
     }
@@ -269,16 +629,10 @@ pub fn open_connectors_window(app: &AppHandle) {
 }
 
 /// Open (or focus) the opencode import window.
-///
-/// Third `nini-shell://` page: scan → pick sessions → import → report, all
-/// through `nini_desktop_import_*`, which forwards to `/api/import/opencode`.
-/// The desktop never reads `opencode.db` itself, so the CLI and this window
-/// always agree on what was imported.
 pub fn open_import_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(IMPORT_LABEL) {
         let _ = window.show();
         let _ = window.set_focus();
-        // The service may have restarted on another workspace while hidden.
         let _ = window.emit("nini://import-refresh", Value::Null);
         return;
     }
@@ -302,57 +656,31 @@ pub fn open_import_window(app: &AppHandle) {
     }
 }
 
-/// `nini://pair?code=XXXXXX&relay=wss://...` → event payload.
-pub fn parse_pair_url(raw: &str) -> Option<Value> {
-    let url = url::Url::parse(raw).ok()?;
-    if url.scheme() != "nini" {
-        return None;
-    }
-    if url.host_str()? != "pair" {
-        return None;
-    }
-    let mut code: Option<String> = None;
-    let mut relay: Option<String> = None;
-    for (key, value) in url.query_pairs() {
-        match key.as_ref() {
-            "code" => code = Some(value.into_owned()),
-            "relay" => relay = Some(value.into_owned()),
-            _ => {}
-        }
-    }
-    Some(json!({ "url": raw, "code": code, "relay": relay }))
-}
-
-/// Focus the main window, remember the payload for late windows and dispatch it
-/// twice (immediately + after the page settles) since the console has no
-/// listener during its first paint.
-pub fn dispatch_pair(app: &AppHandle, payload: Value) {
-    eprintln!("[nini-desktop] deep link → {}", payload);
+/// `nini://pair...` deep link → open/update the client window.
+pub fn dispatch_pair(app: &AppHandle, remote: ClientRemote) {
+    eprintln!("[nini-desktop] deep link pair → machine={}", remote.machine_label());
     if let Ok(mut guard) = app.state::<AppState>().pending_pair.lock() {
-        *guard = Some(payload.clone());
+        *guard = serde_json::to_value(&remote).ok();
     }
-    show_main(app);
-    let _ = app.emit("nini://pair", payload.clone());
-
-    let delayed = app.clone();
-    tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-        let _ = delayed.emit("nini://pair", payload);
-    });
+    open_client_window(app, Some(remote));
 }
 
-/// Handle `nini://` arguments (second launch and CLI-style opens).
-///
-/// A protocol launch on Windows hands the URL to the exe as a plain argv entry,
-/// and shells quote it inconsistently (`"nini://..."`, `--nini://...`), so every
-/// argument is normalised before parsing; anything that is still not a `nini://`
-/// URL is ignored.
-pub fn handle_args(app: &AppHandle, args: impl IntoIterator<Item = String>) {
+/// Handle `nini://` arguments (second launch and CLI-style opens). Returns the
+/// number of URLs that were routed.
+pub fn handle_args(app: &AppHandle, args: impl IntoIterator<Item = String>) -> usize {
+    let mut handled = 0;
     for raw in args {
-        let trimmed = raw.trim().trim_matches('"').trim_matches('\'');
-        let candidate = trimmed.strip_prefix("--").unwrap_or(trimmed);
-        if let Some(payload) = parse_pair_url(candidate) {
-            dispatch_pair(app, payload);
+        match launch::classify_arg(&raw) {
+            Some(launch::LaunchAction::Pair(remote)) => {
+                dispatch_pair(app, remote);
+                handled += 1;
+            }
+            Some(launch::LaunchAction::Project(path)) => {
+                open_host_window(app, Some(path));
+                handled += 1;
+            }
+            None => {}
         }
     }
+    handled
 }

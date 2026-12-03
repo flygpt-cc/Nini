@@ -27,6 +27,54 @@ capture the workspace+identity editor), `NINI_DESKTOP_OPEN_CONNECTORS=1` /
 `NINI_DESKTOP_SNAPSHOT_CONNECTORS=<png>` (open / capture the connector market) and
 the scripted QA hooks listed under [Workspaces](#workspaces) / [Connectors](#connectors).
 
+## Window roles (host / client)
+
+Phase 1 of `docs/DESKTOP-MODES.md`. A window's role is fixed when it is created;
+there is no in-place "switch this window to remote".
+
+| | Host window | Client window |
+| --- | --- | --- |
+| Label | `main`, `host-N` | `client-1` |
+| Title / badge | `本机 · <project> · Nini` | `远程 · <machine> · Nini` |
+| Console URL | `index.html?mode=host` | `index.html?mode=client` |
+| Daemon | start / adopt / control | **never** calls `service.start`, never reads `NINI_HOME` |
+| localStorage | `nini.web.connection` | `nini.web.connection.client` (kept apart so the local token never leaks) |
+| Close | last host window asks keep-in-tray / stop / cancel (default keep) | just closes the socket |
+
+- **Launch** — no recent project → embedded **start screen** (`start.html`, served
+  from `nini-shell://`): `打开本机项目…`, `连接远程…`, and the two recent lists.
+  A remembered project → host window. `NINI_DESKTOP_MODE=client` or a
+  `nini://pair` argv entry → a client-only process (no workspace layout at all).
+- **Recents** — `desktop-recent.json` lives in the OS config dir
+  (`~/Library/Application Support/Nini/` on macOS), *not* under `NINI_HOME`, so a
+  client launch can list remotes without touching the service home. Projects and
+  machines have separate lists.
+- **Deep links** — `nini://pair?code=…&relay=…` opens/updates the client window
+  with a preseeded pairing; `nini://project?path=…` opens a host window. The host
+  window never consumes a pairing.
+- **Tray** — `打开项目…` / `连接远程…` at the top, service actions in the
+  **本机服务** submenu (disabled in a client-only process).
+- **Web badge** — the console's top bar shows `本机 · <project>` or
+  `远程 · <machine>`; clicking opens a small connection-details sheet. A host
+  connect page pointed at a remote URL offers
+  「在新窗口作为客户端打开」/「停止本机并切换（二次确认）」 instead of switching
+  silently.
+- **Not here yet (N119)** — the project registry: each host window is still
+  labelled with the chosen project but shares the active workspace daemon/port.
+
+QA hooks for this layer:
+
+| Env | Effect |
+| --- | --- |
+| `NINI_DESKTOP_MODE=client` | client-only process: no workspace layout, no daemon |
+| `NINI_DESKTOP_FORCE_HOST=1` | keep the old "always a console" launch (QA) |
+| `NINI_DESKTOP_OPEN_CLIENT=1` | open a client window 2 s after boot |
+| `NINI_DESKTOP_OPEN_CLIENT_DELAY=<n>` | seconds before that client window |
+| `NINI_DESKTOP_FORCE_START=1` | show the start screen even with a recent project |
+| `NINI_DESKTOP_CLIENT_URL/TOKEN/RELAY/CODE/MACHINE` | remote to preseed |
+| `NINI_DESKTOP_SNAPSHOT_START=<png>` / `…_CLIENT=<png>` | capture the start / client window |
+| `NINI_DESKTOP_DUMP_URLS=1` | log every window's URL once |
+
 ## Workspaces
 
 One workspace = one `NINI_HOME` directory. Switching a workspace therefore only

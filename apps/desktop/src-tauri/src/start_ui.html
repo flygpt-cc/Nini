@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Nini — 打开项目或连接远程</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #111211;
+        --panel: #191b19;
+        --line: #2c2f2c;
+        --text: #eceee9;
+        --muted: #9aa09a;
+        --accent: #c7f37a;
+        --danger: #f28b82;
+        --radius: 14px;
+      }
+      @media (prefers-color-scheme: light) {
+        :root {
+          --bg: #f4f4f0;
+          --panel: #ffffff;
+          --line: #e2e3de;
+          --text: #1b1d1b;
+          --muted: #6d726d;
+          --accent: #4f7a16;
+          --danger: #b23b32;
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { height: 100%; margin: 0; }
+      body {
+        background: var(--bg);
+        color: var(--text);
+        font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        padding: 22px;
+        display: flex;
+        flex-direction: column;
+        gap: 14px;
+      }
+      header { display: flex; align-items: center; gap: 10px; }
+      .mark {
+        width: 30px; height: 30px; border-radius: 9px;
+        display: grid; place-items: center; font-weight: 700;
+        background: var(--accent); color: var(--bg);
+      }
+      h1 { font-size: 16px; margin: 0; font-weight: 600; }
+      .sub { color: var(--muted); font-size: 12px; }
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        border-radius: var(--radius);
+        padding: 16px;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+      }
+      .card h2 { font-size: 13px; margin: 0; color: var(--muted); font-weight: 500; letter-spacing: .02em; }
+      .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+      button {
+        font: inherit;
+        border-radius: 10px;
+        border: 1px solid var(--line);
+        background: transparent;
+        color: var(--text);
+        padding: 9px 14px;
+        cursor: pointer;
+      }
+      button:hover { border-color: var(--accent); }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #0f120c; font-weight: 600; }
+      button.ghost { color: var(--muted); }
+      .recent { display: flex; flex-direction: column; gap: 6px; }
+      .recent-item {
+        display: flex; align-items: baseline; gap: 8px;
+        padding: 7px 10px; border-radius: 9px; cursor: pointer;
+        border: 1px solid transparent;
+      }
+      .recent-item:hover { background: color-mix(in srgb, var(--accent) 9%, transparent); border-color: var(--line); }
+      .recent-item .name { font-weight: 600; }
+      .recent-item .path { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .empty { color: var(--muted); font-size: 12px; }
+      form.remote { display: none; flex-direction: column; gap: 10px; border-top: 1px dashed var(--line); padding-top: 12px; }
+      form.remote.open { display: flex; }
+      .tabs { display: flex; gap: 6px; }
+      .tabs button { padding: 5px 10px; font-size: 12px; }
+      .tabs button.active { border-color: var(--accent); color: var(--accent); }
+      label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+      input {
+        font: inherit; color: var(--text); background: var(--bg);
+        border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px;
+      }
+      input:focus { outline: none; border-color: var(--accent); }
+      .row { display: flex; gap: 8px; }
+      .row > * { flex: 1; }
+      .error { color: var(--danger); font-size: 12px; min-height: 16px; }
+      footer { margin-top: auto; color: var(--muted); font-size: 11px; }
+      code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    </style>
+  </head>
+  <body>
+    <header>
+      <span class="mark">n</span>
+      <div>
+        <h1>Nini</h1>
+        <div class="sub">本机跑一个项目，或连到另一台机器</div>
+      </div>
+    </header>
+
+    <section class="card">
+      <h2>本机项目</h2>
+      <div class="actions">
+        <button id="pick-project" class="primary">打开本机项目…</button>
+      </div>
+      <div class="recent" id="recent-projects"></div>
+      <div class="empty" id="projects-empty">没有最近项目。选择一个目录，它会在本机启动 daemon。</div>
+    </section>
+
+    <section class="card">
+      <h2>远程机器</h2>
+      <div class="actions">
+        <button id="connect-remote" class="primary">连接远程…</button>
+      </div>
+      <div class="recent" id="recent-machines"></div>
+      <div class="empty" id="machines-empty">没有最近的远程。输入 URL + token，或中继配对码。</div>
+
+      <form class="remote" id="remote-form">
+        <div class="tabs" role="tablist">
+          <button type="button" id="tab-direct" class="active">URL + token</button>
+          <button type="button" id="tab-relay">配对码</button>
+        </div>
+        <div id="direct-fields">
+          <label>URL
+            <input id="remote-url" placeholder="http://mac-mini.local:4096" spellcheck="false" autocomplete="off" />
+          </label>
+          <label>Token
+            <input id="remote-token" type="password" placeholder="remote ~/.nini/token" spellcheck="false" autocomplete="off" />
+          </label>
+        </div>
+        <div id="relay-fields" style="display:none">
+          <label>Relay
+            <input id="relay-url" placeholder="wss://relay.example.com" spellcheck="false" autocomplete="off" />
+          </label>
+          <label>配对码
+            <input id="relay-code" placeholder="XXXXX-XXXXX" spellcheck="false" autocomplete="one-time-code" />
+          </label>
+        </div>
+        <div class="row">
+          <button type="submit" class="primary" id="remote-submit">作为客户端打开</button>
+          <button type="button" class="ghost" id="remote-cancel">取消</button>
+        </div>
+        <div class="error" id="remote-error"></div>
+      </form>
+    </section>
+
+    <footer>宿主窗口会启动本机服务；远程窗口只连出去，不启动任何本地进程。</footer>
+
+    <script>
+      (function () {
+        const invoke =
+          (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ||
+          (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke);
+        const $ = (id) => document.getElementById(id);
+        let mode = 'direct';
+
+        function fail(error) {
+          const message = typeof error === 'string' ? error : (error && error.message) || String(error);
+          $('remote-error').textContent = message;
+        }
+
+        async function call(command, args) {
+          if (!invoke) throw new Error('IPC 不可用（这不是 Tauri 窗口）');
+          return invoke(command, args || {});
+        }
+
+        function renderList(root, items, onPick) {
+          root.innerHTML = '';
+          for (const item of items) {
+            const row = document.createElement('div');
+            row.className = 'recent-item';
+            const name = document.createElement('span');
+            name.className = 'name';
+            name.textContent = item.name || item.machine || '?';
+            const path = document.createElement('span');
+            path.className = 'path';
+            path.textContent = item.path || item.url || item.relay || '';
+            row.append(name, path);
+            row.addEventListener('click', () => onPick(item));
+            root.append(row);
+          }
+          return items.length > 0;
+        }
+
+        async function refreshRecents() {
+          let data = { projects: [], machines: [] };
+          try {
+            data = await call('nini_desktop_recent');
+          } catch (error) {
+            // Recents are a convenience; a failure must not block the page.
+            console.warn('recent list failed', error);
+          }
+          const hasProjects = renderList($('recent-projects'), data.projects || [], (item) => {
+            void call('nini_desktop_open_project', { path: item.path }).catch(fail);
+          });
+          $('projects-empty').style.display = hasProjects ? 'none' : 'block';
+          const hasMachines = renderList($('recent-machines'), data.machines || [], (item) => {
+            const remote = { machine: item.machine || '', url: item.url || '', relay: item.relay || '' };
+            void call('nini_desktop_connect_remote', { remote }).catch(fail);
+          });
+          $('machines-empty').style.display = hasMachines ? 'none' : 'block';
+        }
+
+        $('pick-project').addEventListener('click', () => {
+          $('remote-error').textContent = '';
+          call('nini_desktop_pick_project').catch(fail);
+        });
+
+        $('connect-remote').addEventListener('click', () => {
+          $('remote-form').classList.add('open');
+          $('remote-url').focus();
+        });
+        $('remote-cancel').addEventListener('click', () => {
+          $('remote-form').classList.remove('open');
+          $('remote-error').textContent = '';
+        });
+
+        $('tab-direct').addEventListener('click', () => {
+          mode = 'direct';
+          $('tab-direct').classList.add('active');
+          $('tab-relay').classList.remove('active');
+          $('direct-fields').style.display = '';
+          $('relay-fields').style.display = 'none';
+        });
+        $('tab-relay').addEventListener('click', () => {
+          mode = 'relay';
+          $('tab-relay').classList.add('active');
+          $('tab-direct').classList.remove('active');
+          $('direct-fields').style.display = 'none';
+          $('relay-fields').style.display = '';
+        });
+
+        $('remote-form').addEventListener('submit', (event) => {
+          event.preventDefault();
+          $('remote-error').textContent = '';
+          const remote =
+            mode === 'relay'
+              ? { relay: $('relay-url').value.trim(), code: $('relay-code').value.trim().toUpperCase() }
+              : { url: $('remote-url').value.trim(), token: $('remote-token').value.trim() };
+          if (mode === 'direct' && !remote.url) {
+            fail('请填写远程 URL');
+            return;
+          }
+          if (mode === 'relay' && (!remote.relay || !remote.code)) {
+            fail('请填写 relay 与配对码');
+            return;
+          }
+          call('nini_desktop_connect_remote', { remote }).catch(fail);
+        });
+
+        refreshRecents();
+      })();
+    </script>
+  </body>
+</html>

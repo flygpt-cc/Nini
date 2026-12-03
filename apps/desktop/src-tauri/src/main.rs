@@ -10,6 +10,7 @@ mod commands;
 mod connectors;
 mod http_util;
 mod import_window;
+mod launch;
 mod notify;
 mod service;
 mod settings;
@@ -34,8 +35,11 @@ fn main() {
         // Single instance must be the first plugin so a second launch never
         // initialises a second tray/webview.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            windows::show_main(app);
-            windows::handle_args(app, argv);
+            // A pairing/project URL opens the matching window; a plain second
+            // launch focuses the console or the start screen.
+            if windows::handle_args(app, argv) == 0 {
+                windows::show_main(app);
+            }
         }))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_shell::init())
@@ -66,6 +70,12 @@ fn main() {
             commands::nini_desktop_service,
             commands::nini_desktop_new_window,
             commands::nini_desktop_open_logs,
+            commands::nini_desktop_mode,
+            commands::nini_desktop_recent,
+            commands::nini_desktop_pick_project,
+            commands::nini_desktop_open_project,
+            commands::nini_desktop_connect_remote,
+            commands::nini_desktop_open_client,
             commands::nini_desktop_snapshot,
             commands::nini_desktop_workspaces,
             commands::nini_desktop_workspace_create,
@@ -87,22 +97,31 @@ fn main() {
         ])
         .setup(|app| {
             let handle = app.handle().clone();
-            app.manage(AppState::new());
+            let env_mode = std::env::var("NINI_DESKTOP_MODE").ok();
+            let argv: Vec<String> = std::env::args().skip(1).collect();
+            // A `nini://pair` launch is a client-only process: no workspace
+            // layout, no token, no daemon.
+            let process_mode = launch::process_mode_for(env_mode.as_deref(), &argv);
+            app.manage(AppState::new(process_mode));
 
             // Log the resolved workspace layout: this is the first thing to look
             // at when a switch "did not take".
             {
                 let state = handle.state::<AppState>();
-                let active = state
-                    .workspaces
-                    .active_name()
-                    .unwrap_or_else(|| "(none)".to_string());
-                eprintln!(
-                    "[nini-desktop] workspaces root={} active={} ({} 个)",
-                    state.workspaces.root().display(),
-                    active,
-                    state.workspaces.list().len()
-                );
+                if state.client_process() {
+                    eprintln!("[nini-desktop] client process (NINI_DESKTOP_MODE=client): no local service");
+                } else {
+                    let active = state
+                        .workspaces
+                        .active_name()
+                        .unwrap_or_else(|| "(none)".to_string());
+                    eprintln!(
+                        "[nini-desktop] workspaces root={} active={} ({} 个)",
+                        state.workspaces.root().display(),
+                        active,
+                        state.workspaces.list().len()
+                    );
+                }
             }
 
             // Tray first: it is the only UI while the daemon starts.
@@ -122,17 +141,63 @@ fn main() {
                 }
             }
 
-            // Deep links: `nini://pair?code=...&relay=...`
+            // Deep links: `nini://pair?...` opens/updates a **client** window;
+            // `nini://project?path=...` opens a host window for that project.
             let deep_link_handle = handle.clone();
             app.deep_link().on_open_url(move |event| {
                 for url in event.urls() {
-                    if let Some(payload) = windows::parse_pair_url(url.as_str()) {
-                        windows::dispatch_pair(&deep_link_handle, payload);
+                    if let Some(action) = launch::classify_arg(url.as_str()) {
+                        match action {
+                            launch::LaunchAction::Pair(remote) => {
+                                windows::dispatch_pair(&deep_link_handle, remote)
+                            }
+                            launch::LaunchAction::Project(path) => {
+                                windows::open_host_window(&deep_link_handle, Some(path));
+                            }
+                        }
                     }
                 }
             });
 
-            windows::handle_args(&handle, std::env::args().skip(1));
+            // Decide where this launch lands. A `nini://` argv entry is routed
+            // first; only when no argument was handled do we apply the default.
+            let handled = windows::handle_args(&handle, argv.clone());
+            if handled == 0 {
+                let force_host = launch::force_host_from_env(
+                    env_mode.as_deref(),
+                    std::env::var("NINI_WORKSPACE").ok().as_deref(),
+                );
+                let recent = handle.state::<AppState>().recent_snapshot();
+                let target = launch::resolve_launch(
+                    env_mode.as_deref(),
+                    &recent,
+                    std::env::var("NINI_WORKSPACE").ok().as_deref(),
+                    &[],
+                    force_host,
+                );
+                // QA: prove the start screen even when a recent project exists
+                // (the normal launch goes straight to that project's host).
+                let target = if std::env::var("NINI_DESKTOP_FORCE_START")
+                    .map(|value| value == "1")
+                    .unwrap_or(false)
+                {
+                    launch::LaunchTarget::Start
+                } else {
+                    target
+                };
+                match target {
+                    launch::LaunchTarget::Client => {
+                        // Pure remote console: no daemon, no workspace layout.
+                        windows::open_client_window(&handle, None);
+                    }
+                    launch::LaunchTarget::Host(project) => {
+                        boot_host(&handle, project);
+                    }
+                    launch::LaunchTarget::Start => {
+                        windows::open_start_window(&handle);
+                    }
+                }
+            }
 
             // Verification hook: `NINI_DESKTOP_SNAPSHOT=/tmp/x.png` writes a PNG
             // of the window's web content (used by QA; see README). Wait until
@@ -234,58 +299,28 @@ fn main() {
                 });
             }
 
-            // Event stream → notifications (reconnects every 5 s).
-            tauri::async_runtime::spawn(notify::run(handle.clone()));
-
-            // Reuse a running service (or start one) **before** the window
-            // exists: the injected connection record must point at a healthy
-            // daemon, otherwise the console paints "连接失败" on first launch.
-            let boot_handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                let service = boot_handle.state::<AppState>().service();
-                match service.status().state() {
-                    "running" => eprintln!("[nini-desktop] reused the running nini-service"),
-                    "stopped" => match service.start(&boot_handle).await {
-                        Ok(outcome) => eprintln!("[nini-desktop] {}", outcome.describe()),
-                        Err(error) => {
-                            eprintln!("[nini-desktop] cannot start nini-service: {error}");
-                            tray::notify_error(&boot_handle, "无法启动 nini-service", &error);
-                        }
-                    },
-                    other => {
-                        let message = format!("{}（{}）", service.status().summary(), other);
-                        eprintln!("[nini-desktop] {message}");
-                        tray::notify_error(&boot_handle, "本地服务不可用", &message);
-                    }
-                }
-                let status = service.status();
-                tray::refresh(&boot_handle, &status);
-                let _ = boot_handle.emit("nini://service", status.to_json());
-
-                // 1280x860, min 960x600, dark title bar; hidden for login launches.
-                let window_handle = boot_handle.clone();
-                let _ = boot_handle.run_on_main_thread(move || {
-                    if window_handle.get_webview_window("main").is_none() {
-                        if let Err(error) = windows::create_window(&window_handle, "main") {
-                            eprintln!("[nini-desktop] cannot create main window: {error}");
-                        }
-                    }
-                });
-            });
+            // Event stream → notifications (reconnects every 5 s). A client
+            // process has no local daemon and must not read the token file.
+            if !handle.state::<AppState>().client_process() {
+                tauri::async_runtime::spawn(notify::run(handle.clone()));
+            }
 
             // QA hooks (never needed for normal use):
             //   NINI_DESKTOP_SWITCH_TO=<name>   switch once after boot
             //   NINI_DESKTOP_QA=1               scripted create → switch → switch back → delete
             //   NINI_DESKTOP_EXIT_AFTER_SECS=n  quit after n seconds (scripted runs)
             let qa_handle = handle.clone();
+            let qa_is_host = !handle.state::<AppState>().client_process();
             tauri::async_runtime::spawn(async move {
                 tokio::time::sleep(Duration::from_secs(5)).await;
-                if std::env::var("NINI_DESKTOP_QA").map(|value| value == "1").unwrap_or(false) {
-                    qa_scenario(&qa_handle).await;
-                } else if let Ok(name) = std::env::var("NINI_DESKTOP_SWITCH_TO") {
-                    match workspace_ops::switch(&qa_handle, &name).await {
-                        Ok(message) => eprintln!("[nini-desktop] switch ok: {message}"),
-                        Err(error) => eprintln!("[nini-desktop] switch failed: {error}"),
+                if qa_is_host {
+                    if std::env::var("NINI_DESKTOP_QA").map(|value| value == "1").unwrap_or(false) {
+                        qa_scenario(&qa_handle).await;
+                    } else if let Ok(name) = std::env::var("NINI_DESKTOP_SWITCH_TO") {
+                        match workspace_ops::switch(&qa_handle, &name).await {
+                            Ok(message) => eprintln!("[nini-desktop] switch ok: {message}"),
+                            Err(error) => eprintln!("[nini-desktop] switch failed: {error}"),
+                        }
                     }
                 }
                 if let Ok(secs) = std::env::var("NINI_DESKTOP_EXIT_AFTER_SECS") {
@@ -298,21 +333,66 @@ fn main() {
             });
 
             // Health probe every 5 s drives the tray and `nini://service`.
-            let poll_handle = handle.clone();
-            tauri::async_runtime::spawn(async move {
-                let mut last_state = String::new();
-                loop {
-                    tokio::time::sleep(Duration::from_secs(5)).await;
-                    let service = poll_handle.state::<AppState>().service();
-                    let status = service.status();
-                    tray::refresh(&poll_handle, &status);
-                    let current = status.state().to_string();
-                    if current != last_state {
-                        last_state = current;
-                        let _ = poll_handle.emit("nini://service", status.to_json());
+            // A client process has nothing to probe.
+            if !handle.state::<AppState>().client_process() {
+                let poll_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut last_state = String::new();
+                    loop {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        let service = poll_handle.state::<AppState>().service();
+                        let status = service.status();
+                        tray::refresh(&poll_handle, &status);
+                        let current = status.state().to_string();
+                        if current != last_state {
+                            last_state = current;
+                            let _ = poll_handle.emit("nini://service", status.to_json());
+                        }
                     }
-                }
-            });
+                });
+            }
+
+            // Mode QA hooks: capture the start screen / client window, and open
+            // a client window on demand (`NINI_DESKTOP_OPEN_CLIENT=1`).
+            if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_START") {
+                spawn_snapshot(handle.clone(), windows::START_LABEL, path, 3);
+            }
+            if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_CLIENT") {
+                spawn_snapshot(handle.clone(), windows::CLIENT_LABEL, path, 5);
+            }
+            if std::env::var("NINI_DESKTOP_DUMP_URLS").map(|value| value == "1").unwrap_or(false) {
+                let urls_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    for (label, window) in urls_handle.webview_windows() {
+                        if let Ok(url) = window.url() {
+                            eprintln!("[nini-desktop][qa] window {label} url={url}");
+                        }
+                    }
+                });
+            }
+            if std::env::var("NINI_DESKTOP_OPEN_CLIENT")
+                .map(|value| value == "1")
+                .unwrap_or(false)
+            {
+                let client_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let delay = std::env::var("NINI_DESKTOP_OPEN_CLIENT_DELAY")
+                        .ok()
+                        .and_then(|value| value.trim().parse::<u64>().ok())
+                        .unwrap_or(2);
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    let remote = launch::ClientRemote {
+                        url: std::env::var("NINI_DESKTOP_CLIENT_URL").ok(),
+                        token: std::env::var("NINI_DESKTOP_CLIENT_TOKEN").ok(),
+                        relay: std::env::var("NINI_DESKTOP_CLIENT_RELAY").ok(),
+                        code: std::env::var("NINI_DESKTOP_CLIENT_CODE").ok(),
+                        machine: std::env::var("NINI_DESKTOP_CLIENT_MACHINE").ok(),
+                    };
+                    let remote = if remote.is_empty() { None } else { Some(remote) };
+                    windows::open_client_window(&client_handle, remote);
+                });
+            }
 
             Ok(())
         })
@@ -330,6 +410,40 @@ fn main() {
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (handle, event);
+    });
+}
+
+/// Start (or reuse) the daemon for a host launch, then open its window. The
+/// daemon is started **before** the webview exists so the injected connection
+/// points at a healthy service on first paint (same reason as the old boot).
+fn boot_host(handle: &AppHandle, project: std::path::PathBuf) {
+    let boot_handle = handle.clone();
+    tauri::async_runtime::spawn(async move {
+        let service = boot_handle.state::<AppState>().service();
+        match service.status().state() {
+            "running" => eprintln!("[nini-desktop] reused the running nini-service"),
+            "stopped" => match service.start(&boot_handle).await {
+                Ok(outcome) => eprintln!("[nini-desktop] {}", outcome.describe()),
+                Err(error) => {
+                    eprintln!("[nini-desktop] cannot start nini-service: {error}");
+                    tray::notify_error(&boot_handle, "无法启动 nini-service", &error);
+                }
+            },
+            other => {
+                let message = format!("{}（{}）", service.status().summary(), other);
+                eprintln!("[nini-desktop] {message}");
+                tray::notify_error(&boot_handle, "本地服务不可用", &message);
+            }
+        }
+        let status = service.status();
+        tray::refresh(&boot_handle, &status);
+        let _ = boot_handle.emit("nini://service", status.to_json());
+
+        let project = project.clone();
+        let window_handle = boot_handle.clone();
+        let _ = boot_handle.run_on_main_thread(move || {
+            windows::open_host_window(&window_handle, Some(project));
+        });
     });
 }
 

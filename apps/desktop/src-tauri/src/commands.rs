@@ -6,8 +6,10 @@
 //! or write outside `<root>/workspaces/<active>`.
 
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
+use crate::launch::ClientRemote;
 use crate::service::ServiceStatus;
 use crate::state::AppState;
 use crate::workspace::IDENTITY_FILES;
@@ -15,8 +17,22 @@ use crate::workspace::IDENTITY_FILES;
 /// Guard rail for the identity editor: these are notes, not payloads.
 const IDENTITY_MAX_BYTES: usize = 1 << 20;
 
+/// A client process never probes (or cleans) the local service home.
+fn remote_status() -> Value {
+    json!({
+        "state": "remote",
+        "summary": "远程窗口（无本地服务）",
+        "port": null,
+        "tokenMatches": false,
+        "pid": null,
+    })
+}
+
 #[tauri::command]
 pub fn nini_desktop_status(state: State<'_, AppState>) -> Value {
+    if state.client_process() {
+        return remote_status();
+    }
     state.service().status().to_json()
 }
 
@@ -26,6 +42,9 @@ pub async fn nini_desktop_service(
     app: AppHandle,
     action: String,
 ) -> Result<Value, String> {
+    if app.state::<AppState>().client_process() {
+        return Err("这个窗口是远程客户端，没有本地服务可控制".to_string());
+    }
     let service = app.state::<AppState>().service();
     match action.as_str() {
         "start" => {
@@ -47,18 +66,112 @@ pub async fn nini_desktop_service(
 
 #[tauri::command]
 pub fn nini_desktop_new_window(app: AppHandle) -> Result<String, String> {
-    let state = app.state::<AppState>();
-    let seq = state
-        .window_seq
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let label = format!("win-{seq}");
-    crate::windows::create_window(&app, &label).map_err(|error| error.to_string())?;
-    Ok(label)
+    // A new console is always a host window (the tray's 「新建窗口」 keeps the
+    // old meaning); a remote is opened through 「连接远程…」.
+    Ok(crate::windows::open_host_window(&app, None))
 }
 
 #[tauri::command]
 pub fn nini_desktop_open_logs(app: AppHandle) -> Result<(), String> {
+    if app.state::<AppState>().client_process() {
+        return Err("远程窗口没有本地服务日志".to_string());
+    }
     app.state::<AppState>().service().open_logs(&app)
+}
+
+// ------------------------------------------------------- windows and recents
+
+/// `{ mode, label, project, machine }` for the calling window. The web badge
+/// uses it; it never exposes the token.
+#[tauri::command]
+pub fn nini_desktop_mode(window: WebviewWindow, app: AppHandle) -> Value {
+    let label = window.label().to_string();
+    let info = app.state::<AppState>().window_info(&label);
+    match info {
+        Some(info) => json!({
+            "mode": info.mode.as_str(),
+            "label": label,
+            "project": info.project,
+            "machine": info.machine,
+        }),
+        None => json!({
+            "mode": if label == crate::windows::START_LABEL { "start" } else if app.state::<AppState>().client_process() { "client" } else { "host" },
+            "label": label,
+            "project": Value::Null,
+            "machine": Value::Null,
+        }),
+    }
+}
+
+#[tauri::command]
+pub fn nini_desktop_recent(app: AppHandle) -> Value {
+    app.state::<AppState>().recent_snapshot().to_json()
+}
+
+/// Directory picker → host window. Runs the blocking native dialog off the main
+/// thread (a Tauri command already runs on a worker thread).
+#[tauri::command]
+pub async fn nini_desktop_pick_project(app: AppHandle) -> Result<Value, String> {
+    pick_project(app).await
+}
+
+/// Shared by the command and the tray's 「打开项目…」 item.
+pub async fn pick_project(app: AppHandle) -> Result<Value, String> {
+    let picker = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        picker
+            .dialog()
+            .file()
+            .set_title("选择本机项目")
+            .blocking_pick_folder()
+    })
+    .await
+    .map_err(|error| error.to_string())?;
+    let Some(path) = picked else {
+        return Ok(json!({ "cancelled": true }));
+    };
+    let dir = path.into_path().map_err(|error| error.to_string())?;
+    let label = crate::windows::open_host_window(&app, Some(dir.clone()));
+    Ok(json!({ "cancelled": false, "path": dir.to_string_lossy(), "label": label }))
+}
+
+#[tauri::command]
+pub fn nini_desktop_open_project(app: AppHandle, path: String) -> Result<String, String> {
+    let dir = std::path::PathBuf::from(path);
+    if !dir.is_dir() {
+        return Err(format!("不是目录：{}", dir.display()));
+    }
+    Ok(crate::windows::open_host_window(&app, Some(dir)))
+}
+
+#[tauri::command]
+pub fn nini_desktop_connect_remote(app: AppHandle, remote: ClientRemote) -> Result<String, String> {
+    if remote.is_empty() {
+        return Err("缺少远程 URL / 配对码".to_string());
+    }
+    Ok(crate::windows::open_client_window(&app, Some(remote)))
+}
+
+/// Open a client window for a host connect page ("在新窗口作为客户端打开").
+#[tauri::command]
+pub fn nini_desktop_open_client(
+    app: AppHandle,
+    url: Option<String>,
+    token: Option<String>,
+    relay: Option<String>,
+    code: Option<String>,
+) -> Result<String, String> {
+    let remote = ClientRemote {
+        url,
+        token,
+        relay,
+        code,
+        machine: None,
+    };
+    if remote.is_empty() {
+        return Err("缺少远程地址".to_string());
+    }
+    Ok(crate::windows::open_client_window(&app, Some(remote)))
 }
 
 /// Write a PNG of the main window's web content. No TCC permission required

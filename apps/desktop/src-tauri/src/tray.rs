@@ -27,6 +27,7 @@ pub struct TrayItems {
     pub start: MenuItem<Wry>,
     pub stop: MenuItem<Wry>,
     pub restart: MenuItem<Wry>,
+    pub host_menu: Submenu<Wry>,
     pub workspace_menu: Submenu<Wry>,
     pub shortcut: CheckMenuItem<Wry>,
     pub autostart: CheckMenuItem<Wry>,
@@ -34,6 +35,9 @@ pub struct TrayItems {
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "打开窗口", true, None::<&str>)?;
+    let open_project = MenuItem::with_id(app, "open-project", "打开项目…", true, None::<&str>)?;
+    let connect_remote =
+        MenuItem::with_id(app, "connect-remote", "连接远程…", true, None::<&str>)?;
     let status = MenuItem::with_id(app, "status", "○ 未运行 :4096", false, None::<&str>)?;
     let start = MenuItem::with_id(app, "start", "启动服务", true, None::<&str>)?;
     let stop = MenuItem::with_id(app, "stop", "停止服务", false, None::<&str>)?;
@@ -42,10 +46,18 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let connectors = MenuItem::with_id(app, "connectors", "连接器…", true, None::<&str>)?;
     let import_opencode =
         MenuItem::with_id(app, "import-opencode", "导入 opencode…", true, None::<&str>)?;
-    let new_window = MenuItem::with_id(app, "new-window", "新建窗口", true, None::<&str>)?;
+    let new_window = MenuItem::with_id(app, "new-window", "新建本机窗口", true, None::<&str>)?;
     let connect_local =
         MenuItem::with_id(app, "connect-local", "重置并连接本地服务", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出 Nini", true, None::<&str>)?;
+
+    // Service controls only make sense for a host; they live in a dedicated
+    // submenu so a client-only session never grows a "start local service" item
+    // at the top level.
+    let host_menu = Submenu::with_id(app, "host-service", "本机服务", true)?;
+    for item in [&status, &start, &stop, &restart, &logs] {
+        host_menu.append(item)?;
+    }
 
     // The submenu is rebuilt in place on every workspace change, so its handle
     // must survive into `TrayItems`.
@@ -74,17 +86,15 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         app,
         &[
             &open,
-            &status,
+            &open_project,
+            &connect_remote,
+            &new_window,
             &PredefinedMenuItem::separator(app)?,
-            &start,
-            &stop,
-            &restart,
-            &logs,
+            &host_menu,
             &connectors,
             &import_opencode,
             &PredefinedMenuItem::separator(app)?,
             &workspace_menu,
-            &new_window,
             &connect_local,
             &PredefinedMenuItem::separator(app)?,
             &shortcut,
@@ -132,14 +142,23 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
             start,
             stop,
             restart,
+            host_menu,
             workspace_menu,
             shortcut,
             autostart,
         });
     }
 
-    let initial = app.state::<AppState>().service().status();
-    refresh(app, &initial);
+    let initial = if app.state::<AppState>().client_process() {
+        None
+    } else {
+        Some(app.state::<AppState>().service().status())
+    };
+    if let Some(status) = initial {
+        refresh(app, &status);
+    } else {
+        refresh_remote(app);
+    }
     Ok(())
 }
 
@@ -209,6 +228,11 @@ pub fn refresh(app: &AppHandle, status: &ServiceStatus) {
         .and_then(|guard| guard.clone());
     let Some(items) = items else { return };
 
+    if app.state::<AppState>().client_process() {
+        refresh_remote_items(&items);
+        return;
+    }
+
     let _ = items.status.set_text(status.summary());
     let running = status.state() == "running";
     let _ = items.start.set_enabled(!running);
@@ -218,6 +242,27 @@ pub fn refresh(app: &AppHandle, status: &ServiceStatus) {
     if let Some(tray) = app.tray_by_id("nini") {
         let _ = tray.set_tooltip(Some(format!("Nini — {}", status.summary())));
     }
+}
+
+/// A client-only process has no daemon: disable the whole host service group.
+pub fn refresh_remote(app: &AppHandle) {
+    let items = app
+        .state::<AppState>()
+        .items
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone());
+    if let Some(items) = items {
+        refresh_remote_items(&items);
+    }
+}
+
+fn refresh_remote_items(items: &TrayItems) {
+    let _ = items.status.set_text("远程模式 · 无本地服务");
+    let _ = items.start.set_enabled(false);
+    let _ = items.stop.set_enabled(false);
+    let _ = items.restart.set_enabled(false);
+    let _ = items.host_menu.set_enabled(false);
 }
 
 /// Flat text rendering of the live tray menu, for logs and QA
@@ -285,6 +330,17 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
     }
     match id.as_str() {
         "open" => windows::show_main(app),
+        "open-project" => {
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                if let Err(error) = crate::commands::pick_project(handle.clone()).await {
+                    notify_error(&handle, "打开项目失败", &error);
+                }
+            });
+        }
+        "connect-remote" => {
+            windows::open_client_window(app, None);
+        }
         "new-window" => new_window(app),
         "start" => run_service_action(app, "start"),
         "stop" => run_service_action(app, "stop"),
@@ -308,14 +364,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
 }
 
 fn new_window(app: &AppHandle) {
-    let state = app.state::<AppState>();
-    let seq = state
-        .window_seq
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let label = format!("win-{seq}");
-    if let Err(error) = windows::create_window(app, &label) {
-        notify_error(app, "新建窗口失败", &error.to_string());
-    }
+    windows::open_host_window(app, None);
 }
 
 fn run_service_action(app: &AppHandle, action: &'static str) {
@@ -411,24 +460,35 @@ fn toggle_autostart(app: &AppHandle) {
     }
 }
 
-/// Point the main window's stored connection at the local service and reload.
+/// Point the first host window's stored connection at the local service.
 fn connect_local(app: &AppHandle) {
+    if app.state::<AppState>().client_process() {
+        notify_error(app, "无法连接本地服务", "这是远程客户端窗口，不控制本机服务。");
+        return;
+    }
     let service = app.state::<AppState>().service();
     if service.token().is_none() {
         notify_error(
             app,
             "无法连接本地服务",
             &format!(
-                "缺少 {}。先启动服务（托盘 → 启动服务）。",
+                "缺少 {}。先启动服务（托盘 → 本机服务 → 启动服务）。",
                 service.token_path().display()
             ),
         );
         return;
     }
     windows::show_main(app);
-    if let Some(window) = app.get_webview_window("main") {
-        if let Err(error) = windows::inject_connection(app, &window) {
-            notify_error(app, "注入本地连接失败", &error);
+    if let Some(label) = app
+        .state::<AppState>()
+        .labels_with_mode(crate::launch::WindowMode::Host)
+        .into_iter()
+        .next()
+    {
+        if let Some(window) = app.get_webview_window(&label) {
+            if let Err(error) = windows::inject_connection(app, &window) {
+                notify_error(app, "注入本地连接失败", &error);
+            }
         }
     }
 }

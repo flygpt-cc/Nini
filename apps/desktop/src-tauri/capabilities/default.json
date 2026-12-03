@@ -4,7 +4,9 @@
   "description": "Capabilities for the Nini desktop windows (console, extra windows, workspace/identity editor).",
   "windows": [
     "main",
-    "win-*",
+    "host-*",
+    "client-*",
+    "start",
     "identity",
     "connectors",
     "import"
