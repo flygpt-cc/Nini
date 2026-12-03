@@ -944,6 +944,38 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '删除会话「{title}」？',
     en: 'Delete the session “{title}”?',
   },
+  'session.deleteEyebrow': {
+    zh: '永久删除 · 无法恢复',
+    en: 'Permanent · cannot be undone',
+  },
+  'session.deleteTitle': {
+    zh: '删除会话「{title}」？',
+    en: 'Delete the session “{title}”?',
+  },
+  'session.deleteBody': {
+    zh: '将从本机数据库永久删除该会话的消息、工具记录、审批与事件，无法恢复。',
+    en: 'This permanently deletes the session’s messages, tool records, approvals and events from the local database. It cannot be undone.',
+  },
+  'session.deleteRunning': {
+    zh: '该会话正在运行，删除会先中止当前回合并清空队列。',
+    en: 'This session is running: deleting it aborts the current turn and clears the queue first.',
+  },
+  'session.deleteDanger': {
+    zh: '永久删除',
+    en: 'Delete permanently',
+  },
+  'session.deleteDeleting': {
+    zh: '删除中…',
+    en: 'Deleting…',
+  },
+  'session.deleteFailed': {
+    zh: '删除失败：{message}',
+    en: 'Could not delete the session: {message}',
+  },
+  'session.deleteAria': {
+    zh: '删除会话「{title}」',
+    en: 'Delete the session “{title}”',
+  },
   'session.loadMore': {
     zh: '加载更多',
     en: 'Load more',

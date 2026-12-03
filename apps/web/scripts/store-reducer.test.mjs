@@ -64,7 +64,7 @@ execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { applyEvents, mergeHistory } = await import(
+const { applyEvents, forgetSession, mergeHistory } = await import(
   pathToFileURL(path.join(outDir, 'store/events.js')).href
 );
 

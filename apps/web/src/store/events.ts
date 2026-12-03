@@ -360,6 +360,90 @@ export function mergeHistory(
   };
 }
 
+/**
+ * Drop every local trace of one session.
+ *
+ * Used both by `session.deleted` and by an explicit `DELETE` (200 or 404): a
+ * deleted session must not leave cached messages, parts, history paging state,
+ * approvals, policy rows, notices, or a queued prompt behind — otherwise a
+ * later id reuse (or a stale render) would resurrect ghost data.
+ *
+ * The active selection is cleared only when it pointed at this session; the
+ * caller decides what to open next (the store picks the following row).
+ */
+export function forgetSession(state: DataState, id: string): Partial<DataState> {
+  const sessions = { ...state.sessions };
+  delete sessions[id];
+  const queues = { ...state.queues };
+  delete queues[id];
+
+  const removedMessages = new Set(state.messages[id] ?? []);
+  const messageById = { ...state.messageById };
+  for (const [messageId, message] of Object.entries(state.messageById)) {
+    if (message.session === id) {
+      removedMessages.add(messageId);
+      delete messageById[messageId];
+    }
+  }
+  const messages = { ...state.messages };
+  delete messages[id];
+
+  const partById = { ...state.partById };
+  for (const [partId, part] of Object.entries(state.partById)) {
+    if (removedMessages.has(part.message_id)) delete partById[partId];
+  }
+  const parts = { ...state.parts };
+  for (const messageId of removedMessages) {
+    if (parts[messageId]) delete parts[messageId];
+  }
+
+  const history = { ...state.history };
+  delete history[id];
+  const historyLoaded = { ...state.historyLoaded };
+  delete historyLoaded[id];
+  const sending = { ...state.sending };
+  delete sending[id];
+  const turnPermissionCount = { ...state.turnPermissionCount };
+  delete turnPermissionCount[id];
+  const turnKey = { ...state.turnKey };
+  delete turnKey[id];
+
+  // Deleting the open session opens the row that followed it, then the one
+  // before it, then whatever is left — never a dangling `undefined` while the
+  // list still has sessions.
+  const sessionOrder = state.sessionOrder.filter((item) => item !== id);
+  let activeSessionId = state.activeSessionId;
+  if (activeSessionId === id) {
+    const position = state.sessionOrder.indexOf(id);
+    const after = state.sessionOrder[position + 1];
+    const beforeId = state.sessionOrder[position - 1];
+    activeSessionId =
+      (after && after !== id ? after : undefined) ??
+      (beforeId && beforeId !== id ? beforeId : undefined) ??
+      sessionOrder[0];
+  }
+
+  return {
+    sessions,
+    sessionOrder,
+    activeSessionId,
+    queues,
+    messages,
+    messageById,
+    parts,
+    partById,
+    history,
+    historyLoaded,
+    sending,
+    turnPermissionCount,
+    turnKey,
+    permissions: state.permissions.filter((entry) => entry.request.session !== id),
+    policyNotices: (state.policyNotices ?? []).filter((notice) => notice.session !== id),
+    busyNotice: state.busyNotice?.sessionId === id ? null : state.busyNotice,
+    imageNotice: state.imageNotice?.sessionId === id ? null : state.imageNotice,
+  };
+}
+
 export function applyEvent(state: DataState, event: NiniEvent): Partial<DataState> | null {
   const data = rec(event.data);
   const sessionId = event.session ?? undefined;
@@ -414,16 +498,7 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
     case 'session.deleted': {
       const id = str(data.session_id, sessionId ?? '');
       if (!id) return null;
-      const sessions = { ...state.sessions };
-      delete sessions[id];
-      const queues = { ...(state.queues ?? {}) };
-      delete queues[id];
-      return {
-        sessions,
-        queues,
-        sessionOrder: state.sessionOrder.filter((item) => item !== id),
-        activeSessionId: state.activeSessionId === id ? undefined : state.activeSessionId,
-      };
+      return forgetSession(state, id);
     }
 
     case 'message.created':

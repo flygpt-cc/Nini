@@ -1,10 +1,11 @@
 import clsx from 'clsx';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useRef, useState } from 'react';
 
 import { timeAgo } from '../lib/format';
 import { t } from '../lib/i18n';
 import type { Session } from '../lib/types';
 import { useStore } from '../store/useStore';
+import { SessionDeleteDialog } from './SessionDeleteDialog';
 
 export function SessionList({
   onPick,
@@ -28,6 +29,12 @@ export function SessionList({
 
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState('');
+  /** The row awaiting the second confirmation (the dialog is the only way in). */
+  const [pending, setPending] = useState<Session | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  /** Element that opened the dialog; focus goes back there on cancel. */
+  const triggerRef = useRef<HTMLElement | null>(null);
 
   const sorted = useMemo(
     () =>
@@ -42,6 +49,39 @@ export function SessionList({
     await newSession(title);
     setTitle('');
     setCreating(false);
+  };
+
+  const openDelete = (session: Session, trigger: HTMLElement) => {
+    triggerRef.current = trigger;
+    setDeleteError(null);
+    setDeleting(false);
+    setPending(session);
+  };
+
+  const closeDelete = useCallback(() => {
+    setPending(null);
+    setDeleteError(null);
+    setDeleting(false);
+    const trigger = triggerRef.current;
+    triggerRef.current = null;
+    // The row may be gone after a successful delete; only refocus a live node.
+    if (trigger && document.body.contains(trigger)) trigger.focus();
+  }, []);
+
+  const confirmDelete = async () => {
+    if (!pending || deleting) return;
+    setDeleting(true);
+    setDeleteError(null);
+    const outcome = await deleteSession(pending.id);
+    if (outcome.ok) {
+      closeDelete();
+      return;
+    }
+    // Keep the dialog open with a readable line; nothing was deleted.
+    setDeleting(false);
+    setDeleteError(
+      t('session.deleteFailed', { message: outcome.message ?? outcome.code ?? '' }),
+    );
   };
 
   return (
@@ -121,12 +161,19 @@ export function SessionList({
               type="button"
               className="session-delete"
               title={t('session.delete')}
-              onClick={() => {
-                if (window.confirm(t('session.deleteConfirm', { title: session.title })))
-                  void deleteSession(session.id);
-              }}
+              aria-label={t('session.deleteAria', { title: session.title })}
+              data-testid={`session-delete-${session.id}`}
+              onClick={(event) => openDelete(session, event.currentTarget)}
             >
-              ×
+              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
+                <path
+                  d="M6.2 2.2h3.6M2.8 4.4h10.4M4.3 4.4l.6 8.2a1.2 1.2 0 0 0 1.2 1.1h3.8a1.2 1.2 0 0 0 1.2-1.1l.6-8.2M6.6 6.8v4.2M9.4 6.8v4.2"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.3"
+                  strokeLinecap="round"
+                />
+              </svg>
             </button>
           </li>
         ))}
@@ -147,6 +194,16 @@ export function SessionList({
           </li>
         )}
       </ul>
+
+      {pending && (
+        <SessionDeleteDialog
+          session={pending}
+          deleting={deleting}
+          error={deleteError}
+          onCancel={closeDelete}
+          onConfirm={() => void confirmDelete()}
+        />
+      )}
     </div>
   );
 }

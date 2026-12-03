@@ -1571,16 +1571,91 @@ textarea {
   background: transparent;
   color: var(--muted);
   opacity: 0;
+  display: inline-grid;
+  place-items: center;
 }
 
-.session-items li:hover .session-delete {
+/* Reveal on hover *and* keyboard focus: opacity alone still keeps the button in
+   the tab order, so `:focus-within` is what makes it visible for keyboard
+   users. Touch widths pin it to 44px and always visible (see the media blocks). */
+.session-items li:hover .session-delete,
+.session-items li:focus-within .session-delete,
+.session-delete:focus-visible {
   opacity: 1;
+}
+
+.session-delete:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 1px;
 }
 
 .session-delete:hover {
   background: var(--bg-selected);
   color: var(--err);
 }
+
+/* ------------------------------------------------- session delete dialog */
+
+.modal-eyebrow-danger {
+  color: var(--err);
+}
+
+.session-delete-body {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.session-delete-warning {
+  margin: 10px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--err-line);
+  border-radius: 8px;
+  background: var(--err-soft);
+  color: var(--err);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.session-delete-error {
+  margin: 10px 0 0;
+  color: var(--err);
+  font-size: 12.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+/* The destructive action is the only filled red button in the console. */
+.btn.danger-solid {
+  border-color: var(--err);
+  background: var(--err);
+  color: #fff;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.btn.danger-solid:hover:not(:disabled) {
+  filter: brightness(1.08);
+}
+
+.btn-spinner {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 2px solid rgb(255 255 255 / 35%);
+  border-top-color: #fff;
+  animation: spin 0.7s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-spinner {
+    animation-duration: 2s;
+  }
+}
+
 
 .empty-hint {
   padding: 10px 12px;
@@ -3296,6 +3371,7 @@ kbd {
 
   .session-item {
     min-height: 48px;
+    padding-right: 48px;
   }
 
   /* 平板也是手指操作：顶栏图标按 44px 触控目标给。 */
@@ -3308,6 +3384,8 @@ kbd {
   .session-delete {
     width: 44px;
     height: 44px;
+    /* 触屏没有 hover：删除入口常驻（仍只占右侧一个触控位，不压标题）。 */
+    opacity: 1;
   }
 
   .sessions {

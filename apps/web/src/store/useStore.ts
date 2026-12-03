@@ -28,7 +28,7 @@ import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
 import { mergeModels } from '../lib/providerSetup';
-import {
+import { isSessionGoneError } from '../lib/sessionDelete';import {
   applyQueueOrder,
   insertQueueItem,
   isQueueFull,
@@ -60,6 +60,7 @@ import type {
 } from '../lib/types';
 import {
   applyEvents,
+  forgetSession,
   mergeHistory,
   toast,
   type DataState,
@@ -85,6 +86,13 @@ export interface ProviderDeleteOutcome {
   ok: boolean;
   result?: ProviderDeleteResult;
   code?: string;
+}
+
+/** Outcome of deleting a session (a 404 still counts as deleted). */
+export interface DeleteSessionOutcome {
+  ok: boolean;
+  code?: string;
+  message?: string;
 }
 
 interface StreamHandle {
@@ -182,7 +190,12 @@ export interface WebStore extends DataState {
   /** Next page of the session list (30 at a time, cursor = oldest `updated_at`). */
   loadMoreSessions(): Promise<void>;
   newSession(title?: string): Promise<void>;
-  deleteSession(id: string): Promise<void>;
+  /**
+   * `DELETE /api/sessions/{id}`. A `404` means the row is already gone and is
+   * treated as success. Resolves with a readable failure otherwise so the
+   * confirmation dialog can show it in place (no toast, no closing).
+   */
+  deleteSession(id: string): Promise<DeleteSessionOutcome>;
   /** Pull the page of messages just before what is loaded (scroll-up paging). */
   loadOlder(sessionId: string): Promise<number>;
   /**
@@ -1392,24 +1405,36 @@ export const useStore = create<WebStore>()((set, get) => {
 
     deleteSession: async (id) => {
       const transport = get().transport;
-      if (!transport) return;
+      if (!transport) return { ok: false, code: 'offline', message: '未连接' };
+      // Snapshot the list *before* the request: by the time it resolves the
+      // `session.deleted` event may already have removed the row, and the row
+      // that followed the deleted one is what the console should open next.
+      const before = get();
+      const wasActive = before.activeSessionId === id;
       try {
         await transport.deleteSession(id);
-        const state = get();
-        const sessions = { ...state.sessions };
-        delete sessions[id];
-        const queues = { ...state.queues };
-        delete queues[id];
-        const sessionOrder = state.sessionOrder.filter((item) => item !== id);
-        set({
-          sessions,
-          queues,
-          sessionOrder,
-          activeSessionId: state.activeSessionId === id ? sessionOrder[0] : state.activeSessionId,
-        });
       } catch (error) {
-        get().notify(`删除会话失败：${errorMessage(error)}`, 'error');
+        // A 404 is success: another client deleted it, or a retry after a lost
+        // response. Anything else is a real failure the dialog reports inline.
+        if (!isSessionGoneError(error)) {
+          return { ok: false, code: errorCodeOf(error), message: errorMessage(error) };
+        }
       }
+      const state = get();
+      const patch = forgetSession(state, id);
+      const remaining = patch.sessionOrder ?? state.sessionOrder;
+      // `forgetSession` already picked the follower when the deleted id was the
+      // open one (also covers the event landing before this response).
+      const nextActive = wasActive
+        ? (patch.activeSessionId ?? remaining[0])
+        : state.activeSessionId;
+      set({ ...patch, activeSessionId: nextActive });
+      // Opening the following session hydrates its newest page; deleting the
+      // last one leaves the console on the empty state.
+      if (wasActive && nextActive && !get().historyLoaded[nextActive]) {
+        void get().selectSession(nextActive);
+      }
+      return { ok: true };
     },
 
     loadQueue: async (sessionId) => {
