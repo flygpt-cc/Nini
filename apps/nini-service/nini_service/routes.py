@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+from datetime import datetime
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request
@@ -12,8 +13,9 @@ from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
 
 from nini_service import __version__
-from nini_service.errors import ApiError, not_found, unprocessable
+from nini_service.errors import ApiError, bad_request, not_found, unprocessable
 from nini_service.models import Message, Session, dump
+from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.relay import RelayError, RelayOffline
 from nini_service.runtime_stub import Runtime
 
@@ -307,6 +309,7 @@ async def info(request: Request) -> dict[str, Any]:
         "file.watch",
         "snapshot",
         "messages.page",
+        "sessions.page",
         "rpc",
         "relay",
         "relay.pairing.hash",
@@ -344,11 +347,76 @@ async def info(request: Request) -> dict[str, Any]:
 
 
 # --------------------------------------------------------------------- sessions
+#: `GET /api/sessions` page size when the caller does not ask for one.
+SESSIONS_DEFAULT_LIMIT = 30
+#: Hard cap on a single page; larger `limit` values are clamped, not rejected.
+SESSIONS_MAX_LIMIT = 200
+
+
+def _sessions_limit(raw: str | None) -> int:
+    """Parse `?limit=` (string, so bad input is a 400 rather than FastAPI's 422).
+
+    Missing/empty means the default. Anything that is not a positive integer is
+    `400 invalid_limit` — silently clamping to 1 used to hide client bugs.
+    """
+    if raw is None or not raw.strip():
+        return SESSIONS_DEFAULT_LIMIT
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        raise bad_request("limit must be an integer", code="invalid_limit") from None
+    if value <= 0:
+        raise bad_request("limit must be greater than 0", code="invalid_limit")
+    return min(value, SESSIONS_MAX_LIMIT)
+
+
 @router.get("/sessions")
-async def list_sessions(request: Request, limit: int = 50) -> dict[str, Any]:
-    limit = max(1, min(limit, 500))
-    sessions = await runtime_of(request).list_sessions(limit=limit)
-    return {"items": [dump(session) for session in sessions]}
+async def list_sessions(
+    request: Request, limit: str | None = None, before: str | None = None
+) -> dict[str, Any]:
+    """One page of sessions, newest first (`updated_at DESC, id DESC`).
+
+    * `?limit=30` → up to 30 sessions (default 30, clamped at 200).
+    * `?before=<next_before>` → the page after that cursor.
+    * `?before=<updated_at>` → accepted too: pre-cursor Web/Mobile builds send
+      the last listed session's timestamp. It names an instant, not a row, so
+      rows in that same millisecond are skipped (never repeated); the response
+      still carries a `next_before` cursor to continue exactly.
+    * Neither form → `400 invalid_cursor`. Omit `before` for the first page.
+
+    `has_more` says whether older sessions exist; `next_before` is the cursor to
+    pass as `before` for the next page and `null` on the last page. The order is
+    a total order (id breaks timestamp ties), so paging never skips or repeats a
+    session, even while new sessions are being created.
+    """
+    size = _sessions_limit(limit)
+    bound: tuple[str, str] | datetime | None = None
+    if before is not None and before.strip():
+        try:
+            bound = decode_before(before)
+        except InvalidCursor:
+            raise bad_request(
+                "before is not a cursor issued by this server", code="invalid_cursor"
+            ) from None
+    runtime = runtime_of(request)
+    pager = getattr(runtime, "page_sessions", None)
+    if callable(pager):
+        sessions, has_more, next_cursor = await pager(size, bound)
+    else:
+        # A v1 runtime (adapter/proxy) has no keyset support. The first page still
+        # works; asking to resume must fail loudly instead of replaying page one
+        # (the old behaviour legacy clients mistook for "end of list").
+        if bound is not None:
+            raise ApiError(
+                501,
+                "paging_unsupported",
+                "this runtime cannot page the session list (no `before` support)",
+            )
+        sessions = await runtime.list_sessions(limit=size)
+        has_more, next_cursor = False, None
+    items = [dump(session) for session in sessions]
+    next_before = encode_session_cursor(*next_cursor) if has_more and next_cursor else None
+    return {"items": items, "has_more": has_more, "next_before": next_before}
 
 
 @router.post("/sessions", status_code=201)

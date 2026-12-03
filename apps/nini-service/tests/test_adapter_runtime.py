@@ -83,7 +83,7 @@ def test_config_toml_selects_the_adapter(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.delenv("NINI_RUNTIME", raising=False)
     monkeypatch.delenv("NINI_ADAPTER_CMD", raising=False)
     command = _echo_command(tmp_path)
-    config = "[runtime]\nkind = \"adapter\"\ncommand = " + json.dumps(command) + "\n"
+    config = '[runtime]\nkind = "adapter"\ncommand = ' + json.dumps(command) + "\n"
     app = _app(tmp_path, config=config)
     with TestClient(app) as client:
         client.headers["Authorization"] = f"Bearer {app.state.token}"
@@ -105,7 +105,11 @@ def test_broken_adapter_falls_back_to_the_stub_with_a_reason(
         info = client.get("/api/info").json()
         assert info["runtime"] == "stub"
         assert "cannot start adapter" in (info["runtime_error"] or "")
-        assert client.get("/api/sessions").json() == {"items": []}
+        assert client.get("/api/sessions").json() == {
+            "items": [],
+            "has_more": False,
+            "next_before": None,
+        }
 
 
 def test_adapter_mode_without_a_command_says_so(
@@ -140,9 +144,7 @@ async def _prompt_and_approve(live: LiveServer) -> None:
         snapshot = (await api.get(f"/api/sessions/{session['id']}/snapshot")).json()
         since = int(snapshot["last_seq"])
 
-        async with websockets.connect(
-            f"{live.ws}/ws?since={since}&token={live.token}"
-        ) as socket:
+        async with websockets.connect(f"{live.ws}/ws?since={since}&token={live.token}") as socket:
             hello = json.loads(await asyncio.wait_for(socket.recv(), 5))
             assert hello["type"] == "server.hello"
 
@@ -188,9 +190,7 @@ async def _prompt_and_approve(live: LiveServer) -> None:
         assert seqs == sorted(seqs) and len(set(seqs)) == len(seqs)
         assert any(event["type"] == "tool.result" for event in seen)
 
-        async with httpx.AsyncClient(
-            base_url=live.http, headers=live.headers, timeout=15
-        ) as api:
+        async with httpx.AsyncClient(base_url=live.http, headers=live.headers, timeout=15) as api:
             messages = (await api.get(f"/api/sessions/{session['id']}/messages")).json()["items"]
             assert messages[0]["role"] == "user"
             assert messages[1]["parts"], "assistant history must carry parts"

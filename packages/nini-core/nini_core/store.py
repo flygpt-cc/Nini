@@ -23,11 +23,13 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Sequence
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol, runtime_checkable
 
 import aiosqlite
 
+from ._compat import to_iso
 from .errors import DuplicateEvent, PromptKeyConflict
 
 # v2 adds `prompt_keys` (idempotency for POST .../prompt). v3 adds the import
@@ -239,6 +241,48 @@ _IMPORT_STATE_SQL = """
 # Store protocol
 # ---------------------------------------------------------------------------
 
+#: Keyset cursor for `list_sessions_page`: the `(updated_at, id)` of the last row
+#: an earlier page returned. Both halves are the *stored* strings, so the SQL
+#: comparison stays exact (the wire timestamp is truncated to milliseconds and
+#: must not be used to resume a page).
+SessionCursor = tuple[str, str]
+
+#: What `list_sessions_page` accepts as a resume point.
+#:
+#: * `SessionCursor` — keyset cursor (exact: timestamp **and** id);
+#: * `datetime` — a *legacy* cursor: the value a pre-cursor client sent as
+#:   `?before=<updated_at>`. It names an instant, not a row, so there is no id to
+#:   break ties with: every row at or after that instant is skipped. Clients that
+#:   send the timestamp of the last session they rendered have already seen the
+#:   rows at that exact instant, so the only loss is "sessions written in the same
+#:   millisecond as the boundary" (bounded and documented in contract §27.5).
+SessionBefore = SessionCursor | datetime
+
+#: Total order of the session list: newest first, `id` breaks ties so two rows
+#: sharing a timestamp can never be skipped or repeated across pages.
+SESSION_ORDER_BY = "updated_at DESC, id DESC"
+
+#: SQLite allows at most 999 bound variables per statement; stay under it while
+#: keeping the number of round-trips low for large pages.
+_PARTS_ID_CHUNK = 900
+
+
+def _as_utc(value: Any) -> datetime | None:
+    """Parse a stored ISO timestamp into an aware UTC datetime (`None` if junk).
+
+    Only the in-memory store needs this (sqlite compares the stored text against
+    `to_iso(...)`, which is dialect-free); a row written by hand with an
+    unparseable `updated_at` cannot be placed relative to a legacy instant and is
+    therefore left out of a legacy page.
+    """
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=UTC)
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
+
 
 @runtime_checkable
 class Store(Protocol):
@@ -252,6 +296,10 @@ class Store(Protocol):
     async def get_session(self, session_id: str) -> dict[str, Any] | None: ...
 
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]: ...
+
+    async def list_sessions_page(
+        self, limit: int = 50, before: SessionBefore | None = None
+    ) -> tuple[list[dict[str, Any]], bool]: ...
 
     async def update_session(self, session_id: str, **fields: Any) -> None: ...
 
@@ -272,6 +320,8 @@ class Store(Protocol):
     async def list_parts(self, message_id: str) -> list[dict[str, Any]]: ...
 
     async def list_parts_for_session(self, session_id: str) -> list[dict[str, Any]]: ...
+
+    async def list_parts_for_messages(self, message_ids: Sequence[str]) -> list[dict[str, Any]]: ...
 
     # events
     async def append_event(
@@ -433,10 +483,42 @@ class SqliteStore:
         return dict(row) if row else None
 
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
-        cursor = await self.db.execute(
-            "SELECT * FROM sessions ORDER BY updated_at DESC LIMIT ?", (max(int(limit), 0),)
-        )
-        return [dict(r) for r in await cursor.fetchall()]
+        rows, _ = await self.list_sessions_page(limit)
+        return rows
+
+    async def list_sessions_page(
+        self, limit: int = 50, before: SessionBefore | None = None
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """One page of sessions, newest first, resuming strictly after `before`.
+
+        `LIMIT ?` asks for `limit + 1` rows: the extra row is only there to
+        answer `has_more` exactly (a page that happens to end on the last row
+        must say `False`). Keyset paging (`< ts OR (= ts AND id <)`) keeps the
+        `idx_sessions_updated` index usable and cannot skip rows when several
+        sessions share an `updated_at`.
+
+        A `datetime` boundary is the legacy `?before=<updated_at>` form: it has
+        no id, so the whole instant it names is excluded (`updated_at < ts`).
+        `to_iso` renders it in the same canonical text the runtime stores, which
+        keeps the comparison exact instead of comparing two timestamp dialects.
+        """
+        size = max(int(limit), 0)
+        if size == 0:
+            return [], False
+        sql = "SELECT * FROM sessions"
+        args: list[Any] = []
+        if isinstance(before, datetime):
+            sql += " WHERE updated_at < ?"
+            args.append(to_iso(before))
+        elif before is not None:
+            ts, session_id = before
+            sql += " WHERE updated_at < ? OR (updated_at = ? AND id < ?)"
+            args.extend([ts, ts, session_id])
+        sql += f" ORDER BY {SESSION_ORDER_BY} LIMIT ?"
+        args.append(size + 1)
+        cursor = await self.db.execute(sql, args)
+        rows = [dict(row) for row in await cursor.fetchall()]
+        return rows[:size], len(rows) > size
 
     async def update_session(self, session_id: str, **fields: Any) -> None:
         updates = {k: v for k, v in fields.items() if k in _SESSION_FIELDS}
@@ -545,6 +627,38 @@ class SqliteStore:
             "SELECT * FROM parts WHERE session=? ORDER BY message_id, idx, rowid", (session_id,)
         )
         return [self._part_row(r) for r in await cursor.fetchall()]
+
+    async def list_parts_for_messages(self, message_ids: Sequence[str]) -> list[dict[str, Any]]:
+        """Parts of exactly the given messages, in the same total order as
+        :meth:`list_parts_for_session` (``message_id, idx, rowid``).
+
+        Ids are deduplicated first (callers may pass a page with repeats when
+        paginating) and queried in chunks because a single ``IN (...)`` is
+        bounded by SQLite's variable limit (999 by default). ``rowid`` is
+        selected explicitly so the merged chunks can be re-sorted into the
+        global order a one-shot query would have produced.
+        """
+        ids = list(dict.fromkeys(message_ids))
+        if not ids:
+            return []
+        rows: list[tuple[Any, ...]] = []
+        for start in range(0, len(ids), _PARTS_ID_CHUNK):
+            chunk = ids[start : start + _PARTS_ID_CHUNK]
+            placeholders = ",".join("?" * len(chunk))
+            cursor = await self.db.execute(
+                f"SELECT *, rowid AS _rowid FROM parts"
+                f" WHERE message_id IN ({placeholders})"
+                " ORDER BY message_id, idx, rowid",
+                chunk,
+            )
+            rows.extend(await cursor.fetchall())
+        rows.sort(key=lambda r: (r["message_id"], int(r["idx"] or 0), r["_rowid"]))
+        parts = []
+        for row in rows:
+            data = dict(row)
+            data.pop("_rowid", None)
+            parts.append(self._part_row(data))
+        return parts
 
     # -- events ------------------------------------------------------------
     async def append_event(
@@ -936,8 +1050,33 @@ class MemoryStore:
         return dict(row) if row else None
 
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
-        rows = sorted(self.sessions.values(), key=lambda r: r.get("updated_at") or "", reverse=True)
-        return [dict(r) for r in rows[: max(int(limit), 0)]]
+        rows, _ = await self.list_sessions_page(limit)
+        return rows
+
+    async def list_sessions_page(
+        self, limit: int = 50, before: SessionBefore | None = None
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Same keyset contract as :meth:`SqliteStore.list_sessions_page`."""
+        size = max(int(limit), 0)
+        if size == 0:
+            return [], False
+        rows = sorted(
+            self.sessions.values(),
+            key=lambda r: (r.get("updated_at") or "", r["id"]),
+            reverse=True,
+        )
+        if isinstance(before, datetime):
+            # Legacy instant: parse the stored strings instead of comparing two
+            # possible timestamp dialects textually.
+            rows = [
+                row
+                for row in rows
+                if (stamp := _as_utc(row.get("updated_at"))) is not None and stamp < before
+            ]
+        elif before is not None:
+            rows = [row for row in rows if (row.get("updated_at") or "", row["id"]) < before]
+        page = [dict(row) for row in rows[: size + 1]]
+        return page[:size], len(page) > size
 
     async def update_session(self, session_id: str, **fields: Any) -> None:
         row = self.sessions.get(session_id)
@@ -1017,6 +1156,16 @@ class MemoryStore:
             for pid in self._part_order
             if self.parts[pid].get("session") == session_id
         ]
+
+    async def list_parts_for_messages(self, message_ids: Sequence[str]) -> list[dict[str, Any]]:
+        wanted = set(message_ids)
+        rows = [
+            (pos, dict(self.parts[pid]))
+            for pos, pid in enumerate(self._part_order)
+            if self.parts[pid].get("message_id") in wanted
+        ]
+        rows.sort(key=lambda item: (item[1]["message_id"], int(item[1].get("idx") or 0), item[0]))
+        return [row for _, row in rows]
 
     # events
     async def append_event(

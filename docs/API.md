@@ -392,3 +392,50 @@ GET /api/providers/presets
 * 有活任务 → 同样 `409 session_busy`（**绝不杀真正在跑的回合**）；
 * 未知会话 → `404`；无 token → `401`；
 * 客户端只在 409 的 body 表明状态不一致（`running_ms` 为 0 或缺失）时调用它，并**只重试一次**。
+
+## 9. 会话列表：游标分页（`before` / `next_before`）
+
+`GET /api/sessions` 按 `updated_at DESC, id DESC` 分页；`next_before` 是**不透明**游标，
+原样回传即可（不要用 `item.updated_at` 自己拼）。契约见 §27。
+
+```bash
+TOKEN=$(cat ~/.nini/workspaces/default/token)
+BASE=http://127.0.0.1:4096
+
+# 第一页：limit 默认 30，上限 200
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?limit=30" | jq '{n: (.items|length), has_more, next_before}'
+# → {"n":30,"has_more":true,"next_before":"MjAyNi0xMi0wM1QwNDo0NjoxNC43MzIyMzMrMDA6MDB8c2VzX2FiYw"}
+
+# 下一页：把上一页的 next_before 原样作为 before
+CURSOR=$(curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?limit=30" | jq -r .next_before)
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?limit=30&before=$CURSOR" | jq '{n: (.items|length), has_more, next_before}'
+
+# 最后一页：has_more=false、next_before=null
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions?limit=30&before=$LAST_CURSOR" | jq '{n: (.items|length), has_more, next_before}'
+# → {"n":13,"has_more":false,"next_before":null}
+```
+
+按 id 找重复（应为空）：
+
+```bash
+"$BASE/api/sessions?limit=200"  # 第一页
+jq -r '.items[].id' page1.json page2.json page3.json | sort | uniq -d   # → 无输出
+```
+
+错误码：`limit=0` / `limit=abc` → `400 invalid_limit`；`before=garbage` → `400 invalid_cursor`。
+不传 `before` 的响应仍是 `{items, has_more, next_before}`，`items` 与旧版同形。
+
+### 9.1 旧客户端（`before=<updated_at>`）仍可用
+
+已发布的 Web / Mobile 把最后一条的 `updated_at` 当 `before` 发。这类值仍被接受，
+服务端按「严格早于该时间戳」翻页，并回新的 `next_before`（后续请改用这个游标，它才不丢行）：
+
+```bash
+# 旧形状：Z + 毫秒
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/sessions?limit=30&before=2026-12-03T04:46:14.732Z" \
+  | jq '{n:(.items|length), has_more, next_before}'
+```
+
+语义：legacy 边界没有 id，**同一毫秒内、上一页没显示过的会话会被跳过**（不会重复）；
+要精确分页必须用 `next_before`。详见契约 §27.5。

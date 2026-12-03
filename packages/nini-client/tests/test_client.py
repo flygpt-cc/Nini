@@ -151,3 +151,50 @@ async def test_events_reconnect_with_last_seq():
     assert "since=0" in paths[0]
     assert "token=tok" in paths[0]
     assert "since=2" in paths[1]
+
+
+async def test_list_sessions_page_carries_cursor_and_has_more(respx_mock):
+    route = respx_mock.get(f"{BASE}/api/sessions").mock(
+        side_effect=[
+            httpx.Response(
+                200,
+                json={
+                    "items": [{"id": "ses_2"}, {"id": "ses_1"}],
+                    "has_more": True,
+                    "next_before": "CURSOR1",
+                },
+            ),
+            httpx.Response(
+                200, json={"items": [{"id": "ses_0"}], "has_more": False, "next_before": None}
+            ),
+            httpx.Response(
+                200, json={"items": [{"id": "ses_0"}], "has_more": False, "next_before": None}
+            ),
+        ]
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        first = await client.list_sessions_page(limit=2)
+        assert [item["id"] for item in first["items"]] == ["ses_2", "ses_1"]
+        assert first["has_more"] is True
+        assert first["next_before"] == "CURSOR1"
+
+        second = await client.list_sessions_page(limit=2, before=first["next_before"])
+        assert [item["id"] for item in second["items"]] == ["ses_0"]
+        assert second["has_more"] is False
+        assert second["next_before"] is None
+
+        # `list_sessions` keeps returning the bare list and forwards the cursor.
+        assert [item["id"] for item in await client.list_sessions(2, "CURSOR1")] == ["ses_0"]
+
+    assert route.calls[0].request.url.params["limit"] == "2"
+    assert "before" not in route.calls[0].request.url.params
+    assert route.calls[1].request.url.params["before"] == "CURSOR1"
+
+
+async def test_list_sessions_page_tolerates_a_pre_cursor_service(respx_mock):
+    respx_mock.get(f"{BASE}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": [{"id": "ses_1"}]})
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        page = await client.list_sessions_page(30)
+    assert page == {"items": [{"id": "ses_1"}], "has_more": False, "next_before": None}

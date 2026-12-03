@@ -288,6 +288,22 @@ class Items[T](NiniModel):
     items: list[T] = Field(default_factory=list)
 
 
+class SessionPage(NiniModel):
+    """One page of ``GET /api/sessions`` (contract §27 — keyset pagination).
+
+    ``next_before`` is an **opaque** cursor: pass it back as the ``before`` query
+    parameter to load the next page, or stop when it is ``None`` (last page).
+    Clients must not rebuild it from ``Session.updated_at`` — the wire timestamp
+    is millisecond-truncated while the cursor carries the stored timestamp plus
+    the id, so a rebuilt cursor could skip a session written in the same
+    millisecond.
+    """
+
+    items: list[Session] = Field(default_factory=list)
+    has_more: bool = False
+    next_before: str | None = None
+
+
 class PermissionRequest(NiniModel):
     """``PermissionRequest { id, session, message_id, tool, title, payload, ... }``.
 
@@ -304,9 +320,7 @@ class PermissionRequest(NiniModel):
     payload: dict[str, Any] = Field(default_factory=dict)
     created_at: Timestamp = Field(default_factory=utcnow)
     expires_at: Timestamp | None = None
-    scope_options: list[PermissionScope] = Field(
-        default_factory=lambda: list(PERMISSION_SCOPES)
-    )
+    scope_options: list[PermissionScope] = Field(default_factory=lambda: list(PERMISSION_SCOPES))
 
     @field_validator("scope_options")
     @classmethod
@@ -688,6 +702,8 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     SessionSnapshot,
     # generic envelopes (contract v1.1 §11.4)
     Items,
+    # cursor-paged list (contract §27)
+    SessionPage,
     # event envelope + payloads
     Event,
     ServerHelloData,

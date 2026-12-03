@@ -18,6 +18,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -228,8 +229,39 @@ class MemoryRuntime:
 
     # ------------------------------------------------------------------ sessions
     async def list_sessions(self, limit: int = 50) -> list[Session]:
-        ordered = sorted(self._sessions.values(), key=lambda s: s.updated_at, reverse=True)
-        return ordered[: max(0, limit)]
+        rows, _, _ = await self.page_sessions(limit)
+        return rows
+
+    async def page_sessions(
+        self, limit: int = 50, before: tuple[str, str] | datetime | None = None
+    ) -> tuple[list[Session], bool, tuple[str, str] | None]:
+        """Keyset page over the in-memory sessions (same contract as nini-core).
+
+        `before` is either the raw `(updated_at, id)` pair encoded by the
+        service, or a bare `datetime` for a pre-cursor client's
+        `?before=<updated_at>` (exclusive instant, no id tie-break). The stub
+        stores whole `Session` models, so comparisons run on the models'
+        timestamps and stay exact regardless of the text dialect.
+        """
+        size = max(int(limit), 0)
+        if size == 0:
+            return [], False, None
+        ordered = sorted(
+            self._sessions.values(),
+            key=lambda session: (iso(session.updated_at), session.id),
+            reverse=True,
+        )
+        if isinstance(before, datetime):
+            boundary = before if before.tzinfo else before.replace(tzinfo=UTC)
+            ordered = [session for session in ordered if session.updated_at < boundary]
+        elif before is not None:
+            ordered = [
+                session for session in ordered if (iso(session.updated_at), session.id) < before
+            ]
+        page = ordered[: size + 1]
+        items = page[:size]
+        cursor = (iso(items[-1].updated_at), items[-1].id) if items else None
+        return items, len(page) > size, cursor
 
     async def create_session(
         self,

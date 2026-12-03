@@ -31,6 +31,7 @@ import type {
   FileTree,
   HealthResponse,
   Items,
+  ListSessionsOptions,
   Message,
   PermissionDecision,
   PromptInput,
@@ -41,6 +42,7 @@ import type {
   ServerInfo,
   Session,
   SessionSnapshot,
+  SessionsPage,
   WriteFileInput,
   WriteFileResult,
 } from './types.js';
@@ -202,24 +204,49 @@ export class NiniClient {
   }
 
   /**
-   * `GET /api/sessions?limit=&before=` — returns `items[]` (v1 bare array still
-   * accepted). `before` is the `updated_at` of the last session already loaded
-   * (newest-first list). Cached for 3 s.
+   * `GET /api/sessions?limit=&before=` — one page, newest first (contract §27).
+   *
+   * ```ts
+   * let page = await client.listSessions({ limit: 30 });
+   * while (page.hasMore) page = await client.listSessions({ limit: 30, before: page.nextBefore });
+   * ```
+   *
+   * The result is the item array (so `page.length`, `.filter`, `JSON.stringify`
+   * and pre-cursor code keep working) plus `items`, `hasMore` and the opaque
+   * `nextBefore` cursor (`null` on the last page). The positional form
+   * `listSessions(limit, before, requestOptions)` still works for older callers.
+   * Cached for 3 s.
    */
   async listSessions(
-    limit = 50,
+    options?: number | ListSessionsOptions,
     before?: string | null,
-    options?: RequestOptions,
-  ): Promise<Session[]> {
+    requestOptions?: RequestOptions,
+  ): Promise<SessionsPage> {
+    const resolved: ListSessionsOptions = typeof options === 'number' ? { limit: options, before } : options ?? {};
+    const limit = resolved.limit ?? 50;
     const query = new URLSearchParams({ limit: String(limit) });
-    if (before) query.set('before', before);
-    const body = await this.transport.request<Items<Session> | Session[]>(
+    if (resolved.before) query.set('before', resolved.before);
+    const body = await this.transport.request<unknown>(
       'GET',
       `/api/sessions?${query.toString()}`,
       undefined,
-      options,
+      requestOptions,
     );
-    return unwrapItems<Session>(body);
+    const record = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+    // Copy the array: the body may be a cached object shared with another caller.
+    const page = unwrapItems<Session>(body).slice() as SessionsPage;
+    // Non-enumerable so every pre-cursor array consumer (spread, JSON,
+    // deep-equal, .map/.filter) sees exactly the old array.
+    Object.defineProperties(page, {
+      items: { value: page, enumerable: false, configurable: true },
+      hasMore: { value: record.has_more === true, enumerable: false, configurable: true },
+      nextBefore: {
+        value: typeof record.next_before === 'string' && record.next_before ? record.next_before : null,
+        enumerable: false,
+        configurable: true,
+      },
+    });
+    return page;
   }
 
   /** `POST /api/sessions`. */

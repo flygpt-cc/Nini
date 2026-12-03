@@ -8,6 +8,7 @@ extras below are additive and optional:
 ``workspace``           absolute workspace root (also reported by ``info()``)
 ``latest_seq``          current event sequence (useful for ``resync.required``)
 ``list_parts(mid)``     parts of one message (contract has no REST for this)
+``page_sessions()``     one keyset page + `has_more` + resume cursor (REST list)
 ``info()``              ``server.hello`` payload for the WS layer
 ``pending_permissions`` pending approval rows (debug / CLI listing)
 ======================  =====================================================
@@ -48,7 +49,7 @@ from .permission import PermissionManager, normalize_decision
 from .provider import provider_from_env
 from .provider.base import Provider
 from .skills import Skill, expand_skills, load_skills, referenced_skills
-from .store import SqliteStore, Store
+from .store import SessionBefore, SessionCursor, SqliteStore, Store
 from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolRegistry, default_tools
 
 log = logging.getLogger("nini_core.runtime")
@@ -377,6 +378,24 @@ class RuntimeBase:
         rows = await self.store.list_sessions(limit)
         return [build_session(row) for row in rows]
 
+    async def page_sessions(
+        self, limit: int = 50, before: SessionBefore | None = None
+    ) -> tuple[list[Any], bool, SessionCursor | None]:
+        """One page of sessions plus the cursor the next page resumes from.
+
+        Additive (non-contract) extension used by ``GET /api/sessions`` for
+        keyset pagination. Returns ``(sessions, has_more, next_cursor)`` where
+        `next_cursor` is the raw ``(updated_at, id)`` of the last returned row —
+        the service base64url-encodes it into the opaque `before` token. Both
+        values are storage strings, so the cursor compares exactly against the
+        column (the wire timestamp is millisecond-truncated and must not be
+        used to resume). A bare `datetime` is the legacy `?before=<updated_at>`
+        form (no id to break ties, see :data:`nini_core.store.SessionBefore`).
+        """
+        rows, has_more = await self.store.list_sessions_page(limit, before)
+        cursor = (str(rows[-1].get("updated_at") or ""), str(rows[-1]["id"])) if rows else None
+        return [build_session(row) for row in rows], has_more, cursor
+
     async def create_session(
         self,
         title: str | None = None,
@@ -439,7 +458,11 @@ class RuntimeBase:
     async def _messages_with_parts(self, session_id: str, limit: int) -> list[Any]:
         rows = await self.store.list_messages(session_id, limit)
         grouped: dict[str, list[dict[str, Any]]] = {}
-        for part in await self.store.list_parts_for_session(session_id):
+        # Only the parts of the messages on this page are needed; reading every
+        # part of the session was the dominant cost of a 50-message snapshot on
+        # sessions with thousands of messages.
+        parts = await self.store.list_parts_for_messages([row["id"] for row in rows])
+        for part in parts:
             grouped.setdefault(part["message_id"], []).append(part)
         for items in grouped.values():
             items.sort(key=lambda item: int(item.get("idx") or 0))

@@ -186,9 +186,47 @@ class NiniClient:
         return await self._request("GET", "/api/info") or {}
 
     # -- sessions ----------------------------------------------------------
-    async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
-        data = await self._request("GET", "/api/sessions", params={"limit": limit})
+    async def list_sessions(
+        self, limit: int = 50, before: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Newest-first list; `before` is the opaque cursor from `next_before`.
+
+        Kept as a plain list for backward compatibility. Use
+        :meth:`list_sessions_page` when you need `has_more` / `next_before`.
+        """
+        data = await self._request(
+            "GET", "/api/sessions", params=self._session_query(limit, before)
+        )
         return _as_list(data, "sessions")
+
+    async def list_sessions_page(
+        self, limit: int = 30, before: str | None = None
+    ) -> dict[str, Any]:
+        """One page of sessions (contract §27): `{items, has_more, next_before}`.
+
+        `next_before` is opaque — pass it back as `before` to walk older pages;
+        it is `None` on the last page. A service that predates cursors answers
+        `{items: [...]}` without the paging fields, which this normalises to
+        `has_more: False`.
+        """
+        data = await self._request(
+            "GET", "/api/sessions", params=self._session_query(limit, before)
+        )
+        if not isinstance(data, dict):
+            return {"items": _as_list(data, "sessions"), "has_more": False, "next_before": None}
+        next_before = data.get("next_before")
+        return {
+            "items": _as_list(data, "sessions"),
+            "has_more": bool(data.get("has_more")) if "has_more" in data else False,
+            "next_before": next_before if isinstance(next_before, str) and next_before else None,
+        }
+
+    @staticmethod
+    def _session_query(limit: int, before: str | None) -> dict[str, Any]:
+        params: dict[str, Any] = {"limit": limit}
+        if before:
+            params["before"] = before
+        return params
 
     async def create_session(
         self,
@@ -232,10 +270,25 @@ class NiniClient:
     async def abort(self, session_id: str) -> None:
         await self._request("POST", f"/api/sessions/{_seg(session_id)}/abort", json_body={})
 
-    async def resolve_permission(self, request_id: str, decision: str) -> None:
-        await self._request(
-            "POST", f"/api/permissions/{_seg(request_id)}", json_body={"decision": decision}
-        )
+    async def resolve_permission(
+        self,
+        request_id: str,
+        decision: str,
+        *,
+        scope: str = "once",
+        tool: str | None = None,
+    ) -> dict[str, Any]:
+        """Answer one permission request (contract §21 + §23).
+
+        ``scope`` is ``once`` (default) / ``turn`` / ``session``; ``tool="*"`` with
+        ``scope="turn"`` allows every tool for the rest of the turn. Older services
+        ignore the extra fields, so sending them is backward compatible.
+        """
+        body: dict[str, Any] = {"decision": decision, "scope": scope}
+        if tool is not None:
+            body["tool"] = tool
+        data = await self._request("POST", f"/api/permissions/{_seg(request_id)}", json_body=body)
+        return data or {}
 
     # -- files -------------------------------------------------------------
     async def files_tree(self, path: str = ".", depth: int = 2) -> Any:

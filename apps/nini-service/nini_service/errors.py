@@ -45,6 +45,15 @@ def unauthorized(message: str = "missing or invalid token") -> ApiError:
     return ApiError(401, "unauthorized", message, headers={"WWW-Authenticate": "Bearer"})
 
 
+def bad_request(message: str, *, code: str = "bad_request") -> ApiError:
+    """Malformed input the client can fix by resending (`400`).
+
+    `code` is the machine-readable reason: list paging uses `invalid_cursor`
+    (a `before` token this server did not mint) and `invalid_limit`.
+    """
+    return ApiError(400, code, message)
+
+
 def not_found(message: str = "resource not found") -> ApiError:
     return ApiError(404, "not_found", message)
 

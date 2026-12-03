@@ -55,6 +55,7 @@ from nini_protocol import (
     SessionCreatedData,
     SessionDeletedData,
     SessionItems,
+    SessionPage,
     SessionSnapshot,
     SessionStatus,
     SessionUpdatedData,
@@ -307,9 +308,12 @@ def test_permission_resolved_reason_is_optional_and_typed() -> None:
     assert "reason" not in json.loads(payload.model_dump_json())
 
     for reason in ("timeout", "client_lost", "policy"):
-        assert PermissionResolvedData(
-            request_id="per_1", decision="deny", by="system", reason=reason
-        ).reason == reason
+        assert (
+            PermissionResolvedData(
+                request_id="per_1", decision="deny", by="system", reason=reason
+            ).reason
+            == reason
+        )
     with pytest.raises(ValidationError):
         PermissionResolvedData(request_id="per_1", decision="deny", by="system", reason="nope")
     with pytest.raises(ValidationError):
@@ -527,6 +531,9 @@ def _samples() -> dict[str, BaseModel]:
         "PermissionRequest": request,
         "SessionSnapshot": SessionSnapshot(session=session, messages=[message], last_seq=7),
         "Items": Items(items=["a", "b"]),
+        "SessionPage": SessionPage(
+            items=[session], has_more=True, next_before="MjAyNi0xMi0wM3xzZXNfMQ"
+        ),
         "Event": Event.make("part.delta", {"message_id": "m", "part_id": "p", "delta": "x"}),
         "ServerHelloData": ServerHelloData(
             server_id="s", name="n", version="0.1.0", workspace="/w"

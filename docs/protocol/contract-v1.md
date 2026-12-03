@@ -75,7 +75,7 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 |---|---|---|
 | GET | `/health` | 免认证，`{ok,name,version}` |
 | GET | `/api/info` | `{server_id, version, protocol, workspace, capabilities[]}` |
-| GET | `/api/sessions?limit=50` | 列表 |
+| GET | `/api/sessions?limit=30&before=<cursor>` | 列表（游标分页，§27）→ `{items, has_more, next_before}` |
 | POST | `/api/sessions` | `{title?, cwd?, model?}` → Session |
 | GET | `/api/sessions/{id}` | 详情 |
 | DELETE | `/api/sessions/{id}` | 删除 |
@@ -326,6 +326,109 @@ FileDiff { path, diff }
 - 超时拒绝写作 `{decision:"deny", by:"system", reason:"timeout"}`。
 - `reason` 为可选字符串，枚举 `timeout|client_lost|policy`。
 
+## 26. Provider 管理 API（应用内配置模型）
+
+> 已有 `GET /api/providers`、`GET /api/models`、`PUT /api/providers/default`。本节补齐增删改与连通性测试。
+
+```jsonc
+POST   /api/providers            // 新增；body 见下
+PATCH  /api/providers/{id}       // 部分更新（name/base_url/api_key/models/enabled）
+DELETE /api/providers/{id}       // 删除；若为 default 则清空 default
+POST   /api/providers/{id}/test  // 用当前配置探测 {base_url}/models
+GET    /api/providers/presets    // 内置主流厂商预设（不含 key）
+```
+
+新增/更新 body：
+
+```jsonc
+{
+  "id": "my-gateway",          // 可选；缺省由 name 生成，冲突返回 409
+  "name": "My gateway",
+  "base_url": "https://.../v1",
+  "api_key": "sk-...",         // 可选；与 api_key_env 二选一
+  "api_key_env": "MY_KEY",     // 可选
+  "models": [{"id":"m1","name":"M1","context":128000,"output":8192,"reasoning":true}],
+  "refresh_models": true       // true 时调用 {base_url}/models 拉取清单（失败不阻断保存）
+}
+```
+
+- 响应与 `GET /api/providers` 同形，**永不返回 key**，只返回 `has_key`。
+- `POST .../test` 返回 `{ok, status, latency_ms, models:[{id}], error?}`，超时 10s。
+- 写入 `~/.nini/providers.json`（0600，原子写）；保存后热更新 runtime（若该 provider 是 default）。
+- 预设（`presets`）：OpenAI、DeepSeek、智谱 GLM、硅基流动、OpenRouter、Ollama（`base_url` + 常见模型建议，不含 key）。
+- 错误：`provider_exists` 409、`provider_not_found` 404、`invalid_base_url` 422、`key_required` 422（部分端点必须带 key）。
+
+## 25. Runtime Adapter 协议（接入任意 Personal Agent）
+
+目标：任何已有 agent（Personal Agent、内部 agent、脚本）实现 9 个方法，即可被 Nini 五端接管。
+
+### 传输
+
+- 默认：stdio，换行分隔的 JSON-RPC 2.0。
+- 可选：`ws://` 长连接，帧格式相同。
+- 启动参数由 `~/.nini/config.toml` 指定：
+  ```toml
+  [runtime]
+  kind = "adapter"           # core | stub | adapter
+  command = ["my-agent", "--nini-adapter"]
+  # 或 url = "ws://127.0.0.1:7788/adapter"
+  ```
+
+### 握手
+
+```jsonc
+// host → adapter
+{"jsonrpc":"2.0","id":1,"method":"initialize",
+ "params":{"protocol":1,"workspace":"/path","client":{"name":"nini","version":"0.1.0"}}}
+// adapter → host
+{"jsonrpc":"2.0","id":1,"result":{"name":"my-agent","version":"1.2.0",
+ "capabilities":{"tools":true,"pty":false,"resume":true}}}
+```
+
+### 方法（adapter 必须实现）
+
+| 方法 | 参数 | 返回 |
+|---|---|---|
+| `sessions.list` | `{limit?}` | `{items:[Session]}` |
+| `sessions.create` | `{title?, cwd?, model?}` | `Session` |
+| `sessions.get` | `{id}` | `Session` |
+| `sessions.delete` | `{id}` | `{ok:true}` |
+| `messages.list` | `{session, limit?, before?}` | `{items:[Message], has_more, oldest_seq}` |
+| `snapshot` | `{session, limit?}` | `{session, messages, last_seq}` |
+| `prompt` | `{session, text, client_request_id?}` | `{message_id}` |
+| `abort` | `{session}` | `{ok:true}` |
+| `permissions.resolve` | `{request_id, decision, scope?, tool?}` | `{ok:true}` |
+
+### 事件
+
+adapter 主动向 host 推送（stdio 时同样是 JSON-RPC notification）：
+
+```jsonc
+{"jsonrpc":"2.0","method":"event",
+ "params":{"seq":42,"type":"part.delta","session":"s1",
+           "data":{"message_id":"m1","part_id":"p1","delta":"hi"}}}
+```
+
+- 事件类型沿用 §2 全表；adapter 负责 `seq` 单调递增与持久化（重启续号）。
+- host 收到后原样进入 service 事件总线，并由其分配 wire `seq`（两套序号互不影响：adapter 序号用于 `since` 请求，wire 序号用于客户端重放）。
+
+### 职责边界
+
+| 能力 | host（nini-service） | adapter |
+|---|---|---|
+| REST / WS / 鉴权 / relay / 中继加密 | ✅ | ❌ |
+| 文件读写 / diff / PTY | ✅（`capabilities.pty=false` 时自行提供） | 可选 |
+| 会话、推理、工具、记忆 | ❌ | ✅ |
+| 审批策略执行 | 转发作用域 | 执行 |
+
+### 错误
+
+`-32601` 方法不存在、`-32602` 参数非法、`-32010` `session_not_found`、`-32011` `session_busy`、`-32012` `adapter_failed`。
+
+### 参考实现
+
+`packages/nini-adapter` 提供 `AdapterServer`（供 agent 侧继承）与 `RemoteRuntime`（host 侧代理）；`examples/echo-agent` 是最小可用示例。
+
 ## 23. 授权作用域（批量授权）
 
 `POST /api/permissions/{id}` 请求体增加可选 `scope`：
@@ -360,3 +463,78 @@ FileDiff { path, diff }
 - 失效：过期、机器重新注册、`rotate-key`、机器被顶替 → `{"t":"error","code":"invalid_token"}`，客户端必须重新配对。
 - 同一 token 允许多连接（多标签/多设备），各自分配独立 channel。
 - 客户端（SDK）必须把 `relayUrl + client_token` 与展示用配对码分开持久化；优先用 token 重连。
+
+## 27. 会话列表游标分页（增量，向后兼容）
+
+`GET /api/sessions` 支持 keyset 分页，解决「只能看到最近 N 个会话、翻不到更早」的问题（真实库已有数百个会话）。
+
+### 27.1 请求
+
+| 参数 | 默认 | 说明 |
+|---|---|---|
+| `limit` | `30` | 页大小；上限 `200`（更大的值按 200 截断）。`<=0` 或非整数 → `400 invalid_limit` |
+| `before` | 无 | 不透明游标（推荐）；亦接受旧客户端的 `updated_at` 时间戳（§27.5）；不传即第一页 |
+
+- 排序是 **`updated_at DESC, id DESC`**（总序）。同一 `updated_at` 的多个会话由 `id` 定序，因此翻页**不跳、不重**。
+- 不传 `before` 时与旧版语义一致：`items` 仍是最新优先的数组（只多出下面两个字段）。
+
+### 27.2 响应
+
+```jsonc
+{
+  "items": [Session, ...],   // 与旧版同形
+  "has_more": true,          // 还有更早的会话
+  "next_before": "MjAyNi0xMi0wM1QwNDo0NjoxNC43MzIyMzMrMDA6MDB8c2VzX2FiYw"
+}
+```
+
+- 最后一页：`has_more: false`、`next_before: null`。
+- `next_before` 是**不透明**游标（base64url 的 `updated_at|id`）。客户端必须原样回传为 `before`；
+  **不要**用 `item.updated_at` 自己拼游标——线上时间戳截断到毫秒，而游标携带的是存储精度 + id，
+  自带拼会在同毫秒并发写入时跳到错误位置。
+- 翻页期间新建的会话 `updated_at` 最新，只会出现在**第一页**；已经翻过的页不会重复。
+
+### 27.3 错误
+
+| HTTP | `code` | 触发 |
+|---|---|---|
+| 400 | `invalid_limit` | `limit` 非整数或 `<= 0` |
+| 400 | `invalid_cursor` | `before` 既不是服务端签发的游标，也不是合法的 ISO-8601 时间戳（乱码、被截断、日期无时刻） |
+| 501 | `paging_unsupported` | 运行时（如 adapter 代理）不支持 keyset，调用方却传了 `before` |
+
+### 27.4 兼容性
+
+- 无字段改名、无默认排序变化；旧客户端不传 `before` 继续工作（只是拿不到更早的页）。
+- `GET /api/info` 的 `capabilities` 增加 `sessions.page`，客户端可据此决定是否显示「加载更多」。
+
+### 27.5 Legacy `before=<updated_at>` 仍接受（返回新游标）
+
+已发布的 Web / Mobile 版本把「列表最后一条的 `updated_at`」直接当 `before` 发
+（`apps/web/src/store/useStore.ts`、`apps/mobile/src/store/StoreProvider.tsx`）。
+旧服务**忽略**了这个参数，于是这些客户端只能停在第一页。
+
+服务端解码 `before` 的顺序：
+
+1. 先按 §27.2 的不透明游标（base64url 的 `updated_at|id`）解码；
+2. 失败时按 **ISO-8601 时间戳**解析（`Z` / `+00:00` / 有或无小数位都接受，必须含 `T`）。
+
+命中 (2) 时走 **legacy keyset**：`WHERE updated_at < <该时间戳>`，排序仍是
+`updated_at DESC, id DESC`，`LIMIT n+1` 决定 `has_more`；响应里的 `next_before`
+**是新的不透明游标**，客户端拿到后可继续精确翻页。
+
+语义（明确写死，避免误用）：
+
+- legacy 边界只有时间戳、没有 `id`，所以**该时间戳所在的整毫秒被排除**：
+  与游标同一毫秒、且客户端上一页没显示过的会话会被**跳过**（不会重复）。
+  损失上限是「同一毫秒内写入的会话数」；重复会污染客户端列表，跳过只影响刷新前的可见性。
+- 因此 **`before=<updated_at>` 只保证「不重」，不保证「不漏」**；要精确分页必须用 `next_before`。
+- 旧行为（忽略 `before`、返回同一页）已移除——那会让客户端误以为「到底了」。
+- 运行时（如 adapter 代理）不支持 keyset 且传了 legacy 时间戳时，返回 `501 paging_unsupported`，
+  而不是静默返回第一页。
+
+```bash
+# 旧客户端形状：before=<最后一条的 updated_at>
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/sessions?limit=30&before=2026-12-03T04:46:14.732Z" | jq '{n:(.items|length), has_more, next_before}'
+# → next_before 是 base64url 游标，后续请求原样回传即可精确翻页
+```

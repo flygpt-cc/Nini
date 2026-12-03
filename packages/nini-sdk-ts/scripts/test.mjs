@@ -292,6 +292,16 @@ const relayClient = (relay, options = {}) =>
 
 /* ------------------------------------------------------------------ fake HTTP */
 
+const sessionRow = (id) => ({
+  id,
+  title: id,
+  cwd: null,
+  model: null,
+  status: 'idle',
+  created_at: '',
+  updated_at: '',
+});
+
 async function startFakeHttp() {
   const requests = [];
   const wsRequests = [];
@@ -299,7 +309,12 @@ async function startFakeHttp() {
 
   const server = createServer((req, res) => {
     const url = new URL(req.url || '/', 'http://local');
-    requests.push({ method: req.method, path: url.pathname, auth: req.headers.authorization });
+    requests.push({
+      method: req.method,
+      path: url.pathname,
+      query: url.search,
+      auth: req.headers.authorization,
+    });
     const json = (status, body) => {
       res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify(body));
@@ -318,18 +333,15 @@ async function startFakeHttp() {
       });
     }
     if (url.pathname === '/api/sessions') {
+      // Contract §27 paging: `before` resumes, `next_before` is null on the last page.
+      if (url.searchParams.get('before')) {
+        return json(200, { items: [sessionRow('ses_0')], has_more: false, next_before: null });
+      }
       return json(200, {
-        items: [
-          {
-            id: 'ses_1',
-            title: 'one',
-            cwd: null,
-            model: null,
-            status: 'idle',
-            created_at: '',
-            updated_at: '',
-          },
-        ],
+        items: [sessionRow('ses_1')],
+        has_more: true,
+        next_before: 'CURSOR1',
+        limit: url.searchParams.get('limit'),
       });
     }
     return json(404, { code: 'not_found', message: 'nope' });
@@ -391,6 +403,40 @@ async function startFakeHttp() {
 }
 
 /* ------------------------------------------------------------------- tests */
+
+test('listSessions returns items + hasMore + opaque nextBefore (contract §27)', async () => {
+  const http = await startFakeHttp();
+  const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
+  try {
+    const first = await client.listSessions({ limit: 30 });
+    assert.equal(first.length, 1, 'the page is still the item array');
+    assert.equal(first[0].id, 'ses_1');
+    assert.equal(first.items, first, 'items aliases the array');
+    assert.equal(first.hasMore, true);
+    assert.equal(first.nextBefore, 'CURSOR1');
+    const firstQuery = http.requests.filter((r) => r.path === '/api/sessions').at(-1).query;
+    assert.match(firstQuery, /limit=30/);
+    assert.doesNotMatch(firstQuery, /before=/);
+
+    const second = await client.listSessions({ limit: 30, before: first.nextBefore });
+    assert.equal(second.hasMore, false);
+    assert.equal(second.nextBefore, null);
+    assert.deepEqual([...second], second.items);
+    const secondQuery = http.requests.filter((r) => r.path === '/api/sessions').at(-1).query;
+    assert.match(secondQuery, /before=CURSOR1/);
+
+    // Pre-cursor positional callers keep working: (limit, before, requestOptions).
+    await client.listSessions(7, 'CURSOR1');
+    const positional = http.requests.filter((r) => r.path === '/api/sessions').at(-1).query;
+    assert.match(positional, /limit=7/);
+    assert.match(positional, /before=CURSOR1/);
+    // …and the array still serialises as the plain array it always was.
+    assert.equal(JSON.stringify(first), JSON.stringify([first[0]]));
+  } finally {
+    client.close();
+    http.close();
+  }
+});
 
 test('direct client sends the bearer token and unwraps {items}', async () => {
   const http = await startFakeHttp();

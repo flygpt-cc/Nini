@@ -177,6 +177,31 @@ export interface Items<T> {
   [key: string]: unknown;
 }
 
+/**
+ * One page of `GET /api/sessions` (contract §27 — keyset pagination).
+ *
+ * `nextBefore` is an **opaque** cursor: pass it back as `before` to load the
+ * next page. It is `null` on the last page. Never rebuild it from
+ * `item.updated_at` — the wire timestamp is truncated to milliseconds, the
+ * cursor encodes the stored timestamp plus the id (so ties cannot be skipped).
+ *
+ * This is the item array *plus* the paging fields, for backward compatibility:
+ * code written before cursors existed (`page.length`, `page.filter`,
+ * `JSON.stringify`, deep equality) keeps seeing exactly the old array.
+ */
+export interface SessionsPage extends Array<Session> {
+  items: Session[];
+  hasMore: boolean;
+  nextBefore: string | null;
+}
+
+export interface ListSessionsOptions {
+  /** Page size; the service defaults to 30 and clamps at 200. */
+  limit?: number;
+  /** Cursor from an earlier page's `nextBefore`. Omit for the first page. */
+  before?: string | null;
+}
+
 export interface CreateSessionInput {
   title?: string;
   cwd?: string;
