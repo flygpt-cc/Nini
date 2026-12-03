@@ -26,6 +26,7 @@ import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
+import { mergeModels } from '../lib/providerSetup';
 import type {
   ConnState,
   Decision,
@@ -33,7 +34,14 @@ import type {
   NiniEvent,
   Part,
   PermissionScope,
+  ProviderActionResult,
   ProviderCatalogue,
+  ProviderCreatePayload,
+  ProviderDeleteResult,
+  ProviderInfo,
+  ProviderPreset,
+  ProviderTestResult,
+  ProviderUpdatePayload,
   SelectModelResult,
   Session,
   SessionSnapshot,
@@ -48,6 +56,13 @@ import {
 } from './events';
 
 export type Mode = 'live' | 'mock';
+
+/** Delete outcome; `result` is the contract §26 body (fallback model included). */
+export interface ProviderDeleteOutcome {
+  ok: boolean;
+  result?: ProviderDeleteResult;
+  code?: string;
+}
 
 interface StreamHandle {
   close(): void;
@@ -104,9 +119,32 @@ export interface WebStore extends DataState {
   providersDefault: string | null;
   /** Why the catalogue could not be loaded (old service, 404, auth …). */
   providersError?: string;
+  /** Built-in vendor presets for the add-provider wizard (contract §26). */
+  providerPresets: ProviderPreset[] | null;
+  providerPresetsError?: string;
   loadProviders(): Promise<void>;
+  loadProviderPresets(): Promise<void>;
   /** `PUT /api/providers/default`; updates `server.model` on success. */
   setDefaultModel(ref: string): Promise<boolean>;
+  /** `POST /api/providers`; refreshes the catalogue before resolving. */
+  createProvider(input: ProviderCreatePayload): Promise<ProviderActionResult>;
+  /**
+   * `PATCH /api/providers/{id}`. `refreshModels` asks `{base_url}/models` after
+   * the first write and merges discovered ids (a failed probe keeps the save).
+   */
+  updateProvider(
+    id: string,
+    patch: ProviderUpdatePayload,
+    options?: { refreshModels?: boolean },
+  ): Promise<ProviderActionResult>;
+  /** `DELETE /api/providers/{id}`; the response also carries the fallback model. */
+  deleteProvider(id: string): Promise<ProviderDeleteOutcome>;
+  /**
+   * Probe unsaved form values. `POST …/test` only accepts a saved id (contract
+   * §26), so the probe briefly creates a throw-away provider and always removes
+   * it again; the real catalogue is never touched.
+   */
+  probeProvider(input: ProviderCreatePayload): Promise<ProviderTestResult>;
 
   selectSession(id: string): Promise<void>;
   /** `cache:false` forces a fresh page (foreground resume). */
@@ -148,6 +186,11 @@ function errorMessage(error: unknown): string {
   }
   if (error instanceof Error) return error.message;
   return String(error);
+}
+
+/** Keep the machine code (copy lookup) and the message (diagnosis) apart. */
+function providerFailure(error: unknown): ProviderActionResult {
+  return { ok: false, code: errorCodeOf(error), message: errorMessage(error) };
 }
 
 function indexSessions(sessions: Session[]): {
@@ -520,6 +563,8 @@ export const useStore = create<WebStore>()((set, get) => {
       providers: null,
       providersDefault: null,
       providersError: undefined,
+      providerPresets: null,
+      providerPresetsError: undefined,
       sessionHasMore: false,
       sessionCursor: null,
       loadingMoreSessions: false,
@@ -607,6 +652,7 @@ export const useStore = create<WebStore>()((set, get) => {
     loadingMoreSessions: false,
     providers: null,
     providersDefault: null,
+    providerPresets: null,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -671,6 +717,8 @@ export const useStore = create<WebStore>()((set, get) => {
         providers: null,
         providersDefault: null,
         providersError: undefined,
+        providerPresets: null,
+        providerPresetsError: undefined,
         sessionHasMore: false,
         sessionCursor: null,
         loadingMoreSessions: false,
@@ -756,6 +804,156 @@ export const useStore = create<WebStore>()((set, get) => {
         if (isAbortError(error)) return;
         // An old service (404) is not fatal: the panel explains it instead.
         set({ providers: [], providersError: errorMessage(error) });
+      }
+    },
+
+    loadProviderPresets: async () => {
+      const transport = get().transport;
+      if (!transport) return;
+      try {
+        const payload = await transport.transport.request<{ presets: ProviderPreset[] }>(
+          'GET',
+          '/api/providers/presets',
+        );
+        set({
+          providerPresets: Array.isArray(payload.presets) ? payload.presets : [],
+          providerPresetsError: undefined,
+        });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        // An older service without §26: the wizard still offers a custom entry.
+        set({ providerPresets: [], providerPresetsError: errorMessage(error) });
+      }
+    },
+
+    createProvider: async (input) => {
+      const transport = get().transport;
+      if (!transport) return { ok: false, code: 'offline', message: 'no transport' };
+      try {
+        const provider = await transport.transport.request<ProviderInfo>(
+          'POST',
+          '/api/providers',
+          input,
+        );
+        await get().loadProviders();
+        return { ok: true, provider };
+      } catch (error) {
+        return providerFailure(error);
+      }
+    },
+
+    updateProvider: async (id, patch, options) => {
+      const transport = get().transport;
+      if (!transport) return { ok: false, code: 'offline', message: 'no transport' };
+      try {
+        let provider = await transport.transport.request<ProviderInfo>(
+          'PATCH',
+          `/api/providers/${encodeURIComponent(id)}`,
+          patch,
+        );
+        // PATCH has no refresh_models (contract §26), so the post-save probe is
+        // the only way to honour the checkbox on an existing row. Failures are
+        // silent by design: a broken endpoint must not undo a valid save.
+        if (options?.refreshModels) {
+          try {
+            const probe = await transport.transport.request<ProviderTestResult>(
+              'POST',
+              `/api/providers/${encodeURIComponent(id)}/test`,
+            );
+            if (probe.ok && Array.isArray(probe.models)) {
+              const models = mergeModels(
+                provider.models,
+                probe.models.map((model) => model.id),
+              );
+              if (models.length !== provider.models.length) {
+                provider = await transport.transport.request<ProviderInfo>(
+                  'PATCH',
+                  `/api/providers/${encodeURIComponent(id)}`,
+                  { models },
+                );
+              }
+            }
+          } catch {
+            /* auto-fetch is best effort */
+          }
+        }
+        await get().loadProviders();
+        return { ok: true, provider };
+      } catch (error) {
+        return providerFailure(error);
+      }
+    },
+
+    deleteProvider: async (id) => {
+      const transport = get().transport;
+      if (!transport) return { ok: false, code: 'offline' };
+      const wasDefault =
+        get().providersDefault?.split('/')[0] === id || get().server?.provider_id === id;
+      try {
+        const result = await transport.transport.request<ProviderDeleteResult>(
+          'DELETE',
+          `/api/providers/${encodeURIComponent(id)}`,
+        );
+        if (wasDefault) {
+          set((state) =>
+            state.server
+              ? {
+                  server: {
+                    ...state.server,
+                    model: result.model,
+                    model_source: result.model_source,
+                    provider_id: null,
+                  },
+                }
+              : {},
+          );
+        }
+        await get().loadProviders();
+        return { ok: true, result };
+      } catch (error) {
+        return { ok: false, code: errorCodeOf(error) };
+      }
+    },
+
+    probeProvider: async (input) => {
+      const transport = get().transport;
+      const failed = (error: string): ProviderTestResult => ({
+        ok: false,
+        status: null,
+        latency_ms: 0,
+        models: [],
+        error,
+      });
+      if (!transport) return failed('network');
+      // Contract §26 only probes a saved id. A throw-away row keeps the real
+      // catalogue untouched and is removed in `finally` even when the probe
+      // throws; the name is namespaced so a leaked row is obvious.
+      const id = `nini-probe-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+      try {
+        await transport.transport.request<ProviderInfo>('POST', '/api/providers', {
+          id,
+          name: input.name.trim() || 'nini probe',
+          base_url: input.base_url,
+          models: [],
+          refresh_models: false,
+          ...(input.api_key ? { api_key: input.api_key } : {}),
+        });
+      } catch (error) {
+        return failed(errorCodeOf(error) ?? 'network');
+      }
+      try {
+        return await transport.transport.request<ProviderTestResult>(
+          'POST',
+          `/api/providers/${encodeURIComponent(id)}/test`,
+        );
+      } catch (error) {
+        return failed(errorCodeOf(error) ?? 'network');
+      } finally {
+        try {
+          await transport.transport.request('DELETE', `/api/providers/${encodeURIComponent(id)}`);
+        } catch {
+          /* the probe row is harmless if cleanup fails */
+        }
       }
     },
 

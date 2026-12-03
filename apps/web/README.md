@@ -96,6 +96,42 @@ Mock 数据只在内存里，刷新页面即重置。
   面板尺寸变化自动 `resize`，断线显示遮罩与「重新连接」。PTY 需要独立 WS，**中继模式不可用**，
   面板会直接显示原因（请用直连或 CLI）。
 
+### 模型提供商（应用内配置）
+
+顶栏模型下拉底部有「+ 添加模型提供商」，打开 640px 的 **Provider 设置对话框**（深/浅主题
+都只消费 token，沿用档案馆配色）。模型下拉本身的搜索 / 键盘 / 切换行为不变。
+
+| 步骤     | 内容                                                                                             |
+| -------- | ------------------------------------------------------------------------------------------------ |
+| 管理列表 | 已有 provider 的名称、id、Base URL、模型数、默认/启停/密钥徽标；可 编辑 / 删除 / 设为默认 / 启停 |
+| 选择     | 6 个预设卡片（OpenAI / DeepSeek / 智谱 GLM / 硅基流动 / OpenRouter / Ollama）+「自定义端点」     |
+| 填写     | 名称、Base URL、API Key（密码框 + 显示/隐藏）、模型清单、`refresh_models` 开关                   |
+
+- **预设**来自 `GET /api/providers/presets`，只带 `base_url` 与建议模型；点卡片即把名称、
+  端点和建议模型填进表单，**不含任何 key**。
+- **校验**（`src/lib/providerSetup.ts`，有 node 单测）：
+  - 名称必填；Base URL 必须是完整 `http(s)`、有 host、不能带 query/fragment（与
+    `normalize_base_url` 一致），尾斜杠保存前去掉；
+  - 需要 key 的预设（Ollama 之外）在新建时必填；编辑时留空表示「保留已存 key」；
+  - 模型清单为空且没有勾选「从端点自动拉取模型」→ 阻止保存并就地提示。
+- **测试连接**调 `POST /api/providers/{id}/test`。契约 §26 的这个端点只接受**已保存**的 id，
+  所以未保存的表单会用 `probeProvider` 临时建一个 `nini-probe-*` 行、测完立即删除，真实目录
+  不受影响。结果只显示「连接正常 · 42 ms · 2 个模型」或按错误码映射的可读原因
+  （超时 / 401 / 403 / 404 / 429 / 5xx / 连不上 / 返回格式不对），**不显示原始 message**。
+- **保存**：新建走 `POST /api/providers`，编辑走 `PATCH /api/providers/{id}`；勾选自动拉取时
+  service 会在保存时请求 `{base_url}/models`（编辑行在保存后再补一次探测），失败不阻止保存。
+- **管理**：设为默认走 `PUT /api/providers/default`（顶栏模型名立即变化）；启停走
+  `PATCH {enabled}`；删除必须二次确认，删掉默认 provider 后 toast 提示已回退「演示模型」
+  （或环境变量模型）。列表只显示 `已配置 / 未配置`，响应里永远没有 key。
+- **密钥边界**：key 只存在于表单的密码输入框；提交后组件不再回显，也**不写 localStorage**。
+  持久化只发生在 service 的 `~/.nini/providers.json`（0600）。
+
+```bash
+node apps/web/scripts/provider-setup.test.mjs   # 校验 / 错误码映射 / 删除确认（纯函数）
+node apps/web/scripts/e2e-provider-setup.mjs    # 真 service + 本地 stub：预设 / 自定义 / 删除默认
+# 截图：screenshots/provider-presets.png / provider-form.png / provider-test-ok.png / provider-manage.png
+```
+
 ### 响应式（同一套代码，390 → 1440）
 
 断点只在 `src/index.css` 的 media query + `AppLayout.tsx` 的两个 `matchMedia`
@@ -294,6 +330,7 @@ src/
     ToolCard.tsx          工具调用卡片
     Composer.tsx          输入框 + 发送/停止
     PermissionModal.tsx   权限审批弹窗
+    ProviderDialog.tsx    模型提供商：预设 / 表单 / 管理（契约 §26）
     FilePanel.tsx         文件树 / 编辑器 / diff 视图
     TerminalPanel.tsx     xterm + FitAddon + pty
     StatusPill.tsx        连接状态与 lastSeq
@@ -305,6 +342,7 @@ src/
     api.ts                桶文件 + createTransport
     mock.ts               ?mock=1 的假 service
     parse.ts              契约 payload 的容错解析
+    providerSetup.ts      provider 表单校验 / 错误码文案 / 删除确认（纯函数）
     types.ts              协议类型 mirror（1:1 契约 v1.1）
     format.ts             时间/JSON 小工具
     i18n.ts               文案表（COPY.md 的 key）+ t() / 语言解析（无依赖）
@@ -342,6 +380,7 @@ node apps/web/scripts/e2e-relay-web.mjs    # 真实 nini-relay + 假 service + R
 node apps/web/scripts/e2e-direct-web.mjs   # 直连 REST/WS 回归 + mock 回归
 node apps/web/scripts/e2e-real-service.mjs # 真 service：直连 + 中继各跑一遍（make e2e-web）
 node apps/web/scripts/e2e-responsive.mjs   # 五视口响应式回归（mock，无需后端）
+node apps/web/scripts/e2e-provider-setup.mjs # 真 service + 本地 stub：provider 预设/自定义/删除
 ```
 
 `e2e-real-service.mjs` 会起真实的 `nini_service`（`nini_core` runtime + sqlite），只把**模型**

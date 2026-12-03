@@ -70,11 +70,74 @@ export interface ProviderInfo {
   models: ProviderModelInfo[];
   has_key: boolean;
   source?: string | null;
+  /** `false` greys the row out; the runtime order (env > file > echo) is unchanged. */
+  enabled?: boolean;
 }
 
 export interface ProviderCatalogue {
   default: string | null;
   providers: ProviderInfo[];
+}
+
+/** `GET /api/providers/presets` — never carries a key. */
+export interface ProviderPreset {
+  id: string;
+  name: string;
+  base_url: string;
+  api_key_required: boolean;
+  notes?: string;
+  models: ProviderModelInfo[];
+}
+
+/** One entry of the provider form's model list. */
+export interface ProviderModelInput {
+  id: string;
+  name?: string;
+}
+
+/** Body of `POST /api/providers`. */
+export interface ProviderCreatePayload {
+  name: string;
+  base_url: string;
+  api_key?: string;
+  api_key_env?: string;
+  models: ProviderModelInput[];
+  refresh_models: boolean;
+}
+
+/** Body of `PATCH /api/providers/{id}` (only the fields the form owns). */
+export interface ProviderUpdatePayload {
+  name?: string;
+  base_url?: string;
+  api_key?: string;
+  models?: ProviderModelInput[];
+  enabled?: boolean;
+}
+
+/** `POST /api/providers/{id}/test` — always HTTP 200; `ok` carries the verdict. */
+export interface ProviderTestResult {
+  ok: boolean;
+  status?: number | null;
+  latency_ms: number;
+  models: { id: string }[];
+  error?: string;
+}
+
+/** Store-level outcome of a create/update, with the service code kept for copy. */
+export interface ProviderActionResult {
+  ok: boolean;
+  provider?: ProviderInfo;
+  code?: string;
+  message?: string;
+}
+
+/** `DELETE /api/providers/{id}`. */
+export interface ProviderDeleteResult {
+  ok: boolean;
+  deleted: string;
+  default: string | null;
+  model: string | null;
+  model_source: string;
 }
 
 /** `PUT /api/providers/default` success payload. */

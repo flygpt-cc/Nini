@@ -19,6 +19,7 @@ import { formatTokens } from '../lib/format';
 import { t } from '../lib/i18n';
 import type { ProviderInfo, ProviderModelInfo } from '../lib/types';
 import { useStore } from '../store/useStore';
+import { ProviderDialog } from './ProviderDialog';
 
 function isTextTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -45,6 +46,7 @@ export function ModelPicker() {
   const setDefaultModel = useStore((state) => state.setDefaultModel);
 
   const [open, setOpen] = useState(false);
+  const [providerOpen, setProviderOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [saving, setSaving] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -70,6 +72,11 @@ export function ModelPicker() {
   }, [loadProviders]);
 
   const closePanel = useCallback(() => setOpen(false), []);
+
+  const openProviderSettings = useCallback(() => {
+    setOpen(false);
+    setProviderOpen(true);
+  }, []);
 
   // Global shortcuts: `/` while reading, `Ctrl/Cmd+P` anywhere (the browser's
   // print dialog is never what a console user wants).
@@ -295,6 +302,10 @@ export function ModelPicker() {
           </div>
 
           <footer className="model-pop-foot">
+            <button type="button" className="model-add-provider" onClick={openProviderSettings}>
+              <span aria-hidden="true">+</span>
+              {t('provider.add')}
+            </button>
             <span>
               default: <code>{providersDefault ?? t('model.unset')}</code>
             </span>
@@ -302,6 +313,8 @@ export function ModelPicker() {
           </footer>
         </div>
       )}
+
+      <ProviderDialog open={providerOpen} onClose={() => setProviderOpen(false)} />
     </div>
   );
 }
