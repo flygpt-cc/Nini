@@ -15,7 +15,11 @@ import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-na
 
 import type { ConnectionPhase } from '../api/types';
 import { t } from '../i18n';
-import { topBarLayout } from '../layout/topbar';
+import {
+  composeMachineChip,
+  topBarLayout,
+  TOPBAR_CONTROL_SIZE,
+} from '../layout/topbar';
 import { connectionLabelKey, shortModelLabel, transportLabel as transportText } from '../layout/details';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { themeGlyph } from './ThemeMenu';
@@ -46,6 +50,10 @@ export interface ConnectionBarProps {
   /** Model a new session would use (from `/api/info`). */
   model?: string | null;
   modelSource?: string;
+  /** Display name of the paired machine currently connected (relay only). */
+  machineName?: string | null;
+  /** Tapping `中继 · <machine>` opens the details sheet at its address book. */
+  onPressAddressBook?: () => void;
   onPressModel?: () => void;
   /** iPad-only 44pt appearance button; ignored on phones (`layout.showTheme`). */
   onPressTheme?: () => void;
@@ -62,6 +70,8 @@ export function ConnectionBar({
   transport,
   model,
   modelSource,
+  machineName,
+  onPressAddressBook,
   onPressModel,
   onPressTheme,
   onPressMenu,
@@ -78,6 +88,33 @@ export function ConnectionBar({
   const badge = transportText(transport);
   const transportLabel = badge === '—' ? null : badge;
   const shortModel = model ? shortModelLabel(model) : t('mobile.modelChip.none');
+  // The machine this phone is on right now, so it is never ambiguous after an
+  // auto-reconnect. Relay names the machine (falls back to the server name when
+  // the address book has no row yet); direct has no machine, just "直连".
+  const currentMachineName =
+    (machineName ?? '').trim() || (serverName ?? '').trim() || t('mobile.topbar.machine.unknown');
+  const machineText =
+    transport === 'relay'
+      ? t('mobile.topbar.machine.relay', { machine: currentMachineName })
+      : transport === 'direct'
+        ? t('mobile.topbar.machine.direct')
+        : null;
+  // Keep the `中继 ·` prefix intact and truncate only the machine name, so
+  // "Relay · MacBook Air" reads "Relay · MacB…Air", not "Relay…ook Air".
+  const machineDisplay = (() => {
+    if (!machineText) return null;
+    if (!layout.showMachine || layout.machineChars <= 0) return machineText;
+    if (transport === 'relay') {
+      const prefix = t('mobile.topbar.machine.relayPrefix');
+      return composeMachineChip(prefix, currentMachineName, layout.machineChars);
+    }
+    return machineText;
+  })();
+  const onPressStatus = onPressAddressBook ?? onPress;
+  // Cool-white stroke on dark, ink stroke on light: a neutral chip, never the
+  // indigo accent (focus/selected) or mint (connected dot).
+  const machineBorderColor =
+    resolved === 'dark' ? 'rgba(224,224,224,0.32)' : 'rgba(20,20,20,0.22)';
   const themeAria = t('mobile.theme.buttonAria', {
     pref: t(
       pref === 'light'
@@ -92,31 +129,53 @@ export function ConnectionBar({
   return (
     <View style={[styles.wrap, { height: layout.height }]}>
       <Pressable
-        onPress={onPress}
-        disabled={!onPress}
+        onPress={onPressStatus}
+        disabled={!onPressStatus}
         testID="connection-status"
         accessibilityRole="button"
         accessibilityLabel={
           layout.showTransport && transportLabel ? `${label} · ${transportLabel}` : label
         }
-        accessibilityHint={t('mobile.details.title')}
-        style={({ pressed }) => [styles.status, pressed && onPress ? styles.pressed : null]}
+        accessibilityHint={t(
+          onPressAddressBook ? 'mobile.addressbook.title' : 'mobile.details.title',
+        )}
+        style={({ pressed }) => [styles.status, pressed && onPressStatus ? styles.pressed : null]}
       >
         <View style={[styles.dot, { backgroundColor: statusColor(phase, colors) }]} />
         <Text style={styles.label} numberOfLines={1}>
           {label}
         </Text>
-        {layout.showTransport && transportLabel ? (
-          <Text style={styles.transport} numberOfLines={1}>
-            {transportLabel}
-          </Text>
-        ) : null}
-        {layout.showServer && subtitle ? (
-          <Text style={styles.subtitle} numberOfLines={1}>
-            {subtitle}
-          </Text>
-        ) : null}
       </Pressable>
+
+      {layout.showMachine && machineDisplay && onPressAddressBook ? (
+        <Pressable
+          onPress={onPressAddressBook}
+          testID="topbar-machine"
+          accessibilityRole="button"
+          accessibilityLabel={t('mobile.topbar.machine.aria', { label: machineText ?? '' })}
+          accessibilityHint={t('mobile.addressbook.title')}
+          style={({ pressed }) => [
+            styles.machineButton,
+            { maxWidth: layout.machineMaxWidth, borderColor: machineBorderColor },
+            pressed ? styles.pressed : null,
+          ]}
+        >
+          <Text style={styles.machineText} numberOfLines={1} ellipsizeMode="middle">
+            {machineDisplay}
+          </Text>
+        </Pressable>
+      ) : null}
+
+      {layout.showTransport && transportLabel ? (
+        <Text style={styles.transport} numberOfLines={1}>
+          {transportLabel}
+        </Text>
+      ) : null}
+      {layout.showServer && subtitle ? (
+        <Text style={[styles.subtitle, { maxWidth: layout.serverMaxWidth }]} numberOfLines={1}>
+          {subtitle}
+        </Text>
+      ) : null}
 
       <View style={styles.spacer} />
 
@@ -137,35 +196,45 @@ export function ConnectionBar({
             {shortModel}
           </Text>
           {modelSource === 'echo' ? (
-            <Text style={styles.modelDemo}>{t('model.demoTag')}</Text>
+            <Text style={styles.modelDemo} numberOfLines={1}>
+              {t('model.demoTag')}
+            </Text>
           ) : null}
-          <Text style={styles.modelCaret}>▾</Text>
+          <Text style={styles.modelCaret} numberOfLines={1}>
+            ▾
+          </Text>
         </Pressable>
       ) : null}
 
       {onPressTheme && layout.showTheme ? (
         <Pressable
           onPress={onPressTheme}
+          hitSlop={7}
           testID="theme-button"
           accessibilityRole="button"
           accessibilityLabel={themeAria}
           accessibilityHint={t('mobile.theme.button')}
           style={({ pressed }) => [styles.themeButton, pressed && styles.themeButtonPressed]}
         >
-          <Text style={styles.themeGlyph}>{themeGlyph(pref)}</Text>
+          <Text style={styles.themeGlyph} numberOfLines={1}>
+            {themeGlyph(pref)}
+          </Text>
         </Pressable>
       ) : null}
 
       {onPressMenu ? (
         <Pressable
           onPress={onPressMenu}
+          hitSlop={7}
           testID="topbar-menu"
           accessibilityRole="button"
           accessibilityLabel={t('mobile.topbar.menuAria')}
           accessibilityHint={t('mobile.details.subtitle')}
           style={({ pressed }) => [styles.menu, pressed && styles.menuPressed]}
         >
-          <Text style={styles.menuGlyph}>⋯</Text>
+          <Text style={styles.menuGlyph} numberOfLines={1}>
+            ⋯
+          </Text>
         </Pressable>
       ) : null}
     </View>
@@ -207,6 +276,7 @@ const makeStyles = (colors: Palette) =>
     },
     transport: {
       flexShrink: 0,
+      marginLeft: spacing.sm,
       paddingHorizontal: 5,
       paddingVertical: 1,
       borderRadius: 5,
@@ -219,8 +289,28 @@ const makeStyles = (colors: Palette) =>
     subtitle: {
       flexShrink: 1,
       minWidth: 0,
+      marginLeft: spacing.sm,
       fontSize: 11,
       color: colors.muted,
+    },
+    machineButton: {
+      flexShrink: 1,
+      minWidth: 0,
+      height: TOPBAR_CONTROL_SIZE,
+      marginLeft: 8,
+      paddingHorizontal: 8,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      backgroundColor: 'transparent',
+    },
+    machineText: {
+      flexShrink: 1,
+      minWidth: 0,
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.text,
     },
     spacer: {
       flex: 1,
@@ -230,9 +320,8 @@ const makeStyles = (colors: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 4,
-      minHeight: 32,
+      height: TOPBAR_CONTROL_SIZE,
       paddingHorizontal: 8,
-      paddingVertical: 6,
       borderRadius: radius.sm,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
@@ -261,14 +350,14 @@ const makeStyles = (colors: Palette) =>
       fontSize: 9,
       color: colors.faint,
     },
-    /** Exactly 44×44 — the platform minimum touch target, not a hitSlop fudge. */
+    /** 30pt painted box; `hitSlop` keeps the 44pt touch target. */
     themeButton: {
-      width: 44,
-      height: 44,
+      width: TOPBAR_CONTROL_SIZE,
+      height: TOPBAR_CONTROL_SIZE,
       marginLeft: spacing.sm,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: radius.md,
+      borderRadius: radius.sm,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
       backgroundColor: colors.elevated,
@@ -282,12 +371,12 @@ const makeStyles = (colors: Palette) =>
       color: colors.text,
     },
     menu: {
-      width: 44,
-      height: 44,
+      width: TOPBAR_CONTROL_SIZE,
+      height: TOPBAR_CONTROL_SIZE,
       marginLeft: spacing.sm,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: radius.md,
+      borderRadius: radius.sm,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
       backgroundColor: colors.elevated,

@@ -22,6 +22,13 @@ export interface PairingListProps {
   activeId: string;
   /** While a connection is being opened the rows cannot switch machines. */
   disabled?: boolean;
+  /**
+   * Paint the "Paired machines" caption. The details sheet supplies its own
+   * group heading, so it turns this off to avoid a doubled label.
+   */
+  showLabel?: boolean;
+  /** Empty-state hint override: the sheet has no code form beneath it. */
+  emptyHint?: string;
   onSelect(pairing: Pairing): void;
   onManage(pairing: Pairing): void;
 }
@@ -30,6 +37,8 @@ export function PairingList({
   pairings,
   activeId,
   disabled = false,
+  showLabel = true,
+  emptyHint,
   onSelect,
   onManage,
 }: PairingListProps) {
@@ -39,12 +48,12 @@ export function PairingList({
 
   return (
     <View style={styles.block}>
-      <Text style={styles.label}>{t('mobile.pairings.title')}</Text>
+      {showLabel ? <Text style={styles.label}>{t('mobile.pairings.title')}</Text> : null}
 
       {pairings.length === 0 ? (
         <View style={styles.empty} testID="pairings-empty">
           <Text style={styles.emptyTitle}>{t('mobile.pairings.empty')}</Text>
-          <Text style={styles.emptyHint}>{t('mobile.pairings.emptyHint')}</Text>
+          <Text style={styles.emptyHint}>{emptyHint ?? t('mobile.pairings.emptyHint')}</Text>
         </View>
       ) : null}
 
@@ -76,6 +85,16 @@ export function PairingList({
           >
             <View style={styles.rowText}>
               <View style={styles.titleLine}>
+                {active && !expired ? (
+                  <Text
+                    testID={`pairing-current-${pairing.id}`}
+                    accessibilityElementsHidden
+                    importantForAccessibility="no"
+                    style={styles.currentCheck}
+                  >
+                    ✓
+                  </Text>
+                ) : null}
                 <Text style={styles.machine} numberOfLines={1}>
                   {pairing.machine}
                 </Text>
@@ -186,6 +205,11 @@ const makeStyles = (colors: Palette) =>
       fontSize: 14,
       fontWeight: '600',
       color: colors.text,
+    },
+    currentCheck: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.indigoText,
     },
     currentChip: {
       paddingHorizontal: 6,

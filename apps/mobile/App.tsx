@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   AppState,
   Pressable,
   StyleSheet,
@@ -30,6 +31,11 @@ import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
+import { PairingSheet } from './src/components/PairingSheet';
+import { planPairingSwitch } from './src/layout/addressbook';
+import { removePairing, renamePairing } from './src/pairings/runtime';
+import { pairingById, type Pairing } from './src/pairings/store';
+import { usePairings } from './src/pairings/usePairings';
 import { dispatchChatCommand } from './src/shortcuts/chat-commands';
 import { shortcutLabel, type ShortcutAction } from './src/shortcuts/keys';
 import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
@@ -48,7 +54,7 @@ import {
 } from './src/theme';
 
 type Screen =
-  | { name: 'connect' }
+  | { name: 'connect'; updatePairingId?: string }
   | { name: 'sessions' }
   | { name: 'chat'; sessionId: string }
   | { name: 'files' }
@@ -89,12 +95,20 @@ function Shell() {
     loadProviders,
     setDefaultModel,
     createSession,
+    connect,
     disconnect,
   } = useStore();
+  const pairingState = usePairings();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
   const [modelSheet, setModelSheet] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [detailsFocus, setDetailsFocus] = useState<'addressbook' | null>(null);
+  const [managePairing, setManagePairing] = useState<Pairing | null>(null);
+  const [pairingBusy, setPairingBusy] = useState(false);
+  // True between "disconnect" and the new route coming up, so the `config ===
+  // null` effect below does not bounce us to the connect screen mid-switch.
+  const switchingRef = useRef(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const insets = useSafeAreaInsets();
@@ -109,8 +123,10 @@ function Shell() {
   }, [phase]);
 
   // Dropping the connection (manual disconnect) returns to the connect screen.
+  // A machine switch also clears `config` for a tick; `switchingRef` keeps us in
+  // the chat while the new route is being opened.
   useEffect(() => {
-    if (config === null) setScreen({ name: 'connect' });
+    if (config === null && !switchingRef.current) setScreen({ name: 'connect' });
   }, [config]);
 
   // The session list has been populated once, so "this chat's session is not in
@@ -137,6 +153,87 @@ function Shell() {
     setModelSheet(true);
     void loadProviders();
   }, [loadProviders]);
+
+  // ------------------------------------------------------- address book
+  // The current machine is only ticked when the live transport is the relay:
+  // a direct connection has no address-book identity, so a stale `activeId`
+  // must not paint a false "Current" chip.
+  const currentPairingId = transport === 'relay' ? pairingState.activeId : '';
+  const currentPairing = pairingById(pairingState.pairings, currentPairingId);
+  const anyRunning = useMemo(
+    () => Object.values(state.sessions).some((session) => session.status === 'running'),
+    [state.sessions],
+  );
+
+  const openDetails = useCallback(
+    (focus: 'addressbook' | null) => {
+      setDetailsFocus(focus);
+      setDetailsOpen(true);
+    },
+    [],
+  );
+
+  /** Route to the connect form, prefilled for "pair again with a new code". */
+  const openUpdateCode = useCallback((pairing: Pairing) => {
+    setManagePairing(null);
+    setDetailsOpen(false);
+    setScreen({ name: 'connect', updatePairingId: pairing.id });
+  }, []);
+
+  /**
+   * A row tap: current → no-op, expired → prompt for a new code, otherwise
+   * confirm (warning about an interrupted turn) and run the fixed
+   * disconnect → connect sequence.
+   */
+  const requestPairingSwitch = useCallback(
+    (pairing: Pairing) => {
+      const plan = planPairingSwitch({
+        pairing,
+        currentId: currentPairingId,
+        running: anyRunning,
+      });
+      if (plan.blocked === 'current') return;
+      if (plan.blocked === 'expired' || plan.blocked === 'missing-code') {
+        Alert.alert(t('mobile.pairings.expiredTitle'), t('mobile.addressbook.expiredHint'), [
+          { text: t('action.cancel'), style: 'cancel' },
+          { text: t('mobile.pairings.enterCode'), onPress: () => openUpdateCode(pairing) },
+        ]);
+        return;
+      }
+      const message = [t('mobile.addressbook.switchMessage', { name: pairing.machine })];
+      if (plan.warnRunning) message.push(t('mobile.addressbook.switchRunning'));
+      Alert.alert(t('mobile.addressbook.switchTitle'), message.join('\n\n'), [
+        { text: t('action.cancel'), style: 'cancel' },
+        {
+          text: t('mobile.addressbook.switchConfirm'),
+          onPress: () => {
+            void (async () => {
+              if (!plan.config) return;
+              setDetailsOpen(false);
+              setPairingBusy(true);
+              switchingRef.current = true;
+              try {
+                await disconnect();
+                await connect(plan.config, { pairingId: plan.pairingId });
+                // Still on the chat: the phase effect only redirects a connect
+                // screen, and the switch guard suppressed the connect bounce.
+              } catch (cause) {
+                Alert.alert(
+                  t('mobile.addressbook.switchFailed'),
+                  cause instanceof Error ? cause.message : String(cause),
+                  [{ text: t('action.close') }],
+                );
+              } finally {
+                switchingRef.current = false;
+                setPairingBusy(false);
+              }
+            })();
+          },
+        },
+      ]);
+    },
+    [anyRunning, connect, currentPairingId, disconnect, openUpdateCode],
+  );
 
   const openSession = useCallback((sessionId: string) => {
     setScreen({ name: 'chat', sessionId });
@@ -261,6 +358,11 @@ function Shell() {
         <ConnectScreen
           onConnected={() => setScreen({ name: 'sessions' })}
           reconnectConfig={lastConfig}
+          updatePairing={
+            screen.updatePairingId
+              ? pairingById(pairingState.pairings, screen.updatePairingId)
+              : null
+          }
         />
       );
     }
@@ -307,10 +409,12 @@ function Shell() {
             transport={transport}
             model={model}
             modelSource={modelSource}
+            machineName={currentPairing?.machine ?? null}
+            onPressAddressBook={() => openDetails('addressbook')}
             onPressModel={openModelSheet}
             onPressTheme={() => setThemeOpen(true)}
-            onPressMenu={() => setDetailsOpen(true)}
-            onPress={() => setDetailsOpen(true)}
+            onPressMenu={() => openDetails(null)}
+            onPress={() => openDetails(null)}
           />
         ) : null}
       </View>
@@ -348,14 +452,41 @@ function Shell() {
 
       <DetailsSheet
         visible={detailsOpen}
-        onClose={() => setDetailsOpen(false)}
+        onClose={() => {
+          setDetailsOpen(false);
+          setDetailsFocus(null);
+        }}
         phase={phase}
         detail={phaseDetail}
         transport={transport}
         serverName={state.hello?.name ?? null}
         address={headerLabel}
         workspace={state.hello?.workspace}
+        pairings={pairingState.pairings}
+        currentPairingId={currentPairingId}
+        pairingBusy={pairingBusy}
+        focus={detailsFocus}
+        onSelectPairing={requestPairingSwitch}
+        onManagePairing={(pairing) => {
+          // Close the details sheet first: one native modal at a time.
+          setDetailsOpen(false);
+          setDetailsFocus(null);
+          setManagePairing(pairing);
+        }}
         onDisconnect={() => void disconnect()}
+      />
+
+      <PairingSheet
+        visible={managePairing !== null}
+        pairing={managePairing}
+        onClose={() => setManagePairing(null)}
+        onRename={(name) => {
+          if (managePairing) renamePairing(managePairing.id, name);
+        }}
+        onUpdateCode={openUpdateCode}
+        onDelete={() => {
+          if (managePairing) removePairing(managePairing.id);
+        }}
       />
 
       <ModelSheet

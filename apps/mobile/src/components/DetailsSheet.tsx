@@ -29,9 +29,13 @@ import {
   View,
   useWindowDimensions,
 } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import type { ComponentRef } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { disconnectAlertButtons, disconnectCopy } from '../connection/disconnect';
+import { PairingList } from './PairingList';
+import type { Pairing } from '../pairings/store';
 import { systemLang, t } from '../i18n';
 import { setLangChoice, type LangChoice } from '../lang/runtime';
 import { useLangChoice } from '../lang/useLang';
@@ -56,6 +60,16 @@ export interface DetailsSheetProps {
   /** What the app dialled (`http://…` / `wss://… · code …`). */
   address?: string;
   workspace?: string;
+  /** Address book rows (paired machines); passing `undefined` hides the group. */
+  pairings?: Pairing[];
+  /** The machine currently connected, so its row shows the Current tick. */
+  currentPairingId?: string;
+  /** A switch is in flight: rows are not tappable. */
+  pairingBusy?: boolean;
+  onSelectPairing?(pairing: Pairing): void;
+  onManagePairing?(pairing: Pairing): void;
+  /** Open on a specific group (the top-bar machine tap lands on the address book). */
+  focus?: 'addressbook' | null;
   /** Confirmed disconnect — the shell drops the connection and returns to connect. */
   onDisconnect(): void;
 }
@@ -72,6 +86,12 @@ export function DetailsSheet({
   serverName,
   address,
   workspace,
+  pairings,
+  currentPairingId,
+  pairingBusy = false,
+  onSelectPairing,
+  onManagePairing,
+  focus = null,
   onDisconnect,
 }: DetailsSheetProps) {
   const { pref, resolved, setPref } = useTheme();
@@ -79,6 +99,8 @@ export function DetailsSheet({
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const scrollRef = useRef<ComponentRef<typeof ScrollView>>(null);
+  const [addressBookY, setAddressBookY] = useState<number | null>(null);
   const model = detailsModel({
     pref,
     resolved,
@@ -106,6 +128,17 @@ export function DetailsSheet({
     // switch took.
     setLangChoice(next);
   };
+
+  // The top-bar machine tap opens this sheet and asks to land on the address
+  // book. The section is measured (`onLayout`), so the scroll is exact and
+  // re-runs when a language switch changes the copy height.
+  useEffect(() => {
+    if (!visible || focus !== 'addressbook' || addressBookY === null) return;
+    const timer = setTimeout(() => {
+      scrollRef.current?.scrollTo({ y: Math.max(0, addressBookY - 8), animated: true });
+    }, 120);
+    return () => clearTimeout(timer);
+  }, [visible, focus, addressBookY]);
 
   const confirmDisconnect = () => {
     const copy = disconnectCopy();
@@ -158,6 +191,7 @@ export function DetailsSheet({
           </View>
 
           <ScrollView
+            ref={scrollRef}
             style={styles.body}
             contentContainerStyle={styles.bodyContent}
             bounces={false}
@@ -272,6 +306,24 @@ export function DetailsSheet({
               </View>
               <Text style={[styles.copyHint, styles.divider]}>{t('mobile.details.copyHint')}</Text>
             </View>
+
+            {pairings ? (
+              <View
+                testID="details-addressbook"
+                onLayout={(event) => setAddressBookY(event.nativeEvent.layout.y)}
+              >
+                <Text style={styles.groupTitle}>{t('mobile.addressbook.title')}</Text>
+                <PairingList
+                  pairings={pairings}
+                  activeId={currentPairingId ?? ''}
+                  disabled={pairingBusy}
+                  showLabel={false}
+                  emptyHint={t('mobile.pairings.emptyHintAddressbook')}
+                  onSelect={(pairing) => onSelectPairing?.(pairing)}
+                  onManage={(pairing) => onManagePairing?.(pairing)}
+                />
+              </View>
+            ) : null}
           </ScrollView>
 
           {/* The only disconnect entry: a text action at the very bottom,

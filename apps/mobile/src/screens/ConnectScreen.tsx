@@ -50,9 +50,19 @@ export interface ConnectScreenProps {
    * the form is prefilled and a "reconnect" shortcut is offered.
    */
   reconnectConfig?: ConnectionConfig | null;
+  /**
+   * Open the form pre-aimed at an address-book row ("pair again with a new
+   * code" launched from the chat's address book). The relay is prefilled and
+   * the code field is focused, and a successful connect updates that row.
+   */
+  updatePairing?: Pairing | null;
 }
 
-export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectScreenProps) {
+export function ConnectScreen({
+  onConnected,
+  reconnectConfig = null,
+  updatePairing = null,
+}: ConnectScreenProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const { connect, config } = useStore();
@@ -102,6 +112,18 @@ export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectSc
       ],
     );
   };
+
+  // Launched from the chat's address book ("pair again with a new code"): aim
+  // the form at that row once, then let the user type the new code.
+  const appliedUpdateRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!updatePairing) return;
+    if (appliedUpdateRef.current === updatePairing.id) return;
+    appliedUpdateRef.current = updatePairing.id;
+    beginUpdate(updatePairing);
+    // `beginUpdate` is recreated per render; the ref guard makes this a one-shot.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [updatePairing]);
 
   const connectSaved = async (pairing: Pairing) => {
     if (busy) return;

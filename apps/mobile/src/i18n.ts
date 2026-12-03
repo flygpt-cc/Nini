@@ -1358,6 +1358,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '用下面的配对码连接成功后，会自动记住这台机器，下次点一下就能连。',
     en: 'Connect once with the pairing code below and this machine is remembered, so next time is a single tap.',
   },
+  'mobile.pairings.emptyHintAddressbook': {
+    zh: '用配对码连接一次后会自动记住，下次点一下就能回来。',
+    en: 'Connect once with a pairing code and it is remembered, so next time is a single tap.',
+  },
   'mobile.pairings.current': {
     zh: '当前',
     en: 'Current',
@@ -1453,6 +1457,54 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.pairings.manualHint': {
     zh: '首次连接，或为已过期的记录换一个新配对码。',
     en: 'Use this for a first connection, or to refresh an expired record with a new code.',
+  },
+  'mobile.addressbook.title': {
+    zh: '已配对的机器',
+    en: 'Paired machines',
+  },
+  'mobile.addressbook.switchTitle': {
+    zh: '切换到这台机器？',
+    en: 'Switch to this machine?',
+  },
+  'mobile.addressbook.switchMessage': {
+    zh: '会先断开当前连接，再用「{name}」记录的配对码与令牌重新连接。',
+    en: 'This disconnects the current machine and reconnects with the saved code and token for “{name}”.',
+  },
+  'mobile.addressbook.switchRunning': {
+    zh: '当前回合会被中断。',
+    en: 'The current turn will be interrupted.',
+  },
+  'mobile.addressbook.switchConfirm': {
+    zh: '切换',
+    en: 'Switch',
+  },
+  'mobile.addressbook.switchFailed': {
+    zh: '切换失败',
+    en: 'Switching failed',
+  },
+  'mobile.addressbook.expiredHint': {
+    zh: '配对已过期，无法直接切换；请输入新的配对码更新这台机器。',
+    en: 'This pairing has expired. Enter a new code to refresh this machine instead of switching.',
+  },
+  'mobile.topbar.machine.relay': {
+    zh: '中继 · {machine}',
+    en: 'Relay · {machine}',
+  },
+  'mobile.topbar.machine.relayPrefix': {
+    zh: '中继 · ',
+    en: 'Relay · ',
+  },
+  'mobile.topbar.machine.direct': {
+    zh: '直连',
+    en: 'Direct',
+  },
+  'mobile.topbar.machine.unknown': {
+    zh: '未知机器',
+    en: 'Unknown machine',
+  },
+  'mobile.topbar.machine.aria': {
+    zh: '当前机器 {label}，打开通讯录',
+    en: 'Current machine {label}, open address book',
   },
   'mobile.connect': {
     zh: '连接',

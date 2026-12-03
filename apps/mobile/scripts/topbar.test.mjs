@@ -20,7 +20,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -62,7 +62,15 @@ const {
   TOPBAR_COMPACT_HEIGHT,
   TOPBAR_REGULAR_HEIGHT,
   TOPBAR_CHIP_MIN,
+  TOPBAR_CHIP_MAX,
   TOPBAR_MENU_SIZE,
+  TOPBAR_CONTROL_SIZE,
+  TOPBAR_CONTROL_MIN,
+  TOPBAR_CONTROL_MAX,
+  TOPBAR_MACHINE_CAP_WIDE,
+  middleEllipsis,
+  composeMachineChip,
+  machineCharsFor,
   topBarLayout,
 } = await import(pathToFileURL(path.join(outDir, 'layout', 'topbar.js')).href);
 
@@ -119,6 +127,102 @@ test('wider screens give the chip more room; garbage widths degrade to the phone
     assert.equal(layout.compact, true);
     assert.ok(Number.isFinite(layout.chipMaxWidth));
     assert.equal(layout.chipMaxWidth, TOPBAR_CHIP_MIN);
+  }
+});
+
+// --------------------------------------------------- machine chip (address book)
+
+test('phone top bar: 中继 · <machine> at 390/430, dropped at 320 (lives in ⋯)', () => {
+  // 320 has no room for a machine chip next to the model chip: hide it.
+  const se = topBarLayout(320);
+  assert.equal(se.showMachine, false);
+  assert.equal(se.machineMaxWidth, 0);
+  assert.equal(se.machineChars, 0);
+  assert.ok(se.chipMaxWidth >= TOPBAR_CHIP_MIN);
+  assert.ok(se.usedWidth <= 320);
+
+  // 390 (iPhone 14/15) and 430 (Pro Max) both show a machine chip.
+  const p390 = topBarLayout(390);
+  assert.equal(p390.showMachine, true);
+  assert.equal(p390.machineMaxWidth, 117);
+  assert.equal(p390.machineChars, machineCharsFor(117));
+  assert.ok(p390.usedWidth <= 390);
+
+  const p430 = topBarLayout(430);
+  assert.equal(p430.showMachine, true);
+  assert.equal(p430.machineMaxWidth, 120);
+  assert.ok(p430.usedWidth <= 430);
+});
+
+test('top bar machine width is pinned at every required width', () => {
+  const expected = [
+    [320, false, 0],
+    [390, true, 117],
+    [430, true, 120],
+    [700, true, 200],
+    [834, true, 200],
+  ];
+  for (const [width, show, machineWidth] of expected) {
+    const layout = topBarLayout(width);
+    assert.equal(layout.showMachine, show, `showMachine at ${width}`);
+    assert.equal(layout.machineMaxWidth, machineWidth, `machineMaxWidth at ${width}`);
+    assert.equal(layout.machineChars, show ? machineCharsFor(machineWidth) : 0);
+    assert.ok(layout.usedWidth <= width, `usedWidth ${layout.usedWidth} > ${width}`);
+  }
+});
+
+test('iPad top bar: machine + model protected, server truncates first, 52pt', () => {
+  for (const width of [700, 834]) {
+    const layout = topBarLayout(width);
+    assert.equal(layout.compact, false);
+    assert.equal(layout.height, TOPBAR_REGULAR_HEIGHT);
+    assert.equal(layout.showMachine, true);
+    assert.equal(layout.showServer, true);
+    assert.equal(layout.showTheme, true);
+    assert.ok(layout.machineMaxWidth <= TOPBAR_MACHINE_CAP_WIDE);
+    assert.ok(layout.serverMaxWidth <= layout.machineMaxWidth, `server must yield first at ${width}`);
+    assert.ok(layout.chipMaxWidth >= TOPBAR_CHIP_MIN);
+    assert.ok(layout.usedWidth <= width, `iPad row overflows at ${width}`);
+  }
+  // Wider window: the server subtitle grows before the machine shrinks.
+  assert.ok(topBarLayout(834).serverMaxWidth >= topBarLayout(700).serverMaxWidth);
+  assert.equal(topBarLayout(834).machineMaxWidth, topBarLayout(700).machineMaxWidth);
+  assert.equal(topBarLayout(700).machineMaxWidth, 200);
+  assert.equal(topBarLayout(700).serverMaxWidth, 159);
+  assert.equal(topBarLayout(834).serverMaxWidth, 200);
+});
+
+test('the machine chip truncates in the middle, never wrapping', () => {
+  // Deterministic middle ellipsis (head…tail).
+  assert.equal(middleEllipsis('abcdefghijklmnopqrstuvwxyz', 10), 'abcde\u2026wxyz');
+  assert.equal(middleEllipsis('Studio', 16), 'Studio');
+  assert.equal(middleEllipsis('ab', 1), '\u2026');
+
+  const long = '中继 · macdemacbook-air-5-ml3l0e';
+  const shown = middleEllipsis(long, 16);
+  assert.ok(shown.includes('\u2026'), 'a long machine name must be middle-ellipsized');
+  assert.ok(shown.length <= 16, 'must respect the char budget');
+  assert.ok(long.startsWith(shown.slice(0, shown.indexOf('\u2026'))));
+  assert.ok(long.endsWith(shown.slice(shown.indexOf('\u2026') + 1)));
+
+  // The chip keeps the `中继 · ` prefix and truncates only the machine name.
+  assert.equal(composeMachineChip('Relay · ', 'MacBook Air', 16), 'Relay · MacB\u2026Air');
+  assert.equal(composeMachineChip('\u4e2d\u7ee7 \u00b7 ', 'MacBook Air', 16), '\u4e2d\u7ee7 \u00b7 MacBook Air');
+  assert.equal(composeMachineChip('Relay · ', 'Studio', 16), 'Relay · Studio');
+  assert.equal(composeMachineChip('Relay · ', 'MacBook Air', 0), '');
+});
+
+test('every top-bar text is single-line and every chip is 28–30pt', () => {
+  assert.ok(TOPBAR_CONTROL_SIZE >= TOPBAR_CONTROL_MIN);
+  assert.ok(TOPBAR_CONTROL_SIZE <= TOPBAR_CONTROL_MAX);
+
+  // Static check: no `<Text` in the top bar may omit `numberOfLines={1}` —
+  // this fails the build if a later edit reintroduces a wrapping label.
+  const source = readFileSync(path.join(appRoot, 'src/components/ConnectionBar.tsx'), 'utf8');
+  const textTags = source.match(/<Text\b[^>]*>/g) ?? [];
+  assert.ok(textTags.length >= 8, `expected the top-bar text slots, found ${textTags.length}`);
+  for (const tag of textTags) {
+    assert.ok(tag.includes('numberOfLines={1}'), `top-bar text must be single-line: ${tag}`);
   }
 });
 
