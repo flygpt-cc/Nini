@@ -13,7 +13,7 @@ import {
 import type { FileContent, FileEntry } from '../api/types';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
-import { colors, mono, radius, spacing } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 const FILE_PREVIEW_MAX_BYTES = 1024 * 1024;
 
@@ -40,6 +40,8 @@ function errorText(error: unknown): string {
 }
 
 export function FilesScreen({ onBack }: FilesScreenProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const { api, canUseRest, phase, transport, state } = useStore();
   const ready = canUseRest && phase === 'online';
   const [stack, setStack] = useState<string[]>(['.']);
@@ -210,7 +212,8 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   flex: {
     flex: 1,
   },
@@ -360,4 +363,4 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     color: colors.muted,
   },
-});
+  });

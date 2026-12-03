@@ -1,6 +1,6 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
-import { colors, spacing } from '../theme';
+import { spacing, useThemedStyles, type Palette } from '../theme';
 
 /**
  * The mobile completion sheet: `/` commands and `@` paths.
@@ -29,6 +29,7 @@ export interface ComposerMenuProps {
 }
 
 export function ComposerMenu({ title, rows, onPick }: ComposerMenuProps) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.menu} testID="composer-menu">
       <Text style={styles.title} numberOfLines={1}>
@@ -64,7 +65,8 @@ export function ComposerMenu({ title, rows, onPick }: ComposerMenuProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   menu: {
     maxHeight: 264,
     backgroundColor: colors.surface,
@@ -115,4 +117,4 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.faint,
   },
-});
+  });

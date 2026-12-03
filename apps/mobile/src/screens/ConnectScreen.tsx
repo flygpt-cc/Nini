@@ -14,7 +14,7 @@ import { formatRelayCode, isRelayCode, normalizeRelayCode } from '../api/config'
 import { serviceUrlProblem } from '../api/network-policy';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
-import { colors, mono, radius, spacing } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 type Mode = 'direct' | 'relay';
 
@@ -30,6 +30,8 @@ export interface ConnectScreenProps {
 }
 
 export function ConnectScreen({ onConnected }: ConnectScreenProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const { connect, config } = useStore();
   const initialMode: Mode = config?.mode === 'relay' ? 'relay' : 'direct';
   const [mode, setMode] = useState<Mode>(initialMode);
@@ -270,7 +272,8 @@ export function ConnectScreen({ onConnected }: ConnectScreenProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   flex: {
     flex: 1,
   },
@@ -448,4 +451,4 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: colors.faint,
   },
-});
+  });

@@ -29,7 +29,7 @@ import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
 import { getSession, messagesFor, permissionsFor, sessionStatusLabel } from '../store/selectors';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface ChatScreenProps {
   sessionId: string;
@@ -67,6 +67,8 @@ export function ChatScreen({
   onOpenFiles,
   onOpenModel,
 }: ChatScreenProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const {
     state,
     phase,
@@ -561,7 +563,8 @@ export function ChatScreen({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   flex: {
     flex: 1,
   },
@@ -752,4 +755,4 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     color: colors.onPrimary,
   },
-});
+  });

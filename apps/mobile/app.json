@@ -4,17 +4,19 @@
     "slug": "nini",
     "version": "1.0.0",
     "orientation": "portrait",
-    "userInterfaceStyle": "dark",
+    "userInterfaceStyle": "automatic",
     "backgroundColor": "#000000",
     "newArchEnabled": true,
-    "platforms": ["ios", "android"],
+    "platforms": [
+      "ios",
+      "android"
+    ],
     "ios": {
       "supportsTablet": true,
       "requireFullScreen": false,
       "bundleIdentifier": "cc.flygpt.nini",
       "buildNumber": "1",
       "infoPlist": {
-        "UIUserInterfaceStyle": "Dark",
         "NSAppTransportSecurity": {
           "NSAllowsLocalNetworking": true
         },
@@ -34,7 +36,9 @@
       "barStyle": "light-content",
       "backgroundColor": "#000000"
     },
-    "plugins": ["./plugins/withNetworkSecurityConfig"],
+    "plugins": [
+      "./plugins/withNetworkSecurityConfig"
+    ],
     "extra": {
       "_note": "Final IDs (2026-12-02): ios.bundleIdentifier and android.package are both cc.flygpt.nini, owned by the FlyGPT domain — decided before 备案 (ICP filing) because com.nini.app would use a domain we do not own. Version 1.0.0 is aligned with the 软著 (software copyright) V1.0 filing. Bonjour is not used, so NSBonjourServices is intentionally absent. Notification permissions are not declared because expo-notifications is not a dependency; add POST_NOTIFICATIONS only when the app actually posts notifications."
     }

@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import type { PermissionDecision, PermissionRequest } from '../api/types';
 import { t } from '../i18n';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 /** Contract §23 approval lifetimes. */
 export type PermissionScope = 'once' | 'turn' | 'session';
@@ -40,6 +40,8 @@ export interface PermissionBarProps {
  * this component (the store builds the body).
  */
 export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const [busy, setBusy] = useState<PermissionDecision | null>(null);
   const [hot, setHot] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -190,7 +192,8 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   wrapHot: {
     borderColor: colors.warn,
     borderWidth: 2,
@@ -332,4 +335,4 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.75,
   },
-});
+  });

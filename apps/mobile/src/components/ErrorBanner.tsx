@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../i18n';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
 export interface ErrorBannerProps {
   message: string;
@@ -22,6 +22,7 @@ export function ErrorBanner({
   onAction,
   onDismiss,
 }: ErrorBannerProps) {
+  const styles = useThemedStyles(makeStyles);
   if (!message) return null;
   return (
     <View style={styles.wrap}>
@@ -56,7 +57,8 @@ export function ErrorBanner({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   wrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -113,4 +115,4 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.6,
   },
-});
+  });

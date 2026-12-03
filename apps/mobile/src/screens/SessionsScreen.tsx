@@ -5,7 +5,7 @@ import { ErrorBanner } from '../components/ErrorBanner';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { sortedSessions } from '../store/selectors';
 
 export interface SessionsScreenProps {
@@ -30,6 +30,8 @@ export function SessionsScreen({
   onOpenPalette,
   paletteLabel,
 }: SessionsScreenProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const {
     state,
     phase,
@@ -161,7 +163,8 @@ export function SessionsScreen({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   flex: {
     flex: 1,
   },
@@ -230,4 +233,4 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: colors.faint,
   },
-});
+  });

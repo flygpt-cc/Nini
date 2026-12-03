@@ -22,7 +22,7 @@ import type { PtyHandle } from '@nini/sdk-ts';
 import { t } from '../i18n';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useStore } from '../store/StoreProvider';
-import { colors, mono, radius, spacing } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { createTerminalBuffer, feedTerminal, type TerminalBuffer } from '../terminal/ansi';
 import { CTRL_C, submitLine } from '../terminal/input';
 import { estimateTerminalSize, type TerminalSize } from '../terminal/size';
@@ -55,6 +55,8 @@ function errorText(error: unknown): string {
  * per-keystroke input needs a hardware keyboard path the phone does not have.
  */
 export function TerminalScreen({ onBack, cwd }: TerminalScreenProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const { api, phase, canUseRest, transport } = useStore();
   const ready = canUseRest && phase === 'online';
   const insets = useSafeAreaInsets();
@@ -336,7 +338,8 @@ export function TerminalScreen({ onBack, cwd }: TerminalScreenProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   flex: {
     flex: 1,
     backgroundColor: colors.bg,
@@ -479,4 +482,4 @@ const styles = StyleSheet.create({
   disabled: {
     opacity: 0.35,
   },
-});
+  });

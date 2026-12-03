@@ -20,6 +20,7 @@ import { ConnectionBar } from './src/components/ConnectionBar';
 import { DemoBanner } from './src/components/DemoBanner';
 import { ModelSheet } from './src/components/ModelSheet';
 import { SessionsSidebar } from './src/components/SessionsSidebar';
+import { ThemeMenu } from './src/components/ThemeMenu';
 import { resolveLayout } from './src/layout/breakpoints';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
@@ -32,7 +33,14 @@ import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
 import { StoreProvider, useStore } from './src/store/StoreProvider';
 import { sortedSessions } from './src/store/selectors';
 import { t } from './src/i18n';
-import { colors, radius, spacing } from './src/theme';
+import {
+  radius,
+  spacing,
+  ThemeProvider,
+  useTheme,
+  useThemedStyles,
+  type Palette,
+} from './src/theme';
 
 type Screen =
   | { name: 'connect' }
@@ -53,6 +61,8 @@ type Screen =
  * `StoreProvider` above it keeps the socket, so nothing reconnects.
  */
 function Shell() {
+  const { colors, resolved } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const {
     state,
     phase,
@@ -72,6 +82,7 @@ function Shell() {
   } = useStore();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
   const [modelSheet, setModelSheet] = useState(false);
+  const [themeOpen, setThemeOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const insets = useSafeAreaInsets();
@@ -125,6 +136,9 @@ function Shell() {
         case 'model':
           openModelSheet();
           break;
+        case 'theme':
+          setThemeOpen(true);
+          break;
         case 'stop':
           dispatchChatCommand('stop');
           break;
@@ -168,6 +182,24 @@ function Shell() {
       { id: 'terminal', label: t('mobile.palette.action.terminal') },
       { id: 'model', label: t('mobile.palette.action.model') },
       {
+        id: 'theme',
+        label: t('mobile.palette.action.theme'),
+        hint: t('mobile.palette.action.themeHint'),
+        // Searchable in both languages from either UI language.
+        keywords: [
+          'theme',
+          'appearance',
+          '主题',
+          '外观',
+          '浅色',
+          '深色',
+          'light',
+          'dark',
+          'system',
+          '跟随系统',
+        ],
+      },
+      {
         id: 'stop',
         label: t('mobile.palette.action.stop'),
         hint: shortcutLabel('stop', shortcuts.platform),
@@ -182,7 +214,7 @@ function Shell() {
   if (!ready) {
     return (
       <View style={[styles.root, styles.splash]}>
-        <StatusBar style="light" />
+        <StatusBar style={resolved === 'dark' ? 'light' : 'dark'} />
         <Text style={styles.splashTitle}>Nini</Text>
         <ActivityIndicator color={colors.muted} />
       </View>
@@ -231,7 +263,7 @@ function Shell() {
 
   return (
     <View style={styles.root}>
-      <StatusBar style="light" />
+      <StatusBar style={resolved === 'dark' ? 'light' : 'dark'} />
       <View style={{ paddingTop: insets.top }}>
         {config?.mode === 'demo' ? <DemoBanner onExit={() => void disconnect()} /> : null}
         {connected ? (
@@ -244,6 +276,7 @@ function Shell() {
             model={model}
             modelSource={modelSource}
             onPressModel={openModelSheet}
+            onPressTheme={() => setThemeOpen(true)}
           />
         ) : null}
       </View>
@@ -277,6 +310,8 @@ function Shell() {
         shortcutLabel={paletteLabel}
       />
 
+      <ThemeMenu visible={themeOpen} onClose={() => setThemeOpen(false)} />
+
       <ModelSheet
         visible={modelSheet}
         onClose={() => setModelSheet(false)}
@@ -300,6 +335,7 @@ function EmptyPane({
   onOpenPalette(): void;
   paletteLabel: string;
 }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.emptyPane}>
       <Text style={styles.emptyPaneTitle}>{t('mobile.sidebar.placeholder.title')}</Text>
@@ -319,14 +355,17 @@ function EmptyPane({
 export default function App() {
   return (
     <SafeAreaProvider>
-      <StoreProvider>
-        <Shell />
-      </StoreProvider>
+      <ThemeProvider>
+        <StoreProvider>
+          <Shell />
+        </StoreProvider>
+      </ThemeProvider>
     </SafeAreaProvider>
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   root: {
     flex: 1,
     backgroundColor: colors.bg,
@@ -386,4 +425,4 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.65,
   },
-});
+  });

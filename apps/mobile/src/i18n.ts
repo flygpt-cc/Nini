@@ -1737,6 +1737,68 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '系统已处理该审批',
     en: 'The system handled the approval',
   },
+  // --- appearance / theme (N69b) ---
+  'mobile.theme.button': {
+    zh: '外观',
+    en: 'Appearance',
+  },
+  /**
+   * Accessibility label on the 44pt header button. It carries the *current*
+   * state so VoiceOver announces "Appearance: Follow system, currently dark"
+   * instead of a bare "Appearance".
+   */
+  'mobile.theme.buttonAria': {
+    zh: '外观：{pref}，当前{resolved}。点按切换',
+    en: 'Appearance: {pref}, currently {resolved}. Tap to switch',
+  },
+  'mobile.theme.title': {
+    zh: '外观',
+    en: 'Appearance',
+  },
+  'mobile.theme.subtitle': {
+    zh: '切换后立即生效，不用重启',
+    en: 'Applies immediately — no restart',
+  },
+  'mobile.theme.system': {
+    zh: '跟随系统',
+    en: 'Follow system',
+  },
+  'mobile.theme.systemHint': {
+    zh: '与设备外观一致',
+    en: 'Match the device appearance',
+  },
+  'mobile.theme.light': {
+    zh: '浅色',
+    en: 'Light',
+  },
+  'mobile.theme.lightHint': {
+    zh: '纸感档案馆',
+    en: 'Paper archive',
+  },
+  'mobile.theme.dark': {
+    zh: '深色',
+    en: 'Dark',
+  },
+  'mobile.theme.darkHint': {
+    zh: '纯黑档案馆',
+    en: 'Black archive',
+  },
+  'mobile.theme.dismiss': {
+    zh: '关闭外观面板',
+    en: 'Dismiss the appearance panel',
+  },
+  'mobile.theme.current': {
+    zh: '当前',
+    en: 'Current',
+  },
+  'mobile.palette.action.theme': {
+    zh: '外观 / Theme',
+    en: 'Appearance / Theme',
+  },
+  'mobile.palette.action.themeHint': {
+    zh: '跟随系统 / 浅色 / 深色',
+    en: 'System / Light / Dark',
+  },
 };
 
 /** Overrides: setLang() at runtime -> NINI_UI_LANG (node/tests) -> system -> zh. */

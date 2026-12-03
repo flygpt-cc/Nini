@@ -6,7 +6,7 @@ import { SessionList, sessionEmptyCopy } from './SessionList';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { sortedSessions } from '../store/selectors';
-import { colors, mono, radius, spacing } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface SessionsSidebarProps {
   /** Width chosen by `resolveLayout` (300–320pt, or 56pt collapsed). */
@@ -47,6 +47,8 @@ export function SessionsSidebar({
   onOpenPalette,
   paletteLabel,
 }: SessionsSidebarProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const {
     state,
     phase,
@@ -232,6 +234,7 @@ function RailButton({
   primary?: boolean;
   active?: boolean;
 }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <Pressable
       onPress={onPress}
@@ -251,7 +254,8 @@ function RailButton({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   sidebar: {
     backgroundColor: colors.elevated,
     borderRightWidth: StyleSheet.hairlineWidth,
@@ -405,4 +409,4 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.65,
   },
-});
+  });

@@ -21,7 +21,7 @@ import {
 
 import type { ProviderInfo, ProviderModelInfo } from '../api/types';
 import { t } from '../i18n';
-import { colors, mono, radius, spacing } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface ModelSheetProps {
   visible: boolean;
@@ -63,6 +63,8 @@ export function ModelSheet({
   onReload,
   onSelect,
 }: ModelSheetProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
   const [saving, setSaving] = useState<string | null>(null);
 
@@ -224,7 +226,8 @@ export function ModelSheet({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   backdrop: {
     position: 'absolute',
     top: 0,
@@ -330,4 +333,4 @@ const styles = StyleSheet.create({
   },
   footAction: { fontSize: 11, color: colors.indigoText },
   footHint: { fontSize: 10, color: colors.faint },
-});
+  });

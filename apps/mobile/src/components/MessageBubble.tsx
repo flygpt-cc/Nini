@@ -4,11 +4,12 @@ import type { Part } from '../api/types';
 import { t } from '../i18n';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 import { Markdown } from './Markdown';
 import { ToolCard } from './ToolCard';
 
 function TextPart({ part }: { part: Part }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <Text style={styles.text} selectable>
       {part.text ?? ''}
@@ -22,6 +23,7 @@ function AssistantTextPart({ part }: { part: Part }) {
 }
 
 function ReasoningPart({ part }: { part: Part }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.reasoning}>
       <Text style={styles.reasoningLabel}>{t('model.reasoning')}</Text>
@@ -33,6 +35,7 @@ function ReasoningPart({ part }: { part: Part }) {
 }
 
 export function MessageBubble({ message }: { message: MessageView }) {
+  const styles = useThemedStyles(makeStyles);
   if (message.role === 'system') {
     return (
       <View style={styles.systemRow}>
@@ -79,7 +82,8 @@ export function MessageBubble({ message }: { message: MessageView }) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   row: {
     flexDirection: 'row',
     paddingHorizontal: spacing.lg,
@@ -171,4 +175,4 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.faint,
   },
-});
+  });

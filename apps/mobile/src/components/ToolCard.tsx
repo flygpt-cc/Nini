@@ -3,7 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import type { Part } from '../api/types';
 import { t } from '../i18n';
-import { colors, mono, radius, spacing } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 function pretty(value: unknown): string {
   if (value === undefined) return '';
@@ -18,7 +18,7 @@ function pretty(value: unknown): string {
 }
 
 /** v1.1 §12: tool.result.status ∈ pending|running|completed|error|denied. */
-function statusMeta(status: string): { label: string; color: string } {
+function statusMeta(status: string, colors: Palette): { label: string; color: string } {
   if (status === 'pending') return { label: t('mobile.tool.waiting'), color: colors.faint };
   if (status === 'running') return { label: t('status.session.running'), color: colors.warn };
   if (status === 'completed' || status === 'done')
@@ -70,10 +70,12 @@ function argSummary(value: unknown, limit = 80): string {
 
 /** Collapsible tool-call card (tool.call / tool.result arrive separately). */
 export function ToolCard({ part }: { part: Part }) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const [expanded, setExpanded] = useState(false);
   const state = part.state ?? {};
   const status = typeof state.status === 'string' ? state.status : 'pending';
-  const meta = statusMeta(status);
+  const meta = statusMeta(status, colors);
   const input = pretty(state.input);
   const output = pretty(state.output);
   const summary = argSummary(state.input);
@@ -132,7 +134,8 @@ export function ToolCard({ part }: { part: Part }) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   card: {
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.line,
@@ -210,4 +213,4 @@ const styles = StyleSheet.create({
     fontSize: 11,
     color: colors.faint,
   },
-});
+  });

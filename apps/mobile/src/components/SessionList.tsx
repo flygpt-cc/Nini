@@ -2,7 +2,7 @@ import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } f
 
 import type { Session } from '../api/types';
 import { t } from '../i18n';
-import { colors, spacing } from '../theme';
+import { spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { SessionRow } from './SessionRow';
 
 export interface SessionListProps {
@@ -45,6 +45,8 @@ export function SessionList({
   emptyBody,
   header,
 }: SessionListProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   return (
     <FlatList
       data={sessions}
@@ -89,7 +91,8 @@ export function SessionList({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   footer: {
     paddingVertical: spacing.md,
   },
@@ -118,4 +121,4 @@ const styles = StyleSheet.create({
 export const sessionEmptyCopy = (writable: boolean) => ({
   title: writable ? t('empty.sessions.title') : t('mobile.sessions.waiting.title'),
   body: writable ? t('empty.mobile.sessions.body') : t('mobile.sessions.waiting.body'),
-});
+  });

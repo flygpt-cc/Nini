@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Session } from '../api/types';
 import { formatStamp, sessionStatusLabel } from '../store/selectors';
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface SessionRowProps {
   session: Session;
@@ -14,7 +14,7 @@ export interface SessionRowProps {
   compact?: boolean;
 }
 
-function statusColor(status: Session['status']): string {
+function statusColor(status: Session['status'], colors: Palette): string {
   if (status === 'running') return colors.warn;
   if (status === 'error') return colors.error;
   return colors.faint;
@@ -35,7 +35,9 @@ export function SessionRow({
   compact = false,
 }: SessionRowProps) {
   const [hovered, setHovered] = useState(false);
-  const color = statusColor(session.status);
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const color = statusColor(session.status, colors);
 
   return (
     <Pressable
@@ -73,7 +75,8 @@ export function SessionRow({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   row: {
     padding: spacing.md,
     marginBottom: spacing.sm,
@@ -120,7 +123,7 @@ const styles = StyleSheet.create({
     color: colors.text,
   },
   titleSelected: {
-    color: '#FFFFFF',
+    color: colors.text,
   },
   statusPill: {
     flexDirection: 'row',
@@ -150,4 +153,4 @@ const styles = StyleSheet.create({
     fontSize: 10,
     color: colors.faint,
   },
-});
+  });

@@ -11,15 +11,27 @@ import {
 
 import type { Session } from '../api/types';
 import { t } from '../i18n';
-import { colors, mono, radius, spacing } from '../theme';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
-export type PaletteActionId = 'new' | 'sessions' | 'files' | 'terminal' | 'model' | 'stop';
+export type PaletteActionId =
+  | 'new'
+  | 'sessions'
+  | 'files'
+  | 'terminal'
+  | 'model'
+  | 'theme'
+  | 'stop';
 
 export interface PaletteAction {
   id: PaletteActionId;
   label: string;
   hint?: string;
   disabled?: boolean;
+  /**
+   * Extra search terms that are not rendered. Lets a Chinese label match the
+   * English query ("theme") and vice versa, without duplicating rows.
+   */
+  keywords?: string[];
 }
 
 export interface CommandPaletteProps {
@@ -55,13 +67,19 @@ export function CommandPalette({
   shortcutLabel,
 }: CommandPaletteProps) {
   const [query, setQuery] = useState('');
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
   const { width } = useWindowDimensions();
   const panelWidth = Math.min(560, Math.max(320, width - 48));
 
   const rows = useMemo<Row[]>(() => {
     const needle = query.trim().toLowerCase();
     const actionRows: Row[] = actions
-      .filter((action) => !needle || action.label.toLowerCase().includes(needle))
+      .filter((action) => {
+        if (!needle) return true;
+        const haystack = [action.label, ...(action.keywords ?? [])].join(' ').toLowerCase();
+        return haystack.includes(needle);
+      })
       .map((action) => ({ kind: 'action', key: `action:${action.id}`, action }));
     const sessionRows: Row[] = sessions
       .filter((session) => {
@@ -170,6 +188,7 @@ function PaletteRow({
   onPress(): void;
 }) {
   const [hovered, setHovered] = useState(false);
+  const styles = useThemedStyles(makeStyles);
   return (
     <Pressable
       onPress={onPress}
@@ -195,7 +214,8 @@ function PaletteRow({
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   overlay: {
     position: 'absolute',
     top: 0,
@@ -302,4 +322,4 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.65,
   },
-});
+  });

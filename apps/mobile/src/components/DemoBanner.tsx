@@ -1,6 +1,6 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
-import { colors, radius, spacing } from '../theme';
+import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
 export interface DemoBannerProps {
   onExit(): void;
@@ -12,6 +12,7 @@ export interface DemoBannerProps {
  * `DemoTransport`, which is the point of the demo.
  */
 export function DemoBanner({ onExit }: DemoBannerProps) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.wrap}>
       <View style={styles.badge}>
@@ -32,7 +33,8 @@ export function DemoBanner({ onExit }: DemoBannerProps) {
   );
 }
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   wrap: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -88,4 +90,4 @@ const styles = StyleSheet.create({
   pressed: {
     opacity: 0.65,
   },
-});
+  });

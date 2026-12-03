@@ -11,7 +11,7 @@ import {
   type ListBlock,
   type QuoteBlock,
 } from '../markdown/parse';
-import { colors, mono, radius, spacing } from '../theme';
+import { mono, radius, spacing, useThemedStyles, type Palette } from '../theme';
 
 /**
  * Assistant text renderer for the subset in `src/markdown/parse.ts`.
@@ -22,7 +22,9 @@ import { colors, mono, radius, spacing } from '../theme';
  * to (same contract as the web console's `<Markdown>`).
  */
 
-function tokenStyle(token: InlineToken): StyleProp<TextStyle> {
+type MdStyles = ReturnType<typeof makeStyles>;
+
+function tokenStyle(token: InlineToken, styles: MdStyles): StyleProp<TextStyle> {
   switch (token.type) {
     case 'strong':
       return styles.strong;
@@ -40,6 +42,7 @@ function tokenStyle(token: InlineToken): StyleProp<TextStyle> {
 }
 
 function InlineTokens({ text }: { text: string }) {
+  const styles = useThemedStyles(makeStyles);
   const tokens = useMemo(() => parseInline(text), [text]);
   return (
     <>
@@ -60,7 +63,7 @@ function InlineTokens({ text }: { text: string }) {
           );
         }
         return (
-          <Text key={index} style={tokenStyle(token)}>
+          <Text key={index} style={tokenStyle(token, styles)}>
             {token.text}
           </Text>
         );
@@ -70,6 +73,7 @@ function InlineTokens({ text }: { text: string }) {
 }
 
 function CodeView({ block }: { block: CodeBlock }) {
+  const styles = useThemedStyles(makeStyles);
   // Streaming: the closing fence has not arrived, so the model is still inside
   // the block. Show the raw fence + body as plain text; colour it once closed.
   if (!block.closed) {
@@ -96,6 +100,7 @@ function CodeView({ block }: { block: CodeBlock }) {
 }
 
 function ListView({ block }: { block: ListBlock }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.list}>
       {block.items.map((item, index) => {
@@ -118,6 +123,7 @@ function ListView({ block }: { block: ListBlock }) {
 }
 
 function QuoteView({ block }: { block: QuoteBlock }) {
+  const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.quote}>
       <Text style={styles.quoteText}>
@@ -128,6 +134,7 @@ function QuoteView({ block }: { block: QuoteBlock }) {
 }
 
 function BlockView({ block }: { block: Block }) {
+  const styles = useThemedStyles(makeStyles);
   switch (block.type) {
     case 'heading': {
       const style =
@@ -156,6 +163,7 @@ function BlockView({ block }: { block: Block }) {
 }
 
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
+  const styles = useThemedStyles(makeStyles);
   const blocks = useMemo(() => parseMarkdown(text), [text]);
   return (
     <View style={styles.root}>
@@ -166,7 +174,8 @@ export const Markdown = memo(function Markdown({ text }: { text: string }) {
   );
 });
 
-const styles = StyleSheet.create({
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
   root: {
     gap: spacing.sm,
   },
@@ -272,4 +281,4 @@ const styles = StyleSheet.create({
     backgroundColor: colors.lineStrong,
     marginVertical: spacing.xs,
   },
-});
+  });
