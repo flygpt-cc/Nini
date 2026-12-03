@@ -139,3 +139,53 @@ async def test_live_subscriber_receives_events_in_order(tmp_path):
     assert (event_seq(second), event_type(second)) == (2, "b")
     await subscription.aclose()
     await store.close()
+
+
+class _GatedStore:
+    """Store whose ``append_event`` blocks until the test releases it."""
+
+    def __init__(self) -> None:
+        self.release = asyncio.Event()
+        self.rows: list[int] = []
+
+    async def max_seq(self) -> int:
+        return 0
+
+    async def append_event(self, *, seq: int, **_: object) -> None:
+        await self.release.wait()
+        self.rows.append(seq)
+
+
+async def test_repeated_cancellation_does_not_reuse_a_seq():
+    """Abort cancels a publish at an await point — possibly more than once.
+
+    anyio re-delivers cancellation on every await while a cancel scope is
+    cancelled, so the "wait for the shielded write" branch can itself be
+    cancelled. Advancing ``_seq`` only on the *first* cancel left the counter one
+    behind a row that was already written; the next publish (e.g.
+    ``turn.finished`` during abort cleanup) then reused the seq and the store
+    refused it with ``DuplicateEvent``. This pins the counter to the row.
+    """
+    store = _GatedStore()
+    bus = EventBus(store)
+    await bus.start()
+
+    task = asyncio.create_task(bus.publish("slow", None, {"n": 1}))
+    await asyncio.sleep(0)  # let publish reach the gated write
+    task.cancel()  # first cancellation: delivered at `await shield(write)`
+    await asyncio.sleep(0)
+    task.cancel()  # second: delivered while waiting for the shielded write
+    await asyncio.sleep(0)
+    store.release.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    for _ in range(20):  # the shielded write finishes on its own schedule
+        if store.rows:
+            break
+        await asyncio.sleep(0)
+
+    assert bus.latest_seq == 1, "the counter must not lag a written row"
+    assert store.rows == [1], "the shielded write still landed"
+    assert await bus.publish("next", None, {}) == 2
+    assert store.rows == [1, 2]

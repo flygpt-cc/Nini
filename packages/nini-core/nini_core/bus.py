@@ -18,7 +18,6 @@ Guarantees
 from __future__ import annotations
 
 import asyncio
-import contextlib
 from collections import deque
 from typing import Any
 
@@ -191,6 +190,11 @@ class EventBus:
                 # seq and hit DuplicateEvent. Waiting for the shielded write on
                 # cancellation keeps the "row and counter advance together"
                 # invariant intact (abort is exactly when this race shows up).
+                #
+                # anyio re-delivers cancellation on *every* await while a cancel
+                # scope is cancelled, so the wait itself can be cancelled again:
+                # keep waiting (the write is shielded and will finish) instead of
+                # letting a second CancelledError skip the counter advance.
                 write = asyncio.ensure_future(
                     self._store.append_event(
                         seq=seq,
@@ -204,9 +208,15 @@ class EventBus:
                 try:
                     await asyncio.shield(write)
                 except asyncio.CancelledError:
-                    with contextlib.suppress(Exception):
-                        await write
-                    self._seq = max(self._seq, seq)
+                    # Keep waiting even if cancellation is re-delivered; a
+                    # `write` that was itself cancelled is a failed write (no row).
+                    while not write.done():
+                        try:
+                            await asyncio.shield(write)
+                        except asyncio.CancelledError:
+                            continue
+                    if not write.cancelled() and write.exception() is None:
+                        self._seq = max(self._seq, seq)
                     raise
             else:
                 self._ring.append(event)

@@ -101,7 +101,7 @@ class NiniModel(BaseModel):
 
 
 class EventType(StrEnum):
-    """The 19 event types listed in contract §2."""
+    """The contract §2 event types plus the §29 turn lifecycle pair."""
 
     SERVER_HELLO = "server.hello"
     SERVER_HEARTBEAT = "server.heartbeat"
@@ -120,6 +120,8 @@ class EventType(StrEnum):
     PTY_DATA = "pty.data"
     PTY_EXIT = "pty.exit"
     FILE_CHANGED = "file.changed"
+    TURN_STARTED = "turn.started"
+    TURN_FINISHED = "turn.finished"
     ERROR = "error"
     RESYNC_REQUIRED = "resync.required"
 
@@ -512,6 +514,44 @@ class PartUpdatedData(NiniModel):
     part: Part
 
 
+class TurnReason(StrEnum):
+    """Contract §29: why a turn ended. Every turn ends with exactly one of these."""
+
+    COMPLETED = "completed"
+    ABORTED = "aborted"
+    ERROR = "error"
+    MAX_ITERATIONS = "max_iterations"
+    EMPTY = "empty"
+
+
+class TurnStartedData(NiniModel):
+    """``turn.started`` — a user message landed and the agent is about to run.
+
+    Published after ``message.created`` (the user message) and before the first
+    model call; ``message_id`` is that user message, i.e. the turn's identity.
+    """
+
+    message_id: str
+    started_at: Timestamp = Field(default_factory=utcnow)
+
+
+class TurnFinishedData(NiniModel):
+    """``turn.finished`` — the last event of a turn (contract §29).
+
+    ``duration_ms`` covers the whole turn including tool execution; ``steps`` is
+    the number of model rounds (the "N 步" a TUI shows). ``error`` is a one-line
+    summary and only present for ``reason="error"``. ``iterations`` echoes the
+    ``max_iterations`` limit when that budget was the reason.
+    """
+
+    message_id: str
+    reason: TurnReason
+    duration_ms: int = 0
+    steps: int = 0
+    error: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    iterations: int | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
 class PartDeltaData(NiniModel):
     message_id: str
     part_id: str
@@ -607,6 +647,8 @@ EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.PTY_DATA: PtyDataData,
     EventType.PTY_EXIT: PtyExitData,
     EventType.FILE_CHANGED: FileChangedData,
+    EventType.TURN_STARTED: TurnStartedData,
+    EventType.TURN_FINISHED: TurnFinishedData,
     EventType.ERROR: ErrorData,
     EventType.RESYNC_REQUIRED: ResyncRequiredData,
 }
@@ -723,6 +765,8 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     PtyDataData,
     PtyExitData,
     FileChangedData,
+    TurnStartedData,
+    TurnFinishedData,
     ErrorData,
     ResyncRequiredData,
     # REST shapes

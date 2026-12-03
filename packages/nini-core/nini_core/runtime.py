@@ -113,6 +113,8 @@ CAPABILITIES = [
     "prompt",
     "prompt.idempotency",
     "prompt.queue",
+    # Contract §29: every turn publishes turn.started / turn.finished.
+    "turn.events",
     "abort",
     "permissions",
     "permission.scope",
@@ -514,6 +516,15 @@ class RuntimeBase:
             "last_seq": self.bus.latest_seq,
         }
 
+    def last_turn(self, session_id: str) -> dict[str, Any] | None:
+        """Summary of the last finished turn (additive, process-local).
+
+        Contract §29: a client that connects *after* a turn ended can render
+        "完成 · N 步 / 空响应 / 已中止" from ``GET /api/sessions/{id}.last_turn``
+        instead of replaying the log. ``snapshot`` keeps its frozen three keys.
+        """
+        return self.agent.last_turn(session_id)
+
     async def _messages_with_parts(self, session_id: str, limit: int) -> list[Any]:
         rows = await self.store.list_messages(session_id, limit)
         grouped: dict[str, list[dict[str, Any]]] = {}
@@ -631,7 +642,8 @@ class RuntimeBase:
             await self._insert_user_message(
                 session_id, text, normalized_attachments, message_id, skill_append
             )
-            self.agent.start(session_id)
+            # Contract §29: the turn event names the user message that opened it.
+            self.agent.start(session_id, message_id=message_id)
         except BaseException:
             # The message did not land: release the key so an honest retry can
             # create it instead of being answered with a phantom message id.
@@ -905,7 +917,7 @@ class RuntimeBase:
                     session_id,
                     {"queue_id": item["queue_id"], "position": 1, "message_id": message_id},
                 )
-                self.agent.start(session_id)
+                self.agent.start(session_id, message_id=message_id)
                 return
         finally:
             self._draining.discard(session_id)

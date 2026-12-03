@@ -348,6 +348,11 @@ async def info(request: Request) -> dict[str, Any]:
         "mcp",
         "import.opencode",
     ]
+    # Contract §29 is a runtime feature, not a daemon one: only advertise the
+    # turn events when the live runtime says it publishes them (the in-repo stub
+    # and an adapter that does not implement §29 stay honest).
+    if "turn.events" in (runtime_info.get("capabilities") or []):
+        capabilities.append("turn.events")
     if not getattr(request.app.state, "pty_available", True):
         capabilities.remove("pty")
     return {
@@ -402,6 +407,26 @@ def _dump_session(runtime: Any, session: Any) -> dict[str, Any]:
     payload = dump(session)
     payload["queue_len"] = _queue_len_of(runtime, payload.get("id"))
     return payload
+
+
+async def _last_turn_of(runtime: Any, session_id: str) -> dict[str, Any] | None:
+    """``runtime.last_turn(session_id)`` when the runtime offers it (contract §29).
+
+    Additive and optional: the adapter/stub runtimes simply do not have it and
+    the key is omitted, so the session payload keeps its v1 shape. The core
+    runtime answers synchronously; an async implementation is awaited.
+    """
+    getter = getattr(runtime, "last_turn", None)
+    if not callable(getter):
+        return None
+    try:
+        turn = getter(session_id)
+        if inspect.isawaitable(turn):
+            turn = await turn
+    except Exception:  # noqa: BLE001 - a read model must never fail the endpoint
+        log.warning("runtime.last_turn failed for %s", session_id, exc_info=True)
+        return None
+    return turn if isinstance(turn, dict) else None
 
 
 def _sessions_limit(raw: str | None) -> int:
@@ -487,8 +512,14 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
 
 @router.get("/sessions/{session_id}")
 async def get_session(request: Request, session_id: str) -> dict[str, Any]:
-    session = await _session_or_404(runtime_of(request), session_id)
-    return _dump_session(runtime_of(request), session)
+    runtime = runtime_of(request)
+    session = await _session_or_404(runtime, session_id)
+    payload = _dump_session(runtime, session)
+    # Contract §29: read-only turn summary for cold start ("完成 · N 步" / "空响应").
+    last_turn = await _last_turn_of(runtime, session_id)
+    if last_turn is not None:
+        payload["last_turn"] = last_turn
+    return payload
 
 
 @router.delete("/sessions/{session_id}")

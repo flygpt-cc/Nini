@@ -55,6 +55,8 @@
 | `pty.data` | `pty_id, data(base64)` | |
 | `pty.exit` | `pty_id, code` | |
 | `file.changed` | `path, kind ∈ created\|modified\|deleted` | |
+| `turn.started` | `message_id, started_at` | 回合开始（§29）；`message_id` 是用户消息 |
+| `turn.finished` | `message_id, reason, duration_ms, steps, error?, iterations?` | 回合终态（§29）：`completed\|aborted\|error\|max_iterations\|empty` |
 | `error` | `code, message` | |
 | `resync.required` | `since, latest` | 补发超限 |
 
@@ -629,3 +631,62 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 `GET /api/sessions/{id}` 与 `GET /api/sessions` 的每个 session 增加 `queue_len`（缺省 0，
 不改变任何旧字段）。客户端可用它显示「排队中 N 条」。
+
+## 29. 回合生命周期（`turn.started` / `turn.finished`）
+
+解决「模型连续调工具后返回空 assistant，会话静默卡住，TUI 只有 `bash · running`」：
+每个回合都必须有明确的开始与**终态**，终态必须说明**为什么结束**。
+
+### 29.1 事件（增量，向后兼容）
+
+| type | data | 时机 |
+|---|---|---|
+| `turn.started` | `{message_id, started_at}` | 用户消息落库之后、agent 开始跑之前（`session.updated{running}` 之后） |
+| `turn.finished` | `{message_id, reason, duration_ms, steps, error?, iterations?}` | 回合最后一个事件：`message.completed` 与 `session.updated{idle}` 之后 |
+
+- `message_id`：本回合的**用户消息** id（回合身份；不是 assistant 消息 id）。
+- `reason` ∈ `completed | aborted | error | max_iterations | empty`，**每个回合恰好一次** `turn.finished`。
+- `duration_ms`：从 `turn.started` 到结束，**包含工具执行时间**（不改任何工具超时）。
+- `steps`：本回合的模型轮次（= 工具轮次 + 最终回答轮），TUI 显示「完成 · N 步」。
+- `error`：仅 `reason="error"`，一行可读摘要（`<code>: <message>`，≤300 字符，**不含堆栈**）。
+- `iterations`：仅 `reason="max_iterations"`，回显上限（默认 32）。
+
+状态机（客户端）：
+
+```
+idle --prompt--> running --turn.started--> (tool.call/tool.result/part.*) --message.completed--> turn.finished{reason}
+                                                                    |                                        |
+                                                             abort --> message.completed{aborted} --> turn.finished{aborted}
+                                                             error --> error + message.completed{error} --> turn.finished{error}
+```
+
+客户端规则：
+
+1. 收到 `turn.started` → 显示「回合进行中」与已用时间；`session.status=running` 兜底。
+2. 收到 `turn.finished` → **一定**回 idle；按 `reason` 显示终态，不再等 `message.completed`。
+3. 断线重连：`session.status`（running/idle）先恢复基本状态；`GET /api/sessions/{id}` 的
+   `last_turn`（可选字段，`{message_id, reason, duration_ms, steps, finished_at}`）可显示上次终态。
+   事件流仍是唯一真源。
+
+### 29.2 空响应 / 只有工具 / 轮次上限必须可见
+
+模型「什么都没说」时，服务端**不允许静默结束**，会在该回合的 assistant 消息上追加一个
+`text` part（`part.updated` 在 `message.completed` 之前），并把 `notice` 写进
+`message.data.notice` 与 `message.completed.notice`：
+
+| 场景 | `reason` | 追加文本（`notice`） |
+|---|---|---|
+| 无文本、无工具调用（空响应） | `empty` | `模型没有返回内容（空响应）。可以重试、换个模型，或把任务拆小一点。`（`empty`） |
+| 有工具调用、最终无文本 | `completed` | `本回合只执行了工具，没有文本总结。`（`tools_only`） |
+| 达到单回合工具轮次上限 | `max_iterations` | `已达到单回合 N 次工具调用上限。发送「继续」可以接着做，或把任务拆小。`（`max_iterations`） |
+
+- 文本语言跟随 `NINI_LOCALE`（默认 `zh`；`en` 为英文同义文本）。
+- `max_iterations` 同时保留 §24 的 `message.completed{error:"max_iterations", iterations:N}`，
+  **不伪装成成功**。
+- 工具全部成功但模型没话说时，回合仍是 `completed`（工具确实跑完了），只是补一行说明。
+
+### 29.3 兼容性
+
+- 两个事件是**新增**类型；旧客户端按 §7 忽略未知事件，行为不变。
+- `GET /api/sessions/{id}` 的 `last_turn` 为可选增量字段，runtime 不支持时该字段不出现。
+- `snapshot` 的 `{session, messages, last_seq}` 三键不变。

@@ -110,6 +110,26 @@ GET /ws?since=L  ->  hello(seq=0)  ->  只收 seq > L 的事件
 断线  ->  用「已收到的最大 seq」重连
 ```
 
+### 3.1 回合终态：`turn.started` / `turn.finished`（协议 §29）
+
+一个回合以 `turn.started` 开始、以**恰好一条** `turn.finished` 结束；`turn.finished` 是该回合
+的最后一个事件（在 `message.completed` 与 `session.updated{idle}` 之后）。
+
+| 事件 | data | 说明 |
+| --- | --- | --- |
+| `turn.started` | `{message_id, started_at}` | `message_id` = 本回合的用户消息 id |
+| `turn.finished` | `{message_id, reason, duration_ms, steps, error?, iterations?}` | `reason ∈ completed\|aborted\|error\|max_iterations\|empty` |
+
+- `duration_ms` 含工具执行时间；`steps` = 模型轮次（TUI「完成 · N 步」）。
+- `error` 只有 `reason="error"` 时出现，是一行摘要（`<code>: <message>`），不是堆栈。
+- 空响应 / 只有工具 / 轮次用尽时，服务端会在 assistant 消息上追加一条可见 `text` part
+  （`message.data.notice = empty|tools_only|max_iterations`，`message.completed.notice` 同步），
+  **不会静默结束**，也不会把「轮次用尽」写成成功。
+- 去重规则不变：`turn.*` 是普通持久事件，按 `seq` 去重；`reason=aborted` 的回合也一定有
+  `turn.finished`，客户端不能把「等 message.completed」当唯一终态信号。
+- 冷启动：`GET /api/sessions/{id}` 可选返回 `last_turn:{message_id, reason, duration_ms,
+  steps, finished_at}`（runtime 不提供时缺省），供客户端显示上次回合终态；事件流仍是唯一真源。
+
 ---
 
 ## 4. 客户端重试策略（SDK）

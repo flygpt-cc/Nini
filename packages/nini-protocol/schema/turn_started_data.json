@@ -1,0 +1,19 @@
+{
+  "additionalProperties": true,
+  "description": "``turn.started`` — a user message landed and the agent is about to run.\n\nPublished after ``message.created`` (the user message) and before the first\nmodel call; ``message_id`` is that user message, i.e. the turn's identity.",
+  "properties": {
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    },
+    "started_at": {
+      "title": "Started At",
+      "type": "string"
+    }
+  },
+  "required": [
+    "message_id"
+  ],
+  "title": "TurnStartedData",
+  "type": "object"
+}

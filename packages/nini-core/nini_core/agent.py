@@ -23,6 +23,7 @@ import base64
 import binascii
 import json
 import logging
+import os
 import re
 import time
 from pathlib import Path
@@ -100,6 +101,54 @@ The old default (8) was low enough that ordinary multi-file work ran out and the
 turn ended mid-task with a silent stop. 32 covers a realistic refactor and is
 overridable with ``NINI_MAX_ITERATIONS``.
 """
+
+
+#: Contract §29: the only legal ``turn.finished.reason`` values.
+TURN_REASONS = frozenset({"completed", "aborted", "error", "max_iterations", "empty"})
+
+#: Visible text the engine appends to the turn's assistant message when the model
+#: itself said nothing meaningful. ``{limit}`` is filled from ``max_iterations``.
+#: The language follows ``NINI_LOCALE`` (default ``zh``, the product UI language).
+TURN_NOTICES: dict[str, dict[str, str]] = {
+    "empty": {
+        "zh": "模型没有返回内容（空响应）。可以重试、换个模型，或把任务拆小一点。",
+        "en": "The model returned an empty response. Retry, switch models, or split the task.",
+    },
+    "tools_only": {
+        "zh": "本回合只执行了工具，没有文本总结。",
+        "en": "This turn only ran tools; the model returned no text summary.",
+    },
+    "max_iterations": {
+        "zh": "已达到单回合 {limit} 次工具调用上限。发送「继续」可以接着做，或把任务拆小。",
+        "en": (
+            "Reached the {limit}-step tool limit for one turn. Send \u201ccontinue\u201d "
+            "to keep going, or split the task."
+        ),
+    },
+}
+
+
+def turn_notice(kind: str, *, limit: int | None = None, locale: str | None = None) -> str:
+    """The visible notice for ``kind`` in the configured language.
+
+    ``NINI_LOCALE`` is read at call time so a TUI can switch language without a
+    restart; an unknown/blank value falls back to Chinese (the default UI).
+    """
+    messages = TURN_NOTICES[kind]
+    language = (locale or os.environ.get("NINI_LOCALE") or "zh").strip().lower()
+    template = messages.get(language) or messages["zh"]
+    return template.format(limit=limit) if limit is not None else template
+
+
+def _error_summary(exc: BaseException, limit: int = 300) -> str:
+    """One readable line for ``turn.finished.error`` (never a full traceback)."""
+    code = getattr(exc, "code", None)
+    text = " ".join(str(exc).split()) or exc.__class__.__name__
+    if len(text) > limit:
+        text = text[: limit - 3] + "..."
+    if code and not text.startswith(str(code)):
+        return f"{code}: {text}"
+    return text
 
 
 def _provider_catalog() -> Any:
@@ -195,6 +244,14 @@ class Agent:
         # runtime uses it to drain the prompt queue; it is deliberately *not*
         # called between tool rounds (the task is still alive then).
         self.on_turn_end = on_turn_end
+        # Contract §29: the user message that opened the current turn (set by
+        # `start(message_id=...)`; the event says which message a turn belongs to).
+        self._pending_user_message: dict[str, str] = {}
+        # Live turn bookkeeping (steps/duration/reason), one dict per running turn.
+        self._turn_ctx: dict[str, dict[str, Any]] = {}
+        # Last finished turn per session, for `GET /api/sessions/{id}.last_turn`
+        # (cold start shows "完成 · N 步" without replaying the whole event log).
+        self._last_turns: dict[str, dict[str, Any]] = {}
 
     def set_turn_system(self, session_id: str, text: str | None) -> None:
         """Attach a system append that only this turn's request can see."""
@@ -236,10 +293,26 @@ class Agent:
             "running_ms": running_ms,
         }
 
-    def start(self, session_id: str) -> asyncio.Task[None]:
+    def last_turn(self, session_id: str) -> dict[str, Any] | None:
+        """Summary of the most recent finished turn, or ``None``.
+
+        Additive, process-local read model for cold start: ``{reason, steps,
+        duration_ms, finished_at, message_id}``. The event stream stays the
+        source of truth (this only smooths a client that connected *after* the
+        turn ended and does not want to replay thousands of events).
+        """
+        summary = self._last_turns.get(session_id)
+        return dict(summary) if summary is not None else None
+
+    def start(self, session_id: str, *, message_id: str | None = None) -> asyncio.Task[None]:
         if self.is_running(session_id):
             info = self.running_info(session_id)
             raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
+        if message_id:
+            # Contract §29: `turn.started.message_id` is the user message that
+            # opened the turn. The runtime knows it; a direct `start()` without
+            # it falls back to the newest stored user message.
+            self._pending_user_message[session_id] = message_id
         self._turn_started[session_id] = time.monotonic()
         task = asyncio.create_task(self._turn(session_id), name=f"nini-turn-{session_id}")
         self._tasks[session_id] = task
@@ -293,17 +366,28 @@ class Agent:
         self._state.clear()
         self._turn_started.clear()
         self._turn_system.clear()
+        self._turn_ctx.clear()
+        self._pending_user_message.clear()
 
     # -- turn --------------------------------------------------------------
     async def _turn(self, session_id: str) -> None:
         scope = anyio.CancelScope()
         self._scopes[session_id] = scope
-        turn_id = new_id("turn")
+        turn = self._begin_turn(session_id)
+        turn_id = turn["id"]
         self._turns[session_id] = turn_id
         try:
+            # Contract §29: turn.started comes after the user message and after
+            # the session is visibly `running`, before the first model call.
+            await self._set_status(session_id, "running")
+            await self._publish_turn_started(session_id, turn)
             with scope:
-                await self._run(session_id)
-            if scope.cancel_called:
+                await self._run(session_id, turn)
+            # `_run` records the terminal reason itself (completed / empty /
+            # max_iterations); a scope that was cancelled before `_run` recorded
+            # one is an abort. Never overwrite a recorded reason: the turn really
+            # did finish that way, the cancel just arrived a moment too late.
+            if scope.cancel_called and not turn.get("reason"):
                 await self._finish_aborted(session_id)
         except anyio.get_cancelled_exc_class():
             await self._finish_aborted(session_id)
@@ -325,12 +409,112 @@ class Agent:
             self._turn_system.pop(session_id, None)
             self._scopes.pop(session_id, None)
             self._state.pop(session_id, None)
+            self._turn_ctx.pop(session_id, None)
+            self._pending_user_message.pop(session_id, None)
+            # Contract §29: `turn.finished` is the last event of a turn — after
+            # the assistant `message.completed`, after the `session.updated(idle)`
+            # and (on abort) after the abort cleanup. A failure to publish it must
+            # not fail the task; the session is already idle.
+            await self._publish_turn_finished(session_id, turn)
 
-    async def _run(self, session_id: str) -> None:
+    def _begin_turn(self, session_id: str) -> dict[str, Any]:
+        turn: dict[str, Any] = {
+            "id": new_id("turn"),
+            "message_id": self._pending_user_message.get(session_id),
+            "started_monotonic": time.monotonic(),
+            "started_at": iso_now(),
+            "steps": 0,
+            "reason": None,
+            "error": None,
+            "started": False,
+            "finished": False,
+        }
+        self._turn_ctx[session_id] = turn
+        return turn
+
+    async def _publish_turn_started(self, session_id: str, turn: dict[str, Any]) -> None:
+        if not turn.get("message_id"):
+            turn["message_id"] = await self._latest_user_message_id(session_id)
+        await self.bus.publish(
+            "turn.started",
+            session_id,
+            {"message_id": turn.get("message_id"), "started_at": turn["started_at"]},
+        )
+        turn["started"] = True
+
+    async def _publish_turn_finished(self, session_id: str, turn: dict[str, Any]) -> None:
+        """Publish ``turn.finished`` exactly once per turn (idempotent by design)."""
+        if turn.get("finished"):
+            return
+        turn["finished"] = True
+        if not turn.get("started"):
+            # An abort can land before the task's first step (the turn task is
+            # cancelled before it ever published `turn.started`). Still bracket
+            # the turn, so no client ever sees a `turn.finished` without a start.
+            try:
+                await self._publish_turn_started(session_id, turn)
+            except (Exception, asyncio.CancelledError):  # noqa: BLE001 - teardown
+                log.debug("could not publish a late turn.started for %s", session_id)
+        reason = str(turn.get("reason") or "error")
+        if reason not in TURN_REASONS:  # pragma: no cover - defensive
+            log.warning("unknown turn reason %r for %s, reporting 'error'", reason, session_id)
+            reason = "error"
+        started = float(turn.get("started_monotonic") or time.monotonic())
+        duration_ms = max(0, int((time.monotonic() - started) * 1000))
+        steps = int(turn.get("steps") or 0)
+        data: dict[str, Any] = {
+            "message_id": turn.get("message_id"),
+            "reason": reason,
+            "duration_ms": duration_ms,
+            "steps": steps,
+        }
+        if reason == "max_iterations":
+            data["iterations"] = self.max_iterations
+        error = turn.get("error")
+        if reason == "error" and error:
+            # A one-line summary, never a stack trace: the client renders it next
+            # to "回合失败"; the full traceback stays in the daemon log.
+            data["error"] = str(error)
+        try:
+            await self.bus.publish("turn.finished", session_id, data)
+        except Exception:  # noqa: BLE001 - the turn already ended; stay honest in logs
+            log.exception("could not publish turn.finished for %s", session_id)
+        self._remember_last_turn(session_id, turn, reason, duration_ms, steps)
+
+    def _remember_last_turn(
+        self,
+        session_id: str,
+        turn: dict[str, Any],
+        reason: str,
+        duration_ms: int,
+        steps: int,
+    ) -> None:
+        if len(self._last_turns) > 512:  # bounded: one small dict per live session
+            self._last_turns.pop(next(iter(self._last_turns)), None)
+        self._last_turns[session_id] = {
+            "message_id": turn.get("message_id"),
+            "reason": reason,
+            "duration_ms": duration_ms,
+            "steps": steps,
+            "finished_at": iso_now(),
+        }
+
+    async def _latest_user_message_id(self, session_id: str) -> str | None:
+        """Newest stored user message (fallback for a direct ``start()``)."""
+        try:
+            rows = await self.store.list_messages(session_id, limit=50)
+        except Exception:  # noqa: BLE001 - the event is optional metadata
+            log.debug("could not look up the newest user message for %s", session_id)
+            return None
+        for row in reversed(rows):
+            if (row.get("role") or "") == "user":
+                return row.get("id")
+        return None
+
+    async def _run(self, session_id: str, turn: dict[str, Any]) -> None:
         session = await self.store.get_session(session_id)
         if session is None:
             raise SessionNotFound(session_id)
-        await self._set_status(session_id, "running")
         model = self._wire_model(session.get("model") or self.model)
         ctx = ToolContext(
             workspace=self.workspace,
@@ -342,7 +526,11 @@ class Agent:
         last_assistant: dict[str, Any] | None = None
         last_usage = Usage()
         exhausted = True
+        # Contract §29: one "step" is one model round; tool-only turns are what
+        # makes a turn long, so the count is what the TUI shows as "完成 · N 步".
+        tool_calls_total = 0
         for _ in range(self.max_iterations):
+            turn["steps"] = int(turn.get("steps") or 0) + 1
             transcript = await self._transcript(session_id)
             assistant = await self._create_message(session_id, "assistant")
             self._state[session_id] = {
@@ -357,18 +545,33 @@ class Agent:
             await self._flush_text(session_id, assistant, text)
             last_assistant, last_usage = assistant, usage
             if not tool_calls:
-                await self._complete_message(session_id, assistant, text, usage)
                 exhausted = False
+                await self._finish_assistant_message(
+                    session_id,
+                    assistant,
+                    text,
+                    usage,
+                    tool_calls_total=tool_calls_total,
+                    turn=turn,
+                )
                 break
+            tool_calls_total += len(tool_calls)
             await self._complete_message(session_id, assistant, text, usage, tool_calls=tool_calls)
             for call in tool_calls:
                 await self._execute_tool(session_id, assistant["id"], call, ctx)
 
         if exhausted and last_assistant is not None:
-            # Contract §24: an exhausted budget is reported on the message itself
-            # (`error` + `iterations`), not as a bare `error` event. Clients then
-            # say "tool rounds used up — send again to continue" instead of
-            # showing a crashed turn.
+            # Contract §24 + §29: an exhausted budget is *reported* — on the
+            # message (`error` + `iterations`) and as `turn.finished{
+            # reason:"max_iterations"}`, plus a visible line so the user knows
+            # sending "继续" is the way to continue. Never a silent stop.
+            notice = turn_notice("max_iterations", limit=self.max_iterations)
+            await self._append_notice(session_id, last_assistant, notice, kind="max_iterations")
+            await self.bus.publish(
+                "message.updated",
+                session_id,
+                {"message": build_message(last_assistant).model_dump(mode="json")},
+            )
             await self.bus.publish(
                 "message.completed",
                 session_id,
@@ -377,10 +580,47 @@ class Agent:
                     "usage": last_usage.to_dict(),
                     "error": "max_iterations",
                     "iterations": self.max_iterations,
+                    "notice": "max_iterations",
                 },
             )
+            turn["reason"] = "max_iterations"
 
         await self._set_status(session_id, "idle")
+
+    async def _finish_assistant_message(
+        self,
+        session_id: str,
+        assistant: dict[str, Any],
+        text: str,
+        usage: Usage,
+        *,
+        tool_calls_total: int,
+        turn: dict[str, Any],
+    ) -> None:
+        """Close the final assistant message, making a silent turn *visible*.
+
+        Contract §29: a provider that returns neither text nor tool calls is the
+        reported defect ("bash · running" forever, then nothing). The turn never
+        ends silently:
+
+        * text present → ``completed``, unchanged wire format;
+        * no text and no tool call this turn → ``empty`` + a visible notice;
+        * no text but tools ran → ``completed`` + "only tools, no summary".
+        """
+        if text.strip():
+            await self._complete_message(session_id, assistant, text, usage)
+            turn["reason"] = "completed"
+            return
+        if tool_calls_total == 0:
+            notice = turn_notice("empty")
+            await self._append_notice(session_id, assistant, notice, kind="empty")
+            await self._complete_message(session_id, assistant, notice, usage, notice="empty")
+            turn["reason"] = "empty"
+            return
+        notice = turn_notice("tools_only")
+        await self._append_notice(session_id, assistant, notice, kind="tools_only")
+        await self._complete_message(session_id, assistant, notice, usage, notice="tools_only")
+        turn["reason"] = "completed"
 
     async def _stream_assistant(
         self,
@@ -497,6 +737,38 @@ class Agent:
     async def _upsert_part(self, part: dict[str, Any]) -> None:
         await self.store.upsert_part(part)
 
+    async def _append_notice(
+        self, session_id: str, message: dict[str, Any], text: str, *, kind: str
+    ) -> None:
+        """Append an engine-authored text part to *message* (contract §29).
+
+        The part is published as ``part.updated`` *before* ``message.completed``,
+        so a streaming client renders the line exactly where a model sentence
+        would have appeared. The message row's ``content``/``data.notice`` are
+        updated too, so REST history (and the next turn's transcript) show it.
+        """
+        parts = await self.store.list_parts(message["id"])
+        part = {
+            "id": new_id("part"),
+            "message_id": message["id"],
+            "session": session_id,
+            "idx": len(parts),
+            "type": "text",
+            "text": text,
+            "created_at": iso_now(),
+        }
+        await self._upsert_part(part)
+        await self.bus.publish(
+            "part.updated",
+            session_id,
+            {"message_id": message["id"], "part": build_part(part).model_dump(mode="json")},
+        )
+        data = dict(message.get("data") or {})
+        data["notice"] = kind
+        message["content"] = text
+        message["data"] = data
+        await self.store.update_message(message["id"], content=text, data=data)
+
     # -- messages ----------------------------------------------------------
     async def _create_message(
         self, session_id: str, role: str, content: str = ""
@@ -527,6 +799,7 @@ class Agent:
         aborted: bool = False,
         tool_calls: list[ToolCall] | None = None,
         error: str | None = None,
+        notice: str | None = None,
         extra: dict[str, Any] | None = None,
     ) -> None:
         data = dict(message.get("data") or {})
@@ -537,6 +810,11 @@ class Agent:
             # (`error`); a failed turn uses the same field so the transcript says
             # *why* it stopped instead of looking like a silent abort.
             data["error"] = error
+        if notice:
+            # Contract §29: the text was generated by the engine (empty response /
+            # tool-only turn / budget exhausted), not by the model. Clients can
+            # style it differently and the transcript still shows what happened.
+            data["notice"] = notice
         if extra:
             data.update({key: value for key, value in extra.items() if value is not None})
         await self.store.update_message(message["id"], content=text, data=data)
@@ -551,6 +829,8 @@ class Agent:
             payload["aborted"] = True
         if error:
             payload["error"] = error
+        if notice:
+            payload["notice"] = notice
         if extra:
             payload.update({key: value for key, value in extra.items() if value is not None})
         await self.bus.publish("message.completed", session_id, payload)
@@ -967,6 +1247,10 @@ class Agent:
             )
 
     async def _finish_aborted(self, session_id: str) -> None:
+        turn = self._turn_ctx.get(session_id)
+        if turn is not None and not turn.get("reason"):
+            # Contract §29: an abort is a terminal reason, not a missing one.
+            turn["reason"] = "aborted"
         state = self._state.get(session_id) or {}
         message_id = state.get("message_id")
         text = "".join(state.get("text") or [])
@@ -991,6 +1275,12 @@ class Agent:
         """
         code = getattr(exc, "code", "agent_error")
         provider_model = self._failure_context()
+        turn = self._turn_ctx.get(session_id)
+        if turn is not None:
+            # Contract §29: a failed turn reports a *readable* summary (code +
+            # message, one line), never the traceback that stays in the log.
+            turn["reason"] = "error"
+            turn["error"] = _error_summary(exc)
         state = self._state.get(session_id) or {}
         message_id = state.get("message_id")
         text = "".join(state.get("text") or [])
@@ -1081,6 +1371,8 @@ class Agent:
         self._scopes.pop(session_id, None)
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)
+        self._turn_ctx.pop(session_id, None)
+        self._pending_user_message.pop(session_id, None)
         await self._settle_pending_permissions(session_id, reason="forced_idle")
         row = await self.store.get_session(session_id)
         if row is None:
@@ -1096,6 +1388,9 @@ __all__ = [
     "IMAGE_MIME_EXT",
     "MAX_IMAGE_BYTES",
     "MAX_IMAGES_PER_MESSAGE",
+    "TURN_NOTICES",
+    "TURN_REASONS",
     "Agent",
     "describe_call",
+    "turn_notice",
 ]

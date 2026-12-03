@@ -61,6 +61,8 @@ from nini_protocol import (
     SessionUpdatedData,
     ToolCallData,
     ToolResultData,
+    TurnFinishedData,
+    TurnStartedData,
     Usage,
     WriteFileInput,
     WriteFileResult,
@@ -77,7 +79,7 @@ def test_protocol_version_is_one() -> None:
 
 
 def test_event_catalogue_covers_every_contract_type() -> None:
-    """Contract §2 table lists 19 rows; every one must be in the enum and typed."""
+    """Contract §2 lists 19 rows and §29 adds the two turn lifecycle events."""
     expected = {
         "server.hello",
         "server.heartbeat",
@@ -96,6 +98,8 @@ def test_event_catalogue_covers_every_contract_type() -> None:
         "pty.data",
         "pty.exit",
         "file.changed",
+        "turn.started",
+        "turn.finished",
         "error",
         "resync.required",
     }
@@ -558,6 +562,10 @@ def _samples() -> dict[str, BaseModel]:
         "PtyDataData": PtyDataData(pty_id="p", data="aGk="),
         "PtyExitData": PtyExitData(pty_id="p", code=0),
         "FileChangedData": FileChangedData(path="a", kind="modified"),
+        "TurnStartedData": TurnStartedData(message_id="msg_1"),
+        "TurnFinishedData": TurnFinishedData(
+            message_id="msg_1", reason="completed", duration_ms=12, steps=1
+        ),
         "ErrorData": ErrorData(code="e", message="m"),
         "ResyncRequiredData": ResyncRequiredData(since=1, latest=2),
         "HealthResponse": HealthResponse(),

@@ -1,0 +1,67 @@
+{
+  "$defs": {
+    "TurnReason": {
+      "description": "Contract §29: why a turn ended. Every turn ends with exactly one of these.",
+      "enum": [
+        "completed",
+        "aborted",
+        "error",
+        "max_iterations",
+        "empty"
+      ],
+      "title": "TurnReason",
+      "type": "string"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``turn.finished`` — the last event of a turn (contract §29).\n\n``duration_ms`` covers the whole turn including tool execution; ``steps`` is\nthe number of model rounds (the \"N 步\" a TUI shows). ``error`` is a one-line\nsummary and only present for ``reason=\"error\"``. ``iterations`` echoes the\n``max_iterations`` limit when that budget was the reason.",
+  "properties": {
+    "duration_ms": {
+      "default": 0,
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "iterations": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Iterations"
+    },
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    },
+    "reason": {
+      "$ref": "#/$defs/TurnReason"
+    },
+    "steps": {
+      "default": 0,
+      "title": "Steps",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "message_id",
+    "reason"
+  ],
+  "title": "TurnFinishedData",
+  "type": "object"
+}
