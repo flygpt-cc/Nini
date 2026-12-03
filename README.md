@@ -424,7 +424,10 @@ noted; every command is in the repository.
 | PTY over relay | **11 checks**; 5th PTY rejected, socket stays usable | `scripts/e2e_pty_relay.py` (2026-12-03) |
 | Idempotent writes | 5 concurrent prompts → 1 message; 20 reconnects, 231 frames, `seq` 1..231 | `scripts/e2e_dedupe.py` (2026-12-03) |
 | opencode import | 685 sessions / 108,994 messages / 100,797 mapped in 14.9 s; re-import 0 new | `scripts/e2e_import_opencode.py` (2026-12-03) |
-| Web real-chain E2E | 49/49 checks (direct + relay, permission modal, files, PTY) | `node apps/web/scripts/e2e-real-service.mjs` (2026-12-02, recorded in git history) |
+| Web real-chain E2E | **54/54 checks** (direct + relay, permission modal, files, PTY) | `node apps/web/scripts/e2e-real-service.mjs` (2026-12-03) |
+| Web responsive E2E | **151/151 checks** at 390 / 430 / 768 / 1024 / 1440 | `node apps/web/scripts/e2e-responsive.mjs` (2026-12-03) |
+| TUI cold start | **168 ms** to a usable prompt, 56 MB RSS, 2 requests / 0 snapshots (703 sessions, 103k messages) | `apps/nini-cli/scripts/tui_lazy_bench.py` (2026-12-03) |
+| Mobile tests | **13 suites / 98 tests**, 0 failures; `tsc` and `expo export` clean | `pnpm -C apps/mobile test` (2026-12-03) |
 
 **Known limits (not roadmap promises):**
 

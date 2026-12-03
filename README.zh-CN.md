@@ -387,7 +387,10 @@ Nini 不复制 opencode 的托管免费模型，也不声称自己是更好的 a
 | 中继 PTY | **11 项检查**；第 5 个 PTY 被拒，连接仍可用 | `scripts/e2e_pty_relay.py`（2026-12-03） |
 | 幂等写入 | 5 个并发 prompt → 1 条消息；20 次重连、231 帧、`seq` 连续 1..231 | `scripts/e2e_dedupe.py`（2026-12-03） |
 | opencode 导入 | 685 会话 / 108,994 消息 / 映射 100,797 条，14.9 秒；重跑 0 新增 | `scripts/e2e_import_opencode.py`（2026-12-03） |
-| Web 真链路 | 49/49 检查（直连 + 中继、审批弹窗、文件、PTY） | `node apps/web/scripts/e2e-real-service.mjs`（2026-12-02，记录于 git 历史） |
+| Web 真链路 | **54/54 检查**（直连 + 中继、审批弹窗、文件、PTY） | `node apps/web/scripts/e2e-real-service.mjs`（2026-12-03） |
+| Web 响应式 E2E | 390 / 430 / 768 / 1024 / 1440 下 **151/151 检查** | `node apps/web/scripts/e2e-responsive.mjs`（2026-12-03） |
+| TUI 冷启动 | **168ms** 到可输入，RSS 56MB，启动 2 个请求 / 0 次 snapshot（703 会话、10.3 万消息） | `apps/nini-cli/scripts/tui_lazy_bench.py`（2026-12-03） |
+| 移动端测试 | **13 套 / 98 条**，0 失败；`tsc` 与 `expo export` 通过 | `pnpm -C apps/mobile test`（2026-12-03） |
 
 **已知限制（不是路线承诺）：**
 
