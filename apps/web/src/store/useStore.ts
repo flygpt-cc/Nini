@@ -28,6 +28,7 @@ import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
 import { mergeModels } from '../lib/providerSetup';
+import type { PromptAttachment } from '../lib/upload';
 import type {
   ConnState,
   Decision,
@@ -79,6 +80,13 @@ export interface WebStore extends DataState {
   mode: Mode | null;
   /** How the live console reached the service — `direct` (HTTP/WS) or `relay`. */
   connectionMode: ConnectionMode | null;
+  /**
+   * Direct-mode upload coordinates for `POST /api/uploads` and the transcript's
+   * `<img src>`. `null` in relay mode (images travel as base64 inside the
+   * prompt) and in mock mode.
+   */
+  uploadBaseUrl: string | null;
+  uploadToken: string | null;
   /** Machine id the relay routed us to (relay mode only). */
   relayMachine?: string;
   status: ConnState;
@@ -156,7 +164,11 @@ export interface WebStore extends DataState {
   deleteSession(id: string): Promise<void>;
   /** Pull the page of messages just before what is loaded (scroll-up paging). */
   loadOlder(sessionId: string): Promise<number>;
-  sendPrompt(text: string): Promise<void>;
+  /**
+   * Send a prompt. `text` may be empty when `attachments` is non-empty — an
+   * image-only message is a valid turn (the store must not trim-drop it).
+   */
+  sendPrompt(text: string, attachments?: PromptAttachment[]): Promise<void>;
   /** 409 banner action: abort the running turn, then resend the refused draft. */
   retryBlockedSend(): Promise<void>;
   /** Hide the 409 banner (the user chose to wait). */
@@ -433,9 +445,11 @@ export const useStore = create<WebStore>()((set, get) => {
     transport: NiniClient,
     sessionId: string,
     text: string,
+    attachments?: PromptAttachment[],
   ): Promise<void> => {
+    const input = attachments && attachments.length > 0 ? { text, attachments } : text;
     try {
-      await transport.prompt(sessionId, text);
+      await transport.prompt(sessionId, input);
     } catch (error) {
       const busy = busyOf(error);
       if (!busy || !busy.stale) throw error;
@@ -447,19 +461,24 @@ export const useStore = create<WebStore>()((set, get) => {
       } catch {
         // force-idle answers 409 when a turn really is live; the retry decides.
       }
-      await transport.prompt(sessionId, text);
+      await transport.prompt(sessionId, input);
     }
   };
 
   /** Optimistic status + one send + the 409 / generic failure paths. */
-  const sendTo = async (sessionId: string, text: string, transport: NiniClient): Promise<void> => {
+  const sendTo = async (
+    sessionId: string,
+    text: string,
+    transport: NiniClient,
+    attachments?: PromptAttachment[],
+  ): Promise<void> => {
     set({ sending: { ...get().sending, [sessionId]: true }, busyNotice: null });
     const session = get().sessions[sessionId];
     if (session) {
       set({ sessions: { ...get().sessions, [sessionId]: { ...session, status: 'running' } } });
     }
     try {
-      await deliverPrompt(transport, sessionId, text);
+      await deliverPrompt(transport, sessionId, text, attachments);
     } catch (error) {
       set({ sending: { ...get().sending, [sessionId]: false } });
       const current = get().sessions[sessionId] ?? session;
@@ -471,7 +490,8 @@ export const useStore = create<WebStore>()((set, get) => {
       const busy = busyOf(error);
       if (busy) {
         // Readable banner + abort action; never `发送失败：<session>（HTTP 409）`.
-        set({ busyNotice: { sessionId, text, seconds: busy.seconds } });
+        // The attachments ride along so the retry resends the same turn.
+        set({ busyNotice: { sessionId, text, seconds: busy.seconds, attachments } });
         return;
       }
       // Success is visible on screen (the message row) — never toast it.
@@ -615,6 +635,8 @@ export const useStore = create<WebStore>()((set, get) => {
       transport,
       mode,
       connectionMode,
+      uploadBaseUrl: null,
+      uploadToken: null,
       stream: null,
       status: 'connecting',
       booted: false,
@@ -714,6 +736,8 @@ export const useStore = create<WebStore>()((set, get) => {
     stream: null,
     mode: null,
     connectionMode: null,
+    uploadBaseUrl: null,
+    uploadToken: null,
     status: 'idle',
     booted: false,
     visible: typeof document === 'undefined' ? true : document.visibilityState !== 'hidden',
@@ -755,6 +779,12 @@ export const useStore = create<WebStore>()((set, get) => {
       };
       await bootstrap(createClient(config, relayHooks), 'live', config.mode, hooks);
       if (get().status === 'connected') {
+        // Uploads are direct-only (§ contract): relay has no HTTP route to the
+        // service, so its images are base64-encoded inside the prompt instead.
+        set({
+          uploadBaseUrl: config.mode === 'direct' ? config.baseUrl : null,
+          uploadToken: config.mode === 'direct' ? config.token : null,
+        });
         saveConnection(
           config.mode === 'relay'
             ? { ...config, clientToken: issuedToken ?? config.clientToken }
@@ -779,6 +809,8 @@ export const useStore = create<WebStore>()((set, get) => {
         stream: null,
         mode: null,
         connectionMode: null,
+        uploadBaseUrl: null,
+        uploadToken: null,
         relayMachine: undefined,
         status: 'disconnected',
         booted: false,
@@ -1239,13 +1271,16 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
-    sendPrompt: async (text) => {
+    sendPrompt: async (text, attachments) => {
       const state = get();
       const id = state.activeSessionId;
       const transport = state.transport;
       const trimmed = text.trim();
-      if (!id || !transport || !trimmed) return;
-      await sendTo(id, trimmed, transport);
+      const images = attachments?.filter((item) => item && item.type === 'image') ?? [];
+      // Only-image turns are valid: trim may empty the text but the attachment
+      // still has to reach the service.
+      if (!id || !transport || (!trimmed && images.length === 0)) return;
+      await sendTo(id, trimmed, transport, images.length > 0 ? images : undefined);
     },
 
     retryBlockedSend: async () => {
@@ -1263,7 +1298,7 @@ export const useStore = create<WebStore>()((set, get) => {
           return;
         }
       }
-      await sendTo(notice.sessionId, notice.text, transport);
+      await sendTo(notice.sessionId, notice.text, transport, notice.attachments);
     },
 
     dismissBusy: () => set({ busyNotice: null }),

@@ -21,6 +21,7 @@ import type {
   ToolState,
   ToolStatus,
 } from './types';
+import type { AttachmentState } from './upload';
 
 export function rec(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -155,6 +156,12 @@ export function parsePart(raw: unknown, fallbackMessage = ''): Part | null {
         type: 'file',
         text,
         path: typeof r.path === 'string' ? r.path : undefined,
+        // The wire `state` is untyped; keep it as-is and let the view decide
+        // (only `mime: image/*` becomes a thumbnail).
+        state:
+          r.state && typeof r.state === 'object' && !Array.isArray(r.state)
+            ? (r.state as AttachmentState)
+            : undefined,
       };
     default:
       return { id, message_id: messageId, type: 'text', text };

@@ -29,7 +29,59 @@ import {
 } from '../lib/composerTrigger';
 import { listenFileDrop, pickFiles } from '../lib/desktop';
 import { t } from '../lib/i18n';
+import {
+  IMAGE_ACCEPT,
+  MAX_DIRECT_IMAGES,
+  MAX_RELAY_IMAGES,
+  UPLOAD_ERROR_MESSAGE,
+  buildDirectAttachment,
+  buildRelayAttachment,
+  canSendPrompt,
+  formatBytes,
+  isImageMime,
+  normalizeImageMime,
+  readFileAsBase64,
+  uploadImageDirect,
+  validateImageFile,
+  type PromptAttachment,
+  type UploadErrorCode,
+  type UploadMode,
+} from '../lib/upload';
 import { useStore } from '../store/useStore';
+
+/** One staged attachment chip: preview + upload state + the prompt object. */
+interface PendingAttachment {
+  key: string;
+  name: string;
+  mime: string;
+  size: number;
+  file: File;
+  /** Object URL for the chip thumbnail (revoked on remove/send/unmount). */
+  preview: string;
+  status: 'uploading' | 'ready' | 'error';
+  errorKey?: string;
+  attachment?: PromptAttachment;
+}
+
+let attachmentSeq = 0;
+
+/** Images hidden inside a paste/drop ClipboardData/DataTransfer. */
+function transferImages(data: DataTransfer | null | undefined): File[] {
+  if (!data) return [];
+  const out: File[] = [];
+  const seen = new Set<string>();
+  const push = (file: File | null) => {
+    if (!file) return;
+    if (!isImageMime(normalizeImageMime(file.name, file.type))) return;
+    const stamp = `${file.name}:${file.size}:${file.lastModified}`;
+    if (seen.has(stamp)) return;
+    seen.add(stamp);
+    out.push(file);
+  };
+  if (data.items) for (const item of Array.from(data.items)) if (item.kind === 'file') push(item.getAsFile());
+  if (out.length === 0 && data.files) for (const file of Array.from(data.files)) push(file);
+  return out;
+}
 
 interface FileHit {
   path: string;
@@ -77,6 +129,10 @@ export function Composer() {
   );
   const connected = useStore((state) => state.status === 'connected');
   const client = useStore((state) => state.transport);
+  const mode = useStore((state) => state.mode);
+  const connectionMode = useStore((state) => state.connectionMode);
+  const uploadBaseUrl = useStore((state) => state.uploadBaseUrl);
+  const uploadToken = useStore((state) => state.uploadToken);
   const sendPrompt = useStore((state) => state.sendPrompt);
   const newSession = useStore((state) => state.newSession);
   const notify = useStore((state) => state.notify);
@@ -92,10 +148,24 @@ export function Composer() {
   const [hits, setHits] = useState<FileHit[]>([]);
   const [searching, setSearching] = useState(false);
   const [searchError, setSearchError] = useState(false);
+  const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  /** Mirror of `attachments` so a batch validation sees the real slot count. */
+  const attachmentsRef = useRef<PendingAttachment[]>([]);
   const requestSeq = useRef(0);
+
+  /** Demo mode has no service to upload to. */
+  const mock = mode === 'mock';
+  const uploadMode: UploadMode = connectionMode === 'relay' ? 'relay' : 'direct';
+  const maxImages = uploadMode === 'relay' ? MAX_RELAY_IMAGES : MAX_DIRECT_IMAGES;
+
+  const commitAttachments = useCallback((next: PendingAttachment[]) => {
+    attachmentsRef.current = next;
+    setAttachments(next);
+  }, []);
 
   // Publish the composer's height as `--composer-h` so the phone bottom sheet
   // (permission card) and the floating panel dock can sit exactly above it
@@ -116,7 +186,18 @@ export function Composer() {
   }, []);
 
   const running = sending || session?.status === 'running';
-  const canSend = Boolean(session) && connected && !running && text.trim().length > 0;
+  const readyAttachments = attachments.flatMap((item) =>
+    item.status === 'ready' && item.attachment ? [item.attachment] : [],
+  );
+  const uploadingAttachment = attachments.some((item) => item.status === 'uploading');
+  // An image-only turn is valid; uploads in flight block send because clearing
+  // the chips would orphan the request the user cannot retry.
+  const canSend =
+    Boolean(session) &&
+    connected &&
+    !running &&
+    !uploadingAttachment &&
+    canSendPrompt(text, readyAttachments);
 
   // ---------------------------------------------------------------- triggers
   const syncTrigger = useCallback((value: string, caret: number) => {
@@ -341,12 +422,142 @@ export function Composer() {
     focusEnd();
   };
 
+  // ------------------------------------------------------------- attachments
+  const patchAttachment = useCallback(
+    (key: string, patch: Partial<PendingAttachment>) => {
+      commitAttachments(
+        attachmentsRef.current.map((item) => (item.key === key ? { ...item, ...patch } : item)),
+      );
+    },
+    [commitAttachments],
+  );
+
+  const removeAttachment = useCallback(
+    (key: string) => {
+      const target = attachmentsRef.current.find((item) => item.key === key);
+      if (target) URL.revokeObjectURL(target.preview);
+      commitAttachments(attachmentsRef.current.filter((item) => item.key !== key));
+    },
+    [commitAttachments],
+  );
+
+  const clearAttachments = useCallback(() => {
+    for (const item of attachmentsRef.current) URL.revokeObjectURL(item.preview);
+    commitAttachments([]);
+  }, [commitAttachments]);
+
+  /** Direct mode posts raw bytes; relay mode inlines base64 (≤1.5 MiB). */
+  const uploadOne = useCallback(
+    async (item: PendingAttachment) => {
+      patchAttachment(item.key, { status: 'uploading', errorKey: undefined });
+      try {
+        let attachment: PromptAttachment;
+        if (uploadMode === 'direct') {
+          const result = await uploadImageDirect({
+            baseUrl: uploadBaseUrl ?? '',
+            token: uploadToken ?? '',
+            file: item.file,
+            mime: item.mime,
+            name: item.name,
+          });
+          attachment = buildDirectAttachment(result, item);
+        } else {
+          const data = await readFileAsBase64(item.file);
+          attachment = buildRelayAttachment({
+            name: item.name,
+            mime: item.mime,
+            size: item.size,
+            data,
+          });
+        }
+        patchAttachment(item.key, { status: 'ready', attachment, errorKey: undefined });
+      } catch (error) {
+        const code = (error as { code?: string } | null)?.code;
+        patchAttachment(item.key, {
+          status: 'error',
+          errorKey:
+            code === 'too_large'
+              ? UPLOAD_ERROR_MESSAGE.too_large
+              : 'composer.attach.failed',
+        });
+      }
+    },
+    [uploadMode, uploadBaseUrl, uploadToken, patchAttachment],
+  );
+
+  /**
+   * Validate a whole paste/drop/picker batch: accepted files are staged at once
+   * (so a 5-file drop shows four chips and one readable error), then each
+   * uploads independently — one failure never blocks the others or the draft.
+   */
+  const addFiles = useCallback(
+    (incoming: FileList | File[] | null | undefined) => {
+      if (!incoming || mock || !session || !connected) return;
+      const files = Array.from(incoming as ArrayLike<File>);
+      const accepted: PendingAttachment[] = [];
+      let firstError: UploadErrorCode | null = null;
+      for (const file of files) {
+        const mime = normalizeImageMime(file.name, file.type);
+        const verdict = validateImageFile(
+          { name: file.name, mime, size: file.size },
+          { mode: uploadMode, count: attachmentsRef.current.length + accepted.length },
+        );
+        if (!verdict.ok) {
+          firstError ??= verdict.code;
+          continue;
+        }
+        attachmentSeq += 1;
+        accepted.push({
+          key: `att_${attachmentSeq}`,
+          name: file.name,
+          mime,
+          size: file.size,
+          file,
+          preview: URL.createObjectURL(file),
+          status: 'uploading',
+        });
+      }
+      if (accepted.length > 0) commitAttachments([...attachmentsRef.current, ...accepted]);
+      if (firstError) {
+        notify(
+          t(UPLOAD_ERROR_MESSAGE[firstError], {
+            n: maxImages,
+            size: formatBytes(uploadMode === 'relay' ? 1.5 * 1024 * 1024 : 10 * 1024 * 1024),
+          }),
+          'error',
+        );
+      }
+      for (const item of accepted) void uploadOne(item);
+    },
+    [mock, session, connected, uploadMode, maxImages, commitAttachments, uploadOne, notify],
+  );
+
+  // Unsent attachments belong to the session they were staged in: a switch
+  // (including the sidebar) drops them instead of sending them to another chat.
+  const sessionId = session?.id;
+  const lastSessionIdRef = useRef<string | undefined>(sessionId);
+  useEffect(() => {
+    if (lastSessionIdRef.current === sessionId) return;
+    lastSessionIdRef.current = sessionId;
+    clearAttachments();
+  }, [sessionId, clearAttachments]);
+
+  // Object URLs outlive a state update; revoke them when the composer unmounts.
+  useEffect(
+    () => () => {
+      for (const item of attachmentsRef.current) URL.revokeObjectURL(item.preview);
+    },
+    [],
+  );
+
   const submit = async () => {
     if (!canSend) return;
     const value = text;
+    const images = readyAttachments;
     setText('');
     setTrigger(null);
-    await sendPrompt(value);
+    clearAttachments();
+    await sendPrompt(value, images);
     focusEnd();
   };
 
@@ -435,7 +646,20 @@ export function Composer() {
     : t('composer.placeholder.noSession');
 
   return (
-    <div className="composer" ref={rootRef}>
+    <div
+      className="composer"
+      ref={rootRef}
+      onDragOver={(event) => {
+        // Only claim file drags so text drops inside the textarea still work.
+        if (event.dataTransfer?.types?.includes('Files')) event.preventDefault();
+      }}
+      onDrop={(event) => {
+        if (!event.dataTransfer?.files || event.dataTransfer.files.length === 0) return;
+        // Never let the browser navigate away from the console on a file drop.
+        event.preventDefault();
+        addFiles(transferImages(event.dataTransfer));
+      }}
+    >
       {menuOpen && (
         <div
           className="composer-menu"
@@ -478,6 +702,58 @@ export function Composer() {
           ))}
         </div>
       )}
+      {attachments.length > 0 && (
+        <ul className="attach-chips" aria-label={t('composer.attach.list')}>
+          {attachments.map((item) => (
+            <li
+              key={item.key}
+              className={clsx('attach-chip', `is-${item.status}`)}
+              data-upload-chip="1"
+              data-status={item.status}
+            >
+              <img className="attach-thumb" src={item.preview} alt="" aria-hidden="true" />
+              <span className="attach-meta">
+                <span className="attach-name" title={item.name}>
+                  {item.name}
+                </span>
+                <span className="attach-size">
+                  {formatBytes(item.size)}
+                  {item.status === 'uploading' && (
+                    <>
+                      {' '}
+                      · <span className="attach-spinner" aria-hidden="true" />
+                      {t('composer.attach.uploading')}
+                    </>
+                  )}
+                  {item.status === 'error' && (
+                    <>
+                      {' '}
+                      · {t(item.errorKey ?? 'composer.attach.failed')}
+                    </>
+                  )}
+                </span>
+              </span>
+              {item.status === 'error' && (
+                <button
+                  type="button"
+                  className="attach-retry"
+                  onClick={() => void uploadOne(item)}
+                >
+                  {t('action.retry')}
+                </button>
+              )}
+              <button
+                type="button"
+                className="attach-remove"
+                aria-label={t('composer.attach.remove', { name: item.name })}
+                onClick={() => removeAttachment(item.key)}
+              >
+                ×
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
       <textarea
         ref={textareaRef}
         value={text}
@@ -491,9 +767,44 @@ export function Composer() {
         onKeyDown={onKeyDown}
         onKeyUp={onCaretMove}
         onClick={onCaretMove}
+        onPaste={(event) => {
+          if (mock) return;
+          const images = transferImages(event.clipboardData);
+          if (images.length === 0) return;
+          event.preventDefault();
+          addFiles(images);
+        }}
       />
       <div className="composer-actions">
-        <span className="muted small">{t('composer.hint')}</span>
+        <button
+          type="button"
+          className="composer-attach"
+          aria-label={t('composer.attach.aria')}
+          title={mock ? t('composer.attach.mock') : t('composer.attach.aria')}
+          disabled={mock || !session || !connected}
+          data-composer-attach="1"
+          onClick={() => fileInputRef.current?.click()}
+        >
+          ▧
+        </button>
+        <input
+          ref={fileInputRef}
+          className="composer-file-input"
+          type="file"
+          accept={IMAGE_ACCEPT}
+          multiple
+          hidden
+          data-composer-file-input="1"
+          onChange={(event) => {
+            const files = event.target.files;
+            if (files && files.length > 0) addFiles(files);
+            // Re-selecting the same file must fire change again.
+            event.target.value = '';
+          }}
+        />
+        <span className="muted small composer-hint">
+          {mock ? t('composer.attach.mock') : t('composer.hint')}
+        </span>
         {running ? (
           <button type="button" className="btn danger" onClick={() => void abort()}>
             {t('action.stop')}

@@ -12,9 +12,11 @@ import {
 
 import { timeAgo } from '../lib/format';
 import { t } from '../lib/i18n';
-import type { Message, PolicyNotice } from '../lib/types';
+import type { FilePart, Message, PolicyNotice } from '../lib/types';
+import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useStore } from '../store/useStore';
 import { Composer } from './Composer';
+import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
 import { ToolCard } from './ToolCard';
@@ -47,6 +49,42 @@ const ROLE_KEY: Record<Message['role'], string> = {
   system: 'chat.role.system',
 };
 
+const PART_FILE_FALLBACK = '';
+
+/**
+ * A `file` part whose `state.mime` is a known raster type renders as a
+ * thumbnail; anything else keeps the plain text chip so `@path` attachments
+ * and future file kinds never regress.
+ */
+const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart }) {
+  const baseUrl = useStore((state) => state.uploadBaseUrl);
+  const token = useStore((state) => state.uploadToken);
+  const [open, setOpen] = useState(false);
+  const label = part.state?.name || part.path || part.text || PART_FILE_FALLBACK;
+  const src = isRenderableImage(part.state)
+    ? attachmentImageSrc(part.state, { baseUrl, token })
+    : null;
+  if (!src) {
+    return (
+      <div className="file-part">{t('chat.attachment', { path: part.path ?? part.text ?? '' })}</div>
+    );
+  }
+  return (
+    <>
+      <button
+        type="button"
+        className="msg-image-btn"
+        data-message-image="1"
+        aria-label={t('chat.image.open', { name: label })}
+        onClick={() => setOpen(true)}
+      >
+        <img className="msg-image" src={src} alt={label} loading="lazy" />
+      </button>
+      {open && <ImageLightbox src={src} alt={label} onClose={() => setOpen(false)} />}
+    </>
+  );
+});
+
 /**
  * Both rows subscribe to their own slice but their *parent* re-renders on every
  * `lastSeq` tick, so `memo` keeps a hot stream from re-parsing every message's
@@ -66,11 +104,7 @@ const PartView = memo(function PartView({ id }: { id: string }) {
         </details>
       );
     case 'file':
-      return (
-        <div className="file-part">
-          {t('chat.attachment', { path: part.path ?? part.text ?? '' })}
-        </div>
-      );
+      return <ImageAttachment part={part} />;
     default:
       return part.text ? <Markdown text={part.text} /> : null;
   }

@@ -732,6 +732,58 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '导入 opencode 历史请在桌面端使用「导入」窗口。',
     en: 'Import opencode history from the desktop Import window.',
   },
+  'composer.attach.aria': {
+    zh: '添加图片附件',
+    en: 'Add image attachment',
+  },
+  'composer.attach.list': {
+    zh: '待发送的图片',
+    en: 'Staged images',
+  },
+  'composer.attach.mock': {
+    zh: '演示模式不支持上传',
+    en: 'Demo mode does not support uploads',
+  },
+  'composer.attach.uploading': {
+    zh: '上传中',
+    en: 'Uploading',
+  },
+  'composer.attach.failed': {
+    zh: '上传失败',
+    en: 'Upload failed',
+  },
+  'composer.attach.badType': {
+    zh: '只支持 PNG / JPEG / WebP / GIF',
+    en: 'Only PNG / JPEG / WebP / GIF are supported',
+  },
+  'composer.attach.tooLarge': {
+    zh: '图片超过 {size}',
+    en: 'Image exceeds {size}',
+  },
+  'composer.attach.tooLargeRelay': {
+    zh: '中继模式单张图片不能超过 {size}',
+    en: 'Relay mode allows at most {size} per image',
+  },
+  'composer.attach.tooMany': {
+    zh: '最多添加 {n} 张图片',
+    en: 'At most {n} images',
+  },
+  'composer.attach.tooManyRelay': {
+    zh: '中继模式最多 {n} 张图片',
+    en: 'Relay mode allows at most {n} images',
+  },
+  'composer.attach.remove': {
+    zh: '移除 {name}',
+    en: 'Remove {name}',
+  },
+  'chat.image.open': {
+    zh: '查看图片 {name}',
+    en: 'Open image {name}',
+  },
+  'chat.image.close': {
+    zh: '关闭图片',
+    en: 'Close image',
+  },
   'cmd.new.desc': {
     zh: '新建会话',
     en: 'New session',

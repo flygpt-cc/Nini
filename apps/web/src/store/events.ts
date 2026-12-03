@@ -20,6 +20,7 @@ import {
 import { permissionRecordText } from '../lib/permission';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
+import type { PromptAttachment } from '../lib/upload';
 import type {
   Decision,
   Message,
@@ -51,6 +52,8 @@ export interface BusyNotice {
   sessionId: string;
   /** The draft that was not sent; the abort action resends it. */
   text: string;
+  /** Attachments that were staged with the draft (resent verbatim). */
+  attachments?: PromptAttachment[];
   /** How long the previous turn has been running (whole seconds). */
   seconds: number;
 }

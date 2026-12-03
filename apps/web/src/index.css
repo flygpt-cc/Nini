@@ -1992,6 +1992,78 @@ textarea {
   color: var(--muted);
 }
 
+/* transcript image attachment: thumbnail, click for the lightbox */
+.msg-image-btn {
+  display: block;
+  max-width: 100%;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  overflow: hidden;
+  cursor: zoom-in;
+  width: fit-content;
+}
+
+.msg-image-btn:hover {
+  border-color: var(--text-muted);
+}
+
+.msg-image-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.msg-image {
+  display: block;
+  width: 240px;
+  max-width: 100%;
+  height: 180px;
+  object-fit: cover;
+  border-radius: 7px;
+  background: var(--bg-sunken);
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: var(--scrim-strong);
+  cursor: zoom-out;
+}
+
+.lightbox-img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 8px;
+  box-shadow: var(--shadow-dialog);
+  cursor: default;
+}
+
+.lightbox-close {
+  position: absolute;
+  top: 14px;
+  right: 18px;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--float-border);
+  border-radius: 50%;
+  background: var(--float-bg);
+  color: var(--text);
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.lightbox-close:hover {
+  border-color: var(--text);
+}
+
 /* composer */
 
 .composer {
@@ -2121,7 +2193,145 @@ textarea {
   margin-top: 7px;
 }
 
-.composer-actions .muted {
+/* Staged image chips: preview, name/size, upload state, remove. */
+.attach-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.attach-chip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 280px;
+  padding: 5px 8px 5px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+}
+
+.attach-chip.is-error {
+  border-color: var(--err);
+}
+
+.attach-thumb {
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: 6px;
+  object-fit: cover;
+  background: var(--bg-sunken);
+}
+
+.attach-meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.attach-name {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-size {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.attach-chip.is-error .attach-size {
+  color: var(--err);
+}
+
+.attach-spinner {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border: 2px solid var(--line-strong);
+  border-top-color: var(--indigo-soft);
+  border-radius: 50%;
+  animation: attach-spin 0.7s linear infinite;
+}
+
+@keyframes attach-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.attach-remove {
+  flex: none;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.attach-remove:hover {
+  background: var(--bg-selected);
+  color: var(--text);
+}
+
+.attach-retry {
+  flex: none;
+  padding: 2px 7px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.attach-retry:hover {
+  border-color: var(--text);
+}
+
+.composer-attach {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text-muted);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.composer-attach:hover:not(:disabled) {
+  border-color: var(--indigo);
+  color: var(--text);
+}
+
+.composer-attach:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.composer-hint {
   flex: 1;
 }
 
@@ -3303,6 +3513,26 @@ kbd {
   .composer-actions .btn {
     min-height: 44px;
     padding: 10px 18px;
+  }
+
+  .composer-attach {
+    width: 44px;
+    height: 44px;
+  }
+
+  .composer-hint {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .attach-chip {
+    max-width: 100%;
+  }
+
+  .msg-image {
+    width: 100%;
+    max-width: 240px;
   }
 
   /* Phone: the completion sheet sits directly above the keyboard/input, with a

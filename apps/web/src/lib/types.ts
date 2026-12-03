@@ -17,6 +17,8 @@ import type {
   SessionStatus,
 } from '@nini/sdk-ts';
 
+import type { AttachmentState } from './upload';
+
 export type { ConnState, EventEnvelope, FileContent, FileNode } from '@nini/sdk-ts';
 export type { PtyHandle, PtyStatus, PermissionDecision } from '@nini/sdk-ts';
 export type { MessageRole as Role } from '@nini/sdk-ts';
@@ -186,6 +188,12 @@ export interface FilePart {
   type: 'file';
   text?: string;
   path?: string;
+  /**
+   * An image attachment carries the object the prompt sent (`{id}` in direct
+   * mode, `{data}` in relay mode); a plain `@path` file part has no state and
+   * keeps the text chip.
+   */
+  state?: AttachmentState;
 }
 
 /** Normalised part view (the wire `Part` is intentionally loose). */
