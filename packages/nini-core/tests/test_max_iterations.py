@@ -17,6 +17,7 @@ from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.agent import DEFAULT_MAX_ITERATIONS
 from nini_core.runtime import resolve_max_iterations
 
+
 def test_default_is_32_and_env_overrides_it(monkeypatch) -> None:
     monkeypatch.delenv("NINI_MAX_ITERATIONS", raising=False)
     assert DEFAULT_MAX_ITERATIONS == 32

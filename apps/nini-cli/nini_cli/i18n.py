@@ -288,6 +288,29 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "No matching files for {query}",
     ),
     "tui.fileComplete.dirTag": ("目录", "dir"),
+    "tui.commandComplete.title": (
+        "命令 · /{query}（tab 补全 · enter 执行 · esc 关闭）",
+        "Commands · /{query} (tab complete · enter run · esc close)",
+    ),
+    "tui.complete.files": ("文件", "Files"),
+    "tui.complete.skills": ("Skills", "Skills"),
+    "tui.complete.empty": ("没有匹配项：{query}", "No matches for {query}"),
+    "tui.complete.hint": (
+        "↑↓ 选择 · tab/enter 接受 · esc 关闭",
+        "↑↓ select · tab/enter accept · esc close",
+    ),
+    "tui.promptNotice.unknownCommand": (
+        "未知命令 /{name}{hint}",
+        "unknown command /{name}{hint}",
+    ),
+    "tui.memorySaved": ("已记入记忆：{path}", "Saved to memory: {path}"),
+    "tui.memoryFailed": ("写入记忆失败：{detail}", "Could not write memory: {detail}"),
+    "tui.shell.empty": ("`!` 后需要一条命令", "`!` needs a command"),
+    "tui.shell.header": ("终端 · $ {command}", "Terminal · $ {command}"),
+    "tui.shell.failed": ("命令执行失败：{detail}", "Command failed: {detail}"),
+    "tui.history.title": ("历史搜索 · ctrl+r", "History search · ctrl+r"),
+    "tui.history.placeholder": ("输入关键词过滤已发送的输入…", "Filter sent prompts…"),
+    "tui.history.empty": ("还没有可搜索的输入历史", "No prompt history yet"),
     "tui.mcpNotice": (
         "MCP 管理尚未在 TUI 内实现：请运行 `nini mcp ls`"
         "（service 已提供 /api/mcp，后续版本会接入面板）。",

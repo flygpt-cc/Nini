@@ -573,14 +573,18 @@ async def test_command_palette_filters_and_runs() -> None:
         await pilot.pause()
 
 
-async def test_slash_opens_command_palette() -> None:
+async def test_slash_opens_inline_command_completion_not_a_modal() -> None:
     fake = FakeClient()
     async with tui(fake) as (app, pilot):
         app.prompt.focus()
         await pilot.press("/")
         await pilot.pause()
-        assert isinstance(app.screen, CommandPaletteScreen)
-        assert app.prompt.text == ""
+        # The `/` list is docked above the prompt: no modal screen, the draft
+        # is intact and the prompt keeps the keyboard.
+        assert not isinstance(app.screen, CommandPaletteScreen)
+        assert app.file_complete.visible
+        assert app.prompt.text == "/"
+        assert app.prompt.has_focus
 
 
 async def test_files_command_opens_tree_and_mcp_explains_itself() -> None:
@@ -600,14 +604,18 @@ async def test_files_command_opens_tree_and_mcp_explains_itself() -> None:
         assert "MCP 管理尚未在 TUI 内实现" in transcript_text(app)
 
 
-async def test_unknown_slash_command_is_a_notice_not_a_crash() -> None:
+async def test_unknown_slash_command_is_a_red_notice_and_keeps_the_draft() -> None:
     fake = FakeClient()
     async with tui(fake) as (app, pilot):
         app.prompt.focus()
         app.prompt.load_text("/wild")
         await pilot.press("enter")
         await settle(pilot, 0.2)
-        assert "未知命令 /wild" in transcript_text(app)
+        # The error is one red line above the input; the draft survives so the
+        # typo can be edited instead of retyped.
+        assert app.prompt.text == "/wild"
+        assert app.prompt_notice.visible
+        assert "未知命令 /wild" in str(app.prompt_notice.render())
 
 
 # ------------------------------------------------------------- reconnect/dedupe

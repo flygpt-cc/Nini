@@ -255,7 +255,9 @@ async def test_turn_scope_is_dropped_when_the_turn_ends():
     manager.end_turn("ses_1", "turn_1")
     assert manager.turn_scopes("ses_1", "turn_1") == set()
     before = len(published)
-    again, second_id = await _pending(manager, session="ses_1", tool="write", title="w", turn="turn_1")
+    again, second_id = await _pending(
+        manager, session="ses_1", tool="write", title="w", turn="turn_1"
+    )
     assert _types(published[before:]) == ["permission.requested"]
     manager.resolve(second_id, "deny")
     await asyncio.wait_for(again, timeout=10.0)

@@ -64,6 +64,22 @@ def fuzzy_score(query: str, text: str) -> int | None:
     return score
 
 
+def command_token(text: str) -> tuple[int, str] | None:
+    """The live `/command` token, as ``(start, query)``, or ``None``.
+
+    Only the *first* line of the draft counts and only while the line starts
+    with `/` and has no space yet: `/mo` is live, `/model ` is not (the command
+    was completed), and a `/` inside prose never opens the panel.
+    """
+
+    line = text.split("\n", 1)[0]
+    if not line.startswith("/"):
+        return None
+    if " " in line or "\t" in line:
+        return None
+    return (0, line[1:])
+
+
 def at_token(text: str) -> tuple[int, str] | None:
     """The live `@word` token ending at the cursor, as ``(start, query)``.
 
@@ -1253,7 +1269,10 @@ class PromptArea(TextArea):
             soft_wrap=True,
             compact=True,
         )
-        self._opening_palette = False
+        # IME composition flag. Terminals deliver composed text as ordinary
+        # keys, so a host that *can* see composition (desktop/embedded) sets
+        # this; while it is true the inline panel never opens or filters.
+        self.composing = False
 
     async def _on_key(self, event: Any) -> None:
         # The `@` panel is docked above the prompt and the prompt keeps focus, so
@@ -1294,6 +1313,11 @@ class PromptArea(TextArea):
 
         if action in {"prompt.history.previous", "prompt.history.next"}:
             return (not self.text) or bool(getattr(self.app, "history_navigating", False))
+        if action == "prompt.history.search":
+            # `ctrl+r` is shared with "rename session". It means "search my
+            # prompts" once there is history to search; before that it falls
+            # through to the app-level rename binding.
+            return bool(getattr(self.app, "history", None))
         if action == "help.show":
             return not self.text
         return True
@@ -1304,22 +1328,39 @@ class PromptArea(TextArea):
     def action_insert_newline(self) -> None:
         self.insert("\n")
 
+    def set_composing(self, composing: bool) -> None:
+        """IME composition start/end. Composition never opens the panel."""
+
+        self.composing = bool(composing)
+        if self.composing:
+            self.app.hide_completion()
+        else:
+            self.app.update_completion(self.text)
+
+    def on_blur(self, event: Any) -> None:
+        """Clicking elsewhere dismisses the docked list (it is not modal)."""
+
+        self.app.hide_completion()
+
+    def _composing(self) -> bool:
+        composing = getattr(self, "composing", False)
+        if callable(composing):  # pragma: no cover - host integrations may expose it
+            composing = composing()
+        if not composing:
+            composing = bool(getattr(self.app, "ime_composing", False))
+        return bool(composing)
+
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
-        if self._opening_palette:
-            return
-        if self.text == "/":
-            self._opening_palette = True
-            try:
-                self.clear()
-            finally:
-                self._opening_palette = False
-            self.app.action_command_palette()
-            return
         if not self.has_focus:
             return
-        # Every change re-evaluates the token: typing `@src/co` narrows the panel
-        # (debounced in the app) and deleting back past the `@` closes it.
-        self.app.update_file_complete(at_token(self.text))
+        if self._composing():
+            return
+        # Clear the stale "unknown command" line as soon as the draft changes.
+        self.app.clear_prompt_notice()
+        # Every change re-evaluates the token: `/mo` narrows the command list,
+        # `@src/co` narrows the file list (debounced in the app), and deleting
+        # back past the trigger closes the panel.
+        self.app.update_completion(self.text)
 
 
 # ------------------------------------------------------------------ dialogs
@@ -1424,6 +1465,7 @@ COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("terminal", "内嵌终端 / Terminal"),
     PaletteCommand("mcp", "MCP 连接器 / Connectors"),
     PaletteCommand("import", "导入 opencode 历史 / Import"),
+    PaletteCommand("stop", "停止当前回合 / Stop"),
     PaletteCommand("clear", "清空输入 / Clear"),
     PaletteCommand("help", "帮助 / Help"),
     PaletteCommand("quit", "退出 / Quit"),
@@ -1542,20 +1584,63 @@ class CommandPaletteScreen(KeymapDialog):
         self.finish(self._result_for_id(option_id) if option_id else None)
 
 
-class FileCompletePanel(Vertical):
-    """`@` completion: up to ten workspace paths, docked just above the prompt.
+class PromptNotice(Static):
+    """One line of red text directly above the input, never a modal.
 
-    Deliberately **not** modal. The prompt keeps focus, so the user can keep
-    typing `src/co` and the list narrows under the cursor; ↑↓ move the highlight,
-    Tab/Enter insert, Esc hides the panel. Accepting a directory inserts `@dir/`
-    and refreshes on the new segment, which is how you drill down.
-
-    Docked (not floating) because the prompt owns the keyboard: a modal would
-    swallow the very keystrokes that refine the query.
+    Used for "unknown command /wild" and other prompt-level mistakes: the draft
+    stays in the prompt, the message names the problem and suggests a fix, and
+    the next keystroke clears it.
     """
 
     DEFAULT_CSS = """
-    FileCompletePanel {
+    PromptNotice {
+        height: auto;
+        display: none;
+        background: $nini-ink;
+        color: $nini-err;
+        padding: 0 1;
+    }
+    PromptNotice.visible { display: block; }
+    """
+
+    def __init__(self) -> None:
+        super().__init__("", id="prompt-notice")
+
+    def show(self, text: str) -> None:
+        self.update(Text(text, style=pal.ERR))
+        self.add_class("visible")
+
+    def clear(self) -> None:
+        self.update("")
+        self.remove_class("visible")
+
+    @property
+    def visible(self) -> bool:
+        return self.has_class("visible")
+
+
+class CompletionPanel(Vertical):
+    """Inline completion docked just above the prompt — **not** modal.
+
+    Three feeds share one list:
+
+    * ``/mo``   → commands (name + one-line description), Tab completes the
+      name, Enter runs it;
+    * ``@src``  → workspace paths, Enter inserts ``@path`` (a directory inserts
+      ``@dir/`` and keeps the panel open for the next segment);
+    * ``@sk``   → skills, Enter inserts ``@skill:<name>``.
+
+    When a query matches both paths and skills the list is grouped under
+    「文件」/「Skills」; ``@sk`` (a query no path matches) shows Skills alone.
+    The prompt keeps focus, so refining the query types straight into it.
+
+    At most eight rendered rows (group headers included) — a picker, not a page.
+    """
+
+    MAX_ROWS = 8
+
+    DEFAULT_CSS = """
+    CompletionPanel {
         height: auto;
         max-height: 12;
         display: none;
@@ -1563,8 +1648,8 @@ class FileCompletePanel(Vertical):
         border: solid $nini-edge;
         padding: 0 1;
     }
-    FileCompletePanel.visible { display: block; }
-    FileCompletePanel #file-complete-list {
+    CompletionPanel.visible { display: block; }
+    CompletionPanel #file-complete-list {
         height: auto;
         max-height: 9;
         background: $nini-overlay;
@@ -1575,6 +1660,7 @@ class FileCompletePanel(Vertical):
         super().__init__(id="file-complete")
         self._items: list[dict[str, Any]] = []
         self._title = ""
+        self._mode = "file"
 
     def compose(self) -> ComposeResult:
         yield Static(Text(""), id="file-complete-title")
@@ -1589,28 +1675,91 @@ class FileCompletePanel(Vertical):
     def items(self) -> list[dict[str, Any]]:
         return list(self._items)
 
-    def show(self, items: Sequence[dict[str, Any]], query: str) -> None:
-        self._items = [item for item in items if item.get("path")][:10]
-        self._title = t("tui.fileComplete.title", query=query)
-        title = self.query_one("#file-complete-title", Static)
-        title.update(Text(self._title, style=f"bold {pal.BRAND}"))
+    @property
+    def mode(self) -> str:
+        return self._mode
+
+    def show(
+        self,
+        items: Sequence[dict[str, Any]],
+        query: str,
+        *,
+        mode: str = "file",
+        title: str | None = None,
+    ) -> None:
+        self._mode = mode
+        usable = [item for item in items if item.get("path") or item.get("name")]
+        self._items = usable
+        if title is None:
+            title = (
+                t("tui.commandComplete.title", query=query)
+                if mode == "command"
+                else t("tui.fileComplete.title", query=query)
+            )
+        self._title = title
+        self.query_one("#file-complete-title", Static).update(
+            Text(title, style=f"bold {pal.BRAND}")
+        )
         options = self.query_one("#file-complete-list", OptionList)
         options.clear_options()
-        for index, item in enumerate(self._items):
-            path = str(item.get("path") or "")
-            kind = str(item.get("kind") or "file")
-            label = Text()
-            if kind == "dir":
-                label.append("▤ ", style=pal.BRAND)
-                label.append(path + "/", style=f"bold {pal.TEXT}")
-                label.append(f"  {t('tui.fileComplete.dirTag')}", style=pal.FAINT)
-            else:
-                label.append("· ", style=pal.MUTED)
-                label.append(path, style=pal.TEXT)
-            options.add_option(Option(label, id=str(index)))
-        options.highlighted = 0 if self._items else None
+
+        grouped = mode != "command" and any(item.get("kind") == "skill" for item in usable)
+        rows: list[tuple[Text | None, int]] = []
+        if grouped:
+            file_rows = [i for i, item in enumerate(usable) if item.get("kind") != "skill"]
+            skill_rows = [i for i, item in enumerate(usable) if item.get("kind") == "skill"]
+            groups = [
+                (t("tui.complete.files"), file_rows),
+                (t("tui.complete.skills"), skill_rows),
+            ]
+        else:
+            groups = [(None, list(range(len(usable))))]
+
+        budget = self.MAX_ROWS
+        for label, indexes in groups:
+            if not indexes or (budget <= 1 and label is not None):
+                continue
+            if label is not None:
+                if budget < 2:
+                    break
+                rows.append((Text(f"— {label} —", style=f"bold {pal.SUCCESS}"), -1))
+                budget -= 1
+            for index in indexes:
+                if budget <= 0:
+                    break
+                rows.append((None, index))
+                budget -= 1
+
+        for label, index in rows:
+            if index < 0:
+                options.add_option(Option(label or Text(""), disabled=True))
+                continue
+            options.add_option(Option(self._label(usable[index]), id=str(index)))
+        selectable = [i for i, option in enumerate(options.options) if not option.disabled]
+        options.highlighted = selectable[0] if selectable else None
         options.can_focus = False
         self.add_class("visible")
+
+    def _label(self, item: dict[str, Any]) -> Text:
+        kind = str(item.get("kind") or "file")
+        label = Text()
+        if kind == "command":
+            label.append("/", style=pal.SUCCESS)
+            label.append(str(item.get("name") or ""), style=f"bold {pal.TEXT}")
+            label.append(f"  {item.get('description') or ''}", style=pal.MUTED)
+        elif kind == "skill":
+            label.append("◆ ", style=pal.SUCCESS)
+            label.append(str(item.get("name") or ""), style=f"bold {pal.TEXT}")
+            description = str(item.get("description") or "")
+            label.append(f"  {truncate_cells(description, 60)}", style=pal.MUTED)
+        elif kind == "dir":
+            label.append("▤ ", style=pal.BRAND)
+            label.append(str(item.get("path") or "") + "/", style=f"bold {pal.TEXT}")
+            label.append(f"  {t('tui.fileComplete.dirTag')}", style=pal.FAINT)
+        else:
+            label.append("· ", style=pal.MUTED)
+            label.append(str(item.get("path") or ""), style=pal.TEXT)
+        return label
 
     def hide(self) -> None:
         self._items = []
@@ -1621,16 +1770,99 @@ class FileCompletePanel(Vertical):
             return None
         options = self.query_one("#file-complete-list", OptionList)
         index = options.highlighted
-        if index is None or not (0 <= index < len(self._items)):
+        if index is None or not (0 <= index < len(options.options)):
             return None
-        return self._items[index]
+        option = options.options[index]
+        if option.disabled or option.id is None:
+            return None
+        try:
+            return self._items[int(str(option.id))]
+        except (TypeError, ValueError, IndexError):
+            return None
 
     def move(self, delta: int) -> None:
         if not self._items:
             return
         options = self.query_one("#file-complete-list", OptionList)
-        current = options.highlighted or 0
-        options.highlighted = (current + delta) % len(self._items)
+        selectable = [i for i, option in enumerate(options.options) if not option.disabled]
+        if not selectable:
+            return
+        current = options.highlighted
+        position = selectable.index(current) if current in selectable else 0
+        options.highlighted = selectable[(position + delta) % len(selectable)]
+
+
+# Kept as an alias: `apps/nini-cli/tests` and `scripts/tui_at_screenshot.py` import
+# the old name, and the widget is still the same docked `@` panel underneath.
+FileCompletePanel = CompletionPanel
+
+
+class HistorySearchScreen(KeymapDialog):
+    """``ctrl+r`` — fuzzy search over prompts this TUI session already sent."""
+
+    DEFAULT_CSS = """
+    HistorySearchScreen { align: center middle; background: $nini-scrim; }
+    #history-box {
+        width: 78;
+        height: auto;
+        max-height: 22;
+        background: $nini-overlay;
+        border: tall $nini-brand;
+        padding: 1 2;
+    }
+    #history-query { height: 1; margin-bottom: 1; }
+    #history-list { height: auto; max-height: 14; }
+    """
+
+    def __init__(self, history: Sequence[str]) -> None:
+        super().__init__()
+        self._history = list(reversed(list(history)))
+        self._shown: list[str] = []
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="history-box"):
+            yield Static(Text(t("tui.history.title"), style=f"bold {pal.BRAND}"))
+            yield Input(placeholder=t("tui.history.placeholder"), id="history-query")
+            yield OptionList(id="history-list")
+
+    def on_dialog_mount(self) -> None:
+        self._refresh("")
+        self.query_one("#history-query", Input).focus()
+
+    def _refresh(self, query: str) -> None:
+        ranked: list[tuple[int, int, str]] = []
+        for index, entry in enumerate(self._history):
+            score = fuzzy_score(query, entry)
+            if score is None:
+                continue
+            ranked.append((score, index, entry))
+        ranked.sort(key=lambda row: (row[0], row[1]))
+        self._shown = [row[2] for row in ranked][:50]
+        options = self.query_one("#history-list", OptionList)
+        options.clear_options()
+        for index, entry in enumerate(self._shown):
+            line = entry.splitlines()[0]
+            options.add_option(Option(Text(truncate_cells(line, 90)), id=str(index)))
+        options.highlighted = 0 if self._shown else None
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        self._refresh(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        options = self.query_one("#history-list", OptionList)
+        if options.highlighted is not None:
+            self.select(str(options.highlighted))
+        elif self._shown:
+            self.select("0")
+
+    def select(self, option_id: str | None) -> None:
+        if option_id is None:
+            self.finish(None)
+            return
+        try:
+            self.finish(self._shown[int(option_id)])
+        except (ValueError, IndexError):
+            self.finish(None)
 
 
 class SessionsScreen(KeymapDialog):
@@ -1939,15 +2171,18 @@ __all__ = [
     "AgentsScreen",
     "ApprovalBar",
     "CommandPaletteScreen",
+    "CompletionPanel",
     "ConfirmScreen",
     "FileCompletePanel",
     "FilesScreen",
     "HelpScreen",
+    "HistorySearchScreen",
     "KeymapDialog",
     "ModelsScreen",
     "PaletteCommand",
     "PaletteItem",
     "PromptArea",
+    "PromptNotice",
     "RenameScreen",
     "SessionChoice",
     "SessionPanel",
@@ -1956,5 +2191,6 @@ __all__ = [
     "StatusBar",
     "TranscriptView",
     "at_token",
+    "command_token",
     "fuzzy_score",
 ]

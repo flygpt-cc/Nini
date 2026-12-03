@@ -50,7 +50,12 @@ def _stub(settings: Settings) -> MemoryRuntime:
 #: Candidate kwargs that a class declaring ``**kwargs`` is trusted to forward.
 #: `SqliteRuntime(db_path, *, workspace, provider, **kwargs)` passes the rest to
 #: `RuntimeBase`, so the context budget must survive the signature filter.
-TRANSPARENT_KWARGS = ("context_messages", "context_chars", "tool_output_chars")
+TRANSPARENT_KWARGS = (
+    "context_messages",
+    "context_chars",
+    "tool_output_chars",
+    "skills_home",
+)
 
 
 def _instantiate(cls: object, settings: Settings) -> object | None:
@@ -65,6 +70,9 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         "context_messages": settings.context_messages,
         "context_chars": settings.context_chars,
         "tool_output_chars": settings.tool_output_chars,
+        # `@skill:` expansion must read the same `<home>/skills` the daemon's
+        # `/api/skills` scans (important when the daemon runs with `--home`).
+        "skills_home": str(settings.home),
     }
     try:
         signature = inspect.signature(cls)  # type: ignore[arg-type]

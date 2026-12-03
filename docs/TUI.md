@@ -5,7 +5,7 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -383,11 +383,74 @@ timeout = 1500
 
 ## 4. 命令面板
 
-- `ctrl+p`（别名 `ctrl+k`）/ 输入 `/` 打开；模糊过滤 ID + 描述 + 键位。
+- `ctrl+p`（别名 `ctrl+k`）打开；模糊过滤 ID + 描述 + 键位。输入 `/` 现在打开的是**内联**补全（见 4.1），不是这个弹窗。
 - **列出全部 action（含未绑定项）**，每行显示 `keymap.display(action.id)` 解析后的键位——leader 展开成
   `ctrl+x n`；未绑定的显示 `(未绑定)`。选中后走同一个 `dispatch()`，与快捷键完全等价。
 - 同时保留 `/new` `/sessions` `/files` `/mcp` `/model` `/import` `/quit` 斜杠命令。
 - 弹窗键位：`up/ctrl+p`、`down/ctrl+n`、`enter`、`escape`，全部来自 `keymap` 的 `dialog` scope。
+
+---
+
+## 4.1 指令式输入：内联补全、`!`、`#`（2026-12-03）
+
+输入框是**指令式**的：触发符把候选贴在输入框上方，**不弹模态窗、不抢焦点**，草稿继续在输入框里改。
+
+### 4.1.1 状态机
+
+```
+                    ┌── 文本以 "/" 开头且首个空行前无空格 ──► command 模式（COMMANDS 过滤）
+prompt.changed ─────┤
+                    ├── 光标前是活 token "@word" ──────────► at 模式（文件 + Skills）
+                    └── 其它 ──────────────────────────────► 收起
+
+command 模式：up/down 移动 · tab 补全 "/name " · enter 立即执行 · esc 收起
+at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持打开) / @skill:name(空格) · esc 收起
+```
+
+- 触发只在 `PromptArea` 有焦点时计算；`/` 只在首行开头、`@` 只在其前是行首或空白时算数（`jerry@example.com` 不触发）。
+- 关闭条件：插入文件/技能后带空格 → token 结束；查询被删到触发符之前；`esc`；执行；点击别处/失焦。
+- **组字期间不弹**：`PromptArea.set_composing(True)`（或宿主设 `app.ime_composing=True`）时变更回调直接返回；
+  终端通常把已上屏的组字当成普通按键，宿主能看见组字状态时由它置位（测试里模拟）。
+- 命令面板（`ctrl+p`）仍保留，用于浏览/配置；内联列表最多 **8 行**（含分组标题行）。
+
+### 4.1.2 `/` 命令（回车立即执行）
+
+`/new` `/sessions` `/model` `/files` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal`（外加 `/quit`）。
+命令名匹配 **前缀优先**（`/mo` → `/model`，不会被 `fuzzy` 误配到 `/import`）。
+
+未知命令：草稿**原样保留**，输入框上方一行红字（`PromptNotice`，`$nini-err`），下次输入自动清除；
+`enter` 不会把未知命令当消息发出去。
+
+### 4.1.3 `@` 两类候选
+
+- 「文件」：`GET /api/files/search`，与 web 端同规则；目录带「目录」标记，接受后插入 `@dir/` 继续下钻。
+- 「Skills」：`GET /api/skills`（首次 `@` 时**懒加载**，启动预算仍是 `info` + `sessions` 两条请求）。
+  查询同时命中两类时按「文件」「Skills」分组；只命中 Skills（如 `@sk`）时只显示 Skills 组。
+  Skills 排序：名字前缀命中 → `.nini` 来源 → opencode 导入来源（所以 `@sk` 一定先出现自己的 `skill-*`）。
+
+### 4.1.4 `!cmd` 与 `#note`
+
+- `!cmd`：在该会话 cwd 的 **PTY** 里执行（`POST /api/pty` + `WS /api/pty/{id}`），输出作为一条系统消息进入主区，
+  然后关闭这个一次性 PTY。没有打开会话时先打开最近会话（和直接发消息一致）。
+  终端里的回显、ANSI、提示符会清掉；超过 20s 视为超时，返回已捕获的输出。
+- `#note`：把 `#` 后的内容追加到 `<NINI_HOME>/MEMORY.md`（一行），并在主区回显「已记入记忆：<path>」。
+
+### 4.1.5 Skills 注册表与 `@skill:` 注入
+
+- 扫描（只读）：`<NINI_HOME>/skills/<name>/SKILL.md` 与 `~/.config/opencode/skills/<name>/SKILL.md`
+  （`NINI_OPENCODE_SKILLS` 可覆盖导入源）。同名以 `.nini` 优先；`description` 取 frontmatter，缺失回落到首个非空行。
+- `GET /api/skills` → `{items:[{name,description,source,path,triggers}],count,generated_at}`；`?q=` 过滤。
+- prompt 里的 `@skill:<name>` 由 core 展开（文本中间也识别），作为**本轮 system 追加**：
+  每个 skill 一个 `<skill name=… source=…>` 块，单条正文上限 **4KB**（超出截断并标注原始大小），
+  回合结束即丢弃（不落库、不重放）。未知 skill → `400 {"code":"skill_not_found"}`，在写入消息之前失败。
+
+截图（仓库内）：`apps/nini-cli/screenshots/inline-slash.png`（`/` 列表）·
+`apps/nini-cli/screenshots/inline-at.png`（文件 + Skills 分组）·
+`apps/nini-cli/screenshots/inline-unknown.png`（未知命令红字，草稿保留）。
+生成：`uv run python apps/nini-cli/scripts/tui_inline_screenshot.py`。
+
+真实 pty 验收：`uv run python apps/nini-cli/scripts/tui_completion_pty.py`（真终端 + 真 daemon，8 步全 PASS），
+输出存档 `apps/nini-cli/screenshots/pty-completion.txt`。
 
 ---
 
@@ -400,7 +463,7 @@ timeout = 1500
 | action 表 + 可配置键位 | `[keybinds]` 覆盖 / 禁用，`[leader].timeout` |
 | leader 状态机 | `ctrl+x` + 1500ms，超时、双击取消、未绑定提示 |
 | 会话 | 新建 / 列表（可删，二次确认）/ 侧栏 / 中断 / 重命名 / 上下切换 / `<leader>1..9` 快切 |
-| 输入 | enter 发送、四种换行、`ctrl+c` 清草稿、`$EDITOR` 往返写回、↑↓ 历史 |
+| 输入 | enter 发送、四种换行、`ctrl+c` 清草稿、`$EDITOR` 往返写回、↑↓ 历史、`/` `@` 内联补全、`!cmd`、`#note`、`ctrl+r` 历史搜索 |
 | 模型 / Agent | `ctrl+x m` 列表、`f2` 循环、`ctrl+x a` 列表、`shift+tab` |
 | 视图 | 命令面板、帮助（列出全部动作及键位）、复制最后回复、滚动 6 键 |
 | 对话框 | 上下（含 `ctrl+p/ctrl+n`）、回车、esc；模糊过滤；键位提示 |
@@ -416,7 +479,7 @@ timeout = 1500
 | session fork / share / timeline | 未实现 |
 | 多 agent、agent 切换真正生效 | nini 只有 `default` 一个 agent；`agent.cycle` 给出提示 |
 | 现有会话切模型 | 服务端无该 API；`model.list` 选择只影响**新建**会话（`create_session(model=…)`） |
-| 重命名落库 | 服务端无 PATCH；`ctrl+r` 只改本地显示并在消息里说明 |
+| 重命名落库 | 服务端无 PATCH；`ctrl+r` 在有历史后是**历史搜索**，无历史时仍是重命名（只改本地显示并在消息里说明） |
 | 消息编辑 / 重新生成 / 删除 | 未实现 |
 | 剪贴板图片 / 附件粘贴 | 未实现 |
 
@@ -591,3 +654,22 @@ $ NINI_LANG=zh nini      # 中文界面
 弹窗标题（`重命名会话 / Rename`、`模型 / Models`、`文件 / Files`）、`keymap.py::ACTIONS` 里的 44 条
 动作描述（快捷键面板/面板搜索直接显示它们）。这些是 `docs/brand/COPY.md` 之外的自有文案，
 批量改成 key 会同时改变命令面板搜索的命中词，留到下批处理。
+
+内联补全 / Skills（`task-nini-n75-tui-e4045f`，2026-12-03）：
+
+```console
+$ uv run pytest apps/nini-cli packages/nini-core apps/nini-service -q
+946 passed in 119.1s
+$ uv run ruff check apps/nini-cli packages/nini-core apps/nini-service
+All checks passed!
+$ uv run python apps/nini-cli/scripts/tui_completion_pty.py
+PASS  /mo shows inline command list
+PASS  /mo + Tab + Enter opens the model panel
+PASS  @sk shows Skills only
+PASS  Enter inserts @skill:name
+PASS  @src lists workspace files
+PASS  !echo hi prints in the main pane
+PASS  #note appends MEMORY.md
+PASS  /wild is a red line and keeps the draft
+{"steps": 8, "failed": 0}
+```

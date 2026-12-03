@@ -20,7 +20,7 @@ import hashlib
 import json
 import logging
 import os
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -41,12 +41,13 @@ from .context import (
     DEFAULT_TOOL_ARGUMENTS_CHARS,
     DEFAULT_TOOL_OUTPUT_CHARS,
 )
-from .errors import NiniError, PermissionNotFound, SessionBusy, SessionNotFound
+from .errors import NiniError, PermissionNotFound, SessionBusy, SessionNotFound, SkillNotFound
 from .mcp.config import McpConfigError
 from .mcp.manager import McpManager
 from .permission import PermissionManager, normalize_decision
 from .provider import provider_from_env
 from .provider.base import Provider
+from .skills import Skill, expand_skills, load_skills, referenced_skills
 from .store import SqliteStore, Store
 from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolRegistry, default_tools
 
@@ -179,6 +180,8 @@ class RuntimeBase:
         mcp_config_path: str | Path | None = None,
         mcp_manager: McpManager | None = None,
         mcp_timeout: float = 30.0,
+        skills: Sequence[Skill] | None = None,
+        skills_home: str | Path | None = None,
     ) -> None:
         self.workspace = Path(workspace or os.getcwd()).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -218,6 +221,13 @@ class RuntimeBase:
         )
         # MCP is opt-in: no config path / manager means the runtime behaves
         # exactly as before (built-in tools only).
+        # Skills are read lazily (first prompt / first /api/skills call): a
+        # runtime constructed in a test never pays for scanning the user's home.
+        self._skills: list[Skill] | None = list(skills) if skills is not None else None
+        # Where `<home>/skills` lives for the lazy scan. The daemon passes its
+        # own settings.home so `@skill:` expansion and `GET /api/skills` always
+        # read the same directory (even with `--home`).
+        self.skills_home = Path(skills_home).expanduser() if skills_home else None
         self.mcp: McpManager | None = None
         self.mcp_error: str | None = None
         if mcp_manager is not None:
@@ -444,6 +454,21 @@ class RuntimeBase:
     async def list_parts(self, message_id: str) -> list[Any]:
         return [build_part(row) for row in await self.store.list_parts(message_id)]
 
+    # -- skills ------------------------------------------------------------
+    @property
+    def skills(self) -> list[Skill]:
+        """Installed skills (lazy scan of ``<home>/skills`` + opencode source)."""
+
+        if self._skills is None:
+            self._skills = load_skills(home=self.skills_home)
+        return self._skills
+
+    def reload_skills(self) -> list[Skill]:
+        """Re-scan both sources (a skill installed mid-session shows up)."""
+
+        self._skills = load_skills(home=self.skills_home)
+        return self._skills
+
     # -- prompt / abort ----------------------------------------------------
     async def prompt(
         self,
@@ -472,6 +497,17 @@ class RuntimeBase:
             raise SessionNotFound(session_id)
         if not isinstance(text, str) or not text.strip():
             raise NiniError("prompt text must not be empty", code="bad_request")
+        # `@skill:<name>` is expanded once, here: the body becomes a turn-scoped
+        # system append (never stored, never replayed). An unknown name fails
+        # the request with 400 skill_not_found *before* anything is persisted.
+        skill_append = None
+        if referenced_skills(text):
+            # The scan itself is lazy: a prompt without `@skill:` never reads
+            # the skills directory at all.
+            try:
+                skill_append = expand_skills(text, self.skills)
+            except SkillNotFound:
+                raise
         key = _prompt_key(client_request_id)
         normalized_attachments = [_attachment_dict(item) for item in attachments or []]
         message_id = new_id("msg")
@@ -511,6 +547,8 @@ class RuntimeBase:
             await self._add_part(message, 0, "text", text=text)
             for index, attachment in enumerate(normalized_attachments, start=1):
                 await self._add_part(message, index, "file", state=attachment)
+            if skill_append:
+                self.agent.set_turn_system(session_id, skill_append)
             self.agent.start(session_id)
         except BaseException:
             # The message did not land: release the key so an honest retry can

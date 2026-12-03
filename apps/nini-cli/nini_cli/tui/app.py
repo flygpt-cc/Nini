@@ -55,13 +55,15 @@ from nini_cli.tui.widgets import (
     AgentsScreen,
     ApprovalBar,
     CommandPaletteScreen,
+    CompletionPanel,
     ConfirmScreen,
-    FileCompletePanel,
     FilesScreen,
     HelpScreen,
+    HistorySearchScreen,
     LoadEarlier,
     ModelsScreen,
     PromptArea,
+    PromptNotice,
     RenameScreen,
     SessionChoice,
     SessionPanel,
@@ -70,6 +72,7 @@ from nini_cli.tui.widgets import (
     StatusBar,
     TranscriptView,
     at_token,
+    command_token,
     fuzzy_score,
 )
 
@@ -168,6 +171,11 @@ class NiniTUIApp(App[None]):
         self._history_draft = ""
         self._new_model: str | None = None
         self._agents: list[str] = ["default"]
+        # Skills are fetched lazily on the first `@` (never at boot): a TUI start
+        # stays at info + sessions, and a daemon without /api/skills costs one
+        # failed request, not a broken picker.
+        self._skills: list[dict[str, Any]] | None = None
+        self.ime_composing = False
 
     # ------------------------------------------------------------- bindings
     def _install_bindings(self) -> None:
@@ -228,7 +236,8 @@ class NiniTUIApp(App[None]):
             with Vertical(id="chat"):
                 yield TranscriptView()
                 yield ApprovalBar()
-                yield FileCompletePanel()
+                yield PromptNotice()
+                yield CompletionPanel()
                 yield PromptArea()
                 yield Static(id="hint")
 
@@ -250,8 +259,12 @@ class NiniTUIApp(App[None]):
         return self.query_one(ApprovalBar)
 
     @property
-    def file_complete(self) -> FileCompletePanel:
-        return self.query_one(FileCompletePanel)
+    def file_complete(self) -> CompletionPanel:
+        return self.query_one(CompletionPanel)
+
+    @property
+    def prompt_notice(self) -> PromptNotice:
+        return self.query_one(PromptNotice)
 
     @property
     def prompt(self) -> PromptArea:
@@ -784,6 +797,12 @@ class NiniTUIApp(App[None]):
     def _act_session_rename(self, action_id: str = "") -> None:
         if self._modal_open():
             return
+        # `ctrl+r` is shared: it searches prompt history once this session has
+        # sent something, and renames the session before that (the historic
+        # binding, kept so muscle memory from earlier builds still works).
+        if self._history and self.prompt.has_focus:
+            self._act_history_search()
+            return
         session = self.store.active
         if session is None:
             self._toast(t("tui.noSessionToRename"))
@@ -826,6 +845,14 @@ class NiniTUIApp(App[None]):
 
     def _act_agent_cycle(self, action_id: str = "") -> None:
         self._toast(t("tui.singleAgent"))
+
+    def _act_files_open(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.run_worker(self._show_files("."), name="files")
+
+    def _act_import_open(self, action_id: str = "") -> None:
+        self.run_worker(self._notice(t("tui.importNotice")), name="import-notice")
 
     def _act_terminal_toggle(self, action_id: str = "") -> None:
         self._toast_no_action(t("tui.stub.terminal"))
@@ -934,17 +961,48 @@ class NiniTUIApp(App[None]):
             self.bell()
             return
         text = self.prompt.text
-        if not text.strip():
+        stripped = text.strip()
+        if not stripped:
             # Enter with an empty prompt opens the most recent session (or creates
             # one when the workspace has none) — startup never picks one for you.
             if self.store.active_session is None:
                 self.run_worker(self._open_recent_session(), name="session")
             return
+        self.file_complete.hide()
+        # `!command` runs in the session's PTY; `#note` appends to MEMORY.md.
+        if stripped.startswith("!"):
+            command = stripped[1:].strip()
+            if not command:
+                self.prompt_notice.show(t("tui.shell.empty"))
+                return
+            self.prompt.clear()
+            self._remember(text)
+            self.run_worker(self._run_shell(command), name="shell")
+            return
+        if stripped.startswith("#"):
+            note = stripped[1:].strip()
+            if not note:
+                self.prompt.clear()
+                return
+            self.prompt.clear()
+            self._remember(text)
+            self.run_worker(self._append_memory(note), name="memory")
+            return
+        if stripped.startswith("/"):
+            # Unknown commands keep the draft: the error is one red line above
+            # the input, so the typo is editable instead of lost.
+            head = stripped.split("\n", 1)[0].split(" ", 1)[0]
+            name = head.lstrip("/").strip()
+            if name not in {command.name for command in COMMANDS}:
+                self.prompt_notice.show(self._unknown_command_text(name))
+                self.prompt.focus()
+                return
+            self.prompt.clear()
+            self._remember(text)
+            self._run_slash(stripped)
+            return
         self.prompt.clear()
         self._remember(text)
-        if text.lstrip().startswith("/"):
-            self._run_slash(text.strip())
-            return
         # Set the flag synchronously: the worker may not have run yet when a
         # caller (or `run_tui --screenshot`) starts waiting for the turn.
         self.store.turn_started = True
@@ -1123,41 +1181,149 @@ class NiniTUIApp(App[None]):
         if not self._modal_open():
             self.prompt.focus()
 
-    # ------------------------------------------------------- @ file completion
-    def update_file_complete(self, token: tuple[int, str] | None) -> None:
-        """Prompt changed: refresh the `@` panel (debounced, stale-safe)."""
+    # ------------------------------------------- inline completion (/, @)
+    def update_completion(self, text: str) -> None:
+        """Prompt changed: refresh the inline panel for `/` or `@`."""
 
-        if token is None or self._modal_open():
+        if self._modal_open() or getattr(self, "ime_composing", False):
             self.file_complete.hide()
             return
-        self.run_worker(self._refresh_file_complete(token), name="file-complete", exclusive=True)
+        command = command_token(text)
+        if command is not None:
+            self._show_commands(command[1])
+            return
+        token = at_token(text)
+        if token is None:
+            self.file_complete.hide()
+            return
+        self.run_worker(self._refresh_completion(token), name="file-complete", exclusive=True)
 
-    async def _refresh_file_complete(self, token: tuple[int, str] | None) -> None:
+    # Backwards-compatible name (older callers / scripts).
+    def update_file_complete(self, token: tuple[int, str] | None) -> None:
+        if token is None:
+            self.file_complete.hide()
+            return
+        self.update_completion(self.prompt.text)
+
+    def hide_completion(self) -> None:
+        self.file_complete.hide()
+
+    def _show_commands(self, query: str) -> None:
+        needle = query.strip().lower()
+        # Prefix matches win outright (`/mo` is `/model`, never `/import` via a
+        # subsequence); fuzzy matching only fills in when nothing starts with it.
+        prefix = [command for command in COMMANDS if command.name.startswith(needle)]
+        candidates = prefix or [
+            command
+            for command in COMMANDS
+            if not needle
+            or needle in command.name.lower()
+            or needle in command.description.lower()
+            or fuzzy_score(needle, command.name) is not None
+        ]
+        rows = [
+            {
+                "kind": "command",
+                "name": command.name,
+                "description": command.description,
+                "insert": f"/{command.name} ",
+            }
+            for command in candidates
+        ]
+        if not rows:
+            # A filtered-to-nothing list is not an error; the red line is for
+            # commands that were actually executed and did not exist.
+            self.file_complete.hide()
+            return
+        self.prompt_notice.clear()
+        self.file_complete.show(rows, query, mode="command")
+
+    async def _refresh_completion(self, token: tuple[int, str] | None) -> None:
         # 120 ms: one request per pause, not one per keystroke. `exclusive=True`
         # cancels the previous worker, so a stale answer can never win.
         await asyncio.sleep(0.12)
         if token is None or at_token(self.prompt.text) != token:
             return
+        query = token[1]
         client = self._ensure_client()
-        items: list[dict[str, Any]] = []
+        files: list[dict[str, Any]] = []
         if supports(client, "files_search"):
             try:
-                items = await client.files_search(token[1], limit=10)  # type: ignore[attr-defined]
+                files = await client.files_search(query, limit=10)  # type: ignore[attr-defined]
             except Exception:  # noqa: BLE001 — completion is best-effort
-                items = []
+                files = []
+        if self._skills is None:
+            self._skills = await self._load_skills()
+        skills = self._match_skills(query)
         if at_token(self.prompt.text) != token:
             return
-        if not items:
+        rows: list[dict[str, Any]] = []
+        for item in files:
+            kind = str(item.get("kind") or "file")
+            path = str(item.get("path") or "")
+            if not path:
+                continue
+            rows.append(
+                {
+                    **item,
+                    "kind": kind,
+                    "path": path,
+                    "insert": f"@{path}" + ("/" if kind == "dir" else " "),
+                }
+            )
+        for skill in skills:
+            rows.append(
+                {
+                    "kind": "skill",
+                    "name": skill["name"],
+                    "path": f"@skill:{skill['name']}",
+                    "description": skill.get("description") or "",
+                    "source": skill.get("source") or "",
+                    "insert": f"@skill:{skill['name']} ",
+                }
+            )
+        if not rows:
             self.file_complete.hide()
-            self._toast(t("tui.fileComplete.empty", query=token[1] or "@"))
+            self.prompt_notice.show(t("tui.complete.empty", query=f"@{query}"))
             return
-        self.file_complete.show(items, token[1])
+        self.prompt_notice.clear()
+        # A query that only matches skills (`@sk`) shows the Skills group alone:
+        # drop the (empty) file group by not passing any path rows.
+        self.file_complete.show(rows, query)
+
+    async def _load_skills(self) -> list[dict[str, Any]]:
+        client = self._ensure_client()
+        if not supports(client, "skills"):
+            return []
+        try:
+            items = await client.skills()  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — the picker degrades, it never breaks
+            return []
+        return [item for item in items if isinstance(item, dict) and item.get("name")]
+
+    def _match_skills(self, query: str) -> list[dict[str, Any]]:
+        needle = query.strip().lower()
+        ranked: list[tuple[int, int, str, dict[str, Any]]] = []
+        for skill in self._skills or []:
+            name = str(skill.get("name") or "")
+            triggers = [str(item) for item in skill.get("triggers") or []]
+            haystack = " ".join([name, str(skill.get("description") or ""), *triggers]).lower()
+            prefix = bool(needle) and name.lower().startswith(needle)
+            if needle and needle not in haystack and not prefix:
+                continue
+            # Name-prefix matches first, then Nini's own skills, then scan order:
+            # `@sk` must surface `skill-runner` even when 40 imported skills also
+            # contain the letters "sk" somewhere in their description.
+            own = 0 if skill.get("source") == "nini" else 1
+            ranked.append((0 if prefix else 1, own, name, skill))
+        ranked.sort(key=lambda row: (row[0], row[1], row[2]))
+        return [row[3] for row in ranked[:8]]
 
     def completion_visible(self) -> bool:
         return self.file_complete.visible
 
     def completion_key(self, key: str) -> bool:
-        """Handle a key while the `@` panel is open. Returns True when consumed."""
+        """Handle a key while the inline panel is open. Returns True when consumed."""
 
         if not self.file_complete.visible:
             return False
@@ -1171,23 +1337,36 @@ class NiniTUIApp(App[None]):
             self.file_complete.move(1)
             return True
         if key in {"tab", "enter"}:
-            self._accept_file_complete()
+            self._accept_completion(execute=key == "enter")
             return True
         return False
 
-    def _accept_file_complete(self) -> None:
+    def _accept_completion(self, *, execute: bool) -> None:
         item = self.file_complete.highlighted()
-        token = at_token(self.prompt.text)
-        if item is None or token is None:
+        mode = self.file_complete.mode
+        if item is None:
             self.file_complete.hide()
             return
-        path = str(item.get("path") or "")
-        kind = str(item.get("kind") or "file")
-        if not path:
+        if mode == "command":
+            self.file_complete.hide()
+            if execute:
+                line = str(item.get("insert") or "").strip()
+                self.prompt.load_text("")
+                self._run_slash(line)
+            else:
+                self.prompt.load_text(str(item.get("insert") or ""))
+                self.prompt.move_cursor(self.prompt.document.end)
+            self.prompt.focus()
+            return
+        token = at_token(self.prompt.text)
+        if token is None:
+            self.file_complete.hide()
+            return
+        insert = str(item.get("insert") or "")
+        if not insert:
             self.file_complete.hide()
             return
         head = self.prompt.text[: token[0]]
-        insert = f"@{path}" + ("/" if kind == "dir" else " ")
         # `load_text` fires the change handler, which hides the panel for a file
         # (`@README.md ` is no longer a live token) and refreshes it for a
         # directory (`@src/` is) — no manual bookkeeping.
@@ -1280,23 +1459,102 @@ class NiniTUIApp(App[None]):
                 return "\n\n".join(chunks)
         return ""
 
+    def _unknown_command_text(self, name: str) -> str:
+        match = min(
+            (
+                (score, command.name)
+                for command in COMMANDS
+                if (score := fuzzy_score(name, command.name)) is not None
+            ),
+            default=None,
+        )
+        hint = t("tui.unknownCommandHint", name=match[1]) if match else ""
+        return t("tui.unknownCommand", name=name, hint=hint)
+
+    def clear_prompt_notice(self) -> None:
+        """The red line lives until the next keystroke or a successful action."""
+
+        try:
+            self.prompt_notice.clear()
+        except Exception:  # noqa: BLE001 — before mount
+            pass
+
     def _run_slash(self, line: str) -> None:
         head, _, tail = line.partition(" ")
         name = head.lstrip("/").strip()
         if name not in {command.name for command in COMMANDS}:
-            match = min(
-                (
-                    (score, command.name)
-                    for command in COMMANDS
-                    if (score := fuzzy_score(name, command.name)) is not None
-                ),
-                default=None,
-            )
-            hint = t("tui.unknownCommandHint", name=match[1]) if match else ""
-            self.store.add_system_message("! " + t("tui.unknownCommand", name=name, hint=hint))
-            self._refresh_views(Change(structural=True))
+            self.prompt_notice.show(self._unknown_command_text(name))
+            self.prompt.focus()
             return
+        self.prompt_notice.clear()
         self.run_worker(self.run_command(name, tail.strip()), name="command")
+
+    # ------------------------------------------------------- !shell / #memory
+    async def _run_shell(self, command: str) -> None:
+        """`!cmd` — run in the session's PTY and show the output in the main pane.
+
+        The PTY is created for the session's cwd (or the workspace) and torn down
+        right after the command: this is a one-shot run, not a live terminal.
+        Output is echoed as a normal system block, so it scrolls, copies and
+        survives the next redraw like any other message.
+        """
+        if self.store.active_session is None:
+            # Like typing a message: `!cmd` needs a session for its transcript
+            # block, so open the newest one instead of writing to the welcome pane.
+            await self._open_recent_session()
+        client = self._ensure_client()
+        if not supports(client, "run_shell"):
+            self.store.add_system_message("! " + t("tui.shell.failed", detail="unsupported"))
+            self._refresh_views(Change(structural=True))
+            self.prompt.focus()
+            return
+        session = self.store.active
+        cwd = getattr(session, "cwd", None) if session is not None else None
+        try:
+            output = await client.run_shell(command, cwd=cwd)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            self.store.add_system_message("! " + t("tui.shell.failed", detail=exc))
+        else:
+            header = t("tui.shell.header", command=command)
+            body = str(output or "").rstrip() or "(no output)"
+            self.store.add_system_message(f"{header}\n{body}")
+        self._refresh_views(Change(structural=True))
+        self._refresh_hint()
+        self.prompt.focus()
+
+    async def _append_memory(self, note: str) -> None:
+        """`#note` — append one line to `<NINI_HOME>/MEMORY.md` and say so."""
+
+        if self.store.active_session is None:
+            # The confirmation is a transcript line, which needs a session.
+            await self._open_recent_session()
+        home = Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
+        path = home / "MEMORY.md"
+        try:
+            home.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write(note.replace("\n", " ").strip() + "\n")
+        except OSError as exc:
+            self.prompt_notice.show(t("tui.memoryFailed", detail=exc))
+            self.prompt.focus()
+            return
+        self.store.add_system_message("· " + t("tui.memorySaved", path=path))
+        self._refresh_views(Change(structural=True))
+        self.prompt.focus()
+
+    def _act_history_search(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        if not self._history:
+            self._toast(t("tui.history.empty"))
+            return
+        self.push_screen(HistorySearchScreen(self._history), self._history_result)
+
+    def _history_result(self, text: str | None) -> None:
+        if text is not None:
+            self.prompt.load_text(text)
+            self.prompt.move_cursor(self.prompt.document.end)
+        self.prompt.focus()
 
     async def run_command(self, name: str, argument: str = "") -> None:
         if name == "quit":
@@ -1334,13 +1592,10 @@ class NiniTUIApp(App[None]):
             await self._notice(t("tui.mcpNotice"))
             return
         if name == "model":
-            await self._notice(
-                t(
-                    "tui.modelNotice",
-                    model=self.store.model_name(),
-                    key=self._primary_key("model.list"),
-                )
-            )
+            self._act_model_list()
+            return
+        if name == "stop":
+            self._interrupt()
             return
         if name == "import":
             await self._notice(t("tui.importNotice"))

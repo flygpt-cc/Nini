@@ -230,10 +230,20 @@ ACTIONS: tuple[ActionSpec, ...] = (
         scope="prompt",
         group="输入",
     ),
+    ActionSpec(
+        "prompt.history.search",
+        "ctrl+r",
+        "搜索输入历史",
+        "_act_history_search",
+        scope="prompt",
+        group="输入",
+    ),
     # -- views -----------------------------------------------------------
+    ActionSpec("files.open", "<leader>f", "打开文件列表", "_act_files_open", group="视图"),
     ActionSpec(
         "terminal.toggle", "<leader>t", "切换终端面板", "_act_terminal_toggle", group="视图"
     ),
+    ActionSpec("import.open", "<leader>i", "导入 opencode 历史", "_act_import_open", group="视图"),
     ActionSpec("diff.open", "<leader>d", "查看改动 diff", "_act_diff_open", group="视图"),
     ActionSpec(
         "messages.copy", "<leader>y", "复制最后一条回复", "_act_messages_copy", group="视图"

@@ -79,6 +79,22 @@ class PromptKeyConflict(NiniError):
     http_status = 409
 
 
+class SkillNotFound(NiniError):
+    """A prompt referenced `@skill:<name>` but no such skill is installed.
+
+    The service answers ``400 {"code": "skill_not_found"}``: a typo in a skill
+    reference must be visible before a turn spends model tokens on a prompt that
+    silently lost its context.
+    """
+
+    code = "skill_not_found"
+    http_status = 400
+
+    def __init__(self, name: str = "") -> None:
+        super().__init__(f"unknown skill: {name}" if name else "unknown skill")
+        self.name = name
+
+
 class PathEscape(NiniError):
     """A tool tried to touch a path outside the workspace root."""
 

@@ -155,6 +155,24 @@ class Agent:
         # Contract §23: the turn id scopes `turn` approvals; dropped when the
         # turn ends (idle *or* abort).
         self._turns: dict[str, str] = {}
+        # Turn-scoped system append (expanded `@skill:` references). Set by the
+        # runtime right before `start()`, consumed by every `_transcript()` call
+        # of that turn and dropped when the turn ends — never persisted.
+        self._turn_system: dict[str, str] = {}
+
+    def set_turn_system(self, session_id: str, text: str | None) -> None:
+        """Attach a system append that only this turn's request can see."""
+
+        if text:
+            self._turn_system[session_id] = text
+        else:
+            self._turn_system.pop(session_id, None)
+
+    def _effective_system(self, session_id: str) -> str:
+        extra = self._turn_system.get(session_id)
+        if not extra:
+            return self.system_prompt
+        return f"{self.system_prompt}\n\n{extra}"
 
     # -- lifecycle ---------------------------------------------------------
     def is_running(self, session_id: str) -> bool:
@@ -232,6 +250,7 @@ class Agent:
         self._scopes.clear()
         self._state.clear()
         self._turn_started.clear()
+        self._turn_system.clear()
 
     # -- turn --------------------------------------------------------------
     async def _turn(self, session_id: str) -> None:
@@ -261,6 +280,7 @@ class Agent:
             # normally, was aborted, or failed.
             self.permissions.end_turn(session_id, turn_id)
             self._turns.pop(session_id, None)
+            self._turn_system.pop(session_id, None)
             self._scopes.pop(session_id, None)
             self._state.pop(session_id, None)
 
@@ -585,7 +605,7 @@ class Agent:
             units.append(TranscriptUnit(role=role, messages=wire))
 
         messages, stats = assemble_context(
-            units, budget=self.budget, system_prompt=self.system_prompt
+            units, budget=self.budget, system_prompt=self._effective_system(session_id)
         )
         self._context_stats = stats
         log.debug(
@@ -870,6 +890,7 @@ class Agent:
         self._turn_started.pop(session_id, None)
         self._scopes.pop(session_id, None)
         self._state.pop(session_id, None)
+        self._turn_system.pop(session_id, None)
         await self._settle_pending_permissions(session_id, reason="forced_idle")
         row = await self.store.get_session(session_id)
         if row is None:

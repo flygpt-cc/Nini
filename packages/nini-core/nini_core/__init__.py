@@ -21,6 +21,7 @@ from .errors import (
     ProviderFailure,
     SessionBusy,
     SessionNotFound,
+    SkillNotFound,
     ToolFailure,
 )
 from .mcp import McpConfigError, McpManager, load_mcp_config
@@ -49,6 +50,7 @@ from .provider import (
     tool_turn,
 )
 from .runtime import RuntimeBase, SqliteRuntime
+from .skills import Skill, expand_skills, load_skills, parse_frontmatter
 from .store import MemoryStore, SqliteStore, Store
 from .tools import (
     Tool,
@@ -89,6 +91,8 @@ __all__ = [
     "SCOPES",
     "SessionBusy",
     "SessionNotFound",
+    "Skill",
+    "SkillNotFound",
     "SqliteRuntime",
     "SqliteStore",
     "Store",
@@ -106,6 +110,9 @@ __all__ = [
     "call",
     "default_registry",
     "default_tools",
+    "expand_skills",
+    "load_skills",
+    "parse_frontmatter",
     "load_mcp_config",
     "normalize_decision",
     "normalize_scope",

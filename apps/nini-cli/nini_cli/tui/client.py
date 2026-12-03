@@ -14,9 +14,15 @@ newest ``limit`` messages (:meth:`snapshot_page`) and walks backwards with
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import logging
+import re
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
+
+log = logging.getLogger("nini_cli.tui.client")
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from nini_client import NiniClient
@@ -53,6 +59,10 @@ class TuiClient(Protocol):
     async def files_tree(self, path: str = ".", depth: int = 1) -> Any: ...
 
     async def files_search(self, query: str, limit: int = 10) -> list[dict[str, Any]]: ...
+
+    async def skills(self) -> list[dict[str, Any]]: ...
+
+    async def run_shell(self, command: str, cwd: str | None = None) -> str: ...
 
     def events(
         self, since: int = 0, *, reconnect: bool = True
@@ -200,6 +210,71 @@ class NiniClientAdapter:
             return []
         return [item for item in items if isinstance(item, dict)]
 
+    async def skills(self) -> list[dict[str, Any]]:
+        """`GET /api/skills` — the picker's Skills group.
+
+        Older daemons answer 404; that is "no skills", not an error the prompt
+        should report — `@` still completes files.
+        """
+
+        try:
+            data = await self._client._request("GET", "/api/skills")  # noqa: SLF001
+        except Exception:  # noqa: BLE001 — completion is best-effort
+            return []
+        items = data.get("items") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
+
+    async def run_shell(self, command: str, cwd: str | None = None) -> str:
+        """`!cmd`: one command in a throwaway PTY, output returned as text.
+
+        The daemon owns terminals (contract §25), so this is a real `$SHELL -i`
+        in the session's cwd — not a subprocess on the machine running the TUI.
+        A sentinel line marks the end (and carries `$?`); the PTY is closed right
+        after, because `!cmd` is a one-shot run, not a live terminal.
+        """
+
+        import uuid
+
+        pty_id = await self._client.create_pty(cwd=cwd, cols=200, rows=60)
+        if not pty_id:
+            return ""
+        marker = f"NINI_DONE_{uuid.uuid4().hex[:8]}"
+        buffer = ""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + 20.0
+        try:
+            async with self._client.pty(pty_id) as session:
+                # Wait for the shell to draw its first prompt: an interactive
+                # zsh can spend a second in rc files, and a command sent before
+                # that is swallowed by the startup. Read until anything arrives,
+                # then a short settle so the rest of the prompt is consumed.
+                startup = loop.time() + 10.0
+                while loop.time() < startup:
+                    chunk = await _recv_text(session)
+                    if chunk:
+                        break
+                else:
+                    chunk = ""
+                for _ in range(3):
+                    more = await _recv_text(session, timeout=0.05)
+                    if not more:
+                        break
+                await session.send(f"{command}; printf '\\n{marker}%s\\n' $?\r")
+                while loop.time() < deadline:
+                    chunk = await _recv_text(session)
+                    if chunk is None:
+                        continue
+                    buffer += chunk
+                    if _has_marker(buffer, marker):
+                        break
+                with contextlib.suppress(Exception):
+                    await session.send("exit\r")
+        except Exception as exc:  # noqa: BLE001 — a dead shell shows what it printed
+            log.debug("run_shell failed: %s", exc)
+        return _clean_shell_output(buffer, marker, command)
+
     def events(self, since: int = 0, *, reconnect: bool = True) -> AsyncIterator[dict[str, Any]]:
         return self._client.events(since, reconnect=reconnect)
 
@@ -213,6 +288,61 @@ def make_client(service_url: str, *, token: str | None, timeout: float = 30.0) -
     from nini_client import NiniClient
 
     return NiniClientAdapter(NiniClient(service_url, token=token, timeout=timeout))
+
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07")
+
+
+PROMPT_RE = re.compile(r"^\s*(?:\S+@\S+\s+.*|nini\$|[$#%])\s*$")
+
+
+async def _recv_text(session: Any, timeout: float = 0.25) -> str | None:
+    """One text frame from a PTY socket; ``None`` on timeout or a control frame."""
+
+    try:
+        chunk = await session.recv(timeout=timeout)
+    except TimeoutError:
+        return None
+    if isinstance(chunk, (dict, bytes)):
+        return None
+    return str(chunk)
+
+
+def _has_marker(buffer: str, marker: str) -> bool:
+    """The sentinel **line** (`MARK<code>`), not the echoed `printf '…MARK%s…'`.
+
+    The command line is echoed back by the terminal before it runs, so a plain
+    substring test would stop at the echo and return zero output.
+    """
+
+    text = ANSI_RE.sub("", buffer).replace("\r", "")
+    return re.search(rf"(?m)^{re.escape(marker)}\d+\s*$", text) is not None
+
+
+def _clean_shell_output(raw: str, marker: str, command: str = "") -> str:
+    """Drop ANSI, CR, the echoed command and the shell prompt lines."""
+
+    text = ANSI_RE.sub("", raw).replace("\r\n", "\n").replace("\r", "")
+    lines: list[str] = []
+    for line in text.split("\n"):
+        if marker in line:
+            continue
+        stripped = line.strip()
+        if not stripped:
+            lines.append("")
+            continue
+        if stripped.startswith(command) and "printf" in stripped:
+            continue
+        if stripped == command:
+            continue
+        if PROMPT_RE.match(line):
+            continue
+        lines.append(line)
+    while lines and not lines[-1].strip():
+        lines.pop()
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    return "\n".join(lines)
 
 
 def _seg(value: str) -> str:
