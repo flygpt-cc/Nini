@@ -380,6 +380,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Nini — control your coding agent from anywhere.",
     ),
     "cli.help.version": ("显示版本。", "Show version."),
+    "cli.help.project": (
+        "指定项目（名称或 id），不改当前目录；默认按当前目录解析。",
+        "Target another project (name or id) without changing the cwd; "
+        "the default is resolved from the cwd.",
+    ),
     "cli.help.serve": (
         "启动 nini-service（前台运行，或用 --detach 后台运行）。",
         "Start nini-service (foreground, or --detach).",
@@ -423,6 +428,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.service.started": (
         "· 已启动 nini-service（pid {pid}，{url}）",
         "· nini-service started (pid {pid}, {url})",
+    ),
+    "cli.service.adopted": (
+        "· 复用已在运行的 nini-service：{detail}",
+        "· reusing the running nini-service: {detail}",
     ),
     "cli.service.needsToken": (
         "{who}需要 nini-service，但 {origin} 上的服务不认当前 token（{detail}）——不会自动再起一个",

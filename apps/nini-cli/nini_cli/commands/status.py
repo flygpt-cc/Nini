@@ -20,6 +20,7 @@ from nini_cli.i18n import t
 def status() -> None:
     """Show daemon status (health + /api/info)."""
     cfg = load_cli_config()
+    _resolve_project(cfg)
     try:
         code = asyncio.run(_status(cfg))
     except NiniConnectionError as exc:
@@ -63,6 +64,9 @@ async def _status(cfg: Config) -> int:
         ("service", f"{health.get('name') or 'nini-service'} {health.get('version') or '?'}"),
         ("endpoint", cfg.service_url),
     ]
+    project = _project_cell()
+    if project:
+        pairs.append(("project", project))
     exit_code = 0
     if info_error is not None:
         pairs.append(("auth", f"[red]✗[/red] {_describe_error(info_error)}"))
@@ -131,7 +135,28 @@ def _context_cell(info: dict) -> str | None:
     )
 
 
+def _resolve_project(cfg: Config) -> None:
+    """Point the display at the project's daemon (never starts one)."""
+    from nini_cli.service_boot import service_url_for
+
+    cfg.service_url = service_url_for(cfg)
+
+
+def _project_cell() -> str | None:
+    from nini_cli.cli_util import project_target
+
+    target = project_target()
+    if target is None or target.entry is None:
+        return None
+    return f"{target.entry.name} · {target.root} · :{target.entry.port}"
+
+
 def _workspace_home():
+    from nini_cli.cli_util import project_target
+
+    target = project_target()
+    if target is not None and target.state_dir is not None:
+        return target.state_dir
     from nini_cli.workspace import WorkspaceStore
 
     store = WorkspaceStore()

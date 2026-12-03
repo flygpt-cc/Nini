@@ -42,6 +42,12 @@ def _version_callback(value: bool) -> None:
         raise typer.Exit()
 
 
+def _is_tty() -> bool:
+    import sys
+
+    return bool(sys.stdin.isatty() and sys.stdout.isatty())
+
+
 @app.callback(invoke_without_command=True)
 def main(
     ctx: typer.Context,
@@ -51,24 +57,41 @@ def main(
             "--version", callback=_version_callback, is_eager=True, help=t("cli.help.version")
         ),
     ] = False,
+    project: Annotated[
+        str | None,
+        typer.Option(
+            "--project",
+            help=t("cli.help.project"),
+            metavar="<name|id>",
+        ),
+    ] = None,
 ) -> None:
     """Nini command line interface.
 
     With no subcommand (and a real terminal) this opens the full-screen TUI.
     """
+    from nini_cli.projects import set_requested_project
+
+    set_requested_project(project)
     if ctx.invoked_subcommand is not None:
         return
-    import sys
 
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+    if not _is_tty():
         typer.echo(ctx.get_help())
         raise typer.Exit(code=2)
-    from nini_cli.service_boot import ensure_service_or_exit
+    from nini_cli.service_boot import ensure_service_or_exit, last_target
 
     ensure_service_or_exit("nini（TUI）")
+    target = last_target()
     from nini_cli.tui_main import run_tui
 
-    raise typer.Exit(code=run_tui())
+    raise typer.Exit(
+        code=run_tui(
+            service_url=target.url if target is not None else None,
+            project=target.project_name if target is not None else "",
+            workspace_root=(target.root or "") if target is not None else "",
+        )
+    )
 
 
 app.command("serve", help=t("cli.help.serve"))(serve_cmd.serve)

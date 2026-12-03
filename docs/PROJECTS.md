@@ -207,3 +207,127 @@ cwd unless they are the same string.
 5. Web/mobile project picker (optional; they already connect to a URL).
 6. Remove the global `service_url = 4096` assumption from the CLI; keep it as
    the default for the first project.
+
+## Implementation status (2026-12-03)
+
+Steps **1** (registry + git-root detection + per-project daemon start/attach) and
+**4** (legacy adoption) are implemented in `apps/nini-cli`. Steps 2 (session
+`project_id` / project-scoped `--continue`) and 3 (project picker / `Ctrl+X p`)
+are **not**: the core session table is owned by another change, and
+`--continue` stays cwd-based until that lands.
+
+### Module map
+
+| File | Role |
+| --- | --- |
+| `nini_cli/projects.py` | root resolution, `ProjectEntry`, `Registry` (flock + atomic 0600 write), per-project state dir, port allocation, `/health` + `/api/info` probe, legacy adoption, attach-or-start |
+| `nini_cli/service_boot.py` | project mode branch of `ensure_service`; legacy single-home path untouched; `ensure_service_or_exit` now returns the `ServiceTarget` |
+| `nini_cli/cli_util.py` | `client_for` / `service_token` / `token_path` consult the project target instead of a fixed 4096 + global token |
+| `nini_cli/commands/serve.py` | `nini serve --workspace X` registers X and runs it with `NINI_HOME=~/.nini/projects/<id>`; records `--port` when given |
+| `nini_cli/app.py` | `--project <name\|id>`; `nini` passes the resolved `service_url` / project label / root into the TUI |
+| `nini_cli/tui/{app,widgets}.py` | status bar renders `project · /abs/root`; the project root wins over the daemon's `--workspace` |
+| `nini_cli/config.py` | `service_url_explicit` records whether the URL came from the env or `config.toml` |
+
+### Registry format
+
+`~/.nini/projects.json` (0600, written atomically under `flock` on
+`~/.nini/projects.lock`) is a flat `path -> entry` map:
+
+```json
+{
+  "/Users/example/nini": {
+    "id": "6a44f17c06be",
+    "name": "nini-6a44f17c",
+    "path": "/Users/example/nini",
+    "port": 4096,
+    "last_used": "2026-12-03T07:22:41Z",
+    "git_common_dir": "/Users/example/nini/.git",
+    "remote": "git@github.com:xusai2014/Nini.git",
+    "state_dir": "/Users/example/.nini/workspaces/default"
+  }
+}
+```
+
+`state_dir` is present **only** for an adopted legacy daemon. Its absence means
+`~/.nini/projects/<id>`; keeping it explicit is what lets adoption reuse the
+existing token/database instead of rebuilding a state directory.
+
+### Project mode
+
+Project resolution is on iff **all** of these hold:
+
+* `NINI_HOME` is not set (a pinned home keeps the single-daemon behaviour — the
+  daemon itself runs this way, so the CLI never fights the child it spawned);
+* no explicit URL: `NINI_SERVICE_URL` unset and `service_url` absent from
+  `config.toml` (`Config.service_url_explicit`);
+* `NINI_PROJECTS` is not a false value (`0` / `false` / `no` / `off`).
+
+Anything else is the documented single-home path and behaves exactly as before
+(relay / desktop clients pass an explicit URL and are unaffected).
+
+Resolution order for every command (`status` / `doctor` / `ls` / `run` / …):
+
+1. `--project <name|id>` (root callback, does not touch cwd);
+2. registry entry whose `path` equals `git rev-parse --show-toplevel` (else
+   `realpath(cwd)`);
+3. a running legacy daemon whose `/api/info.workspace` equals that root — read
+   only for `status`/`doctor`, adopted (registry write) when a command may start;
+4. otherwise start the project's daemon on its recorded port (or the next free
+   port in 4096–4200 when the recorded one is taken by a foreign process).
+
+Concurrency: registry mutations take the flock; two shells racing in the same
+project additionally serialise on `<state dir>/service.lock` and re-probe after
+acquiring it, so a cold start produces one daemon.
+
+`--no-auto-start` / `NINI_NO_AUTO_START` resolve the target but never probe-start
+or spawn; the command reports its own connection/auth error.
+
+### Evidence (2026-12-03)
+
+```
+$ cd /tmp/proj-a/src/api && nini serve --detach
+✓ nini-service started — pid 60614, http://127.0.0.1:4097
+  token: /Users/example/.nini/projects/8f6fb454c553/token
+$ cd /tmp/proj-b && nini serve --detach
+✓ nini-service started — pid 61943, http://127.0.0.1:4098
+$ (cd /tmp/proj-a/src/api && nini status)   → project proj-a-8f6fb454 · /private/tmp/proj-a · :4097
+$ (cd /tmp/proj-b && nini status)           → project proj-b-df4ac81e · /private/tmp/proj-b · :4098
+$ curl -H "Authorization: Bearer <proj-a token>" :4097/api/info → "workspace": "/private/tmp/proj-a"
+$ curl -H "Authorization: Bearer <proj-b token>" :4098/api/info → "workspace": "/private/tmp/proj-b"
+```
+
+Legacy adoption against a live 4096 daemon (`workspace=/Users/example/nini`,
+state `~/.nini/workspaces/default`):
+
+```
+$ nini ls --limit 1
+· reusing the running nini-service: adopted legacy daemon on :4096 (/Users/example/.nini/workspaces/default)
+ses_001a23a8  New session  idle  108  ...
+```
+
+`sha256(token)` and `sha256(nini.db)` were identical before and after;
+`~/.nini/projects/6a44f17c06be` was **not** created.
+
+TUI screenshots (SVG/PNG) live in `apps/nini-cli/screenshots/projects-tui-{a,b}.*`;
+the top bar shows `proj-a-8f6fb454 · /private/tmp/proj-a` and
+`proj-b-df4ac81e · /private/tmp/proj-b` respectively.
+
+Tests: `apps/nini-cli/tests/test_projects.py` (24 cases) covers subdir→root,
+separate worktrees, non-git `realpath`, private/atomic/locked registry,
+concurrent registration, port allocation/skip, attach-vs-foreign-port,
+adoption (token/db untouched), `--no-auto-start`, `--project`, `nini serve`
+registration, TUI URL plumbing and the `project · root` status bar. The full CLI
+suite is 525 passed.
+
+### Follow-ups
+
+- `session.project_id` + `path`, project-scoped `--continue` (step 2).
+- `Ctrl+X p` / `/project` switcher and the resume picker (step 3).
+- Unbound legacy workspaces (`~/.nini/workspaces/<name>` not tied to a root) stay
+  listed by `nini workspace`; binding one to a directory is manual for now.
+- Uninstall/delete: removing a project must ask before touching its state dir
+  (not implemented; the CLI never deletes state today).
+- Status/doctor of a project that has never started still show the default
+  endpoint (4096); if another project's daemon lives there the command reports an
+  honest 401 instead of a "this project is not running" message. It never shows
+  the other project's data; a project-labelled "not started" state is follow-up.

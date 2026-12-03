@@ -26,6 +26,8 @@ def run_tui(
     palette: bool = False,
     hold: float = 0.0,
     size: tuple[int, int] = (110, 34),
+    project: str = "",
+    workspace_root: str = "",
 ) -> int:
     """Run the TUI; returns a process exit code.
 
@@ -50,11 +52,23 @@ def run_tui(
             config = None
 
     if screenshot is None:
-        NiniTUIApp(client=client, config=config, service_url=service_url).run()
+        NiniTUIApp(
+            client=client,
+            config=config,
+            service_url=service_url,
+            project=project,
+            workspace_root=workspace_root,
+        ).run()
         return 0
 
     async def _capture() -> int:
-        app = NiniTUIApp(client=client, config=config, service_url=service_url)
+        app = NiniTUIApp(
+            client=client,
+            config=config,
+            service_url=service_url,
+            project=project,
+            workspace_root=workspace_root,
+        )
         async with app.run_test(size=size) as pilot:
             try:
                 await app.wait_bootstrap(15.0)

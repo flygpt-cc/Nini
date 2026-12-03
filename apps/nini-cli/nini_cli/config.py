@@ -49,6 +49,10 @@ class Config:
     #: Start `nini serve --detach` from commands that need the service
     #: (`run` / `attach` / `ls` / `new` / `pair` / `import opencode` / the TUI).
     auto_start: bool = True
+    #: True when the URL came from the environment or the config file. An
+    #: explicit URL keeps the single-daemon behaviour and switches project
+    #: resolution off (see `docs/PROJECTS.md`); the default 4096 does not.
+    service_url_explicit: bool = False
     source: Path | None = field(default=None)
 
     @property
@@ -123,6 +127,7 @@ def load_config(path: str | Path | None = None) -> Config:
         service_url = _string(raw, "service_url", resolved)
         if service_url:
             config.service_url = service_url
+            config.service_url_explicit = True
         config.default_model = _string(raw, "default_model", resolved) or None
         config.relay_url = _string(raw, "relay_url", resolved) or None
         theme = _string(raw, "theme", resolved)
@@ -134,6 +139,7 @@ def load_config(path: str | Path | None = None) -> Config:
     env_url = os.environ.get("NINI_SERVICE_URL")
     if env_url:
         config.service_url = env_url
+        config.service_url_explicit = True
     env_model = os.environ.get("NINI_DEFAULT_MODEL")
     if env_model:
         config.default_model = env_model

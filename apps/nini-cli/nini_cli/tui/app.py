@@ -159,6 +159,8 @@ class NiniTUIApp(App[None]):
         client: TuiClient | None = None,
         config: Any | None = None,
         service_url: str | None = None,
+        project: str = "",
+        workspace_root: str = "",
         keymap: Keymap | None = None,
         reconnect_initial: float = 0.5,
         flush_interval: float = 0.04,
@@ -177,6 +179,12 @@ class NiniTUIApp(App[None]):
         self._client = client
         self._config = config
         self._service_url = service_url
+        #: Project label shown in the status bar (`name · /abs/root`).
+        self.project = project
+        #: The project's root; preferred over the daemon's `--workspace` so the
+        #: bar shows the mapping the shell resolved (they are equal when we
+        #: attach, but the bar must not display *some other* tree).
+        self.workspace_root = workspace_root
         self._reconnect_initial = reconnect_initial
         self._flush_interval = flush_interval
 
@@ -382,6 +390,8 @@ class NiniTUIApp(App[None]):
                 workspace = info.get("workspace")
                 if isinstance(workspace, str) and workspace:
                     self.store.workspace = workspace
+                if self.workspace_root:
+                    self.store.workspace = self.workspace_root
             sessions = await client.list_sessions(limit=SESSION_LIST_LIMIT)
             self.store.set_sessions(sessions)
             # The list is the whole startup payload. No snapshot, no messages:
@@ -694,12 +704,13 @@ class NiniTUIApp(App[None]):
         self._refresh_approval()
 
     def _refresh_status(self) -> None:
-        workspace = self.store.workspace
+        workspace = self.workspace_root or self.store.workspace
         if not workspace:
             session = self.store.active
             workspace = (session.cwd if session and session.cwd else "") or "(local)"
         self.status_bar.update_view(
             workspace=workspace,
+            project=self.project,
             model=self.store.model_name(),
             connection=self.connection,
             seq=self.store.last_seq,

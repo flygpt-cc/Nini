@@ -43,6 +43,9 @@ def doctor() -> None:
         ui.error(f"config: {exc}")
         raise typer.Exit(1) from exc
 
+    from nini_cli.service_boot import service_url_for
+
+    cfg.service_url = service_url_for(cfg)
     checks = asyncio.run(_checks(cfg))
     rows = [[check.mark, check.name, check.detail] for check in checks]
     ui.table(["", t("cli.table.check"), t("cli.table.detail")], rows)

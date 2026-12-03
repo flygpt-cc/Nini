@@ -137,6 +137,7 @@ class StatusBar(Static):
         self,
         *,
         workspace: str,
+        project: str = "",
         model: str,
         connection: str,
         seq: int,
@@ -158,6 +159,12 @@ class StatusBar(Static):
         left = Text()
         left.append("Nini", style=f"bold {pal.TEXT}")
         left.append("   ")
+        if project:
+            # The mapping the shell resolved: `project · /abs/root`. Displaying
+            # the daemon's `--workspace` alone is what made every directory look
+            # like the same tree (docs/PROJECTS.md §UI contract).
+            left.append(compact(project, 32), style=pal.TEXT)
+            left.append(" · ")
         # Cap the workspace so the focus marker and the `队列 N` counter that
         # follow it are never pushed off the right edge by a long temp path.
         left.append(compact(workspace or "(no workspace)", 40), style=pal.DIM)

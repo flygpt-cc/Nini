@@ -1,4 +1,16 @@
-"""``nini serve`` — start the daemon, in the foreground or detached."""
+"""``nini serve`` — start the daemon, in the foreground or detached.
+
+Two modes, same command:
+
+* **legacy / pinned home** (``NINI_HOME`` set, or an explicit ``service_url``):
+  the daemon runs with that home and the port you pass (default 4096).
+* **project mode** (no pinned home, no explicit URL, see ``docs/PROJECTS.md``):
+  the working tree is the project. ``--workspace`` is resolved to its git
+  worktree root, the project is registered (state dir + token), and the daemon
+  runs with ``NINI_HOME=~/.nini/projects/<id>`` on the project's recorded port
+  (or the next free one). This is what makes ``nini serve`` from ``src/`` and
+  from the repository root the same daemon.
+"""
 
 from __future__ import annotations
 
@@ -24,7 +36,13 @@ def serve(
     host: Annotated[
         str, typer.Option("--host", help="Bind address (default: loopback).")
     ] = "127.0.0.1",
-    port: Annotated[int, typer.Option("--port", help="TCP port (default: 4096).")] = 4096,
+    port: Annotated[
+        int | None,
+        typer.Option(
+            "--port",
+            help="TCP port (default: the project's recorded port, 4096 for the first).",
+        ),
+    ] = None,
     workspace: Annotated[str, typer.Option("--workspace", help="Root for files and PTYs.")] = ".",
     detach: Annotated[
         bool, typer.Option("--detach", help="Background the daemon and write a pid file.")
@@ -33,9 +51,25 @@ def serve(
     """Start nini-service (foreground, or --detach with pid + log files)."""
     home = nini_home()
     probe_host = _probe_host(host)
-    workspace_path = str(Path(workspace).expanduser().resolve())
+    workspace_path = Path(workspace).expanduser()
+    requested_port = port
 
-    running_pid = _live_pid()
+    project = _project_for(workspace_path)
+    if project is not None:
+        home = _project_home(project)
+        workspace_path = Path(project.path)
+        if requested_port is not None and requested_port != project.port:
+            from nini_cli import projects as project_model
+
+            project = project_model.update_port(project, requested_port)
+        port = requested_port if requested_port is not None else project.port
+    elif port is None:
+        port = 4096
+
+    workspace_path = Path(workspace_path).expanduser().resolve()
+    assert port is not None
+
+    running_pid = _live_pid(home)
     if running_pid is not None:
         # Kept in English on purpose: `service_boot._start_detached` greps this
         # line to tell "another caller had already started it" from "we started it".
@@ -54,21 +88,25 @@ def serve(
         "--port",
         str(port),
         "--workspace",
-        workspace_path,
+        str(workspace_path),
     ]
 
     if host not in {"127.0.0.1", "localhost", "::1", "[::1]"}:
         ui.warn(t("cli.serve.publicBind", host=host))
 
+    env = os.environ.copy()
+    env["NINI_HOME"] = str(home)
+    env.pop("NINI_SERVICE_URL", None)
+
     if not detach:
         uri = f"http://{probe_host}:{port}"
         ui.line(
-            t("cli.serve.starting", url=uri, workspace=workspace_path),
+            t("cli.serve.starting", url=uri, workspace=str(workspace_path)),
             style="dim",
         )
         ui.line(t("cli.serve.token", path=home / "token"), style="dim")
         try:
-            completed = subprocess.run(argv, check=False)
+            completed = subprocess.run(argv, check=False, env=env)
         except FileNotFoundError as exc:  # pragma: no cover - depends on the venv
             ui.error(t("cli.serve.spawnFailed", detail=exc))
             raise typer.Exit(1) from exc
@@ -90,7 +128,7 @@ def serve(
             stdout=log_handle,
             stderr=subprocess.STDOUT,
             start_new_session=True,
-            env=os.environ.copy(),
+            env=env,
         )
     _write_pid(pid_path, process.pid)
 
@@ -107,12 +145,30 @@ def serve(
         _write_pid(pid_path, None)
         raise typer.Exit(1)
 
-    ui.ok(
-        t("cli.serve.started", pid=process.pid, url=f"http://{probe_host}:{port}")
-    )
+    ui.ok(t("cli.serve.started", pid=process.pid, url=f"http://{probe_host}:{port}"))
     ui.line(t("cli.serve.logLine", path=log_path), style="dim")
     ui.line(t("cli.serve.pidLine", path=pid_path), style="dim")
     ui.line(t("cli.serve.token", path=home / "token"), style="dim")
+
+
+def _project_for(workspace: Path):
+    """The registered project for ``workspace`` when project mode applies."""
+    from nini_cli import projects as project_model
+
+    if not project_model.project_mode():
+        return None
+    root = project_model.resolve_root(workspace)
+    try:
+        return project_model.ensure_entry(root)
+    except project_model.ProjectError as exc:
+        ui.error(str(exc))
+        raise typer.Exit(1) from exc
+
+
+def _project_home(project) -> Path:
+    from nini_cli import projects as project_model
+
+    return project_model.state_dir_of(project)
 
 
 def _probe_host(host: str) -> str:
@@ -127,25 +183,25 @@ def _port_in_use(host: str, port: int, timeout: float = 0.5) -> bool:
         return False
 
 
-def _pid_path() -> Path:
-    return nini_home() / "service.pid"
+def _pid_path(home: Path) -> Path:
+    return home / "service.pid"
 
 
-def _read_pid() -> int | None:
+def _read_pid(home: Path) -> int | None:
     try:
-        return int(_pid_path().read_text(encoding="utf-8").strip())
+        return int(_pid_path(home).read_text(encoding="utf-8").strip())
     except (OSError, ValueError):
         return None
 
 
-def _live_pid() -> int | None:
-    pid = _read_pid()
+def _live_pid(home: Path) -> int | None:
+    pid = _read_pid(home)
     if pid is None:
         return None
     try:
         os.kill(pid, 0)
     except OSError:
-        _write_pid(_pid_path(), None)
+        _write_pid(_pid_path(home), None)
         return None
     return pid
 

@@ -1,4 +1,10 @@
-"""Small helpers shared by the command modules (config loading, friendly exits)."""
+"""Small helpers shared by the command modules (config loading, friendly exits).
+
+Service connection is project-aware (`docs/PROJECTS.md`): when the shell has not
+pinned a single home (no ``NINI_HOME``) and did not give an explicit URL, the
+client points at the daemon of the *project* the cwd belongs to. The resolution
+itself lives in :mod:`nini_cli.projects`; this module only asks it.
+"""
 
 from __future__ import annotations
 
@@ -23,38 +29,99 @@ def config() -> Config:
         raise typer.Exit(2) from exc
 
 
+def _maybe_config() -> Config | None:
+    try:
+        return load_config()
+    except ConfigError:
+        return None
+
+
 def client_for(cfg: Config, *, timeout: float = 30.0) -> NiniClient:
-    """Client bound to the configured service and the right token.
+    """Client bound to the project (or the explicitly configured) service.
 
     ``NiniClient`` falls back to ``~/.nini/token``; passing the token explicitly
-    keeps ``NINI_HOME`` / ``NINI_TOKEN`` working for every command.
+    keeps ``NINI_HOME`` / ``NINI_TOKEN`` working for every command and, in
+    project mode, keeps one project's token from ever reaching another daemon.
     """
-    return NiniClient(cfg.service_url, token=service_token(), timeout=timeout)
+    from nini_cli import projects
+
+    if projects.project_mode(cfg):
+        target = project_target(cfg)
+        if target is not None:
+            # `or ""` keeps NiniClient from falling back to ~/.nini/token: in
+            # project mode one project's token must never reach another daemon.
+            return NiniClient(target.url, token=target.token or "", timeout=timeout)
+        return NiniClient(cfg.service_url, token=service_token(cfg) or "", timeout=timeout)
+
+    return NiniClient(cfg.service_url, token=service_token(cfg), timeout=timeout)
 
 
-def token_path() -> Path:
+def project_target(cfg: Config | None = None):
+    """The project this shell talks to, or ``None`` in single-home / explicit-URL mode.
+
+    Read-only: it may *look* at a running legacy daemon (to show the truth in
+    ``status``/``doctor``) but never registers, creates or starts anything.
+    """
+    from nini_cli import projects
+
+    active = cfg if cfg is not None else _maybe_config()
+    if active is None or not projects.project_mode(active):
+        return None
+    try:
+        return projects.peek_target(active)
+    except projects.ProjectError as exc:
+        ui.error(str(exc))
+        raise typer.Exit(exc.exit_code) from exc
+
+
+def resolve_service(cfg: Config) -> Config:
+    """Point ``cfg.service_url`` at the project's daemon (read-only, no start).
+
+    Commands that talk HTTP through helpers taking a ``Config`` (relay, mcp,
+    import) use this so they address the same daemon as ``client_for``. An
+    explicit URL / pinned home is untouched.
+    """
+    target = project_target(cfg)
+    if target is not None:
+        cfg.service_url = target.url
+    return cfg
+
+
+def token_path(cfg: Config | None = None) -> Path:
     """The token the running daemon uses.
 
-    In workspace mode that is ``<root>/workspaces/<active>/token`` (the daemon
-    runs with ``NINI_HOME=<workspace>``); a root ``token`` is only the legacy
-    single-home fallback, used while no workspace is active.
+    Project mode: ``~/.nini/projects/<id>/token`` (the daemon's ``NINI_HOME``),
+    falling back to a legacy workspace only when that project *is* the legacy
+    daemon. Single-home mode keeps the workspace rule: an active workspace's
+    token, otherwise the root ``token``.
     """
+    from nini_cli import projects
+
+    active = cfg if cfg is not None else _maybe_config()
+    if active is not None and projects.project_mode(active):
+        state = projects.current_state_dir(active)
+        if state is not None:
+            return state / "token"
+
     from nini_cli.workspace import WorkspaceStore
 
     store = WorkspaceStore()
-    active = store.active_name()
-    if active:
-        return store.token_path(active)
+    name = store.active_name()
+    if name:
+        return store.token_path(name)
     return nini_home() / "token"
 
 
-def service_token() -> str | None:
-    """Token for raw HTTP calls: ``NINI_TOKEN`` wins over the token file."""
+def service_token(cfg: Config | None = None) -> str | None:
+    """Token for raw HTTP calls: ``NINI_TOKEN`` > project token > token file."""
     env = os.environ.get("NINI_TOKEN")
     if env:
         return env
+    target = project_target(cfg)
+    if target is not None:
+        return target.token
     try:
-        value = token_path().read_text(encoding="utf-8").strip()
+        value = token_path(cfg).read_text(encoding="utf-8").strip()
     except OSError:
         return None
     return value or None
@@ -95,4 +162,12 @@ def _wait_readable(stream: TextIO, timeout: float) -> bool | None:
     return bool(ready)
 
 
-__all__ = ["client_for", "config", "read_line", "service_token", "token_path"]
+__all__ = [
+    "client_for",
+    "config",
+    "project_target",
+    "read_line",
+    "resolve_service",
+    "service_token",
+    "token_path",
+]

@@ -18,6 +18,7 @@ import typer
 
 from nini_cli import mcp_api, ui
 from nini_cli.cli_util import config as load_cli_config
+from nini_cli.cli_util import resolve_service
 from nini_cli.config import Config
 
 SERVER_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -110,7 +111,7 @@ def _state_from_payload(payload: dict[str, Any]) -> str | None:
 @app.command("ls")
 def ls() -> None:
     """List connectors: name, state, tool count and last error."""
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     servers = _call(cfg, lambda: mcp_api.list_servers(cfg))
     if not servers:
         ui.line("no MCP connectors configured — add one with `nini mcp add <name> --command ...`")
@@ -148,7 +149,7 @@ def add(
     ] = False,
 ) -> None:
     """Add a stdio connector: read config → merge → PUT."""
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     _validate_server_name(name)
     environment = _parse_env(env)
     if not command.strip():
@@ -195,7 +196,7 @@ def rm(
     name: Annotated[str, typer.Argument(help="Connector to remove.")],
 ) -> None:
     """Stop (best effort) and delete a connector from the config."""
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     _validate_server_name(name)
     doc = _load_doc(cfg)
     if name not in doc.servers:
@@ -224,7 +225,7 @@ def disable(name: Annotated[str, typer.Argument(help="Connector to disable.")]) 
 
 
 def _set_disabled(name: str, *, disabled: bool) -> None:
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     _validate_server_name(name)
     doc = _load_doc(cfg)
     entry = doc.servers.get(name)
@@ -241,7 +242,7 @@ def _set_disabled(name: str, *, disabled: bool) -> None:
 
 
 def _lifecycle(name: str, action: str) -> None:
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     _validate_server_name(name)
     payload = _call(cfg, lambda: mcp_api.server_action(cfg, name, action))
     state = _state_from_payload(payload)
@@ -273,7 +274,7 @@ def restart(name: Annotated[str, typer.Argument(help="Connector to restart.")]) 
 @app.command("reload")
 def reload() -> None:
     """Re-read the config on the service and resync every connector."""
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     payload = _call(cfg, lambda: mcp_api.reload(cfg))
     items = payload.get("items")
     suffix = f" — {len(items)} connector(s)" if isinstance(items, list) else ""
@@ -291,7 +292,7 @@ def tools(
     name: Annotated[str, typer.Argument(help="Connector to inspect.")],
 ) -> None:
     """List the tools a connector exposes."""
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     _validate_server_name(name)
     entries = _call(cfg, lambda: mcp_api.server_tools(cfg, name))
     if not entries:
@@ -313,7 +314,7 @@ def logs(
     ] = False,
 ) -> None:
     """Print a connector's stderr/stdout log; ``-f`` follows it."""
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     _validate_server_name(name)
     if not follow:
         text = _call(cfg, lambda: mcp_api.server_logs(cfg, name, limit))
@@ -348,7 +349,7 @@ def test(
     name: Annotated[str, typer.Argument(help="Connector to smoke-test.")],
 ) -> None:
     """Start → list tools → stop, and report how long the round trip took."""
-    cfg = load_cli_config()
+    cfg = resolve_service(load_cli_config())
     _validate_server_name(name)
     try:
         entries, elapsed = asyncio.run(_round_trip(cfg, name))

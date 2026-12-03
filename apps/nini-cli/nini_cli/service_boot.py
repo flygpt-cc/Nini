@@ -41,6 +41,7 @@ import httpx
 import typer
 from nini_client import NiniClient
 
+from nini_cli import projects as project_model
 from nini_cli import ui
 from nini_cli.cli_util import service_token
 from nini_cli.config import Config, ConfigError, load_config, nini_home
@@ -129,10 +130,20 @@ def ensure_service(
     ``--no-auto-start`` / ``NINI_NO_AUTO_START`` path); the returned client is
     unopened, so dropping it leaks nothing.
 
+    In project mode (``docs/PROJECTS.md``) the service is the project the cwd
+    belongs to: attach to its registered daemon, adopt a matching legacy one, or
+    start it on the project's port. A daemon of another project is never reused.
+
     Raises :class:`ServiceBootError` subclasses for the three failure modes the
     caller must show the user (token mismatch, foreign port, failed start).
     """
     cfg = config or _config()
+    global _LAST_TARGET
+    _LAST_TARGET = None
+
+    if project_model.project_mode(cfg):
+        return _ensure_project_service(cfg, reason, allow_start=allow_start)
+
     base = cfg.service_url
 
     if not allow_start:
@@ -281,8 +292,13 @@ def ensure_service_or_exit(
     *,
     no_auto_start: bool = False,
     config: Config | None = None,
-) -> None:
-    """Command-facing wrapper: honour the switch and turn failures into exits."""
+) -> project_model.ServiceTarget | None:
+    """Command-facing wrapper: honour the switch and turn failures into exits.
+
+    Returns the resolved :class:`~nini_cli.projects.ServiceTarget` (``None`` when
+    auto-start is off or in single-home mode), so callers such as the TUI can use
+    the exact URL that was resolved instead of re-deriving it.
+    """
     try:
         cfg = config or _config()
     except ServiceBootError as exc:
@@ -290,12 +306,24 @@ def ensure_service_or_exit(
         raise typer.Exit(exc.exit_code) from exc
 
     if not auto_start_allowed(cfg, no_auto_start=no_auto_start):
-        return
+        return None
     try:
         ensure_service(reason, allow_start=True, config=cfg)
     except ServiceBootError as exc:
         _report(exc)
         raise typer.Exit(exc.exit_code) from exc
+    return last_target()
+
+
+def service_url_for(cfg: Config) -> str:
+    """The URL a command should display (project mode resolves it, never starts)."""
+    if not project_model.project_mode(cfg):
+        return cfg.service_url
+    try:
+        target = project_model.peek_target(cfg)
+    except project_model.ProjectError:
+        return cfg.service_url
+    return target.url if target is not None else cfg.service_url
 
 
 def start_hint() -> str:
@@ -313,9 +341,50 @@ def _config() -> Config:
         raise ServiceBootError(f"config error: {exc}") from exc
 
 
-def _client(base: str) -> NiniClient:
+_LAST_TARGET: project_model.ServiceTarget | None = None
+_UNSET = object()
+
+
+def last_target() -> project_model.ServiceTarget | None:
+    """The target resolved by the last :func:`ensure_service` call (same process)."""
+    return _LAST_TARGET
+
+
+def _ensure_project_service(cfg: Config, reason: str, *, allow_start: bool) -> NiniClient:
+    """Project mode: one daemon per working tree, resolved from the registry."""
+    global _LAST_TARGET
+    _LAST_TARGET = None
+    try:
+        if allow_start:
+            target = project_model.ensure_project_service(cfg, reason=reason)
+        else:
+            target = project_model.peek_target(cfg)
+            if target is None:
+                root = project_model.resolve_current_root()
+                target = project_model.ServiceTarget(
+                    url=f"http://127.0.0.1:{project_model.DEFAULT_PORT}",
+                    token=None,
+                    root=str(root),
+                )
+    except project_model.ProjectError as exc:
+        raise ServiceBootError(str(exc)) from exc
+
+    _LAST_TARGET = target
+    # Commands keep using the same Config for relay/mcp/import helpers; point it
+    # at the daemon we resolved instead of the default 4096.
+    cfg.service_url = target.url
+    if target.started and target.state_dir is not None:
+        _announce(_read_pid(target.state_dir), target.url)
+    elif target.adopted:
+        sys.stderr.write(t("cli.service.adopted", detail=target.note) + "\n")
+        sys.stderr.flush()
+    return _client(target.url, token=target.token or "")
+
+
+def _client(base: str, token: str | None | object = _UNSET) -> NiniClient:
     """Unopened client (``NiniClient`` creates its HTTP pool lazily)."""
-    return NiniClient(base, token=service_token())
+    resolved = service_token() if token is _UNSET else token
+    return NiniClient(base, token=resolved)
 
 
 def _who(reason: str) -> str:
@@ -502,6 +571,8 @@ __all__ = [
     "auto_start_allowed",
     "ensure_service",
     "ensure_service_or_exit",
+    "last_target",
     "probe_service",
+    "service_url_for",
     "start_hint",
 ]
