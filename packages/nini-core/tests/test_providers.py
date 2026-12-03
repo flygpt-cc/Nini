@@ -22,11 +22,18 @@ from nini_core.providers import (
     import_from_opencode,
     load,
     mask_key,
+    models_from_payload,
+    normalize_base_url,
+    preset_for_base_url,
+    provider_api_key,
+    provider_presets,
     resolve_default,
     save,
+    slugify_provider_id,
     split_model_ref,
     suggest_key_env,
     upsert_provider,
+    validate_provider_id,
 )
 
 OPENCODE_DOC = {
@@ -448,3 +455,86 @@ def test_total_models_counts_every_provider() -> None:
     )
     assert config.total_models() == 2
     assert providers.PROVIDERS_FILE == "providers.json"
+
+
+# --------------------------------------------------------------------------- #
+# validation helpers added for the provider-admin API (contract §26)
+# --------------------------------------------------------------------------- #
+
+
+def test_normalize_base_url_strips_trailing_slash_only() -> None:
+    assert normalize_base_url(" https://api.test/v1/ ") == "https://api.test/v1"
+    assert normalize_base_url("http://127.0.0.1:11434/v1") == "http://127.0.0.1:11434/v1"
+    assert normalize_base_url("https://gw.test/openai/v1///") == "https://gw.test/openai/v1"
+
+
+@pytest.mark.parametrize(
+    "bad", ["", "api.test/v1", "ftp://api.test/v1", "https:///v1", "https://a.test/v1?x=1"]
+)
+def test_normalize_base_url_rejects_non_http(bad: str) -> None:
+    with pytest.raises(ProviderConfigError):
+        normalize_base_url(bad)
+
+
+def test_slugify_and_validate_provider_id() -> None:
+    assert slugify_provider_id("My Gateway") == "my-gateway"
+    assert slugify_provider_id("智谱 GLM") == "glm"
+    assert slugify_provider_id("!!!") == ""
+    assert slugify_provider_id("123") == "p-123"
+    assert validate_provider_id("my-gateway") == "my-gateway"
+    with pytest.raises(ProviderConfigError):
+        validate_provider_id("-bad")
+
+
+def test_presets_have_no_keys_and_cover_the_six_vendors() -> None:
+    presets = provider_presets()
+    assert [preset["id"] for preset in presets] == [
+        "openai",
+        "deepseek",
+        "zhipu",
+        "siliconflow",
+        "openrouter",
+        "ollama",
+    ]
+    for preset in presets:
+        assert "api_key" not in preset
+        assert preset["base_url"].startswith(("http://", "https://"))
+        assert not preset["base_url"].endswith("/")
+    assert {preset["id"]: preset["api_key_required"] for preset in presets}["ollama"] is False
+
+
+def test_presets_are_copies_and_match_normalised_urls() -> None:
+    first = provider_presets()
+    first[0]["name"] = "mutated"
+    assert provider_presets()[0]["name"] == "OpenAI"
+    assert preset_for_base_url("https://api.openai.com/v1/")["id"] == "openai"
+    assert preset_for_base_url("https://not-a-preset.test/v1") is None
+
+
+def test_models_from_payload_accepts_objects_and_strings() -> None:
+    models = models_from_payload([{"id": "m1", "context": 100}, "m2"])
+    assert models == [ModelSpec(id="m1", name="m1", context=100), ModelSpec(id="m2", name="m2")]
+    with pytest.raises(ProviderConfigError):
+        models_from_payload("m1")
+
+
+def test_enabled_roundtrip_and_import_preserves_it(tmp_path: Path) -> None:
+    config = ProvidersConfig(
+        providers={"p": Provider(id="p", base_url="https://p.test", enabled=False)}
+    )
+    path = save(config, tmp_path / "providers.json")
+    assert load(path).providers["p"].enabled is False
+    # Imports never carry `enabled`; they must not silently re-enable the row.
+    upsert_provider(config, Provider(id="p", base_url="https://new.test"))
+    assert config.providers["p"].enabled is False
+    upsert_provider(config, Provider(id="p", enabled=True))
+    assert config.providers["p"].enabled is True
+    assert "enabled" not in Provider(id="q").to_dict()
+
+
+def test_provider_api_key_prefers_the_stored_key() -> None:
+    inline = Provider(id="p", api_key="sk-inline", api_key_env="NINI_P_KEY")
+    assert provider_api_key(inline, {"NINI_P_KEY": "sk-env"}) == "sk-inline"
+    env_only = Provider(id="p", api_key_env="NINI_P_KEY")
+    assert provider_api_key(env_only, {"NINI_P_KEY": "sk-env"}) == "sk-env"
+    assert provider_api_key(env_only, {}) is None

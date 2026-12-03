@@ -200,6 +200,11 @@ class MemoryRuntime:
         self._default_ref = ref
         return self.info()
 
+    def clear_default_model(self) -> dict[str, Any]:
+        """Fall back to echo after the default provider is deleted (contract §26)."""
+        self._default_ref = None
+        return self.info()
+
     # ------------------------------------------------------------------ lifecycle
     async def start(self) -> None:
         if self.db_path is None:

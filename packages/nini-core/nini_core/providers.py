@@ -43,7 +43,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 ENV_BASE_URL = "NINI_BASE_URL"
 ENV_API_KEY = "NINI_API_KEY"
@@ -58,6 +58,151 @@ PROVIDER_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 SOURCE_OPENCODE = "opencode"
 SOURCE_CCSWITCH = "ccswitch"
 SOURCE_MANUAL = "manual"
+
+#: Built-in presets (contract §26). They carry a ``base_url`` and a few model
+#: suggestions, **never** a key: the user brings their own and the API answers
+#: ``key_required`` when a hosted preset is added without one.
+PRESETS: tuple[dict[str, Any], ...] = (
+    {
+        "id": "openai",
+        "name": "OpenAI",
+        "base_url": "https://api.openai.com/v1",
+        "api_key_required": True,
+        "notes": "官方端点，OpenAI 兼容",
+        "models": [
+            {"id": "gpt-5", "name": "GPT-5"},
+            {"id": "gpt-5-mini", "name": "GPT-5 mini"},
+        ],
+    },
+    {
+        "id": "deepseek",
+        "name": "DeepSeek",
+        "base_url": "https://api.deepseek.com/v1",
+        "api_key_required": True,
+        "notes": "便宜，工具调用可用",
+        "models": [
+            {"id": "deepseek-chat", "name": "DeepSeek Chat"},
+            {"id": "deepseek-reasoner", "name": "DeepSeek Reasoner"},
+        ],
+    },
+    {
+        "id": "zhipu",
+        "name": "智谱 GLM",
+        "base_url": "https://open.bigmodel.cn/api/paas/v4",
+        "api_key_required": True,
+        "notes": "国内",
+        "models": [
+            {"id": "glm-4.6", "name": "GLM-4.6"},
+            {"id": "glm-4.5-air", "name": "GLM-4.5 Air"},
+        ],
+    },
+    {
+        "id": "siliconflow",
+        "name": "硅基流动",
+        "base_url": "https://api.siliconflow.cn/v1",
+        "api_key_required": True,
+        "notes": "有免费模型档",
+        "models": [
+            {"id": "Qwen/Qwen3-235B-A22B", "name": "Qwen3 235B A22B"},
+            {"id": "deepseek-ai/DeepSeek-V3", "name": "DeepSeek V3"},
+        ],
+    },
+    {
+        "id": "openrouter",
+        "name": "OpenRouter",
+        "base_url": "https://openrouter.ai/api/v1",
+        "api_key_required": True,
+        "notes": "`:free` 后缀模型有免费额度",
+        "models": [
+            {"id": "openai/gpt-5", "name": "GPT-5 (via OpenRouter)"},
+            {"id": "deepseek/deepseek-chat:free", "name": "DeepSeek Chat (free)"},
+        ],
+    },
+    {
+        "id": "ollama",
+        "name": "Ollama",
+        "base_url": "http://127.0.0.1:11434/v1",
+        "api_key_required": False,
+        "notes": "本地推理，无需 key",
+        "models": [
+            {"id": "qwen3", "name": "Qwen3"},
+            {"id": "llama3.3", "name": "Llama 3.3"},
+        ],
+    },
+)
+
+
+def provider_presets() -> list[dict[str, Any]]:
+    """Deep copy of :data:`PRESETS` so callers cannot mutate the module table."""
+    return json.loads(json.dumps(PRESETS))
+
+
+def preset_for_base_url(base_url: str) -> dict[str, Any] | None:
+    """The preset whose ``base_url`` matches *base_url* exactly (normalised)."""
+    try:
+        target = normalize_base_url(base_url)
+    except ProviderConfigError:
+        return None
+    for preset in PRESETS:
+        if preset["base_url"].rstrip("/") == target:
+            return json.loads(json.dumps(preset))
+    return None
+
+
+def normalize_base_url(value: str) -> str:
+    """Validate an OpenAI-compatible endpoint and drop any trailing slash.
+
+    Only ``http``/``https`` with a host is accepted. The rest of the URL is
+    preserved (a gateway may live under ``/openai/v1``); storing a trailing
+    slash would make ``{base_url}/models`` a double-slash request that some
+    proxies reject.
+    """
+    raw = (value or "").strip()
+    if not raw:
+        raise ProviderConfigError("base_url is required")
+    parsed = urlsplit(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        raise ProviderConfigError("base_url must be an absolute http(s) URL")
+    if parsed.query or parsed.fragment:
+        raise ProviderConfigError("base_url must not carry a query or fragment")
+    return raw.rstrip("/")
+
+
+def slugify_provider_id(name: str) -> str:
+    """``"My gateway"`` → ``"my-gateway"``; ``"智谱 GLM"`` → ``"glm"``.
+
+    Returns an empty string when the name has no ASCII letters/digits; callers
+    fall back to a generic id rather than inventing Unicode ids (the file, the
+    CLI and ``provider/model`` refs all assume ASCII).
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", (name or "").lower()).strip("-")
+    if slug and not slug[0].isalpha():
+        slug = f"p-{slug}"
+    return slug
+
+
+def validate_provider_id(provider_id: str) -> str:
+    if not isinstance(provider_id, str) or not PROVIDER_ID_RE.match(provider_id.strip()):
+        raise ProviderConfigError(
+            "provider id must match [A-Za-z0-9][A-Za-z0-9._-]*"
+        )
+    return provider_id.strip()
+
+
+def models_from_payload(raw: Any) -> list[ModelSpec]:
+    """Parse the ``models`` field of an API payload (list of objects/strings)."""
+    if raw is None:
+        return []
+    if isinstance(raw, Mapping):
+        raw = [dict(value or {}, id=key) for key, value in raw.items()]
+    if not isinstance(raw, Iterable) or isinstance(raw, (str, bytes)):
+        raise ProviderConfigError("models must be a list or object")
+    models: list[ModelSpec] = []
+    for index, item in enumerate(raw):
+        model = _model_from_dict(item, f"models[{index}]")
+        if model is not None:
+            models.append(model)
+    return models
 
 
 class ProviderConfigError(Exception):
@@ -132,6 +277,10 @@ class Provider:
     name: str | None = None
     models: list[ModelSpec] = field(default_factory=list)
     source: str | None = None
+    #: ``None`` means "not recorded" and behaves as enabled; only an explicit
+    #: ``False`` (PATCH ``{"enabled": false}``) is written to the file, so an
+    #: import never re-enables a provider the user disabled on purpose.
+    enabled: bool | None = None
 
     def to_dict(self) -> dict[str, Any]:
         data: dict[str, Any] = {"name": self.name or self.id}
@@ -143,8 +292,14 @@ class Provider:
             data["api_key_env"] = self.api_key_env
         if self.source:
             data["source"] = self.source
+        if self.enabled is not None:
+            data["enabled"] = bool(self.enabled)
         data["models"] = [model.to_dict() for model in self.models]
         return data
+
+    @property
+    def is_enabled(self) -> bool:
+        return self.enabled is not False
 
     def model(self, model_id: str) -> ModelSpec | None:
         base = model_id.split("#", 1)[0]
@@ -243,6 +398,14 @@ def _optional_int(value: Any, where: str) -> int | None:
     return None
 
 
+def _optional_bool(value: Any, where: str) -> bool | None:
+    if value is None:
+        return None
+    if not isinstance(value, bool):
+        raise ProviderConfigError(f"{where} must be a boolean")
+    return value
+
+
 def _model_from_dict(raw: Any, where: str) -> ModelSpec | None:
     if isinstance(raw, str):
         return ModelSpec(id=raw, name=raw)
@@ -284,6 +447,7 @@ def _provider_from_dict(pid: str, raw: Any, where: str) -> Provider:
         name=_optional_str(raw.get("name"), f"{where}.name"),
         models=models,
         source=_optional_str(raw.get("source"), f"{where}.source"),
+        enabled=_optional_bool(raw.get("enabled"), f"{where}.enabled"),
     )
 
 
@@ -365,6 +529,7 @@ def upsert_provider(config: ProvidersConfig, provider: Provider) -> bool:
         name=provider.name or existing.name,
         models=list(provider.models) or list(existing.models),
         source=provider.source or existing.source,
+        enabled=provider.enabled if provider.enabled is not None else existing.enabled,
     )
     return False
 
@@ -388,6 +553,17 @@ def _env_value(environ: Mapping[str, str], name: str) -> str | None:
         return None
     value = value.strip()
     return value or None
+
+
+def provider_api_key(
+    provider: Provider, environ: Mapping[str, str] | None = None
+) -> str | None:
+    """The key the runtime would use: stored plaintext wins over the env var."""
+    if provider.api_key:
+        return provider.api_key
+    if provider.api_key_env:
+        return _env_value(os.environ if environ is None else environ, provider.api_key_env)
+    return None
 
 
 def resolve_default(
@@ -660,6 +836,7 @@ __all__ = [
     "ImportReport",
     "ModelSpec",
     "OPENCODE_CONFIG",
+    "PRESETS",
     "PROVIDERS_FILE",
     "Provider",
     "ProviderConfigError",
@@ -672,11 +849,18 @@ __all__ = [
     "import_from_opencode",
     "load",
     "mask_key",
+    "models_from_payload",
     "nini_home",
+    "normalize_base_url",
+    "preset_for_base_url",
+    "provider_api_key",
+    "provider_presets",
     "providers_path",
     "resolve_default",
     "save",
+    "slugify_provider_id",
     "split_model_ref",
     "suggest_key_env",
     "upsert_provider",
+    "validate_provider_id",
 ]

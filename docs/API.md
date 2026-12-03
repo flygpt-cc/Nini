@@ -206,3 +206,150 @@ node packages/nini-sdk-ts/scripts/test.mjs
 
 非法配置（非数字、0、负数）回落默认值并打 warning，不会让 daemon 起不来。
 
+
+---
+
+## 7. Provider 管理（应用内配置模型，契约 §26）
+
+`~/.nini/providers.json` 是 provider 目录的**唯一写入口**：service 内的增删改都经过
+`nini_core.providers.load/save`，原子写 + 权限 `0600`。四个端点让 Web / 桌面 / 手机
+完全不碰文件系统就能配置模型。
+
+> 安全约束：**任何响应、日志、错误信息都不包含 key**（完整值不行，前缀也不行）。
+> provider 只暴露 `has_key: true/false`；key 只存在于 `0600` 文件或用户自己的环境变量里。
+
+### 7.1 列表与选择（已有，本次只增字段）
+
+```http
+GET /api/providers
+→ {"default":"deepseek-mainland/deepseek-flash",
+   "providers":[{"id":"deepseek-mainland","name":"DeepSeek (mainland)",
+                 "base_url":"https://.../v1","has_key":true,
+                 "source":"manual","enabled":true,
+                 "models":[{"id":"deepseek-flash","name":"DeepSeek Flash",
+                            "context":1000000,"output":384000,"reasoning":true}]}]}
+```
+
+`enabled` 是本次新增字段（老客户端可忽略）；缺失时按 `true` 处理。运行时解析顺序
+（环境变量 > `providers.json` > echo）不变，`enabled=false` 只是给 UI 灰显用。
+
+```http
+GET /api/models
+→ [{"ref":"deepseek-mainland/deepseek-flash","provider":"deepseek-mainland",
+    "name":"DeepSeek Flash","context":1000000,"output":384000,
+    "reasoning":true,"current":true}]
+
+PUT /api/providers/default
+{"model":"deepseek-mainland/deepseek-flash"}
+→ {"ok":true,"default":"...","model":"deepseek-flash",
+   "model_source":"file","provider_id":"deepseek-mainland"}
+```
+
+`PUT .../default` 写文件并热切换 runtime：**新会话**立即用新模型，已打开的会话保留
+创建时记录的 model。
+
+### 7.2 新增 `POST /api/providers`
+
+```http
+POST /api/providers
+{
+  "id": "my-gateway",              // 可选；缺省由 name slug 生成（"My Gateway" → "my-gateway"）
+  "name": "My gateway",
+  "base_url": "https://gateway.test/v1",   // 必填，http/https；尾斜杠会被去掉
+  "api_key": "sk-...",             // 二选一；存进 0600 文件
+  "api_key_env": "MY_KEY",         // 二选一；只在运行时读环境变量
+  "models": [{"id":"m1","name":"M1","context":128000,"output":8192,"reasoning":true}],
+  "refresh_models": true           // 可选：调用 {base_url}/models 拉清单，失败只 warning
+}
+→ 201
+{"id":"my-gateway","name":"My gateway","base_url":"https://gateway.test/v1",
+ "models":[{"id":"m1","name":"M1","context":128000,"output":8192,"reasoning":true}],
+ "has_key":true,"source":"manual","enabled":true}
+```
+
+- `refresh_models=true`：以 `Authorization: Bearer <key>` 请求 `{base_url}/models`，把返回的
+  `id` 合并进 `models`；已有条目（含用户填的 name/context）**不覆盖**。网络失败/401/超时
+  只写 warning，**provider 照常保存**。
+- 需要 key 的预设（OpenAI / DeepSeek / 智谱 / 硅基流动 / OpenRouter）未给
+  `api_key` 或 `api_key_env` → `422 key_required`；Ollama 不需要。
+- `id` 冲突（显式给的或 slug 生成的）→ `409 provider_exists`。
+- 新增的 provider 不会自动成为默认；要生效再调 `PUT /api/providers/default`。
+
+### 7.3 部分更新 `PATCH /api/providers/{id}`
+
+```http
+PATCH /api/providers/my-gateway
+{"name":"Renamed", "base_url":"https://gw2.test/v1", "enabled":false}
+→ 200  // 响应与 7.2 同形
+```
+
+- 可改字段：`name` / `base_url` / `api_key` / `api_key_env` / `models` / `enabled`。
+- 只传要改的字段，**不传的字段保持原值**（改名不会丢 key）。
+- `api_key: ""` 清掉文件里的 key；`api_key_env: ""` 清掉环境变量引用；
+  两个字段同时给非空值 → `422 key_conflict`。
+- 改到的是**默认 provider** 时，service 会调 `runtime.set_default_model(当前 default)`
+  重建 runtime（新 base_url / 新 key 立即生效，同样只影响新会话）。
+- 清空 body（`{}`）→ `422 validation_error`。
+
+### 7.4 删除 `DELETE /api/providers/{id}`
+
+```http
+DELETE /api/providers/doomed
+→ {"ok":true,"deleted":"doomed","default":null,
+   "model":"echo","model_source":"echo"}
+```
+
+- 未知 id → `404 provider_not_found`。
+- 删的是默认 provider：`default` 置空，runtime 回退到「环境变量 > echo」；
+  响应里的 `model` / `model_source` 是回退后的实时状态（上例即演示模型）。
+
+### 7.5 连通性探测 `POST /api/providers/{id}/test`
+
+```http
+POST /api/providers/my-gateway/test
+→ {"ok":true,"status":200,"latency_ms":42,
+   "models":[{"id":"m1"},{"id":"m2"}]}
+```
+
+- 用**已保存的配置**（含 key 优先级：文件明文 > `api_key_env`）请求 `{base_url}/models`，
+  超时 **10s**。
+- 失败也返回 HTTP 200，用 `ok=false` 表达，避免前端把「网络不通」当成接口坏了：
+
+```jsonc
+{"ok":false,"status":401,"latency_ms":18,"models":[],"error":"http_401"}
+{"ok":false,"status":null,"latency_ms":10002,"models":[],"error":"timeout"}
+{"ok":false,"status":null,"latency_ms":3,"models":[],"error":"ConnectError: ..."}  // 已脱敏
+```
+
+- `error` 只含错误类型/状态码，key 与请求头不会出现在任何字段里。
+
+### 7.6 预设 `GET /api/providers/presets`
+
+```http
+GET /api/providers/presets
+→ {"presets":[
+     {"id":"openai","name":"OpenAI","base_url":"https://api.openai.com/v1",
+      "api_key_required":true,"notes":"官方端点，OpenAI 兼容",
+      "models":[{"id":"gpt-5","name":"GPT-5"}, ...]},
+     {"id":"ollama","name":"Ollama","base_url":"http://127.0.0.1:11434/v1",
+      "api_key_required":false,"notes":"本地推理，无需 key","models":[...]}
+   ]}
+```
+
+内置 6 个：OpenAI / DeepSeek / 智谱 GLM / 硅基流动 / OpenRouter / Ollama。预设只提供
+`base_url` 与常见模型建议，**不含 key**；用户选定后仍需 `POST /api/providers` 自带 key。
+
+### 7.7 错误码
+
+| HTTP | code | 场景 |
+| --- | --- | --- |
+| 404 | `provider_not_found` | PATCH / DELETE / test 的 id 不在目录里 |
+| 409 | `provider_exists` | POST 的 id（含由 name 生成的）已存在 |
+| 422 | `invalid_base_url` | 不是 http/https、没有 host、带 query/fragment |
+| 422 | `invalid_provider_id` | 显式 id 不匹配 `[A-Za-z0-9][A-Za-z0-9._-]*` |
+| 422 | `key_required` | 需要 key 的预设既没 `api_key` 也没 `api_key_env` |
+| 422 | `key_conflict` | `api_key` 与 `api_key_env` 同时给了非空值 |
+| 422 | `model_not_found` | PATCH 把默认 provider 的当前模型从清单里删掉 |
+| 422 | `validation_error` | body 缺必填字段，或 PATCH 空 body |
+
+错误体统一为 `{"code": "...", "message": "..."}`（见 `nini_service/errors.py`）。
