@@ -390,11 +390,29 @@ step "artifacts"
 if [[ "$MODE" == "upload" ]]; then
   step "upload to PyPI"
   TOKEN="${UV_PUBLISH_TOKEN:-}"
+  if [[ -z "$TOKEN" ]] && [[ -f "$HOME/.pypirc" ]]; then
+    # uv does not read ~/.pypirc on its own; lift the password out of it and
+    # pass it as --token. `uv publish` otherwise guesses "trusted publishing"
+    # and fails with "Trusted publishing failed" outside GitHub Actions.
+    TOKEN="$(python3 - <<'PY'
+import configparser, pathlib
+parser = configparser.ConfigParser()
+parser.read(pathlib.Path.home() / ".pypirc")
+print((parser.get("pypi", "password", fallback="") or "").strip())
+PY
+)"
+    [[ -n "$TOKEN" ]] && note "no UV_PUBLISH_TOKEN; using the token from ~/.pypirc"
+  fi
   if [[ -z "$TOKEN" ]]; then
-    if [[ -f "$HOME/.pypirc" ]]; then
-      note "no UV_PUBLISH_TOKEN; falling back to ~/.pypirc"
+    die "no credentials: set UV_PUBLISH_TOKEN (pypi-...) or write ~/.pypirc"
+  fi
+
+  CHECK_URL="${NINI_PUBLISH_CHECK_URL:-}"
+  if [[ -z "$CHECK_URL" ]]; then
+    if [[ "$PUBLISH_URL" == *test.pypi.org* ]]; then
+      CHECK_URL="https://test.pypi.org/simple/"
     else
-      die "no credentials: set UV_PUBLISH_TOKEN (pypi-...) or write ~/.pypirc"
+      CHECK_URL="https://pypi.org/simple/"
     fi
   fi
 
@@ -407,7 +425,11 @@ if [[ "$MODE" == "upload" ]]; then
     done
     [[ "${#FILES[@]}" -gt 0 ]] || die "no distributions for $pkg in $OUT_DIR"
     args=(publish)
-    [[ -n "$TOKEN" ]] && args+=(--token "$TOKEN")
+    # A token means "password auth"; never let uv try an OIDC exchange first.
+    args+=(--token "$TOKEN" --trusted-publishing never)
+    # Retrying after a partial upload must be idempotent: `--check-url` skips
+    # files that already exist with the same hash instead of failing the run.
+    args+=(--check-url "$CHECK_URL")
     [[ -n "$PUBLISH_URL" ]] && args+=(--publish-url "$PUBLISH_URL")
     note "$pkg: ${#FILES[@]} file(s)"
     if ! uv "${args[@]}" "${FILES[@]}"; then
