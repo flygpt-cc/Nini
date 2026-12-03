@@ -33,6 +33,11 @@ class Config:
     default_model: str | None = None
     relay_url: str | None = None
     theme: str = "dark"
+    #: TUI palette: ``auto`` | ``dark`` | ``light`` from ``[appearance] theme``.
+    #: ``auto`` follows ``COLORFGBG``; ``NINI_THEME`` always wins at runtime.
+    appearance_theme: str = "auto"
+    #: Non-fatal problems (e.g. an unknown ``[appearance].theme`` value).
+    warnings: list[str] = field(default_factory=list)
     #: Start `nini serve --detach` from commands that need the service
     #: (`run` / `attach` / `ls` / `new` / `pair` / `import opencode` / the TUI).
     auto_start: bool = True
@@ -64,6 +69,26 @@ def _bool(data: dict[str, object], key: str, source: Path, default: bool) -> boo
     return value
 
 
+def _appearance(data: dict[str, object], source: Path, config: Config) -> None:
+    """Read ``[appearance] theme`` tolerantly (a typo must not kill the TUI)."""
+
+    section = data.get("appearance")
+    if section is None:
+        return
+    if not isinstance(section, dict):
+        config.warnings.append(f"{source}: `appearance` must be a table — using auto")
+        return
+    value = section.get("theme")
+    if value is None:
+        return
+    if not isinstance(value, str) or not value.strip():
+        config.warnings.append(
+            f"{source}: `appearance.theme` must be auto | dark | light — using auto"
+        )
+        return
+    config.appearance_theme = value.strip().lower()
+
+
 def load_config(path: str | Path | None = None) -> Config:
     """Read the config file (if any) and apply environment overrides."""
     resolved = Path(path).expanduser() if path else config_path()
@@ -89,6 +114,7 @@ def load_config(path: str | Path | None = None) -> Config:
         if theme:
             config.theme = theme
         config.auto_start = _bool(raw, "auto_start", resolved, config.auto_start)
+        _appearance(raw, resolved, config)
 
     env_url = os.environ.get("NINI_SERVICE_URL")
     if env_url:

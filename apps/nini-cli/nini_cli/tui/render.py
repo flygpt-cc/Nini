@@ -25,24 +25,9 @@ from textual.strip import Strip
 
 from nini_cli.i18n import t
 from nini_cli.policy import policy_text
+from nini_cli.tui import palette as pal
 from nini_cli.tui.markdown import RENDERER
 from nini_cli.tui.models import MessageData, PartData, PolicyGroup
-from nini_cli.tui.palette import (
-    BODY,
-    BRAND,
-    CODE_TEXT,
-    DANGER,
-    DIM,
-    EDGE,
-    ERR,
-    FAINT,
-    INK,
-    MUTED,
-    RULE,
-    SUCCESS,
-    TEXT,
-    WARN,
-)
 
 INDENT = "  "
 """Content indent under the role line."""
@@ -163,12 +148,12 @@ def output_lines(value: Any, limit: int) -> list[str]:
 
 def _status_style(status: str) -> str:
     if status in {"error", "denied", "failed"}:
-        return ERR
+        return pal.ERR
     if status in {"running", "pending", "pending_approval"}:
-        return WARN
+        return pal.WARN
     if status in {"completed", "done"}:
-        return DIM
-    return FAINT
+        return pal.DIM
+    return pal.FAINT
 
 
 def _status_label(part: PartData) -> str:
@@ -180,7 +165,7 @@ def _status_label(part: PartData) -> str:
     return status
 
 
-def strip_background(strip: Strip, background: str = INK) -> Strip:
+def strip_background(strip: Strip, background: str | None = None) -> Strip:
     """Stamp an explicit background on every cell of a strip.
 
     Rich emits ``bgcolor=None`` for any run that did not ask for one, and
@@ -190,6 +175,7 @@ def strip_background(strip: Strip, background: str = INK) -> Strip:
     Existing backgrounds (code plate, inline code, selection) are preserved.
     """
 
+    background = background or pal.INK
     segments = list(strip)
     if segments and all(
         segment.style is not None and segment.style.bgcolor is not None for segment in segments
@@ -247,24 +233,24 @@ def _role_header(message: MessageData, width: int) -> Text:
         # A system line is chrome, not prose: plain weight, never italic, and
         # an explicit grey.  FAINT would be 3.0:1 on ink, under the 4.5:1 gate,
         # so the label uses the same readable grey as the body.
-        header.append("·", style=DIM)
-        header.append(" system", style=DIM)
+        header.append("·", style=pal.DIM)
+        header.append(" system", style=pal.DIM)
         label = "system"
     else:
-        header.append("▏", style=EDGE)
+        header.append("▏", style=pal.EDGE)
         label = "you" if message.role == "user" else "nini"
-        header.append(label, style=DIM)
+        header.append(label, style=pal.DIM)
     stamp = "" if message.role == "system" else time_label(message.created_at)
     used = (2 if message.role == "system" else 1) + _cells(label)
     trail = (2 + _cells(stamp)) if stamp else 0
     fill = width - used - trail - 1
     if fill >= 3 and message.role != "system":
         header.append(" ")
-        header.append("─" * fill, style=RULE)
+        header.append("─" * fill, style=pal.RULE)
         used += 1 + fill
     if stamp:
         header.append(" ")
-        header.append(stamp, style=FAINT)
+        header.append(stamp, style=pal.FAINT)
     return header
 
 
@@ -280,8 +266,8 @@ def _add_indented(lines: _Lines, indent: str, text: str, style: str = "") -> Non
             lines.add(wrapped)
 
 
-def _append_text(lines: _Lines, text: str, style: str = BODY) -> None:
-    _add_indented(lines, INDENT, text or "", style)
+def _append_text(lines: _Lines, text: str, style: str | None = None) -> None:
+    _add_indented(lines, INDENT, text or "", style or pal.BODY)
 
 
 def _looks_like_markdown(text: str) -> bool:
@@ -315,35 +301,35 @@ def _append_tool(lines: _Lines, part: PartData) -> None:
 
     header = Text()
     header.append(INDENT)
-    header.append("╭ ", style=EDGE)
-    header.append("▾ " if expanded else "▸ ", style=DIM)
-    header.append(part.tool_name or "tool", style=f"bold {TEXT}")
+    header.append("╭ ", style=pal.EDGE)
+    header.append("▾ " if expanded else "▸ ", style=pal.DIM)
+    header.append(part.tool_name or "tool", style=f"bold {pal.TEXT}")
     header.append(f" · {status}", style=_status_style(part.status))
     if part.duration_ms is not None:
-        header.append(f" · {part.duration_ms}ms", style=FAINT)
+        header.append(f" · {part.duration_ms}ms", style=pal.FAINT)
     lines.add(header)
 
     args = arg_summary(part.tool_input)
     if args:
-        _add_indented(lines, INDENT + "│ ", args, DIM)
+        _add_indented(lines, INDENT + "│ ", args, pal.DIM)
 
     limit = MAX_EXPANDED_OUTPUT if expanded else MAX_COLLAPSED_OUTPUT
     value = part.error if part.error else part.output
     output = output_lines(value, limit)
     for row in output:
-        _add_indented(lines, INDENT + "│ ", row, ERR if part.error else BODY)
+        _add_indented(lines, INDENT + "│ ", row, pal.ERR if part.error else pal.BODY)
 
     footer = Text()
     footer.append(INDENT)
-    footer.append("╰ ", style=EDGE)
+    footer.append("╰ ", style=pal.EDGE)
     if expanded:
-        footer.append(t("tui.card.collapse"), style=FAINT)
+        footer.append(t("tui.card.collapse"), style=pal.FAINT)
     else:
         total = len(output_lines(part.error if part.error else part.output, 10_000))
         hint = t("tui.card.expand")
         if total > MAX_COLLAPSED_OUTPUT:
             hint = t("tui.card.expandCount", n=total)
-        footer.append(hint, style=FAINT)
+        footer.append(hint, style=pal.FAINT)
     lines.add(footer)
     lines.add_card(part, start, len(lines.logical) - 1)
 
@@ -353,19 +339,19 @@ def _append_reasoning(lines: _Lines, part: PartData) -> None:
     count = len((part.text or "").splitlines()) or 1
     header = Text()
     header.append(INDENT)
-    header.append("▾ " if part.expanded else "▸ ", style=FAINT)
-    header.append("thinking", style=f"italic {DIM}")
-    header.append(f" ({count} lines)", style=DIM)
+    header.append("▾ " if part.expanded else "▸ ", style=pal.FAINT)
+    header.append("thinking", style=f"italic {pal.DIM}")
+    header.append(f" ({count} lines)", style=pal.DIM)
     lines.add(header)
     if part.expanded and part.text:
-        _add_indented(lines, INDENT + INDENT, part.text, f"italic {FAINT}")
+        _add_indented(lines, INDENT + INDENT, part.text, f"italic {pal.FAINT}")
     lines.add_card(part, start, len(lines.logical) - 1)
 
 
 def _append_file(lines: _Lines, part: PartData) -> None:
     meta = part.meta or {}
     name = str(meta.get("name") or meta.get("path") or "attachment")
-    _add_indented(lines, INDENT + "· ", name, BODY)
+    _add_indented(lines, INDENT + "· ", name, pal.BODY)
 
 
 def render_message(
@@ -394,13 +380,13 @@ def render_message(
         elif message.role == "assistant":
             _append_markdown(lines, part)
         elif message.role == "system":
-            _append_text(lines, part.text or "", DIM)
+            _append_text(lines, part.text or "", pal.DIM)
         else:
             _append_text(lines, part.text or "")
     if not parts:
         placeholder = Text()
         placeholder.append(INDENT)
-        placeholder.append("…", style=FAINT)
+        placeholder.append("…", style=pal.FAINT)
         lines.add(placeholder)
     lines.blank()
     return lines.wrap(), lines.cards
@@ -423,15 +409,15 @@ def render_policy_summary(
     for group in shown:
         row = Text()
         row.append(INDENT)
-        row.append("· ", style=DIM)
-        row.append(policy_text(group.tool, group.scope, group.count), style=FAINT)
+        row.append("· ", style=pal.DIM)
+        row.append(policy_text(group.tool, group.scope, group.count), style=pal.FAINT)
         lines.add(row)
     hidden = len(groups) - len(shown)
     if hidden > 0:
         row = Text()
         row.append(INDENT)
-        row.append("· ", style=DIM)
-        row.append(t("tui.policyMore", n=hidden), style=FAINT)
+        row.append("· ", style=pal.DIM)
+        row.append(t("tui.policyMore", n=hidden), style=pal.FAINT)
         lines.add(row)
     lines.blank()
     return lines.wrap()
@@ -444,9 +430,9 @@ def render_system_notice(text: str, console: Console, width: int) -> list[Strip]
     body = (text or "").strip()
     error = body.startswith("!")
     row = Text()
-    row.append("!" if error else "·", style=ERR if error else DIM)
+    row.append("!" if error else "·", style=pal.ERR if error else pal.DIM)
     row.append(" ")
-    row.append(body.lstrip("! "), style=ERR if error else DIM)
+    row.append(body.lstrip("! "), style=pal.ERR if error else pal.DIM)
     lines.add(row)
     return lines.wrap()
 
@@ -473,21 +459,13 @@ def empty_transcript(*, width: int, console: Console) -> list[Strip]:
     width, background and indent as a real message instead of a separate panel.
     """
     lines = _Lines(console, width)
-    lines.add(Text(t("onboard.tui.title"), style=f"bold {TEXT}"))
+    lines.add(Text(t("onboard.tui.title"), style=f"bold {pal.TEXT}"))
     lines.blank()
-    lines.add(Text(INDENT + t("tui.empty.transcript"), style=FAINT))
+    lines.add(Text(INDENT + t("tui.empty.transcript"), style=pal.FAINT))
     return lines.wrap()
 
 
 __all__ = [
-    "BRAND",
-    "BODY",
-    "CODE_TEXT",
-    "DANGER",
-    "INK",
-    "MUTED",
-    "SUCCESS",
-    "WARN",
     "arg_summary",
     "compact",
     "empty_transcript",

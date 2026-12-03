@@ -38,6 +38,17 @@ def run_tui(
 
     from nini_cli.tui.app import NiniTUIApp
 
+    if config is None:
+        # `[appearance].theme` lives in the config file; load it here so the TUI
+        # honours it.  A broken file must not stop the app from starting: the
+        # previous behaviour was "start, then fail to reach the service".
+        try:
+            from nini_cli.config import load_config
+
+            config = load_config()
+        except Exception:  # noqa: BLE001 — a bad config is reported on bootstrap
+            config = None
+
     if screenshot is None:
         NiniTUIApp(client=client, config=config, service_url=service_url).run()
         return 0

@@ -17,6 +17,10 @@ from websockets.asyncio.server import serve
 # language instead of inheriting the developer's locale (CI runs `LANG=C`).
 # Cases that exercise the switcher set `NINI_LANG` themselves (tests/test_i18n.py).
 os.environ.setdefault("NINI_LANG", "zh")
+# The TUI defaults to `theme = "auto"` (follows the terminal's COLORFGBG).  Pin
+# dark here so the suite's hex assertions do not depend on the developer's
+# terminal; theme tests delete this variable to exercise `auto` explicitly.
+os.environ.setdefault("NINI_THEME", "dark")
 
 
 class FakeWsServer:

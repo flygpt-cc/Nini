@@ -26,21 +26,9 @@ from textual.widgets import Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
 
 from nini_cli.i18n import t
+from nini_cli.tui import palette as pal
 from nini_cli.tui.keymap import ACTIONS, Keymap
 from nini_cli.tui.models import MessageData, PermissionEntry, SessionData
-from nini_cli.tui.palette import (
-    BRAND,
-    DIM,
-    ERR,
-    FAINT,
-    MUTED,
-    OK,
-    SELECT,
-    SUCCESS,
-    TEXT,
-    WARN,
-    nini_theme,
-)
 from nini_cli.tui.render import (
     arg_summary,
     compact,
@@ -105,8 +93,8 @@ class StatusBar(Static):
     DEFAULT_CSS = """
     StatusBar {
         height: 1;
-        background: #000000;
-        color: #E0E0E0;
+        background: $nini-ink;
+        color: $nini-text;
         padding: 0 1;
     }
     """
@@ -128,10 +116,10 @@ class StatusBar(Static):
         detail: str = "",
     ) -> None:
         colours = {
-            "connected": OK,
-            "connecting": WARN,
-            "reconnecting": ERR,
-            "disconnected": FAINT,
+            "connected": pal.OK,
+            "connecting": pal.WARN,
+            "reconnecting": pal.ERR,
+            "disconnected": pal.FAINT,
         }
         marks = {"connected": "●", "connecting": "◌", "reconnecting": "◐", "disconnected": "○"}
         labels = {
@@ -139,21 +127,21 @@ class StatusBar(Static):
             for state in ("connected", "connecting", "reconnecting", "disconnected", "error")
         }
         left = Text()
-        left.append("Nini", style=f"bold {TEXT}")
+        left.append("Nini", style=f"bold {pal.TEXT}")
         left.append("   ")
-        left.append(workspace or "(no workspace)", style=DIM)
+        left.append(workspace or "(no workspace)", style=pal.DIM)
 
         right = Text()
-        right.append(model or "—", style=DIM)
-        right.append("  ·  ", style=FAINT)
-        colour = colours.get(connection, FAINT)
+        right.append(model or "—", style=pal.DIM)
+        right.append("  ·  ", style=pal.FAINT)
+        colour = colours.get(connection, pal.FAINT)
         right.append(marks.get(connection, "◌"), style=colour)
-        right.append(" " + labels.get(connection, connection), style=DIM)
+        right.append(" " + labels.get(connection, connection), style=pal.DIM)
         note = detail or (t("tui.status.disconnected") if connection == "disconnected" else "")
         if note and connection != "connected":
-            right.append(f" ({compact(note, 40)})", style=FAINT)
-        right.append("  ·  ", style=FAINT)
-        right.append(f"seq {seq}", style=FAINT)
+            right.append(f" ({compact(note, 40)})", style=pal.FAINT)
+        right.append("  ·  ", style=pal.FAINT)
+        right.append(f"seq {seq}", style=pal.FAINT)
 
         self._state = {"left": left, "right": right}
         self._plain = f"{left.plain}  {right.plain}"
@@ -169,11 +157,11 @@ class StatusBar(Static):
         text.append_text(left)
         gap = width - left.cell_len - right.cell_len - 2
         if width <= 0:
-            text.append("  ·  ", style=FAINT)
+            text.append("  ·  ", style=pal.FAINT)
         elif gap >= 1:
             text.append(" " * gap)
         else:
-            text.append("  ·  ", style=FAINT)
+            text.append("  ·  ", style=pal.FAINT)
         text.append_text(right)
         self.update(text)
 
@@ -211,12 +199,12 @@ class SessionList(ScrollView):
     DEFAULT_CSS = """
     SessionList {
         height: 1fr;
-        background: #000000;
+        background: $nini-ink;
         padding: 0;
-        scrollbar-color: #2A2A2A;
-        scrollbar-color-hover: #3A3A3A;
-        scrollbar-color-active: #5A5A5A;
-        scrollbar-background: #000000;
+        scrollbar-color: $nini-edge;
+        scrollbar-color-hover: $nini-edge-hover;
+        scrollbar-color-active: $nini-edge-active;
+        scrollbar-background: $nini-ink;
     }
     """
 
@@ -244,17 +232,17 @@ class SessionList(ScrollView):
 
     def _dot(self, row: _Row) -> tuple[str, str]:
         if row.status in {"error", "failed"}:
-            return "●", ERR
+            return "●", pal.ERR
         if row.status in {"running", "pending"}:
-            return "●", BRAND
-        return "·", FAINT
+            return "●", pal.BRAND
+        return "·", pal.FAINT
 
     def _row_line(self, row: _Row, sub: int, width: int) -> Strip:
-        background = SELECT if row.active else None
+        background = pal.SELECT if row.active else None
         text = Text()
         text.append(
             "  ",
-            style=self._tint("", BRAND)
+            style=self._tint("", pal.BRAND)
             if row.active
             else (background and f"on {background}") or "",
         )
@@ -263,11 +251,12 @@ class SessionList(ScrollView):
             text.append(f"{mark} ", style=self._tint(colour, background))
             limit = max(4, width - 5)
             title = truncate_cells(row.title, limit)
-            text.append(title, style=self._tint(f"bold {TEXT}" if row.active else DIM, background))
+            style = self._tint(f"bold {pal.TEXT}" if row.active else pal.DIM, background)
+            text.append(title, style=style)
         else:
             text.append("  ", style=background and f"on {background}" or "")
             text.append(
-                truncate_cells(row.meta, max(4, width - 5)), style=self._tint(FAINT, background)
+                truncate_cells(row.meta, max(4, width - 5)), style=self._tint(pal.FAINT, background)
             )
         if background and text.cell_len < width:
             text.append(" " * (width - text.cell_len), style=f"on {background}")
@@ -297,13 +286,13 @@ class SessionPanel(Vertical):
     DEFAULT_CSS = """
     SessionPanel {
         width: 34;
-        border-right: solid #1A1A1A;
+        border-right: solid $nini-rule;
         padding: 0 1;
-        background: #000000;
+        background: $nini-ink;
     }
-    .panel-title { height: 1; color: #5A5A5A; margin-bottom: 1; }
-    #session-list { height: 1fr; background: #000000; border: none; padding: 0; }
-    #session-footer { height: 1; color: #5A5A5A; }
+    .panel-title { height: 1; color: $nini-faint; margin-bottom: 1; }
+    #session-list { height: 1fr; background: $nini-ink; border: none; padding: 0; }
+    #session-footer { height: 1; color: $nini-faint; }
     """
 
     def __init__(self) -> None:
@@ -349,7 +338,7 @@ class SessionPanel(Vertical):
         if remote:
             label += t("tui.clients.remote", remote=remote)
         self._clients_text = label
-        footer.update(Text(label, style=FAINT))
+        footer.update(Text(label, style=pal.FAINT))
 
     @property
     def titles(self) -> list[str]:
@@ -391,13 +380,13 @@ class TranscriptView(ScrollView):
     DEFAULT_CSS = """
     TranscriptView {
         height: 1fr;
-        background: #000000;
-        color: #E0E0E0;
+        background: $nini-ink;
+        color: $nini-text;
         padding: 1 1 0 1;
-        scrollbar-color: #2A2A2A;
-        scrollbar-color-hover: #3A3A3A;
-        scrollbar-color-active: #5A5A5A;
-        scrollbar-background: #000000;
+        scrollbar-color: $nini-edge;
+        scrollbar-color-hover: $nini-edge-hover;
+        scrollbar-color-active: $nini-edge-active;
+        scrollbar-background: $nini-ink;
     }
     """
 
@@ -531,7 +520,7 @@ class TranscriptView(ScrollView):
                 color_system="truecolor",
                 force_terminal=False,
                 legacy_windows=False,
-                theme=nini_theme(),
+                theme=pal.nini_theme(),
             )
             self._rich_width = width
         return self._rich_console
@@ -713,9 +702,9 @@ class ApprovalBar(Static):
     DEFAULT_CSS = """
     ApprovalBar {
         height: auto;
-        background: #0A0A0A;
-        color: #E0E0E0;
-        border-left: solid #C9A227;
+        background: $nini-panel;
+        color: $nini-text;
+        border-left: solid $nini-warn;
         padding: 0 1;
         display: none;
     }
@@ -730,14 +719,14 @@ class ApprovalBar(Static):
         self.entry = entry
         title = entry.title or ""
         text = Text()
-        text.append(t("tui.approval.title"), style=f"bold {WARN}")
-        text.append(entry.tool, style=f"bold {TEXT}")
+        text.append(t("tui.approval.title"), style=f"bold {pal.WARN}")
+        text.append(entry.tool, style=f"bold {pal.TEXT}")
         summary = arg_summary(entry.payload) or compact(entry.payload, 80)
         if summary:
-            text.append(f"  {summary}", style=DIM)
+            text.append(f"  {summary}", style=pal.DIM)
         if title and title != entry.tool:
-            text.append(f"  · {compact(title, 60)}", style=DIM)
-        text.append("\n  " + t("tui.approval.hint"), style=FAINT)
+            text.append(f"  · {compact(title, 60)}", style=pal.DIM)
+        text.append("\n  " + t("tui.approval.hint"), style=pal.FAINT)
         self._plain = text.plain
         self.update(text)
         self.display = True
@@ -771,12 +760,12 @@ class PromptArea(TextArea):
     PromptArea {
         height: 3;
         max-height: 8;
-        border: solid #1A1A1A;
-        background: #0A0A0A;
-        color: #E0E0E0;
+        border: solid $nini-rule;
+        background: $nini-panel;
+        color: $nini-text;
         padding: 0 1;
     }
-    PromptArea:focus { border: solid #5B5BF5; }
+    PromptArea:focus { border: solid $nini-brand; }
     """
 
     def __init__(self) -> None:
@@ -986,18 +975,18 @@ class CommandPaletteScreen(KeymapDialog):
     DEFAULT_CSS = """
     CommandPaletteScreen {
         align: center middle;
-        background: #000000 55%;
+        background: $nini-scrim;
     }
     #palette {
         width: 82;
         height: auto;
         max-height: 22;
-        background: #12121A;
-        border: tall #5B5BF5;
+        background: $nini-overlay;
+        border: tall $nini-brand;
         padding: 1 2;
     }
     #palette-query { height: 1; margin-bottom: 1; }
-    #palette-options { height: auto; max-height: 14; background: #12121A; }
+    #palette-options { height: auto; max-height: 14; background: $nini-overlay; }
     """
 
     def __init__(self, keymap: Keymap | None = None) -> None:
@@ -1048,9 +1037,9 @@ class CommandPaletteScreen(KeymapDialog):
         for item in self._shown:
             label = Text()
             keys = item.keys or t("tui.key.unbound")
-            label.append(f"{keys:<18}", style=f"bold {SUCCESS if item.keys else MUTED}")
-            label.append(item.label, style=f"bold {BRAND}")
-            label.append(f"  {item.description}", style=MUTED)
+            label.append(f"{keys:<18}", style=f"bold {pal.SUCCESS if item.keys else pal.MUTED}")
+            label.append(item.label, style=f"bold {pal.BRAND}")
+            label.append(f"  {item.description}", style=pal.MUTED)
             options.add_option(Option(label, id=f"{item.kind}:{item.id}"))
         if self._shown:
             options.highlighted = 0
@@ -1094,12 +1083,16 @@ class FileCompletePanel(Vertical):
         height: auto;
         max-height: 12;
         display: none;
-        background: #12121A;
-        border: solid #2A2A2A;
+        background: $nini-overlay;
+        border: solid $nini-edge;
         padding: 0 1;
     }
     FileCompletePanel.visible { display: block; }
-    FileCompletePanel #file-complete-list { height: auto; max-height: 9; background: #12121A; }
+    FileCompletePanel #file-complete-list {
+        height: auto;
+        max-height: 9;
+        background: $nini-overlay;
+    }
     """
 
     def __init__(self) -> None:
@@ -1124,7 +1117,7 @@ class FileCompletePanel(Vertical):
         self._items = [item for item in items if item.get("path")][:10]
         self._title = t("tui.fileComplete.title", query=query)
         title = self.query_one("#file-complete-title", Static)
-        title.update(Text(self._title, style=f"bold {BRAND}"))
+        title.update(Text(self._title, style=f"bold {pal.BRAND}"))
         options = self.query_one("#file-complete-list", OptionList)
         options.clear_options()
         for index, item in enumerate(self._items):
@@ -1132,12 +1125,12 @@ class FileCompletePanel(Vertical):
             kind = str(item.get("kind") or "file")
             label = Text()
             if kind == "dir":
-                label.append("▤ ", style=BRAND)
-                label.append(path + "/", style=f"bold {TEXT}")
-                label.append(f"  {t('tui.fileComplete.dirTag')}", style=FAINT)
+                label.append("▤ ", style=pal.BRAND)
+                label.append(path + "/", style=f"bold {pal.TEXT}")
+                label.append(f"  {t('tui.fileComplete.dirTag')}", style=pal.FAINT)
             else:
-                label.append("· ", style=MUTED)
-                label.append(path, style=TEXT)
+                label.append("· ", style=pal.MUTED)
+                label.append(path, style=pal.TEXT)
             options.add_option(Option(label, id=str(index)))
         options.highlighted = 0 if self._items else None
         options.can_focus = False
@@ -1170,16 +1163,16 @@ class SessionsScreen(KeymapDialog):
     allow_delete = True
 
     DEFAULT_CSS = """
-    SessionsScreen { align: center middle; background: #000000 55%; }
+    SessionsScreen { align: center middle; background: $nini-scrim; }
     #sessions-box {
         width: 74;
         height: auto;
         max-height: 22;
-        background: #12121A;
-        border: tall #5B5BF5;
+        background: $nini-overlay;
+        border: tall $nini-brand;
         padding: 1 2;
     }
-    #sessions-list { height: auto; max-height: 16; background: #12121A; }
+    #sessions-list { height: auto; max-height: 16; background: $nini-overlay; }
     """
 
     def __init__(self, sessions: Sequence[SessionData], active: str | None) -> None:
@@ -1189,12 +1182,12 @@ class SessionsScreen(KeymapDialog):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="sessions-box"):
-            yield Static(Text("切换会话 / Sessions", style=f"bold {BRAND}"))
+            yield Static(Text("切换会话 / Sessions", style=f"bold {pal.BRAND}"))
             yield OptionList(id="sessions-list")
             hint = Text()
-            hint.append("enter 打开   ", style=MUTED)
-            hint.append("ctrl+d 删除   ", style=MUTED)
-            hint.append("esc 关闭", style=MUTED)
+            hint.append("enter 打开   ", style=pal.MUTED)
+            hint.append("ctrl+d 删除   ", style=pal.MUTED)
+            hint.append("esc 关闭", style=pal.MUTED)
             yield Static(hint)
 
     def on_dialog_mount(self) -> None:
@@ -1202,9 +1195,9 @@ class SessionsScreen(KeymapDialog):
         for index, session in enumerate(self._sessions):
             label = Text()
             mark = "●" if session.id == self._active else "○"
-            label.append(f"{mark} ", style=SUCCESS if session.id == self._active else MUTED)
+            label.append(f"{mark} ", style=pal.SUCCESS if session.id == self._active else pal.MUTED)
             label.append(session.short_title, style="bold" if session.id == self._active else "")
-            label.append(f"  {session.id[:10]} · {session.status}", style=MUTED)
+            label.append(f"  {session.id[:10]} · {session.status}", style=pal.MUTED)
             options.add_option(Option(label, id=session.id))
             if session.id == self._active:
                 options.highlighted = index
@@ -1237,12 +1230,12 @@ class ConfirmScreen(KeymapDialog):
     """A tiny yes/no dialog used by ``session.delete``."""
 
     DEFAULT_CSS = """
-    ConfirmScreen { align: center middle; background: #000000 55%; }
+    ConfirmScreen { align: center middle; background: $nini-scrim; }
     #confirm-box {
         width: 60;
         height: auto;
-        background: #12121A;
-        border: tall #E8C46A;
+        background: $nini-overlay;
+        border: tall $nini-confirm;
         padding: 1 2;
     }
     #confirm-list { height: auto; max-height: 6; }
@@ -1255,7 +1248,7 @@ class ConfirmScreen(KeymapDialog):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="confirm-box"):
-            yield Static(Text(self._question, style=f"bold {WARN}"))
+            yield Static(Text(self._question, style=f"bold {pal.WARN}"))
             yield OptionList(id="confirm-list")
 
     def on_dialog_mount(self) -> None:
@@ -1273,12 +1266,12 @@ class RenameScreen(KeymapDialog):
     """``ctrl+r`` — rename the active session (local display today)."""
 
     DEFAULT_CSS = """
-    RenameScreen { align: center middle; background: #000000 55%; }
+    RenameScreen { align: center middle; background: $nini-scrim; }
     #rename-box {
         width: 64;
         height: auto;
-        background: #12121A;
-        border: tall #5B5BF5;
+        background: $nini-overlay;
+        border: tall $nini-brand;
         padding: 1 2;
     }
     """
@@ -1289,7 +1282,7 @@ class RenameScreen(KeymapDialog):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="rename-box"):
-            yield Static(Text("重命名会话 / Rename", style=f"bold {BRAND}"))
+            yield Static(Text("重命名会话 / Rename", style=f"bold {pal.BRAND}"))
             yield Input(value=self._title, id="rename-input")
 
     def on_dialog_mount(self) -> None:
@@ -1307,13 +1300,13 @@ class ModelsScreen(KeymapDialog):
     """``<leader>m`` — models seen in this workspace."""
 
     DEFAULT_CSS = """
-    ModelsScreen { align: center middle; background: #000000 55%; }
+    ModelsScreen { align: center middle; background: $nini-scrim; }
     #models-box {
         width: 66;
         height: auto;
         max-height: 20;
-        background: #12121A;
-        border: tall #5B5BF5;
+        background: $nini-overlay;
+        border: tall $nini-brand;
         padding: 1 2;
     }
     #models-list { height: auto; max-height: 12; }
@@ -1326,16 +1319,18 @@ class ModelsScreen(KeymapDialog):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="models-box"):
-            yield Static(Text("模型 / Models", style=f"bold {BRAND}"))
+            yield Static(Text("模型 / Models", style=f"bold {pal.BRAND}"))
             yield OptionList(id="models-list")
-            yield Static(Text("选择后用于新建会话（服务端无“切换现有会话模型”接口）", style=MUTED))
+            yield Static(
+                Text("选择后用于新建会话（服务端无“切换现有会话模型”接口）", style=pal.MUTED)
+            )
 
     def on_dialog_mount(self) -> None:
         options = self.query_one("#models-list", OptionList)
         for index, model in enumerate(self._models or ["(none)"]):
             label = Text()
             mark = "●" if model == self._current else "○"
-            label.append(f"{mark} ", style=SUCCESS if model == self._current else MUTED)
+            label.append(f"{mark} ", style=pal.SUCCESS if model == self._current else pal.MUTED)
             label.append(model, style="bold" if model == self._current else "")
             options.add_option(Option(label, id=model))
             if model == self._current:
@@ -1350,12 +1345,12 @@ class AgentsScreen(KeymapDialog):
     """``<leader>a`` — nini ships one agent today; the dialog says so."""
 
     DEFAULT_CSS = """
-    AgentsScreen { align: center middle; background: #000000 55%; }
+    AgentsScreen { align: center middle; background: $nini-scrim; }
     #agents-box {
         width: 60;
         height: auto;
-        background: #12121A;
-        border: tall #5B5BF5;
+        background: $nini-overlay;
+        border: tall $nini-brand;
         padding: 1 2;
     }
     """
@@ -1367,9 +1362,9 @@ class AgentsScreen(KeymapDialog):
 
     def compose(self) -> ComposeResult:
         with Vertical(id="agents-box"):
-            yield Static(Text("Agent / Agents", style=f"bold {BRAND}"))
+            yield Static(Text("Agent / Agents", style=f"bold {pal.BRAND}"))
             yield OptionList(id="agents-list")
-            yield Static(Text("nini 目前只有一个 agent（default）", style=MUTED))
+            yield Static(Text("nini 目前只有一个 agent（default）", style=pal.MUTED))
 
     def on_dialog_mount(self) -> None:
         options = self.query_one("#agents-list", OptionList)
@@ -1392,13 +1387,13 @@ class HelpScreen(KeymapDialog):
     """``?`` — every action with its *resolved* chord."""
 
     DEFAULT_CSS = """
-    HelpScreen { align: center middle; background: #000000 55%; }
+    HelpScreen { align: center middle; background: $nini-scrim; }
     #help-box {
         width: 78;
         height: auto;
         max-height: 30;
-        background: #12121A;
-        border: tall #5B5BF5;
+        background: $nini-overlay;
+        border: tall $nini-brand;
         padding: 1 2;
     }
     """
@@ -1412,7 +1407,7 @@ class HelpScreen(KeymapDialog):
             yield Static(
                 Text(
                     t("tui.help.heading", title=t("tui.help.title")),
-                    style=f"bold {BRAND}",
+                    style=f"bold {pal.BRAND}",
                 )
             )
             group = ""
@@ -1421,10 +1416,10 @@ class HelpScreen(KeymapDialog):
                     continue
                 if action.group != group:
                     group = action.group
-                    yield Static(Text(f"— {group} —", style=f"bold {SUCCESS}"))
+                    yield Static(Text(f"— {group} —", style=f"bold {pal.SUCCESS}"))
                 row = Text()
-                row.append(f"{self._keymap.display(action.id):<24}", style=SUCCESS)
-                row.append(action.description, style=MUTED)
+                row.append(f"{self._keymap.display(action.id):<24}", style=pal.SUCCESS)
+                row.append(action.description, style=pal.MUTED)
                 yield Static(row)
 
     def action_dialog_accept(self) -> None:
@@ -1435,13 +1430,13 @@ class FilesScreen(KeymapDialog):
     """``/files`` — a read-only tree so the command is useful, not just a notice."""
 
     DEFAULT_CSS = """
-    FilesScreen { align: center middle; background: #000000 55%; }
+    FilesScreen { align: center middle; background: $nini-scrim; }
     #files-box {
         width: 74;
         height: auto;
         max-height: 24;
-        background: #12121A;
-        border: tall #5B5BF5;
+        background: $nini-overlay;
+        border: tall $nini-brand;
         padding: 1 2;
     }
     #files-body { height: auto; max-height: 18; }
@@ -1454,9 +1449,9 @@ class FilesScreen(KeymapDialog):
 
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="files-box"):
-            yield Static(Text(f"文件 / Files · {self._path}", style=f"bold {BRAND}"))
+            yield Static(Text(f"文件 / Files · {self._path}", style=f"bold {pal.BRAND}"))
             for line in self._lines or ["(空)"]:
-                yield Static(Text(line, style=MUTED))
+                yield Static(Text(line, style=pal.MUTED))
 
     def action_dialog_accept(self) -> None:
         self.finish(None)

@@ -455,10 +455,13 @@ def test_strip_background_preserves_a_selection_style() -> None:
 
 @pytest.mark.asyncio
 async def test_transcript_is_opaque_under_a_light_terminal(monkeypatch: Any) -> None:
+    # `auto` would pick light here; this case pins dark explicitly and checks
+    # that a light *terminal* still cannot leak through a dark theme.
+    monkeypatch.setenv("NINI_THEME", "dark")
     monkeypatch.setenv("COLORFGBG", "0;15")
     fake = FakeClient()
     async with tui(fake) as (app, pilot):
-        # The theme is pinned, so a light-terminal Textual default cannot win.
+        assert app.palette_name == "dark"
         assert app.theme == "textual-dark"
         assert app.current_theme.dark is True
 
@@ -491,6 +494,7 @@ async def test_transcript_is_opaque_under_a_light_terminal(monkeypatch: Any) -> 
 
 @pytest.mark.asyncio
 async def test_sidebar_rows_are_opaque_too(monkeypatch: Any) -> None:
+    monkeypatch.setenv("NINI_THEME", "dark")
     monkeypatch.setenv("COLORFGBG", "0;15")
     fake = FakeClient()
     async with tui(fake) as (app, pilot):

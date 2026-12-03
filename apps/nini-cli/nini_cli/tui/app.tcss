@@ -1,18 +1,18 @@
-/* Nini TUI — archive palette.
-   ink #000 · plate #0A0A0A · rule #1A1A1A · edge #2A2A2A
-   type #E0E0E0 / #8A8A8A / #5A5A5A
-   accents: indigo #5B5BF5 (focus/selection only), mint #3DDC97 (connected dot only),
-            #C9A227 warn, #C25B5B error. */
+/* Nini TUI — theme-aware chrome.
+   Colours come from the palette (palette.py) through Textual CSS variables
+   ($nini-ink, $nini-panel, …) so `[appearance] theme` / NINI_THEME can switch
+   dark ↔ light without editing this file.  Never hard-code a hex here: a
+   hard-coded #000000 is exactly the "black under a white theme" bug. */
 
 Screen {
-    background: #000000;
-    color: #E0E0E0;
+    background: $nini-ink;
+    color: $nini-text;
 }
 
 StatusBar {
     height: 1;
-    background: #000000;
-    color: #E0E0E0;
+    background: $nini-ink;
+    color: $nini-text;
     padding: 0 1;
 }
 
@@ -22,37 +22,37 @@ StatusBar {
 
 SessionPanel {
     width: 34;
-    border-right: solid #1A1A1A;
+    border-right: solid $nini-rule;
     padding: 0 1;
-    background: #000000;
+    background: $nini-ink;
 }
 
 .panel-title {
     height: 1;
-    color: #5A5A5A;
+    color: $nini-faint;
 }
 
 #session-list {
     height: 1fr;
-    background: #000000;
+    background: $nini-ink;
     border: none;
     padding: 0;
 }
 
 #session-footer {
     height: 1;
-    color: #5A5A5A;
+    color: $nini-faint;
 }
 
 #chat {
     width: 1fr;
-    background: #000000;
+    background: $nini-ink;
 }
 
 TranscriptView {
     height: 1fr;
-    background: #000000;
-    color: #E0E0E0;
+    background: $nini-ink;
+    color: $nini-text;
     padding: 1 1 0 1;
     border: none;
 }
@@ -64,9 +64,9 @@ TranscriptView:focus {
 ApprovalBar {
     height: auto;
     min-height: 2;
-    background: #0A0A0A;
-    color: #E0E0E0;
-    border-left: solid #C9A227;
+    background: $nini-panel;
+    color: $nini-text;
+    border-left: solid $nini-warn;
     padding: 0 1;
     display: none;
 }
@@ -74,21 +74,21 @@ ApprovalBar {
 PromptArea {
     height: 3;
     max-height: 8;
-    border: solid #1A1A1A;
-    background: #0A0A0A;
-    color: #E0E0E0;
+    border: solid $nini-rule;
+    background: $nini-panel;
+    color: $nini-text;
     padding: 0 1;
     margin: 0 1;
 }
 
 PromptArea:focus {
-    border: solid #5B5BF5;
+    border: solid $nini-brand;
 }
 
 #hint {
     height: 1;
-    background: #000000;
-    color: #8A8A8A;
+    background: $nini-ink;
+    color: $nini-dim;
     padding: 0 2;
 }
 
@@ -103,15 +103,15 @@ AgentsScreen,
 ConfirmScreen,
 RenameScreen {
     align: center middle;
-    background: #000000 60%;
+    background: $nini-scrim;
 }
 
 #palette {
     width: 68;
     height: auto;
     max-height: 20;
-    background: #0A0A0A;
-    border: tall #2A2A2A;
+    background: $nini-overlay;
+    border: tall $nini-edge;
     padding: 1 2;
 }
 
@@ -119,13 +119,13 @@ RenameScreen {
     height: 1;
     margin-bottom: 1;
     border: none;
-    background: #0A0A0A;
+    background: $nini-overlay;
 }
 
 #palette-options {
     height: auto;
     max-height: 12;
-    background: #0A0A0A;
+    background: $nini-overlay;
     border: none;
     padding: 0;
 }
@@ -134,15 +134,15 @@ RenameScreen {
     width: 72;
     height: auto;
     max-height: 24;
-    background: #0A0A0A;
-    border: tall #2A2A2A;
+    background: $nini-overlay;
+    border: tall $nini-edge;
     padding: 1 2;
 }
 
 #sessions-list {
     height: auto;
     max-height: 18;
-    background: #0A0A0A;
+    background: $nini-overlay;
     border: none;
     padding: 0;
 }
@@ -151,8 +151,8 @@ RenameScreen {
     width: 64;
     height: auto;
     max-height: 24;
-    background: #0A0A0A;
-    border: tall #2A2A2A;
+    background: $nini-overlay;
+    border: tall $nini-edge;
     padding: 1 2;
 }
 
@@ -160,7 +160,7 @@ RenameScreen {
     width: 76;
     height: auto;
     max-height: 26;
-    background: #0A0A0A;
-    border: tall #2A2A2A;
+    background: $nini-overlay;
+    border: tall $nini-edge;
     padding: 1 2;
 }

@@ -39,6 +39,7 @@ from textual.containers import Horizontal, Vertical
 from textual.widgets import Static
 
 from nini_cli.i18n import t
+from nini_cli.tui import palette as pal
 from nini_cli.tui.client import TuiClient, make_client, supports
 from nini_cli.tui.keymap import (
     LEADER_KEY_ACTION,
@@ -46,7 +47,6 @@ from nini_cli.tui.keymap import (
     action_spec,
 )
 from nini_cli.tui.models import Change, PermissionEntry
-from nini_cli.tui.palette import DIM, FAINT, RULE, WARN
 from nini_cli.tui.render import flatten_tree
 from nini_cli.tui.store import TuiStore
 from nini_cli.tui.stream import EventPump
@@ -86,6 +86,22 @@ class NiniTUIApp(App[None]):
     BINDINGS: list[Any] = []
     """Every binding is generated from :class:`Keymap` in ``__init__``."""
 
+    def get_theme_variable_defaults(self) -> dict[str, str]:
+        """Expose our palette to ``app.tcss`` / ``DEFAULT_CSS`` as ``$nini-*``.
+
+        Textual calls this while building the stylesheet, i.e. *inside*
+        ``App.__init__`` — ``self._palette`` is therefore resolved before
+        ``super().__init__()`` in :meth:`__init__`.
+        """
+
+        return self._palette.css_variables()
+
+    @property
+    def palette_name(self) -> str:
+        """``dark`` / ``light`` — the palette this app paints with."""
+
+        return self._theme_name
+
     def __init__(
         self,
         *,
@@ -96,6 +112,15 @@ class NiniTUIApp(App[None]):
         reconnect_initial: float = 0.5,
         flush_interval: float = 0.04,
     ) -> None:
+        # Resolve the palette *before* ``App.__init__``: Textual queries
+        # ``get_theme_variable_defaults()`` while building its stylesheet.
+        self._theme_name, self.theme_warning = pal.resolve_theme(
+            getattr(config, "appearance_theme", None)
+        )
+        self._palette = pal.activate(self._theme_name)
+        self._notices: list[str] = list(getattr(config, "warnings", []) or [])
+        if self.theme_warning:
+            self._notices.append(self.theme_warning)
         super().__init__()
         self._client = client
         self._config = config
@@ -114,6 +139,7 @@ class NiniTUIApp(App[None]):
         self._exiting = False
         self._last_change: Change | None = None
         self._sidebar_ready = False
+        self._notices_announced = False
 
         # -- keymap / leader state machine ------------------------------
         self.keymap = keymap or Keymap.load()
@@ -121,10 +147,10 @@ class NiniTUIApp(App[None]):
         self._leader_deadline: float | None = None
         self._leader_timer: Any | None = None
         self._hint_extra = ""
-        # The transcript paints its own truecolor background, but pin the theme
-        # as a second line of defence: a light-terminal Textual theme would
-        # otherwise recolour every widget default (`$background`, `$text`).
-        self.theme = "textual-dark"
+        # Pin Textual's own theme to the same side as our palette: a mismatch
+        # would recolour widget defaults (`$background`, `$text`) — e.g. a light
+        # theme behind our black strips.  Our truecolor hex values still win.
+        self.theme = "textual-light" if self._theme_name == "light" else "textual-dark"
         self._install_bindings()
 
         # -- prompt history / model preference --------------------------
@@ -213,8 +239,11 @@ class NiniTUIApp(App[None]):
 
     # ------------------------------------------------------------ lifecycle
     def on_mount(self) -> None:
-        if self.theme != "textual-dark" or not self.current_theme.dark:
-            self.theme = "textual-dark"
+        wanted = "textual-light" if self._theme_name == "light" else "textual-dark"
+        if self.theme != wanted or self.current_theme.dark != (self._theme_name == "dark"):
+            self.theme = wanted
+        for notice in self._notices:
+            self._toast(notice, severity="warning")
         self.transcript.attach_store(self.store)
         self.prompt.focus()
         self._refresh_all(force=True)
@@ -254,15 +283,27 @@ class NiniTUIApp(App[None]):
             self._refresh_all(force=True)
             self._start_pump()
             self._set_connection("connected")
+            self._announce_startup_warnings()
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 — the UI must survive a dead service
             self._set_connection("disconnected", f"{type(exc).__name__}: {exc}")
+            self._announce_startup_warnings()
             if not self._exiting:
                 self.set_timer(2.0, self._retry_bootstrap)
         finally:
             self._bootstrapping = False
             self.bootstrap_done.set()
+
+    def _announce_startup_warnings(self) -> None:
+        """System messages survive ``load_snapshot`` only if added after it."""
+
+        if not self._notices or self._notices_announced:
+            return
+        self._notices_announced = True
+        for notice in self._notices:
+            self.store.add_system_message(f"! {notice}")
+        self._refresh_views(Change(structural=True))
 
     def _retry_bootstrap(self) -> None:
         if self._exiting:
@@ -455,12 +496,12 @@ class NiniTUIApp(App[None]):
         text = Text()
         text.append(
             f"tokens {usage.get('input_tokens', 0)} in / {usage.get('output_tokens', 0)} out",
-            style=FAINT,
+            style=pal.FAINT,
         )
         if self.store.turn_running:
-            text.append("  ·  ", style=RULE)
-            text.append(t("tui.hint.generating"), style=WARN)
-        text.append("  ·  ", style=RULE)
+            text.append("  ·  ", style=pal.RULE)
+            text.append(t("tui.hint.generating"), style=pal.WARN)
+        text.append("  ·  ", style=pal.RULE)
         text.append(
             t(
                 "tui.hint.keys",
@@ -468,10 +509,10 @@ class NiniTUIApp(App[None]):
                 newline=self._primary_key("input.newline"),
                 palette=self._primary_key("command.palette.show"),
             ),
-            style=DIM,
+            style=pal.DIM,
         )
         if self._hint_extra:
-            text.append(f"  · {self._hint_extra}", style=WARN)
+            text.append(f"  · {self._hint_extra}", style=pal.WARN)
         width = hint.size.width
         if width <= 0:
             # Not laid out yet: re-run once the compositor knows the width,

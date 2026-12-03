@@ -32,7 +32,7 @@ from rich.console import Console
 from rich.markdown import Heading, Markdown
 from rich.text import Text
 
-from nini_cli.tui.palette import CODE_TEXT, DIM, EDGE, FAINT, PANEL, TEXT
+from nini_cli.tui import palette as pal
 
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 _MAX_PARTS = 512
@@ -114,18 +114,18 @@ def _token_style(token: PygmentsToken) -> str:
     """Monochrome syntax: weight and luminance carry the meaning, not hue."""
 
     if token in Comment:
-        return f"italic {FAINT}"
+        return f"italic {pal.FAINT}"
     if token in Keyword or token in Operator:
-        return f"bold {TEXT}"
+        return f"bold {pal.TEXT}"
     if token in Name.Function or token in Name.Class:
-        return f"bold {TEXT}"
+        return f"bold {pal.TEXT}"
     if token in Name.Builtin or token in Name.Decorator:
-        return f"{CODE_TEXT}"
+        return f"{pal.CODE_TEXT}"
     if token in String:
-        return "#B9B9B9"
+        return pal.CODE_STRING
     if token in Number:
-        return "#CFCFCF"
-    return CODE_TEXT
+        return pal.CODE_NUMBER
+    return pal.CODE_TEXT
 
 
 def _fence_body(source: str) -> tuple[str, str]:
@@ -156,7 +156,7 @@ def highlight(source: str, lang: str) -> list[Text]:
     try:
         tokens = list(lexer.get_tokens(source))
     except Exception:  # noqa: BLE001 — a broken lexer must not kill the UI
-        return [Text(line, style=CODE_TEXT) for line in source.split("\n")]
+        return [Text(line, style=pal.CODE_TEXT) for line in source.split("\n")]
     for token, value in tokens:
         style = _token_style(token)
         for index, part in enumerate(str(value).split("\n")):
@@ -170,13 +170,14 @@ def highlight(source: str, lang: str) -> list[Text]:
 
 
 def _plain(source: str) -> list[Text]:
-    return [Text(line, style=CODE_TEXT) for line in source.split("\n")]
+    return [Text(line, style=pal.CODE_TEXT) for line in source.split("\n")]
 
 
 # -------------------------------------------------------------------- renderer
 @dataclass
 class _Cached:
     width: int
+    theme: str
     blocks: list[tuple[str, str, list[Text]]]
     lines: int = 0
 
@@ -197,7 +198,7 @@ class MarkdownRenderer:
         cached = self._parts.get(key)
         rendered: list[tuple[str, str, list[Text]]] = []
         reuse = 0
-        if cached is not None and cached.width == width:
+        if cached is not None and cached.width == width and cached.theme == pal.active().name:
             old = cached.blocks
             # Everything but the trailing (open) block can be reused verbatim.
             limit = min(len(old), max(0, len(blocks) - 1))
@@ -217,7 +218,7 @@ class MarkdownRenderer:
         if previous is not None:
             self._lines -= previous.lines
         count = sum(len(lines) for _, _, lines in rendered)
-        self._parts[key] = _Cached(width, rendered, count)
+        self._parts[key] = _Cached(width, pal.active().name, rendered, count)
         self._lines += count
         self._trim()
         out: list[Text] = []
@@ -265,7 +266,7 @@ class MarkdownRenderer:
             if text.plain.startswith("▌"):
                 # Paragraphs carry their own colour, which would beat the
                 # block-quote style; restyle the body explicitly.
-                text.stylize(f"italic {DIM}", 2)
+                text.stylize(f"italic {pal.DIM}", 2)
             lines.append(text)
         while lines and not lines[-1].plain.strip():
             lines.pop()
@@ -277,10 +278,10 @@ class MarkdownRenderer:
         out: list[Text] = []
         for line in parsed or [Text()]:
             row = Text()
-            row.append("│ ", style=EDGE)
+            row.append("│ ", style=pal.EDGE)
             row.append_text(line)
             for chunk in row.wrap(console, width) or [row]:
-                chunk.style = f"on {PANEL}"
+                chunk.style = f"on {pal.PANEL}"
                 padding = width - chunk.cell_len - 1
                 if padding > 0:
                     chunk.append(" " * padding)

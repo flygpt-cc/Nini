@@ -1,100 +1,289 @@
-"""Archive palette for the Nini TUI.
+"""Theme palettes for the Nini TUI.
 
-One rule: **no decorative colour**.  Pure black body, very deep grey panels,
-cold-white type, and one colour per *state*, never per taste.
-
-Only two accents are allowed to be chromatic:
+Two palettes, one discipline: **no decorative colour**.  The dark palette is the
+archive look (pure black body, cold-white type); the light palette is paper
+warm-white with near-black type.  Only two accents are chromatic in either:
 
 * ``BRAND`` — focus / selection / the current item's bar (indigo);
-* ``OK`` — the single "connected" dot (mint).
+* ``OK`` — the single "connected" dot (green).
 
-Warnings and errors are deliberately desaturated so a failed tool call reads as
-a ledger annotation, not a slot machine.
+Warnings and errors stay desaturated so a failed tool call reads as a ledger
+annotation, not a slot machine.
+
+Theme resolution (``auto`` reads the terminal):
+
+1. ``NINI_THEME`` (``auto`` | ``dark`` | ``light``) always wins;
+2. otherwise ``[appearance].theme`` from ``~/.nini/config.toml``;
+3. ``auto`` asks ``COLORFGBG`` (``fg;bg``): a light background index means a
+   light terminal.  No terminal hint at all → dark.
+4. anything unrecognised falls back to ``auto`` and reports a warning.
+
+The *active* palette is process-wide and read through this module's attributes
+(``palette.TEXT``), so rendering code always uses the theme the app resolved.
 """
 
 from __future__ import annotations
 
+import os
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
+
 from rich.theme import Theme
 
-# --- surfaces ---------------------------------------------------------------
-INK = "#000000"  # main background
-PANEL = "#0A0A0A"  # panels / code blocks / prompt
-RULE = "#1A1A1A"  # dividers, hairlines
-EDGE = "#2A2A2A"  # box edges, code-block bar
+VALID_THEMES = ("auto", "dark", "light")
+"""Accepted values for ``NINI_THEME`` / ``[appearance].theme``."""
 
-# --- type -------------------------------------------------------------------
-TEXT = "#E0E0E0"  # body (15.9:1 on INK)
-DIM = "#8A8A8A"  # secondary
-FAINT = "#5A5A5A"  # tertiary / metadata
+#: ``COLORFGBG`` background indices that mean "light terminal".  7 is the
+#: normal white; 8 is bright black (still dark), 9–15 are bright colours.
+_LIGHT_BG_INDICES = frozenset({7, 9, 10, 11, 12, 13, 14, 15})
 
-# --- state accents ----------------------------------------------------------
-BRAND = "#5B5BF5"  # focus, selection, current-item bar
-OK = "#3DDC97"  # the connected dot, nothing else
-WARN = "#C9A227"  # desaturated warning
-ERR = "#C25B5B"  # desaturated error
 
-# --- code -------------------------------------------------------------------
-CODE_TEXT = "#D6D6D6"
-INLINE_BG = "#141414"
-SELECT = "#1D1D33"  # current sidebar row
+@dataclass(frozen=True, slots=True)
+class Palette:
+    """Every colour the TUI may paint, plus the matching Rich markdown theme."""
 
-# --- backwards-compatible aliases (older imports keep working) --------------
-BODY = TEXT
-MUTED = DIM
-SUCCESS = OK
-DANGER = ERR
+    name: str
 
-MARKDOWN_THEME = Theme(
-    {
-        "markdown.paragraph": TEXT,
-        "markdown.text": TEXT,
-        "markdown.h1": f"bold {TEXT}",
-        "markdown.h2": f"bold {TEXT}",
-        "markdown.h3": f"bold {TEXT}",
-        "markdown.h4": f"bold {DIM}",
-        "markdown.h5": f"bold {DIM}",
-        "markdown.h6": f"bold {DIM}",
-        "markdown.strong": f"bold {TEXT}",
-        "markdown.em": f"italic {TEXT}",
-        "markdown.code": f"{CODE_TEXT} on {INLINE_BG}",
-        "markdown.block_quote": f"italic {DIM}",
-        "markdown.item.bullet": DIM,
-        "markdown.item.number": DIM,
-        "markdown.link": f"underline {TEXT}",
-        "markdown.link_url": f"underline {TEXT}",
-        "markdown.hr": RULE,
-        "markdown.kbd": f"bold {TEXT}",
-        "markdown.table.header": f"bold {TEXT}",
-        "markdown.table.border": RULE,
-    }
+    # --- surfaces -----------------------------------------------------------
+    INK: str  # main background
+    PANEL: str  # panels / code blocks / prompt
+    OVERLAY: str  # modals, command palette, `@` panel
+    RULE: str  # dividers, hairlines
+    EDGE: str  # box edges, code-block bar
+    EDGE_HOVER: str  # scrollbar hover
+    EDGE_ACTIVE: str  # scrollbar active
+
+    # --- type ---------------------------------------------------------------
+    TEXT: str  # body
+    DIM: str  # secondary
+    FAINT: str  # tertiary / metadata
+
+    # --- state accents ------------------------------------------------------
+    BRAND: str  # focus, selection, current-item bar
+    OK: str  # the connected dot, nothing else
+    WARN: str  # desaturated warning
+    CONFIRM: str  # confirm-dialog border (a warmer warning)
+    ERR: str  # desaturated error
+
+    # --- code ---------------------------------------------------------------
+    CODE_TEXT: str
+    CODE_STRING: str
+    CODE_NUMBER: str
+    INLINE_BG: str
+    SELECT: str  # current sidebar row
+
+    # --- derived aliases (older imports keep working) -----------------------
+    @property
+    def BODY(self) -> str:
+        return self.TEXT
+
+    @property
+    def MUTED(self) -> str:
+        return self.DIM
+
+    @property
+    def SUCCESS(self) -> str:
+        return self.OK
+
+    @property
+    def DANGER(self) -> str:
+        return self.ERR
+
+    def scrim(self) -> str:
+        """Modal backdrop: the body colour with alpha (theme-aware)."""
+
+        return f"{self.INK} 55%" if self.name == "dark" else f"{self.TEXT} 18%"
+
+    def markdown_theme(self) -> Theme:
+        """A fresh Rich theme instance (Rich consoles may mutate theirs)."""
+
+        return Theme(
+            {
+                "markdown.paragraph": self.TEXT,
+                "markdown.text": self.TEXT,
+                "markdown.h1": f"bold {self.TEXT}",
+                "markdown.h2": f"bold {self.TEXT}",
+                "markdown.h3": f"bold {self.TEXT}",
+                "markdown.h4": f"bold {self.DIM}",
+                "markdown.h5": f"bold {self.DIM}",
+                "markdown.h6": f"bold {self.DIM}",
+                "markdown.strong": f"bold {self.TEXT}",
+                "markdown.em": f"italic {self.TEXT}",
+                "markdown.code": f"{self.CODE_TEXT} on {self.INLINE_BG}",
+                "markdown.block_quote": f"italic {self.DIM}",
+                "markdown.item.bullet": self.DIM,
+                "markdown.item.number": self.DIM,
+                "markdown.link": f"underline {self.TEXT}",
+                "markdown.link_url": f"underline {self.TEXT}",
+                "markdown.hr": self.RULE,
+                "markdown.kbd": f"bold {self.TEXT}",
+                "markdown.table.header": f"bold {self.TEXT}",
+                "markdown.table.border": self.RULE,
+            }
+        )
+
+    def css_variables(self) -> dict[str, str]:
+        """``get_theme_variable_defaults`` payload: ``nini-ink`` → ``#000000``."""
+
+        variables = {
+            f"nini-{field.name.lower().replace('_', '-')}": getattr(self, field.name)
+            for field in fields(self)
+            if field.name != "name"
+        }
+        variables["nini-scrim"] = self.scrim()
+        variables["nini-theme-name"] = self.name
+        return variables
+
+
+DARK = Palette(
+    name="dark",
+    INK="#000000",  # main background
+    PANEL="#0A0A0A",  # panels / code blocks / prompt
+    OVERLAY="#12121A",  # modals
+    RULE="#1A1A1A",  # dividers, hairlines
+    EDGE="#2A2A2A",  # box edges, code-block bar
+    EDGE_HOVER="#3A3A3A",
+    EDGE_ACTIVE="#5A5A5A",
+    TEXT="#E0E0E0",  # body (15.9:1 on INK)
+    DIM="#8A8A8A",  # secondary (6.1:1)
+    FAINT="#5A5A5A",  # tertiary / metadata
+    BRAND="#5B5BF5",  # focus, selection, current-item bar
+    OK="#3DDC97",  # the connected dot, nothing else
+    WARN="#C9A227",  # desaturated warning
+    CONFIRM="#E8C46A",  # confirm-dialog border
+    ERR="#C25B5B",  # desaturated error
+    CODE_TEXT="#D6D6D6",
+    CODE_STRING="#B9B9B9",
+    CODE_NUMBER="#CFCFCF",
+    INLINE_BG="#141414",
+    SELECT="#1D1D33",  # current sidebar row
 )
+
+LIGHT = Palette(
+    name="light",
+    INK="#F4F4F0",  # paper
+    PANEL="#FFFFFF",  # panels / code blocks / prompt
+    OVERLAY="#FFFFFF",  # modals (on a paper backdrop a white plate reads as paper)
+    RULE="#DCDCD6",  # hairlines
+    EDGE="#C6C6BE",  # box edges, code-block bar
+    EDGE_HOVER="#B0B0A8",
+    EDGE_ACTIVE="#8A8A82",
+    TEXT="#141414",  # body (16.7:1 on INK)
+    DIM="#5F5F5F",  # secondary (5.8:1)
+    FAINT="#6E6E6E",  # tertiary / metadata (4.6:1)
+    BRAND="#4B4BE0",  # indigo (5.6:1 on paper)
+    OK="#1F8A5F",  # the connected dot, nothing else
+    WARN="#8A6A12",  # warning (4.6:1 on paper)
+    CONFIRM="#8A6A12",  # confirm-dialog border
+    ERR="#A33A3A",  # error (5.9:1 on paper)
+    CODE_TEXT="#1F1F1F",
+    CODE_STRING="#3A3A3A",
+    CODE_NUMBER="#6A6A6A",
+    INLINE_BG="#E8E8E2",
+    SELECT="#E4E4F5",  # current sidebar row
+)
+
+PALETTES: dict[str, Palette] = {"dark": DARK, "light": LIGHT}
+
+_active: Palette = DARK
+
+_FIELD_NAMES = frozenset(field.name for field in fields(Palette))
+_ALIASES = frozenset({"BODY", "MUTED", "SUCCESS", "DANGER"})
+
+
+def active() -> Palette:
+    """The palette the process is currently painting with."""
+
+    return _active
+
+
+def activate(name: str) -> Palette:
+    """Make ``name`` active; unknown names fall back to dark without raising."""
+
+    global _active
+    _active = PALETTES.get(name, DARK)
+    return _active
+
+
+def terminal_is_light(env: Mapping[str, str] | None = None) -> bool:
+    """Infer the terminal background from ``COLORFGBG`` (``fg;bg``).
+
+    ``COLORFGBG="0;15"`` (black on white) is a light terminal.  Missing or
+    malformed values are treated as dark: the archive default.
+    """
+
+    env = os.environ if env is None else env
+    raw = (env.get("COLORFGBG") or "").strip()
+    if not raw:
+        return False
+    parts = [piece.strip() for piece in raw.split(";")]
+    try:
+        # The *last* field is the background; some terminals only send two.
+        background = int(parts[-1])
+    except (ValueError, IndexError):
+        return False
+    return background in _LIGHT_BG_INDICES
+
+
+def resolve_theme(
+    configured: str | None = None,
+    env: Mapping[str, str] | None = None,
+) -> tuple[str, str | None]:
+    """Decide ``dark`` / ``light`` for this run.
+
+    Returns ``(name, warning)``.  ``NINI_THEME`` beats the config file; an
+    unrecognised value (from either source) falls back to ``auto`` and yields a
+    human-readable warning instead of raising.
+    """
+
+    env = os.environ if env is None else env
+    warning: str | None = None
+    requested = (env.get("NINI_THEME") or "").strip().lower()
+    source = "NINI_THEME"
+    if not requested:
+        requested = (configured or "auto").strip().lower()
+        source = "[appearance].theme"
+    if requested not in VALID_THEMES:
+        warning = (
+            f"{source}: unknown theme {requested!r} (expected auto | dark | light)"
+            " — falling back to auto"
+        )
+        requested = "auto"
+    if requested == "auto":
+        return ("light" if terminal_is_light(env) else "dark"), warning
+    return requested, warning
 
 
 def nini_theme() -> Theme:
-    """A fresh theme instance (Rich consoles may mutate theirs)."""
+    """A fresh Rich theme for the *active* palette."""
 
-    return Theme(MARKDOWN_THEME.styles)
+    return _active.markdown_theme()
+
+
+# --- backwards-compatible module attributes ---------------------------------
+# ``from nini_cli.tui import palette as pal`` then ``pal.TEXT`` resolves against
+# the active palette; ``from ... import TEXT`` would snapshot the dark value at
+# import time, so consumers use the module-qualified form instead.
+MARKDOWN_THEME = DARK.markdown_theme()
+"""Dark theme snapshot (kept for older imports; use :func:`nini_theme`)."""
+
+
+def __getattr__(name: str) -> str:
+    if name in _FIELD_NAMES or name in _ALIASES:
+        return str(getattr(_active, name))
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 __all__ = [
-    "BODY",
-    "BRAND",
-    "CODE_TEXT",
-    "DANGER",
-    "DIM",
-    "EDGE",
-    "ERR",
-    "FAINT",
-    "INK",
-    "INLINE_BG",
+    "DARK",
+    "LIGHT",
     "MARKDOWN_THEME",
-    "MUTED",
-    "OK",
-    "PANEL",
-    "RULE",
-    "SELECT",
-    "SUCCESS",
-    "TEXT",
-    "WARN",
+    "PALETTES",
+    "VALID_THEMES",
+    "Palette",
+    "activate",
+    "active",
     "nini_theme",
+    "resolve_theme",
+    "terminal_is_light",
 ]
