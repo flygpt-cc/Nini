@@ -341,7 +341,10 @@ jobs:
 
   github-release:
     name: GitHub release
-    needs: [python-dist, web-dist, relay-image, desktop-dmg, desktop-windows]
+    needs: [version-check, python-dist, web-dist, relay-image, desktop-dmg, desktop-windows]
+    # A failed desktop/web build must not swallow the python release: publish
+    # whatever did build, and let the missing artifacts show up in the notes.
+    if: always() && needs.version-check.result == 'success' && needs.python-dist.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
