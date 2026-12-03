@@ -179,9 +179,9 @@ RenameScreen {
 }
 
 #sessions-box {
-    width: 72;
+    width: 76;
     height: auto;
-    max-height: 24;
+    max-height: 29;
     background: $nini-overlay;
     border: solid $nini-rule;
     padding: 1 2;
@@ -189,7 +189,7 @@ RenameScreen {
 
 #sessions-list {
     height: auto;
-    max-height: 18;
+    max-height: 20;
     background: $nini-overlay;
     border: none;
     padding: 0;

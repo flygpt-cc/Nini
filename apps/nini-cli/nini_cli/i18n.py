@@ -258,6 +258,35 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Server protocol v{protocol} is newer than client v1 — upgrade nini",
     ),
     "tui.emptySessions": ("还没有会话", "No sessions yet"),
+    # Session picker: a timeline (pinned → day groups), paged backwards from the
+    # startup page. Copy mirrors Web/mobile (session.group.*) so the three clients
+    # read the same.
+    "tui.sessions.title": ("切换会话", "Sessions"),
+    "tui.sessions.search": ("搜索标题 / 项目 / id", "Filter by title / project / id"),
+    "tui.sessions.hint": (
+        "enter 打开 · / 搜索 · ctrl+d 删除 · esc 关闭",
+        "enter open · / search · ctrl+d delete · esc close",
+    ),
+    "tui.sessions.group.pinned": ("置顶", "Pinned"),
+    "tui.sessions.group.today": ("今天", "Today"),
+    "tui.sessions.group.yesterday": ("昨天", "Yesterday"),
+    "tui.sessions.noMatch": ("没有匹配的会话", "No session matches"),
+    "tui.sessions.loadOlder": ("加载更早…", "Load older…"),
+    "tui.sessions.loadingMore": ("正在加载更早…", "Loading older…"),
+    "tui.sessions.searchOlder": ("搜索更早的会话…", "Search older sessions…"),
+    "tui.sessions.searchingOlder": ("正在搜索更早的会话…", "Searching older sessions…"),
+    "tui.sessions.loadFailed": (
+        "加载失败：{detail} · enter 重试",
+        "Could not load: {detail} · enter to retry",
+    ),
+    "tui.sessions.searchCapped": (
+        "只搜索了最近 {pages} 页，未找到更早的匹配",
+        "Searched the latest {pages} pages; no older match found",
+    ),
+    "tui.sessions.count": (
+        "{loaded} 个会话 · 继续下滚加载更早",
+        "{loaded} sessions · scroll for older",
+    ),
     "tui.noSessionHint": (
         "还没有会话：按 {key} 新建一个",
         "No session yet — press {key} to create one",
@@ -756,6 +785,26 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.import.updatedSessions": ("更新会话", "Updated sessions"),
     "cli.import.newMessages": ("新增消息", "New messages"),
     "cli.import.newParts": ("新增 part", "New parts"),
+    "cli.import.breakdown": ("会话构成", "Session breakdown"),
+    "cli.import.breakdownValue": (
+        "{subagents} 个子代理 / {roots} 个根",
+        "{subagents} subagents / {roots} roots",
+    ),
+    "cli.import.orphaned": ("孤儿父级（降级 root）", "Orphan parents (degraded to root)"),
+    "cli.import.relinkTitle": ("回填子代理关系（relink）", "Relink subagent parents"),
+    "cli.import.relinkScanned": ("扫描", "Scanned"),
+    "cli.import.relinkBackfilled": ("回填", "Backfilled"),
+    "cli.import.relinkRoots": ("已是根", "Already roots"),
+    "cli.import.relinkUnmatched": ("未匹配", "Unmatched"),
+    "cli.import.relinkUnchanged": ("无需改动", "Unchanged"),
+    "cli.import.relinkComplete": (
+        "扫描 {scanned} · 回填 {relinked} · 已是根 {roots} · 未匹配 {unmatched}",
+        "scanned {scanned} · backfilled {relinked} · already roots {roots} · unmatched {unmatched}",
+    ),
+    "cli.import.optRelink": (
+        "只回填已导入会话的父子关系（不重复插入）。",
+        "Only backfill parent links of imported sessions (no re-insert).",
+    ),
     "cli.import.skippedSessions": ("跳过会话", "Skipped sessions"),
     "cli.import.elapsed": ("耗时", "Elapsed"),
     "cli.import.noNew": (

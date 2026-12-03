@@ -154,6 +154,11 @@ class TuiStore:
         self.sessions: dict[str, SessionData] = {}
         self.session_order: list[str] = []
         self.active_session: str | None = None
+        #: Session-list paging state (contract §27). ``sessions_cursor`` is the
+        #: opaque ``next_before`` of the newest page the app has loaded; the
+        #: picker resumes from it so opening the panel never re-fetches page 1.
+        self.sessions_has_more: bool = False
+        self.sessions_cursor: str | None = None
         self.messages: dict[str, list[str]] = {}
         self.message_by_id: dict[str, MessageData] = {}
         self.parts: dict[str, PartData] = {}
@@ -713,22 +718,26 @@ class TuiStore:
         return Change(structural=True, sessions_changed=True)
 
     def _parse_session(self, raw: Mapping[str, Any]) -> SessionData:
-        return SessionData(
-            id=_str(raw.get("id")),
-            title=_str(raw.get("title"), "New session"),
-            status=_str(raw.get("status"), "idle"),
-            model=raw.get("model") if isinstance(raw.get("model"), str) else None,
-            cwd=raw.get("cwd") if isinstance(raw.get("cwd"), str) else None,
-            created_at=_str(raw.get("created_at")),
-            updated_at=_str(raw.get("updated_at")),
-        )
+        return SessionData.from_wire(raw)
 
     def _sort_sessions(self) -> None:
-        # Most recently updated first; ISO-8601 UTC strings sort lexicographically.
-        self.session_order.sort(
-            key=lambda sid: self.sessions[sid].updated_at if sid in self.sessions else "",
-            reverse=True,
-        )
+        """Pinned first (``pinned_at`` desc), then newest ``updated_at`` first.
+
+        Same order Web and mobile render (contract §32): a pin lifts a session
+        out of the timeline without touching ``updated_at``, so the two keys are
+        independent. ISO-8601 UTC strings sort lexicographically; ``id`` breaks
+        timestamp ties so paging never skips or repeats a row.
+        """
+
+        def key(session_id: str) -> tuple[int, str, str, str]:
+            session = self.sessions.get(session_id)
+            if session is None:
+                return (0, "", "", session_id)
+            if session.pinned:
+                return (1, session.pinned_at or "", session.updated_at, session.id)
+            return (0, "", session.updated_at, session.id)
+
+        self.session_order.sort(key=key, reverse=True)
 
     # ---------------------------------------------------------------- snapshot
     def load_snapshot(

@@ -1,0 +1,286 @@
+"""The session picker's timeline: ordering, day groups, pages and search.
+
+The panel used to show a flat list of ``session_order`` (the 30 rows startup
+fetched) with a truncated id as its only differentiator. Web and mobile render
+the same service data as a **timeline**: pinned first, then newest-first, split
+into local-calendar-day groups, paged backwards through ``GET /api/sessions``.
+
+This module is that model, kept pure — no Textual, no IO — so the ordering and
+grouping rules are tested directly and the screen only paints them:
+
+    sort_sessions(rows)          pinned_at DESC, then updated_at DESC
+    group_sessions(rows, now)    置顶 / 今天 / 昨天 / YYYY-MM-DD
+    SessionTimeline              loaded pages + cursor + query
+
+``SessionTimeline`` deliberately holds only what has been loaded: the service
+owns the archive (700+ sessions on a long-lived machine), and the panel asks for
+one page at a time as the reader scrolls.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+
+from nini_cli.i18n import t
+from nini_cli.tui.models import SessionData
+
+PINNED_KEY = "pinned"
+"""Group key for the pin block (never a calendar day)."""
+
+UNKNOWN_KEY = "unknown"
+"""Group key for a row whose ``updated_at`` cannot be parsed."""
+
+
+@dataclass
+class SessionPage:
+    """One ``GET /api/sessions`` page as the panel consumes it.
+
+    ``pinned`` is contract §32's separate block (the service keeps those rows
+    out of ``items``); ``cursor`` is the opaque ``next_before`` to resume from.
+    """
+
+    items: list[SessionData] = field(default_factory=list)
+    pinned: list[SessionData] = field(default_factory=list)
+    has_more: bool = False
+    cursor: str | None = None
+
+
+@dataclass
+class SessionGroup:
+    """One header row and the sessions under it."""
+
+    key: str
+    label: str
+    items: list[SessionData] = field(default_factory=list)
+
+
+# ------------------------------------------------------------------ timestamps
+def parse_iso(value: str) -> datetime | None:
+    """A tolerant ISO-8601 parser (``Z`` suffix, millisecond precision)."""
+
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed
+
+
+def local_day_key(value: str) -> str | None:
+    """Local-time ``YYYY-MM-DD`` — the user thinks in their own calendar."""
+
+    parsed = parse_iso(value)
+    if parsed is None:
+        return None
+    local = parsed.astimezone()
+    return f"{local.year:04d}-{local.month:02d}-{local.day:02d}"
+
+
+def local_clock(value: str) -> str:
+    """``2026-12-03T10:40:00Z`` → local ``10:40`` ("" when unparsable)."""
+
+    parsed = parse_iso(value)
+    return parsed.astimezone().strftime("%H:%M") if parsed is not None else ""
+
+
+def day_label(key: str, now: datetime | None = None) -> str:
+    """``置顶`` / ``今天`` / ``昨天`` / the key itself / ``—``."""
+
+    if key == PINNED_KEY:
+        return t("tui.sessions.group.pinned")
+    if key == UNKNOWN_KEY:
+        return "—"
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    local = current.astimezone()
+    if key == local.strftime("%Y-%m-%d"):
+        return t("tui.sessions.group.today")
+    if key == (local - timedelta(days=1)).strftime("%Y-%m-%d"):
+        return t("tui.sessions.group.yesterday")
+    return key
+
+
+# --------------------------------------------------------------------- sorting
+def sort_sessions(rows: Iterable[SessionData]) -> list[SessionData]:
+    """Pinned first (``pinned_at`` desc), everything else newest-updated first."""
+
+    pinned: list[SessionData] = []
+    rest: list[SessionData] = []
+    for row in rows:
+        (pinned if row.pinned else rest).append(row)
+    pinned.sort(key=lambda item: (item.pinned_at or "", item.updated_at, item.id), reverse=True)
+    rest.sort(key=lambda item: (item.updated_at, item.id), reverse=True)
+    return pinned + rest
+
+
+def filter_sessions(rows: Sequence[SessionData], query: str) -> list[SessionData]:
+    """Case-insensitive substring match on title, project name and id.
+
+    Only the **loaded** rows are filtered — the caller offers "search older
+    sessions" to page more in instead of fetching the whole archive here.
+    """
+
+    needle = query.strip().casefold()
+    if not needle:
+        return list(rows)
+    matches: list[SessionData] = []
+    for row in rows:
+        title = (row.title or "").casefold()
+        project = (row.project or "").casefold()
+        if (
+            needle in title
+            or needle in (row.id or "").casefold()
+            or (project and needle in project)
+        ):
+            matches.append(row)
+    return matches
+
+
+def group_sessions(rows: Sequence[SessionData], now: datetime | None = None) -> list[SessionGroup]:
+    """Group **already sorted** rows: one pinned group above the day groups."""
+
+    groups: list[SessionGroup] = []
+    by_key: dict[str, SessionGroup] = {}
+    pinned: list[SessionData] = []
+    unknown: list[SessionData] = []
+    for row in rows:
+        if row.pinned:
+            pinned.append(row)
+            continue
+        key = local_day_key(row.updated_at)
+        if key is None:
+            unknown.append(row)
+            continue
+        group = by_key.get(key)
+        if group is None:
+            group = SessionGroup(key=key, label=day_label(key, now))
+            by_key[key] = group
+            groups.append(group)
+        group.items.append(row)
+    result: list[SessionGroup] = []
+    if pinned:
+        result.append(SessionGroup(PINNED_KEY, day_label(PINNED_KEY, now), pinned))
+    result.extend(groups)
+    if unknown:
+        result.append(SessionGroup(UNKNOWN_KEY, day_label(UNKNOWN_KEY, now), unknown))
+    return result
+
+
+# --------------------------------------------------------------------- timeline
+class SessionTimeline:
+    """Everything the picker has loaded so far, plus where to resume.
+
+    ``rows`` seeds it from the store (the startup page the sidebar already
+    shows), ``has_more`` / ``cursor`` come from the same response so "load
+    older" continues after the 30 rows the reader can already see.
+    """
+
+    def __init__(
+        self,
+        rows: Iterable[SessionData] = (),
+        *,
+        has_more: bool = False,
+        cursor: str | None = None,
+    ) -> None:
+        self._pinned: dict[str, SessionData] = {}
+        self._items: list[SessionData] = []
+        self._ids: set[str] = set()
+        self.has_more = has_more
+        self.cursor = cursor
+        self.query = ""
+        self.error = ""
+        for row in rows:
+            self._remember(row)
+
+    # -- data ------------------------------------------------------------
+    def _remember(self, row: SessionData) -> bool:
+        if not row.id or row.id in self._ids:
+            return False
+        self._ids.add(row.id)
+        if row.pinned:
+            self._pinned[row.id] = row
+        else:
+            self._items.append(row)
+        return True
+
+    def add_page(self, page: SessionPage) -> int:
+        """Append one page; returns how many *new* rows it contained."""
+
+        added = 0
+        for row in page.pinned:
+            added += 1 if self._remember(row) else 0
+        for row in page.items:
+            added += 1 if self._remember(row) else 0
+        # A pinned row arriving in ``items`` on a later page belongs to the pin
+        # block, not the timeline (its id is already remembered).
+        self.has_more = page.has_more
+        if page.cursor:
+            self.cursor = page.cursor
+        return added
+
+    def delete(self, session_id: str) -> bool:
+        """Drop one row **without** touching the paging cursor."""
+
+        if session_id not in self._ids:
+            return False
+        self._ids.discard(session_id)
+        self._pinned.pop(session_id, None)
+        self._items = [row for row in self._items if row.id != session_id]
+        return True
+
+    # -- views -----------------------------------------------------------
+    @property
+    def pinned_rows(self) -> list[SessionData]:
+        return list(self._pinned.values())
+
+    @property
+    def items(self) -> list[SessionData]:
+        return list(self._items)
+
+    @property
+    def rows(self) -> list[SessionData]:
+        """All loaded rows in timeline order (pinned first)."""
+
+        return sort_sessions([*self._pinned.values(), *self._items])
+
+    def get(self, session_id: str) -> SessionData | None:
+        return self._pinned.get(session_id) or next(
+            (row for row in self._items if row.id == session_id), None
+        )
+
+    def loaded_count(self) -> int:
+        return len(self._ids)
+
+    def matches(self) -> list[SessionData]:
+        return filter_sessions(self.rows, self.query)
+
+    def match_count(self) -> int:
+        return len(filter_sessions(self.rows, self.query))
+
+    def groups(self, now: datetime | None = None) -> list[SessionGroup]:
+        return group_sessions(self.matches(), now)
+
+    def is_empty(self) -> bool:
+        return not self._ids
+
+
+__all__ = [
+    "PINNED_KEY",
+    "UNKNOWN_KEY",
+    "SessionGroup",
+    "SessionPage",
+    "SessionTimeline",
+    "day_label",
+    "filter_sessions",
+    "group_sessions",
+    "local_clock",
+    "local_day_key",
+    "parse_iso",
+    "sort_sessions",
+]

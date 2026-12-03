@@ -14,6 +14,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from rich.cells import cell_len
 from rich.console import Console
 from rich.segment import Segment
 from rich.style import Style
@@ -51,6 +52,7 @@ from nini_cli.tui.render import (
     strip_background,
     truncate_cells,
 )
+from nini_cli.tui.session_timeline import SessionTimeline, local_clock
 from nini_cli.tui.status_line import compose_status_line
 from nini_cli.tui.store import TuiStore
 
@@ -2724,72 +2726,540 @@ class HistorySearchScreen(KeymapDialog):
             self.finish(None)
 
 
+class TimelineOptionList(OptionList):
+    """An :class:`OptionList` that reports scroll-bottom and sentinel landings.
+
+    The session timeline pages backwards on demand. Two gestures mean "load
+    more": the wheel reaching the last row, and the highlight landing on the
+    ``加载更早…`` / ``搜索更早…`` row. Both are reported as messages so the screen
+    never has to guess whether a highlight change was the user or a repaint.
+    """
+
+    class NearBottom(Message):
+        """The last row is in view — the screen may fetch the next page."""
+
+    class SentinelReached(Message):
+        """The highlight moved onto a paging row the user can act on."""
+
+        def __init__(self, option_id: str) -> None:
+            super().__init__()
+            self.option_id = option_id
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        #: Ids the screen considers "load more" rows (set after compose).
+        self.sentinel_ids: set[str] = set()
+        #: Set while the screen restores its own highlight/scroll position: a
+        #: repaint that scrolls must not look like the reader reaching the end.
+        self.suppress_near_bottom = False
+
+    def watch_scroll_y(self, old_scroll_y: float, new_scroll_y: float) -> None:
+        super().watch_scroll_y(old_scroll_y, new_scroll_y)
+        try:
+            if self.suppress_near_bottom:
+                return
+            if self.max_scroll_y > 0 and self.scroll_target_y >= self.max_scroll_y:
+                self.post_message(self.NearBottom())
+        except Exception:  # noqa: BLE001 — a scroll hook must never break scrolling
+            return
+
+    def action_cursor_down(self) -> None:
+        super().action_cursor_down()
+        self._report_sentinel()
+
+    def action_cursor_up(self) -> None:
+        super().action_cursor_up()
+        self._report_sentinel()
+
+    def _report_sentinel(self) -> None:
+        index = self.highlighted
+        if index is None:
+            return
+        try:
+            option = self.get_option_at_index(index)
+        except Exception:  # noqa: BLE001 — stale index during a repaint
+            return
+        identifier = getattr(option, "id", None)
+        if identifier and str(identifier) in self.sentinel_ids:
+            self.post_message(self.SentinelReached(str(identifier)))
+
+
 class SessionsScreen(KeymapDialog):
-    """``<leader>l`` — pick another session, ``ctrl+d`` deletes (with confirm)."""
+    """``<leader>l`` — the session timeline: pinned, day groups, paged, searchable.
+
+    The panel is not "the 30 rows startup fetched": it continues the service's
+    keyset pagination (``?before=<cursor>``) as the reader scrolls, groups rows
+    by local calendar day exactly like Web/mobile, and filters on title, project
+    name and id. Deleting happens in place (confirm dialog on top) so the list
+    keeps its scroll position.
+    """
 
     allow_delete = True
+
+    MAX_SEARCH_PAGES = 10
+    """How many extra pages "search older" may walk before giving up."""
+
+    LOAD_MORE_ID = "__sessions_load_more__"
+    SEARCH_MORE_ID = "__sessions_search_more__"
+    RETRY_ID = "__sessions_retry__"
+    EMPTY_ID = "__sessions_empty__"
+    LOADING_ID = "__sessions_loading__"
+    CAP_ID = "__sessions_search_capped__"
 
     DEFAULT_CSS = """
     SessionsScreen { align: center middle; background: $nini-scrim; }
     #sessions-box {
-        width: 74;
+        width: 76;
         height: auto;
-        max-height: 22;
+        max-height: 29;
         background: $nini-overlay;
         border: solid $nini-brand;
         padding: 1 2;
     }
-    #sessions-list { height: auto; max-height: 16; background: $nini-overlay; }
+    #sessions-query { height: 1; margin-bottom: 1; border: none; background: $nini-overlay; }
+    #sessions-list { height: auto; max-height: 20; background: $nini-overlay; }
+    #sessions-status { height: auto; }
+    #sessions-hint { height: auto; }
     """
 
-    def __init__(self, sessions: Sequence[SessionData], active: str | None) -> None:
-        super().__init__()
-        self._sessions = list(sessions)
-        self._active = active
+    BINDINGS = [
+        Binding("slash", "focus_search", "search", show=False),
+        Binding("down", "list_next", "next", show=False),
+        Binding("j", "list_next", "next", show=False),
+        Binding("k", "list_previous", "previous", show=False),
+    ]
 
+    def __init__(
+        self,
+        sessions: Sequence[SessionData],
+        active: str | None,
+        *,
+        loader: Any = None,
+        deleter: Any = None,
+        has_more: bool = False,
+        cursor: str | None = None,
+        now: Any = None,
+    ) -> None:
+        super().__init__()
+        self._active = active
+        self._loader = loader
+        self._deleter = deleter
+        self._now = now
+        self.timeline = SessionTimeline(sessions, has_more=has_more, cursor=cursor)
+        self._loading = False
+        self._load_pending = False
+        self._search_pages = 0
+        self._status = ""
+
+    # -- layout ----------------------------------------------------------
     def compose(self) -> ComposeResult:
         with Vertical(id="sessions-box"):
-            yield Static(Text("切换会话 / Sessions", style=f"bold {pal.BRAND}"))
-            yield OptionList(id="sessions-list")
-            hint = Text()
-            hint.append("enter 打开   ", style=pal.MUTED)
-            hint.append("ctrl+d 删除   ", style=pal.MUTED)
-            hint.append("esc 关闭", style=pal.MUTED)
-            yield Static(hint)
+            yield Static(Text(t("tui.sessions.title"), style=f"bold {pal.BRAND}"))
+            yield Input(placeholder=t("tui.sessions.search"), id="sessions-query")
+            yield TimelineOptionList(id="sessions-list")
+            yield Static(Text(""), id="sessions-status")
+            yield Static(Text(t("tui.sessions.hint"), style=pal.MUTED), id="sessions-hint")
 
     def on_dialog_mount(self) -> None:
-        options = self.query_one("#sessions-list", OptionList)
-        for index, session in enumerate(self._sessions):
-            label = Text()
-            mark = "●" if session.id == self._active else "○"
-            label.append(f"{mark} ", style=pal.SUCCESS if session.id == self._active else pal.MUTED)
-            label.append(session.short_title, style="bold" if session.id == self._active else "")
-            label.append(f"  {session.id[:10]} · {session.status}", style=pal.MUTED)
-            options.add_option(Option(label, id=session.id))
-            if session.id == self._active:
-                options.highlighted = index
+        options = self.query_one("#sessions-list", TimelineOptionList)
+        options.sentinel_ids = {
+            self.LOAD_MORE_ID,
+            self.SEARCH_MORE_ID,
+            self.RETRY_ID,
+            self.CAP_ID,
+            self.EMPTY_ID,
+            self.LOADING_ID,
+        }
+        self._refresh_list()
         options.focus()
 
-    def select(self, option_id: str | None) -> None:
-        if option_id:
-            self.finish(SessionChoice("switch", option_id))
+    def relocalize(self) -> None:
+        """A ``/lang`` switch while the panel is open: recompute every label."""
+
+        try:
+            self.query_one("#sessions-query", Input).placeholder = t("tui.sessions.search")
+            self.query_one("#sessions-hint", Static).update(
+                Text(t("tui.sessions.hint"), style=pal.MUTED)
+            )
+        except Exception:  # noqa: BLE001 — not mounted / teardown race
+            return
+        self._refresh_list()
+
+    # -- helpers ---------------------------------------------------------
+    def _now_value(self):
+        return self._now() if callable(self._now) else None
+
+    def _highlighted_id(self) -> str | None:
+        try:
+            options = self.query_one("#sessions-list", TimelineOptionList)
+        except Exception:  # noqa: BLE001 — before compose
+            return None
+        index = options.highlighted
+        if index is None:
+            return None
+        try:
+            option = options.get_option_at_index(index)
+        except Exception:  # noqa: BLE001 — stale index
+            return None
+        identifier = getattr(option, "id", None)
+        return str(identifier) if identifier else None
+
+    def _row_label(self, row: SessionData) -> Text:
+        active = row.id == self._active
+        if row.status in {"error", "failed"}:
+            dot, dot_style = "●", pal.ERR
+        elif row.status in {"running", "pending"}:
+            dot, dot_style = "●", pal.BRAND
+        elif active:
+            dot, dot_style = "●", pal.SUCCESS
         else:
-            self.finish(None)
+            dot, dot_style = "·", pal.FAINT
+        text = Text()
+        text.append(f"{dot} ", style=dot_style)
+        text.append(f"{local_clock(row.updated_at) or '--:--'}  ", style=pal.MUTED)
+        text.append(
+            truncate_cells(row.title or t("tui.newSession"), 34),
+            style=f"bold {pal.TEXT}" if active else pal.TEXT,
+        )
+        project = row.project
+        if project:
+            text.append("  ")
+            text.append(truncate_cells(project, 14), style=pal.FAINT)
+        return text
+
+    def _group_label(self, label: str) -> Text:
+        text = Text()
+        text.append(f" {label} ", style=f"bold {pal.DIM}")
+        pad = max(4, 58 - cell_len(label))
+        text.append("─" * pad, style=pal.FAINT)
+        return text
+
+    def _sentinel(self, text: str, *, ident: str, style: str, disabled: bool = False) -> None:
+        options = self.query_one("#sessions-list", TimelineOptionList)
+        options.add_option(Option(Text(text, style=style), id=ident, disabled=disabled))
+
+    # -- painting --------------------------------------------------------
+    def _refresh_list(self) -> None:
+        """Repaint the option list, keeping the highlighted row and scroll offset.
+
+        Only the loaded rows are ever added (30 at open, +30 per page): the
+        panel's first frame does not depend on how large the archive is.
+        """
+
+        options = self.query_one("#sessions-list", TimelineOptionList)
+        keep_id = self._highlighted_id()
+        keep_scroll = options.scroll_target_y
+        options.clear_options()
+
+        groups = self.timeline.groups(self._now_value())
+        rows = 0
+        for group in groups:
+            options.add_option(Option(self._group_label(group.label), disabled=True))
+            for row in group.items:
+                options.add_option(Option(self._row_label(row), id=row.id))
+                rows += 1
+
+        searchable = bool(self.timeline.query.strip())
+        if self.timeline.error:
+            self._sentinel(
+                t("tui.sessions.loadFailed", detail=self.timeline.error),
+                ident=self.RETRY_ID,
+                style=pal.ERR,
+            )
+        elif self._loading:
+            self._sentinel(
+                t("tui.sessions.searchingOlder") if searchable else t("tui.sessions.loadingMore"),
+                ident=self.LOADING_ID,
+                style=pal.MUTED,
+                disabled=True,
+            )
+        elif self.timeline.has_more and self._loader is not None:
+            if searchable:
+                if self._search_pages >= self.MAX_SEARCH_PAGES:
+                    self._sentinel(
+                        t("tui.sessions.searchCapped", pages=self.MAX_SEARCH_PAGES),
+                        ident=self.CAP_ID,
+                        style=pal.FAINT,
+                        disabled=True,
+                    )
+                else:
+                    self._sentinel(
+                        t("tui.sessions.searchOlder"), ident=self.SEARCH_MORE_ID, style=pal.BRAND
+                    )
+            else:
+                self._sentinel(
+                    t("tui.sessions.loadOlder"), ident=self.LOAD_MORE_ID, style=pal.BRAND
+                )
+
+        if (
+            rows == 0
+            and not self._loading
+            and not self.timeline.error
+            and not self.timeline.has_more
+        ):
+            label = t("tui.sessions.noMatch") if searchable else t("tui.emptySessions")
+            self._sentinel(label, ident=self.EMPTY_ID, style=pal.MUTED, disabled=True)
+
+        self._update_status(rows)
+        self._restore(options, keep_id, keep_scroll)
+
+    def _update_status(self, rows: int) -> None:
+        try:
+            status = self.query_one("#sessions-status", Static)
+        except Exception:  # noqa: BLE001
+            return
+        if self._status:
+            status.update(Text(self._status, style=pal.ERR))
+            return
+        if self.timeline.query.strip() and rows == 0:
+            status.update(Text(t("tui.sessions.noMatch"), style=pal.MUTED))
+            return
+        loaded = self.timeline.loaded_count()
+        status.update(Text(t("tui.sessions.count", loaded=loaded), style=pal.FAINT))
+
+    def _restore(
+        self,
+        options: TimelineOptionList,
+        keep_id: str | None,
+        keep_scroll: float,
+    ) -> None:
+        index = None
+        if keep_id:
+            for position in range(options.option_count):
+                if str(getattr(options.get_option_at_index(position), "id", "") or "") == keep_id:
+                    index = position
+                    break
+        if index is not None and keep_id in {self.LOAD_MORE_ID, self.SEARCH_MORE_ID}:
+            # After a page lands, sitting on the sentinel would re-request the
+            # next page as soon as the list repaints: step back onto the row the
+            # reader just reached (the last row of the newly loaded page).
+            index = self._row_before(options, index)
+        if index is None:
+            index = self._first_option_index(options)
+        # Setting ``highlighted`` scrolls to the row and would otherwise read as
+        # "the reader hit the bottom" (another page request per repaint).
+        options.suppress_near_bottom = True
+        try:
+            if index is not None:
+                try:
+                    options.highlighted = index
+                except Exception:  # noqa: BLE001 — empty list
+                    options.highlighted = None
+            else:
+                options.highlighted = None
+            if keep_scroll:
+                options.scroll_to(y=keep_scroll, animate=False)
+        finally:
+            options.suppress_near_bottom = False
+
+    @staticmethod
+    def _row_before(options: TimelineOptionList, index: int) -> int | None:
+        """Nearest selectable session row at or above ``index`` (never a sentinel)."""
+
+        for position in range(index, -1, -1):
+            option = options.get_option_at_index(position)
+            identifier = getattr(option, "id", None)
+            if identifier and not str(identifier).startswith("__sessions_"):
+                return position
+        return None
+
+    @staticmethod
+    def _first_option_index(options: TimelineOptionList) -> int | None:
+        """First row the reader can act on (a session, or a retry/load row)."""
+
+        for position in range(options.option_count):
+            option = options.get_option_at_index(position)
+            if not getattr(option, "disabled", False):
+                return position
+        return 0 if options.option_count else None
+
+    # -- loading ---------------------------------------------------------
+    def _start_load(self, *, for_search: bool) -> None:
+        if self._loading or self._load_pending:
+            return
+        if self._loader is None or not self.timeline.has_more:
+            return
+        if for_search and self._search_pages >= self.MAX_SEARCH_PAGES:
+            return
+        # Claim the slot synchronously: a second trigger in the same message
+        # batch (a Down that both lands on "load older" *and* reaches the bottom)
+        # must not start a second page.
+        self._load_pending = True
+        self.run_worker(
+            self._load_more(for_search=for_search), name="sessions-page", group="sessions"
+        )
+
+    async def _load_more(self, *, for_search: bool = False) -> None:
+        """Fetch one page (or walk pages until "search older" hits something).
+
+        The search walk is bounded by :attr:`MAX_SEARCH_PAGES` **per query**: a
+        700-session archive is never pulled down just to answer one filter.
+        """
+
+        self._load_pending = False
+        if self._loading:
+            return
+        if not self.timeline.has_more:
+            return
+        self._loading = True
+        self.timeline.error = ""
+        self._status = ""
+        before = self.timeline.match_count() if for_search else 0
+        self._refresh_list()
+        try:
+            while True:
+                page = await self._loader(self.timeline.cursor)
+                added = self.timeline.add_page(page)
+                if for_search:
+                    self._search_pages += 1
+                if not self.timeline.has_more or not for_search:
+                    break
+                if self.timeline.match_count() > before:
+                    break
+                if added == 0:
+                    break
+                if self._search_pages >= self.MAX_SEARCH_PAGES:
+                    break
+        except Exception as exc:  # noqa: BLE001 — surfaced as a retry row
+            self.timeline.error = str(exc) or type(exc).__name__
+        finally:
+            self._loading = False
+            if self.is_mounted:
+                self._refresh_list()
+
+    # -- actions ---------------------------------------------------------
+    def action_focus_search(self) -> None:
+        self.query_one("#sessions-query", Input).focus()
+
+    def _move_into_list(self) -> bool:
+        """Arrow keys typed in the search box belong to the list below it."""
+
+        if not self.query_one("#sessions-query", Input).has_focus:
+            return False
+        self.query_one("#sessions-list", TimelineOptionList).focus()
+        return True
+
+    def action_list_next(self) -> None:
+        if self._move_into_list():
+            # Landing on a sentinel row is the keyboard's "load more" trigger
+            # (the list reports it from ``action_cursor_down``).
+            self.query_one("#sessions-list", TimelineOptionList).action_cursor_down()
+
+    def action_list_previous(self) -> None:
+        if self._move_into_list():
+            self.query_one("#sessions-list", TimelineOptionList).action_cursor_up()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "sessions-query":
+            return
+        self.timeline.query = event.value
+        self._search_pages = 0
+        self._status = ""
+        self._refresh_list()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "sessions-query":
+            return
+        event.stop()
+        options = self.query_one("#sessions-list", TimelineOptionList)
+        options.focus()
+        if options.highlighted is None:
+            options.highlighted = self._first_option_index(options)
+
+    def on_timeline_option_list_sentinel_reached(
+        self, event: TimelineOptionList.SentinelReached
+    ) -> None:
+        event.stop()
+        if event.option_id == self.LOAD_MORE_ID:
+            self._start_load(for_search=False)
+        elif event.option_id == self.SEARCH_MORE_ID:
+            self._start_load(for_search=True)
+
+    def on_timeline_option_list_near_bottom(self, event: TimelineOptionList.NearBottom) -> None:
+        event.stop()
+        # The message may be delivered after a page landed (the list got taller),
+        # so re-check: a reader who is no longer at the bottom must not keep
+        # pulling pages just because the position was the bottom a frame ago.
+        try:
+            options = self.query_one("#sessions-list", TimelineOptionList)
+            if options.scroll_target_y < options.max_scroll_y:
+                return
+        except Exception:  # noqa: BLE001 — unmounted
+            return
+        if self.timeline.query.strip():
+            if self.timeline.has_more and self._search_pages < self.MAX_SEARCH_PAGES:
+                self._start_load(for_search=True)
+        else:
+            self._start_load(for_search=False)
+
+    def on_option_list_option_selected(self, event: TimelineOptionList.OptionSelected) -> None:
+        event.stop()
+        self.select(str(event.option.id) if event.option.id is not None else None)
+
+    def select(self, option_id: str | None) -> None:
+        if not option_id:
+            return
+        if option_id == self.LOAD_MORE_ID:
+            self._start_load(for_search=False)
+            return
+        if option_id == self.SEARCH_MORE_ID:
+            self._start_load(for_search=True)
+            return
+        if option_id == self.RETRY_ID:
+            self._start_load(for_search=bool(self.timeline.query.strip()))
+            return
+        if option_id.startswith("__sessions_"):
+            return
+        self.finish(SessionChoice("switch", option_id))
 
     def action_dialog_delete(self) -> None:
-        options = self.primary_list()
-        if options is None or options.highlighted is None:
+        # `ctrl+d` while the search box has focus is Input's "delete right";
+        # the dialog binding is priority, so refuse instead of deleting a row the
+        # reader is not looking at (Enter moves focus to the list first).
+        try:
+            if not self.query_one("#sessions-list", TimelineOptionList).has_focus:
+                return
+        except Exception:  # noqa: BLE001 — not mounted
             return
-        option = options.get_option_at_index(options.highlighted)
-        if option.id is not None:
-            self.finish(SessionChoice("delete", str(option.id)))
+        session_id = self._highlighted_id()
+        if not session_id or session_id.startswith("__sessions_"):
+            return
+        if self._deleter is None:
+            self._status = t("tui.deleteUnsupported")
+            self._refresh_list()
+            return
+        row = self.timeline.get(session_id)
+        label = row.short_title if row is not None else session_id
+        self.app.push_screen(
+            ConfirmScreen(t("tui.confirmDelete", title=label)),
+            lambda confirmed: self._delete_confirmed(session_id, bool(confirmed)),
+        )
+
+    def _delete_confirmed(self, session_id: str, confirmed: bool) -> None:
+        if not confirmed:
+            return
+        self.run_worker(self._delete_row(session_id), name="sessions-delete", group="sessions")
+
+    async def _delete_row(self, session_id: str) -> None:
+        try:
+            await self._deleter(session_id)
+        except Exception as exc:  # noqa: BLE001 — keep the row, say why
+            self._status = t("tui.deleteFailed", detail=exc)
+            self._refresh_list()
+            return
+        self._status = ""
+        # Remove just this row: the cursor and the scroll position stay where
+        # they are (the list must not jump back to the top).
+        self.timeline.delete(session_id)
+        if self.is_mounted:
+            self._refresh_list()
 
 
 @dataclass(frozen=True)
 class SessionChoice:
     """What the session dialog asked the app to do."""
 
-    action: str  # "switch" | "delete"
+    action: str  # "switch" (deletion is handled inside the panel)
     session_id: str
 
 
@@ -3050,6 +3520,7 @@ __all__ = [
     "SessionsScreen",
     "SplashScreen",
     "StatusBar",
+    "TimelineOptionList",
     "TranscriptView",
     "at_token",
     "command_token",

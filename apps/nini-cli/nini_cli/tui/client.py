@@ -34,6 +34,10 @@ class TuiClient(Protocol):
 
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]: ...
 
+    async def page_sessions(
+        self, limit: int = 30, before: str | None = None
+    ) -> dict[str, Any]: ...
+
     async def create_session(self, title: str | None = None) -> dict[str, Any]: ...
 
     async def delete_session(self, session_id: str) -> None: ...
@@ -127,6 +131,17 @@ class NiniClientAdapter:
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         self.requests.add("sessions")
         return await self._client.list_sessions(limit=limit)
+
+    async def page_sessions(
+        self, limit: int = 30, before: str | None = None
+    ) -> dict[str, Any]:
+        """One keyset page (contract §27/§32): ``items``, ``pinned``, has_more, cursor.
+
+        The session picker resumes from ``next_before``; the startup list keeps
+        using :meth:`list_sessions` so a pre-cursor service still works.
+        """
+        self.requests.add("sessions")
+        return await self._client.list_sessions_page(limit=limit, before=before)
 
     async def create_session(
         self, title: str | None = None, *, model: str | None = None

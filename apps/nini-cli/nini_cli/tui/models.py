@@ -7,7 +7,10 @@ These are intentionally plain dataclasses (not pydantic): the TUI applies
 
 from __future__ import annotations
 
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 TEXT_PART_TYPES = frozenset({"text", "reasoning"})
 TOOL_PART_TYPES = frozenset({"tool"})
@@ -65,11 +68,53 @@ class SessionData:
     cwd: str | None = None
     created_at: str = ""
     updated_at: str = ""
+    #: Contract §32 pin instant; ``None`` means "not pinned". A pinned session
+    #: is not a status — pinning never reorders ``updated_at``.
+    pinned_at: str | None = None
 
     @property
     def short_title(self) -> str:
         title = (self.title or "New session").strip() or "New session"
         return title if len(title) <= 34 else title[:31] + "..."
+
+    @property
+    def pinned(self) -> bool:
+        return bool(self.pinned_at)
+
+    @property
+    def project(self) -> str | None:
+        """``basename`` of the session's working directory (the row's badge).
+
+        Web and mobile label rows with it so two sessions sharing a title prefix
+        stay distinguishable; a session without ``cwd`` has no project.
+        """
+
+        cwd = (self.cwd or "").strip().rstrip("/\\")
+        if not cwd:
+            return None
+        parts = re.split(r"[/\\]", cwd)
+        return parts[-1] or None
+
+    @classmethod
+    def from_wire(cls, raw: Mapping[str, Any]) -> SessionData:
+        """Parse a wire session tolerantly (contract §7: a broken payload never
+        kills the event loop — every field falls back instead of raising)."""
+
+        def text(key: str, default: str = "") -> str:
+            value = raw.get(key)
+            return value if isinstance(value, str) else default
+
+        pinned = raw.get("pinned_at")
+        return cls(
+            id=text("id"),
+            title=text("title", "New session"),
+            status=text("status", "idle"),
+            model=raw.get("model") if isinstance(raw.get("model"), str) else None,
+            cwd=raw.get("cwd") if isinstance(raw.get("cwd"), str) else None,
+            created_at=text("created_at"),
+            updated_at=text("updated_at"),
+            pinned_at=pinned if isinstance(pinned, str) and pinned else None,
+        )
 
 
 @dataclass

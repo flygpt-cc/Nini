@@ -49,9 +49,10 @@ from nini_cli.tui.keymap import (
     Keymap,
     action_spec,
 )
-from nini_cli.tui.models import Change, PermissionEntry
+from nini_cli.tui.models import Change, PermissionEntry, SessionData
 from nini_cli.tui.pointer import PointerCursor
 from nini_cli.tui.render import flatten_tree
+from nini_cli.tui.session_timeline import SessionPage
 from nini_cli.tui.status_line import FRAME_MS, StatusKeys
 from nini_cli.tui.store import TuiStore, env_max_iterations
 from nini_cli.tui.stream import EventPump
@@ -89,7 +90,24 @@ from nini_cli.tui.widgets import (
 MAX_HISTORY = 100
 
 SESSION_LIST_LIMIT = 30
-"""Sessions fetched at startup — the sidebar needs a screenful, not the archive."""
+"""Sessions fetched at startup — the sidebar needs a screenful, not the archive.
+
+The picker pages backwards from this same page size (30 per request), so opening
+it never re-fetches what startup already loaded.
+"""
+
+
+def _raw_rows(value: Any) -> list[Any]:
+    return value if isinstance(value, list) else []
+
+
+def _wire_sessions(value: Any) -> list[SessionData]:
+    """Tolerant ``[{...}]`` → ``[SessionData]`` (a broken row is skipped)."""
+
+    if not isinstance(value, list):
+        return []
+    return [SessionData.from_wire(item) for item in value if isinstance(item, dict)]
+
 
 LOAD_EARLIER_PAGE = 50
 """Messages per history page (snapshot?limit= and messages?before=)."""
@@ -578,8 +596,30 @@ class NiniTUIApp(App[None]):
                     self.store.workspace = workspace
                 if self.workspace_root:
                     self.store.workspace = self.workspace_root
-            sessions = await client.list_sessions(limit=SESSION_LIST_LIMIT)
-            self.store.set_sessions(sessions)
+            if supports(client, "page_sessions"):
+                # Startup uses the same keyset page the picker resumes from, so
+                # opening the panel continues *after* these 30 rows instead of
+                # fetching page one again. `pinned` is a separate block
+                # (contract §32): the service keeps those rows out of `items`,
+                # so merging it here is what keeps pinned sessions in the
+                # sidebar at all.
+                raw = await client.page_sessions(limit=SESSION_LIST_LIMIT)  # type: ignore[attr-defined]
+                payload = raw if isinstance(raw, dict) else {}
+                # ``set_sessions`` parses wire rows itself; pinned first so the
+                # sidebar reads like the panel even before it is opened.
+                wire = [*_raw_rows(payload.get("pinned")), *_raw_rows(payload.get("items"))]
+                rows = [item for item in wire if isinstance(item, dict)]
+                self.store.set_sessions(rows)
+                self.store.sessions_has_more = bool(payload.get("has_more"))
+                cursor = payload.get("next_before")
+                self.store.sessions_cursor = (
+                    cursor if isinstance(cursor, str) and cursor else None
+                )
+            else:
+                sessions = await client.list_sessions(limit=SESSION_LIST_LIMIT)
+                self.store.set_sessions(sessions)
+                self.store.sessions_has_more = False
+                self.store.sessions_cursor = None
             # The list is the whole startup payload. No snapshot, no messages:
             # a transcript is fetched only when the reader opens a session (the
             # main pane shows the welcome state until then).
@@ -1604,14 +1644,57 @@ class NiniTUIApp(App[None]):
         self.run_worker(self._new_session(), name="session")
 
     def _act_session_list(self, action_id: str = "") -> None:
+        self._open_sessions()
+
+    def _open_sessions(self) -> None:
+        """Open the session timeline (one entry point for ``<leader>l`` and ``/sessions``)."""
+
         if self._modal_open():
             return
+        rows = [
+            self.store.sessions[sid]
+            for sid in self.store.session_order
+            if sid in self.store.sessions
+        ]
+        client = self._client
+        loader = (
+            self._load_session_page
+            if client is not None and supports(client, "page_sessions")
+            else None
+        )
+        deleter = (
+            self._delete_session_quiet
+            if client is not None and supports(client, "delete_session")
+            else None
+        )
         self.push_screen(
             SessionsScreen(
-                [self.store.sessions[sid] for sid in self.store.session_order],
+                rows,
                 self.store.active_session,
+                loader=loader,
+                deleter=deleter,
+                has_more=self.store.sessions_has_more,
+                cursor=self.store.sessions_cursor,
             ),
             self._session_result,
+        )
+
+    async def _load_session_page(self, before: str | None) -> SessionPage:
+        """One ``GET /api/sessions?before=<cursor>`` page for the picker."""
+
+        client = self._ensure_client()
+        if not supports(client, "page_sessions"):
+            return SessionPage(items=[], has_more=False)
+        raw = await client.page_sessions(  # type: ignore[attr-defined]
+            limit=SESSION_LIST_LIMIT, before=before
+        )
+        payload = raw if isinstance(raw, dict) else {}
+        cursor = payload.get("next_before")
+        return SessionPage(
+            items=_wire_sessions(payload.get("items")),
+            pinned=_wire_sessions(payload.get("pinned")),
+            has_more=bool(payload.get("has_more")),
+            cursor=cursor if isinstance(cursor, str) and cursor else None,
         )
 
     def _act_session_interrupt(self, action_id: str = "") -> None:
@@ -2439,9 +2522,8 @@ class NiniTUIApp(App[None]):
         if result is None:
             self.prompt.focus()
             return
-        if result.action == "delete":
-            self._confirm_delete(result.session_id)
-            return
+        # Deleting happens inside the panel (confirm dialog on top, row removed
+        # in place); the dialog only ever reports a session to open.
         self.run_worker(self._switch_session(result.session_id), name="session")
 
     def _confirm_delete(self, session_id: str) -> None:
@@ -2459,16 +2541,24 @@ class NiniTUIApp(App[None]):
         self.run_worker(self._delete_session(session_id), name="delete")
 
     async def _delete_session(self, session_id: str) -> None:
-        client = self._ensure_client()
         try:
-            if supports(client, "delete_session"):
-                await client.delete_session(session_id)  # type: ignore[attr-defined]
-            else:
-                raise RuntimeError(t("tui.deleteUnsupported"))
+            await self._delete_session_quiet(session_id)
         except Exception as exc:  # noqa: BLE001
             self.store.add_system_message("! " + t("tui.deleteFailed", detail=exc))
             self._refresh_views(Change(structural=True))
-            return
+
+    async def _delete_session_quiet(self, session_id: str) -> None:
+        """Delete through the service; raises so the picker can show the error.
+
+        The sidebar path wraps this in :meth:`_delete_session`; the session
+        picker keeps its own error row instead of posting a transcript line
+        behind a modal.
+        """
+
+        client = self._ensure_client()
+        if not supports(client, "delete_session"):
+            raise RuntimeError(t("tui.deleteUnsupported"))
+        await client.delete_session(session_id)  # type: ignore[attr-defined]
         self.store.remove_session(session_id)
         self.store.add_system_message("· " + t("tui.deleted"))
         if self.store.active_session is None and self.store.session_order:
@@ -2625,15 +2715,7 @@ class NiniTUIApp(App[None]):
             await self._new_session()
             return
         if name == "sessions":
-            if self._modal_open():
-                return
-            self.push_screen(
-                SessionsScreen(
-                    [self.store.sessions[sid] for sid in self.store.session_order],
-                    self.store.active_session,
-                ),
-                self._session_result,
-            )
+            self._open_sessions()
             return
         if name == "queue":
             self._act_queue_open()
@@ -2766,6 +2848,14 @@ class NiniTUIApp(App[None]):
             self.approval.relocalize()
         except Exception:  # noqa: BLE001 — no bar / not mounted
             pass
+        # The session picker builds its day labels and hint once per render;
+        # `置顶 / 今天 / 昨天` have to follow the language while it is open.
+        screen = self.screen
+        if isinstance(screen, SessionsScreen) and hasattr(screen, "relocalize"):
+            try:
+                screen.relocalize()
+            except Exception:  # noqa: BLE001 — screen went away mid-switch
+                pass
 
     def action_escape(self) -> None:
         self._act_session_interrupt("session.interrupt")
