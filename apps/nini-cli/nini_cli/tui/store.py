@@ -14,6 +14,18 @@ contract:
 4. Snapshots replace a session's transcript wholesale; the cursor only moves
    forward unless the caller explicitly asks for a resync reset.
 
+**Memory is bounded by design.**  A session's transcript is loaded lazily as a
+*window*: the newest page when it opens, older pages only when the reader asks
+for them.  At most :attr:`~TuiStore.cache_size` sessions keep a transcript (LRU),
+and one transcript never exceeds :attr:`~TuiStore.message_limit` messages.  See
+``docs/TUI.md`` for the lifecycle diagram.  Two consequences matter here:
+
+* events for a session with no loaded transcript are **ignored** — otherwise a
+  busy *other* session would grow this process's memory while the user reads
+  one transcript (opening it later re-fetches its page anyway);
+* a session whose transcript was evicted is re-snapshotted on the next open,
+  never reconstructed from a partial event stream.
+
 No Textual import lives here on purpose: this module is testable headless and
 the pump can be reasoned about without a terminal.
 """
@@ -32,7 +44,18 @@ from nini_cli.tui.models import (
     PermissionEntry,
     PolicyGroup,
     SessionData,
+    TranscriptWindow,
 )
+
+DEFAULT_PAGE_SIZE = 50
+"""Messages per page — the same number the service's snapshot/limit and the
+TUI's ``messages?before=`` request use."""
+
+DEFAULT_SESSION_LIMIT = 500
+"""Hard cap on the messages one session may keep in memory."""
+
+DEFAULT_CACHE_SIZE = 3
+"""How many sessions keep a warm transcript (LRU); the rest are re-snapshotted."""
 
 
 def _as_dict(value: Any) -> dict:
@@ -48,6 +71,16 @@ def _duration(value: Any) -> int | None:
         return None
     if isinstance(value, (int, float)):
         return int(value)
+    return None
+
+
+def _seq_or_none(value: Any) -> int | None:
+    """A paging cursor: ints only (bool is not a cursor, and a string seq is not trusted)."""
+
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
     return None
 
 
@@ -74,7 +107,13 @@ def _tool_input(part: Mapping[str, Any]) -> Any:
 class TuiStore:
     """Everything the three zones render, plus the event cursor."""
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        cache_size: int = DEFAULT_CACHE_SIZE,
+        message_limit: int = DEFAULT_SESSION_LIMIT,
+        page_size: int = DEFAULT_PAGE_SIZE,
+    ) -> None:
         self.last_seq: int = 0
         self.server: dict = {}
         self.workspace: str = ""
@@ -95,6 +134,18 @@ class TuiStore:
         self.turn_key: dict[str, str] = {}
         #: ``(session, turn key) -> [PolicyGroup]`` — one row per (turn, tool).
         self.policy_by_turn: dict[tuple[str, str], list[PolicyGroup]] = {}
+        # -- memory bound -------------------------------------------------
+        self.cache_size = max(1, int(cache_size))
+        self.message_limit = max(1, int(message_limit))
+        self.page_size = max(1, int(page_size))
+        #: ``session -> window`` for every session whose transcript is in memory.
+        self.windows: dict[str, TranscriptWindow] = {}
+        #: Most-recently-opened first; ``cache_size`` entries at most.
+        self.cache_order: list[str] = []
+        #: Chrome lines produced before any transcript is open (config warnings,
+        #: connection errors): the welcome pane shows them, and the first session
+        #: opened carries them into its transcript.
+        self.pending_notices: list[str] = []
 
     # ------------------------------------------------------------------ lookup
     @property
@@ -114,6 +165,118 @@ class TuiStore:
 
     def parts_of(self, message: MessageData) -> list[PartData]:
         return [self.parts[pid] for pid in message.parts if pid in self.parts]
+
+    # ------------------------------------------------------------- windows
+    def window(self, session_id: str | None = None) -> TranscriptWindow | None:
+        sid = session_id or self.active_session
+        if sid is None:
+            return None
+        return self.windows.get(sid)
+
+    def has_transcript(self, session_id: str) -> bool:
+        return session_id in self.windows
+
+    def has_more_older(self, session_id: str | None = None) -> bool:
+        window = self.window(session_id)
+        return bool(window and window.has_more and not window.capped)
+
+    def loaded_count(self, session_id: str | None = None) -> int:
+        """History messages in memory (CLI-local system lines are not history)."""
+
+        sid = session_id or self.active_session
+        if sid is None:
+            return 0
+        return sum(
+            1 for mid in self.messages.get(sid, []) if not mid.startswith("local_")
+        )
+
+    def _touch_cache(self, session_id: str) -> list[str]:
+        """Mark ``session_id`` as most-recently-used; returns the evicted ids."""
+
+        if session_id in self.cache_order:
+            self.cache_order.remove(session_id)
+        self.cache_order.insert(0, session_id)
+        evicted: list[str] = []
+        while len(self.cache_order) > self.cache_size:
+            evicted.append(self.cache_order.pop())
+        for sid in evicted:
+            self._drop_transcript(sid)
+        return evicted
+
+    def _drop_transcript(self, session_id: str) -> None:
+        """Release one session's messages/parts (the session row stays)."""
+
+        for mid in self.messages.pop(session_id, []):
+            self._drop_message(mid)
+        self.messages.pop(session_id, None)
+        self.windows.pop(session_id, None)
+        for key in [item for item in self.policy_by_turn if item[0] == session_id]:
+            self.policy_by_turn.pop(key, None)
+        self.turn_key.pop(session_id, None)
+        if self.active_session == session_id:
+            self.active_session = None
+
+    def _drop_message(self, message_id: str) -> None:
+        message = self.message_by_id.pop(message_id, None)
+        if message is not None:
+            for pid in message.parts:
+                self.parts.pop(pid, None)
+        self.part_order.pop(message_id, None)
+
+    def cached_sessions(self) -> list[str]:
+        """Sessions holding a transcript right now (most recent first)."""
+
+        return list(self.cache_order)
+
+    def activate(self, session_id: str) -> None:
+        """Point the transcript at a cached session without re-fetching it."""
+
+        self.active_session = session_id
+        self._touch_cache(session_id)
+
+    def _trim_to_limit(self, session_id: str) -> int:
+        """Drop oldest pages until the transcript fits ``message_limit``.
+
+        Returns how many messages were released. The caller turns a non-zero
+        return into a visible notice; this method stays a pure bookkeeping step.
+        """
+
+        order = self.messages.get(session_id, [])
+        window = self.windows.get(session_id)
+        dropped = 0
+        while len(order) > self.message_limit:
+            overflow = len(order) - self.message_limit
+            take = min(self.page_size, overflow)
+            for mid in order[:take]:
+                self._drop_message(mid)
+            del order[:take]
+            dropped += take
+        if dropped and window is not None:
+            window.dropped += dropped
+            if window.oldest_seq is not None:
+                # The released messages are the oldest ones, so the cursor for
+                # "load earlier" moves forward with them.
+                window.oldest_seq += dropped
+        return dropped
+
+    def stats(self, session_id: str | None = None) -> tuple[int, int | None, bool]:
+        """``(loaded, total, has_more)`` for the status line; ``total`` may be None.
+
+        ``total`` is exact when the page carried a cursor: ``oldest_seq`` is the
+        1-based ordinal of the page's first item inside the service window, so the
+        session (as the service can serve it) holds ``loaded + oldest_seq - 1``
+        messages. A payload without a cursor (an unpaged snapshot from an older
+        service) leaves the total unknown and the footer says ``N+``.
+        """
+
+        window = self.window(session_id)
+        loaded = self.loaded_count(session_id)
+        if window is None:
+            return loaded, None, False
+        total = window.total
+        if window.oldest_seq is not None:
+            total = loaded + window.oldest_seq - 1
+        return loaded, total, window.has_more and not window.capped
 
     def policy_groups(self, session: str, turn: str) -> list[PolicyGroup]:
         """Folded policy approvals for one turn (insertion order = tool order)."""
@@ -148,8 +311,13 @@ class TuiStore:
         self.sessions = {item.id: item for item in parsed}
         self.session_order = [item.id for item in parsed]
         self._sort_sessions()
-        for sid in self.session_order:
-            self.messages.setdefault(sid, [])
+        # Sessions are listed, not loaded: no transcript is created here, which
+        # is what keeps startup at two requests and O(list) memory.
+        for sid in list(self.windows):
+            if sid not in self.sessions:
+                self._drop_transcript(sid)
+                if sid in self.cache_order:
+                    self.cache_order.remove(sid)
         return Change(sessions_changed=True)
 
     def upsert_session(self, raw: Mapping[str, Any]) -> Change:
@@ -159,7 +327,6 @@ class TuiStore:
         existed = session.id in self.sessions
         if not existed:
             self.session_order.append(session.id)
-            self.messages.setdefault(session.id, [])
         self.sessions[session.id] = session
         self._sort_sessions()
         return Change(sessions_changed=True)
@@ -168,14 +335,11 @@ class TuiStore:
         self.sessions.pop(session_id, None)
         if session_id in self.session_order:
             self.session_order.remove(session_id)
-        for mid in self.messages.pop(session_id, []):
-            message = self.message_by_id.pop(mid, None)
-            if message is not None:
-                for pid in message.parts:
-                    self.parts.pop(pid, None)
-                self.part_order.pop(mid, None)
-        if self.active_session == session_id:
-            self.active_session = self.session_order[0] if self.session_order else None
+        self._drop_transcript(session_id)
+        if session_id in self.cache_order:
+            self.cache_order.remove(session_id)
+        # With no session selected the transcript shows the welcome state: the
+        # app opens one only when the user asks (Enter / click / palette).
         return Change(structural=True, sessions_changed=True)
 
     def _parse_session(self, raw: Mapping[str, Any]) -> SessionData:
@@ -204,7 +368,13 @@ class TuiStore:
         session_id: str | None = None,
         reset_cursor: bool = False,
     ) -> Change:
-        """Replace one session's transcript with ``GET /snapshot``."""
+        """Replace one session's transcript with one page of ``/snapshot``.
+
+        ``limit`` on the request means the payload is the *newest* page:
+        ``has_more`` / ``oldest_seq`` say whether anything older exists.  The
+        service omits them on a non-paged snapshot (older services, the SDK's
+        plain ``snapshot()``), which reads as "this is the whole transcript".
+        """
 
         session_raw = payload.get("session")
         session = (
@@ -218,14 +388,17 @@ class TuiStore:
         # approvals were derived from events, so they go with the old transcript.
         for key in [item for item in self.policy_by_turn if item[0] == sid]:
             self.policy_by_turn.pop(key, None)
-
         for mid in self.messages.get(sid, []):
-            old = self.message_by_id.pop(mid, None)
-            if old is not None:
-                for pid in old.parts:
-                    self.parts.pop(pid, None)
-            self.part_order.pop(mid, None)
+            self._drop_message(mid)
         self.messages[sid] = []
+        self.turn_key.pop(sid, None)
+
+        window = TranscriptWindow(
+            oldest_seq=_seq_or_none(payload.get("oldest_seq")),
+            has_more=bool(payload.get("has_more")),
+            total=_seq_or_none(payload.get("total")),
+        )
+        self.windows[sid] = window
 
         if session is not None and session.id:
             if session.id not in self.sessions:
@@ -233,18 +406,98 @@ class TuiStore:
             self.sessions[session.id] = session
             self._sort_sessions()
 
+        order = self.messages[sid]
         for raw_message in payload.get("messages") or []:
-            message = self._ingest_message(raw_message, sid)
-            if message is None:
-                continue
-            self.messages.setdefault(sid, []).append(message.id)
-            for raw_part in _as_dict(raw_message).get("parts") or []:
-                self._ingest_part(sid, message.id, raw_part, structural=True)
+            message = self._ingest_block(raw_message, sid)
+            if message is not None:
+                order.append(message.id)
+
+        # Chrome produced while nothing was open (config warnings) belongs to the
+        # transcript the reader just opened.
+        pending, self.pending_notices = self.pending_notices, []
+        for line in pending:
+            self.add_system_message(line, sid)
+
+        # A non-paged snapshot (no has_more field) that overflows the cap keeps
+        # its newest messages and cannot page further — say so instead of
+        # pretending a cursor exists.
+        dropped = self._trim_to_limit(sid)
+        notices: list[str] = []
+        if dropped:
+            notices.append(t("tui.history.capped", limit=self.message_limit))
+        if dropped and not payload.get("has_more") and window.oldest_seq is None:
+            window.capped = True
+            window.has_more = False
+
+        self._touch_cache(sid)
 
         last_seq = payload.get("last_seq")
         if isinstance(last_seq, int) and not isinstance(last_seq, bool):
             self.last_seq = last_seq if reset_cursor else max(self.last_seq, last_seq)
-        return Change(structural=True, sessions_changed=session is not None)
+        return Change(structural=True, sessions_changed=session is not None, notices=notices)
+
+    def prepend_page(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        session_id: str | None = None,
+    ) -> Change:
+        """Put one older page (``messages?before=``) in front of the transcript.
+
+        The page is *older* than everything loaded, so the cursor moves to the
+        page's own ``oldest_seq``; ``has_more`` comes straight from the service.
+        Overflow is bounded by :attr:`message_limit`: the oldest page is released
+        and the window stops paging (``capped``), so a scroll at the cap can
+        never turn into a request loop.
+        """
+
+        sid = session_id or self.active_session
+        if not sid:
+            return Change()
+        window = self.windows.get(sid)
+        if window is None:
+            return Change()
+
+        items = payload.get("items")
+        raws: list[Mapping[str, Any]] = (
+            [item for item in items if isinstance(item, Mapping)]
+            if isinstance(items, list)
+            else []
+        )
+        order = self.messages.setdefault(sid, [])
+        fresh: list[str] = []
+        for raw_message in raws:
+            message = self._ingest_block(raw_message, sid)
+            if message is None or message.id in order or message.id in fresh:
+                continue
+            fresh.append(message.id)
+        if fresh:
+            order[:0] = fresh
+            self._invalidate_earlier_policy(sid, fresh)
+
+        cursor = _seq_or_none(payload.get("oldest_seq"))
+        if cursor is not None:
+            window.oldest_seq = cursor
+        window.has_more = bool(payload.get("has_more"))
+        if payload.get("total") is not None:
+            window.total = _seq_or_none(payload.get("total"))
+
+        dropped = self._trim_to_limit(sid)
+        if dropped:
+            # Nothing older can be kept at the cap: stop paging rather than
+            # re-requesting a page that would immediately be released.
+            window.capped = True
+        return Change(
+            structural=bool(fresh),
+            sessions_changed=False,
+            notices=[t("tui.history.capped", limit=self.message_limit)] if dropped else [],
+        )
+
+    def _invalidate_earlier_policy(self, sid: str, fresh: list[str]) -> None:
+        """Freshly loaded turns own no folded policy rows (those live in events)."""
+
+        for key in [item for item in self.policy_by_turn if item[0] == sid]:
+            self.policy_by_turn.pop(key, None)
 
     # ------------------------------------------------------------------ events
     def apply(self, events: Iterable[Mapping[str, Any]]) -> Change:
@@ -273,6 +526,25 @@ class TuiStore:
             self.last_seq = max(self.last_seq, seq)
         return change
 
+    def _tracked(self, session_id: str | None, data: Mapping[str, Any]) -> bool:
+        """Whether an incremental event belongs to a transcript that is in memory."""
+
+        raw_message = data.get("message")
+        sid = _str(data.get("session")) or _str(_as_dict(raw_message).get("session")) or (
+            session_id or ""
+        )
+        if sid:
+            return self.has_transcript(sid) or sid == self.active_session
+        # A few events (part.delta / tool.result) may omit the session: fall back
+        # to the message they name, which is only known when it is loaded.
+        mid = _str(data.get("message_id"))
+        if mid:
+            message = self.message_by_id.get(mid)
+            if message is None:
+                return False
+            return self.has_transcript(message.session) or message.session == self.active_session
+        return True
+
     def _dispatch(self, kind: str, data: dict, session_id: str | None, *, ts: str = "") -> Change:
         if kind == "server.hello":
             self.server = dict(data)
@@ -283,6 +555,12 @@ class TuiStore:
             return Change()
 
         if kind in {"server.heartbeat", "server.bye"}:
+            return Change()
+
+        if kind in {"message.created", "message.updated", "part.updated", "part.delta",
+                    "tool.call", "tool.result"} and not self._tracked(session_id, data):
+            # No transcript in memory for this session: a page fetched on open
+            # is the source of truth, so there is nothing to accumulate here.
             return Change()
 
         if kind in {"session.created", "session.updated"}:
@@ -311,7 +589,12 @@ class TuiStore:
                 # the previous turn's folded line stays frozen at its count.
                 self.turn_key[sid] = message.id
                 self.turn_started = True
-            return Change(touched_messages={message.id}, structural=structural)
+            dropped = self._trim_to_limit(sid) if structural else 0
+            return Change(
+                touched_messages={message.id},
+                structural=structural,
+                notices=[t("tui.history.capped", limit=self.message_limit)] if dropped else [],
+            )
 
         if kind == "message.completed":
             mid = _str(data.get("message_id"))
@@ -482,6 +765,19 @@ class TuiStore:
                 message.role = _str(raw.get("role"), message.role)
         return message
 
+    def _ingest_block(self, raw: Any, session_id: str) -> MessageData | None:
+        """One wire message *with its parts* (a snapshot/page item)."""
+
+        if not isinstance(raw, Mapping):
+            return None
+        message = self._ingest_message(raw, session_id)
+        if message is None:
+            return None
+        for raw_part in raw.get("parts") or []:
+            if isinstance(raw_part, Mapping):
+                self._ingest_part(session_id, message.id, raw_part, structural=True)
+        return message
+
     def _ingest_part(
         self,
         session_id: str,
@@ -581,11 +877,19 @@ class TuiStore:
 
     # ------------------------------------------------------------- local text
     def add_system_message(self, text: str, session_id: str | None = None) -> Change:
-        """Append a CLI-local system line (command results, errors, hints)."""
+        """Append a CLI-local system line (command results, errors, hints).
+
+        With no session open there is no transcript to append to, so the line
+        becomes chrome for the welcome pane (and rides into the first session
+        opened) instead of being dropped.
+        """
 
         sid = session_id or self.active_session
-        if not sid or not text:
+        if not text:
             return Change()
+        if not sid:
+            self.pending_notices = [*self.pending_notices[-7:], text]
+            return Change(structural=True)
         self._local_seq += 1
         mid = f"local_{self._local_seq}"
         pid = f"{mid}_part"

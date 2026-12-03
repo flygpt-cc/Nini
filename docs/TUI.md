@@ -4,13 +4,15 @@
 > 代码为本仓库自研实现（未复制 opencode 源码）。键位表即实现：`nini_cli/tui/keymap.py::ACTIONS`
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
-- 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）
+- 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client}.py`
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
   <http://127.0.0.1:8766/docs/assets/theme/tui-dark.svg>（深色，2026-12-03）·
-  <http://127.0.0.1:8766/docs/assets/theme/tui-light.svg>（浅色，同一会话）
+  <http://127.0.0.1:8766/docs/assets/theme/tui-light.svg>（浅色，同一会话）·
+  <http://127.0.0.1:8766/docs/nini/tui/tui-lazy-empty.png>（启动空状态）·
+  <http://127.0.0.1:8766/docs/nini/tui/tui-lazy-earlier.png>（滚到顶部「加载更早」）
 
 ---
 
@@ -171,6 +173,92 @@ app.tcss      DEFAULT_CSS 只写 $nini-ink / $nini-panel / …，不写死 hex
 （`--json` 出机器可读的 `screenshots/tui-bench.json`；`--stream-rate 0` 关掉压力阶段）。
 截图：`uv run python apps/nini-cli/scripts/tui_scroll_screenshot.py [zh|en] [suffix]`
 （`NINI_THEME=light … zh -light` 出浅色版）。
+
+### 1.4 数据加载：列表 ≠ 内容（2026-12-03）
+
+用户口径：**启动只拉会话列表；进会话才拉该会话尾部；往上滚再按需加载；不能把所有会话的内容堆在内存里。**
+实现把「内存里有什么」变成一条显式的时间线，而不是启动时的一次性快照。
+
+```
+ 启动                     选中会话                      滚到顶部(<3 行)                超过上限
+ ────                     ────────                      ───────────────                ────────
+ info                     snapshot?limit=50             messages?before=oldest_seq     丢弃最旧一页
+ sessions?limit=30   →    渲染尾部 + 滚到底       →      &limit=50 + 锚点保持      →    + 提示 + 停止翻页
+       │                        │                              │
+       ▼                        ▼                              ▼
+ 会话列表 + 欢迎态        该会话 1 页(≤50 条)              +1 页(≤50 条)              单会话 ≤500 条
+ （0 条消息，0 次 snapshot）  （其它会话不预取）             （失败可点击重试）          LRU 只留 3 个会话
+```
+
+**请求预算**（`client.py::RequestCounter` 逐路由计数，`NiniClientAdapter.requests` 可查）：
+
+| 时刻 | 请求 | 条数 |
+| --- | --- | --- |
+| 启动 → 可输入 | `GET /api/info` + `GET /api/sessions?limit=30` | **2**（0 次 snapshot、0 次 messages） |
+| 打开一个会话（冷） | `GET /api/sessions/{id}/snapshot?limit=50` | 1 |
+| 打开一个会话（热，在 LRU 里） | 0（直接用缓存） | 0 |
+| 滚到顶部 | `GET /api/sessions/{id}/messages?limit=50&before=<oldest_seq>` | 1 / 页 |
+| 每 50 条增量事件 | 0（WS，只对**已打开**的会话入账） | 0 |
+
+**缓存与上限**（`store.py`）：
+
+| 规则 | 值 | 说明 |
+| --- | --- | --- |
+| 会话页大小 | 50 条 | snapshot 与 `messages?before=` 同口径（服务端 `oldest_seq` 原样回传） |
+| 单会话消息上限 | 500 条 | 超出丢弃**最旧**一页并提示；到上限后顶部行显示「已达 500 条上限」，不再发请求 |
+| 保留转写的会话数 | 3（LRU） | 切回被释放的会话重新 `snapshot?limit=50`，不靠事件补历史 |
+| 未打开会话的事件 | 丢弃 | 否则别的会话在后台把本进程内存越撑越大；打开时以快照为准 |
+| 顶部行 | `↑ 上滚加载更早` / `加载更早…` / `加载更早失败 · 点击重试` / `已达 500 条上限` | 行本身可点击重试 |
+| 底部计数 | `已加载 N 条 / 共 M 条`（M 未知 → `N+`） | 总数由 `oldest_seq` 推算（`N + oldest_seq − 1`，与服务端可服务窗口一致）；无游标的老服务显示 `N+` |
+
+**锚点**：补页前记下视口顶部所在的 block 与块内行号，补页后按该 block 的新起始行回写 `scroll_offset`；
+补页只发生在视口上方，因此「当前读的那几行」不动（`test_loading_earlier_keeps_the_reading_position` 直接比对
+补页前后视口前三行文本相同）。
+
+**真实 service 数字**（`/api/info` 同机服务，库内 703 会话 / 103,812 条消息；目标会话 6,202 条消息；
+`uv run python apps/nini-cli/scripts/tui_lazy_bench.py --service http://127.0.0.1:4096
+--token-file ~/.nini/workspaces/default/token --session <6,202 条的会话> --runs 3`，中位数，110×34）：
+
+| 指标 | 修复前（eager：启动即拉整段会话） | 现在（lazy） |
+| --- | --- | --- |
+| 启动 → 可用 | 1445.3 ms | **168.1 ms** |
+| 启动请求数 | 3（含 1 次 snapshot） | **2**（info + sessions） |
+| 启动后已加载消息 | 1000（服务端窗口上限） | **0** |
+| 启动后 RSS | 94.5 MB | **56.4 MB**（−38.1 MB） |
+
+分阶段（同一次 lazy 运行）：
+
+| 阶段 | 新增请求 | 已加载消息 | 缓存会话 | RSS |
+| --- | --- | --- | --- | --- |
+| 打开目标会话 | 1 次 snapshot | 50 | 1 | 61.4 MB |
+| 连切 5 个会话 | 5 次 snapshot（目标会话命中缓存） | 150 | **3**（上限 3） | 63.5 MB |
+| 上滚 1 页 | 1 次 messages | 100 | 3 | 64.7 MB |
+| 连续上滚到上限 | —— | **500**（上限 500，0 条被释放） | 3 | 70.4 MB |
+
+N72 的 pty 基准在 lazy 路径下复跑（`tui_bench.py --runs 3`，脚本改为「启动后按回车打开会话」）：
+首帧 131.7 ms、启动到可输入 194.7 ms、滚动一帧 8.8 ms、空闲 CPU 0.69%、回显 28.7–29.8 ms（门 ≤30 ms，贴近门限）。
+
+截图（stub 分页 double，104×30）：
+
+| 文件 | 说明 |
+| --- | --- |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-lazy-empty.png> | 启动：30 个会话在侧栏，主区是欢迎态（`按 enter 打开最近会话`），页脚无消息计数 —— 此时 0 条消息在内存 |
+| <http://127.0.0.1:8766/docs/nini/tui/tui-lazy-earlier.png> | 同一会话滚到已加载窗口顶部：`↑ 上滚加载更早`，页脚 `已加载 100 条 / 共 240 条`，侧栏显示 `50 条` |
+
+复现命令：
+
+```console
+$ uv run python apps/nini-cli/scripts/tui_lazy_bench.py \
+    --service http://127.0.0.1:4096 --token-file ~/.nini/workspaces/default/token --runs 3
+$ uv run python apps/nini-cli/scripts/tui_lazy_screenshot.py zh
+```
+
+覆盖点（`test_tui_lazy_load.py`，16 条）：启动只发 info+sessions（`list_calls == [30]`、`snapshot_calls == []`）、
+启动主区是欢迎态而非第一个会话、回车打开最近会话、打开只发 1 次 `snapshot?limit=50` 且落在最新消息、
+不预取其它会话、滚到顶部发 1 次 `messages?before=oldest_seq`、补页保持视口锚点、失败显示重试行且重试同游标、
+历史取完顶部行消失、LRU 只留 3 个（切回重拉 1 次 snapshot）、单会话上限丢最旧一页并停止翻页（不再发请求）、
+未打开会话的事件不入账、底部计数 `已加载 N 条 / 共 M 条` 与 `N+`、真实 `NiniClientAdapter` 的
+`?limit=` / `?before=` 参数与请求计数。
 
 ---
 
@@ -380,6 +468,32 @@ $ uv run python apps/nini-cli/scripts/tui_bench.py --runs 3
   scroll offsets           6473 → 6461 (wheel) → 6433 (pgup) → 6461 (pgdn) → 6473 (bottom)
   verdict: OK
 ```
+
+数据加载生命周期（`task-nini-n74-tui-015ea1`，2026-12-03）：
+
+```console
+$ uv run pytest apps/nini-cli -q
+418 passed in 57.0s
+$ uv run ruff check apps/nini-cli
+All checks passed!
+$ uv run pytest apps/nini-cli/tests/test_tui_lazy_load.py -q
+16 passed
+$ uv run python apps/nini-cli/scripts/tui_lazy_bench.py \
+    --service http://127.0.0.1:4096 --token-file ~/.nini/workspaces/default/token \
+    --session oc_ses_fixture0000000000000000001 --runs 3
+指标                          修复前（eager）  现在（lazy）
+----------------------------------------------------
+启动 → 可用（ms）                 1445.3       168.1
+启动请求数                       3.0         2.0
+其中 snapshot                 1.0         None
+启动后 RSS（MB）                 94.5        56.4
+启动后已加载消息                    1000.0      0.0
+（分阶段与截图见 §1.4）
+```
+
+N72 pty 基准在 lazy 路径下复跑（`tui_bench.py --runs 3 --json`）：首帧 131.7 ms、可输入 194.7 ms、
+滚动一帧 8.8 ms、空闲 CPU 0.69%、回显 28.7–29.8 ms（门 ≤30 ms）、流式 CPU 26.7% / 34.8 fps，`verdict: OK`；
+`scroll offsets 298 → 286 (wheel) → 258 (pgup) → 286 (pgdn) → 298 (bottom)` 说明轮子/翻页/回底都仍然正确。
 
 覆盖点（`test_tui_performance.py`，20 条）：`render_line` 跟随滚动偏移（滚动前后视口内容必须不同）、
 滚轮上滚后**不会被下一段 delta 弹回底部**、`follow` 在回底后恢复、输入框有焦点时 PgUp/PgDn 仍可滚、

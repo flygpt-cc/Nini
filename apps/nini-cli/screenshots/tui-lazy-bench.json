@@ -1,0 +1,279 @@
+{
+  "eager": [
+    {
+      "mode": "eager",
+      "service": "http://127.0.0.1:4096",
+      "stages": {},
+      "startup": {
+        "ms": 1441.6,
+        "requests": {
+          "info": 1,
+          "sessions": 1,
+          "snapshot": 1
+        },
+        "total_requests": 3,
+        "sessions_listed": 30,
+        "sessions_with_transcript": [
+          "oc_ses_fixture0000000000000000001"
+        ],
+        "loaded_messages": 1000,
+        "rss_mb": 94.5,
+        "messages_delivered": 1000
+      },
+      "target": "oc_ses_fixture0000000000000000001",
+      "process_ms": 1602.5
+    },
+    {
+      "mode": "eager",
+      "service": "http://127.0.0.1:4096",
+      "stages": {},
+      "startup": {
+        "ms": 1477.4,
+        "requests": {
+          "info": 1,
+          "sessions": 1,
+          "snapshot": 1
+        },
+        "total_requests": 3,
+        "sessions_listed": 30,
+        "sessions_with_transcript": [
+          "oc_ses_fixture0000000000000000001"
+        ],
+        "loaded_messages": 1000,
+        "rss_mb": 94.4,
+        "messages_delivered": 1000
+      },
+      "target": "oc_ses_fixture0000000000000000001",
+      "process_ms": 1628.4
+    },
+    {
+      "mode": "eager",
+      "service": "http://127.0.0.1:4096",
+      "stages": {},
+      "startup": {
+        "ms": 1445.3,
+        "requests": {
+          "info": 1,
+          "sessions": 1,
+          "snapshot": 1
+        },
+        "total_requests": 3,
+        "sessions_listed": 30,
+        "sessions_with_transcript": [
+          "oc_ses_fixture0000000000000000001"
+        ],
+        "loaded_messages": 1000,
+        "rss_mb": 94.6,
+        "messages_delivered": 1000
+      },
+      "target": "oc_ses_fixture0000000000000000001",
+      "process_ms": 1598.8
+    }
+  ],
+  "lazy": [
+    {
+      "mode": "lazy",
+      "service": "http://127.0.0.1:4096",
+      "stages": {
+        "open_first": {
+          "requests": {
+            "info": 1,
+            "sessions": 1,
+            "snapshot": 1
+          },
+          "new_requests": 1,
+          "loaded_messages": 50,
+          "rss_mb": 61.5
+        },
+        "switch_five": {
+          "requests": {
+            "info": 1,
+            "sessions": 1,
+            "snapshot": 5
+          },
+          "snapshots": 4,
+          "cached_sessions": [
+            "oc_ses_fixture0000000000000000002",
+            "oc_ses_fixture0000000000000000003",
+            "oc_ses_fixture0000000000000000004"
+          ],
+          "cache_size": 3,
+          "loaded_total": 150,
+          "rss_mb": 63.5
+        },
+        "load_earlier": {
+          "requests": {
+            "info": 1,
+            "messages": 1,
+            "sessions": 1,
+            "snapshot": 6
+          },
+          "page_requests": 1,
+          "loaded_messages": 100,
+          "has_more": true,
+          "oldest_seq_before": 901,
+          "rss_mb": 64.7
+        },
+        "cap": {
+          "loaded_messages": 500,
+          "limit": 500,
+          "has_more": false,
+          "dropped": 0,
+          "grew_from": 100,
+          "rss_mb": 70.4
+        }
+      },
+      "startup": {
+        "ms": 169.1,
+        "requests": {
+          "info": 1,
+          "sessions": 1
+        },
+        "total_requests": 2,
+        "sessions_listed": 30,
+        "sessions_with_transcript": [],
+        "loaded_messages": 0,
+        "rss_mb": 56.5
+      },
+      "target": "oc_ses_fixture0000000000000000001",
+      "wall_ms": 2949.8,
+      "process_ms": 3098.4
+    },
+    {
+      "mode": "lazy",
+      "service": "http://127.0.0.1:4096",
+      "stages": {
+        "open_first": {
+          "requests": {
+            "info": 1,
+            "sessions": 1,
+            "snapshot": 1
+          },
+          "new_requests": 1,
+          "loaded_messages": 50,
+          "rss_mb": 61.4
+        },
+        "switch_five": {
+          "requests": {
+            "info": 1,
+            "sessions": 1,
+            "snapshot": 5
+          },
+          "snapshots": 4,
+          "cached_sessions": [
+            "oc_ses_fixture0000000000000000002",
+            "oc_ses_fixture0000000000000000003",
+            "oc_ses_fixture0000000000000000004"
+          ],
+          "cache_size": 3,
+          "loaded_total": 150,
+          "rss_mb": 63.4
+        },
+        "load_earlier": {
+          "requests": {
+            "info": 1,
+            "messages": 1,
+            "sessions": 1,
+            "snapshot": 6
+          },
+          "page_requests": 1,
+          "loaded_messages": 100,
+          "has_more": true,
+          "oldest_seq_before": 901,
+          "rss_mb": 64.8
+        },
+        "cap": {
+          "loaded_messages": 500,
+          "limit": 500,
+          "has_more": false,
+          "dropped": 0,
+          "grew_from": 100,
+          "rss_mb": 70.4
+        }
+      },
+      "startup": {
+        "ms": 168.1,
+        "requests": {
+          "info": 1,
+          "sessions": 1
+        },
+        "total_requests": 2,
+        "sessions_listed": 30,
+        "sessions_with_transcript": [],
+        "loaded_messages": 0,
+        "rss_mb": 56.3
+      },
+      "target": "oc_ses_fixture0000000000000000001",
+      "wall_ms": 2983.5,
+      "process_ms": 3134.0
+    },
+    {
+      "mode": "lazy",
+      "service": "http://127.0.0.1:4096",
+      "stages": {
+        "open_first": {
+          "requests": {
+            "info": 1,
+            "sessions": 1,
+            "snapshot": 1
+          },
+          "new_requests": 1,
+          "loaded_messages": 50,
+          "rss_mb": 61.4
+        },
+        "switch_five": {
+          "requests": {
+            "info": 1,
+            "sessions": 1,
+            "snapshot": 5
+          },
+          "snapshots": 4,
+          "cached_sessions": [
+            "oc_ses_fixture0000000000000000002",
+            "oc_ses_fixture0000000000000000003",
+            "oc_ses_fixture0000000000000000004"
+          ],
+          "cache_size": 3,
+          "loaded_total": 150,
+          "rss_mb": 63.5
+        },
+        "load_earlier": {
+          "requests": {
+            "info": 1,
+            "messages": 1,
+            "sessions": 1,
+            "snapshot": 6
+          },
+          "page_requests": 1,
+          "loaded_messages": 100,
+          "has_more": true,
+          "oldest_seq_before": 901,
+          "rss_mb": 64.7
+        },
+        "cap": {
+          "loaded_messages": 500,
+          "limit": 500,
+          "has_more": false,
+          "dropped": 0,
+          "grew_from": 100,
+          "rss_mb": 70.2
+        }
+      },
+      "startup": {
+        "ms": 167.9,
+        "requests": {
+          "info": 1,
+          "sessions": 1
+        },
+        "total_requests": 2,
+        "sessions_listed": 30,
+        "sessions_with_transcript": [],
+        "loaded_messages": 0,
+        "rss_mb": 56.4
+      },
+      "target": "oc_ses_fixture0000000000000000001",
+      "wall_ms": 2924.2,
+      "process_ms": 3078.1
+    }
+  ]
+}

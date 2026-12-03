@@ -265,10 +265,10 @@ async def test_invalid_config_theme_raises_a_visible_warning(monkeypatch: Any) -
     async with app.run_test(size=(80, 24)) as pilot:
         await app.wait_bootstrap()
         await pilot.pause()
-        text = " ".join(
-            part.text
-            for message in app.store.active_messages()
-            for part in app.store.parts_of(message)
+        # No transcript is open at startup, so chrome lines live in the welcome
+        # pane until a session is opened.
+        text = "\n".join(
+            [app.transcript.visible_text(20), *app.store.pending_notices]
         )
         assert "neon" in text
 
@@ -289,10 +289,8 @@ async def test_config_warnings_are_announced_after_bootstrap(monkeypatch: Any) -
     async with app.run_test(size=(80, 24)) as pilot:
         await app.wait_bootstrap()
         await pilot.pause()
-        text = " ".join(
-            part.text
-            for message in app.store.active_messages()
-            for part in app.store.parts_of(message)
+        text = "\n".join(
+            [app.transcript.visible_text(20), *app.store.pending_notices]
         )
         assert "appearance must be a table" in text
 

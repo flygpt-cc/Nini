@@ -142,6 +142,7 @@ def test_non_tty_output_has_no_ansi_and_no_per_event_lines(capsys) -> None:
 
 def test_tui_store_folds_a_turn_and_resets_on_the_next_prompt() -> None:
     store = TuiStore()
+    store.load_snapshot({"session": {"id": SESSION}, "messages": []}, session_id=SESSION)
     store.apply_event(user_message(1, "msg_t1"))
     for seq in range(2, 7):
         store.apply_event(policy_event(seq, seq))
@@ -181,6 +182,7 @@ def test_tui_policy_block_sits_after_the_assistant_reply() -> None:
     """The folded row is appended after the turn's last assistant message."""
 
     store = TuiStore()
+    store.load_snapshot({"session": {"id": SESSION}, "messages": []}, session_id=SESSION)
     store.active_session = SESSION
     store.apply_event(user_message(1, "msg_t1"))
     store.apply_event(

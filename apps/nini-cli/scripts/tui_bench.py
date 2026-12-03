@@ -168,6 +168,33 @@ class BenchClient:
             "last_seq": 0,
         }
 
+    async def snapshot_page(self, session_id: str, limit: int = 50) -> dict[str, Any]:
+        """The newest page — the TUI opens a session with this, not the whole log."""
+
+        page = self.messages[-limit:]
+        start = len(self.messages) - len(page)
+        return {
+            "session": (await self.list_sessions())[0],
+            "messages": page,
+            "last_seq": 0,
+            "has_more": start > 0,
+            "oldest_seq": (start + 1) if page else None,
+            "total": len(self.messages),
+        }
+
+    async def messages_page(
+        self, session_id: str, limit: int = 50, before: Any = None
+    ) -> dict[str, Any]:
+        end = len(self.messages) if before is None else max(0, int(before) - 1)
+        start = max(0, end - limit)
+        page = self.messages[start:end]
+        return {
+            "items": page,
+            "has_more": start > 0,
+            "oldest_seq": (start + 1) if page else None,
+            "total": len(self.messages),
+        }
+
     async def prompt(self, session_id: str, text: str) -> str:
         return "m_bench"
 
@@ -511,11 +538,21 @@ def one_run(*, messages: int, stream_rate: float, verbose: bool) -> Reading:
         reading.first_paint_ms = session.wait_for(
             lambda: bool(session.output), 15.0, label="first paint"
         ) or 0.0
-        reading.ready_ms = session.wait_for(
-            lambda: session.probe.get("lines", 0) > 0 and session.probe.get("height", 0) > 0,
-            20.0,
-            label="transcript ready",
-        ) or 0.0
+        # Startup lists sessions but opens none (lazy loading), so the bench asks
+        # for a transcript the way a user does: Enter on the empty prompt. The
+        # keystroke is repeated because the very first frame can land before the
+        # prompt has focus (a real user would just press again).
+        def overflows_screen() -> bool:
+            return session.probe.get("lines", 0) > session.probe.get("height", 0) > 0
+
+        def open_with_enter() -> bool:
+            if overflows_screen():
+                return True
+            session.send(b"\r")
+            session.pump(0.2)
+            return overflows_screen()
+
+        reading.ready_ms = session.wait_for(open_with_enter, 20.0, label="transcript ready") or 0.0
         if not reading.first_paint_ms or not reading.ready_ms:
             reading.ok = False
             reading.notes.extend(session.notes)

@@ -59,6 +59,7 @@ from nini_cli.tui.widgets import (
     FileCompletePanel,
     FilesScreen,
     HelpScreen,
+    LoadEarlier,
     ModelsScreen,
     PromptArea,
     RenameScreen,
@@ -73,6 +74,12 @@ from nini_cli.tui.widgets import (
 )
 
 MAX_HISTORY = 100
+
+SESSION_LIST_LIMIT = 30
+"""Sessions fetched at startup — the sidebar needs a screenful, not the archive."""
+
+LOAD_EARLIER_PAGE = 50
+"""Messages per history page (snapshot?limit= and messages?before=)."""
 
 
 class NiniTUIApp(App[None]):
@@ -140,6 +147,8 @@ class NiniTUIApp(App[None]):
         self._last_change: Change | None = None
         self._sidebar_ready = False
         self._notices_announced = False
+        self._loading_earlier = False
+        self._hint_plain = ""
 
         # -- keymap / leader state machine ------------------------------
         self.keymap = keymap or Keymap.load()
@@ -278,18 +287,11 @@ class NiniTUIApp(App[None]):
                 workspace = info.get("workspace")
                 if isinstance(workspace, str) and workspace:
                     self.store.workspace = workspace
-            sessions = await client.list_sessions()
+            sessions = await client.list_sessions(limit=SESSION_LIST_LIMIT)
             self.store.set_sessions(sessions)
-            sid = self.store.session_order[0] if self.store.session_order else None
-            if sid is None:
-                created = await client.create_session("New session")
-                self.store.upsert_session(created)
-                sid = created.get("id") if isinstance(created, dict) else None
-                if not sid:
-                    raise RuntimeError("service did not return a session id")
-            self.store.active_session = str(sid)
-            payload = await client.snapshot(str(sid))
-            self.store.load_snapshot(payload, session_id=str(sid))
+            # The list is the whole startup payload. No snapshot, no messages:
+            # a transcript is fetched only when the reader opens a session (the
+            # main pane shows the welcome state until then).
             await self._load_clients()
             self._refresh_all(force=True)
             self._start_pump()
@@ -446,10 +448,10 @@ class NiniTUIApp(App[None]):
 
     async def _resync(self) -> None:
         session_id = self.store.active_session
-        if not session_id:
+        if not session_id or not self.store.has_transcript(session_id):
             return
         try:
-            payload = await self._ensure_client().snapshot(session_id)
+            payload = await self._fetch_snapshot_page(session_id)
         except Exception as exc:  # noqa: BLE001
             self.store.add_system_message("! " + t("tui.rebuildFailed", detail=exc))
             self._refresh_views(Change(structural=True))
@@ -457,6 +459,78 @@ class NiniTUIApp(App[None]):
         self.store.load_snapshot(payload, session_id=session_id, reset_cursor=True)
         self.store.add_system_message("· " + t("tui.rebuilt"))
         self._refresh_all(force=True)
+        self.transcript.go_bottom()
+
+    # -------------------------------------------------- lazy history loading
+    async def _fetch_snapshot_page(self, session_id: str) -> dict[str, Any]:
+        """Newest page of one session (``snapshot?limit=``), falling back whole.
+
+        The fallback keeps protocol doubles and older services working: they
+        answer without paging fields, which ``load_snapshot`` reads as "this is
+        the entire transcript" (so no "load earlier" row appears).
+        """
+
+        client = self._ensure_client()
+        if supports(client, "snapshot_page"):
+            return await client.snapshot_page(  # type: ignore[attr-defined]
+                session_id, limit=LOAD_EARLIER_PAGE
+            )
+        return await client.snapshot(session_id)
+
+    def on_load_earlier(self, message: LoadEarlier) -> None:
+        """The transcript reached the top (or the row was clicked): fetch a page."""
+
+        self.run_worker(self.load_earlier_now(), name="earlier", exclusive=True)
+
+    async def load_earlier_now(self) -> bool:
+        """Fetch exactly one older page for the active session.
+
+        Returns True when a page was appended. Public and awaitable so the bench
+        and screenshot scripts can drive paging deterministically; the UI reaches
+        it through the ``LoadEarlier`` message.
+        """
+
+        session_id = self.store.active_session
+        window = self.store.window(session_id)
+        if session_id is None or window is None or not self.store.has_more_older(session_id):
+            self.transcript.set_earlier_state("idle")
+            return False
+        if self.store.loaded_count(session_id) >= self.store.message_limit:
+            # At the cap: one more page could only be released again. Stop asking
+            # (and say so in the top row) instead of burning a request per scroll.
+            window.capped = True
+            self.transcript.set_earlier_state("idle")
+            self._refresh_hint()
+            return False
+        before = window.oldest_seq
+        client = self._ensure_client()
+        self._loading_earlier = True
+        self.transcript.set_earlier_state("loading")
+        try:
+            if not supports(client, "messages_page"):
+                raise RuntimeError("this client cannot page history")
+            payload = await client.messages_page(  # type: ignore[attr-defined]
+                session_id, limit=LOAD_EARLIER_PAGE, before=before
+            )
+        except Exception as exc:  # noqa: BLE001 — the row offers a retry
+            # The row itself is the error surface (click = retry); a transcript
+            # line here would count as a message and skew the loaded counter.
+            self.transcript.set_earlier_state("error")
+            self._toast(t("tui.loadEarlierFailed", detail=exc), severity="warning")
+            return False
+        finally:
+            self._loading_earlier = False
+        if self.store.active_session != session_id:
+            # The reader switched sessions while the page was in flight.
+            return False
+        change = self.store.prepend_page(payload, session_id=session_id)
+        self.transcript.set_earlier_state("idle")
+        self.transcript.refresh_content(structural=True, preserve_anchor=True)
+        self._refresh_status()
+        self._refresh_hint()
+        for notice in change.notices:
+            self._toast(notice, severity="warning")
+        return change.structural
 
     # ------------------------------------------------------------- refresh
     def _refresh_views(self, change: Change | None = None) -> None:
@@ -501,10 +575,22 @@ class NiniTUIApp(App[None]):
         display = self.keymap.display(action_id)
         return display.split(" / ")[0]
 
+    def primary_key(self, action_id: str) -> str:
+        """Public spelling for widgets that render a key hint (welcome state)."""
+
+        return self._primary_key(action_id)
+
     def _refresh_hint(self) -> None:
         hint = self.query_one("#hint", Static)
         usage = self.store.tokens
         text = Text()
+        loaded, total, _has_more = self.store.stats()
+        if self.store.active_session is not None:
+            if total is not None:
+                text.append(t("tui.history.loaded", loaded=loaded, total=total), style=pal.DIM)
+            else:
+                text.append(t("tui.history.loadedPlus", loaded=loaded), style=pal.DIM)
+            text.append("  ·  ", style=pal.RULE)
         text.append(
             f"tokens {usage.get('input_tokens', 0)} in / {usage.get('output_tokens', 0)} out",
             style=pal.FAINT,
@@ -524,6 +610,7 @@ class NiniTUIApp(App[None]):
         )
         if self._hint_extra:
             text.append(f"  · {self._hint_extra}", style=pal.WARN)
+        self._hint_plain = text.plain
         width = hint.size.width
         if width <= 0:
             # Not laid out yet: re-run once the compositor knows the width,
@@ -848,6 +935,10 @@ class NiniTUIApp(App[None]):
             return
         text = self.prompt.text
         if not text.strip():
+            # Enter with an empty prompt opens the most recent session (or creates
+            # one when the workspace has none) — startup never picks one for you.
+            if self.store.active_session is None:
+                self.run_worker(self._open_recent_session(), name="session")
             return
         self.prompt.clear()
         self._remember(text)
@@ -858,7 +949,16 @@ class NiniTUIApp(App[None]):
         # caller (or `run_tui --screenshot`) starts waiting for the turn.
         self.store.turn_started = True
         self._refresh_hint()
+        if self.store.active_session is None:
+            # Typing before picking a session is not an error: open the newest
+            # one and send the draft there (same as Enter on an empty prompt).
+            self.run_worker(self._open_recent_then_send(text), name="turn")
+            return
         self.run_worker(self._send(text), name="turn")
+
+    async def _open_recent_then_send(self, text: str) -> None:
+        await self._open_recent_session()
+        await self._send(text)
 
     def _remember(self, text: str) -> None:
         self._history.append(text)
@@ -937,23 +1037,50 @@ class NiniTUIApp(App[None]):
         await self._switch_session(session_id)
 
     async def _switch_session(self, session_id: str) -> None:
+        await self.open_session(session_id)
+
+    async def open_session(self, session_id: str, *, refresh: bool = False) -> None:
+        """Open (or re-activate) one session's transcript.
+
+        A warm session switches instantly out of the LRU cache; a cold one costs
+        exactly one ``snapshot?limit=50`` request — never a request for any other
+        session. The view lands on the newest message.
+        """
+
         if not session_id:
             return
-        if session_id == self.store.active_session:
+        if self.store.has_transcript(session_id) and not refresh:
+            self.store.activate(session_id)
+            self.store.turn_started = False
+            self.transcript.set_earlier_state("idle")
             self._refresh_all(force=True)
+            self.transcript.go_bottom()
+            self.prompt.focus()
             return
-        client = self._ensure_client()
         try:
-            payload = await client.snapshot(session_id)
+            payload = await self._fetch_snapshot_page(session_id)
         except Exception as exc:  # noqa: BLE001
             self.store.add_system_message("! " + t("tui.openFailed", detail=exc))
             self._refresh_views(Change(structural=True))
             return
-        self.store.load_snapshot(payload, session_id=session_id)
-        self.store.active_session = session_id
+        change = self.store.load_snapshot(payload, session_id=session_id)
+        self.store.activate(session_id)
         self.store.turn_started = False
+        self.transcript.set_earlier_state("idle")
         self._refresh_all(force=True)
+        self.transcript.go_bottom()
         self.prompt.focus()
+        for notice in change.notices:
+            self._toast(notice, severity="warning")
+
+    async def _open_recent_session(self) -> None:
+        """Enter on an empty prompt with nothing open: the newest session."""
+
+        order = self.store.session_order
+        if not order:
+            await self._new_session()
+            return
+        await self.open_session(order[0])
 
     def _cycle_session(self, step: int) -> None:
         order = self.store.session_order
@@ -1313,6 +1440,22 @@ class NiniTUIApp(App[None]):
                 await asyncio.sleep(0.02)
 
         await asyncio.wait_for(_wait(), timeout)
+
+    async def wait_for_earlier(self, timeout: float = 8.0) -> None:
+        """Wait until an older-page request (and its layout) has settled."""
+
+        async def _wait() -> None:
+            while self._loading_earlier or self.transcript.earlier_state == "loading":
+                await asyncio.sleep(0.01)
+            # One more frame so the prepend's layout/anchor restore has run.
+            await asyncio.sleep(0)
+
+        await asyncio.wait_for(_wait(), timeout)
+
+    def hint_text(self) -> str:
+        """The bottom line as plain text (status counters, keys, tokens)."""
+
+        return self._hint_plain
 
     def submit_text(self, text: str) -> None:
         """Programmatic submit (screenshot capture and tests)."""

@@ -35,8 +35,10 @@ from nini_cli.tui.render import (
     compact,
     empty_transcript,
     relative_time,
+    render_earlier,
     render_message,
     render_policy_summary,
+    render_welcome,
     strip_background,
     tint_row,
     truncate_cells,
@@ -317,7 +319,10 @@ class SessionPanel(Vertical):
             session = store.sessions.get(sid)
             if session is None:
                 continue
-            count = len(store.messages.get(sid, []))
+            # The count is "how many messages are in memory for this session",
+            # not "how many it has" — with lazy loading the latter is unknown
+            # until the session is opened (the footer shows the same number).
+            count = store.loaded_count(sid) if store.has_transcript(sid) else 0
             meta = " · ".join(
                 part
                 for part in (
@@ -369,8 +374,24 @@ class _Block:
 
 EMPTY_BLOCK_ID = "__empty__"
 """Pseudo message id for the "no messages yet" block (never sent to the service)."""
+WELCOME_BLOCK_ID = "__welcome__"
+"""Pseudo block: a session list is loaded but no transcript is open yet."""
+EARLIER_BLOCK_ID = "__earlier__"
+"""Pseudo block at the top: the "load earlier" row for a paged transcript."""
 POLICY_BLOCK_PREFIX = "policy:"
 """Pseudo message id prefix for a turn's folded policy summary."""
+
+#: The reader is "near the top" of the loaded window at this many lines or less,
+#: which is when the next older page is fetched (one page per trigger).
+LOAD_EARLIER_THRESHOLD = 3
+
+
+class LoadEarlier(Message):
+    """Posted by the transcript when the viewport reaches the top of the window."""
+
+    def __init__(self, retry: bool = False) -> None:
+        super().__init__()
+        self.retry = retry
 
 
 class TranscriptView(ScrollView):
@@ -446,16 +467,38 @@ class TranscriptView(ScrollView):
         """Lines between the reader and the end (used when the wrap changes)."""
         self._anchor_width = 0
         """Render width at capture time: a different width means a re-wrap."""
+        #: ``idle`` / ``loading`` / ``error`` / ``capped`` — the row above the
+        #: oldest loaded message (see ``render_earlier``).
+        self.earlier_state = "idle"
+        self._earlier_armed = True
+        """False until the viewport leaves the top, so one page per approach."""
+        self._anchor_block: tuple[str, int] | None = None
+        """``(block key, local line)`` at the top of the viewport when a page was
+        prepended — restored afterwards so the reading position never jumps."""
         # -- counters (tests / benchmark read these) ----------------------
         self.lines_painted = 0
         self.reflows = 0
         self.blocks_measured = 0
         self.first_frame_blocks = 0
         """Blocks measured for the very first frame (0 until the first layout)."""
+        self.earlier_requests = 0
+        """How many ``LoadEarlier`` messages this view posted (test observability)."""
 
     # -- data ------------------------------------------------------------
     def attach_store(self, store: TuiStore) -> None:
         self.store = store
+
+    def set_earlier_state(self, state: str) -> None:
+        """Mark the top row as idle / loading / error / capped and repaint."""
+
+        if state != self.earlier_state:
+            self.earlier_state = state
+            block = self._by_id.get(EARLIER_BLOCK_ID)
+            if block is not None:
+                block.lines = None
+                block.height = None
+                self._reflow()
+            self.refresh()
 
     def refresh_content(
         self,
@@ -464,21 +507,27 @@ class TranscriptView(ScrollView):
         structural: bool = False,
         force: bool = False,
         policy: bool = False,
+        preserve_anchor: bool = False,
     ) -> None:
-        """Re-render what changed.  Called once per event batch, never per token."""
+        """Re-render what changed.  Called once per event batch, never per token.
+
+        ``preserve_anchor`` is used after an older page was prepended: the block
+        the reader was at (plus its line inside that block) is captured before
+        the layout is rebuilt and scrolled back to afterwards, so loading history
+        never moves the text under the cursor.
+        """
 
         if self.store is None:
             return
         cold = force
+        if preserve_anchor:
+            self._anchor_block = self._top_block_anchor()
         if force or structural or policy:
             # Only a structural change can move blocks around, so the O(n)
             # layout walk is skipped for the (much more common) plain delta.
             messages = self.store.active_messages()
             layout = self._layout(messages)
-            ids = [
-                POLICY_BLOCK_PREFIX + turn if kind == "policy" else ident
-                for kind, ident, turn in layout
-            ]
+            ids = [self._key_of(kind, ident, turn) for kind, ident, turn in layout]
             if ids != [block.message_id for block in self._blocks]:
                 self._rebuild(layout)
                 cold = cold or len(self._blocks) > self.COLD_LAYOUT_THRESHOLD
@@ -488,8 +537,25 @@ class TranscriptView(ScrollView):
             self._invalidate_all()
         else:
             self._invalidate(touched)
-        self._reflow(cold=cold)
+        if preserve_anchor:
+            # Old pages arrive *above* what was already measured: measure the new
+            # blocks, keep every cached height, then restore the reading position.
+            self._settle_prepend()
+        else:
+            self._reflow(cold=cold)
         self.refresh()
+
+    @staticmethod
+    def _key_of(kind: str, ident: str, turn: str) -> str:
+        """Block key for a layout row (policy rows are keyed by their turn)."""
+
+        if kind == "policy":
+            return POLICY_BLOCK_PREFIX + turn
+        if kind == "welcome":
+            return WELCOME_BLOCK_ID
+        if kind == "earlier":
+            return EARLIER_BLOCK_ID
+        return ident
 
     def _layout(self, messages: Sequence[MessageData]) -> list[tuple[str, str, str]]:
         """Order blocks: messages, with each turn's policy row after its reply.
@@ -497,17 +563,28 @@ class TranscriptView(ScrollView):
         ``(kind, id, turn)``; a policy block sits after the turn's *last
         assistant* message (falling back to the turn's last message), never
         between the user prompt and the answer.
+
+        When the service says older messages exist, an ``earlier`` row leads the
+        transcript — that row is both the "scroll up to load" affordance and the
+        retry target when a page fails.
         """
 
         assert self.store is not None
         session = self.store.active_session or ""
+        if self.store.active_session is None:
+            return [("welcome", WELCOME_BLOCK_ID, "")]
         groups = {
             turn: self.store.policy_groups(session, turn)
             for turn in self.store.policy_turns(session)
         }
         groups = {turn: rows for turn, rows in groups.items() if rows}
+        window = self.store.window(session)
+        lead: list[tuple[str, str, str]] = []
+        paging = self.earlier_state != "idle" or (window is not None and window.has_more)
+        if paging or (window is not None and window.capped):
+            lead = [("earlier", EARLIER_BLOCK_ID, "")]
         if not messages:
-            return [("empty", EMPTY_BLOCK_ID, "")]
+            return lead + [("empty", EMPTY_BLOCK_ID, "")]
 
         last_assistant: dict[str, int] = {}
         last_index: dict[str, int] = {}
@@ -530,7 +607,7 @@ class TranscriptView(ScrollView):
             insert_after.setdefault(anchor, []).append(turn)
             placed.add(turn)
 
-        layout: list[tuple[str, str, str]] = []
+        layout: list[tuple[str, str, str]] = list(lead)
         for index, message in enumerate(messages):
             layout.append(("message", message.id, ""))
             for turn in insert_after.get(index, []):
@@ -548,7 +625,7 @@ class TranscriptView(ScrollView):
         blocks: list[_Block] = []
         by_id: dict[str, _Block] = {}
         for kind, ident, turn in layout:
-            key = POLICY_BLOCK_PREFIX + turn if kind == "policy" else ident
+            key = self._key_of(kind, ident, turn)
             block = self._by_id.get(key) or _Block(key, kind=kind, turn=turn)
             block.kind = kind
             block.turn = turn
@@ -600,10 +677,37 @@ class TranscriptView(ScrollView):
     def _render(self, block: _Block) -> list[Strip]:
         if self.store is None:
             return []
+        if block.kind == "welcome":
+            block.cards = []
+            width = self._width()
+            label = getattr(self.app, "primary_key", None)
+            hint = t(
+                "tui.empty.welcome",
+                newKey=label("session.new") if callable(label) else "ctrl+n",
+            )
+            return render_welcome(
+                width=width,
+                console=self._ensure_console(width),
+                hint=hint,
+                notices=tuple(self.store.pending_notices),
+            )
         if block.kind == "empty":
             block.cards = []
             width = self._width()
             return empty_transcript(width=width, console=self._ensure_console(width))
+        if block.kind == "earlier":
+            block.cards = []
+            width = self._width()
+            window = self.store.window()
+            state = "capped" if window is not None and window.capped else self.earlier_state
+            if state == "idle" and window is not None and not window.has_more:
+                state = "capped"
+            return render_earlier(
+                state,
+                width=width,
+                console=self._ensure_console(width),
+                limit=self.store.message_limit,
+            )
         if block.kind == "policy":
             block.cards = []
             width = self._width()
@@ -738,12 +842,86 @@ class TranscriptView(ScrollView):
         self._total = starts[len(self._blocks)] if self._blocks else 0
 
     def _schedule_measure(self) -> None:
-        if self._measure_worker is not None:
-            self._measure_worker.cancel()
+        # One measurement worker at a time: cancelling a worker that was created
+        # but never started drops its coroutine unawaited (a noisy warning), and
+        # the running worker already drains every unmeasured block.
+        worker = self._measure_worker
+        if worker is not None and not worker.is_finished:
+            return
         self._measure_worker = self.run_worker(
             self._measure_prefix(), name="transcript-measure", group="transcript-measure",
             exclusive=True,
         )
+
+    # -- lazy history (older pages) ---------------------------------------
+    def _top_block_anchor(self) -> tuple[str, int] | None:
+        """The block (and line inside it) at the top of the viewport."""
+
+        found = self._block_at(int(self.scroll_offset.y))
+        if found is None:
+            return None
+        block, local = found
+        return (block.message_id, local)
+
+    def _settle_prepend(self) -> None:
+        """Layout after an older page landed above the transcript.
+
+        The page's blocks are measured now (the reader is at that end, so this is
+        the screen they are looking at), every cached height is kept, and the
+        viewport is put back on the block it was on — the anchor, not the old
+        line number, which just shifted down by the height of the new page.
+        """
+
+        if self.size.width <= 0:
+            self._anchor_block = None
+            self._reflow()
+            return
+        for block in self._blocks:
+            if block.height is None:
+                self._measure(block)
+        self._partial = False
+        self._tail_from = 0
+        self._reindex_from(0)
+        width = self._width()
+        total = max(0, self._total)
+        if self.virtual_size != Size(width, total):
+            self.virtual_size = Size(width, total)
+        anchor = self._anchor_block
+        self._anchor_block = None
+        if anchor is not None:
+            block = self._by_id.get(anchor[0])
+            if block is not None and block in self._blocks:
+                index = self._blocks.index(block)
+                target = self._starts[index] + anchor[1]
+                self.scroll_to(y=max(0, min(target, self.max_scroll_y)), animate=False)
+                return
+        if self._follow:
+            self.scroll_end(animate=False)
+
+    def _maybe_request_earlier(self) -> None:
+        """At the top of the loaded window: ask the app for one older page."""
+
+        if not self._earlier_armed:
+            return
+        store = self.store
+        if store is None or not store.has_more_older():
+            return
+        if self.earlier_state == "loading":
+            return
+        self._earlier_armed = False
+        self.earlier_requests += 1
+        self.post_message(LoadEarlier())
+
+    def request_earlier_now(self) -> None:
+        """Click / explicit retry: ask again even without a fresh scroll."""
+
+        store = self.store
+        if store is None or not store.has_more_older() or self.earlier_state == "loading":
+            return
+        self._earlier_armed = False
+        self.earlier_requests += 1
+        self.post_message(LoadEarlier(retry=True))
+
 
     async def _measure_prefix(self) -> None:
         """Measure the older blocks a batch at a time; the UI stays interactive."""
@@ -844,14 +1022,18 @@ class TranscriptView(ScrollView):
         # The only source of truth for "stick to the bottom": the offset itself.
         # (Textual does not emit a ``Scroll`` message, so a handler could never
         # have noticed a wheel tick — the view snapped back on the next delta.)
+        if new_value >= LOAD_EARLIER_THRESHOLD:
+            self._earlier_armed = True
         if self._partial:
             # ``virtual_size`` only covers the measured tail right now, so the
             # offset is clamped: it can tell us the reader went *up*, never that
             # they are at the bottom.
             if new_value < self.max_scroll_y:
                 self._follow = False
-            return
-        self._follow = new_value >= self.max_scroll_y
+        else:
+            self._follow = new_value >= self.max_scroll_y
+        if new_value < LOAD_EARLIER_THRESHOLD:
+            self._maybe_request_earlier()
 
     def _line_offset(self, event: Any) -> int:
         """Mouse event → transcript line (widget y includes padding, + scroll)."""
@@ -866,6 +1048,10 @@ class TranscriptView(ScrollView):
         if found is None or self.store is None:
             return
         block, local = found
+        if block.kind == "earlier":
+            event.stop()
+            self.request_earlier_now()
+            return
         if block.kind != "message":
             return
         part_id = self._card_at(block, local)
@@ -957,6 +1143,18 @@ class TranscriptView(ScrollView):
     @property
     def total_lines(self) -> int:
         return self._total
+
+    @property
+    def shows_welcome(self) -> bool:
+        """True while no session is open (the startup pane)."""
+
+        return WELCOME_BLOCK_ID in self._by_id
+
+    @property
+    def shows_earlier_row(self) -> bool:
+        """True when the "load earlier" row leads the transcript."""
+
+        return EARLIER_BLOCK_ID in self._by_id
 
     @property
     def rendered_lines(self) -> int:

@@ -242,14 +242,16 @@ async def test_sidebar_list_scrolls_with_the_wheel_too() -> None:
 async def test_cold_layout_measures_only_the_tail_then_completes() -> None:
     async with tui(FakeClient(messages=long_history(1000))) as (app, pilot):
         transcript = app.transcript
-        # The *first frame* measured a screenful, not the history (the fixture's
+        # The *first frame* measured a screenful, not the page (the fixture's
         # `pilot.pause()` may already have let the background worker finish).
         assert 0 < transcript.first_frame_blocks < 100
+        # Only the newest page of 50 messages is laid out at all.
+        assert app.store.loaded_count("ses_1") == 50
 
         await app.wait_layout()
         assert transcript.layout_complete is True
-        assert transcript.total_lines > 1000
-        assert transcript.blocks_measured >= 1000
+        assert transcript.total_lines > 40
+        assert transcript.blocks_measured <= 55  # 50 messages + the earlier row
 
 
 async def test_a_delta_measures_one_block_not_the_history() -> None:

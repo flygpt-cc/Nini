@@ -257,6 +257,11 @@ async def tui(
     async with app.run_test(size=size) as pilot:
         await app.wait_bootstrap()
         await pilot.pause()
+        if app.store.session_order:
+            # Startup lists sessions but opens none (lazy loading); these keymap
+            # tests need a transcript on screen.
+            await app.open_session(app.store.session_order[0])
+            await pilot.pause()
         yield app, pilot
 
 

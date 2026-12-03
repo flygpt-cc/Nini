@@ -134,6 +134,33 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "还没有消息，输入后回车发送。",
         "No messages yet. Type and press Enter.",
     ),
+    "tui.empty.welcome": (
+        "按 enter 打开最近会话 · {newKey} 新建",
+        "Enter opens the most recent · {newKey} new",
+    ),
+    "tui.history.loaded": (
+        "已加载 {loaded} 条 / 共 {total} 条",
+        "{loaded} loaded / {total} total",
+    ),
+    "tui.history.loadedPlus": (
+        "已加载 {loaded} 条 / {loaded}+",
+        "{loaded} loaded / {loaded}+",
+    ),
+    "tui.history.loadEarlier": ("上滚加载更早", "scroll up for earlier messages"),
+    "tui.history.loading": ("加载更早…", "Loading earlier…"),
+    "tui.history.loadFailed": (
+        "加载更早失败 · 点击重试",
+        "Could not load earlier · click to retry",
+    ),
+    "tui.history.capRow": ("已达 {limit} 条上限", "{limit}-message cap reached"),
+    "tui.history.capped": (
+        "已达单会话 {limit} 条上限，最早的消息已释放",
+        "Hit the {limit}-message cap for one session; the oldest messages were released",
+    ),
+    "tui.loadEarlierFailed": (
+        "加载更早失败：{detail}",
+        "Could not load earlier messages: {detail}",
+    ),
     "tui.help.title": ("快捷键", "Shortcuts"),
     "tui.help.heading": (
         "Nini {title}（键位参考 opencode, MIT）",

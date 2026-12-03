@@ -485,6 +485,54 @@ def empty_transcript(*, width: int, console: Console) -> list[Strip]:
     return lines.wrap()
 
 
+def render_welcome(
+    *, width: int, console: Console, hint: str, notices: Sequence[str] = ()
+) -> list[Strip]:
+    """Startup state: a list is loaded but no transcript is open yet.
+
+    The TUI deliberately does not auto-open the newest session (that would mean
+    a snapshot request and a transcript in memory before the user asked for
+    either), so the main pane says what will open one.  Chrome lines (config
+    warnings) render here because there is no transcript to carry them yet.
+    """
+
+    lines = _Lines(console, width)
+    lines.add(Text(t("onboard.tui.title"), style=f"bold {pal.TEXT}"))
+    lines.blank()
+    lines.add(Text(INDENT + hint, style=pal.FAINT))
+    for notice in notices:
+        lines.add(Text(INDENT + "! " + notice, style=pal.WARN))
+    return lines.wrap()
+
+
+def render_earlier(state: str, *, width: int, console: Console, limit: int = 500) -> list[Strip]:
+    """The row above the oldest loaded message: load / loading / failure / cap.
+
+    ``state`` is one of ``idle`` / ``loading`` / ``error`` / ``capped``. The row
+    lives in the transcript (not in a status widget) because it scrolls with the
+    history it belongs to and is clickable for a retry.
+    """
+
+    lines = _Lines(console, width)
+    row = Text()
+    row.append(INDENT)
+    if state == "loading":
+        row.append("· ", style=pal.DIM)
+        row.append(t("tui.history.loading"), style=pal.WARN)
+    elif state == "error":
+        row.append("! ", style=pal.ERR)
+        row.append(t("tui.history.loadFailed"), style=pal.ERR)
+    elif state == "capped":
+        row.append("· ", style=pal.DIM)
+        row.append(t("tui.history.capRow", limit=limit), style=pal.FAINT)
+    else:
+        row.append("↑ ", style=pal.DIM)
+        row.append(t("tui.history.loadEarlier"), style=pal.FAINT)
+    lines.add(row)
+    lines.blank()
+    return lines.wrap()
+
+
 __all__ = [
     "arg_summary",
     "compact",
@@ -492,9 +540,11 @@ __all__ = [
     "flatten_tree",
     "output_lines",
     "relative_time",
+    "render_earlier",
     "render_message",
     "render_policy_summary",
     "render_system_notice",
+    "render_welcome",
     "strip_background",
     "time_label",
     "tint_row",

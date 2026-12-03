@@ -80,6 +80,13 @@ class FakeClient:
         self.paired = paired
         self.auto_reply = auto_reply
         self.down = False
+        # -- paging observability -------------------------------------------
+        self.snapshot_calls: list[tuple[str, int]] = []
+        self.page_calls: list[tuple[str, int, Any]] = []
+        self.snapshot_delay = 0.0
+        self.snapshot_fails = False
+        self.page_delay = 0.0
+        self.page_fails = False
 
     # -- event helpers ---------------------------------------------------
     def make(self, type_: str, data: dict[str, Any], session: str = "ses_1") -> dict[str, Any]:
@@ -162,6 +169,48 @@ class FakeClient:
             "last_seq": self._seq,
         }
 
+    async def snapshot_page(self, session_id: str, limit: int = 50) -> dict[str, Any]:
+        """Paged cold start: the newest ``limit`` messages plus the cursors."""
+
+        self.snapshot_calls.append((session_id, limit))
+        if self.snapshot_delay:
+            await asyncio.sleep(self.snapshot_delay)
+        if self.snapshot_fails:
+            raise RuntimeError("snapshot failed")
+        session = next((item for item in self.sessions if item["id"] == session_id), None)
+        if session is None:
+            raise RuntimeError(f"unknown session {session_id}")
+        messages = self.messages if session_id == "ses_1" else []
+        page = messages[-limit:]
+        start = len(messages) - len(page)
+        return {
+            "session": dict(session),
+            "messages": [dict(item) for item in page],
+            "last_seq": self._seq,
+            "has_more": start > 0,
+            "oldest_seq": (start + 1) if page else None,
+        }
+
+    async def messages_page(
+        self, session_id: str, limit: int = 50, before: Any = None
+    ) -> dict[str, Any]:
+        """One older page, exactly like ``GET /messages?limit=&before=``."""
+
+        self.page_calls.append((session_id, limit, before))
+        if self.page_delay:
+            await asyncio.sleep(self.page_delay)
+        if self.page_fails:
+            raise RuntimeError("page failed")
+        messages = self.messages if session_id == "ses_1" else []
+        end = len(messages) if before is None else max(0, int(before) - 1)
+        start = max(0, end - limit)
+        page = messages[start:end]
+        return {
+            "items": [dict(item) for item in page],
+            "has_more": start > 0,
+            "oldest_seq": (start + 1) if page else None,
+        }
+
     async def prompt(self, session_id: str, text: str) -> str:
         self.prompts.append((session_id, text))
         if self.auto_reply:
@@ -233,7 +282,12 @@ class FakeClient:
 
 
 @asynccontextmanager
-async def tui(client: FakeClient, size: tuple[int, int] = (110, 34)) -> AsyncIterator[Any]:
+async def tui(
+    client: FakeClient,
+    size: tuple[int, int] = (110, 34),
+    *,
+    open_first: bool = True,
+) -> AsyncIterator[Any]:
     from nini_cli.tui.keymap import Keymap
 
     app = NiniTUIApp(
@@ -245,6 +299,11 @@ async def tui(client: FakeClient, size: tuple[int, int] = (110, 34)) -> AsyncIte
     async with app.run_test(size=size) as pilot:
         await app.wait_bootstrap()
         await pilot.pause()
+        if open_first and app.store.session_order:
+            # Startup itself opens nothing (see test_tui_lazy_load); the many
+            # transcript/scroll tests want a session open, so the helper does it.
+            await app.open_session(app.store.session_order[0])
+            await pilot.pause()
         yield app, pilot
 
 
@@ -660,7 +719,9 @@ async def test_ctrl_c_on_empty_prompt_exits() -> None:
 
 
 # ------------------------------------------------------------- large transcript
-async def test_thousand_messages_start_under_two_seconds_and_virtualise() -> None:
+async def test_thousand_message_session_loads_only_its_newest_page() -> None:
+    """A 1000-message session costs one page at open — not the whole archive."""
+
     messages = [
         {
             "id": f"m{index}",
@@ -677,9 +738,15 @@ async def test_thousand_messages_start_under_two_seconds_and_virtualise() -> Non
     started = time.monotonic()
     async with tui(fake) as (app, pilot):
         elapsed = time.monotonic() - started
-        assert elapsed < 2.0, f"startup took {elapsed:.2f}s"
-        assert app.transcript.total_lines > 2000
+        assert elapsed < 2.0, f"startup+open took {elapsed:.2f}s"
+        # Startup sent no snapshot; opening fetched exactly one page of 50, which
+        # is the whole transcript in memory (the other 950 stay on the service).
+        assert fake.snapshot_calls == [("ses_1", 50)]
+        assert app.store.loaded_count("ses_1") == 50
+        assert app.store.has_more_older("ses_1") is True
+        assert "message 999" in transcript_text(app, 40)
+        assert "message 0 " not in transcript_text(app, 40)
         # Only the viewport blocks materialise Strips; the rest are heights.
-        assert app.transcript.rendered_lines < app.transcript.total_lines // 10
+        assert app.transcript.rendered_lines < app.transcript.total_lines
         assert app.transcript.region.height < 40
 

@@ -337,8 +337,12 @@ async def test_thousand_messages_stay_virtualised_with_markdown(tmp_path: Any) -
     async with tui(fake) as (app, pilot):
         elapsed = time.monotonic() - started
         assert elapsed < 2.0, f"startup took {elapsed:.2f}s"
-        assert app.transcript.total_lines > 1000
-        assert app.transcript.rendered_lines < app.transcript.total_lines // 10
+        # A thousand-message session opens on its newest page: markdown is
+        # parsed for what is on screen, not for the whole archive.
+        assert app.store.loaded_count("ses_1") == 50
+        assert fake.snapshot_calls == [("ses_1", 50)]
+        assert app.transcript.total_lines < 500
+        assert app.transcript.rendered_lines < app.transcript.total_lines
 
 
 # ------------------------------------------------------------- system notices

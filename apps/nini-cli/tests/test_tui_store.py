@@ -45,8 +45,16 @@ def snapshot(messages: list[dict], last_seq: int = 0) -> dict[str, Any]:
     }
 
 
+def opened_store(*, cache_size: int = 3, message_limit: int = 500) -> TuiStore:
+    """A store with ``ses_1``'s transcript open — events only reach open sessions."""
+
+    store = TuiStore(cache_size=cache_size, message_limit=message_limit)
+    store.load_snapshot(snapshot([]), session_id="ses_1")
+    return store
+
+
 def test_duplicate_seq_never_duplicates_text() -> None:
-    store = TuiStore()
+    store = opened_store()
     created = event(1, "message.created", {"message": message("m1")})
     updated = event(2, "part.updated", {"message_id": "m1", "part": text_part("p1", "m1", "")})
     delta = event(3, "part.delta", {"message_id": "m1", "part_id": "p1", "delta": "hello"})
@@ -61,7 +69,7 @@ def test_duplicate_seq_never_duplicates_text() -> None:
 
 
 def test_part_delta_accumulates_per_message_and_part() -> None:
-    store = TuiStore()
+    store = opened_store()
     store.apply(
         [
             event(1, "message.created", {"message": message("m1")}),
@@ -78,7 +86,7 @@ def test_part_delta_accumulates_per_message_and_part() -> None:
 
 
 def test_shorter_part_snapshot_does_not_rewind_streamed_text() -> None:
-    store = TuiStore()
+    store = opened_store()
     store.apply(
         [
             event(1, "message.created", {"message": message("m1")}),
@@ -104,7 +112,7 @@ def test_shorter_part_snapshot_does_not_rewind_streamed_text() -> None:
 
 
 def test_tool_call_and_result_render_state() -> None:
-    store = TuiStore()
+    store = opened_store()
     store.apply(
         [
             event(1, "message.created", {"message": message("m1")}),
@@ -170,7 +178,7 @@ def test_tool_call_and_result_render_state() -> None:
 
 
 def test_tool_result_without_call_still_creates_a_card() -> None:
-    store = TuiStore()
+    store = opened_store()
     store.apply(
         [
             event(1, "message.created", {"message": message("m1")}),
@@ -226,7 +234,7 @@ def test_resync_required_is_honoured_even_with_a_stale_cursor() -> None:
 
 
 def test_snapshot_replaces_transcript_and_cursor() -> None:
-    store = TuiStore()
+    store = opened_store()
     store.apply(
         [
             event(1, "message.created", {"message": message("old")}),
@@ -334,7 +342,12 @@ def test_thousand_message_snapshot_is_fast() -> None:
     ]
     store = TuiStore()
     started = time.monotonic()
-    store.load_snapshot(snapshot(messages, last_seq=7))
+    change = store.load_snapshot(snapshot(messages, last_seq=7))
     elapsed = time.monotonic() - started
-    assert len(store.message_by_id) == 1000
+    # A non-paged snapshot bigger than the cap keeps the newest messages only.
+    assert len(store.message_by_id) == store.message_limit
+    assert store.window("ses_1") is not None
+    assert store.window("ses_1").capped is True
+    assert store.window("ses_1").dropped == 1000 - store.message_limit
+    assert change.notices, "the cap must be visible, not silent"
     assert elapsed < 1.0, f"snapshot ingest took {elapsed:.2f}s"

@@ -115,6 +115,29 @@ class PolicyGroup:
 
 
 @dataclass
+class TranscriptWindow:
+    """Where the loaded slice of one session's history starts and ends.
+
+    The TUI never holds a whole session: a session opens with its newest page
+    (``snapshot?limit=50``) and grows upwards on demand
+    (``messages?before=<oldest_seq>&limit=50``).  This is the bookkeeping that
+    makes that pagination visible — the top-of-transcript "load earlier" row,
+    the bottom-line ``已加载 N 条 / 共 M 条`` counter and the memory cap.
+    """
+
+    #: Cursor for the *next* older page (``oldest_seq`` of the loaded page).
+    oldest_seq: int | None = None
+    #: True while the service says older messages exist before ``oldest_seq``.
+    has_more: bool = False
+    #: Messages in the whole session when the service tells us; ``None`` = unknown.
+    total: int | None = None
+    #: How many messages the per-session cap has already released (memory bound).
+    dropped: int = 0
+    #: Set when the cap stopped further upward paging.
+    capped: bool = False
+
+
+@dataclass
 class Change:
     """What one batch of events changed, so the UI can repaint selectively."""
 
@@ -165,4 +188,5 @@ __all__ = [
     "PermissionEntry",
     "PolicyGroup",
     "SessionData",
+    "TranscriptWindow",
 ]

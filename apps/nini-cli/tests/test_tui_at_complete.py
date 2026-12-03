@@ -145,6 +145,9 @@ async def tui(client: FakeClient) -> AsyncIterator[tuple[NiniTUIApp, Any]]:
     async with app.run_test(size=(110, 34)) as pilot:
         await app.wait_bootstrap()
         await pilot.pause()
+        if app.store.session_order:
+            await app.open_session(app.store.session_order[0])
+            await pilot.pause()
         yield app, pilot
 
 
