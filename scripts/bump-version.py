@@ -34,6 +34,7 @@ import difflib
 import re
 import sys
 from pathlib import Path
+from typing import NoReturn
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -60,7 +61,7 @@ VERSION_LITERALS = [
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?$")
 
 
-def die(msg: str, code: int = 1) -> "NoReturn":  # type: ignore[name-defined]
+def die(msg: str, code: int = 1) -> NoReturn:
     print(f"bump-version: {msg}", file=sys.stderr)
     raise SystemExit(code)
 
@@ -134,7 +135,8 @@ def cmd_check(expect: str | None) -> int:
         want = expect[1:] if expect.startswith("v") else expect
         if want != version:
             print(
-                f"bump-version: tag/version mismatch: expected {want}, pyproject files say {version}\n"
+                "bump-version: tag/version mismatch: "
+                f"expected {want}, pyproject files say {version}\n"
                 f"            run `scripts/bump-version.py {want}` first, then re-tag",
                 file=sys.stderr,
             )
@@ -185,10 +187,16 @@ def main(argv: list[str] | None = None) -> int:
         epilog="exit codes: 0 ok, 1 mismatch/invalid, 2 usage",
     )
     parser.add_argument("version", nargs="?", help="target version, e.g. 0.1.1 or v0.1.1")
-    parser.add_argument("--check", action="store_true", help="verify the nine versions agree; write nothing")
-    parser.add_argument("--expect", metavar="TAG", help="with --check: also require this version (v-prefix ok)")
+    parser.add_argument(
+        "--check", action="store_true", help="verify the nine versions agree; write nothing"
+    )
+    parser.add_argument(
+        "--expect", metavar="TAG", help="with --check: require this version (v-prefix ok)"
+    )
     parser.add_argument("--list", action="store_true", help="print the current version per file")
-    parser.add_argument("--dry-run", action="store_true", help="with a version: print the diff, write nothing")
+    parser.add_argument(
+        "--dry-run", action="store_true", help="with a version: print the diff, write nothing"
+    )
     args = parser.parse_args(argv)
 
     if args.list:

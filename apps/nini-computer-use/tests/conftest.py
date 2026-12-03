@@ -8,10 +8,7 @@ exercised for real, just without TCC.
 
 from __future__ import annotations
 
-from cu_helpers import assert_private_file, png_size
-
 import json
-import stat
 import sys
 from collections.abc import Iterator
 from pathlib import Path
