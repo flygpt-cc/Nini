@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.2.0] - 2026-12-04
+
+### Added
+
+- stream reasoning content and report reasoning/cached tokens
+
+### Internal
+
+- pin COLORTERM for a deterministic splash layout
+- make CI green — ruff format, eslint, and a locale-proof e2e
+
 All notable changes to this project are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),

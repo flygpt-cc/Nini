@@ -1,6 +1,6 @@
 [project]
 name = "nini-client"
-version = "0.1.0"
+version = "0.2.0"
 description = "Python client SDK for nini-service (skeleton)"
 readme = "README.md"
 license = { text = "MIT" }
