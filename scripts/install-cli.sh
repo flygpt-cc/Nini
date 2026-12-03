@@ -15,7 +15,8 @@
 # unverified download.
 #
 # env: NINI_CLI_VENV (~/.nini/cli)  PREFIX (~/.local/bin)  NINI_PYTHON (3.12)
-#      NINI_BASE_URL (default base for --from-url)  NINI_REPO_URL  NINI_SRC
+#      NINI_BASE_URL (default base for --from-url)  NINI_INDEX_URL (pip mirror)
+#      NINI_REPO_URL  NINI_SRC
 #
 # exit: 0 ok, 1 install/verify failure, 2 usage error
 set -euo pipefail
@@ -25,6 +26,7 @@ SRC_DIR="${NINI_SRC:-$HOME/.nini/src/Nini}"
 VENV_DIR="${NINI_CLI_VENV:-$HOME/.nini/cli}"
 PREFIX="${PREFIX:-$HOME/.local/bin}"
 PYTHON_REQ="${NINI_PYTHON:-3.12}"
+INDEX_URL="${NINI_INDEX_URL:-}"   # empty = PyPI; set to a mirror on slow links
 
 MODE=""            # "", "git", "url"
 BASE_URL="${NINI_BASE_URL:-}"
@@ -56,6 +58,8 @@ while [[ $# -gt 0 ]]; do
     --prefix) PREFIX="${2:-}"; shift 2 ;;
     --venv=*) VENV_DIR="${1#*=}"; shift ;;
     --venv) VENV_DIR="${2:-}"; shift 2 ;;
+    --index-url=*) INDEX_URL="${1#*=}"; shift ;;
+    --index-url) INDEX_URL="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'install-cli: unknown argument: %s (see --help)\n' "$1" >&2; exit 2 ;;
   esac
@@ -140,13 +144,22 @@ install_from_wheels() {
   fi
 
   step "install into $VENV_DIR"
-  if ! uv venv --quiet --python "$PYTHON_REQ" "$VENV_DIR"; then
+  # No --quiet: resolving typer/rich/textual over a slow link can take minutes,
+  # and a silent screen looks like a hang. uv prints what it is doing instead.
+  if ! uv venv --python "$PYTHON_REQ" "$VENV_DIR"; then
     restore_venv
     die "uv venv failed (python $PYTHON_REQ)"
   fi
-  if ! uv pip install --quiet --python "$VENV_DIR/bin/python" --find-links "$srcdir" "$spec"; then
+  local pip_args=(pip install --python "$VENV_DIR/bin/python" --find-links "$srcdir")
+  if [[ -n "$INDEX_URL" ]]; then
+    say "  index: $INDEX_URL"
+    pip_args+=(--index-url "$INDEX_URL")
+  else
+    say "  index: PyPI (slow in some regions — set NINI_INDEX_URL to a mirror)"
+  fi
+  if ! uv "${pip_args[@]}" "$spec"; then
     restore_venv
-    die "uv pip install failed for '$spec' (third-party deps need network access or a wheelhouse)"
+    die "uv pip install failed for '$spec' (third-party deps need network access; set NINI_INDEX_URL to a mirror or pass a wheelhouse)"
   fi
 
   # Self-check before declaring success: a broken upgrade must not leave the
