@@ -16,6 +16,18 @@ export function timeAgo(iso: string): string {
   return new Date(timestamp).toLocaleDateString();
 }
 
+/**
+ * Local 24h clock for a timeline row (`10:32`). Kept manual instead of
+ * `toLocaleTimeString` so the format never depends on the browser locale
+ * (a `zh` console on an `en` machine still shows `10:32`, not `10:32 AM`).
+ */
+export function formatClock(iso: string): string {
+  const timestamp = Date.parse(iso);
+  if (Number.isNaN(timestamp)) return '';
+  const date = new Date(timestamp);
+  return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+}
+
 export function prettyJSON(value: unknown): string {
   if (value === undefined || value === null) return '';
   if (typeof value === 'string') return value;

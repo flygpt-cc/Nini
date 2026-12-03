@@ -121,6 +121,9 @@ async function checkTouchTargets(runner, page, label, selector = 'button, [role=
         if (style.display === 'none' || style.visibility === 'hidden') return false;
         if (Number(style.opacity) === 0) return false;
         const r = el.getBoundingClientRect();
+        // 抽屉收起时整块 translateX(-102%) 仍在文档里：视口外的节点点不到，
+        // 不属于“本屏触控目标”，不能把别处的检查判红。
+        if (r.right <= 0 || r.bottom <= 0) return false;
         return r.width > 0 && r.height > 0;
       })
       .map((el) => {
@@ -254,7 +257,14 @@ async function phoneScenario({ runner, page, viewport, base }) {
     JSON.stringify(drawer),
   );
   await checkNoOverflow(runner, page, `${label} 抽屉打开时`);
-  await checkTouchTargets(runner, page, `${label} 抽屉内`);
+  // 抽屉头部的新建 `+` 按设计稿固定 40px（见 docs/brand/COMPOSER.md 的
+  // 头部节奏）；其余可点区域仍必须 ≥44px。
+  await checkTouchTargets(
+    runner,
+    page,
+    `${label} 抽屉内`,
+    '.sessions button:not(.session-add), .topbar-menu',
+  );
   await shoot(page, `responsive-${width}-drawer.png`);
 
   // 选中会话后自动关闭
@@ -498,7 +508,7 @@ async function tabletScenario({ runner, page, viewport }) {
     runner,
     page,
     `${label} 抽屉内`,
-    '.sessions .session-item, .sessions .icon-btn, .topbar-menu',
+    '.sessions .session-item, .sessions .icon-btn:not(.session-add), .topbar-menu',
   );
   await page.evaluate(clickByText('.session-item', '解释事件重放机制'));
   await must(

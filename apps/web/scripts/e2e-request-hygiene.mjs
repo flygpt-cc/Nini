@@ -566,18 +566,25 @@ async function runScenario({ runner, page, service, real, webBase, token }) {
     JSON.stringify(pathsOf(apiCalls(CONTEXT.net.requests).slice(beforeC))),
   );
 
-  // --- D. session list pagination (only where the service honours `before`)
+  // --- D. session list pagination (only where the service honours `before`).
+  // The list pages on scroll near the bottom (docs/PROJECTS.md), not on a
+  // button; one user scroll must pull exactly one page.
+  const scrollToBottom = `(() => {
+    const scroller = document.querySelector('.session-scroll');
+    scroller.scrollTop = scroller.scrollHeight;
+    return true;
+  })()`;
   if (!real) {
     const beforeD = apiCalls(CONTEXT.net.requests).length;
-    await evaluate(clickExpression('[data-testid="session-more"]'));
+    await evaluate(scrollToBottom);
     await must(
-      '加载更多后 60 条会话',
+      '滚到底后 60 条会话',
       `document.querySelectorAll('.session-item').length === 60`,
       10000,
     );
     const dCalls = apiCalls(CONTEXT.net.requests).slice(beforeD);
     runner.check(
-      '加载更多 = 1 次请求，带 limit=30 与 before 游标',
+      '滚到底 = 1 次请求，带 limit=30 与 before 游标',
       dCalls.length === 1 &&
         /\/api\/sessions(\?|$)/.test(dCalls[0].url) &&
         queryOf(dCalls[0]).get('limit') === '30' &&
@@ -589,13 +596,15 @@ async function runScenario({ runner, page, service, real, webBase, token }) {
     // frozen). The client must degrade to *one* request and then stop, never
     // loop the same first page.
     const beforeD = apiCalls(CONTEXT.net.requests).length;
-    await evaluate(clickExpression('[data-testid="session-more"]'));
+    await evaluate(scrollToBottom);
     await sleep(900);
     const dCalls = apiCalls(CONTEXT.net.requests).slice(beforeD);
     runner.check(
       '真实 service 不支持 before 时只请求一次并停止（不循环）',
       dCalls.length <= 1 &&
-        (await evaluate(`!document.querySelector('[data-testid="session-more"]')`)),
+        (await evaluate(
+          `!document.querySelector('[data-testid="session-loading"]') && !document.querySelector('[data-testid="session-retry"]')`,
+        )),
       JSON.stringify(pathsOf(dCalls)),
     );
   }

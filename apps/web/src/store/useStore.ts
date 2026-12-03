@@ -20,6 +20,7 @@ import {
   type ConnectionMode,
   type EventOptions,
   type RelayHooks,
+  type SessionsPage,
 } from '../lib/api';
 import { t } from '../lib/i18n';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
@@ -133,9 +134,15 @@ export interface WebStore extends DataState {
   visible: boolean;
   /** Session list paging: first page is 30 rows, older pages load on scroll. */
   sessionHasMore: boolean;
-  /** Cursor for the next page: the oldest loaded `updated_at`. */
+  /**
+   * Opaque keyset cursor for the next page (`next_before` from the wire). Older
+   * services have no cursor; the store then falls back to the oldest loaded
+   * `updated_at`, which is what the pre-cursor API always used.
+   */
   sessionCursor: string | null;
   loadingMoreSessions: boolean;
+  /** Why the last "load more" failed; renders an inline retry row (no toast). */
+  sessionLoadError: string | null;
 
   connectLive(config: ConnectionConfig): Promise<void>;
   connectMock(): Promise<void>;
@@ -348,6 +355,22 @@ const INITIAL_PAGE = 50;
 const OLDER_PAGE = 50;
 /** Session list: 30 rows on first paint, 30 more per scroll-to-bottom. */
 const SESSION_PAGE = 30;
+
+/**
+ * Paging state of one `GET /api/sessions` response.
+ *
+ * A keyset service answers `has_more` + an opaque `next_before`; trust it.
+ * A v1 service answers neither, so a *full* page is the only signal that
+ * another page may exist (and the first empty page ends the list — see
+ * `loadMoreSessions`, which never loops on a service that ignores `before`).
+ */
+function sessionPageState(page: SessionsPage): { hasMore: boolean; cursor: string | null } {
+  const last = page.length > 0 ? page[page.length - 1] : undefined;
+  return {
+    hasMore: page.hasMore === true || page.length >= SESSION_PAGE,
+    cursor: page.nextBefore ?? last?.updated_at ?? null,
+  };
+}
 
 /**
  * Abortable request group. `abortAll()` is what "page hidden" and "disconnect"
@@ -840,6 +863,7 @@ export const useStore = create<WebStore>()((set, get) => {
       sessionHasMore: false,
       sessionCursor: null,
       loadingMoreSessions: false,
+      sessionLoadError: null,
       ...emptyData,
     });
     try {
@@ -852,15 +876,14 @@ export const useStore = create<WebStore>()((set, get) => {
       if (get().transport !== transport) return;
       const { sessions: index, sessionOrder } = indexSessions(sessions);
       const activeSessionId = sessionOrder[0];
-      const cursor =
-        sessionOrder.length > 0 ? (index[sessionOrder.at(-1) ?? '']?.updated_at ?? null) : null;
+      const paging = sessionPageState(sessions);
       set({
         server: info,
         sessions: index,
         sessionOrder,
         activeSessionId,
-        sessionHasMore: sessions.length >= SESSION_PAGE,
-        sessionCursor: cursor,
+        sessionHasMore: paging.hasMore,
+        sessionCursor: paging.cursor,
       });
       // Contract §28: restore the FIFO for the session that is now open. Only a
       // non-zero `queue_len` is worth the read (silent on an older service).
@@ -929,6 +952,7 @@ export const useStore = create<WebStore>()((set, get) => {
     sessionHasMore: false,
     sessionCursor: null,
     loadingMoreSessions: false,
+    sessionLoadError: null,
     providers: null,
     providersDefault: null,
     providerPresets: null,
@@ -1009,6 +1033,7 @@ export const useStore = create<WebStore>()((set, get) => {
         sessionHasMore: false,
         sessionCursor: null,
         loadingMoreSessions: false,
+        sessionLoadError: null,
         ...emptyData,
       });
     },
@@ -1317,6 +1342,7 @@ export const useStore = create<WebStore>()((set, get) => {
         );
         if (get().transport !== transport) return;
         const { sessions: index, sessionOrder } = indexSessions(sessions);
+        const paging = sessionPageState(sessions);
         // A refresh is a *merge*, not a reset: a session created by an event
         // while the read was in flight (or a newer title from the event stream)
         // must not be rolled back by a response that started earlier.
@@ -1341,11 +1367,8 @@ export const useStore = create<WebStore>()((set, get) => {
             sessions: merged,
             sessionOrder: order,
             activeSessionId: active && merged[active] ? active : order[0],
-            sessionHasMore: sessions.length >= SESSION_PAGE,
-            sessionCursor:
-              sessionOrder.length > 0
-                ? (index[sessionOrder[sessionOrder.length - 1]]?.updated_at ?? null)
-                : null,
+            sessionHasMore: paging.hasMore,
+            sessionCursor: paging.cursor,
           };
         });
       } catch (error) {
@@ -1360,7 +1383,7 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!transport || !state.sessionHasMore || state.loadingMoreSessions || !state.visible)
         return;
       const cursor = state.sessionCursor;
-      set({ loadingMoreSessions: true });
+      set({ loadingMoreSessions: true, sessionLoadError: null });
       try {
         const page = await requests.run((signal) =>
           transport.listSessions(SESSION_PAGE, cursor, { signal }),
@@ -1368,22 +1391,32 @@ export const useStore = create<WebStore>()((set, get) => {
         if (get().transport !== transport) return;
         const { sessions: index, sessionOrder: incoming } = indexSessions(page);
         const known = new Set(get().sessionOrder);
+        // De-duplicate by id: an event may have inserted a row between pages,
+        // and a service that ignores `before` answers with a page we already
+        // have. Either way the list must never show a row twice.
         const fresh = incoming.filter((id) => !known.has(id));
-        // A service that ignores `before` answers with the same page; treat a
-        // page with nothing new as the end instead of looping forever.
+        const paging = sessionPageState(page);
         set((current) => ({
           sessions: { ...current.sessions, ...index },
           sessionOrder: [...current.sessionOrder, ...fresh],
           loadingMoreSessions: false,
-          sessionHasMore: fresh.length > 0 && page.length >= SESSION_PAGE,
-          sessionCursor: fresh.length
-            ? (index[fresh[fresh.length - 1]]?.updated_at ?? current.sessionCursor)
-            : null,
+          sessionLoadError: null,
+          // Nothing new ⇒ the end, even when the page looked full (older
+          // service looping on the first page). Otherwise follow the cursor.
+          sessionHasMore: fresh.length > 0 && paging.hasMore,
+          sessionCursor: fresh.length ? paging.cursor : null,
         }));
       } catch (error) {
-        set({ loadingMoreSessions: false });
-        if (isAbortError(error)) return;
-        get().notify(`加载更多会话失败：${errorMessage(error)}`, 'error');
+        if (isAbortError(error)) {
+          set({ loadingMoreSessions: false });
+          return;
+        }
+        // No toast: the list owns an inline retry row (keeps the reading
+        // position and says what failed where the user is looking).
+        set({
+          loadingMoreSessions: false,
+          sessionLoadError: errorMessage(error),
+        });
       }
     },
 
@@ -1693,15 +1726,13 @@ export const useStore = create<WebStore>()((set, get) => {
         const { sessions: index, sessionOrder } = indexSessions(sessions);
         const current = get().activeSessionId;
         const active = current && index[current] ? current : sessionOrder[0];
+        const paging = sessionPageState(sessions);
         set({
           sessions: index,
           sessionOrder,
           activeSessionId: active,
-          sessionHasMore: sessions.length >= SESSION_PAGE,
-          sessionCursor:
-            sessionOrder.length > 0
-              ? (index[sessionOrder[sessionOrder.length - 1]]?.updated_at ?? null)
-              : null,
+          sessionHasMore: paging.hasMore,
+          sessionCursor: paging.cursor,
         });
 
         let since = 0;

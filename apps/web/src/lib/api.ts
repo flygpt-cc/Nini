@@ -19,6 +19,7 @@ export {
   type PtyStatus,
   type RequestOptions,
   type RequestStats,
+  type SessionsPage,
   type Transport,
   type TransportKind,
 } from '@nini/sdk-ts';

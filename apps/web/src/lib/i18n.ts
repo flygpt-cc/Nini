@@ -1012,6 +1012,54 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '加载更多',
     en: 'Load more',
   },
+  'session.count': {
+    zh: '{n} 个会话',
+    en: '{n} sessions',
+  },
+  'session.search.placeholder': {
+    zh: '搜索会话',
+    en: 'Search sessions',
+  },
+  'session.search.clear': {
+    zh: '清空搜索',
+    en: 'Clear search',
+  },
+  'session.search.hint': {
+    zh: '继续加载以搜索更早',
+    en: 'Load more to search older sessions',
+  },
+  'session.search.empty': {
+    zh: '没有匹配的会话',
+    en: 'No session matches',
+  },
+  'session.empty': {
+    zh: '还没有会话',
+    en: 'No sessions yet',
+  },
+  'session.group.today': {
+    zh: '今天',
+    en: 'Today',
+  },
+  'session.group.yesterday': {
+    zh: '昨天',
+    en: 'Yesterday',
+  },
+  'session.group.pinned': {
+    zh: '置顶',
+    en: 'Pinned',
+  },
+  'session.loadFailed': {
+    zh: '加载失败',
+    en: 'Could not load sessions',
+  },
+  'session.actions': {
+    zh: '更多操作',
+    en: 'More actions',
+  },
+  'session.footer': {
+    zh: '项目 · 连接 · 模型',
+    en: 'Project · connection · model',
+  },
   'app.noSession': {
     zh: '未选择会话',
     en: 'No session selected',

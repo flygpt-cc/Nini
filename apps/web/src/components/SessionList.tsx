@@ -1,12 +1,35 @@
 import clsx from 'clsx';
 import { useCallback, useMemo, useRef, useState } from 'react';
 
-import { timeAgo } from '../lib/format';
+import { formatClock } from '../lib/format';
 import { t } from '../lib/i18n';
+import { useLang } from '../lib/useLang';
+import {
+  filterSessions,
+  groupSessions,
+  isPinnedSession,
+  projectNameOf,
+} from '../lib/sessionGroups';
 import type { Session } from '../lib/types';
 import { useStore } from '../store/useStore';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 
+/** Load the next page when the list is this close to the bottom. */
+const LOAD_MORE_THRESHOLD_PX = 120;
+
+/**
+ * The one session timeline, shared by the desktop sidebar and the phone drawer
+ * (`docs/PROJECTS.md` → “Session lists and the timeline”).
+ *
+ * State machine:
+ *   - data: the store owns `sessions` + `sessionOrder` (30-row pages, keyset
+ *     cursor); this component only renders and *asks* for the next page when
+ *     the scroll container reaches the bottom.
+ *   - search: local, instant, loaded rows only. While `hasMore` is true the
+ *     search box says older rows still need a load.
+ *   - delete: dialog is the only path; the row action is revealed on
+ *     hover/focus (pointer) or after tapping `⋯` (touch).
+ */
 export function SessionList({
   onPick,
   onClose,
@@ -25,10 +48,18 @@ export function SessionList({
   const loadMoreSessions = useStore((state) => state.loadMoreSessions);
   const hasMore = useStore((state) => state.sessionHasMore);
   const loadingMore = useStore((state) => state.loadingMoreSessions);
-  const connected = useStore((state) => state.status === 'connected');
+  const loadError = useStore((state) => state.sessionLoadError);
+  const status = useStore((state) => state.status);
+  const server = useStore((state) => state.server);
+  const connected = status === 'connected';
+  // Labels (`今天` / `昨天`) are copy, so a language switch must re-render them.
+  useLang();
 
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState('');
+  const [query, setQuery] = useState('');
+  /** Touch-only: which row has its `⋯` panel open (reveals `⌫`). */
+  const [actionsFor, setActionsFor] = useState<string | null>(null);
   /** The row awaiting the second confirmation (the dialog is the only way in). */
   const [pending, setPending] = useState<Session | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -45,11 +76,30 @@ export function SessionList({
     [order, sessions],
   );
 
+  const searching = query.trim().length > 0;
+  const shown = filterSessions(sorted, query);
+  // Recomputed every render: cheap for ≤ a few hundred rows, and the day
+  // boundary (plus a language switch) is always current.
+  const groups = groupSessions(shown);
+
   const create = async () => {
     await newSession(title);
     setTitle('');
     setCreating(false);
   };
+
+  const scrollToLoadMore = useCallback(
+    (element: HTMLElement) => {
+      // After a failure the retry row owns the next attempt: scrolling must not
+      // hammer the service (and must not hide the row the user needs to tap).
+      if (!hasMore || loadingMore || loadError) return;
+      if (element.scrollTop + element.clientHeight >= element.scrollHeight - LOAD_MORE_THRESHOLD_PX) {
+        setActionsFor(null);
+        void loadMoreSessions();
+      }
+    },
+    [hasMore, loadingMore, loadError, loadMoreSessions],
+  );
 
   const openDelete = (session: Session, trigger: HTMLElement) => {
     triggerRef.current = trigger;
@@ -84,15 +134,27 @@ export function SessionList({
     );
   };
 
+  const project = projectNameOf(server?.workspace) ?? '—';
+  const model = server?.model || '—';
+
   return (
     <div className="session-list">
-      <div className="session-list-head">
-        <span>{t('session.title')}</span>
+      <header className="session-list-head">
+        <span className="session-mark" aria-hidden="true">
+          n
+        </span>
+        <span className="session-head-title">{t('session.title')}</span>
+        <span className="session-count" aria-label={t('session.count', { n: sorted.length })}>
+          {sorted.length}
+          {hasMore ? '+' : ''}
+        </span>
         <span className="spacer" />
         <button
           type="button"
-          className="icon-btn"
+          className="icon-btn session-add"
           title={t('action.newSession')}
+          aria-label={t('action.newSession')}
+          data-testid="session-new"
           disabled={!connected}
           onClick={() => setCreating((value) => !value)}
         >
@@ -109,7 +171,43 @@ export function SessionList({
             ×
           </button>
         )}
+      </header>
+
+      <div className="session-search">
+        <input
+          type="text"
+          value={query}
+          className="session-search-input"
+          placeholder={t('session.search.placeholder')}
+          aria-label={t('session.search.placeholder')}
+          data-testid="session-search"
+          onChange={(event) => setQuery(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              event.stopPropagation();
+              setQuery('');
+              event.currentTarget.blur();
+            }
+          }}
+        />
+        {searching && (
+          <button
+            type="button"
+            className="session-search-clear"
+            aria-label={t('session.search.clear')}
+            data-testid="session-search-clear"
+            onClick={() => setQuery('')}
+          >
+            ×
+          </button>
+        )}
       </div>
+
+      {searching && hasMore && (
+        <p className="session-search-hint" data-testid="session-search-hint">
+          {t('session.search.hint')}
+        </p>
+      )}
 
       {creating && (
         <div className="session-create">
@@ -129,71 +227,142 @@ export function SessionList({
         </div>
       )}
 
-      <ul
-        className="session-items"
-        onScroll={(event) => {
-          const element = event.currentTarget;
-          // Only a user scroll at the bottom pulls the next page; nothing
-          // loads ahead of time.
-          if (!hasMore || loadingMore) return;
-          if (element.scrollTop + element.clientHeight >= element.scrollHeight - 24) {
-            void loadMoreSessions();
-          }
-        }}
+      <div
+        className="session-scroll"
+        data-testid="session-scroll"
+        onScroll={(event) => scrollToLoadMore(event.currentTarget)}
       >
-        {sorted.map((session) => (
-          <li key={session.id}>
-            <button
-              type="button"
-              className={clsx('session-item', session.id === activeId && 'is-active')}
-              onClick={() => {
-                void selectSession(session.id);
-                onPick?.();
-              }}
-            >
-              <span className={clsx('dot', `dot-${session.status}`)} aria-hidden="true" />
-              <span className="session-text">
-                <span className="session-title">{session.title}</span>
-                <span className="session-meta">{timeAgo(session.updated_at)}</span>
+        {groups.length === 0 &&
+          !loadingMore &&
+          (searching ? (
+            <p className="session-search-empty" data-testid="session-search-empty">
+              {t('session.search.empty')}
+            </p>
+          ) : (
+            <div className="session-empty" data-testid="session-empty">
+              <span className="session-empty-mark" aria-hidden="true">
+                n
               </span>
-            </button>
-            <button
-              type="button"
-              className="session-delete"
-              title={t('session.delete')}
-              aria-label={t('session.deleteAria', { title: session.title })}
-              data-testid={`session-delete-${session.id}`}
-              onClick={(event) => openDelete(session, event.currentTarget)}
-            >
-              <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true" focusable="false">
-                <path
-                  d="M6.2 2.2h3.6M2.8 4.4h10.4M4.3 4.4l.6 8.2a1.2 1.2 0 0 0 1.2 1.1h3.8a1.2 1.2 0 0 0 1.2-1.1l.6-8.2M6.6 6.8v4.2M9.4 6.8v4.2"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.3"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
-          </li>
+              <p>{t('session.empty')}</p>
+              <button
+                type="button"
+                className="btn small primary"
+                disabled={!connected}
+                onClick={() => setCreating(true)}
+              >
+                {t('action.newSession')}
+              </button>
+            </div>
+          ))}
+
+        {groups.map((group) => (
+          <section className="session-group" key={group.key} data-group={group.key}>
+            <h2 className="session-group-head">
+              <span>{group.label}</span>
+            </h2>
+            <ul className="session-items">
+              {group.items.map((session) => {
+                const sessionProject = projectNameOf(session.cwd);
+                const pinned = isPinnedSession(session);
+                const active = session.id === activeId;
+                return (
+                  <li
+                    key={session.id}
+                    className={clsx(
+                      'session-row',
+                      active && 'is-active',
+                      actionsFor === session.id && 'is-actions',
+                    )}
+                    data-session-id={session.id}
+                  >
+                    <button
+                      type="button"
+                      className={clsx('session-item', active && 'is-active')}
+                      aria-current={active ? 'true' : undefined}
+                      onClick={() => {
+                        void selectSession(session.id);
+                        onPick?.();
+                      }}
+                    >
+                      <span className="session-title" title={session.title}>
+                        {pinned && (
+                          <span className="session-pin" aria-hidden="true">
+                            ⌖
+                          </span>
+                        )}
+                        {session.title}
+                      </span>
+                      <span className="session-meta">
+                        <span className={clsx('dot', `dot-${session.status}`)} aria-hidden="true" />
+                        <span className="session-time">{formatClock(session.updated_at)}</span>
+                        {sessionProject && <span className="session-project">{sessionProject}</span>}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      className="session-action session-delete"
+                      title={t('session.delete')}
+                      aria-label={t('session.deleteAria', { title: session.title })}
+                      data-testid={`session-delete-${session.id}`}
+                      onClick={(event) => openDelete(session, event.currentTarget)}
+                    >
+                      ⌫
+                    </button>
+                    <button
+                      type="button"
+                      className="session-action session-dots"
+                      title={t('session.actions')}
+                      aria-label={t('session.actions')}
+                      data-testid={`session-actions-${session.id}`}
+                      onClick={() =>
+                        setActionsFor((current) => (current === session.id ? null : session.id))
+                      }
+                    >
+                      ⋯
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
         ))}
-        {sorted.length === 0 && (
-          <li className="muted small empty-hint">{t('empty.sessions.title')}</li>
+
+        {loadingMore && (
+          <div className="session-loading" role="status" data-testid="session-loading">
+            <span className="spinner session-spinner" aria-hidden="true" />
+            {t('common.loading')}
+          </div>
         )}
-        {hasMore && (
-          <li className="session-more">
+        {!loadingMore && loadError && (
+          <div className="session-retry" role="alert" data-testid="session-retry">
+            <span>{t('session.loadFailed')}</span>
             <button
               type="button"
               className="btn small ghost"
-              disabled={loadingMore}
+              data-testid="session-retry-btn"
               onClick={() => void loadMoreSessions()}
-              data-testid="session-more"
             >
-              {loadingMore ? t('common.loading') : t('session.loadMore')}
+              {t('action.retry')}
             </button>
-          </li>
+          </div>
         )}
-      </ul>
+        {/* Keeps the last row clear of the footer and gives the bottom of the
+            list somewhere to land when the drawer fills the screen. */}
+        <div className="session-scroll-tail" aria-hidden="true" />
+      </div>
+
+      <footer className="session-footer" title={t('session.footer')}>
+        <span className="session-footer-project">{project}</span>
+        <span className="session-footer-sep" aria-hidden="true">
+          ·
+        </span>
+        <span className={clsx('dot', `conn-${status}`)} aria-hidden="true" />
+        <span className="session-footer-status">{t(`status.connection.${status}`)}</span>
+        <span className="session-footer-sep" aria-hidden="true">
+          ·
+        </span>
+        <span className="session-footer-model">{model}</span>
+      </footer>
 
       {pending && (
         <SessionDeleteDialog

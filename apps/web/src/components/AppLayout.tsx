@@ -277,13 +277,13 @@ export function AppLayout() {
       )}
 
       <div className="main">
-        {drawerOpen && (
-          <div
-            className="drawer-backdrop"
-            aria-hidden="true"
-            onClick={() => setDrawerOpen(false)}
-          />
-        )}
+        {/* Kept mounted so the 180ms fade can play in both directions; below
+            1024px the CSS makes it a fixed scrim, above it stays `display:none`. */}
+        <div
+          className={clsx('drawer-backdrop', drawerOpen && 'is-open')}
+          aria-hidden="true"
+          onClick={() => setDrawerOpen(false)}
+        />
         <aside
           className={clsx('sessions', drawerOpen && 'is-open')}
           aria-label={t('app.openSessions')}
