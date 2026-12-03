@@ -44,6 +44,9 @@ on:
 permissions:
   contents: write
   packages: write
+  # download-artifact@v4 reads run artifacts through the Actions API, so the
+  # release job needs this when a permissions block is set at all.
+  actions: read
   # OIDC for PyPI trusted publishing (the publish-pypi job narrows this further).
   id-token: write
 
