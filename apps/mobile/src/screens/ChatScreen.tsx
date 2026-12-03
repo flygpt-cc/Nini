@@ -25,6 +25,7 @@ import {
 } from '../composer/trigger';
 import { t } from '../i18n';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
+import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
 import { getSession, messagesFor, permissionsFor, sessionStatusLabel } from '../store/selectors';
@@ -49,7 +50,9 @@ function fileGlyph(hit: FileHit): string {
   if (hit.kind === 'dir') return '▤';
   const name = hit.path.split('/').pop() ?? hit.path;
   const ext = name.includes('.') ? name.split('.').pop()?.toLowerCase() : '';
-  if (['ts', 'tsx', 'js', 'jsx', 'py', 'go', 'rs', 'java', 'rb', 'c', 'cpp', 'sh'].includes(ext ?? ''))
+  if (
+    ['ts', 'tsx', 'js', 'jsx', 'py', 'go', 'rs', 'java', 'rb', 'c', 'cpp', 'sh'].includes(ext ?? '')
+  )
     return '‹›';
   if (['md', 'mdx', 'txt'].includes(ext ?? '')) return '¶';
   if (ext === 'json' || ext === 'yaml' || ext === 'yml' || ext === 'toml') return '{}';
@@ -198,14 +201,26 @@ export function ChatScreen({
   }, [sending, sendPrompt, sessionId, text]);
 
   const stop = useCallback(async () => {
+    if (session?.status !== 'running') return;
     setAborting(true);
     await abort(sessionId);
     setAborting(false);
-  }, [abort, sessionId]);
+  }, [abort, session?.status, sessionId]);
 
   const running = session?.status === 'running';
   const ready = canUseRest && phase === 'online';
   const canSend = ready && text.trim().length > 0;
+
+  // The shell's command palette / hardware shortcuts reach this composer
+  // through the bus instead of lifting draft text into App state.
+  useEffect(
+    () =>
+      registerChatCommandHandler((command) => {
+        if (command === 'send') void send();
+        else void stop();
+      }),
+    [send, stop],
+  );
 
   // ---------------------------------------------------- completion behaviour
   // 150 ms debounce, same as the web console; a newer keystroke invalidates the

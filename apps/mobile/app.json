@@ -10,6 +10,7 @@
     "platforms": ["ios", "android"],
     "ios": {
       "supportsTablet": true,
+      "requireFullScreen": false,
       "bundleIdentifier": "cc.flygpt.nini",
       "buildNumber": "1",
       "infoPlist": {

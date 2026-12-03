@@ -106,6 +106,46 @@ service → client  {"type":"rpc.result","id":"<uuid>","status":200,"body":{"mes
 幂等要点：同一事件流重放两次，文本不会重复（seq 门禁）；`part.updated` 是整块替换；
 `message.completed` / `heartbeat` / `pty.*` / `file.changed` 不改变渲染状态。
 
+## iPad 布局（按窗口宽度，不按机型）
+
+`App.tsx` 用 `useWindowDimensions()` 取窗口宽度，交给纯函数 `src/layout/breakpoints.ts` 判定：
+
+| 窗口宽度   | 布局                   | 侧栏                                                          |
+| ---------- | ---------------------- | ------------------------------------------------------------- |
+| `< 700pt`  | 单列（原来的手机布局） | 无                                                            |
+| `>= 700pt` | 两栏：会话栏 + 会话    | 300–320pt（700pt 时 300，宽屏封顶 320），可收起为 56pt 图标栏 |
+
+- 断点只看宽度：iPad 竖屏 1024/834、横屏 1366、iPadOS 26 的窗口化（1/3 ≈ 375pt）走同一套代码。
+- 宽度变化（旋转、拖拽窗口）只重渲染：`ChatScreen` 在两栏/单列里位于同一个树位置，不改 `key`，
+  所以 FlatList 不重建、滚动位置不丢；`StoreProvider` 在 Shell 之上，socket 不会重连。
+- 会话行抽到 `components/SessionRow.tsx`（`onHoverIn` 悬停、选中态有 indigo 竖条），
+  列表抽到 `components/SessionList.tsx`，手机列表与 iPad 侧栏共用。
+- 命令面板 `components/CommandPalette.tsx`：`⌘K` 或侧栏/工具栏的 chip 打开，输入即筛选，
+  回车执行第一项、`Esc` 关闭。
+- 键盘：`src/keyboard/useKeyboardInset.ts` 已在横屏/分屏下按窗口高度重算，输入框不会被键盘压住。
+
+### 硬件快捷键的实现程度（重要）
+
+| 快捷键        | 状态                                                  |
+| ------------- | ----------------------------------------------------- |
+| `⌘K` 命令面板 | 面板与映射已实现；iPad 上**按键本身需要原生桥**，见下 |
+| `⌘N` 新建会话 | 同上（侧栏 `+ New` 可点）                             |
+| `⌘⏎` 发送     | 同上（Send 可点）                                     |
+| `Esc` 停止    | 同上（Stop 可点）                                     |
+
+RN 0.88 的 iOS Fabric **不派发** `View.onKeyDown`（`ViewPropTypes` 里只有类型），
+`TextInput.onKeyPress` 只给 `{text, eventCount}`、没有修饰键，所以 `⌘` 组合在 JS 层拿不到。
+`src/shortcuts/keys.ts` 把按键映射做成纯函数（有单测），`useHardwareShortcuts` 在 web 上绑 DOM
+`keydown`，并为将来的原生模块留了 `globalThis.NiniKeyCommands` 订阅接口；iOS 真机/模拟器上
+该 hook 返回 `supported: false`，界面靠可点的 chip / 按钮保证四个动作都能完成。
+
+### 未做
+
+- 拖拽文件到输入框插入 `@path`：RN 0.88 iOS 没有 `onDrop`/拖放 API 封装，需要原生
+  `UIDropInteraction`；现有的 `@` 补全（输入 `@` 搜索文件）可继续用。
+- 真机：只在 iOS 27.2 模拟器验证（iPad Pro 13"/11"、iPhone 18 Pro），见
+  `docs/store/assets/ipad/README.md`。
+
 ## 已知限制 / 待办
 
 | 项                | 说明                                                                                                                                     |

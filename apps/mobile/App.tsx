@@ -1,18 +1,37 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 
 import { describeConfig } from './src/api/config';
+import {
+  CommandPalette,
+  type PaletteAction,
+  type PaletteActionId,
+} from './src/components/CommandPalette';
 import { ConnectionBar } from './src/components/ConnectionBar';
 import { DemoBanner } from './src/components/DemoBanner';
 import { ModelSheet } from './src/components/ModelSheet';
+import { SessionsSidebar } from './src/components/SessionsSidebar';
+import { resolveLayout } from './src/layout/breakpoints';
 import { ChatScreen } from './src/screens/ChatScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
+import { dispatchChatCommand } from './src/shortcuts/chat-commands';
+import { shortcutLabel, type ShortcutAction } from './src/shortcuts/keys';
+import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
 import { StoreProvider, useStore } from './src/store/StoreProvider';
-import { colors, spacing } from './src/theme';
+import { sortedSessions } from './src/store/selectors';
+import { t } from './src/i18n';
+import { colors, radius, spacing } from './src/theme';
 
 type Screen =
   | { name: 'connect' }
@@ -20,6 +39,17 @@ type Screen =
   | { name: 'chat'; sessionId: string }
   | { name: 'files' };
 
+/**
+ * Shell layout.
+ *
+ * Width decides the shape, never the device model (`resolveLayout`): at
+ * `width >= 700` the session list becomes a 300–320pt sidebar and the
+ * conversation sits in the right-hand pane; below that the phone flow is
+ * unchanged. The chat pane is rendered at the same tree position in both
+ * modes, so crossing the breakpoint (rotation, iPadOS window resize, Split
+ * View) re-renders without remounting the FlatList — no scroll jump — and
+ * `StoreProvider` above it keeps the socket, so nothing reconnects.
+ */
 function Shell() {
   const {
     state,
@@ -35,11 +65,16 @@ function Shell() {
     providersError,
     loadProviders,
     setDefaultModel,
+    createSession,
     disconnect,
   } = useStore();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
   const [modelSheet, setModelSheet] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const insets = useSafeAreaInsets();
+  const { width } = useWindowDimensions();
+  const layout = resolveLayout(width, sidebarCollapsed);
 
   // Any successful handshake lands on the session list.
   useEffect(() => {
@@ -56,10 +91,87 @@ function Shell() {
   const headerLabel = useMemo(() => (config ? describeConfig(config) : undefined), [config]);
   const currentRef =
     providerId && model && modelSource === 'file' ? `${providerId}/${model}` : null;
-  const openModelSheet = () => {
+  const openModelSheet = useCallback(() => {
     setModelSheet(true);
     void loadProviders();
-  };
+  }, [loadProviders]);
+
+  const openSession = useCallback((sessionId: string) => {
+    setScreen({ name: 'chat', sessionId });
+  }, []);
+
+  const newSession = useCallback(async () => {
+    const id = await createSession();
+    if (id) setScreen({ name: 'chat', sessionId: id });
+  }, [createSession]);
+
+  const runPaletteAction = useCallback(
+    (id: PaletteActionId) => {
+      switch (id) {
+        case 'new':
+          void newSession();
+          break;
+        case 'sessions':
+          setScreen({ name: 'sessions' });
+          break;
+        case 'files':
+          setScreen({ name: 'files' });
+          break;
+        case 'model':
+          openModelSheet();
+          break;
+        case 'stop':
+          dispatchChatCommand('stop');
+          break;
+      }
+    },
+    [newSession, openModelSheet],
+  );
+
+  const onShortcut = useCallback(
+    (action: ShortcutAction) => {
+      if (action === 'palette') {
+        setPaletteOpen((open) => !open);
+        return;
+      }
+      // Esc closes the palette first; it only reaches "stop" when no overlay is
+      // in front of the conversation.
+      if (paletteOpen) {
+        setPaletteOpen(false);
+        return;
+      }
+      if (action === 'newSession') {
+        void newSession();
+        return;
+      }
+      if (action === 'send' || action === 'stop') dispatchChatCommand(action);
+    },
+    [newSession, paletteOpen],
+  );
+
+  const shortcuts = useHardwareShortcuts(onShortcut);
+
+  const paletteActions = useMemo<PaletteAction[]>(
+    () => [
+      {
+        id: 'new',
+        label: t('mobile.palette.action.new'),
+        hint: shortcutLabel('newSession', shortcuts.platform),
+      },
+      { id: 'sessions', label: t('mobile.palette.action.sessions') },
+      { id: 'files', label: t('mobile.palette.action.files') },
+      { id: 'model', label: t('mobile.palette.action.model') },
+      {
+        id: 'stop',
+        label: t('mobile.palette.action.stop'),
+        hint: shortcutLabel('stop', shortcuts.platform),
+      },
+    ],
+    [shortcuts.platform],
+  );
+
+  const paletteSessions = useMemo(() => sortedSessions(state), [state]);
+  const paletteLabel = shortcutLabel('palette', shortcuts.platform);
 
   if (!ready) {
     return (
@@ -71,12 +183,48 @@ function Shell() {
     );
   }
 
+  const connected = screen.name !== 'connect';
+  const showSidebar = layout.showSidebar && connected;
+  const activeSessionId = screen.name === 'chat' ? screen.sessionId : null;
+
+  const renderPane = () => {
+    if (screen.name === 'connect') {
+      return <ConnectScreen onConnected={() => setScreen({ name: 'sessions' })} />;
+    }
+    if (screen.name === 'files') {
+      return <FilesScreen onBack={() => setScreen({ name: 'sessions' })} />;
+    }
+    if (screen.name === 'chat') {
+      return (
+        <ChatScreen
+          sessionId={screen.sessionId}
+          onBack={() => setScreen({ name: 'sessions' })}
+          onOpenSession={openSession}
+          onOpenFiles={() => setScreen({ name: 'files' })}
+          onOpenModel={openModelSheet}
+        />
+      );
+    }
+    // `sessions`: the phone shows the full list; the iPad shows the sidebar
+    // already, so the right pane waits for a selection.
+    if (showSidebar)
+      return <EmptyPane onOpenPalette={() => setPaletteOpen(true)} paletteLabel={paletteLabel} />;
+    return (
+      <SessionsScreen
+        onOpenSession={openSession}
+        onOpenFiles={() => setScreen({ name: 'files' })}
+        onOpenPalette={() => setPaletteOpen(true)}
+        paletteLabel={paletteLabel}
+      />
+    );
+  };
+
   return (
     <View style={styles.root}>
       <StatusBar style="light" />
       <View style={{ paddingTop: insets.top }}>
         {config?.mode === 'demo' ? <DemoBanner onExit={() => void disconnect()} /> : null}
-        {screen.name !== 'connect' ? (
+        {connected ? (
           <ConnectionBar
             phase={phase}
             detail={phaseDetail}
@@ -91,28 +239,31 @@ function Shell() {
       </View>
 
       <View style={styles.body}>
-        {screen.name === 'connect' ? (
-          <ConnectScreen onConnected={() => setScreen({ name: 'sessions' })} />
-        ) : null}
-        {screen.name === 'sessions' ? (
-          <SessionsScreen
-            onOpenSession={(sessionId) => setScreen({ name: 'chat', sessionId })}
+        {showSidebar ? (
+          <SessionsSidebar
+            width={layout.sidebarWidth}
+            collapsed={layout.collapsed}
+            onToggleCollapse={() => setSidebarCollapsed((value) => !value)}
+            activeSessionId={activeSessionId}
+            onOpenSession={openSession}
             onOpenFiles={() => setScreen({ name: 'files' })}
+            filesActive={screen.name === 'files'}
+            onOpenPalette={() => setPaletteOpen(true)}
+            paletteLabel={paletteLabel}
           />
         ) : null}
-        {screen.name === 'chat' ? (
-          <ChatScreen
-            sessionId={screen.sessionId}
-            onBack={() => setScreen({ name: 'sessions' })}
-            onOpenSession={(sessionId) => setScreen({ name: 'chat', sessionId })}
-            onOpenFiles={() => setScreen({ name: 'files' })}
-            onOpenModel={openModelSheet}
-          />
-        ) : null}
-        {screen.name === 'files' ? (
-          <FilesScreen onBack={() => setScreen({ name: 'sessions' })} />
-        ) : null}
+        <View style={styles.main}>{renderPane()}</View>
       </View>
+
+      <CommandPalette
+        visible={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        actions={paletteActions}
+        sessions={paletteSessions}
+        onAction={runPaletteAction}
+        onOpenSession={openSession}
+        shortcutLabel={paletteLabel}
+      />
 
       <ModelSheet
         visible={modelSheet}
@@ -125,6 +276,30 @@ function Shell() {
         onReload={() => void loadProviders()}
         onSelect={setDefaultModel}
       />
+    </View>
+  );
+}
+
+/** Right pane before a session is chosen (iPad only). */
+function EmptyPane({
+  onOpenPalette,
+  paletteLabel,
+}: {
+  onOpenPalette(): void;
+  paletteLabel: string;
+}) {
+  return (
+    <View style={styles.emptyPane}>
+      <Text style={styles.emptyPaneTitle}>{t('mobile.sidebar.placeholder.title')}</Text>
+      <Text style={styles.emptyPaneBody}>{t('mobile.sidebar.placeholder.body')}</Text>
+      <Pressable
+        onPress={onOpenPalette}
+        style={({ pressed }) => [styles.emptyPaneButton, pressed ? styles.pressed : null]}
+      >
+        <Text style={styles.emptyPaneButtonText}>
+          {t('mobile.sidebar.palette')} · {paletteLabel}
+        </Text>
+      </Pressable>
     </View>
   );
 }
@@ -146,6 +321,12 @@ const styles = StyleSheet.create({
   },
   body: {
     flex: 1,
+    flexDirection: 'row',
+  },
+  main: {
+    flex: 1,
+    // Guarantees the pane never spills over the sidebar on narrow windows.
+    minWidth: 0,
   },
   splash: {
     alignItems: 'center',
@@ -156,5 +337,41 @@ const styles = StyleSheet.create({
     fontSize: 32,
     fontWeight: '800',
     color: colors.text,
+  },
+  emptyPane: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
+    padding: spacing.xl,
+  },
+  emptyPaneTitle: {
+    fontSize: 16,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  emptyPaneBody: {
+    maxWidth: 360,
+    fontSize: 12,
+    lineHeight: 18,
+    color: colors.faint,
+    textAlign: 'center',
+  },
+  emptyPaneButton: {
+    marginTop: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 8,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+    backgroundColor: colors.surface,
+  },
+  emptyPaneButtonText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.muted,
+  },
+  pressed: {
+    opacity: 0.65,
   },
 });

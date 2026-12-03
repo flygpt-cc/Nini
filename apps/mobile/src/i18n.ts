@@ -1436,6 +1436,67 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'assistant',
     en: 'assistant',
   },
+  // ---- iPad two-column shell (layout breakpoint at 700pt) ---------------
+  'mobile.sidebar.collapse': {
+    zh: '收起会话栏',
+    en: 'Collapse the session sidebar',
+  },
+  'mobile.sidebar.expand': {
+    zh: '展开会话栏',
+    en: 'Expand the session sidebar',
+  },
+  'mobile.sidebar.palette': {
+    zh: '命令面板',
+    en: 'Command palette',
+  },
+  'mobile.sidebar.placeholder.title': {
+    zh: '选择一个会话',
+    en: 'Select a conversation',
+  },
+  'mobile.sidebar.placeholder.body': {
+    zh: '左侧选一个会话就在右侧打开。改动窗口宽度或旋转屏幕只会重排布局，不会重连。',
+    en: 'Pick a session on the left to open it here. Resizing the window or rotating re-flows the layout without reconnecting.',
+  },
+  'mobile.palette.title': {
+    zh: '命令面板',
+    en: 'Command palette',
+  },
+  'mobile.palette.placeholder': {
+    zh: '搜索会话或输入命令',
+    en: 'Search sessions or type a command',
+  },
+  'mobile.palette.empty': {
+    zh: '没有匹配项',
+    en: 'No matches',
+  },
+  'mobile.palette.footer': {
+    zh: '输入即筛选 · 回车执行第一项 · Esc 关闭',
+    en: 'Type to filter · Return runs the first row · Esc closes',
+  },
+  'mobile.palette.dismiss': {
+    zh: '关闭命令面板',
+    en: 'Dismiss the command palette',
+  },
+  'mobile.palette.action.new': {
+    zh: '新建会话',
+    en: 'New session',
+  },
+  'mobile.palette.action.sessions': {
+    zh: '回到会话列表',
+    en: 'Go to the session list',
+  },
+  'mobile.palette.action.files': {
+    zh: '浏览文件（只读）',
+    en: 'Browse files (read-only)',
+  },
+  'mobile.palette.action.model': {
+    zh: '切换模型',
+    en: 'Switch model',
+  },
+  'mobile.palette.action.stop': {
+    zh: '停止当前运行',
+    en: 'Stop the running turn',
+  },
   'mobile.files.title': {
     zh: '文件（只读）',
     en: 'Files (read-only)',

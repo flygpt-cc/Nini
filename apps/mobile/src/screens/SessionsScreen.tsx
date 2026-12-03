@@ -1,33 +1,32 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  ActivityIndicator,
-  FlatList,
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
-import type { Session } from '../api/types';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
-import { formatStamp, sessionStatusLabel, sortedSessions } from '../store/selectors';
 import { colors, radius, spacing } from '../theme';
+import { sortedSessions } from '../store/selectors';
 
 export interface SessionsScreenProps {
   onOpenSession(sessionId: string): void;
   onOpenFiles(): void;
+  /** iPad `⌘K` chip; the phone toolbar keeps its original two buttons. */
+  onOpenPalette?(): void;
+  paletteLabel?: string;
 }
 
-function statusColor(status: Session['status']): string {
-  if (status === 'running') return colors.warn;
-  if (status === 'error') return colors.error;
-  return colors.faint;
-}
-
-export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenProps) {
+/**
+ * Phone / narrow-window session screen: one column, original behaviour. The
+ * row list itself lives in `SessionList` so the iPad sidebar cannot drift from
+ * it. At `width >= 700` the shell renders `SessionsSidebar` instead.
+ */
+export function SessionsScreen({
+  onOpenSession,
+  onOpenFiles,
+  onOpenPalette,
+  paletteLabel,
+}: SessionsScreenProps) {
   const {
     state,
     phase,
@@ -63,39 +62,28 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
     if (id) onOpenSession(id);
   }, [createSession, onOpenSession]);
 
-  const renderItem = useCallback(
-    ({ item }: { item: Session }) => (
-      <Pressable
-        onPress={() => onOpenSession(item.id)}
-        style={({ pressed }) => [styles.row, pressed ? styles.rowPressed : null]}
-      >
-        <View style={styles.rowHeader}>
-          <Text style={styles.rowTitle} numberOfLines={1}>
-            {item.title || item.id}
-          </Text>
-          <View style={styles.statusPill}>
-            <View style={[styles.statusDot, { backgroundColor: statusColor(item.status) }]} />
-            <Text style={[styles.statusText, { color: statusColor(item.status) }]}>
-              {sessionStatusLabel(item.status)}
-            </Text>
-          </View>
-        </View>
-        <View style={styles.rowFooter}>
-          <Text style={styles.rowMeta} numberOfLines={1}>
-            {item.cwd || item.model || '—'}
-          </Text>
-          <Text style={styles.rowTime}>{formatStamp(item.updated_at || item.created_at)}</Text>
-        </View>
-      </Pressable>
-    ),
-    [onOpenSession],
-  );
+  const empty = sessionEmptyCopy(writable);
 
   return (
     <View style={styles.flex}>
       <View style={styles.toolbar}>
         <Text style={styles.toolbarTitle}>{t('session.title')}</Text>
         <View style={styles.toolbarActions}>
+          {onOpenPalette ? (
+            <Pressable
+              onPress={onOpenPalette}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.sidebar.palette')}
+              style={({ pressed }) => [
+                styles.toolButton,
+                pressed ? styles.toolButtonPressed : null,
+              ]}
+            >
+              <Text style={styles.toolButtonText}>
+                {paletteLabel ?? t('mobile.sidebar.palette')}
+              </Text>
+            </Pressable>
+          ) : null}
           <Pressable
             onPress={onOpenFiles}
             style={({ pressed }) => [styles.toolButton, pressed ? styles.toolButtonPressed : null]}
@@ -120,10 +108,6 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
         </View>
       </View>
 
-      {transport === 'relay' ? (
-        <Text style={styles.relayHint}>{t('mobile.sessions.relayHint')}</Text>
-      ) : null}
-
       {state.lastError ? (
         <ErrorBanner
           message={state.lastError.message}
@@ -133,36 +117,20 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
         />
       ) : null}
 
-      <FlatList
-        data={sessions}
-        keyExtractor={(item) => item.id}
-        renderItem={renderItem}
-        // Only a user scroll to the end pulls the next page; nothing prefetches.
-        onEndReached={sessionHasMore ? () => void loadMoreSessions() : undefined}
-        onEndReachedThreshold={0.4}
-        ListFooterComponent={
-          sessionHasMore ? (
-            <ActivityIndicator color={colors.muted} style={styles.footer} />
-          ) : undefined
-        }
-        contentContainerStyle={sessions.length === 0 ? styles.emptyContainer : styles.listContainer}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={colors.muted}
-            enabled={writable}
-          />
-        }
-        ListEmptyComponent={
-          <View style={styles.empty}>
-            <Text style={styles.emptyTitle}>
-              {writable ? t('empty.sessions.title') : t('mobile.sessions.waiting.title')}
-            </Text>
-            <Text style={styles.emptyText}>
-              {writable ? t('empty.mobile.sessions.body') : t('mobile.sessions.waiting.body')}
-            </Text>
-          </View>
+      <SessionList
+        sessions={sessions}
+        onOpenSession={onOpenSession}
+        writable={writable}
+        refreshing={refreshing}
+        onRefresh={onRefresh}
+        hasMore={sessionHasMore}
+        onLoadMore={() => void loadMoreSessions()}
+        emptyTitle={empty.title}
+        emptyBody={empty.body}
+        header={
+          transport === 'relay' ? (
+            <Text style={styles.relayHint}>{t('mobile.sessions.relayHint')}</Text>
+          ) : null
         }
       />
 
@@ -179,9 +147,6 @@ export function SessionsScreen({ onOpenSession, onOpenFiles }: SessionsScreenPro
 const styles = StyleSheet.create({
   flex: {
     flex: 1,
-  },
-  footer: {
-    paddingVertical: spacing.md,
   },
   toolbar: {
     flexDirection: 'row',
@@ -233,84 +198,9 @@ const styles = StyleSheet.create({
     opacity: 0.4,
   },
   relayHint: {
-    marginHorizontal: spacing.lg,
     marginBottom: spacing.sm,
     fontSize: 11,
     lineHeight: 16,
-    color: colors.faint,
-  },
-  listContainer: {
-    paddingHorizontal: spacing.lg,
-    paddingBottom: spacing.lg,
-  },
-  emptyContainer: {
-    flexGrow: 1,
-    justifyContent: 'center',
-    padding: spacing.xl,
-  },
-  empty: {
-    alignItems: 'center',
-    gap: spacing.xs,
-  },
-  emptyTitle: {
-    fontSize: 15,
-    fontWeight: '600',
-    color: colors.text,
-  },
-  emptyText: {
-    fontSize: 12,
-    color: colors.muted,
-    textAlign: 'center',
-  },
-  row: {
-    padding: spacing.md,
-    marginBottom: spacing.sm,
-    borderRadius: radius.lg,
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
-    gap: spacing.xs,
-  },
-  rowPressed: {
-    backgroundColor: colors.selected,
-  },
-  rowHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  rowTitle: {
-    flex: 1,
-    fontSize: 15,
-    fontWeight: '600',
-    color: colors.text,
-  },
-  statusPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 5,
-  },
-  statusDot: {
-    width: 6,
-    height: 6,
-    borderRadius: radius.pill,
-  },
-  statusText: {
-    fontSize: 11,
-    fontWeight: '600',
-  },
-  rowFooter: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  rowMeta: {
-    flex: 1,
-    fontSize: 11,
-    color: colors.faint,
-  },
-  rowTime: {
-    fontSize: 10,
     color: colors.faint,
   },
   disconnect: {

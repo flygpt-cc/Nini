@@ -110,6 +110,25 @@ test('rotation: the same frame is measured against the new window height', () =>
   assert.equal(keyboardInset({ frame: iphoneKeyboard(575), windowHeight: 440 }), 0);
 });
 
+test('iPad Pro 13" landscape: docked keyboard lifts the composer by its full height', () => {
+  // 1366 x 1024pt window; iPadOS landscape keyboard with the shortcut bar.
+  const frame = { screenY: 1024 - 478, height: 478 };
+  assert.equal(keyboardInset({ frame, windowHeight: 1024 }), 478);
+  assert.equal(isKeyboardDocked(frame, 1024), true);
+});
+
+test('iPad Pro 13" landscape: floating keyboard adds no padding at all', () => {
+  const floating = { screenY: 210, height: 320 };
+  assert.equal(keyboardInset({ frame: floating, windowHeight: 1024 }), 0);
+  assert.equal(isKeyboardDocked(floating, 1024), false);
+});
+
+test('iPad split view (narrow window): landscape keyboard still adds up', () => {
+  // 390 x 507pt pane, keyboard 291pt tall, docked.
+  const frame = { screenY: 507 - 291, height: 291 };
+  assert.equal(keyboardInset({ frame, windowHeight: 507 }), 291);
+});
+
 test('rotated keyboard with a suggestion bar is fully accounted for', () => {
   const frame = { screenY: 90, height: 350 };
   assert.equal(keyboardInset({ frame, windowHeight: 440 }), 350);
