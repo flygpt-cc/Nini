@@ -39,6 +39,7 @@ import type {
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
 import { t } from '../i18n';
+import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runtime';
 import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
@@ -100,6 +101,14 @@ function mapPhase(status: ConnState): ConnectionPhase {
   }
 }
 
+export interface ConnectOptions {
+  /**
+   * Address-book row the next successful relay token belongs to. Used by
+   * "pair again with a new code" so a renamed machine still updates in place.
+   */
+  pairingId?: string | null;
+}
+
 export interface StoreValue {
   state: ChatState;
   phase: ConnectionPhase;
@@ -135,7 +144,7 @@ export interface StoreValue {
   providersError?: string;
   loadProviders(): Promise<boolean>;
   setDefaultModel(ref: string): Promise<boolean>;
-  connect(config: ConnectionConfig): Promise<void>;
+  connect(config: ConnectionConfig, options?: ConnectOptions): Promise<void>;
   disconnect(): Promise<void>;
   /** `fresh` bypasses the SDK's 3 s GET cache (foreground resume). */
   refreshSessions(options?: { fresh?: boolean }): Promise<boolean>;
@@ -228,6 +237,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const apiRef = useRef<NiniClient | null>(null);
   const streamRef = useRef<AbortController | null>(null);
   const seqRef = useRef(0);
+  /** Relay route → address-book resync, wired by `connect` and cleared on teardown. */
+  const pairingSyncRef = useRef<(() => void) | null>(null);
   /** Conversation currently on screen (refreshed on foreground). */
   const openSessionRef = useRef<string | null>(null);
   /** Session-list cursor + in-flight guard for `loadMoreSessions`. */
@@ -269,6 +280,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         signal: controller.signal,
         onStatus: (status, detail) => handlePhase(mapPhase(status), detail ?? ''),
         onError: (error) => reportError('socket', error),
+        onMachine: () => pairingSyncRef.current?.(),
         onFatal: (message) => {
           handlePhase('error', message);
           reportError('relay', new Error(message));
@@ -316,6 +328,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     streamRef.current = null;
     apiRef.current?.close();
     apiRef.current = null;
+    pairingSyncRef.current = null;
     setApi(null);
     setTransport(null);
     setModel(null);
@@ -394,7 +407,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   const connect = useCallback(
-    async (nextConfig: ConnectionConfig) => {
+    async (nextConfig: ConnectionConfig, options?: ConnectOptions) => {
       tearDown();
       dispatch({ type: 'reset-all' });
       setConfig(nextConfig);
@@ -421,12 +434,60 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // on the relay WS. v1.3 §17: the bridge is sealed end to end; §22: the
         // relay's client token replaces the code on the next launch.
         const relayConfig = nextConfig;
+        let relayClient: NiniClient | null = null;
+        let issuedToken: string | null = null;
+
+        /**
+         * Address-book write, and only with a real machine identity.
+         *
+         * `machine_id` comes from the daemon (`/api/info` → `relay.machine_id`),
+         * never from the relay host or URL: using the relay domain as the key
+         * made every machine behind that relay overwrite the same row.
+         */
+        const syncPairing = async () => {
+          const active = relayClient;
+          if (!active) return;
+          try {
+            const info = (await active.info()) as Record<string, unknown>;
+            const relayInfo = info.relay as { machine_id?: unknown } | null | undefined;
+            const machineId =
+              relayInfo && typeof relayInfo.machine_id === 'string'
+                ? relayInfo.machine_id.trim()
+                : '';
+            // No identity → no record. Better to remember nothing than to key
+            // the address book by the relay domain again.
+            if (!machineId) return;
+            if (issuedToken) {
+              const token = issuedToken;
+              issuedToken = null;
+              rememberPairing({
+                pairingId: options?.pairingId ?? null,
+                machineId,
+                machine: machineId,
+                relayUrl: relayConfig.relayUrl,
+                code: relayConfig.code,
+                clientToken: token,
+              });
+            } else {
+              touchPairing({
+                pairingId: options?.pairingId ?? null,
+                machineId,
+                relayUrl: relayConfig.relayUrl,
+              });
+            }
+          } catch {
+            // Older daemon without `relay.machine_id`, or a failed info read:
+            // leave the address book untouched (and never fall back to a host).
+          }
+        };
+
         client = NiniClient.relay({
           relayUrl: relayConfig.relayUrl,
           code: relayConfig.code,
           clientToken: relayConfig.clientToken,
           clientKind: 'mobile',
           onClientToken: (token) => {
+            issuedToken = token;
             void saveConnection({ ...relayConfig, clientToken: token });
           },
           onInvalidToken: () => {
@@ -434,6 +495,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
             handlePhase('error', t('error.invalidToken.body'));
           },
         });
+        relayClient = client;
+        pairingSyncRef.current = () => {
+          void syncPairing();
+        };
+        // Also covers a token minted before the first `onMachine` callback was
+        // wired; `info()` waits for the route + E2E handshake.
+        void syncPairing();
       }
       apiRef.current = client;
       setApi(client);
@@ -934,6 +1002,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
   useEffect(() => {
     let cancelled = false;
     void (async () => {
+      // The address book must be readable before a relay route touches it,
+      // otherwise the first `touch` would persist an empty list over yesterday's.
+      await hydratePairings();
+      if (cancelled) return;
       const stored = await loadConnection();
       if (cancelled) return;
       if (stored) {

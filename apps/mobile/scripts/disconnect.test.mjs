@@ -207,12 +207,20 @@ test('connect fields: a blank relay history falls back to the default, not blank
   assert.equal(fields.code, 'ABCDE12345');
 });
 
-test('the connect screen only writes the relay field from user input', () => {
+test('the connect screen writes the relay field only from typing or a chosen pairing', () => {
   const screen = source('src/screens/ConnectScreen.tsx');
   assert.ok(screen.includes('placeholder={DEFAULT_RELAY_HOST}'));
-  // No effect re-seeds the default after the user clears the field.
+  // Two deliberate writers: the input itself, and picking an address-book row
+  // (which prefills that machine's relay). No effect re-seeds the default after
+  // the user clears the field.
   const writers = [...screen.matchAll(/setRelayUrl\(([^)]*)\)/g)].map((match) => match[1].trim());
-  assert.deepEqual(writers, ['value']);
+  assert.ok(writers.includes('value'), 'typing writes the field');
+  assert.ok(writers.includes('pairing.relayUrl'), 'a paired machine fills the field');
+  assert.equal(
+    writers.some((writer) => writer.includes('DEFAULT_RELAY_URL')),
+    false,
+    'nothing re-seeds the default URL',
+  );
 });
 
 test('reconnect is offered for direct/relay only', () => {

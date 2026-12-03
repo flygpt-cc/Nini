@@ -1,0 +1,234 @@
+/**
+ * Relay address book on the connect screen.
+ *
+ * One row per paired **machine** (same machine + same relay = one row; two
+ * machines behind one relay = two rows). Tapping a row reconnects with the
+ * stored code + `clientToken` — no typing. Expired rows stay visible, carry an
+ * "Expired" chip and, when tapped, ask for a new code instead of connecting.
+ *
+ * Tokens are never rendered in full: the row and the manage sheet show
+ * `••••` + the last four characters only.
+ */
+
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import { formatRelative, formatStamp } from '../format/time';
+import { t } from '../i18n';
+import { isPairingExpired, maskClientToken, type Pairing } from '../pairings/store';
+import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+
+export interface PairingListProps {
+  pairings: Pairing[];
+  activeId: string;
+  /** While a connection is being opened the rows cannot switch machines. */
+  disabled?: boolean;
+  onSelect(pairing: Pairing): void;
+  onManage(pairing: Pairing): void;
+}
+
+export function PairingList({
+  pairings,
+  activeId,
+  disabled = false,
+  onSelect,
+  onManage,
+}: PairingListProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const now = Date.now();
+
+  return (
+    <View style={styles.block}>
+      <Text style={styles.label}>{t('mobile.pairings.title')}</Text>
+
+      {pairings.length === 0 ? (
+        <View style={styles.empty} testID="pairings-empty">
+          <Text style={styles.emptyTitle}>{t('mobile.pairings.empty')}</Text>
+          <Text style={styles.emptyHint}>{t('mobile.pairings.emptyHint')}</Text>
+        </View>
+      ) : null}
+
+      {pairings.map((pairing) => {
+        const expired = isPairingExpired(pairing, now);
+        const active = pairing.id === activeId;
+        return (
+          <Pressable
+            key={pairing.id}
+            testID={`pairing-row-${pairing.id}`}
+            disabled={disabled}
+            accessibilityRole="button"
+            accessibilityState={{ selected: active, disabled }}
+            accessibilityLabel={pairing.machine}
+            accessibilityHint={
+              expired
+                ? t('mobile.pairings.expiredMessage', { name: pairing.machine })
+                : t('mobile.pairings.lastUsed', {
+                    time: formatRelative(pairing.lastUsedAt, now),
+                  })
+            }
+            onPress={() => onSelect(pairing)}
+            style={({ pressed }) => [
+              styles.row,
+              active ? styles.rowActive : null,
+              disabled ? styles.rowDisabled : null,
+              pressed ? styles.rowPressed : null,
+            ]}
+          >
+            <View style={styles.rowText}>
+              <View style={styles.titleLine}>
+                <Text style={styles.machine} numberOfLines={1}>
+                  {pairing.machine}
+                </Text>
+                {expired ? (
+                  <Text style={styles.expiredChip}>{t('mobile.pairings.expired')}</Text>
+                ) : active ? (
+                  <Text style={styles.currentChip}>{t('mobile.pairings.current')}</Text>
+                ) : null}
+              </View>
+              <Text style={styles.meta} numberOfLines={1}>
+                {maskClientToken(pairing.clientToken)}
+                {' · '}
+                {expired
+                  ? t('mobile.pairings.validUntil', { time: formatStamp(pairing.expiresAt) })
+                  : t('mobile.pairings.lastUsed', {
+                      time: formatRelative(pairing.lastUsedAt, now),
+                    })}
+              </Text>
+              <Text style={styles.relay} numberOfLines={1} ellipsizeMode="middle">
+                {pairing.relayUrl}
+              </Text>
+            </View>
+
+            <Pressable
+              testID={`pairing-manage-${pairing.id}`}
+              disabled={disabled}
+              onPress={() => onManage(pairing)}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.pairings.manage')}
+              style={({ pressed }) => [styles.manageButton, pressed ? styles.pressed : null]}
+            >
+              <Text style={[styles.manageGlyph, { color: colors.muted }]}>⋯</Text>
+            </Pressable>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
+    block: {
+      gap: 6,
+    },
+    label: {
+      fontSize: 11,
+      fontWeight: '700',
+      textTransform: 'uppercase',
+      letterSpacing: 0.6,
+      color: colors.faint,
+    },
+    empty: {
+      gap: 3,
+      padding: spacing.md,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+      backgroundColor: colors.surface,
+    },
+    emptyTitle: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.muted,
+    },
+    emptyHint: {
+      fontSize: 11,
+      lineHeight: 16,
+      color: colors.faint,
+    },
+    row: {
+      minHeight: 60,
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.md,
+      paddingVertical: 8,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+      backgroundColor: colors.surface,
+      borderLeftWidth: 2,
+      borderLeftColor: 'transparent',
+    },
+    rowActive: {
+      backgroundColor: colors.selected,
+      borderLeftColor: colors.indigo,
+    },
+    rowPressed: {
+      opacity: 0.7,
+    },
+    rowDisabled: {
+      opacity: 0.55,
+    },
+    rowText: {
+      flex: 1,
+      minWidth: 0,
+      gap: 1,
+    },
+    titleLine: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    machine: {
+      flexShrink: 1,
+      fontSize: 14,
+      fontWeight: '600',
+      color: colors.text,
+    },
+    currentChip: {
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: radius.sm,
+      overflow: 'hidden',
+      backgroundColor: colors.inlineCodeBg,
+      fontSize: 9,
+      fontWeight: '700',
+      letterSpacing: 0.4,
+      color: colors.muted,
+    },
+    expiredChip: {
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: radius.sm,
+      overflow: 'hidden',
+      backgroundColor: colors.inlineCodeBg,
+      fontSize: 9,
+      fontWeight: '700',
+      letterSpacing: 0.4,
+      color: colors.warn,
+    },
+    meta: {
+      fontSize: 11,
+      color: colors.muted,
+    },
+    relay: {
+      fontSize: 10,
+      color: colors.faint,
+    },
+    manageButton: {
+      width: 44,
+      height: 44,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: radius.sm,
+    },
+    manageGlyph: {
+      fontSize: 18,
+      lineHeight: 20,
+    },
+    pressed: {
+      opacity: 0.6,
+    },
+  });

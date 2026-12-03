@@ -1346,6 +1346,114 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'relay 模式可写且端到端加密（契约 v1.2 §15 / v1.3 §17）：事件走 WS 推送，REST 调用自动降级为 WS RPC，relay 只转发密文。',
     en: 'Relay mode is writable and end-to-end encrypted (contract v1.2 §15 / v1.3 §17): events arrive over the WS, REST calls fall back to WS RPC, and the relay only forwards ciphertext.',
   },
+  'mobile.pairings.title': {
+    zh: '已配对的机器',
+    en: 'Paired machines',
+  },
+  'mobile.pairings.empty': {
+    zh: '还没有配对的机器',
+    en: 'No paired machines yet',
+  },
+  'mobile.pairings.emptyHint': {
+    zh: '用下面的配对码连接成功后，会自动记住这台机器，下次点一下就能连。',
+    en: 'Connect once with the pairing code below and this machine is remembered, so next time is a single tap.',
+  },
+  'mobile.pairings.current': {
+    zh: '当前',
+    en: 'Current',
+  },
+  'mobile.pairings.expired': {
+    zh: '已过期',
+    en: 'Expired',
+  },
+  'mobile.pairings.lastUsed': {
+    zh: '上次使用 {time}',
+    en: 'Last used {time}',
+  },
+  'mobile.pairings.manage': {
+    zh: '管理',
+    en: 'Manage',
+  },
+  'mobile.pairings.manageTitle': {
+    zh: '管理配对',
+    en: 'Manage pairing',
+  },
+  'mobile.pairings.machineId': {
+    zh: '机器标识 {id}',
+    en: 'Machine ID {id}',
+  },
+  'mobile.pairings.token': {
+    zh: '令牌 {token}',
+    en: 'Token {token}',
+  },
+  'mobile.pairings.validUntil': {
+    zh: '有效期至 {time}',
+    en: 'Valid until {time}',
+  },
+  'mobile.pairings.nameLabel': {
+    zh: '显示名称',
+    en: 'Display name',
+  },
+  'mobile.pairings.namePlaceholder': {
+    zh: '给这台机器起个名字',
+    en: 'Name this machine',
+  },
+  'mobile.pairings.saveName': {
+    zh: '保存名称',
+    en: 'Save name',
+  },
+  'mobile.pairings.updateCode': {
+    zh: '用新配对码更新此机器',
+    en: 'Pair again with a new code',
+  },
+  'mobile.pairings.updateHint': {
+    zh: '输入新配对码后会刷新这条记录的令牌，不会新增一台机器。',
+    en: "A new code refreshes this record's token; no new machine is added.",
+  },
+  'mobile.pairings.delete': {
+    zh: '删除这台机器',
+    en: 'Delete this machine',
+  },
+  'mobile.pairings.deleteTitle': {
+    zh: '删除这条配对记录？',
+    en: 'Delete this pairing?',
+  },
+  'mobile.pairings.deleteMessage': {
+    zh: '「{name}」将从通讯录中移除，之后需要重新配对才能连接。',
+    en: '“{name}” will be removed from the address book. You will need to pair again to connect.',
+  },
+  'mobile.pairings.deleteConfirm': {
+    zh: '删除',
+    en: 'Delete',
+  },
+  'mobile.pairings.expiredTitle': {
+    zh: '配对已过期',
+    en: 'Pairing expired',
+  },
+  'mobile.pairings.expiredMessage': {
+    zh: '{name} 的重连令牌已过期，需要新的配对码。',
+    en: 'The reconnect token for {name} has expired. A new pairing code is required.',
+  },
+  'mobile.pairings.enterCode': {
+    zh: '输入配对码',
+    en: 'Enter pairing code',
+  },
+  'mobile.pairings.updating': {
+    zh: '正在更新：{name}',
+    en: 'Updating: {name}',
+  },
+  'mobile.pairings.cancelUpdate': {
+    zh: '取消更新',
+    en: 'Cancel update',
+  },
+  'mobile.pairings.manualTitle': {
+    zh: '临时用配对码连接',
+    en: 'Connect with a pairing code',
+  },
+  'mobile.pairings.manualHint': {
+    zh: '首次连接，或为已过期的记录换一个新配对码。',
+    en: 'Use this for a first connection, or to refresh an expired record with a new code.',
+  },
   'mobile.connect': {
     zh: '连接',
     en: 'Connect',

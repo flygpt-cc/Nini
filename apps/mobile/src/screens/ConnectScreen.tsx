@@ -1,6 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { ComponentRef } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Platform,
   Pressable,
   ScrollView,
@@ -13,7 +15,16 @@ import {
 import { formatRelayCode, isRelayCode, normalizeRelayCode } from '../api/config';
 import type { ConnectionConfig } from '../api/config';
 import { serviceUrlProblem } from '../api/network-policy';
+import { PairingList } from '../components/PairingList';
+import { PairingSheet } from '../components/PairingSheet';
 import { t } from '../i18n';
+import {
+  hydratePairings,
+  removePairing,
+  renamePairing,
+} from '../pairings/runtime';
+import { isPairingExpired, pairingById, type Pairing } from '../pairings/store';
+import { usePairings } from '../pairings/usePairings';
 import { useStore } from '../store/StoreProvider';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import {
@@ -56,6 +67,72 @@ export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectSc
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
+  const codeRef = useRef<ComponentRef<typeof TextInput>>(null);
+
+  const pairingState = usePairings();
+  /** Row the next successful code entry should update (rename-safe target). */
+  const [pairingTargetId, setPairingTargetId] = useState<string | null>(null);
+  const [managePairing, setManagePairing] = useState<Pairing | null>(null);
+  const pairingTarget = pairingById(pairingState.pairings, pairingTargetId);
+
+  useEffect(() => {
+    void hydratePairings();
+  }, []);
+
+  const touch = () => setError(null);
+
+  /** Ask for a fresh code, prefill this machine's relay and focus the field. */
+  const beginUpdate = (pairing: Pairing) => {
+    setMode('relay');
+    setRelayUrl(pairing.relayUrl);
+    setPairingTargetId(pairing.id);
+    setError(null);
+    // The native alert / sheet dismisses first; focusing immediately can be
+    // swallowed by the modal transition.
+    setTimeout(() => codeRef.current?.focus(), 150);
+  };
+
+  const promptExpired = (pairing: Pairing) => {
+    Alert.alert(
+      t('mobile.pairings.expiredTitle'),
+      t('mobile.pairings.expiredMessage', { name: pairing.machine }),
+      [
+        { text: t('action.cancel'), style: 'cancel' },
+        { text: t('mobile.pairings.enterCode'), onPress: () => beginUpdate(pairing) },
+      ],
+    );
+  };
+
+  const connectSaved = async (pairing: Pairing) => {
+    if (busy) return;
+    // A token authenticates the route, but §17 still derives the E2E key from
+    // the code — a record without one must ask for a fresh code.
+    if (isPairingExpired(pairing) || !pairing.code) {
+      promptExpired(pairing);
+      return;
+    }
+    setError(null);
+    setBusy(true);
+    try {
+      // No typing: the stored code + 7-day client token reopen the E2E bridge.
+      await connect(
+        {
+          mode: 'relay',
+          relayUrl: pairing.relayUrl,
+          code: pairing.code,
+          clientToken: pairing.clientToken,
+        },
+        { pairingId: pairing.id },
+      );
+      // The route callback marks `lastUsedAt`/active once the machine identity
+      // is confirmed; a failed dial must not claim this row was used.
+      onConnected();
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   const submit = async () => {
     setError(null);
@@ -85,11 +162,14 @@ export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectSc
       if (mode === 'direct') {
         await connect({ mode: 'direct', baseUrl: baseUrl.trim(), token: token.trim() });
       } else {
-        await connect({
-          mode: 'relay',
-          relayUrl: relayUrl.trim(),
-          code: normalizeRelayCode(code),
-        });
+        await connect(
+          {
+            mode: 'relay',
+            relayUrl: relayUrl.trim(),
+            code: normalizeRelayCode(code),
+          },
+          pairingTarget ? { pairingId: pairingTarget.id } : undefined,
+        );
       }
       onConnected();
     } catch (cause) {
@@ -111,8 +191,6 @@ export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectSc
       setBusy(false);
     }
   };
-
-  const touch = () => setError(null);
 
   // After a manual disconnect the store keeps the last config in memory; offer
   // a one-tap reconnect (the form below is already prefilled from it).
@@ -214,6 +292,19 @@ export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectSc
             </>
           ) : (
             <>
+              <PairingList
+                pairings={pairingState.pairings}
+                activeId={pairingState.activeId}
+                disabled={busy}
+                onSelect={(pairing) => void connectSaved(pairing)}
+                onManage={setManagePairing}
+              />
+
+              <View style={styles.divider} />
+
+              <Text style={styles.label}>{t('mobile.pairings.manualTitle')}</Text>
+              <Text style={styles.hint}>{t('mobile.pairings.manualHint')}</Text>
+
               <Text style={styles.label}>{t('connect.field.relayUrl')}</Text>
               <TextInput
                 value={relayUrl}
@@ -230,8 +321,25 @@ export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectSc
                 onBlur={() => setFocused(null)}
                 style={[styles.input, focused === 'relayUrl' ? styles.inputFocused : null]}
               />
+
               <Text style={styles.label}>{t('mobile.field.codeLabel')}</Text>
+              {pairingTarget ? (
+                <View style={styles.targetRow} testID="pairing-target">
+                  <Text style={styles.targetText} numberOfLines={1}>
+                    {t('mobile.pairings.updating', { name: pairingTarget.machine })}
+                  </Text>
+                  <Pressable
+                    onPress={() => setPairingTargetId(null)}
+                    hitSlop={8}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('mobile.pairings.cancelUpdate')}
+                  >
+                    <Text style={styles.targetCancel}>×</Text>
+                  </Pressable>
+                </View>
+              ) : null}
               <TextInput
+                ref={codeRef}
                 value={code}
                 onChangeText={(value) => {
                   setCode(value.toUpperCase());
@@ -314,6 +422,19 @@ export function ConnectScreen({ onConnected, reconnectConfig = null }: ConnectSc
 
         <Text style={styles.footer}>{t('mobile.footer')}</Text>
       </ScrollView>
+
+      <PairingSheet
+        visible={managePairing !== null}
+        pairing={managePairing}
+        onClose={() => setManagePairing(null)}
+        onRename={(name) => {
+          if (managePairing) renamePairing(managePairing.id, name);
+        }}
+        onUpdateCode={beginUpdate}
+        onDelete={() => {
+          if (managePairing) removePairing(managePairing.id);
+        }}
+      />
     </View>
   );
 }
@@ -375,6 +496,11 @@ const makeStyles = (colors: Palette) =>
     borderWidth: StyleSheet.hairlineWidth,
     borderColor: colors.line,
   },
+  divider: {
+    height: StyleSheet.hairlineWidth,
+    backgroundColor: colors.line,
+    marginVertical: spacing.xs,
+  },
   label: {
     marginTop: spacing.xs,
     fontSize: 11,
@@ -400,6 +526,29 @@ const makeStyles = (colors: Palette) =>
     fontFamily: mono,
     fontSize: 18,
     letterSpacing: 2,
+  },
+  targetRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 8,
+    borderRadius: radius.md,
+    backgroundColor: colors.inlineCodeBg,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+  },
+  targetText: {
+    flex: 1,
+    minWidth: 0,
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.indigoText,
+  },
+  targetCancel: {
+    fontSize: 16,
+    lineHeight: 18,
+    color: colors.muted,
   },
   hint: {
     fontSize: 11,
