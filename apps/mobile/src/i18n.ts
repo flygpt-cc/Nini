@@ -1361,6 +1361,58 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '+ 新建',
     en: '+ New',
   },
+  'sessions.group.pinned': {
+    zh: '置顶',
+    en: 'Pinned',
+  },
+  'sessions.group.today': {
+    zh: '今天',
+    en: 'Today',
+  },
+  'sessions.group.yesterday': {
+    zh: '昨天',
+    en: 'Yesterday',
+  },
+  'sessions.group.unknown': {
+    zh: '未知日期',
+    en: 'Unknown date',
+  },
+  'sessions.pin.badge': {
+    zh: '置顶',
+    en: 'Pinned',
+  },
+  'sessions.pin.aria': {
+    zh: '已置顶：{title}',
+    en: 'Pinned: {title}',
+  },
+  'sessions.search.placeholder': {
+    zh: '搜索会话',
+    en: 'Search sessions',
+  },
+  'sessions.search.earlier': {
+    zh: '更早的会话尚未加载，滚动到底部继续加载后再搜索。',
+    en: 'Older sessions are not loaded yet — scroll to the bottom to load and search them.',
+  },
+  'sessions.search.empty': {
+    zh: '没有匹配的会话',
+    en: 'No matching sessions',
+  },
+  'sessions.search.emptyBody': {
+    zh: '换个关键词，或滚动到底部加载更早的会话。',
+    en: 'Try another keyword, or scroll to the bottom to load older sessions.',
+  },
+  'sessions.loadingMore': {
+    zh: '正在加载更早的会话…',
+    en: 'Loading older sessions…',
+  },
+  'sessions.moreHint': {
+    zh: '继续下滑加载更早的会话',
+    en: 'Scroll for older sessions',
+  },
+  'sessions.loadMoreFailed': {
+    zh: '加载更多失败',
+    en: "Couldn't load more",
+  },
   'mobile.sessions.relayHint': {
     zh: 'relay 模式：事件走 WS 推送，新建 / 删除 / 发消息 / 审批全部经 WS RPC 转发（契约 v1.2 §15）。',
     en: 'Relay mode: events are pushed over the WS; create, delete, send and approve all go through WS RPC (contract v1.2 §15).',

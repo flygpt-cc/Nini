@@ -42,6 +42,7 @@ import { t } from '../i18n';
 import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
+import { mergeSessionPage, resetFromPage } from '../sessions/paging';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
@@ -130,10 +131,17 @@ export interface StoreValue {
   disconnect(): Promise<void>;
   /** `fresh` bypasses the SDK's 3 s GET cache (foreground resume). */
   refreshSessions(options?: { fresh?: boolean }): Promise<boolean>;
-  /** Older page of the session list (30 at a time, cursor = oldest `updated_at`). */
+  /** Older page of the session list (30 at a time, cursor = opaque `next_before`). */
   loadMoreSessions(): Promise<number>;
   /** True while older sessions remain to be pulled. */
   sessionHasMore: boolean;
+  /** A page request is in flight (footer row spinner). */
+  sessionLoadingMore: boolean;
+  /**
+   * Last `loadMoreSessions` failure. The list shows it as an inline retry row
+   * instead of re-requesting on every scroll frame (no automatic retry).
+   */
+  sessionLoadMoreError: string | null;
   /** Bumped when the app comes back to the foreground with a pending permission. */
   permissionFlash: number;
   createSession(): Promise<string | null>;
@@ -195,6 +203,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
   // Bumped after a resync snapshot so open screens re-pull history.
   const [epoch, setEpoch] = useState(0);
   const [sessionHasMore, setSessionHasMore] = useState(false);
+  const [sessionLoadingMore, setSessionLoadingMore] = useState(false);
+  const [sessionLoadMoreError, setSessionLoadMoreError] = useState<string | null>(null);
   // Foreground + pending permission: highlight the bar (no APNs in V1).
   const [permissionFlash, setPermissionFlash] = useState(0);
 
@@ -300,7 +310,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
     openSessionRef.current = null;
     sessionCursorRef.current = null;
     sessionHasMoreRef.current = false;
+    loadingMoreRef.current = false;
     setSessionHasMore(false);
+    setSessionLoadingMore(false);
+    setSessionLoadMoreError(null);
     pausedRef.current = false;
   }, []);
 
@@ -423,17 +436,18 @@ export function StoreProvider({ children }: PropsWithChildren) {
       const http = apiRef.current;
       if (!http || !canRequest()) return false;
       try {
-        const sessions = await http.listSessions(SESSION_PAGE, null, {
+        const page = await http.listSessions(SESSION_PAGE, null, {
           cache: options?.fresh ? false : undefined,
         });
         if (apiRef.current !== http) return false;
-        dispatch({ type: 'sessions', sessions });
-        const more = sessions.length >= SESSION_PAGE;
-        sessionHasMoreRef.current = more;
-        sessionCursorRef.current = sessions.length
-          ? (sessions[sessions.length - 1].updated_at ?? null)
-          : null;
-        setSessionHasMore(more);
+        const merged = resetFromPage(page);
+        // Pinned rows are not part of the paged `items`; upsert them so the
+        // timeline can render the 置顶 section from `state.sessions`.
+        dispatch({ type: 'sessions', sessions: [...merged.fresh, ...page.pinned] });
+        sessionCursorRef.current = merged.cursor;
+        sessionHasMoreRef.current = merged.hasMore;
+        setSessionHasMore(merged.hasMore);
+        setSessionLoadMoreError(null);
         return true;
       } catch (error) {
         if (errorCode(error) === 'aborted') return false;
@@ -444,30 +458,41 @@ export function StoreProvider({ children }: PropsWithChildren) {
     [reportError],
   );
 
-  /** Next page of sessions. A page with no new ids means the end (no looping). */
+  /**
+   * Next page of sessions (`before = next_before`). The list keeps its scroll
+   * position because rows are only appended; a failure is parked in
+   * `sessionLoadMoreError` until the user taps 重试 (nothing re-requests on its
+   * own). A page with no new ids still advances the cursor, so the list can
+   * always reach `has_more=false`.
+   */
   const loadMoreSessions = useCallback(async () => {
     const http = apiRef.current;
     if (!http || !canRequest()) return 0;
     if (!sessionHasMoreRef.current || loadingMoreRef.current) return 0;
     loadingMoreRef.current = true;
+    setSessionLoadingMore(true);
     try {
       const page = await http.listSessions(SESSION_PAGE, sessionCursorRef.current);
       if (apiRef.current !== http) return 0;
-      const known = new Set(Object.keys(stateRef.current.sessions));
-      const fresh = page.filter((session) => !known.has(session.id));
-      if (fresh.length > 0) dispatch({ type: 'sessions', sessions: fresh });
-      const more = fresh.length > 0 && page.length >= SESSION_PAGE;
-      sessionHasMoreRef.current = more;
-      sessionCursorRef.current = fresh.length ? (fresh[fresh.length - 1].updated_at ?? null) : null;
-      setSessionHasMore(more);
-      return fresh.length;
+      const merged = mergeSessionPage(page, Object.keys(stateRef.current.sessions));
+      if (merged.fresh.length > 0) dispatch({ type: 'sessions', sessions: merged.fresh });
+      if (page.pinned.length > 0) dispatch({ type: 'sessions', sessions: page.pinned });
+      sessionCursorRef.current = merged.cursor;
+      sessionHasMoreRef.current = merged.hasMore;
+      setSessionHasMore(merged.hasMore);
+      setSessionLoadMoreError(null);
+      return merged.fresh.length;
     } catch (error) {
-      if (errorCode(error) !== 'aborted') reportError('sessions', error);
+      if (errorCode(error) !== 'aborted') {
+        // Inline retry row, not the global banner: the first page succeeded.
+        setSessionLoadMoreError(errorMessage(error));
+      }
       return 0;
     } finally {
       loadingMoreRef.current = false;
+      setSessionLoadingMore(false);
     }
-  }, [reportError]);
+  }, []);
 
   const createSession = useCallback(async () => {
     const http = apiRef.current;
@@ -865,8 +890,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
     }
     void (async () => {
       try {
-        const sessions = await http.listSessions(50);
-        dispatch({ type: 'sessions', sessions });
+        const page = await http.listSessions(SESSION_PAGE);
+        const merged = resetFromPage(page);
+        dispatch({ type: 'sessions', sessions: [...merged.fresh, ...page.pinned] });
+        sessionCursorRef.current = merged.cursor;
+        sessionHasMoreRef.current = merged.hasMore;
+        setSessionHasMore(merged.hasMore);
+        setSessionLoadMoreError(null);
       } catch (error) {
         reportError('resync', error);
       } finally {
@@ -899,6 +929,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       refreshSessions,
       loadMoreSessions,
       sessionHasMore,
+      sessionLoadingMore,
+      sessionLoadMoreError,
       permissionFlash,
       createSession,
       deleteSession,
@@ -935,6 +967,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       refreshSessions,
       loadMoreSessions,
       sessionHasMore,
+      sessionLoadingMore,
+      sessionLoadMoreError,
       permissionFlash,
       createSession,
       deleteSession,

@@ -6,7 +6,7 @@ import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
-import { sortedSessions } from '../store/selectors';
+import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useDeleteSession } from '../sessions/useDeleteSession';
 
 export interface SessionsScreenProps {
@@ -41,10 +41,13 @@ export function SessionsScreen({
     refreshSessions,
     loadMoreSessions,
     sessionHasMore,
+    sessionLoadingMore,
+    sessionLoadMoreError,
     createSession,
     clearError,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
+  const pinned = useMemo(() => pinnedSessions(state), [state]);
   // One delete flow for both layouts (see `sessions/useDeleteSession.ts`).
   const requestDelete = useDeleteSession();
   const [refreshing, setRefreshing] = useState(false);
@@ -140,6 +143,7 @@ export function SessionsScreen({
 
       <SessionList
         sessions={sessions}
+        pinned={pinned}
         onOpenSession={onOpenSession}
         onDeleteSession={requestDelete}
         writable={writable}
@@ -147,6 +151,8 @@ export function SessionsScreen({
         onRefresh={onRefresh}
         hasMore={sessionHasMore}
         onLoadMore={() => void loadMoreSessions()}
+        loadingMore={sessionLoadingMore}
+        loadMoreError={sessionLoadMoreError}
         emptyTitle={empty.title}
         emptyBody={empty.body}
         header={

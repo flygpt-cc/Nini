@@ -5,7 +5,7 @@ import { ErrorBanner } from './ErrorBanner';
 import { SessionList, sessionEmptyCopy } from './SessionList';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
-import { sortedSessions } from '../store/selectors';
+import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useDeleteSession } from '../sessions/useDeleteSession';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
@@ -57,10 +57,13 @@ export function SessionsSidebar({
     refreshSessions,
     loadMoreSessions,
     sessionHasMore,
+    sessionLoadingMore,
+    sessionLoadMoreError,
     createSession,
     clearError,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
+  const pinned = useMemo(() => pinnedSessions(state), [state]);
   const requestDelete = useDeleteSession();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -194,6 +197,7 @@ export function SessionsSidebar({
       <View style={styles.listWrap}>
         <SessionList
           sessions={sessions}
+          pinned={pinned}
           selectedId={activeSessionId}
           onOpenSession={onOpenSession}
           onDeleteSession={requestDelete}
@@ -202,6 +206,8 @@ export function SessionsSidebar({
           onRefresh={onRefresh}
           hasMore={sessionHasMore}
           onLoadMore={() => void loadMoreSessions()}
+          loadingMore={sessionLoadingMore}
+          loadMoreError={sessionLoadMoreError}
           compact
           inset={spacing.sm + 2}
           emptyTitle={empty.title}

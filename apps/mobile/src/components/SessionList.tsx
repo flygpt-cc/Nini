@@ -1,12 +1,30 @@
-import { ActivityIndicator, FlatList, RefreshControl, StyleSheet, Text, View } from 'react-native';
+import { useMemo, useState } from 'react';
+import {
+  ActivityIndicator,
+  Pressable,
+  RefreshControl,
+  SectionList,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
 
 import type { Session } from '../api/types';
 import { t } from '../i18n';
+import {
+  filterSessionsByTitle,
+  groupSessionsByDay,
+  type SessionSection,
+} from '../sessions/grouping';
 import { spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { SessionRow } from './SessionRow';
 
 export interface SessionListProps {
+  /** Every loaded session (pinned rows included; grouping skips them in days). */
   sessions: Session[];
+  /** The `pinned[]` block, newest pin first (契约 §32). */
+  pinned?: Session[];
   selectedId?: string | null;
   onOpenSession(sessionId: string): void;
   /** Long press / `⋯` on a row: open the delete sheet (same for phone + iPad). */
@@ -17,6 +35,10 @@ export interface SessionListProps {
   onRefresh(): void;
   hasMore: boolean;
   onLoadMore(): void;
+  /** Footer spinner while a page request is in flight. */
+  loadingMore?: boolean;
+  /** Inline retry row; while set, scrolling must not re-request on its own. */
+  loadMoreError?: string | null;
   /** Sidebar rows are tighter than the phone list. */
   compact?: boolean;
   /** Horizontal inset for the rows (phone list uses `spacing.lg`). */
@@ -27,13 +49,32 @@ export interface SessionListProps {
   header?: React.ReactNode;
 }
 
+function sectionLabel(section: SessionSection<Session>): string {
+  switch (section.kind) {
+    case 'pinned':
+      return t('sessions.group.pinned');
+    case 'today':
+      return t('sessions.group.today');
+    case 'yesterday':
+      return t('sessions.group.yesterday');
+    case 'unknown':
+      return t('sessions.group.unknown');
+    default:
+      return section.date ?? '';
+  }
+}
+
 /**
- * Session list body, shared by the phone screen and the iPad sidebar. Keeping
- * one list means refresh / paging / selection behave identically in both
- * layouts; only chrome and `compact` differ.
+ * Session timeline, shared by the phone screen and the iPad sidebar.
+ *
+ * `SectionList` gives the sticky day headers from `groupSessionsByDay`; both
+ * layouts therefore share grouping, paging, de-duplication and the local title
+ * filter. Rows are only *appended* when a page arrives, so the reading position
+ * never jumps.
  */
 export function SessionList({
   sessions,
+  pinned = [],
   selectedId = null,
   onOpenSession,
   onDeleteSession,
@@ -42,6 +83,8 @@ export function SessionList({
   onRefresh,
   hasMore,
   onLoadMore,
+  loadingMore = false,
+  loadMoreError = null,
   compact = false,
   inset = spacing.lg,
   emptyTitle,
@@ -50,55 +93,220 @@ export function SessionList({
 }: SessionListProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const [query, setQuery] = useState('');
+  const searching = query.trim().length > 0;
+
+  // The filter is local: only rows already loaded are searched. The hint below
+  // tells the user older rows need another page instead of pretending "no match".
+  const filtered = useMemo(
+    () => ({
+      sessions: filterSessionsByTitle(sessions, query),
+      pinned: filterSessionsByTitle(pinned, query),
+    }),
+    [sessions, pinned, query],
+  );
+  const sections = useMemo(
+    () => groupSessionsByDay(filtered.sessions, filtered.pinned, new Date()),
+    [filtered],
+  );
+
+  const showSearch = sessions.length + pinned.length > 0;
+  const empty = searching
+    ? { title: t('sessions.search.empty'), body: t('sessions.search.emptyBody') }
+    : { title: emptyTitle, body: emptyBody };
+
+  // A failed page parks here: no automatic retry, only the explicit button.
+  const footer = loadMoreError
+    ? 'retry'
+    : loadingMore
+      ? 'loading'
+      : hasMore
+        ? 'more'
+        : null;
+
   return (
-    <FlatList
-      data={sessions}
-      keyExtractor={(item) => item.id}
-      renderItem={({ item }) => (
-        <SessionRow
-          session={item}
-          onPress={onOpenSession}
-          onRequestDelete={onDeleteSession}
-          selected={selectedId === item.id}
-          compact={compact}
-        />
-      )}
-      // Only a user scroll to the end pulls the next page; nothing prefetches.
-      onEndReached={hasMore ? () => onLoadMore() : undefined}
-      onEndReachedThreshold={0.4}
-      ListHeaderComponent={header ? <>{header}</> : undefined}
-      ListFooterComponent={
-        hasMore ? <ActivityIndicator color={colors.muted} style={styles.footer} /> : undefined
-      }
-      contentContainerStyle={
-        sessions.length === 0
-          ? styles.emptyContainer
-          : { paddingHorizontal: inset, paddingBottom: spacing.lg }
-      }
-      keyboardShouldPersistTaps="handled"
-      refreshControl={
-        <RefreshControl
-          refreshing={refreshing}
-          onRefresh={onRefresh}
-          tintColor={colors.muted}
-          enabled={writable}
-        />
-      }
-      ListEmptyComponent={
-        <View style={styles.empty}>
-          <Text style={styles.emptyTitle}>{emptyTitle}</Text>
-          <Text style={styles.emptyText}>{emptyBody}</Text>
+    <View style={styles.flex}>
+      {showSearch ? (
+        <View style={[styles.searchWrap, { paddingHorizontal: inset }]}>
+          <TextInput
+            value={query}
+            onChangeText={setQuery}
+            placeholder={t('sessions.search.placeholder')}
+            placeholderTextColor={colors.faint}
+            autoCapitalize="none"
+            autoCorrect={false}
+            returnKeyType="search"
+            clearButtonMode="while-editing"
+            accessibilityLabel={t('sessions.search.placeholder')}
+            style={styles.searchInput}
+            testID="session-search"
+          />
+          {searching && hasMore ? (
+            <Text style={styles.searchHint}>{t('sessions.search.earlier')}</Text>
+          ) : null}
         </View>
-      }
-      testID="session-list"
-    />
+      ) : null}
+
+      <SectionList<Session, SessionSection<Session>>
+        sections={sections}
+        keyExtractor={(item) => item.id}
+        renderItem={({ item, section }) => (
+          <SessionRow
+            session={item}
+            onPress={onOpenSession}
+            onRequestDelete={onDeleteSession}
+            selected={selectedId === item.id}
+            compact={compact}
+            pinned={section.kind === 'pinned'}
+          />
+        )}
+        renderSectionHeader={({ section }) => (
+          <View style={styles.sectionHeader}>
+            <Text style={styles.sectionTitle}>{sectionLabel(section)}</Text>
+            {section.kind === 'pinned' ? (
+              <Text style={styles.sectionGlyph} accessibilityLabel={t('sessions.group.pinned')}>
+                ★
+              </Text>
+            ) : null}
+          </View>
+        )}
+        // Contract: a group header stays pinned while its rows are on screen.
+        stickySectionHeadersEnabled
+        // Only a user scroll near the end pulls the next page; nothing
+        // prefetches, and a failure waits for the retry row.
+        onEndReached={hasMore && !loadMoreError ? () => onLoadMore() : undefined}
+        // ~120pt from the bottom on a phone list; a fraction, not a fixed px.
+        onEndReachedThreshold={0.2}
+        ListHeaderComponent={header ? <>{header}</> : undefined}
+        ListFooterComponent={
+          footer === 'retry' ? (
+            <View style={styles.footerRow}>
+              <Text style={styles.footerText} numberOfLines={2}>
+                {t('sessions.loadMoreFailed')}
+                {loadMoreError ? `（${loadMoreError}）` : ''}
+              </Text>
+              <Pressable
+                onPress={onLoadMore}
+                accessibilityRole="button"
+                style={({ pressed }) => [styles.retryButton, pressed ? styles.pressed : null]}
+                testID="session-load-more-retry"
+              >
+                <Text style={styles.retryText}>{t('action.retry')}</Text>
+              </Pressable>
+            </View>
+          ) : footer === 'loading' ? (
+            <View style={styles.footerRow} testID="session-loading-more">
+              <ActivityIndicator color={colors.muted} />
+              <Text style={styles.footerText}>{t('sessions.loadingMore')}</Text>
+            </View>
+          ) : footer === 'more' ? (
+            <Text style={styles.moreHint}>{t('sessions.moreHint')}</Text>
+          ) : undefined
+        }
+        contentContainerStyle={
+          sections.length === 0
+            ? styles.emptyContainer
+            : { paddingHorizontal: inset, paddingBottom: spacing.lg }
+        }
+        keyboardShouldPersistTaps="handled"
+        keyboardDismissMode="on-drag"
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={onRefresh}
+            tintColor={colors.muted}
+            enabled={writable}
+          />
+        }
+        ListEmptyComponent={
+          <View style={styles.empty}>
+            <Text style={styles.emptyTitle}>{empty.title}</Text>
+            <Text style={styles.emptyText}>{empty.body}</Text>
+          </View>
+        }
+        testID="session-list"
+      />
+    </View>
   );
 }
 
 const makeStyles = (colors: Palette) =>
   StyleSheet.create({
-  footer: {
+  flex: {
+    flex: 1,
+  },
+  searchWrap: {
+    paddingTop: spacing.xs,
+    paddingBottom: spacing.sm,
+    gap: 4,
+  },
+  searchInput: {
+    borderRadius: 10,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+    backgroundColor: colors.surface,
+    paddingHorizontal: spacing.sm + 2,
+    paddingVertical: 8,
+    fontSize: 13,
+    color: colors.text,
+  },
+  searchHint: {
+    fontSize: 11,
+    lineHeight: 15,
+    color: colors.faint,
+  },
+  // Opaque band: rows scroll underneath a sticky header.
+  sectionHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingTop: spacing.sm,
+    paddingBottom: 4,
+    backgroundColor: colors.bg,
+  },
+  sectionTitle: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.6,
+    color: colors.muted,
+  },
+  sectionGlyph: {
+    fontSize: 10,
+    color: colors.indigoText,
+  },
+  footerRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing.sm,
     paddingVertical: spacing.md,
+    paddingHorizontal: spacing.sm,
+  },
+  footerText: {
+    flexShrink: 1,
+    fontSize: 12,
+    color: colors.muted,
+  },
+  retryButton: {
+    paddingHorizontal: spacing.md,
+    paddingVertical: 6,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+  },
+  retryText: {
+    fontSize: 12,
+    fontWeight: '700',
+    color: colors.indigoText ?? colors.text,
+  },
+  moreHint: {
+    paddingVertical: spacing.md,
+    textAlign: 'center',
+    fontSize: 11,
+    color: colors.faint,
+  },
+  pressed: {
+    opacity: 0.6,
   },
   emptyContainer: {
     flexGrow: 1,

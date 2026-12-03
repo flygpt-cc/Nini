@@ -15,6 +15,30 @@ export function sortedSessions(state: ChatState): Session[] {
   return Object.values(state.sessions).sort((a, b) => timestamp(b) - timestamp(a));
 }
 
+function pinTimestamp(session: Session): number {
+  const value = Date.parse(session.pinned_at || '');
+  return Number.isNaN(value) ? 0 : value;
+}
+
+/**
+ * Pinned rows in contract §32 order (`pinned_at DESC, updated_at DESC`). Every
+ * pinned session is in `state.sessions` because both the first page's `pinned`
+ * block and later `session.updated` events upsert it; unpinning clears
+ * `pinned_at`, so the row simply falls back into its calendar-day group.
+ */
+export function pinnedSessions(state: ChatState): Session[] {
+  return Object.values(state.sessions)
+    .filter((session) => typeof session.pinned_at === 'string' && session.pinned_at !== '')
+    .sort((a, b) => {
+      const pinDelta = pinTimestamp(b) - pinTimestamp(a);
+      if (pinDelta !== 0) return pinDelta;
+      const updateDelta = timestamp(b) - timestamp(a);
+      if (updateDelta !== 0) return updateDelta;
+      if (a.id === b.id) return 0;
+      return a.id < b.id ? 1 : -1;
+    });
+}
+
 export function getSession(state: ChatState, sessionId: string | null): Session | null {
   if (!sessionId) return null;
   return state.sessions[sessionId] ?? null;

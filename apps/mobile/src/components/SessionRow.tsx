@@ -19,6 +19,8 @@ export interface SessionRowProps {
   selected?: boolean;
   /** Tighter padding for the sidebar rail. */
   compact?: boolean;
+  /** Render the 置顶 marker (contract §32). Defaults to the row's own `pinned_at`. */
+  pinned?: boolean;
 }
 
 function statusColor(status: Session['status'], colors: Palette): string {
@@ -41,6 +43,7 @@ export function SessionRow({
   onRequestDelete,
   selected = false,
   compact = false,
+  pinned,
 }: SessionRowProps) {
   const [hovered, setHovered] = useState(false);
   const { colors } = useTheme();
@@ -48,6 +51,7 @@ export function SessionRow({
   const color = statusColor(session.status, colors);
   const title = session.title || session.id;
   const deletable = typeof onRequestDelete === 'function';
+  const isPinned = pinned ?? Boolean(session.pinned_at);
 
   return (
     <Pressable
@@ -78,6 +82,16 @@ export function SessionRow({
         <Text style={[styles.title, selected ? styles.titleSelected : null]} numberOfLines={1}>
           {title}
         </Text>
+        {isPinned ? (
+          <Text
+            style={styles.pinBadge}
+            accessibilityLabel={t('sessions.pin.aria', { title })}
+            testID={`session-pin-${session.id}`}
+          >
+            {'★ '}
+            {t('sessions.pin.badge')}
+          </Text>
+        ) : null}
         <View style={styles.statusPill}>
           <View style={[styles.statusDot, { backgroundColor: color }]} />
           <Text style={[styles.statusText, { color }]}>{sessionStatusLabel(session.status)}</Text>
@@ -179,6 +193,11 @@ const makeStyles = (colors: Palette) =>
   },
   titleSelected: {
     color: colors.text,
+  },
+  pinBadge: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: colors.indigoText,
   },
   statusPill: {
     flexDirection: 'row',
