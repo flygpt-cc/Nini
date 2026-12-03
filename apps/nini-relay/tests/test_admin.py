@@ -1,0 +1,233 @@
+"""Admin dashboard: route protection, counters and the stats JSON contract.
+
+Two product rules are pinned here:
+
+* with no `NINI_RELAY_ADMIN_TOKEN` the dashboard does not exist (404, not 401);
+* with a token, `/admin` serves only a shell — every number needs
+  `Authorization: Bearer`, never `?token=`.
+"""
+
+from __future__ import annotations
+
+import json
+
+from relay_helpers import (
+    HASH_CLIENT_URL,
+    agent,
+    bridged,
+    close_channel,
+    expect_close,
+    expect_error,
+    recv,
+    recv_frame,
+    recv_type,
+    register_code,
+    send_frame,
+    settle,
+    wait_until,
+)
+
+TOKEN = "s3cret-admin-token"
+AUTH = {"Authorization": f"Bearer {TOKEN}"}
+
+SNAPSHOT_KEYS = {
+    "ok",
+    "name",
+    "generated_at",
+    "since",
+    "uptime_seconds",
+    "buckets",
+    "machines",
+    "clients",
+    "pairings",
+    "frames",
+    "bytes",
+    "errors",
+    "http",
+    "series",
+    "machine_table",
+}
+
+
+def stats(api) -> dict:
+    response = api.get("/admin/api/stats", headers=AUTH)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_dashboard_is_absent_when_no_token_is_configured(client) -> None:
+    for path in ("/admin", "/admin/api/stats", "/metrics"):
+        response = client.get(path, headers={"Authorization": "Bearer anything"})
+        assert response.status_code == 404, path
+        assert response.text == "Not Found"
+
+
+def test_admin_page_is_a_shell_and_needs_no_token(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    response = api.get("/admin")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    assert response.headers["cache-control"] == "no-store"
+    page = response.text
+    assert "Nini Relay" in page
+    assert "/admin/api/stats" in page
+    assert "Authorization" in page and "Bearer" in page
+    assert "sessionStorage" in page
+    assert "machine-rows" in page  # the table body
+    assert "spark-frames" in page  # the time series canvas
+    assert "5000" in page  # 5s poll
+    # Shell only: no counters and no external resources.
+    assert "mac-1" not in page
+    for marker in ('src="http', "src='http", 'href="http', "href='http", "<link", "<img"):
+        assert marker not in page, marker
+    assert "cdn" not in page.lower()
+
+
+def test_stats_requires_a_bearer_token(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+
+    missing = api.get("/admin/api/stats")
+    assert missing.status_code == 401
+    assert missing.json() == {"ok": False, "error": "unauthorized"}
+    assert missing.headers["www-authenticate"].startswith("Bearer")
+
+    wrong = api.get("/admin/api/stats", headers={"Authorization": "Bearer nope"})
+    assert wrong.status_code == 401
+
+    # A query-string token is explicitly not accepted (it would hit access logs).
+    query = api.get("/admin/api/stats", params={"token": TOKEN})
+    assert query.status_code == 401
+
+    ok = api.get("/admin/api/stats", headers=AUTH)
+    assert ok.status_code == 200
+    payload = ok.json()
+    assert set(payload) == SNAPSHOT_KEYS
+    assert payload["name"] == "nini-relay"
+    assert payload["ok"] is True
+
+
+def test_stats_reflect_agents_clients_frames_and_pairings(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    assert stats(api)["machines"]["online"] == 0
+
+    with agent(api, "mac-1", "k1") as agent_ws:
+        assert stats(api)["machines"]["online"] == 1
+        assert stats(api)["machines"]["total_connects"] == 1
+
+        code_hash = register_code(api, "mac-1", "k1")
+        after_register = stats(api)
+        assert after_register["pairings"]["registered"] == 1
+        assert after_register["pairings"]["active"] == 1
+        assert after_register["http"]["pairing_requests"] == 1
+
+        with api.websocket_connect(HASH_CLIENT_URL.format(code_hash=code_hash)) as client_ws:
+            route = recv(client_ws)
+            assert route["t"] == "route"
+            ch = route["ch"]
+            assert recv_type(agent_ws, "open")["ch"] == ch
+
+            after_route = stats(api)
+            assert after_route["clients"] == {"online": 1, "seen": 1, "channels_total": 1}
+            assert after_route["pairings"]["consumed"] == 1
+            assert after_route["pairings"]["active"] == 0
+
+            send_frame(agent_ws, ch, b"from-machine")
+            assert recv_frame(client_ws)[1] == b"from-machine"
+            send_frame(client_ws, ch, b"from-client")
+            assert recv_frame(agent_ws)[1] == b"from-client"
+
+            traffic = stats(api)
+            assert traffic["frames"] == {"c2m": 1, "m2c": 1, "total": 2}
+            assert traffic["bytes"] == {
+                "c2m": len(b"from-client"),
+                "m2c": len(b"from-machine"),
+                "total": len(b"from-client") + len(b"from-machine"),
+            }
+            row = traffic["machine_table"][0]
+            assert row["machine"] == "mac-1"
+            assert row["online"] is True
+            assert row["frames"] == 2
+            assert row["bytes"] == len(b"from-client") + len(b"from-machine")
+
+            close_channel(client_ws)
+            recv_type(agent_ws, "close")
+        wait_until(lambda: stats(api)["clients"]["online"] == 0)
+        assert stats(api)["clients"]["seen"] == 1
+
+    wait_until(lambda: stats(api)["machines"]["online"] == 0)
+    final = stats(api)
+    assert final["machines"]["seen"] == 1
+    assert final["machine_table"][0]["online"] is False
+
+
+def test_bad_frames_and_auth_failures_are_counted(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    with bridged(api) as (agent_ws, client_ws, _ch):
+        client_ws.send_text("this is not json")
+        expect_error(client_ws, "bad_frame")
+
+        agent_ws.send_text("also not json")
+        expect_error(agent_ws, "bad_frame")
+
+        wait_until(lambda: stats(api)["errors"]["bad_frame"] == 2)
+
+    with api.websocket_connect("/v1/client?ct=not-a-real-token") as ws:
+        assert recv(ws)["code"] == "invalid_token"
+        expect_close(ws, 4405)
+
+    wait_until(lambda: stats(api)["errors"]["auth"] == 1)
+    assert stats(api)["errors"]["total"] == 3
+
+
+def test_machine_table_carries_no_address_peer_or_user(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    with agent(api, "mac-1", "k1"):
+        raw = api.get("/admin/api/stats", headers=AUTH).text
+
+    for row in json.loads(raw)["machine_table"]:
+        assert set(row) == {
+            "machine",
+            "online",
+            "connections",
+            "frames",
+            "bytes",
+            "last_seen",
+        }
+    for forbidden in ("testclient", "peer", "127.0.0.1", "user_id", "client_ip"):
+        assert forbidden not in raw
+
+
+def test_series_buckets_are_exposed_for_the_charts(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    with bridged(api) as (agent_ws, _client_ws, ch):
+        send_frame(agent_ws, ch, b"x")
+    series = stats(api)["series"]
+    assert len(series) == 60
+    assert sum(bucket["frames"] for bucket in series) == 1
+    assert set(series[0]) == {"ts", "epoch", "frames", "bytes", "clients"}
+
+
+def test_metrics_text_endpoint(make_client) -> None:
+    _app, api = make_client(admin_token=TOKEN)
+    assert api.get("/metrics").status_code == 401
+    response = api.get("/metrics", headers=AUTH)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/plain")
+    body = response.text
+    assert "# HELP nini_relay_uptime_seconds" in body
+    assert 'nini_relay_frames_total{direction="c2m"} 0' in body
+    assert "nini_relay_pairing_active 0" in body
+
+
+def test_a_restarted_process_starts_from_zero(make_client) -> None:
+    _app, first = make_client(admin_token=TOKEN)
+    with agent(first, "mac-1", "k1"):
+        pass
+    settle()
+    assert stats(first)["machines"]["total_connects"] == 1
+
+    _app2, second = make_client(admin_token=TOKEN)
+    fresh = stats(second)
+    assert fresh["machines"] == {"online": 0, "seen": 0, "total_connects": 0}
+    assert fresh["frames"]["total"] == 0
+    assert fresh["machine_table"] == []

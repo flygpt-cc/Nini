@@ -66,6 +66,11 @@ class Settings:
     # never logged, persisted or handed to machines. `share_peer` re-enables the
     # legacy `peer` field on the `open` frame for old machines; default off.
     share_peer: bool = False
+    # Admin dashboard (`/admin`, `/admin/api/stats`, `/metrics`). Empty means the
+    # dashboard is not mounted at all: the routes answer 404, not 401, so an
+    # unconfigured relay never advertises that it has one. Non-empty requires
+    # `Authorization: Bearer <token>` (never `?token=`).
+    admin_token: str = ""
 
     def __post_init__(self) -> None:
         if self.max_message_bytes is None:
@@ -109,4 +114,5 @@ class Settings:
             log_level=os.environ.get("NINI_RELAY_LOG_LEVEL", defaults["log_level"]),
             access_log=_env_bool("NINI_RELAY_ACCESS_LOG", defaults["access_log"]),
             share_peer=_env_bool(SHARE_PEER_ENV, defaults["share_peer"]),
+            admin_token=os.environ.get("NINI_RELAY_ADMIN_TOKEN", defaults["admin_token"]),
         )

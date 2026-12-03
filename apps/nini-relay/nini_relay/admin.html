@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Nini Relay — archive</title>
+<style>
+  :root {
+    --bg: #000000;
+    --paper: #F4F4F0;
+    --dim: #8f8f89;
+    --line: #262624;
+    --line-soft: #1a1a19;
+    --indigo: #6f74ff;
+    --mint: #7FE3B0;
+    --warn: #ff9d6e;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--paper);
+    font-family: var(--mono);
+    font-size: 13px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    padding: 28px clamp(16px, 4vw, 48px) 56px;
+  }
+  a { color: var(--indigo); }
+  .wrap { max-width: 1080px; margin: 0 auto; }
+  header.top {
+    display: flex; flex-wrap: wrap; gap: 16px 24px;
+    align-items: flex-end; justify-content: space-between;
+    border-bottom: 1px solid var(--line); padding-bottom: 18px; margin-bottom: 26px;
+  }
+  .brand { display: flex; align-items: baseline; gap: 14px; }
+  .brand h1 {
+    margin: 0; font-size: 22px; font-weight: 600; letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+  .brand .tag {
+    color: var(--dim); font-size: 11px; letter-spacing: 0.18em; text-transform: uppercase;
+  }
+  .top-right { text-align: right; }
+  .uptime { font-size: 12px; color: var(--dim); }
+  .uptime strong { color: var(--paper); font-weight: 500; }
+  .dot {
+    display: inline-block; width: 7px; height: 7px; border-radius: 50%;
+    background: #3a3a38; margin-right: 7px; vertical-align: 1px;
+  }
+  .dot.on { background: var(--mint); box-shadow: 0 0 0 3px rgba(127, 227, 176, 0.12); }
+  .dot.off { background: #3a3a38; }
+  section { margin-top: 34px; }
+  .section-head {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+    border-bottom: 1px solid var(--line-soft); padding-bottom: 8px; margin-bottom: 16px;
+  }
+  .section-head h2 {
+    margin: 0; font-size: 11px; font-weight: 500; letter-spacing: 0.2em;
+    text-transform: uppercase; color: var(--dim);
+  }
+  .section-head .hint { font-size: 11px; color: var(--dim); }
+  .grid { display: grid; gap: 1px; background: var(--line-soft); }
+  .hero, .cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  @media (max-width: 640px) { .hero, .cards { grid-template-columns: 1fr; } }
+  .cell { background: var(--bg); padding: 18px 18px 16px; border: 1px solid transparent; }
+  .cell .label {
+    font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase; color: var(--dim);
+    display: block; margin-bottom: 10px;
+  }
+  .cell .value {
+    font-size: 34px; font-weight: 500; letter-spacing: -0.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .cell .value.small { font-size: 26px; }
+  .cell .sub { margin-top: 8px; font-size: 11px; color: var(--dim); }
+  .cell.accent .value { color: var(--indigo); }
+  .cell.live .value { color: var(--mint); }
+  .panel { border: 1px solid var(--line); padding: 18px; }
+  .spark-block { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  @media (max-width: 720px) { .spark-block { grid-template-columns: 1fr; } }
+  .spark-title {
+    display: flex; justify-content: space-between; font-size: 11px; color: var(--dim);
+    letter-spacing: 0.12em; text-transform: uppercase; margin-bottom: 10px;
+  }
+  .spark-title .now { color: var(--paper); letter-spacing: 0; text-transform: none; }
+  svg.spark { width: 100%; height: 84px; display: block; overflow: visible; }
+  svg.spark .line { fill: none; stroke: var(--indigo); stroke-width: 1.4; }
+  svg.spark .area { fill: rgba(111, 116, 255, 0.16); stroke: none; }
+  svg.spark .base { stroke: var(--line); stroke-width: 1; }
+  svg.spark.client .line { stroke: var(--mint); }
+  svg.spark.client .area { fill: rgba(127, 227, 176, 0.14); }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--line-soft); }
+  th {
+    font-size: 10px; letter-spacing: 0.16em; text-transform: uppercase;
+    color: var(--dim); font-weight: 500; white-space: nowrap;
+  }
+  td { font-variant-numeric: tabular-nums; }
+  td.num, th.num { text-align: right; }
+  td.machine { color: var(--paper); word-break: break-all; }
+  tr:last-child td { border-bottom: none; }
+  .empty { color: var(--dim); padding: 20px 10px; }
+  .badge { font-size: 11px; color: var(--dim); }
+  .badge.on { color: var(--mint); }
+  .badge.off { color: var(--dim); }
+  .login { border: 1px solid var(--line); padding: 22px; max-width: 460px; }
+  .login p { margin: 0 0 14px; color: var(--dim); font-size: 12px; }
+  .login label.field-label {
+    display: block; font-size: 10px; letter-spacing: 0.18em; text-transform: uppercase;
+    color: var(--dim); margin-bottom: 7px;
+  }
+  input[type=password] {
+    width: 100%; background: #0b0b0a; border: 1px solid var(--line); color: var(--paper);
+    padding: 10px 12px; font-family: var(--mono); font-size: 13px; outline: none;
+  }
+  input[type=password]:focus { border-color: var(--indigo); }
+  .row { display: flex; align-items: center; gap: 14px; margin-top: 14px; flex-wrap: wrap; }
+  .remember { display: flex; align-items: center; gap: 7px; color: var(--dim); font-size: 12px; }
+  button {
+    background: var(--indigo); color: #05050a; border: 0; padding: 10px 20px;
+    font-family: var(--mono); font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase;
+    cursor: pointer; font-weight: 600;
+  }
+  button:hover { filter: brightness(1.08); }
+  button.ghost { background: transparent; color: var(--dim); border: 1px solid var(--line); }
+  .error { color: var(--warn); font-size: 12px; min-height: 18px; margin-top: 10px; }
+  .notice {
+    border: 1px solid var(--line); padding: 12px 14px; color: var(--dim);
+    font-size: 11px; line-height: 1.6; margin-top: 34px;
+  }
+  .notice strong { color: var(--paper); font-weight: 500; }
+  .hidden { display: none !important; }
+  .mono-dim { color: var(--dim); }
+  .footnote { margin-top: 22px; color: var(--dim); font-size: 11px; letter-spacing: 0.04em; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <h1>Nini Relay</h1>
+      <span class="tag">archive · process-local counters</span>
+    </div>
+    <div class="top-right">
+      <div class="uptime"><span id="status-dot" class="dot"></span><span id="status-text">no data</span></div>
+      <div class="uptime">uptime <strong id="uptime">—</strong> · since <span id="since">—</span></div>
+    </div>
+  </header>
+
+  <div id="error-bar" class="error" role="alert"></div>
+
+  <div id="login" class="login hidden">
+    <p>This dashboard reads counters over <code>/admin/api/stats</code>. Enter the
+       admin token configured on the relay (<code>NINI_RELAY_ADMIN_TOKEN</code>).
+       It is sent as an <code>Authorization: Bearer</code> header, never in a URL.</p>
+    <label class="field-label" for="token">admin token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="paste token">
+    <div class="row">
+      <label class="remember"><input id="remember" type="checkbox"> remember in this tab</label>
+      <button id="login-btn" type="button">open</button>
+      <button id="forget-btn" class="ghost" type="button">forget</button>
+    </div>
+    <div id="login-error" class="error" role="alert"></div>
+  </div>
+
+  <div id="app" class="hidden">
+    <section aria-labelledby="h-live">
+      <div class="section-head">
+        <h2 id="h-live">live now</h2>
+        <span class="hint">machines = service daemons · clients = bridged channel sockets</span>
+      </div>
+      <div class="grid hero">
+        <div class="cell live"><span class="label">machines online</span><div class="value" id="m-machines">—</div><div class="sub"><span id="m-machines-seen">—</span> seen · <span id="m-machines-connects">—</span> connects</div></div>
+        <div class="cell live"><span class="label">clients online</span><div class="value" id="m-clients">—</div><div class="sub"><span id="m-clients-seen">—</span> sessions seen</div></div>
+        <div class="cell"><span class="label">channels live</span><div class="value small" id="m-channels">—</div><div class="sub"><span id="m-channels-opened">—</span> opened since start</div></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-totals">
+      <div class="section-head"><h2 id="h-totals">totals since start</h2><span class="hint">frames counted by direction and length only</span></div>
+      <div class="grid cards">
+        <div class="cell accent"><span class="label">frames bridged</span><div class="value" id="c-frames">—</div><div class="sub"><span id="c-frames-sub">—</span></div></div>
+        <div class="cell"><span class="label">bytes bridged</span><div class="value small" id="c-bytes">—</div><div class="sub"><span id="c-bytes-sub">—</span></div></div>
+        <div class="cell"><span class="label">pairings registered</span><div class="value" id="c-pair-reg">—</div><div class="sub"><span id="c-pair-sub">—</span></div></div>
+        <div class="cell"><span class="label">pairings consumed</span><div class="value" id="c-pair-cons">—</div><div class="sub"><span id="c-pair-active">—</span></div></div>
+        <div class="cell"><span class="label">errors</span><div class="value" id="c-errors">—</div><div class="sub" id="c-errors-sub">—</div></div>
+        <div class="cell"><span class="label">http pairing requests</span><div class="value" id="c-http">—</div><div class="sub">register + legacy mint</div></div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-series">
+      <div class="section-head"><h2 id="h-series">last 60 minutes</h2><span class="hint">one bucket per minute · resets with the process</span></div>
+      <div class="panel spark-block">
+        <div>
+          <div class="spark-title"><span>frames / min</span><span class="now" id="spark-frames-now">—</span></div>
+          <svg id="spark-frames" class="spark" viewBox="0 0 240 84" preserveAspectRatio="none" role="img" aria-label="frames per minute"></svg>
+        </div>
+        <div>
+          <div class="spark-title"><span>clients online / min</span><span class="now" id="spark-clients-now">—</span></div>
+          <svg id="spark-clients" class="spark client" viewBox="0 0 240 84" preserveAspectRatio="none" role="img" aria-label="peak clients per minute"></svg>
+        </div>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-machines">
+      <div class="section-head"><h2 id="h-machines">machines</h2><span class="hint">keyed by machine_id only — no address, no peer</span></div>
+      <div class="panel">
+        <table>
+          <thead>
+            <tr>
+              <th>machine</th><th>state</th><th class="num">connections</th>
+              <th class="num">frames</th><th class="num">bytes</th><th>last seen</th>
+            </tr>
+          </thead>
+          <tbody id="machine-rows"></tbody>
+        </table>
+        <div id="machine-empty" class="empty hidden">no machine has connected yet</div>
+      </div>
+    </section>
+
+    <div class="notice">
+      <strong>Privacy boundary.</strong> The relay never parses a payload, never persists traffic,
+      never stores a client address or a user id. This page only counts connections, channels,
+      pairing events, frame counts, byte counts and error codes. Counters live in process memory
+      and return to zero on restart.
+    </div>
+    <div class="footnote">generated <span id="generated">—</span> · polled every 5s</div>
+  </div>
+
+  <noscript><div class="notice">This dashboard needs JavaScript to fetch counters.</div></noscript>
+</div>
+
+<script>
+(function () {
+  var TOKEN_KEY = 'nini_relay_admin_token';
+  var POLL_MS = 5000;
+  var token = '';
+  var timer = null;
+
+  function $(id) { return document.getElementById(id); }
+  function setText(id, value) {
+    var el = $(id);
+    if (el) { el.textContent = value == null ? '—' : String(value); }
+  }
+  function fmtInt(value) {
+    var n = Number(value) || 0;
+    return n.toLocaleString('en-US');
+  }
+  function fmtBytes(value) {
+    var n = Number(value) || 0;
+    var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+    var i = 0;
+    while (n >= 1024 && i < units.length - 1) { n = n / 1024; i += 1; }
+    var text = i === 0 ? String(Math.round(n)) : n.toFixed(n >= 100 ? 0 : n >= 10 ? 1 : 2);
+    return text + ' ' + units[i];
+  }
+  function fmtDuration(total) {
+    var s = Math.max(0, Math.floor(Number(total) || 0));
+    var d = Math.floor(s / 86400); s -= d * 86400;
+    var h = Math.floor(s / 3600); s -= h * 3600;
+    var m = Math.floor(s / 60); s -= m * 60;
+    if (d) { return d + 'd ' + h + 'h'; }
+    if (h) { return h + 'h ' + m + 'm'; }
+    if (m) { return m + 'm ' + s + 's'; }
+    return s + 's';
+  }
+  function fmtTime(iso) {
+    if (!iso) { return '—'; }
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) { return String(iso); }
+    var pad = function (v) { return String(v).padStart(2, '0'); };
+    return pad(date.getMonth() + 1) + '-' + pad(date.getDate()) + ' ' +
+      pad(date.getHours()) + ':' + pad(date.getMinutes()) + ':' + pad(date.getSeconds());
+  }
+  function showLogin(message) {
+    stop();
+    $('login').classList.remove('hidden');
+    $('app').classList.add('hidden');
+    $('token').value = token;
+    var el = $('login-error');
+    if (el) { el.textContent = message || ''; }
+  }
+  function showApp() {
+    $('login').classList.add('hidden');
+    $('app').classList.remove('hidden');
+  }
+  function stop() {
+    if (timer) { clearTimeout(timer); timer = null; }
+  }
+  function schedule() {
+    stop();
+    timer = setTimeout(load, POLL_MS);
+  }
+
+  function drawSpark(svg, values, minValue) {
+    while (svg.firstChild) { svg.removeChild(svg.firstChild); }
+    var W = 240, H = 84, PAD = 2;
+    var max = Math.max(minValue || 1, Math.max.apply(null, values.concat([1])));
+    var n = values.length;
+    var points = values.map(function (v, i) {
+      var x = n <= 1 ? W : (i / (n - 1)) * W;
+      var y = H - PAD - (v / max) * (H - PAD * 2);
+      return x.toFixed(2) + ',' + y.toFixed(2);
+    });
+    var base = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    base.setAttribute('class', 'base');
+    base.setAttribute('x1', '0'); base.setAttribute('x2', String(W));
+    base.setAttribute('y1', String(H - PAD)); base.setAttribute('y2', String(H - PAD));
+    svg.appendChild(base);
+    var area = document.createElementNS('http://www.w3.org/2000/svg', 'polygon');
+    area.setAttribute('class', 'area');
+    area.setAttribute('points', '0,' + (H - PAD) + ' ' + points.join(' ') + ' ' + W + ',' + (H - PAD));
+    svg.appendChild(area);
+    var line = document.createElementNS('http://www.w3.org/2000/svg', 'polyline');
+    line.setAttribute('class', 'line');
+    line.setAttribute('points', points.join(' '));
+    svg.appendChild(line);
+  }
+
+  function renderMachineRows(rows) {
+    var body = $('machine-rows');
+    while (body.firstChild) { body.removeChild(body.firstChild); }
+    var empty = $('machine-empty');
+    if (!rows.length) {
+      empty.classList.remove('hidden');
+      return;
+    }
+    empty.classList.add('hidden');
+    rows.forEach(function (row) {
+      var tr = document.createElement('tr');
+      var cells = [
+        { text: row.machine, cls: 'machine' },
+        null,
+        { text: fmtInt(row.connections), cls: 'num' },
+        { text: fmtInt(row.frames), cls: 'num' },
+        { text: fmtBytes(row.bytes), cls: 'num' },
+        { text: fmtTime(row.last_seen) }
+      ];
+      cells.forEach(function (cell) {
+        var td = document.createElement('td');
+        if (cell === null) {
+          var dot = document.createElement('span');
+          dot.className = 'dot ' + (row.online ? 'on' : 'off');
+          var label = document.createElement('span');
+          label.className = 'badge ' + (row.online ? 'on' : 'off');
+          label.textContent = row.online ? 'online' : 'offline';
+          td.appendChild(dot);
+          td.appendChild(label);
+        } else {
+          if (cell.cls) { td.className = cell.cls; }
+          td.textContent = cell.text;
+        }
+        tr.appendChild(td);
+      });
+      body.appendChild(tr);
+    });
+  }
+
+  function render(data) {
+    showApp();
+    var machines = data.machines || {};
+    var clients = data.clients || {};
+    var frames = data.frames || {};
+    var bytes = data.bytes || {};
+    var pairings = data.pairings || {};
+    var errors = data.errors || {};
+    var http = data.http || {};
+
+    var dot = $('status-dot');
+    dot.className = 'dot ' + ((machines.online || clients.online) ? 'on' : 'off');
+    setText('status-text', (machines.online || clients.online) ? 'relay live' : 'relay idle');
+    setText('uptime', fmtDuration(data.uptime_seconds));
+    setText('since', fmtTime(data.since));
+
+    setText('m-machines', fmtInt(machines.online));
+    setText('m-machines-seen', fmtInt(machines.seen));
+    setText('m-machines-connects', fmtInt(machines.total_connects));
+    setText('m-clients', fmtInt(clients.online));
+    setText('m-clients-seen', fmtInt(clients.seen));
+    setText('m-channels', fmtInt(clients.online));
+    setText('m-channels-opened', fmtInt(clients.channels_total));
+
+    setText('c-frames', fmtInt(frames.total));
+    setText('c-frames-sub', fmtInt(frames.c2m) + ' client → machine · ' + fmtInt(frames.m2c) + ' machine → client');
+    setText('c-bytes', fmtBytes(bytes.total));
+    setText('c-bytes-sub', fmtBytes(bytes.c2m) + ' up · ' + fmtBytes(bytes.m2c) + ' down');
+    setText('c-pair-reg', fmtInt(pairings.registered));
+    setText('c-pair-sub', pairings.active == null ? 'active unknown (shared backend)' : fmtInt(pairings.active) + ' active code(s)');
+    setText('c-pair-cons', fmtInt(pairings.consumed));
+    setText('c-pair-active', fmtInt(pairings.failed) + ' failed attempt(s)');
+    setText('c-errors', fmtInt(errors.total));
+    setText('c-errors-sub', [
+      fmtInt(errors.bad_frame) + ' bad frame',
+      fmtInt(errors.rate_limited) + ' rate limited',
+      fmtInt(errors.auth) + ' auth',
+      fmtInt(errors.other) + ' other'
+    ].join(' · '));
+    setText('c-http', fmtInt(http.pairing_requests));
+
+    var series = data.series || [];
+    var frameValues = series.map(function (b) { return b.frames || 0; });
+    var clientValues = series.map(function (b) { return b.clients || 0; });
+    drawSpark($('spark-frames'), frameValues, 1);
+    drawSpark($('spark-clients'), clientValues, 1);
+    setText('spark-frames-now', fmtInt(frameValues[frameValues.length - 1]) + ' now');
+    setText('spark-clients-now', fmtInt(clientValues[clientValues.length - 1]) + ' peak');
+
+    renderMachineRows(data.machine_table || []);
+    setText('generated', fmtTime(data.generated_at));
+    setText('error-bar', '');
+  }
+
+  async function load() {
+    if (!token) { showLogin(''); return; }
+    try {
+      var response = await fetch('/admin/api/stats', {
+        headers: { 'Authorization': 'Bearer ' + token },
+        cache: 'no-store',
+        credentials: 'same-origin'
+      });
+      if (response.status === 401) {
+        token = '';
+        try { sessionStorage.removeItem(TOKEN_KEY); } catch (err) { /* ignore */ }
+        showLogin('token rejected by the relay');
+        return;
+      }
+      if (!response.ok) { throw new Error('HTTP ' + response.status); }
+      var data = await response.json();
+      render(data);
+      schedule();
+    } catch (err) {
+      setText('error-bar', 'stats unavailable: ' + (err && err.message ? err.message : err));
+      schedule();
+    }
+  }
+
+  function submit() {
+    var value = ($('token').value || '').trim();
+    if (!value) { showLogin('token is empty'); return; }
+    token = value;
+    try {
+      if ($('remember').checked) { sessionStorage.setItem(TOKEN_KEY, token); }
+      else { sessionStorage.removeItem(TOKEN_KEY); }
+    } catch (err) { /* private mode */ }
+    load();
+  }
+
+  function forget() {
+    token = '';
+    try { sessionStorage.removeItem(TOKEN_KEY); } catch (err) { /* ignore */ }
+    $('token').value = '';
+    showLogin('');
+  }
+
+  $('login-btn').addEventListener('click', submit);
+  $('forget-btn').addEventListener('click', forget);
+  $('token').addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') { submit(); }
+  });
+
+  try { token = sessionStorage.getItem(TOKEN_KEY) || ''; } catch (err) { token = ''; }
+  if (token) { load(); } else { showLogin(''); }
+})();
+</script>
+</body>
+</html>

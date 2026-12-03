@@ -31,7 +31,7 @@ Env overrides: `NINI_RELAY_HOST`, `NINI_RELAY_PORT`, `NINI_RELAY_LOG_LEVEL`,
 `NINI_RELAY_REDIS_URL`, `NINI_RELAY_ENV`, `NINI_RELAY_MAX_PAYLOAD`,
 `NINI_RELAY_MAX_MESSAGE_BYTES`, `NINI_RELAY_RATE_LIMIT_PER_MIN`,
 `NINI_RELAY_RATE_LIMIT_WINDOW`, `NINI_RELAY_TRUST_PROXY`, `NINI_RELAY_ACCESS_LOG`,
-`NINI_RELAY_SHARE_PEER`.
+`NINI_RELAY_SHARE_PEER`, `NINI_RELAY_ADMIN_TOKEN`.
 
 Registry backend (contract §20):
 
@@ -56,6 +56,9 @@ Frame cap knobs:
 | Method | Path                     | Body / query                                     | Response                                       |
 | ------ | ------------------------ | ------------------------------------------------ | ---------------------------------------------- |
 | GET    | `/health`                | –                                                | `{ok, name, version, machines, clients, backend, capabilities}` |
+| GET    | `/admin`                 | –                                                | admin HTML shell (404 unless `NINI_RELAY_ADMIN_TOKEN` is set) |
+| GET    | `/admin/api/stats`       | `Authorization: Bearer <token>`                  | counters JSON (404 unconfigured, 401 wrong/missing token) |
+| GET    | `/metrics`               | `Authorization: Bearer <token>`                  | Prometheus text (same gate as stats)           |
 | POST   | `/v1/pairing/register`   | `{machine, key, code_hash, single_use?, ttl?}`   | `{expires_at, single_use}`                     |
 | POST   | `/v1/pairing`            | `{machine, key, code?, ttl?}`                    | `{code, expires_at}` (legacy v1.2, 30 days)    |
 | POST   | `/v1/machine/rotate`     | `{machine, old_key, new_key}`                    | `{rotated, machine}`                           |
@@ -191,6 +194,33 @@ service                  relay                        client(web/mobile)
   `401 invalid_key`. Rotation goes through `POST /v1/machine/rotate`, which is
   authenticated by the old key (contract §19).
 
+## Admin dashboard (opt-in)
+
+Set `NINI_RELAY_ADMIN_TOKEN` to mount a read-only dashboard at `/admin`: live
+machines/clients, total frames and bytes, pairing registrations/consumptions,
+error counts and a 60-minute series, plus a per-machine table. It is a single
+self-contained HTML file (no CDN, no external fonts) that polls
+`/admin/api/stats` every 5 seconds.
+
+```bash
+NINI_RELAY_ADMIN_TOKEN=$(openssl rand -hex 32) uv run nini-relay --port 4097
+# open http://127.0.0.1:4097/admin and paste the token
+curl -H "Authorization: Bearer $NINI_RELAY_ADMIN_TOKEN" \
+  http://127.0.0.1:4097/admin/api/stats
+```
+
+Rules that do not bend:
+
+- token unset -> `/admin`, `/admin/api/stats` and `/metrics` answer **404**;
+- token set -> the HTML shell is public (it holds no data) and every number
+  requires `Authorization: Bearer` (constant-time compare). `?token=` is **not**
+  accepted, because query strings end up in access logs and browser history.
+- counters live in process memory only: no payload parsing, no client address,
+  no `user_id`, no persistence, and a restart starts from zero. The only
+  identifier is `machine_id` (an operator-chosen daemon id). See
+  [`docs/RELAY-DASHBOARD.md`](../../docs/RELAY-DASHBOARD.md) for the full metric
+  definitions and screenshots.
+
 ## Logging
 
 JSON lines on stderr, one event per line, identifiers only:
@@ -229,6 +259,7 @@ line cannot reconstruct a client IP.
 | structured logs | never | — |
 | uvicorn access log | never in full (prefix only), log itself is off | off |
 | registry / Redis / disk | never | — |
+| admin dashboard (`metrics.py`) | process memory only; per-machine counters keyed by `machine_id` | on when `NINI_RELAY_ADMIN_TOKEN` is set |
 
 `NINI_RELAY_SHARE_PEER=1` restores the legacy `{"t":"open",...,"peer":"<ip>"}`
 field for an old machine build and logs `relay.peer_shared` at startup. The

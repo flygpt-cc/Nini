@@ -34,17 +34,19 @@ from typing import Any
 
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from starlette.websockets import WebSocketDisconnect
 
 from nini_relay import __version__
+from nini_relay.admin import ADMIN_HTML, prometheus_text
 from nini_relay.logging_ import (
     LOGGER_NAME,
     configure_access_log,
     configure_logging,
     log_event,
 )
+from nini_relay.metrics import RelayMetrics
 from nini_relay.pairing import (
     CODE_CHARS,
     CROCKFORD,
@@ -115,6 +117,7 @@ class RelayContext:
     settings: Settings
     registry: Registry
     limiter: SlidingWindowLimiter
+    metrics: RelayMetrics
 
 
 class PairingRequest(BaseModel):
@@ -159,6 +162,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         settings=settings,
         registry=registry,
         limiter=SlidingWindowLimiter(settings.rate_limit_per_min, settings.rate_limit_window),
+        metrics=RelayMetrics(),
     )
 
     @asynccontextmanager
@@ -174,6 +178,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
     app.state.settings = settings
     app.state.registry = ctx.registry
     app.state.limiter = ctx.limiter
+    app.state.metrics = ctx.metrics
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
@@ -198,6 +203,65 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             "capabilities": [],
         }
 
+    # -- admin dashboard (opt-in: NINI_RELAY_ADMIN_TOKEN) ------------------
+    # Not configured -> the routes do not exist (404), so an unconfigured relay
+    # never advertises an admin surface. Configured -> the HTML shell is public
+    # (it holds no data) and every number needs `Authorization: Bearer <token>`.
+    admin_headers = {
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "X-Frame-Options": "DENY",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": (
+            "default-src 'none'; style-src 'unsafe-inline'; "
+            "script-src 'unsafe-inline'; connect-src 'self'; img-src data:"
+        ),
+    }
+
+    @app.get("/admin")
+    async def admin_page() -> Response:
+        if not settings.admin_token:
+            return _admin_404()
+        return HTMLResponse(ADMIN_HTML, headers=admin_headers)
+
+    @app.get("/admin/api/stats")
+    async def admin_stats(request: Request) -> Response:
+        if not settings.admin_token:
+            return _admin_404()
+        if not _admin_authorised(settings, request):
+            return JSONResponse(
+                {"ok": False, "error": "unauthorized"},
+                status_code=401,
+                headers={
+                    **admin_headers,
+                    "WWW-Authenticate": 'Bearer realm="nini-relay-admin"',
+                },
+            )
+        await ctx.registry.purge_expired_codes()
+        snapshot = ctx.metrics.snapshot(pairing_active=_pairing_active(ctx.registry))
+        return JSONResponse(snapshot, headers=admin_headers)
+
+    @app.get("/metrics")
+    async def metrics_view(request: Request) -> Response:
+        if not settings.admin_token:
+            return _admin_404()
+        if not _admin_authorised(settings, request):
+            return PlainTextResponse(
+                "unauthorized\n",
+                status_code=401,
+                headers={
+                    **admin_headers,
+                    "WWW-Authenticate": 'Bearer realm="nini-relay-admin"',
+                },
+            )
+        await ctx.registry.purge_expired_codes()
+        active = _pairing_active(ctx.registry)
+        snapshot = ctx.metrics.snapshot(pairing_active=active)
+        return PlainTextResponse(
+            prometheus_text(snapshot),
+            headers={**admin_headers, "Content-Type": "text/plain; version=0.0.4; charset=utf-8"},
+        )
+
     # -- pairing (machine side, HTTP) --------------------------------------
     @app.post("/v1/pairing/register")
     async def register_pairing(payload: PairingRegister, request: Request) -> JSONResponse:
@@ -206,6 +270,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         The relay never receives the code, so it cannot leak it: only
         `code_hash = base64url(sha256(utf8(canonical_code)))` is stored.
         """
+        ctx.metrics.http_pairing_request()
         ip = _client_ip(request, settings)
         limited = _rate_limited(ctx, ip, "pairing")
         if limited is not None:
@@ -213,6 +278,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
 
         if not is_pairing_code_hash(payload.code_hash):
             # Also catches a caller that forgot to hash (e.g. sent the 10-char code).
+            ctx.metrics.pairing_failed()
             log_event(
                 "pairing.rejected",
                 level=logging.WARNING,
@@ -226,6 +292,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
 
         denied = await _authorise_machine(ctx, payload.machine, payload.key)
         if denied is not None:
+            ctx.metrics.pairing_failed()
             return denied
 
         ttl = min(payload.ttl or settings.pairing_ttl, settings.max_pairing_ttl)
@@ -237,8 +304,10 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 single_use=payload.single_use,
             )
         except PairingCodeTaken:
+            ctx.metrics.pairing_failed()
             return JSONResponse(status_code=409, content=error(E_CODE_TAKEN, "code already in use"))
 
+        ctx.metrics.pairing_registered()
         log_event(
             "pairing.registered",
             machine=payload.machine,
@@ -258,6 +327,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         The code is returned once to the caller and stored as a hash, so even
         this compatibility path keeps plaintext out of the registry.
         """
+        ctx.metrics.http_pairing_request()
         ip = _client_ip(request, settings)
         limited = _rate_limited(ctx, ip, "pairing")
         if limited is not None:
@@ -265,6 +335,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
 
         denied = await _authorise_machine(ctx, payload.machine, payload.key)
         if denied is not None:
+            ctx.metrics.pairing_failed()
             return denied
 
         ttl = min(payload.ttl or settings.pairing_ttl, settings.max_pairing_ttl)
@@ -278,8 +349,10 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 legacy=True,
             )
         except PairingCodeTaken:
+            ctx.metrics.pairing_failed()
             return JSONResponse(status_code=409, content=error(E_CODE_TAKEN, "code already in use"))
 
+        ctx.metrics.pairing_registered()
         log_event(
             "pairing.issued",
             machine=payload.machine,
@@ -301,11 +374,13 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
 
         known = await ctx.registry.machine_key(payload.machine)
         if known is None:
+            ctx.metrics.error("auth")
             return JSONResponse(
                 status_code=401,
                 content=error(E_MACHINE_NOT_REGISTERED, "connect /v1/agent before rotating"),
             )
         if not _keys_equal(known, payload.old_key):
+            ctx.metrics.error("auth")
             log_event(
                 "machine.rotate_rejected",
                 level=logging.WARNING,
@@ -345,6 +420,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         ip = _client_ip(websocket, settings)
         allowed, retry_after = ctx.limiter.allow(ip)
         if not allowed:
+            ctx.metrics.error("rate_limited")
             log_event(
                 "conn.rate_limited",
                 level=logging.WARNING,
@@ -357,11 +433,13 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         machine = (websocket.query_params.get("machine") or "").strip()
         key = websocket.query_params.get("key") or ""
         if not machine or not key or len(machine) > 128 or len(key) > 512:
+            ctx.metrics.error("other")
             await _deny(websocket, 400, E_BAD_REQUEST, "machine and key are required")
             return
 
         known = await ctx.registry.machine_key(machine)
         if known is not None and not _keys_equal(known, key):
+            ctx.metrics.error("auth")
             log_event(
                 "machine.rejected",
                 level=logging.WARNING,
@@ -404,6 +482,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             await _kick_replaced(ctx, replaced)
 
         await conn.send({"t": T_READY, "machine": machine, "v": 1})
+        ctx.metrics.agent_connected(machine)
         log_event("machine.connected", machine=machine, conn=conn.conn_id)
 
         heartbeat = asyncio.create_task(_heartbeat_loop(ctx, conn))
@@ -425,6 +504,10 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             heartbeat.cancel()
             with suppress(asyncio.CancelledError):
                 await heartbeat
+            # Bookkeeping first: a cancelled teardown (TestClient shutdown, server
+            # stop) must still clear the "online" gauge, and the registry's own
+            # detach bookkeeping happens synchronously inside `_shutdown_agent`.
+            ctx.metrics.agent_disconnected(machine)
             await _shutdown_agent(ctx, conn, reason)
 
     # -- client side -------------------------------------------------------
@@ -434,6 +517,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         ip = _client_ip(websocket, settings)
         allowed, retry_after = ctx.limiter.allow(ip)
         if not allowed:
+            ctx.metrics.error("rate_limited")
             log_event(
                 "conn.rate_limited",
                 level=logging.WARNING,
@@ -451,12 +535,14 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             # Reconnect with the token minted by the first successful code route:
             # no pairing code is involved, so a single-use code stays consumed.
             if not _is_client_token_shape(raw_token):
+                ctx.metrics.error("auth")
                 await _reject_client(
                     websocket, E_INVALID_TOKEN, "malformed client token", CLOSE_INVALID_TOKEN
                 )
                 return
             machine_id = await ctx.registry.resolve_client_token(client_token_hash(raw_token))
             if machine_id is None:
+                ctx.metrics.error("auth")
                 await _reject_client(
                     websocket,
                     E_INVALID_TOKEN,
@@ -466,6 +552,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 return
             agent = ctx.registry.get_agent(machine_id)
             if agent is None:
+                ctx.metrics.error("other")
                 await _reject_client(
                     websocket,
                     E_MACHINE_OFFLINE,
@@ -476,6 +563,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
         else:
             digest = _query_digest(websocket)
             if digest is None:
+                ctx.metrics.error("auth")
                 await _reject_client(
                     websocket,
                     E_INVALID_CODE,
@@ -486,6 +574,8 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
 
             entry = await ctx.registry.resolve_code(digest)
             if entry is None:
+                ctx.metrics.pairing_failed()
+                ctx.metrics.error("auth")
                 await _reject_client(
                     websocket, E_INVALID_CODE, "unknown or expired code", CLOSE_INVALID_CODE
                 )
@@ -494,6 +584,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             agent = ctx.registry.get_agent(entry.machine_id)
             if agent is None:
                 # Do not consume: the code stays valid until TTL so a retry works.
+                ctx.metrics.error("other")
                 await _reject_client(
                     websocket,
                     E_MACHINE_OFFLINE,
@@ -506,10 +597,14 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             # single-use code exactly one concurrent client wins.
             machine_id = await ctx.registry.consume_code(digest)
             if machine_id is None:
+                ctx.metrics.pairing_failed()
+                ctx.metrics.error("auth")
                 await _reject_client(
                     websocket, E_INVALID_CODE, "code already used", CLOSE_INVALID_CODE
                 )
                 return
+
+            ctx.metrics.pairing_consumed()
 
             # Mint the reconnect credential for this (machine, client) pair.
             client_token = new_client_token()
@@ -518,6 +613,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             )
 
         channel = ctx.registry.bind_channel(agent, websocket)
+        ctx.metrics.client_opened()
         log_event("channel.opened", machine=machine_id, ch=channel.ch)
 
         route: dict[str, Any] = {"t": T_ROUTE, "machine": machine_id, "ch": channel.ch}
@@ -540,6 +636,7 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
                 client_error=E_MACHINE_OFFLINE,
                 client_close=CLOSE_MACHINE_GONE,
             )
+            ctx.metrics.client_closed()
             return
 
         reason = "unknown"
@@ -557,15 +654,18 @@ def create_app(settings: Settings | None = None, registry: Registry | None = Non
             )
             reason = "error"
         finally:
-            await _drop_channel(
-                ctx.registry,
-                channel,
-                reason=reason,
-                notify_agent=True,
-                notify_client=True,
-                client_error=E_FRAME_TOO_BIG if reason == "oversize" else None,
-                client_close=CLOSE_TOO_BIG if reason == "oversize" else CLOSE_NORMAL,
-            )
+            try:
+                await _drop_channel(
+                    ctx.registry,
+                    channel,
+                    reason=reason,
+                    notify_agent=True,
+                    notify_client=True,
+                    client_error=E_FRAME_TOO_BIG if reason == "oversize" else None,
+                    client_close=CLOSE_TOO_BIG if reason == "oversize" else CLOSE_NORMAL,
+                )
+            finally:
+                ctx.metrics.client_closed()
 
     return app
 
@@ -587,11 +687,13 @@ async def _agent_loop(ctx: RelayContext, conn: AgentConn) -> str:
         # answers our `ping` explicitly still stays connected.
         conn.last_pong = time.monotonic()
         if kind == "binary":
+            ctx.metrics.error("other")
             await conn.send(error(E_UNSUPPORTED_BINARY, "relay frames must be JSON text"))
             return "binary_frame"
         text: str = raw  # type: ignore[assignment]
         size = len(text.encode("utf-8"))
         if size > settings.frame_limit():
+            ctx.metrics.error("other")
             log_event(
                 "frame.oversize",
                 level=logging.WARNING,
@@ -606,9 +708,11 @@ async def _agent_loop(ctx: RelayContext, conn: AgentConn) -> str:
         try:
             msg = json.loads(text)
         except json.JSONDecodeError:
+            ctx.metrics.error("bad_frame")
             await conn.send(error(E_BAD_FRAME, "frame must be JSON"))
             continue
         if not isinstance(msg, dict):
+            ctx.metrics.error("bad_frame")
             await conn.send(error(E_BAD_FRAME, "frame must be a JSON object"))
             continue
 
@@ -625,6 +729,7 @@ async def _agent_loop(ctx: RelayContext, conn: AgentConn) -> str:
             ch = msg.get("ch")
             channel = conn.channels.get(ch) if isinstance(ch, str) else None
             if channel is None:
+                ctx.metrics.error("bad_frame")
                 await conn.send(error(E_BAD_CHANNEL, ch=ch if isinstance(ch, str) else None))
             else:
                 await _drop_channel(
@@ -636,6 +741,7 @@ async def _agent_loop(ctx: RelayContext, conn: AgentConn) -> str:
                     client_close=CLOSE_NORMAL,
                 )
         else:
+            ctx.metrics.error("bad_frame")
             await conn.send(error(E_UNKNOWN_TYPE, f"unexpected frame type {kind_!r}"))
 
 
@@ -643,6 +749,7 @@ async def _agent_frame(ctx: RelayContext, conn: AgentConn, msg: dict[str, Any]) 
     ch = msg.get("ch")
     channel = conn.channels.get(ch) if isinstance(ch, str) else None
     if channel is None:
+        ctx.metrics.error("bad_frame")
         await conn.send(
             error(
                 E_BAD_CHANNEL,
@@ -654,9 +761,11 @@ async def _agent_frame(ctx: RelayContext, conn: AgentConn, msg: dict[str, Any]) 
     try:
         payload = decode_payload(msg.get("payload"))
     except PayloadError:
+        ctx.metrics.error("bad_frame")
         await conn.send(error(E_BAD_PAYLOAD, "payload must be base64", ch=channel.ch))
         return None
     if len(payload) > ctx.settings.max_payload_bytes:
+        ctx.metrics.error("other")
         log_event(
             "frame.oversize",
             level=logging.WARNING,
@@ -669,6 +778,7 @@ async def _agent_frame(ctx: RelayContext, conn: AgentConn, msg: dict[str, Any]) 
         return "oversize"
 
     channel.frames_m2c += 1
+    ctx.metrics.frame("m2c", len(payload), conn.machine_id)
     if not await channel.send(frame(channel.ch, payload)):
         await _drop_channel(
             ctx.registry,
@@ -694,6 +804,7 @@ async def _client_loop(ctx: RelayContext, channel: Channel) -> str:
         if kind == "disconnect":
             return "disconnect"
         if kind == "binary":
+            ctx.metrics.error("other")
             await channel.send(
                 error(E_UNSUPPORTED_BINARY, "relay frames must be JSON text", ch=channel.ch)
             )
@@ -701,6 +812,7 @@ async def _client_loop(ctx: RelayContext, channel: Channel) -> str:
         text: str = raw  # type: ignore[assignment]
         size = len(text.encode("utf-8"))
         if size > settings.frame_limit():
+            ctx.metrics.error("other")
             log_event(
                 "frame.oversize",
                 level=logging.WARNING,
@@ -715,9 +827,11 @@ async def _client_loop(ctx: RelayContext, channel: Channel) -> str:
         try:
             msg = json.loads(text)
         except json.JSONDecodeError:
+            ctx.metrics.error("bad_frame")
             await channel.send(error(E_BAD_FRAME, "frame must be JSON", ch=channel.ch))
             continue
         if not isinstance(msg, dict):
+            ctx.metrics.error("bad_frame")
             await channel.send(error(E_BAD_FRAME, "frame must be a JSON object", ch=channel.ch))
             continue
 
@@ -728,6 +842,7 @@ async def _client_loop(ctx: RelayContext, channel: Channel) -> str:
             await channel.send({"t": T_PONG})
         elif kind_ == T_FRAME:
             if msg.get("ch") != channel.ch:
+                ctx.metrics.error("bad_frame")
                 await channel.send(
                     error(E_BAD_CHANNEL, f"this client is ch={channel.ch}", ch=channel.ch)
                 )
@@ -735,9 +850,11 @@ async def _client_loop(ctx: RelayContext, channel: Channel) -> str:
             try:
                 payload = decode_payload(msg.get("payload"))
             except PayloadError:
+                ctx.metrics.error("bad_frame")
                 await channel.send(error(E_BAD_PAYLOAD, "payload must be base64", ch=channel.ch))
                 continue
             if len(payload) > settings.max_payload_bytes:
+                ctx.metrics.error("other")
                 log_event(
                     "frame.oversize",
                     level=logging.WARNING,
@@ -748,21 +865,22 @@ async def _client_loop(ctx: RelayContext, channel: Channel) -> str:
                     limit=settings.max_payload_bytes,
                 )
                 return "oversize"
-            if not await _forward_to_machine(ctx.registry, channel, payload):
+            if not await _forward_to_machine(ctx, channel, payload):
                 return "machine_gone"
         elif kind_ == T_CLOSE:
             return "client_close"
         else:
+            ctx.metrics.error("bad_frame")
             await channel.send(
                 error(E_UNKNOWN_TYPE, f"unexpected frame type {kind_!r}", ch=channel.ch)
             )
 
 
-async def _forward_to_machine(registry: Registry, channel: Channel, payload: bytes) -> bool:
+async def _forward_to_machine(ctx: RelayContext, channel: Channel, payload: bytes) -> bool:
     agent = channel.agent
     if agent is None or agent.closed or not await agent.send(frame(channel.ch, payload)):
         await _drop_channel(
-            registry,
+            ctx.registry,
             channel,
             reason="machine_gone",
             notify_agent=False,
@@ -772,6 +890,7 @@ async def _forward_to_machine(registry: Registry, channel: Channel, payload: byt
         )
         return False
     channel.frames_c2m += 1
+    ctx.metrics.frame("c2m", len(payload), channel.machine_id)
     return True
 
 
@@ -1000,10 +1119,54 @@ def _iso(moment: datetime) -> str:
     return moment.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
+def _admin_404() -> PlainTextResponse:
+    """Same body/status as an unmounted route: no hint that an admin page exists."""
+    return PlainTextResponse("Not Found", status_code=404)
+
+
+def _admin_bearer_token(request: Request) -> str | None:
+    """Read the token from the `Authorization: Bearer` header only.
+
+    Deliberately not `?token=`: query strings land in access logs, browser
+    history and proxy caches, which is exactly what this dashboard must avoid.
+    """
+    header = request.headers.get("authorization") or ""
+    scheme, _, value = header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    token = value.strip()
+    return token or None
+
+
+def _admin_authorised(settings: Settings, request: Request) -> bool:
+    if not settings.admin_token:
+        return False
+    presented = _admin_bearer_token(request)
+    if presented is None:
+        return False
+    return hmac.compare_digest(settings.admin_token.encode("utf-8"), presented.encode("utf-8"))
+
+
+def _pairing_active(registry: Registry) -> int | None:
+    """Live pairing-code count when the backend can answer it cheaply.
+
+    The in-memory registry knows its own table; a shared Redis backend would need
+    a scan per poll, so it reports `null` instead of a guessed number.
+    """
+    counter = getattr(registry, "code_count", None)
+    if not callable(counter):
+        return None
+    try:
+        return int(counter())
+    except Exception:  # noqa: BLE001 - stats must never 500 the dashboard
+        return None
+
+
 def _rate_limited(ctx: RelayContext, ip: str, kind: str) -> JSONResponse | None:
     allowed, retry_after = ctx.limiter.allow(ip)
     if allowed:
         return None
+    ctx.metrics.error("rate_limited")
     log_event(
         "conn.rate_limited",
         level=logging.WARNING,
