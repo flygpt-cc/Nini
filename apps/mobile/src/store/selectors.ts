@@ -4,6 +4,7 @@
 
 import type { PermissionRequest, Session } from '../api/types';
 import { t } from '../i18n';
+import { PINNED_LIMIT } from '../sessions/pin';
 import type { ChatState, MessageView } from './reducer';
 
 function timestamp(session: Session): number {
@@ -25,6 +26,11 @@ function pinTimestamp(session: Session): number {
  * pinned session is in `state.sessions` because both the first page's `pinned`
  * block and later `session.updated` events upsert it; unpinning clears
  * `pinned_at`, so the row simply falls back into its calendar-day group.
+ *
+ * The group is capped at `PINNED_LIMIT` (the same 50 the service keeps in
+ * `pinned[]`). An overflow pin the service left in `items` is therefore *not*
+ * rendered twice: `groupSessionsByDay` only excludes the rows this returns, so
+ * the older overflow row shows up in its own day group instead of disappearing.
  */
 export function pinnedSessions(state: ChatState): Session[] {
   return Object.values(state.sessions)
@@ -36,7 +42,8 @@ export function pinnedSessions(state: ChatState): Session[] {
       if (updateDelta !== 0) return updateDelta;
       if (a.id === b.id) return 0;
       return a.id < b.id ? 1 : -1;
-    });
+    })
+    .slice(0, PINNED_LIMIT);
 }
 
 export function getSession(state: ChatState, sessionId: string | null): Session | null {

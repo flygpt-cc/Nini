@@ -27,8 +27,8 @@ export interface SessionListProps {
   pinned?: Session[];
   selectedId?: string | null;
   onOpenSession(sessionId: string): void;
-  /** Long press / `⋯` on a row: open the delete sheet (same for phone + iPad). */
-  onDeleteSession?(session: Session): void;
+  /** Long press / `⋯` on a row: open the action sheet (置顶 / 删除), phone + iPad. */
+  onSessionActions?(session: Session): void;
   /** Writes require `canUseRest && phase === 'online'`; also gates pull-to-refresh. */
   writable: boolean;
   refreshing: boolean;
@@ -77,7 +77,7 @@ export function SessionList({
   pinned = [],
   selectedId = null,
   onOpenSession,
-  onDeleteSession,
+  onSessionActions,
   writable,
   refreshing,
   onRefresh,
@@ -154,7 +154,7 @@ export function SessionList({
           <SessionRow
             session={item}
             onPress={onOpenSession}
-            onRequestDelete={onDeleteSession}
+            onRequestActions={onSessionActions}
             selected={selectedId === item.id}
             compact={compact}
             pinned={section.kind === 'pinned'}

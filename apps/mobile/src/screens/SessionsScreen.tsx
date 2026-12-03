@@ -3,11 +3,12 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { ErrorBanner } from '../components/ErrorBanner';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
+import { Toast } from '../components/Toast';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
-import { useDeleteSession } from '../sessions/useDeleteSession';
+import { useSessionActions } from '../sessions/useSessionActions';
 
 export interface SessionsScreenProps {
   onOpenSession(sessionId: string): void;
@@ -48,8 +49,8 @@ export function SessionsScreen({
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const pinned = useMemo(() => pinnedSessions(state), [state]);
-  // One delete flow for both layouts (see `sessions/useDeleteSession.ts`).
-  const requestDelete = useDeleteSession();
+  // One action sheet for both layouts (see `sessions/useSessionActions.ts`).
+  const { requestActions, toast, dismissToast } = useSessionActions();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   // v1.2 §15: relay writes go through the WS, so "online" now gates them too.
@@ -145,7 +146,7 @@ export function SessionsScreen({
         sessions={sessions}
         pinned={pinned}
         onOpenSession={onOpenSession}
-        onDeleteSession={requestDelete}
+        onSessionActions={requestActions}
         writable={writable}
         refreshing={refreshing}
         onRefresh={onRefresh}
@@ -162,6 +163,7 @@ export function SessionsScreen({
         }
       />
 
+      <Toast message={toast} onHide={dismissToast} />
     </View>
   );
 }

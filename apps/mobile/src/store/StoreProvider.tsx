@@ -42,6 +42,10 @@ import { t } from '../i18n';
 import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
+import {
+  hasPinCapability,
+  pinSessionOnServer,
+} from '../sessions/pin';
 import { mergeSessionPage, resetFromPage } from '../sessions/paging';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
@@ -122,6 +126,10 @@ export interface StoreValue {
   /** `file` (providers.json), `env` (NINI_*), or `echo` (演示). */
   modelSource: string;
   providerId: string | null;
+  /** Capability names advertised by `GET /api/info` (`null` until it answers). */
+  capabilities: string[] | null;
+  /** `sessions.pin` is advertised: the action sheet offers 置顶 / 取消置顶. */
+  canPin: boolean;
   /** Provider catalogue for the picker; `null` until first loaded. */
   providers: ProviderInfo[] | null;
   providersError?: string;
@@ -151,6 +159,14 @@ export interface StoreValue {
    * way). `ok: false` carries the message the caller shows without crashing.
    */
   deleteSession(sessionId: string): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Contract §32: `POST` / `DELETE /api/sessions/{id}/pin`.
+   *
+   * Optimistic: the row enters/leaves the 置顶 group immediately; a failed
+   * request restores the previous `pinned_at` and returns the message the
+   * caller shows as a toast. `updated_at` is never modified.
+   */
+  setPinned(sessionId: string, pinned: boolean): Promise<{ ok: boolean; error?: string }>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
   openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
@@ -198,6 +214,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [model, setModel] = useState<string | null>(null);
   const [modelSource, setModelSource] = useState('echo');
   const [providerId, setProviderId] = useState<string | null>(null);
+  const [capabilities, setCapabilities] = useState<string[] | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [providersError, setProvidersError] = useState<string | undefined>(undefined);
   // Bumped after a resync snapshot so open screens re-pull history.
@@ -304,6 +321,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setModel(null);
     setModelSource('echo');
     setProviderId(null);
+    setCapabilities(null);
     setProviders(null);
     setProvidersError(undefined);
     seqRef.current = 0;
@@ -325,8 +343,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
       setModel(nextModel);
       setModelSource(typeof info.model_source === 'string' ? info.model_source : 'echo');
       setProviderId(typeof info.provider_id === 'string' ? info.provider_id : null);
+      // Contract §32: `sessions.pin` only exists when the service advertises it;
+      // an older service answers without the field, which hides the entry.
+      setCapabilities(
+        Array.isArray(info.capabilities)
+          ? info.capabilities.filter((item): item is string => typeof item === 'string')
+          : [],
+      );
     } catch {
       // Keep echo (the connection bar still explains the state).
+      setCapabilities(null);
     }
   }, []);
 
@@ -537,6 +563,54 @@ export function StoreProvider({ children }: PropsWithChildren) {
       return { ok: true };
     },
     [reportError],
+  );
+
+  /**
+   * Contract §32: pin / unpin with an optimistic move and a rollback.
+   *
+   * The optimistic step is the reducer action (`pinned_at = now` / `null`), so
+   * `pinnedSessions()` immediately regroups the row: pin ⇒ head of 置顶,
+   * unpin ⇒ back to the day its *unchanged* `updated_at` earns. A failure
+   * dispatches the previous value, which is why the rollback is byte-exact.
+   */
+  const setPinned = useCallback(
+    async (sessionId: string, pinned: boolean) => {
+      const http = apiRef.current;
+      if (!http) {
+        const message = t('mobile.error.notConnected.pin');
+        return { ok: false, error: message };
+      }
+      const current = stateRef.current.sessions[sessionId];
+      if (!current) {
+        return { ok: false, error: t('session.pinFailed') };
+      }
+      const previous = current.pinned_at ?? null;
+      dispatch({
+        type: 'session-pinned',
+        sessionId,
+        pinnedAt: pinned ? new Date().toISOString() : null,
+      });
+      try {
+        const confirmed = await pinSessionOnServer(http, sessionId, pinned);
+        if (apiRef.current !== http) {
+          dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
+          return { ok: false, error: t('session.pinFailed') };
+        }
+        // The service answers with the authoritative row: merge it onto what we
+        // hold so a re-pin keeps the first instant and no field is dropped.
+        if (confirmed && confirmed.id === sessionId) {
+          dispatch({ type: 'session', session: { ...current, ...confirmed } as Session });
+        }
+        return { ok: true };
+      } catch {
+        dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
+        // The copy says it failed *and* that the change was reverted — the row
+        // has already moved back, so the toast only explains why.
+        const message = pinned ? t('session.pinFailed') : t('session.unpinFailed');
+        return { ok: false, error: message };
+      }
+    },
+    [],
   );
 
   /** Re-read the waiting prompts (open / reconnect / after a queue action). */
@@ -920,6 +994,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       model,
       modelSource,
       providerId,
+      capabilities,
+      canPin: hasPinCapability(capabilities),
       providers,
       providersError,
       loadProviders,
@@ -934,6 +1010,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       permissionFlash,
       createSession,
       deleteSession,
+      setPinned,
       openSession,
       loadOlder,
       sendPrompt,
@@ -958,6 +1035,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       model,
       modelSource,
       providerId,
+      capabilities,
       providers,
       providersError,
       loadProviders,
@@ -972,6 +1050,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       permissionFlash,
       createSession,
       deleteSession,
+      setPinned,
       openSession,
       loadOlder,
       sendPrompt,

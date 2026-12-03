@@ -23,6 +23,7 @@ import type {
 import { PROTOCOL_VERSION } from '../api/types';
 import { t } from '../i18n';
 import { applyQueueEventTo, normalizeQueueItems, type QueueItem } from '../queue/state';
+import { withPinnedAt } from '../sessions/pin';
 import { policyPermissionText, systemPermissionText } from './permission';
 import type {
   ErrorPayload,
@@ -86,6 +87,11 @@ export type ChatAction =
   | { type: 'history'; sessionId: string; hasMore: boolean; oldestSeq: number | null }
   | { type: 'history-loading'; sessionId: string; loading: boolean }
   | { type: 'session-status'; sessionId: string; status: SessionStatus }
+  /**
+   * Contract §32 optimistic pin/unpin: set (or clear) `pinned_at` without
+   * touching `updated_at`, so a rollback is exactly the previous instant.
+   */
+  | { type: 'session-pinned'; sessionId: string; pinnedAt: string | null }
   /** Local delete (no event yet / service answered 404): drop the session + its data. */
   | { type: 'session-deleted'; sessionId: string }
   /** Replace one session's waiting prompts (202 response, GET fallback). */
@@ -532,6 +538,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const session = state.sessions[action.sessionId];
       if (!session) return state;
       return upsertSession(state, { ...session, status: action.status });
+    }
+    case 'session-pinned': {
+      const session = state.sessions[action.sessionId];
+      if (!session) return state;
+      // `withPinnedAt` copies the row and never rewrites `updated_at`.
+      return upsertSession(state, withPinnedAt(session, action.pinnedAt));
     }
     case 'session-deleted':
       return dropSession(state, action.sessionId);

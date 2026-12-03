@@ -736,6 +736,22 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '删除会话「{title}」',
     en: 'Delete session “{title}”',
   },
+  'session.pin': {
+    zh: '置顶',
+    en: 'Pin',
+  },
+  'session.unpin': {
+    zh: '取消置顶',
+    en: 'Unpin',
+  },
+  'session.pinFailed': {
+    zh: '置顶失败，已恢复原状',
+    en: 'Could not pin — the change was reverted',
+  },
+  'session.unpinFailed': {
+    zh: '取消置顶失败，已恢复原状',
+    en: 'Could not unpin — the change was reverted',
+  },
   /** Action sheet opened by long press / the row's `⋯`. */
   'session.actionsTitle': {
     zh: '会话操作',
@@ -1815,6 +1831,10 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.error.notConnected.delete': {
     zh: '未连接 service，无法删除会话',
     en: 'Not connected to the service; cannot delete the session',
+  },
+  'mobile.error.notConnected.pin': {
+    zh: '未连接 service，无法置顶',
+    en: 'Not connected to the service; cannot pin the session',
   },
   'mobile.error.notConnected.prompt': {
     zh: '未连接 service，无法发送消息',

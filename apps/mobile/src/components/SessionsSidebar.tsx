@@ -3,10 +3,11 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { ErrorBanner } from './ErrorBanner';
 import { SessionList, sessionEmptyCopy } from './SessionList';
+import { Toast } from './Toast';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
-import { useDeleteSession } from '../sessions/useDeleteSession';
+import { useSessionActions } from '../sessions/useSessionActions';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface SessionsSidebarProps {
@@ -64,7 +65,7 @@ export function SessionsSidebar({
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const pinned = useMemo(() => pinnedSessions(state), [state]);
-  const requestDelete = useDeleteSession();
+  const { requestActions, toast, dismissToast } = useSessionActions();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const writable = canUseRest && phase === 'online';
@@ -200,7 +201,7 @@ export function SessionsSidebar({
           pinned={pinned}
           selectedId={activeSessionId}
           onOpenSession={onOpenSession}
-          onDeleteSession={requestDelete}
+          onSessionActions={requestActions}
           writable={writable}
           refreshing={refreshing}
           onRefresh={onRefresh}
@@ -214,6 +215,7 @@ export function SessionsSidebar({
           emptyBody={empty.body}
         />
       </View>
+      <Toast message={toast} onHide={dismissToast} />
     </View>
   );
 }

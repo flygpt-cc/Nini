@@ -10,11 +10,11 @@ export interface SessionRowProps {
   session: Session;
   onPress(sessionId: string): void;
   /**
-   * Long press or the row's `⋯` opens the delete sheet. Omitted = the row has
-   * no delete affordance (`SessionList` always passes it, so phone and iPad
-   * expose the same entry point).
+   * Long press or the row's `⋯` opens the action sheet (置顶 / 取消置顶 / 删除).
+   * Omitted = the row has no action affordance (`SessionList` always passes it,
+   * so phone and iPad expose the same entry point).
    */
-  onRequestDelete?(session: Session): void;
+  onRequestActions?(session: Session): void;
   /** Highlight the open conversation (two-column layout). */
   selected?: boolean;
   /** Tighter padding for the sidebar rail. */
@@ -40,7 +40,7 @@ function statusColor(status: Session['status'], colors: Palette): string {
 export function SessionRow({
   session,
   onPress,
-  onRequestDelete,
+  onRequestActions,
   selected = false,
   compact = false,
   pinned,
@@ -50,16 +50,17 @@ export function SessionRow({
   const styles = useThemedStyles(makeStyles);
   const color = statusColor(session.status, colors);
   const title = session.title || session.id;
-  const deletable = typeof onRequestDelete === 'function';
+  const actionable = typeof onRequestActions === 'function';
   const isPinned = pinned ?? Boolean(session.pinned_at);
 
   return (
     <Pressable
       onPress={() => onPress(session.id)}
-      // Long press is the primary delete gesture (works with a finger or the
-      // iPadOS pointer); the `⋯` below is the discoverable equivalent. Both
-      // open the same action sheet, so touch and mouse end up in one place.
-      onLongPress={deletable ? () => onRequestDelete(session) : undefined}
+      // Long press is the primary gesture (works with a finger or the iPadOS
+      // pointer); the `⋯` below is the discoverable equivalent. Both open the
+      // same action sheet (置顶 / 取消置顶 / 删除), so touch and mouse end up in
+      // one place.
+      onLongPress={actionable ? () => onRequestActions(session) : undefined}
       delayLongPress={350}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
@@ -71,7 +72,7 @@ export function SessionRow({
         compact ? styles.rowCompact : null,
         // Reserve the 44pt action column so the title is truncated, never
         // covered (the button is positioned, not stacked).
-        deletable ? styles.rowWithAction : null,
+        actionable ? styles.rowWithAction : null,
         hovered ? styles.rowHovered : null,
         selected ? styles.rowSelected : null,
         pressed ? styles.rowPressed : null,
@@ -103,14 +104,14 @@ export function SessionRow({
         </Text>
         <Text style={styles.time}>{formatStamp(session.updated_at || session.created_at)}</Text>
       </View>
-      {deletable ? (
+      {actionable ? (
         <Pressable
-          onPress={() => onRequestDelete(session)}
-          onLongPress={() => onRequestDelete(session)}
+          onPress={() => onRequestActions(session)}
+          onLongPress={() => onRequestActions(session)}
           delayLongPress={350}
           accessibilityRole="button"
-          accessibilityLabel={t('session.deleteAria', { title })}
-          testID={`session-delete-${session.id}`}
+          accessibilityLabel={t('session.actionsTitle')}
+          testID={`session-actions-${session.id}`}
           style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
         >
           <Text style={styles.actionGlyph}>⋯</Text>
