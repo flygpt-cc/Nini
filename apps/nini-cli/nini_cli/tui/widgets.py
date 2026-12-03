@@ -505,17 +505,30 @@ class SessionList(ScrollView):
         index = y // 2
         return index if 0 <= index < len(self._rows) else None
 
+    def row_at_screen(self, screen_x: float, screen_y: float) -> int | None:
+        """Row index under a *screen* coordinate (the app classifies the pointer)."""
+
+        region = self.region
+        if not (region.x <= int(screen_x) < region.right):
+            return None
+        local = (
+            int(screen_y)
+            - self.region.y
+            - int(self.styles.padding.top)
+            + int(self.scroll_offset.y)
+        )
+        if local < 0:
+            return None
+        index = local // 2
+        return index if 0 <= index < len(self._rows) else None
+
     def on_mouse_move(self, event: Any) -> None:
-        """Pointer + row tint while over a clickable row; no writes on idle moves."""
+        """Row tint under the pointer; OSC 22 is written by the app's classifier."""
 
         index = self._row_at(event)
         if index == self._hover_index:
             return  # moving inside the same row: zero repaint, zero OSC writes
         self._hover_index = index
-        if index is not None:
-            self.app.hover_enter("session", t("tui.hover.open"))
-        else:
-            self.app.hover_leave()
         self.hover_repaints += 1
         self.refresh()
 
@@ -523,10 +536,12 @@ class SessionList(ScrollView):
         if self._hover_index is None:
             return
         self._hover_index = None
-        self.app.hover_leave()
         self.refresh()
 
     def on_click(self, event: Any) -> None:
+        # Selecting text in the ledger must not also switch sessions.
+        if self.text_selection is not None:
+            return
         index = self._row_at(event)
         if index is not None:
             event.stop()
@@ -668,6 +683,9 @@ class TranscriptView(ScrollView):
     FOCUS_ON_CLICK = True
     """Clicking a card focuses the transcript (PgUp/PgDn).  Any printable key
     still goes to the prompt with its character (type-through in the app)."""
+
+    ALLOW_SELECT = True
+    """Dragging over prose / tool output selects real text (see ``get_selection``)."""
 
     BINDINGS = [
         Binding("enter", "toggle_selected", "Toggle card", show=False),
@@ -1403,10 +1421,15 @@ class TranscriptView(ScrollView):
         Treating ``y`` as an absolute line — which the first implementation did —
         makes the scrollbar move while the content stays pinned to line 0, i.e.
         the wheel and PageUp/PageDown appear to do nothing at all.
+
+        The strip carries content-line offsets (``apply_offsets``) so Textual can
+        map a mouse position to a character: that is what makes drag-selection
+        pick *the text under the pointer* instead of the whole widget.
         """
 
         self.lines_painted += 1
-        return self._strip_at(y + int(self.scroll_offset.y))
+        line = y + int(self.scroll_offset.y)
+        return self._strip_at(line).apply_offsets(0, line)
 
     def _strip_at(self, line: int) -> Strip:
         width = self.size.width
@@ -1421,7 +1444,81 @@ class TranscriptView(ScrollView):
         if self._hover is not None and self._hover[0] == block.message_id:
             if self._card_at(block, local) == self._hover[1]:
                 strip = emphasize_card(strip, pal.HOVER, pal.BRAND)
+        strip = self._paint_selection(strip, line)
         return strip_background(strip.adjust_cell_length(width))
+
+    def _paint_selection(self, strip: Strip, line: int) -> Strip:
+        """Tint the selected span of one content line with the theme's plate."""
+
+        selection = self.text_selection
+        if selection is None:
+            return strip
+        span = selection.get_span(line)
+        if span is None:
+            return strip
+        start, end = span
+        if end == -1:
+            end = strip.cell_length
+        start = max(0, start)
+        end = max(start, min(end, strip.cell_length))
+        if start >= end:
+            return strip
+        try:
+            style = self.screen.get_component_rich_style("screen--selection")
+        except Exception:  # noqa: BLE001 — not laid out yet
+            return strip
+        head, body, tail = strip.crop(0, start), strip.crop(start, end), strip.crop(end)
+        # Only the plate is replaced: syntax colours / bold inside the selection
+        # stay readable (`Style.__add__` lets the later style win, so add ours
+        # last; applying the base style first would leave the INK background).
+        plate = Style(bgcolor=style.bgcolor) if style.bgcolor is not None else style
+        tinted = Strip(
+            [Segment(segment.text, (segment.style or Style()) + plate) for segment in body]
+        )
+        return Strip.join([head, tinted, tail])
+
+    # -- text selection ---------------------------------------------------
+    def get_selection(self, selection: Any) -> tuple[str, str] | None:
+        """The text under a drag selection (Textual calls this on copy).
+
+        The joined text is the *rendered* transcript, one content line per
+        element — the same coordinates ``render_line`` hands back through
+        ``apply_offsets``, so the offsets line up with what is on screen.
+        """
+
+        return selection.extract("\n".join(self.plain_lines())), "\n"
+
+    def plain_lines(self) -> list[str]:
+        """Every content line as text (forces the lazy heights; copy-time only).
+
+        Trailing background padding is dropped: selecting a paragraph should not
+        paste a wall of spaces, and a selection that ends in the padding still
+        slices to the end of the line.
+        """
+
+        lines: list[str] = []
+        for block in self._blocks:
+            try:
+                lines.extend(strip.text.rstrip() for strip in self._block_lines(block))
+            except Exception:  # noqa: BLE001 — a block that fails to render adds nothing
+                continue
+        return lines
+
+    def selected_text(self) -> str:
+        """What a copy would take right now ("" while nothing is selected)."""
+
+        selection = self.text_selection
+        if selection is None:
+            return ""
+        try:
+            text = self.screen.get_selected_text() or ""
+        except Exception:  # noqa: BLE001 — before mount / no screen
+            return ""
+        return text if text.strip() else ""
+
+    def selection_updated(self, selection: Any) -> None:
+        super().selection_updated(selection)
+        self.refresh()
 
     def on_resize(self) -> None:
         # Width changed: every cached wrap (and height) is stale.
@@ -1456,7 +1553,40 @@ class TranscriptView(ScrollView):
         padding = self.styles.padding
         return int(event.y) - int(padding.top) + int(self.scroll_offset.y)
 
+    def card_at_screen(self, screen_x: float, screen_y: float) -> str | None:
+        """Part id of the tool/thinking card under a *screen* coordinate.
+
+        The app asks this to pick the OSC 22 pointer shape, so the answer must be
+        the same one a click would toggle (padding included, scroll applied).
+        """
+
+        if not self._blocks or self.store is None:
+            return None
+        region = self.region
+        # The scrollbar column is not a card: the hand belongs to the content.
+        if not (region.x <= int(screen_x) < region.right - self._scrollbar_cols):
+            return None
+        local = (
+            int(screen_y)
+            - region.y
+            - int(self.styles.padding.top)
+            + int(self.scroll_offset.y)
+        )
+        found = self._block_at(local)
+        if found is None:
+            return None
+        block, block_line = found
+        if block.kind != "message":
+            return None
+        self._block_lines(block)
+        return self._card_at(block, block_line)
+
     def on_click(self, event: Any) -> None:
+        # A drag that just selected text also produces a Click (the pointer went
+        # down and up inside this widget).  Toggling a card under the selection
+        # would eat the text the user was trying to copy — never do that.
+        if self.text_selection is not None:
+            return
         if not self._blocks:
             return
         found = self._block_at(self._line_offset(event))
@@ -1487,11 +1617,12 @@ class TranscriptView(ScrollView):
             event.prevent_default()
 
     def on_mouse_move(self, event: Any) -> None:
-        """Hover feedback, but only on the cards a click can actually toggle.
+        """Card tint under the pointer (the pointer *shape* is the app's job).
 
         Repainting happens when the hovered *card* changes, never per mouse
         move: sweeping across a card costs nothing, and a mouse move over prose
-        is a pure no-op (zero bytes on the wire).
+        is a pure no-op (zero repaints).  OSC 22 is written by the app's single
+        classifier, so a move from prose into a card cannot leave a stale hand.
         """
 
         hovered = None
@@ -1507,18 +1638,16 @@ class TranscriptView(ScrollView):
         if hovered == self._hover:
             return
         self._hover = hovered
-        if hovered is not None:
-            self.app.hover_enter("card", t("tui.hover.expand"))
-        else:
-            self.app.hover_leave()
         self.hover_repaints += 1
         self.refresh()
 
     def on_leave(self, event: Any = None) -> None:
+        # Visual only: the app restores the default pointer on the next move
+        # (or when a modal opens / the app loses focus).  Resetting OSC 22 here
+        # raced with the *next* widget's mouse-move and left a hand behind.
         if self._hover is None:
             return
         self._hover = None
-        self.app.hover_leave()
         self.refresh()
 
     def action_toggle_selected(self) -> None:
@@ -1660,12 +1789,10 @@ class ApprovalBar(Static):
     def on_mouse_move(self, event: Any) -> None:
         if not self.has_class("hovered"):
             self.add_class("hovered")
-        self.app.hover_enter("approval", t("tui.hover.approval"))
 
     def on_leave(self, event: Any = None) -> None:
         if self.has_class("hovered"):
             self.remove_class("hovered")
-        self.app.hover_leave()
 
     @property
     def plain_text(self) -> str:
@@ -1841,17 +1968,28 @@ class PromptArea(TextArea):
             self.app.update_completion(self.text)
 
     def on_blur(self, event: Any) -> None:
-        """Clicking elsewhere dismisses the docked list (it is not modal)."""
+        """Clicking elsewhere dismisses the docked list (it is not modal).
 
+        The app notes *why* it closed (a blur) so the click that caused it can
+        put the caret back; otherwise a click on the transcript would silently
+        move focus out of the composer.
+        """
+
+        if self.app.file_complete.visible:
+            self.app.completion_blurred = True
         self.app.hide_completion()
 
     def on_mouse_move(self, event: Any) -> None:
-        """An input gets an **I-beam**, never the hand used for clickable rows."""
+        """An input is an I-beam, never a hand: the app classifies the pointer.
 
-        self.app.hover_enter("prompt", t("tui.hover.text"), shape="text")
+        Nothing to write here — ``NiniTUIApp.on_mouse_move`` walks the widget
+        under the pointer and asks for ``ESC ]22;text`` once per flip.
+        """
+
+        return None
 
     def on_leave(self, event: Any = None) -> None:
-        self.app.hover_leave()
+        return None
 
     def _composing(self) -> bool:
         composing = getattr(self, "composing", False)
@@ -1955,20 +2093,34 @@ class KeymapDialog(ModalScreen):
         self._answered = True
         self.app.hover_leave()
         self.dismiss(result)
+        # Closing a modal must hand the keyboard back: Esc, an overlay click and
+        # a picked row all land here.  ``call_after_refresh`` runs once the
+        # screen is gone, and the guard keeps a chained modal (delete confirm)
+        # from losing focus to the prompt behind it.
+        self.app.call_after_refresh(self._restore_prompt_focus)
 
-    def on_mouse_move(self, event: Any) -> None:
-        """Rows / buttons get the hand; inputs get the I-beam; prose stays plain."""
+    def _restore_prompt_focus(self) -> None:
+        try:
+            if not self.app._modal_open():
+                self.app.prompt.focus()
+        except Exception:  # noqa: BLE001 — teardown races are cosmetic
+            return
 
-        target = getattr(event, "widget", None)
-        if isinstance(target, Input):
-            self.app.hover_enter("input", t("tui.hover.text"), shape="text")
-        elif isinstance(target, OptionList):
-            self.app.hover_enter("panel", t("tui.hover.select"))
-        else:
-            self.app.hover_leave()
+    def on_click(self, event: Any) -> None:
+        """Click the scrim (outside the box) to close; clicks inside do nothing.
 
-    def on_leave(self, event: Any = None) -> None:
-        self.app.hover_leave()
+        ``event.widget is self`` means the click landed on the modal screen's own
+        background, not on the dialog box or one of its rows — so it is the
+        "click away" gesture.  A confirm dialog dismisses with ``None``, which
+        its callback reads as *not confirmed* (never delete by accident).
+        """
+
+        if event.widget is self:
+            event.stop()
+            self.finish(None)
+
+    # Pointer shape (input = I-beam, rows = hand) is decided once in
+    # ``NiniTUIApp.on_mouse_move``; a per-row handler here would double-write.
 
     # -- mouse / enter on the option list --------------------------------
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
@@ -1993,6 +2145,7 @@ COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("mcp", "MCP 连接器 / Connectors"),
     PaletteCommand("import", "导入 opencode 历史 / Import"),
     PaletteCommand("stop", "停止当前回合 / Stop"),
+    PaletteCommand("copy", "复制选区（无选区则最后一条回复）/ Copy"),
     PaletteCommand("clear", "清空输入 / Clear"),
     PaletteCommand("help", "帮助 / Help"),
     PaletteCommand("quit", "退出 / Quit"),
@@ -2353,14 +2506,7 @@ class CompletionPanel(Vertical):
         self._title = ""
         self._mode = "file"
 
-    def on_mouse_move(self, event: Any) -> None:
-        if isinstance(getattr(event, "widget", None), OptionList):
-            self.app.hover_enter("panel", t("tui.hover.select"))
-        else:
-            self.app.hover_leave()
-
-    def on_leave(self, event: Any = None) -> None:
-        self.app.hover_leave()
+    # The pointer shape is the app's call (rows → hand, prompt → I-beam).
 
     def compose(self) -> ComposeResult:
         yield Static(Text(""), id="file-complete-title")

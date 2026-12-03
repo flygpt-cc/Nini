@@ -37,12 +37,13 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Static
+from textual.widgets import Input, OptionList, Static
 
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash as motion
 from nini_cli.tui.client import TuiClient, make_client, supports
+from nini_cli.tui.clipboard import copy_text
 from nini_cli.tui.keymap import (
     LEADER_KEY_ACTION,
     Keymap,
@@ -170,6 +171,10 @@ class NiniTUIApp(App[None]):
     ENABLE_COMMAND_PALETTE = False
     """Our palette is ``command.palette.show`` (ctrl+p); disable the built-in one."""
 
+    ALLOW_SELECT = True
+    """Dragging selects real text; ``TranscriptView.get_selection`` maps it back
+    to the rendered lines, and ``ctrl+c`` copies it instead of quitting."""
+
     BINDINGS: list[Any] = []
     """Every binding is generated from :class:`Keymap` in ``__init__``."""
 
@@ -248,6 +253,8 @@ class NiniTUIApp(App[None]):
         """What the pointer is over right now (``session`` / ``card`` / …)."""
         self._hover_shape = "default"
         """The OSC 22 shape for ``_hover_kind`` (``pointer`` / ``text`` / default)."""
+        self.completion_blurred = False
+        """Set by the prompt's ``on_blur``: the inline panel closed because of a click."""
         self._switch_generation = 0
         """Bumped per click; a late snapshot may not overwrite a newer one."""
         self.opening_session: str | None = None
@@ -691,7 +698,11 @@ class NiniTUIApp(App[None]):
 
     def pop_screen(self, *args: Any, **kwargs: Any) -> Any:
         self._clear_hover()
-        return super().pop_screen(*args, **kwargs)
+        result = super().pop_screen(*args, **kwargs)
+        # The pointer never moved, but the thing under it changed: re-classify
+        # so closing a panel leaves the I-beam / hand exactly where it belongs.
+        self.call_after_refresh(self._restore_pointer)
+        return result
 
     async def on_unmount(self) -> None:
         self._clear_hover()
@@ -741,15 +752,30 @@ class NiniTUIApp(App[None]):
         self._set_hint_extra(t("tui.leader.timeout"))
 
     async def on_event(self, event: events.Event) -> None:
-        """Intercept the key after a leader press *before* the prompt sees it."""
+        """Intercept the key after a leader press *before* the prompt sees it.
 
-        if (
-            isinstance(event, events.Key)
-            and not event.is_forwarded
-            and self._leader_deadline is not None
-        ):
-            if self._consume_leader_key(event):
-                return
+        Copy keys live here too: the focused ``PromptArea`` handles ``ctrl+c``
+        as "clear the draft" before the app's own key handler ever runs, so a
+        drag-selected transcript would be discarded instead of copied.  With a
+        selection, ``ctrl+c`` (and ``ctrl+shift+c``) copy and stop right here.
+        """
+
+        if isinstance(event, events.Key) and not event.is_forwarded:
+            if not self._splash_active and event.key in ("ctrl+c", "ctrl+shift+c"):
+                selection = self._selection_text()
+                if selection:
+                    self._copy_payload(selection)
+                    event.stop()
+                    event.prevent_default()
+                    return
+                if event.key == "ctrl+shift+c":
+                    self._act_copy()
+                    event.stop()
+                    event.prevent_default()
+                    return
+            if self._leader_deadline is not None:
+                if self._consume_leader_key(event):
+                    return
         await super().on_event(event)
 
     def _consume_leader_key(self, event: events.Key) -> bool:
@@ -993,6 +1019,156 @@ class NiniTUIApp(App[None]):
         self._hover_kind = None
         self._hover_shape = "default"
         self.pointer.reset(self)
+
+    # -- one classifier for the whole screen (OSC 22) --------------------
+    def on_mouse_move(self, event: Any) -> None:
+        """Every mouse move goes through one classifier.
+
+        Per-widget ``on_mouse_move`` handlers only own their *visual* state (a
+        row tint, a card plate): deciding the cursor in five widgets made
+        "moved from a card to prose" leave a hand behind, because a widget that
+        never saw its own hover enter also never saw a leave.  The shape is
+        derived from what is under the pointer *now*, so the state machine can
+        only move forward.
+        """
+
+        self._track_pointer(event)
+
+    def _track_pointer(self, event: Any) -> None:
+        x = getattr(event, "screen_x", None)
+        y = getattr(event, "screen_y", None)
+        if x is None or y is None:
+            x, y = self.mouse_position
+        widget = getattr(event, "widget", None)
+        if widget is None:
+            try:
+                widget, _ = self.screen.get_widget_at(x, y)
+            except Exception:  # noqa: BLE001 — outside the layout
+                self.hover_leave()
+                return
+        target = self._pointer_target(widget, x, y)
+        if target is None:
+            self.hover_leave()
+        else:
+            kind, hint, shape = target
+            self.hover_enter(kind, hint, shape=shape)
+
+    def _pointer_target(self, widget: Any, x: float, y: float) -> tuple[str, str, str] | None:
+        """``(kind, hint, shape)`` for the widget under ``(x, y)``, or ``None``."""
+
+        try:
+            chain = list(widget.ancestors_with_self)
+        except Exception:  # noqa: BLE001 — not a widget (should not happen)
+            return None
+        for node in chain:
+            if isinstance(node, PromptArea):
+                return "prompt", t("tui.hover.text"), "text"
+            if isinstance(node, Input):
+                return "input", t("tui.hover.text"), "text"
+            if isinstance(node, SessionList):
+                if node.row_at_screen(x, y) is None:
+                    return None
+                return "session", t("tui.hover.open"), "pointer"
+            if isinstance(node, TranscriptView):
+                if node.card_at_screen(x, y) is None:
+                    return None
+                return "card", t("tui.hover.expand"), "pointer"
+            if isinstance(node, ApprovalBar):
+                return "approval", t("tui.hover.approval"), "pointer"
+            if isinstance(node, OptionList):
+                return "panel", t("tui.hover.select"), "pointer"
+        return None
+
+    def _restore_pointer(self) -> None:
+        """Re-classify the widget under the (unchanged) pointer position.
+
+        Called after a modal closes: the shape was reset to ``default`` on push,
+        and without a new mouse move the terminal would keep the arrow even
+        though the pointer is back over the prompt / a session row.
+        """
+
+        try:
+            x, y = self.mouse_position
+            widget, _ = self.screen.get_widget_at(x, y)
+        except Exception:  # noqa: BLE001 — no layout / no pointer
+            self.hover_leave()
+            return
+        target = self._pointer_target(widget, x, y)
+        if target is None:
+            self.hover_leave()
+        else:
+            kind, hint, shape = target
+            self.hover_enter(kind, hint, shape=shape)
+
+    def on_mouse_down(self, event: Any) -> None:
+        """A click anywhere outside the inline panel puts it away.
+
+        The `/` `@` completer is docked above the prompt and never owns focus,
+        so clicking the transcript, the sidebar or the header has to clear it;
+        the prompt keeps the caret (typing continues into the same draft).
+
+        This runs on *mouse down* — before Textual has settled the new focus —
+        so the panel is still visible here even though the prompt's blur is
+        already queued; the caret is put back explicitly.
+        """
+
+        if not self.file_complete.visible:
+            # A blur (focus leaving the prompt because of this very click) hides
+            # the panel before this handler runs; the composer still gets the
+            # caret back, so the next keystroke edits the same draft.
+            if getattr(self, "completion_blurred", False):
+                self.completion_blurred = False
+                widget = getattr(event, "widget", None)
+                try:
+                    chain = list(widget.ancestors_with_self) if widget is not None else []
+                except Exception:  # noqa: BLE001
+                    chain = []
+                if not any(
+                    isinstance(node, (PromptArea, CompletionPanel)) for node in chain
+                ):
+                    self.prompt.focus()
+            return
+        self.completion_blurred = False
+        widget = getattr(event, "widget", None)
+        try:
+            chain = list(widget.ancestors_with_self) if widget is not None else []
+        except Exception:  # noqa: BLE001
+            chain = []
+        if any(isinstance(node, (PromptArea, CompletionPanel)) for node in chain):
+            return
+        self.hide_completion()
+        self.prompt.focus()
+
+    def _selection_text(self) -> str:
+        """The drag-selected text on the current screen ("" when nothing selected)."""
+
+        try:
+            text = self.screen.get_selected_text() or ""
+        except Exception:  # noqa: BLE001 — before mount / no screen
+            return ""
+        return text if text.strip() else ""
+
+    def _copy_payload(self, text: str) -> bool:
+        """Copy text and toast the count; False when no clipboard channel worked."""
+
+        if not text:
+            self._toast(t("tui.nothingToCopy"), severity="warning")
+            return False
+        method = copy_text(self, text)
+        if method is None:
+            self._toast(t("tui.copyFailed", detail="clipboard"), severity="error")
+            return False
+        self._toast(t("tui.copied", count=len(text)))
+        return True
+
+    def _act_copy(self, action_id: str = "") -> None:
+        """`/copy` and ctrl+shift+c: selection first, last reply as the fallback."""
+
+        text = self._selection_text() or self._last_assistant_text()
+        if not text:
+            self._toast(t("tui.nothingToCopy"), severity="warning")
+            return
+        self._copy_payload(text)
 
     def _set_hover_hint(self, hint: str) -> None:
         try:
@@ -1531,16 +1707,18 @@ class NiniTUIApp(App[None]):
         self._toast_no_action(t("tui.stub.diff"))
 
     def _act_messages_copy(self, action_id: str = "") -> None:
+        # A drag selection (a tool card's output, a paragraph) wins: copying the
+        # last reply while text is selected would be surprising.  With nothing
+        # selected this keeps its old meaning.
+        selection = self._selection_text()
+        if selection:
+            self._copy_payload(selection)
+            return
         text = self._last_assistant_text()
         if not text:
             self._toast(t("tui.nothingToCopy"), severity="warning")
             return
-        try:
-            self.copy_to_clipboard(text)
-        except Exception as exc:  # noqa: BLE001 — no clipboard in every terminal
-            self._toast(t("tui.copyFailed", detail=exc), severity="error")
-            return
-        self._toast(t("tui.copied", count=len(text)))
+        self._copy_payload(text)
 
     def _act_prompt_editor(self, action_id: str = "") -> None:
         editor = (os.environ.get("EDITOR") or os.environ.get("VISUAL") or "").strip()
@@ -2470,6 +2648,10 @@ class NiniTUIApp(App[None]):
             self.prompt.load_text("")
             self.prompt.focus()
             await self._notice(t("tui.cleared"))
+            return
+        if name == "copy":
+            self._act_copy()
+            self.prompt.focus()
             return
         if name == "help":
             self.action_help()

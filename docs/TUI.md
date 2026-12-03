@@ -5,7 +5,7 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client,status_line}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（24）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（24）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）（整套 `uv run pytest apps/nini-cli -q` → 616 passed）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -311,7 +311,7 @@ TextArea 的 gutter（光标 / 点击 / 换行都对齐）；TextArea 自带主�
 | # | 细节 | 必须成立（invariant） | 证据 |
 | --- | --- | --- | --- |
 | 1 | 指针形状 · 输入框 | `PromptArea` 悬停 = `ESC ]22;text`（I-beam），**绝不是** `pointer` | `test_hovering_the_prompt_is_an_i_beam_written_once` |
-| 2 | 指针形状 · 输入框（弹窗内） | 文件筛选 / 重命名 / 搜索 / 命令面板的 `Input` = `text`（`KeymapDialog.on_mouse_move` 统一判定） | `test_panel_rows_make_the_pointer_a_hand…` + 下文表格 |
+| 2 | 指针形状 · 输入框（弹窗内） | 文件筛选 / 重命名 / 搜索 / 命令面板的 `Input` = `text`（`NiniTUIApp._pointer_target` 统一判定） | `test_panel_rows_make_the_pointer_a_hand…` + 下文表格 |
 | 3 | 指针形状 · 可点元素 | 会话行、工具卡、面板行、审批条 = `pointer`（手型） | `test_hovering_a_session_row_stays_a_hand` |
 | 4 | 指针形状 · 只读正文 | 对话正文 / 只读文件树 / 顶栏展示位 = `default`，不写字节、不重绘 | `test_plain_text_hover_does_not_write_or_repaint_neither` |
 | 5 | 写入门槛 | 只在「悬停种类 + 形状」翻转时写一次；同一输入框内移动不重复写 | 同上 #1；`PointerCursor.set_shape` 去重 |
@@ -326,18 +326,121 @@ TextArea 的 gutter（光标 / 点击 / 换行都对齐）；TextArea 自带主�
 
 指针分级（谁是 text / pointer / default）：
 
-| 区域 | 形状 | 实现处 |
+| 区域 | 形状 | 实现处（N112 起统一分类） |
 | --- | --- | --- |
-| 输入框（`PromptArea`） | `text` | `PromptArea.on_mouse_move` |
-| 弹窗里的 `Input`（命令面板、历史搜索、重命名） | `text` | `KeymapDialog.on_mouse_move` |
-| 会话行 | `pointer` | `SessionList.on_mouse_move` |
-| 工具卡 / thinking 卡 | `pointer` | `TranscriptView.on_mouse_move` |
-| 审批条 | `pointer` | `ApprovalBar.on_mouse_move` |
-| 命令面板 / 会话面板 / 模型 / `@` 补全的行 | `pointer` | `KeymapDialog.on_mouse_move` / `CompletionPanel.on_mouse_move` |
-| 对话正文、只读文件树、顶栏 | `default` | 不调用 `hover_enter`（或 `hover_leave`） |
+| 输入框（`PromptArea`） | `text` | `NiniTUIApp._pointer_target` |
+| 弹窗里的 `Input`（命令面板、历史搜索、重命名） | `text` | 同上 |
+| 会话行 | `pointer` | 同上（`SessionList.row_at_screen`） |
+| 工具卡 / thinking 卡 | `pointer` | 同上（`TranscriptView.card_at_screen`） |
+| 审批条 | `pointer` | 同上 |
+| 命令面板 / 会话面板 / 模型 / `@` 补全的行 | `pointer` | 同上（`OptionList`） |
+| 对话正文、只读文件树、顶栏 | `default` | 同上（未命中任何可点元素） |
 
 > 反面例子（禁止）：输入框设成 `pointer`。手型承诺「点一下会打开什么」，而点输入框
 > 实际是放置 caret——这是错误语义，用户会以为是个链接/按钮。
+
+**单点分类（N112 修复「鼠标状态又不对」）**：此前每个 widget 自己的
+`on_mouse_move` / `on_leave` 各写一次 OSC 22，谁先谁后取决于 Textual 的
+Enter/Leave 队列；从一个「自己没发过 enter」的区域（正文、padding）移出来时，
+`_hover` 还是 `None` 直接 return，手型就粘住了。现在 `NiniTUIApp.on_mouse_move`
+是**唯一**的形状来源：
+
+```
+鼠标移动 → screen.get_widget_at / event.widget
+        → 向上走 ancestors，按类型判定 (kind, hint, shape)
+        → hover_enter / hover_leave（PointerCursor 只在 (kind, shape) 翻转时写）
+```
+
+widget 自己的 `on_mouse_move` 只更新**视觉**（行/卡底色与 `hover_repaints`），
+`on_leave` 只清视觉、不再写 OSC 22——两条路径不会再互相覆盖。弹窗开关
+（`push_screen` / `pop_screen`）复位后，`call_after_refresh(_restore_pointer)`
+会在指针没有移动的情况下按**当前位置**重新分类，关闭弹窗后立刻恢复
+`text` / `pointer`，不会停在箭头。
+
+### 1.3.4 选择与复制（N112，对齐 Web 的「能选中、能复制」）
+
+用户口径：**TUI 里拖选/复制不可靠**。选择走 Textual 的 Screen 选择层，但两个洞要补：
+
+| 洞 | 现象 | 修法 |
+| --- | --- | --- |
+| `render_line` 不带内容偏移 | 拖选只能整块选（`get_widget_and_offset_at` 拿不到 offset），看起来「选了全部/选不中」 | `TranscriptView.render_line` 对每行 `apply_offsets(0, content_line)`；`get_selection` 用同一批渲染行的纯文本做 `selection.extract` |
+| 拖选结束的 Click 还会折叠卡片 | 在工具卡上拖选，松手后卡片被 toggle，选区被刷掉 | `on_click` 里先看 `self.text_selection`：有选区直接 return（`SessionList` 同） |
+
+配色：选择底 `Screen > .screen--selection` 用 `$nini-selection`（品牌 indigo 低透明：
+深色 `#23234A`、浅色 `#D9D9F6`），**不是终端的默认蓝色**。只替换背景，选区里的语法色/
+字重保留。`App.ALLOW_SELECT = True`、`TranscriptView.ALLOW_SELECT = True`。
+
+复制路径（`nini_cli/tui/clipboard.py`）：
+
+1. `App.copy_to_clipboard` → OSC 52（ssh 下唯一可用；terminal 不支持则静默忽略）；
+2. 同一台机器上再交给 `pbcopy`（macOS）/ `wl-copy` / `xclip`，**这样本机 `pbpaste` 立刻能读到**；
+   Textual headless driver（测试 / 截图）跳过这一步，避免每次跑测试都改写开发者的剪贴板。
+
+| 手势 | 有选区 | 无选区 |
+| --- | --- | --- |
+| `ctrl+c` | 只复制，**不**清草稿 / 不中断 / 不退出 | 保持旧行为（清草稿 → 中断 → 退出） |
+| `ctrl+shift+c` | 复制选区 | 复制最后一条回复 |
+| `<leader>y`（`messages.copy`） | 复制选区（工具卡输出也行） | 复制最后一条回复 |
+| `/copy` | 复制选区 | 复制最后一条回复 |
+
+复制成功 toast `已复制 N 字`；两个通道都失败 → `复制失败：…`（error）。
+`ctrl+c` 的拦截在 `NiniTUIApp.on_event`（key 尚未转发给 `PromptArea` 之前），因为
+输入框会先把 `ctrl+c` 当 `prompt.clear` 消费掉。
+
+测试：`test_tui_selection.py`（10 条：选区文本 / 两套主题的底色 / 跨卡片拖选不折叠 /
+ctrl+c / ctrl+shift+c / 无选区旧行为 / leader y / `/copy` 两条 / 复制失败）。
+截图：<http://127.0.0.1:8766/docs/nini/tui/tui-selection.png>。
+
+### 1.3.5 点遮罩关闭弹窗（N112，对齐 Web）
+
+所有 `KeymapDialog`（命令面板、会话切换、模型、队列、确认、重命名、Agents、Help、
+文件、历史搜索）共用一条规则：
+
+| 点击位置 | 行为 |
+| --- | --- |
+| 遮罩（`event.widget is self`，对话框盒之外） | `finish(None)` 关闭；`call_after_refresh` 把焦点交回 `prompt` |
+| 对话框内容（盒子 / 行 / 输入） | 不关闭、不穿透到下层（ModalScreen 本来就独占事件） |
+| `esc` | `dialog.close` → 同一个 `finish(None)` |
+| 确认框点遮罩 | **取消**（`None` → `bool(None) = False`，`_delete_result` 直接返回，不发 DELETE） |
+
+细节：
+
+- 关闭后的焦点恢复集中在 `KeymapDialog.finish`，`_modal_open()` 仍为真（链式弹窗，
+  例如会话面板选中「删除」后弹出的确认框）时不抢焦点；
+- 内联 `/` `@` 补全面板不是 modal：`NiniTUIApp.on_mouse_down` 在点击落点不在
+  `PromptArea` / `CompletionPanel` 内时收起它，并 `prompt.focus()`——**草稿不丢、caret 不丢**
+  （`PromptArea.on_blur` 会先收起面板，所以 App 记住「是 blur 收起的」再补焦点）；
+- 弹窗打开时 `push_screen` 会 `_clear_hover()` → 指针回到 `default`，关闭后
+  `_restore_pointer()` 恢复。
+
+测试：`test_tui_modal_dismiss.py`（4 条：10 种 modal × 遮罩 / 内容 / Esc / 焦点；
+确认框遮罩不删除；打开弹窗指针复位；补全点外收起且不丢焦点）。
+
+**真实 pty 证据**（`apps/nini-cli/scripts/tui_mouse_pty.py`，真 `NiniTUIApp` + 真 pty +
+SGR 鼠标序列）：
+
+```
+  PASS  输入 → text
+  PASS  正文 → default
+  PASS  会话行 → pointer
+  PASS  回到正文 → default（不再粘住手型）
+  PASS  工具卡 → pointer  · @(38,11)
+  PASS  OSC 22 只在翻转时写（text→default→pointer→default→pointer→default→text）
+  PASS  pty 线上序列与内部状态一致  · 7 条
+  PASS  拖选得到文本  · 'he transcript is virtualised: only the lines on screen are p'
+  PASS  ctrl+c 没有退出/清空
+  PASS  ctrl+c 没有清空选区
+  PASS  pbpaste 与选区一致
+  PASS  命令面板已打开
+  PASS  点遮罩关闭     PASS  关闭后焦点回到输入     PASS  关闭后指针恢复 text
+  18/18 checks passed
+```
+
+截图：<http://127.0.0.1:8766/docs/nini/tui/tui-modal-open.png>（面板打开）·
+<http://127.0.0.1:8766/docs/nini/tui/tui-modal-closed.png>（点遮罩后关闭、`▸ 输入`）。
+复现：`uv run python apps/nini-cli/scripts/tui_modal_screenshot.py`。
+
+### 1.4 数据加载：列表 ≠ 内容（2026-12-03）
 
 **键盘协议（iTerm2 + IME）**：`nini_cli/__init__.py` 在任何 `import textual` 之前设置
 `os.environ.setdefault("TEXTUAL_DISABLE_KITTY_KEY", "1")`。Textual 8.2.8 默认开启 kitty
@@ -692,7 +795,7 @@ skip 组在 splash 出现后 0.10 s 输入 `h`/`i`，两键都在 composer 里�
 | `prompt.history.next` | `down` | 下一条输入历史 | `_act_prompt_history_next` | prompt |
 | `terminal.toggle` | `ctrl+x t` | 切换终端面板（见差异清单：stub） | `_act_terminal_toggle` | app |
 | `diff.open` | `ctrl+x d` | 查看改动 diff（见差异清单：stub） | `_act_diff_open` | app |
-| `messages.copy` | `ctrl+x y` | 复制最后一条 assistant 文本到剪贴板 | `_act_messages_copy` | app |
+| `messages.copy` | `ctrl+x y` | 复制选区；无选区则复制最后一条 assistant 文本 | `_act_messages_copy` | app |
 | `messages.toggle_card` | `ctrl+t` | 展开 / 折叠最近一张卡片（nini 额外键） | `_act_toggle_card` | app |
 | `messages.page_up` | `pageup` | 上翻一页 | `_act_page_up` | messages |
 | `messages.page_down` | `pagedown` | 下翻一页 | `_act_page_down` | messages |
@@ -713,7 +816,7 @@ skip 组在 splash 出现后 0.10 s 输入 `h`/`i`，两键都在 composer 里�
 
 | 键 | 输入框聚焦 | 消息区聚焦 | 弹窗聚焦 |
 | --- | --- | --- | --- |
-| `ctrl+c` | 有草稿清草稿 → 运行中中断 → 否则退出 | 同上 | 关闭弹窗（`KeymapDialog` 把 `app.exit` 的首个键绑到 `dialog_close`） |
+| `ctrl+c` | **有选区：只复制**（不清草稿/不中断/不退出）；否则 清草稿 → 运行中中断 → 退出 | 有选区复制，否则同上 | 有选区复制；否则关闭弹窗（`KeymapDialog` 把 `app.exit` 的首个键绑到 `dialog_close`） |
 | `ctrl+d` | `app.exit` | `messages.half_page_down` | `session.delete`（会话列表内，二次确认） |
 | `ctrl+u` | 空输入框时为半页上滚，有草稿时是 TextArea 的删至行首 | 半页上滚 | — |
 | `escape` | 运行中中断，否则聚焦输入框 | 同左 | 关闭弹窗 |
@@ -800,7 +903,8 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 
 ### 4.1.2 `/` 命令（回车立即执行）
 
-`/new` `/sessions` `/model` `/files` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal`（外加 `/quit`）。
+`/new` `/sessions` `/model` `/files` `/copy` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal`（外加 `/quit`、`/queue`）。
+`/copy` 复制当前选区；没有选区时复制最后一条回复（与 `<leader>y`、`ctrl+shift+c` 同一实现）。
 命令名匹配 **前缀优先**（`/mo` → `/model`，不会被 `fuzzy` 误配到 `/import`）。
 
 未知命令：草稿**原样保留**，输入框上方一行红字（`PromptNotice`，`$nini-err`），下次输入自动清除；
@@ -848,7 +952,7 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 | action 表 + 可配置键位 | `[keybinds]` 覆盖 / 禁用，`[leader].timeout` |
 | leader 状态机 | `ctrl+x` + 1500ms，超时、双击取消、未绑定提示 |
 | 会话 | 新建 / 列表（可删，二次确认）/ 侧栏 / 中断 / 重命名 / 上下切换 / `<leader>1..9` 快切 |
-| 输入 | enter 发送、四种换行、`ctrl+c` 清草稿、`$EDITOR` 往返写回、↑↓ 历史、`/` `@` 内联补全、`!cmd`、`#note`、`ctrl+r` 历史搜索 |
+| 输入 | enter 发送、四种换行、`ctrl+c` 清草稿（有选区时只复制）、`$EDITOR` 往返写回、↑↓ 历史、`/` `@` 内联补全、`!cmd`、`#note`、`ctrl+r` 历史搜索、`/copy` |
 | 模型 / Agent | `ctrl+x m` 列表、`f2` 循环、`ctrl+x a` 列表、`shift+tab` |
 | 视图 | 命令面板、帮助（列出全部动作及键位）、复制最后回复、滚动 6 键 |
 | 对话框 | 上下（含 `ctrl+p/ctrl+n`）、回车、esc；模糊过滤；键位提示 |

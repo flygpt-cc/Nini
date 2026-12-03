@@ -9,6 +9,14 @@ Screen {
     color: $nini-text;
 }
 
+/* Drag-selected text: a low-alpha indigo tint from the palette, never the
+   terminal's default blue plate.  Readable on both the black archive page and
+   the paper one; the component class is looked up on the Screen. */
+Screen > .screen--selection {
+    background: $nini-selection;
+    color: $nini-text;
+}
+
 StatusBar {
     height: 1;
     background: $nini-ink;

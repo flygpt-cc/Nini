@@ -76,6 +76,7 @@ class Palette:
     CODE_NUMBER: str
     INLINE_BG: str
     SELECT: str  # current sidebar row
+    SELECTION: str  # drag-selected text (a brand tint, never the terminal blue)
 
     # --- derived aliases (older imports keep working) -----------------------
     @property
@@ -167,6 +168,7 @@ DARK = Palette(
     CODE_NUMBER="#CFCFCF",
     INLINE_BG="#141414",
     SELECT="#1D1D33",  # current sidebar row
+    SELECTION="#23234A",  # brand (indigo) at ~30% over the page: never default blue
 )
 
 LIGHT = Palette(
@@ -196,6 +198,7 @@ LIGHT = Palette(
     CODE_NUMBER="#6A6A6A",
     INLINE_BG="#E8E8E2",
     SELECT="#E4E4F5",  # current sidebar row
+    SELECTION="#D9D9F6",  # brand (indigo) at ~20% on paper
 )
 
 PALETTES: dict[str, Palette] = {"dark": DARK, "light": LIGHT}

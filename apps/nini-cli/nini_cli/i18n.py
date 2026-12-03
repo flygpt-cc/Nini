@@ -301,7 +301,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "tui.nothingToCopy": ("没有可复制的助手回复", "no assistant reply to copy"),
     "tui.copyFailed": ("复制失败：{detail}", "Copy failed: {detail}"),
-    "tui.copied": ("已复制 {count} 个字符到剪贴板", "Copied {count} characters"),
+    "tui.copied": ("已复制 {count} 字", "Copied {count} characters"),
     "tui.editorMissing": (
         "未设置 $EDITOR（或 $VISUAL）",
         "$EDITOR (or $VISUAL) is not set",
