@@ -13,6 +13,7 @@ import { StatusPill } from './StatusPill';
 import { TerminalPanel } from './TerminalPanel';
 import { ThemeToggle } from './ThemeToggle';
 import { Toasts } from './Toasts';
+import { ModeBadge } from './ModeBadge';
 
 type Panel = 'files' | 'terminal';
 
@@ -213,6 +214,7 @@ export function AppLayout() {
           </button>
         </div>
         <div className="topbar-right">
+          <ModeBadge />
           {mode === 'mock' && (
             <span className="badge" title={t('app.mockBadgeTitle')}>
               mock

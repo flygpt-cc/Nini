@@ -15,6 +15,7 @@
 import { NiniClient, normalizePairingCode } from '@nini/sdk-ts';
 
 import { t } from './i18n';
+import { currentWindowMode, storageKeyFor } from './mode';
 
 export interface DirectConfig {
   mode: 'direct';
@@ -44,10 +45,19 @@ export function fileTooLargeHint(): string {
   return t('file.tooLargeHint');
 }
 
-const STORAGE_KEY = 'nini.web.connection';
 // Crockford Base32 without the letters that are never emitted (I, L, O, U).
 const CROCKFORD10 = /^[0-9A-HJKMNP-TV-Z]{10}$/;
 const LEGACY6 = /^[0-9]{6}$/;
+
+/**
+ * The host and client windows share one web origin, so a single record would
+ * leak the local token into a remote console. `?mode=client` / the Tauri
+ * bootstrap selects the client record; browsers keep the legacy key.
+ */
+function storageKey(): string {
+  const key = storageKeyFor(currentWindowMode());
+  return key;
+}
 
 export interface RelayHooks {
   /** Called once the relay hands back a `client_token` (§22). */
@@ -92,7 +102,7 @@ export function createClient(config: ConnectionConfig, hooks: RelayHooks = {}): 
 
 function readStored(): Record<string, unknown> | null {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey());
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object') return null;
@@ -142,7 +152,7 @@ export function loadConnection(): ConnectionConfig | null {
 
 export function saveConnection(config: ConnectionConfig): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+    window.localStorage.setItem(storageKey(), JSON.stringify(config));
   } catch {
     /* storage disabled — connection simply won't be remembered */
   }
@@ -157,7 +167,7 @@ export function clearClientToken(): void {
 
 export function clearConnection(): void {
   try {
-    window.localStorage.removeItem(STORAGE_KEY);
+    window.localStorage.removeItem(storageKey());
   } catch {
     /* ignore */
   }

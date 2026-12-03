@@ -22,6 +22,7 @@ import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
 import { applyQueueOrder, insertQueueItem, parseQueueItem } from '../lib/queue';
+import { insertByUpdatedAt, pinListAfterUpdate } from '../lib/sessionPin';
 import type { PromptAttachment } from '../lib/upload';
 import type {
   Decision,
@@ -90,6 +91,13 @@ export interface DataState {
   server?: ServerInfo;
   sessions: Record<string, Session>;
   sessionOrder: string[];
+  /**
+   * Contract §32: the ordered pin block (`pinned_at DESC`), ids only — the row
+   * objects live in `sessions`. It is *not* a subset of `sessionOrder`: the
+   * service keeps pinned sessions out of the paged `items`, so this is what
+   * makes a pinned session visible before its page was ever loaded.
+   */
+  pinnedIds: string[];
   activeSessionId?: string;
   messages: Record<string, string[]>;
   messageById: Record<string, Message>;
@@ -426,6 +434,7 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
   return {
     sessions,
     sessionOrder,
+    pinnedIds: (state.pinnedIds ?? []).filter((item) => item !== id),
     activeSessionId,
     queues,
     messages,
@@ -489,10 +498,18 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
     case 'session.updated': {
       const session = parseSession(data.session, sessionId ?? '');
       if (!session) return null;
-      const order = state.sessionOrder.includes(session.id)
-        ? state.sessionOrder
-        : [session.id, ...state.sessionOrder];
-      return { sessions: { ...state.sessions, [session.id]: session }, sessionOrder: order };
+      const sessions = { ...state.sessions, [session.id]: session };
+      // Contract §32: a pinned session stays in the pin block and out of the
+      // timeline; unpinning must put it back where `updated_at` earns it.
+      let order = state.sessionOrder;
+      if (!session.pinned_at && !order.includes(session.id)) {
+        order = insertByUpdatedAt(order, sessions, session.id);
+      }
+      return {
+        sessions,
+        sessionOrder: order,
+        pinnedIds: pinListAfterUpdate(state.pinnedIds, sessions),
+      };
     }
 
     case 'session.deleted': {

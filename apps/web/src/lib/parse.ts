@@ -61,6 +61,9 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
     // Contract §28.6: read-only derived `queue_len` (0 when absent). Kept so a
     // session switch knows whether a queue fetch is worth making.
     queue_len: queueLen > 0 ? queueLen : 0,
+    // Contract §32: the pin instant (`null` = not pinned). A pre-§32 service
+    // simply omits it, which is the same "not pinned" state.
+    pinned_at: typeof r.pinned_at === 'string' && r.pinned_at ? r.pinned_at : null,
   };
 }
 

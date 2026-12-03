@@ -26,10 +26,12 @@ import { t } from '../lib/i18n';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
-import { parseMessagePage, parseSnapshot } from '../lib/parse';
+import { parseMessagePage, parseSession, parseSnapshot, rec } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
 import { mergeModels } from '../lib/providerSetup';
-import { isSessionGoneError } from '../lib/sessionDelete';import {
+import { isSessionGoneError } from '../lib/sessionDelete';
+import { applyPinIntent, pinIdsOf, insertByUpdatedAt } from '../lib/sessionPin';
+import {
   applyQueueOrder,
   insertQueueItem,
   isQueueFull,
@@ -203,6 +205,14 @@ export interface WebStore extends DataState {
    * confirmation dialog can show it in place (no toast, no closing).
    */
   deleteSession(id: string): Promise<DeleteSessionOutcome>;
+  /**
+   * Contract §32: `POST` / `DELETE /api/sessions/{id}/pin`.
+   *
+   * Optimistic: the row moves into (or out of) the pin block immediately and is
+   * rolled back with a toast if the service refuses. Resolves `true` once the
+   * change is acknowledged.
+   */
+  setSessionPinned(id: string, pinned: boolean): Promise<boolean>;
   /** Pull the page of messages just before what is loaded (scroll-up paging). */
   loadOlder(sessionId: string): Promise<number>;
   /**
@@ -296,6 +306,20 @@ function indexSessions(sessions: Session[]): {
 }
 
 /**
+ * Merge a session-list response's `pinned[]` block (contract §32) into a session
+ * index and return the ordered pin ids.
+ *
+ * Pinned sessions are *not* in the paged `items`, so without this a session
+ * pinned on another client (or before this tab loaded its page) would be
+ * invisible. The service order (`pinned_at DESC`) is kept as-is.
+ */
+function mergePinnedBlock(index: Record<string, Session>, page: SessionsPage): string[] {
+  const pinned = page.pinned ?? [];
+  for (const session of pinned) index[session.id] = session;
+  return pinIdsOf(pinned);
+}
+
+/**
  * `window.__niniStats` — the verification hook (`e2e-request-hygiene.mjs` reads
  * it, and so can the devtools console). Read-only getters over the SDK counters,
  * so it can never drift from what the transports actually did.
@@ -326,6 +350,7 @@ function exposeStats(): void {
 const emptyData: Omit<DataState, 'lastSeq'> = {
   sessions: {},
   sessionOrder: [],
+  pinnedIds: [],
   activeSessionId: undefined,
   messages: {},
   messageById: {},
@@ -486,6 +511,7 @@ function dataStateOf(state: WebStore): DataState {
     server: state.server,
     sessions: state.sessions,
     sessionOrder: state.sessionOrder,
+    pinnedIds: state.pinnedIds,
     activeSessionId: state.activeSessionId,
     messages: state.messages,
     messageById: state.messageById,
@@ -875,12 +901,14 @@ export const useStore = create<WebStore>()((set, get) => {
       const sessions = await requests.run(() => transport.listSessions(SESSION_PAGE));
       if (get().transport !== transport) return;
       const { sessions: index, sessionOrder } = indexSessions(sessions);
+      const pinnedIds = mergePinnedBlock(index, sessions);
       const activeSessionId = sessionOrder[0];
       const paging = sessionPageState(sessions);
       set({
         server: info,
         sessions: index,
         sessionOrder,
+        pinnedIds,
         activeSessionId,
         sessionHasMore: paging.hasMore,
         sessionCursor: paging.cursor,
@@ -1342,6 +1370,7 @@ export const useStore = create<WebStore>()((set, get) => {
         );
         if (get().transport !== transport) return;
         const { sessions: index, sessionOrder } = indexSessions(sessions);
+        const pinnedRows = sessions.pinned ?? [];
         const paging = sessionPageState(sessions);
         // A refresh is a *merge*, not a reset: a session created by an event
         // while the read was in flight (or a newer title from the event stream)
@@ -1356,6 +1385,12 @@ export const useStore = create<WebStore>()((set, get) => {
           for (const [id, session] of Object.entries(current.sessions)) {
             if (!merged[id]) merged[id] = session;
           }
+          // Contract §32: the pin block is not paged, so the newest response
+          // replaces it wholesale (a pin made on another client shows up here).
+          for (const session of pinnedRows) {
+            const local = current.sessions[session.id];
+            merged[session.id] = local && local.updated_at > session.updated_at ? local : session;
+          }
           const head = sessionOrder[0];
           const headAt = head ? (merged[head]?.updated_at ?? '') : '';
           const locals = current.sessionOrder.filter((id) => !pageIds.has(id) && merged[id]);
@@ -1366,6 +1401,7 @@ export const useStore = create<WebStore>()((set, get) => {
           return {
             sessions: merged,
             sessionOrder: order,
+            pinnedIds: pinIdsOf(pinnedRows),
             activeSessionId: active && merged[active] ? active : order[0],
             sessionHasMore: paging.hasMore,
             sessionCursor: paging.cursor,
@@ -1390,6 +1426,11 @@ export const useStore = create<WebStore>()((set, get) => {
         );
         if (get().transport !== transport) return;
         const { sessions: index, sessionOrder: incoming } = indexSessions(page);
+        // Contract §32: every page carries the (unpaged) pin block; the newest
+        // response wins, and its rows join `sessions` even if their page was
+        // never loaded.
+        const pinnedRows = page.pinned ?? [];
+        mergePinnedBlock(index, page);
         const known = new Set(get().sessionOrder);
         // De-duplicate by id: an event may have inserted a row between pages,
         // and a service that ignores `before` answers with a page we already
@@ -1399,6 +1440,7 @@ export const useStore = create<WebStore>()((set, get) => {
         set((current) => ({
           sessions: { ...current.sessions, ...index },
           sessionOrder: [...current.sessionOrder, ...fresh],
+          pinnedIds: pinIdsOf(pinnedRows),
           loadingMoreSessions: false,
           sessionLoadError: null,
           // Nothing new ⇒ the end, even when the page looked full (older
@@ -1468,6 +1510,71 @@ export const useStore = create<WebStore>()((set, get) => {
         void get().selectSession(nextActive);
       }
       return { ok: true };
+    },
+
+    setSessionPinned: async (id, pinned) => {
+      const transport = get().transport;
+      const before = get();
+      const previousSession = before.sessions[id];
+      if (!transport || !previousSession) return false;
+      const previous = { sessions: before.sessions, pinnedIds: before.pinnedIds };
+      // Optimistic: the row moves now (pin ⇒ front of the block, unpin ⇒ back
+      // into the timeline at its `updated_at` slot).
+      const optimistic = applyPinIntent(previous, id, pinned ? new Date().toISOString() : null);
+      set({
+        sessions: optimistic.sessions,
+        pinnedIds: optimistic.pinnedIds,
+        sessionOrder: pinned
+          ? before.sessionOrder
+          : insertByUpdatedAt(before.sessionOrder, optimistic.sessions, id),
+      });
+      try {
+        const raw = await transport.transport.request<unknown>(
+          pinned ? 'POST' : 'DELETE',
+          `/api/sessions/${encodeURIComponent(id)}/pin`,
+          pinned ? {} : undefined,
+        );
+        if (get().transport !== transport) return false;
+        // The service acknowledges with the authoritative row (`pinned_at` is
+        // its own instant — a re-pin keeps the first one).
+        const session = parseSession(rec(raw).session, id);
+        if (session) {
+          set((state) => {
+            const lists = applyPinIntent(
+              { sessions: { ...state.sessions, [id]: session }, pinnedIds: state.pinnedIds },
+              id,
+              session.pinned_at ?? null,
+            );
+            return {
+              sessions: lists.sessions,
+              pinnedIds: lists.pinnedIds,
+              sessionOrder: lists.pinnedIds.includes(id)
+                ? state.sessionOrder
+                : insertByUpdatedAt(state.sessionOrder, lists.sessions, id),
+            };
+          });
+        }
+        get().notify(
+          t(pinned ? 'session.pinDone' : 'session.unpinDone', { title: previousSession.title }),
+          'success',
+        );
+        return true;
+      } catch (error) {
+        if (isAbortError(error)) return false;
+        // Roll back just this row (other rows may have changed meanwhile).
+        set((state) => {
+          const sessions = { ...state.sessions };
+          sessions[id] = previousSession;
+          return { sessions, pinnedIds: previous.pinnedIds };
+        });
+        get().notify(
+          t(pinned ? 'session.pinFailed' : 'session.unpinFailed', {
+            message: errorMessage(error),
+          }),
+          'error',
+        );
+        return false;
+      }
     },
 
     loadQueue: async (sessionId) => {

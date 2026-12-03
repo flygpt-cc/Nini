@@ -46,10 +46,39 @@ interface TauriGlobal {
 declare global {
   interface Window {
     __TAURI__?: TauriGlobal;
-    __NINI_DESKTOP__?: { shell?: string; port?: number; workspace?: string };
+    __NINI_DESKTOP__?: {
+      shell?: string;
+      /** `host` (owns a daemon) or `client` (remote console). */
+      mode?: string;
+      port?: number;
+      workspace?: string;
+      /** Host: project path shown as `本机 · <project>`. */
+      project?: string;
+      /** Client: remote machine label shown as `远程 · <machine>`. */
+      machine?: string;
+    };
     /** Set by `desktop.ts` when a picker is in flight (e2e can wait on it). */
     __niniPicker?: number;
   }
+}
+
+/** The desktop bootstrap record, or `undefined` in a plain browser. */
+export function desktopBoot(): Window['__NINI_DESKTOP__'] {
+  if (typeof window === 'undefined') return undefined;
+  return window.__NINI_DESKTOP__;
+}
+
+/**
+ * Call a Rust command from the console. Returns `null` outside the desktop
+ * shell so callers can keep a browser fallback instead of throwing.
+ */
+export async function desktopInvoke<T>(
+  command: string,
+  args?: Record<string, unknown>,
+): Promise<T | null> {
+  const bridge = tauri();
+  if (!bridge?.core?.invoke || !isDesktop()) return null;
+  return bridge.core.invoke<T>(command, args);
 }
 
 /** True inside the desktop shell (the Tauri bootstrap seeds `__NINI_DESKTOP__`). */

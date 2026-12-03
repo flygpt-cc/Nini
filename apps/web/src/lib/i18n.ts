@@ -1048,6 +1048,38 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '置顶',
     en: 'Pinned',
   },
+  'session.pin': {
+    zh: '置顶',
+    en: 'Pin',
+  },
+  'session.unpin': {
+    zh: '取消置顶',
+    en: 'Unpin',
+  },
+  'session.pinAria': {
+    zh: '置顶会话「{title}」',
+    en: 'Pin the session “{title}”',
+  },
+  'session.unpinAria': {
+    zh: '取消置顶会话「{title}」',
+    en: 'Unpin the session “{title}”',
+  },
+  'session.pinDone': {
+    zh: '已置顶「{title}」',
+    en: 'Pinned “{title}”',
+  },
+  'session.unpinDone': {
+    zh: '已取消置顶「{title}」',
+    en: 'Unpinned “{title}”',
+  },
+  'session.pinFailed': {
+    zh: '置顶失败：{message}',
+    en: 'Could not pin the session: {message}',
+  },
+  'session.unpinFailed': {
+    zh: '取消置顶失败：{message}',
+    en: 'Could not unpin the session: {message}',
+  },
   'session.loadFailed': {
     zh: '加载失败',
     en: 'Could not load sessions',
@@ -1123,6 +1155,66 @@ export const MESSAGES: Record<string, Entry> = {
   'app.panelTerminal': {
     zh: '终端',
     en: 'Terminal',
+  },
+  'mode.details': {
+    zh: '连接详情',
+    en: 'Connection details',
+  },
+  'mode.close': {
+    zh: '关闭连接详情',
+    en: 'Close connection details',
+  },
+  'mode.hostWindow': {
+    zh: '本机窗口',
+    en: 'Host window',
+  },
+  'mode.clientWindow': {
+    zh: '远程窗口',
+    en: 'Client window',
+  },
+  'mode.project': {
+    zh: '项目',
+    en: 'Project',
+  },
+  'mode.port': {
+    zh: '端口',
+    en: 'Port',
+  },
+  'mode.token': {
+    zh: 'Token',
+    en: 'Token',
+  },
+  'mode.relay': {
+    zh: '中继',
+    en: 'Relay',
+  },
+  'mode.relayOn': {
+    zh: '已启用',
+    en: 'Enabled',
+  },
+  'mode.relayOff': {
+    zh: '未使用',
+    en: 'Not used',
+  },
+  'mode.terminalHint': {
+    zh: '在本机终端打开：',
+    en: 'Open in a local terminal:',
+  },
+  'mode.connectedTo': {
+    zh: '连接到',
+    en: 'Connected to',
+  },
+  'mode.machine': {
+    zh: '机器',
+    en: 'Machine',
+  },
+  'mode.status': {
+    zh: '状态',
+    en: 'Status',
+  },
+  'mode.disconnect': {
+    zh: '断开连接',
+    en: 'Disconnect',
   },
   'theme.toggle': {
     zh: '主题：{mode} · 点击切换到{next}',
@@ -1235,6 +1327,42 @@ export const MESSAGES: Record<string, Entry> = {
   'connect.mock.enter': {
     zh: '进入 Mock 演示（无需后端）',
     en: 'Open the mock demo (no backend)',
+  },
+  'connect.clientTitle': {
+    zh: '连接远程',
+    en: 'Connect to a remote machine',
+  },
+  'connect.clientSubtitle': {
+    zh: '作为客户端连到另一台运行 Nini 的机器；这个窗口不会启动本机服务。',
+    en: 'Use this window as a client for a machine that runs Nini; it never starts a local service.',
+  },
+  'connect.choice.title': {
+    zh: '这是一个远程地址',
+    en: 'This is a remote address',
+  },
+  'connect.choice.body': {
+    zh: '本机窗口不会静默切到远程。选一个：',
+    en: 'A host window never switches silently. Pick one:',
+  },
+  'connect.choice.newWindow': {
+    zh: '在新窗口作为客户端打开',
+    en: 'Open in a new client window',
+  },
+  'connect.choice.stopSwitch': {
+    zh: '停止本机并切换（需确认）',
+    en: 'Stop local service and switch (asks first)',
+  },
+  'connect.choice.cancel': {
+    zh: '取消',
+    en: 'Cancel',
+  },
+  'connect.choice.stopConfirm': {
+    zh: '停止本机 nini-service 并打开远程客户端窗口？正在进行的会话会中断。',
+    en: 'Stop the local nini-service and open the remote client window? Running turns will be interrupted.',
+  },
+  'connect.choice.opened': {
+    zh: '已在新窗口作为客户端打开。',
+    en: 'Opened in a new client window.',
   },
   'connect.mock.busy': {
     zh: '准备假数据…',

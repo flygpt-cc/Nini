@@ -13,11 +13,15 @@
  */
 
 import { t } from './i18n';
+import { sortPinned } from './sessionPin';
 
 /** The minimum a row needs to be placed on the timeline. */
 export interface TimelineRow {
   updated_at: string;
+  /** Legacy pre-§32 flag (`pinned: true`) — still honoured when `pinned_at` is absent. */
   pinned?: unknown;
+  /** Contract §32: the pin instant; a non-empty string means pinned. */
+  pinned_at?: string | null;
 }
 
 export interface SessionGroup<T> {
@@ -52,8 +56,16 @@ export function dayLabel(key: string, now: Date = new Date()): string {
   return key;
 }
 
-/** `pinned: true` (or a truthy timestamp) marks a lifted row. Absent ⇒ false. */
-export function isPinnedSession(row: { pinned?: unknown; updated_at?: string }): boolean {
+/** `pinned_at` (contract §32), or a legacy truthy `pinned`, lifts the row. */
+export function isPinnedSession(row: {
+  pinned?: unknown;
+  pinned_at?: string | null;
+  updated_at?: string;
+}): boolean {
+  // `pinned_at` is authoritative whenever the row carries it (even `null`).
+  if (row.pinned_at !== undefined) {
+    return typeof row.pinned_at === 'string' && row.pinned_at.length > 0;
+  }
   const value = row.pinned;
   return value === true || (typeof value === 'string' && value.trim().length > 0);
 }
@@ -101,6 +113,49 @@ export function groupSessions<T extends TimelineRow>(
     result.push({ key: UNKNOWN_KEY, label: dayLabel(UNKNOWN_KEY, now), items: unknown });
   }
   return result;
+}
+
+/**
+ * The full list model the drawer renders: **one** `置顶` group above `今天`,
+ * then the usual day groups.
+ *
+ * The pin block comes from the service's `pinned[]` (it is *not* part of the
+ * paged `items`), so a pinned session shows up even when its row was never
+ * loaded. Three de-duplication rules keep a row from rendering twice:
+ *
+ *   1. an id that is in `pinned[]` is dropped from `items` (a pre-§32 service,
+ *      or a cached page, may hand us both);
+ *   2. a pinned *overflow* row (>50 pins: still in `items` with `pinned_at`
+ *      set, per §32) joins the pin group instead of the timeline;
+ *   3. duplicates inside `pinned[]` itself collapse by id.
+ *
+ * Order is always `pinned_at DESC` inside the pin group; the timeline keeps the
+ * caller's newest-first order.
+ */
+export function groupSessionList<T extends TimelineRow & { id: string }>(input: {
+  /** The service's `pinned[]` block, in service order. */
+  pinned: T[];
+  /** Newest-first loaded rows (`items`). */
+  items: T[];
+  now?: Date;
+}): SessionGroup<T>[] {
+  const blockById = new Map<string, T>();
+  for (const row of input.pinned) blockById.set(row.id, row);
+
+  const timeline: T[] = [];
+  const overflow: T[] = [];
+  for (const item of input.items) {
+    if (blockById.has(item.id)) continue; // rule 1
+    if (isPinnedSession(item)) overflow.push(item); // rule 2
+    else timeline.push(item);
+  }
+
+  const groups = groupSessions(timeline, input.now ? { now: input.now } : {});
+  const pinnedRows = sortPinned([...blockById.values(), ...overflow]);
+  if (pinnedRows.length > 0) {
+    groups.unshift({ key: 'pinned', label: t('session.group.pinned'), items: pinnedRows });
+  }
+  return groups;
 }
 
 /**

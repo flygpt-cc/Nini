@@ -6,12 +6,13 @@ import { t } from '../lib/i18n';
 import { useLang } from '../lib/useLang';
 import {
   filterSessions,
-  groupSessions,
+  groupSessionList,
   isPinnedSession,
   projectNameOf,
 } from '../lib/sessionGroups';
 import type { Session } from '../lib/types';
 import { useStore } from '../store/useStore';
+import { PinIcon } from './PinIcon';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 
 /** Load the next page when the list is this close to the bottom. */
@@ -41,10 +42,12 @@ export function SessionList({
 }) {
   const sessions = useStore((state) => state.sessions);
   const order = useStore((state) => state.sessionOrder);
+  const pinnedIds = useStore((state) => state.pinnedIds);
   const activeId = useStore((state) => state.activeSessionId);
   const selectSession = useStore((state) => state.selectSession);
   const newSession = useStore((state) => state.newSession);
   const deleteSession = useStore((state) => state.deleteSession);
+  const setSessionPinned = useStore((state) => state.setSessionPinned);
   const loadMoreSessions = useStore((state) => state.loadMoreSessions);
   const hasMore = useStore((state) => state.sessionHasMore);
   const loadingMore = useStore((state) => state.loadingMoreSessions);
@@ -76,11 +79,27 @@ export function SessionList({
     [order, sessions],
   );
 
+  // Contract §32: the pin block is its own list (the service keeps those rows
+  // out of the paged `items`). Rendering both is what makes a session pinned on
+  // another client visible before its page was ever loaded.
+  const pinnedRows = useMemo(
+    () =>
+      pinnedIds
+        .map((id) => sessions[id])
+        .filter((session): session is Session => Boolean(session)),
+    [pinnedIds, sessions],
+  );
+  const canPin = connected && Boolean(server?.capabilities?.includes('sessions.pin'));
+
   const searching = query.trim().length > 0;
+  // Search filters both halves; the group builder then removes any id that the
+  // service listed twice and lifts >50 overflow pins into the pin group.
+  const shownPinned = filterSessions(pinnedRows, query);
   const shown = filterSessions(sorted, query);
   // Recomputed every render: cheap for ≤ a few hundred rows, and the day
   // boundary (plus a language switch) is always current.
-  const groups = groupSessions(shown);
+  const groups = groupSessionList({ pinned: shownPinned, items: shown });
+  const loadedCount = new Set([...sorted, ...pinnedRows].map((session) => session.id)).size;
 
   const create = async () => {
     await newSession(title);
@@ -144,8 +163,8 @@ export function SessionList({
           n
         </span>
         <span className="session-head-title">{t('session.title')}</span>
-        <span className="session-count" aria-label={t('session.count', { n: sorted.length })}>
-          {sorted.length}
+        <span className="session-count" aria-label={t('session.count', { n: loadedCount })}>
+          {loadedCount}
           {hasMore ? '+' : ''}
         </span>
         <span className="spacer" />
@@ -274,6 +293,7 @@ export function SessionList({
                       actionsFor === session.id && 'is-actions',
                     )}
                     data-session-id={session.id}
+                    data-pinned={pinned ? 'true' : undefined}
                   >
                     <button
                       type="button"
@@ -287,7 +307,7 @@ export function SessionList({
                       <span className="session-title" title={session.title}>
                         {pinned && (
                           <span className="session-pin" aria-hidden="true">
-                            ⌖
+                            <PinIcon filled size={11} />
                           </span>
                         )}
                         {session.title}
@@ -298,6 +318,26 @@ export function SessionList({
                         {sessionProject && <span className="session-project">{sessionProject}</span>}
                       </span>
                     </button>
+                    {canPin && (
+                      <button
+                        type="button"
+                        className="session-action session-pin-toggle"
+                        title={pinned ? t('session.unpin') : t('session.pin')}
+                        aria-label={
+                          pinned
+                            ? t('session.unpinAria', { title: session.title })
+                            : t('session.pinAria', { title: session.title })
+                        }
+                        data-testid={`session-pin-${session.id}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          setActionsFor(null);
+                          void setSessionPinned(session.id, !pinned);
+                        }}
+                      >
+                        <PinIcon filled={pinned} size={14} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="session-action session-delete"

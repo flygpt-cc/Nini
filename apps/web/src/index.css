@@ -1639,9 +1639,18 @@ textarea {
   /* 行尾操作按钮尺寸：细指针 26px，触屏 / 窄屏 44px（见文件末尾的媒体查询）。
    * 行内容的右内边距跟着它走，所以 hover 出现图标时标题不会跳。 */
   --action-size: 26px;
+  /* 行尾操作槽位数：触屏 `⋯` 打开后是 2 个（置顶 + 删除），
+   * 鼠标 hover 时是 3 个（置顶 + 删除 + ⋯）。 */
+  --action-slots: 2;
   position: relative;
   display: flex;
   align-items: stretch;
+}
+
+@media (hover: hover) {
+  .session-row {
+    --action-slots: 3;
+  }
 }
 
 .session-item {
@@ -1653,7 +1662,7 @@ textarea {
   flex-direction: column;
   justify-content: center;
   gap: 3px;
-  padding: 7px calc(4px + 2 * var(--action-size) + 10px) 7px 14px;
+  padding: 7px calc(4px + var(--action-slots) * var(--action-size) + 10px) 7px 14px;
   border: 0;
   border-radius: 0;
   background: transparent;
@@ -1695,7 +1704,9 @@ textarea {
 }
 
 .session-pin {
+  display: inline-flex;
   margin-right: 4px;
+  vertical-align: -1px;
   color: var(--indigo-soft);
 }
 
@@ -1732,12 +1743,13 @@ textarea {
 }
 
 /* Row actions follow the input modality (no permanent icon on a mouse):
- *   hover:hover → nothing at rest; `⌫` + `⋯` appear on row hover, keyboard
- *                 focus (`:focus-within`) or on the selected row;
+ *   hover:hover → nothing at rest; `置顶` + `⌫` + `⋯` appear on row hover,
+ *                 keyboard focus (`:focus-within`) or when `⋯` is toggled;
  *   hover:none  → `⋯` is always visible (discoverability) and tapping it swaps
- *                 in `⌫` at the same spot.
+ *                 in `置顶` + `⌫` at the same spot.
  * `⋯` is the touch affordance; on a mouse it is the secondary entry so the row
  * end stays calm until the pointer touches it. */
+.session-pin-toggle,
 .session-delete,
 .session-dots {
   position: absolute;
@@ -1757,6 +1769,23 @@ textarea {
   opacity: 0;
 }
 
+/* `⌫` sits one slot left of `⋯` in both modalities (touch: the slot `⋯`
+ * vacates when the panel opens). */
+.session-delete {
+  right: calc(4px + var(--action-size) + 4px);
+}
+
+/* Mouse only: the pin button is the third slot, left of `⌫`. */
+@media (hover: hover) {
+  .session-pin-toggle {
+    right: calc(4px + 2 * (var(--action-size) + 4px));
+  }
+}
+
+.session-pin-toggle {
+  color: var(--indigo-soft);
+}
+
 .session-dots {
   display: none;
 }
@@ -1771,13 +1800,11 @@ textarea {
 
   .session-row:hover .session-delete,
   .session-row:focus-within .session-delete,
-  .session-row.is-actions .session-delete {
+  .session-row.is-actions .session-delete,
+  .session-row:hover .session-pin-toggle,
+  .session-row:focus-within .session-pin-toggle,
+  .session-row.is-actions .session-pin-toggle {
     opacity: 1;
-  }
-
-  /* Both visible: `⋯` hugs the row end, `⌫` sits just left of it. */
-  .session-delete {
-    right: calc(4px + var(--action-size) + 4px);
   }
 }
 
@@ -1799,6 +1826,10 @@ textarea {
   .session-row.is-actions .session-delete {
     opacity: 1;
   }
+
+  .session-row.is-actions .session-pin-toggle {
+    opacity: 1;
+  }
 }
 
 /* `:not(:disabled)` is deliberately absent: the row action is not a `.icon-btn`,
@@ -1809,6 +1840,12 @@ textarea {
   color: var(--err);
 }
 
+.session-pin-toggle:hover {
+  background: transparent;
+  color: var(--indigo);
+}
+
+.session-pin-toggle:focus-visible,
 .session-delete:focus-visible,
 .session-dots:focus-visible {
   outline: 2px solid var(--indigo);
@@ -4734,4 +4771,138 @@ html.nini-bg *::after {
   color: var(--text-faint);
   font-family: var(--mono);
   font-size: 12px;
+}
+
+/* ---------------------------------------------------- desktop window role
+   The badge is a hint, not a control: small, dim, and only present inside the
+   Tauri shell (or a browser that was opened with `?mode=`). */
+.mode-badge-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.mode-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  cursor: pointer;
+  max-width: 220px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mode-badge:hover {
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+
+.mode-badge-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-faint);
+  flex: none;
+}
+
+.mode-badge-wrap[data-window-mode='host'] .mode-badge-dot {
+  background: var(--mint);
+}
+
+.mode-badge-wrap[data-window-mode='client'] .mode-badge-dot {
+  background: var(--indigo-soft);
+}
+
+.mode-details-scrim {
+  position: fixed;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  cursor: default;
+  z-index: 40;
+}
+
+.mode-details {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 320px;
+  max-width: 80vw;
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-pop);
+  z-index: 41;
+}
+
+.mode-details-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+}
+
+.mode-details dl {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 6px 10px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.mode-details dt {
+  color: var(--text-muted);
+}
+
+.mode-details dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mode-details dd code,
+.mode-hint code {
+  background: var(--code-bg);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.mode-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+/* Host window pointing at a remote URL: never switch silently. */
+.connect-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+}
+
+.connect-choice strong {
+  font-size: 13px;
+}
+
+.connect-choice .btn {
+  width: 100%;
 }

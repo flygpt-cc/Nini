@@ -1,0 +1,766 @@
+#!/usr/bin/env node
+/**
+ * Session pinning end-to-end (contract §32) — CDP + a fake direct service.
+ *
+ *   node apps/web/scripts/e2e-pin.mjs
+ *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-pin.mjs   # reuse dist/
+ *
+ * Exercises the whole client path against a stub that behaves like the real
+ * service: `GET /api/sessions` keeps pinned rows out of the paged `items` and
+ * answers a separate `pinned[]` (`pinned_at DESC`); `POST/DELETE
+ * /api/sessions/{id}/pin` changes one row and answers `{ok, session}`; the stub
+ * state survives a reload (that is the persistence check).
+ *
+ *   A. phone drawer — pin through `⋯` → `置顶` action: the pin group appears
+ *      above `今天`, the row is marked and the timeline no longer duplicates it.
+ *   B. reload — the stub still has the pin, so the group is there on cold boot.
+ *   C. search — a query filters the pin group *and* the timeline (no request).
+ *   D. unpin — the row returns to its exact timeline position.
+ *   E. desktop sidebar — the pin action follows hover, clicking it pins.
+ *   F. light + dark screenshots, plus one with the row actions revealed.
+ *
+ * Exit code 0 only when every check passes.
+ */
+
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import WS from 'ws';
+
+import {
+  buildWeb,
+  captureFailure,
+  clickExpression,
+  connectCdp,
+  createRunner,
+  freePort,
+  log,
+  makeMust,
+  openPage,
+  sleep,
+  startChrome,
+  startStaticServer,
+  stopChrome,
+} from './lib/e2e-harness.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(HERE, '..');
+const REPO_ROOT = path.resolve(WEB_DIR, '../..');
+const DIST = path.join(WEB_DIR, 'dist');
+const OUT = path.join(WEB_DIR, 'screenshots');
+
+const TOKEN = 'e2e-pin-token';
+/** Fixed local clock so `今天` / `昨天` never depend on when the suite runs. */
+const FIXED_CLOCK = new Date(2026, 11, 3, 12, 0, 0);
+
+/** 8 today-sessions, newest first; every other one is a `Web` title. */
+const SESSIONS = Array.from({ length: 8 }, (_, index) => {
+  const updated = new Date(2026, 11, 3, 11, 50 - index * 5, 0);
+  return {
+    id: `ses_pin_${index + 1}`,
+    title: index % 2 === 0 ? `#${index + 1} Web 会话` : `#${index + 1} TUI 会话`,
+    cwd: '/Users/example/nini',
+    model: 'deepseek-flash',
+    status: 'idle',
+    pinned_at: null,
+    created_at: updated.toISOString(),
+    updated_at: updated.toISOString(),
+  };
+});
+const TITLES = SESSIONS.map((session) => session.title);
+/** The row the suite pins: `#3 Web 会话` (index 2). */
+const TARGET = SESSIONS[2];
+const PINNED_AT = '2026-12-03T11:59:00.000Z';
+
+// ---------------------------------------------------------------------------
+// fake direct service: persistent pins + keyset paging + one WS
+// ---------------------------------------------------------------------------
+
+class FakeService {
+  constructor() {
+    this.requests = [];
+    this.sockets = new Set();
+    this.seq = 1;
+    /** id → pin instant; the stub's database (survives a page reload). */
+    this.pins = new Map();
+    /** One-shot 500 on the next pin write (rollback + toast check). */
+    this.failNextPin = false;
+  }
+
+  sessions() {
+    return SESSIONS.map((session) => ({
+      ...session,
+      pinned_at: this.pins.get(session.id) ?? null,
+    }));
+  }
+
+  /** Contract §32: pinned rows are lifted out of `items` (cap 50 here). */
+  pageOf(rawLimit, rawBefore) {
+    const limit = Math.max(1, Math.min(Number(rawLimit) || 30, 200));
+    const start = rawBefore ? Math.max(0, Number(String(rawBefore).replace('off:', '')) || 0) : 0;
+    const pinned = this.sessions()
+      .filter((session) => session.pinned_at)
+      .sort((a, b) => (a.pinned_at < b.pinned_at ? 1 : a.pinned_at > b.pinned_at ? -1 : 0));
+    const pinnedIds = new Set(pinned.map((session) => session.id));
+    const items = this.sessions().filter((session) => !pinnedIds.has(session.id));
+    const tail = items.slice(start, start + limit);
+    const next = start + limit < items.length ? `off:${start + limit}` : null;
+    return { items: tail, pinned, has_more: next !== null, next_before: next };
+  }
+
+  async handle(req, res, url) {
+    const pathname = url.pathname;
+    if (pathname !== '/health' && !pathname.startsWith('/api/')) return false;
+    this.requests.push({ method: req.method, path: pathname, query: url.search, at: Date.now() });
+
+    if (pathname === '/health') {
+      this.json(res, 200, { ok: true, name: 'nini-pin-e2e', version: '0.1.0' });
+      return true;
+    }
+    if ((req.headers.authorization || '') !== `Bearer ${TOKEN}`) {
+      this.json(res, 401, { code: 'unauthorized', message: 'bad token' });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/info') {
+      this.json(res, 200, {
+        server_id: 'srv_pin_e2e',
+        name: 'nini-pin-e2e',
+        version: '0.1.0',
+        protocol: 1,
+        workspace: '/Users/example/nini',
+        // Contract §32 is advertised; the row action only renders when it is.
+        capabilities: ['files', 'providers', 'sessions.pin'],
+        model: 'deepseek-flash',
+        model_source: 'file',
+        provider_id: 'deepseek-mainland',
+      });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/providers') {
+      this.json(res, 200, {
+        default: 'deepseek-mainland/deepseek-flash',
+        providers: [
+          {
+            id: 'deepseek-mainland',
+            name: 'DeepSeek',
+            base_url: 'https://example.invalid/v1',
+            models: [{ id: 'deepseek-flash', name: 'DeepSeek Flash' }],
+            has_key: true,
+            source: 'manual',
+          },
+        ],
+      });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/sessions') {
+      this.json(res, 200, this.pageOf(url.searchParams.get('limit'), url.searchParams.get('before')));
+      return true;
+    }
+
+    const pinMatch = /^\/api\/sessions\/([^/]+)\/pin$/.exec(pathname);
+    if (pinMatch && (req.method === 'POST' || req.method === 'DELETE')) {
+      const id = decodeURIComponent(pinMatch[1]);
+      const session = SESSIONS.find((item) => item.id === id);
+      if (!session) {
+        this.json(res, 404, { code: 'not_found', message: 'no session' });
+        return true;
+      }
+      if (this.failNextPin) {
+        this.failNextPin = false;
+        this.json(res, 500, { code: 'internal', message: 'stub pin failure' });
+        return true;
+      }
+      const first = this.pins.get(id);
+      if (req.method === 'POST') this.pins.set(id, first ?? PINNED_AT);
+      else this.pins.delete(id);
+      const updated = {
+        ...session,
+        pinned_at: this.pins.get(id) ?? null,
+      };
+      // The real service publishes `session.updated`; the stub sends it so the
+      // event path is exercised too (the client also applied it optimistically).
+      this.broadcast({
+        v: 1,
+        seq: this.nextSeq(),
+        ts: new Date(FIXED_CLOCK).toISOString(),
+        type: 'session.updated',
+        session: id,
+        data: { session: updated },
+      });
+      this.json(res, 200, { ok: true, session: updated });
+      return true;
+    }
+
+    const snapshot = /^\/api\/sessions\/([^/]+)\/snapshot$/.exec(pathname);
+    if (req.method === 'GET' && snapshot) {
+      const session = this.sessions().find((item) => item.id === decodeURIComponent(snapshot[1]));
+      if (!session) {
+        this.json(res, 404, { code: 'not_found', message: 'no session' });
+        return true;
+      }
+      this.json(res, 200, {
+        session,
+        messages: [],
+        last_seq: this.seq,
+        has_more: false,
+      });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/files/tree') {
+      this.json(res, 200, { path: '.', children: [] });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/providers/presets') {
+      this.json(res, 200, { items: [] });
+      return true;
+    }
+    this.json(res, 404, { code: 'not_found', message: `${req.method} ${pathname}` });
+    return true;
+  }
+
+  nextSeq() {
+    this.seq += 1;
+    return this.seq;
+  }
+
+  broadcast(message) {
+    for (const socket of this.sockets) this.send(socket, message);
+  }
+
+  attachWebSocket(server) {
+    const wss = new WS.Server({ server, path: '/ws' });
+    wss.on('connection', (socket, req) => {
+      const url = new URL(req.url || '/ws', 'http://local');
+      if (url.searchParams.get('token') !== TOKEN) {
+        socket.close(4401, 'unauthorized');
+        return;
+      }
+      this.sockets.add(socket);
+      socket.on('close', () => this.sockets.delete(socket));
+      socket.on('message', (data) => {
+        try {
+          if (JSON.parse(data.toString()).type === 'ping') {
+            socket.send(JSON.stringify({ type: 'pong', seq: this.seq }));
+          }
+        } catch {
+          /* ignore */
+        }
+      });
+      this.send(socket, {
+        v: 1,
+        seq: this.seq,
+        ts: new Date(FIXED_CLOCK).toISOString(),
+        type: 'server.hello',
+        session: null,
+        data: {
+          server_id: 'srv_pin_e2e',
+          name: 'nini-pin-e2e',
+          version: '0.1.0',
+          protocol: 1,
+          workspace: '/Users/example/nini',
+          capabilities: ['files', 'providers', 'sessions.pin'],
+        },
+      });
+    });
+  }
+
+  send(socket, message) {
+    if (socket.readyState !== WS.OPEN) return;
+    try {
+      socket.send(JSON.stringify(message));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  json(res, status, payload) {
+    const body = JSON.stringify(payload);
+    res.writeHead(status, {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(body),
+    });
+    res.end(body);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// page helpers
+// ---------------------------------------------------------------------------
+
+async function shoot(page, name) {
+  const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+  await mkdir(OUT, { recursive: true });
+  await writeFile(path.join(OUT, name), Buffer.from(data, 'base64'));
+  log(`· 截图：screenshots/${name}`);
+}
+
+/** Freeze `Date` so `今天` / `昨天` are stable regardless of wall-clock time. */
+async function freezeClock(page) {
+  await page.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: `(() => {
+      const RealDate = Date;
+      const FIXED = ${FIXED_CLOCK.getTime()};
+      class FrozenDate extends RealDate {
+        constructor(...args) {
+          if (args.length === 0) super(FIXED);
+          else super(...args);
+        }
+        static now() { return FIXED; }
+      }
+      window.Date = FrozenDate;
+    })();`,
+  });
+}
+
+async function setViewport(page, width, height, mobile) {
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: mobile ? 2 : 1,
+    mobile,
+  });
+  await page.send(
+    'Emulation.setTouchEmulationEnabled',
+    mobile ? { enabled: true, maxTouchPoints: 1 } : { enabled: false },
+  );
+}
+
+/** Seed the direct connection (same origin) so `/` boots without the form. */
+async function bootConsole(page, base, theme) {
+  await page.send('Page.navigate', { url: `${base}/connect` });
+  await page.waitFor(`document.readyState === 'complete'`, 20000);
+  await page.evaluate(`(() => {
+    localStorage.setItem('nini.theme', ${JSON.stringify(theme)});
+    localStorage.setItem('nini.web.connection', JSON.stringify({
+      mode: 'direct',
+      baseUrl: location.origin,
+      token: ${JSON.stringify(TOKEN)},
+    }));
+    return true;
+  })()`);
+  await page.send('Page.navigate', { url: `${base}/` });
+  const ready = await page.waitFor(
+    `!!document.querySelector('.sessions .session-item') && !!document.querySelector('.composer textarea')`,
+    25000,
+  );
+  if (!ready) throw new Error('控制台没起来（会话列表或输入框缺失）');
+  await sleep(300);
+}
+
+async function openDrawer(page) {
+  await page.evaluate(clickExpression('.topbar-menu'));
+  const opened = await page.waitFor(
+    `document.querySelector('.sessions')?.classList.contains('is-open')`,
+    3000,
+  );
+  if (!opened) throw new Error('抽屉没有打开');
+  await sleep(260);
+}
+
+const groupHeads = () =>
+  `[...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim())`;
+const rowTitles = () =>
+  `[...document.querySelectorAll('.session-item .session-title')].map((el) => el.textContent.trim())`;
+
+/** Open the row action panel (touch) and click its pin button. */
+async function togglePin(page, sessionId) {
+  const clicked = await page.evaluate(`(() => {
+    const row = document.querySelector('[data-session-id=${JSON.stringify(sessionId)}]');
+    if (!row) return 'no-row';
+    const pin = row.querySelector('[data-testid="session-pin-${sessionId}"]');
+    if (!pin) return 'no-pin';
+    row.querySelector('.session-dots')?.click();
+    return 'ok';
+  })()`);
+  if (clicked !== 'ok') throw new Error(`pin action unavailable: ${clicked}`);
+  await sleep(120);
+  await page.evaluate(
+    clickExpression(`[data-session-id=${JSON.stringify(sessionId)}] [data-testid="session-pin-${sessionId}"]`),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// A. phone: pin through the row action
+// ---------------------------------------------------------------------------
+
+async function phoneScenario({ runner, page, base, service }) {
+  const { evaluate } = page;
+
+  await freezeClock(page);
+  await setViewport(page, 390, 844, true);
+  await bootConsole(page, base, 'dark');
+  await openDrawer(page);
+
+  runner.check(
+    '390 初始只有「今天」一个组',
+    JSON.stringify(await evaluate(groupHeads())) === JSON.stringify(['今天']),
+    JSON.stringify(await evaluate(groupHeads())),
+  );
+  runner.check(
+    '390 初始 8 条且没有置顶组',
+    (await evaluate(`document.querySelectorAll('.session-item').length`)) === SESSIONS.length,
+    String(await evaluate(`document.querySelectorAll('.session-item').length`)),
+  );
+
+  // Touch: `⋯` is permanent; tapping it reveals the pin action with a text label.
+  const action = await evaluate(`(() => {
+    const row = document.querySelector('[data-session-id="${TARGET.id}"]');
+    const dots = row?.querySelector('.session-dots');
+    if (!row || !dots) return null;
+    const pin = row.querySelector('[data-testid="session-pin-${TARGET.id}"]');
+    return {
+      dotsOpacity: Number(getComputedStyle(dots).opacity),
+      pinOpacity: pin ? Number(getComputedStyle(pin).opacity) : null,
+      pinTitle: pin?.getAttribute('title') ?? '',
+      pinSvg: Boolean(pin?.querySelector('svg')),
+      pinLabel: pin?.getAttribute('aria-label') ?? '',
+    };
+  })()`);
+  runner.check(
+    '390 触屏 ⋯ 常驻，置顶操作默认隐藏且是 pin 图标（不是 emoji）',
+    Boolean(action) &&
+      action.dotsOpacity > 0 &&
+      action.pinOpacity === 0 &&
+      action.pinSvg === true &&
+      action.pinTitle === '置顶' &&
+      action.pinLabel.includes(TARGET.title),
+    JSON.stringify(action),
+  );
+
+  await evaluate(`(() => {
+    document.querySelector('[data-session-id="${TARGET.id}"] .session-dots').click();
+    return true;
+  })()`);
+  await page.waitFor(
+    `Number(getComputedStyle(document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')).opacity) === 1`,
+    3000,
+  );
+  await sleep(150);
+  await shoot(page, 'pin-row-actions.png');
+
+  const postsBefore = service.requests.filter(
+    (item) => item.method === 'POST' && item.path.endsWith('/pin'),
+  ).length;
+  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`));
+
+  const pinned = await page.waitFor(
+    `document.querySelector('.session-group-head')?.textContent.trim() === '置顶'`,
+    5000,
+  );
+  runner.check('390 置顶后出现「置顶」组（在「今天」之前）', Boolean(pinned));
+  const afterPinHeads = await evaluate(groupHeads());
+  runner.check(
+    '390 组顺序：置顶 / 今天',
+    JSON.stringify(afterPinHeads) === JSON.stringify(['置顶', '今天']),
+    JSON.stringify(afterPinHeads),
+  );
+  const pinnedShape = await evaluate(
+    `(() => {
+      const group = document.querySelector('.session-group[data-group="pinned"]');
+      const rows = group ? [...group.querySelectorAll('.session-row')] : [];
+      return {
+        count: rows.length,
+        first: rows[0]?.getAttribute('data-session-id'),
+        pinned: rows[0]?.getAttribute('data-pinned'),
+        mark: Boolean(rows[0]?.querySelector('.session-pin svg')),
+        total: document.querySelectorAll('.session-item').length,
+      };
+    })()`,
+  );
+  runner.check(
+    '390 置顶组只有 1 行、带 pin 标记、总数仍是 8（无重复）',
+    pinnedShape.count === 1 &&
+      pinnedShape.first === TARGET.id &&
+      pinnedShape.pinned === 'true' &&
+      pinnedShape.mark === true &&
+      pinnedShape.total === SESSIONS.length,
+    JSON.stringify(pinnedShape),
+  );
+  const postsAfter = service.requests.filter(
+    (item) => item.method === 'POST' && item.path.endsWith('/pin'),
+  ).length;
+  runner.check(
+    '390 置顶发出 POST /api/sessions/{id}/pin',
+    postsAfter === postsBefore + 1,
+    `${postsBefore} → ${postsAfter}`,
+  );
+
+  // The optimistic move must not have dropped the row from the timeline order.
+  const timelineTitles = await evaluate(
+    `[...document.querySelectorAll('.session-group:not([data-group="pinned"]) .session-item .session-title')].map((el) => el.textContent.trim())`,
+  );
+  runner.check(
+    '390 时间线保持原顺序（去掉置顶那条）',
+    JSON.stringify(timelineTitles) === JSON.stringify(TITLES.filter((_, i) => i !== 2)),
+    JSON.stringify(timelineTitles),
+  );
+
+  await evaluate(`(() => { document.querySelector('.session-scroll').scrollTop = 0; return true; })()`);
+  await sleep(200);
+  await shoot(page, 'pin-drawer-dark.png');
+
+  // --- reload: the stub keeps the pin, so a cold boot shows the group again
+  await page.send('Page.navigate', { url: `${base}/` });
+  await page.waitFor(`!!document.querySelector('.sessions .session-item')`, 20000);
+  await sleep(500);
+  await openDrawer(page);
+  const persisted = await evaluate(
+    `(() => {
+      const heads = [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim());
+      const group = document.querySelector('.session-group[data-group="pinned"]');
+      return { heads, first: group?.querySelector('.session-row')?.getAttribute('data-session-id') ?? null };
+    })()`,
+  );
+  runner.check(
+    '390 刷新后置顶仍在（stub 持久化，pinned[] 进入 store）',
+    JSON.stringify(persisted.heads) === JSON.stringify(['置顶', '今天']) &&
+      persisted.first === TARGET.id,
+    JSON.stringify(persisted),
+  );
+
+  // --- search filters the pin group and the timeline, without a request
+  const requestsBefore = service.requests.length;
+  await evaluate(`(() => {
+    const el = document.querySelector('[data-testid="session-search"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, 'web');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  const searched = await page.waitFor(
+    `(() => {
+      const heads = [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim());
+      const titles = [...document.querySelectorAll('.session-item .session-title')].map((el) => el.textContent.trim());
+      return heads[0] === '置顶' && titles.length === 4 && titles.every((t) => t.toLowerCase().includes('web'));
+    })()`,
+    5000,
+  );
+  runner.check(
+    '390 搜索同时过滤置顶区与时间线（4 条 Web）',
+    Boolean(searched),
+    JSON.stringify({
+      heads: await evaluate(groupHeads()),
+      titles: await evaluate(rowTitles()),
+    }),
+  );
+
+  // A query that only matches timeline rows drops the (empty) pin group.
+  await evaluate(`(() => {
+    const el = document.querySelector('[data-testid="session-search"]');
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+    setter.call(el, 'tui');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return true;
+  })()`);
+  runner.check(
+    '390 置顶行不匹配搜索时置顶组消失',
+    JSON.stringify(await evaluate(groupHeads())) === JSON.stringify(['今天']) &&
+      (await evaluate(`document.querySelectorAll('.session-item').length`)) === 4,
+    JSON.stringify({ heads: await evaluate(groupHeads()) }),
+  );
+  const requestsAfter = service.requests.length;
+  runner.check(
+    '390 搜索不发任何请求',
+    requestsAfter === requestsBefore,
+    `${requestsBefore} → ${requestsAfter}`,
+  );
+  await evaluate(clickExpression('[data-testid="session-search-clear"]'));
+  await page.waitFor(`document.querySelectorAll('.session-item').length === ${SESSIONS.length}`, 5000);
+
+  // --- unpin: the row goes back to its exact timeline position
+  await togglePin(page, TARGET.id);
+  const unpinned = await page.waitFor(
+    `(() => {
+      const heads = [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim());
+      return heads.length === 1 && heads[0] === '今天';
+    })()`,
+    5000,
+  );
+  runner.check('390 取消置顶后「置顶」组消失', Boolean(unpinned));
+  const restored = await evaluate(
+    `[...document.querySelectorAll('.session-item .session-title')].map((el) => el.textContent.trim())`,
+  );
+  runner.check(
+    '390 取消置顶后回到时间线原位（顺序 1:1）',
+    JSON.stringify(restored) === JSON.stringify(TITLES),
+    JSON.stringify(restored),
+  );
+  const deletes = service.requests.filter(
+    (item) => item.method === 'DELETE' && item.path.endsWith('/pin'),
+  ).length;
+  runner.check('390 取消置顶发出 DELETE /api/sessions/{id}/pin', deletes === 1, String(deletes));
+
+  // --- a failed pin rolls back and toasts (still 今天, still 8 rows)
+  service.failNextPin = true;
+  await togglePin(page, TARGET.id);
+  const rolledBack = await page.waitFor(
+    `(() => {
+      const heads = [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim());
+      return heads.length === 1 && heads[0] === '今天' && document.querySelectorAll('.session-item').length === ${SESSIONS.length};
+    })()`,
+    5000,
+  );
+  const toast = await evaluate(
+    `document.querySelector('.toasts')?.textContent ?? ''`,
+  );
+  runner.check(
+    '390 置顶失败回滚并提示（无置顶组、8 条不变）',
+    Boolean(rolledBack) && toast.includes('置顶失败'),
+    JSON.stringify({ rolledBack, toast }),
+  );
+
+  await shoot(page, 'pin-rollback.png');
+}
+
+// ---------------------------------------------------------------------------
+// B. desktop sidebar: hover reveals the pin action
+// ---------------------------------------------------------------------------
+
+async function desktopScenario({ runner, page, base, service }) {
+  const { evaluate } = page;
+  await freezeClock(page);
+  await setViewport(page, 1024, 768, false);
+  await bootConsole(page, base, 'dark');
+
+  runner.check(
+    '1024 侧栏是常驻会话列表',
+    Boolean(await evaluate(`!!document.querySelector('.sessions .session-item')`)),
+  );
+
+  const rows = await evaluate(
+    `[...document.querySelectorAll('.session-row')].map((row) => ({
+      id: row.getAttribute('data-session-id'),
+      title: row.querySelector('.session-title')?.textContent.trim(),
+    }))`,
+  );
+  const rowIndex = rows.findIndex((row) => row.id === TARGET.id);
+  const point = await evaluate(`(() => {
+    const row = document.querySelectorAll('.session-row')[${rowIndex}];
+    const r = row.getBoundingClientRect();
+    return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2) };
+  })()`);
+  const pinOpacity = () =>
+    evaluate(
+      `Number(getComputedStyle(document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]')).opacity)`,
+    );
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
+  await sleep(150);
+  const resting = await pinOpacity();
+  await page.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+  await sleep(220);
+  const hovered = await pinOpacity();
+  runner.check(
+    '1024 鼠标 hover 才显示置顶按钮（0 → 1）',
+    resting === 0 && hovered === 1,
+    `${resting} → ${hovered}`,
+  );
+
+  const title = await evaluate(
+    `document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]').getAttribute('title')`,
+  );
+  runner.check('1024 未置顶时原标题是「置顶」', title === '置顶', String(title));
+
+  await evaluate(clickExpression(`[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]`));
+  const group = await page.waitFor(
+    `document.querySelector('.session-group-head')?.textContent.trim() === '置顶'`,
+    5000,
+  );
+  runner.check('1024 点置顶后侧栏出现置顶组', Boolean(group));
+  const label = await evaluate(
+    `document.querySelector('[data-session-id="${TARGET.id}"] [data-testid="session-pin-${TARGET.id}"]').getAttribute('title')`,
+  );
+  runner.check('1024 置顶后按钮变成「取消置顶」', label === '取消置顶', String(label));
+  runner.check(
+    '1024 置顶写入 stub',
+    service.pins.get(TARGET.id) === PINNED_AT,
+    JSON.stringify([...service.pins.entries()]),
+  );
+  await shoot(page, 'pin-sidebar-1024.png');
+}
+
+// ---------------------------------------------------------------------------
+// C. light theme
+// ---------------------------------------------------------------------------
+
+async function lightScenario({ runner, page, base, service }) {
+  const { evaluate } = page;
+  // Pinned on the stub from the desktop pass: a cold boot must render it.
+  service.pins.set(TARGET.id, PINNED_AT);
+  await freezeClock(page);
+  await setViewport(page, 390, 844, true);
+  await bootConsole(page, base, 'light');
+  await openDrawer(page);
+  await sleep(200);
+
+  const surface = await evaluate(`(() => {
+    const group = document.querySelector('.session-group[data-group="pinned"]');
+    const head = group?.querySelector('.session-group-head');
+    return {
+      heads: [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim()),
+      rows: group ? group.querySelectorAll('.session-row').length : 0,
+      headBg: head ? getComputedStyle(head).backgroundColor : '',
+      pinColor: group ? getComputedStyle(group.querySelector('.session-pin')).color : '',
+    };
+  })()`);
+  runner.check(
+    '390 浅色：置顶组在「今天」前且可见',
+    JSON.stringify(surface.heads) === JSON.stringify(['置顶', '今天']) && surface.rows === 1,
+    JSON.stringify(surface),
+  );
+  runner.check(
+    '390 浅色置顶组头是纸色背景（sticky 不透明）',
+    surface.headBg === 'rgb(244, 244, 240)',
+    surface.headBg,
+  );
+  await shoot(page, 'pin-drawer-light.png');
+}
+
+// ---------------------------------------------------------------------------
+// main
+// ---------------------------------------------------------------------------
+
+async function main() {
+  buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
+
+  const runner = createRunner();
+  const service = new FakeService();
+  const port = await freePort();
+  const server = await startStaticServer({
+    port,
+    distDir: DIST,
+    handleRequest: (req, res, url) => service.handle(req, res, url),
+  });
+  service.attachWebSocket(server);
+  const base = `http://127.0.0.1:${port}`;
+
+  const chrome = await startChrome();
+  const cdp = await connectCdp(chrome.wsUrl);
+  let page;
+
+  try {
+    page = await openPage(cdp, 'about:blank');
+    await phoneScenario({ runner, page, base, service });
+
+    await cdp.send('Target.closeTarget', { targetId: page.targetId });
+    page = await openPage(cdp, 'about:blank');
+    await desktopScenario({ runner, page, base, service });
+
+    await cdp.send('Target.closeTarget', { targetId: page.targetId });
+    page = await openPage(cdp, 'about:blank');
+    await lightScenario({ runner, page, base, service });
+  } catch (error) {
+    log(`· 场景中断：${error.message}`);
+    if (page) await captureFailure(cdp, page.sessionId);
+    runner.check('场景完整执行', false, error.message);
+  } finally {
+    cdp.close();
+    await stopChrome(chrome);
+    server.close();
+  }
+
+  const failed = runner.summary('pin e2e');
+  process.exit(failed > 0 ? 1 : 0);
+}
+
+await main();
