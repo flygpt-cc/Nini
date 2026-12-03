@@ -12,11 +12,13 @@ import {
 
 import type { Session } from '../api/types';
 import { t } from '../i18n';
+import { useLang } from '../lang/useLang';
 import {
   filterSessionsByTitle,
   groupSessionsByDay,
   type SessionSection,
 } from '../sessions/grouping';
+import { formatDayKey } from '../store/selectors';
 import { spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { SessionRow } from './SessionRow';
 
@@ -60,7 +62,7 @@ function sectionLabel(section: SessionSection<Session>): string {
     case 'unknown':
       return t('sessions.group.unknown');
     default:
-      return section.date ?? '';
+      return section.date ? formatDayKey(section.date) : '';
   }
 }
 
@@ -93,6 +95,7 @@ export function SessionList({
 }: SessionListProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  const lang = useLang();
   const [query, setQuery] = useState('');
   const searching = query.trim().length > 0;
 
@@ -149,6 +152,9 @@ export function SessionList({
 
       <SectionList<Session, SessionSection<Session>>
         sections={sections}
+        // `sections` is memoised on the data, so the language has to be the
+        // prop that tells VirtualizedList to repaint its recycled cells.
+        extraData={lang}
         keyExtractor={(item) => item.id}
         renderItem={({ item, section }) => (
           <SessionRow

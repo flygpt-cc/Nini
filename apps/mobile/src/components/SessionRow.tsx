@@ -3,7 +3,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Session } from '../api/types';
 import { t } from '../i18n';
-import { formatStamp, sessionStatusLabel } from '../store/selectors';
+import { formatRelative, sessionStatusLabel } from '../store/selectors';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface SessionRowProps {
@@ -102,7 +102,9 @@ export function SessionRow({
         <Text style={styles.meta} numberOfLines={1}>
           {session.cwd || session.model || '—'}
         </Text>
-        <Text style={styles.time}>{formatStamp(session.updated_at || session.created_at)}</Text>
+        <Text style={styles.time}>
+          {formatRelative(session.updated_at || session.created_at || '')}
+        </Text>
       </View>
       {actionable ? (
         <Pressable

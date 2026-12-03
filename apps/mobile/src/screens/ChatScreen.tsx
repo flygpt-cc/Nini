@@ -49,6 +49,7 @@ import {
 } from '../composer/trigger';
 import { t } from '../i18n';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
+import { useLang } from '../lang/useLang';
 import { queueLayout } from '../queue/layout';
 import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
@@ -98,6 +99,9 @@ export function ChatScreen({
 }: ChatScreenProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  // Subscribe + pass as `extraData`: the transcript is virtualised, so a
+  // language switch must invalidate the recycled rows and the composer menu.
+  const lang = useLang();
   const {
     state,
     phase,
@@ -463,7 +467,8 @@ export function ChatScreen({
       path: hit.path,
       pathKind: hit.kind,
     }));
-  }, [trigger, hits, searching]);
+    // Copy inside (`t()`), so the rows rebuild when the language flips.
+  }, [trigger, hits, searching, lang]);
 
   const menuOpen = trigger !== null && menuRows.length > 0;
 
@@ -678,6 +683,7 @@ export function ChatScreen({
         <FlatList
           ref={listRef}
           data={newestFirst}
+          extraData={lang}
           inverted
           keyExtractor={(item) => item.id}
           renderItem={({ item }) => <MessageBubble message={item} />}

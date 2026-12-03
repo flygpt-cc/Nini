@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { t } from '../i18n';
 import { QUEUE_ROW_HEIGHT, QUEUE_TEXT_MAX_CHARS, QUEUE_TITLE_HEIGHT } from '../queue/layout';
 import { queueTextPreview, type QueueItem } from '../queue/state';
+import { formatNumber } from '../store/selectors';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
 /**
@@ -35,7 +36,7 @@ export function QueueBar({ items, onPromote, onRemove, maxHeight, rowsHeight }: 
     <View testID="composer-queue" style={[styles.bar, { maxHeight }]}>
       <View style={styles.titleRow}>
         <Text style={styles.title} numberOfLines={1} testID="composer-queue-title">
-          {t('mobile.queue.title', { count: items.length })}
+          {t('mobile.queue.title', { count: formatNumber(items.length) })}
         </Text>
         <Text style={styles.hint} numberOfLines={1}>
           {t('mobile.queue.priorityHint')}

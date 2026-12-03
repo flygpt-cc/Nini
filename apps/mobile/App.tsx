@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
+  AppState,
   Pressable,
   StyleSheet,
   Text,
@@ -34,6 +35,8 @@ import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
 import { StoreProvider, useStore } from './src/store/StoreProvider';
 import { sortedSessions } from './src/store/selectors';
 import { t } from './src/i18n';
+import { hydrateLang, refreshLang } from './src/lang/runtime';
+import { useLang } from './src/lang/useLang';
 import {
   radius,
   spacing,
@@ -64,6 +67,11 @@ type Screen =
 function Shell() {
   const { colors, resolved } = useTheme();
   const styles = useThemedStyles(makeStyles);
+  // Subscribe the whole tree to language changes: `t()` is a plain function, so
+  // a `setLang()` from the `⋯` sheet only re-paints what re-renders. The two
+  // virtualised lists also take this as `extraData`, otherwise recycled cells
+  // would keep the copy they were created with.
+  const lang = useLang();
   const {
     state,
     phase,
@@ -225,7 +233,8 @@ function Shell() {
         hint: shortcutLabel('stop', shortcuts.platform),
       },
     ],
-    [shortcuts.platform],
+    // `t()` inside the memo: the labels must be rebuilt when the language flips.
+    [shortcuts.platform, lang],
   );
 
   const paletteSessions = useMemo(() => sortedSessions(state), [state]);
@@ -388,13 +397,62 @@ function EmptyPane({
   );
 }
 
+/**
+ * Language gate: read `nini.app.lang` once and apply it *before* the first
+ * screen paints, so a persisted English choice never flashes Chinese on launch.
+ *
+ * It also re-reads the device language whenever the app returns to the
+ * foreground — only while the choice is "follow system"; an explicit choice is
+ * left alone (`refreshLang`).
+ */
+function LangGate({ children }: { children: ReactNode }) {
+  const { colors } = useTheme();
+  const [hydrated, setHydrated] = useState(false);
+
+  useEffect(() => {
+    let alive = true;
+    void hydrateLang().finally(() => {
+      if (alive) setHydrated(true);
+    });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'active') refreshLang();
+    });
+    return () => subscription.remove();
+  }, []);
+
+  if (!hydrated) {
+    // Same ground as the store's splash; no copy, so no language to be wrong.
+    return (
+      <View
+        style={{
+          flex: 1,
+          alignItems: 'center',
+          justifyContent: 'center',
+          backgroundColor: colors.bg,
+        }}
+      >
+        <ActivityIndicator color={colors.muted} />
+      </View>
+    );
+  }
+  return <>{children}</>;
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
       <ThemeProvider>
-        <StoreProvider>
-          <Shell />
-        </StoreProvider>
+        <LangGate>
+          <StoreProvider>
+            <Shell />
+          </StoreProvider>
+        </LangGate>
       </ThemeProvider>
     </SafeAreaProvider>
   );

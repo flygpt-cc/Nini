@@ -1,14 +1,16 @@
 /**
  * `⋯` details sheet (phone homes the top bar's overflow here).
  *
- * Bottom sheet, three groups in this order, then the disconnect action:
+ * Bottom sheet, four groups in this order, then the disconnect action:
  *
  *   1. 外观   — follow system / light / dark, current one ticked; switching
  *              applies immediately (same `setPref` as the ⌘K palette action)
- *   2. 连接   — transport, server name, address, live status (relay status)
- *   3. 工作区 — the service's project path, long-press selectable so it can be
+ *   2. 语言   — follow system / 中文 / English, current one ticked; switching
+ *              applies immediately and is persisted (`nini.app.lang`)
+ *   3. 连接   — transport, server name, address, live status (relay status)
+ *   4. 工作区 — the service's project path, long-press selectable so it can be
  *              copied without adding a clipboard dependency
- *   4. 断开连接 — the *only* disconnect entry, a low-emphasis text action behind
+ *   5. 断开连接 — the *only* disconnect entry, a low-emphasis text action behind
  *              a divider at the very bottom. It asks for confirmation in a
  *              native `Alert`; nothing destructive lives in the thumb zone.
  *
@@ -30,7 +32,9 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { disconnectAlertButtons, disconnectCopy } from '../connection/disconnect';
-import { t } from '../i18n';
+import { systemLang, t } from '../i18n';
+import { setLangChoice, type LangChoice } from '../lang/runtime';
+import { useLangChoice } from '../lang/useLang';
 import { detailsModel, type ConnectionPhaseName, type TransportName } from '../layout/details';
 import {
   mono,
@@ -71,12 +75,15 @@ export function DetailsSheet({
   onDisconnect,
 }: DetailsSheetProps) {
   const { pref, resolved, setPref } = useTheme();
+  const langChoice = useLangChoice();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const model = detailsModel({
     pref,
     resolved,
+    lang: langChoice,
+    systemLang: systemLang(),
     phase,
     detail,
     transport,
@@ -91,6 +98,13 @@ export function DetailsSheet({
     // the sheet's own ✓ moves on the same frame. The sheet stays open so the
     // change can be judged in the panel itself.
     setPref(next);
+  };
+
+  const pickLang = (next: LangChoice) => {
+    // Persists (`nini.app.lang`) *and* applies: this sheet re-renders into the
+    // newly chosen language on the same frame, which is the clearest proof the
+    // switch took.
+    setLangChoice(next);
   };
 
   const confirmDisconnect = () => {
@@ -155,6 +169,44 @@ export function DetailsSheet({
                   key={option.pref}
                   onPress={() => pick(option.pref)}
                   testID={`details-theme-${option.pref}`}
+                  accessibilityRole="radio"
+                  accessibilityState={{ selected: option.selected }}
+                  accessibilityLabel={`${option.label} — ${option.hint}`}
+                  style={({ pressed }) => [
+                    styles.option,
+                    index > 0 ? styles.divider : null,
+                    pressed ? styles.pressedRow : null,
+                  ]}
+                >
+                  <Text style={styles.glyph}>{option.glyph}</Text>
+                  <View style={styles.optionTexts}>
+                    <Text
+                      style={[styles.optionLabel, option.selected ? styles.optionLabelOn : null]}
+                      numberOfLines={1}
+                    >
+                      {option.label}
+                    </Text>
+                    <Text style={styles.optionHint} numberOfLines={1}>
+                      {option.hint}
+                    </Text>
+                  </View>
+                  <Text
+                    style={[styles.check, option.selected ? null : styles.checkOff]}
+                    accessibilityElementsHidden
+                  >
+                    ✓
+                  </Text>
+                </Pressable>
+              ))}
+            </View>
+
+            <Text style={styles.groupTitle}>{t('lang.title')}</Text>
+            <View style={styles.card}>
+              {model.language.map((option, index) => (
+                <Pressable
+                  key={option.choice}
+                  onPress={() => pickLang(option.choice)}
+                  testID={`details-lang-${option.choice}`}
                   accessibilityRole="radio"
                   accessibilityState={{ selected: option.selected }}
                   accessibilityLabel={`${option.label} — ${option.hint}`}

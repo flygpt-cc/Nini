@@ -7,6 +7,11 @@ import { t } from '../i18n';
 import { PINNED_LIMIT } from '../sessions/pin';
 import type { ChatState, MessageView } from './reducer';
 
+// Timestamps / numbers live in a protocol-free module so they can be unit-tested
+// without the SDK types; re-exported here because screens already import them
+// from the selectors.
+export { formatDayKey, formatNumber, formatRelative, formatStamp } from '../format/time';
+
 function timestamp(session: Session): number {
   const value = Date.parse(session.updated_at || session.created_at || '');
   return Number.isNaN(value) ? 0 : value;
@@ -65,20 +70,6 @@ export function sessionStatusLabel(status: Session['status']): string {
   if (status === 'running') return t('status.session.running');
   if (status === 'error') return t('status.session.error');
   return t('status.session.idle');
-}
-
-function pad(value: number): string {
-  return value < 10 ? `0${value}` : String(value);
-}
-
-/** "14:07" for today, "12/01 14:07" otherwise. */
-export function formatStamp(iso: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '';
-  const now = new Date();
-  const clock = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
-  if (date.toDateString() === now.toDateString()) return clock;
-  return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${clock}`;
 }
 
 /** Combine text parts of an assistant message (used for previews). */

@@ -2,7 +2,8 @@
  * App copy (i18n) — every user-visible string goes through `t()`.
  *
  * Follows the system language (English phone → English, everything else → Chinese).
- * `NINI_UI_LANG=zh|en` (node/tests) and `setLang()` (runtime) override it.
+ * Resolution order: `NINI_LANG` / `NINI_UI_LANG` (node/tests, explicit overrides)
+ * → `setLang()` (the user's persisted choice, see `src/lang/`) → system → `zh`.
  * Dependency-free on purpose: the node tests compile it with `tsc` and assert the
  * wording.
  *
@@ -1949,16 +1950,16 @@ export const MESSAGES: Record<string, Entry> = {
   // --- `⋯` details sheet (N106): the phone header's overflow lives here -----
   /** The 44pt `⋯` button at the right end of the top bar. */
   'mobile.topbar.menuAria': {
-    zh: '连接与外观详情',
-    en: 'Connection and appearance',
+    zh: '连接、语言与外观详情',
+    en: 'Connection, language and appearance',
   },
   'mobile.details.title': {
     zh: '详情',
     en: 'Details',
   },
   'mobile.details.subtitle': {
-    zh: '外观、连接与工作区',
-    en: 'Appearance, connection and workspace',
+    zh: '外观、语言、连接与工作区',
+    en: 'Appearance, language, connection and workspace',
   },
   'mobile.details.close': {
     zh: '关闭',
@@ -2074,9 +2075,55 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '队列操作失败，请重试',
     en: 'Queue action failed — try again',
   },
+  // --- language choice (N126): the second group of the `⋯` sheet -------------
+  // The UI language is also offered as a choice ("follow system" / zh / en) and
+  // persisted under `nini.app.lang`; the values double as the row hints so the
+  // tick never sits on an unexplained option.
+  'lang.title': {
+    zh: '语言 / Language',
+    en: 'Language',
+  },
+  'lang.subtitle': {
+    zh: '切换后立即生效，不用重启',
+    en: 'Applies immediately — no restart',
+  },
+  'lang.system': {
+    zh: '跟随系统',
+    en: 'Follow system',
+  },
+  'lang.systemHint': {
+    zh: '与设备语言一致',
+    en: 'Match the device language',
+  },
+  'lang.zh': {
+    zh: '中文',
+    en: 'Chinese',
+  },
+  'lang.zhHint': {
+    zh: '简体中文界面',
+    en: 'Simplified Chinese interface',
+  },
+  'lang.en': {
+    zh: 'English',
+    en: 'English',
+  },
+  'lang.enHint': {
+    zh: '英文界面',
+    en: 'English interface',
+  },
+  'lang.dismiss': {
+    zh: '关闭语言设置',
+    en: 'Dismiss the language settings',
+  },
 };
 
-/** Overrides: setLang() at runtime -> NINI_UI_LANG (node/tests) -> system -> zh. */
+/**
+ * Overrides: NINI_LANG / NINI_UI_LANG (node/tests, explicit) -> setLang()
+ * (the persisted user choice) -> system -> zh.
+ *
+ * `active` is the *user choice* only; an explicit env var still wins so a test
+ * or a scripted run can pin the copy even when the device has a stored choice.
+ */
 let active: Lang | null = null;
 const listeners = new Set<() => void>();
 const warned = new Set<string>();
@@ -2088,7 +2135,9 @@ function isLang(value: unknown): value is Lang {
 function readEnv(): Lang | null {
   const env = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process
     ?.env;
-  const raw = env?.NINI_UI_LANG;
+  // `NINI_LANG` is the documented knob; `NINI_UI_LANG` is the older spelling the
+  // node tests have always used. Either one pins the language for this process.
+  const raw = env?.NINI_LANG ?? env?.NINI_UI_LANG;
   return isLang(raw) ? raw : null;
 }
 
@@ -2097,7 +2146,7 @@ function readEnv(): Lang | null {
  * a React Native runtime reports a device locale: node (the unit tests) has a
  * `navigator` but no `navigator.product`, so it stays on Chinese.
  */
-function readSystem(): Lang | null {
+export function systemLang(): Lang | null {
   const nav = (globalThis as { navigator?: { product?: string } }).navigator;
   if (nav?.product !== 'ReactNative') return null;
   try {
@@ -2110,17 +2159,33 @@ function readSystem(): Lang | null {
 }
 
 export function resolveLang(): Lang {
-  return readEnv() ?? readSystem() ?? 'zh';
+  return readEnv() ?? systemLang() ?? 'zh';
+}
+
+/**
+ * Locale tag for date / number formatting. Always derived from the *active copy*
+ * language, never from the device locale, so a Chinese UI on an English phone
+ * still prints `2026年12月3日`.
+ */
+export function getLocale(): string {
+  return getLang() === 'en' ? 'en-US' : 'zh-CN';
 }
 
 export function getLang(): Lang {
-  if (active === null) active = resolveLang();
+  // An explicit env var beats both the stored choice and the system language.
+  const env = readEnv();
+  if (env) return env;
+  if (active === null) active = systemLang() ?? 'zh';
   return active;
 }
 
-/** Pin a language for this process/session (`null` = follow the system again). */
+/**
+ * Pin the user's language for this process (`null` = follow the system again).
+ * Persistence lives one layer up (`src/lang/runtime.ts`) so this module stays
+ * dependency-free and importable by the node tests.
+ */
 export function setLang(lang: Lang | null): void {
-  active = lang ?? resolveLang();
+  active = lang;
   for (const listener of listeners) listener();
 }
 
