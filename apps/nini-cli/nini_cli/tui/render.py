@@ -156,6 +156,16 @@ def _status_style(status: str) -> str:
     return pal.FAINT
 
 
+def duration_label(ms: int | None) -> str:
+    """``12ms`` under a second, ``1.2s`` above it (completed tool cards)."""
+
+    if ms is None:
+        return ""
+    if ms < 1000:
+        return f"{max(0, int(ms))}ms"
+    return f"{ms / 1000:.1f}s"
+
+
 def _status_label(part: PartData) -> str:
     status = part.status or ("running" if part.running else "completed")
     if status in {"completed", "done"}:
@@ -332,19 +342,29 @@ def _append_markdown(lines: _Lines, part: PartData) -> None:
         lines.add(lines.indent(row))
 
 
-def _append_tool(lines: _Lines, part: PartData) -> None:
+def _append_tool(lines: _Lines, part: PartData, *, now: float | None = None) -> None:
     expanded = part.expanded
     start = len(lines.logical)
     status = _status_label(part)
+    elapsed = ""
+    if part.running and part.started_at is not None and now is not None:
+        seconds = max(0, int(now - part.started_at))
+        if seconds >= 1:
+            elapsed = f"{seconds}s"
 
     header = Text()
     header.append(INDENT)
     header.append("│ ", style=pal.EDGE)
     header.append("▾ " if expanded else "▸ ", style=pal.DIM)
     header.append(part.tool_name or "tool", style=f"bold {pal.TEXT}")
-    header.append(f" · {status}", style=_status_style(part.status))
-    if part.duration_ms is not None:
-        header.append(f" · {part.duration_ms}ms", style=pal.FAINT)
+    if elapsed:
+        # A running card shows the live clock instead of the static "running"
+        # word: `bash · 12s`, repainted once per second.
+        header.append(f" · {elapsed}", style=pal.WARN)
+    else:
+        header.append(f" · {status}", style=_status_style(part.status))
+        if part.duration_ms is not None:
+            header.append(f" · {duration_label(part.duration_ms)}", style=pal.FAINT)
     lines.add(header)
 
     args = arg_summary(part.tool_input)
@@ -397,8 +417,14 @@ def render_message(
     parts: Sequence[PartData],
     width: int,
     console: Console,
+    *,
+    now: float | None = None,
 ) -> tuple[list[Strip], list[tuple[str, int, int]]]:
-    """Render one message block; returns wrapped lines and clickable card ranges."""
+    """Render one message block; returns wrapped lines and clickable card ranges.
+
+    ``now`` (``time.monotonic``) drives the live `bash · 12s` label on running
+    tool cards; when omitted, a running card keeps the static `running` word.
+    """
 
     lines = _Lines(console, width)
     lines.add(_role_header(message, max(1, width)))
@@ -410,7 +436,7 @@ def render_message(
         ):
             lines.blank()
         if part.type == "tool":
-            _append_tool(lines, part)
+            _append_tool(lines, part, now=now)
         elif part.type == "reasoning":
             _append_reasoning(lines, part)
         elif part.type == "file":
@@ -566,6 +592,7 @@ def render_earlier(state: str, *, width: int, console: Console, limit: int = 500
 __all__ = [
     "arg_summary",
     "compact",
+    "duration_label",
     "empty_transcript",
     "flatten_tree",
     "output_lines",

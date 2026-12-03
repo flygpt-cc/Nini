@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shlex
 import subprocess
 import tempfile
@@ -65,6 +66,8 @@ from nini_cli.tui.widgets import (
     ModelsScreen,
     PromptArea,
     PromptNotice,
+    QueuePanel,
+    QueueScreen,
     RenameScreen,
     SessionChoice,
     SessionList,
@@ -73,6 +76,7 @@ from nini_cli.tui.widgets import (
     SessionsScreen,
     StatusBar,
     TranscriptView,
+    TurnStatus,
     at_token,
     command_token,
     fuzzy_score,
@@ -85,6 +89,41 @@ SESSION_LIST_LIMIT = 30
 
 LOAD_EARLIER_PAGE = 50
 """Messages per history page (snapshot?limit= and messages?before=)."""
+
+PROMPT_QUEUE_MAX = 10
+"""The service's per-session queue cap (contract §28): the 11th is 429."""
+
+_BUSY_SECONDS_RE = re.compile(r'(?:running_ms"?\s*:\s*(\d+)|\((\d+)s\))', re.IGNORECASE)
+
+
+def _busy_seconds(exc: BaseException) -> int | None:
+    """Whole seconds a ``409 session_busy`` turn has been running, if reported."""
+
+    detail = str(getattr(exc, "detail", "") or "") + " " + str(exc)
+    match = _BUSY_SECONDS_RE.search(detail)
+    if match is None:
+        return None
+    if match.group(1) is not None:
+        return max(0, int(match.group(1)) // 1000)
+    return max(0, int(match.group(2)))
+
+
+def _cleared_items(result: Any) -> list[dict[str, Any]]:
+    """``abort``'s ``cleared`` list as ``[{queue_id, text}]`` (tolerant)."""
+
+    if not isinstance(result, dict):
+        return []
+    cleared = result.get("cleared")
+    if not isinstance(cleared, list):
+        return []
+    return [dict(item) for item in cleared if isinstance(item, dict)]
+
+
+def _snippet(text: str, limit: int = 40) -> str:
+    """One-line, first-``limit``-character summary for queue / cleared rows."""
+
+    flat = " ".join((text or "").split())
+    return flat if len(flat) <= limit else flat[:limit] + "…"
 
 
 class NiniTUIApp(App[None]):
@@ -149,6 +188,8 @@ class NiniTUIApp(App[None]):
         """OSC 22 state: set only when the hovered *kind* flips."""
         self._hover_kind: str | None = None
         """What the pointer is over right now (``session`` / ``card`` / …)."""
+        self._hover_shape = "default"
+        """The OSC 22 shape for ``_hover_kind`` (``pointer`` / ``text`` / default)."""
         self._switch_generation = 0
         """Bumped per click; a late snapshot may not overwrite a newer one."""
         self.opening_session: str | None = None
@@ -165,6 +206,10 @@ class NiniTUIApp(App[None]):
         self._notices_announced = False
         self._loading_earlier = False
         self._hint_plain = ""
+        # Turn status ticking: one interval only while a turn runs; the fade
+        # after `turn.finished` is a single one-shot timer (idle = no timer).
+        self._turn_timer: Any | None = None
+        self._fade_timer: Any | None = None
 
         # -- keymap / leader state machine ------------------------------
         self.keymap = keymap or Keymap.load()
@@ -249,9 +294,11 @@ class NiniTUIApp(App[None]):
             with Vertical(id="chat"):
                 yield TranscriptView()
                 yield ApprovalBar()
+                yield QueuePanel()
                 yield PromptNotice()
                 yield CompletionPanel()
                 yield PromptArea()
+                yield TurnStatus()
                 yield Static(id="hint")
 
     # -- widgets ---------------------------------------------------------
@@ -278,6 +325,26 @@ class NiniTUIApp(App[None]):
     @property
     def prompt_notice(self) -> PromptNotice:
         return self.query_one(PromptNotice)
+
+    @property
+    def queue_panel(self) -> QueuePanel:
+        return self.query_one(QueuePanel)
+
+    @property
+    def turn_status(self) -> TurnStatus:
+        return self.query_one(TurnStatus)
+
+    @property
+    def turn_timer_active(self) -> bool:
+        """True while the once-per-second running-timer is alive (tests)."""
+
+        return self._turn_timer is not None
+
+    @property
+    def fade_timer_pending(self) -> bool:
+        """True while the single 30 s fade timer is pending (tests)."""
+
+        return self._fade_timer is not None
 
     @property
     def prompt(self) -> PromptArea:
@@ -415,6 +482,8 @@ class NiniTUIApp(App[None]):
         self._clear_hover()
         self._exiting = True
         self._clear_leader()
+        self._stop_turn_timer()
+        self._cancel_fade_timer()
         if self.pump is not None:
             await self.pump.stop()
         if self._client is not None:
@@ -498,6 +567,9 @@ class NiniTUIApp(App[None]):
         self._refresh_status()
         if state == "connected":
             self.call_later(self._refresh_clients_from_service)
+            # A reconnect may have missed ``prompt.queued`` / ``queue.cleared``
+            # while the socket was down: one GET restores the queue rows.
+            self.call_later(self._reload_queue)
 
     def _on_change(self, change: Change) -> None:
         if change.notices:
@@ -599,6 +671,10 @@ class NiniTUIApp(App[None]):
         self._refresh_status()
         if change.sessions_changed or not self._sidebar_ready:
             self._refresh_sidebar()
+        if change.queue_changed:
+            self._refresh_queue()
+        if change.turn_changed:
+            self._sync_turn_status()
         self.transcript.refresh_content(
             change.touched_messages,
             structural=change.structural,
@@ -610,6 +686,8 @@ class NiniTUIApp(App[None]):
     def _refresh_all(self, *, force: bool = False) -> None:
         self._refresh_status()
         self._refresh_sidebar()
+        self._refresh_queue()
+        self._sync_turn_status()
         self.transcript.attach_store(self.store)
         self.transcript.refresh_content(force=force, structural=True)
         self._refresh_hint()
@@ -627,6 +705,7 @@ class NiniTUIApp(App[None]):
             seq=self.store.last_seq,
             detail=self.connection_detail,
             focus=self._focus_label(),
+            queue=self.store.queue_count(),
         )
 
     # ------------------------------------------------------------- focus / hover
@@ -657,25 +736,33 @@ class NiniTUIApp(App[None]):
         if character:
             self.prompt.insert(character)
 
-    def hover_enter(self, kind: str, hint: str) -> None:
-        """The pointer entered a clickable thing of type ``kind``.
+    def hover_enter(self, kind: str, hint: str, *, shape: str = "pointer") -> None:
+        """The pointer entered a target of type ``kind``.
 
-        Only a *kind* change writes OSC 22 or repaints the status affordance;
-        sliding along one session row / across one card costs nothing.
+        ``shape`` is the OSC 22 pointer: ``pointer`` (hand) for clickable rows,
+        cards and buttons, ``text`` (I-beam) for anything you type into.  An
+        input must **never** be ``pointer`` — a hand promises "this opens", a
+        click there actually drops a caret.
+
+        Only a *(kind, shape)* change writes OSC 22 or repaints the status
+        affordance; sliding along one session row / across one card costs
+        nothing.
         """
 
-        if kind == self._hover_kind:
+        if kind == self._hover_kind and shape == self._hover_shape:
             self._set_hover_hint(hint)
             return
         self._hover_kind = kind
-        self.pointer.set(self, True)
+        self._hover_shape = shape
+        self.pointer.set_shape(self, shape)
         self._set_hover_hint(hint)
 
     def hover_leave(self) -> None:
         self._set_hover_hint("")
-        if self._hover_kind is None:
+        if self._hover_kind is None and self._hover_shape == "default":
             return
         self._hover_kind = None
+        self._hover_shape = "default"
         self.pointer.reset(self)
 
     def _set_hover_hint(self, hint: str) -> None:
@@ -686,6 +773,7 @@ class NiniTUIApp(App[None]):
 
     def _clear_hover(self) -> None:
         self._hover_kind = None
+        self._hover_shape = "default"
         self.pointer.reset(self)
         self._set_hover_hint("")
 
@@ -726,7 +814,9 @@ class NiniTUIApp(App[None]):
             f"tokens {usage.get('input_tokens', 0)} in / {usage.get('output_tokens', 0)} out",
             style=pal.FAINT,
         )
-        if self.store.turn_running:
+        if self.store.turn_is_running() or (
+            self.store.turn_started and self.store.turn_state == "idle"
+        ):
             text.append("  ·  ", style=pal.RULE)
             text.append(t("tui.hint.generating"), style=pal.WARN)
         text.append("  ·  ", style=pal.RULE)
@@ -734,6 +824,7 @@ class NiniTUIApp(App[None]):
             t(
                 "tui.hint.keys",
                 submit=self._primary_key("input.submit"),
+                priority=self._primary_key("input.submitPriority"),
                 newline=self._primary_key("input.newline"),
                 palette=self._primary_key("command.palette.show"),
             ),
@@ -760,6 +851,86 @@ class NiniTUIApp(App[None]):
             self.notify(message, severity=severity, timeout=4)
         except Exception:  # noqa: BLE001 — notifications are cosmetic
             pass
+
+    # ---------------------------------------------------------- turn status
+    def _sync_turn_status(self) -> None:
+        """Render the turn line and own its timers (1 s while running).
+
+        Running: a repeating 1 s timer repaints only this line plus any running
+        tool card.  Finished: the timer stops and a single 30 s fade timer is
+        armed.  Idle before any turn: no timer at all (N72 idle CPU goal).
+        """
+
+        store = self.store
+        try:
+            self.turn_status.update_state(
+                state=store.turn_state,
+                tool=store.turn_tool,
+                elapsed_ms=store.turn_elapsed_ms(),
+                steps=store.turn_steps,
+                error=store.turn_error,
+                faded=store.turn_faded,
+            )
+        except Exception:  # noqa: BLE001 — not mounted yet / teardown
+            return
+        if store.turn_is_running():
+            self._cancel_fade_timer()
+            self._ensure_turn_timer()
+            return
+        self._stop_turn_timer()
+        if store.turn_state in TurnStatus.FINAL_REASONS and not store.turn_faded:
+            self._ensure_fade_timer()
+
+    def _ensure_turn_timer(self) -> None:
+        if self._turn_timer is not None:
+            return
+        self._turn_timer = self.set_interval(1.0, self._tick_turn)
+
+    def _stop_turn_timer(self) -> None:
+        timer, self._turn_timer = self._turn_timer, None
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001 — already stopped
+                pass
+
+    def _ensure_fade_timer(self) -> None:
+        if self._fade_timer is not None:
+            return
+        self._fade_timer = self.set_timer(30.0, self._fade_turn_status)
+
+    def _cancel_fade_timer(self) -> None:
+        timer, self._fade_timer = self._fade_timer, None
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _fade_turn_status(self) -> None:
+        self._fade_timer = None
+        change = self.store.mark_turn_faded()
+        if change.turn_changed:
+            self._sync_turn_status()
+
+    def _tick_turn(self) -> None:
+        """Once per second: repaint the status line and the running tool cards."""
+
+        self._sync_turn_status()
+        touched = self.store.running_tool_messages()
+        if touched:
+            self.transcript.refresh_content(touched)
+
+    def _reset_turn_status(self) -> None:
+        """Session switch: forget the previous turn (and its timers)."""
+
+        self.store.reset_turn()
+        self._cancel_fade_timer()
+        self._stop_turn_timer()
+        if self.store.active is not None and self.store.active.status == "running":
+            self.store.begin_turn()
+        self.store.turn_started = self.store.turn_is_running()
+        self._sync_turn_status()
 
     def _refresh_approval(self) -> None:
         bar = self.approval
@@ -796,6 +967,110 @@ class NiniTUIApp(App[None]):
 
     def _refresh_clients_from_service(self) -> None:
         self.run_worker(self._load_clients(), name="clients")
+
+    # ------------------------------------------------------------------ queue
+    def _refresh_queue(self) -> None:
+        """Repaint the queue rows for the active session (no-op when empty)."""
+
+        items = self.store.queue_items()
+        try:
+            self.queue_panel.update_items(items)
+        except Exception:  # noqa: BLE001 — before mount / teardown
+            pass
+        try:
+            screen = self.screen
+            if isinstance(screen, QueueScreen):
+                screen.set_items(items)
+        except Exception:  # noqa: BLE001 — no screen yet
+            pass
+
+    def _reload_queue(self) -> None:
+        """Fetch ``GET /queue`` once for the active session (silent on failure)."""
+
+        session_id = self.store.active_session
+        if not session_id or not self.store.has_transcript(session_id):
+            return
+        if not supports(self._ensure_client(), "queue_list"):
+            return
+        # Its own group: batch queuing must never cancel an unrelated worker
+        # (Textual's `exclusive=True` cancels the whole default group).
+        self.run_worker(
+            self._load_queue(session_id),
+            name="queue-load",
+            group="queue-load",
+            exclusive=True,
+        )
+
+    async def _load_queue(self, session_id: str) -> None:
+        client = self._ensure_client()
+        if not supports(client, "queue_list"):
+            return
+        try:
+            items = await client.queue_list(session_id)  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 — a reconnect restore is best effort
+            return
+        if self.store.active_session != session_id:
+            return  # the reader switched while the request was in flight
+        change = self.store.set_queue(session_id, items)
+        if change.queue_changed:
+            self._refresh_queue()
+            self._refresh_status()
+
+    # -- queue panel actions (Ctrl+X q / /queue) ---------------------------
+    def promote_queue_item(self, queue_id: str) -> None:
+        """Move one queued prompt to the head (optimistic, then reconcile)."""
+
+        self.run_worker(self._promote_queue(queue_id), name="queue-promote", group="queue-op")
+
+    def remove_queue_item(self, queue_id: str) -> None:
+        """Drop one queued prompt (DELETE single; a 404 is the desired state)."""
+
+        self.run_worker(self._remove_queue(queue_id), name="queue-remove", group="queue-op")
+
+    async def _promote_queue(self, queue_id: str) -> None:
+        session_id = self.store.active_session
+        if not session_id or not queue_id:
+            return
+        self.store.promote_queue_item(session_id, queue_id)
+        self._refresh_queue()
+        self._refresh_status()
+        client = self._ensure_client()
+        if not supports(client, "queue_promote"):
+            return
+        try:
+            data = await client.queue_promote(session_id, queue_id)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 — the service is authoritative
+            self._toast(t("tui.queue.promoteFailed", detail=exc), severity="warning")
+            await self._load_queue(session_id)
+            return
+        items = data.get("items") if isinstance(data, dict) else None
+        if isinstance(items, list):
+            self.store.set_queue(session_id, items)
+        else:
+            await self._load_queue(session_id)
+        self._refresh_queue()
+        self._refresh_status()
+
+    async def _remove_queue(self, queue_id: str) -> None:
+        session_id = self.store.active_session
+        if not session_id or not queue_id:
+            return
+        self.store.dequeue(session_id, queue_id)
+        self._refresh_queue()
+        self._refresh_status()
+        client = self._ensure_client()
+        if not supports(client, "queue_remove"):
+            return
+        try:
+            await client.queue_remove(session_id, queue_id)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            # 404 means it is already gone — exactly the state we wanted.
+            if getattr(exc, "status_code", None) != 404:
+                self._toast(t("tui.queue.removeFailed", detail=exc), severity="warning")
+                await self._load_queue(session_id)
+                return
+        self._refresh_queue()
+        self._refresh_status()
 
     # -------------------------------------------------------------- helpers
     def _modal_open(self) -> bool:
@@ -850,6 +1125,16 @@ class NiniTUIApp(App[None]):
         if self._modal_open():
             return
         self.action_submit()
+
+    def _act_submit_priority(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.action_submit(priority=True)
+
+    def _act_queue_open(self, action_id: str = "") -> None:
+        if self._modal_open():
+            return
+        self.push_screen(QueueScreen(self.store.queue_items()))
 
     def _act_newline(self, action_id: str = "") -> None:
         self.prompt.insert("\n")
@@ -1074,7 +1359,9 @@ class NiniTUIApp(App[None]):
         self.transcript.go_bottom()
 
     # --------------------------------------------------------------- submit
-    def action_submit(self) -> None:
+    def action_submit(self, *, priority: bool = False) -> None:
+        """Enter sends; Alt+Enter (``priority=True``) sends to the queue head."""
+
         if self.store.pending_permission() is not None:
             self.bell()
             return
@@ -1119,22 +1406,76 @@ class NiniTUIApp(App[None]):
             self._remember(text)
             self._run_slash(stripped)
             return
+        busy = self.store.turn_running
         self.prompt.clear()
         self._remember(text)
         # Set the flag synchronously: the worker may not have run yet when a
         # caller (or `run_tui --screenshot`) starts waiting for the turn.
         self.store.turn_started = True
+        if not busy:
+            # A fresh turn: show `● 思考中` immediately, before the POST lands.
+            self.store.begin_turn()
+            self._sync_turn_status()
         self._refresh_hint()
         if self.store.active_session is None:
             # Typing before picking a session is not an error: open the newest
             # one and send the draft there (same as Enter on an empty prompt).
-            self.run_worker(self._open_recent_then_send(text), name="turn")
+            worker = (
+                self._open_recent_then_send_priority
+                if priority
+                else self._open_recent_then_send
+            )
+            self.run_worker(worker(text), name="turn")
+            return
+        if priority:
+            # Alt+Enter: send with `priority: true` so a busy service puts it at
+            # the head of the queue; when idle the service just runs it.
+            self.run_worker(
+                self._send_priority(text), name="send-priority", group="send-priority"
+            )
+            return
+        if busy:
+            # A turn is already running: ask the service to queue this prompt
+            # (contract §28) instead of surfacing a raw 409.  The input stays
+            # editable, so more prompts can be queued behind it.
+            self.run_worker(self._send_queued(text), name="send-queue", group="send-queue")
             return
         self.run_worker(self._send(text), name="turn")
 
     async def _open_recent_then_send(self, text: str) -> None:
         await self._open_recent_session()
         await self._send(text)
+
+    async def _open_recent_then_send_priority(self, text: str) -> None:
+        await self._open_recent_session()
+        await self._send_priority(text)
+
+    async def _send_priority(self, text: str) -> None:
+        """Alt+Enter: ``priority:true`` — head of the queue when busy."""
+
+        session_id = self.store.active_session
+        if not session_id:
+            self._restore_draft(text)
+            self.store.turn_started = False
+            self._fail_turn_without_session()
+            return
+        client = self._ensure_client()
+        try:
+            if supports(client, "prompt_priority"):
+                data = await client.prompt_priority(session_id, text)  # type: ignore[attr-defined]
+            else:  # older client seam: no priority, behave like a normal send
+                await client.prompt(session_id, text)
+                data = {}
+        except Exception as exc:  # noqa: BLE001
+            self._handle_prompt_error(exc, text, was_running=self.store.turn_running)
+            return
+        if data.get("queued") or data.get("queue_id"):
+            self.prompt_notice.clear()
+            self.store.enqueue(session_id, data)
+            self.store.turn_started = True
+            self._refresh_queue()
+            self._refresh_status()
+            self._refresh_hint()
 
     def _remember(self, text: str) -> None:
         self._history.append(text)
@@ -1150,16 +1491,111 @@ class NiniTUIApp(App[None]):
             self.store.add_system_message(
                 "! " + t("tui.noSessionHint", key=self._primary_key("session.new"))
             )
-            self._refresh_views(Change(structural=True))
-            self._refresh_hint()
+            self._fail_turn_without_session()
             return
         try:
             await self._ensure_client().prompt(session_id, text)
         except Exception as exc:  # noqa: BLE001
+            self._handle_prompt_error(exc, text, was_running=False)
+
+    async def _send_queued(self, text: str) -> None:
+        """Ask the service to queue ``text`` behind the running turn.
+
+        202 → a queue row (no fake user message); 429 → keep the draft and say
+        the queue is full; 409 → a legacy service: the readable busy line with
+        the abort affordance.  The prompt was already cleared on Enter, so a
+        rejected queue restores it when the input is still empty.
+        """
+
+        session_id = self.store.active_session
+        if not session_id:
+            self._restore_draft(text)
             self.store.turn_started = False
-            self.store.add_system_message("! " + t("tui.sendFailed", detail=exc))
+            self._fail_turn_without_session()
+            return
+        client = self._ensure_client()
+        try:
+            if supports(client, "prompt_queued"):
+                data = await client.prompt_queued(session_id, text)  # type: ignore[attr-defined]
+            else:  # older client seam: best effort, still a normal prompt
+                await client.prompt(session_id, text)
+                data = {}
+        except Exception as exc:  # noqa: BLE001
+            self._handle_prompt_error(exc, text, was_running=True)
+            return
+        if data.get("queued") or data.get("queue_id"):
+            self.prompt_notice.clear()
+            self.store.enqueue(session_id, data)
+            self.store.turn_started = True
+            self._refresh_queue()
+            self._refresh_status()
+            self._refresh_hint()
+            return
+        # The turn finished between the busy check and the POST: the service
+        # ran the prompt normally, and message events will render it.
+
+    def _handle_prompt_error(
+        self, exc: Exception, text: str, *, was_running: bool
+    ) -> None:
+        """One readable outcome for every prompt refusal (429 / 409 / other)."""
+
+        code = getattr(exc, "code", None)
+        status = getattr(exc, "status_code", None)
+        if code == "queue_full" or status == 429:
+            # Queue full: the draft must survive so the user can resend later.
+            self._restore_draft(text)
+            self.store.turn_started = True
+            # Restoring the draft fires TextArea.Changed, whose handler clears
+            # the inline notice; show it after that frame so the refusal sticks.
+            self.call_after_refresh(
+                self.prompt_notice.show,
+                t("tui.queue.full", limit=PROMPT_QUEUE_MAX),
+            )
+            self._refresh_hint()
+            return
+        if code == "session_busy" or status == 409:
+            self._restore_draft(text)
+            seconds = _busy_seconds(exc)
+            key = self._primary_key("session.interrupt")
+            line = (
+                t("tui.busy", seconds=seconds, key=key)
+                if seconds is not None
+                else t("tui.busyNoTime", key=key)
+            )
+            self.store.turn_started = True
+            self.store.add_system_message("! " + line)
             self._refresh_views(Change(structural=True))
             self._refresh_hint()
+            return
+        self._restore_draft(text)
+        self.store.turn_started = was_running
+        turn_change = Change()
+        if not was_running:
+            turn_change = self.store.finish_turn("error", error=str(exc))
+        self.store.add_system_message("! " + t("tui.sendFailed", detail=exc))
+        self._refresh_views(Change(structural=True, turn_changed=turn_change.turn_changed))
+        self._refresh_hint()
+
+    def _fail_turn_without_session(self) -> None:
+        """A send with no session open: don't leave the line on `思考中`."""
+
+        if self.store.turn_is_running():
+            self.store.finish_turn(
+                "error",
+                error=t("tui.noSessionHint", key=self._primary_key("session.new")),
+            )
+        self._refresh_views(Change(structural=True, turn_changed=True))
+        self._refresh_hint()
+
+    def _restore_draft(self, text: str) -> None:
+        """Put a rejected prompt back — never clobber something newly typed."""
+
+        try:
+            if not self.prompt.text:
+                self.prompt.load_text(text)
+                self.prompt.move_cursor(self.prompt.document.end)
+        except Exception:  # noqa: BLE001 — before mount
+            pass
 
     def action_stop_or_quit(self) -> None:
         """Compatibility wrapper for the pre-keymap Ctrl+C behaviour."""
@@ -1175,13 +1611,34 @@ class NiniTUIApp(App[None]):
         self._refresh_hint()
         if not session_id:
             return
+        local_items = self.store.queue_items(session_id)
         try:
-            await self._ensure_client().abort(session_id)
-            self.store.add_system_message("· " + t("tui.stopped"))
-            self._refresh_views(Change(structural=True))
+            result = await self._ensure_client().abort(session_id)
         except Exception as exc:  # noqa: BLE001
             self.store.add_system_message("! " + t("tui.abortFailed", detail=exc))
             self._refresh_views(Change(structural=True))
+            return
+        cleared = _cleared_items(result)
+        if not cleared and local_items:
+            # Older service: it cleared the queue but did not hand the drafts
+            # back, so the local rows are what we can restore.
+            cleared = [{"queue_id": item.queue_id, "text": item.text} for item in local_items]
+        self.store.clear_queue(session_id)
+        self._refresh_queue()
+        for item in cleared:
+            draft = str(item.get("text") or "")
+            if not draft:
+                continue
+            self.store.add_system_message(
+                "· " + t("tui.queue.cleared", text=_snippet(draft))
+            )
+        if len(cleared) == 1 and str(cleared[0].get("text") or ""):
+            # Exactly one draft: restore it so a single Enter re-sends it.
+            self._restore_draft(str(cleared[0]["text"]))
+        self.store.finish_turn("aborted")
+        self.store.add_system_message("· " + t("tui.stopped"))
+        self._refresh_views(Change(structural=True, queue_changed=True, turn_changed=True))
+        self._refresh_status()
 
     def action_new_session(self) -> None:
         if self._modal_open():
@@ -1231,18 +1688,19 @@ class NiniTUIApp(App[None]):
         generation = self._switch_generation
         if self.store.has_transcript(session_id) and not refresh:
             self.store.activate(session_id)
-            self.store.turn_started = False
+            self._reset_turn_status()
             self.transcript.set_earlier_state("idle")
             self._refresh_all(force=True)
             self.transcript.go_bottom()
             self._focus_after_open()
+            self._reload_queue()
             return
         # Optimistic: highlight the clicked row now; the pane says what is
         # loading instead of showing the previous session's transcript.
         self.opening_session = session_id
         self.opening_title = self._session_title(session_id)
         self.store.active_session = session_id
-        self.store.turn_started = False
+        self._reset_turn_status()
         self.transcript.set_earlier_state("idle")
         self._refresh_all(force=True)
         self._refresh_hint()
@@ -1260,11 +1718,12 @@ class NiniTUIApp(App[None]):
         self.opening_session = None
         change = self.store.load_snapshot(payload, session_id=session_id)
         self.store.activate(session_id)
-        self.store.turn_started = False
+        self._reset_turn_status()
         self.transcript.set_earlier_state("idle")
         self._refresh_all(force=True)
         self.transcript.go_bottom()
         self._focus_after_open()
+        self._reload_queue()
         for notice in change.notices:
             self._toast(notice, severity="warning")
 
@@ -1723,6 +2182,9 @@ class NiniTUIApp(App[None]):
                 self._session_result,
             )
             return
+        if name == "queue":
+            self._act_queue_open()
+            return
         if name == "files":
             await self._show_files(argument or ".")
             return
@@ -1861,11 +2323,14 @@ class NiniTUIApp(App[None]):
 
         return self._hint_plain
 
-    def submit_text(self, text: str) -> None:
-        """Programmatic submit (screenshot capture and tests)."""
+    def submit_text(self, text: str, *, priority: bool = False) -> None:
+        """Programmatic submit (screenshot capture and tests).
+
+        ``priority=True`` is Alt+Enter: ``priority:true`` on the wire.
+        """
 
         self.prompt.load_text(text)
-        self.action_submit()
+        self.action_submit(priority=priority)
 
 
 __all__ = ["NiniTUIApp"]

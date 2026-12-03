@@ -327,7 +327,13 @@ async def test_opening_a_session_requests_one_page_and_lands_on_the_newest() -> 
     client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
-        await asyncio.sleep(0.1)
+        await app.wait_layout()
+        # Let the "pinned to the bottom" scroll settle (poll, not a fixed sleep).
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            if app.transcript.scroll_offset.y >= app.transcript.max_scroll_y:
+                break
+            await asyncio.sleep(0.01)
         assert client.snapshot_calls == [("s1", PAGE)]
         assert client.page_calls == []
         # Only the newest page is in memory: 250 of 300 messages stay on the wire.
@@ -360,10 +366,18 @@ async def test_scrolling_to_the_top_loads_one_older_page() -> None:
         await app.open_session("s1")
         await app.wait_layout()
         # Scrolling to the top is the trigger (no key, no explicit call).
+        # Poll for the row instead of a fixed 20 ms sleep: the compositor may
+        # take a few frames on a loaded CI box, and the row stays visible while
+        # `has_more` is true even after the page lands.
         app.transcript.go_top()
-        await asyncio.sleep(0.02)
-        # The row may already be in its loading state by the first frame.
-        assert "加载更早" in transcript_text(app) or "scroll up" in transcript_text(app)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            text = transcript_text(app)
+            if "加载更早" in text or "scroll up" in text:
+                break
+            await asyncio.sleep(0.01)
+        else:
+            pytest.fail("the load-earlier row never appeared")
         await wait_pages(client, 1)
         # One request, with the cursor the snapshot handed us (251 of 300).
         assert client.page_calls == [("s1", PAGE, 251)]

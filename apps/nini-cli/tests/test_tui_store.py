@@ -330,6 +330,66 @@ def test_toggle_last_card_flips_the_newest_collapsible_part() -> None:
     assert store.parts["t1"].expanded is True
 
 
+def test_prompt_queue_events_track_rows_in_order() -> None:
+    store = opened_store()
+    change = store.apply(
+        [
+            event(1, "prompt.queued", {"queue_id": "q1", "position": 1, "text": "one"}),
+            event(2, "prompt.queued", {"queue_id": "q2", "position": 2, "text": "two"}),
+        ]
+    )
+    assert change.queue_changed is True
+    assert [(item.queue_id, item.position) for item in store.queue_items("ses_1")] == [
+        ("q1", 1),
+        ("q2", 2),
+    ]
+
+    # A replay of the same receipt is idempotent (the 202 body + the event).
+    store.apply([event(3, "prompt.queued", {"queue_id": "q1", "position": 1, "text": "one"})])
+    assert store.queue_count("ses_1") == 2
+
+    change = store.apply([event(4, "prompt.dequeued", {"queue_id": "q1", "message_id": "m1"})])
+    assert change.queue_changed is True
+    assert [item.queue_id for item in store.queue_items("ses_1")] == ["q2"]
+
+    change = store.apply(
+        [
+            event(
+                5,
+                "queue.cleared",
+                {"reason": "abort", "items": [{"queue_id": "q2", "text": "two"}]},
+            )
+        ]
+    )
+    assert change.queue_changed is True
+    assert store.queue_items("ses_1") == []
+
+
+def test_set_queue_restores_from_get_and_drops_with_the_transcript() -> None:
+    store = opened_store()
+    change = store.set_queue(
+        "ses_1",
+        [
+            {"queue_id": "q2", "position": 2, "text": "two"},
+            {"queue_id": "q1", "position": 1, "text": "one"},
+        ],
+    )
+    assert change.queue_changed is True
+    assert [item.queue_id for item in store.queue_items("ses_1")] == ["q1", "q2"]
+
+    # Same payload again is a no-op (no repaint).
+    assert store.set_queue(
+        "ses_1",
+        [
+            {"queue_id": "q1", "position": 1, "text": "one"},
+            {"queue_id": "q2", "position": 2, "text": "two"},
+        ],
+    ).empty
+
+    store._drop_transcript("ses_1")
+    assert store.queue_items("ses_1") == []
+
+
 def test_thousand_message_snapshot_is_fast() -> None:
     messages = [
         {

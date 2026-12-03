@@ -28,6 +28,9 @@ class PartData:
     output: object = None
     error: str | None = None
     duration_ms: int | None = None
+    #: ``time.monotonic()`` when a running tool started; drives the live
+    #: `bash · 12s` label (the service sends only the final duration).
+    started_at: float | None = None
     expanded: bool = False
     meta: dict = field(default_factory=dict)
 
@@ -115,6 +118,30 @@ class PolicyGroup:
 
 
 @dataclass
+class QueueItem:
+    """One prompt waiting behind a running turn (contract §28).
+
+    It is **not** a transcript message: the service has not persisted a user
+    message yet, and inventing one would make the queue look like it already
+    ran.  The TUI renders these as its own queue rows and removes them on
+    ``prompt.dequeued`` (the real ``message.created`` arrives separately).
+    """
+
+    queue_id: str
+    position: int = 0
+    text: str = ""
+    attachments: list = field(default_factory=list)
+    created_at: str = ""
+
+    @property
+    def snippet(self) -> str:
+        """First 40 characters, whitespace collapsed — the queue row's tail."""
+
+        flat = " ".join((self.text or "").split())
+        return flat if len(flat) <= 40 else flat[:40] + "…"
+
+
+@dataclass
 class TranscriptWindow:
     """Where the loaded slice of one session's history starts and ends.
 
@@ -149,6 +176,11 @@ class Change:
     resync: bool = False
     #: A policy approval was folded: the transcript's summary block must re-render.
     policy_changed: bool = False
+    #: The active session's prompt queue gained/lost items: repaint the queue rows
+    #: and the status bar's ``队列 N`` counter.
+    queue_changed: bool = False
+    #: The turn status line changed (started / tool / generating / finished).
+    turn_changed: bool = False
     notices: list[str] = field(default_factory=list)
     new_prompt: bool = False
 
@@ -160,6 +192,8 @@ class Change:
         self.usage_changed = self.usage_changed or other.usage_changed
         self.resync = self.resync or other.resync
         self.policy_changed = self.policy_changed or other.policy_changed
+        self.queue_changed = self.queue_changed or other.queue_changed
+        self.turn_changed = self.turn_changed or other.turn_changed
         self.new_prompt = self.new_prompt or other.new_prompt
         self.notices.extend(other.notices)
         return self
@@ -174,6 +208,8 @@ class Change:
             or self.usage_changed
             or self.resync
             or self.policy_changed
+            or self.queue_changed
+            or self.turn_changed
             or self.notices
         )
 
@@ -187,6 +223,7 @@ __all__ = [
     "PartData",
     "PermissionEntry",
     "PolicyGroup",
+    "QueueItem",
     "SessionData",
     "TranscriptWindow",
 ]

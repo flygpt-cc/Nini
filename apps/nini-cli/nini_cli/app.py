@@ -1,4 +1,10 @@
-"""Typer entrypoint: ``nini`` assembles every subcommand."""
+"""Typer entrypoint: ``nini`` assembles every subcommand.
+
+``nini_cli/__init__`` is imported first (``from nini_cli import __version__``
+below), and that package sets ``TEXTUAL_DISABLE_KITTY_KEY`` before any Textual
+import: iTerm2 + IME sends kitty CSI-u on candidate commit that Textual 8.2.8
+would otherwise insert as literal ``^[[13;;…u``.
+"""
 
 from __future__ import annotations
 

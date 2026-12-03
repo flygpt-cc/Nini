@@ -282,7 +282,7 @@ async def test_default_keymap_matches_opencode() -> None:
     assert keymap.warnings == []
 
     expected = {
-        "app.exit": {"ctrl+c", "ctrl+d", "<leader>q"},
+        "app.exit": {"ctrl+c", "ctrl+d"},
         "command.palette.show": {"ctrl+p", "ctrl+k"},
         "help.show": {"?"},
         "session.new": {"<leader>n", "ctrl+n"},
@@ -297,7 +297,9 @@ async def test_default_keymap_matches_opencode() -> None:
         "agent.list": {"<leader>a"},
         "agent.cycle": {"shift+tab"},
         "input.submit": {"enter"},
-        "input.newline": {"shift+enter", "ctrl+enter", "alt+enter", "ctrl+j"},
+        "input.submitPriority": {"alt+enter"},
+        "input.newline": {"shift+enter", "ctrl+enter", "ctrl+j"},
+        "queue.open": {"<leader>q"},
         "prompt.clear": {"ctrl+c"},
         "prompt.editor": {"<leader>e"},
         "prompt.history.previous": {"up"},
@@ -660,7 +662,7 @@ async def test_prompt_history_walks_previous_submissions() -> None:
         assert app.prompt.text == ""
 
 
-async def test_shift_enter_ctrl_j_and_alt_enter_insert_newlines() -> None:
+async def test_shift_enter_ctrl_j_newline_and_alt_enter_sends_priority() -> None:
     fake = FakeClient()
     async with tui(fake) as (app, pilot):
         app.prompt.focus()
@@ -669,11 +671,14 @@ async def test_shift_enter_ctrl_j_and_alt_enter_insert_newlines() -> None:
         await pilot.press("b")
         await pilot.press("ctrl+j")
         await pilot.press("c")
-        await pilot.press("alt+enter")
-        await pilot.press("d")
         await pilot.pause()
-        assert app.prompt.text == "a\nb\nc\nd"
+        assert app.prompt.text == "a\nb\nc"
         assert fake.prompts == []
+        # Alt+Enter sends (priority path); the key no longer inserts a newline.
+        await pilot.press("alt+enter")
+        await settle(pilot, 0.15)
+        assert fake.prompts == [("ses_1", "a\nb\nc")]
+        assert app.prompt.text == ""
 
 
 async def test_prompt_editor_round_trip(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

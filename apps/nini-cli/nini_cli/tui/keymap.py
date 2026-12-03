@@ -126,7 +126,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
     # -- application ----------------------------------------------------
     ActionSpec(
         "app.exit",
-        "ctrl+c,ctrl+d,<leader>q",
+        "ctrl+c,ctrl+d",
         "退出 Nini",
         "_act_app_exit",
         group="应用",
@@ -201,8 +201,16 @@ ACTIONS: tuple[ActionSpec, ...] = (
     # -- input -----------------------------------------------------------
     ActionSpec("input.submit", "return", "发送消息", "_act_submit", scope="prompt", group="输入"),
     ActionSpec(
+        "input.submitPriority",
+        "alt+return",
+        "插队发送（忙时排到队首）",
+        "_act_submit_priority",
+        scope="prompt",
+        group="输入",
+    ),
+    ActionSpec(
         "input.newline",
-        "shift+return,ctrl+return,alt+return,ctrl+j",
+        "shift+return,ctrl+return,ctrl+j",
         "输入换行",
         "_act_newline",
         scope="prompt",
@@ -239,6 +247,13 @@ ACTIONS: tuple[ActionSpec, ...] = (
         group="输入",
     ),
     # -- views -----------------------------------------------------------
+    ActionSpec(
+        "queue.open",
+        "<leader>q",
+        "打开发送队列",
+        "_act_queue_open",
+        group="视图",
+    ),
     ActionSpec("files.open", "<leader>f", "打开文件列表", "_act_files_open", group="视图"),
     ActionSpec(
         "terminal.toggle", "<leader>t", "切换终端面板", "_act_terminal_toggle", group="视图"

@@ -26,7 +26,7 @@ import pytest
 from nini_cli.config import load_config
 from nini_cli.tui import palette as pal
 from nini_cli.tui.models import MessageData, PartData
-from nini_cli.tui.pointer import DEFAULT_SEQUENCE, POINTER_SEQUENCE
+from nini_cli.tui.pointer import DEFAULT_SEQUENCE, POINTER_SEQUENCE, TEXT_SEQUENCE
 from nini_cli.tui.render import render_message
 from nini_cli.tui.widgets import CommandPaletteScreen, HelpScreen, SessionList
 from rich.color import Color
@@ -586,7 +586,10 @@ async def test_approval_bar_is_a_pointer_target() -> None:
         assert app.approval.has_class("hovered")
 
         await pilot.hover(app.prompt, offset=(2, 0))
-        assert app.pointer.writes == [POINTER_SEQUENCE, DEFAULT_SEQUENCE]
+        # An input is an I-beam, not the hand that opened the approval bar.
+        # Leaving the bar first restores `default`, then the input asks for `text`.
+        assert app.pointer.writes[-1] == TEXT_SEQUENCE
+        assert app.pointer.shape == "text"
         assert not app.approval.has_class("hovered")
 
 

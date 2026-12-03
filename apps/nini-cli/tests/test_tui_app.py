@@ -71,6 +71,20 @@ class FakeClient:
         self._message_no = 0
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.prompts: list[tuple[str, str]] = []
+        self.prompt_queue_calls: list[tuple[str, str]] = []
+        self.priority_calls: list[tuple[str, str]] = []
+        self.queue_get_calls: list[str] = []
+        self.accepted_queue: list[dict[str, Any]] = []
+        self.queue_items: list[dict[str, Any]] = []
+        self.abort_cleared: list[dict[str, Any]] = []
+        self.queue_refuse: str | None = None  # "full" | "busy"
+        self.priority_busy = False
+        self.queue_delay = 0.0
+        self.queue_promote_calls: list[tuple[str, str]] = []
+        self.queue_promote_delay = 0.0
+        self.queue_remove_calls: list[tuple[str, str]] = []
+        self.queue_list_404 = False
+        self.queue_remove_404 = False
         self.aborts: list[str] = []
         self.resolved: list[tuple[str, str]] = []
         self.created: list[str | None] = []
@@ -236,8 +250,98 @@ class FakeClient:
             )
         return "m_user"
 
-    async def abort(self, session_id: str) -> None:
+    async def prompt_queued(self, session_id: str, text: str) -> dict[str, Any]:
+        """``POST /prompt {"queue": true}`` receipt (contract §28)."""
+
+        from nini_client import NiniHTTPError
+
+        self.prompt_queue_calls.append((session_id, text))
+        if self.queue_delay:
+            await asyncio.sleep(self.queue_delay)
+        if self.queue_refuse == "full":
+            raise NiniHTTPError(429, '{"code":"queue_full","message":"prompt queue is full"}')
+        if self.queue_refuse == "busy":
+            raise NiniHTTPError(
+                409,
+                '{"code":"session_busy","message":"a turn is still running"'
+                ',"running_ms":32300}',
+            )
+        position = len(self.accepted_queue) + 1
+        receipt = {
+            "queued": True,
+            "queue_id": f"q_{position}",
+            "position": position,
+            "message_id": None,
+            "text": text,
+        }
+        self.accepted_queue.append(dict(receipt))
+        self.queue_items.append(
+            {"queue_id": f"q_{position}", "position": position, "text": text, "attachments": []}
+        )
+        return dict(receipt)
+
+    async def prompt_priority(self, session_id: str, text: str) -> dict[str, Any]:
+        """``POST /prompt {"priority": true}`` (Alt+Enter)."""
+
+        from nini_client import NiniHTTPError
+
+        self.priority_calls.append((session_id, text))
+        if self.queue_refuse == "full":
+            raise NiniHTTPError(429, '{"code":"queue_full","message":"prompt queue is full"}')
+        if self.queue_refuse == "busy":
+            raise NiniHTTPError(409, '{"code":"session_busy","running_ms":1000}')
+        if not self.priority_busy:
+            return {"message_id": f"m_priority_{len(self.priority_calls)}"}
+        receipt = {
+            "queued": True,
+            "queue_id": f"pq_{len(self.priority_calls)}",
+            "position": 1,
+            "message_id": None,
+            "text": text,
+        }
+        self.accepted_queue.insert(0, dict(receipt))
+        self.queue_items.insert(
+            0, {"queue_id": receipt["queue_id"], "position": 1, "text": text, "attachments": []}
+        )
+        for index, item in enumerate(self.queue_items):
+            item["position"] = index + 1
+        return dict(receipt)
+
+    async def queue_list(self, session_id: str) -> list[dict[str, Any]]:
+        from nini_client import NiniHTTPError
+
+        self.queue_get_calls.append(session_id)
+        if self.queue_list_404:
+            raise NiniHTTPError(404, '{"code":"session_not_found"}')
+        return [dict(item) for item in self.queue_items]
+
+    async def queue_promote(self, session_id: str, queue_id: str) -> dict[str, Any]:
+        self.queue_promote_calls.append((session_id, queue_id))
+        if self.queue_promote_delay:
+            await asyncio.sleep(self.queue_promote_delay)
+        order = [item for item in self.queue_items if item["queue_id"] != queue_id]
+        moved = next((item for item in self.queue_items if item["queue_id"] == queue_id), None)
+        if moved is not None:
+            order.insert(0, moved)
+        for index, item in enumerate(order):
+            item["position"] = index + 1
+        self.queue_items = order
+        return {"promoted": True, "items": [dict(item) for item in order]}
+
+    async def queue_remove(self, session_id: str, queue_id: str) -> dict[str, Any]:
+        from nini_client import NiniHTTPError
+
+        self.queue_remove_calls.append((session_id, queue_id))
+        if self.queue_remove_404:
+            raise NiniHTTPError(404, '{"code":"not_found"}')
+        self.queue_items = [
+            item for item in self.queue_items if item["queue_id"] != queue_id
+        ]
+        return {"removed": True}
+
+    async def abort(self, session_id: str) -> dict[str, Any]:
         self.aborts.append(session_id)
+        return {"aborted": True, "cleared": [dict(item) for item in self.abort_cleared]}
 
     async def resolve_permission(
         self, request_id: str, decision: str, *, scope: str = "once"

@@ -257,11 +257,25 @@ class NiniClient:
 
     # -- prompt / abort / permissions --------------------------------------
     async def prompt(
-        self, session_id: str, text: str, attachments: list[dict[str, Any]] | None = None
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None = None,
+        *,
+        queue: bool = False,
     ) -> str:
+        """Send one prompt.
+
+        ``queue=True`` asks the service to enqueue it when a turn is already
+        running (contract §28).  A busy service then answers ``202`` with a
+        queue receipt and ``message_id: null`` (this returns ``""``); a legacy
+        service ignores the field and still answers ``409 session_busy``.
+        """
         body: dict[str, Any] = {"text": text}
         if attachments:
             body["attachments"] = attachments
+        if queue:
+            body["queue"] = True
         data = await self._request(
             "POST", f"/api/sessions/{_seg(session_id)}/prompt", json_body=body
         )

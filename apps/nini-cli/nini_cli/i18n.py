@@ -201,9 +201,22 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.hover.approval": ("↗ 点击聚焦，y/a/n 选择", "↗ click to focus, y/a/n to choose"),
     "tui.opening": ("正在打开 {title}…", "Opening {title}…"),
     "tui.hint.generating": ("正在生成…", "Generating…"),
+    # Turn status line (contract N95): running states + finished reasons.
+    "tui.turn.thinking": ("思考中", "Thinking"),
+    "tui.turn.tool": (
+        "调用 {tool} · {seconds}s · 第 {steps} 步",
+        "Calling {tool} · {seconds}s · step {steps}",
+    ),
+    "tui.turn.generating": ("生成中 · {seconds}s", "Generating · {seconds}s"),
+    "tui.turn.completed": ("完成 · {seconds}s · {steps} 步", "Done · {seconds}s · {steps} steps"),
+    "tui.turn.aborted": ("已停止", "Stopped"),
+    "tui.turn.error": ("失败: {detail}", "Failed: {detail}"),
+    "tui.turn.empty": ("模型空响应", "Model returned an empty response"),
+    "tui.turn.maxIterations": ("达到 {steps} 轮上限", "Hit the {steps}-round limit"),
     "tui.hint.keys": (
-        "{submit} 发送 · {newline} 换行 · {palette} 命令",
-        "{submit} send · {newline} newline · {palette} commands",
+        "{submit} 发送 · {priority} 插队 · {newline} 换行 · {palette} 命令",
+        "{submit} send · {priority} jump the queue · {newline} newline · "
+        "{palette} commands",
     ),
     "tui.card.collapse": ("ctrl+t 折叠", "ctrl+t collapse"),
     "tui.card.expand": ("ctrl+t 展开", "ctrl+t expand"),
@@ -224,6 +237,31 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.noModel": ("还没有发现任何模型", "No models found"),
     "tui.stopped": ("已停止当前回合", "Stopped the current turn"),
     "tui.sendFailed": ("发送失败：{detail}", "Send failed: {detail}"),
+    # §28 prompt queue: rows, status counter, refusals and abort hand-back.
+    "tui.queue.row": ("⏳ 已排队 #{position} · {snippet}", "⏳ Queued #{position} · {snippet}"),
+    "tui.queue.status": ("队列 {n}", "queue {n}"),
+    "tui.queue.full": (
+        "队列已满（{limit} 条）：等前面的消息跑完再发",
+        "Queue is full ({limit}) — wait for the running turn to finish",
+    ),
+    "tui.queue.cleared": ("已撤销排队：{text}", "Removed from queue: {text}"),
+    "tui.queue.title": ("发送队列 · ctrl+x q", "Prompt queue · ctrl+x q"),
+    "tui.queue.hint": (
+        "j/k 选择 · p 移到队首（插队）· d 删除 · esc 关闭",
+        "j/k select · p move to head · d remove · esc close",
+    ),
+    "tui.queue.empty": ("队列为空", "The queue is empty"),
+    "tui.queue.promoteFailed": ("插队失败：{detail}", "Could not promote: {detail}"),
+    "tui.queue.removeFailed": ("删除排队失败：{detail}", "Could not remove: {detail}"),
+    "tui.busy": (
+        "上一回合仍在运行（{seconds}s）—— 按 {key} 中止，或稍后重试",
+        "The previous turn is still running ({seconds}s) — press {key} to stop, or retry later",
+    ),
+    "tui.busyNoTime": (
+        "上一回合仍在运行 —— 按 {key} 中止，或稍后重试",
+        "The previous turn is still running — press {key} to stop, or retry later",
+    ),
+    "tui.hover.text": ("↗ 点击输入", "↗ click to type"),
     "tui.newFailed": ("新建会话失败：{detail}", "Could not create the session: {detail}"),
     "tui.openFailed": ("打开会话失败：{detail}", "Could not open the session: {detail}"),
     "tui.deleteFailed": ("删除会话失败：{detail}", "Could not delete the session: {detail}"),

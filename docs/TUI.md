@@ -243,7 +243,8 @@ TextArea 的 gutter（光标 / 点击 / 换行都对齐）；TextArea 自带主�
 （在小终端/暗色下几乎看不见）。`NiniTUIApp._focus_label()` 是唯一判定处。
 
 **OSC 22 指针形状**（`nini_cli/tui/pointer.py`）：`PointerCursor` 只在「悬停种类」翻转时
-写一次 `ESC ]22;pointer ESC \`，离开写 `ESC ]22;default ESC \`；同一行内滑动零写入。写入
+写一次，三种形状：可点元素 `ESC ]22;pointer ESC \`（手型）、文本输入 `ESC ]22;text ESC \`
+（I-beam）、只读正文/失焦 `ESC ]22;default ESC \`（箭头）；同一行内滑动零写入。写入
 走 Textual driver（headless/redirect 自动变成 no-op），模态打开/关闭、应用失焦、退出都会
 `reset()`。支持 iTerm2 3.5+ / Ghostty / kitty / foot / WezTerm / xterm 367+，不支持的终端
 忽略该序列——所以视觉兜底永远同时存在：
@@ -287,6 +288,50 @@ TextArea 的 gutter（光标 / 点击 / 换行都对齐）；TextArea 自带主�
 | --- | --- |
 | `apps/nini-cli/screenshots/tui-hover-quiet.png` | 深色：悬停第二个会话行（`HOVER` 底 + `▏`），状态栏 `▸ 输入` + `↗ 点击打开` |
 | `apps/nini-cli/screenshots/tui-hover-quiet-light.png` | 浅色：同一状态，纸底 `HOVER #E2E2DB` |
+
+### 1.3.3 输入区细节清单（2026-12-03）
+
+用户口径：**「TUI 输入框需要能够有输入的鼠标光标」**。输入区的鼠标指针、caret、焦点、
+边框与滚动条是一组不可回退的细节；后续任何改动都要逐条核对（`test_tui_queue.py`,
+`test_tui_chrome.py` 是这些 invariant 的机器证据）：
+
+| # | 细节 | 必须成立（invariant） | 证据 |
+| --- | --- | --- | --- |
+| 1 | 指针形状 · 输入框 | `PromptArea` 悬停 = `ESC ]22;text`（I-beam），**绝不是** `pointer` | `test_hovering_the_prompt_is_an_i_beam_written_once` |
+| 2 | 指针形状 · 输入框（弹窗内） | 文件筛选 / 重命名 / 搜索 / 命令面板的 `Input` = `text`（`KeymapDialog.on_mouse_move` 统一判定） | `test_panel_rows_make_the_pointer_a_hand…` + 下文表格 |
+| 3 | 指针形状 · 可点元素 | 会话行、工具卡、面板行、审批条 = `pointer`（手型） | `test_hovering_a_session_row_stays_a_hand` |
+| 4 | 指针形状 · 只读正文 | 对话正文 / 只读文件树 / 顶栏展示位 = `default`，不写字节、不重绘 | `test_plain_text_hover_does_not_write_or_repaint_neither` |
+| 5 | 写入门槛 | 只在「悬停种类 + 形状」翻转时写一次；同一输入框内移动不重复写 | 同上 #1；`PointerCursor.set_shape` 去重 |
+| 6 | 恢复 | 移出 / 失焦 / 打开模态 / 退出 → `default` | `test_opening_a_modal_or_leaving_restores_the_default_cursor` |
+| 7 | caret · 存在 | 输入框获得焦点时有可见 caret；失焦立即消失 | `test_prompt_caret_is_a_brand_block_while_focused` |
+| 8 | caret · 颜色 | `cursor_style = Style(color=INK, bgcolor=BRAND)`：深色下亮 indigo 块、浅色下深 indigo 块，两套主题都清晰 | `test_caret_style_contrasts_in_both_palettes[dark/light]` |
+| 9 | caret · 节奏 | `cursor_blink = False`（档案馆风格：常亮细块，不刺眼，截图永远可见） | `PromptArea.__init__` |
+| 10 | caret · 不被 gutter 覆盖 | `render_line` 只在左侧补 `› `（2 列），caret 画在内容列内，永不被 glyph 遮住 | 同上 #7（渲染 strip 中 caret 段存在） |
+| 11 | 焦点指示 | 状态栏 `▸ 输入 / 对话 / 会话 / 审批` + 输入框底线 `BRAND`（失焦 `FAINT`） | `test_tui_chrome` 焦点用例 |
+| 12 | 边框 | 输入框无四边框，只有 1 条底线（`border: none; border-bottom: solid`） | `test_tui_chrome` 无边框契约 |
+| 13 | 滚动条 | 输入区/正文滚动条 **1 列** thumb，无箭头、无独立轨道 | `test_tui_chrome` 滚动条契约 |
+
+指针分级（谁是 text / pointer / default）：
+
+| 区域 | 形状 | 实现处 |
+| --- | --- | --- |
+| 输入框（`PromptArea`） | `text` | `PromptArea.on_mouse_move` |
+| 弹窗里的 `Input`（命令面板、历史搜索、重命名） | `text` | `KeymapDialog.on_mouse_move` |
+| 会话行 | `pointer` | `SessionList.on_mouse_move` |
+| 工具卡 / thinking 卡 | `pointer` | `TranscriptView.on_mouse_move` |
+| 审批条 | `pointer` | `ApprovalBar.on_mouse_move` |
+| 命令面板 / 会话面板 / 模型 / `@` 补全的行 | `pointer` | `KeymapDialog.on_mouse_move` / `CompletionPanel.on_mouse_move` |
+| 对话正文、只读文件树、顶栏 | `default` | 不调用 `hover_enter`（或 `hover_leave`） |
+
+> 反面例子（禁止）：输入框设成 `pointer`。手型承诺「点一下会打开什么」，而点输入框
+> 实际是放置 caret——这是错误语义，用户会以为是个链接/按钮。
+
+**键盘协议（iTerm2 + IME）**：`nini_cli/__init__.py` 在任何 `import textual` 之前设置
+`os.environ.setdefault("TEXTUAL_DISABLE_KITTY_KEY", "1")`。Textual 8.2.8 默认开启 kitty
+keyboard protocol；iTerm2 在 IME 提交候选词时会发带 associated-text 的 CSI-u（如
+`ESC[13;;100:102:115:102u`），Textual 不解析，原始转义就进了输入框。禁用后 Alt+Enter
+仍是 `ESC CR`（`input.submitPriority`），`shift+enter` / `ctrl+j` 仍是换行。用户可显式设
+`TEXTUAL_DISABLE_KITTY_KEY=0` 重新开启（`setdefault` 不覆盖）。
 
 ### 1.4 数据加载：列表 ≠ 内容（2026-12-03）
 
@@ -373,6 +418,88 @@ $ uv run python apps/nini-cli/scripts/tui_lazy_screenshot.py zh
 历史取完顶部行消失、LRU 只留 3 个（切回重拉 1 次 snapshot）、单会话上限丢最旧一页并停止翻页（不再发请求）、
 未打开会话的事件不入账、底部计数 `已加载 N 条 / 共 M 条` 与 `N+`、真实 `NiniClientAdapter` 的
 `?limit=` / `?before=` 参数与请求计数。
+
+### 1.5 发送队列（contract §28，2026-12-03）
+
+用户口径：**回合运行中再发消息，TUI 只显示 `发送失败：HTTP 409 session_busy`**。现在忙时
+Enter 自动带 `queue:true`，不再把 409 当错误：
+
+```
+空闲 Enter ──► POST /prompt {text}            ──► 200: 正常开回合
+忙时 Enter ──► POST /prompt {text, queue:true}
+                  ├─ 202 {queued,queue_id,position,message_id:null}
+                  │     → 清空输入，出现队列行 `⏳ 已排队 #N · <前 40 字>`（不伪造 user 消息）
+                  ├─ 429 {code:"queue_full"} → 输入框保留草稿 + 「队列已满（10 条）」
+                  └─ 409 （旧 service 忽略 queue）→ 可读「上一回合仍在运行（Ns）· 按 Esc 中止」
+
+Alt+Enter ──► POST /prompt {text, priority:true}
+                  ├─ 忙：202 position=1（插到队首，原有行顺延）
+                  └─ 空闲：等同普通发送（200）
+```
+
+状态（`TuiStore.queues`，按会话）：
+
+| 来源 | 处理 |
+| --- | --- |
+| 202 回执 / `prompt.queued` | 按 `queue_id` 幂等插入到 `position` **槽位**并重新编号（priority=1 即队首）（`Change.queue_changed`） |
+| `prompt.dequeued` | 删除对应行；真正的 `message.created` 随后照常渲染 |
+| `queue.cleared` | 清空（带 `items` 时只删这些 id），`DELETE /queue` 也一样 |
+| `queue.reordered` | `{items}` / `{queue_ids}` / `{queue_id,position}` 三种拼写都接受，刷新面板与 `队列 N` |
+| 重新连上 / 打开会话 | 调一次 `GET /sessions/{id}/queue` 恢复；失败静默（404 也不崩） |
+| abort 响应 `cleared:[{queue_id,text}]` | 每条 cleared 显示为系统行；**只有 1 条**时恢复到输入框，Enter 可直接重发 |
+
+UI：
+
+* 队列行是独立的 `QueuePanel`（审批条与输入框之间，不是 transcript 消息）；
+* 底部状态栏 N>0 时显示 `队列 N`（workspace 截到 40 字符，避免把计数挤出屏幕）；
+* `Ctrl+X q`（leader q）或 `/queue` 打开 `QueueScreen`：按执行顺序列出 `#N + 前 40 字`，
+  `j/k` 或 ↑↓ 选择，`p` 调 `POST .../queue/{id}/promote` 移到队首，`d` 调
+  `DELETE .../queue/{id}`，`Esc` 关闭；空队列显示「队列为空」；
+* 忙时输入框仍可继续输入、继续排队（最多 10 条）；输入框下方 hint 带 `alt+enter 插队`。
+
+> 键位变更：`alt+enter` 从「换行」改为「插队发送」（换行仍是 `shift+enter` / `ctrl+enter` /
+> `ctrl+j`）；`ctrl+x q` 从「退出」改为「打开队列」（退出仍是 `ctrl+c` / `ctrl+d`）。
+
+测试：`test_tui_queue.py`（19）+ `test_tui_store.py` 的队列归约用例；`test_tui_app.py::FakeClient`
+提供 `prompt_queued` / `prompt_priority` / `queue_list` / `queue_promote` / `queue_remove` /
+abort `cleared` 协议双；`scripts/tui_queue_real.py` 是真实 service 的 E2E（发第二条→排队→
+自动出队→abort 恢复草稿）。
+
+### 1.6 回合状态与实时计时（N95，2026-12-03）
+
+用户口径：**连续几次 bash 后 assistant 空消息，会话静止；TUI 只有 `bash · running`，
+看起来没有回应就结束了**。新增一条**独立于 transcript** 的回合状态行（输入框下方、
+hint 上方，固定 1 行）：
+
+```
+运行中：  ● 思考中
+          ● 调用 bash · 12s · 第 3 步      ← 收到 tool.call 后
+          ● 生成中 · 18s                  ← 文本开始流式
+结束：    ✓ 完成 · 18.4s · 5 步
+          ■ 已停止
+          ! 失败: <短原因>
+          ! 模型空响应                     ← reason=empty
+          ! 达到 32 轮上限                 ← reason=max_iterations
+```
+
+状态来源：`turn.started` → thinking；`tool.call` → tool（`steps += 1`）；`part.delta` →
+generating；`turn.finished{reason,duration_ms,steps,error}` → 对应终态。旧 service 没有
+turn 事件时，用 `message.created(user)` 起步、`message.completed`（含 `aborted` / `error` /
+`max_iterations`）推断结束，不会卡在 `思考中`。
+
+计时纪律：
+
+* **运行中**才有 1 s 间隔定时器；每次只重绘状态行 + 运行中的工具卡（`refresh_content`
+  只失效这些消息块），不改 transcript 布局。
+* **结束后**停掉间隔定时器；只留一个 30 s 的一次性 fade 定时器，到点把状态行转 `FAINT`
+  （保留一行 dim，不永久高亮）。
+* **空闲**（无回合）**零循环定时器**，保持 N72 的 idle CPU 目标。
+
+工具卡：运行中显示 `bash · 12s`（每秒刷新该卡），结束后 `bash · completed · 1.2s`
+（<1s 仍显示 `12ms`）。
+
+测试：`test_tui_turn_status.py`（13，含 fake clock 12s、各 reason 文案、无 idle timer、
+旧 service 推断）；截图：`turn-running.png` / `turn-empty.png` / `turn-completed.png`。
 
 ---
 

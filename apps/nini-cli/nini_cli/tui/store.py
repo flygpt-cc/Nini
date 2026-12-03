@@ -32,6 +32,7 @@ the pump can be reasoned about without a terminal.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterable, Mapping
 from typing import Any
 
@@ -43,6 +44,7 @@ from nini_cli.tui.models import (
     PartData,
     PermissionEntry,
     PolicyGroup,
+    QueueItem,
     SessionData,
     TranscriptWindow,
 )
@@ -56,6 +58,14 @@ DEFAULT_SESSION_LIMIT = 500
 
 DEFAULT_CACHE_SIZE = 3
 """How many sessions keep a warm transcript (LRU); the rest are re-snapshotted."""
+
+TURN_RUNNING_STATES = frozenset({"thinking", "tool", "generating"})
+"""States that mean a turn is live (the status line ticks every second)."""
+
+TURN_FINAL_STATES = frozenset(
+    {"completed", "aborted", "error", "max_iterations", "empty"}
+)
+"""``turn.finished`` reasons (§N95) — each has its own status-line copy."""
 
 
 def _as_dict(value: Any) -> dict:
@@ -132,8 +142,25 @@ class TuiStore:
         # §23: the user message that opened the current turn, per session. It is
         # the stable turn key for folded policy approvals.
         self.turn_key: dict[str, str] = {}
+        #: True once ``turn.started`` arrived: `message.completed` then waits for
+        #: the authoritative ``turn.finished`` instead of ending the turn itself.
+        self._turn_event_seen: bool = False
         #: ``(session, turn key) -> [PolicyGroup]`` — one row per (turn, tool).
         self.policy_by_turn: dict[tuple[str, str], list[PolicyGroup]] = {}
+        #: ``session -> [QueueItem]`` — prompts waiting behind the running turn
+        #: (contract §28).  Kept per session; dropped with its transcript.
+        self.queues: dict[str, list[QueueItem]] = {}
+        # -- turn status (§N95) -------------------------------------------
+        #: ``idle | thinking | tool | generating | completed | aborted |
+        #: error | max_iterations | empty``.
+        self.turn_state: str = "idle"
+        self.turn_tool: str = ""
+        self.turn_error: str = ""
+        self.turn_steps: int = 0
+        self.turn_started_at: float | None = None
+        self.turn_finished_at: float | None = None
+        self.turn_duration_ms: int | None = None
+        self.turn_faded: bool = False
         # -- memory bound -------------------------------------------------
         self.cache_size = max(1, int(cache_size))
         self.message_limit = max(1, int(message_limit))
@@ -210,6 +237,7 @@ class TuiStore:
             self._drop_message(mid)
         self.messages.pop(session_id, None)
         self.windows.pop(session_id, None)
+        self.queues.pop(session_id, None)
         for key in [item for item in self.policy_by_turn if item[0] == session_id]:
             self.policy_by_turn.pop(key, None)
         self.turn_key.pop(session_id, None)
@@ -286,6 +314,189 @@ class TuiStore:
     def policy_turns(self, session: str) -> list[str]:
         return [turn for (sid, turn) in self.policy_by_turn if sid == session]
 
+    # ------------------------------------------------------------------ queue
+    def queue_items(self, session_id: str | None = None) -> list[QueueItem]:
+        """Prompts waiting for ``session_id`` (arrival / position order)."""
+
+        sid = session_id or self.active_session
+        if sid is None:
+            return []
+        return list(self.queues.get(sid, []))
+
+    def queue_count(self, session_id: str | None = None) -> int:
+        return len(self.queue_items(session_id))
+
+    def set_queue(self, session_id: str, items: Iterable[Mapping[str, Any]]) -> Change:
+        """Replace one session's queue from ``GET /sessions/{id}/queue``."""
+
+        parsed = [self._parse_queue_item(item) for item in items]
+        parsed = [item for item in parsed if item is not None]
+        parsed.sort(key=lambda item: (item.position, item.created_at))
+        if any(item.position <= 0 for item in parsed):
+            # A payload without positions is already in execution order.
+            self._renumber(parsed)
+        previous = self.queues.get(session_id, [])
+        if self._same_queue(previous, parsed):
+            return Change()
+        if parsed:
+            self.queues[session_id] = parsed
+        else:
+            self.queues.pop(session_id, None)
+        return Change(queue_changed=True)
+
+    def enqueue(self, session_id: str, raw: Mapping[str, Any]) -> Change:
+        """Insert/replace one ``prompt.queued`` item (idempotent by queue_id)."""
+
+        item = self._parse_queue_item(raw)
+        if item is None or not session_id:
+            return Change()
+        waiting = self.queues.setdefault(session_id, [])
+        index = next(
+            (i for i, existing in enumerate(waiting) if existing.queue_id == item.queue_id),
+            None,
+        )
+        if index is not None:
+            waiting.pop(index)
+        # `position` is the *insertion* slot (1-based): a `priority` receipt
+        # arrives with position 1 while the existing rows still say 1..n, so
+        # inserting at the slot (and renumbering) is what puts it at the head.
+        target = min(max(0, (item.position or len(waiting) + 1) - 1), len(waiting))
+        waiting.insert(target, item)
+        self._renumber(waiting)
+        return Change(queue_changed=True)
+
+    def dequeue(self, session_id: str | None, queue_id: str) -> Change:
+        """Remove one item after ``prompt.dequeued`` (the message arrives separately)."""
+
+        sid = session_id or self.active_session
+        if sid is None or not queue_id:
+            return Change()
+        waiting = self.queues.get(sid)
+        if not waiting:
+            return Change()
+        remaining = [item for item in waiting if item.queue_id != queue_id]
+        if len(remaining) == len(waiting):
+            return Change()
+        if remaining:
+            self.queues[sid] = remaining
+        else:
+            self.queues.pop(sid, None)
+        return Change(queue_changed=True)
+
+    def clear_queue(
+        self, session_id: str | None = None, queue_ids: Iterable[str] | None = None
+    ) -> Change:
+        """Drop the whole queue, or only the ids named by ``queue.cleared``."""
+
+        sid = session_id or self.active_session
+        if sid is None or sid not in self.queues:
+            return Change()
+        drop = {str(value) for value in queue_ids} if queue_ids is not None else None
+        waiting = self.queues[sid]
+        if drop is None:
+            del self.queues[sid]
+            return Change(queue_changed=True)
+        remaining = [item for item in waiting if item.queue_id not in drop]
+        if len(remaining) == len(waiting):
+            return Change()
+        if remaining:
+            self.queues[sid] = remaining
+        else:
+            self.queues.pop(sid, None)
+        return Change(queue_changed=True)
+
+    def promote_queue_item(self, session_id: str | None, queue_id: str) -> Change:
+        """Move one item to the head (optimistic; the service is authoritative)."""
+
+        sid = session_id or self.active_session
+        if sid is None or not queue_id:
+            return Change()
+        waiting = self.queues.get(sid)
+        if not waiting:
+            return Change()
+        index = next(
+            (i for i, item in enumerate(waiting) if item.queue_id == queue_id), None
+        )
+        if index is None or index == 0:
+            return Change()
+        item = waiting.pop(index)
+        waiting.insert(0, item)
+        self._renumber(waiting)
+        return Change(queue_changed=True)
+
+    def reorder_queue(self, session_id: str | None, raw: Mapping[str, Any]) -> Change:
+        """Apply a ``queue.reordered`` payload (tolerant of its spelling).
+
+        Accepted shapes, most specific first:
+
+        * ``{items: [...]}`` — a full authoritative list (same as GET);
+        * ``{queue_ids: [...]}`` — the ids in execution order;
+        * ``{queue_id, position}`` — one item moved (1-based position).
+        """
+
+        sid = session_id or self.active_session
+        if sid is None:
+            return Change()
+        items = raw.get("items")
+        if isinstance(items, list):
+            return self.set_queue(sid, items)
+        waiting = self.queues.get(sid)
+        if not waiting:
+            return Change()
+        ids = raw.get("queue_ids") or raw.get("order")
+        if isinstance(ids, list):
+            by_id = {item.queue_id: item for item in waiting}
+            ordered = [by_id.pop(str(qid)) for qid in ids if str(qid) in by_id]
+            ordered.extend(by_id.values())
+            self.queues[sid] = ordered
+            self._renumber(ordered)
+            return Change(queue_changed=True)
+        queue_id = _str(raw.get("queue_id"))
+        position = _seq_or_none(raw.get("position"))
+        if queue_id and position:
+            index = next(
+                (i for i, item in enumerate(waiting) if item.queue_id == queue_id), None
+            )
+            if index is None:
+                return Change()
+            target = min(max(0, position - 1), len(waiting) - 1)
+            item = waiting.pop(index)
+            waiting.insert(target, item)
+            self._renumber(waiting)
+            return Change(queue_changed=True)
+        # Unparseable reorder: still repaint (and let the caller re-fetch).
+        return Change(queue_changed=True)
+
+    @staticmethod
+    def _renumber(items: list[QueueItem]) -> None:
+        for index, item in enumerate(items):
+            item.position = index + 1
+
+    @staticmethod
+    def _parse_queue_item(raw: Any) -> QueueItem | None:
+        if not isinstance(raw, Mapping):
+            return None
+        queue_id = _str(raw.get("queue_id"))
+        if not queue_id:
+            return None
+        attachments = raw.get("attachments")
+        return QueueItem(
+            queue_id=queue_id,
+            position=_seq_or_none(raw.get("position")) or 0,
+            text=_str(raw.get("text")),
+            attachments=list(attachments) if isinstance(attachments, list) else [],
+            created_at=_str(raw.get("created_at")),
+        )
+
+    @staticmethod
+    def _same_queue(left: list[QueueItem], right: list[QueueItem]) -> bool:
+        if len(left) != len(right):
+            return False
+        return all(
+            a.queue_id == b.queue_id and a.position == b.position and a.text == b.text
+            for a, b in zip(left, right, strict=False)
+        )
+
     def pending_permission(self) -> PermissionEntry | None:
         for entry in self.permissions:
             if not entry.decision:
@@ -304,6 +515,99 @@ class TuiStore:
             return True
         session = self.active
         return bool(session and session.status == "running")
+
+    # ------------------------------------------------------------ turn status
+    def turn_elapsed_ms(self) -> int | None:
+        """Milliseconds since the turn started (frozen at the final duration)."""
+
+        if self.turn_started_at is None:
+            return None
+        if self.turn_finished_at is not None and self.turn_duration_ms is not None:
+            return max(0, int(self.turn_duration_ms))
+        end = self.turn_finished_at if self.turn_finished_at is not None else time.monotonic()
+        return max(0, int((end - self.turn_started_at) * 1000))
+
+    def turn_is_running(self) -> bool:
+        return self.turn_state in TURN_RUNNING_STATES
+
+    def running_tool_messages(self) -> set[str]:
+        """Message ids holding a running tool card (repaint targets for the tick)."""
+
+        return {
+            part.message_id
+            for part in self.parts.values()
+            if part.type == "tool" and part.running and part.message_id
+        }
+
+    def reset_turn(self) -> Change:
+        """Forget the previous turn (session switch / fresh transcript)."""
+
+        changed = (
+            self.turn_state != "idle"
+            or self.turn_started_at is not None
+            or self.turn_finished_at is not None
+        )
+        self.turn_state = "idle"
+        self.turn_tool = ""
+        self.turn_error = ""
+        self.turn_steps = 0
+        self.turn_started_at = None
+        self.turn_finished_at = None
+        self.turn_duration_ms = None
+        self.turn_faded = False
+        self._turn_event_seen = False
+        return Change(turn_changed=changed)
+
+    def begin_turn(self) -> Change:
+        """A turn is starting: status line goes to ``● 思考中`` and ticks."""
+
+        self.turn_state = "thinking"
+        self.turn_tool = ""
+        self.turn_error = ""
+        self.turn_steps = 0
+        self.turn_started_at = time.monotonic()
+        self.turn_finished_at = None
+        self.turn_duration_ms = None
+        self.turn_faded = False
+        return Change(turn_changed=True)
+
+    def finish_turn(
+        self,
+        reason: str,
+        *,
+        duration_ms: int | None = None,
+        steps: int | None = None,
+        error: str = "",
+    ) -> Change:
+        """A turn ended (``turn.finished`` or a local/fallback inference)."""
+
+        state = reason if reason in TURN_FINAL_STATES else "completed"
+        now = time.monotonic()
+        elapsed = (
+            max(0, int((now - self.turn_started_at) * 1000))
+            if self.turn_started_at is not None
+            else None
+        )
+        if isinstance(steps, int) and not isinstance(steps, bool):
+            self.turn_steps = max(0, steps)
+        self.turn_state = state
+        self.turn_error = error
+        self.turn_finished_at = now
+        self.turn_duration_ms = (
+            max(0, int(duration_ms))
+            if isinstance(duration_ms, int) and not isinstance(duration_ms, bool)
+            else elapsed
+        )
+        self.turn_faded = False
+        return Change(turn_changed=True)
+
+    def mark_turn_faded(self) -> Change:
+        """30 s after the turn ended the line turns dim (one-shot timer)."""
+
+        if self.turn_faded:
+            return Change()
+        self.turn_faded = True
+        return Change(turn_changed=True)
 
     # ---------------------------------------------------------------- sessions
     def set_sessions(self, raw: Iterable[Mapping[str, Any]]) -> Change:
@@ -546,6 +850,23 @@ class TuiStore:
         return True
 
     def _dispatch(self, kind: str, data: dict, session_id: str | None, *, ts: str = "") -> Change:
+        if kind in {"turn.started", "turn.finished"}:
+            sid = _str(data.get("session")) or session_id
+            if sid and self.active_session and sid != self.active_session:
+                return Change()  # another session's turn must not repaint this one
+            if kind == "turn.started":
+                self._turn_event_seen = True
+                self.turn_started = True
+                return self.begin_turn()
+            self._turn_event_seen = True
+            self.turn_started = False
+            return self.finish_turn(
+                _str(data.get("reason"), "completed"),
+                duration_ms=_duration(data.get("duration_ms")),
+                steps=_seq_or_none(data.get("steps")),
+                error=_str(data.get("error")),
+            )
+
         if kind == "server.hello":
             self.server = dict(data)
             self.workspace = _str(data.get("workspace")) or self.workspace
@@ -556,6 +877,26 @@ class TuiStore:
 
         if kind in {"server.heartbeat", "server.bye"}:
             return Change()
+
+        if kind == "prompt.queued":
+            sid = _str(data.get("session")) or _str(data.get("session_id")) or session_id or ""
+            return self.enqueue(sid, data)
+
+        if kind == "prompt.dequeued":
+            sid = _str(data.get("session")) or _str(data.get("session_id")) or session_id
+            return self.dequeue(sid, _str(data.get("queue_id")))
+
+        if kind == "queue.cleared":
+            sid = _str(data.get("session")) or _str(data.get("session_id")) or session_id
+            items = data.get("items")
+            ids: list[str] | None = None
+            if isinstance(items, list):
+                ids = [_str(item.get("queue_id")) for item in items if isinstance(item, Mapping)]
+            return self.clear_queue(sid, ids)
+
+        if kind == "queue.reordered":
+            sid = _str(data.get("session")) or _str(data.get("session_id")) or session_id
+            return self.reorder_queue(sid, data)
 
         if kind in {"message.created", "message.updated", "part.updated", "part.delta",
                     "tool.call", "tool.result"} and not self._tracked(session_id, data):
@@ -584,15 +925,21 @@ class TuiStore:
             if message.id not in order:
                 order.append(message.id)
                 structural = True
+            turn_change = Change()
             if message.role == "user" and sid:
                 # A new turn starts here: policy counts bucket under its id, so
                 # the previous turn's folded line stays frozen at its count.
                 self.turn_key[sid] = message.id
                 self.turn_started = True
+                # Old services have no `turn.started`: this is the fallback
+                # starting point for the status line and its duration.
+                self._turn_event_seen = False
+                turn_change = self.begin_turn()
             dropped = self._trim_to_limit(sid) if structural else 0
             return Change(
                 touched_messages={message.id},
                 structural=structural,
+                turn_changed=turn_change.turn_changed,
                 notices=[t("tui.history.capped", limit=self.message_limit)] if dropped else [],
             )
 
@@ -609,14 +956,38 @@ class TuiStore:
             }
             self.tokens = dict(message.usage)
             session = self.sessions.get(message.session)
-            if session is not None:
-                session.status = "idle"
-            self.turn_started = False
+            turn_change = Change()
+            if self.turn_is_running() and self._turn_event_seen:
+                # New service: `message.completed` can fire per assistant
+                # message inside a multi-step turn.  Wait for `turn.finished`
+                # so a tool-call turn does not end after its first step.
+                pass
+            else:
+                if self.turn_is_running() or self.turn_started:
+                    # Old service (no turn events): infer the end from the
+                    # message itself (`error` / `aborted` / plain completion).
+                    raw_error = _str(data.get("error"))
+                    if data.get("aborted"):
+                        reason = "aborted"
+                    elif raw_error == "max_iterations":
+                        reason = "max_iterations"
+                    elif raw_error:
+                        reason = "error"
+                    else:
+                        reason = "completed"
+                    steps = _seq_or_none(data.get("iterations"))
+                    turn_change = self.finish_turn(
+                        reason, steps=steps, error=raw_error
+                    )
+                if session is not None:
+                    session.status = "idle"
+                self.turn_started = False
             return Change(
                 touched_messages={mid},
                 sessions_changed=session is not None,
                 usage_changed=True,
                 permissions_changed=False,
+                turn_changed=turn_change.turn_changed,
             )
 
         if kind == "part.updated":
@@ -674,10 +1045,15 @@ class TuiStore:
         if kind == "error":
             message = _str(data.get("message")) or t("tui.unknownError")
             code = _str(data.get("code"))
+            turn_change = Change()
+            if self.turn_is_running() or self.turn_started:
+                self.turn_started = False
+                turn_change = self.finish_turn("error", error=message)
             title = error_title(code)
-            if title is not None:
-                return Change(notices=[f"{title} — {message}"])
-            return Change(notices=[f"{code}: {message}" if code else message])
+            notice = f"{title} — {message}" if title is not None else (
+                f"{code}: {message}" if code else message
+            )
+            return Change(notices=[notice], turn_changed=turn_change.turn_changed)
 
         # Unknown event types are ignored, never raise (contract §7).
         return Change()
@@ -701,7 +1077,13 @@ class TuiStore:
         if mid and part.message_id and part.message_id != mid:
             return Change()
         part.text += delta
-        return Change(touched_messages={part.message_id})
+        turn_changed = False
+        if self.turn_state in {"thinking", "tool"}:
+            # Text is streaming: the status line switches from "calling bash"
+            # to "generating".
+            self.turn_state = "generating"
+            turn_changed = True
+        return Change(touched_messages={part.message_id}, turn_changed=turn_changed)
 
     def _apply_tool_call(self, data: dict, session_id: str | None) -> Change:
         mid = _str(data.get("message_id"))
@@ -718,7 +1100,15 @@ class TuiStore:
         if "input" in data:
             part.tool_input = data.get("input")
         part.status = "running"
-        return Change(touched_messages={part.message_id}, structural=True)
+        if part.started_at is None:
+            part.started_at = time.monotonic()
+        # A tool call means the turn is live: status line says
+        # `● 调用 bash · Ns · 第 K 步` and the step counter advances.
+        self.turn_started = True
+        self.turn_state = "tool"
+        self.turn_tool = part.tool_name
+        self.turn_steps += 1
+        return Change(touched_messages={part.message_id}, structural=True, turn_changed=True)
 
     def _apply_tool_result(self, data: dict) -> Change:
         mid = _str(data.get("message_id"))
@@ -740,8 +1130,18 @@ class TuiStore:
         }.get(raw_status, raw_status or "completed")
         part.output = data.get("output")
         part.error = _str(data.get("error")) or None
-        part.duration_ms = _duration(data.get("duration_ms"))
-        return Change(touched_messages={part.message_id})
+        duration = _duration(data.get("duration_ms"))
+        if duration is None and part.started_at is not None:
+            # Older services omit duration_ms: derive it so the completed card
+            # still says `bash · completed · 1.2s`.
+            duration = max(0, int((time.monotonic() - part.started_at) * 1000))
+        part.duration_ms = duration
+        turn_changed = False
+        if not self.running_tool_messages() and self.turn_state == "tool":
+            # Every tool card is done: back to waiting on the model.
+            self.turn_state = "thinking"
+            turn_changed = True
+        return Change(touched_messages={part.message_id}, turn_changed=turn_changed)
 
     def _ingest_message(self, raw: Mapping[str, Any], session_id: str) -> MessageData | None:
         mid = _str(raw.get("id"))

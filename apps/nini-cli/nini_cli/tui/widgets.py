@@ -8,6 +8,7 @@ session costs the same as a 10-message one.
 from __future__ import annotations
 
 import asyncio
+import time
 from bisect import bisect_right
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
@@ -141,6 +142,7 @@ class StatusBar(Static):
         seq: int,
         detail: str = "",
         focus: str = "",
+        queue: int = 0,
     ) -> None:
         colours = {
             "connected": pal.OK,
@@ -156,7 +158,9 @@ class StatusBar(Static):
         left = Text()
         left.append("Nini", style=f"bold {pal.TEXT}")
         left.append("   ")
-        left.append(workspace or "(no workspace)", style=pal.DIM)
+        # Cap the workspace so the focus marker and the `队列 N` counter that
+        # follow it are never pushed off the right edge by a long temp path.
+        left.append(compact(workspace or "(no workspace)", 40), style=pal.DIM)
         if focus:
             # A focus marker that survives even when the hairline under the
             # prompt is invisible on a dim terminal: brand triangle + where the
@@ -164,6 +168,11 @@ class StatusBar(Static):
             left.append("   ")
             left.append("▸", style=pal.BRAND)
             left.append(" " + focus, style=pal.DIM)
+        if queue > 0:
+            # The queue is state the user must see without opening anything:
+            # N prompts are waiting behind the running turn.
+            left.append("   ")
+            left.append(t("tui.queue.status", n=queue), style=pal.WARN)
 
         right = Text()
         right.append(model or "—", style=pal.DIM)
@@ -212,6 +221,103 @@ class StatusBar(Static):
 
     def on_resize(self) -> None:
         self._paint()
+
+    @property
+    def plain_text(self) -> str:
+        return self._plain
+
+
+class TurnStatus(Static):
+    """One line of turn state above the hint: `● 调用 bash · 12s · 第 3 步`.
+
+    It is **not** the transcript: the line repaints once per second while a turn
+    runs (the transcript is only touched on real events), and it freezes on the
+    final ``turn.finished`` reason.  Thirty seconds after the turn ended it fades
+    to ``FAINT`` (a one-shot timer — no recurring idle tick).
+    """
+
+    DEFAULT_CSS = """
+    TurnStatus {
+        height: 1;
+        background: $nini-ink;
+        color: $nini-dim;
+        padding: 0 1;
+    }
+    """
+
+    #: Final reasons that carry their own copy (contract N95).
+    FINAL_REASONS = ("completed", "aborted", "error", "empty", "max_iterations")
+
+    def __init__(self) -> None:
+        super().__init__("", id="turn-status")
+        self._plain = ""
+
+    def clear(self) -> None:
+        self._plain = ""
+        self.update("")
+
+    def update_state(
+        self,
+        *,
+        state: str,
+        tool: str = "",
+        elapsed_ms: int | None = None,
+        steps: int = 0,
+        error: str = "",
+        faded: bool = False,
+    ) -> None:
+        if state == "idle":
+            self.clear()
+            return
+        elapsed_ms = max(0, int(elapsed_ms or 0))
+        running = state in {"thinking", "tool", "generating"}
+        if running:
+            seconds = str(elapsed_ms // 1000)
+        else:
+            seconds = f"{elapsed_ms / 1000:.1f}"
+
+        if state == "thinking":
+            symbol, body = "●", t("tui.turn.thinking")
+        elif state == "tool":
+            symbol, body = "●", t(
+                "tui.turn.tool",
+                tool=tool or "tool",
+                seconds=seconds,
+                steps=max(0, steps),
+            )
+        elif state == "generating":
+            symbol, body = "●", t("tui.turn.generating", seconds=seconds)
+        elif state == "completed":
+            symbol, body = "✓", t("tui.turn.completed", seconds=seconds, steps=max(0, steps))
+        elif state == "aborted":
+            symbol, body = "■", t("tui.turn.aborted")
+        elif state == "error":
+            symbol = "!"
+            body = t("tui.turn.error", detail=compact(error, 48) or t("tui.unknownError"))
+        elif state == "empty":
+            symbol, body = "!", t("tui.turn.empty")
+        elif state == "max_iterations":
+            symbol, body = "!", t("tui.turn.maxIterations", steps=steps or 32)
+        else:
+            self.clear()
+            return
+
+        if faded:
+            symbol_style = text_style = pal.FAINT
+        elif running:
+            symbol_style, text_style = pal.BRAND, pal.TEXT
+        elif state in {"error", "empty"}:
+            symbol_style = text_style = pal.ERR
+        elif state in {"aborted", "max_iterations"}:
+            symbol_style, text_style = pal.WARN, pal.WARN
+        else:  # completed
+            symbol_style, text_style = pal.OK, pal.DIM
+
+        text = Text()
+        text.append(symbol, style=symbol_style)
+        text.append(" " + body, style=text_style)
+        self._plain = text.plain
+        self.update(text)
 
     @property
     def plain_text(self) -> str:
@@ -889,7 +995,13 @@ class TranscriptView(ScrollView):
             return []
         width = self._width()
         console = self._ensure_console(width)
-        lines, cards = render_message(message, self.store.parts_of(message), width, console)
+        lines, cards = render_message(
+            message,
+            self.store.parts_of(message),
+            width,
+            console,
+            now=time.monotonic(),
+        )
         block.cards = cards
         return lines
 
@@ -1509,6 +1621,12 @@ class PromptArea(TextArea):
             )
         )
         self.theme = "nini-quiet"
+        # Archive look: a **steady** caret, not a blinking one.  A solid indigo
+        # block on paper is calm, and a still frame always shows where typing
+        # lands (a blinking caret is invisible half the time in a screenshot).
+        # TextArea draws it as `cursor_style` over the cell under the caret; the
+        # gutter prepended in `render_line` never covers it.
+        self.cursor_blink = False
         # IME composition flag. Terminals deliver composed text as ordinary
         # keys, so a host that *can* see composition (desktop/embedded) sets
         # this; while it is true the inline panel never opens or filters.
@@ -1614,6 +1732,14 @@ class PromptArea(TextArea):
 
         self.app.hide_completion()
 
+    def on_mouse_move(self, event: Any) -> None:
+        """An input gets an **I-beam**, never the hand used for clickable rows."""
+
+        self.app.hover_enter("prompt", t("tui.hover.text"), shape="text")
+
+    def on_leave(self, event: Any = None) -> None:
+        self.app.hover_leave()
+
     def _composing(self) -> bool:
         composing = getattr(self, "composing", False)
         if callable(composing):  # pragma: no cover - host integrations may expose it
@@ -1718,10 +1844,12 @@ class KeymapDialog(ModalScreen):
         self.dismiss(result)
 
     def on_mouse_move(self, event: Any) -> None:
-        """Pointer over list rows / inputs; the read-only file screen stays plain."""
+        """Rows / buttons get the hand; inputs get the I-beam; prose stays plain."""
 
         target = getattr(event, "widget", None)
-        if isinstance(target, (OptionList, Input)):
+        if isinstance(target, Input):
+            self.app.hover_enter("input", t("tui.hover.text"), shape="text")
+        elif isinstance(target, OptionList):
             self.app.hover_enter("panel", t("tui.hover.select"))
         else:
             self.app.hover_leave()
@@ -1746,6 +1874,7 @@ COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("new", "新建会话 / New session"),
     PaletteCommand("sessions", "切换会话 / Switch session"),
     PaletteCommand("model", "查看当前模型 / Model"),
+    PaletteCommand("queue", "发送队列（插队 / 删除）/ Prompt queue"),
     PaletteCommand("files", "查看工作区文件 / Files"),
     PaletteCommand("terminal", "内嵌终端 / Terminal"),
     PaletteCommand("mcp", "MCP 连接器 / Connectors"),
@@ -1869,6 +1998,115 @@ class CommandPaletteScreen(KeymapDialog):
         self.finish(self._result_for_id(option_id) if option_id else None)
 
 
+class QueueScreen(KeymapDialog):
+    """``Ctrl+X q`` / ``/queue`` — reorder and trim the waiting prompts.
+
+    Compact modal in the same quiet style as the other dialogs (one hairline
+    border, no nested frames).  Rows are in execution order:
+
+    * ``j`` / ``k`` or ↑/↓ select;
+    * ``p`` promotes the selection to the head (``POST .../promote``);
+    * ``d`` removes it (``DELETE .../queue/{id}``; a 404 is "already gone");
+    * ``Esc`` closes.
+
+    The list is a snapshot of ``TuiStore.queues``; ``set_items`` is called by the
+    app on every ``queue_changed`` (202, ``prompt.dequeued``, ``queue.cleared``,
+    ``queue.reordered``), so the panel follows both local and remote changes.
+    """
+
+    DEFAULT_CSS = """
+    QueueScreen { align: center middle; background: $nini-scrim; }
+    #queue-box {
+        width: 78;
+        height: auto;
+        max-height: 26;
+        background: $nini-overlay;
+        border: solid $nini-brand;
+        padding: 1 2;
+    }
+    #queue-list { height: auto; max-height: 18; background: $nini-overlay; }
+    """
+
+    def __init__(self, items: Sequence[Any]) -> None:
+        super().__init__()
+        self._items = list(items)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="queue-box"):
+            yield Static(Text(t("tui.queue.title"), style=f"bold {pal.BRAND}"))
+            yield OptionList(id="queue-list")
+            yield Static(Text(t("tui.queue.hint"), style=pal.MUTED))
+
+    def on_dialog_mount(self) -> None:
+        # j/k are vim aliases for the configured dialog movement keys.
+        for key, action in (("j", "dialog_next"), ("k", "dialog_previous")):
+            try:
+                self._bindings.bind(key, action, priority=True)
+            except Exception:  # noqa: BLE001 — a clashing binding is not fatal
+                pass
+        for key, action in (("p", "queue_promote"), ("d", "queue_remove")):
+            try:
+                self._bindings.bind(key, action, priority=True)
+            except Exception:  # noqa: BLE001
+                pass
+        self._populate()
+        self.query_one("#queue-list", OptionList).focus()
+
+    # -- data ------------------------------------------------------------
+    def set_items(self, items: Sequence[Any]) -> None:
+        self._items = list(items)
+        if self.is_mounted:
+            self._populate()
+
+    def _populate(self) -> None:
+        options = self.query_one("#queue-list", OptionList)
+        selected = self.selected_queue_id()
+        options.clear_options()
+        if not self._items:
+            options.add_option(Option(Text(t("tui.queue.empty"), style=pal.FAINT), disabled=True))
+            options.highlighted = None
+            return
+        highlight = 0
+        for index, item in enumerate(self._items):
+            label = Text()
+            label.append(f"#{item.position or index + 1}", style=f"bold {pal.BRAND}")
+            label.append("  ")
+            label.append(truncate_cells(item.snippet, 60), style=pal.TEXT)
+            options.add_option(Option(label, id=item.queue_id))
+            if item.queue_id == selected:
+                highlight = index
+        options.highlighted = highlight
+
+    def selected_queue_id(self) -> str | None:
+        try:
+            options = self.query_one("#queue-list", OptionList)
+        except Exception:  # noqa: BLE001 — before compose
+            return None
+        if options.highlighted is None:
+            return None
+        try:
+            option = options.get_option_at_index(options.highlighted)
+        except Exception:  # noqa: BLE001 — empty / stale index
+            return None
+        identifier = getattr(option, "id", None)
+        return str(identifier) if identifier else None
+
+    # -- actions ---------------------------------------------------------
+    def action_queue_promote(self) -> None:
+        queue_id = self.selected_queue_id()
+        if queue_id:
+            self.app.promote_queue_item(queue_id)
+
+    def action_queue_remove(self) -> None:
+        queue_id = self.selected_queue_id()
+        if queue_id:
+            self.app.remove_queue_item(queue_id)
+
+    def select(self, option_id: str | None) -> None:
+        # Enter has no "open" meaning here; movement + p/d are the verbs.
+        return None
+
+
 class PromptNotice(Static):
     """One line of red text directly above the input, never a modal.
 
@@ -1902,6 +2140,61 @@ class PromptNotice(Static):
     @property
     def visible(self) -> bool:
         return self.has_class("visible")
+
+
+class QueuePanel(Static):
+    """Prompts waiting behind the running turn (contract §28).
+
+    One row per queued prompt — ``⏳ 已排队 #N · <前 40 字>`` — docked between
+    the approval bar and the prompt.  It is deliberately **not** part of the
+    transcript: the service has not persisted a user message yet, so drawing one
+    would look like the prompt already ran.  The row disappears on
+    ``prompt.dequeued``; the real message then arrives through
+    ``message.created`` like any other turn.
+    """
+
+    DEFAULT_CSS = """
+    QueuePanel {
+        height: auto;
+        display: none;
+        background: $nini-ink;
+        color: $nini-warn;
+        padding: 0 1;
+    }
+    QueuePanel.visible { display: block; }
+    """
+
+    def __init__(self) -> None:
+        super().__init__("", id="queue")
+        self._plain = ""
+
+    def update_items(self, items: Sequence[Any]) -> None:
+        if not items:
+            self._plain = ""
+            self.update("")
+            self.remove_class("visible")
+            return
+        text = Text()
+        for index, item in enumerate(items):
+            if index:
+                text.append("\n")
+            position = getattr(item, "position", 0) or index + 1
+            snippet = getattr(item, "snippet", "") or ""
+            text.append(
+                t("tui.queue.row", position=position, snippet=snippet),
+                style=pal.WARN,
+            )
+        self._plain = text.plain
+        self.update(text)
+        self.add_class("visible")
+
+    @property
+    def visible(self) -> bool:
+        return self.has_class("visible")
+
+    @property
+    def plain_text(self) -> str:
+        return self._plain
 
 
 class CompletionPanel(Vertical):

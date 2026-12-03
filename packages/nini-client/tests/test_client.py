@@ -91,6 +91,27 @@ async def test_session_lifecycle_prompt_and_permission(respx_mock):
         await client.delete_session("ses_1")
 
 
+async def test_prompt_queue_flag_sets_the_body_field(respx_mock):
+    """``queue=True`` is the only wire difference (contract §28)."""
+
+    route = respx_mock.post(f"{BASE}/api/sessions/ses_1/prompt").mock(
+        side_effect=[
+            httpx.Response(
+                202,
+                json={"queued": True, "queue_id": "q_1", "position": 1, "message_id": None},
+            ),
+            httpx.Response(200, json={"message_id": "m_1"}),
+        ]
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        # A queued prompt has no message yet, so the SDK returns "".
+        assert await client.prompt("ses_1", "hi", queue=True) == ""
+        assert await client.prompt("ses_1", "hi") == "m_1"
+
+    assert json.loads(route.calls[0].request.content) == {"text": "hi", "queue": True}
+    assert json.loads(route.calls[1].request.content) == {"text": "hi"}
+
+
 async def test_files_and_pty_endpoints(respx_mock):
     respx_mock.get(f"{BASE}/api/files/content").mock(
         return_value=httpx.Response(200, json={"path": "a.txt", "content": "hi", "hash": "abc"})

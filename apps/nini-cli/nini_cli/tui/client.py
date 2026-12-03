@@ -48,7 +48,17 @@ class TuiClient(Protocol):
 
     async def prompt(self, session_id: str, text: str) -> str: ...
 
-    async def abort(self, session_id: str) -> None: ...
+    async def prompt_queued(self, session_id: str, text: str) -> dict[str, Any]: ...
+
+    async def prompt_priority(self, session_id: str, text: str) -> dict[str, Any]: ...
+
+    async def queue_list(self, session_id: str) -> list[dict[str, Any]]: ...
+
+    async def queue_promote(self, session_id: str, queue_id: str) -> dict[str, Any]: ...
+
+    async def queue_remove(self, session_id: str, queue_id: str) -> dict[str, Any]: ...
+
+    async def abort(self, session_id: str) -> Any: ...
 
     async def resolve_permission(
         self, request_id: str, decision: str, *, scope: str = "once"
@@ -166,9 +176,83 @@ class NiniClientAdapter:
         self.requests.add("prompt")
         return await self._client.prompt(session_id, text)
 
-    async def abort(self, session_id: str) -> None:
+    async def prompt_queued(self, session_id: str, text: str) -> dict[str, Any]:
+        """``POST /prompt {"queue": true}`` — returns the 202 receipt body.
+
+        The SDK's ``prompt()`` returns only ``message_id`` (``""`` when queued),
+        so the receipt — ``{queued, queue_id, position, message_id}`` — is read
+        straight from the same REST entry point every other paged call uses.
+        Raises ``NiniHTTPError`` for ``429 queue_full`` / legacy ``409``.
+        """
+
+        self.requests.add("prompt")
+        data = await self._client._request(  # noqa: SLF001
+            "POST",
+            f"/api/sessions/{_seg(session_id)}/prompt",
+            json_body={"text": text, "queue": True},
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def prompt_priority(self, session_id: str, text: str) -> dict[str, Any]:
+        """``POST /prompt {"priority": true}`` — insert at the queue head.
+
+        Idle: the turn runs normally and the body is ``{message_id}``.  Busy:
+        the service answers the same 202 receipt as ``queue:true`` with
+        ``position: 1``.  429/409 propagate as ``NiniHTTPError``.
+
+        ``queue:true`` rides along as a **graceful degradation**: a service that
+        predates ``priority`` but knows the queue still enqueues it (at the tail
+        instead of the head) rather than answering a raw 409.
+        """
+
+        self.requests.add("prompt")
+        data = await self._client._request(  # noqa: SLF001
+            "POST",
+            f"/api/sessions/{_seg(session_id)}/prompt",
+            json_body={"text": text, "queue": True, "priority": True},
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def queue_list(self, session_id: str) -> list[dict[str, Any]]:
+        """``GET /sessions/{id}/queue`` — the waiting prompts (contract §28)."""
+
+        self.requests.add("queue")
+        data = await self._client._request(  # noqa: SLF001
+            "GET", f"/api/sessions/{_seg(session_id)}/queue"
+        )
+        items = data.get("items") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return []
+        return [item for item in items if isinstance(item, dict)]
+
+    async def queue_promote(self, session_id: str, queue_id: str) -> dict[str, Any]:
+        """``POST /sessions/{id}/queue/{qid}/promote`` — move one to the head."""
+
+        self.requests.add("queue.promote")
+        data = await self._client._request(  # noqa: SLF001
+            "POST",
+            f"/api/sessions/{_seg(session_id)}/queue/{_seg(queue_id)}/promote",
+            json_body={},
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def queue_remove(self, session_id: str, queue_id: str) -> dict[str, Any]:
+        """``DELETE /sessions/{id}/queue/{qid}`` — drop one waiting prompt."""
+
+        self.requests.add("queue.remove")
+        data = await self._client._request(  # noqa: SLF001
+            "DELETE", f"/api/sessions/{_seg(session_id)}/queue/{_seg(queue_id)}"
+        )
+        return data if isinstance(data, dict) else {}
+
+    async def abort(self, session_id: str) -> dict[str, Any]:
+        """``POST /abort`` — returns the body so the TUI can restore ``cleared``."""
+
         self.requests.add("abort")
-        await self._client.abort(session_id)
+        data = await self._client._request(  # noqa: SLF001
+            "POST", f"/api/sessions/{_seg(session_id)}/abort", json_body={}
+        )
+        return data if isinstance(data, dict) else {}
 
     async def resolve_permission(
         self, request_id: str, decision: str, *, scope: str = "once"
