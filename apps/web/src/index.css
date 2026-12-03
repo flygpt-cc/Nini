@@ -2139,17 +2139,167 @@ textarea {
   border-color: var(--text);
 }
 
-/* composer */
+/* composer — one anatomy across TUI / web / app (`docs/brand/COMPOSER.md`).
+ *
+ * Surface = `--bg-raised-2` with a top + bottom hairline and a 10px radius:
+ * never four closed borders, never a shadow stack. The editable line has no
+ * box of its own; the label row frames it from above, the 2px left rail and
+ * the brand bottom line carry the focus signal (with the label, so focus is
+ * not colour-only). */
 
 .composer {
   flex: none;
   position: relative;
-  border-top: 1px solid var(--border);
-  padding: 10px 20px 12px;
-  background: var(--bg-soft);
-  max-width: 940px;
   width: 100%;
+  max-width: 940px;
   margin: 0 auto;
+  padding: 6px 20px 8px 22px;
+  background: var(--bg-raised-2);
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-radius: 10px;
+  transition: border-bottom-color 120ms ease;
+}
+
+.composer:focus-within,
+.composer[data-state='has-text'],
+.composer[data-state='running'] {
+  border-bottom-color: var(--indigo);
+}
+
+/* Left rail: 2px. Hidden at idle (scaleY 0), grows to full height in 120ms on
+ * focus, stays while there is a draft, pulses slowly (1.2s) while running. */
+.composer-rail {
+  position: absolute;
+  left: 8px;
+  top: 8px;
+  bottom: 8px;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--border-strong);
+  transform: scaleY(0);
+  transform-origin: center;
+  transition:
+    transform 120ms ease-out,
+    background-color 120ms ease;
+  pointer-events: none;
+}
+
+.composer:focus-within .composer-rail,
+.composer[data-state='has-text'] .composer-rail,
+.composer[data-state='running'] .composer-rail {
+  transform: scaleY(1);
+  background: var(--indigo);
+}
+
+.composer[data-state='running'] .composer-rail {
+  animation: composer-rail-pulse 1.2s ease-in-out infinite;
+}
+
+.composer[data-state='offline'] .composer-rail {
+  transform: scaleY(1);
+  background: var(--line);
+}
+
+@keyframes composer-rail-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Label row: `输入` left, key hint right. Sits outside the editable line so it
+ * frames the composer without a second border. */
+.composer-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 15px;
+  margin-bottom: 1px;
+}
+
+.composer-label {
+  flex: none;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  transition: color 120ms ease;
+}
+
+/* Active label: brightened instead of brand-coloured on purpose.
+ * `--indigo-soft` on `--bg-raised-2` measures 4.45:1 (below the doc's own
+ * ≥4.5 label gate), so the brand lives on the rail + bottom rule and the
+ * label carries the copy signal (`输入` → `输入中`) plus this brightness step. */
+.composer:focus-within .composer-label,
+.composer[data-state='has-text'] .composer-label,
+.composer[data-state='running'] .composer-label {
+  color: var(--text);
+}
+
+.composer-hint {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+}
+
+/* Phone shows the short form only (`Enter 发送`). */
+.composer-hint-compact {
+  display: none;
+}
+
+/* Demo-mode note (no uploads). Hidden on phones so the hint stays one line;
+ * on desktop it rides to the right of the key hints. */
+.composer-note {
+  display: none;
+  flex: none;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+@media (min-width: 768px) {
+  .composer-note {
+    display: inline;
+  }
+}
+
+/* Editable line + actions share one row; the buttons sit right, the textarea
+ * takes the rest and grows up to 8 rows. */
+.composer-body {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.composer-field {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  gap: 7px;
+  align-items: flex-start;
+}
+
+.composer-prompt {
+  flex: none;
+  padding-top: 6px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  line-height: 1.5;
 }
 
 /* `/` command palette and `@` file completion.
@@ -2307,27 +2457,108 @@ textarea {
 
 .composer textarea {
   width: 100%;
+  min-width: 0;
   resize: none;
-  border: 1px solid var(--border-strong);
-  border-radius: 9px;
-  background: var(--bg);
-  padding: 9px 11px;
-  min-height: 58px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 6px 0;
+  min-height: 44px;
   max-height: 200px;
   line-height: 1.5;
   outline: none;
 }
 
+.composer textarea::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+/* No glow, no ring: focus is the rail + brand bottom line (+ the label copy). */
 .composer textarea:focus {
-  border-color: var(--indigo);
-  box-shadow: 0 0 0 3px var(--focus-ring);
+  border-color: transparent;
+  box-shadow: none;
 }
 
 .composer-actions {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 10px;
-  margin-top: 7px;
+  gap: 8px;
+  padding-bottom: 4px;
+}
+
+/* Send / stop: one 36px square slot. Empty draft = dim outline, draft = brand
+ * fill with an ink `↵`, running = filled `■` that keeps the old abort path. */
+.composer .composer-send {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  flex: none;
+  padding: 0;
+  border-radius: 8px;
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.composer .composer-send[data-tone='dim'] {
+  background: transparent;
+  border-color: var(--border-strong);
+  color: var(--text-muted);
+}
+
+.composer .composer-send[data-tone='dim']:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.composer .composer-send[data-tone='filled'] {
+  background: var(--indigo);
+  border-color: var(--indigo);
+  color: var(--on-text);
+}
+
+.composer .composer-send[data-tone='filled']:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.composer .composer-send[data-tone='stop'] {
+  background: var(--err);
+  border-color: var(--err);
+  color: var(--on-text);
+}
+
+.composer .composer-send[data-tone='stop']:hover:not(:disabled) {
+  filter: brightness(1.1);
+}
+
+.composer-send-glyph {
+  display: inline-block;
+  line-height: 1;
+}
+
+/* 80ms fade-in when the badge turns into a real send. */
+.composer-send[data-tone='filled'] .composer-send-glyph,
+.composer-send[data-tone='stop'] .composer-send-glyph {
+  animation: composer-badge-in 80ms ease-out;
+}
+
+@keyframes composer-badge-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
 }
 
 /* Staged image chips: preview, name/size, upload state, remove. */
@@ -2451,7 +2682,7 @@ textarea {
   padding: 0;
   border: 1px solid var(--border-strong);
   border-radius: 8px;
-  background: var(--bg);
+  background: transparent;
   color: var(--text-muted);
   font-size: 15px;
   line-height: 1;
@@ -2466,11 +2697,7 @@ textarea {
 .composer-attach:disabled {
   cursor: not-allowed;
   opacity: 0.45;
-}
-
-.composer-hint {
-  flex: 1;
-  min-width: 0;
+  background: transparent;
 }
 
 .empty {
@@ -3639,7 +3866,13 @@ kbd {
   /* 输入框贴底，独占底部安全区（没有别的底栏抢 env()）。 */
   .composer {
     max-width: none;
-    padding: 8px 12px max(10px, env(safe-area-inset-bottom, 0px));
+    padding: 6px 12px max(8px, env(safe-area-inset-bottom, 0px)) 16px;
+  }
+
+  .composer-rail {
+    left: 4px;
+    top: 6px;
+    bottom: 8px;
   }
 
   .queue-bar {
@@ -3647,22 +3880,40 @@ kbd {
   }
 
   .composer textarea {
-    min-height: 48px;
+    min-height: 44px;
     font-size: 15px;
   }
 
   .composer-actions {
     gap: 8px;
+    padding-bottom: 0;
   }
 
-  .composer-actions .btn {
-    min-height: 44px;
-    padding: 10px 18px;
+  /* 触控目标 ≥44px（手机），图标仍是同一个 36px 方块的放大版。 */
+  .composer .composer-send {
+    width: 44px;
+    height: 44px;
+    min-width: 44px;
+    border-radius: 10px;
+    font-size: 16px;
   }
 
   .composer-attach {
     width: 44px;
     height: 44px;
+  }
+
+  .composer-prompt {
+    display: none;
+  }
+
+  /* 窄屏只留短提示：`Enter 发送`。 */
+  .composer-hint-full {
+    display: none;
+  }
+
+  .composer-hint-compact {
+    display: inline;
   }
 
   .composer-hint {
@@ -3878,6 +4129,28 @@ kbd {
   .right-panel,
   .right-panel.is-closing {
     transition: none;
+    animation: none;
+  }
+
+  /* Composer: no growth, no badge fade; running rail frozen at 70%. */
+  .composer,
+  .composer-rail,
+  .composer-send {
+    transition: none;
+  }
+
+  .composer:focus-within .composer-rail,
+  .composer[data-state='has-text'] .composer-rail {
+    transform: scaleY(1);
+  }
+
+  .composer[data-state='running'] .composer-rail {
+    animation: none;
+    opacity: 0.7;
+  }
+
+  .composer-send[data-tone='filled'] .composer-send-glyph,
+  .composer-send[data-tone='stop'] .composer-send-glyph {
     animation: none;
   }
 }

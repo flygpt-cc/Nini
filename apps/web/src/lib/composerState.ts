@@ -1,0 +1,60 @@
+/**
+ * Composer state ladder (`docs/brand/COMPOSER.md` §States).
+ *
+ * The composer has one accent (indigo) and a strict weight ladder:
+ *
+ *   idle → focus → has-text → running          (offline is a side exit)
+ *
+ * Nothing here touches the DOM: the component maps `sendTone` / `primary` onto
+ * `data-*` attributes and `index.css` owns the paint. Keeping the ladder in a
+ * pure function means the state table can be asserted without a browser and
+ * the TUI / app renderers can port it one-to-one.
+ */
+
+export type ComposerState = 'idle' | 'focus' | 'has-text' | 'running' | 'offline';
+
+/** `stop` is the filled slot while a turn runs; `send` is filled once there is a draft. */
+export type ComposerPrimary = 'send' | 'stop';
+
+export interface ComposerInput {
+  /** No session, or the socket is down. Wins over every other state. */
+  offline?: boolean;
+  /** A turn is running on this session (local send or server `status: running`). */
+  running?: boolean;
+  /** Non-empty draft, or at least one staged image. */
+  hasText?: boolean;
+  /** Focus is anywhere inside the composer (`:focus-within`). */
+  focused?: boolean;
+  /**
+   * The send action is actually allowed right now (connected, nothing
+   * uploading). Defaults to true; `false` keeps the square dim even with a
+   * draft so the button never promises a click it will refuse.
+   */
+  sendable?: boolean;
+}
+
+export interface ComposerVisual {
+  state: ComposerState;
+  /** Empty send is a dim outline; a real draft is brand-filled. */
+  sendTone: 'dim' | 'filled';
+  /** Which square owns the filled slot: `send` while idle/draft, `stop` while running. */
+  primary: ComposerPrimary;
+}
+
+export function composerState(input: ComposerInput): ComposerState {
+  if (input.offline) return 'offline';
+  if (input.running) return 'running';
+  if (input.hasText) return 'has-text';
+  if (input.focused) return 'focus';
+  return 'idle';
+}
+
+export function composerVisual(input: ComposerInput): ComposerVisual {
+  const state = composerState(input);
+  return {
+    state,
+    // While a turn runs the send square steps back: the filled slot is stop.
+    sendTone: state === 'has-text' && input.sendable !== false ? 'filled' : 'dim',
+    primary: state === 'running' ? 'stop' : 'send',
+  };
+}

@@ -25,6 +25,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import { COMMANDS, commandSearchText, type CommandId } from '../lib/composerCommands';
+import { composerVisual } from '../lib/composerState';
 import {
   applyCompletion,
   fileInsertion,
@@ -178,6 +179,8 @@ export function Composer() {
   const [skills, setSkills] = useState<SkillHit[] | null>(null);
   const [skillsFailed, setSkillsFailed] = useState(false);
   const [attachments, setAttachments] = useState<PendingAttachment[]>([]);
+  /** `:focus-within` mirrored into React so the label can say `输入中`. */
+  const [focused, setFocused] = useState(false);
   /** IME composing: a half-typed pinyin buffer must never open the menu. */
   const composingRef = useRef(false);
 
@@ -232,6 +235,19 @@ export function Composer() {
     !sending &&
     !uploadingAttachment &&
     canSendPrompt(text, readyAttachments);
+
+  // One weight ladder for all three clients (`docs/brand/COMPOSER.md`).
+  const hasDraft = text.trim().length > 0 || attachments.length > 0;
+  const offline = !session || !connected;
+  const visual = composerVisual({
+    offline,
+    running,
+    hasText: hasDraft,
+    focused,
+    sendable: canSend,
+  });
+  /** A turn in flight offers stop; a draft offers send. Never two filled squares. */
+  const showStop = visual.primary === 'stop';
 
   // ---------------------------------------------------------------- triggers
   const syncTrigger = useCallback((value: string, caret: number) => {
@@ -818,10 +834,27 @@ export function Composer() {
       : t('status.offlineComposer')
     : t('composer.placeholder.noSession');
 
+  // Label + hint frame the editable line (never a second border). The label is
+  // a second focus signal next to the rail, so focus is not colour-only.
+  const label = offline
+    ? t('composer.label.offline')
+    : focused
+      ? t('composer.label.typing')
+      : t('composer.label');
+
   return (
     <div
       className="composer"
       ref={rootRef}
+      role="group"
+      aria-label={t('composer.aria')}
+      data-state={visual.state}
+      onFocus={() => setFocused(true)}
+      onBlur={(event) => {
+        // Focus moving between the textarea and the send/attach buttons stays
+        // "inside": only a real exit drops the lit state.
+        if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setFocused(false);
+      }}
       onDragOver={(event) => {
         // Only claim file drags so text drops inside the textarea still work.
         if (event.dataTransfer?.types?.includes('Files')) event.preventDefault();
@@ -833,6 +866,7 @@ export function Composer() {
         addFiles(transferImages(event.dataTransfer));
       }}
     >
+      <span className="composer-rail" aria-hidden="true" />
       {menuOpen && (
         <div
           className="composer-menu"
@@ -912,6 +946,24 @@ export function Composer() {
           })}
         </div>
       )}
+      <div className="composer-label-row">
+        <span className="composer-label" data-composer-label="1">
+          {label}
+        </span>
+        <span className="composer-hint" data-composer-hint="1">
+          {running ? (
+            t('composer.hint.interrupt')
+          ) : (
+            <>
+              <span className="composer-hint-full">{t('composer.hint')}</span>
+              <span className="composer-hint-compact">{t('composer.hint.compact')}</span>
+            </>
+          )}
+        </span>
+        {/* Demo mode keeps its "no uploads" note, but never in place of the
+         *  key hints (phone drops it, the attach button's title still says it). */}
+        {mock && <span className="composer-note">{t('composer.attach.mock')}</span>}
+      </div>
       {attachments.length > 0 && (
         <ul className="attach-chips" aria-label={t('composer.attach.list')}>
           {attachments.map((item) => (
@@ -964,83 +1016,107 @@ export function Composer() {
           ))}
         </ul>
       )}
-      <textarea
-        ref={textareaRef}
-        value={text}
-        rows={Math.min(8, Math.max(2, text.split('\n').length))}
-        placeholder={placeholder}
-        disabled={!session || !connected}
-        data-composer-input="1"
-        onChange={(event) =>
-          onChange(event.target.value, event.target.selectionStart ?? event.target.value.length)
-        }
-        onKeyDown={onKeyDown}
-        onKeyUp={onCaretMove}
-        onClick={onCaretMove}
-        onCompositionStart={() => {
-          composingRef.current = true;
-          // A composition can start inside an already-open panel (user hit
-          // shift+2 for `@` in pinyin input); put the panel away.
-          setTrigger(null);
-        }}
-        onCompositionEnd={(event) => {
-          composingRef.current = false;
-          onChange(
-            event.currentTarget.value,
-            event.currentTarget.selectionStart ?? event.currentTarget.value.length,
-          );
-        }}
-        onPaste={(event) => {
-          if (mock) return;
-          const images = transferImages(event.clipboardData);
-          if (images.length === 0) return;
-          event.preventDefault();
-          addFiles(images);
-        }}
-      />
-      <div className="composer-actions">
-        <button
-          type="button"
-          className="composer-attach"
-          aria-label={t('composer.attach.aria')}
-          title={mock ? t('composer.attach.mock') : t('composer.attach.aria')}
-          disabled={mock || !session || !connected}
-          data-composer-attach="1"
-          onClick={() => fileInputRef.current?.click()}
-        >
-          ▧
-        </button>
-        <input
-          ref={fileInputRef}
-          className="composer-file-input"
-          type="file"
-          accept={IMAGE_ACCEPT}
-          multiple
-          hidden
-          data-composer-file-input="1"
-          onChange={(event) => {
-            const files = event.target.files;
-            if (files && files.length > 0) addFiles(files);
-            // Re-selecting the same file must fire change again.
-            event.target.value = '';
-          }}
-        />
-        <span className="muted small composer-hint">
-          {mock ? t('composer.attach.mock') : t('composer.hint')}
-        </span>
-        {running && (
-          <button type="button" className="btn danger" onClick={() => void abort()}>
-            {t('action.stop')}
+      <div className="composer-body">
+        <div className="composer-field">
+          <span className="composer-prompt" aria-hidden="true">
+            ›
+          </span>
+          <textarea
+            ref={textareaRef}
+            value={text}
+            rows={Math.min(8, Math.max(2, text.split('\n').length))}
+            placeholder={placeholder}
+            disabled={!session || !connected}
+            aria-label={t('composer.input.label')}
+            data-composer-input="1"
+            onChange={(event) =>
+              onChange(event.target.value, event.target.selectionStart ?? event.target.value.length)
+            }
+            onKeyDown={onKeyDown}
+            onKeyUp={onCaretMove}
+            onClick={onCaretMove}
+            onCompositionStart={() => {
+              composingRef.current = true;
+              // A composition can start inside an already-open panel (user hit
+              // shift+2 for `@` in pinyin input); put the panel away.
+              setTrigger(null);
+            }}
+            onCompositionEnd={(event) => {
+              composingRef.current = false;
+              onChange(
+                event.currentTarget.value,
+                event.currentTarget.selectionStart ?? event.currentTarget.value.length,
+              );
+            }}
+            onPaste={(event) => {
+              if (mock) return;
+              const images = transferImages(event.clipboardData);
+              if (images.length === 0) return;
+              event.preventDefault();
+              addFiles(images);
+            }}
+          />
+        </div>
+        <div className="composer-actions">
+          <button
+            type="button"
+            className="composer-attach"
+            aria-label={t('composer.attach.aria')}
+            title={mock ? t('composer.attach.mock') : t('composer.attach.aria')}
+            disabled={mock || !session || !connected}
+            data-composer-attach="1"
+            // Keep the caret in the textarea: picking a file must not steal
+            // focus from what the user is writing.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => fileInputRef.current?.click()}
+          >
+            ▧
           </button>
-        )}
-        <button
-          type="button"
-          className="btn primary"
-          disabled={!canSend}
-          onClick={() => void submit()}
-        >
-          {t('action.send')}
-        </button>
+          <input
+            ref={fileInputRef}
+            className="composer-file-input"
+            type="file"
+            accept={IMAGE_ACCEPT}
+            multiple
+            hidden
+            data-composer-file-input="1"
+            onChange={(event) => {
+              const files = event.target.files;
+              if (files && files.length > 0) addFiles(files);
+              // Re-selecting the same file must fire change again.
+              event.target.value = '';
+            }}
+          />
+          <button
+            type="button"
+            className="btn primary composer-send"
+            data-composer-send="1"
+            data-tone={visual.sendTone}
+            aria-label={t('action.send')}
+            title={running ? t('composer.send.queue') : t('action.send')}
+            disabled={!canSend}
+            onClick={() => void submit()}
+          >
+            <span className="composer-send-glyph" aria-hidden="true">
+              ↵
+            </span>
+          </button>
+          {showStop && (
+            <button
+              type="button"
+              className="btn danger composer-send is-stop"
+              data-composer-stop="1"
+              data-tone="stop"
+              aria-label={t('action.stop')}
+              title={t('action.stop')}
+              onClick={() => void abort()}
+            >
+              <span className="composer-send-glyph" aria-hidden="true">
+                ■
+              </span>
+            </button>
+          )}
+        </div>
       </div>
     </div>
   );
