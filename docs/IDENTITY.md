@@ -1,0 +1,139 @@
+# Identity and one local data source
+
+Status: design, 2026-12-03. Supersedes the per-project daemon/state model in
+`docs/PROJECTS.md` (step 1, N96) and the planned desktop project registry
+(N119). The machine has **one host, one database, one user id**; a project is
+metadata, not a separate process or file.
+
+## Why
+
+Two designs were fighting each other:
+
+- one daemon per project (`~/.nini/projects/<id>/nini.db`, ports 4096–4200),
+  which made "open a session from another directory" require switching
+  daemons, and made the Web/App show only the connected project;
+- a legacy workspace layout (`~/.nini/workspaces/*`) with the same problem.
+
+The result: duplicate local services, split data, and a user id that depended
+on where you happened to launch. The user asked for the opposite: a stable
+machine identity, one reused service, one normalized data source.
+
+## User identity
+
+```
+user_id = "u_" + base32(sha256(
+    "nini-user-v1\0" + platform_id + "\0" + os_username
+))[:26]
+```
+
+| Part | Source | Notes |
+| --- | --- | --- |
+| `platform_id` | macOS `IOPlatformUUID` (`ioreg -rd1 -c IOPlatformExpertDevice`); Linux `/etc/machine-id`; Windows `HKLM\SOFTWARE\Microsoft\Cryptography\MachineGuid` | survives app reinstall, changes with a new machine/OS install |
+| `os_username` | `pwd.getpwuid(os.getuid()).pw_name` (fallback `getpass.getuser()`) | a renamed account is a new identity |
+| namespace | literal `nini-user-v1` | rotating it is a deliberate identity reset |
+
+Rules:
+
+- **Stable while the machine and the OS account are unchanged.** No random
+  salt stored in the app: reinstalling or changing `NINI_HOME` must not change
+  the id.
+- **One-way only.** The raw UUID and username never leave the process; only the
+  hash is stored/sent. The id is not a secret, but it is not a fingerprint dump
+  either.
+- Cache: `~/.nini/identity.json` (0600) `{version, user_id, platform,
+  created_at}`. On load, recompute and compare; a mismatch means the machine or
+  account changed — write a new file and emit `identity.changed` (clients show
+  "this is a new machine identity"). Never silently reuse an old id.
+- Override for tests/CI: `NINI_IDENTITY_FILE`, `NINI_PLATFORM_ID`,
+  `NINI_USERNAME`.
+- Exposed as `GET /api/info.user_id`, in relay `server.hello`, `nini status`,
+  and the desktop's "about/connection" sheet. It is **not** an account: no
+  server-side profile, no sync, no multi-user permissions.
+
+## One local host
+
+```
+~/.nini/
+  identity.json        0600  stable user_id
+  token                0600  one token for the host
+  service.lock         0600  single-instance lock
+  service.pid          0600
+  nini.db              one sqlite database (WAL)
+  uploads/             one content-addressed store
+  logs/
+  projects.json        legacy import metadata only
+```
+
+- One `nini-service` per OS user and data directory, bound to
+  `127.0.0.1:4096` (configurable). Starting a second one is refused by the
+  lock; every CLI/TUI/desktop process **reuses the healthy one**.
+- The daemon owns `projects`, `sessions`, `messages`, `parts`, `events`,
+  `permissions`, `prompt_keys`, `uploads` for all projects.
+- A project is a row: `{id: sha256(realpath(root))[:12], path, name,
+  git_common_dir, remote, last_used}`. Sessions carry `project_id` and their
+  own `cwd` (a subdirectory of the project root).
+- The file API/PTY root is the **project path** of the session, not a global
+  workspace. The daemon can serve any registered project on the machine.
+
+```
+CLI/TUI/desktop ── cwd → project row → one service :4096 → one nini.db
+```
+
+- `nini` resolves the cwd to a project, creates the row if needed, and attaches
+  to the single host; it starts the host only when nothing healthy is running.
+- `nini --project <name|id>` selects/filters the project; it never starts a
+  second service.
+- Desktop host windows and browser consoles share the same host. Closing a
+  window does not stop it unless the user asks; the host is a machine service,
+  not a window child.
+- Relay: one machine identity/one pairing for the host; all projects share it.
+  Sessions carry `project_id`, so remote clients can show the full history.
+
+## Data migration (v5)
+
+The first start with this build merges existing state:
+
+1. Back up every source DB as `<file>.pre-merge-<timestamp>` (never delete).
+2. Create `projects`, add `sessions.project_id` / `sessions.path`.
+3. Import, in order: `~/.nini/workspaces/default`, other legacy workspaces,
+   `~/.nini/projects/<id>`.
+   - `project_id/path` from the source workspace path or project registry;
+     unknown → a `legacy-<name>` project row.
+   - Rows keep their ids. `INSERT OR IGNORE` by primary key; on a conflict keep
+     the row with the newer `updated_at` and log the drop.
+   - Events are renumbered into one monotonic `seq` (snapshot + replay only
+     needs ordering, not the old numbers); timestamps preserved.
+   - `permissions` / `prompt_keys` / queue are process-local: not imported.
+   - `uploads/` files are merged by sha256; duplicates are one file.
+   - Tokens: the primary `~/.nini/token` wins; source tokens are discarded.
+4. Write `migration.json` `{from, at, counts}` and set `user_version=5`.
+5. `projects.json` becomes read-only import metadata; the per-project daemon
+   code paths are retired (N96 rollout).
+
+## Client behavior
+
+- **All sessions** come from one DB; day groups, search, pinning and paging are
+  simple queries, not a cross-database merge.
+- The project is a filter (`全部项目` default / current project), not a
+  connection.
+- The TUI/Web/App status bar shows `user_id` (short) and `project · path`; the
+  relay pairing is per host.
+- Desktop: the host window is the single host (start/stop/reuse); client
+  windows remain remote-only.
+
+## Security and privacy
+
+- `identity.json`, `token`, `nini.db`, `uploads/` are 0600/0700; the hash never
+  reveals the raw UUID.
+- The daemon binds loopback by default; the relay still sees only ciphertext.
+- No analytics: `user_id` is for local identity/relay routing, not tracking.
+- Two OS users on one machine get different usernames → different ids; they
+  must not share `~/.nini` (file permissions already prevent it).
+
+## Rollout
+
+1. `identity.py` + `/api/info.user_id` + relay hello + `nini status`.
+2. Single-instance lock + reuse in CLI/desktop (no per-project ports).
+3. v5 schema, `projects`, `sessions.project_id/path`, DB merge + backups.
+4. Retire `projects.json`-driven daemons; update `docs/PROJECTS.md`.
+5. Clients read one source; all-project list becomes trivial.

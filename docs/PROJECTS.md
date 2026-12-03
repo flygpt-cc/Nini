@@ -1,5 +1,11 @@
 # Projects and filespace mapping
 
+> **Superseded (2026-12-03):** the per-project daemon/port/state layout below is
+> retired in favour of **one host, one database, one user id** — see
+> [`docs/IDENTITY.md`](./IDENTITY.md). A project is now a row plus a session
+> filter; `nini` reuses the single local service instead of starting one per
+> directory. This document remains for the project-root and session-cwd rules.
+
 Status: design, 2026-12-03. Replaces the implicit "one global daemon owns one
 directory" behaviour that made `nini` show the same path from every shell.
 
