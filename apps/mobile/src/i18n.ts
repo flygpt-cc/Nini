@@ -1486,8 +1486,42 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Commands and keys',
   },
   'mobile.chat.input': {
-    zh: '给 agent 发消息…',
-    en: 'Message the agent…',
+    zh: '问点什么…（ / 命令 · @ 上下文 ）',
+    en: 'Ask anything… ( / commands · @ context )',
+  },
+  // Composer frame (`docs/brand/COMPOSER.md`): the label row frames the
+  // editable line, the hint mirrors keys the phone actually has.
+  'mobile.composer.aria': {
+    zh: '输入区',
+    en: 'Composer',
+  },
+  'mobile.composer.label': {
+    zh: '输入',
+    en: 'Input',
+  },
+  'mobile.composer.label.typing': {
+    zh: '输入中',
+    en: 'Typing',
+  },
+  'mobile.composer.label.offline': {
+    zh: '离线',
+    en: 'Offline',
+  },
+  'mobile.composer.hint.send': {
+    zh: '⏎ 发送',
+    en: '⏎ send',
+  },
+  'mobile.composer.hint.sendCompact': {
+    zh: '⏎',
+    en: '⏎',
+  },
+  'mobile.composer.hint.stop': {
+    zh: '■ 停止',
+    en: '■ stop',
+  },
+  'mobile.composer.input.label': {
+    zh: '输入消息',
+    en: 'Message input',
   },
   'mobile.chat.inputOffline': {
     zh: '连接就绪后可发送',

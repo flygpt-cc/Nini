@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 'react-native';
 import {
+  AccessibilityInfo,
   ActivityIndicator,
   Animated,
   FlatList,
@@ -10,6 +11,7 @@ import {
   Text,
   TextInput,
   View,
+  useWindowDimensions,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -19,6 +21,25 @@ import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
 import { QueueBar } from '../components/QueueBar';
 import { composerLayout, chromeMaxHeight, menuWidth } from '../composer/menu-layout';
+import {
+  composerHintKey,
+  composerLabelKey,
+  composerVisual,
+  REDUCED_MOTION_RAIL_OPACITY,
+} from '../composer/state';
+import {
+  COMPOSER_GUTTER,
+  COMPOSER_LABEL_HEIGHT,
+  COMPOSER_PAD_LEFT,
+  COMPOSER_PAD_RIGHT,
+  COMPOSER_PRIORITY_WIDTH,
+  COMPOSER_PROMPT_WIDTH,
+  COMPOSER_RAIL_INSET_Y,
+  COMPOSER_RAIL_WIDTH,
+  COMPOSER_ROW_GAP,
+  COMPOSER_SEND_SIZE,
+  composerRowLayout,
+} from '../composer/row-layout';
 import {
   applyCompletion,
   fileInsertion,
@@ -34,7 +55,7 @@ import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
 import { getSession, messagesFor, permissionsFor, sessionStatusLabel } from '../store/selectors';
 import { shortModelLabel } from '../layout/details';
-import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface ChatScreenProps {
   sessionId: string;
@@ -44,6 +65,9 @@ export interface ChatScreenProps {
   onOpenFiles?(): void;
   onOpenModel?(): void;
 }
+
+/** Ink for a filled send/stop square: white clears both indigo and error. */
+const SEND_INK = '#FFFFFF';
 
 interface FileHit {
   path: string;
@@ -112,6 +136,14 @@ export function ChatScreen({
   const [sending, setSending] = useState(false);
   const [aborting, setAborting] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
+  const { width: windowWidth } = useWindowDimensions();
+  // One-row geometry for the current window: the 390pt phone drops the hint
+  // to a bare `⏎`; 430pt and iPad keep `⏎ 发送` (`docs/brand/COMPOSER.md`).
+  const rowLayout = composerRowLayout(windowWidth);
+  /** OS "reduce motion": skip the 120ms rail grow and freeze the pulse at 70%. */
+  const [reduceMotion, setReduceMotion] = useState(false);
+  const railScale = useRef(new Animated.Value(0)).current;
+  const railOpacity = useRef(new Animated.Value(1)).current;
   const insets = useSafeAreaInsets();
   // -- measured bands for the keyboard-avoiding stack ---------------------
   // The sheet height is derived from what is actually left over, so these are
@@ -267,7 +299,82 @@ export function ChatScreen({
 
   const running = session?.status === 'running';
   const ready = canUseRest && phase === 'online';
-  const canSend = ready && text.trim().length > 0;
+  const hasDraft = text.trim().length > 0;
+  const canSend = ready && hasDraft;
+  // One weight ladder for every client (`docs/brand/COMPOSER.md` §States).
+  const composerInput = {
+    offline: !ready,
+    running,
+    hasText: hasDraft,
+    focused: inputFocused,
+    sendable: canSend,
+  };
+  const visual = composerVisual(composerInput);
+  const composerLabel = composerLabelKey(composerInput);
+  const composerHint = composerHintKey(composerInput, rowLayout.compactHint);
+
+  // Reduce-motion is an OS setting, read once and followed live.
+  useEffect(() => {
+    let alive = true;
+    void AccessibilityInfo.isReduceMotionEnabled()
+      .then((value) => {
+        if (alive) setReduceMotion(value);
+      })
+      .catch(() => undefined);
+    const subscription = AccessibilityInfo.addEventListener(
+      'reduceMotionChanged',
+      (value: boolean) => setReduceMotion(value),
+    );
+    return () => {
+      alive = false;
+      subscription.remove();
+    };
+  }, []);
+
+  // Rail `scaleY` 0 → 1 in 120ms on focus; reduced motion snaps instead.
+  const railOn = visual.railVisible;
+  useEffect(() => {
+    const target = railOn ? 1 : 0;
+    if (reduceMotion) {
+      railScale.setValue(target);
+      return;
+    }
+    Animated.timing(railScale, {
+      toValue: target,
+      duration: 120,
+      useNativeDriver: true,
+    }).start();
+  }, [railOn, reduceMotion, railScale]);
+
+  // Running: slow 1.2s pulse on the rail only. Reduced motion freezes at 70%.
+  const railPulse = visual.railPulse;
+  useEffect(() => {
+    railOpacity.stopAnimation();
+    if (!railPulse) {
+      railOpacity.setValue(1);
+      return;
+    }
+    if (reduceMotion) {
+      railOpacity.setValue(REDUCED_MOTION_RAIL_OPACITY);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(railOpacity, {
+          toValue: 0.45,
+          duration: 600,
+          useNativeDriver: true,
+        }),
+        Animated.timing(railOpacity, {
+          toValue: 1,
+          duration: 600,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [railPulse, reduceMotion, railOpacity]);
 
   // The shell's command palette / hardware shortcuts reach this composer
   // through the bus instead of lifting draft text into App state.
@@ -696,6 +803,7 @@ export function ChatScreen({
 
         <View
           onLayout={onComposerLayout}
+          accessibilityLabel={t('mobile.composer.aria')}
           style={[
             styles.composer,
             {
@@ -703,66 +811,123 @@ export function ChatScreen({
               // only an 8pt breathing room is added. Hidden: respect the home
               // indicator so the input never sits under it.
               paddingBottom: keyboardVisible ? spacing.sm : Math.max(insets.bottom, spacing.sm),
+              // No four-sided card: the bottom rule is the focus signal.
+              borderBottomColor: visual.bottomBrand ? colors.indigo : colors.line,
             },
           ]}
         >
-          <TextInput
-            value={text}
-            onChangeText={changeText}
-            placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
-            placeholderTextColor={colors.faint}
-            editable={ready}
-            multiline
-            testID="composer-input"
-            onFocus={() => {
-              // Coming back to the input re-opens the sheet for a live trigger.
-              menuDismissed.current = false;
-              setInputFocused(true);
-            }}
-            onBlur={() => setInputFocused(false)}
-            onSelectionChange={(event) => {
-              const caret = event.nativeEvent.selection.end;
-              caretRef.current = caret;
-              syncTrigger(textRef.current, caret);
-            }}
-            style={[styles.input, inputFocused ? styles.inputFocused : null]}
+          {/* 3px left rail: hidden at idle, grows in 120ms on focus, pulses
+              while a turn runs, faint when offline. */}
+          <Animated.View
+            pointerEvents="none"
+            testID="composer-rail"
+            style={[
+              styles.rail,
+              {
+                backgroundColor: visual.railFaint ? colors.line : colors.indigo,
+                opacity: railOpacity,
+                transform: [{ scaleY: railScale }],
+              },
+            ]}
           />
-          {/* §28: send to the head of the FIFO. Idle sessions behave exactly
-              like Send, so the button is never a trap. */}
-          <Pressable
-            onPress={() => void send(true)}
-            disabled={!canSend || sending}
-            accessibilityRole="button"
-            accessibilityLabel={t('mobile.queue.prioritySend')}
-            accessibilityHint={t('mobile.queue.prioritySendHint')}
-            testID="composer-priority-send"
-            hitSlop={6}
-            style={({ pressed }) => [
-              styles.priority,
-              !canSend ? styles.priorityDisabled : null,
-              pressed ? styles.pressed : null,
-            ]}
-          >
-            <Text style={styles.priorityIcon}>↑</Text>
-          </Pressable>
-          <Pressable
-            onPress={() => void send(false)}
-            // Long-press is the same gesture for people who never find the ↑.
-            onLongPress={() => void send(true)}
-            disabled={!canSend || sending}
-            testID="composer-send"
-            style={({ pressed }) => [
-              styles.send,
-              !canSend ? styles.sendDisabled : null,
-              pressed ? styles.pressed : null,
-            ]}
-          >
-            {sending ? (
-              <ActivityIndicator size="small" color={colors.onPrimary} />
-            ) : (
-              <Text style={styles.sendText}>{t('action.send')}</Text>
-            )}
-          </Pressable>
+          {/* Label row frames the editable line from above: `输入` / `输入中`
+              on the left, `↑` priority send + the key hint on the right. */}
+          <View style={styles.labelRow} testID="composer-label-row">
+            <Text
+              style={[styles.label, visual.railActive ? styles.labelActive : null]}
+              numberOfLines={1}
+              testID="composer-label"
+            >
+              {t(composerLabel)}
+            </Text>
+            <View style={styles.labelRight}>
+              {visual.state === 'offline' ? null : (
+                <Pressable
+                  onPress={() => void send(true)}
+                  disabled={!canSend || sending}
+                  accessibilityRole="button"
+                  accessibilityLabel={t('mobile.queue.prioritySend')}
+                  accessibilityHint={t('mobile.queue.prioritySendHint')}
+                  testID="composer-priority-send"
+                  hitSlop={12}
+                  style={({ pressed }) => [
+                    styles.priority,
+                    !canSend ? styles.priorityDisabled : null,
+                    pressed ? styles.pressed : null,
+                  ]}
+                >
+                  <Text style={styles.priorityIcon}>↑</Text>
+                </Pressable>
+              )}
+              {composerHint ? (
+                <Text style={styles.hint} numberOfLines={1} testID="composer-hint">
+                  {t(composerHint)}
+                </Text>
+              ) : null}
+            </View>
+          </View>
+          <View style={styles.inputRow}>
+            <Text
+              style={styles.prompt}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
+              ›
+            </Text>
+            <TextInput
+              value={text}
+              onChangeText={changeText}
+              placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
+              placeholderTextColor={colors.muted}
+              editable={ready}
+              multiline
+              testID="composer-input"
+              accessibilityLabel={t('mobile.composer.input.label')}
+              onFocus={() => {
+                // Coming back to the input re-opens the sheet for a live trigger.
+                menuDismissed.current = false;
+                setInputFocused(true);
+              }}
+              onBlur={() => setInputFocused(false)}
+              onSelectionChange={(event) => {
+                const caret = event.nativeEvent.selection.end;
+                caretRef.current = caret;
+                syncTrigger(textRef.current, caret);
+              }}
+              style={styles.input}
+            />
+            {/* One 44×44 slot: empty = dim outline, draft = brand fill with an
+                ink `↵`, running = filled `■` that keeps the old Stop path. */}
+            <Pressable
+              onPress={() => (running ? void stop() : void send(false))}
+              // Long-press is the same gesture for people who never find the ↑.
+              onLongPress={running ? undefined : () => void send(true)}
+              disabled={running ? aborting : !canSend || sending}
+              accessibilityRole="button"
+              accessibilityLabel={t(running ? 'action.stop' : 'action.send')}
+              testID="composer-send"
+              style={({ pressed }) => [
+                styles.send,
+                visual.tone === 'filled' ? styles.sendFilled : null,
+                visual.tone === 'stop' ? styles.sendStop : null,
+                visual.tone === 'dim' && !canSend ? styles.sendDisabled : null,
+                pressed ? styles.pressed : null,
+              ]}
+            >
+              {sending && !running ? (
+                <ActivityIndicator size="small" color={SEND_INK} />
+              ) : (
+                <Text
+                  style={[
+                    styles.sendGlyph,
+                    visual.tone === 'dim' ? styles.sendGlyphDim : styles.sendGlyphInk,
+                  ]}
+                >
+                  {visual.tone === 'stop' ? '■' : '↵'}
+                </Text>
+              )}
+            </Pressable>
+          </View>
         </View>
       </View>
 
@@ -937,63 +1102,128 @@ const makeStyles = (colors: Palette) =>
       color: colors.muted,
     },
     composer: {
-      flexDirection: 'row',
-      alignItems: 'flex-end',
-      gap: spacing.sm,
-      paddingHorizontal: spacing.md,
-      paddingTop: spacing.sm,
+      // Raised surface with a hairline top and (focus) brand bottom; never four
+      // closed borders. The 3px rail is the left edge.
+      marginHorizontal: COMPOSER_GUTTER,
+      marginBottom: spacing.xs,
+      paddingLeft: COMPOSER_PAD_LEFT,
+      paddingRight: COMPOSER_PAD_RIGHT,
+      paddingTop: 6,
+      borderRadius: 14,
       borderTopWidth: StyleSheet.hairlineWidth,
       borderTopColor: colors.line,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.line,
       backgroundColor: colors.surface,
+    },
+    rail: {
+      position: 'absolute',
+      left: 0,
+      top: COMPOSER_RAIL_INSET_Y,
+      bottom: COMPOSER_RAIL_INSET_Y,
+      width: COMPOSER_RAIL_WIDTH,
+      borderRadius: 2,
+    },
+    labelRow: {
+      height: COMPOSER_LABEL_HEIGHT,
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      marginBottom: 2,
+    },
+    label: {
+      flexShrink: 0,
+      fontFamily: mono,
+      fontSize: 10,
+      letterSpacing: 1.4,
+      textTransform: 'uppercase',
+      color: colors.muted,
+    },
+    labelActive: {
+      color: colors.indigoText,
+    },
+    labelRight: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    hint: {
+      fontFamily: mono,
+      fontSize: 10,
+      letterSpacing: 0.2,
+      color: colors.muted,
+    },
+    inputRow: {
+      flexDirection: 'row',
+      alignItems: 'flex-end',
+      gap: COMPOSER_ROW_GAP,
+    },
+    prompt: {
+      width: COMPOSER_PROMPT_WIDTH,
+      paddingBottom: 12,
+      fontFamily: mono,
+      fontSize: 14,
+      color: colors.faint,
     },
     input: {
       flex: 1,
       maxHeight: 120,
-      minHeight: 40,
-      paddingHorizontal: spacing.md,
-      paddingTop: 10,
-      paddingBottom: 10,
-      borderRadius: radius.lg,
-      backgroundColor: colors.inlineCodeBg,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.lineStrong,
-      fontSize: 14,
-      lineHeight: 19,
+      minHeight: COMPOSER_SEND_SIZE,
+      paddingHorizontal: 0,
+      paddingTop: 11,
+      paddingBottom: 11,
+      fontSize: 15,
+      lineHeight: 20,
       color: colors.text,
     },
-    inputFocused: {
-      borderColor: colors.indigo,
-    },
     send: {
-      paddingHorizontal: spacing.lg,
-      paddingVertical: 11,
-      borderRadius: radius.lg,
-      backgroundColor: colors.primary,
-    },
-    sendDisabled: {
-      opacity: 0.35,
-    },
-    sendText: {
-      fontSize: 13,
-      fontWeight: '700',
-      color: colors.onPrimary,
-    },
-    priority: {
-      width: 34,
-      minHeight: 40,
+      width: COMPOSER_SEND_SIZE,
+      height: COMPOSER_SEND_SIZE,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: radius.lg,
+      borderRadius: 12,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
-      backgroundColor: colors.surface,
+      backgroundColor: 'transparent',
+    },
+    sendFilled: {
+      backgroundColor: colors.indigo,
+      borderColor: colors.indigo,
+    },
+    sendStop: {
+      backgroundColor: colors.error,
+      borderColor: colors.error,
+    },
+    sendDisabled: {
+      opacity: 0.5,
+    },
+    sendGlyph: {
+      fontFamily: mono,
+      fontSize: 17,
+      lineHeight: 20,
+    },
+    sendGlyphDim: {
+      color: colors.muted,
+    },
+    sendGlyphInk: {
+      // White reads on both the dark indigo (#5B5BF5) and the light one
+      // (#4B4BE0); the error fill is dark enough for the same ink.
+      color: SEND_INK,
+    },
+    priority: {
+      width: COMPOSER_PRIORITY_WIDTH,
+      height: 18,
+      alignItems: 'center',
+      justifyContent: 'center',
+      borderRadius: 6,
     },
     priorityDisabled: {
       opacity: 0.35,
     },
     priorityIcon: {
-      fontSize: 15,
-      lineHeight: 18,
+      fontSize: 13,
+      lineHeight: 15,
       color: colors.indigoText,
     },
     toast: {
