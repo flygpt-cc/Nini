@@ -19,8 +19,11 @@ is flushed and the session is set back to ``idle``.
 from __future__ import annotations
 
 import asyncio
+import base64
+import binascii
 import json
 import logging
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -71,6 +74,24 @@ DEFAULT_SYSTEM_PROMPT = (
 )
 
 FILE_TOOLS = frozenset({"write", "edit"})
+
+#: Vision input limits (docs/UPLOADS.md "Model input"). Only the *newest* user
+#: message carries images, at most four, each at most 10 MiB; a rejected image
+#: is skipped and the text is still sent.
+MAX_IMAGES_PER_MESSAGE = 4
+MAX_IMAGE_BYTES = 10 * 1024 * 1024
+
+#: MIME -> stored extension, matching the upload route's table exactly.
+IMAGE_MIME_EXT: dict[str, str] = {
+    "image/png": "png",
+    "image/jpeg": "jpg",
+    "image/webp": "webp",
+    "image/gif": "gif",
+}
+
+_HEX64_RE = re.compile(r"[0-9a-f]{64}")
+_ID_SUFFIX_RE = re.compile(r"[a-z0-9]{1,64}")
+
 
 DEFAULT_MAX_ITERATIONS = 32
 """Contract §24: tool rounds per turn before the loop gives up.
@@ -126,8 +147,17 @@ class Agent:
         tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS,
         tool_arguments_chars: int = DEFAULT_TOOL_ARGUMENTS_CHARS,
         env: dict[str, str] | None = None,
+        uploads_dir: str | Path | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
+        # Where `POST /api/uploads` stores `<sha256>.<ext>`. The daemon passes
+        # `settings.home / "uploads"`; a runtime built without it keeps images
+        # inside the workspace (never required to exist until an image is sent).
+        self.uploads_dir = (
+            Path(uploads_dir).expanduser()
+            if uploads_dir is not None
+            else self.workspace / ".nini" / "uploads"
+        )
         self.provider = provider
         self.bus = bus
         self.store = store
@@ -540,6 +570,141 @@ class Agent:
         """Last transcript assembly stats plus the configured limits."""
         return {**self._context_stats, "limits": self.budget.as_dict()}
 
+    # -- image attachments -------------------------------------------------
+    def _image_url_from_base64(self, raw: Any, mime: str) -> str | None:
+        """A relay attachment's inline base64 -> ``data:`` URL, or ``None``."""
+        try:
+            compact = "".join(str(raw).split())
+            if len(compact) > (MAX_IMAGE_BYTES * 4 // 3) + 4:
+                log.warning(
+                    "skipping image attachment: base64 payload exceeds the %d byte limit",
+                    MAX_IMAGE_BYTES,
+                )
+                return None
+            payload = base64.b64decode(compact, validate=True)
+        except (binascii.Error, ValueError):
+            log.warning("skipping image attachment: invalid base64 payload")
+            return None
+        if not payload:
+            log.warning("skipping image attachment: empty payload")
+            return None
+        if len(payload) > MAX_IMAGE_BYTES:
+            log.warning(
+                "skipping image attachment: %d bytes exceeds the %d byte limit",
+                len(payload),
+                MAX_IMAGE_BYTES,
+            )
+            return None
+        encoded = base64.b64encode(payload).decode("ascii")
+        return f"data:{mime};base64,{encoded}"
+
+    def _image_path_candidates(self, attachment: dict[str, Any], ext: str) -> list[Path]:
+        """Files under ``uploads_dir`` that may hold this attachment's bytes.
+
+        Direct transport sends ``sha256`` (the exact file) and/or ``id``
+        (``up_<sha256[:24]>``). The sha path is tried first; the id becomes a
+        strict prefix glob as a fallback. Both values are validated, so a
+        crafted attachment can never escape the uploads directory.
+        """
+        root = Path(self.uploads_dir)
+        candidates: list[Path] = []
+        sha = attachment.get("sha256")
+        if isinstance(sha, str):
+            stem = sha.strip().lower()
+            if _HEX64_RE.fullmatch(stem):
+                candidates.append(root / f"{stem}.{ext}")
+        ident = attachment.get("id")
+        if isinstance(ident, str):
+            suffix = ident[3:] if ident.startswith("up_") else ident
+            if _ID_SUFFIX_RE.fullmatch(suffix):
+                try:
+                    candidates.extend(sorted(root.glob(f"{suffix}*.{ext}")))
+                except OSError:  # pragma: no cover - unreadable directory
+                    log.warning("could not glob uploads directory %s", root, exc_info=True)
+        return candidates
+
+    def _image_url_from_file(self, attachment: dict[str, Any], mime: str) -> str | None:
+        """Read ``uploads_dir/<sha256>.<ext>`` -> ``data:`` URL, or ``None``."""
+        ext = IMAGE_MIME_EXT[mime]
+        for path in self._image_path_candidates(attachment, ext):
+            try:
+                if path.is_symlink() or not path.is_file():
+                    continue
+                if path.stat().st_size > MAX_IMAGE_BYTES:
+                    log.warning(
+                        "skipping image attachment %s: file exceeds the %d byte limit",
+                        path.name,
+                        MAX_IMAGE_BYTES,
+                    )
+                    continue
+                payload = path.read_bytes()
+            except OSError:
+                log.warning("could not read image attachment %s", path, exc_info=True)
+                continue
+            if not payload:
+                log.warning("skipping image attachment %s: empty file", path.name)
+                continue
+            if len(payload) > MAX_IMAGE_BYTES:
+                log.warning(
+                    "skipping image attachment %s: %d bytes exceeds the %d byte limit",
+                    path.name,
+                    len(payload),
+                    MAX_IMAGE_BYTES,
+                )
+                continue
+            encoded = base64.b64encode(payload).decode("ascii")
+            return f"data:{mime};base64,{encoded}"
+        log.warning("image attachment not found under %s", self.uploads_dir)
+        return None
+
+    def _attachment_image_url(self, attachment: dict[str, Any]) -> str | None:
+        """One attachment -> ``data:`` URL, applying the MIME and size gates."""
+        mime = str(attachment.get("mime") or "").strip().lower()
+        if mime not in IMAGE_MIME_EXT:
+            log.warning("skipping attachment with unsupported MIME %r", mime or None)
+            return None
+        # Direct transport (id/sha256) wins over inline base64 when both appear,
+        # matching the service's "id wins" rule in docs/UPLOADS.md.
+        if attachment.get("id") or attachment.get("sha256"):
+            url = self._image_url_from_file(attachment, mime)
+            if url is not None:
+                return url
+        data = attachment.get("data")
+        if isinstance(data, str) and data.strip():
+            return self._image_url_from_base64(data, mime)
+        return None
+
+    def _user_content_with_images(self, row: dict[str, Any], text: str) -> Any:
+        """The newest user message as a content-part list, or *text* unchanged.
+
+        Returning the raw string when no image survives keeps text-only
+        messages byte-identical to the pre-vision wire format.
+        """
+        data = row.get("data") or {}
+        attachments = data.get("attachments") if isinstance(data, dict) else None
+        if not isinstance(attachments, list) or not attachments:
+            return text
+        urls: list[str] = []
+        for attachment in attachments:
+            if len(urls) >= MAX_IMAGES_PER_MESSAGE:
+                log.warning(
+                    "skipping extra image attachment: at most %d images per message",
+                    MAX_IMAGES_PER_MESSAGE,
+                )
+                break
+            if not isinstance(attachment, dict):
+                continue
+            if str(attachment.get("type") or "").lower() != "image":
+                continue
+            url = self._attachment_image_url(attachment)
+            if url is not None:
+                urls.append(url)
+        if not urls:
+            return text
+        parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        parts.extend({"type": "image_url", "image_url": {"url": url}} for url in urls)
+        return parts
+
     async def _transcript(self, session_id: str) -> list[dict[str, Any]]:
         """Build the bounded provider transcript (window + budget + truncation).
 
@@ -553,11 +718,24 @@ class Agent:
         # Fetch a bit more than the window so the "last user message" guard can
         # still find the question when it sits just outside the window.
         limit = max(200, self.budget.messages + 20)
-        for row in await self.store.list_messages(session_id, limit=limit):
+        rows = await self.store.list_messages(session_id, limit=limit)
+        # Vision is billable: only the newest user message carries its images.
+        # Older attachments stay in the UI/history but are not re-sent.
+        latest_user_index = max(
+            (index for index, row in enumerate(rows) if (row.get("role") or "user") == "user"),
+            default=None,
+        )
+        for index, row in enumerate(rows):
             role = row.get("role") or "user"
             wire: list[dict[str, Any]]
             if role == "user":
-                wire = [{"role": "user", "content": self._as_text(row.get("content"))}]
+                text = self._as_text(row.get("content"))
+                content = (
+                    self._user_content_with_images(row, text)
+                    if index == latest_user_index
+                    else text
+                )
+                wire = [{"role": "user", "content": content}]
             elif role != "assistant":
                 wire = [{"role": role, "content": self._as_text(row.get("content"))}]
             else:
@@ -901,4 +1079,11 @@ class Agent:
         return changed
 
 
-__all__ = ["DEFAULT_SYSTEM_PROMPT", "Agent", "describe_call"]
+__all__ = [
+    "DEFAULT_SYSTEM_PROMPT",
+    "IMAGE_MIME_EXT",
+    "MAX_IMAGE_BYTES",
+    "MAX_IMAGES_PER_MESSAGE",
+    "Agent",
+    "describe_call",
+]

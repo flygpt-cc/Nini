@@ -183,6 +183,7 @@ class RuntimeBase:
         mcp_timeout: float = 30.0,
         skills: Sequence[Skill] | None = None,
         skills_home: str | Path | None = None,
+        uploads_dir: str | Path | None = None,
     ) -> None:
         self.workspace = Path(workspace or os.getcwd()).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
@@ -219,7 +220,9 @@ class RuntimeBase:
             tool_output_chars=tool_output_chars,
             tool_arguments_chars=tool_arguments_chars,
             env=env,
+            uploads_dir=uploads_dir,
         )
+        self.uploads_dir = self.agent.uploads_dir
         # MCP is opt-in: no config path / manager means the runtime behaves
         # exactly as before (built-in tools only).
         # Skills are read lazily (first prompt / first /api/skills call): a

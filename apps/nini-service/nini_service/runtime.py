@@ -55,6 +55,7 @@ TRANSPARENT_KWARGS = (
     "context_chars",
     "tool_output_chars",
     "skills_home",
+    "uploads_dir",
 )
 
 
@@ -73,6 +74,9 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         # `@skill:` expansion must read the same `<home>/skills` the daemon's
         # `/api/skills` scans (important when the daemon runs with `--home`).
         "skills_home": str(settings.home),
+        # `POST /api/uploads` stores `<sha256>.<ext>` here; the agent reads the
+        # same directory so a direct-transport attachment resolves to its bytes.
+        "uploads_dir": settings.home / "uploads",
     }
     try:
         signature = inspect.signature(cls)  # type: ignore[arg-type]

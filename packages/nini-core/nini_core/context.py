@@ -46,6 +46,12 @@ DEFAULT_CONTEXT_CHARS = 120_000
 DEFAULT_TOOL_OUTPUT_CHARS = 4_000
 DEFAULT_TOOL_ARGUMENTS_CHARS = 2_000
 
+#: Fixed budget cost of one image part. Base64 payloads are megabytes and are
+#: useless as a size estimate (the provider does not bill them as characters),
+#: so an image contributes a small constant while its text sibling counts fully.
+IMAGE_PART_COST = 1_024
+
+
 ENV_CONTEXT_MESSAGES = "NINI_CONTEXT_MESSAGES"
 ENV_CONTEXT_CHARS = "NINI_CONTEXT_CHARS"
 ENV_TOOL_OUTPUT_CHARS = "NINI_TOOL_OUTPUT_CHARS"
@@ -171,13 +177,36 @@ class TranscriptUnit:
     messages: list[dict[str, Any]]
 
 
+def content_chars(content: Any) -> int:
+    """Estimated wire cost of a ``content`` value (string or part list).
+
+    A part list is *not* JSON-dumped: an ``image_url`` carries megabytes of
+    base64 that the provider does not count as characters, so it costs a fixed
+    :data:`IMAGE_PART_COST`; a ``text`` part counts its own length. This is what
+    keeps a prompt with one screenshot inside the character budget.
+    """
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        size = 0
+        for part in content:
+            if isinstance(part, dict):
+                kind = part.get("type")
+                if kind == "text":
+                    size += len(str(part.get("text") or ""))
+                elif kind == "image_url":
+                    size += IMAGE_PART_COST
+                else:
+                    size += len(json.dumps(part, ensure_ascii=False, default=str))
+            else:
+                size += len(str(part))
+        return size
+    return len(json.dumps(content, ensure_ascii=False, default=str))
+
+
 def message_chars(message: dict[str, Any]) -> int:
     """Approximate wire size of one message (content + tool call arguments)."""
-    content = message.get("content")
-    if isinstance(content, str):
-        size = len(content)
-    else:
-        size = len(json.dumps(content, ensure_ascii=False, default=str))
+    size = content_chars(message.get("content"))
     calls = message.get("tool_calls")
     if calls:
         size += len(json.dumps(calls, ensure_ascii=False, default=str))
@@ -192,8 +221,15 @@ def _truncate_message(message: dict[str, Any], budget: ContextBudget) -> tuple[d
     """Return a truncated copy of *message* plus how many characters were removed."""
     copy = dict(message)
     removed = 0
-    if copy.get("role") == "tool" and isinstance(copy.get("content"), str):
-        copy["content"], cut = truncate_text(copy["content"], budget.tool_output_chars)
+    content = copy.get("content")
+    if isinstance(content, list):
+        # A content-part list may carry base64 images: they are left exactly as
+        # built (never JSON-dumped, never cut) so a screenshot survives the
+        # budget pass. Text parts are not truncated either, matching the
+        # long-standing "user text is sent verbatim" rule.
+        pass
+    elif copy.get("role") == "tool" and isinstance(content, str):
+        copy["content"], cut = truncate_text(content, budget.tool_output_chars)
         removed += cut
     calls = copy.get("tool_calls")
     if isinstance(calls, list):
@@ -362,9 +398,11 @@ __all__ = [
     "ENV_CONTEXT_CHARS",
     "ENV_CONTEXT_MESSAGES",
     "ENV_TOOL_OUTPUT_CHARS",
+    "IMAGE_PART_COST",
     "ContextBudget",
     "TranscriptUnit",
     "assemble_context",
+    "content_chars",
     "empty_stats",
     "message_chars",
     "truncate_arguments",

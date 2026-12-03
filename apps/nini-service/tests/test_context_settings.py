@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 from nini_service.config import (
     DEFAULT_CONTEXT_CHARS,
@@ -45,3 +46,15 @@ def test_info_exposes_context_stats_from_the_runtime(app):
     # The stub never calls a model, so the key is present but null.
     assert "context" in info
     assert info["context"] is None
+
+
+def test_core_runtime_receives_the_daemon_uploads_dir(tmp_path):
+    core_api = pytest.importorskip("nini_core.api")
+    from nini_service.runtime import _instantiate
+
+    settings = Settings.from_env(home=tmp_path / "home", workspace=tmp_path, watch=False)
+    runtime = _instantiate(core_api.SqliteRuntime, settings)
+
+    assert runtime is not None
+    # The upload route writes here; the agent must read the same directory.
+    assert runtime.agent.uploads_dir == (tmp_path / "home" / "uploads")

@@ -152,8 +152,40 @@ content parts:
 - Text-only messages keep the existing `content: "…"` string, byte for byte.
 - If a provider rejects images (`400` / `model_not_found`), the turn fails with
   the provider's message; Nini does not silently drop the image.
-- Images are not counted by the character budget. The practical cap is the
-  per-message limit above.
+- Image bytes are not counted by the character budget: an `image_url` part
+  costs a small fixed amount (1 024 chars), never its base64 length. The
+  practical cap is the per-message limit above.
+
+### Implementation notes (N85, core transcript)
+
+- `Agent._transcript` (`packages/nini-core/nini_core/agent.py`) picks the
+  **newest stored `user` message** (the last one in the fetched window) and is
+  the only place images are expanded. Every earlier user message stays a plain
+  string, so a long session never re-sends old screenshots.
+- Both transport shapes resolve to the same OpenAI part:
+  - inline relay: `{"type":"image","data":"<base64>","mime":"image/png"}`
+    (payload is decoded/validated, then re-encoded canonically);
+  - direct: `{"type":"image","id":"up_…","sha256":"…","mime":"image/png"}`
+    reads `<uploads_dir>/<sha256>.<ext>` (`ext` = `png|jpg|webp|gif`); if that
+    file is missing it falls back to a strict `id[3:]*` prefix glob inside the
+    same directory. Both values are pattern-checked, so an attachment can never
+    escape `uploads_dir`.
+- `uploads_dir` is a constructor argument on `Agent` / `RuntimeBase`
+  (`RuntimeBase → Agent`). The daemon passes `settings.home / "uploads"`, where
+  the upload route already stores files; a runtime built without it defaults to
+  `<workspace>/.nini/uploads`.
+- Per-message cap: **4 images**, **10 MiB** each, matching direct transport. An
+  unsupported MIME, a missing/oversized file or a bad base64 payload is skipped
+  with a `log.warning`; the text part is always sent. When no image survives,
+  `content` is the original string, byte for byte.
+- Budget: `context.message_chars` gives a content-part list a fixed
+  `IMAGE_PART_COST` (1 024 chars) per `image_url` and `len(text)` per `text`
+  part — it never JSON-dumps the base64. `_truncate_message` leaves a part list
+  untouched, so an image cannot be cut by the budget pass.
+- A non-vision model answers with the provider's own error (e.g. HTTP 400 from
+  the gateway). Nini does not drop the image or silently retry; the turn fails
+  with that message and the session returns to `idle`.
+
 
 ## Privacy
 

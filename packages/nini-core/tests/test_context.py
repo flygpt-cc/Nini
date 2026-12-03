@@ -18,9 +18,11 @@ from nini_core.context import (
     DEFAULT_CONTEXT_CHARS,
     DEFAULT_CONTEXT_MESSAGES,
     DEFAULT_TOOL_OUTPUT_CHARS,
+    IMAGE_PART_COST,
     ContextBudget,
     TranscriptUnit,
     assemble_context,
+    content_chars,
     message_chars,
     truncate_text,
 )
@@ -276,6 +278,40 @@ def test_message_chars_counts_content_and_tool_arguments():
     assert message_chars(with_call) == 2 + len(
         json.dumps(with_call["tool_calls"], ensure_ascii=False)
     )
+
+
+def _image_message(text: str, base64_payload: str) -> dict:
+    return {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": text},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{base64_payload}"}},
+        ],
+    }
+
+
+def test_message_chars_does_not_count_base64_image_bytes():
+    base64_payload = "A" * 2_000_000  # ~2 MB of inline base64
+    message = _image_message("what", base64_payload)
+
+    # text length + one fixed image cost, never the payload.
+    assert message_chars(message) == len("what") + IMAGE_PART_COST
+    assert content_chars(message["content"]) == len("what") + IMAGE_PART_COST
+
+
+def test_two_megabyte_image_message_survives_a_small_char_budget():
+    message = _image_message("what is wrong?", "A" * 2_000_000)
+    unit = TranscriptUnit(role="user", messages=[message])
+    budget = ContextBudget(messages=50, chars=10_000, tool_output_chars=10_000)
+
+    wire, stats = assemble_context([unit], budget=budget, system_prompt="")
+
+    assert len(wire) == 1
+    # The part list is passed through untouched: the image is still there.
+    assert wire[0]["content"] is message["content"]
+    assert wire[0]["content"][1]["image_url"]["url"].endswith("A" * 32)
+    assert stats["chars"] == len("what is wrong?") + IMAGE_PART_COST
+    assert stats["chars"] <= budget.chars
 
 
 # --------------------------------------------------------------------- agent level
