@@ -54,10 +54,14 @@ def fix_widths(svg: str) -> str:
             cells = cell_len(_text_of(body))
             placed.append((match, float(match.group("x")) + running * CELL, cells))
             running += cells - len(_text_of(body))
-        # A row whose extra cells push it past the right edge (status bar, hint
-        # line) is moved back as a whole so the gaps between runs stay intact.
+        # A left-aligned row (status bar, hint line) whose extra cells push it
+        # past the right edge is moved back as a whole so the gaps between runs
+        # stay intact.  Rows that start inside a pane (the prompt, the approval
+        # bar) must stay on their pane's left edge — shifting those would paint
+        # them over the sidebar, so they are only widened in place.
         overflow = max(x + cells * CELL for _, x, cells in placed) - right_edge
-        shift = overflow if overflow > 0 else 0.0
+        starts_at_left = min(x for _, x, _ in placed) < CELL / 2
+        shift = overflow if overflow > 0 and starts_at_left else 0.0
         for match, x, _cells in placed:
             left = max(0.0, x - shift)
             replacements.append(

@@ -50,8 +50,13 @@ class Palette:
     OVERLAY: str  # modals, command palette, `@` panel
     RULE: str  # dividers, hairlines
     EDGE: str  # box edges, code-block bar
-    EDGE_HOVER: str  # scrollbar hover
-    EDGE_ACTIVE: str  # scrollbar active
+    EDGE_HOVER: str  # legacy hover edge
+    EDGE_ACTIVE: str  # legacy active edge
+    SIDEBAR: str  # session ledger plate (barely off the page)
+    HOVER: str  # row / card under the pointer (one visible step up)
+    SCROLL: str  # scrollbar thumb (rest)
+    SCROLL_HOVER: str  # scrollbar thumb under the pointer
+    SCROLL_ACTIVE: str  # scrollbar thumb while dragging
 
     # --- type ---------------------------------------------------------------
     TEXT: str  # body
@@ -144,6 +149,11 @@ DARK = Palette(
     EDGE="#2A2A2A",  # box edges, code-block bar
     EDGE_HOVER="#3A3A3A",
     EDGE_ACTIVE="#5A5A5A",
+    SIDEBAR="#080808",  # the ledger sits one shade off the page
+    HOVER="#202020",  # pointer feedback: readable next to SELECT, never loud
+    SCROLL="#262626",  # scrollbar thumb, at rest (quiet on black)
+    SCROLL_HOVER="#4A4A4A",
+    SCROLL_ACTIVE="#8A8A8A",  # while dragging: the one time it is a handle
     TEXT="#E0E0E0",  # body (15.9:1 on INK)
     DIM="#8A8A8A",  # secondary (6.1:1)
     FAINT="#5A5A5A",  # tertiary / metadata
@@ -168,6 +178,11 @@ LIGHT = Palette(
     EDGE="#C6C6BE",  # box edges, code-block bar
     EDGE_HOVER="#B0B0A8",
     EDGE_ACTIVE="#8A8A82",
+    SIDEBAR="#EFEFEA",  # warm paper, one shade under the page
+    HOVER="#E2E2DB",  # pointer feedback on paper
+    SCROLL="#D8D8D2",  # scrollbar thumb, at rest
+    SCROLL_HOVER="#9A9A9A",
+    SCROLL_ACTIVE="#5F5F5F",
     TEXT="#141414",  # body (16.7:1 on INK)
     DIM="#5F5F5F",  # secondary (5.8:1)
     FAINT="#6E6E6E",  # tertiary / metadata (4.6:1)

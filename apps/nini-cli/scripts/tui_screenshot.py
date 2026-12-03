@@ -43,6 +43,10 @@ async def main() -> None:
         fake.push(fake.make("permission.requested", {"request": REQUEST}))
         await asyncio.sleep(0.25)
         await pilot.pause()
+        # The approval bar takes focus; the still is about the quiet chrome, so
+        # put the caret back in the prompt (indigo hairline) before exporting.
+        app.prompt.focus()
+        await pilot.pause()
         out.write_text(fix_widths(app.export_screenshot()), encoding="utf-8")
         print(f"wrote {out}")
 

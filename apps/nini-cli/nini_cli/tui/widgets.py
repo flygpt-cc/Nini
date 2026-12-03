@@ -14,6 +14,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from rich.console import Console
+from rich.segment import Segment
+from rich.style import Style
 from rich.text import Text
 from textual.app import ComposeResult
 from textual.binding import Binding
@@ -25,7 +27,9 @@ from textual.scroll_view import ScrollView
 from textual.strip import Strip
 from textual.widgets import Input, OptionList, Static, TextArea
 from textual.widgets.option_list import Option
+from textual.widgets.text_area import TextAreaTheme
 
+from nini_cli.config import SCROLLBAR_MODES
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
 from nini_cli.tui.keymap import ACTIONS, Keymap
@@ -33,14 +37,15 @@ from nini_cli.tui.models import MessageData, PermissionEntry, SessionData
 from nini_cli.tui.render import (
     arg_summary,
     compact,
+    emphasize_card,
     empty_transcript,
     relative_time,
     render_earlier,
     render_message,
+    render_opening,
     render_policy_summary,
     render_welcome,
     strip_background,
-    tint_row,
     truncate_cells,
 )
 from nini_cli.tui.store import TuiStore
@@ -114,7 +119,7 @@ class StatusBar(Static):
     StatusBar {
         height: 1;
         background: $nini-ink;
-        color: $nini-text;
+        color: $nini-dim;
         padding: 0 1;
     }
     """
@@ -125,6 +130,7 @@ class StatusBar(Static):
         self._left = Text()
         self._right = Text()
         self._state: dict[str, Any] = {}
+        self._hover_hint = ""
 
     def update_view(
         self,
@@ -134,6 +140,7 @@ class StatusBar(Static):
         connection: str,
         seq: int,
         detail: str = "",
+        focus: str = "",
     ) -> None:
         colours = {
             "connected": pal.OK,
@@ -150,6 +157,13 @@ class StatusBar(Static):
         left.append("Nini", style=f"bold {pal.TEXT}")
         left.append("   ")
         left.append(workspace or "(no workspace)", style=pal.DIM)
+        if focus:
+            # A focus marker that survives even when the hairline under the
+            # prompt is invisible on a dim terminal: brand triangle + where the
+            # next keystroke goes.
+            left.append("   ")
+            left.append("▸", style=pal.BRAND)
+            left.append(" " + focus, style=pal.DIM)
 
         right = Text()
         right.append(model or "—", style=pal.DIM)
@@ -167,11 +181,22 @@ class StatusBar(Static):
         self._plain = f"{left.plain}  {right.plain}"
         self._paint()
 
+    def set_hover_hint(self, hint: str) -> None:
+        """Status-bar affordance while the pointer is over a clickable thing."""
+
+        if hint == self._hover_hint:
+            return
+        self._hover_hint = hint
+        self._paint()
+
     def _paint(self) -> None:
         left = self._state.get("left")
         right = self._state.get("right")
         if left is None or right is None:
             return
+        if self._hover_hint:
+            left = left.copy()
+            left.append("   " + self._hover_hint, style=pal.BRAND)
         width = self.size.width or 0
         text = Text()
         text.append_text(left)
@@ -215,18 +240,23 @@ class SessionList(ScrollView):
     """Two-line rows: title over ``time · count``, painted straight to Strips."""
 
     can_focus = True
-    FOCUS_ON_CLICK = False
-    """Clicking a row switches session; it must not steal the prompt's focus."""
+    FOCUS_ON_CLICK = True
+    """Clicking a row opens the session *and* focuses the list (arrow keys),
+    while any printable key is routed back to the prompt with the character
+    intact (see ``NiniTUIApp._on_key``)."""
 
     DEFAULT_CSS = """
     SessionList {
         height: 1fr;
-        background: $nini-ink;
+        background: $nini-sidebar;
         padding: 0;
-        scrollbar-color: $nini-edge;
-        scrollbar-color-hover: $nini-edge-hover;
-        scrollbar-color-active: $nini-edge-active;
-        scrollbar-background: $nini-ink;
+        scrollbar-size-vertical: 1;
+        scrollbar-size-horizontal: 0;
+        scrollbar-gutter: stable;
+        scrollbar-color: $nini-scroll;
+        scrollbar-color-hover: $nini-scroll-hover;
+        scrollbar-color-active: $nini-scroll-active;
+        scrollbar-background: $nini-sidebar;
     }
     """
 
@@ -234,10 +264,14 @@ class SessionList(ScrollView):
         super().__init__(id="session-list")
         self._rows: list[_Row] = []
         self._row_console = Console(width=40, color_system="truecolor", force_terminal=False)
+        self._hover_index: int | None = None
+        self.hover_repaints = 0
 
     # -- data ------------------------------------------------------------
     def set_rows(self, rows: list[_Row]) -> None:
         self._rows = rows
+        if self._hover_index is not None and self._hover_index >= len(rows):
+            self._hover_index = None
         self._sync_size()
         self.refresh()
 
@@ -246,6 +280,14 @@ class SessionList(ScrollView):
 
     def on_resize(self) -> None:
         self._sync_size()
+
+    def set_scrollbar_mode(self, mode: str) -> None:
+        """``auto`` / ``thin`` / ``hidden`` — see ``[appearance].scrollbar``."""
+
+        mode = mode.strip().lower() if isinstance(mode, str) else "auto"
+        if mode not in SCROLLBAR_MODES:
+            mode = "auto"
+        self.set_class(mode == "hidden", "scrollbar-hidden")
 
     # -- painting --------------------------------------------------------
     @staticmethod
@@ -260,46 +302,90 @@ class SessionList(ScrollView):
         return "·", pal.FAINT
 
     def _row_line(self, row: _Row, sub: int, width: int) -> Strip:
-        background = pal.SELECT if row.active else None
-        text = Text()
-        text.append(
-            "  ",
-            style=self._tint("", pal.BRAND)
-            if row.active
-            else (background and f"on {background}") or "",
+        hovered = (
+            not row.active
+            and self._hover_index is not None
+            and self._hover_index < len(self._rows)
+            and self._rows[self._hover_index].id == row.id
         )
+        background = pal.SELECT if row.active else (pal.HOVER if hovered else None)
+
+        def paint(chunk: str, fg: str | None = None, bg: str | None = background) -> None:
+            style = " ".join(part for part in (fg or "", f"on {bg}" if bg else "") if part)
+            text.append(chunk, style=style)
+
+        text = Text()
+        # One-column rail: indigo block for the open session, a brand tick while
+        # hovered.  It starts at column 0 of the content, so nothing is clipped.
+        if row.active:
+            paint(" ", bg=pal.BRAND)
+        elif hovered:
+            paint("▏", fg=pal.BRAND)
+        else:
+            paint(" ")
         if sub == 0:
             mark, colour = self._dot(row)
-            text.append(f"{mark} ", style=self._tint(colour, background))
+            paint(" " + mark + " ", fg=colour)
             limit = max(4, width - 5)
             title = truncate_cells(row.title, limit)
-            style = self._tint(f"bold {pal.TEXT}" if row.active else pal.DIM, background)
-            text.append(title, style=style)
+            paint(title, fg=f"bold {pal.TEXT}" if row.active else pal.DIM)
         else:
-            text.append("  ", style=background and f"on {background}" or "")
-            text.append(
-                truncate_cells(row.meta, max(4, width - 5)), style=self._tint(pal.FAINT, background)
-            )
+            paint("   ")
+            paint(truncate_cells(row.meta, max(4, width - 5)), fg=pal.FAINT)
         if background and text.cell_len < width:
-            text.append(" " * (width - text.cell_len), style=f"on {background}")
+            paint(" " * (width - text.cell_len))
         strip = Strip(list(text.render(self._row_console))).adjust_cell_length(width)
-        return strip_background(strip)
+        return strip_background(strip, pal.SIDEBAR)
 
     def render_line(self, y: int) -> Strip:
         width = self.size.width
         if width <= 0:
-            return strip_background(Strip.blank(1))
+            return strip_background(Strip.blank(1), pal.SIDEBAR)
         # ``y`` is viewport-relative: add the scroll offset to reach the row.
         index, sub = divmod(y + int(self.scroll_offset.y), 2)
         if index >= len(self._rows):
-            return strip_background(Strip.blank(width))
+            return strip_background(Strip.blank(width), pal.SIDEBAR)
         return self._row_line(self._rows[index], sub, width)
 
-    def on_click(self, event: Any) -> None:
+    async def _on_key(self, event: Any) -> None:
+        """Any printable key is prose: hand it back to the prompt, char intact."""
+
+        if event.is_printable:
+            self.app.type_through(event.character or "")
+            event.stop()
+            event.prevent_default()
+
+    def _row_at(self, event: Any) -> int | None:
         y = int(event.y) - int(self.styles.padding.top) + int(self.scroll_offset.y)
         index = y // 2
-        if 0 <= index < len(self._rows):
+        return index if 0 <= index < len(self._rows) else None
+
+    def on_mouse_move(self, event: Any) -> None:
+        """Pointer + row tint while over a clickable row; no writes on idle moves."""
+
+        index = self._row_at(event)
+        if index == self._hover_index:
+            return  # moving inside the same row: zero repaint, zero OSC writes
+        self._hover_index = index
+        if index is not None:
+            self.app.hover_enter("session", t("tui.hover.open"))
+        else:
+            self.app.hover_leave()
+        self.hover_repaints += 1
+        self.refresh()
+
+    def on_leave(self, event: Any = None) -> None:
+        if self._hover_index is None:
+            return
+        self._hover_index = None
+        self.app.hover_leave()
+        self.refresh()
+
+    def on_click(self, event: Any) -> None:
+        index = self._row_at(event)
+        if index is not None:
             event.stop()
+            self.focus()
             self.post_message(SessionSelected(self._rows[index].id))
 
 
@@ -309,12 +395,11 @@ class SessionPanel(Vertical):
     DEFAULT_CSS = """
     SessionPanel {
         width: 34;
-        border-right: solid $nini-rule;
         padding: 0 1;
-        background: $nini-ink;
+        background: $nini-sidebar;
     }
     .panel-title { height: 1; color: $nini-faint; margin-bottom: 1; }
-    #session-list { height: 1fr; background: $nini-ink; border: none; padding: 0; }
+    #session-list { height: 1fr; background: $nini-sidebar; border: none; padding: 0; }
     #session-footer { height: 1; color: $nini-faint; }
     """
 
@@ -369,6 +454,9 @@ class SessionPanel(Vertical):
     @property
     def titles(self) -> list[str]:
         return list(self._titles)
+
+    def set_scrollbar_mode(self, mode: str) -> None:
+        self.query_one(SessionList).set_scrollbar_mode(mode)
 
     @property
     def clients_text(self) -> str:
@@ -431,8 +519,9 @@ class TranscriptView(ScrollView):
     """
 
     can_focus = True
-    FOCUS_ON_CLICK = False
-    """A click must never eat the next keystroke of the prompt."""
+    FOCUS_ON_CLICK = True
+    """Clicking a card focuses the transcript (PgUp/PgDn).  Any printable key
+    still goes to the prompt with its character (type-through in the app)."""
 
     BINDINGS = [
         Binding("enter", "toggle_selected", "Toggle card", show=False),
@@ -445,12 +534,13 @@ class TranscriptView(ScrollView):
         background: $nini-ink;
         color: $nini-text;
         padding: 1 1 0 1;
-        scrollbar-size-vertical: 2;
-        scrollbar-gutter: stable;
-        scrollbar-color: $nini-edge;
-        scrollbar-color-hover: $nini-edge-hover;
-        scrollbar-color-active: $nini-edge-active;
+        scrollbar-size-vertical: 1;
+        scrollbar-size-horizontal: 0;
+        scrollbar-color: $nini-scroll;
+        scrollbar-color-hover: $nini-scroll-hover;
+        scrollbar-color-active: $nini-scroll-active;
         scrollbar-background: $nini-ink;
+        scrollbar-corner-color: $nini-ink;
     }
     """
 
@@ -476,6 +566,8 @@ class TranscriptView(ScrollView):
         """Index of the first block whose height is known (0 = whole layout)."""
         self._hover: tuple[str, str] | None = None
         """``(block key, part id)`` of the card under the pointer, if any."""
+        self.hover_repaints = 0
+        """Repaints requested by pointer changes (tests assert plain text = 0)."""
         self._measure_worker: Any = None
         self._anchor_abs = 0
         """Absolute line the reader was on when a cold layout started."""
@@ -499,10 +591,59 @@ class TranscriptView(ScrollView):
         """Blocks measured for the very first frame (0 until the first layout)."""
         self.earlier_requests = 0
         """How many ``LoadEarlier`` messages this view posted (test observability)."""
+        # -- scrollbar -------------------------------------------------------
+        self._scrollbar_mode = "auto"
+        """``auto`` / ``thin`` / ``hidden`` from ``[appearance].scrollbar``."""
+        self._scrollbar_cols = 0
+        """Columns the bar takes from the wrap width right now (0 or 1)."""
+        self._scrollbar_settling = False
+        """Guard: a gutter flip re-measures once, never in a loop."""
 
     # -- data ------------------------------------------------------------
     def attach_store(self, store: TuiStore) -> None:
         self.store = store
+
+    def set_scrollbar_mode(self, mode: str) -> None:
+        """Apply ``auto`` / ``thin`` / ``hidden`` and re-measure if the width moved.
+
+        ``auto`` spends the column only while the content overflows; ``thin``
+        reserves it for good (a steady 1-column gutter, no shift); ``hidden``
+        paints no thumb but keeps wheel / ``PgUp`` scrolling.
+        """
+
+        mode = mode.strip().lower() if isinstance(mode, str) else "auto"
+        if mode not in SCROLLBAR_MODES:
+            mode = "auto"
+        self._scrollbar_mode = mode
+        self.set_class(mode == "thin", "scrollbar-thin")
+        self.set_class(mode == "hidden", "scrollbar-hidden")
+        if mode == "thin":
+            self._scrollbar_cols = 1
+        elif mode == "hidden":
+            self._scrollbar_cols = 0
+        self.set_class(bool(self._scrollbar_cols), "has-overflow")
+        self._invalidate_all()
+        self._reflow(cold=len(self._blocks) > self.COLD_LAYOUT_THRESHOLD)
+        self.refresh()
+
+    def _wants_scrollbar(self) -> bool:
+        if self._scrollbar_mode == "hidden":
+            return False
+        if self._scrollbar_mode == "thin":
+            return True
+        return self._total > max(1, self.size.height)
+
+    def _sync_scrollbar(self) -> bool:
+        """Flip the 1-column gutter if overflow crossed the edge. Returns changed."""
+
+        wanted = 1 if self._wants_scrollbar() else 0
+        if wanted == self._scrollbar_cols:
+            return False
+        self._scrollbar_cols = wanted
+        # ``stable`` keeps the reserved column while the bar is showing, so a
+        # streaming answer growing by one line never nudges the wrap.
+        self.set_class(bool(wanted), "has-overflow")
+        return True
 
     def set_earlier_state(self, state: str) -> None:
         """Mark the top row as idle / loading / error / capped and repaint."""
@@ -672,11 +813,12 @@ class TranscriptView(ScrollView):
 
     # -- geometry --------------------------------------------------------
     def _width(self) -> int:
-        # The scrollbar gutter is reserved unconditionally (``scrollbar-gutter:
-        # stable``): reserving it only while the bar is visible made every cached
-        # wrap flip 72 → 70 the moment the transcript passed one screen, which
-        # clipped the last two cells (timestamps vanished) until the next resize.
-        return max(10, self.size.width - self.scrollbar_size_vertical)
+        # ``_scrollbar_cols`` is the width the bar takes *right now*: 1 while the
+        # content overflows (``auto`` / ``thin``) or is hidden, else 0.  Deriving
+        # it from our own overflow bookkeeping (instead of Textual's, which lags
+        # one layout pass behind ``virtual_size``) keeps the cached wrap and the
+        # painted bar on the same column.
+        return max(10, self.size.width - self._scrollbar_cols)
 
     def _ensure_console(self, width: int) -> Console:
         if width != self._rich_width:
@@ -710,6 +852,14 @@ class TranscriptView(ScrollView):
         if block.kind == "empty":
             block.cards = []
             width = self._width()
+            opening = getattr(self.app, "opening_session", None)
+            if opening:
+                title = getattr(self.app, "opening_title", "") or ""
+                return render_opening(
+                    width=width,
+                    console=self._ensure_console(width),
+                    title=title,
+                )
             return empty_transcript(width=width, console=self._ensure_console(width))
         if block.kind == "earlier":
             block.cards = []
@@ -780,6 +930,18 @@ class TranscriptView(ScrollView):
             return
 
         self.reflows += 1
+        if (
+            cold
+            and self._scrollbar_mode == "auto"
+            and not self._scrollbar_cols
+            and len(self._blocks) > max(1, self.size.height)
+        ):
+            # Predict the overflow *before* the cold measure: a session with more
+            # blocks than viewport rows cannot fit, so reserve the column now.
+            # Measuring at 72 and flipping to 71 afterwards would re-measure the
+            # tail twice and leave the first frame one cell off.
+            self._scrollbar_cols = 1
+            self.set_class(True, "has-overflow")
         if cold and len(self._blocks) > self.COLD_LAYOUT_THRESHOLD:
             if not self._partial:
                 # Remember where the reader was: measuring only the tail shrinks
@@ -810,6 +972,17 @@ class TranscriptView(ScrollView):
         height = max(0, self._total)
         if self.virtual_size != Size(width, height):
             self.virtual_size = Size(width, height)
+        if self._sync_scrollbar() and not self._scrollbar_settling:
+            # The 1-column gutter appeared / disappeared: every cached wrap is
+            # now one cell off.  Re-measure once; the condition is monotonic in
+            # width, so this cannot ping-pong.
+            self._scrollbar_settling = True
+            try:
+                self._invalidate_all()
+                self._reflow(cold=cold)
+            finally:
+                self._scrollbar_settling = False
+            return
         if self._follow and self._total > 0:
             self.scroll_end(animate=False)
 
@@ -865,7 +1038,9 @@ class TranscriptView(ScrollView):
         if worker is not None and not worker.is_finished:
             return
         self._measure_worker = self.run_worker(
-            self._measure_prefix(), name="transcript-measure", group="transcript-measure",
+            self._measure_prefix(),
+            name="transcript-measure",
+            group="transcript-measure",
             exclusive=True,
         )
 
@@ -937,7 +1112,6 @@ class TranscriptView(ScrollView):
         self._earlier_armed = False
         self.earlier_requests += 1
         self.post_message(LoadEarlier(retry=True))
-
 
     async def _measure_prefix(self) -> None:
         """Measure the older blocks a batch at a time; the UI stays interactive."""
@@ -1024,7 +1198,7 @@ class TranscriptView(ScrollView):
         strip = lines[local]
         if self._hover is not None and self._hover[0] == block.message_id:
             if self._card_at(block, local) == self._hover[1]:
-                strip = tint_row(strip, pal.SELECT)
+                strip = emphasize_card(strip, pal.HOVER, pal.BRAND)
         return strip_background(strip.adjust_cell_length(width))
 
     def on_resize(self) -> None:
@@ -1079,6 +1253,14 @@ class TranscriptView(ScrollView):
         if change.touched_messages:
             self.refresh_content(change.touched_messages)
 
+    async def _on_key(self, event: Any) -> None:
+        """Type-through: a printable key belongs to the prompt, not to a card."""
+
+        if event.is_printable:
+            self.app.type_through(event.character or "")
+            event.stop()
+            event.prevent_default()
+
     def on_mouse_move(self, event: Any) -> None:
         """Hover feedback, but only on the cards a click can actually toggle.
 
@@ -1100,6 +1282,18 @@ class TranscriptView(ScrollView):
         if hovered == self._hover:
             return
         self._hover = hovered
+        if hovered is not None:
+            self.app.hover_enter("card", t("tui.hover.expand"))
+        else:
+            self.app.hover_leave()
+        self.hover_repaints += 1
+        self.refresh()
+
+    def on_leave(self, event: Any = None) -> None:
+        if self._hover is None:
+            return
+        self._hover = None
+        self.app.hover_leave()
         self.refresh()
 
     def action_toggle_selected(self) -> None:
@@ -1132,6 +1326,11 @@ class TranscriptView(ScrollView):
     def go_top(self) -> None:
         self.scroll_home(animate=False)
         self._follow = False
+        # An explicit "jump to the top" is a request even when the offset was
+        # already 0 (a reflow may have snapped us there): don't rely on
+        # ``watch_scroll_y`` firing, it only fires on an actual change.
+        if self.scroll_offset.y <= LOAD_EARLIER_THRESHOLD:
+            self._maybe_request_earlier()
 
     def go_bottom(self) -> None:
         self.scroll_end(animate=False)
@@ -1194,11 +1393,15 @@ class ApprovalBar(Static):
     DEFAULT_CSS = """
     ApprovalBar {
         height: auto;
-        background: $nini-panel;
+        background: $nini-ink;
         color: $nini-text;
+        border: none;
         border-left: solid $nini-warn;
         padding: 0 1;
         display: none;
+    }
+    ApprovalBar.hovered {
+        background: $nini-hover;
     }
     """
 
@@ -1226,6 +1429,18 @@ class ApprovalBar(Static):
     def hide(self) -> None:
         self.entry = None
         self.display = False
+        self.remove_class("hovered")
+        self.app.hover_leave()
+
+    def on_mouse_move(self, event: Any) -> None:
+        if not self.has_class("hovered"):
+            self.add_class("hovered")
+        self.app.hover_enter("approval", t("tui.hover.approval"))
+
+    def on_leave(self, event: Any = None) -> None:
+        if self.has_class("hovered"):
+            self.remove_class("hovered")
+        self.app.hover_leave()
 
     @property
     def plain_text(self) -> str:
@@ -1246,18 +1461,30 @@ class ApprovalBar(Static):
 
 # ---------------------------------------------------------------- prompt area
 class PromptArea(TextArea):
-    """Multi-line prompt; every key decision comes from :class:`Keymap`."""
+    """Multi-line prompt; every key decision comes from :class:`Keymap`.
+
+    Chrome is a prompt glyph and one hairline under the input — no box.  The
+    line turns indigo on focus, which is the only "you are typing here" signal
+    the archive look allows.
+    """
+
+    GLYPH_WIDTH = 2
+    """Two cells for ``› `` — the TextArea gutter, so the caret lines up."""
 
     DEFAULT_CSS = """
     PromptArea {
         height: 3;
         max-height: 8;
-        border: solid $nini-rule;
-        background: $nini-panel;
+        border: none;
+        border-bottom: solid $nini-edge;
+        background: transparent;
         color: $nini-text;
-        padding: 0 1;
+        padding: 0;
     }
-    PromptArea:focus { border: solid $nini-brand; }
+    PromptArea:focus {
+        border: none;
+        border-bottom: solid $nini-brand;
+    }
     """
 
     def __init__(self) -> None:
@@ -1267,12 +1494,57 @@ class PromptArea(TextArea):
             id="prompt",
             show_line_numbers=False,
             soft_wrap=True,
-            compact=True,
         )
+        # The built-in TextArea themes paint their own plate and a grey cursor
+        # block.  Register a theme made of the active palette instead: page
+        # background, ledger text, an indigo caret.
+        self.register_theme(
+            TextAreaTheme(
+                name="nini-quiet",
+                base_style=Style(color=pal.TEXT, bgcolor=pal.INK),
+                cursor_style=Style(color=pal.INK, bgcolor=pal.BRAND),
+                # No "current line" plate: the caret is the only marker.
+                cursor_line_style=Style(),
+                selection_style=Style(bgcolor=pal.SELECT),
+            )
+        )
+        self.theme = "nini-quiet"
         # IME composition flag. Terminals deliver composed text as ordinary
         # keys, so a host that *can* see composition (desktop/embedded) sets
         # this; while it is true the inline panel never opens or filters.
         self.composing = False
+
+    def on_mount(self) -> None:
+        # The app pins `textual-dark` / `textual-light` after compose; that would
+        # otherwise swap our palette theme back for a built-in TextArea plate.
+        self.theme = "nini-quiet"
+
+    def _app_theme_changed(self) -> None:
+        self.theme = "nini-quiet"
+
+    # -- chrome ----------------------------------------------------------
+    @property
+    def gutter_width(self) -> int:
+        """Reserve the two cells of ``› `` so wrap and the caret agree."""
+
+        return self.GLYPH_WIDTH
+
+    def render_line(self, y: int) -> Strip:
+        """Draw ``› `` in the reserved gutter (and indent continuation lines).
+
+        Every cell gets an explicit background: the prompt is bare paper, and a
+        ``style=None`` padding cell would fall through to the widget layer (a
+        grey hole under the placeholder, and a white one on a light terminal).
+        """
+
+        strip = super().render_line(y)
+        first = int(self.scroll_offset.y) + y == 0
+        ink = Style(bgcolor=pal.INK)
+        style = Style.parse(pal.BRAND if self.has_focus else pal.FAINT) + ink
+        glyph = "› " if first else "  "
+        inner_width = max(0, self.size.width - self.GLYPH_WIDTH)
+        inner = strip.crop(0, inner_width).extend_cell_length(inner_width, ink)
+        return Strip([Segment(glyph, style), *inner])
 
     async def _on_key(self, event: Any) -> None:
         # The `@` panel is docked above the prompt and the prompt keeps focus, so
@@ -1442,7 +1714,20 @@ class KeymapDialog(ModalScreen):
         if self._answered:
             return
         self._answered = True
+        self.app.hover_leave()
         self.dismiss(result)
+
+    def on_mouse_move(self, event: Any) -> None:
+        """Pointer over list rows / inputs; the read-only file screen stays plain."""
+
+        target = getattr(event, "widget", None)
+        if isinstance(target, (OptionList, Input)):
+            self.app.hover_enter("panel", t("tui.hover.select"))
+        else:
+            self.app.hover_leave()
+
+    def on_leave(self, event: Any = None) -> None:
+        self.app.hover_leave()
 
     # -- mouse / enter on the option list --------------------------------
     def on_option_list_option_selected(self, event: OptionList.OptionSelected) -> None:
@@ -1500,7 +1785,7 @@ class CommandPaletteScreen(KeymapDialog):
         height: auto;
         max-height: 22;
         background: $nini-overlay;
-        border: tall $nini-brand;
+        border: solid $nini-brand;
         padding: 1 2;
     }
     #palette-query { height: 1; margin-bottom: 1; }
@@ -1645,7 +1930,7 @@ class CompletionPanel(Vertical):
         max-height: 12;
         display: none;
         background: $nini-overlay;
-        border: solid $nini-edge;
+        border: solid $nini-rule;
         padding: 0 1;
     }
     CompletionPanel.visible { display: block; }
@@ -1661,6 +1946,15 @@ class CompletionPanel(Vertical):
         self._items: list[dict[str, Any]] = []
         self._title = ""
         self._mode = "file"
+
+    def on_mouse_move(self, event: Any) -> None:
+        if isinstance(getattr(event, "widget", None), OptionList):
+            self.app.hover_enter("panel", t("tui.hover.select"))
+        else:
+            self.app.hover_leave()
+
+    def on_leave(self, event: Any = None) -> None:
+        self.app.hover_leave()
 
     def compose(self) -> ComposeResult:
         yield Static(Text(""), id="file-complete-title")
@@ -1807,7 +2101,7 @@ class HistorySearchScreen(KeymapDialog):
         height: auto;
         max-height: 22;
         background: $nini-overlay;
-        border: tall $nini-brand;
+        border: solid $nini-brand;
         padding: 1 2;
     }
     #history-query { height: 1; margin-bottom: 1; }
@@ -1877,7 +2171,7 @@ class SessionsScreen(KeymapDialog):
         height: auto;
         max-height: 22;
         background: $nini-overlay;
-        border: tall $nini-brand;
+        border: solid $nini-brand;
         padding: 1 2;
     }
     #sessions-list { height: auto; max-height: 16; background: $nini-overlay; }
@@ -1943,7 +2237,7 @@ class ConfirmScreen(KeymapDialog):
         width: 60;
         height: auto;
         background: $nini-overlay;
-        border: tall $nini-confirm;
+        border: solid $nini-confirm;
         padding: 1 2;
     }
     #confirm-list { height: auto; max-height: 6; }
@@ -1979,7 +2273,7 @@ class RenameScreen(KeymapDialog):
         width: 64;
         height: auto;
         background: $nini-overlay;
-        border: tall $nini-brand;
+        border: solid $nini-brand;
         padding: 1 2;
     }
     """
@@ -2014,7 +2308,7 @@ class ModelsScreen(KeymapDialog):
         height: auto;
         max-height: 20;
         background: $nini-overlay;
-        border: tall $nini-brand;
+        border: solid $nini-brand;
         padding: 1 2;
     }
     #models-list { height: auto; max-height: 12; }
@@ -2058,7 +2352,7 @@ class AgentsScreen(KeymapDialog):
         width: 60;
         height: auto;
         background: $nini-overlay;
-        border: tall $nini-brand;
+        border: solid $nini-brand;
         padding: 1 2;
     }
     """
@@ -2101,7 +2395,7 @@ class HelpScreen(KeymapDialog):
         height: auto;
         max-height: 30;
         background: $nini-overlay;
-        border: tall $nini-brand;
+        border: solid $nini-brand;
         padding: 1 2;
     }
     """
@@ -2144,7 +2438,7 @@ class FilesScreen(KeymapDialog):
         height: auto;
         max-height: 24;
         background: $nini-overlay;
-        border: tall $nini-brand;
+        border: solid $nini-brand;
         padding: 1 2;
     }
     #files-body { height: auto; max-height: 18; }

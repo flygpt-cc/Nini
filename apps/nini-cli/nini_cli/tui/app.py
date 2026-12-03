@@ -47,6 +47,7 @@ from nini_cli.tui.keymap import (
     action_spec,
 )
 from nini_cli.tui.models import Change, PermissionEntry
+from nini_cli.tui.pointer import PointerCursor
 from nini_cli.tui.render import flatten_tree
 from nini_cli.tui.store import TuiStore
 from nini_cli.tui.stream import EventPump
@@ -66,6 +67,7 @@ from nini_cli.tui.widgets import (
     PromptNotice,
     RenameScreen,
     SessionChoice,
+    SessionList,
     SessionPanel,
     SessionSelected,
     SessionsScreen,
@@ -128,6 +130,7 @@ class NiniTUIApp(App[None]):
             getattr(config, "appearance_theme", None)
         )
         self._palette = pal.activate(self._theme_name)
+        self._scrollbar_mode = getattr(config, "appearance_scrollbar", "auto")
         self._notices: list[str] = list(getattr(config, "warnings", []) or [])
         if self.theme_warning:
             self._notices.append(self.theme_warning)
@@ -142,6 +145,16 @@ class NiniTUIApp(App[None]):
         self.pump: EventPump | None = None
         self.connection = "connecting"
         self.connection_detail = ""
+        self.pointer = PointerCursor()
+        """OSC 22 state: set only when the hovered *kind* flips."""
+        self._hover_kind: str | None = None
+        """What the pointer is over right now (``session`` / ``card`` / …)."""
+        self._switch_generation = 0
+        """Bumped per click; a late snapshot may not overwrite a newer one."""
+        self.opening_session: str | None = None
+        """Session whose snapshot is in flight (renders the opening line)."""
+        self.opening_title = ""
+        self._opening_timer: Any | None = None
         self.bootstrap_done = asyncio.Event()
         self._session_allow: set[tuple[str, str]] = set()
         self._clients = 1
@@ -278,6 +291,8 @@ class NiniTUIApp(App[None]):
         for notice in self._notices:
             self._toast(notice, severity="warning")
         self.transcript.attach_store(self.store)
+        self.transcript.set_scrollbar_mode(self._scrollbar_mode)
+        self.sidebar.set_scrollbar_mode(self._scrollbar_mode)
         self.prompt.focus()
         self._refresh_all(force=True)
         self.call_after_refresh(self._refresh_hint)
@@ -364,7 +379,40 @@ class NiniTUIApp(App[None]):
         )
         self.pump.start()
 
+    async def _on_key(self, event: events.Key) -> None:
+        """Type-through: a printable key in a panel goes back to the prompt.
+
+        Clicking the transcript / sidebar focuses that panel (so PgUp and arrows
+        work), but the next character must not be swallowed by a widget: focus
+        returns to the prompt and the character is inserted verbatim.
+        """
+
+        if (
+            event.is_printable
+            and not self._modal_open()
+            and isinstance(self.focused, (TranscriptView, SessionList))
+        ):
+            try:
+                self.type_through(event.character or "")
+            except Exception:  # noqa: BLE001 — fall back to normal handling
+                return
+            event.stop()
+            event.prevent_default()
+            return
+        # No `super()`: Textual dispatches `_on_key` for *every* class in the
+        # MRO, so App._on_key runs by itself and would otherwise fire a binding
+        # twice.
+
+    def push_screen(self, *args: Any, **kwargs: Any) -> Any:
+        self._clear_hover()
+        return super().push_screen(*args, **kwargs)
+
+    def pop_screen(self, *args: Any, **kwargs: Any) -> Any:
+        self._clear_hover()
+        return super().pop_screen(*args, **kwargs)
+
     async def on_unmount(self) -> None:
+        self._clear_hover()
         self._exiting = True
         self._clear_leader()
         if self.pump is not None:
@@ -578,7 +626,77 @@ class NiniTUIApp(App[None]):
             connection=self.connection,
             seq=self.store.last_seq,
             detail=self.connection_detail,
+            focus=self._focus_label(),
         )
+
+    # ------------------------------------------------------------- focus / hover
+    def _focus_label(self) -> str:
+        """Where the next keystroke goes — shown as ``▸ 输入`` in the status bar."""
+
+        focused = self.focused
+        if isinstance(focused, PromptArea):
+            return t("tui.focus.prompt")
+        if isinstance(focused, TranscriptView):
+            return t("tui.focus.chat")
+        if isinstance(focused, SessionList):
+            return t("tui.focus.sessions")
+        if isinstance(focused, ApprovalBar):
+            return t("tui.focus.approval")
+        return ""
+
+    def on_descendant_focus(self, event: Any) -> None:
+        self._refresh_status()
+
+    def on_descendant_blur(self, event: Any) -> None:
+        self._refresh_status()
+
+    def type_through(self, character: str) -> None:
+        """Focus the prompt and insert one character (click-through typing)."""
+
+        self.prompt.focus()
+        if character:
+            self.prompt.insert(character)
+
+    def hover_enter(self, kind: str, hint: str) -> None:
+        """The pointer entered a clickable thing of type ``kind``.
+
+        Only a *kind* change writes OSC 22 or repaints the status affordance;
+        sliding along one session row / across one card costs nothing.
+        """
+
+        if kind == self._hover_kind:
+            self._set_hover_hint(hint)
+            return
+        self._hover_kind = kind
+        self.pointer.set(self, True)
+        self._set_hover_hint(hint)
+
+    def hover_leave(self) -> None:
+        self._set_hover_hint("")
+        if self._hover_kind is None:
+            return
+        self._hover_kind = None
+        self.pointer.reset(self)
+
+    def _set_hover_hint(self, hint: str) -> None:
+        try:
+            self.status_bar.set_hover_hint(hint)
+        except Exception:  # noqa: BLE001 — status bar is cosmetic
+            return
+
+    def _clear_hover(self) -> None:
+        self._hover_kind = None
+        self.pointer.reset(self)
+        self._set_hover_hint("")
+
+    async def _on_app_blur(self, event: events.AppBlur) -> None:
+        await super()._on_app_blur(event)
+        # Terminal lost focus: never leave a hand cursor behind.
+        self._clear_hover()
+
+    async def _on_app_focus(self, event: events.AppFocus) -> None:
+        await super()._on_app_focus(event)
+        self._refresh_status()
 
     def _refresh_sidebar(self) -> None:
         self.sidebar.update_view(self.store, self._clients)
@@ -1102,34 +1220,65 @@ class NiniTUIApp(App[None]):
 
         A warm session switches instantly out of the LRU cache; a cold one costs
         exactly one ``snapshot?limit=50`` request — never a request for any other
-        session. The view lands on the newest message.
+        session.  The sidebar highlight moves **before** the request (the click
+        must feel immediate), the transcript says ``正在打开 …`` until the page
+        lands, and a generation counter drops a late page from an older click.
         """
 
         if not session_id:
             return
+        self._switch_generation += 1
+        generation = self._switch_generation
         if self.store.has_transcript(session_id) and not refresh:
             self.store.activate(session_id)
             self.store.turn_started = False
             self.transcript.set_earlier_state("idle")
             self._refresh_all(force=True)
             self.transcript.go_bottom()
-            self.prompt.focus()
+            self._focus_after_open()
             return
+        # Optimistic: highlight the clicked row now; the pane says what is
+        # loading instead of showing the previous session's transcript.
+        self.opening_session = session_id
+        self.opening_title = self._session_title(session_id)
+        self.store.active_session = session_id
+        self.store.turn_started = False
+        self.transcript.set_earlier_state("idle")
+        self._refresh_all(force=True)
+        self._refresh_hint()
         try:
             payload = await self._fetch_snapshot_page(session_id)
         except Exception as exc:  # noqa: BLE001
-            self.store.add_system_message("! " + t("tui.openFailed", detail=exc))
-            self._refresh_views(Change(structural=True))
+            if generation != self._switch_generation:
+                return
+            self.opening_session = None
+            self._toast(t("tui.openFailed", detail=exc), severity="warning")
+            self._refresh_all(force=True)
             return
+        if generation != self._switch_generation:
+            return  # a newer click owns the pane
+        self.opening_session = None
         change = self.store.load_snapshot(payload, session_id=session_id)
         self.store.activate(session_id)
         self.store.turn_started = False
         self.transcript.set_earlier_state("idle")
         self._refresh_all(force=True)
         self.transcript.go_bottom()
-        self.prompt.focus()
+        self._focus_after_open()
         for notice in change.notices:
             self._toast(notice, severity="warning")
+
+    def _focus_after_open(self) -> None:
+        """A click on a row keeps the list focused (arrows keep working);
+        opening from a dialog / command lands in the prompt."""
+
+        if not isinstance(self.focused, (SessionList, TranscriptView)):
+            self.prompt.focus()
+
+    def _session_title(self, session_id: str) -> str:
+        session = self.store.sessions.get(session_id)
+        title = (session.title or "") if session is not None else ""
+        return title or t("tui.newSession")
 
     async def _open_recent_session(self) -> None:
         """Enter on an empty prompt with nothing open: the newest session."""

@@ -12,7 +12,7 @@ Screen {
 StatusBar {
     height: 1;
     background: $nini-ink;
-    color: $nini-text;
+    color: $nini-dim;
     padding: 0 1;
 }
 
@@ -22,9 +22,8 @@ StatusBar {
 
 SessionPanel {
     width: 34;
-    border-right: solid $nini-rule;
     padding: 0 1;
-    background: $nini-ink;
+    background: $nini-sidebar;
 }
 
 .panel-title {
@@ -34,7 +33,7 @@ SessionPanel {
 
 #session-list {
     height: 1fr;
-    background: $nini-ink;
+    background: $nini-sidebar;
     border: none;
     padding: 0;
 }
@@ -61,11 +60,50 @@ TranscriptView:focus {
     border: none;
 }
 
+/* --- scrollbar: one column, no track, no arrows ---------------------- */
+
+TranscriptView,
+SessionList,
+OptionList,
+VerticalScroll {
+    scrollbar-size-vertical: 1;
+    scrollbar-size-horizontal: 0;
+    scrollbar-color: $nini-scroll;
+    scrollbar-color-hover: $nini-scroll-hover;
+    scrollbar-color-active: $nini-scroll-active;
+    scrollbar-background: $nini-ink;
+    scrollbar-corner-color: $nini-ink;
+}
+
+SessionList {
+    scrollbar-background: $nini-sidebar;
+    scrollbar-corner-color: $nini-sidebar;
+}
+
+/* While content overflows the one column stays reserved (no wrap jitter);
+   when it fits, `auto` gives the column back to the text. */
+.has-overflow {
+    scrollbar-gutter: stable;
+}
+
+/* `thin` reserves the column permanently: a steady gutter, zero shift. */
+.scrollbar-thin {
+    scrollbar-size-vertical: 1;
+    scrollbar-gutter: stable;
+}
+
+/* `hidden` paints no thumb; wheel / PgUp still scroll. */
+.scrollbar-hidden {
+    scrollbar-size-vertical: 0;
+    scrollbar-gutter: auto;
+}
+
 ApprovalBar {
     height: auto;
     min-height: 2;
-    background: $nini-panel;
+    background: $nini-ink;
     color: $nini-text;
+    border: none;
     border-left: solid $nini-warn;
     padding: 0 1;
     display: none;
@@ -74,15 +112,17 @@ ApprovalBar {
 PromptArea {
     height: 3;
     max-height: 8;
-    border: solid $nini-rule;
-    background: $nini-panel;
+    border: none;
+    border-bottom: solid $nini-edge;
+    background: transparent;
     color: $nini-text;
-    padding: 0 1;
+    padding: 0;
     margin: 0 1;
 }
 
 PromptArea:focus {
-    border: solid $nini-brand;
+    border: none;
+    border-bottom: solid $nini-brand;
 }
 
 #hint {
@@ -111,7 +151,7 @@ RenameScreen {
     height: auto;
     max-height: 20;
     background: $nini-overlay;
-    border: tall $nini-edge;
+    border: solid $nini-rule;
     padding: 1 2;
 }
 
@@ -135,7 +175,7 @@ RenameScreen {
     height: auto;
     max-height: 24;
     background: $nini-overlay;
-    border: tall $nini-edge;
+    border: solid $nini-rule;
     padding: 1 2;
 }
 
@@ -152,7 +192,7 @@ RenameScreen {
     height: auto;
     max-height: 24;
     background: $nini-overlay;
-    border: tall $nini-edge;
+    border: solid $nini-rule;
     padding: 1 2;
 }
 
@@ -161,6 +201,6 @@ RenameScreen {
     height: auto;
     max-height: 26;
     background: $nini-overlay;
-    border: tall $nini-edge;
+    border: solid $nini-rule;
     padding: 1 2;
 }

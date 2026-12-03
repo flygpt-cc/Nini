@@ -211,6 +211,24 @@ def tint_row(strip: Strip, background: str) -> Strip:
     return Strip([Segment(segment.text, (segment.style or Style()) + tint) for segment in strip])
 
 
+def emphasize_card(strip: Strip, background: str, bar: str) -> Strip:
+    """Hover on a card: raised background **and** the left ``│`` bar in brand.
+
+    The bar is the clickable affordance; colouring it makes the card read as
+    one object even when the pointer is over the plain output lines.
+    """
+
+    tint = _ink_style(background)
+    bar_style = Style(color=bar)
+    out: list[Segment] = []
+    for segment in strip:
+        style = (segment.style or Style()) + tint
+        if "│" in segment.text:
+            style += bar_style
+        out.append(Segment(segment.text, style))
+    return Strip(out)
+
+
 class _Lines:
     """Collects logical Rich lines, then wraps them to the viewport width."""
 
@@ -321,7 +339,7 @@ def _append_tool(lines: _Lines, part: PartData) -> None:
 
     header = Text()
     header.append(INDENT)
-    header.append("╭ ", style=pal.EDGE)
+    header.append("│ ", style=pal.EDGE)
     header.append("▾ " if expanded else "▸ ", style=pal.DIM)
     header.append(part.tool_name or "tool", style=f"bold {pal.TEXT}")
     header.append(f" · {status}", style=_status_style(part.status))
@@ -341,7 +359,7 @@ def _append_tool(lines: _Lines, part: PartData) -> None:
 
     footer = Text()
     footer.append(INDENT)
-    footer.append("╰ ", style=pal.EDGE)
+    footer.append("│ ", style=pal.EDGE)
     if expanded:
         footer.append(t("tui.card.collapse"), style=pal.FAINT)
     else:
@@ -485,6 +503,18 @@ def empty_transcript(*, width: int, console: Console) -> list[Strip]:
     return lines.wrap()
 
 
+def render_opening(*, width: int, console: Console, title: str) -> list[Strip]:
+    """One dim line while a cold session's first page is in flight."""
+
+    lines = _Lines(console, max(1, width))
+    row = Text()
+    row.append(INDENT)
+    row.append("· ", style=pal.DIM)
+    row.append(t("tui.opening", title=title), style=pal.DIM)
+    lines.add(row)
+    return lines.wrap()
+
+
 def render_welcome(
     *, width: int, console: Console, hint: str, notices: Sequence[str] = ()
 ) -> list[Strip]:
@@ -541,12 +571,14 @@ __all__ = [
     "output_lines",
     "relative_time",
     "render_earlier",
+    "render_opening",
     "render_message",
     "render_policy_summary",
     "render_system_notice",
     "render_welcome",
     "strip_background",
     "time_label",
+    "emphasize_card",
     "tint_row",
     "truncate_cells",
 ]

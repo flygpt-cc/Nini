@@ -213,8 +213,12 @@ async def test_app_pins_textual_light_and_light_chrome(monkeypatch: Any) -> None
         assert app.current_theme.dark is False
         assert app.screen.styles.background.hex == pal.LIGHT.INK
         assert app.status_bar.styles.background.hex == pal.LIGHT.INK
-        assert app.status_bar.styles.color.hex == pal.LIGHT.TEXT
-        assert app.prompt.styles.background.hex == pal.LIGHT.PANEL
+        assert app.status_bar.styles.color.hex == pal.LIGHT.DIM
+        # The prompt is bare paper with one hairline underneath, not a plate.
+        assert app.prompt.styles.border_bottom[1].hex in {pal.LIGHT.EDGE, pal.LIGHT.BRAND}
+        assert app.prompt.styles.border_top[0] == ""
+        assert app.prompt.styles.border_left[0] == ""
+        assert app.prompt.styles.border_right[0] == ""
         first = list(app.transcript.render_line(0))[0]
         assert first.style is not None
         assert first.style.bgcolor == Color.parse(pal.LIGHT.INK)

@@ -26,7 +26,7 @@ import pytest
 from nini_cli.tui.app import NiniTUIApp
 from nini_cli.tui.keymap import Keymap
 from nini_cli.tui.models import Change, MessageData, PartData
-from nini_cli.tui.palette import LIGHT, SELECT
+from nini_cli.tui.palette import HOVER, LIGHT
 from nini_cli.tui.render import render_message
 from nini_cli.tui.stream import EventPump
 from nini_cli.tui.widgets import PromptArea, TranscriptView
@@ -251,7 +251,10 @@ async def test_cold_layout_measures_only_the_tail_then_completes() -> None:
         await app.wait_layout()
         assert transcript.layout_complete is True
         assert transcript.total_lines > 40
-        assert transcript.blocks_measured <= 55  # 50 messages + the earlier row
+        # 50 messages + the earlier row, plus at most one screenful re-measured
+        # when the 1-column scrollbar gutter appears (``auto`` starts without it
+        # so a short transcript never pays for a column it does not use).
+        assert transcript.blocks_measured <= 55 + transcript.MEASURE_BATCH
 
 
 async def test_a_delta_measures_one_block_not_the_history() -> None:
@@ -286,7 +289,7 @@ async def test_open_tail_delta_reuses_the_markdown_cache() -> None:
 
 
 # --------------------------------------------------------------------- pointer
-async def test_clicking_a_card_toggles_it_and_keeps_the_prompt_focused() -> None:
+async def test_clicking_a_card_toggles_it_and_focuses_the_transcript() -> None:
     async with tui(FakeClient(messages=tool_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
@@ -303,7 +306,12 @@ async def test_clicking_a_card_toggles_it_and_keeps_the_prompt_focused() -> None
         await pilot.pause()
 
         assert app.store.parts[part_id].expanded is True
-        assert app.focused is app.prompt, "a click must not take the keyboard away"
+        assert isinstance(app.focused, type(transcript)), "the clicked panel owns the keyboard"
+        # …and the very next character comes back to the prompt, intact.
+        await pilot.press("x")
+        await pilot.pause()
+        assert app.focused is app.prompt
+        assert app.prompt.text == "x"
 
 
 async def test_hover_only_repaints_the_card_under_the_pointer() -> None:
@@ -351,7 +359,7 @@ async def test_hover_highlight_uses_the_select_tint() -> None:
         transcript._hover = (block.message_id, _part_id)  # noqa: SLF001
         row = transcript._strip_at(transcript._starts[-1] - len(block.lines) + start)  # noqa: SLF001
         backgrounds = {segment.style.bgcolor for segment in row if segment.text.strip()}
-        assert Color.parse(SELECT) in backgrounds
+        assert Color.parse(HOVER) in backgrounds
 
 
 # ------------------------------------------------------------------ event pump
@@ -521,13 +529,16 @@ async def test_markdown_renderer_hands_back_the_same_lines_when_unchanged() -> N
 
 
 # ------------------------------------------------------------- widget plumbing
-async def test_prompt_area_is_still_the_focus_owner() -> None:
+async def test_clicking_a_panel_focuses_it_and_typing_returns_to_the_prompt() -> None:
     async with tui(FakeClient()) as (app, pilot):
         assert isinstance(app.focused, PromptArea)
-        # Clicking the transcript's blank area must not move the caret away.
         await pilot.click(app.transcript, offset=(4, 2))
         await pilot.pause()
+        assert app.focused is app.transcript, "clicking the chat focuses it (PgUp/PgDn)"
+        await pilot.press("a")
+        await pilot.pause()
         assert app.focused is app.prompt
+        assert app.prompt.text == "a"
 
 
 async def test_transcript_bindings_stay_available() -> None:
@@ -548,8 +559,7 @@ async def test_render_message_is_pure_for_repeated_calls() -> None:
 
     from nini_cli.tui.palette import nini_theme
 
-    console = Console(width=60, color_system="truecolor", force_terminal=False,
-                      theme=nini_theme())
+    console = Console(width=60, color_system="truecolor", force_terminal=False, theme=nini_theme())
     part = PartData(id="p", message_id="m", type="text", text="hello **world**")
     message = MessageData(id="m", session="s", role="assistant", parts=["p"])
     first, _ = render_message(message, [part], 60, console)

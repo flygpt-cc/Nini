@@ -5,7 +5,7 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -58,7 +58,10 @@ palette.py   两套调色板（dark / light）+ rich Theme；渲染层与 CSS �
 | 面板 `PANEL` | `#0A0A0A` | `#FFFFFF` | 输入框、代码块、审批条 |
 | 弹层 `OVERLAY` | `#12121A` | `#FFFFFF` | 命令面板 / 会话列表 / `@` 面板 |
 | 分隔线 `RULE` | `#1A1A1A` | `#DCDCD6` | 消息头横线、边框 |
-| 边线 `EDGE` | `#2A2A2A` | `#C6C6BE` | 卡片角、代码块竖线 |
+| 边线 `EDGE` | `#2A2A2A` | `#C6C6BE` | 代码块 / 工具卡左竖线、输入框底线 |
+| 侧栏底 `SIDEBAR` | `#080808` | `#EFEFEA` | 会话台账：比页面底深/浅一档，不画分隔线 |
+| 悬停底 `HOVER` | `#202020` | `#E2E2DB` | 鼠标悬停的行 / 卡片底（`SELECT` 仍留给“当前项”） |
+| 滚动条 `SCROLL` | `#262626` | `#D8D8D2` | 1 列 thumb，静止态（hover `#4A4A4A` / `#9A9A9A`，拖动 `#8A8A8A` / `#5F5F5F`） |
 | 正文 `TEXT` | `#E0E0E0`（15.9:1） | `#141414`（16.7:1） | ≥7:1 |
 | 次级 `DIM` | `#8A8A8A`（6.1:1） | `#5F5F5F`（5.8:1） | ≥4.5:1 |
 | 极弱 `FAINT` | `#5A5A5A` | `#6E6E6E`（4.6:1） | 元信息；浅色也过 4.5:1 |
@@ -84,8 +87,11 @@ palette.py   两套调色板（dark / light）+ rich Theme；渲染层与 CSS �
 | 代码块 | `#0A0A0A` 底 + 1 格 `#2A2A2A` 左竖线，pygments 分词后映射成**单色**权重（关键字加粗、注释灰、字符串浅灰） |
 | 流式 | 按空行/围栏切块缓存；只有最后一块未闭合块每次重渲染；未闭合围栏按纯文本显示，闭合后才有高亮 |
 | reasoning | 默认折叠 `▸ thinking (N lines)`；展开为缩进 4 格的灰斜体 |
-| 工具卡 | `╭ ▸ bash · completed · 12ms` / 参数 dim / 输出前 3 行 + `… +N lines` / `╰ ctrl+t 展开` |
-| 侧栏 | 宽 34；每项两行（标题省略号 + `相对时间 · 消息数`）；当前项 `#1D1D33` 底 + 2 格 indigo 竖条 |
+| 工具卡 | 左竖线 `│ ▸ bash · completed · 12ms` + 缩进；参数 dim / 输出前 3 行 + `… +N lines` / `│ ctrl+t 展开`（无外框、无闭合角） |
+| 侧栏 | 宽 34；`SIDEBAR` 极浅底 + 1 列留白，**无右边框**；每项两行（标题省略号 + `相对时间 · 消息数`）；当前项 `SELECT` 底 + 1 列 indigo 竖条（hover 行换成 `HOVER` 底 + `▏`） |
+| 输入框 | 无四边框：提示符 `› ` + 1 条底线（静止 `EDGE`，聚焦 indigo `BRAND`）；无面板底色 |
+| 审批条 | 无方框：左侧 1 条 `WARN` 竖线 + 文本，底同页面 |
+| 状态栏 / 页脚 | 无边框、纯 `DIM` 文字 |
 
 侧栏、消息、工具卡的所有状态色都来自 `palette.py`；`app.tcss` 只负责表面（背景、边线、滚动条）。
 
@@ -136,8 +142,9 @@ app.tcss      DEFAULT_CSS 只写 $nini-ink / $nini-panel / …，不写死 hex
   `messages.*` 动作、`go_top/go_bottom` 共用同一条换算。
 - `_follow` 是**位置**不是模式：只有「滚到底」才跟随；用户停在上面时，新消息、换宽、
   后台补量都不得改变阅读位置（按 `max_scroll_y - offset` 锚定）。
-- 滚动条 gutter 恒留 2 格（`scrollbar-gutter: stable`）：否则会话一旦超过一屏，
-  换行宽度会在 72/70 之间跳，最后两格（时间戳）被裁掉。
+- 滚动条是 **1 列**（`scrollbar-size-vertical: 1`），无箭头、无轨道底色（thumb 画在 `INK`
+  上），三种模式见 §1.5；溢出时才占列，且一旦占用就保持 `stable`，换行宽度不会在 72/71
+  之间来回跳（`auto` 从「不溢出」跨到「溢出」时只发生一次 1 列变化，之后不再抖动）。
 
 **「轻」的口径**（`apps/nini-cli/scripts/tui_bench.py`，真实 pty，3 次中位数，
 110×34，1000 条消息，50 δ/s）：
@@ -173,6 +180,113 @@ app.tcss      DEFAULT_CSS 只写 $nini-ink / $nini-panel / …，不写死 hex
 （`--json` 出机器可读的 `screenshots/tui-bench.json`；`--stream-rate 0` 关掉压力阶段）。
 截图：`uv run python apps/nini-cli/scripts/tui_scroll_screenshot.py [zh|en] [suffix]`
 （`NINI_THEME=light … zh -light` 出浅色版）。
+
+### 1.3.1 安静边框与一条滚动条（2026-12-03 视觉收敛）
+
+用户口径：**滚动条太丑、边框太多；轻、简、安静，像档案馆台账。** 原则是「能用留白和字重
+解决的不用线；必须用线时 1px、不闭合」。
+
+**滚动条**（`[appearance] scrollbar`，默认 `auto`；非法值回落 `auto` 并给 warning）：
+
+| 值 | 行为 |
+| --- | --- |
+| `auto` | 1 列；内容不溢出时**完全不占位**，溢出时才占 1 列并保持 `stable`（跨越阈值只发生一次换行宽度变化，之后不抖动） |
+| `thin` | 1 列；始终预留该列（零布局位移），无内容溢出时不画 thumb |
+| `hidden` | 不画 thumb、不占列；滚轮 / PgUp / PgDn 仍可滚动 |
+
+三种模式都：**宽度 1 列**（`scrollbar-size-vertical: 1`、横向 `0`）、无箭头按钮、无轨道底色
+（`scrollbar-background: $nini-ink`，侧栏用 `$nini-sidebar`）；thumb 静止 `SCROLL`、hover
+`SCROLL_HOVER`、拖动 `SCROLL_ACTIVE`（深/浅两套见 §1.1 色板）。实现：
+`TranscriptView.set_scrollbar_mode()` + `_sync_scrollbar()`（用自身溢出账本而非 Textual
+滞后的 `show_vertical_scrollbar` 推导列宽，wrap 与 thumb 永远同列）；CSS 类
+`.has-overflow` / `.scrollbar-thin` / `.scrollbar-hidden` 在 `app.tcss`。
+
+**边框清单**：
+
+| 元素 | 现在是 |
+| --- | --- |
+| 输入框 | 无四边框；`› ` 提示符 + 底部 1 条细线（聚焦 indigo） |
+| 侧栏 | 无右边框；1 列留白 + `SIDEBAR` 极浅底 |
+| 工具卡 | 无外框；左侧 1 列 `│` + 缩进 |
+| 审批条 | 无方框；左侧 1 条 `WARN` 竖线 + 文本 |
+| 状态栏 / 页脚 | 无边框，纯 `DIM` 文字 |
+| 代码块 | 只留 `PANEL` 底（深色 `#0A0A0A`）+ 左竖线 |
+| 弹窗 / 补全面板 | 只保留单细线（`border: solid`，不再 `tall`/双线/圆角堆叠） |
+| 分隔 | 1 行 `─` 的 dim 版本（消息头），不闭合 |
+
+输入框的实现要点：`PromptArea` 覆写 `gutter_width = 2` 并重画 `render_line`，让 `› ` 占住
+TextArea 的 gutter（光标 / 点击 / 换行都对齐）；TextArea 自带主题会画面板底和灰色当前行，
+因此注册 `nini-quiet` 主题：base = `TEXT on INK`、caret = `BRAND on INK`、无当前行底色。
+
+截图（真实 `NiniTUIApp` export，深/浅 × 静态/滚动中 + 无框主界面）：
+
+| 文件 | 说明 |
+| --- | --- |
+| `apps/nini-cli/screenshots/tui-main-quiet.png` | 深色主界面：无框输入框 + indigo 底线、审批条左竖线、侧栏无右边框、工具卡左竖线 |
+| `apps/nini-cli/screenshots/tui-scroll-mid-quiet.png` | 深色：停在会话中部，右侧 1 列 thumb（无轨道、无箭头） |
+| `apps/nini-cli/screenshots/tui-scroll-card-quiet.png` | 深色：工具卡 hover/展开，左竖线 + `SELECT` 底 |
+| `apps/nini-cli/screenshots/tui-scroll-mid-quiet-light.png` | 浅色：纸底、`SIDEBAR #EFEFEA`、thumb `#D8D8D2` |
+| `apps/nini-cli/screenshots/tui-scroll-card-quiet-light.png` | 浅色：同上 + 工具卡 hover |
+
+复现：`NINI_THEME=dark uv run python apps/nini-cli/scripts/tui_scroll_screenshot.py zh -quiet` ·
+`NINI_THEME=light … zh -quiet-light`；
+`NINI_THEME=dark uv run python apps/nini-cli/scripts/tui_screenshot.py zh apps/nini-cli/screenshots/tui-main-quiet.svg`。
+测试：`apps/nini-cli/tests/test_tui_chrome.py`（13 条：色板、1 列 / 三模式、无闭合框、
+输入框底线聚焦变色、工具卡左竖线、深浅两套）。
+
+### 1.3.2 焦点、鼠标指针与即时切换（2026-12-03）
+
+用户口径：**鼠标状态还是不对，焦点图标没出现；会话点击切换有延时**。三条一起改：
+
+**焦点始终可见**：状态栏在 workspace 后面显示 `▸ 输入 / 对话 / 会话 / 审批`（`▸` 是 `BRAND`，
+文字 `DIM`），由 `on_descendant_focus/blur` 即时刷新；不再只靠输入框那条 1px 底线
+（在小终端/暗色下几乎看不见）。`NiniTUIApp._focus_label()` 是唯一判定处。
+
+**OSC 22 指针形状**（`nini_cli/tui/pointer.py`）：`PointerCursor` 只在「悬停种类」翻转时
+写一次 `ESC ]22;pointer ESC \`，离开写 `ESC ]22;default ESC \`；同一行内滑动零写入。写入
+走 Textual driver（headless/redirect 自动变成 no-op），模态打开/关闭、应用失焦、退出都会
+`reset()`。支持 iTerm2 3.5+ / Ghostty / kitty / foot / WezTerm / xterm 367+，不支持的终端
+忽略该序列——所以视觉兜底永远同时存在：
+
+| 可点元素 | 视觉兜底（pointer 之外的证据） |
+| --- | --- |
+| 会话行 | 整行 `HOVER` 底 + 左 1 列 `▏`（`BRAND`）；当前会话仍是 1 列 `BRAND` 竖条（不再被裁切） |
+| 工具卡 / thinking 卡 | 卡片 `HOVER` 底 + 左侧 `│` 变 `BRAND` |
+| 弹窗 / 命令面板 / 模型 / 会话面板 / `@` 补全的行 | 行高亮（OptionList）+ 状态栏 `↗ 点击选择` |
+| 审批条 | 背景 `HOVER` + 左侧 `WARN` 竖线保持；状态栏 `↗ 点击聚焦，y/a/n 选择` |
+| 纯文本 / 只读文件树 / 顶栏展示位 | 不设 pointer、不重绘、不发字节 |
+
+**点击聚焦 + type-through**：点击对话区或侧栏会真的把焦点切过去（PgUp/PgDn、方向键可用），
+状态栏同步变 `▸ 对话 / 会话`；但用户一按可打印字符（含空格），`TranscriptView` /
+`SessionList` 的 `_on_key` 把字符交回 `app.type_through()`：输入框获得焦点且字符原样插入，
+不丢字、不触发卡片的 space 折叠。
+
+**会话切换「点了立刻有反应」**（`open_session`）：
+
+1. 先同步把 `store.active_session` 指向被点的会话并 `_refresh_all()` → 侧栏高亮立刻移动；
+2. 对话区立即渲染 `· 正在打开 <title>…`（`render_opening`），不显示上一个会话的内容；
+3. 每次打开自增 `_switch_generation`；迟到的 snapshot 回来时 generation 不匹配就丢弃，
+   快速连点 A→B 永远只应用 B；
+4. HTTP 在事件循环的 worker 里 await，点击处理本身没有同步重活；
+5. 数据到达后 `load_snapshot` + `go_bottom()`，loading 行被真实内容替换。
+
+**实测**（真实 service，6200 条消息的会话，`apps/nini-cli/scripts/tui_click_latency.py`，
+真 pty 里跑真实 `NiniTUIApp`，5 次）：
+
+| 指标 | 5 次 | 中位数 | 目标 |
+| --- | --- | --- | --- |
+| 点击 → 侧栏高亮 | 1.82 / 1.92 / 2.17 / 2.46 / 2.61 ms | **2.17 ms** | < 16 ms ✅ |
+| 点击 → 内容出现 | 40.96 / 41.38 / 43.61 / 47.74 / 57.01 ms | **43.61 ms** | — |
+
+复现：`NINI_SERVICE_URL=http://127.0.0.1:4199 NINI_HOME=<home> uv run python apps/nini-cli/scripts/tui_click_latency.py --target ses_slow --runs 5`
+（`--home` 指向已启动的 service 状态目录；脚本只在 pty 里驱动真实 TUI）。
+
+截图（hover + focus，深/浅）：
+
+| 文件 | 说明 |
+| --- | --- |
+| `apps/nini-cli/screenshots/tui-hover-quiet.png` | 深色：悬停第二个会话行（`HOVER` 底 + `▏`），状态栏 `▸ 输入` + `↗ 点击打开` |
+| `apps/nini-cli/screenshots/tui-hover-quiet-light.png` | 浅色：同一状态，纸底 `HOVER #E2E2DB` |
 
 ### 1.4 数据加载：列表 ≠ 内容（2026-12-03）
 

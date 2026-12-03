@@ -126,6 +126,9 @@ async def main() -> None:
     app = NiniTUIApp(client=fake, keymap=Keymap.default(), flush_interval=0.016)
     async with app.run_test(size=(104, 30)) as pilot:
         await app.wait_bootstrap()
+        # Startup lists sessions but opens none (lazy loading); the frame we want
+        # is a ledger with history, so open the one session explicitly.
+        await app.open_session(SESSION["id"])
         await app.wait_layout()
         await pilot.pause()
 

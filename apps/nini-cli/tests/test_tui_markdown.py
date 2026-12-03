@@ -304,9 +304,9 @@ async def test_tool_card_keeps_args_and_fold_hint_visible() -> None:
         )
         await settle(pilot)
         text = app.transcript.visible_text(30)
-        assert "╭ ▸ bash · running" in text
+        assert "│ ▸ bash · running" in text
         assert "│ ls -la" in text
-        assert "╰ ctrl+t 展开" in text
+        assert "│ ctrl+t 展开" in text
 
 
 @pytest.mark.asyncio

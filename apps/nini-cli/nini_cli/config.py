@@ -13,6 +13,9 @@ from pathlib import Path
 
 DEFAULT_SERVICE_URL = "http://127.0.0.1:4096"
 
+SCROLLBAR_MODES = ("auto", "thin", "hidden")
+"""Accepted values for ``[appearance].scrollbar`` (all one column wide)."""
+
 
 class ConfigError(Exception):
     """The config file exists but cannot be used."""
@@ -36,6 +39,11 @@ class Config:
     #: TUI palette: ``auto`` | ``dark`` | ``light`` from ``[appearance] theme``.
     #: ``auto`` follows ``COLORFGBG``; ``NINI_THEME`` always wins at runtime.
     appearance_theme: str = "auto"
+    #: Scrollbar: ``auto`` | ``thin`` | ``hidden`` from ``[appearance] scrollbar``.
+    #: All three are one column wide; ``auto`` only spends a column while the
+    #: content overflows, ``thin`` reserves it permanently (zero layout shift),
+    #: ``hidden`` paints no thumb at all (wheel / PgUp still scroll).
+    appearance_scrollbar: str = "auto"
     #: Non-fatal problems (e.g. an unknown ``[appearance].theme`` value).
     warnings: list[str] = field(default_factory=list)
     #: Start `nini serve --detach` from commands that need the service
@@ -70,7 +78,7 @@ def _bool(data: dict[str, object], key: str, source: Path, default: bool) -> boo
 
 
 def _appearance(data: dict[str, object], source: Path, config: Config) -> None:
-    """Read ``[appearance] theme`` tolerantly (a typo must not kill the TUI)."""
+    """Read ``[appearance]`` tolerantly (a typo must not kill the TUI)."""
 
     section = data.get("appearance")
     if section is None:
@@ -79,14 +87,21 @@ def _appearance(data: dict[str, object], source: Path, config: Config) -> None:
         config.warnings.append(f"{source}: `appearance` must be a table — using auto")
         return
     value = section.get("theme")
-    if value is None:
-        return
-    if not isinstance(value, str) or not value.strip():
-        config.warnings.append(
-            f"{source}: `appearance.theme` must be auto | dark | light — using auto"
-        )
-        return
-    config.appearance_theme = value.strip().lower()
+    if value is not None:
+        if not isinstance(value, str) or not value.strip():
+            config.warnings.append(
+                f"{source}: `appearance.theme` must be auto | dark | light — using auto"
+            )
+        else:
+            config.appearance_theme = value.strip().lower()
+    scrollbar = section.get("scrollbar")
+    if scrollbar is not None:
+        if not isinstance(scrollbar, str) or scrollbar.strip().lower() not in SCROLLBAR_MODES:
+            config.warnings.append(
+                f"{source}: `appearance.scrollbar` must be auto | thin | hidden — using auto"
+            )
+        else:
+            config.appearance_scrollbar = scrollbar.strip().lower()
 
 
 def load_config(path: str | Path | None = None) -> Config:

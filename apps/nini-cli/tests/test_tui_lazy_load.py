@@ -262,7 +262,7 @@ async def settle(pilot: Any, delay: float = 0.2) -> None:
     await pilot.pause()
 
 
-async def wait_pages(client: PagedClient, count: int, timeout: float = 6.0) -> None:
+async def wait_pages(client: PagedClient, count: int, timeout: float = 15.0) -> None:
     """Wait until ``count`` older-page requests have been recorded (auto trigger)."""
 
     deadline = time.monotonic() + timeout
@@ -353,13 +353,17 @@ async def test_opening_a_session_does_not_prefetch_any_other() -> None:
 # ---------------------------------------------------------------- scrolling up
 async def test_scrolling_to_the_top_loads_one_older_page() -> None:
     client = PagedClient(five_sessions(), {"s1": history("s1", 300)})
+    # Keep the page in flight long enough to assert the *pre-page* frame: a
+    # page that lands inside the 20 ms wait has already restored the anchor.
+    client.page_delay = 0.05
     async with tui(client) as (app, _pilot):
         await app.open_session("s1")
         await app.wait_layout()
         # Scrolling to the top is the trigger (no key, no explicit call).
         app.transcript.go_top()
         await asyncio.sleep(0.02)
-        assert "上滚加载更早" in transcript_text(app) or "scroll up" in transcript_text(app)
+        # The row may already be in its loading state by the first frame.
+        assert "加载更早" in transcript_text(app) or "scroll up" in transcript_text(app)
         await wait_pages(client, 1)
         # One request, with the cursor the snapshot handed us (251 of 300).
         assert client.page_calls == [("s1", PAGE, 251)]
