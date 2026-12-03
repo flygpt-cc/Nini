@@ -42,9 +42,13 @@ Rules:
   hash is stored/sent. The id is not a secret, but it is not a fingerprint dump
   either.
 - Cache: `~/.nini/identity.json` (0600) `{version, user_id, platform,
-  created_at}`. On load, recompute and compare; a mismatch means the machine or
-  account changed — write a new file and emit `identity.changed` (clients show
-  "this is a new machine identity"). Never silently reuse an old id.
+  platform_source, created_at}`. This path is **OS-user global**: it never
+  follows `NINI_HOME`/workspace/project, so changing the project or data
+  directory keeps the same id. On load, recompute and compare; a mismatch means
+  the machine or account changed — write a new file and emit `identity.changed`
+  (clients show "this is a new machine identity"). Never silently reuse an old
+  id. A legacy `<NINI_HOME>/identity.json` is copied to the global path once
+  when the global file is missing; if both exist, the global file wins.
 - Override for tests/CI: `NINI_IDENTITY_FILE`, `NINI_PLATFORM_ID`,
   `NINI_USERNAME`.
 - Exposed as `GET /api/info.user_id`, in relay `server.hello`, `nini status`,
@@ -54,8 +58,12 @@ Rules:
 Implementation notes (step 1):
 
 - `nini_core.identity.load_identity(path=None)` returns an `Identity`; the
-  service calls it with `<home>/identity.json` at startup and keeps it on
-  `app.state.identity`.
+  service calls `load_identity(legacy_path=<settings.home>/identity.json)` at
+  startup, caches at the OS-user-global `~/.nini/identity.json`, and keeps the
+  result on `app.state.identity`. `settings.home` is a migration *source* only.
+- `migrated_from` is set when the global file was created from a legacy
+  per-home file (the old file is copied, never deleted). The path is not stored
+  in `identity.json` (it can contain the username).
 - `changed=True` only when a *previously stored* id differs (a first run
   creates the file silently); `previous` carries the old id for `identity.changed`
   / the warning log.

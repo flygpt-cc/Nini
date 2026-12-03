@@ -24,7 +24,14 @@ from .errors import (
     SkillNotFound,
     ToolFailure,
 )
-from .identity import Identity, compute_user_id, load_identity, os_username, platform_id
+from .identity import (
+    Identity,
+    compute_user_id,
+    default_identity_path,
+    load_identity,
+    os_username,
+    platform_id,
+)
 from .mcp import McpConfigError, McpManager, load_mcp_config
 from .memory import MemoryRuntime
 from .permission import (
@@ -111,6 +118,7 @@ __all__ = [
     "Usage",
     "call",
     "compute_user_id",
+    "default_identity_path",
     "default_registry",
     "default_tools",
     "expand_skills",

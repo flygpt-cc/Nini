@@ -29,6 +29,122 @@ def _use_overrides(
     return target
 
 
+def _fake_os_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    """Point ``Path.home()`` at a temp dir without touching the real ~/.nini."""
+    home = tmp_path / "os-user-home"
+    home.mkdir()
+    monkeypatch.setattr(identity.Path, "home", classmethod(lambda cls: home))
+    return home
+
+
+def _write_legacy_identity(path: Path, user_id: str, created_at: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "user_id": user_id,
+                "platform": "test-platform",
+                "platform_source": "env",
+                "created_at": created_at,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def test_two_nini_homes_share_one_global_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    os_home = _fake_os_home(monkeypatch, tmp_path)
+    monkeypatch.delenv("NINI_IDENTITY_FILE", raising=False)
+    monkeypatch.setenv("NINI_PLATFORM_ID", "global-platform")
+    monkeypatch.setenv("NINI_USERNAME", "global-user")
+
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "a"))
+    first = identity.load_identity()
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "b"))
+    second = identity.load_identity()
+
+    expected_path = os_home / ".nini" / "identity.json"
+    assert first.cache_path == expected_path
+    assert second.cache_path == expected_path
+    assert (
+        first.user_id
+        == second.user_id
+        == identity.compute_user_id("global-platform", "global-user")
+    )
+    expected_path.unlink()
+    assert identity.load_identity().user_id == first.user_id
+
+
+def test_legacy_per_home_identity_is_migrated_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    os_home = _fake_os_home(monkeypatch, tmp_path)
+    monkeypatch.delenv("NINI_IDENTITY_FILE", raising=False)
+    monkeypatch.setenv("NINI_PLATFORM_ID", "migrate-platform")
+    monkeypatch.setenv("NINI_USERNAME", "migrate-user")
+    expected = identity.compute_user_id("migrate-platform", "migrate-user")
+    global_path = os_home / ".nini" / "identity.json"
+    legacy_a = tmp_path / "a" / "identity.json"
+    _write_legacy_identity(legacy_a, expected, "2020-01-01T00:00:00+00:00")
+
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "a"))
+    migrated = identity.load_identity()
+    assert migrated.user_id == expected
+    assert migrated.migrated_from == legacy_a
+    assert migrated.created_at == "2020-01-01T00:00:00+00:00", "the old document is copied"
+    assert global_path.is_file()
+    assert legacy_a.is_file(), "migration copies, never deletes the old file"
+
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "b"))
+    other_home = identity.load_identity()
+    assert other_home.user_id == expected
+    assert other_home.migrated_from is None, "only one migration happens"
+
+
+def test_existing_global_identity_wins_over_legacy(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    os_home = _fake_os_home(monkeypatch, tmp_path)
+    monkeypatch.delenv("NINI_IDENTITY_FILE", raising=False)
+    monkeypatch.setenv("NINI_PLATFORM_ID", "global-wins-platform")
+    monkeypatch.setenv("NINI_USERNAME", "global-wins-user")
+    expected = identity.compute_user_id("global-wins-platform", "global-wins-user")
+    global_path = os_home / ".nini" / "identity.json"
+    _write_legacy_identity(global_path, expected, "2019-01-01T00:00:00+00:00")
+
+    legacy = tmp_path / "workspace" / "identity.json"
+    _write_legacy_identity(legacy, "u_legacyoldid", "2018-01-01T00:00:00+00:00")
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "workspace"))
+
+    loaded = identity.load_identity()
+    assert loaded.user_id == expected
+    assert loaded.migrated_from is None
+    assert json.loads(legacy.read_text(encoding="utf-8"))["user_id"] == "u_legacyoldid"
+
+
+def test_identity_file_override_still_wins_and_skips_migration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_os_home(monkeypatch, tmp_path)
+    monkeypatch.setenv("NINI_PLATFORM_ID", "override-platform")
+    monkeypatch.setenv("NINI_USERNAME", "override-user")
+    override = tmp_path / "explicit" / "identity.json"
+    monkeypatch.setenv("NINI_IDENTITY_FILE", str(override))
+    legacy = tmp_path / "workspace" / "identity.json"
+    expected = identity.compute_user_id("override-platform", "override-user")
+    _write_legacy_identity(legacy, expected, "2018-01-01T00:00:00+00:00")
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "workspace"))
+
+    loaded = identity.load_identity()
+    assert loaded.cache_path == override
+    assert loaded.user_id == expected
+    assert loaded.migrated_from is None
+    assert override.is_file()
+
+
 def test_user_id_is_stable_across_calls_and_cache_reset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

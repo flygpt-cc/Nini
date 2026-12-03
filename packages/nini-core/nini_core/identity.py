@@ -40,7 +40,7 @@ __all__ = [
     "IDENTITY_VERSION",
     "Identity",
     "compute_user_id",
-    "default_identity_file",
+    "default_identity_path",
     "load_identity",
     "os_username",
     "platform_fingerprint",
@@ -86,6 +86,7 @@ class Identity:
     previous: str | None = None
     cache_path: Path | None = None
     cache_error: str | None = None
+    migrated_from: Path | None = None
 
     def as_payload(self) -> dict[str, object]:
         """The on-disk shape. Contains no raw UUID or user name by design."""
@@ -217,17 +218,16 @@ def compute_user_id(platform_id_value: str, username: str) -> str:
 
 
 # ---------------------------------------------------------------------- cache
-def default_identity_file() -> Path:
-    """``$NINI_IDENTITY_FILE`` or ``$NINI_HOME/identity.json`` or ``~/.nini``."""
+def default_identity_path() -> Path:
+    """OS-user-global identity file: ``$NINI_IDENTITY_FILE`` or ``~/.nini/identity.json``.
+
+    Deliberately **not** ``$NINI_HOME``: the home may point at a workspace or a
+    project directory, and changing it must not change the machine identity.
+    """
     override = os.environ.get("NINI_IDENTITY_FILE")
     if override and override.strip():
         return Path(override).expanduser()
-    home = os.environ.get("NINI_HOME")
-    return (
-        Path(home).expanduser() / "identity.json"
-        if home
-        else Path.home() / ".nini" / "identity.json"
-    )
+    return Path.home() / ".nini" / "identity.json"
 
 
 def _now() -> str:
@@ -250,20 +250,15 @@ def _read_cached(path: Path) -> dict[str, object] | None:
     return payload if isinstance(payload, dict) else None
 
 
-def _write_cached(path: Path, payload: dict[str, object]) -> None:
-    """Atomically write ``payload`` with mode 0600 (mkstemp + replace).
-
-    Two concurrent processes can both write; each ``mkstemp`` name is unique
-    and ``os.replace`` is atomic, so the file is always one complete document.
-    """
+def _atomic_write(path: Path, data: bytes) -> None:
+    """Atomically write bytes with mode 0600 (mkstemp + fsync + replace)."""
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
     fd, tmp_name = tempfile.mkstemp(prefix=".identity-", suffix=".tmp", dir=path.parent)
     tmp_path = Path(tmp_name)
     try:
         os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(body)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(tmp_path, path)
@@ -273,6 +268,57 @@ def _write_cached(path: Path, payload: dict[str, object]) -> None:
         except OSError:
             pass
         raise
+
+
+def _write_cached(path: Path, payload: dict[str, object]) -> None:
+    """Atomically write ``payload`` with mode 0600.
+
+    Two concurrent processes can both write; each ``mkstemp`` name is unique
+    and ``os.replace`` is atomic, so the file is always one complete document.
+    """
+    body = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n"
+    _atomic_write(path, body.encode("utf-8"))
+
+
+def _legacy_identity_candidates(explicit: str | Path | None, target: Path) -> list[Path]:
+    """Old per-``NINI_HOME`` identity files, most specific first, target excluded."""
+    candidates: list[Path] = []
+    if explicit is not None:
+        candidates.append(Path(explicit).expanduser())
+    env_home = os.environ.get("NINI_HOME")
+    if env_home and env_home.strip():
+        candidates.append(Path(env_home).expanduser() / "identity.json")
+    target_key = target.resolve(strict=False)
+    seen: set[Path] = {target_key}
+    unique: list[Path] = []
+    for candidate in candidates:
+        key = candidate.resolve(strict=False)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(candidate)
+    return unique
+
+
+def _migrate_legacy_identity(target: Path, legacy_path: str | Path | None) -> Path | None:
+    """Copy the first existing legacy identity to the global path (atomic 0600).
+
+    The old file is left in place; if both exist the global one always wins.
+    Returns the source path when a migration happened.
+    """
+    if target.exists():
+        return None
+    for candidate in _legacy_identity_candidates(legacy_path, target):
+        try:
+            if not candidate.is_file():
+                continue
+            _atomic_write(target, candidate.read_bytes())
+        except OSError as exc:
+            log.warning("could not migrate identity from %s: %s", candidate, exc)
+            continue
+        log.info("migrated machine identity from %s to %s", candidate, target)
+        return candidate
+    return None
 
 
 def _cached_user_id(payload: dict[str, object] | None) -> str | None:
@@ -298,20 +344,30 @@ def load_identity(
     *,
     platform_id_value: str | None = None,
     username: str | None = None,
+    legacy_path: str | Path | None = None,
 ) -> Identity:
     """Compute the id, compare it with the cache, and persist the result.
 
+    The default target is the OS-user-global ``~/.nini/identity.json``; it does
+    not follow ``NINI_HOME`` (a workspace/project directory). When that global
+    file is missing, a legacy ``<NINI_HOME>/identity.json`` (or ``legacy_path``)
+    is copied over once and ``migrated_from`` reports the source. If both exist,
+    the global file wins and the legacy file is untouched.
+
     Never raises for cache problems: an unwritable ``identity.json`` still
     yields an in-memory identity so the daemon can boot. ``NINI_IDENTITY_FILE``
-    always wins over an explicit ``path`` (tests/CI).
+    always wins over an explicit ``path`` (tests/CI) and disables migration.
     """
     env_path = os.environ.get("NINI_IDENTITY_FILE")
     if env_path and env_path.strip():
         target = Path(env_path).expanduser()
+        migrated_from = None
     elif path is not None:
         target = Path(path).expanduser()
+        migrated_from = _migrate_legacy_identity(target, legacy_path)
     else:
-        target = default_identity_file()
+        target = default_identity_path()
+        migrated_from = _migrate_legacy_identity(target, legacy_path)
 
     if platform_id_value is not None:
         fingerprint, source = platform_id_value.strip(), SOURCE_ENV
@@ -335,6 +391,7 @@ def load_identity(
             changed=False,
             previous=None,
             cache_path=target,
+            migrated_from=migrated_from,
         )
 
     identity = Identity(
@@ -345,6 +402,7 @@ def load_identity(
         changed=previous is not None and previous != user_id,
         previous=previous if previous != user_id else None,
         cache_path=target,
+        migrated_from=migrated_from,
     )
     try:
         _write_cached(target, identity.as_payload())
@@ -359,6 +417,7 @@ def load_identity(
             previous=identity.previous,
             cache_path=target,
             cache_error=str(exc),
+            migrated_from=migrated_from,
         )
     if identity.changed:
         log.warning(

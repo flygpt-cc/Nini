@@ -26,6 +26,16 @@ def make_app(workspace: Path, home: Path, **overrides: Any) -> Any:
 
 
 @pytest.fixture(autouse=True)
+def isolated_identity_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep every test's machine identity out of the developer's real ~/.nini.
+
+    The daemon now stores `user_id` in the OS-user-global `~/.nini/identity.json`;
+    without this override the suite would read/write the real home directory.
+    """
+    monkeypatch.setenv("NINI_IDENTITY_FILE", str(tmp_path / "identity.json"))
+
+
+@pytest.fixture(autouse=True)
 def deterministic_pty_shell(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the PTY shell so tests do not inherit the developer's shell profile.
 

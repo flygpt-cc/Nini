@@ -47,9 +47,9 @@ def create_app(
     settings.ensure_home()
 
     # Machine identity (docs/IDENTITY.md): stable per host + OS account, cached
-    # in `<home>/identity.json` (0600). `load_identity` never raises for a bad
-    # cache, so it cannot stop the daemon from booting.
-    identity = load_identity(settings.home / "identity.json")
+    # in the OS-user-global `~/.nini/identity.json` (0600), independent of
+    # NINI_HOME. `settings.home/identity.json` is only a legacy migration source.
+    identity = load_identity(legacy_path=settings.home / "identity.json")
 
     token_store = TokenStore(settings.token_path)
     token_store.ensure()
