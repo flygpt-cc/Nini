@@ -29,9 +29,11 @@ fn remote_status() -> Value {
 }
 
 #[tauri::command]
-pub fn nini_desktop_status(state: State<'_, AppState>) -> Value {
+pub fn nini_desktop_status(app: AppHandle, state: State<'_, AppState>) -> Value {
     if state.client_process() {
-        return remote_status();
+        let mut value = remote_status();
+        annotate_lang(&app, &mut value);
+        return value;
     }
     let mut value = state.service().status().to_json();
     if let Some(object) = value.as_object_mut() {
@@ -49,7 +51,55 @@ pub fn nini_desktop_status(state: State<'_, AppState>) -> Value {
             }
         }
     }
+    annotate_lang(&app, &mut value);
     value
+}
+
+/// Additive fields: the shell's current language, so a page can render the
+/// right copy without a second round trip. The existing keys are untouched.
+fn annotate_lang(app: &AppHandle, value: &mut Value) {
+    let lang = app.state::<AppState>().lang();
+    if let Some(object) = value.as_object_mut() {
+        object.insert("lang".to_string(), Value::String(lang.as_str().to_string()));
+        object.insert("htmlLang".to_string(), Value::String(lang.html_lang().to_string()));
+    }
+}
+
+// ------------------------------------------------------------- language IPC
+
+/// `{ lang, htmlLang, source, path, menu }` — the start page's initial state.
+#[tauri::command]
+pub fn nini_desktop_lang(app: AppHandle) -> Value {
+    crate::lang::info(&app)
+}
+
+/// `中 / EN` in the start page (`source: "ui"`) — persists to
+/// `<root>/desktop.json`, rebuilds the tray and retitles every window.
+#[tauri::command]
+pub fn nini_desktop_lang_set(
+    app: AppHandle,
+    lang: String,
+    source: Option<String>,
+) -> Result<Value, String> {
+    switch_lang(&app, &lang, source.as_deref().unwrap_or("ui"))
+}
+
+/// The console's top bar writes `localStorage["nini.web.lang"]`; the injected
+/// script forwards that value here (see `lang::web_sync_script`).
+#[tauri::command]
+pub fn nini_desktop_lang_report(app: AppHandle, lang: String) -> Result<Value, String> {
+    switch_lang(&app, &lang, "web")
+}
+
+fn switch_lang(app: &AppHandle, lang: &str, origin: &str) -> Result<Value, String> {
+    let parsed = crate::lang::Lang::parse(lang)
+        .ok_or_else(|| format!("unknown language: {lang} (expected zh|en)"))?;
+    let before = app.state::<AppState>().lang();
+    crate::lang::apply(app, parsed)?;
+    if before != parsed {
+        eprintln!("[nini-desktop] language={} (from={origin})", parsed.as_str());
+    }
+    Ok(crate::lang::info(app))
 }
 
 /// `action`: `start` | `stop` | `restart`. Returns the fresh status JSON.
@@ -141,10 +191,11 @@ pub async fn nini_desktop_pick_project(app: AppHandle) -> Result<Value, String> 
 pub async fn pick_project(app: AppHandle) -> Result<Value, String> {
     let picker = app.clone();
     let picked = tauri::async_runtime::spawn_blocking(move || {
+        let lang = picker.state::<AppState>().lang();
         picker
             .dialog()
             .file()
-            .set_title("选择本机项目")
+            .set_title(crate::copy::tr(lang, "dialog.chooseHostProject"))
             .blocking_pick_folder()
     })
     .await

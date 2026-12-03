@@ -7,6 +7,7 @@ use std::sync::Mutex;
 
 use serde_json::Value;
 
+use crate::lang::{Lang, Language, Source};
 use crate::launch::{
     self, ClientRemote, ProcessMode, RecentStore, WindowInfo, WindowMode,
 };
@@ -24,6 +25,9 @@ pub struct AppState {
     /// `service()` hands out a clone so no guard is held across an `.await`.
     service: Mutex<ServiceManager>,
     pub settings: Mutex<Settings>,
+    /// The shell's language (env → `desktop.json` → OS locale → zh). Guarded by a
+    /// mutex because a switch rewrites `desktop.json` and every native surface.
+    pub language: Mutex<Language>,
     /// Tray menu handles; filled once the tray exists so the 5 s poller can
     /// rewrite the status line and enable/disable service actions.
     pub items: Mutex<Option<TrayItems>>,
@@ -74,11 +78,14 @@ impl AppState {
         };
         let recent_path = launch::default_recent_path();
         let recent = RecentStore::load(&recent_path);
+        // Resolve the language before the tray exists: the menu is built from it.
+        let language = Language::load(workspaces.root());
         Self {
             process,
             workspaces,
             service: Mutex::new(service),
             settings: Mutex::new(settings),
+            language: Mutex::new(language),
             items: Mutex::new(None),
             pending_pair: Mutex::new(None),
             window_seq: AtomicUsize::new(1),
@@ -131,6 +138,32 @@ impl AppState {
             *guard = next.clone();
         }
         crate::settings::save(&self.settings_path(), &next);
+    }
+
+    // ------------------------------------------------------------- language
+
+    /// The active language, for every native surface (`zh` / `en`).
+    pub fn lang(&self) -> Lang {
+        self.language
+            .lock()
+            .map(|guard| guard.get())
+            .unwrap_or(Lang::Zh)
+    }
+
+    pub fn lang_source(&self) -> Source {
+        self.language
+            .lock()
+            .map(|guard| guard.source())
+            .unwrap_or(Source::Default)
+    }
+
+    /// `<root>/desktop.json` — the record the start page and the console both
+    /// write (`lang`).
+    pub fn language_path(&self) -> PathBuf {
+        self.language
+            .lock()
+            .map(|guard| guard.path().to_path_buf())
+            .unwrap_or_else(|_| self.workspaces.root().join(crate::lang::DESKTOP_FILE))
     }
 
     // ------------------------------------------------------------- windows

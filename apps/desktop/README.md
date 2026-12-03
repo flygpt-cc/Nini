@@ -21,7 +21,8 @@ NINI_HOME=/tmp/nini-desktop-try NINI_PORT=4096 NINI_WORKSPACE=/Users/example/nin
 
 Environment knobs: `NINI_HOME` (the **workspace root**, not a workspace), `NINI_PORT`,
 `NINI_WORKSPACE`, `NINI_BIN` (explicit `nini` binary), `NINI_REPO` (for the `uv run`
-fallback), `NINI_DESKTOP_SNAPSHOT` (write a PNG of the main webview at launch),
+fallback), `NINI_LANG=zh|en` (force the shell language, see
+[Language](#language--en)), `NINI_DESKTOP_SNAPSHOT` (write a PNG of the main webview at launch),
 `NINI_DESKTOP_OPEN_IDENTITY=1` / `NINI_DESKTOP_SNAPSHOT_IDENTITY=<png>` (open /
 capture the workspace+identity editor), `NINI_DESKTOP_OPEN_CONNECTORS=1` /
 `NINI_DESKTOP_SNAPSHOT_CONNECTORS=<png>` (open / capture the connector market) and
@@ -35,7 +36,7 @@ there is no in-place "switch this window to remote".
 | | Host window | Client window |
 | --- | --- | --- |
 | Label | `main`, `host-N` | `client-1` |
-| Title / badge | `本机 · <project> · Nini` | `远程 · <machine> · Nini` |
+| Title / badge | `Nini — 主机 · <project>` (en: `Nini — Host · <project>`) | `Nini — 远程 · <machine>` (en: `Nini — Client · <machine>`) |
 | Console URL | `index.html?mode=host` | `index.html?mode=client` |
 | Daemon | start / adopt / control | **never** calls `service.start`, never reads `NINI_HOME` |
 | localStorage | `nini.web.connection` | `nini.web.connection.client` (kept apart so the local token never leaks) |
@@ -73,7 +74,61 @@ QA hooks for this layer:
 | `NINI_DESKTOP_FORCE_START=1` | show the start screen even with a recent project |
 | `NINI_DESKTOP_CLIENT_URL/TOKEN/RELAY/CODE/MACHINE` | remote to preseed |
 | `NINI_DESKTOP_SNAPSHOT_START=<png>` / `…_CLIENT=<png>` | capture the start / client window |
-| `NINI_DESKTOP_DUMP_URLS=1` | log every window's URL once |
+| `NINI_DESKTOP_DUMP_URLS=1` | log every window's URL + title once |
+| `NINI_DESKTOP_DUMP_MENU=1` | log the live tray menu (also after every language switch) |
+| `NINI_DESKTOP_LANG_QA=zh\|en` | click the start page's own `中 / EN` button |
+| `NINI_DESKTOP_SNAPSHOT_START_LANG=<png>` | snapshot the start page after that click |
+| `NINI_DESKTOP_LANG_SET=zh\|en` | switch the language 5 s after boot (no UI) |
+| `NINI_DESKTOP_SHOW_ABOUT=1` | open the About panel at launch |
+| `NINI_DESKTOP_EVAL=<js>` / `…_EVAL_LABEL` / `…_EVAL_DELAY` | eval a script in one console window |
+
+## Language (中 / EN)
+
+The native surfaces (tray menu, window titles, dialogs, notifications, the About
+panel) and the embedded start page follow one language, resolved in this order:
+
+1. `NINI_LANG=zh|en` — explicit override (QA, screenshots, "always English");
+2. the last choice, stored as `lang` in **`<NINI_HOME>/desktop.json`**
+   (`~/.nini/desktop.json` on a stock install) — left untouched by the workspace
+   migration, because the shell owns the root, not a workspace;
+3. the OS locale (`LC_ALL` / `LC_MESSAGES` / `LANG` / `LANGUAGE`, then `NSLocale`
+   on macOS): `en*` → English, anything else → Chinese;
+4. Chinese.
+
+Where the switch lives:
+
+- **Tray → 语言 / Language** (`中文`, `English`) — rebuilds the whole menu through
+  `TrayIcon::set_menu`, retitles every open window and broadcasts `nini://lang`.
+- **Start page → top-right `中 / EN`** — swaps every string in place (including
+  placeholders and `<html lang>`), then persists through
+  `nini_desktop_lang_set { lang, source: "ui" }`.
+- **Console top bar → `中 / EN`** — the console writes
+  `localStorage["nini.web.lang"]`. Every console window gets an injected script
+  (`lang::web_sync_script`) that wraps `Storage.prototype.setItem` and reports the
+  new value to the shell (`nini_desktop_lang_report`), so the tray and titles
+  follow the web toggle live. It also seeds `localStorage` from the shell on a
+  first run / when `NINI_LANG` is set, and mirrors a tray switch back into
+  `localStorage`, so the **next** console load (and every new window) starts in
+  the same language. A live console is never force-reloaded mid-turn: a tray
+  switch while a console is open only changes the record + its next render.
+
+Boundary: `?lang=` in the console URL wins for that page load but is not written
+back, so a one-off `?lang=zh` does not flip the shell (by design — it is a
+per-page preview knob, not a preference).
+
+Evidence / checks:
+
+```bash
+cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml     # copy table + resolution
+node apps/desktop/scripts/check-start-ui-i18n.mjs               # EN page has no CJK
+```
+
+Screenshots: `apps/desktop/screenshots/20261203-desktop-i18n-start-{zh,en}.png`.
+The tray menu and the About panel cannot be screenshotted from a non-GUI shell
+(`screencapture` needs Screen Recording permission); `NINI_DESKTOP_DUMP_MENU=1`
+and `NINI_DESKTOP_SHOW_ABOUT=1` print the exact live strings instead.
+
+## Workspaces
 
 ## Workspaces
 

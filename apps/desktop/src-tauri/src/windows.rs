@@ -15,6 +15,8 @@ use serde_json::{json, Value};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
+use crate::copy::{self, tr};
+use crate::lang::{self, Lang};
 use crate::launch::{self, ClientRemote, WindowInfo, WindowMode};
 use crate::state::AppState;
 
@@ -43,10 +45,16 @@ pub fn init_script(
     info: &WindowInfo,
     remote: Option<&ClientRemote>,
 ) -> String {
-    match info.mode {
+    // The console shares one web origin, so its language choice lives in
+    // `localStorage`; this snippet unions it with the shell's record in both
+    // directions (see `lang::web_sync_script`).
+    let state = app.state::<AppState>();
+    let sync = lang::web_sync_script(state.lang(), state.lang_source());
+    let bootstrap = match info.mode {
         WindowMode::Client => client_init_script(info, remote),
         WindowMode::Host => host_init_script(app, info),
-    }
+    };
+    format!("{bootstrap}{sync}")
 }
 
 fn host_init_script(app: &AppHandle, info: &WindowInfo) -> String {
@@ -170,7 +178,7 @@ fn reseed_client(window: &WebviewWindow, info: &WindowInfo, remote: &ClientRemot
     }
 }
 
-fn window_title(info: &WindowInfo) -> String {
+fn window_title(info: &WindowInfo, lang: Lang) -> String {
     match info.mode {
         WindowMode::Host => {
             let name = info
@@ -180,19 +188,50 @@ fn window_title(info: &WindowInfo) -> String {
                 .filter(|value| !value.is_empty())
                 .and_then(|path| std::path::Path::new(path).file_name())
                 .map(|name| name.to_string_lossy().to_string())
-                .filter(|name| !name.is_empty())
-                // A host window without a project says so, instead of claiming
-                // "本机 · workspace" for a daemon that is not running.
-                .unwrap_or_else(|| "未选择项目".to_string());
-            format!("本机 · {name} · Nini")
+                .filter(|name| !name.is_empty());
+            // A host window without a project says so, instead of claiming
+            // "主机 · workspace" for a daemon that is not running.
+            match name {
+                Some(name) => copy::text(lang, "title.hostProject", &[("name", &name)]),
+                None => tr(lang, "title.host").to_string(),
+            }
         }
-        WindowMode::Client => {
-            let machine = info
-                .machine
-                .clone()
-                .filter(|value| !value.is_empty())
-                .unwrap_or_else(|| "远程".to_string());
-            format!("远程 · {machine} · Nini")
+        WindowMode::Client => match info.machine.clone().filter(|value| !value.is_empty()) {
+            Some(machine) => copy::text(lang, "title.clientMachine", &[("machine", &machine)]),
+            None => tr(lang, "title.client").to_string(),
+        },
+    }
+}
+
+/// Rewrite every window title in the active language (called on a switch).
+///
+/// The console windows are titled by the shell (the page's own `document.title`
+/// never reaches the OS window), the embedded pages each have a fixed title.
+pub fn retitle_all(app: &AppHandle) {
+    let lang = app.state::<AppState>().lang();
+    let state = app.state::<AppState>();
+    for label in state
+        .labels_with_mode(WindowMode::Host)
+        .into_iter()
+        .chain(state.labels_with_mode(WindowMode::Client))
+    {
+        if let Some(info) = state.window_info(&label) {
+            if let Some(window) = app.get_webview_window(&label) {
+                let title = window_title(&info, lang);
+                eprintln!("[nini-desktop] retitle {label} → {title}");
+                let _ = window.set_title(&title);
+            }
+        }
+    }
+    for (label, key) in [
+        (START_LABEL, "title.start"),
+        (IDENTITY_LABEL, "title.identity"),
+        (CONNECTORS_LABEL, "title.connectors"),
+        (IMPORT_LABEL, "title.import"),
+    ] {
+        if let Some(window) = app.get_webview_window(label) {
+            eprintln!("[nini-desktop] retitle {label} → {}", tr(lang, key));
+            let _ = window.set_title(tr(lang, key));
         }
     }
 }
@@ -248,7 +287,7 @@ pub fn open_host_window(app: &AppHandle, project: Option<std::path::PathBuf>) ->
         }
         Err(error) => {
             eprintln!("[nini-desktop] cannot create host window {label}: {error}");
-            crate::tray::notify_error(app, "无法打开项目窗口", &error.to_string());
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openHostWindow"), &error.to_string());
             String::new()
         }
     }
@@ -276,7 +315,8 @@ pub fn answer_host_boot(app: &AppHandle) {
             Ok(outcome) => eprintln!("[nini-desktop] {}", outcome.describe()),
             Err(error) => {
                 eprintln!("[nini-desktop] cannot start nini-service: {error}");
-                crate::tray::notify_error(&handle, "无法启动 nini-service", &error);
+                let lang = handle.state::<AppState>().lang();
+                crate::tray::notify_error(&handle, tr(lang, "error.startService"), &error);
             }
         }
         let status = service.status();
@@ -319,7 +359,7 @@ pub fn open_empty_host_window(app: &AppHandle) -> String {
         }
         Err(error) => {
             eprintln!("[nini-desktop] cannot create host window {label}: {error}");
-            crate::tray::notify_error(app, "无法打开窗口", &error.to_string());
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openWindow"), &error.to_string());
             String::new()
         }
     }
@@ -332,7 +372,8 @@ pub fn open_empty_host_window(app: &AppHandle) -> String {
 /// replaced, so "choose project" does not leave a duplicate window behind.
 pub fn boot_host(app: &AppHandle, project: std::path::PathBuf) {
     if app.state::<AppState>().client_process() {
-        crate::tray::notify_error(app, "无法打开本机项目", "这是远程客户端窗口，不控制本机服务。");
+        let lang = app.state::<AppState>().lang();
+        crate::tray::notify_error(app, tr(lang, "error.openHostProject"), tr(lang, "error.clientNoLocal"));
         return;
     }
     let project = if project.is_dir() {
@@ -351,13 +392,15 @@ pub fn boot_host(app: &AppHandle, project: std::path::PathBuf) {
                 Ok(outcome) => eprintln!("[nini-desktop] {}", outcome.describe()),
                 Err(error) => {
                     eprintln!("[nini-desktop] cannot start nini-service: {error}");
-                    crate::tray::notify_error(&handle, "无法启动 nini-service", &error);
+                    let lang = handle.state::<AppState>().lang();
+                crate::tray::notify_error(&handle, tr(lang, "error.startService"), &error);
                 }
             },
             other => {
                 let message = format!("{}（{}）", service.status().summary(), other);
                 eprintln!("[nini-desktop] {message}");
-                crate::tray::notify_error(&handle, "本地服务不可用", &message);
+                let lang = handle.state::<AppState>().lang();
+                crate::tray::notify_error(&handle, tr(lang, "error.serviceUnavailable"), &message);
             }
         }
         let status = service.status();
@@ -401,10 +444,11 @@ pub fn prompt_first_project(app: &AppHandle) {
         eprintln!("[nini-desktop] first launch: showing the folder picker");
         let picker = handle.clone();
         let picked = tauri::async_runtime::spawn_blocking(move || {
+            let lang = picker.state::<AppState>().lang();
             picker
                 .dialog()
                 .file()
-                .set_title("选择项目目录")
+                .set_title(tr(lang, "dialog.chooseProject"))
                 .blocking_pick_folder()
         })
         .await
@@ -506,7 +550,7 @@ pub fn open_client_window(app: &AppHandle, remote: Option<ClientRemote>) -> Stri
         }
         Err(error) => {
             eprintln!("[nini-desktop] cannot create client window: {error}");
-            crate::tray::notify_error(app, "无法打开远程窗口", &error.to_string());
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openClient"), &error.to_string());
             String::new()
         }
     }
@@ -523,12 +567,12 @@ pub fn open_start_window(app: &AppHandle) -> String {
     let parsed = match url::Url::parse(&url) {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::tray::notify_error(app, "无法打开启动页", &error.to_string());
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openStart"), &error.to_string());
             return String::new();
         }
     };
     let result = WebviewWindowBuilder::new(app, START_LABEL, WebviewUrl::CustomProtocol(parsed))
-        .title("Nini — 打开项目或连接远程")
+        .title(tr(app.state::<AppState>().lang(), "title.start"))
         .inner_size(760.0, 620.0)
         .min_inner_size(560.0, 460.0)
         .center()
@@ -547,7 +591,7 @@ pub fn open_start_window(app: &AppHandle) -> String {
             START_LABEL.to_string()
         }
         Err(error) => {
-            crate::tray::notify_error(app, "无法打开启动页", &error.to_string());
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openStart"), &error.to_string());
             String::new()
         }
     }
@@ -576,6 +620,7 @@ fn create_console_window(
     remote: Option<&ClientRemote>,
 ) -> tauri::Result<WebviewWindow> {
     let script = init_script(app, &info, remote);
+    let lang = app.state::<AppState>().lang();
     if std::env::var("NINI_DESKTOP_DUMP_SCRIPTS").map(|value| value == "1").unwrap_or(false) {
         eprintln!(
             "[nini-desktop] window {label} mode={:?} remote={:?}\n{}",
@@ -589,7 +634,7 @@ fn create_console_window(
     app.state::<AppState>().register_window(label, info.clone());
 
     let builder = WebviewWindowBuilder::new(app, label, WebviewUrl::App(url.into()))
-        .title(window_title(&info))
+        .title(window_title(&info, lang))
         .inner_size(1280.0, 860.0)
         .min_inner_size(960.0, 600.0)
         .center()
@@ -664,48 +709,52 @@ fn create_console_window(
 
 /// Three-way prompt for the last host window. Default (close button / cancel)
 /// keeps the app in the tray so a running turn is never lost.
+///
+/// The button labels are also the result values, so they come from the copy
+/// table once and are compared against the same strings below.
 fn ask_last_host_close(app: &AppHandle, window: &WebviewWindow) {
+    let lang = app.state::<AppState>().lang();
+    let keep = tr(lang, "dialog.closeKeep").to_string();
+    let stop = tr(lang, "dialog.closeStop").to_string();
+    let cancel = tr(lang, "dialog.cancel").to_string();
     let dialog = app
         .dialog()
-        .message("关闭本机窗口？nini-service 可能正在处理会话。")
+        .message(tr(lang, "dialog.closeHost"))
         .title("Nini")
         .kind(MessageDialogKind::Warning)
         .buttons(MessageDialogButtons::YesNoCancelCustom(
-            "保持后台运行".to_string(),
-            "停止服务".to_string(),
-            "取消".to_string(),
+            keep.clone(),
+            stop.clone(),
+            cancel.clone(),
         ));
     let app_cb = app.clone();
     let window_cb = window.clone();
     dialog.show_with_result(move |result| {
         let choice = match result {
             MessageDialogResult::Custom(text) => text,
-            MessageDialogResult::Yes => "保持后台运行".to_string(),
-            MessageDialogResult::No => "停止服务".to_string(),
-            _ => "取消".to_string(),
+            MessageDialogResult::Yes => keep.clone(),
+            MessageDialogResult::No => stop.clone(),
+            _ => cancel.clone(),
         };
-        match choice.as_str() {
-            "保持后台运行" => {
-                let _ = window_cb.hide();
-            }
-            "停止服务" => {
-                let handle = app_cb.clone();
-                let target = window_cb.clone();
-                tauri::async_runtime::spawn(async move {
-                    let service = handle.state::<AppState>().service();
-                    match service.stop(&handle).await {
-                        Ok(message) => eprintln!("[nini-desktop] {message}"),
-                        Err(error) => {
-                            eprintln!("[nini-desktop] stop on close failed: {error}");
-                            crate::tray::notify_error(&handle, "停止服务失败", &error);
-                        }
+        if choice == keep {
+            let _ = window_cb.hide();
+        } else if choice == stop {
+            let handle = app_cb.clone();
+            let target = window_cb.clone();
+            tauri::async_runtime::spawn(async move {
+                let service = handle.state::<AppState>().service();
+                match service.stop(&handle).await {
+                    Ok(message) => eprintln!("[nini-desktop] {message}"),
+                    Err(error) => {
+                        eprintln!("[nini-desktop] stop on close failed: {error}");
+                        let lang = handle.state::<AppState>().lang();
+                        crate::tray::notify_error(&handle, tr(lang, "error.stopService"), &error);
                     }
-                    let _ = target.destroy();
-                });
-            }
-            // 取消: window stays open, nothing changes.
-            _ => {}
+                }
+                let _ = target.destroy();
+            });
         }
+        // cancel: window stays open, nothing changes.
     });
 }
 
@@ -729,9 +778,11 @@ pub fn inject_connection(app: &AppHandle, window: &WebviewWindow) -> Result<(), 
     }
     let service = app.state::<AppState>().service();
     let Some(token) = service.token() else {
-        return Err(format!(
-            "缺少 {}（工作区服务还没启动过）",
-            service.token_path().display()
+        let lang = app.state::<AppState>().lang();
+        return Err(copy::text(
+            lang,
+            "error.injectMissingToken",
+            &[("path", &service.token_path().display().to_string())],
         ));
     };
     let token_json = serde_json::to_string(&token).unwrap_or_else(|_| "\"\"".to_string());
@@ -805,19 +856,19 @@ pub fn open_identity_window(app: &AppHandle, focus: Option<&str>) {
     let parsed = match url::Url::parse(&url) {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::tray::notify_error(app, "无法打开编辑窗口", &error.to_string());
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openIdentity"), &error.to_string());
             return;
         }
     };
     let result = WebviewWindowBuilder::new(app, IDENTITY_LABEL, WebviewUrl::CustomProtocol(parsed))
-        .title("Nini — 工作区与身份")
+        .title(tr(app.state::<AppState>().lang(), "title.identity"))
         .inner_size(820.0, 700.0)
         .min_inner_size(560.0, 460.0)
         .center()
         .theme(Some(tauri::Theme::Dark))
         .build();
     if let Err(error) = result {
-        crate::tray::notify_error(app, "无法打开编辑窗口", &error.to_string());
+        crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openIdentity"), &error.to_string());
     }
 }
 
@@ -833,19 +884,19 @@ pub fn open_connectors_window(app: &AppHandle) {
     let parsed = match url::Url::parse(&url) {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::tray::notify_error(app, "无法打开连接器窗口", &error.to_string());
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openConnectors"), &error.to_string());
             return;
         }
     };
     let result = WebviewWindowBuilder::new(app, CONNECTORS_LABEL, WebviewUrl::CustomProtocol(parsed))
-        .title("Nini — 连接器")
+        .title(tr(app.state::<AppState>().lang(), "title.connectors"))
         .inner_size(960.0, 720.0)
         .min_inner_size(720.0, 520.0)
         .center()
         .theme(Some(tauri::Theme::Dark))
         .build();
     if let Err(error) = result {
-        crate::tray::notify_error(app, "无法打开连接器窗口", &error.to_string());
+        crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openConnectors"), &error.to_string());
     }
 }
 
@@ -861,19 +912,19 @@ pub fn open_import_window(app: &AppHandle) {
     let parsed = match url::Url::parse(&url) {
         Ok(parsed) => parsed,
         Err(error) => {
-            crate::tray::notify_error(app, "无法打开导入窗口", &error.to_string());
+            crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openImport"), &error.to_string());
             return;
         }
     };
     let result = WebviewWindowBuilder::new(app, IMPORT_LABEL, WebviewUrl::CustomProtocol(parsed))
-        .title("Nini — 导入 opencode")
+        .title(tr(app.state::<AppState>().lang(), "title.import"))
         .inner_size(900.0, 760.0)
         .min_inner_size(680.0, 560.0)
         .center()
         .theme(Some(tauri::Theme::Dark))
         .build();
     if let Err(error) = result {
-        crate::tray::notify_error(app, "无法打开导入窗口", &error.to_string());
+        crate::tray::notify_error(app, tr(app.state::<AppState>().lang(), "error.openImport"), &error.to_string());
     }
 }
 
@@ -948,5 +999,39 @@ mod tests {
         let script = host_bootstrap_script(Some("   "), 4096, None, "default");
         assert!(script.contains("projectSelected: false"));
         assert!(script.contains("project: \"\""));
+    }
+
+    #[test]
+    fn window_titles_follow_the_language() {
+        let host = WindowInfo::host("/Users/example/nini");
+        assert_eq!(window_title(&host, Lang::Zh), "Nini — 主机 · nini");
+        assert_eq!(window_title(&host, Lang::En), "Nini — Host · nini");
+
+        let empty = WindowInfo {
+            mode: WindowMode::Host,
+            project: None,
+            machine: None,
+        };
+        assert_eq!(window_title(&empty, Lang::Zh), "Nini — 主机");
+        assert_eq!(window_title(&empty, Lang::En), "Nini — Host");
+
+        let client = WindowInfo::client(Some("mac-mini".to_string()));
+        assert_eq!(window_title(&client, Lang::Zh), "Nini — 远程 · mac-mini");
+        assert_eq!(window_title(&client, Lang::En), "Nini — Client · mac-mini");
+
+        let blank_client = WindowInfo::client(None);
+        assert_eq!(window_title(&blank_client, Lang::Zh), "Nini — 远程");
+        assert_eq!(window_title(&blank_client, Lang::En), "Nini — Client");
+    }
+
+    #[test]
+    fn a_host_window_title_never_says_client() {
+        // The role is fixed at creation; the title must not drift with language.
+        let host = WindowInfo::host("/tmp/project");
+        for lang in [Lang::Zh, Lang::En] {
+            let title = window_title(&host, lang);
+            assert!(title.contains("主机") || title.contains("Host"), "{title}");
+            assert!(!title.contains("远程") && !title.contains("Client"), "{title}");
+        }
     }
 }

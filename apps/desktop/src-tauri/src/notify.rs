@@ -15,6 +15,7 @@ use tauri::{AppHandle, Manager};
 use tauri_plugin_notification::NotificationExt;
 use tokio_tungstenite::connect_async;
 
+use crate::copy;
 use crate::state::AppState;
 
 const RECONNECT: Duration = Duration::from_secs(5);
@@ -99,10 +100,11 @@ fn handle_event(app: &AppHandle, event: &Value, recent: &mut VecDeque<String>) {
                     recent.pop_front();
                 }
             }
+            let lang = app.state::<AppState>().lang();
             notify(
                 app,
-                "Nini 需要你审批",
-                &format!("工具：{tool}"),
+                copy::tr(lang, "notify.approval.title"),
+                &copy::text(lang, "notify.approval.body", &[("tool", tool)]),
                 "permission",
             );
         }
@@ -111,7 +113,13 @@ fn handle_event(app: &AppHandle, event: &Value, recent: &mut VecDeque<String>) {
             if crate::windows::any_window_focused(app) {
                 return;
             }
-            notify(app, "回合完成", "Nini 已完成一个回合，点击回到控制台。", "turn");
+            let lang = app.state::<AppState>().lang();
+            notify(
+                app,
+                copy::tr(lang, "notify.turn.title"),
+                copy::tr(lang, "notify.turn.body"),
+                "turn",
+            );
         }
         _ => {}
     }

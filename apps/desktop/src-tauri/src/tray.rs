@@ -7,9 +7,12 @@ use tauri::menu::{
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, Wry};
 use tauri_plugin_autostart::ManagerExt as AutostartExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 use tauri_plugin_notification::NotificationExt;
 
+use crate::copy::{self, tr};
+use crate::lang::{self, Lang};
 use crate::service::ServiceStatus;
 use crate::state::AppState;
 use crate::windows;
@@ -35,75 +38,7 @@ pub struct TrayItems {
 }
 
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "打开窗口", true, None::<&str>)?;
-    let open_project = MenuItem::with_id(app, "open-project", "打开项目…", true, None::<&str>)?;
-    let connect_remote =
-        MenuItem::with_id(app, "connect-remote", "连接远程…", true, None::<&str>)?;
-    let status = MenuItem::with_id(app, "status", "○ 未运行 :4096", false, None::<&str>)?;
-    let start = MenuItem::with_id(app, "start", "启动服务", true, None::<&str>)?;
-    let stop = MenuItem::with_id(app, "stop", "停止服务", false, None::<&str>)?;
-    let restart = MenuItem::with_id(app, "restart", "重启服务", false, None::<&str>)?;
-    let logs = MenuItem::with_id(app, "logs", "打开日志", true, None::<&str>)?;
-    let connectors = MenuItem::with_id(app, "connectors", "连接器…", true, None::<&str>)?;
-    let import_opencode =
-        MenuItem::with_id(app, "import-opencode", "导入 opencode…", true, None::<&str>)?;
-    let new_window = MenuItem::with_id(app, "new-window", "新建本机窗口", true, None::<&str>)?;
-    let connect_local =
-        MenuItem::with_id(app, "connect-local", "重置并连接本地服务", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "退出 Nini", true, None::<&str>)?;
-
-    // Service controls only make sense for a host; they live in a dedicated
-    // submenu so a client-only session never grows a "start local service" item
-    // at the top level.
-    let host_menu = Submenu::with_id(app, "host-service", "本机服务", true)?;
-    for item in [&status, &start, &stop, &restart, &logs] {
-        host_menu.append(item)?;
-    }
-
-    // The submenu is rebuilt in place on every workspace change, so its handle
-    // must survive into `TrayItems`.
-    let workspace_menu = Submenu::with_id(app, "workspace", "工作区", true)?;
-    fill_workspace_menu(app, &workspace_menu)?;
-
-    let settings = app.state::<AppState>().settings_snapshot();
-    let shortcut = CheckMenuItem::with_id(
-        app,
-        "shortcut",
-        format!("全局快捷键 {SHORTCUT}"),
-        true,
-        settings.global_shortcut,
-        None::<&str>,
-    )?;
-    let autostart = CheckMenuItem::with_id(
-        app,
-        "autostart",
-        "开机自启",
-        true,
-        autostart_enabled(app).unwrap_or(settings.autostart),
-        None::<&str>,
-    )?;
-
-    let menu = Menu::with_items(
-        app,
-        &[
-            &open,
-            &open_project,
-            &connect_remote,
-            &new_window,
-            &PredefinedMenuItem::separator(app)?,
-            &host_menu,
-            &connectors,
-            &import_opencode,
-            &PredefinedMenuItem::separator(app)?,
-            &workspace_menu,
-            &connect_local,
-            &PredefinedMenuItem::separator(app)?,
-            &shortcut,
-            &autostart,
-            &PredefinedMenuItem::separator(app)?,
-            &quit,
-        ],
-    )?;
+    let (menu, items) = build_menu(app)?;
 
     // macOS wants a monochrome template image (the system recolours it for light
     // / dark menu bars); Windows and Linux show the icon as-is, so they get the
@@ -114,7 +49,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
 
     let builder = TrayIconBuilder::with_id("nini")
-        .tooltip("Nini")
+        .tooltip(tooltip_text(app))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(on_menu_event)
@@ -136,20 +71,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     let builder = builder.icon(icon);
     builder.build(app)?;
 
-    if let Ok(mut guard) = app.state::<AppState>().items.lock() {
-        *guard = Some(TrayItems {
-            menu: menu.clone(),
-            status,
-            start,
-            stop,
-            restart,
-            logs,
-            host_menu,
-            workspace_menu,
-            shortcut,
-            autostart,
-        });
-    }
+    store_items(app, items);
 
     let initial = if app.state::<AppState>().client_process() {
         None
@@ -164,6 +86,224 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Swap the whole menu for a freshly built one (every label goes through the
+/// copy table, so a language switch is a rebuild). `TrayIcon::set_menu` is the
+/// cheap path; if the platform refuses it, the icon is recreated from scratch.
+pub fn rebuild(app: &AppHandle) {
+    let (menu, items) = match build_menu(app) {
+        Ok(built) => built,
+        Err(error) => {
+            eprintln!("[nini-desktop] cannot rebuild the tray menu: {error}");
+            return;
+        }
+    };
+    let mut swapped = false;
+    if let Some(tray) = app.tray_by_id("nini") {
+        if tray.set_menu(Some(menu.clone())).is_ok() {
+            swapped = true;
+        }
+    }
+    if swapped {
+        store_items(app, items);
+    } else {
+        eprintln!("[nini-desktop] set_menu unavailable, recreating the tray");
+        let _ = app.remove_tray_by_id("nini");
+        store_items(app, items);
+        if let Err(error) = create(app) {
+            eprintln!("[nini-desktop] cannot recreate the tray: {error}");
+            return;
+        }
+    }
+    if let Some(tray) = app.tray_by_id("nini") {
+        let _ = tray.set_tooltip(Some(tooltip_text(app)));
+    }
+    if app.state::<AppState>().client_process() {
+        refresh_remote(app);
+    } else {
+        let status = app.state::<AppState>().service().status();
+        refresh(app, &status);
+    }
+    if std::env::var("NINI_DESKTOP_DUMP_MENU").map(|value| value == "1").unwrap_or(false) {
+        eprintln!("[nini-desktop] tray menu (rebuilt): {}", dump_menu(app));
+    }
+}
+
+fn store_items(app: &AppHandle, items: TrayItems) {
+    if let Ok(mut guard) = app.state::<AppState>().items.lock() {
+        *guard = Some(items);
+    }
+}
+
+/// Build the menu in the current language. Kept separate from `create` so the
+/// same construction path serves the first tray and every language switch.
+fn build_menu(app: &AppHandle) -> tauri::Result<(Menu<Wry>, TrayItems)> {
+    let lang = app.state::<AppState>().lang();
+    let open = MenuItem::with_id(app, "open", tr(lang, "tray.open"), true, None::<&str>)?;
+    let open_project =
+        MenuItem::with_id(app, "open-project", tr(lang, "tray.openProject"), true, None::<&str>)?;
+    let connect_remote = MenuItem::with_id(
+        app,
+        "connect-remote",
+        tr(lang, "tray.connectRemote"),
+        true,
+        None::<&str>,
+    )?;
+    // The line text is rewritten by `refresh` with the live status; the first
+    // paint must not be empty, so it starts on the same placeholder as before.
+    let status = MenuItem::with_id(
+        app,
+        "status",
+        copy::text(lang, "status.stopped", &[("port", "4096")]),
+        false,
+        None::<&str>,
+    )?;
+    let start = MenuItem::with_id(app, "start", tr(lang, "tray.startService"), true, None::<&str>)?;
+    let stop = MenuItem::with_id(app, "stop", tr(lang, "tray.stopService"), false, None::<&str>)?;
+    let restart =
+        MenuItem::with_id(app, "restart", tr(lang, "tray.restartService"), false, None::<&str>)?;
+    let logs = MenuItem::with_id(app, "logs", tr(lang, "tray.openLogs"), true, None::<&str>)?;
+    let connectors =
+        MenuItem::with_id(app, "connectors", tr(lang, "tray.connectors"), true, None::<&str>)?;
+    let import_opencode = MenuItem::with_id(
+        app,
+        "import-opencode",
+        tr(lang, "tray.importOpencode"),
+        true,
+        None::<&str>,
+    )?;
+    let new_window =
+        MenuItem::with_id(app, "new-window", tr(lang, "tray.newWindow"), true, None::<&str>)?;
+    let connect_local = MenuItem::with_id(
+        app,
+        "connect-local",
+        tr(lang, "tray.connectLocal"),
+        true,
+        None::<&str>,
+    )?;
+    let about = MenuItem::with_id(app, "about", tr(lang, "tray.about"), true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", tr(lang, "tray.quit"), true, None::<&str>)?;
+
+    // Service controls only make sense for a host; they live in a dedicated
+    // submenu so a client-only session never grows a "start local service" item
+    // at the top level.
+    let host_menu = Submenu::with_id(app, "host-service", tr(lang, "tray.hostService"), true)?;
+    for item in [&status, &start, &stop, &restart, &logs] {
+        host_menu.append(item)?;
+    }
+
+    // The submenu is rebuilt in place on every workspace change, so its handle
+    // must survive into `TrayItems`.
+    let workspace_menu = Submenu::with_id(app, "workspace", tr(lang, "tray.workspaces"), true)?;
+    fill_workspace_menu(app, &workspace_menu)?;
+
+    // 语言 / Language: the native entry point for the same switch the web top
+    // bar offers. Checked item = the active language.
+    let language_menu = Submenu::with_id(app, "language", tr(lang, "tray.language"), true)?;
+    let language_zh = CheckMenuItem::with_id(
+        app,
+        "lang-zh",
+        tr(lang, "tray.language.zh"),
+        true,
+        lang == Lang::Zh,
+        None::<&str>,
+    )?;
+    let language_en = CheckMenuItem::with_id(
+        app,
+        "lang-en",
+        tr(lang, "tray.language.en"),
+        true,
+        lang == Lang::En,
+        None::<&str>,
+    )?;
+    language_menu.append(&language_zh)?;
+    language_menu.append(&language_en)?;
+
+    let settings = app.state::<AppState>().settings_snapshot();
+    let shortcut = CheckMenuItem::with_id(
+        app,
+        "shortcut",
+        copy::text(lang, "tray.shortcut", &[("shortcut", SHORTCUT)]),
+        true,
+        settings.global_shortcut,
+        None::<&str>,
+    )?;
+    let autostart = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        tr(lang, "tray.autostart"),
+        true,
+        autostart_enabled(app).unwrap_or(settings.autostart),
+        None::<&str>,
+    )?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &open,
+            &open_project,
+            &connect_remote,
+            &new_window,
+            &PredefinedMenuItem::separator(app)?,
+            &host_menu,
+            &connectors,
+            &import_opencode,
+            &PredefinedMenuItem::separator(app)?,
+            &workspace_menu,
+            &connect_local,
+            &PredefinedMenuItem::separator(app)?,
+            &language_menu,
+            &shortcut,
+            &autostart,
+            &PredefinedMenuItem::separator(app)?,
+            &about,
+            &quit,
+        ],
+    )?;
+
+    Ok((
+        menu.clone(),
+        TrayItems {
+            menu,
+            status,
+            start,
+            stop,
+            restart,
+            logs,
+            host_menu,
+            workspace_menu,
+            shortcut,
+            autostart,
+        },
+    ))
+}
+
+/// Tooltip for the tray icon: `Nini` until a status is known.
+fn tooltip_text(app: &AppHandle) -> String {
+    let lang = app.state::<AppState>().lang();
+    if app.state::<AppState>().client_process() || !app.state::<AppState>().has_project() {
+        return tr(lang, "tooltip.noProject").to_string();
+    }
+    copy::text(
+        lang,
+        "tooltip.status",
+        &[("summary", &status_text(lang, &app.state::<AppState>().service().status()))],
+    )
+}
+
+/// `● 运行中 :4096` / `● Running :4096`, from the live status. `ServiceStatus`'s
+/// own `summary()` stays Chinese because it is also handed to the webview.
+fn status_text(lang: Lang, status: &ServiceStatus) -> String {
+    let port = status.port.to_string();
+    let key = match status.state() {
+        "running" => "status.running",
+        "auth-mismatch" => "status.authMismatch",
+        "foreign" => "status.foreign",
+        _ => "status.stopped",
+    };
+    copy::text(lang, key, &[("port", &port)])
+}
+
+
 /// Rebuild the children of the workspace submenu: one check item per workspace
 /// (checked = active), then `新建…` and `编辑身份…`.
 pub fn fill_workspace_menu(app: &AppHandle, submenu: &Submenu<Wry>) -> tauri::Result<()> {
@@ -171,6 +311,7 @@ pub fn fill_workspace_menu(app: &AppHandle, submenu: &Submenu<Wry>) -> tauri::Re
         let _ = submenu.remove(&item);
     }
     let state = app.state::<AppState>();
+    let lang = state.lang();
     for info in state.workspaces.list() {
         let label = if info.active {
             format!("✓ {}", info.name)
@@ -191,14 +332,14 @@ pub fn fill_workspace_menu(app: &AppHandle, submenu: &Submenu<Wry>) -> tauri::Re
     submenu.append(&MenuItem::with_id(
         app,
         WS_NEW,
-        "新建工作区…",
+        tr(lang, "tray.wsNew"),
         true,
         None::<&str>,
     )?)?;
     submenu.append(&MenuItem::with_id(
         app,
         WS_EDIT,
-        "编辑身份…",
+        tr(lang, "tray.wsEdit"),
         true,
         None::<&str>,
     )?)?;
@@ -229,35 +370,41 @@ pub fn refresh(app: &AppHandle, status: &ServiceStatus) {
         .ok()
         .and_then(|guard| guard.clone());
     let Some(items) = items else { return };
+    let lang = app.state::<AppState>().lang();
 
     if app.state::<AppState>().client_process() {
-        refresh_remote_items(&items);
+        refresh_remote_items(app, &items);
         return;
     }
 
     // No project yet (first launch, inline picker): there is no daemon to name,
     // so say exactly that instead of a port that belongs to a workspace.
     if !app.state::<AppState>().has_project() {
-        let _ = items.status.set_text("○ 未选择项目");
+        let _ = items.status.set_text(tr(lang, "status.noProject"));
         let _ = items.start.set_enabled(false);
         let _ = items.stop.set_enabled(false);
         let _ = items.restart.set_enabled(false);
         let _ = items.logs.set_enabled(false);
         if let Some(tray) = app.tray_by_id("nini") {
-            let _ = tray.set_tooltip(Some("Nini — 未选择项目"));
+            let _ = tray.set_tooltip(Some(tr(lang, "tooltip.noProject")));
         }
         return;
     }
     let _ = items.logs.set_enabled(true);
 
-    let _ = items.status.set_text(status.summary());
+    let summary = status_text(lang, status);
+    let _ = items.status.set_text(summary.clone());
     let running = status.state() == "running";
     let _ = items.start.set_enabled(!running);
     let _ = items.stop.set_enabled(running);
     let _ = items.restart.set_enabled(running);
 
     if let Some(tray) = app.tray_by_id("nini") {
-        let _ = tray.set_tooltip(Some(format!("Nini — {}", status.summary())));
+        let _ = tray.set_tooltip(Some(copy::text(
+            lang,
+            "tooltip.status",
+            &[("summary", &summary)],
+        )));
     }
 }
 
@@ -270,12 +417,13 @@ pub fn refresh_remote(app: &AppHandle) {
         .ok()
         .and_then(|guard| guard.clone());
     if let Some(items) = items {
-        refresh_remote_items(&items);
+        refresh_remote_items(app, &items);
     }
 }
 
-fn refresh_remote_items(items: &TrayItems) {
-    let _ = items.status.set_text("远程模式 · 无本地服务");
+fn refresh_remote_items(app: &AppHandle, items: &TrayItems) {
+    let lang = app.state::<AppState>().lang();
+    let _ = items.status.set_text(tr(lang, "status.remote"));
     let _ = items.start.set_enabled(false);
     let _ = items.stop.set_enabled(false);
     let _ = items.restart.set_enabled(false);
@@ -333,14 +481,22 @@ pub fn dump_menu(app: &AppHandle) -> String {
 }
 
 fn on_menu_event(app: &AppHandle, event: MenuEvent) {
-    let id = event.id().as_ref().to_string();
+    activate(app, event.id().as_ref());
+}
+
+/// One menu activation, by id. Split out of the event handler so QA can drive
+/// the real click path (`NINI_DESKTOP_LANG_SET` → the 语言 item) without a
+/// pointer, and so every id stays in one match.
+pub fn activate(app: &AppHandle, id: &str) {
+    let id = id.to_string();
+    let lang = app.state::<AppState>().lang();
     if let Some(name) = id.strip_prefix(WS_PREFIX) {
         let name = name.to_string();
         let handle = app.clone();
         tauri::async_runtime::spawn(async move {
             match crate::workspace_ops::switch(&handle, &name).await {
                 Ok(message) => eprintln!("[nini-desktop] {message}"),
-                Err(error) => notify_error(&handle, "切换工作区失败", &error),
+                Err(error) => notify_error(&handle, tr(lang, "error.switchWorkspace"), &error),
             }
         });
         return;
@@ -351,7 +507,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
             let handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 if let Err(error) = crate::commands::pick_project(handle.clone()).await {
-                    notify_error(&handle, "打开项目失败", &error);
+                    notify_error(&handle, tr(lang, "error.openProject"), &error);
                 }
             });
         }
@@ -367,7 +523,7 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         "logs" => {
             let service = app.state::<AppState>().service();
             if let Err(error) = service.open_logs(app) {
-                notify_error(app, "打开日志失败", &error);
+                notify_error(app, tr(lang, "error.openLogs"), &error.to_string());
             }
         }
         WS_NEW => windows::open_identity_window(app, Some("new")),
@@ -376,10 +532,42 @@ fn on_menu_event(app: &AppHandle, event: MenuEvent) {
         "import-opencode" => windows::open_import_window(app),
         "shortcut" => toggle_shortcut(app),
         "autostart" => toggle_autostart(app),
+        "lang-zh" => apply_lang(app, Lang::Zh),
+        "lang-en" => apply_lang(app, Lang::En),
+        "about" => show_about(app),
         "connect-local" => connect_local(app),
         "quit" => app.exit(0),
         _ => {}
     }
+}
+
+/// Tray 语言 item → the shared switch (persist + rebuild + retitle + broadcast).
+fn apply_lang(app: &AppHandle, lang: Lang) {
+    if let Err(error) = lang::apply(app, lang) {
+        let current = app.state::<AppState>().lang();
+        notify_error(app, tr(current, "error.saveLang"), &error);
+    }
+}
+
+/// Tray 关于 / About: the native About panel, in the shell's language, with the
+/// brand name left untranslated. (`Info.plist`'s `CFBundleName` stays `Nini`.)
+pub fn show_about(app: &AppHandle) {
+    let lang = app.state::<AppState>().lang();
+    let version = app.package_info().version.to_string();
+    let body = copy::text(lang, "about.body", &[("version", &version)]);
+    // Also printed: the About panel cannot be screenshotted headlessly (no
+    // screen-recording permission), so QA reads the exact strings here.
+    eprintln!(
+        "[nini-desktop][about] title={:?} body={:?}",
+        tr(lang, "about.title"),
+        body
+    );
+    app.dialog()
+        .message(body)
+        .title(tr(lang, "about.title"))
+        .kind(tauri_plugin_dialog::MessageDialogKind::Info)
+        .buttons(tauri_plugin_dialog::MessageDialogButtons::Ok)
+        .show(|_| {});
 }
 
 fn new_window(app: &AppHandle) {
@@ -410,7 +598,8 @@ fn run_service_action(app: &AppHandle, action: &'static str) {
             Ok(message) => eprintln!("[nini-desktop] {message}"),
             Err(error) => {
                 eprintln!("[nini-desktop] service {action} failed: {error}");
-                notify_error(&handle, "服务操作失败", &error);
+                let lang = handle.state::<AppState>().lang();
+                notify_error(&handle, tr(lang, "error.serviceAction"), &error);
             }
         }
         let status = service.status();
@@ -445,7 +634,7 @@ fn toggle_shortcut(app: &AppHandle) {
         }
         Err(error) => {
             set_shortcut_check(app, !enable);
-            notify_error(app, "无法注册全局快捷键", &error);
+            notify_error(app, tr(app.state::<AppState>().lang(), "error.shortcut"), &error);
         }
     }
 }
@@ -482,18 +671,27 @@ fn toggle_autostart(app: &AppHandle) {
                 }
             }
         }
-        Err(error) => notify_error(app, "切换开机自启失败", &error.to_string()),
+        Err(error) => notify_error(
+            app,
+            tr(app.state::<AppState>().lang(), "error.autostart"),
+            &error.to_string(),
+        ),
     }
 }
 
 /// Point the first host window's stored connection at the local service.
 fn connect_local(app: &AppHandle) {
+    let lang = app.state::<AppState>().lang();
     if app.state::<AppState>().client_process() {
-        notify_error(app, "无法连接本地服务", "这是远程客户端窗口，不控制本机服务。");
+        notify_error(
+            app,
+            tr(lang, "error.connectLocal"),
+            tr(lang, "error.clientNoLocal"),
+        );
         return;
     }
     if !app.state::<AppState>().has_project() {
-        notify_error(app, "无法连接本地服务", "还没有选择项目，先在窗口里选择项目目录。");
+        notify_error(app, tr(lang, "error.connectLocal"), tr(lang, "error.noProject"));
         windows::show_main(app);
         return;
     }
@@ -501,10 +699,11 @@ fn connect_local(app: &AppHandle) {
     if service.token().is_none() {
         notify_error(
             app,
-            "无法连接本地服务",
-            &format!(
-                "缺少 {}。先启动服务（托盘 → 本机服务 → 启动服务）。",
-                service.token_path().display()
+            tr(lang, "error.connectLocal"),
+            &copy::text(
+                lang,
+                "error.missingToken",
+                &[("path", &service.token_path().display().to_string())],
             ),
         );
         return;
@@ -518,7 +717,7 @@ fn connect_local(app: &AppHandle) {
     {
         if let Some(window) = app.get_webview_window(&label) {
             if let Err(error) = windows::inject_connection(app, &window) {
-                notify_error(app, "注入本地连接失败", &error);
+                notify_error(app, tr(lang, "error.injectLocal"), &error);
             }
         }
     }

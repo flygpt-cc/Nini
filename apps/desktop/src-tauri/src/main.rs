@@ -8,8 +8,10 @@
 
 mod commands;
 mod connectors;
+mod copy;
 mod http_util;
 mod import_window;
+mod lang;
 mod launch;
 mod notify;
 mod service;
@@ -67,6 +69,9 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::nini_desktop_status,
+            commands::nini_desktop_lang,
+            commands::nini_desktop_lang_set,
+            commands::nini_desktop_lang_report,
             commands::nini_desktop_service,
             commands::nini_desktop_new_window,
             commands::nini_desktop_open_logs,
@@ -397,13 +402,80 @@ fn main() {
             if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT_CLIENT") {
                 spawn_snapshot(handle.clone(), windows::CLIENT_LABEL, path, 5);
             }
-            if std::env::var("NINI_DESKTOP_DUMP_URLS").map(|value| value == "1").unwrap_or(false) {
+            // Language QA: click the start page's own `中 / EN` button, so the
+            // page → IPC → desktop.json path is exercised for real, and
+            // optionally snapshot the result.
+            if let Ok(target) = std::env::var("NINI_DESKTOP_LANG_QA") {
+                spawn_lang_qa(
+                    handle.clone(),
+                    target,
+                    std::env::var("NINI_DESKTOP_SNAPSHOT_START_LANG").ok(),
+                );
+            }
+            // Language QA: eval an arbitrary script in one console window (the
+            // web → native direction is only reachable from a real page).
+            // `NINI_DESKTOP_EVAL="localStorage.setItem('nini.web.lang','en')"`.
+            if let Ok(script) = std::env::var("NINI_DESKTOP_EVAL") {
+                let label = std::env::var("NINI_DESKTOP_EVAL_LABEL")
+                    .unwrap_or_else(|_| "main".to_string());
+                let delay = std::env::var("NINI_DESKTOP_EVAL_DELAY")
+                    .ok()
+                    .and_then(|value| value.trim().parse::<u64>().ok())
+                    .unwrap_or(6);
+                let eval_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(delay)).await;
+                    match eval_handle.get_webview_window(&label) {
+                        Some(window) => match window.eval(&script) {
+                            Ok(()) => eprintln!("[nini-desktop][qa] eval in {label} ok"),
+                            Err(error) => eprintln!("[nini-desktop][qa] eval failed: {error}"),
+                        },
+                        None => eprintln!("[nini-desktop][qa] eval: window {label} missing"),
+                    }
+                });
+            }
+            // Language QA: switch without any UI (`NINI_DESKTOP_LANG_SET=en`),
+            // so retitling / menu rebuild can be observed in one log.
+            if let Ok(target) = std::env::var("NINI_DESKTOP_LANG_SET") {
+                let set_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(5)).await;
+                    // Drive the same handler a tray click reaches.
+                    match crate::lang::Lang::parse(&target) {
+                        Some(crate::lang::Lang::Zh) => {
+                            crate::tray::activate(&set_handle, "lang-zh")
+                        }
+                        Some(crate::lang::Lang::En) => {
+                            crate::tray::activate(&set_handle, "lang-en")
+                        }
+                        None => eprintln!("[nini-desktop][qa] NINI_DESKTOP_LANG_SET={target:?} ignored"),
+                    }
+                });
+            }
+            // Language QA: show the About panel at launch (it cannot be reached
+            // by script otherwise) so the copy can be captured.
+            if std::env::var("NINI_DESKTOP_SHOW_ABOUT")
+                .map(|value| value == "1")
+                .unwrap_or(false)
+            {
+                let about_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(4)).await;
+                    tray::show_about(&about_handle);
+                });
+            }
+
+            if std::env::var("NINI_DESKTOP_DUMP_URLS")
+                .map(|value| value == "1")
+                .unwrap_or(false)
+            {
                 let urls_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_secs(4)).await;
                     for (label, window) in urls_handle.webview_windows() {
                         if let Ok(url) = window.url() {
-                            eprintln!("[nini-desktop][qa] window {label} url={url}");
+                            let title = window.title().unwrap_or_default();
+                            eprintln!("[nini-desktop][qa] window {label} url={url} title={title}");
                         }
                     }
                 });
@@ -512,7 +584,43 @@ async fn qa_import_scenario(app: AppHandle) {
     eprintln!("[nini-desktop][qa] import scenario done");
 }
 
+/// `NINI_DESKTOP_LANG_QA=zh|en`: click the start page's language button (the
+/// same handler a user triggers), then snapshot when asked.
+fn spawn_lang_qa(handle: AppHandle, lang: String, path: Option<String>) {
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..60 {
+            if handle.get_webview_window(windows::START_LABEL).is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let Some(window) = handle.get_webview_window(windows::START_LABEL) else {
+            eprintln!("[nini-desktop][qa] start window missing for NINI_DESKTOP_LANG_QA");
+            return;
+        };
+        let script = format!(
+            "document.querySelector('[data-lang-choice=\"{lang}\"]')?.click();"
+        );
+        match window.eval(&script) {
+            Ok(()) => eprintln!("[nini-desktop][qa] clicked the start page's {lang} button"),
+            Err(error) => {
+                eprintln!("[nini-desktop][qa] language click failed: {error}");
+                return;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        if let Some(path) = path {
+            match snapshot::capture(&window, std::path::Path::new(&path)) {
+                Ok(()) => eprintln!("[nini-desktop][qa] language snapshot → {path}"),
+                Err(error) => eprintln!("[nini-desktop][qa] language snapshot failed: {error}"),
+            }
+        }
+    });
+}
+
 /// Wait for `label` to exist, let the page paint, then snapshot it twice (a
+
 /// single pass can land mid-navigation and write a blank frame).
 fn spawn_snapshot(handle: AppHandle, label: &'static str, path: String, settle_secs: u64) {
     tauri::async_runtime::spawn(async move {

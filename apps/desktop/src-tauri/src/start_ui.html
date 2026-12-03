@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Nini — 打开项目或连接远程</title>
+    <title>Nini</title>
     <style>
       :root {
         color-scheme: light dark;
@@ -54,6 +54,22 @@
       }
       h1 { font-size: 16px; margin: 0; font-weight: 600; }
       .sub { color: var(--muted); font-size: 12px; }
+      h1, .sub { white-space: nowrap; }
+      .head-text { min-width: 0; }
+      /* 中 / EN in the top-right corner: same two-segment shape as the console. */
+      .lang-picker {
+        margin-left: auto; display: flex; gap: 2px; flex: none;
+        border: 1px solid var(--line); border-radius: 8px; padding: 2px;
+      }
+      .lang-picker button {
+        padding: 3px 9px; font-size: 12px; line-height: 1.2;
+        border: 1px solid transparent; border-radius: 6px;
+        background: transparent; color: var(--muted); cursor: pointer;
+      }
+      .lang-picker button:hover { color: var(--text); }
+      .lang-picker button.active {
+        background: var(--panel); border-color: var(--line); color: var(--text);
+      }
       .card {
         background: var(--panel);
         border: 1px solid var(--line);
@@ -116,70 +132,163 @@
   <body>
     <header>
       <span class="mark">n</span>
-      <div>
+      <div class="head-text">
         <h1>Nini</h1>
-        <div class="sub">本机跑一个项目，或连到另一台机器</div>
+        <div class="sub" data-i18n="head.sub">本机跑一个项目，或连到另一台机器</div>
+      </div>
+      <div class="lang-picker" role="group" data-i18n-aria="lang.group" aria-label="语言">
+        <button type="button" data-lang-choice="zh" aria-pressed="true">中</button>
+        <button type="button" data-lang-choice="en" aria-pressed="false">EN</button>
       </div>
     </header>
 
     <section class="card">
-      <h2><span class="dot dot-host"></span>本机项目</h2>
+      <h2><span class="dot dot-host"></span><span data-i18n="host.card">本机项目</span></h2>
       <div class="actions">
-        <button id="pick-project" class="primary">打开本机项目…</button>
+        <button id="pick-project" class="primary" data-i18n="host.pick">打开本机项目…</button>
       </div>
       <div class="recent" id="recent-projects"></div>
-      <div class="empty" id="projects-empty">没有最近项目。选择一个目录，它会在本机启动 daemon。</div>
+      <div class="empty" id="projects-empty" data-i18n="host.empty">没有最近项目。选择一个目录，它会在本机启动 daemon。</div>
     </section>
 
     <section class="card">
-      <h2><span class="dot dot-remote"></span>远程机器</h2>
+      <h2><span class="dot dot-remote"></span><span data-i18n="remote.card">远程机器</span></h2>
       <div class="actions">
-        <button id="connect-remote" class="primary">连接远程…</button>
+        <button id="connect-remote" class="primary" data-i18n="remote.connect">连接远程…</button>
       </div>
       <div class="recent" id="recent-machines"></div>
-      <div class="empty" id="machines-empty">没有最近的远程。输入 URL + token，或中继配对码。</div>
+      <div class="empty" id="machines-empty" data-i18n="remote.empty">没有最近的远程。输入 URL + token，或中继配对码。</div>
 
       <form class="remote" id="remote-form">
         <div class="tabs" role="tablist">
-          <button type="button" id="tab-direct" class="active">URL + token</button>
-          <button type="button" id="tab-relay">配对码</button>
+          <button type="button" id="tab-direct" class="active" data-i18n="tab.direct">URL + token</button>
+          <button type="button" id="tab-relay" data-i18n="tab.relay">配对码</button>
         </div>
         <div id="direct-fields">
-          <label>URL
-            <input id="remote-url" placeholder="http://mac-mini.local:4096" spellcheck="false" autocomplete="off" />
+          <label><span data-i18n="field.url">URL</span>
+            <input id="remote-url" data-i18n-ph="ph.url" placeholder="http://mac-mini.local:4096" spellcheck="false" autocomplete="off" />
           </label>
-          <label>Token
-            <input id="remote-token" type="password" placeholder="remote ~/.nini/token" spellcheck="false" autocomplete="off" />
+          <label><span data-i18n="field.token">Token</span>
+            <input id="remote-token" type="password" data-i18n-ph="ph.token" placeholder="remote ~/.nini/token" spellcheck="false" autocomplete="off" />
           </label>
         </div>
         <div id="relay-fields" style="display:none">
-          <label>Relay
-            <input id="relay-url" placeholder="relay.flygpt.cc" value="wss://relay.flygpt.cc" spellcheck="false" autocomplete="off" />
+          <label><span data-i18n="field.relay">Relay</span>
+            <input id="relay-url" data-i18n-ph="ph.relay" placeholder="relay.flygpt.cc" value="wss://relay.flygpt.cc" spellcheck="false" autocomplete="off" />
           </label>
-          <label>配对码
-            <input id="relay-code" placeholder="XXXXX-XXXXX" spellcheck="false" autocomplete="one-time-code" />
+          <label><span data-i18n="field.code">配对码</span>
+            <input id="relay-code" data-i18n-ph="ph.code" placeholder="XXXXX-XXXXX" spellcheck="false" autocomplete="one-time-code" />
           </label>
         </div>
         <div class="row">
-          <button type="submit" class="primary" id="remote-submit">作为客户端打开</button>
-          <button type="button" class="ghost" id="remote-cancel">取消</button>
+          <button type="submit" class="primary" id="remote-submit" data-i18n="btn.openClient">作为客户端打开</button>
+          <button type="button" class="ghost" id="remote-cancel" data-i18n="btn.cancel">取消</button>
         </div>
         <div class="error" id="remote-error"></div>
       </form>
     </section>
 
-    <footer>
+    <footer data-i18n="footer.text">
       首次启动会直接进入本机窗口（选中项目即启动服务）。这个页面只是备用入口：
       本机窗口启动服务，远程窗口只连出去，不启动任何本地进程。
     </footer>
 
+    <!-- Copy table: plain JSON so the page, the Rust tests and the headless
+         checker all read the same two dictionaries. -->
+    <script type="application/json" id="nini-copy">
+      {
+        "zh": {
+          "doc.title": "Nini — 打开项目或连接远程",
+          "head.sub": "本机跑一个项目，或连到另一台机器",
+          "lang.group": "语言",
+          "host.card": "本机项目",
+          "host.pick": "打开本机项目…",
+          "host.empty": "没有最近项目。选择一个目录，它会在本机启动 daemon。",
+          "remote.card": "远程机器",
+          "remote.connect": "连接远程…",
+          "remote.empty": "没有最近的远程。输入 URL + token，或中继配对码。",
+          "tab.direct": "URL + token",
+          "tab.relay": "配对码",
+          "field.url": "URL",
+          "field.token": "Token",
+          "field.relay": "Relay",
+          "field.code": "配对码",
+          "ph.url": "http://mac-mini.local:4096",
+          "ph.token": "remote ~/.nini/token",
+          "ph.relay": "relay.flygpt.cc",
+          "ph.code": "XXXXX-XXXXX",
+          "btn.openClient": "作为客户端打开",
+          "btn.cancel": "取消",
+          "footer.text": "首次启动会直接进入本机窗口（选中项目即启动服务）。这个页面只是备用入口：本机窗口启动服务，远程窗口只连出去，不启动任何本地进程。",
+          "err.url": "请填写远程 URL",
+          "err.relay": "请填写 relay（默认 relay.flygpt.cc）与配对码",
+          "err.ipc": "IPC 不可用（这不是 Tauri 窗口）"
+        },
+        "en": {
+          "doc.title": "Nini — Open a project or connect",
+          "head.sub": "Run a project on this machine, or connect to another one",
+          "lang.group": "Language",
+          "host.card": "Host project",
+          "host.pick": "Open a local project…",
+          "host.empty": "No recent projects. Pick a folder and its daemon starts here.",
+          "remote.card": "Remote machine",
+          "remote.connect": "Connect to remote…",
+          "remote.empty": "No recent remotes. Enter a URL + token, or a relay pairing code.",
+          "tab.direct": "URL + token",
+          "tab.relay": "Pairing code",
+          "field.url": "URL",
+          "field.token": "Token",
+          "field.relay": "Relay",
+          "field.code": "Pairing code",
+          "ph.url": "http://mac-mini.local:4096",
+          "ph.token": "remote ~/.nini/token",
+          "ph.relay": "relay.flygpt.cc",
+          "ph.code": "XXXXX-XXXXX",
+          "btn.openClient": "Open as client",
+          "btn.cancel": "Cancel",
+          "footer.text": "The first launch goes straight into a host window (picking a project starts the service). This page is only a fallback: a host window starts the service, a client window only connects out and never starts a local process.",
+          "err.url": "Enter the remote URL",
+          "err.relay": "Enter the relay (default relay.flygpt.cc) and the pairing code",
+          "err.ipc": "IPC unavailable (this is not a Tauri window)"
+        }
+      }
+    </script>
+
     <script>
       (function () {
+        const COPY = JSON.parse(document.getElementById('nini-copy').textContent);
         const invoke =
           (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ||
           (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke);
         const $ = (id) => document.getElementById(id);
         let mode = 'direct';
+        let lang = 'zh';
+
+        /** Both dictionaries carry the same keys (asserted in the tests). */
+        function t(key) {
+          const table = COPY[lang] || COPY.zh;
+          return (table && table[key]) || (COPY.zh && COPY.zh[key]) || key;
+        }
+
+        function apply(next) {
+          lang = next === 'en' ? 'en' : 'zh';
+          document.documentElement.lang = lang === 'zh' ? 'zh-CN' : 'en';
+          document.title = t('doc.title');
+          for (const el of document.querySelectorAll('[data-i18n]')) {
+            el.textContent = t(el.getAttribute('data-i18n'));
+          }
+          for (const el of document.querySelectorAll('[data-i18n-ph]')) {
+            el.placeholder = t(el.getAttribute('data-i18n-ph'));
+          }
+          for (const el of document.querySelectorAll('[data-i18n-aria]')) {
+            el.setAttribute('aria-label', t(el.getAttribute('data-i18n-aria')));
+          }
+          for (const button of document.querySelectorAll('[data-lang-choice]')) {
+            const on = button.getAttribute('data-lang-choice') === lang;
+            button.classList.toggle('active', on);
+            button.setAttribute('aria-pressed', on ? 'true' : 'false');
+          }
+        }
 
         function fail(error) {
           const message = typeof error === 'string' ? error : (error && error.message) || String(error);
@@ -187,7 +296,7 @@
         }
 
         async function call(command, args) {
-          if (!invoke) throw new Error('IPC 不可用（这不是 Tauri 窗口）');
+          if (!invoke) throw new Error(t('err.ipc'));
           return invoke(command, args || {});
         }
 
@@ -228,6 +337,44 @@
           $('machines-empty').style.display = hasMachines ? 'none' : 'block';
         }
 
+        // The shell owns the language record (`<NINI_HOME>/desktop.json`);
+        // reading it first means this page always opens in the same language as
+        // the tray, even before the console has been visited.
+        async function bootLang() {
+          try {
+            const info = await call('nini_desktop_lang');
+            apply(info.lang);
+          } catch (error) {
+            const nav = (navigator.language || '').toLowerCase();
+            apply(nav.startsWith('en') ? 'en' : 'zh');
+          }
+        }
+
+        async function switchLang(next) {
+          apply(next);
+          try {
+            await call('nini_desktop_lang_set', { lang: lang, source: 'ui' });
+          } catch (error) {
+            console.warn('language not saved', error);
+          }
+        }
+
+        for (const button of document.querySelectorAll('[data-lang-choice]')) {
+          button.addEventListener('click', () => void switchLang(button.getAttribute('data-lang-choice')));
+        }
+
+        // A switch made in the tray (or another window) lands here too.
+        try {
+          if (window.__TAURI__ && window.__TAURI__.event) {
+            window.__TAURI__.event.listen('nini://lang', (event) => {
+              const next = event && event.payload && event.payload.lang;
+              if (next) apply(next);
+            });
+          }
+        } catch (error) {
+          console.warn('language event unavailable', error);
+        }
+
         $('pick-project').addEventListener('click', () => {
           $('remote-error').textContent = '';
           call('nini_desktop_select_project').catch(fail);
@@ -265,16 +412,17 @@
               ? { relay: $('relay-url').value.trim(), code: $('relay-code').value.trim().toUpperCase() }
               : { url: $('remote-url').value.trim(), token: $('remote-token').value.trim() };
           if (mode === 'direct' && !remote.url) {
-            fail('请填写远程 URL');
+            fail(t('err.url'));
             return;
           }
           if (mode === 'relay' && (!remote.relay || !remote.code)) {
-            fail('请填写 relay（默认 relay.flygpt.cc）与配对码');
+            fail(t('err.relay'));
             return;
           }
           call('nini_desktop_connect_remote', { remote }).catch(fail);
         });
 
+        void bootLang();
         refreshRecents();
       })();
     </script>
