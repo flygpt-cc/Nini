@@ -1,4 +1,4 @@
-.PHONY: help dev lint lint-py lint-ts format test e2e e2e-web build clean desktop-dev desktop-build
+.PHONY: help dev lint lint-py lint-ts format test e2e e2e-web build clean desktop-dev desktop-build desktop-build-universal
 
 help:
 	@echo "make dev    - run nini-service (:4096) and web console (:5173) together"
@@ -9,6 +9,7 @@ help:
 	@echo "make build  - build web/sdk bundles and Python wheels"
 	@echo "make desktop-dev   - run the Tauri desktop shell (loads the Vite dev server)"
 	@echo "make desktop-build - build Nini.app (debug, macOS) at apps/desktop/src-tauri/target/debug/bundle/macos"
+	@echo "make desktop-build-universal - build a release dmg that runs on Apple silicon and Intel Macs"
 	@echo "make format - auto-format Python and TS/JSON/MD"
 	@echo "make clean  - remove build artifacts, caches and virtualenvs"
 
@@ -51,6 +52,12 @@ desktop-dev:
 desktop-build:
 	pnpm -C apps/web build
 	PATH="$(HOME)/.cargo/bin:$$PATH" pnpm -C apps/desktop tauri build --debug
+
+# One dmg for both architectures: needs `rustup target add x86_64-apple-darwin`,
+# takes roughly twice as long as a native build.
+desktop-build-universal:
+	rustup target add x86_64-apple-darwin
+	PATH="$(HOME)/.cargo/bin:$$PATH" pnpm -C apps/desktop tauri build --target universal-apple-darwin --bundles dmg
 
 clean:
 	rm -rf dist .venv .pytest_cache .ruff_cache .expo

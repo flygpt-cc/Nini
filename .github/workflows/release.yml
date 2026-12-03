@@ -246,20 +246,37 @@ jobs:
         with:
           workspaces: apps/desktop/src-tauri -> target
 
-      - name: Build DMG (unsigned)
-        # TODO(release): add signing/notarization env (APPLE_CERTIFICATE,
-        # APPLE_CERTIFICATE_PASSWORD, APPLE_SIGNING_IDENTITY, APPLE_ID,
-        # APPLE_PASSWORD, APPLE_TEAM_ID) and drop APPLE_SIGNING_IDENTITY="-".
+      - name: Build DMG (universal, unsigned)
+        # One universal binary so the same dmg installs on Apple silicon and
+        # Intel Macs. TODO(release): add signing/notarization env
+        # (APPLE_CERTIFICATE, APPLE_CERTIFICATE_PASSWORD,
+        # APPLE_SIGNING_IDENTITY, APPLE_ID, APPLE_PASSWORD, APPLE_TEAM_ID) and
+        # drop APPLE_SIGNING_IDENTITY="-".
         env:
           APPLE_SIGNING_IDENTITY: '-'
           CI: 'true'
-        run: pnpm -C apps/desktop tauri build --bundles dmg
+        run: pnpm -C apps/desktop tauri build --target universal-apple-darwin --bundles dmg
+
+      - name: Verify both architectures are present
+        run: |
+          set -euo pipefail
+          bin=apps/desktop/src-tauri/target/universal-apple-darwin/release/nini-desktop
+          archs=$(lipo -archs "$bin")
+          echo "slices: $archs"
+          case "$archs" in
+            *arm64*) ;;
+            *) echo "missing arm64 slice" >&2; exit 1 ;;
+          esac
+          case "$archs" in
+            *x86_64*) ;;
+            *) echo "missing x86_64 slice" >&2; exit 1 ;;
+          esac
 
       - name: Upload DMG
         uses: actions/upload-artifact@v4
         with:
           name: desktop-dmg
-          path: apps/desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          path: apps/desktop/src-tauri/target/universal-apple-darwin/release/bundle/dmg/*.dmg
           if-no-files-found: error
           retention-days: 30
 
