@@ -31,6 +31,7 @@ WORKDIR /srv
 # Only the relay package is installed (fastapi + uvicorn + websockets), not the
 # daemon or the agent engine.
 COPY apps/nini-relay/pyproject.toml ./nini-relay/pyproject.toml
+COPY apps/nini-relay/README.pypi.md ./nini-relay/README.pypi.md
 COPY apps/nini-relay/nini_relay ./nini-relay/nini_relay
 RUN if [ -n "$PIP_INDEX_URL" ]; then \
         pip install --index-url "$PIP_INDEX_URL" ./nini-relay; \
