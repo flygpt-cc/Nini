@@ -92,6 +92,14 @@ def rewrite_version(text: str, new_version: str) -> str:
     return new_text
 
 
+def rewrite_literal(text: str, new_version: str) -> str:
+    pattern = re.compile(r'(?m)^(__version__\s*=\s*)"([^"]+)"')
+    new_text, count = pattern.subn(rf'\1"{new_version}"', text, count=1)
+    if count != 1:
+        die('could not find a line `__version__ = "x.y.z"` to rewrite')
+    return new_text
+
+
 def literal_version(path: Path) -> str | None:
     if not path.is_file():
         return None
@@ -143,7 +151,8 @@ def cmd_check(expect: str | None) -> int:
             return 1
     declared = len(versions)
     print(f"ok: {declared} pyproject files agree on version {version}")
-    report_literals(version)
+    if report_literals(version):
+        return 1
     return 0
 
 
@@ -172,9 +181,28 @@ def cmd_bump(new_version: str, dry_run: bool) -> int:
             path.write_text(new_text, encoding="utf-8")
         changed += 1
 
+    for rel in VERSION_LITERALS:
+        path = ROOT / rel
+        old_text = path.read_text(encoding="utf-8")
+        if literal_version(path) == new_version:
+            print(f"  =  {rel} (__version__ already {new_version})")
+            continue
+        new_text = rewrite_literal(old_text, new_version)
+        diff = difflib.unified_diff(
+            old_text.splitlines(keepends=True),
+            new_text.splitlines(keepends=True),
+            fromfile=f"a/{rel}",
+            tofile=f"b/{rel}",
+        )
+        sys.stdout.writelines(diff)
+        if not dry_run:
+            path.write_text(new_text, encoding="utf-8")
+        changed += 1
+
     verb = "would update" if dry_run else "updated"
-    print(f"\n{verb} {changed}/{len(PROJECTS)} pyproject files to {new_version}")
-    report_literals(new_version)
+    print(f"\n{verb} {changed}/{len(PROJECTS) + len(VERSION_LITERALS)} files to {new_version}")
+    if report_literals(new_version):
+        die("__version__ literals still disagree after the bump")
     if dry_run:
         print("dry run: nothing written")
     return 0
