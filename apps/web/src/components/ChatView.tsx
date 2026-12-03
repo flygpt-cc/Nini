@@ -11,6 +11,7 @@ import {
 } from 'react';
 
 import { timeAgo } from '../lib/format';
+import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import type { FilePart, Message, PolicyNotice } from '../lib/types';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
@@ -159,6 +160,17 @@ export function ChatView() {
   const busyNotice = useStore((state) => state.busyNotice);
   const retryBlockedSend = useStore((state) => state.retryBlockedSend);
   const dismissBusy = useStore((state) => state.dismissBusy);
+  const imageNotice = useStore((state) => state.imageNotice);
+  const dismissImageNotice = useStore((state) => state.dismissImageNotice);
+
+  /**
+   * The notice keeps the raw fields, so the banner reads in whatever language
+   * is active *now* (the user may switch zh/en after the refusal).
+   */
+  const imageCopy = useMemo(
+    () => (imageNotice ? imageUnsupportedCopy(imageNotice) : null),
+    [imageNotice],
+  );
 
   /**
    * A turn's policy summary belongs after the turn's *last assistant* message,
@@ -426,6 +438,20 @@ export function ChatView() {
           </button>
         )}
       </div>
+      {imageNotice && imageNotice.sessionId === session.id && imageCopy && (
+        <div className="image-turn" role="alert">
+          <div className="image-turn-text">
+            <strong>{imageCopy.title}</strong>
+            {imageCopy.scope && <span className="image-turn-scope">{imageCopy.scope}</span>}
+            <span className="muted small">{imageCopy.body}</span>
+          </div>
+          <div className="busy-turn-actions">
+            <button type="button" className="btn" onClick={dismissImageNotice}>
+              {t('action.close')}
+            </button>
+          </div>
+        </div>
+      )}
       {busyNotice && busyNotice.sessionId === session.id && (
         <div className="busy-turn" role="alert">
           <div className="busy-turn-text">

@@ -13,7 +13,8 @@
     "e2e:policy": "node scripts/e2e-policy-summary.mjs",
     "e2e:provider": "node scripts/e2e-provider-setup.mjs",
     "e2e:skills": "node scripts/e2e-skills-menu.mjs",
-    "e2e:upload": "node scripts/e2e-upload.mjs"
+    "e2e:upload": "node scripts/e2e-upload.mjs",
+    "e2e:image": "node scripts/e2e-image-error.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

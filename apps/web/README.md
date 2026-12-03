@@ -182,7 +182,7 @@ E2E_VIEWPORTS=390,1440 E2E_VIEWPORTS_SHOTS=430,768 node ...       # 额外只出
 
 ```bash
 node apps/web/scripts/i18n.test.mjs          # 缺失 key / 插值 / zh↔en 切换
-node apps/web/scripts/error-copy.test.mjs    # 401 / invalid_code / invalid_token / relay 离线分类
+node apps/web/scripts/error-copy.test.mjs    # 401 / invalid_code / relay / 409 忙回合 / 模型不支持图片
 node apps/web/scripts/capture-i18n-shots.mjs # 空状态 + 审批弹窗截图（真 service + mock）
 ```
 
@@ -362,7 +362,7 @@ src/
     i18n.ts               文案表（COPY.md 的 key）+ t() / 语言解析（无依赖）
     theme.ts              双主题解析/持久化 + data-theme / meta / 桌面窗口同步（无 React）
     useLang.ts            React 订阅：切换语言后重渲染整棵树
-    errorCopy.ts          连接失败 → error.* 文案（401 / invalid_code / invalid_token / relay）
+    errorCopy.ts          连接失败 / 409 忙回合 / 模型不支持图片 → error.* 文案
     diff.d.ts             diff@7 的本地类型垫片（无 @types/diff）
   store/
     events.ts             事件 reducer（幂等、按 id upsert）+ 历史合并

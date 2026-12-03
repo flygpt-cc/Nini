@@ -22,7 +22,7 @@ import {
   type RelayHooks,
 } from '../lib/api';
 import { t } from '../lib/i18n';
-import { promptBusyCopy } from '../lib/errorCopy';
+import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
 import { parseMessagePage, parseSnapshot } from '../lib/parse';
@@ -54,6 +54,7 @@ import {
   toast,
   type DataState,
   type HistoryPage,
+  type ImageNotice,
   type ToastKind,
 } from './events';
 
@@ -173,6 +174,8 @@ export interface WebStore extends DataState {
   retryBlockedSend(): Promise<void>;
   /** Hide the 409 banner (the user chose to wait). */
   dismissBusy(): void;
+  /** Hide the "model cannot read images" banner (after switching model / dropping it). */
+  dismissImageNotice(): void;
   abort(): Promise<void>;
   /**
    * `POST /api/permissions/{id}`. `scope` / `tool` (contract §23) are applied
@@ -267,6 +270,7 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   history: {},
   sending: {},
   busyNotice: null,
+  imageNotice: null,
   fileVersion: 0,
   toasts: [],
   ptyVersion: 0,
@@ -409,6 +413,7 @@ function dataStateOf(state: WebStore): DataState {
     history: state.history,
     sending: state.sending,
     busyNotice: state.busyNotice,
+    imageNotice: state.imageNotice,
     fileVersion: state.fileVersion,
     toasts: state.toasts,
     ptyVersion: state.ptyVersion,
@@ -432,6 +437,32 @@ export const useStore = create<WebStore>()((set, get) => {
   /** The 409 classifier for a caught send failure (`null` for other errors). */
   const busyOf = (error: unknown) =>
     error instanceof NiniApiError ? promptBusyCopy(error.body, error.code) : null;
+
+  /**
+   * The vision-capability classifier for a caught send failure: a prompt that
+   * carried an image to a text-only model 400s, and that is actionable copy
+   * (switch model / drop the image), not `发送失败：…（HTTP 400）`.
+   */
+  const imageOf = (error: unknown): ImageNotice | null => {
+    if (!(error instanceof NiniApiError)) return null;
+    const bodyText =
+      error.body !== null && typeof error.body === 'object'
+        ? (error.body as Record<string, unknown>)
+        : {};
+    const detail = typeof bodyText.detail === 'string' ? bodyText.detail : undefined;
+    const provider = typeof bodyText.provider_id === 'string' ? bodyText.provider_id : undefined;
+    const model = typeof bodyText.model === 'string' ? bodyText.model : undefined;
+    const hit = imageUnsupportedCopy({
+      code: error.code,
+      message: error.message,
+      detail,
+      body: error.body,
+      provider,
+      model,
+    });
+    if (!hit) return null;
+    return { code: error.code, message: error.message, detail, provider, model };
+  };
 
   /**
    * Send one prompt, recovering from a *stale* `409 session_busy` once.
@@ -472,7 +503,11 @@ export const useStore = create<WebStore>()((set, get) => {
     transport: NiniClient,
     attachments?: PromptAttachment[],
   ): Promise<void> => {
-    set({ sending: { ...get().sending, [sessionId]: true }, busyNotice: null });
+    set({
+      sending: { ...get().sending, [sessionId]: true },
+      busyNotice: null,
+      imageNotice: null,
+    });
     const session = get().sessions[sessionId];
     if (session) {
       set({ sessions: { ...get().sessions, [sessionId]: { ...session, status: 'running' } } });
@@ -492,6 +527,13 @@ export const useStore = create<WebStore>()((set, get) => {
         // Readable banner + abort action; never `发送失败：<session>（HTTP 409）`.
         // The attachments ride along so the retry resends the same turn.
         set({ busyNotice: { sessionId, text, seconds: busy.seconds, attachments } });
+        return;
+      }
+      const image = imageOf(error);
+      if (image) {
+        // A text-only model refused the attached image: say so (and which
+        // model), never the raw provider 400 body.
+        set({ imageNotice: { ...image, sessionId } });
         return;
       }
       // Success is visible on screen (the message row) — never toast it.
@@ -1303,6 +1345,8 @@ export const useStore = create<WebStore>()((set, get) => {
 
     dismissBusy: () => set({ busyNotice: null }),
 
+    dismissImageNotice: () => set({ imageNotice: null }),
+
     abort: async () => {
       const id = get().activeSessionId;
       const transport = get().transport;
@@ -1379,6 +1423,7 @@ export const useStore = create<WebStore>()((set, get) => {
         policyNotices: [],
         turnKey: {},
         busyNotice: null,
+        imageNotice: null,
       });
       try {
         const sessions = await requests.run((signal) =>

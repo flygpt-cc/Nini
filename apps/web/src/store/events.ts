@@ -18,6 +18,7 @@ import {
   toolNameFrom,
 } from '../lib/parse';
 import { permissionRecordText } from '../lib/permission';
+import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
 import type { PromptAttachment } from '../lib/upload';
@@ -56,6 +57,21 @@ export interface BusyNotice {
   attachments?: PromptAttachment[];
   /** How long the previous turn has been running (whole seconds). */
   seconds: number;
+}
+
+/**
+ * The provider refused an image because the model cannot read one.
+ *
+ * The raw fields are kept (not the formatted copy) so the banner re-renders in
+ * the current language; the copy itself comes from `imageUnsupportedCopy`.
+ */
+export interface ImageNotice {
+  sessionId?: string;
+  code?: string;
+  message?: string;
+  detail?: string;
+  provider?: string;
+  model?: string;
 }
 
 export interface HistoryPage {
@@ -101,6 +117,12 @@ export interface DataState {
   sending: Record<string, boolean>;
   /** Set when a send was refused with `409 session_busy` (readable banner). */
   busyNotice: BusyNotice | null;
+  /**
+   * Set when the provider refused the attached image because the model has no
+   * vision support: the chat shows *which* model and what to do, never the raw
+   * `400 invalid_parameter_error` body.
+   */
+  imageNotice: ImageNotice | null;
   fileVersion: number;
   toasts: Toast[];
   /**
@@ -598,11 +620,48 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
           : model
             ? `（${model}）`
             : '';
-      return withToast(
-        state,
-        code === 'aborted' ? 'info' : 'error',
-        code === 'aborted' ? message : `${code || 'error'}${where}: ${message}`,
-      );
+      // A failed turn ends here — no `message.completed` will arrive, so the
+      // composer must not stay in 「停止」: the user has to be able to switch
+      // model (or drop the image) and send again.
+      const ended: Partial<DataState> =
+        code === 'aborted' || !sessionId
+          ? {}
+          : {
+              sending: { ...state.sending, [sessionId]: false },
+              ...patchSession(state, sessionId, { status: 'idle' }),
+            };
+      if (code !== 'aborted') {
+        const detail = str(data.detail);
+        const image = imageUnsupportedCopy({
+          code,
+          message,
+          detail,
+          body: data.body ?? data.error ?? data.detail,
+          provider,
+          model,
+        });
+        if (image) {
+          return {
+            ...ended,
+            imageNotice: {
+              sessionId: sessionId ?? state.activeSessionId,
+              code,
+              message,
+              detail,
+              provider,
+              model,
+            },
+          };
+        }
+      }
+      return {
+        ...ended,
+        ...withToast(
+          state,
+          code === 'aborted' ? 'info' : 'error',
+          code === 'aborted' ? message : `${code || 'error'}${where}: ${message}`,
+        ),
+      };
     }
 
     case 'pty.data':

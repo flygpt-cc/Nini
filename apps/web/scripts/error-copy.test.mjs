@@ -17,7 +17,8 @@ const build = await compileForNode(
   [path.join(webDir, 'src/lib/errorCopy.ts'), path.join(webDir, 'src/lib/i18n.ts')],
   'nini-errcopy-',
 );
-const { connectErrorCopy, promptBusyCopy } = await build.load('lib/errorCopy.js');
+const { connectErrorCopy, promptBusyCopy, imageUnsupportedCopy } =
+  await build.load('lib/errorCopy.js');
 const { setLang, t } = await build.load('lib/i18n.js');
 
 test.after(() => build.cleanup());
@@ -106,4 +107,90 @@ test('the busy copy switches language too', () => {
   assert.match(copy.body, /abort/i);
   setLang('zh');
   assert.equal(promptBusyCopy({ code: 'session_busy' }).title, '上一回合仍在运行');
+});
+
+// ---------------------------------------------------------------------------
+// A text-only model refusing an image: actionable copy, never the provider 400
+// ---------------------------------------------------------------------------
+const DEEPSEEK_400 =
+  '400 invalid_parameter_error: The current model only supports text modality and does not support image input. Please remove the image content and retry.';
+const GATEWAY_400 = 'Unsupported Image';
+const JSON_400 = JSON.stringify(
+  {
+    error: {
+      message: 'bad request',
+      detail:
+        '{"code":"invalid_parameter_error","message":"the model Does Not Support Image content"}',
+    },
+  },
+  null,
+  2,
+);
+
+test('a text-modality refusal matches from message / detail / body', () => {
+  assert.ok(imageUnsupportedCopy({ code: 'http_400', message: DEEPSEEK_400 }));
+  assert.ok(imageUnsupportedCopy({ message: 'request failed', detail: DEEPSEEK_400 }));
+  assert.ok(imageUnsupportedCopy({ message: 'request failed', body: DEEPSEEK_400 }));
+  assert.ok(imageUnsupportedCopy({ body: { error: { message: DEEPSEEK_400 } } }));
+});
+
+test('the gateway wording and case variants match too', () => {
+  assert.ok(imageUnsupportedCopy({ code: 'http_400', message: GATEWAY_400 }));
+  assert.ok(imageUnsupportedCopy({ message: 'UNSUPPORTED IMAGE (model=gpt-4o-mini)' }));
+  assert.ok(imageUnsupportedCopy({ message: 'Only Supports Text Modality' }));
+  assert.ok(imageUnsupportedCopy({ message: 'this endpoint cannot take IMAGE INPUT' }));
+});
+
+test('a phrase buried in a long JSON body is still recognised', () => {
+  const copy = imageUnsupportedCopy({
+    code: 'http_400',
+    message: 'request failed',
+    body: JSON_400,
+  });
+  assert.ok(copy);
+  assert.doesNotMatch(copy.body, /invalid_parameter_error|invalid_parameter/);
+});
+
+test('a plain 400 that has nothing to do with images is not misclassified', () => {
+  assert.equal(
+    imageUnsupportedCopy({ code: 'http_400', message: 'bad request: unknown field' }),
+    null,
+  );
+  assert.equal(imageUnsupportedCopy({ code: 'http_400', message: 'model not found' }), null);
+  assert.equal(
+    imageUnsupportedCopy({ code: 'http_400', body: { error: 'invalid api key' } }),
+    null,
+  );
+  assert.equal(imageUnsupportedCopy({ code: 'http_500', message: 'internal error' }), null);
+  assert.equal(imageUnsupportedCopy({}), null);
+});
+
+test('the copy names provider · model but never the raw JSON', () => {
+  const copy = imageUnsupportedCopy({
+    code: 'http_400',
+    message: DEEPSEEK_400,
+    body: { error: DEEPSEEK_400, provider_id: 'deepseek-mainland', model: 'deepseek-v4-pro' },
+    provider: 'deepseek-mainland',
+    model: 'deepseek-v4-pro',
+  });
+  assert.equal(copy.scope, 'deepseek-mainland · deepseek-v4-pro');
+  assert.equal(copy.title, t('error.imageUnsupported.title'));
+  assert.equal(copy.body, t('error.imageUnsupported.body'));
+  assert.match(copy.body, /GLM-4\.6V/);
+  assert.doesNotMatch(copy.body, /invalid_parameter_error|400/);
+});
+
+test('the image copy switches language with the console', () => {
+  setLang('en');
+  const en = imageUnsupportedCopy({ message: DEEPSEEK_400 });
+  assert.equal(en.title, 'The model does not take images');
+  assert.equal(
+    en.body,
+    'This model does not accept image input. Switch to a vision model (GLM-4.6V, Qwen-VL, GPT-4o, Claude, Gemini) or remove the image and resend.',
+  );
+  setLang('zh');
+  assert.equal(
+    imageUnsupportedCopy({ message: DEEPSEEK_400 }).body,
+    '当前模型不支持图片输入。请切换到视觉模型（如 GLM-4.6V、Qwen-VL、GPT-4o、Claude、Gemini），或移除图片后重发。',
+  );
 });

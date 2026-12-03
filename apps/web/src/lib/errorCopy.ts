@@ -50,6 +50,77 @@ export function promptBusyCopy(body: unknown, code?: string): BusyPromptCopy | n
   };
 }
 
+/** A provider refusal because the chosen model cannot read the attached image. */
+export interface ImageUnsupportedCopy extends ErrorCopy {
+  /** `provider · model` when the failure named them; never the raw JSON. */
+  scope?: string;
+}
+
+/** Raw fields a provider failure can hide the reason in. */
+export interface ImageErrorInput {
+  /** Stable error code from the event / HTTP status (`http_400`, …). */
+  code?: string;
+  message?: string;
+  detail?: string;
+  /** Parsed body (object or raw text) as delivered by the service. */
+  body?: unknown;
+  provider?: string;
+  model?: string;
+}
+
+/**
+ * Vision-capability refusals, as the gateways actually word them.
+ *
+ * Seen in practice: `Unsupported Image` (gateway) and DeepSeek-style
+ * `400 invalid_parameter_error: The current model only supports text modality
+ * and does not support image input.` The wording is vendor-specific, so the
+ * match is on the *statement* — "cannot do images" — anywhere in the failure,
+ * case-insensitively, including when the phrase sits inside a large JSON body.
+ */
+const IMAGE_UNSUPPORTED_RE =
+  /does\s*n[o']?t\s+support\s+(?:image|vision)|only\s+supports?\s+text\s+modality|unsupported\s+image|image[\s_-]*input|不支持(?:图片|图像|视觉)/i;
+
+function failureText(input: ImageErrorInput): string {
+  const body =
+    input.body == null
+      ? ''
+      : typeof input.body === 'string'
+        ? input.body
+        : (() => {
+            try {
+              return JSON.stringify(input.body);
+            } catch {
+              return String(input.body);
+            }
+          })();
+  return [input.code, input.message, input.detail, body]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .join('\n');
+}
+
+/**
+ * Recognise "this model cannot take image input" and turn it into copy the user
+ * can act on (switch model / remove the image).
+ *
+ * Returns `null` for every other failure so callers keep their generic path —
+ * the console never *predicts* missing vision support, it only reacts to a
+ * provider that actually refused the image.
+ */
+export function imageUnsupportedCopy(input: ImageErrorInput): ImageUnsupportedCopy | null {
+  if (!IMAGE_UNSUPPORTED_RE.test(failureText(input))) return null;
+  const provider = input.provider?.trim();
+  const model = input.model?.trim();
+  const scope =
+    provider && model
+      ? t('error.providerModel', { provider, model })
+      : (model ?? provider ?? undefined) || undefined;
+  return {
+    title: t('error.imageUnsupported.title'),
+    body: t('error.imageUnsupported.body'),
+    scope,
+  };
+}
+
 /**
  * Classify a connect/bootstrap failure into the copy table's `error.*` entries.
  *

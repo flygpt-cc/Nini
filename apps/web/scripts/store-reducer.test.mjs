@@ -301,3 +301,46 @@ test('an abort notice is info and carries no provider suffix', () => {
   assert.equal(toast.kind, 'info');
   assert.equal(toast.text, 'turn aborted');
 });
+
+test('a text-only model refusing an image sets the image notice, never a raw 400 toast', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'error', {
+      code: 'http_400',
+      message:
+        '400 invalid_parameter_error: The current model only supports text modality and does not support image input.',
+      provider_id: 'glm-mainland',
+      model: 'glm-5.3',
+    }),
+  ]);
+  assert.ok(state.imageNotice, 'the banner state must be set');
+  assert.equal(state.imageNotice.sessionId, SESSION);
+  assert.equal(state.imageNotice.model, 'glm-5.3');
+  assert.equal(state.imageNotice.provider, 'glm-mainland');
+  // The raw provider JSON is exactly what must *not* reach the user surface.
+  assert.equal((state.toasts ?? []).length, 0);
+  assert.doesNotMatch(JSON.stringify(state.toasts ?? []), /invalid_parameter_error/);
+});
+
+test('a non-image error still goes through the generic toast path', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'error', { code: 'http_500', message: 'internal error' }),
+  ]);
+  assert.ok(!state.imageNotice);
+  assert.equal(state.toasts.at(-1).kind, 'error');
+});
+
+test('a failed turn releases the composer (no message.completed will arrive)', () => {
+  const base = {
+    ...emptyState(),
+    sessions: {
+      [SESSION]: { id: SESSION, title: 't', cwd: '/tmp', model: 'm', status: 'running' },
+    },
+    sending: { [SESSION]: true },
+  };
+  const { state } = apply(base, [
+    envelope(1, 'error', { code: 'http_400', message: 'Unsupported Image' }),
+  ]);
+  assert.equal(state.sending[SESSION], false);
+  assert.equal(state.sessions[SESSION].status, 'idle');
+  assert.ok(state.imageNotice);
+});

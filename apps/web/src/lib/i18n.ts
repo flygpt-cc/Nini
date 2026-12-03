@@ -388,6 +388,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{provider} · {model}',
     en: '{provider} · {model}',
   },
+  'error.imageUnsupported.title': {
+    zh: '当前模型不支持图片',
+    en: 'The model does not take images',
+  },
+  'error.imageUnsupported.body': {
+    zh: '当前模型不支持图片输入。请切换到视觉模型（如 GLM-4.6V、Qwen-VL、GPT-4o、Claude、Gemini），或移除图片后重发。',
+    en: 'This model does not accept image input. Switch to a vision model (GLM-4.6V, Qwen-VL, GPT-4o, Claude, Gemini) or remove the image and resend.',
+  },
   'error.rpcDisconnected.title': {
     zh: '连接中断',
     en: 'Connection dropped',
