@@ -23,7 +23,7 @@ from textual.binding import Binding
 from textual.containers import Vertical, VerticalScroll
 from textual.geometry import Size
 from textual.message import Message
-from textual.screen import ModalScreen
+from textual.screen import ModalScreen, Screen
 from textual.scroll_view import ScrollView
 from textual.strip import Strip
 from textual.widgets import Input, OptionList, Static, TextArea
@@ -33,6 +33,7 @@ from textual.widgets.text_area import TextAreaTheme
 from nini_cli.config import SCROLLBAR_MODES
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
+from nini_cli.tui import splash
 from nini_cli.tui.keymap import ACTIONS, Keymap
 from nini_cli.tui.models import MessageData, PermissionEntry, SessionData
 from nini_cli.tui.render import (
@@ -42,6 +43,7 @@ from nini_cli.tui.render import (
     empty_transcript,
     relative_time,
     render_earlier,
+    render_loading,
     render_message,
     render_opening,
     render_policy_summary,
@@ -624,6 +626,7 @@ EMPTY_BLOCK_ID = "__empty__"
 WELCOME_BLOCK_ID = "__welcome__"
 """Pseudo block: a session list is loaded but no transcript is open yet."""
 EARLIER_BLOCK_ID = "__earlier__"
+WAITING_BLOCK_ID = "__waiting__"
 """Pseudo block at the top: the "load earlier" row for a paged transcript."""
 POLICY_BLOCK_PREFIX = "policy:"
 """Pseudo message id prefix for a turn's folded policy summary."""
@@ -721,6 +724,10 @@ class TranscriptView(ScrollView):
         #: ``idle`` / ``loading`` / ``error`` / ``capped`` — the row above the
         #: oldest loaded message (see ``render_earlier``).
         self.earlier_state = "idle"
+        #: Motion clock for the loading rows (opening / earlier / waiting); the
+        #: app advances it only while one of them is actually on screen.
+        self.motion_ms = 0.0
+        self._motion_repaints = 0
         self._earlier_armed = True
         """False until the viewport leaves the top, so one page per approach."""
         self._anchor_block: tuple[str, int] | None = None
@@ -855,6 +862,8 @@ class TranscriptView(ScrollView):
             return WELCOME_BLOCK_ID
         if kind == "earlier":
             return EARLIER_BLOCK_ID
+        if kind == "waiting":
+            return WAITING_BLOCK_ID
         return ident
 
     def _layout(self, messages: Sequence[MessageData]) -> list[tuple[str, str, str]]:
@@ -917,6 +926,10 @@ class TranscriptView(ScrollView):
         for turn in groups:
             if turn not in placed:
                 layout.append(("policy", turn, turn))
+        app = self._app_or_none()
+        waiting = getattr(app, "waiting_for_first_token", None)
+        if callable(waiting) and waiting():
+            layout.append(("waiting", WAITING_BLOCK_ID, ""))
         return layout
 
     def _rebuild(self, layout: Sequence[tuple[str, str, str]]) -> None:
@@ -953,6 +966,45 @@ class TranscriptView(ScrollView):
             if block.kind == "policy":
                 block.lines = None
                 block.height = None
+
+    # -- motion ----------------------------------------------------------
+    def _app_or_none(self) -> Any | None:
+        """The owning app, or ``None`` for a headless view (unit tests)."""
+
+        try:
+            return self.app
+        except Exception:  # noqa: BLE001 — no active app context
+            return None
+
+    def _theme_name(self) -> str:
+        return str(getattr(self._app_or_none(), "palette_name", pal.active().name))
+
+    def _truecolor(self) -> bool:
+        return splash.truecolor_console(getattr(self._app_or_none(), "console", None))
+
+    def tick_motion(self, elapsed_ms: float) -> None:
+        """Advance the loading-row animation: repaint only those blocks.
+
+        Called by the app's motion timer (10 fps) while something is loading.
+        The block heights never change on a frame, so no reflow is needed and a
+        long transcript is not re-measured.
+        """
+
+        self.motion_ms = max(0.0, float(elapsed_ms))
+        changed = False
+        for block in self._blocks:
+            if block.kind in {"empty", "earlier", "waiting"}:
+                block.lines = None
+                changed = True
+        if changed:
+            self._motion_repaints += 1
+            self.refresh()
+
+    @property
+    def motion_repaints(self) -> int:
+        """How many frames the loading rows were actually repainted (tests)."""
+
+        return self._motion_repaints
 
     # -- geometry --------------------------------------------------------
     def _width(self) -> int:
@@ -1002,6 +1054,9 @@ class TranscriptView(ScrollView):
                     width=width,
                     console=self._ensure_console(width),
                     title=title,
+                    elapsed_ms=self.motion_ms,
+                    theme=self._theme_name(),
+                    truecolor=self._truecolor(),
                 )
             return empty_transcript(width=width, console=self._ensure_console(width))
         if block.kind == "earlier":
@@ -1016,6 +1071,24 @@ class TranscriptView(ScrollView):
                 width=width,
                 console=self._ensure_console(width),
                 limit=self.store.message_limit,
+                elapsed_ms=self.motion_ms,
+                theme=self._theme_name(),
+                truecolor=self._truecolor(),
+            )
+        if block.kind == "waiting":
+            block.cards = []
+            width = self._width()
+            elapsed = 0.0
+            elapsed_fn = getattr(self.app, "waiting_elapsed_ms", None)
+            if callable(elapsed_fn):
+                elapsed = float(elapsed_fn() or 0.0)
+            return render_loading(
+                "waiting",
+                width=width,
+                console=self._ensure_console(width),
+                elapsed_ms=elapsed,
+                theme=self._theme_name(),
+                truecolor=self._truecolor(),
             )
         if block.kind == "policy":
             block.cards = []
@@ -1369,7 +1442,10 @@ class TranscriptView(ScrollView):
             # they are at the bottom.
             if new_value < self.max_scroll_y:
                 self._follow = False
-        else:
+        elif self.max_scroll_y > 0:
+            # A transient zero scroll range (virtual size not laid out yet) must
+            # not read as "the reader is at the bottom": that would make the
+            # next reflow snap an explicit `go_top()` back to the end.
             self._follow = new_value >= self.max_scroll_y
         if new_value < LOAD_EARLIER_THRESHOLD:
             self._maybe_request_earlier()
@@ -2812,9 +2888,140 @@ __all__ = [
     "SessionPanel",
     "SessionSelected",
     "SessionsScreen",
+    "SplashScreen",
     "StatusBar",
     "TranscriptView",
     "at_token",
     "command_token",
     "fuzzy_score",
 ]
+
+
+# --------------------------------------------------------------------- splash
+class SplashScreen(Screen):
+    """The cold-start entry overlay (``docs/brand/MOTION.md``).
+
+    It paints the brand mark + wordmark + one indigo scan line for at most
+    600 ms **while** bootstrap runs underneath.  It owns no focus: the app's key
+    handler skips it on the first key and inserts that key into the prompt, and
+    a click anywhere skips it too.  ``NINI_SPLASH=0`` / screenshot mode / the
+    test harness never push it at all.
+    """
+
+    DEFAULT_CSS = """
+    SplashScreen {
+        background: $nini-ink;
+        align: center middle;
+    }
+    #splash-frame {
+        width: auto;
+        height: auto;
+        text-align: center;
+    }
+    """
+
+    def __init__(
+        self,
+        *,
+        reduced: bool = False,
+        truecolor: bool = True,
+        theme: str = "dark",
+        clock: Any | None = None,
+        auto: bool = True,
+    ) -> None:
+        super().__init__()
+        self.reduced = reduced
+        self.truecolor = truecolor
+        self.theme = theme
+        self._clock = clock or time.monotonic
+        self._auto = auto
+        self._started = 0.0
+        self._elapsed_ms = 0.0
+        self._rendered: list[Text] = []
+        self._timer: Any | None = None
+        self.frames = 0
+        """How many frames this overlay painted (tests assert it is bounded)."""
+
+    def compose(self) -> ComposeResult:
+        yield Static(Text(""), id="splash-frame")
+
+    def on_mount(self) -> None:
+        self._started = self._clock()
+        self._paint(0.0)
+        if self._auto:
+            interval = splash.FRAME_MS / 1000
+            self._timer = self.set_interval(interval, self._tick)
+
+    @property
+    def elapsed_ms(self) -> float:
+        """Milliseconds since the overlay mounted (or the driven fake clock)."""
+
+        return max(0.0, (self._clock() - self._started) * 1000.0)
+
+    @property
+    def frame_lines(self) -> list[Text]:
+        """The frame currently painted (tests inspect the mark / wordmark rows)."""
+
+        return self._rendered
+
+    def _paint(self, elapsed: float) -> None:
+        frame = splash.render_splash(
+            elapsed,
+            theme=self.theme,
+            truecolor=self.truecolor,
+            reduced=self.reduced,
+        )
+        self._rendered = frame
+        self._elapsed_ms = max(0.0, float(elapsed))
+        text = Text()
+        for index, line in enumerate(frame):
+            if index:
+                text.append("\n")
+            text.append(line)
+        self.frames += 1
+        self.query_one("#splash-frame", Static).update(text)
+
+    def _apply(self, elapsed_ms: float) -> bool:
+        """Paint ``elapsed_ms``; at the boundary stop and hand back to the app.
+
+        Public-ish so tests can drive the exact 600 ms edge with ``advance``
+        instead of sleeping: the production interval and the test both go
+        through this one function.
+        """
+
+        if not splash.splash_visible(elapsed_ms, reduced=self.reduced):
+            self._stop()
+            finish = getattr(self.app, "finish_splash", None)
+            if callable(finish):
+                finish()
+            return False
+        self._paint(elapsed_ms)
+        return True
+
+    def advance(self, elapsed_ms: float) -> bool:
+        """Test hook: apply one frame at ``elapsed_ms`` (no wall clock involved)."""
+
+        return self._apply(elapsed_ms)
+
+    def _tick(self) -> None:
+        self._apply(self.elapsed_ms)
+
+    def _stop(self) -> None:
+        timer, self._timer = self._timer, None
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001 — already stopped
+                pass
+
+    def on_unmount(self) -> None:
+        self._stop()
+
+    def on_click(self, event: Any = None) -> None:
+        self.skip()
+
+    def skip(self) -> None:
+        self._stop()
+        finish = getattr(self.app, "finish_splash", None)
+        if callable(finish):
+            finish()

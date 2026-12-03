@@ -41,6 +41,7 @@ from textual.widgets import Static
 
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
+from nini_cli.tui import splash as motion
 from nini_cli.tui.client import TuiClient, make_client, supports
 from nini_cli.tui.keymap import (
     LEADER_KEY_ACTION,
@@ -75,6 +76,7 @@ from nini_cli.tui.widgets import (
     SessionPanel,
     SessionSelected,
     SessionsScreen,
+    SplashScreen,
     StatusBar,
     TranscriptView,
     TurnStatus,
@@ -93,6 +95,9 @@ LOAD_EARLIER_PAGE = 50
 
 PROMPT_QUEUE_MAX = 10
 """The service's per-session queue cap (contract §28): the 11th is 429."""
+
+MOTION_FRAME_MS = 100
+"""Loading-row repaint cadence (10 fps), only while something is in flight."""
 
 _BUSY_SECONDS_RE = re.compile(r'(?:running_ms"?\s*:\s*(\d+)|\((\d+)s\))', re.IGNORECASE)
 
@@ -195,6 +200,8 @@ class NiniTUIApp(App[None]):
         keymap: Keymap | None = None,
         reconnect_initial: float = 0.5,
         flush_interval: float = 0.04,
+        splash: bool | None = None,
+        splash_manual: bool = False,
     ) -> None:
         # Resolve the palette *before* ``App.__init__``: Textual queries
         # ``get_theme_variable_defaults()`` while building its stylesheet.
@@ -218,6 +225,14 @@ class NiniTUIApp(App[None]):
         self.workspace_root = workspace_root
         self._reconnect_initial = reconnect_initial
         self._flush_interval = flush_interval
+        #: Entry overlay: ``None`` = auto (on for users, off under pytest),
+        #: ``False`` for screenshots, and ``NINI_SPLASH=0`` always wins.
+        self.splash_enabled = motion.splash_enabled(splash)
+        #: Test hook: push the overlay but let the caller drive ``advance``
+        #: frames instead of starting Textual's real-time interval.
+        self._splash_manual = splash_manual
+        self._splash_active = False
+        self._splash_screen: Any | None = None
 
         self.store = TuiStore()
         # Contract §24: the daemon started from this environment honours
@@ -249,6 +264,12 @@ class NiniTUIApp(App[None]):
         self._notices_announced = False
         self._loading_earlier = False
         self._hint_plain = ""
+        # -- entry / loading motion (MOTION.md) ---------------------------
+        self._motion_timer: Any | None = None
+        """10 fps repaint of the loading rows; alive only while one is shown."""
+        self._awaiting_first_token = False
+        """A prompt was sent and no token has landed yet (renders 等待模型…)."""
+        self._waiting_shown = False
         # Turn status: one 10 fps interval while a turn runs (the status row
         # animates), and a single one-shot hold timer after it ends.  Idle keeps
         # no timer at all — the N72 CPU budget.
@@ -416,6 +437,122 @@ class NiniTUIApp(App[None]):
         if self.keymap_warnings:
             self._refresh_views(Change(structural=True))
         self.run_worker(self._bootstrap(), name="bootstrap", exclusive=True)
+        # The entry overlay is painted *while* the service probe runs, so it
+        # hides latency instead of adding to it.  Input is live underneath: the
+        # first key skips the overlay and is inserted into the prompt.
+        self._start_splash()
+
+    # ------------------------------------------------------- entry / motion
+    def _start_splash(self) -> None:
+        if not self.splash_enabled or self._splash_active:
+            return
+        screen = SplashScreen(
+            reduced=motion.reduced_motion(),
+            truecolor=motion.truecolor_console(self.console),
+            theme=self._theme_name,
+            auto=not self._splash_manual,
+        )
+        self._splash_screen = screen
+        self._splash_active = True
+        self.push_screen(screen)
+
+    def finish_splash(self) -> None:
+        """Skip or finish the entry: clear the overlay, never leave residue."""
+
+        if not self._splash_active:
+            return
+        self._splash_active = False
+        screen, self._splash_screen = self._splash_screen, None
+        if screen is not None and self.screen is screen:
+            try:
+                self.pop_screen()
+            except Exception:  # noqa: BLE001 — teardown
+                pass
+        try:
+            self.prompt.focus()
+        except Exception:  # noqa: BLE001 — not mounted yet
+            pass
+
+    @property
+    def splash_active(self) -> bool:
+        return self._splash_active
+
+    @property
+    def motion_timer_active(self) -> bool:
+        """True while the loading rows are animating (tests: False when idle)."""
+
+        return self._motion_timer is not None
+
+    def waiting_for_first_token(self) -> bool:
+        """A prompt was sent and the model has not produced a token yet."""
+
+        if not self._awaiting_first_token:
+            return False
+        return self.store.turn_is_running() and self.store.turn_state == "thinking"
+
+    def waiting_elapsed_ms(self) -> int:
+        return int(self.store.turn_elapsed_ms() or 0)
+
+    def _motion_kind(self) -> str | None:
+        if self._exiting:
+            return None
+        if self.opening_session:
+            return "opening"
+        # The timer is armed *by* this method, so it can fire one last time while
+        # the app tears down: children are removed before ``on_unmount`` runs, and
+        # `query_one` then raises `NoMatches`.  Nothing is animating any more, so
+        # the tick reports "idle" and stops itself instead of failing the run.
+        try:
+            earlier = self.transcript.earlier_state
+        except Exception:  # noqa: BLE001 — transcript already unmounted
+            return None
+        if earlier == "loading":
+            return "earlier"
+        if self.waiting_for_first_token():
+            return "waiting"
+        return None
+
+    def _sync_motion(self) -> None:
+        """Start/stop the loading timer and keep the waiting row in the layout."""
+
+        if self._awaiting_first_token and (
+            not self.store.turn_is_running() or self.store.turn_state != "thinking"
+        ):
+            # First token (or a tool) arrived, or the turn ended: the waiting
+            # line has done its job.  A later return to `thinking` is not a
+            # first token any more and must not resurrect it.
+            self._awaiting_first_token = False
+        waiting = self.waiting_for_first_token()
+        if waiting != self._waiting_shown:
+            self._waiting_shown = waiting
+            try:
+                self.transcript.refresh_content(structural=True)
+            except Exception:  # noqa: BLE001 — before mount / teardown
+                pass
+        if self._motion_kind() is None:
+            self._stop_motion_timer()
+            return
+        if self._motion_timer is None:
+            self._motion_timer = self.set_interval(
+                MOTION_FRAME_MS / 1000, self._tick_motion
+            )
+
+    def _stop_motion_timer(self) -> None:
+        timer, self._motion_timer = self._motion_timer, None
+        if timer is not None:
+            try:
+                timer.stop()
+            except Exception:  # noqa: BLE001 — already stopped
+                pass
+
+    def _tick_motion(self) -> None:
+        if self._motion_kind() is None:
+            self._stop_motion_timer()
+            return
+        try:
+            self.transcript.tick_motion(time.monotonic() * 1000.0)
+        except Exception:  # noqa: BLE001 — the rows are cosmetic
+            self._stop_motion_timer()
 
     async def _bootstrap(self) -> None:
         if self._bootstrapping:
@@ -517,8 +654,21 @@ class NiniTUIApp(App[None]):
         Clicking the transcript / sidebar focuses that panel (so PgUp and arrows
         work), but the next character must not be swallowed by a widget: focus
         returns to the prompt and the character is inserted verbatim.
+
+        During the entry overlay the first key is never lost either: it skips
+        the splash and, when printable, is typed into the prompt immediately.
         """
 
+        if self._splash_active:
+            self.finish_splash()
+            if event.is_printable and event.character and not self._modal_open():
+                try:
+                    self.type_through(event.character)
+                except Exception:  # noqa: BLE001 — fall back to normal handling
+                    return
+                event.stop()
+                event.prevent_default()
+            return
         if (
             event.is_printable
             and not self._modal_open()
@@ -548,7 +698,9 @@ class NiniTUIApp(App[None]):
         self._exiting = True
         self._clear_leader()
         self._stop_turn_timer()
+        self._stop_motion_timer()
         self._cancel_fade_timer()
+        self._splash_active = False
         if self.pump is not None:
             await self.pump.stop()
         if self._client is not None:
@@ -704,6 +856,7 @@ class NiniTUIApp(App[None]):
         client = self._ensure_client()
         self._loading_earlier = True
         self.transcript.set_earlier_state("loading")
+        self._sync_motion()
         try:
             if not supports(client, "messages_page"):
                 raise RuntimeError("this client cannot page history")
@@ -714,6 +867,7 @@ class NiniTUIApp(App[None]):
             # The row itself is the error surface (click = retry); a transcript
             # line here would count as a message and skew the loaded counter.
             self.transcript.set_earlier_state("error")
+            self._sync_motion()
             self._toast(t("tui.loadEarlierFailed", detail=exc), severity="warning")
             return False
         finally:
@@ -723,6 +877,7 @@ class NiniTUIApp(App[None]):
             return False
         change = self.store.prepend_page(payload, session_id=session_id)
         self.transcript.set_earlier_state("idle")
+        self._sync_motion()
         self.transcript.refresh_content(structural=True, preserve_anchor=True)
         self._refresh_status()
         self._refresh_hint()
@@ -753,6 +908,7 @@ class NiniTUIApp(App[None]):
         )
         self._refresh_hint()
         self._refresh_approval()
+        self._sync_motion()
 
     def _refresh_all(self, *, force: bool = False) -> None:
         self._refresh_status()
@@ -763,6 +919,7 @@ class NiniTUIApp(App[None]):
         self.transcript.refresh_content(force=force, structural=True)
         self._refresh_hint()
         self._refresh_approval()
+        self._sync_motion()
 
     def _refresh_status(self) -> None:
         workspace = self.workspace_root or self.store.workspace
@@ -1035,6 +1192,7 @@ class NiniTUIApp(App[None]):
         self.store.reset_turn()
         self._cancel_fade_timer()
         self._stop_turn_timer()
+        self._awaiting_first_token = False
         self._turn_second = None
         if self.store.active is not None and self.store.active.status == "running":
             self.store.begin_turn()
@@ -1522,9 +1680,12 @@ class NiniTUIApp(App[None]):
         # caller (or `run_tui --screenshot`) starts waiting for the turn.
         self.store.turn_started = True
         if not busy:
-            # A fresh turn: show `● 思考中` immediately, before the POST lands.
+            # A fresh turn: show `● 思考中` immediately, before the POST lands,
+            # and a `等待模型…` row in the transcript until the first token.
             self.store.begin_turn()
+            self._awaiting_first_token = True
             self._sync_turn_status()
+            self._sync_motion()
         self._refresh_hint()
         if self.store.active_session is None:
             # Typing before picking a session is not an error: open the newest
@@ -1553,10 +1714,15 @@ class NiniTUIApp(App[None]):
 
     async def _open_recent_then_send(self, text: str) -> None:
         await self._open_recent_session()
+        # Opening a session resets the turn state; this prompt starts one.
+        self._awaiting_first_token = True
+        self._sync_motion()
         await self._send(text)
 
     async def _open_recent_then_send_priority(self, text: str) -> None:
         await self._open_recent_session()
+        self._awaiting_first_token = True
+        self._sync_motion()
         await self._send_priority(text)
 
     async def _send_priority(self, text: str) -> None:

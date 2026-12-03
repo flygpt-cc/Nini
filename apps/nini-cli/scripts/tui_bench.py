@@ -305,7 +305,12 @@ def run_child(*, messages: int, stream_rate: float) -> int:
     from nini_cli.tui.keymap import Keymap
 
     client = BenchClient(bench_messages(messages), stream_rate=stream_rate)
-    app = NiniTUIApp(client=client, keymap=Keymap.default(), reconnect_initial=0.05)
+    # The bench measures the steady-state UI: the 600 ms entry overlay has its
+    # own pty evidence (``tui_splash_pty.py``) and would otherwise be timed as
+    # startup latency even though it never blocks the composer.
+    app = NiniTUIApp(
+        client=client, keymap=Keymap.default(), reconnect_initial=0.05, splash=False
+    )
 
     stop = threading.Event()
     request: dict[str, Any] = {"label": "", "seconds": 0.0}

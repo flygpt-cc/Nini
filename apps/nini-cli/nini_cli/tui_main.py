@@ -68,6 +68,8 @@ def run_tui(
             service_url=service_url,
             project=project,
             workspace_root=workspace_root,
+            # Evidence must be deterministic: no entry overlay in the still.
+            splash=False,
         )
         async with app.run_test(size=size) as pilot:
             try:

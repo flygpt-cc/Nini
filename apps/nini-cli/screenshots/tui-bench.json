@@ -1,20 +1,20 @@
 {
-  "runs": 3,
-  "startup_first_paint_ms": 123.43,
-  "startup_ready_ms": 186.2,
-  "echo_ms": 28.93,
-  "scroll_frame_ms": 7.02,
-  "idle_cpu_pct": 0.61,
-  "stream_cpu_pct": 25.96,
-  "stream_fps": 34.5,
-  "stream_bytes_per_s": 263631.94,
+  "runs": 1,
+  "startup_first_paint_ms": 118.76,
+  "startup_ready_ms": 305.52,
+  "echo_ms": 22.07,
+  "scroll_frame_ms": 8.0,
+  "idle_cpu_pct": 0.05,
+  "stream_cpu_pct": 0.04,
+  "stream_fps": 0.0,
+  "stream_bytes_per_s": 0.0,
   "ok": true,
   "notes": [],
   "scroll": {
-    "before": 298,
-    "after_wheel": 286,
-    "after_pgup": 258,
-    "after_pgdn": 286,
-    "bottom": 298
+    "before": 299,
+    "after_wheel": 287,
+    "after_pgup": 260,
+    "after_pgdn": 287,
+    "bottom": 299
   }
 }

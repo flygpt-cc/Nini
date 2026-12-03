@@ -200,6 +200,9 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.hover.select": ("↗ 点击选择", "↗ click to select"),
     "tui.hover.approval": ("↗ 点击聚焦，y/a/n 选择", "↗ click to focus, y/a/n to choose"),
     "tui.opening": ("正在打开 {title}…", "Opening {title}…"),
+    # Loading row after a prompt is sent and before the first token streams in.
+    "tui.waiting.model": ("等待模型…", "Waiting for the model…"),
+    "tui.waiting.still": ("仍在等待…", "Still waiting…"),
     "tui.hint.generating": ("正在生成…", "Generating…"),
     # Turn status line (contract N95/N97): running states + finished reasons.
     "tui.turn.thinking": ("思考中", "Thinking"),

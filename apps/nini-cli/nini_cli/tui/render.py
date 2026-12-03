@@ -27,6 +27,7 @@ from textual.strip import Strip
 from nini_cli.i18n import t
 from nini_cli.policy import policy_text
 from nini_cli.tui import palette as pal
+from nini_cli.tui import splash
 from nini_cli.tui.markdown import RENDERER
 from nini_cli.tui.models import MessageData, PartData, PolicyGroup
 from nini_cli.tui.status_line import clip, spinner_glyph
@@ -698,16 +699,59 @@ def empty_transcript(*, width: int, console: Console) -> list[Strip]:
     return lines.wrap()
 
 
-def render_opening(*, width: int, console: Console, title: str) -> list[Strip]:
-    """One dim line while a cold session's first page is in flight."""
+def render_loading(
+    kind: str,
+    *,
+    width: int,
+    console: Console,
+    elapsed_ms: float = 0.0,
+    title: str = "",
+    theme: str | None = None,
+    truecolor: bool | None = None,
+) -> list[Strip]:
+    """A small pulsing mark + label + one indigo sweep (MOTION.md loading).
 
+    ``kind`` is ``opening`` / ``earlier`` / ``waiting``; the frame depends only
+    on ``elapsed_ms``, so the app's motion timer can repaint exactly this block.
+    """
+
+    resolved_theme = theme or pal.active().name
+    if truecolor is None:
+        truecolor = splash.truecolor_console(console)
     lines = _Lines(console, max(1, width))
-    row = Text()
-    row.append(INDENT)
-    row.append("· ", style=pal.DIM)
-    row.append(t("tui.opening", title=title), style=pal.DIM)
-    lines.add(row)
+    for row in splash.loading_lines(
+        kind,
+        elapsed_ms,
+        title=title,
+        theme=resolved_theme,
+        truecolor=truecolor,
+        reduced=splash.reduced_motion(),
+        width=width,
+    ):
+        lines.add(row)
     return lines.wrap()
+
+
+def render_opening(
+    *,
+    width: int,
+    console: Console,
+    title: str,
+    elapsed_ms: float = 0.0,
+    theme: str | None = None,
+    truecolor: bool | None = None,
+) -> list[Strip]:
+    """While a cold session's first page is in flight: mark + ``正在打开 …``."""
+
+    return render_loading(
+        "opening",
+        width=width,
+        console=console,
+        elapsed_ms=elapsed_ms,
+        title=title,
+        theme=theme,
+        truecolor=truecolor,
+    )
 
 
 def render_welcome(
@@ -730,21 +774,53 @@ def render_welcome(
     return lines.wrap()
 
 
-def render_earlier(state: str, *, width: int, console: Console, limit: int = 500) -> list[Strip]:
+def render_earlier(
+    state: str,
+    *,
+    width: int,
+    console: Console,
+    limit: int = 500,
+    elapsed_ms: float = 0.0,
+    theme: str | None = None,
+    truecolor: bool | None = None,
+) -> list[Strip]:
     """The row above the oldest loaded message: load / loading / failure / cap.
 
     ``state`` is one of ``idle`` / ``loading`` / ``error`` / ``capped``. The row
     lives in the transcript (not in a status widget) because it scrolls with the
-    history it belongs to and is clickable for a retry.
+    history it belongs to and is clickable for a retry.  ``loading`` is the
+    motion frame (small mark + sweep) so a slow page never looks frozen.
     """
 
+    if state == "loading":
+        # One line, exactly the height of the idle row: the earlier row sits at
+        # the top of the scrollback, so a taller loading block would shift the
+        # history before the anchor-preserving reflow captures its position.
+        resolved_theme = theme or pal.active().name
+        palette = pal.PALETTES.get(resolved_theme, pal.DARK)
+        lines = _Lines(console, max(1, width))
+        row = Text()
+        row.append(INDENT)
+        row.append("· ", style=palette.DIM)
+        row.append(t("tui.history.loading"), style=palette.WARN)
+        row.append("  ")
+        cells = max(1, min(12, width - 14))
+        position = splash.sweep_index(
+            elapsed_ms, cells, reduced=splash.reduced_motion()
+        )
+        for index in range(cells):
+            near = abs(index - position) <= 1
+            row.append(
+                "▁",
+                style=palette.BRAND if near else palette.FAINT,
+            )
+        lines.add(row)
+        lines.blank()
+        return lines.wrap()
     lines = _Lines(console, width)
     row = Text()
     row.append(INDENT)
-    if state == "loading":
-        row.append("· ", style=pal.DIM)
-        row.append(t("tui.history.loading"), style=pal.WARN)
-    elif state == "error":
+    if state == "error":
         row.append("! ", style=pal.ERR)
         row.append(t("tui.history.loadFailed"), style=pal.ERR)
     elif state == "capped":
@@ -772,6 +848,7 @@ __all__ = [
     "output_lines",
     "relative_time",
     "render_earlier",
+    "render_loading",
     "render_opening",
     "render_message",
     "render_policy_summary",

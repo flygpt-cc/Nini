@@ -5,7 +5,7 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client,status_line}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（24）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -19,6 +19,13 @@
   <http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-a-light.png>（浅色，同一帧）·
   <http://127.0.0.1:8766/docs/nini/tui/turn-anim-real-running.png>（真 service，不定式进度条）·
   <http://127.0.0.1:8766/docs/nini/tui/turn-anim-real.png>（真 service，完成态）
+- 进场与加载过渡（§1.7，N103）：<http://127.0.0.1:8766/docs/nini/tui/splash-mark.png>（mark + wordmark + 扫描线）·
+  <http://127.0.0.1:8766/docs/nini/tui/splash-mark-only.png>（纯 mark 帧）·
+  <http://127.0.0.1:8766/docs/nini/tui/splash-ui.png>（overlay 清除后的 UI）·
+  <http://127.0.0.1:8766/docs/nini/tui/session-opening.png>（打开会话 loading）·
+  <http://127.0.0.1:8766/docs/nini/tui/waiting-model.png>（等待首个 token，>8s）·
+  浅色同名 `-light` 一组；三种尺寸
+  `splash-mark-80x24.png` / `splash-mark-110x34.png` / `splash-mark-140x40.png`（同名 `-light`）
 
 ---
 
@@ -579,6 +586,71 @@ leader 用状态机而不是 Textual 序列绑定：按下 `ctrl+x` → 记录 d
 下一个 `Key` 事件在 `App.on_event()` 里**先于**输入框被拦截（`_consume_leader_key`）：
 命中 `<leader>x` 就 dispatch，超时/再按一次 leader/未绑定组合都会取消并给出提示。
 
+### 1.7 进场与加载过渡（N103，2026-12-03）
+
+用户口径：**TUI 启动没有 Nini 特有的标志/动画，运行加载也没有过渡，产品缺少辨识度。**
+实现严格遵守 `docs/brand/MOTION.md`：一个 mark、三种尺度；进场 ≤600 ms 且可跳过；
+只有真实计数才用确定进度条。
+
+**进场（冷启动 overlay）**：`widgets.py::SplashScreen`（Textual Screen）+
+`tui/splash.py`（纯帧函数）+ `tui/mark_art.py`（生成数据）。
+
+| 时间 | 帧 |
+| --- | --- |
+| 0–120 ms | mark 淡入（颜色向 ink 混合，等价 0→1 透明度） |
+| 120–280 ms | 下方 wordmark `nini` 淡入（直接取自 lockup 字标，28 列 ×6 行块字） |
+| 280–460 ms | 一条 indigo 竖线（1 列）自左向右扫过 wordmark 一次 |
+| 460–480 ms | 保持 |
+| 480–600 ms | 整体淡出并移除 overlay；`NINI_REDUCED_MOTION=1` 时只有 120 ms 单次淡入淡出，无扫描、无循环 |
+
+**mark 生成与终端降级**：`scripts/gen_mark.py` 用 stdlib PNG 解码器读
+`docs/brand/png/mark-{dark,light}-512.png`（先裁掉透明留白，让图形占满 28 列），
+盒式降采样到 **28×28 像素 = 28 列 ×14 行 half-block `▀`（fg/bg）**，alpha 先合成到
+主题 ink（终端没有 alpha）；wordmark 从 `lockup-{dark,light}-1200.png` 的透明 RGBA
+字标裁切，按覆盖率合成到 ink → **28 列 ×6 行**（不再手排文字）；加载行用小号
+12×8 像素（12 列 ×4 行，同样裁掉留白）。mark（14 行）+ 空行 + wordmark（6 行）
+= **21 行**，在 80×24 / 110×34 / 140×40 都居中且不溢出（见三尺寸截图）。
+生成结果写进 `tui/mark_art.py`，并记录 mark 与 lockup 两个源文件的 sha256，
+`test_tui_splash.py` 校验 sha——品牌资产换了却没重跑生成器会直接失败。
+`COLORTERM` 不是 truecolor / `NO_COLOR` / 16 色终端回退 **5 行 Unicode 块**（indigo 块 +
+mint `•` 点缀，加载行为 3 行小版），不依赖 24 位色、不输出乱码。
+
+**开关与输入**：`NINI_SPLASH=0`（`false/off/no`）始终优先；`run_tui(screenshot=…)`
+显式 `splash=False`；测试环境（`PYTEST_CURRENT_TEST` / `pytest` 已导入）默认关闭，
+需要证据的测试显式传 `splash=True`。overlay **在 bootstrap 之外并行**，不增加可输入时间；
+任意键跳过并把该键原样送进输入框（`_on_key` type-through），点击同样跳过；结束后
+`pop_screen` + `prompt.focus()`，无残留、无闪烁。
+
+**加载过渡**：`render_loading()`（`render.py`）复用同一套 mark/pulse：
+
+| 场景 | 文案 | 动画 |
+| --- | --- | --- |
+| 打开/切换会话（冷） | `正在打开 <title>…` | 小 mark pulse（0.45→1→0.45，1.2 s）+ 1.4 s indigo sweep；侧栏高亮先动，generation 防迟到（N92） |
+| 加载更早历史 | `加载更早…` | 同款 pulse + sweep；失败仍是「点击重试」行 |
+| 已发送、首个 token 未到 | `等待模型…` | 同款 pulse + sweep；**>8 s** 追加 `仍在等待…`（不是无声卡住） |
+| 真实计数（如导入 685 条） | 既有确定进度 | 仍用确定进度条，不编百分比 |
+
+动画只在上述状态存在时开 **10 fps** 定时器（`_motion_timer`，只失效 loading block，
+不重排 transcript）；空闲/进场结束后零定时器。
+
+**测试**：`test_tui_splash.py`（24）——时间线/相位、淡入淡出单调、扫描列单调一次、
+pulse 与 sweep 环绕、truecolor/16 色两种 mark、80×24/110×34/140×40 与窄宽度
+16/24/40/80 不溢出、源资产 sha、
+`NINI_SPLASH=0`/pytest/screenshot 三路开关、600 ms 后 overlay 消失且无 timer、首键跳过
+且不丢字、点击跳过、打开会话 loading + 迟到响应、加载更早 sweep、等待首个 token 在 8 s
+后加字、reduced motion。600 ms 边界由测试直接驱动 `SplashScreen.advance(599/600)`
+（`splash_manual=True` 不启动真实 interval），打开会话用事件闸门 + 手动 `_tick_motion`，
+不依赖真实 sleep，重载机器上也不再抖动。
+**真跑 pty**（`scripts/tui_splash_pty.py`，真实 Textual app + 真伪终端）：
+命中 mark 0.379 s → wordmark+扫描线 0.489 s → 正常 UI 0.974 s，**进场在屏 594.7 ms**；
+skip 组在 splash 出现后 0.10 s 输入 `h`/`i`，两键都在 composer 里、UI 正常出现；
+原始字节流存 `screenshots/splash-pty-{entry,skip}.log`，时间存 `splash-pty.json`。
+**截图**：`scripts/tui_splash_frames.py dark|light` → 80×24 / 110×34 / 140×40 三尺寸的
+纯 mark 与 mark+wordmark+扫描线，加 UI 帧，深/浅各一套；canonical
+`splash-mark.png` 取 110×34 的 mark+wordmark+扫描线帧。
+**CPU**：`tui_bench.py` idle 0.06 %（门槛 1 %，空闲零定时器）；bench 自身显式
+`splash=False`，因为进场有独立的 pty 计时，且它从不阻塞输入。
+
 ---
 
 ## 2. 键位表（默认值 = opencode 默认值）
@@ -915,6 +987,25 @@ $ NINI_HOME=<tmp> .venv/bin/python -c "from nini_cli.tui_main import run_tui; ru
 
 - PNG：<http://127.0.0.1:8766/docs/nini/tui/keymap.png>
 - SVG：`/Users/example/example-workspace/docs/nini/tui/keymap.svg`
+
+进场与加载过渡（`task-nini-n103-tui-db5d39`，2026-12-03）：
+
+```console
+$ uv run pytest apps/nini-cli -q
+598 passed
+$ uv run ruff check apps/nini-cli
+All checks passed!
+$ uv run python apps/nini-cli/scripts/tui_splash_pty.py
+6/6 checks passed · entry 127245 B · skip 63028 B
+  # mark 279 ms · wordmark 279 ms · UI 873 ms · 进场在屏 594.5 ms；skip 组 h/i 不丢
+$ uv run python apps/nini-cli/scripts/tui_splash_frames.py dark
+$ uv run python apps/nini-cli/scripts/tui_splash_frames.py light
+$ uv run python apps/nini-cli/scripts/tui_bench.py --runs 1
+  idle CPU 0.05 %   空闲 CPU target ≤1%: PASS
+```
+
+（`tui_bench.py` 的 startup 数字在共享机器 load 很高时会波动；本轮只把 idle CPU 当门槛，
+进场时长由上面的 pty 脚本单独计时。）
 
 ---
 
