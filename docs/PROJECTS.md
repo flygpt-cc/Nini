@@ -161,6 +161,56 @@ Existing installs have `~/.nini/workspaces/<name>/` and a daemon started with
   guesses by name.
 - `default` is not special after migration; it is just a legacy name.
 
+## Session lists and the timeline
+
+A project owns its sessions, but the user thinks in one history. Every client
+shows the same shape:
+
+```
+今天
+  10:32  33 TUI 进场动画            nini
+  09:58  1 App 删除会话确认          nini
+昨天
+  18:40  2 Web 删除会话确认          web
+2026-12-01
+  16:11  N93 Web 队列与插队          nini
+```
+
+- **Scope**: TUI's session switcher lists **all local projects** by default
+  (`全部项目`), with a filter for the current project. Web/App list every
+  session of the daemon they are connected to; a global view needs the
+  aggregate endpoint below.
+- **Groups**: local calendar day — `今天`, `昨天`, then `YYYY-MM-DD`. A group
+  header is sticky while its rows are on screen; empty days are omitted.
+- **Paging**: 30 rows per page, keyset cursor (`updated_at DESC, id DESC`,
+  project id as the final tie-breaker). Scrolling to the end (or pulling down)
+  requests the next page; the list never duplicates a row and keeps the
+  reading position. `has_more=false` ends the list; a failure shows an inline
+  retry row, not a blank screen.
+- **Order**: newest first across projects; a session's `updated_at` decides its
+  day, not its project.
+- **Cross-project open (TUI, local)**: selecting a session from another project
+  attaches/starts that project's daemon and opens the session; the top bar
+  updates to the new project. The current project's client is replaced, not
+  duplicated.
+- **Cross-project open (Web/App)**: the list can show the row with its project
+  badge, but opening it requires switching the connection to that project's
+  daemon. Until a daemon-side proxy exists, the UI must say so instead of
+  failing silently.
+
+### Aggregate endpoint (later step)
+
+`GET /api/sessions/all?limit=30&before=<cursor>&project=<id>` on a local daemon
+reads the registry and each project's sqlite **read-only**, merges the rows and
+returns the same cursor + items with a `project` object per row. It never starts
+another daemon and never exposes paths outside the registry. This is what makes
+"all sessions" available to Web/App without merging databases.
+
+Security: the registry is the only source of database paths; opens use
+`mode=ro`; a missing/locked database is skipped with a warning; the endpoint is
+behind the normal token and is local-only (relay clients see the daemon they
+are connected to).
+
 ## UI contract
 
 | Surface | Shows | On mismatch |
