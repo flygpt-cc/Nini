@@ -120,18 +120,64 @@ The first start with this build merges existing state:
 2. Create `projects`, add `sessions.project_id` / `sessions.path`.
 3. Import, in order: `~/.nini/workspaces/default`, other legacy workspaces,
    `~/.nini/projects/<id>`.
-   - `project_id/path` from the source workspace path or project registry;
-     unknown → a `legacy-<name>` project row.
-   - Rows keep their ids. `INSERT OR IGNORE` by primary key; on a conflict keep
-     the row with the newer `updated_at` and log the drop.
+   - `project_id` is resolved per session from its `cwd` (git worktree root,
+     else the directory itself); the source's workspace/registry path is the
+     fallback and `legacy-<name>` the last resort — one old state directory
+     could hold sessions from many repositories.
+   - Rows keep their ids. On an id conflict keep the row with the newer
+     `updated_at` and log the drop.
    - Events are renumbered into one monotonic `seq` (snapshot + replay only
      needs ordering, not the old numbers); timestamps preserved.
    - `permissions` / `prompt_keys` / queue are process-local: not imported.
    - `uploads/` files are merged by sha256; duplicates are one file.
    - Tokens: the primary `~/.nini/token` wins; source tokens are discarded.
+     `identity.json` is likewise not copied — the OS-user-global file stays
+     authoritative.
 4. Write `migration.json` `{from, at, counts}` and set `user_version=5`.
 5. `projects.json` becomes read-only import metadata; the per-project daemon
    code paths are retired (N96 rollout).
+
+### Implementation notes (v5 engine)
+
+`nini_core.migrate` implements the steps above; `scripts/migrate_v5.py` is the
+operator entry point. The engine never starts or stops a daemon.
+
+- **Schema** (`store.SCHEMA_VERSION = 5`): `_DDL_V5` creates
+  `projects(id, path UNIQUE, name, git_common_dir, remote, created_at,
+  last_used)` and adds `sessions.project_id` / `sessions.path`, with
+  `idx_sessions_project_updated` and `idx_projects_path`. `ALTER TABLE` is
+  guarded by `PRAGMA table_info` (`store.statements_for`), so a v3/v4 file — or
+  a half-migrated one — upgrades in place without rebuilding a row.
+- **`plan(target, sources)`** is the dry-run: every database is opened with
+  `mode=ro`, the target is not created, and source files keep their mtime. It
+  reports per source `schema_version`, row counts, uploads (files/bytes),
+  identity/token *paths and sizes* (never contents), duplicate ids against the
+  target and the other sources, the merged project list, the event sequence
+  range, `backup_bytes` and `relay_rebind_needed` (more than one `server_id`).
+- **`apply(target, sources, backup_dir=None)`** backs up first
+  (`<name>.pre-merge-<UTC>`, `sqlite3` backup API — a file copy can miss the
+  WAL), then merges in one `BEGIN IMMEDIATE` transaction, copies uploads by
+  digest, writes `migration.json` and stamps `user_version=5`.
+- **Dedupe**: a session id may exist in several databases. The row with the
+  newest `updated_at` wins and its whole record (messages, parts, events) is
+  copied; every older copy is dropped entirely. Sub-rows are never mixed, and
+  the dropped ids are counted in `plan.duplicates` / `migration.json.skipped`.
+- **Events**: only session-scoped events are imported, in source order, and
+  renumbered `target_max_seq + 1, +2, …`. `ts` / `type` / `data` / `session`
+  are preserved, so replay keeps each session's order. Unscoped daemon events
+  (`session IS NULL`) are counted as `skipped.events_unscoped`, not copied.
+- **Projects are inferred per session**, not per source: the session's `cwd`
+  decides (git worktree root, else the directory itself), because one old
+  state directory held sessions from many repositories. A source's registry
+  path is the fallback when a session has no `cwd`; `legacy-<source>` is the
+  last resort. `sessions.path` is the cwd relative to the project root (`''`
+  for the root, `NULL` for a legacy project without a filesystem root).
+- **Refusals**: `apply` raises `DaemonRunning` when any involved directory has
+  a live `service.pid`, a held `service.lock` or a healthy `/health` on its
+  registry port; `AlreadyMigrated` when `migration.json` exists and the target
+  already has sessions. The CLI additionally refuses `--apply` without
+  `--yes`, and refuses a target under `~/.nini` — the real cutover is the
+  daemon's first start, not an operator script.
 
 ## Client behavior
 

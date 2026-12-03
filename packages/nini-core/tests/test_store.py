@@ -28,7 +28,7 @@ async def make_store(cls, tmp_path):
 async def test_schema_version_tables_and_indexes(cls, tmp_path):
     store = await make_store(cls, tmp_path)
     if cls is SqliteStore:
-        assert await store.schema_version() == SCHEMA_VERSION == 4
+        assert await store.schema_version() == SCHEMA_VERSION == 5
         cursor = await store.db.execute("SELECT name, type FROM sqlite_master")
         objects = {(row["name"], row["type"]) for row in await cursor.fetchall()}
         tables = {name for name, kind in objects if kind == "table"}
@@ -42,6 +42,7 @@ async def test_schema_version_tables_and_indexes(cls, tmp_path):
             "permissions",
             "prompt_keys",
             "import_state",
+            "projects",
         } <= tables
         indexes = {name for name, kind in objects if kind == "index"}
         assert {
@@ -55,6 +56,8 @@ async def test_schema_version_tables_and_indexes(cls, tmp_path):
             "ux_messages_source",
             "ux_parts_source",
             "idx_sessions_pinned",
+            "idx_sessions_project_updated",
+            "idx_projects_path",
         } <= indexes
     await store.close()
 

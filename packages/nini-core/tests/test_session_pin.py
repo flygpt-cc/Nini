@@ -21,7 +21,7 @@ import pytest
 from core_helpers import event_type
 from nini_core import EchoProvider, MemoryRuntime, SqliteRuntime
 from nini_core.errors import SessionNotFound
-from nini_core.store import PINNED_LIMIT, MemoryStore, SqliteStore
+from nini_core.store import PINNED_LIMIT, SCHEMA_VERSION, MemoryStore, SqliteStore
 
 BASE = datetime(2026, 4, 1, 9, 0, 0, tzinfo=UTC)
 
@@ -137,7 +137,7 @@ def test_v3_database_gains_pinned_at_without_losing_rows(tmp_path: Path) -> None
         store = SqliteStore(path)
         await store.open()
         try:
-            assert await store.schema_version() == 4
+            assert await store.schema_version() == SCHEMA_VERSION
             columns = await store._session_columns()
             assert "pinned_at" in columns
             old = await store.get_session("ses_old")

@@ -21,6 +21,7 @@ Canonical row shapes (all dicts, timestamps are ISO strings):
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime
@@ -35,10 +36,12 @@ from .errors import DuplicateEvent, PromptKeyConflict
 # v2 adds `prompt_keys` (idempotency for POST .../prompt). v3 adds the import
 # provenance columns (`source`/`source_id` on sessions/messages/parts) and the
 # `import_state` cursor. v4 adds `sessions.pinned_at` (contract §32 — pinned
-# sessions). Migrations are additive only: an existing v1/v2/v3 database opens,
-# gains the new columns/tables and is stamped v4 without touching a single row
-# (see `_migrate`).
-SCHEMA_VERSION = 4
+# sessions). v5 adds the `projects` table plus `sessions.project_id` /
+# `sessions.path`, the shape one daemon needs to serve every project on the
+# machine (docs/IDENTITY.md "Data migration (v5)"). Migrations are additive
+# only: an existing v1..v4 database opens, gains the new columns/tables and is
+# stamped v5 without touching a single row (see `_migrate`).
+SCHEMA_VERSION = 5
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -173,10 +176,63 @@ _DDL_V4: list[str] = [
     " ON sessions(pinned_at DESC) WHERE pinned_at IS NOT NULL",
 ]
 
-MIGRATIONS: dict[int, list[str]] = {1: _DDL_V1, 2: _DDL_V2, 3: _DDL_V3, 4: _DDL_V4}
+_DDL_V5: list[str] = [
+    # One host, one database (docs/IDENTITY.md): a project is a row, not a
+    # process. `path` is the normalised absolute root and is UNIQUE, so
+    # registering the same tree twice can never fork a second project.
+    """
+    CREATE TABLE IF NOT EXISTS projects (
+        id             TEXT PRIMARY KEY,
+        path           TEXT UNIQUE,
+        name           TEXT NOT NULL DEFAULT '',
+        git_common_dir TEXT,
+        remote         TEXT,
+        created_at     TEXT NOT NULL,
+        last_used      TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_projects_path ON projects(path)",
+    # `path` is the session cwd relative to the project root ('' = root itself,
+    # NULL = unknown / legacy project without a filesystem root).
+    "ALTER TABLE sessions ADD COLUMN project_id TEXT",
+    "ALTER TABLE sessions ADD COLUMN path TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_sessions_project_updated"
+    " ON sessions(project_id, updated_at DESC)",
+]
 
-_SESSION_FIELDS = {"title", "cwd", "model", "status", "pinned_at", "updated_at"}
+MIGRATIONS: dict[int, list[str]] = {1: _DDL_V1, 2: _DDL_V2, 3: _DDL_V3, 4: _DDL_V4, 5: _DDL_V5}
+
+
+def statements_for(version: int, session_columns: set[str]) -> list[str]:
+    """`MIGRATIONS[version]`, minus `ADD COLUMN`s whose column already exists.
+
+    Shared by the async store migration and the offline v5 merge
+    (:mod:`nini_core.migrate`), so both use exactly one definition of what a
+    version upgrade does.
+    """
+    statements: list[str] = []
+    for statement in MIGRATIONS[version]:
+        match = _ADD_SESSION_COLUMN_RE.match(statement.strip())
+        if match and match.group(1) in session_columns:
+            continue
+        statements.append(statement)
+    return statements
+
+_SESSION_FIELDS = {
+    "title",
+    "cwd",
+    "model",
+    "status",
+    "pinned_at",
+    "updated_at",
+    "project_id",
+    "path",
+}
 _MESSAGE_FIELDS = {"content", "role", "data", "created_at"}
+
+#: ``ALTER TABLE sessions ADD COLUMN <name>`` — the statements that are not
+#: idempotent and therefore must be skipped when the column already exists.
+_ADD_SESSION_COLUMN_RE = re.compile(r"ALTER TABLE sessions ADD COLUMN (\w+)")
 
 
 def _dumps(value: Any) -> str:
@@ -500,23 +556,19 @@ class SqliteStore:
     def _statements_for(version: int, columns: set[str]) -> list[str]:
         """Migration statements for `version`, minus ones whose end state exists.
 
-        Only v4 needs this today: a database can legitimately carry
-        ``pinned_at`` while still stamped v3 (a hand-fixed file, a split-brain
-        backup). Re-running `ALTER TABLE` would abort the migration, so the
-        column is checked with `PRAGMA table_info` first.
+        A database can legitimately carry a column while still stamped one
+        version lower (a hand-fixed file, a split-brain backup, or a resumed
+        v3→v4→v5 upgrade). Re-running ``ALTER TABLE ... ADD COLUMN`` would abort
+        the migration, so every added session column is checked with
+        ``PRAGMA table_info`` first (v4 `pinned_at`; v5 `project_id`/`path`).
         """
-        statements = MIGRATIONS[version]
-        if version == 4 and "pinned_at" in columns:
-            return [
-                statement for statement in statements if "ADD COLUMN pinned_at" not in statement
-            ]
-        return statements
+        return statements_for(version, columns)
 
     # -- sessions ----------------------------------------------------------
     async def insert_session(self, row: dict[str, Any]) -> None:
         await self.db.execute(
-            "INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at, pinned_at)"
-            " VALUES(?,?,?,?,?,?,?,?)",
+            "INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at,"
+            " pinned_at, project_id, path) VALUES(?,?,?,?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("title") or "New session",
@@ -526,6 +578,8 @@ class SqliteStore:
                 row["created_at"],
                 row["updated_at"],
                 row.get("pinned_at"),
+                row.get("project_id"),
+                row.get("path"),
             ),
         )
 
