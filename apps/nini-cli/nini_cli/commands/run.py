@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from typing import Annotated
 
@@ -124,7 +125,9 @@ async def _run(
             if session_id:
                 session = await client.get_session(session_id)
             else:
-                session = await client.create_session(title=_title(prompt), model=target)
+                session = await client.create_session(
+                    title=_title(prompt), model=target, cwd=os.getcwd()
+                )
         except NiniHTTPError as exc:
             if exc.status_code == 404 and session_id:
                 ui.error(f"unknown session {session_id}")

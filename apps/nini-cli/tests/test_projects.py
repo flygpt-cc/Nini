@@ -52,10 +52,14 @@ def _no_requested_project() -> None:
 
 @pytest.fixture
 def project_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Project mode: no pinned home, HOME redirected so writes stay in tmp."""
+    """Project mode (``NINI_PROJECTS=1``): no pinned home, HOME redirected.
+
+    Per-project daemons are opt-in since N122 (default is one host), so every
+    test here asks for the legacy behaviour explicitly.
+    """
     monkeypatch.delenv("NINI_HOME", raising=False)
     monkeypatch.delenv("NINI_SERVICE_URL", raising=False)
-    monkeypatch.delenv("NINI_PROJECTS", raising=False)
+    monkeypatch.setenv("NINI_PROJECTS", "1")
     monkeypatch.delenv("NINI_NO_AUTO_START", raising=False)
     monkeypatch.delenv("NINI_TOKEN", raising=False)
     home = tmp_path / "home"

@@ -165,7 +165,7 @@ def test_ensure_starts_daemon_and_announces_on_stderr(tmp_path, monkeypatch, cap
     monkeypatch.setenv("NINI_TOKEN", "tok")
     state = {"healthy": False, "starts": 0}
 
-    def fake_probe(service_url, *, timeout=service_boot.PROBE_TIMEOUT_S):
+    def fake_probe(service_url, *, timeout=service_boot.PROBE_TIMEOUT_S, token=None):
         return Probe("healthy" if state["healthy"] else "down")
 
     def fake_start(target, home, reason):
@@ -252,7 +252,7 @@ def test_three_commands_start_exactly_one_daemon(tmp_path, monkeypatch) -> None:
     state = {"healthy": False, "starts": 0, "pid": 9000}
     guard = threading.Lock()
 
-    def fake_probe(service_url, *, timeout=service_boot.PROBE_TIMEOUT_S):
+    def fake_probe(service_url, *, timeout=service_boot.PROBE_TIMEOUT_S, token=None):
         return Probe("healthy" if state["healthy"] else "down")
 
     def fake_start(target, home, reason):
@@ -299,7 +299,7 @@ def test_ls_autostarts_and_keeps_stdout_clean(respx_mock, tmp_path, monkeypatch)
     )
     state = {"healthy": False}
 
-    def fake_probe(service_url, *, timeout=service_boot.PROBE_TIMEOUT_S):
+    def fake_probe(service_url, *, timeout=service_boot.PROBE_TIMEOUT_S, token=None):
         return Probe("healthy" if state["healthy"] else "down")
 
     def fake_start(target, home, reason):
@@ -367,7 +367,7 @@ def test_run_json_stdout_stays_pure_json(respx_mock, ws_server, tmp_path, monkey
     )
     state = {"healthy": False}
 
-    def fake_probe(service_url, *, timeout=service_boot.PROBE_TIMEOUT_S):
+    def fake_probe(service_url, *, timeout=service_boot.PROBE_TIMEOUT_S, token=None):
         return Probe("healthy" if state["healthy"] else "down")
 
     def fake_start(target, home, reason):

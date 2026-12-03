@@ -1,15 +1,63 @@
 # Projects and filespace mapping
 
 > **Superseded (2026-12-03):** the per-project daemon/port/state layout below is
-> retired in favour of **one host, one database, one user id** — see
-> [`docs/IDENTITY.md`](./IDENTITY.md). A project is now a row plus a session
+> **retired** (N96). The machine now runs **one host, one database, one user id**
+> — see [`docs/IDENTITY.md`](./IDENTITY.md). A project is a row plus a session
 > filter; `nini` reuses the single local service instead of starting one per
-> directory. This document remains for the project-root and session-cwd rules.
+> directory. `NINI_PROJECTS=1` is the documented rollback switch that restores
+> the N96 behaviour. This document remains for the project-root and session-cwd
+> rules.
 
-Status: design, 2026-12-03. Replaces the implicit "one global daemon owns one
-directory" behaviour that made `nini` show the same path from every shell.
+Status: **retired** (2026-12-03, N122). The content below documents the N96
+design and the project-root / session-cwd rules that survived it; the
+per-project daemon, port allocation and registry writes are gone from the
+default path.
 
-## The problem
+## Retirement (2026-12-03, N122)
+
+The CLI no longer starts one daemon per working tree. What runs instead:
+
+| Concern | N96 (retired) | Now (default) |
+| --- | --- | --- |
+| endpoint | one port per project, `4096–4200` | one `service_url` (`127.0.0.1:4096`) for every directory |
+| token | `~/.nini/projects/<id>/token` | one host token (`~/.nini/token`, else `~/.nini/workspaces/<active>/token`) |
+| state | `~/.nini/projects/<id>/` (db, uploads) | one `NINI_HOME` (`~/.nini/workspaces/<active>`, else `~/.nini`) |
+| registry | written per project (`port`, `state_dir`) | **read-only** metadata; the DB `projects` table is authoritative |
+| cwd | picked the daemon | picks the **project context only**: the `project · path` label and a new session's `cwd` |
+| start | attach-or-start per project | probe once; start `nini serve` once with `NINI_HOME=<host home>` and `--workspace <most recent registered project>` |
+
+Rules:
+
+1. `nini`, `nini status/doctor/ls/run/new/attach/pair/import/…` resolve the same
+   endpoint and token from any directory. `--project <name|id>` only changes the
+   display/default project; it never switches the connection.
+2. Nothing on the default path creates `~/.nini/projects/<id>`, allocates a
+   port, or rewrites `~/.nini/projects.json`. `projects.json` is read for names
+   and for the host's `--workspace`; the service's `projects` table (read
+   `mode=ro` by the CLI) supplies names it does not know.
+3. An explicit `NINI_SERVICE_URL` / `service_url` still wins and is unaffected
+   (relay / desktop clients), and `NINI_HOME` still pins one home.
+4. `NINI_PROJECTS=1` restores the N96 path (per-project ports, state dirs,
+   registry writes) for rollback and for the tests in `test_projects.py`.
+5. A token chosen from two candidates is the one the running host **accepts**
+   (`/api/info`): a pre-merge `~/.nini/token` must never shadow the token of the
+   database in use. With no host up, the host home's token is used so the daemon
+   we start accepts it.
+
+Evidence (2026-12-03, merged DB: 753 sessions / 19 projects):
+
+```
+$ cd /Users/example/nini   && nini status  → endpoint http://127.0.0.1:4096 · project nini-6a44f17c · /Users/example/nini
+$ cd /tmp/proj-a         && nini status  → endpoint http://127.0.0.1:4096 · project proj-a-8f6fb454 · /private/tmp/proj-a
+$ cd /Users/example        && nini status  → endpoint http://127.0.0.1:4096 · project jerry-ce6a8f5b · /Users/example
+$ lsof -nP -iTCP:4096 -sTCP:LISTEN       → one python (pid 31421), --workspace /Users/example/nini
+```
+
+Not in this phase (Phase B): the file API / PTY root is still the daemon's
+single `--workspace`, and the all-projects session list is still a per-connection
+query. Both need the core/service side.
+
+## The problem (historical)
 
 Today `nini` attaches to whatever daemon is listening on `127.0.0.1:4096`. The
 daemon's `--workspace` was chosen when it was first started, so launching the
@@ -266,23 +314,24 @@ cwd unless they are the same string.
 
 ## Implementation status (2026-12-03)
 
-Steps **1** (registry + git-root detection + per-project daemon start/attach) and
-**4** (legacy adoption) are implemented in `apps/nini-cli`. Steps 2 (session
-`project_id` / project-scoped `--continue`) and 3 (project picker / `Ctrl+X p`)
-are **not**: the core session table is owned by another change, and
-`--continue` stays cwd-based until that lands.
+**Retired by N122.** Steps **1** (registry + git-root detection + per-project
+daemon start/attach) and **4** (legacy adoption) existed in `apps/nini-cli` and
+are now behind `NINI_PROJECTS=1`; the default path is one host
+([Retirement](#retirement-2026-12-03-n122)). Steps 2 (session `project_id` /
+project-scoped `--continue`) and 3 (project picker / `Ctrl+X p`) remain core/UI
+work, now built on the single DB instead of per-project daemons.
 
 ### Module map
 
 | File | Role |
 | --- | --- |
-| `nini_cli/projects.py` | root resolution, `ProjectEntry`, `Registry` (flock + atomic 0600 write), per-project state dir, port allocation, `/health` + `/api/info` probe, legacy adoption, attach-or-start |
-| `nini_cli/service_boot.py` | project mode branch of `ensure_service`; legacy single-home path untouched; `ensure_service_or_exit` now returns the `ServiceTarget` |
-| `nini_cli/cli_util.py` | `client_for` / `service_token` / `token_path` consult the project target instead of a fixed 4096 + global token |
-| `nini_cli/commands/serve.py` | `nini serve --workspace X` registers X and runs it with `NINI_HOME=~/.nini/projects/<id>`; records `--port` when given |
-| `nini_cli/app.py` | `--project <name\|id>`; `nini` passes the resolved `service_url` / project label / root into the TUI |
+| `nini_cli/projects.py` | **single host**: `host_home` / `host_token` / `host_workspace` / `host_target`, DB `projects` rows read-only; plus the retired N96 code (root resolution, `Registry`, port allocation, adoption, attach-or-start) reachable only with `NINI_PROJECTS=1` |
+| `nini_cli/service_boot.py` | `ensure_service` probes the one endpoint, starts `nini serve` once; `last_target()` carries the cwd's project context into the TUI; project mode branch kept for the rollback switch |
+| `nini_cli/cli_util.py` | `client_for` / `service_token` / `token_path` all read the host token and endpoint (project mode consults the project daemon) |
+| `nini_cli/commands/serve.py` | `nini serve --workspace X` starts the single host with the host `NINI_HOME` on 4096; project mode registers a project instead |
+| `nini_cli/app.py` | `--project <name\|id>` (display/default project only); `nini` passes the resolved `service_url` / project label / root into the TUI |
 | `nini_cli/tui/{app,widgets}.py` | status bar renders `project · /abs/root`; the project root wins over the daemon's `--workspace` |
-| `nini_cli/config.py` | `service_url_explicit` records whether the URL came from the env or `config.toml` |
+| `nini_cli/config.py` | `service_url_explicit` records whether the URL came from the env or `config.toml` (explicit URL always wins) |
 
 ### Registry format
 
@@ -308,20 +357,22 @@ are **not**: the core session table is owned by another change, and
 `~/.nini/projects/<id>`; keeping it explicit is what lets adoption reuse the
 existing token/database instead of rebuilding a state directory.
 
-### Project mode
+### Legacy project mode (opt-in rollback)
 
-Project resolution is on iff **all** of these hold:
+Project mode is **off by default**; it is on only when **all** of these hold:
 
-* `NINI_HOME` is not set (a pinned home keeps the single-daemon behaviour — the
+* `NINI_PROJECTS` is truthy (`1` / `true` / `yes` / `on`);
+* `NINI_HOME` is not set (a pinned home keeps the single-host behaviour — the
   daemon itself runs this way, so the CLI never fights the child it spawned);
 * no explicit URL: `NINI_SERVICE_URL` unset and `service_url` absent from
-  `config.toml` (`Config.service_url_explicit`);
-* `NINI_PROJECTS` is not a false value (`0` / `false` / `no` / `off`).
+  `config.toml` (`Config.service_url_explicit`).
 
-Anything else is the documented single-home path and behaves exactly as before
-(relay / desktop clients pass an explicit URL and are unaffected).
+Anything else is the single-host path described in
+[Retirement](#retirement-2026-12-03-n122) (relay / desktop clients pass an
+explicit URL and are unaffected).
 
-Resolution order for every command (`status` / `doctor` / `ls` / `run` / …):
+Resolution order for every command in this mode (`status` / `doctor` / `ls` /
+`run` / …):
 
 1. `--project <name|id>` (root callback, does not touch cwd);
 2. registry entry whose `path` equals `git rev-parse --show-toplevel` (else
@@ -338,10 +389,13 @@ acquiring it, so a cold start produces one daemon.
 `--no-auto-start` / `NINI_NO_AUTO_START` resolve the target but never probe-start
 or spawn; the command reports its own connection/auth error.
 
-### Evidence (2026-12-03)
+### Evidence (2026-12-03, N96 — kept for the rollback path)
+
+The block below is the **legacy** behaviour, reproducible only with
+`NINI_PROJECTS=1`. It is kept as the reference for the rollback switch.
 
 ```
-$ cd /tmp/proj-a/src/api && nini serve --detach
+$ cd /tmp/proj-a/src/api && NINI_PROJECTS=1 nini serve --detach
 ✓ nini-service started — pid 60614, http://127.0.0.1:4097
   token: /Users/example/.nini/projects/8f6fb454c553/token
 $ cd /tmp/proj-b && nini serve --detach
@@ -368,12 +422,16 @@ TUI screenshots (SVG/PNG) live in `apps/nini-cli/screenshots/projects-tui-{a,b}.
 the top bar shows `proj-a-8f6fb454 · /private/tmp/proj-a` and
 `proj-b-df4ac81e · /private/tmp/proj-b` respectively.
 
-Tests: `apps/nini-cli/tests/test_projects.py` (24 cases) covers subdir→root,
-separate worktrees, non-git `realpath`, private/atomic/locked registry,
-concurrent registration, port allocation/skip, attach-vs-foreign-port,
-adoption (token/db untouched), `--no-auto-start`, `--project`, `nini serve`
-registration, TUI URL plumbing and the `project · root` status bar. The full CLI
-suite is 525 passed.
+Tests: `apps/nini-cli/tests/test_projects.py` (24 cases, all with
+`NINI_PROJECTS=1`) covers subdir→root, separate worktrees, non-git `realpath`,
+private/atomic/locked registry, concurrent registration, port allocation/skip,
+attach-vs-foreign-port, adoption (token/db untouched), `--no-auto-start`,
+`--project`, `nini serve` registration, TUI URL plumbing and the `project ·
+root` status bar. `apps/nini-cli/tests/test_single_host.py` (14 cases) covers
+the default single-host path: opt-in switch, same URL/token from two cwds, no
+registry/projects-dir writes, silent reuse, one cold start with the registry
+workspace, token selection, `nini serve`, TUI plumbing and the session cwd. The
+full CLI suite is **630 passed**.
 
 ### Follow-ups
 

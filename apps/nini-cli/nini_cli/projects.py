@@ -1,10 +1,12 @@
-"""Projects: a working tree is the unit of work, not the terminal's cwd.
+"""Projects: the project context of a shell — a row and a filter, not a daemon.
 
-This is the CLI half of ``docs/PROJECTS.md``. It answers one question — "which
-daemon should this shell talk to?" — and nothing else. Core session tables,
-the protocol and the desktop/relay clients are untouched.
+This is the CLI half of ``docs/PROJECTS.md`` / ``docs/IDENTITY.md``. The default
+answer to "which service should this shell talk to?" is *the one local host*
+(see :func:`host_target`): the endpoint and token do not depend on the cwd, and
+the cwd only decides which project row is shown and stored on a new session.
 
-The model:
+The **legacy** per-project model (opt-in via ``NINI_PROJECTS=1``) is described
+below and kept for rollback and tests:
 
 * **root**: ``git rev-parse --show-toplevel`` in the launch cwd, falling back to
   ``realpath(cwd)``. A subdirectory of a repository maps to the repository root;
@@ -18,11 +20,17 @@ The model:
   lowest free port in ``4096–4200``. A recorded port occupied by a foreign
   process is never reused.
 
-Project mode is **off** when the shell pins its own state with ``NINI_HOME`` or
-an explicit service URL (``NINI_SERVICE_URL`` / ``service_url`` in
-``config.toml``). Those are the documented single-home escape hatches and the
-daemon itself runs in that mode (the CLI starts it with ``NINI_HOME=<state>``),
-so this module never fights the spawn it just made.
+Design note (2026-12-03, N122): per-project daemons are **retired**. The
+default is one local host: every ``nini`` invocation resolves to the same
+endpoint (``service_url``, 4096) and the same token, and the cwd only decides
+which project *context* (a row / a filter) is shown. The legacy code remains so
+``NINI_PROJECTS=1`` can still reproduce the N96 behaviour; nothing writes the
+registry any more on the default path.
+
+Project mode is **off** unless ``NINI_PROJECTS`` is explicitly truthy (``1`` /
+``true`` / ``yes`` / ``on``). It is also off when the shell pins its own state
+with ``NINI_HOME`` or an explicit service URL (``NINI_SERVICE_URL`` /
+``service_url`` in ``config.toml``).
 """
 
 from __future__ import annotations
@@ -40,11 +48,19 @@ import time
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
 from nini_cli.config import Config, load_config, nini_home
-from nini_cli.workspace import DIR_MODE, FILE_MODE, ensure_dir, templates, write_private
+from nini_cli.workspace import (
+    DIR_MODE,
+    FILE_MODE,
+    WorkspaceStore,
+    ensure_dir,
+    templates,
+    write_private,
+)
 
 try:  # pragma: no cover - the CLI targets macOS/Linux
     import fcntl
@@ -67,9 +83,13 @@ PROBE_TIMEOUT_S = 0.6
 #: A registry read-modify-write should never wait long: the holder only writes.
 LOCK_WAIT_S = 10.0
 
-#: Escape hatch used by tests and by embedded callers that pin a single home.
+#: Opt-in switch for the retired per-project daemon mode (N96). Default **off**:
+#: one local host serves every project (see ``docs/IDENTITY.md``).
 _PROJECTS_ENV = "NINI_PROJECTS"
-_FALSE_VALUES = {"", "0", "false", "no", "off"}
+_TRUE_VALUES = {"1", "true", "yes", "on"}
+
+#: Registry entry used to pick the host's ``--workspace`` when it starts cold.
+DEFAULT_HOST_WORKSPACE = "nini"
 
 
 class ProjectError(Exception):
@@ -641,10 +661,13 @@ def lookup_requested(registry: Registry | None = None) -> ProjectEntry | None:
     term = requested_project()
     if not term:
         return None
-    entry = (registry or Registry()).find(term)
+    if registry is not None:
+        entry = registry.find(term)
+    else:
+        entry = find_project(term)
     if entry is None:
         raise ProjectError(
-            f"unknown project {term!r} — pass a registry name/id, or see `~/.nini/projects.json`"
+            f"unknown project {term!r} — pass a registry name/id, a known path, or see `nini ls`"
         )
     return entry
 
@@ -657,24 +680,25 @@ def resolve_current_root() -> Path:
 
 
 def project_mode(config: Config | None = None) -> bool:
-    """Project mode unless the shell pins a single home / explicit URL."""
+    """Legacy per-project daemons: **opt-in** via ``NINI_PROJECTS=1``.
+
+    The default (unset / ``0`` / any false value) is the single-host model: one
+    endpoint, one token, the cwd only picks the project *context*.
+    """
     flag = os.environ.get(_PROJECTS_ENV)
-    if flag is not None and flag.strip().lower() in _FALSE_VALUES:
+    if flag is None or flag.strip().lower() not in _TRUE_VALUES:
         return False
     if os.environ.get("NINI_HOME", "").strip():
         return False
     if os.environ.get("NINI_SERVICE_URL", "").strip():
         return False
-    if config is not None and getattr(config, "service_url_explicit", False):
+    if config is not None:
+        return not getattr(config, "service_url_explicit", False)
+    try:
+        cfg = load_config()
+    except Exception:  # noqa: BLE001 — a broken config falls back to the host
         return False
-    if config is None:
-        try:
-            cfg = load_config()
-        except Exception:  # noqa: BLE001 — a broken config falls back to legacy
-            return False
-        if getattr(cfg, "service_url_explicit", False):
-            return False
-    return True
+    return not getattr(cfg, "service_url_explicit", False)
 
 
 def target_from_entry(entry: ProjectEntry, *, started: bool = False) -> ServiceTarget:
@@ -731,6 +755,280 @@ def current_state_dir(config: Config | None = None) -> Path | None:
                 return legacy[1]
             return projects_root() / project_id(root)
     return state_dir_of(entry)
+
+
+# ---------------------------------------------------------------- single host
+#
+# One local service per machine + data directory (``docs/IDENTITY.md``). Every
+# command addresses it through the helpers below; the cwd only contributes the
+# *project context* (a row / a filter, plus the ``cwd`` of a new session).
+
+
+def host_home() -> Path:
+    """``NINI_HOME`` of the one local host (pinned > active workspace > root).
+
+    A pre-merge install kept its state in ``~/.nini``; the workspace layout moved
+    it to ``~/.nini/workspaces/<active>``. ``NINI_HOME`` may point at either the
+    root or one workspace — ``workspace_root()`` walks back up in the second
+    case — and the value returned here is handed to ``nini serve`` too, so the
+    CLI and the daemon it spawns never disagree about the database/token.
+    """
+    try:
+        store = WorkspaceStore()
+        active = store.active_name()
+    except Exception:  # noqa: BLE001 — an unreadable layout means the root home
+        return nini_home()
+    if active:
+        return store.home_for(active)
+    return nini_home()
+
+
+def host_token_paths() -> list[Path]:
+    """Token files the host may use, in documented priority order."""
+    root = nini_home() / "token"
+    home = host_home() / "token"
+    paths = [root]
+    if realpath(home) != realpath(root):
+        paths.append(home)
+    return paths
+
+
+def _token_file_value(path: Path) -> str | None:
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
+def _host_answers(service_url: str, *, timeout: float = 0.2) -> bool:
+    """Cheap TCP check so a dead port costs no HTTP round-trips."""
+    try:
+        parts = urlsplit(service_url)
+        host = parts.hostname or ""
+        port = parts.port or 80
+    except ValueError:
+        return False
+    if parts.scheme not in {"http", "https"}:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _token_accepted(service_url: str, token: str, *, timeout: float = 0.5) -> bool:
+    try:
+        response = httpx.get(
+            f"{service_url.rstrip('/')}/api/info",
+            headers={"Authorization": f"Bearer {token}"},
+            timeout=timeout,
+            trust_env=False,
+        )
+    except httpx.HTTPError:
+        return False
+    return response.status_code == 200
+
+
+_HOST_TOKEN_CACHE: dict[tuple[str, tuple[str, ...]], str] = {}
+
+
+def host_token(service_url: str | None = None) -> str | None:
+    """The one token every command sends, from any directory.
+
+    Candidate order is ``NINI_TOKEN`` > ``~/.nini/token`` > ``<host home>/token``
+    (``docs/IDENTITY.md``). When both files exist **and** a host answers, the
+    first candidate the host *accepts* wins — a ``~/.nini/token`` left behind by
+    a pre-merge root-home daemon must never shadow the token of the database in
+    use. With no host (or nothing accepted) the host home's token is returned:
+    that is the one ``nini serve`` reads from the ``NINI_HOME`` we would start,
+    so the daemon we spawn accepts it on the first request.
+    """
+    env = os.environ.get("NINI_TOKEN", "").strip()
+    if env:
+        return env
+    candidates = [
+        (path, value) for path in host_token_paths() if (value := _token_file_value(path))
+    ]
+    if not candidates:
+        return None
+    if len(candidates) == 1 or not service_url:
+        return candidates[-1][1]
+    key = (service_url, tuple(value for _, value in candidates))
+    cached = _HOST_TOKEN_CACHE.get(key)
+    if cached is not None:
+        return cached
+    chosen = candidates[-1][1]
+    if _host_answers(service_url):
+        for _, value in candidates:
+            if _token_accepted(service_url, value):
+                chosen = value
+                break
+    _HOST_TOKEN_CACHE[key] = chosen
+    return chosen
+
+
+def host_token_source(service_url: str | None = None) -> Path:
+    """Path of the token file :func:`host_token` reads (for ``nini token``)."""
+    paths = host_token_paths()
+    token = host_token(service_url)
+    if token:
+        for path in paths:
+            if _token_file_value(path) == token:
+                return path
+    for path in paths:
+        if path.exists():
+            return path
+    return host_home() / "token"
+
+
+def host_db_path() -> Path:
+    return host_home() / "nini.db"
+
+
+_PROJECT_ROWS: dict[str, dict[str, dict[str, str]]] = {}
+
+
+def db_projects(*, refresh: bool = False) -> dict[str, dict[str, str]]:
+    """``projects`` rows of the host database, keyed by real path (read only).
+
+    The registry is read-only metadata now, so this is the authoritative source
+    for the display name of a directory. The database is opened ``mode=ro`` and
+    is never created, migrated or written by this module.
+    """
+    db = host_db_path()
+    key = str(db)
+    if not refresh and key in _PROJECT_ROWS:
+        return _PROJECT_ROWS[key]
+    rows: dict[str, dict[str, str]] = {}
+    connection = None
+    try:
+        import sqlite3
+
+        connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=2.0)
+        for ident, name, path in connection.execute("SELECT id, name, path FROM projects"):
+            if isinstance(path, str) and path:
+                rows[str(realpath(path))] = {
+                    "id": str(ident or ""),
+                    "name": str(name or ""),
+                    "path": path,
+                }
+    except Exception:  # noqa: BLE001 — a missing/locked db is "no rows", not an error
+        rows = {}
+    finally:
+        if connection is not None:
+            with contextlib.suppress(Exception):
+                connection.close()
+    _PROJECT_ROWS[key] = rows
+    return rows
+
+
+def _row_entry(row: dict[str, str], canonical: Path) -> ProjectEntry:
+    ident = row.get("id") or project_id(canonical)
+    return ProjectEntry(
+        id=ident,
+        name=row.get("name") or project_name(canonical, ident),
+        path=str(canonical),
+        port=0,
+    )
+
+
+def project_entry_for(root: str | Path) -> ProjectEntry:
+    """Project context for ``root``: registry → DB row → synthesized.
+
+    Pure read: the default path must not create ``~/.nini/projects/<id>`` or
+    rewrite ``projects.json`` (N122).
+    """
+    canonical = realpath(root)
+    entry = Registry().find_by_path(canonical)
+    if entry is not None:
+        return entry
+    row = db_projects().get(str(canonical))
+    if row is not None:
+        return _row_entry(row, canonical)
+    return ProjectEntry(
+        id=project_id(canonical),
+        name=project_name(canonical),
+        path=str(canonical),
+        port=0,
+    )
+
+
+def find_project(term: str) -> ProjectEntry | None:
+    """Look a project up by path, id or name in the registry, then in the DB."""
+    found = Registry().find(term)
+    if found is not None:
+        return found
+    wanted = term.strip()
+    if not wanted:
+        return None
+    rows = db_projects()
+    target = realpath(wanted)
+    for path, row in rows.items():
+        if _same_path(path, target):
+            return _row_entry(row, target)
+    for path, row in rows.items():
+        if row.get("id") == wanted or row.get("name") == wanted:
+            return _row_entry(row, realpath(path))
+    matches = [
+        (path, row)
+        for path, row in rows.items()
+        if (row.get("id") or "").startswith(wanted) or (row.get("name") or "").startswith(wanted)
+    ]
+    if len(matches) == 1:
+        return _row_entry(matches[0][1], realpath(matches[0][0]))
+    return None
+
+
+def host_workspace() -> Path:
+    """Directory handed to ``serve --workspace`` when the host starts cold.
+
+    The most recently used project in the registry (a real path), else
+    ``~/nini`` when it exists, else the cwd. Phase B replaces this single global
+    file root with a per-session one; until then a stable root beats a cwd that
+    changes with wherever the first shell happened to be.
+    """
+    try:
+        entries = Registry().read()
+    except Exception:  # noqa: BLE001 — a broken registry must not block a start
+        entries = {}
+    if entries:
+        newest = max(entries.values(), key=lambda item: item.last_used or "")
+        path = realpath(newest.path)
+        if path.is_dir():
+            return path
+    fallback = Path.home() / DEFAULT_HOST_WORKSPACE
+    if fallback.is_dir():
+        return realpath(fallback)
+    return realpath(Path.cwd())
+
+
+def host_root() -> Path:
+    """Project root this shell is in (``--project`` wins over the cwd)."""
+    requested = lookup_requested()
+    if requested is not None:
+        return realpath(requested.path)
+    return resolve_root(Path.cwd())
+
+
+def host_target(
+    config: Config | None = None,
+    *,
+    root: str | Path | None = None,
+    started: bool = False,
+) -> ServiceTarget:
+    """The one endpoint plus this shell's project context (never starts anything)."""
+    cfg = config or load_config()
+    project_root = realpath(root) if root is not None else host_root()
+    return ServiceTarget(
+        url=cfg.service_url,
+        token=host_token(cfg.service_url),
+        entry=project_entry_for(project_root),
+        state_dir=host_home(),
+        root=str(project_root),
+        started=started,
+    )
 
 
 # ------------------------------------------------------------------ attach/start
@@ -903,6 +1201,7 @@ def wait_hint(target: ServiceTarget) -> str:
 
 
 __all__ = [
+    "DEFAULT_HOST_WORKSPACE",
     "DEFAULT_PORT",
     "PORT_END",
     "PORT_START",
@@ -915,16 +1214,27 @@ __all__ = [
     "adopt",
     "allocate_port",
     "current_state_dir",
+    "db_projects",
     "ensure_entry",
     "ensure_project_service",
     "ensure_state_dir",
     "find_legacy_daemon",
+    "find_project",
     "git_meta",
+    "host_db_path",
+    "host_home",
+    "host_root",
+    "host_target",
+    "host_token",
+    "host_token_paths",
+    "host_token_source",
+    "host_workspace",
     "iso_now",
     "legacy_state_dirs",
     "peek_target",
     "port_is_free",
     "probe_port",
+    "project_entry_for",
     "project_id",
     "project_mode",
     "project_name",

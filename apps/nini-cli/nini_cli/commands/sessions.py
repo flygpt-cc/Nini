@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from typing import Annotated
 
 import typer
@@ -105,8 +106,17 @@ async def create_session(
     model: str | None = None,
     cwd: str | None = None,
 ) -> dict:
+    """Create a session; the cwd defaults to the shell's current directory.
+
+    The project row and the session's ``cwd`` come from the launch directory, so
+    the shared host stores the same mapping regardless of which shell asked.
+    """
     async with client_for(cfg) as client:
-        return await client.create_session(title=title, model=model or cfg.default_model, cwd=cwd)
+        return await client.create_session(
+            title=title,
+            model=model or cfg.default_model,
+            cwd=cwd or os.getcwd(),
+        )
 
 
 def _ellipsis(value: str, width: int) -> str:

@@ -1,9 +1,10 @@
 """Small helpers shared by the command modules (config loading, friendly exits).
 
-Service connection is project-aware (`docs/PROJECTS.md`): when the shell has not
-pinned a single home (no ``NINI_HOME``) and did not give an explicit URL, the
-client points at the daemon of the *project* the cwd belongs to. The resolution
-itself lives in :mod:`nini_cli.projects`; this module only asks it.
+Service connection is **single-host** by default (`docs/IDENTITY.md`): every
+command talks to one endpoint and one token, and the cwd only decides the
+project context. ``NINI_PROJECTS=1`` restores the retired per-project daemons
+(`docs/PROJECTS.md`); the resolution itself lives in :mod:`nini_cli.projects`,
+this module only asks it.
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ import typer
 from nini_client import NiniClient
 
 from nini_cli import ui
-from nini_cli.config import Config, ConfigError, load_config, nini_home
+from nini_cli.config import Config, ConfigError, load_config
 
 
 def config() -> Config:
@@ -37,11 +38,11 @@ def _maybe_config() -> Config | None:
 
 
 def client_for(cfg: Config, *, timeout: float = 30.0) -> NiniClient:
-    """Client bound to the project (or the explicitly configured) service.
+    """Client bound to the one host (or the legacy per-project daemon).
 
-    ``NiniClient`` falls back to ``~/.nini/token``; passing the token explicitly
-    keeps ``NINI_HOME`` / ``NINI_TOKEN`` working for every command and, in
-    project mode, keeps one project's token from ever reaching another daemon.
+    In project mode (``NINI_PROJECTS=1``) the project's token is passed
+    explicitly, so one project's token can never reach another daemon. On the
+    default single-host path the host token is used for every directory.
     """
     from nini_cli import projects
 
@@ -57,29 +58,34 @@ def client_for(cfg: Config, *, timeout: float = 30.0) -> NiniClient:
 
 
 def project_target(cfg: Config | None = None):
-    """The project this shell talks to, or ``None`` in single-home / explicit-URL mode.
+    """The project context this shell is in, plus the endpoint it talks to.
 
-    Read-only: it may *look* at a running legacy daemon (to show the truth in
-    ``status``/``doctor``) but never registers, creates or starts anything.
+    Read-only: it never registers, creates or starts anything. Project mode
+    returns the project's own daemon; the default single-host path returns the
+    shared endpoint with the cwd's project row for display (``--project`` wins
+    over the cwd).
     """
     from nini_cli import projects
 
     active = cfg if cfg is not None else _maybe_config()
-    if active is None or not projects.project_mode(active):
+    if active is None:
         return None
     try:
-        return projects.peek_target(active)
+        if projects.project_mode(active):
+            return projects.peek_target(active)
+        return projects.host_target(active)
     except projects.ProjectError as exc:
         ui.error(str(exc))
         raise typer.Exit(exc.exit_code) from exc
 
 
 def resolve_service(cfg: Config) -> Config:
-    """Point ``cfg.service_url`` at the project's daemon (read-only, no start).
+    """Point ``cfg.service_url`` at the endpoint this shell talks to (no start).
 
     Commands that talk HTTP through helpers taking a ``Config`` (relay, mcp,
-    import) use this so they address the same daemon as ``client_for``. An
-    explicit URL / pinned home is untouched.
+    import) use this so they address the same daemon as ``client_for``. On the
+    single-host path the configured URL is already the answer; project mode
+    swaps in the project's port.
     """
     target = project_target(cfg)
     if target is not None:
@@ -88,12 +94,11 @@ def resolve_service(cfg: Config) -> Config:
 
 
 def token_path(cfg: Config | None = None) -> Path:
-    """The token the running daemon uses.
+    """The token file the running host uses (one per host on the default path).
 
-    Project mode: ``~/.nini/projects/<id>/token`` (the daemon's ``NINI_HOME``),
-    falling back to a legacy workspace only when that project *is* the legacy
-    daemon. Single-home mode keeps the workspace rule: an active workspace's
-    token, otherwise the root ``token``.
+    Project mode: the project's state-dir token. Single host: the file
+    :func:`nini_cli.projects.host_token` resolves (``~/.nini/token``, else
+    ``~/.nini/workspaces/<active>/token``), which is what every command sends.
     """
     from nini_cli import projects
 
@@ -102,29 +107,28 @@ def token_path(cfg: Config | None = None) -> Path:
         state = projects.current_state_dir(active)
         if state is not None:
             return state / "token"
+        return projects.host_home() / "token"
 
-    from nini_cli.workspace import WorkspaceStore
-
-    store = WorkspaceStore()
-    name = store.active_name()
-    if name:
-        return store.token_path(name)
-    return nini_home() / "token"
+    service_url = active.service_url if active is not None else None
+    return projects.host_token_source(service_url)
 
 
-def service_token(cfg: Config | None = None) -> str | None:
-    """Token for raw HTTP calls: ``NINI_TOKEN`` > project token > token file."""
+def service_token(cfg: Config | None = None, *, service_url: str | None = None) -> str | None:
+    """Token for raw HTTP calls: ``NINI_TOKEN`` > project token > host token."""
     env = os.environ.get("NINI_TOKEN")
     if env:
         return env
-    target = project_target(cfg)
+    from nini_cli import projects
+
+    active = cfg if cfg is not None else _maybe_config()
+    if active is not None and projects.project_mode(active):
+        target = project_target(active)
+        return target.token if target is not None else None
+    target = project_target(active) if active is not None else None
     if target is not None:
         return target.token
-    try:
-        value = token_path(cfg).read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    return value or None
+    url = service_url or (active.service_url if active is not None else None)
+    return projects.host_token(url)
 
 
 def read_line(prompt: str, timeout: float = 0.0, *, stream: TextIO | None = None) -> str | None:

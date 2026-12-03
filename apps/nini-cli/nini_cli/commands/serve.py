@@ -2,14 +2,14 @@
 
 Two modes, same command:
 
-* **legacy / pinned home** (``NINI_HOME`` set, or an explicit ``service_url``):
-  the daemon runs with that home and the port you pass (default 4096).
-* **project mode** (no pinned home, no explicit URL, see ``docs/PROJECTS.md``):
-  the working tree is the project. ``--workspace`` is resolved to its git
-  worktree root, the project is registered (state dir + token), and the daemon
-  runs with ``NINI_HOME=~/.nini/projects/<id>`` on the project's recorded port
-  (or the next free one). This is what makes ``nini serve`` from ``src/`` and
-  from the repository root the same daemon.
+* **single host** (default, ``docs/IDENTITY.md``): one ``nini-service`` for the
+  machine + data directory. ``NINI_HOME`` is the host home
+  (``~/.nini/workspaces/<active>`` on a workspace layout, else ``~/.nini``) and
+  the port defaults to 4096. ``--workspace`` still names the global file/PTY
+  root, but it never splits the service per directory.
+* **project mode** (``NINI_PROJECTS=1`` only, retired N96 behaviour, see
+  ``docs/PROJECTS.md``): the working tree is the project, with its own state dir
+  and port. Kept for rollback and tests.
 """
 
 from __future__ import annotations
@@ -26,10 +26,11 @@ import httpx
 import typer
 
 from nini_cli import ui
-from nini_cli.config import nini_home
 from nini_cli.i18n import t
 
 START_TIMEOUT_S = 15.0
+#: The single host's port (``docs/IDENTITY.md``).
+DEFAULT_PORT = 4096
 
 
 def serve(
@@ -40,7 +41,7 @@ def serve(
         int | None,
         typer.Option(
             "--port",
-            help="TCP port (default: the project's recorded port, 4096 for the first).",
+            help="TCP port (default: 4096; project mode: the project's recorded port).",
         ),
     ] = None,
     workspace: Annotated[str, typer.Option("--workspace", help="Root for files and PTYs.")] = ".",
@@ -49,7 +50,9 @@ def serve(
     ] = False,
 ) -> None:
     """Start nini-service (foreground, or --detach with pid + log files)."""
-    home = nini_home()
+    from nini_cli import projects as project_model
+
+    home = project_model.host_home()
     probe_host = _probe_host(host)
     workspace_path = Path(workspace).expanduser()
     requested_port = port
@@ -59,12 +62,10 @@ def serve(
         home = _project_home(project)
         workspace_path = Path(project.path)
         if requested_port is not None and requested_port != project.port:
-            from nini_cli import projects as project_model
-
             project = project_model.update_port(project, requested_port)
         port = requested_port if requested_port is not None else project.port
     elif port is None:
-        port = 4096
+        port = DEFAULT_PORT
 
     workspace_path = Path(workspace_path).expanduser().resolve()
     assert port is not None

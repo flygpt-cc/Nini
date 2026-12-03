@@ -44,7 +44,7 @@ from nini_client import NiniClient
 from nini_cli import projects as project_model
 from nini_cli import ui
 from nini_cli.cli_util import service_token
-from nini_cli.config import Config, ConfigError, load_config, nini_home
+from nini_cli.config import Config, ConfigError, load_config
 from nini_cli.i18n import t
 
 try:  # pragma: no cover - the CLI targets macOS/Linux
@@ -106,6 +106,9 @@ class _Target:
     host: str
     port: int
     url: str
+    #: Root the daemon scopes its file API / PTYs to. ``None`` keeps the legacy
+    #: "launch cwd" behaviour of an explicitly configured URL.
+    workspace: Path | None = None
 
 
 @dataclass(slots=True)
@@ -124,15 +127,16 @@ def ensure_service(
     allow_start: bool = True,
     config: Config | None = None,
 ) -> NiniClient:
-    """Return a client for a running service, starting one when needed.
+    """Return a client for the running host, starting it once when needed.
 
     ``allow_start=False`` skips every probe and start (that is the
     ``--no-auto-start`` / ``NINI_NO_AUTO_START`` path); the returned client is
     unopened, so dropping it leaks nothing.
 
-    In project mode (``docs/PROJECTS.md``) the service is the project the cwd
-    belongs to: attach to its registered daemon, adopt a matching legacy one, or
-    start it on the project's port. A daemon of another project is never reused.
+    The default is the single-host model (``docs/IDENTITY.md``): one endpoint and
+    one token per machine, the cwd only deciding the project *context* that is
+    remembered in :func:`last_target` for the TUI. ``NINI_PROJECTS=1`` restores
+    the retired per-project daemon path (``docs/PROJECTS.md``).
 
     Raises :class:`ServiceBootError` subclasses for the three failure modes the
     caller must show the user (token mismatch, foreign port, failed start).
@@ -144,14 +148,23 @@ def ensure_service(
     if project_model.project_mode(cfg):
         return _ensure_project_service(cfg, reason, allow_start=allow_start)
 
+    # Single host: the endpoint is the same from every directory; the cwd only
+    # contributes the project label/root. Remember that context so the TUI can
+    # show `project · path` even though it talks to the shared host.
+    try:
+        _LAST_TARGET = project_model.host_target(cfg)
+    except project_model.ProjectError as exc:
+        raise ServiceBootError(str(exc)) from exc
+
     base = cfg.service_url
+    token = _LAST_TARGET.token if _LAST_TARGET is not None else None
 
     if not allow_start:
-        return _client(base)
+        return _client(base, token=token or "")
 
-    probe = probe_service(base)
+    probe = probe_service(base, token=token)
     if probe.state == "healthy":
-        return _client(base)
+        return _client(base, token=token)
     if probe.state == "token_mismatch":
         raise TokenMismatch(
             t(
@@ -173,7 +186,9 @@ def ensure_service(
             hints=_troubleshooting(base, _service_home()),
         )
 
-    target = _start_target(base)
+    # The host starts with a stable --workspace, not the shell's cwd.
+    workspace = None if cfg.service_url_explicit else project_model.host_workspace()
+    target = _start_target(base, workspace=workspace)
     if target is None:
         raise ServiceNotRunning(
             t("cli.service.notLocal", who=_who(reason), base=base),
@@ -181,11 +196,11 @@ def ensure_service(
         )
 
     service_home = _service_home()
-    with _service_lock(nini_home(), wait=LOCK_WAIT_S) as acquired:
+    with _service_lock(service_home, wait=LOCK_WAIT_S) as acquired:
         # Another command may have started it while we waited for the lock.
-        probe = probe_service(base)
+        probe = probe_service(base, token=token)
         if probe.state == "healthy":
-            return _client(base)
+            return _client(base, token=token)
         if probe.state == "token_mismatch":
             raise TokenMismatch(
                 t(
@@ -211,13 +226,17 @@ def ensure_service(
                 t(
                     "cli.service.lockTimeout",
                     who=_who(reason),
-                    path=nini_home() / "service.lock",
+                    path=service_home / "service.lock",
                 ),
                 hints=_troubleshooting(base, service_home),
             )
 
         started = _start_detached(target, service_home, reason)
-        probe = _wait_ready(base)
+        if not os.environ.get("NINI_TOKEN", "").strip():
+            # A cold `serve` may have created the token file itself; the one it
+            # wrote is authoritative for the daemon we just started.
+            token = project_model.read_token(service_home) or token
+        probe = _wait_ready(base, token=token)
         if probe.state == "token_mismatch":
             raise TokenMismatch(
                 t(
@@ -240,16 +259,19 @@ def ensure_service(
 
         if started.started:
             _announce(started.pid, base)
-        return _client(base)
+        return _client(base, token=token)
 
 
-def probe_service(service_url: str, *, timeout: float = PROBE_TIMEOUT_S) -> Probe:
+def probe_service(
+    service_url: str, *, timeout: float = PROBE_TIMEOUT_S, token: str | None = None
+) -> Probe:
     """``/health`` (open) then ``/api/info`` (token) — the two facts we need.
 
     ``/health`` is intentionally unauthenticated (contract §5) so it tells us
     "something answers" even when the token is wrong; ``/api/info`` then proves
     the token. A timeout on ``/api/info`` while ``/health`` is green is treated
     as healthy: the service is there, the command will surface the detail.
+    ``token`` defaults to the host-resolved token (``NINI_TOKEN`` > token files).
     """
     base = service_url.rstrip("/")
     try:
@@ -266,8 +288,8 @@ def probe_service(service_url: str, *, timeout: float = PROBE_TIMEOUT_S) -> Prob
     if not (name == "nini-service" or (name is None and isinstance(payload, dict))):
         return Probe("foreign", t("cli.service.foreign", name=name))
 
-    token = service_token()
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    resolved = token if token is not None else service_token(service_url)
+    headers = {"Authorization": f"Bearer {resolved}"} if resolved else {}
     try:
         info = httpx.get(f"{base}/api/info", headers=headers, timeout=timeout, trust_env=False)
     except httpx.HTTPError:
@@ -295,9 +317,11 @@ def ensure_service_or_exit(
 ) -> project_model.ServiceTarget | None:
     """Command-facing wrapper: honour the switch and turn failures into exits.
 
-    Returns the resolved :class:`~nini_cli.projects.ServiceTarget` (``None`` when
-    auto-start is off or in single-home mode), so callers such as the TUI can use
-    the exact URL that was resolved instead of re-deriving it.
+    Returns the resolved :class:`~nini_cli.projects.ServiceTarget` (the shared
+    host on the default path, the project's daemon under ``NINI_PROJECTS=1``) so
+    the TUI can use the exact URL / project label that was resolved instead of
+    re-deriving them. ``None`` only when the project a ``--project`` named does
+    not exist / auto-start is off in project mode.
     """
     try:
         cfg = config or _config()
@@ -306,6 +330,14 @@ def ensure_service_or_exit(
         raise typer.Exit(exc.exit_code) from exc
 
     if not auto_start_allowed(cfg, no_auto_start=no_auto_start):
+        if not project_model.project_mode(cfg):
+            # Single host: still show the cwd's project context in the TUI; the
+            # command itself reports its own connection error.
+            try:
+                return project_model.host_target(cfg)
+            except project_model.ProjectError as exc:
+                ui.error(str(exc))
+                raise typer.Exit(exc.exit_code) from exc
         return None
     try:
         ensure_service(reason, allow_start=True, config=cfg)
@@ -316,7 +348,11 @@ def ensure_service_or_exit(
 
 
 def service_url_for(cfg: Config) -> str:
-    """The URL a command should display (project mode resolves it, never starts)."""
+    """The URL a command should display (never starts anything).
+
+    Single host: the configured endpoint, identical from every directory.
+    Project mode: the project's daemon (read-only peek).
+    """
     if not project_model.project_mode(cfg):
         return cfg.service_url
     try:
@@ -396,21 +432,16 @@ def _origin(base: str) -> str:
 
 
 def _service_home() -> Path:
-    """The directory the daemon uses as ``NINI_HOME``.
+    """The directory the daemon uses as ``NINI_HOME`` (one per host).
 
-    In workspace mode that is ``<root>/workspaces/<active>`` (same rule as
-    ``nini status`` / ``nini token``); otherwise the root itself.
+    ``~/.nini/workspaces/<active>`` on a workspace layout, the root ``~/.nini``
+    on a pre-merge install, ``NINI_HOME`` when the shell pinned it. Same rule as
+    ``nini status`` / ``nini token`` and the ``nini serve`` default.
     """
-    from nini_cli.workspace import WorkspaceStore
-
-    store = WorkspaceStore()
-    active = store.active_name()
-    if active:
-        return store.home_for(active)
-    return nini_home()
+    return project_model.host_home()
 
 
-def _start_target(service_url: str) -> _Target | None:
+def _start_target(service_url: str, *, workspace: Path | None = None) -> _Target | None:
     try:
         parts = urlsplit(service_url)
         port = parts.port
@@ -422,11 +453,12 @@ def _start_target(service_url: str) -> _Target | None:
     if host not in _LOCAL_HOSTS:
         return None
     port = port or 80
-    return _Target(host="127.0.0.1", port=port, url=f"http://127.0.0.1:{port}")
+    return _Target(host="127.0.0.1", port=port, url=f"http://127.0.0.1:{port}", workspace=workspace)
 
 
 def _start_detached(target: _Target, home: Path, reason: str) -> _Started:
     """Run the documented manual path: ``nini serve --detach`` (it waits itself)."""
+    workspace = target.workspace or Path.cwd()
     argv = [
         sys.executable,
         "-m",
@@ -438,7 +470,7 @@ def _start_detached(target: _Target, home: Path, reason: str) -> _Started:
         "--port",
         str(target.port),
         "--workspace",
-        str(Path.cwd()),
+        str(workspace),
     ]
     env = os.environ.copy()
     env["NINI_HOME"] = str(home)
@@ -468,12 +500,12 @@ def _start_detached(target: _Target, home: Path, reason: str) -> _Started:
     return _Started(started=not already, pid=_read_pid(home), output=output)
 
 
-def _wait_ready(service_url: str) -> Probe:
+def _wait_ready(service_url: str, *, token: str | None = None) -> Probe:
     deadline = time.monotonic() + START_TIMEOUT_S
-    probe = probe_service(service_url)
+    probe = probe_service(service_url, token=token)
     while probe.state == "down" and time.monotonic() < deadline:
         time.sleep(0.2)
-        probe = probe_service(service_url)
+        probe = probe_service(service_url, token=token)
     return probe
 
 

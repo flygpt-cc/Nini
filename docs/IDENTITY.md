@@ -102,6 +102,11 @@ Implementation notes (step 1):
 CLI/TUI/desktop ── cwd → project row → one service :4096 → one nini.db
 ```
 
+- The workspace layout (`~/.nini/workspaces/<active>/{token,nini.db,…}`) is the
+  same host with its data directory one level down; the CLI uses
+  `~/.nini/workspaces/<active>` as the host home when it exists and `~/.nini`
+  otherwise, so both layouts keep **one** database and **one** token.
+
 - `nini` resolves the cwd to a project, creates the row if needed, and attaches
   to the single host; it starts the host only when nothing healthy is running.
 - `nini --project <name|id>` selects/filters the project; it never starts a
@@ -111,6 +116,40 @@ CLI/TUI/desktop ── cwd → project row → one service :4096 → one nini.db
   not a window child.
 - Relay: one machine identity/one pairing for the host; all projects share it.
   Sessions carry `project_id`, so remote clients can show the full history.
+
+### CLI implementation status (2026-12-03, Phase A)
+
+`apps/nini-cli` now has the single-host behaviour; the service/core side is
+unchanged.
+
+| Concern | Rule |
+| --- | --- |
+| endpoint | `config.service_url` (default `http://127.0.0.1:4096`) for every directory; an explicit `NINI_SERVICE_URL` / `service_url` still wins |
+| token | `NINI_TOKEN` > `~/.nini/token` > `~/.nini/workspaces/<active>/token`; when two files exist **and** the host answers, the one it accepts wins (a stale pre-merge root token never shadows the live one). Host down → the token of the home we would start |
+| host home | `NINI_HOME` > `~/.nini/workspaces/<active>` > `~/.nini`; the same value is passed to `nini serve` |
+| cold start | probe once, `nini serve --detach` once under `<host home>/service.lock`, `--workspace` = registry's most recently used project (else `~/nini`), port 4096 |
+| cwd | project *context* only: `project · path` in `status`/TUI (`--project` overrides) and the `cwd` of a new session; project names come from the registry, else the DB `projects` table (read `mode=ro`), else `basename-<sha8>` |
+| registry | read-only. Nothing creates `~/.nini/projects/<id>`, writes `port`/`state_dir`, or starts a second daemon |
+| rollback | `NINI_PROJECTS=1` restores the retired N96 per-project daemons (`docs/PROJECTS.md`) |
+| TUI | receives the shared `service_url` plus the cwd's `project · path`; a session created there is still server-defaulted to the daemon workspace until Phase B |
+
+Evidence on the merged database (753 sessions / 19 projects):
+
+```
+$ (cd /Users/example/nini  && nini status) → endpoint http://127.0.0.1:4096 · project nini-6a44f17c · /Users/example/nini
+$ (cd /tmp/proj-a        && nini status) → endpoint http://127.0.0.1:4096 · project proj-a-8f6fb454 · /private/tmp/proj-a
+$ (cd /Users/example       && nini status) → endpoint http://127.0.0.1:4096 · project jerry-ce6a8f5b · /Users/example
+$ lsof -nP -iTCP:4096 -sTCP:LISTEN      → one pid (31421), --workspace /Users/example/nini
+$ find ~/.nini -newer <marker> -type f  → no file written by status/ls; projects.json untouched
+```
+
+Screenshots: `apps/nini-cli/screenshots/single-host-{proj-a,home}.svg` (top bar
+`proj-a-8f6fb454 · /private/tmp/proj-a` / `jerry-ce6a8f5b · /Users/example`, same
+host, same sessions). Tests: `tests/test_single_host.py` (14) plus the legacy
+`test_projects.py` (24, opt-in); full CLI suite 630 passed.
+
+Not in Phase A (Phase B): the file API / PTY root is still the daemon's single
+`--workspace`, and the all-projects session list needs the daemon-side endpoint.
 
 ## Data migration (v5)
 
@@ -203,6 +242,10 @@ operator entry point. The engine never starts or stops a daemon.
 
 1. `identity.py` + `/api/info.user_id` + relay hello + `nini status`.
 2. Single-instance lock + reuse in CLI/desktop (no per-project ports).
+   **CLI done (2026-12-03, N122):** one endpoint/token, read-only registry,
+   `NINI_PROJECTS=1` rollback; desktop host reuse is separate.
 3. v5 schema, `projects`, `sessions.project_id/path`, DB merge + backups.
 4. Retire `projects.json`-driven daemons; update `docs/PROJECTS.md`.
+   **CLI done (N122)**; `projects.json` is read-only metadata.
 5. Clients read one source; all-project list becomes trivial.
+   **Phase B:** file/PTY root per project, session list without switching.

@@ -64,7 +64,7 @@ async def _status(cfg: Config) -> int:
         ("service", f"{health.get('name') or 'nini-service'} {health.get('version') or '?'}"),
         ("endpoint", cfg.service_url),
     ]
-    project = _project_cell()
+    project = _project_cell(cfg)
     if project:
         pairs.append(("project", project))
     exit_code = 0
@@ -142,13 +142,18 @@ def _resolve_project(cfg: Config) -> None:
     cfg.service_url = service_url_for(cfg)
 
 
-def _project_cell() -> str | None:
+def _project_cell(cfg: Config | None = None) -> str | None:
+    """`project · /abs/path` — the cwd's project even on the shared host."""
+    from nini_cli import projects
     from nini_cli.cli_util import project_target
 
-    target = project_target()
+    target = project_target(cfg)
     if target is None or target.entry is None:
         return None
-    return f"{target.entry.name} · {target.root} · :{target.entry.port}"
+    label = f"{target.entry.name} · {target.root or target.entry.path}"
+    if projects.project_mode(cfg) and target.entry.port:
+        label += f" · :{target.entry.port}"
+    return label
 
 
 def _workspace_home():

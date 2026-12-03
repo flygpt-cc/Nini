@@ -390,9 +390,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "cli.help.version": ("显示版本。", "Show version."),
     "cli.help.project": (
-        "指定项目（名称或 id），不改当前目录；默认按当前目录解析。",
-        "Target another project (name or id) without changing the cwd; "
-        "the default is resolved from the cwd.",
+        "指定显示项目（名称 / id）；不改目录、不换服务。",
+        "Show this project by default; cwd and service stay as they are.",
     ),
     "cli.help.serve": (
         "启动 nini-service（前台运行，或用 --detach 后台运行）。",
