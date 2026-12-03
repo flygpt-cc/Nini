@@ -31,6 +31,7 @@ from nini_service.runtime import DisabledPty, create_runtime, pty_manager_for
 from nini_service.security import TokenAuthMiddleware
 from nini_service.skills_api import router as skills_router
 from nini_service.stream import LocalStream, build_stream
+from nini_service.uploads import router as uploads_router
 from nini_service.watcher import watch_workspace
 from nini_service.ws import router as ws_router
 
@@ -97,6 +98,7 @@ def create_app(
     app.include_router(providers_router)
     app.include_router(mcp_router)
     app.include_router(skills_router)
+    app.include_router(uploads_router)
     app.include_router(ws_router)
 
     @app.get("/health")

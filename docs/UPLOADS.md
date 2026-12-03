@@ -11,8 +11,10 @@ base64 through the event stream. Images are stored once, outside the repository,
 and referenced by an opaque id:
 
 ```
-~/.nini/workspaces/<name>/uploads/<id>.<ext>
+~/.nini/uploads/<sha256>.<ext>
 ```
+
+(`NINI_HOME/uploads/`; the id `up_<sha256[:24]>` resolves back to that file.)
 
 Nothing is written into the user's project. The daemon remains the only state
 owner; deleting the workspace deletes its images with it.
@@ -43,7 +45,7 @@ Errors:
 | HTTP | `code` | When |
 | --- | --- | --- |
 | 400 | `invalid_image` | magic bytes disagree with the declared MIME, or the format is not png/jpeg/webp/gif |
-| 400 | `invalid_name` | missing / oversized filename |
+| 400 | `invalid_name` | the name is path-like (`.` / `..`) |
 | 413 | `too_large` | body exceeds 10 MiB |
 | 404 | `upload_not_found` | unknown id |
 | 401 | `unauthorized` | missing or rotated token |
@@ -61,6 +63,28 @@ bytes inline.
   path.
 - `GET` resolves `{id}` through a strict `^up_[a-z0-9]{1,64}$` check and serves
   only files under `uploads/`.
+
+### Implementation notes (N85, server)
+
+- Accepted `Content-Type` values are exactly `image/png`, `image/jpeg`,
+  `image/webp`, `image/gif`; a parameter suffix (`; charset=…`) is ignored.
+  The stored extension is `png`, `jpg`, `webp`, `gif`.
+- Magic signatures: PNG `89 50 4E 47 0D 0A 1A 0A`; JPEG `FF D8 FF`; GIF `GIF87a`
+  / `GIF89a`; WebP `RIFF????WEBP`. A body whose signature disagrees with the
+  declared type, and every SVG, is `400 invalid_image`; an empty body is
+  `400 invalid_image` too.
+- Filename: the last path segment (both `/` and `\` separators), control
+  characters removed, trimmed, at most 200 chars. Missing/blank becomes
+  `image.<ext>`; `500+` chars are truncated rather than rejected; only `.`/`..`
+  is `400 invalid_name`. The name is stored as metadata and never used as a path.
+- `id` lookup scans `uploads/` for `<sha256>.<ext>` whose stem starts with the
+  id suffix. Symlinks are refused and the resolved file must sit directly in
+  `uploads/`; a malformed id and a missing/escaped file both answer
+  `404 upload_not_found` (nothing about the filesystem leaks).
+- `GET` headers: `Content-Type` from the extension, `Cache-Control: private,
+  max-age=31536000, immutable`, `X-Content-Type-Options: nosniff`.
+- Writes use `os.link` as create-if-absent, so two concurrent uploads of the
+  same bytes cannot replace each other; the directory is `0700`, files `0600`.
 
 ## Prompt shape
 
