@@ -464,3 +464,33 @@ test('the demo serves the §28 queue: seed, priority send, promote, remove, abor
     network.restore();
   }
 });
+
+test('the demo session can be deleted in memory and + New restores a blank one', async () => {
+  const network = blockNetwork();
+  try {
+    const { client, events } = await startDemo();
+
+    assert.equal((await client.listSessions()).length, 1);
+    // Same call the delete sheet makes (`DELETE /api/sessions/{id}`).
+    await client.deleteSession(DEMO_SESSION_ID);
+    await flush();
+
+    // The row is gone from the list and the contract's event was published.
+    assert.equal((await client.listSessions()).length, 0);
+    const deleted = events.find((event) => event.type === 'session.deleted');
+    assert.ok(deleted, 'session.deleted must be published');
+    assert.equal(deleted.data.session_id, DEMO_SESSION_ID);
+
+    // `+ New` gives the reviewer a fresh, empty walkthrough (nothing persisted).
+    const created = await client.createSession({});
+    assert.equal(created.id, DEMO_SESSION_ID);
+    assert.equal((await client.listSessions()).length, 1);
+    const snapshot = await client.snapshot(DEMO_SESSION_ID);
+    assert.equal(snapshot.messages.length, 0);
+
+    assert.deepEqual(network.counters, { fetch: 0, websocket: 0 });
+    client.close();
+  } finally {
+    network.restore();
+  }
+});

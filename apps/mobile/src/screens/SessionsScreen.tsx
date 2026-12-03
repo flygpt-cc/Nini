@@ -7,6 +7,7 @@ import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { sortedSessions } from '../store/selectors';
+import { useDeleteSession } from '../sessions/useDeleteSession';
 
 export interface SessionsScreenProps {
   onOpenSession(sessionId: string): void;
@@ -45,6 +46,8 @@ export function SessionsScreen({
     clearError,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
+  // One delete flow for both layouts (see `sessions/useDeleteSession.ts`).
+  const requestDelete = useDeleteSession();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   // v1.2 §15: relay writes go through the WS, so "online" now gates them too.
@@ -139,6 +142,7 @@ export function SessionsScreen({
       <SessionList
         sessions={sessions}
         onOpenSession={onOpenSession}
+        onDeleteSession={requestDelete}
         writable={writable}
         refreshing={refreshing}
         onRefresh={onRefresh}

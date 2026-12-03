@@ -9,6 +9,8 @@ export interface SessionListProps {
   sessions: Session[];
   selectedId?: string | null;
   onOpenSession(sessionId: string): void;
+  /** Long press / `⋯` on a row: open the delete sheet (same for phone + iPad). */
+  onDeleteSession?(session: Session): void;
   /** Writes require `canUseRest && phase === 'online'`; also gates pull-to-refresh. */
   writable: boolean;
   refreshing: boolean;
@@ -34,6 +36,7 @@ export function SessionList({
   sessions,
   selectedId = null,
   onOpenSession,
+  onDeleteSession,
   writable,
   refreshing,
   onRefresh,
@@ -55,6 +58,7 @@ export function SessionList({
         <SessionRow
           session={item}
           onPress={onOpenSession}
+          onRequestDelete={onDeleteSession}
           selected={selectedId === item.id}
           compact={compact}
         />

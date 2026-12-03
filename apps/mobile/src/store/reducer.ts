@@ -86,6 +86,8 @@ export type ChatAction =
   | { type: 'history'; sessionId: string; hasMore: boolean; oldestSeq: number | null }
   | { type: 'history-loading'; sessionId: string; loading: boolean }
   | { type: 'session-status'; sessionId: string; status: SessionStatus }
+  /** Local delete (no event yet / service answered 404): drop the session + its data. */
+  | { type: 'session-deleted'; sessionId: string }
   /** Replace one session's waiting prompts (202 response, GET fallback). */
   | { type: 'queue'; sessionId: string; items: QueueItem[] }
   | { type: 'permission-resolved'; id: string }
@@ -117,6 +119,49 @@ export const initialChatState: ChatState = {
 
 function upsertSession(state: ChatState, session: Session): ChatState {
   return { ...state, sessions: { ...state.sessions, [session.id]: session } };
+}
+
+/**
+ * Remove a session and everything derived from it.
+ *
+ * Used by the `session.deleted` event (another client / the service) and by the
+ * local `session-deleted` action (this device pressed 永久删除). Every map is
+ * keyed by session id, so leaving one behind would resurrect messages when a
+ * session id is reused by a re-created session.
+ */
+export function dropSession(state: ChatState, sessionId: string): ChatState {
+  const known =
+    sessionId in state.sessions ||
+    sessionId in state.messages ||
+    sessionId in state.queues ||
+    sessionId in state.history;
+  if (!known) return state;
+  const sessions = { ...state.sessions };
+  delete sessions[sessionId];
+  const messages = { ...state.messages };
+  delete messages[sessionId];
+  const queues = { ...state.queues };
+  delete queues[sessionId];
+  const history = { ...state.history };
+  delete history[sessionId];
+  const turnKey = { ...state.turnKey };
+  delete turnKey[sessionId];
+  // Policy-approval counters are folded under `session|turn|tool|scope`.
+  const policyCounts: ChatState['policyCounts'] = {};
+  for (const [key, count] of Object.entries(state.policyCounts)) {
+    if (!key.startsWith(`${sessionId}|`)) policyCounts[key] = count;
+  }
+  return {
+    ...state,
+    sessions,
+    messages,
+    queues,
+    history,
+    turnKey,
+    policyCounts,
+    // §23: session scopes die with the session; its approval cards must too.
+    permissions: state.permissions.filter((item) => item.session !== sessionId),
+  };
 }
 
 /** The user message that opened the turn this policy approval belongs to. */
@@ -265,14 +310,8 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
     }
     case 'session.deleted': {
       const sessionId = (event.data as SessionDeletedPayload).session_id;
-      if (!sessionId || !base.sessions[sessionId]) return base;
-      const sessions = { ...base.sessions };
-      delete sessions[sessionId];
-      const messages = { ...base.messages };
-      delete messages[sessionId];
-      const queues = { ...base.queues };
-      delete queues[sessionId];
-      return { ...base, sessions, messages, queues };
+      if (!sessionId) return base;
+      return dropSession(base, sessionId);
     }
     case 'message.created':
     case 'message.updated': {
@@ -494,6 +533,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (!session) return state;
       return upsertSession(state, { ...session, status: action.status });
     }
+    case 'session-deleted':
+      return dropSession(state, action.sessionId);
     case 'queue':
       // `normalizeQueueItems` dedupes by `queue_id`: the 202 receipt and the
       // `prompt.queued` event describe the same row, so a straight replace

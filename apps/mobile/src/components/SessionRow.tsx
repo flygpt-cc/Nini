@@ -2,12 +2,19 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Session } from '../api/types';
+import { t } from '../i18n';
 import { formatStamp, sessionStatusLabel } from '../store/selectors';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface SessionRowProps {
   session: Session;
   onPress(sessionId: string): void;
+  /**
+   * Long press or the row's `⋯` opens the delete sheet. Omitted = the row has
+   * no delete affordance (`SessionList` always passes it, so phone and iPad
+   * expose the same entry point).
+   */
+  onRequestDelete?(session: Session): void;
   /** Highlight the open conversation (two-column layout). */
   selected?: boolean;
   /** Tighter padding for the sidebar rail. */
@@ -31,6 +38,7 @@ function statusColor(status: Session['status'], colors: Palette): string {
 export function SessionRow({
   session,
   onPress,
+  onRequestDelete,
   selected = false,
   compact = false,
 }: SessionRowProps) {
@@ -38,10 +46,17 @@ export function SessionRow({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const color = statusColor(session.status, colors);
+  const title = session.title || session.id;
+  const deletable = typeof onRequestDelete === 'function';
 
   return (
     <Pressable
       onPress={() => onPress(session.id)}
+      // Long press is the primary delete gesture (works with a finger or the
+      // iPadOS pointer); the `⋯` below is the discoverable equivalent. Both
+      // open the same action sheet, so touch and mouse end up in one place.
+      onLongPress={deletable ? () => onRequestDelete(session) : undefined}
+      delayLongPress={350}
       onHoverIn={() => setHovered(true)}
       onHoverOut={() => setHovered(false)}
       accessibilityRole="button"
@@ -50,6 +65,9 @@ export function SessionRow({
       style={({ pressed }) => [
         styles.row,
         compact ? styles.rowCompact : null,
+        // Reserve the 44pt action column so the title is truncated, never
+        // covered (the button is positioned, not stacked).
+        deletable ? styles.rowWithAction : null,
         hovered ? styles.rowHovered : null,
         selected ? styles.rowSelected : null,
         pressed ? styles.rowPressed : null,
@@ -58,7 +76,7 @@ export function SessionRow({
       {selected ? <View style={styles.rail} /> : null}
       <View style={styles.header}>
         <Text style={[styles.title, selected ? styles.titleSelected : null]} numberOfLines={1}>
-          {session.title || session.id}
+          {title}
         </Text>
         <View style={styles.statusPill}>
           <View style={[styles.statusDot, { backgroundColor: color }]} />
@@ -71,6 +89,19 @@ export function SessionRow({
         </Text>
         <Text style={styles.time}>{formatStamp(session.updated_at || session.created_at)}</Text>
       </View>
+      {deletable ? (
+        <Pressable
+          onPress={() => onRequestDelete(session)}
+          onLongPress={() => onRequestDelete(session)}
+          delayLongPress={350}
+          accessibilityRole="button"
+          accessibilityLabel={t('session.deleteAria', { title })}
+          testID={`session-delete-${session.id}`}
+          style={({ pressed }) => [styles.actionButton, pressed ? styles.actionPressed : null]}
+        >
+          <Text style={styles.actionGlyph}>⋯</Text>
+        </Pressable>
+      ) : null}
     </Pressable>
   );
 }
@@ -91,6 +122,10 @@ const makeStyles = (colors: Palette) =>
     paddingVertical: spacing.sm,
     paddingHorizontal: spacing.md,
   },
+  // 44pt action column on the right; the content never runs underneath it.
+  rowWithAction: {
+    paddingRight: 44,
+  },
   rowHovered: {
     backgroundColor: colors.selected,
     borderColor: colors.lineStrong,
@@ -101,6 +136,26 @@ const makeStyles = (colors: Palette) =>
   },
   rowPressed: {
     opacity: 0.72,
+  },
+  /** ≥44pt tap target, pinned to the row's trailing edge. */
+  actionButton: {
+    position: 'absolute',
+    right: 0,
+    top: 0,
+    bottom: 0,
+    width: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: radius.md,
+  },
+  actionPressed: {
+    backgroundColor: colors.line,
+  },
+  actionGlyph: {
+    fontSize: 20,
+    fontWeight: '600',
+    lineHeight: 22,
+    color: colors.faint,
   },
   rail: {
     position: 'absolute',

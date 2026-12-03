@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Pressable,
@@ -100,6 +100,23 @@ function Shell() {
   useEffect(() => {
     if (config === null) setScreen({ name: 'connect' });
   }, [config]);
+
+  // The session list has been populated once, so "this chat's session is not in
+  // `state.sessions` any more" means it was deleted (by this device's confirm
+  // dialog or by a `session.deleted` event from another client) — not "the list
+  // has not loaded yet". Leave the conversation: the newest remaining session on
+  // the iPad pane, otherwise the session list (empty state on the phone).
+  const seenSessions = useRef(false);
+  useEffect(() => {
+    if (Object.keys(state.sessions).length > 0) seenSessions.current = true;
+    if (!seenSessions.current) return;
+    setScreen((current) => {
+      if (current.name !== 'chat') return current;
+      if (state.sessions[current.sessionId]) return current;
+      const next = sortedSessions(state)[0];
+      return next ? { name: 'chat', sessionId: next.id } : { name: 'sessions' };
+    });
+  }, [state.sessions]);
 
   const headerLabel = useMemo(() => (config ? describeConfig(config) : undefined), [config]);
   const currentRef =

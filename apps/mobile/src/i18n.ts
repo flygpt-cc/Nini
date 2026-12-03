@@ -720,6 +720,35 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '删除会话「{title}」？',
     en: 'Delete the session “{title}”?',
   },
+  'session.deleteBody': {
+    zh: '将从本机数据库永久删除该会话的消息、工具记录、审批与事件，无法恢复。',
+    en: 'This permanently deletes the session’s messages, tool records, approvals and events from the local database. It cannot be undone.',
+  },
+  'session.deleteRunning': {
+    zh: '该会话正在运行，删除会先中止当前回合并清空队列。',
+    en: 'The session is running right now: deleting it aborts the current turn and clears the queue first.',
+  },
+  'session.deleteForever': {
+    zh: '永久删除',
+    en: 'Delete forever',
+  },
+  'session.deleteAria': {
+    zh: '删除会话「{title}」',
+    en: 'Delete session “{title}”',
+  },
+  /** Action sheet opened by long press / the row's `⋯`. */
+  'session.actionsTitle': {
+    zh: '会话操作',
+    en: 'Session actions',
+  },
+  'session.deleteFailed.title': {
+    zh: '删除失败',
+    en: 'Could not delete the session',
+  },
+  'session.deleteFailed.body': {
+    zh: '该会话没有被删除，请重试。',
+    en: 'The session was not deleted — try again.',
+  },
   'session.loadMore': {
     zh: '加载更多',
     en: 'Load more',
@@ -1696,6 +1725,10 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.error.notConnected.newSession': {
     zh: '未连接 service，无法新建会话',
     en: 'Not connected to the service; cannot create a session',
+  },
+  'mobile.error.notConnected.delete': {
+    zh: '未连接 service，无法删除会话',
+    en: 'Not connected to the service; cannot delete the session',
   },
   'mobile.error.notConnected.prompt': {
     zh: '未连接 service，无法发送消息',

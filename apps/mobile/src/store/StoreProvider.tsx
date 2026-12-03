@@ -41,6 +41,7 @@ import { DemoTransport } from '../demo/DemoTransport';
 import { t } from '../i18n';
 import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
+import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
@@ -130,6 +131,12 @@ export interface StoreValue {
   /** Bumped when the app comes back to the foreground with a pending permission. */
   permissionFlash: number;
   createSession(): Promise<string | null>;
+  /**
+   * `DELETE /api/sessions/{id}`, then remove the session and its messages /
+   * queue / approvals locally. A 404 counts as success (the row is gone either
+   * way). `ok: false` carries the message the caller shows without crashing.
+   */
+  deleteSession(sessionId: string): Promise<{ ok: boolean; error?: string }>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
   openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
@@ -466,6 +473,35 @@ export function StoreProvider({ children }: PropsWithChildren) {
       return null;
     }
   }, [reportError]);
+
+  /**
+   * Permanent delete (contract: `DELETE /api/sessions/{id}`).
+   *
+   * The service aborts a running turn and clears the §28 queue before dropping
+   * the rows, so the request is enough — there is no second "abort" call here.
+   * The local `session-deleted` action runs for 200 *and* 404: the row must
+   * disappear even when another client deleted it first.
+   */
+  const deleteSession = useCallback(
+    async (sessionId: string) => {
+      const http = apiRef.current;
+      if (!http) {
+        const message = t('mobile.error.notConnected.delete');
+        reportError('delete', new Error(message));
+        return { ok: false, error: message };
+      }
+      const outcome = await deleteSessionOnServer(http, sessionId);
+      if (!outcome.ok) {
+        reportError('delete', outcome.error);
+        return { ok: false, error: deleteFailureMessage(outcome.error) };
+      }
+      dispatch({ type: 'session-deleted', sessionId });
+      // A foreground resume must not re-open a session that is gone.
+      if (openSessionRef.current === sessionId) openSessionRef.current = null;
+      return { ok: true };
+    },
+    [reportError],
+  );
 
   /** Re-read the waiting prompts (open / reconnect / after a queue action). */
   const refreshQueue = useCallback(async (sessionId: string) => {
@@ -853,6 +889,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       sessionHasMore,
       permissionFlash,
       createSession,
+      deleteSession,
       openSession,
       loadOlder,
       sendPrompt,
@@ -887,6 +924,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       sessionHasMore,
       permissionFlash,
       createSession,
+      deleteSession,
       openSession,
       loadOlder,
       sendPrompt,

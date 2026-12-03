@@ -104,6 +104,12 @@ export class DemoTransport implements Transport {
    */
   private waiting: DemoQueueItem[] = [];
   private queueIds = 0;
+  /**
+   * The walkthrough session can be deleted like a real one (the list then shows
+   * the empty state); `+ New` brings a fresh empty copy back so the demo stays
+   * usable without a restart. In-memory only — nothing is persisted.
+   */
+  private deleted = false;
 
   constructor(options: DemoTransportOptions = {}) {
     this.timer = options.timer ?? realTimer;
@@ -195,10 +201,31 @@ export class DemoTransport implements Transport {
       throw new Error(t('mobile.error.demoModelSwitch'));
     }
     if (method === 'GET' && pathname === '/api/sessions') {
-      return { items: [this.session] };
+      return { items: this.deleted ? [] : [this.session] };
     }
     if (method === 'POST' && pathname === '/api/sessions') {
+      if (this.deleted) {
+        // A deleted walkthrough is replaced by a fresh, empty one.
+        this.deleted = false;
+        this.messages = [];
+        this.started = false;
+        this.session = demoSession();
+      }
       return { session: this.session };
+    }
+    if (method === 'DELETE' && pathname === `/api/sessions/${DEMO_SESSION_ID}`) {
+      const wasDeleted = this.deleted;
+      this.deleted = true;
+      this.takeQueue();
+      this.messages = [];
+      if (!wasDeleted) {
+        // The same event the real service publishes (v1 contract §2).
+        this.emit('session.deleted', { session_id: DEMO_SESSION_ID });
+      }
+      return { ok: true, session_id: DEMO_SESSION_ID };
+    }
+    if (this.deleted && pathname.startsWith(`/api/sessions/${DEMO_SESSION_ID}`)) {
+      throw new Error(`session ${DEMO_SESSION_ID} was deleted`);
     }
     if (method === 'GET' && pathname === `/api/sessions/${DEMO_SESSION_ID}/snapshot`) {
       this.startPlayback();

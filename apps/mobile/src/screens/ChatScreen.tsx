@@ -168,6 +168,20 @@ export function ChatScreen({
     void openSession(sessionId);
   }, [sessionId, epoch, phase, openSession]);
 
+  // Switching sessions (iPad pane, palette, or the open session being deleted
+  // and the shell moving to the next one) must not carry the previous draft,
+  // completion menu or composer notice into a different conversation.
+  useEffect(() => {
+    textRef.current = '';
+    caretRef.current = 0;
+    setText('');
+    setTrigger(null);
+    setHits([]);
+    setSearching(false);
+    setSearchFailed(false);
+    setComposerNotice(null);
+  }, [sessionId]);
+
   /** Inverted list ⇒ offset 0 is the newest message. */
   const scrollToLatest = useCallback((animated: boolean) => {
     listRef.current?.scrollToOffset({ offset: 0, animated });

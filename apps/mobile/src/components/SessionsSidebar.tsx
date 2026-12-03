@@ -6,6 +6,7 @@ import { SessionList, sessionEmptyCopy } from './SessionList';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { sortedSessions } from '../store/selectors';
+import { useDeleteSession } from '../sessions/useDeleteSession';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface SessionsSidebarProps {
@@ -61,6 +62,7 @@ export function SessionsSidebar({
     clearError,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
+  const requestDelete = useDeleteSession();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const writable = canUseRest && phase === 'online';
@@ -197,6 +199,7 @@ export function SessionsSidebar({
           sessions={sessions}
           selectedId={activeSessionId}
           onOpenSession={onOpenSession}
+          onDeleteSession={requestDelete}
           writable={writable}
           refreshing={refreshing}
           onRefresh={onRefresh}
