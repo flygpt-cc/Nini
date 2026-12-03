@@ -354,9 +354,36 @@ jobs:
         with:
           ref: ${{ env.RELEASE_TAG }}
 
-      - name: Download artifacts
+      # Each platform is downloaded on its own so one cancelled or failed build
+      # cannot take the release down with it: the python dists are the release
+      # contract, everything else is best effort.
+      - name: Download python dists
         uses: actions/download-artifact@v4
         with:
+          name: python-dist
+          path: release-assets
+
+      - name: Download web bundle
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: web-dist
+          path: release-assets
+          merge-multiple: true
+
+      - name: Download macOS app
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: desktop-dmg
+          path: release-assets
+          merge-multiple: true
+
+      - name: Download Windows installer
+        uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: desktop-windows
           path: release-assets
           merge-multiple: true
 
