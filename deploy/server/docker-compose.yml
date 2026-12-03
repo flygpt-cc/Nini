@@ -37,6 +37,7 @@ services:
       NINI_RELAY_HOST: "0.0.0.0"
       NINI_RELAY_PORT: "4097"
       NINI_RELAY_LOG_LEVEL: "INFO"
+      NINI_RELAY_ADMIN_TOKEN: "${NINI_RELAY_ADMIN_TOKEN:-}"
     read_only: true
     tmpfs:
       - /tmp:size=16m
