@@ -211,6 +211,41 @@ done < <(printf '%s\n' "$EDIT_REPORT" | sed -n 's/^@file //p')
 
 [[ ${#FILES[@]} -gt 0 ]] || die "no files were updated (unexpected)"
 
+# The inline editor above only knows pyproject/package.json/tauri/uv.lock. The
+# manifests it does *not* know — the `__version__ = "x.y.z"` literals in
+# `nini_cli/__init__.py` and `nini_service/__init__.py` — are what `nini --version`
+# and `/health` report, and the release workflow's `version-check` job fails the
+# run when they disagree with the tag. `bump-version.py` already owns that list
+# (`--check` reports 21 files), so let it finish the job instead of keeping a
+# second copy of the rules here. v0.3.1 needed a hand-written follow-up commit
+# for exactly this; now nothing does.
+step "version literals"
+# Only the `->` rows matter: once the inline editor above has written the
+# pyprojects, bump-version reports those as already-equal (`=`) and the two
+# `__init__.py` literals as changing (`->`). Filter to `__init__.py` so a dry
+# run (where nothing has been written yet and every file reads `->`) does not
+# report all 21 manifests as a second, duplicate batch of edits.
+# `|| true`: under `--dry-run` bump-version finishes by warning that the
+# literals "still disagree" (it wrote nothing) and exits non-zero, and
+# `set -e`/`pipefail` would take the whole script down with it.
+LITERAL_FILES="$(
+  if [[ $DRY_RUN -eq 1 ]]; then
+    python3 scripts/bump-version.py "$NEW" --dry-run 2>/dev/null || true
+  else
+    python3 scripts/bump-version.py "$NEW" 2>/dev/null || true
+  fi | sed -n 's/^ *-> \(.*__init__\.py\): .*/\1/p'
+)"
+while IFS= read -r rel; do
+  [[ -n "$rel" ]] || continue
+  say "update       $rel: __version__ -> $NEW"
+  FILES+=("$rel")
+done <<<"$LITERAL_FILES"
+# In a dry run nothing was written, so this would fail by construction.
+if [[ $DRY_RUN -eq 0 ]]; then
+  python3 scripts/bump-version.py --check --expect "$NEW" >/dev/null \
+    || die "version literals still disagree with $NEW"
+fi
+
 # --- changelog -------------------------------------------------------------
 step "changelog"
 
