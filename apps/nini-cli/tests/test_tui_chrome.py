@@ -223,6 +223,56 @@ async def test_no_chrome_widget_declares_a_closed_box() -> None:
     assert "border: tall" not in all_css
 
 
+# ------------------------------------------------------- composer margins
+# docs/brand/COMPOSER.md ("margin around the input") in terminal terms: two
+# blank columns on each side, one blank row above the frame, and the queue rows
+# indented to the same two columns — at 80 columns and at 120.
+async def test_composer_keeps_two_columns_of_paper_on_each_side() -> None:
+    from test_tui_app import FakeClient, tui
+
+    for size in ((80, 24), (120, 30)):
+        async with tui(FakeClient(), size=size) as (app, pilot):
+            app.prompt.focus()
+            await pilot.pause()
+            chat = app.query_one("#chat")
+            prompt = app.prompt
+            # Two blank columns left, two blank columns right: the input never
+            # touches the terminal edge on either side.
+            assert prompt.region.x - chat.region.x == 2, size
+            assert chat.region.right - prompt.region.right == 2, size
+            # One blank row between the transcript and the composer frame.
+            assert prompt.region.y - app.transcript.region.bottom == 1, size
+            # The frame spans the chat column minus the two margins, and the
+            # text column left inside it still takes a full prompt line on 80
+            # columns: 80 → 46 chat → 42 frame → 40 cells of editable text.
+            assert prompt.region.width == chat.region.width - 4, size
+            assert prompt.size.width >= 40, size
+            # Still one editable row + one hairline: nothing wrapped.
+            assert prompt.region.height == 3, size
+            assert "› " in prompt.render_line(0).text, size
+            # The composer block below the transcript is blank + prompt + turn
+            # status + hint: six rows, one more than before the margin.
+            assert app.screen.size.height - app.transcript.region.bottom == 6, size
+
+
+async def test_queue_rows_sit_inside_the_composer_indent() -> None:
+    from test_tui_app import FakeClient, settle, tui
+
+    fake = FakeClient(auto_reply=False)
+    async with tui(fake, size=(120, 30)) as (app, pilot):
+        app.submit_text("start a slow turn")
+        await settle(pilot, 0.12)
+        app.submit_text("queued behind it")
+        await settle(pilot, 0.15)
+        queue = app.queue_panel
+        assert queue.visible
+        # Same left edge, same right edge: the row can never outgrow the input.
+        assert queue.region.x == app.prompt.region.x
+        assert queue.region.right == app.prompt.region.right
+        # Directly above the composer's blank row (transcript | queue | blank | input).
+        assert app.prompt.region.y - queue.region.bottom == 1
+
+
 # ------------------------------------------------------------------ config
 async def test_config_parses_appearance_scrollbar(tmp_path: Path, monkeypatch: Any) -> None:
     monkeypatch.setenv("NINI_HOME", str(tmp_path))

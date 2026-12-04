@@ -107,7 +107,7 @@ palette.py   两套调色板（dark / light）+ rich Theme；渲染层与 CSS �
 | reasoning | 默认折叠 `▸ thinking (N lines)`；展开为缩进 4 格的灰斜体 |
 | 工具卡 | 左竖线 `│ ▸ bash · completed · 12ms` + 缩进；参数 dim / 输出前 3 行 + `… +N lines` / `│ ctrl+t 展开`（无外框、无闭合角） |
 | 侧栏 | 宽 34；`SIDEBAR` 极浅底 + 1 列留白，**无右边框**；每项两行（标题省略号 + `相对时间 · 消息数`）；当前项 `SELECT` 底 + 1 列 indigo 竖条（hover 行换成 `HOVER` 底 + `▏`） |
-| 输入框 | 无四边框：提示符 `› ` + 1 条底线（静止 `EDGE`，聚焦 indigo `BRAND`）；无面板底色 |
+| 输入框 | 无四边框：提示符 `› ` + 1 条底线（静止 `EDGE`，聚焦 indigo `BRAND`）；无面板底色；**左右各 2 列留白、上方 1 行留白**，不贴终端边框 |
 | 审批条 | 无方框：左侧 1 条 `WARN` 竖线 + 文本，底同页面 |
 | 状态栏 / 页脚 | 无边框、纯 `DIM` 文字 |
 
@@ -223,7 +223,7 @@ app.tcss      DEFAULT_CSS 只写 $nini-ink / $nini-panel / …，不写死 hex
 
 | 元素 | 现在是 |
 | --- | --- |
-| 输入框 | 无四边框；`› ` 提示符 + 底部 1 条细线（聚焦 indigo） |
+| 输入框 | 无四边框；`› ` 提示符 + 底部 1 条细线（聚焦 indigo）；左右各留 2 列、上方留 1 行（见 §1.3.3.1） |
 | 侧栏 | 无右边框；1 列留白 + `SIDEBAR` 极浅底 |
 | 工具卡 | 无外框；左侧 1 列 `│` + 缩进 |
 | 审批条 | 无方框；左侧 1 条 `WARN` 竖线 + 文本 |
@@ -328,6 +328,7 @@ TextArea 的 gutter（光标 / 点击 / 换行都对齐）；TextArea 自带主�
 | 11 | 焦点指示 | 状态栏 `▸ 输入 / 对话 / 会话 / 审批` + 输入框底线 `BRAND`（失焦 `FAINT`） | `test_tui_chrome` 焦点用例 |
 | 12 | 边框 | 输入框无四边框，只有 1 条底线（`border: none; border-bottom: solid`） | `test_tui_chrome` 无边框契约 |
 | 13 | 滚动条 | 输入区/正文滚动条 **1 列** thumb，无箭头、无独立轨道 | `test_tui_chrome` 滚动条契约 |
+| 14 | 外边距 | 输入框左右各 2 列、上方 1 行留白，永不贴终端边框；队列条缩进与它一致（见 §1.3.3.1） | `test_composer_keeps_two_columns_of_paper_on_each_side` · `test_queue_rows_sit_inside_the_composer_indent` |
 
 指针分级（谁是 text / pointer / default）：
 
@@ -361,6 +362,48 @@ widget 自己的 `on_mouse_move` 只更新**视觉**（行/卡底色与 `hover_r
 （`push_screen` / `pop_screen`）复位后，`call_after_refresh(_restore_pointer)`
 会在指针没有移动的情况下按**当前位置**重新分类，关闭弹窗后立刻恢复
 `text` / `pointer`，不会停在箭头。
+
+### 1.3.3.1 输入区外边距：三端一致（2026-12-04，对齐 Web / App）
+
+用户口径：**「输入框外面边界尽量留有 margin，各端设计都要这样设计，输入框需要整体设计，
+保证功能性上一致」**。规范源头是 `docs/brand/COMPOSER.md`（Web/App 的 16px 外边距；
+终端按列等价换算），三端只换外壳、不换结构：
+
+| 项 | Web / App | TUI 等价 |
+| --- | --- | --- |
+| 外边距 · 左右 | 16px | 输入区左右各 **2 列**空白（`margin: 1 2 0 2`） |
+| 外边距 · 上方 | 12px | 输入区上方 **1 行**空白（与转录区之间） |
+| 卡片 | 圆角 + 1px 边框 | 保持无四边框：`› ` 提示符 + 1 条底线（不新加框） |
+| 内边距 | 8 / 12px | gutter `› ` 占 2 列，对话行与队列行都从这里起 |
+| 提示行 | 11px muted | 已有 `#hint`（muted），位置不变 |
+| 队列条 | 同宽 8px | `QueuePanel` 与输入区同 x、同宽（`margin: 0 2; padding: 0 2`） |
+
+**实测布局**（真实 `NiniTUIApp`，`app.prompt.region` / `#chat.region`）：
+
+| 终端 | 侧栏 | #chat | 输入区 x / 宽 | 左空列 | 右空列 | 上方空行 | 输入区行数 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 80×24 | 0–33 | 34–79（46 列） | 36 / 42 | 2 | 2 | 1 | 3（不换行） |
+| 120×30 | 0–33 | 34–119（86 列） | 36 / 82 | 2 | 2 | 1 | 3（不换行） |
+
+80 列下输入区仍有 42 列框宽（gutter 2 列 + 40 列文本），提示符与草稿都不折行；转录区
+以下只有 6 行固定 chrome（空行 + 输入 3 行 + 回合状态 1 行 + 提示 1 行），比改动前多 1 行。
+
+实现：`app.tcss` 与 `PromptArea.DEFAULT_CSS` 的 `margin: 1 2 0 2`（两边同值，避免只有
+带 CSS_PATH 的 App 才生效）；`QueuePanel` 改成 `margin: 0 2; padding: 0 2`，于是队列行
+与输入框同左边界、同右边界，且永远不比输入框宽。键位、焦点、caret、底线颜色都不动。
+
+| 文件 | 说明 |
+| --- | --- |
+| `apps/nini-cli/screenshots/composer-margin-80x24.png` | 80×24：转录贴到底部，可见输入框上方 1 行留白与左右各 2 列 |
+| `apps/nini-cli/screenshots/composer-margin-120x30.png` | 120×30：运行中 + 1 条队列行，队列缩进与输入文字对齐 |
+
+复现：`uv run python apps/nini-cli/scripts/tui_composer_margin_screenshot.py zh`。
+机器证据：`test_tui_chrome.py` 的 `test_composer_keeps_two_columns_of_paper_on_each_side`
+（80×24 与 120×30 两个尺寸各查一遍左右留列、上方留行、行数与不换行）与
+`test_queue_rows_sit_inside_the_composer_indent`（队列同 x / 同宽 / 紧贴空行）。
+
+已知取舍：80 列下队列行只有 38 格可用（`⏳ 已排队 #N · ` 前缀约 15 格），40 字摘要仍可能
+折成两行——这在本次改动前（44 格）就可能发生，本次未改队列文案与截断规则。
 
 ### 1.3.4 选择与复制（N112，对齐 Web 的「能选中、能复制」）
 
@@ -1274,6 +1317,32 @@ wrote apps/nini-cli/screenshots/sessions-search-en.{svg,png}
 老服务（无 `page_sessions`）打开面板但不出「加载更早」行、真实
 `NiniClientAdapter.page_sessions` 发出 `?limit=30&before=<cursor>` 并带回 `pinned` / `next_before`
 且只计 1 次 `sessions` 请求。
+
+输入区外边距：三端一致（2026-12-04）：
+
+```console
+$ uv run pytest apps/nini-cli -q
+728 passed, 1 warning in 287.48s      # 基线 726 + 新增 2（test_tui_chrome.py）
+$ uv run pytest apps/nini-cli/tests/test_tui_chrome.py apps/nini-cli/tests/test_tui_queue.py \
+    apps/nini-cli/tests/test_tui_completion.py -q
+63 passed in 45.96s
+$ uv run ruff check apps/nini-cli
+All checks passed!
+$ uv run ruff format --check apps/nini-cli
+119 files already formatted
+$ uv run python apps/nini-cli/scripts/tui_composer_margin_screenshot.py zh
+wrote apps/nini-cli/screenshots/composer-margin-80x24.{svg,png}
+wrote apps/nini-cli/screenshots/composer-margin-120x30.{svg,png}
+```
+
+- 新增 2 条：`test_composer_keeps_two_columns_of_paper_on_each_side`（80×24 / 120×30 两个尺寸：
+  左右各 2 列、上方 1 行、框宽 = chat − 4、行数仍 3、转录区以下 6 行）、
+  `test_queue_rows_sit_inside_the_composer_indent`（队列与输入同 x / 同右边界）。
+- 中途几轮全量（同时有 web/app 构建，load 130–800）出现过既有**负载敏感计时用例**的偶发失败
+  （`test_startup_and_echo_stay_within_budget`、`test_leader_timeout_expires…`、
+  `test_a_key_skips_the_entry_within_200ms…`、`test_scrolling_to_the_top_loads_one_older_page`、
+  `test_a_failed_page_shows_a_retry_row_and_retry_succeeds`、`test_thousand_messages_stay_virtualised…`），
+  每轮集合不同、单跑或按文件跑全过；上表是全绿的那一轮。
 
 ---
 

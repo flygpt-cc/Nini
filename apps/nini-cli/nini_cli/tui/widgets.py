@@ -1856,6 +1856,9 @@ class PromptArea(TextArea):
         background: transparent;
         color: $nini-text;
         padding: 0;
+        /* Two columns of paper each side + one blank row above: the input never
+           touches the terminal edge (docs/brand/COMPOSER.md, docs/TUI.md). */
+        margin: 1 2 0 2;
     }
     PromptArea:focus {
         border: none;
@@ -2418,7 +2421,9 @@ class PromptNotice(Static):
         display: none;
         background: $nini-ink;
         color: $nini-err;
-        padding: 0 1;
+        /* Same two-column indent as the composer it annotates. */
+        padding: 0 2;
+        margin: 0 2;
     }
     PromptNotice.visible { display: block; }
     """
@@ -2456,7 +2461,10 @@ class QueuePanel(Static):
         display: none;
         background: $nini-ink;
         color: $nini-warn;
-        padding: 0 1;
+        /* Same indent as the composer: the row starts where the input text does
+           and is never wider than the input frame (docs/brand/COMPOSER.md). */
+        padding: 0 2;
+        margin: 0 2;
     }
     QueuePanel.visible { display: block; }
     """

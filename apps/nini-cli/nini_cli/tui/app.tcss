@@ -124,6 +124,9 @@ ApprovalBar {
     display: none;
 }
 
+/* Composer (docs/brand/COMPOSER.md): never touch the terminal edge. Two
+   columns of paper on each side and one blank row between the transcript and
+   the frame — the same "margin around the input" the web and app clients use. */
 PromptArea {
     height: 3;
     max-height: 8;
@@ -132,7 +135,7 @@ PromptArea {
     background: transparent;
     color: $nini-text;
     padding: 0;
-    margin: 0 1;
+    margin: 1 2 0 2;
 }
 
 PromptArea:focus {
