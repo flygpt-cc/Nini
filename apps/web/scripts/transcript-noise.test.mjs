@@ -277,3 +277,27 @@ test('耗时与 token 的文案：拿不到就不显示', () => {
   assert.equal(compactTokens(12_000), '12k');
   assert.equal(compactTokens(1_200_000), '1.2M');
 });
+
+/* ------------------------------------------- 7. zero-usage token label */
+
+test('零用量的消息不渲染 token 标签（`0 → 0 tokens` 是噪音）', () => {
+  const chatView = readFileSync(path.join(SRC, 'components/ChatView.tsx'), 'utf8');
+
+  // 用户截图（2026-12-04）：回合头部写着 `0 → 0 tokens`。引擎的收尾行
+  // （checkpoint / empty / tool-only notice）落库时 usage 可能是全零，旧守卫
+  // `output_tokens !== undefined` 照样渲染，于是屏幕上多了一行假数据。
+  // 新守卫按 input+output 的和判断：没有用量就没有标签。
+  assert.ok(
+    chatView.includes(
+      'const usageTotal = (message.usage?.input_tokens ?? 0) + (message.usage?.output_tokens ?? 0);',
+    ),
+    'msg-head 的 token 标签必须按 input+output 的和做守卫',
+  );
+  assert.ok(chatView.includes('{usageTotal > 0 && ('), 'usageTotal 为 0 时不渲染');
+  assert.ok(
+    !chatView.includes('message.usage?.output_tokens !== undefined'),
+    '旧守卫会把全零 usage 渲染成 0 → 0 tokens',
+  );
+  // 标签本体仍打印 input → output，并有 reasoning 的括号（口径不变）。
+  assert.ok(chatView.includes('{message.usage?.input_tokens ?? 0} → {message.usage?.output_tokens}'));
+});

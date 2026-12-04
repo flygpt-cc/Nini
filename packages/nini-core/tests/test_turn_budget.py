@@ -252,3 +252,70 @@ async def test_cached_prompt_tokens_do_not_drain_the_token_budget(tmp_path):
     for index in range(4):
         assert (tmp_path / "ws" / f"f{index}.txt").read_text() == str(index)
     await runtime.stop()
+
+
+# ---------------------------------------------------------------------------
+# the closing row reports the whole turn, not the (empty) wrap-up round
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_the_closing_row_carries_the_whole_turns_raw_usage(tmp_path):
+    """The reported ``0 → 0 tokens`` row (production, 2026-12-04).
+
+    The turn stops on the token budget after one step, then the wrap-up round
+    reports *nothing* (a failed / usage-less stream, or engine-synthesized text).
+    Persisting only that round left a real transcript row whose ``usage`` was all
+    zeroes, which the console rendered verbatim as ``0 → 0 tokens``. The closing
+    row must carry the accumulated **raw** counters of the whole turn — raw, so it
+    stays comparable with historical rows (`input_tokens` keeps the cache hit).
+    """
+    step = Usage(input_tokens=5000, output_tokens=100, reasoning_tokens=40, cached_tokens=4000)
+    runtime = await make_runtime(
+        tmp_path,
+        write_turns(1, usage=step) + [text_turn("wrapped up", usage=Usage())],
+        turn_budget_tokens=1,
+    )
+    session = await runtime.create_session("closing-row")
+    await runtime.prompt(session.id, "one file")
+    await wait_idle(runtime, session.id)
+
+    events = await runtime.replay(0)
+    finished = of_type(events, "turn.finished")[-1]
+    assert finished["reason"] == "checkpoint_exhausted"
+    assert finished["budget_hit"] == "tokens"
+
+    completed = of_type(events, "message.completed")
+    closing = completed[-1]
+    assert closing["usage"] == {
+        "input_tokens": 5000,
+        "output_tokens": 100,
+        "reasoning_tokens": 40,
+        "cached_tokens": 4000,
+    }, "the closing row reports the whole turn; its own round said nothing"
+    assert finished["tokens_used"] == 1140, "the budget keeps the non-cached view"
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_the_closing_row_sums_every_round_including_the_wrap_up(tmp_path):
+    """Rounds are added as they happen; the wrap-up round is not dropped."""
+    first = Usage(input_tokens=100, output_tokens=10)
+    wrap = Usage(input_tokens=20, output_tokens=5, reasoning_tokens=3, cached_tokens=10)
+    runtime = await make_runtime(
+        tmp_path,
+        write_turns(1, usage=first) + [text_turn("wrapped up", usage=wrap)],
+        turn_budget_tokens=1,
+    )
+    session = await runtime.create_session("closing-sum")
+    await runtime.prompt(session.id, "one file")
+    await wait_idle(runtime, session.id)
+
+    completed = of_type(await runtime.replay(0), "message.completed")
+    assert completed[-1]["usage"] == {
+        "input_tokens": 120,
+        "output_tokens": 15,
+        "reasoning_tokens": 3,
+        "cached_tokens": 10,
+    }
+    await runtime.stop()

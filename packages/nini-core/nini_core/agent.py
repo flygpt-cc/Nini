@@ -300,6 +300,22 @@ def _usage_tokens(usage: Usage) -> int:
     return max(0, input_non_cached) + int(usage.output_tokens) + int(usage.reasoning_tokens)
 
 
+def _add_usage(total: Usage, usage: Usage) -> Usage:
+    """Sum the four **raw** provider counters of one turn.
+
+    Deliberately raw (``input_tokens`` keeps the cache hit inside it): this value
+    is persisted as a message's ``usage`` and rendered next to historical rows, so
+    it must stay in the provider's own unit. The non-cached view lives in
+    :func:`_usage_tokens` and is only used for the budget.
+    """
+    return Usage(
+        input_tokens=int(total.input_tokens) + int(usage.input_tokens),
+        output_tokens=int(total.output_tokens) + int(usage.output_tokens),
+        reasoning_tokens=int(total.reasoning_tokens) + int(usage.reasoning_tokens),
+        cached_tokens=int(total.cached_tokens) + int(usage.cached_tokens),
+    )
+
+
 def _error_summary(exc: BaseException, limit: int = 300) -> str:
     """One readable line for ``turn.finished.error`` (never a full traceback)."""
     code = getattr(exc, "code", None)
@@ -764,6 +780,11 @@ class Agent:
         window_steps = 0
         attempt = 0
         tokens_used = 0
+        # Raw counters of the whole turn (input keeps the cache hit inside it).
+        # Persisted on the wrap-up message: its own round usually reports nothing
+        # (the stream may even have failed), and a synthetic row reading
+        # "0 → 0 tokens" in the transcript is pure noise.
+        usage_total = Usage()
         # Set when a checkpoint is refused (or a hard budget ran out): the loop
         # stops asking for work and the turn wraps up with a done/remaining summary.
         stop_cause: str | None = None
@@ -788,6 +809,7 @@ class Agent:
                 session_id, assistant, "".join(self._state[session_id].get("reasoning", []))
             )
             tokens_used += _usage_tokens(usage)
+            usage_total = _add_usage(usage_total, usage)
             # Contract §34: keep the running total on the turn so `turn.finished`
             # and the wrap-up notice can report it without recomputing anything.
             turn["tokens_used"] = tokens_used
@@ -839,7 +861,12 @@ class Agent:
             # budget) — the model first hands back "done / remaining", then the
             # turn ends as `checkpoint_exhausted`. Never a silent stop.
             await self._finish_checkpoint_exhausted(
-                session_id, turn, model, attempt=attempt, tokens_used=tokens_used
+                session_id,
+                turn,
+                model,
+                attempt=attempt,
+                tokens_used=tokens_used,
+                usage_total=usage_total,
             )
 
         await self._set_status(session_id, "idle")
@@ -895,6 +922,7 @@ class Agent:
         *,
         attempt: int,
         tokens_used: int = 0,
+        usage_total: Usage | None = None,
     ) -> None:
         """Wrap the turn up: ask for done/remaining, then close it honestly.
 
@@ -902,6 +930,13 @@ class Agent:
         exactly one more round with :data:`WRAPUP_DIRECTIVE` (system level, no new
         user message). Tool calls in that round are ignored on purpose — the turn
         is over; executing them would restart the work it is wrapping up.
+
+        The closing row carries the **whole turn's** raw usage (``usage_total`` plus
+        this round). Its own round often reports nothing at all — the wrap-up stream
+        can fail, and the synthesized notice is engine text, not model output — so
+        persisting only this round left a real transcript row reading
+        ``0 → 0 tokens``. Raw counters on purpose: the row is rendered beside
+        historical messages, which were recorded in the provider's own unit.
         """
         self.set_turn_directive(session_id, WRAPUP_DIRECTIVE)
         turn["steps"] = int(turn.get("steps") or 0) + 1
@@ -927,6 +962,8 @@ class Agent:
             log.warning("wrap-up round failed for %s: %s", session_id, exc)
         tokens_used += _usage_tokens(usage)
         turn["tokens_used"] = tokens_used
+        # The closing row reports the whole turn, not just this (often empty) round.
+        turn_usage = _add_usage(usage_total or Usage(), usage)
         if not str(text).strip():
             # A silent wrap-up would reproduce the §29 defect ("… and then nothing").
             notice = checkpoint_notice(
@@ -943,7 +980,7 @@ class Agent:
             session_id,
             assistant,
             text,
-            usage,
+            turn_usage,
             error="checkpoint_exhausted",
             extra={"iterations": self.max_iterations},
         )

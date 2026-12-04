@@ -274,6 +274,9 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
   const partIds = useStore((state) => state.parts[id] ?? EMPTY_IDS);
   if (!message) return null;
   const streaming = message.status === 'streaming';
+  // No usage means no label: an engine notice (checkpoint / empty / tool-only)
+  // carries zeroes, and "0 → 0 tokens" is noise, not information.
+  const usageTotal = (message.usage?.input_tokens ?? 0) + (message.usage?.output_tokens ?? 0);
   return (
     <article className={clsx('msg', `msg-${message.role}`)} data-message-id={message.id}>
       <header className="msg-head">
@@ -281,10 +284,10 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
         <time className="muted small" dateTime={message.created_at}>
           {timeAgo(message.created_at)}
         </time>
-        {message.usage?.output_tokens !== undefined && (
+        {usageTotal > 0 && (
           <span className="muted small">
-            {message.usage.input_tokens ?? 0} → {message.usage.output_tokens}
-            {message.usage.reasoning_tokens ? ` (r ${message.usage.reasoning_tokens})` : ''} tokens
+            {message.usage?.input_tokens ?? 0} → {message.usage?.output_tokens}
+            {message.usage?.reasoning_tokens ? ` (r ${message.usage.reasoning_tokens})` : ''} tokens
           </span>
         )}
       </header>
