@@ -126,6 +126,16 @@ def install_error_handlers(app: FastAPI) -> None:
             code = str(getattr(exc, "code", "engine_error") or "engine_error")
             message = str(exc)
             body: dict[str, Any] = {"code": code, "message": message}
+            if code == "root_not_allowed":
+                # R4.2: a client shows one actionable line, not "HTTP 403". The
+                # hint is built by `RootNotAllowed`, so REST (`POST /api/pty`,
+                # `PATCH /api/sessions`) and the file API agree on the wording.
+                hint = getattr(exc, "hint", None)
+                if isinstance(hint, str) and hint:
+                    body["hint"] = hint
+                path = getattr(exc, "path", None)
+                if isinstance(path, str) and path:
+                    body["path"] = path
             if code == "session_busy":
                 # The raw message is the session id (unreadable to a user); send
                 # a human sentence plus how long the turn has been running so the

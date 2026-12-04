@@ -702,12 +702,12 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/children" | j
 
 ---
 
-## 14. 会话重命名（`PATCH /api/sessions/{id}`，契约 §35）
+## 14. 会话改名与改目录（`PATCH /api/sessions/{id}`，契约 §35 / R2.2）
 
-标题从「只能创建时给」变成「可以改」，但**只改标题**：`updated_at`、`pinned_at`、`status`
-一律不动。这条不是洁癖——`items` 按 `updated_at DESC, id DESC` 排序，`before` /
-`next_before` 游标也是它算出来的；一次改名如果顺手更新 `updated_at`，会话会在列表里跳到
-顶部，正在翻页的客户端还会漏行。
+`title` 从「只能创建时给」变成「可以改」，R2.2 起同一个 PATCH 还能改 `cwd`；两个字段都
+**只动自己**：`updated_at`、`pinned_at`、`status` 一律不动。这条不是洁癖——`items` 按
+`updated_at DESC, id DESC` 排序，`before` / `next_before` 游标也是它算出来的；一次编辑如果
+顺手更新 `updated_at`，会话会在列表里跳到顶部，正在翻页的客户端还会漏行。
 
 ### 14.1 改名（只动 title）
 
@@ -722,8 +722,10 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 
 - 响应体是 `{"session": Session}`，与 `GET /api/sessions/{id}` 同一 dump（含
   `subagent_summary`、`queue_len`，有回合历史时还有可选 `last_turn`）。
-- 标题规则：`strip()` 后 **1..200** 字符。空白 / 超长 / 缺字段 →
+- 标题规则：`strip()` 后 **1..200** 字符。空白 / 超长 →
   `422 {"code":"invalid_title","message":"title must be 1..200 characters after trimming"}`。
+- R2.2 起，请求体里**一个字段都没有**（`{}` / `{"title":null}` / `{"cwd":"  "}`）→
+  `422 {"code":"invalid_patch"}`：那是「忘了带 body」，不是「想改空标题」。
 - 未知会话 → `404 {"code":"not_found","message":"unknown session …"}`。
 - 改成同一个标题（strip 后相同）也返回 `200`，状态无变化、无事件。
 - 标题真正变化时发一条 `session.updated`（`data.session` 是完整 Session），别的端据此刷新。
@@ -748,7 +750,24 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 
 置顶会话同样：`pinned_at` 原样返回，`pinned` 块的顺序不变。
 
-### 14.3 能力位与中继
+### 14.3 改目录（R2.2，只影响后续回合）
+
+```bash
+curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"cwd":"/Users/jerry/other-repo"}' "$BASE/api/sessions/$SID" | jq '{cwd:.session.cwd, updated_at:.session.updated_at}'
+# → {"cwd":"/Users/jerry/other-repo","updated_at":"2026-12-04T10:37:38.189Z"}   # 时间戳没变
+```
+
+- 语义：**只改后续回合的工作目录**；历史消息不重写，工具/终端下次从这个目录开始。
+- 校验与 `POST /api/sessions {"cwd"}` 同一个集合（§15.2）：`403 root_not_allowed`
+  （body 带 `hint` / `path`），不是目录 → `422 unprocessable`。
+- 同时刷新 `sessions.project_id` / `sessions.path`（按 §15.4 的口径：`path` 是 cwd 相对
+  该根的路径，正好在根上时是 `""`），所以会话在列表里归到新的项目。
+- `title` + `cwd` 可以一起给：**只发一条** `session.updated`；`updated_at` 仍不变。
+- 能力位：`sessions.rename` 决定能否 PATCH；`cwd` 需要运行时实现 `update_session`，
+  否则 `501 {"code":"cwd_unsupported"}`（只改 title 的旧运行时照旧可用）。
+
+### 14.4 能力位与中继
 
 - `GET /api/info.capabilities` 含 `sessions.rename` 时才可调用；运行时（adapter 代理）
   不支持 → `501 {"code":"rename_unsupported"}`。
@@ -756,11 +775,12 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
   `PATCH`，`path` 是 `/api/sessions/...`），service 在自己的 ASGI 应用里派发，语义与直连
   完全一致；adapter 侧对应方法是 JSON-RPC `sessions.rename`。
 - SDK：
-  - Python：`await client.update_session(sid, title="新的名字")` → Session dict；
-    `await client.set_pin(sid, True)` / `set_pin(sid, False)` → Session dict。
+  - Python：`await client.update_session(sid, title="新的名字")`、
+    `await client.update_session(sid, cwd="/Users/jerry/other-repo")`（两者可同时给）
+    → Session dict；`await client.set_pin(sid, True)` / `set_pin(sid, False)` → Session dict。
   - TS：`await client.updateSession(id, { title })`、`await client.setPin(id, true)` → `Session`。
 
-## 15. 多根工作区（`GET/POST /api/workspaces`，R1）
+## 15. 多根工作区（`GET/POST/DELETE /api/workspaces`，R1 + R2/R4）
 
 服务端曾经只有**一个**可写根（`serve --workspace`），于是
 
@@ -769,7 +789,8 @@ cd ~/my-other-repo && nini        # 新会话的 cwd 被静默改成 workspace
 cd ~/my-other-repo && nini run …  # POST /api/sessions {"cwd": …} → 403 escapes the workspace
 ```
 
-R1 把「写权限」对齐到数据模型：可写根集合 = `workspace ∪ projects.path`。
+R1 把「写权限」对齐到数据模型：可写根集合 = `workspace ∪ projects.path`；R2 让文件 API 也能
+按根读写，R4 补上「取消登记」与客户端的提示。
 
 ### 15.1 列出与登记
 
@@ -790,7 +811,29 @@ POST /api/workspaces
   与 v5 导入口径一致），重启后依旧有效。
 - 能力位：`GET /api/info.capabilities` 含 `workspaces`。
 
-### 15.2 `cwd` 校验
+### 15.2 取消登记（`DELETE /api/workspaces`，R4.1）
+
+```http
+DELETE /api/workspaces?path=/Users/jerry/my-other-repo[&force=true]
+→ 200 {"ok": true, "removed": true, "path": "…", "root": {...}}
+```
+
+- **只接受 loopback**，与登记同一条规则；**幂等**：路径本来不在集合里 →
+  `{"removed": false}`（重试不会报错）。
+- daemon 自己的 `workspace`（`serve --workspace`）永远是可写根 → `409 {"code":"workspace_not_removable"}`。
+- **还有会话的 cwd 在该根下 → 默认拒绝**：`409 {"code":"root_in_use"}`，body 带前 5 条：
+
+```json
+{"code":"root_in_use",
+ "message":"6 session(s) still work in /Users/jerry/my-other-repo; …",
+ "details":{"total":6,"sessions":[{"id","title","cwd","updated_at"} × 最多 5]},
+ "hint":"nini workspace remove /Users/jerry/my-other-repo --force"}
+```
+
+- `force=true` **只从根集合移除**：不删会话、不改 `sessions.cwd`；那些会话只是暂时不可写，
+  重新 `POST /api/workspaces` 就恢复。
+
+### 15.3 `cwd` 校验
 
 `POST /api/sessions {"cwd": …}` 与 `POST /api/pty {"cwd": …}` 都按同一个集合校验：
 
@@ -803,12 +846,40 @@ POST /api/workspaces
 {"code":"root_not_allowed","message":"/tmp is not inside the daemon workspace or a registered project root; start nini in that directory, or register it with POST /api/workspaces {\"path\": \"/tmp\"} (nini workspace add <path>)"}
 ```
 
-PTY 沿用旧错误码 `403 forbidden`（消息相同），客户端按 message 提示即可。
+PTY / `PATCH /api/sessions {"cwd"}` 走同一个错误：R4.2 起 body 里还多两行可直接展示的字段
+（旧服务端只有 `code`/`message`，客户端向后兼容）：
 
-**文件 API 仍是单根**（`FileService.root` = workspace）：R1 只放宽「会话 cwd / 终端 cwd」，
-`?root=` 与跨根读写属于 R2，不在本节范围内。
+```json
+{"code":"root_not_allowed",
+ "message":"/tmp is not inside the daemon workspace or a registered project root; …",
+ "hint":"nini workspace add /tmp",
+ "path":"/tmp"}
+```
 
-### 15.3 CLI 自动登记
+WS（`pty.open` 控制帧）的 error 帧带同样的 `hint`/`path`。客户端只显示这一行提示，
+**不会**自动把终端切到父根或 workspace——那会把「这个目录丢了」藏起来。
+
+### 15.4 文件 API 按根解析（`?root=`，R2.1）
+
+`/api/files/*` 全部接受可选查询参数 `root=<abs path>`：
+
+```bash
+curl -s "$BASE/api/files/content?path=src/main.py&root=/Users/jerry/my-other-repo" | jq -r .content
+curl -s "$BASE/api/files/tree?path=.&depth=1&root=/Users/jerry/my-other-repo" | jq -c '.children[].path'
+curl -s -X PUT -H "...": -d '{"path":"notes.md","content":"hi"}' \
+  "$BASE/api/files/content?root=/Users/jerry/my-other-repo"
+```
+
+- **省略 `root` = workspace**，与 R2 之前逐字节一致（老客户端不受影响）。
+- `root` 必须通过 `RootSet.contains()`（即 `workspace ∪ projects.path` 之内）：
+  - 不在集合内 → `403 {"code":"root_not_allowed","hint":"nini workspace add …","path":"…"}`；
+  - 不是目录 → `422 unprocessable`。
+- 给了 `root` 时：**相对路径**按该根解析（返回的 `path` 也是相对该根的），**绝对路径**
+  必须落在该根内，否则仍是 `403 {"code":"forbidden"}`（`..`、指向根外的符号链接同理）。
+- `path` 是 cwd 相对根的写法与 `sessions.path` 一致：根自己 → `.`。
+- 能力位：`GET /api/info.capabilities` 含 `files.roots`。
+
+### 15.5 CLI 自动登记
 
 `nini`（TUI 新建会话）与 `nini run` 在创建会话前，把 `projects.host_root()`（git 根，
 否则当前目录）`POST` 到 `/api/workspaces`，随后以 `cwd=os.getcwd()` 创建会话；
@@ -817,4 +888,19 @@ PTY 沿用旧错误码 `403 forbidden`（消息相同），客户端按 message 
 - 失败是 **best effort**：旧服务端（404）静默跳过，行为与 R1 之前完全一致；其它错误只在
   终端提示一行，不阻断。
 - 被服务端拒绝时，`nini run` 提示「路径不在已登记的项目根内」+ 登记方法；TUI 用同一个
-  文案弹出 toast。
+  文案弹出 toast。R4.2 起优先用服务端 body 里的 `hint`（一行、措辞与 Web 一致）。
+
+### 15.6 `nini workspace list|add|remove`
+
+```
+nini workspace list              # 根 + last_used + 是否当前 workspace（`*`）/ 当前目录所在根（`›`）
+nini workspace add [<path>]      # POST /api/workspaces（幂等，默认当前目录）
+nini workspace remove <path> [--force] [--yes]
+```
+
+- `remove` 的安全规则与服务端一致：**还有会话的 cwd 在该根下时默认拒绝**，列出前 5 条并给出
+  `--force`；`--force` 只取消登记（不删会话、不改 cwd）。
+- daemon workspace 不可移除；旧服务端（没有 `/api/workspaces`，404）→ 明确提示
+  「服务端版本不支持」。
+- 注意：`nini workspace ls|new|use|rm` 管理的是 `$NINI_HOME` 下的**工作区（profile）**，
+  `list|add|remove` 管理的是 daemon 的**可写项目根**——两套东西，同一组命令。

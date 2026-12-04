@@ -432,6 +432,66 @@ class MemoryRuntime:
             await self._emit("session.updated", session.id, {"session": dump(session)})
         return session
 
+    async def update_session(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        cwd: str | None = None,
+    ) -> Session:
+        """R2: rename and/or move the cwd; `updated_at` stays put (like §35).
+
+        The in-memory double has no `projects` table, so a move only rewrites
+        ``cwd`` here; the real ``SqliteRuntime`` also refreshes
+        ``project_id``/``path``. One ``session.updated`` covers both fields.
+        """
+        if title is None and cwd is None:
+            raise ValueError("update_session needs a title or a cwd")
+        session = await self.get_session(session_id)
+        changed = False
+        if title is not None:
+            clean = title.strip()
+            if not 1 <= len(clean) <= SESSION_TITLE_MAX:
+                raise ValueError(f"title must be 1..{SESSION_TITLE_MAX} characters")
+            if session.title != clean:
+                session.title = clean
+                changed = True
+        if cwd is not None and session.cwd != cwd:
+            session.cwd = cwd
+            changed = True
+        if changed:
+            await self._save_session(session)
+            await self._emit("session.updated", session.id, {"session": dump(session)})
+        return session
+
+    async def unregister_workspace(self, path: str | Path) -> bool:
+        from nini_core.roots import real_path
+
+        return self._roots.pop(str(real_path(path)), None) is not None
+
+    async def sessions_under(self, root: str | Path, limit: int = 5) -> dict[str, Any]:
+        from nini_core.roots import real_path
+
+        base = str(real_path(root))
+        prefix = f"{base.rstrip('/')}/"
+        found = [
+            session
+            for session in self._sessions.values()
+            if isinstance(session.cwd, str)
+            and (session.cwd == base or session.cwd.startswith(prefix))
+        ]
+        found.sort(key=lambda item: (iso(item.updated_at), item.id), reverse=True)
+        rows = [
+            {
+                "id": item.id,
+                "title": item.title,
+                "cwd": item.cwd,
+                "updated_at": iso(item.updated_at),
+            }
+            for item in found[: max(0, limit)]
+        ]
+        return {"total": len(found), "sessions": rows}
+
     async def delete_session(self, session_id: str) -> None:
         session = await self.get_session(session_id)
         parent_id = session.parent_id

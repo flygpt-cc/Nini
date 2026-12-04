@@ -98,8 +98,9 @@ def run(
         raise typer.Exit(EXIT_CONNECTION) from exc
     except NiniHTTPError as exc:
         if getattr(exc, "code", None) == "root_not_allowed":
-            ui.error(t("cli.rootNotAllowed", path=os.getcwd()))
-            ui.hint(t("cli.rootNotAllowedHint"))
+            # R4.2: prefer the daemon's hint (one line, same wording everywhere).
+            ui.error(t("cli.rootNotAllowed", path=getattr(exc, "path", None) or os.getcwd()))
+            ui.hint(getattr(exc, "hint", None) or t("cli.rootNotAllowedHint"))
         else:
             ui.error(f"service rejected the request: {exc}")
         raise typer.Exit(EXIT_CONNECTION) from exc

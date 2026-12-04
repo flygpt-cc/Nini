@@ -58,6 +58,7 @@ class FakeClient:
         self.prompts: list[tuple[str, str]] = []
         self.aborts: list[str] = []
         self.shells: list[tuple[str, str | None]] = []
+        self.shell_error: Exception | None = None
         self.skill_calls = 0
         self._seq = 1
 
@@ -114,6 +115,8 @@ class FakeClient:
 
     async def run_shell(self, command: str, cwd: str | None = None) -> str:
         self.shells.append((command, cwd))
+        if self.shell_error is not None:
+            raise self.shell_error
         return "hi\n"
 
     async def aclose(self) -> None:
@@ -350,6 +353,39 @@ async def test_bang_command_runs_in_the_pty_and_prints_in_the_main_pane() -> Non
         text = transcript_text(app)
         assert "echo hi" in text and "hi" in text
         assert app.prompt.text == ""
+
+
+async def test_bang_command_refused_cwd_shows_the_hint_and_keeps_cwd() -> None:
+    """R4.2: a 403 root_not_allowed becomes one actionable line, not HTTP 403.
+
+    The session's cwd is *not* silently swapped for another root: the user is
+    told how to make the directory writable again.
+    """
+    from nini_cli.tui.client import ShellCwdRefused
+
+    fake = FakeClient()
+    fake.shell_error = ShellCwdRefused(hint="nini workspace add /tmp/gone", path="/tmp/gone")
+    async with tui(fake) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("!", "l", "s")
+        await settle(pilot, 0.1)
+        await pilot.press("enter")
+        await settle(pilot, 0.4)
+        # The full line (the pane ellipsizes long lines, the stored text does not).
+        system = [
+            app.store.parts[pid].text
+            for mid in app.store.messages.get("ses_1", [])
+            for pid in app.store.part_order.get(mid, [])
+            if app.store.parts[pid].type == "text" and app.store.parts[pid].text.startswith("!")
+        ]
+        assert system, app.store.messages
+        line = system[-1]
+        assert "/tmp/gone" in line
+        assert "nini workspace add /tmp/gone" in line
+        assert "不会自动切换目录" in line
+        # The session still points at its own cwd.
+        assert app.store.active is not None
+        assert str(app.store.active.cwd) == "/tmp/nini-ws"
 
 
 async def test_hash_note_appends_to_memory_file(

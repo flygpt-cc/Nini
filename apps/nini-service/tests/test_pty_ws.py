@@ -297,9 +297,12 @@ def test_pty_open_with_an_escaping_cwd_is_refused(live) -> None:
             await recv_json(ws)
             await ws.send(json.dumps(open_frame("c1", cwd="../outside")))
             error = await recv_until(
-                ws, lambda f: f.get("type") == "error" and f.get("id") == "c1", label="forbidden"
+                ws, lambda f: f.get("type") == "error" and f.get("id") == "c1", label="refused"
             )
-            assert error["code"] == "forbidden", error
+            # R4.2: the refusal carries the fix, not just "forbidden".
+            assert error["code"] == "root_not_allowed", error
+            assert error["hint"].startswith("nini workspace add "), error
+            assert error["path"].endswith("outside"), error
             assert live.app.state.pty._sessions == {}
 
     asyncio.run(scenario())

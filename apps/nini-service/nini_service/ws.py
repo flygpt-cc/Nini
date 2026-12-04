@@ -362,7 +362,7 @@ class PtyBridge:
             elif kind == "pty.close":
                 await self._close(payload)
         except ApiError as exc:
-            await self._error(exc.code, exc.message, payload.get("id"))
+            await self._error(exc.code, exc.message, payload.get("id"), extra=exc.extra)
         except OSError as exc:
             # A dead fd must never take the event stream down with it.
             await self._error("pty_failed", str(exc) or "pty io failed", payload.get("id"))
@@ -461,8 +461,14 @@ class PtyBridge:
     async def _missing(self, payload: dict[str, Any]) -> None:
         await self._error("pty_not_found", f"no PTY handle {payload.get('id')!r} on this socket")
 
-    async def _error(self, code: str, message: str, handle_id: Any = None) -> None:
+    async def _error(
+        self, code: str, message: str, handle_id: Any = None, extra: dict[str, Any] | None = None
+    ) -> None:
         frame: dict[str, Any] = {"type": "error", "code": code, "message": message}
+        if extra:
+            # R4.2: `root_not_allowed` carries `hint`/`path` on the REST 403 body;
+            # the WS frame keeps the same keys so a client needs one code path.
+            frame.update(extra)
         if isinstance(handle_id, str):
             frame["id"] = handle_id
         await self.sender.send(frame)

@@ -28,7 +28,7 @@ from typing import Any
 
 from nini_core.roots import RootNotAllowed, RootSet
 
-from nini_service.errors import forbidden
+from nini_service.errors import ApiError, forbidden
 from nini_service.stream import Publisher
 
 BUFFER_CHARS = 256 * 1024
@@ -273,11 +273,22 @@ class PtyManager:
             return RootSet(self.workspace, ())
 
     def _resolve_cwd(self, cwd: str | None, roots: RootSet) -> Path:
-        """A terminal may open in any writable root, never anywhere else."""
+        """A terminal may open in any writable root, never anywhere else (R4.2).
+
+        A refusal is ``403 root_not_allowed`` with the registry's `hint` and the
+        rejected `path` on the body, so a client can print "nini workspace add
+        <path>" instead of an HTTP status. Older daemons answered the same 403
+        with `code: forbidden`; both are handled by clients.
+        """
         try:
             resolved = roots.resolve(cwd)
         except RootNotAllowed as exc:
-            raise forbidden(str(exc)) from None
+            raise ApiError(
+                403,
+                "root_not_allowed",
+                str(exc),
+                extra={"hint": exc.hint, **({"path": exc.path} if exc.path else {})},
+            ) from None
         if not resolved.is_dir():
             raise forbidden(f"cwd {cwd!r} is not a directory")
         return resolved

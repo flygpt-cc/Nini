@@ -155,4 +155,73 @@ def test_pty_opens_in_registered_root(local_client: TestClient, project: Path) -
 def test_pty_outside_roots_is_403(local_client: TestClient, project: Path) -> None:
     response = local_client.post("/api/pty", json={"cwd": str(project)})
     assert response.status_code == 403
-    assert "registered project root" in response.json()["message"]
+    body = response.json()
+    # R4.2: the refusal carries the one-line fix, not just a status code.
+    assert body["code"] == "root_not_allowed"
+    assert body["hint"] == f"nini workspace add {project.resolve()}"
+    assert "registered project root" in body["message"]
+
+
+# -------------------------------------------------------------------- remove
+def test_remove_is_idempotent_and_forgets_the_root(local_client: TestClient, project: Path) -> None:
+    register(local_client, project)
+    first = local_client.delete("/api/workspaces", params={"path": str(project)})
+    assert first.status_code == 200, first.text
+    assert first.json()["removed"] is True
+    assert local_client.get("/api/workspaces").json()["roots"] == []
+
+    again = local_client.delete("/api/workspaces", params={"path": str(project)})
+    assert again.status_code == 200
+    assert again.json()["removed"] is False
+
+    # The directory is not writable any more: the same 403 as never registering.
+    assert local_client.post("/api/sessions", json={"cwd": str(project)}).status_code == 403
+
+
+def test_remove_refuses_a_root_with_sessions(local_client: TestClient, project: Path) -> None:
+    register(local_client, project)
+    for index in range(6):
+        created = local_client.post(
+            "/api/sessions", json={"cwd": str(project), "title": f"s{index}"}
+        )
+        assert created.status_code == 201, created.text
+
+    response = local_client.delete("/api/workspaces", params={"path": str(project)})
+    assert response.status_code == 409
+    body = response.json()
+    assert body["code"] == "root_in_use"
+    assert body["details"]["total"] == 6
+    assert len(body["details"]["sessions"]) == 5  # the first five, not all six
+    assert body["hint"].endswith("--force")
+    # Still registered, still writable.
+    assert [row["path"] for row in local_client.get("/api/workspaces").json()["roots"]]
+
+
+def test_remove_force_keeps_the_sessions(local_client: TestClient, project: Path) -> None:
+    register(local_client, project)
+    session = local_client.post("/api/sessions", json={"cwd": str(project)}).json()
+    forced = local_client.delete("/api/workspaces", params={"path": str(project), "force": True})
+    assert forced.status_code == 200, forced.text
+    assert forced.json()["removed"] is True
+    # The session is untouched: same cwd, still readable.
+    kept = local_client.get(f"/api/sessions/{session['id']}").json()
+    assert kept["cwd"] == str(project.resolve())
+
+
+def test_workspace_itself_cannot_be_removed(local_client: TestClient, workspace: Path) -> None:
+    response = local_client.delete("/api/workspaces", params={"path": str(workspace)})
+    assert response.status_code == 409
+    assert response.json()["code"] == "workspace_not_removable"
+
+
+def test_remove_is_loopback_only(workspace: Path, tmp_path: Path, project: Path) -> None:
+    app = build_app(workspace, tmp_path / "home")
+    with TestClient(app, client=("192.0.2.7", 4444)) as remote:
+        remote.headers["Authorization"] = f"Bearer {app.state.token}"
+        response = remote.delete("/api/workspaces", params={"path": str(project)})
+    assert response.status_code == 403
+    assert response.json()["code"] == "local_only"
+
+
+def test_remove_requires_a_path(local_client: TestClient) -> None:
+    assert local_client.delete("/api/workspaces").status_code == 422

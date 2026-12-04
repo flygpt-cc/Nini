@@ -99,6 +99,28 @@ def test_allowed_is_ordered_and_deduplicated(workspace: Path, project: Path) -> 
     assert roots.allowed() == [workspace.resolve(), project.resolve()]
 
 
+def test_refusal_carries_path_and_hint(roots: RootSet, tmp_path: Path) -> None:
+    """R4.2: the 403 body needs one actionable line, not just `root_not_allowed`."""
+    outside = tmp_path / "unregistered"
+    outside.mkdir()
+    with pytest.raises(RootNotAllowed) as caught:
+        roots.resolve(str(outside))
+    assert caught.value.path == str(outside.resolve())
+    assert caught.value.hint == f"nini workspace add {outside.resolve()}"
+
+
+def test_root_for_picks_the_deepest_containing_root(tmp_path: Path) -> None:
+    from nini_core.roots import RootSet
+
+    outer = tmp_path / "outer"
+    inner = outer / "inner"
+    inner.mkdir(parents=True)
+    roots = RootSet(tmp_path / "ws", [outer, inner])
+    assert roots.root_for(inner / "sub") == inner
+    assert roots.root_for(outer / "other") == outer
+    assert roots.root_for(tmp_path / "ws" / "x") == (tmp_path / "ws")
+
+
 # ---------------------------------------------------------------- projects
 def test_project_identity_matches_the_v5_migration(project: Path) -> None:
     resolved = project.resolve()

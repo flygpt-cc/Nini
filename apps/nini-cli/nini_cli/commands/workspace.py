@@ -9,6 +9,7 @@ restarted with ``NINI_HOME=<root>/workspaces/<name>``.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import shlex
 import signal
@@ -17,15 +18,20 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 from urllib.parse import urlsplit
 
 import httpx
 import typer
+from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
 
 from nini_cli import ui
+from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
+from nini_cli.i18n import t
+from nini_cli.projects import realpath
+from nini_cli.service_boot import ensure_service_or_exit
 from nini_cli.workspace import (
     IDENTITY_FILES,
     WorkspaceError,
@@ -35,7 +41,10 @@ from nini_cli.workspace import (
 )
 
 workspace_app = typer.Typer(
-    help="Manage workspaces under $NINI_HOME/workspaces.",
+    help=(
+        "Manage workspaces under $NINI_HOME/workspaces (ls/new/use/rm), and the"
+        " daemon's writable project roots (list/add/remove)."
+    ),
     no_args_is_help=True,
     add_completion=False,
     rich_markup_mode=None,
@@ -58,6 +67,162 @@ def _fail(exc: Exception) -> typer.Exit:
     code = exc.exit_code if isinstance(exc, WorkspaceError) else 1
     ui.error(str(exc))
     return typer.Exit(code)
+
+
+# ------------------------------------------------------- project roots (R4.1)
+# `nini workspace new|use|rm` manage *profiles* under $NINI_HOME; the three
+# commands below manage the daemon's writable **project roots**
+# (`workspace ∪ projects.path`, see docs/API.md §15). A session may only start a
+# terminal / read files in one of those roots, so `cd ~/repo && nini` needs the
+# root registered — which is exactly what `add` does.
+
+ROOTS_UNSUPPORTED = 404
+
+
+def _roots_fail(exc: Exception) -> typer.Exit:
+    """Turn a client error into the documented exit + one readable line."""
+    if isinstance(exc, NiniHTTPError) and exc.status_code == ROOTS_UNSUPPORTED:
+        ui.error(t("cli.roots.unsupported"))
+        return typer.Exit(1)
+    if isinstance(exc, NiniConnectionError):
+        ui.error(f"{t('error.connect.title')}: {exc}")
+        return typer.Exit(1)
+    ui.error(str(exc))
+    return typer.Exit(1)
+
+
+async def _fetch_roots(cfg: Config) -> dict[str, Any]:
+    async with client_for(cfg, timeout=10.0) as client:
+        return await client.list_workspaces()
+
+
+@workspace_app.command("list")
+def roots_list(
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
+    ] = False,
+) -> None:
+    """List the daemon's writable project roots (not $NINI_HOME workspaces)."""
+    cfg = load_cli_config()
+    ensure_service_or_exit("nini workspace list", no_auto_start=no_auto_start, config=cfg)
+    try:
+        body = asyncio.run(_fetch_roots(cfg))
+    except (NiniHTTPError, NiniConnectionError, NiniClientError) as exc:
+        raise _roots_fail(exc) from exc
+
+    workspace = str(body.get("workspace") or "")
+    roots = [row for row in body.get("roots") or [] if isinstance(row, dict)]
+    cwd = str(realpath(os.getcwd()))
+    if not roots:
+        ui.line(t("cli.roots.empty"))
+        ui.line(f"  workspace: {workspace}", style="dim")
+        return
+    rows = []
+    for row in roots:
+        path = str(row.get("path") or "")
+        badge = "*" if path == workspace else ("›" if _under(cwd, path) else "")
+        rows.append([badge, path, ui.fmt_ts(row.get("last_used")), ui.short_id(row.get("id"))])
+    ui.table(["", "ROOT", "LAST USED", "ID"], rows)
+    ui.line(t("cli.roots.listHint"), style="dim")
+    ui.line(f"workspace: {workspace}", style="dim")
+
+
+@workspace_app.command("add")
+def roots_add(
+    path: Annotated[
+        str, typer.Argument(help="Directory to make writable (default: the current one).")
+    ] = ".",
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
+    ] = False,
+) -> None:
+    """Register a project root on the daemon (idempotent)."""
+    cfg = load_cli_config()
+    ensure_service_or_exit("nini workspace add", no_auto_start=no_auto_start, config=cfg)
+    target = str(realpath(path))
+    if not os.path.isdir(target):
+        ui.error(f"{target} is not a directory")
+        raise typer.Exit(2)
+
+    async def run() -> dict[str, Any]:
+        async with client_for(cfg, timeout=10.0) as client:
+            return await client.register_workspace(str(target))
+
+    try:
+        body = asyncio.run(run())
+    except (NiniHTTPError, NiniConnectionError, NiniClientError) as exc:
+        raise _roots_fail(exc) from exc
+    root = body.get("root") if isinstance(body, dict) else None
+    ui.ok(t("cli.roots.added", path=target))
+    if isinstance(root, dict):
+        ui.line(f"  id: {root.get('id')}  name: {root.get('name')}", style="dim")
+        ui.line(f"  last used: {ui.fmt_ts(root.get('last_used'))}", style="dim")
+
+
+@workspace_app.command("remove")
+def roots_remove(
+    path: Annotated[str, typer.Argument(help="Registered directory to forget.")],
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Remove even when sessions still use it (sessions are kept as they are).",
+        ),
+    ] = False,
+    no_auto_start: Annotated[
+        bool,
+        typer.Option("--no-auto-start", help="Do not start nini-service automatically."),
+    ] = False,
+) -> None:
+    """Remove a project root from the daemon's writable set.
+
+    Refused while a session's cwd is still under it (the first five are listed);
+    ``--force`` removes the root only — no session is deleted and no cwd changes.
+    The daemon's own workspace can never be removed.
+    """
+    cfg = load_cli_config()
+    ensure_service_or_exit("nini workspace remove", no_auto_start=no_auto_start, config=cfg)
+    target = str(realpath(path))
+
+    async def run(force_it: bool) -> dict[str, Any]:
+        async with client_for(cfg, timeout=10.0) as client:
+            return await client.delete_workspace(str(target), force=force_it)
+
+    try:
+        body = asyncio.run(run(force))
+    except NiniHTTPError as exc:
+        if exc.code == "root_in_use":
+            details = exc.details
+            ui.error(t("cli.roots.inUse", total=details.get("total", "?"), path=target))
+            for row in details.get("sessions") or []:
+                if isinstance(row, dict):
+                    ui.line(
+                        f"  {ui.short_id(row.get('id'), 20)}  {row.get('cwd')}  "
+                        f"{str(row.get('title') or '')[:40]}"
+                    )
+            ui.hint(t("cli.roots.inUseHint"))
+            raise typer.Exit(1) from exc
+        if exc.code == "workspace_not_removable":
+            ui.error(t("cli.roots.workspacePinned", path=target))
+            raise typer.Exit(1) from exc
+        raise _roots_fail(exc) from exc
+    except (NiniConnectionError, NiniClientError) as exc:
+        raise _roots_fail(exc) from exc
+
+    if not body.get("removed"):
+        ui.line(t("cli.roots.alreadyAbsent", path=target), style="dim")
+        return
+    ui.ok(t("cli.roots.removed", path=target))
+    ui.line(t("cli.roots.keepSessions"), style="dim")
+
+
+def _under(path: str, root: str) -> bool:
+    """Whether ``path`` is ``root`` or below it (both already real paths)."""
+    if not root:
+        return False
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
 
 
 # ----------------------------------------------------------------------- ls

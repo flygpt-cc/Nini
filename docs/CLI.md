@@ -21,7 +21,7 @@
 | 审批 | ✅ `run` / `attach` 交互式 allow/deny；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
-| 工作区 | ✅ `nini workspace ls/new/use/rm/current`；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
+| 工作区 | ✅ `nini workspace ls/new/use/rm/current`（profile）；`nini workspace list/add/remove`（daemon 可写项目根，R4）；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
 | MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | ✅ 托盘「连接器…」= 连接器市场：列表 / 启停重启 / 工具与日志 / 模板 + JSON 校验 / 只读工具自动放行；`src-tauri/src/connectors.rs` + `connectors_ui.html`，同一份 `mcp.json` | `TODO(N24)` | `TODO(N24)` |
 | 模型 / Provider | ✅ `nini provider ls/import/add/rm/use`、`nini model ls/use`（本地 `$NINI_HOME/providers.json`，0600；导入只读 opencode / cc-switch） | ✅ 内嵌 Web 的 `ModelPicker`（`PUT /api/providers/default`，对新会话热切换） | ✅ `ModelPicker`（`PUT /api/providers/default`） | ✅ `ModelSheet`（同一接口） |
 | 从 opencode 导入 | ✅ `nini import opencode [--dry-run\|--since\|--session\|--no-config\|--json]`（走 `/api/import/opencode`）；`nini doctor` 显示 opencode 库与上次导入时间 | ✅ 托盘「导入 opencode…」= 扫描 / 勾选 / 导入三步窗口；`src-tauri/src/import_window.rs` + `import_ui.html`，同一组 API | `TODO(N24)` | `TODO(N24)` |
@@ -72,7 +72,9 @@
 ### 文件
 
 - 服务端 API：`GET /api/files/tree`、`GET|PUT /api/files/content`、`GET /api/files/diff`；
-  写入用 `expected_hash` 乐观锁（409 冲突），路径 `resolve()` 后限制在 workspace 内（越界 403）。
+  写入用 `expected_hash` 乐观锁（409 冲突），路径 `resolve()` 后限制在根内（越界 403）。
+  R2.1 起都可带 `?root=<abs path>`（默认 workspace）：相对路径按该根解析，根必须在
+  `workspace ∪ projects.path` 内，否则 `403 root_not_allowed`（见 `docs/API.md` §15.4）。
 - Web / 桌面：`FilePanel` 三态（预览 / 编辑 / Diff），编辑走 `PUT`。
 - CLI：目前只能通过 agent 工具操作文件，**没有** `nini file` 这类直接命令 → `TODO(N24)`。
 - 移动端：`FilesScreen` 只读浏览 → 编辑 `TODO(N24)`。
@@ -109,6 +111,15 @@
   nini workspace rm old [--yes]     # 拒绝当前与最后一个，默认交互确认
   nini identity show [FILE]         # 省略 FILE 打印四件套
   nini identity edit SOUL           # 用 $VISUAL / $EDITOR 编辑，落盘后强制 0600
+  ```
+
+- 可写**项目根**（另一个概念，走 service 的 `/api/workspaces`）：
+
+  ```bash
+  nini workspace list               # 根 + last_used；* = daemon workspace，› = 当前目录所在根
+  nini workspace add [PATH]         # 登记（幂等，默认当前目录），等价 POST /api/workspaces
+  nini workspace remove PATH [--force]   # 还有会话用着它时默认拒绝并列出前 5 条；
+                                         # --force 只取消登记，不删会话、不改 cwd
   ```
 
 - 路径安全：名字先按 `[a-z0-9-]{1,32}` 校验，再 `resolve()` 后断言仍在

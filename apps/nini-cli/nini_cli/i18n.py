@@ -414,6 +414,12 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "That path is not inside a registered project root: {path}. Start nini in "
         "that directory, or register it with nini workspace add",
     ),
+    # R4.2: `!cmd` in a session whose cwd left the writable roots.
+    "tui.shellCwdNotAllowed": (
+        "该会话的目录已不可写：{path}。{hint}（不会自动切换目录）",
+        "This session's directory is not writable any more: {path}. {hint} "
+        "(the cwd is left unchanged)",
+    ),
     "tui.openFailed": ("打开会话失败：{detail}", "Could not open the session: {detail}"),
     "tui.deleteFailed": ("删除会话失败：{detail}", "Could not delete the session: {detail}"),
     "tui.approveFailed": ("审批提交失败：{detail}", "Could not send the approval: {detail}"),
@@ -559,8 +565,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Check token, service, protocol, relay and workspace.",
     ),
     "cli.help.workspace": (
-        "列出 / 新建 / 切换 / 删除 $NINI_HOME 下的工作区。",
-        "List / create / switch / delete workspaces under $NINI_HOME.",
+        "管理 $NINI_HOME 工作区；list/add/remove 管理可写项目根。",
+        "Manage $NINI_HOME workspaces; list/add/remove manage writable roots.",
     ),
     "cli.help.identity": (
         "查看或编辑当前工作区的身份文档。",
@@ -882,6 +888,43 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.rootNotAllowedHint": (
         "先在该目录运行 nini，或 POST /api/workspaces 登记该路径",
         "Start nini in that directory, or register it with POST /api/workspaces",
+    ),
+    # ------------------------------------------------- CLI: project roots (R4)
+    "cli.roots.listHint": (
+        "`*` = daemon workspace（serve --workspace），`›` = 当前目录所在的根",
+        "`*` = daemon workspace (serve --workspace), `›` = the root holding the cwd",
+    ),
+    "cli.roots.empty": (
+        "还没有登记任何项目根（只允许 daemon workspace）。用 nini workspace add <path> 登记",
+        "No project roots registered yet (the daemon workspace only). "
+        "Register one with nini workspace add <path>",
+    ),
+    "cli.roots.added": ("已登记项目根：{path}", "Project root registered: {path}"),
+    "cli.roots.removed": ("已从根集合移除：{path}", "Removed from the root set: {path}"),
+    "cli.roots.alreadyAbsent": (
+        "该路径本来就不在根集合内：{path}",
+        "That path was not in the root set: {path}",
+    ),
+    "cli.roots.keepSessions": (
+        "会话没有被删除，cwd 也没有改：重新 add 该路径即可恢复可写",
+        "No session was deleted and no cwd changed: add the path again to make it writable",
+    ),
+    "cli.roots.inUse": (
+        "{total} 个会话的 cwd 仍在 {path} 下：",
+        "{total} session(s) still work in {path}:",
+    ),
+    "cli.roots.inUseHint": (
+        '先移动这些会话（PATCH /api/sessions/{id} {"cwd"}），或加 --force（只取消登记，不删会话）',
+        'Move them first (PATCH /api/sessions/{id} {"cwd"}), or add --force '
+        "(unregister only; sessions are kept)",
+    ),
+    "cli.roots.workspacePinned": (
+        "{path} 是 daemon 自己的 workspace，永远是可写根，不能移除",
+        "{path} is the daemon's own workspace: always a root, cannot be removed",
+    ),
+    "cli.roots.unsupported": (
+        "服务端版本不支持该功能（没有 /api/workspaces）：升级 nini-service 后重试",
+        "This service is too old for that (no /api/workspaces): upgrade nini-service",
     ),
     "cli.run.defaultModel": ("默认模型", "default model"),
     "cli.attach.header": (

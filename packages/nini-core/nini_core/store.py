@@ -565,6 +565,12 @@ class Store(Protocol):
 
     async def upsert_project(self, row: dict[str, Any]) -> None: ...
 
+    async def delete_project(self, path: str) -> bool: ...
+
+    async def list_sessions_under(
+        self, root: str, limit: int = 5
+    ) -> tuple[list[dict[str, Any]], int]: ...
+
     # messages
     async def insert_message(self, row: dict[str, Any]) -> None: ...
 
@@ -1124,6 +1130,41 @@ class SqliteStore:
             "  last_used=COALESCE(excluded.last_used, projects.last_used)",
             tuple(row.get(column) for column in self._PROJECT_COLUMNS),
         )
+
+    async def delete_project(self, path: str) -> bool:
+        """Remove one root from the allow-list; ``False`` if it was not there.
+
+        Idempotent by construction (``DELETE`` of a missing row is a no-op), and
+        it never touches ``sessions.cwd``: the removal guard in the service is
+        what decides whether that is acceptable.
+        """
+        cursor = await self.db.execute("DELETE FROM projects WHERE path=?", (path,))
+        removed = cursor.rowcount > 0
+        await cursor.close()
+        return removed
+
+    async def list_sessions_under(
+        self, root: str, limit: int = 5
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Sessions whose ``cwd`` is ``root`` or below it, plus the total count."""
+        prefix = f"{root.rstrip('/')}/%"
+        cursor = await self.db.execute(
+            "SELECT COUNT(*) FROM sessions WHERE cwd=? OR cwd LIKE ?", (root, prefix)
+        )
+        row = await cursor.fetchone()
+        await cursor.close()
+        total = int(row[0]) if row else 0
+        if total == 0 or limit <= 0:
+            return [], total
+        cursor = await self.db.execute(
+            "SELECT id, title, cwd, updated_at FROM sessions"
+            " WHERE cwd=? OR cwd LIKE ?"
+            " ORDER BY updated_at DESC, id DESC LIMIT ?",
+            (root, prefix, limit),
+        )
+        rows = [dict(item) for item in await cursor.fetchall()]
+        await cursor.close()
+        return rows, total
 
     # -- messages ----------------------------------------------------------
     async def insert_message(self, row: dict[str, Any]) -> None:
@@ -1933,6 +1974,31 @@ class MemoryStore:
             value = row.get(key)
             if value is not None:
                 current[key] = value
+
+    async def delete_project(self, path: str) -> bool:
+        return self.projects.pop(str(path), None) is not None
+
+    async def list_sessions_under(
+        self, root: str, limit: int = 5
+    ) -> tuple[list[dict[str, Any]], int]:
+        prefix = f"{root.rstrip('/')}/"
+        found = [
+            row
+            for row in self.sessions.values()
+            if isinstance(row.get("cwd"), str)
+            and (row["cwd"] == root or row["cwd"].startswith(prefix))
+        ]
+        found.sort(key=lambda row: (str(row.get("updated_at") or ""), row["id"]), reverse=True)
+        trimmed = [
+            {
+                "id": row["id"],
+                "title": row.get("title"),
+                "cwd": row.get("cwd"),
+                "updated_at": row.get("updated_at"),
+            }
+            for row in found[: max(0, limit)]
+        ]
+        return trimmed, len(found)
 
     # messages
     async def insert_message(self, row: dict[str, Any]) -> None:
