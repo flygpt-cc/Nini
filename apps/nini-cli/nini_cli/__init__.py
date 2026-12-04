@@ -13,4 +13,4 @@ import os
 # ``setdefault`` keeps a user's explicit ``TEXTUAL_DISABLE_KITTY_KEY=0``.
 os.environ.setdefault("TEXTUAL_DISABLE_KITTY_KEY", "1")
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"

@@ -106,9 +106,9 @@ nini-client     nini-protocol   nini-adapter    nini-relay
 ./scripts/publish-pypi.sh --dry-run
 #    -> 打包 8 个包、twine check、装进全新 venv 跑 `nini --version` / `nini --help`
 
-# 1) 改版本号（9 个 pyproject 一次改完，并打印 diff）
+# 1) 改版本号（10 个 pyproject + 5 个 package.json + tauri.conf.json + Cargo + uv.lock）
 python3 scripts/bump-version.py 0.1.1
-python3 scripts/bump-version.py --check          # 必须 ok: 9 pyproject files agree
+python3 scripts/bump-version.py --check          # 必须 ok: 28 files agree on version 0.1.1
 
 # 1b) 手工同步两处 __version__（bump-version 只报告不改，见 §4 的说明）
 #     apps/nini-cli/nini_cli/__init__.py
@@ -119,7 +119,7 @@ git add -A && git commit -m "chore(release): v0.1.1"
 git tag v0.1.1 && git push origin main --tags
 
 # 3) CI（.github/workflows/release.yml）自动做：
-#    version-check  -> tag 与 9 个 pyproject 不一致就停
+#    version-check  -> tag 与全部 manifest 不一致就停
 #    python-dist    -> publish-pypi.sh --build-only --smoke（含 twine check 与安装冒烟）
 #    publish-pypi   -> 仅当 vars.PUBLISH_TO_PYPI == 'true'，OIDC 上传 8 个包
 #    github-release -> 上传 wheel/sdist + install.sh + SHA256SUMS + latest.json
@@ -170,10 +170,18 @@ unzip -p dist/pypi/0.1.1/nini_cli-*.whl '*/METADATA' | grep Requires-Dist
 
 工作区文件一个字节都不动（`git status` 在 dry-run 后应仍是原来的改动）。
 
-`bump-version.py` 只改 `pyproject.toml`，**不改** `nini_cli/__init__.py` /
-`nini_service/__init__.py` 里的 `__version__` 字面量：那两处决定
+`bump-version.py` 覆盖：10 个 `pyproject.toml`（含 workspace 根）、5 个
+`package.json`、`apps/desktop/src-tauri/tauri.conf.json`（决定
+`CFBundleShortVersionString`）、`Cargo.toml` + `Cargo.lock`（`cargo --locked`）、
+以及 `uv.lock` 里每个 workspace member 块（`uv sync --frozen`）。
+
+它仍然**不改** `nini_cli/__init__.py` / `nini_service/__init__.py` 里的
+`__version__` 字面量（只报告漂移并返回非 0，见 §4）：那两处决定
 `nini --version` 与 `/health` 的显示值，改它属于代码改动，需要单独 review。
-脚本会在版本漂移时打印 `warning:`，发版前请手工同步。
+
+`apps/mobile/app.json` 的 `expo.version` 是 **商店展示版本**，固定为软著 V1.0
+filing 的 `1.0.0`，不跟 monorepo 发版号走；脚本把它当 `PINNED` 跑一致性校验
+（被误改会报错），但不会 bump 它。CI 的 python job 跑 `--check` 硬门禁。
 
 ## 5. 回滚
 

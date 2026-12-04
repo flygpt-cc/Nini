@@ -1,6 +1,6 @@
 [package]
 name = "nini-desktop"
-version = "0.2.0"
+version = "0.3.1"
 description = "Nini desktop shell — a native macOS wrapper around the web console"
 authors = ["Nini"]
 edition = "2021"

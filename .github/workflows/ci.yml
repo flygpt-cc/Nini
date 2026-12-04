@@ -45,6 +45,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Version lockstep
+        # One release number across every manifest: pyproject.toml (root + 9
+        # members), package.json (root/web/desktop/mobile/sdk), tauri.conf.json,
+        # Cargo.toml + Cargo.lock and uv.lock. On a tag push it must also match
+        # the tag itself (the release workflow re-checks this with --expect).
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            python3 scripts/bump-version.py --check --expect "$GITHUB_REF_NAME"
+          else
+            python3 scripts/bump-version.py --check
+          fi
+
       - name: Install uv
         uses: astral-sh/setup-uv@v5
         with:
