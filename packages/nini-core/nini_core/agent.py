@@ -437,6 +437,10 @@ class Agent:
         # Contract §29: the user message that opened the current turn (set by
         # `start(message_id=...)`; the event says which message a turn belongs to).
         self._pending_user_message: dict[str, str] = {}
+        # Contract §29: when the prompt sat in the §28 queue, the instant it was
+        # enqueued. Carried on `turn.started{enqueued_at}` so `queue_wait_ms`
+        # = turn.started.ts − enqueued_at is computable from the event stream alone.
+        self._pending_enqueued_at: dict[str, str] = {}
         # Live turn bookkeeping (steps/duration/reason), one dict per running turn.
         self._turn_ctx: dict[str, dict[str, Any]] = {}
         # Last finished turn per session, for `GET /api/sessions/{id}.last_turn`
@@ -526,10 +530,25 @@ class Agent:
         self._turn_directive.pop(session_id, None)
         self._turn_ctx.pop(session_id, None)
         self._pending_user_message.pop(session_id, None)
+        self._pending_enqueued_at.pop(session_id, None)
         self._turn_started.pop(session_id, None)
         self._turns.pop(session_id, None)
 
-    def start(self, session_id: str, *, message_id: str | None = None) -> asyncio.Task[None]:
+    def start(
+        self,
+        session_id: str,
+        *,
+        message_id: str | None = None,
+        enqueued_at: str | None = None,
+    ) -> asyncio.Task[None]:
+        """Start one turn; returns the task.
+
+        ``message_id`` is the user message that opened the turn (contract §29).
+        ``enqueued_at`` is set by the §28 queue drain: the ISO timestamp of the
+        original ``prompt.queued``, republished as ``turn.started.enqueued_at``.
+        A prompt typed into an idle session passes neither: ``enqueued_at`` is
+        then ``null`` on the event (it never waited in a queue).
+        """
         if self.is_running(session_id):
             info = self.running_info(session_id)
             raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
@@ -538,6 +557,10 @@ class Agent:
             # opened the turn. The runtime knows it; a direct `start()` without
             # it falls back to the newest stored user message.
             self._pending_user_message[session_id] = message_id
+        if enqueued_at:
+            self._pending_enqueued_at[session_id] = enqueued_at
+        else:
+            self._pending_enqueued_at.pop(session_id, None)
         self._turn_started[session_id] = time.monotonic()
         task = asyncio.create_task(self._turn(session_id), name=f"nini-turn-{session_id}")
         self._tasks[session_id] = task
@@ -594,6 +617,7 @@ class Agent:
         self._turn_directive.clear()
         self._turn_ctx.clear()
         self._pending_user_message.clear()
+        self._pending_enqueued_at.clear()
 
     # -- turn --------------------------------------------------------------
     async def _turn(self, session_id: str) -> None:
@@ -638,6 +662,7 @@ class Agent:
             self._state.pop(session_id, None)
             self._turn_ctx.pop(session_id, None)
             self._pending_user_message.pop(session_id, None)
+            self._pending_enqueued_at.pop(session_id, None)
             # Contract §29: `turn.finished` is the last event of a turn — after
             # the assistant `message.completed`, after the `session.updated(idle)`
             # and (on abort) after the abort cleanup. A failure to publish it must
@@ -648,6 +673,8 @@ class Agent:
         turn: dict[str, Any] = {
             "id": new_id("turn"),
             "message_id": self._pending_user_message.get(session_id),
+            # Contract §29: only a prompt that waited in the §28 queue has one.
+            "enqueued_at": self._pending_enqueued_at.get(session_id),
             "started_monotonic": time.monotonic(),
             "started_at": iso_now(),
             "steps": 0,
@@ -665,7 +692,14 @@ class Agent:
         await self.bus.publish(
             "turn.started",
             session_id,
-            {"message_id": turn.get("message_id"), "started_at": turn["started_at"]},
+            {
+                "message_id": turn.get("message_id"),
+                "started_at": turn["started_at"],
+                # Contract §29: null for a prompt that ran immediately; the ISO
+                # enqueue instant for one that waited in the §28 queue. A metrics
+                # reader gets queue_wait_ms without joining on queue_id.
+                "enqueued_at": turn.get("enqueued_at"),
+            },
         )
         turn["started"] = True
 
@@ -1872,6 +1906,7 @@ class Agent:
         self._turn_system.pop(session_id, None)
         self._turn_ctx.pop(session_id, None)
         self._pending_user_message.pop(session_id, None)
+        self._pending_enqueued_at.pop(session_id, None)
         await self._settle_pending_permissions(session_id, reason="forced_idle")
         row = await self.store.get_session(session_id)
         if row is None:

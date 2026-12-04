@@ -1332,7 +1332,15 @@ class RuntimeBase:
                     session_id,
                     {"queue_id": item["queue_id"], "position": 1, "message_id": message_id},
                 )
-                self.agent.start(session_id, message_id=message_id)
+                # Contract §28/§29: the very same `message_id` goes to the turn,
+                # and `enqueued_at` carries this item's `prompt.queued.created_at`
+                # so `turn.started{message_id, enqueued_at}` joins back to the
+                # dequeue without guessing (queue_wait_ms = started.ts − enqueued_at).
+                self.agent.start(
+                    session_id,
+                    message_id=message_id,
+                    enqueued_at=item.get("created_at"),
+                )
                 return
         finally:
             self._draining.discard(session_id)

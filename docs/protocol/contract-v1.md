@@ -612,6 +612,11 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | `queue.cleared` | `{reason: "abort"\|"user", items:[{queue_id, text}]}` |
 | `queue.reordered` | `{items:[queue_id…], reason: "promote"}`（`items` 是新的执行顺序，队首在前） |
 
+`prompt.dequeued.message_id` 就是随后的 `turn.started.message_id`：出队时先落一条 user
+message，再发 `prompt.dequeued`，然后用**同一个** id 启动回合（§29）。因此
+`prompt.dequeued` ↔ `turn.started` 可按 `message_id` 直接配对；排队耗时看
+`turn.started.enqueued_at`（见 §29.1）。
+
 事件走同一条 `seq` 总线（可 replay），客户端按 `seq` 恢复即可。
 
 ### 28.4 查询 / 删除队列
@@ -648,13 +653,16 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 | type | data | 时机 |
 |---|---|---|
-| `turn.started` | `{message_id, started_at}` | 用户消息落库之后、agent 开始跑之前（`session.updated{running}` 之后） |
+| `turn.started` | `{message_id, started_at, enqueued_at}` | 用户消息落库之后、agent 开始跑之前（`session.updated{running}` 之后） |
 | `turn.finished` | `{message_id, reason, duration_ms, steps, agent_version, model?, error?, iterations?}` | 回合最后一个事件：`message.completed` 与 `session.updated{idle}` 之后 |
 
 - `message_id`：本回合的**用户消息** id（回合身份；不是 assistant 消息 id）。
 - `agent_version`：跑完本回合的引擎版本（`nini_core.__version__`，跟随发行号）。**总是存在**，
   指标/故障排查可按版本分段，不必再从 `budget_hit` 之类的可选字段反推。
 - `model`：本回合实际使用的模型 id（可选；回合在第一次模型调用前就被 abort 时缺省）。
+- `enqueued_at`（`turn.started`）：该 prompt **最初进入 §28 队列的时间**（ISO，取自
+  `prompt.queued.created_at`）。直接发进空闲会话的 prompt 为 `null`，它从未排队。因此
+  `queue_wait_ms = turn.started.ts − enqueued_at` 只靠事件流即可算出，不需要再按 `queue_id` join。
 - `reason` ∈ `completed | aborted | error | max_iterations | empty`，**每个回合恰好一次** `turn.finished`。
 - `duration_ms`：从 `turn.started` 到结束，**包含工具执行时间**（不改任何工具超时）。
 - `steps`：本回合的模型轮次（= 工具轮次 + 最终回答轮），TUI 显示「完成 · N 步」。
