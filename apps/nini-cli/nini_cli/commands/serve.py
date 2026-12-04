@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import socket
+import sqlite3
 import subprocess
 import sys
 import time
@@ -27,6 +28,55 @@ import typer
 
 from nini_cli import ui
 from nini_cli.i18n import t
+
+
+def _db_sessions(path: Path) -> int | None:
+    """Session count of a database, or None when it is missing/unreadable.
+
+    Read-only and cheap (the count rides an index) so `nini serve` can say out
+    loud which database it is about to use.
+    """
+    if not path.is_file():
+        return None
+    try:
+        connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+    except sqlite3.Error:
+        return None
+    try:
+        row = connection.execute("select count(*) from sessions").fetchone()
+        return int(row[0]) if row else None
+    except sqlite3.Error:
+        return None
+    finally:
+        connection.close()
+
+
+def _nearby_databases(home: Path) -> list[tuple[Path, int]]:
+    """Other databases with sessions that live next to this home (§ incident)."""
+    candidates = {home / "nini.db", home.parent / "nini.db"}
+    candidates.update(home.glob("workspaces/*/nini.db"))
+    found: list[tuple[Path, int]] = []
+    for candidate in sorted(candidates):
+        count = _db_sessions(candidate)
+        if count:
+            found.append((candidate, count))
+    return found
+
+
+def _report_database(home: Path) -> None:
+    """Print the resolved database, and shout if it looks like a fresh empty one."""
+    path = home / "nini.db"
+    count = _db_sessions(path)
+    if count is None:
+        ui.line(t("cli.serve.dbNew", path=path), style="dim")
+        return
+    ui.line(t("cli.serve.dbLine", path=path, count=count), style="dim")
+    if count:
+        return
+    others = [(p, n) for p, n in _nearby_databases(home) if p != path]
+    if others:
+        hint = ", ".join(f"{p} ({n})" for p, n in others)
+        ui.warn(t("cli.serve.dbEmpty", path=path, others=hint))
 
 START_TIMEOUT_S = 15.0
 #: The single host's port (``docs/IDENTITY.md``).
@@ -106,6 +156,7 @@ def serve(
             style="dim",
         )
         ui.line(t("cli.serve.token", path=home / "token"), style="dim")
+        _report_database(home)
         try:
             completed = subprocess.run(argv, check=False, env=env)
         except FileNotFoundError as exc:  # pragma: no cover - depends on the venv
@@ -146,6 +197,7 @@ def serve(
         _write_pid(pid_path, None)
         raise typer.Exit(1)
 
+    _report_database(home)
     ui.ok(t("cli.serve.started", pid=process.pid, url=f"http://{probe_host}:{port}"))
     ui.line(t("cli.serve.logLine", path=log_path), style="dim")
     ui.line(t("cli.serve.pidLine", path=pid_path), style="dim")

@@ -248,9 +248,17 @@ class NiniTUIApp(App[None]):
         self.workspace_root = workspace_root
         self._reconnect_initial = reconnect_initial
         self._flush_interval = flush_interval
+        #: Entry length in ms: ``NINI_SPLASH_MS`` > ``[appearance] splash_ms`` >
+        #: 1400.  An unreadable value falls back to the default with a warning
+        #: (toasted below, next to the config warnings).
+        self.splash_ms, splash_warnings = motion.resolve_splash_ms(
+            getattr(config, "appearance_splash_ms", None)
+        )
+        self._notices.extend(splash_warnings)
         #: Entry overlay: ``None`` = auto (on for users, off under pytest),
         #: ``False`` for screenshots, and ``NINI_SPLASH=0`` always wins.
-        self.splash_enabled = motion.splash_enabled(splash)
+        #: ``splash_ms = 0`` means the same "off" as ``NINI_SPLASH=0``.
+        self.splash_enabled = self.splash_ms > 0 and motion.splash_enabled(splash)
         #: Test hook: push the overlay but let the caller drive ``advance``
         #: frames instead of starting Textual's real-time interval.
         self._splash_manual = splash_manual
@@ -488,6 +496,7 @@ class NiniTUIApp(App[None]):
             truecolor=motion.truecolor_console(self.console),
             theme=self._theme_name,
             auto=not self._splash_manual,
+            total_ms=self.splash_ms,
         )
         self._splash_screen = screen
         self._splash_active = True

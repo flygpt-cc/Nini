@@ -27,6 +27,15 @@ SCROLLBAR_MODES = ("auto", "thin", "hidden")
 LANGUAGE_MODES = ("auto", "zh", "en")
 """Accepted values for ``[appearance].language`` (``auto`` = follow the locale)."""
 
+SPLASH_MS_DEFAULT = 1400
+"""Default entry-overlay length (``docs/brand/MOTION.md``)."""
+
+SPLASH_MS_MIN = 0
+"""``splash_ms = 0`` disables the entry (same as ``NINI_SPLASH=0``)."""
+
+SPLASH_MS_MAX = 5000
+"""Upper bound for ``[appearance] splash_ms`` / ``NINI_SPLASH_MS``."""
+
 
 class ConfigError(Exception):
     """The config file exists but cannot be used."""
@@ -64,6 +73,10 @@ class Config:
     #: ``auto`` follows ``NINI_LANG`` / the locale; ``--lang`` and ``/lang`` win
     #: over it at runtime without rewriting the file.
     appearance_language: str = "auto"
+    #: Entry-overlay length in ms from ``[appearance] splash_ms`` (0–5000,
+    #: ``0`` = off). ``None`` keeps the default (:data:`SPLASH_MS_DEFAULT`);
+    #: ``NINI_SPLASH_MS`` wins at runtime. A bad value warns and keeps 1400.
+    appearance_splash_ms: int | None = None
     #: Non-fatal problems (e.g. an unknown ``[appearance].theme`` value).
     warnings: list[str] = field(default_factory=list)
     #: Start `nini serve --detach` from commands that need the service
@@ -153,6 +166,21 @@ def _appearance(data: dict[str, object], source: Path, config: Config) -> None:
             )
         else:
             config.appearance_language = language.strip().lower()
+    splash_ms = section.get("splash_ms")
+    if splash_ms is not None:
+        if isinstance(splash_ms, bool) or not isinstance(splash_ms, int):
+            config.warnings.append(
+                f"{source}: `appearance.splash_ms` must be an integer "
+                f"{SPLASH_MS_MIN}–{SPLASH_MS_MAX} — using {SPLASH_MS_DEFAULT}"
+            )
+        else:
+            clamped = max(SPLASH_MS_MIN, min(SPLASH_MS_MAX, splash_ms))
+            if clamped != splash_ms:
+                config.warnings.append(
+                    f"{source}: `appearance.splash_ms` must be "
+                    f"{SPLASH_MS_MIN}–{SPLASH_MS_MAX} — using {clamped}"
+                )
+            config.appearance_splash_ms = clamped
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -318,6 +346,9 @@ __all__ = [
     "LANGUAGE_MODES",
     "RELAY_OFF_VALUES",
     "SCROLLBAR_MODES",
+    "SPLASH_MS_DEFAULT",
+    "SPLASH_MS_MAX",
+    "SPLASH_MS_MIN",
     "Config",
     "ConfigError",
     "config_path",

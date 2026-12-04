@@ -615,6 +615,20 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "nini-service 在 {seconds}s 内没有就绪（pid {pid}）",
         "nini-service did not become healthy within {seconds}s (pid {pid})",
     ),
+    "cli.serve.dbLine": (
+        "  数据库：{path}（{count} 个会话）",
+        "  db:    {path} ({count} sessions)",
+    ),
+    "cli.serve.dbNew": (
+        "  数据库：{path}（新建，尚无会话）",
+        "  db:    {path} (new, no sessions yet)",
+    ),
+    "cli.serve.dbEmpty": (
+        "数据库 {path} 是空的，但旁边还有带数据的库：{others}。"
+        "确认 NINI_HOME 是否指错了（本次不会自动切换）。",
+        "The database at {path} is empty, but other databases with data exist: {others}. "
+        "Check NINI_HOME — this run will not switch automatically.",
+    ),
     "cli.serve.started": (
         "nini-service 已启动 —— pid {pid}，{url}",
         "nini-service started — pid {pid}, {url}",

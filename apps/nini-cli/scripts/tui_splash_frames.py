@@ -5,7 +5,9 @@
 
 Writes, under ``apps/nini-cli/screenshots/``:
 
-* ``splash-mark-only-WxH[-light].png`` — the large mark alone (60 ms in);
+* ``splash-timeline-{300,650,1050,1350}[-light].png`` — one 80×24 still per
+  entry beat (mark in / wordmark in / scan done / dissolving);
+* ``splash-mark-only-WxH[-light].png`` — the large mark alone (300 ms in);
 * ``splash-mark-WxH[-light].png``      — mark + wordmark + the indigo scan line;
 * ``splash-ui[-light].png``            — the same app after the overlay is gone
   (110×34; 80×24 and 140×40 are checked by the same run);
@@ -90,10 +92,10 @@ async def splash_frames() -> list[Path]:
             # Freeze the real-time timer so the still is the frame we ask for,
             # not whatever frame the machine reaches while qlmanage runs.
             screen._stop()
-            screen._paint(120)  # deterministic frame: mark fully in, wordmark still hidden
+            screen._paint(300)  # deterministic frame: mark fully in, wordmark still hidden
             await pilot.pause()
             written.append(save_png(app, f"splash-mark-only-{size}{SUFFIX}"))
-            screen._paint(340)  # wordmark + the indigo scan line mid-pass
+            screen._paint(800)  # wordmark + the indigo scan line mid-pass
             await pilot.pause()
             written.append(save_png(app, f"splash-mark-{size}{SUFFIX}"))
             app.finish_splash()
@@ -116,6 +118,22 @@ async def splash_frames() -> list[Path]:
         (OUT / f"splash-mark-only-110x34{SUFFIX}.svg").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
+    return written
+
+
+async def timeline_frames() -> list[Path]:
+    """The four entry beats at 80×24, one still each (1400 ms timeline)."""
+
+    written: list[Path] = []
+    app = build(FakeClient(), splash=True)
+    async with app.run_test(size=(80, 24)) as pilot:
+        await pilot.pause()
+        screen = app.screen
+        screen._stop()  # freeze the real-time timer: paint exactly the ms we name
+        for ms in (300, 650, 1050, 1350):
+            screen._paint(ms)
+            await pilot.pause()
+            written.append(save_png(app, f"splash-timeline-{ms}{SUFFIX}"))
     return written
 
 
@@ -179,6 +197,7 @@ async def waiting_frame() -> Path:
 async def main() -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     paths = await splash_frames()
+    paths.extend(await timeline_frames())
     paths.append(await opening_frame())
     paths.append(await waiting_frame())
     for path in paths:

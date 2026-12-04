@@ -4,7 +4,8 @@ Runs the **real** Textual app on a **real** pseudo-terminal (like
 ``tui_bench.py``) and records what the terminal receives.  Two runs:
 
 * **entry** — no key pressed: the mark and the wordmark must reach the terminal
-  inside the 600 ms budget, and the normal UI must appear afterwards;
+  inside the configured (default 1400 ms) budget, and the normal UI must appear
+  afterwards;
 * **skip** — a key is typed *during* the overlay: it must skip the overlay and
   land in the composer (``hi``), never be swallowed.
 
@@ -32,6 +33,12 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[3]
 OUT = REPO / "apps" / "nini-cli" / "screenshots"
+
+sys.path.insert(0, str(REPO / "apps" / "nini-cli"))
+
+from nini_cli.tui import splash as motion  # noqa: E402
+
+ENTRY_MS = motion.DEFAULT_SPLASH_MS
 
 ANSI = re.compile(rb"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?")
 
@@ -174,8 +181,8 @@ def main() -> int:
         ("wordmark + scan bar reach the terminal", scan_at is not None, scan_at),
         ("normal UI follows the entry", ui_at is not None, ui_at),
         (
-            "entry is on screen for at most ~600 ms",
-            shown_ms is not None and shown_ms < 900,
+            f"entry is on screen for ~{ENTRY_MS} ms (never longer)",
+            shown_ms is not None and ENTRY_MS * 0.7 <= shown_ms <= ENTRY_MS + 300,
             shown_ms,
         ),
         ("typed key survives the skip", "hi" in skip_plain, skip_plain.count("hi")),

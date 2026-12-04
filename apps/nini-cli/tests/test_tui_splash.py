@@ -33,10 +33,11 @@ REPO = Path(__file__).resolve().parents[3]
 
 
 # ---------------------------------------------------------------- pure timeline
-def test_the_entry_is_at_most_600ms_and_has_a_named_phase_per_window() -> None:
-    assert splash.SPLASH_TOTAL_MS <= 600
-    total = splash.SPLASH_TOTAL_MS
-    moments = (0, 119, 120, 279, 280, 459, 460, 479, 480, total - 1)
+def test_the_entry_defaults_to_1400ms_with_a_named_phase_per_window() -> None:
+    assert splash.SPLASH_TOTAL_MS == 1400
+    total = splash.splash_total_ms()
+    assert total == 1400
+    moments = (0, 299, 300, 649, 650, 1049, 1050, 1249, 1250, 1399)
     assert [splash.splash_phase(ms) for ms in moments] == [
         "mark",
         "mark",
@@ -49,38 +50,82 @@ def test_the_entry_is_at_most_600ms_and_has_a_named_phase_per_window() -> None:
         "dissolve",
         "dissolve",
     ]
+    # The total *is* the end of the dissolve: nothing lingers past it.
     assert splash.splash_phase(total) == "done"
     assert splash.splash_visible(total - 1) is True
     assert splash.splash_visible(total) is False
     assert splash.splash_visible(-1) is False
+    # The mark is fully opaque 300 → 1250 ms: 950 ms of readable logo.
+    assert splash.mark_alpha(300) == pytest.approx(1.0)
+    assert splash.mark_alpha(1249) == pytest.approx(1.0)
+    assert 1249 - 300 >= 700
+
+
+def test_a_configured_length_scales_every_phase_and_keeps_the_order() -> None:
+    # 800 ms keeps the same rhythm, just quicker; the boundaries stay monotonic.
+    assert splash.splash_total_ms(total_ms=800) == 800
+    bounds = splash.phase_bounds(800)
+    mark_end, word_start, word_end, scan_end, dissolve = bounds
+    # The wordmark starts 50 ms (scaled) before the mark finishes its fade, so
+    # the only ordering that must hold is the phase sequence itself.
+    assert 0 <= word_start < mark_end < word_end < scan_end < dissolve < 800
+    assert splash.splash_phase(799, total_ms=800) == "dissolve"
+    assert splash.splash_phase(800, total_ms=800) == "done"
+    assert splash.render_splash(799, total_ms=800) != []
+    assert splash.render_splash(800, total_ms=800) == []
+    # No configured length can grow the entry past the 5 s cap.
+    assert splash.splash_total_ms(total_ms=splash.SPLASH_MAX_MS) == 5000
+
+
+def test_the_entry_length_resolution_is_env_then_config_then_default() -> None:
+    assert splash.resolve_splash_ms(None) == (1400, [])
+    assert splash.resolve_splash_ms(800) == (800, [])
+    assert splash.resolve_splash_ms(None, env={"NINI_SPLASH_MS": "0"}) == (0, [])
+    # The env always wins over the file value.
+    assert splash.resolve_splash_ms(800, env={"NINI_SPLASH_MS": "1200"}) == (1200, [])
+    # A junk / out-of-range value falls back (or clamps) with one warning.
+    ms, warnings = splash.resolve_splash_ms(None, env={"NINI_SPLASH_MS": "abc"})
+    assert ms == 1400 and len(warnings) == 1
+    ms, warnings = splash.resolve_splash_ms(None, env={"NINI_SPLASH_MS": "-5"})
+    assert ms == 0 and len(warnings) == 1
+    ms, warnings = splash.resolve_splash_ms(9999)
+    assert ms == 5000 and len(warnings) == 1
+    ms, warnings = splash.resolve_splash_ms("slow")
+    assert ms == 1400 and len(warnings) == 1
 
 
 def test_reduced_motion_is_one_short_fade_with_no_sweep() -> None:
     assert splash.reduced_motion({}) is False
     assert splash.reduced_motion({"NINI_REDUCED_MOTION": "0"}) is False
     assert splash.reduced_motion({"NINI_REDUCED_MOTION": "1"}) is True
-    assert splash.splash_total_ms(reduced=True) == 120
-    assert splash.splash_phase(120, reduced=True) == "done"
+    assert splash.splash_total_ms(reduced=True) == 200
+    assert splash.splash_phase(200, reduced=True) == "done"
+    assert splash.splash_phase(100, reduced=True) == "hold"
     assert splash.scan_progress(300, reduced=True) is None
     assert splash.pulse_alpha(300, reduced=True) == pytest.approx(0.70)
+    # One 200 ms fade in and out, no sweep and no loop.
+    assert splash.mark_alpha(0, reduced=True) == pytest.approx(0.0)
+    assert splash.mark_alpha(100, reduced=True) == pytest.approx(1.0)
+    assert splash.mark_alpha(199, reduced=True) < 0.1
 
 
 def test_mark_and_wordmark_fade_in_in_order() -> None:
     assert splash.mark_alpha(0) == pytest.approx(0.0)
-    assert splash.mark_alpha(120) == pytest.approx(1.0)
-    assert splash.mark_alpha(60) > 0.2  # smoothstep, not a pop
-    assert splash.wordmark_alpha(119) == pytest.approx(0.0)
-    assert splash.wordmark_alpha(280) == pytest.approx(1.0)
-    # The dissolve is monotonic over the last 120 ms.
-    tail = [splash.mark_alpha(ms) for ms in (480, 520, 560, 599)]
+    assert splash.mark_alpha(300) == pytest.approx(1.0)
+    assert splash.mark_alpha(150) > 0.2  # smoothstep, not a pop
+    assert splash.wordmark_alpha(249) == pytest.approx(0.0)
+    assert splash.wordmark_alpha(650) == pytest.approx(1.0)
+    assert splash.wordmark_alpha(450) > 0.2
+    # The dissolve is monotonic over the last 150 ms.
+    tail = [splash.mark_alpha(ms) for ms in (1250, 1300, 1350, 1399)]
     assert tail == sorted(tail, reverse=True)
     assert tail[0] > tail[-1]
 
 
 def test_the_scan_crosses_the_wordmark_once() -> None:
-    columns = [splash.scan_column(ms, splash.WORDMARK_CELLS) for ms in (280, 320, 360, 400, 459)]
-    assert splash.scan_progress(279) is None
-    assert splash.scan_progress(460) is None
+    columns = [splash.scan_column(ms, splash.WORDMARK_CELLS) for ms in (650, 750, 850, 950, 1049)]
+    assert splash.scan_progress(649) is None
+    assert splash.scan_progress(1050) is None
     assert columns == sorted(columns)
     assert columns[0] == 0
     assert columns[-1] == splash.WORDMARK_CELLS - 1
@@ -108,7 +153,7 @@ def test_truecolor_splash_draws_the_mark_then_the_text_wordmark() -> None:
     assert all("▀" in line.plain for line in first[:14])
     assert first[-2].plain == "n i n i"
     assert first[-1].plain == ""  # rail row reserved, blank before the scan
-    scan = splash.render_splash(340, theme="dark", truecolor=True)
+    scan = splash.render_splash(800, theme="dark", truecolor=True)
     assert len(scan) == len(first)  # same height: no centring jump
     assert scan[-2].plain == "n i n i"
     styles = _styles([scan[-2]])
@@ -116,7 +161,7 @@ def test_truecolor_splash_draws_the_mark_then_the_text_wordmark() -> None:
     rail = _styles([scan[-1]])
     assert any("5b5bf5" in style for style in rail)  # the indigo scan line
     assert scan[-1].plain.strip() == "▏"
-    hold = splash.render_splash(470, theme="dark", truecolor=True)
+    hold = splash.render_splash(1100, theme="dark", truecolor=True)
     assert len(hold) == len(first)
     # Outside the scan window the rail row is blank.
     assert hold[-1].plain == ""
@@ -133,12 +178,12 @@ def test_the_mark_keeps_the_source_square_and_the_wordmark_is_text() -> None:
     # there is no raster scaling that could stretch it.
     assert word_w / word_h > 1.9
     assert splash.WORDMARK_TRACKED == "n i n i"
-    assert all(len(line.plain) <= splash.WORDMARK_CELLS for line in splash.render_splash(340)[-1:])
+    assert all(len(line.plain) <= splash.WORDMARK_CELLS for line in splash.render_splash(800)[-1:])
 
 
 def test_the_splash_fits_80x24_110x34_and_140x40() -> None:
     for width, height in ((80, 24), (110, 34), (140, 40)):
-        for ms in (0, 60, 130, 280, 340, 470, 520):
+        for ms in (0, 60, 150, 300, 400, 700, 900, 1100, 1300, 1399):
             frame = splash.render_splash(ms, theme="dark", truecolor=True)
             assert len(frame) <= height
             assert all(cell_len(line.plain) <= width for line in frame)
@@ -148,8 +193,8 @@ def test_the_splash_fits_80x24_110x34_and_140x40() -> None:
 
 
 def test_light_theme_uses_the_light_asset_and_ends_on_a_clean_frame() -> None:
-    dark = splash.render_splash(340, theme="dark", truecolor=True)
-    light = splash.render_splash(340, theme="light", truecolor=True)
+    dark = splash.render_splash(800, theme="dark", truecolor=True)
+    light = splash.render_splash(800, theme="light", truecolor=True)
     dark_word = _styles([dark[-2]])
     light_word = _styles([light[-2]])
     assert dark_word and light_word
@@ -160,7 +205,7 @@ def test_light_theme_uses_the_light_asset_and_ends_on_a_clean_frame() -> None:
 def test_16_colour_fallback_is_five_unicode_lines_with_no_truecolor_cells() -> None:
     rows = splash.mark_rows(theme="dark", truecolor=False, splash=True)
     assert len(rows) == 5 == len(splash.FALLBACK_SPLASH)
-    frame = splash.render_splash(340, theme="dark", truecolor=False)
+    frame = splash.render_splash(800, theme="dark", truecolor=False)
     assert len(frame) == 8  # 5 mark + blank + wordmark + rail
     assert frame[-2].plain == "n i n i"
     assert frame[-1].plain.strip() == "▏"
@@ -246,9 +291,16 @@ def test_colour_depth_decides_the_mark_shape() -> None:
 
 
 # ------------------------------------------------------------------------ app
-def _app(client: FakeClient, *, splash_on: bool, manual: bool = False) -> NiniTUIApp:
+def _app(
+    client: FakeClient,
+    *,
+    splash_on: bool,
+    manual: bool = False,
+    config: Any | None = None,
+) -> NiniTUIApp:
     return NiniTUIApp(
         client=client,
+        config=config,
         keymap=Keymap.default(),
         reconnect_initial=0.05,
         flush_interval=0.02,
@@ -283,12 +335,12 @@ def _styles(lines: list[Any]) -> set[str]:
     return styles
 
 
-def test_the_entry_overlay_runs_mark_wordmark_scan_and_stops_at_600ms() -> None:
+def test_the_entry_overlay_runs_mark_wordmark_scan_and_stops_at_1400ms() -> None:
     """Drive the overlay frame by frame: no wall-clock sleep anywhere.
 
     The production interval calls the same :meth:`SplashScreen.advance` path,
-    so this asserts the real boundary (599 still up, 600 gone) deterministically
-    even on a heavily loaded machine.
+    so this asserts the real boundary (1399 still up, 1400 gone)
+    deterministically even on a heavily loaded machine.
     """
 
     async def run() -> None:
@@ -309,14 +361,14 @@ def test_the_entry_overlay_runs_mark_wordmark_scan_and_stops_at_600ms() -> None:
             assert "▀" in screen.frame_lines[0].plain
 
             # 2) wordmark + scan: lockup lettering and the indigo column exist.
-            assert screen.advance(340) is True
+            assert screen.advance(800) is True
             word = screen.frame_lines[-2:]
             assert any("e0e0e0" in style for style in _styles(word))
             assert _brand_spans(word[-1:]) >= 1
             assert word[-1].plain.strip() == "▏"
             assert screen.frames >= frames + 2
 
-            # 3) 599 ms: still the overlay; 600 ms: gone, UI underneath, no timer.
+            # 3) 1399 ms: still the overlay; 1400 ms: gone, UI underneath, no timer.
             total = splash.SPLASH_TOTAL_MS
             assert screen.advance(total - 1) is True
             assert app.splash_active is True
@@ -378,6 +430,130 @@ def test_nini_splash_zero_disables_even_an_explicit_request(
             assert "▀▀▀▀" not in app.export_screenshot()
 
     monkeypatch.setenv("NINI_SPLASH", "0")
+    asyncio.run(run())
+
+
+def test_splash_ms_zero_disables_the_overlay_like_nini_splash_zero(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``splash_ms = 0`` means "off", exactly like ``NINI_SPLASH=0``."""
+
+    async def run() -> None:
+        app = _app(FakeClient(), splash_on=True)
+        async with app.run_test(size=(110, 34)) as pilot:
+            await pilot.pause()
+            assert app.splash_ms == 0
+            assert app.splash_active is False
+            assert type(app.screen).__name__ == "Screen"
+            assert "▀▀▀▀" not in app.export_screenshot()
+
+    monkeypatch.setenv("NINI_SPLASH_MS", "0")
+    asyncio.run(run())
+
+
+def test_a_configured_splash_ms_sets_the_overlay_boundary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``splash_ms = 800`` really is 800 ms, not the 1400 default."""
+
+    async def run() -> None:
+        app = _app(FakeClient(), splash_on=True, manual=True)
+        async with app.run_test(size=(110, 34)) as pilot:
+            await pilot.pause()
+            assert app.splash_ms == 800
+            assert app.splash_active is True
+            screen = app.screen
+            assert screen.advance(799) is True
+            assert screen.advance(800) is False
+            await pilot.pause()
+            assert app.splash_active is False
+            assert app.prompt.has_focus
+
+    monkeypatch.setenv("NINI_SPLASH_MS", "800")
+    asyncio.run(run())
+
+
+def test_config_file_splash_ms_reaches_the_overlay(tmp_path: Path) -> None:
+    """``[appearance] splash_ms`` is read tolerantly and drives the overlay."""
+
+    from nini_cli.config import Config, load_config
+
+    path = tmp_path / "config.toml"
+    path.write_text("[appearance]\nsplash_ms = 800\n", encoding="utf-8")
+    config = load_config(path)
+    assert config.appearance_splash_ms == 800
+    assert config.warnings == []
+
+    path.write_text("[appearance]\nsplash_ms = 9000\n", encoding="utf-8")
+    config = load_config(path)
+    assert config.appearance_splash_ms == 5000  # clamped, not rejected
+    assert any("splash_ms" in warning for warning in config.warnings)
+
+    path.write_text('[appearance]\nsplash_ms = "slow"\n', encoding="utf-8")
+    config = load_config(path)
+    assert config.appearance_splash_ms is None  # falls back to 1400
+    assert any("splash_ms" in warning for warning in config.warnings)
+
+    async def run() -> None:
+        app = _app(
+            FakeClient(),
+            splash_on=True,
+            manual=True,
+            config=Config(appearance_splash_ms=800),
+        )
+        async with app.run_test(size=(110, 34)) as pilot:
+            await pilot.pause()
+            assert app.splash_ms == 800
+            assert app.screen.advance(799) is True
+            assert app.screen.advance(800) is False
+
+    asyncio.run(run())
+
+
+def test_the_entry_never_delays_bootstrap_or_input() -> None:
+    """The overlay is parallel to bootstrap: the UI is ready *under* it.
+
+    "Ready" never waits for the animation, and the animation never waits for a
+    second key: one key skips it and is typed through.
+    """
+
+    async def run() -> None:
+        app = _app(FakeClient(), splash_on=True, manual=True)
+        async with app.run_test(size=(110, 34)) as pilot:
+            await pilot.pause()
+            assert app.splash_active is True
+            started = time.monotonic()
+            await app.wait_bootstrap(5.0)
+            elapsed = time.monotonic() - started
+            assert elapsed < 0.2  # bootstrap did not wait for the 1400 ms entry
+            assert app.splash_active is True  # ... and the entry is still playing
+            assert app.prompt.has_focus
+            await pilot.press("x")  # input during the entry is live
+            await pilot.pause()
+            assert app.splash_active is False
+            assert app.prompt.text == "x"
+
+    asyncio.run(run())
+
+
+def test_a_key_skips_the_entry_within_200ms_even_at_the_max_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def run() -> None:
+        app = _app(FakeClient(), splash_on=True)
+        async with app.run_test(size=(110, 34)) as pilot:
+            await pilot.pause()
+            assert app.splash_ms == 5000
+            assert app.splash_active is True
+            started = time.monotonic()
+            await pilot.press("h")
+            await pilot.pause()
+            elapsed = time.monotonic() - started
+            assert app.splash_active is False
+            assert elapsed < 0.2  # skip is immediate, not a fade wait
+            assert app.prompt.text == "h"
+
+    monkeypatch.setenv("NINI_SPLASH_MS", "5000")
     asyncio.run(run())
 
 

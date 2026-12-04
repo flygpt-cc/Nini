@@ -7,7 +7,8 @@ frame by frame — the same discipline as :mod:`nini_cli.tui.status_line`.
 Two motions live here:
 
 * the cold-start **splash** — the brand mark, the lowercase ``nini`` wordmark
-  and one indigo scan line; ≤600 ms, skippable, and never in the way of input;
+  and one indigo scan line; **1400 ms by default** (``[appearance] splash_ms`` /
+  ``NINI_SPLASH_MS``, 0–5000), skippable, and never in the way of input;
 * the **loading rows** — a small pulsing mark beside ``正在打开 …`` /
   ``加载更早…`` / ``等待模型…`` plus a 1.4 s indigo sweep that only runs while
   something is really in flight.
@@ -25,27 +26,55 @@ from collections.abc import Mapping
 
 from rich.text import Text
 
+from nini_cli.config import SPLASH_MS_DEFAULT, SPLASH_MS_MAX, SPLASH_MS_MIN
 from nini_cli.tui import mark_art
 from nini_cli.tui import palette as pal
 
 # ------------------------------------------------------------------- timeline
-SPLASH_TOTAL_MS = 560
-"""Hard cap from MOTION.md (≤600 ms): entry never adds input latency.
+DEFAULT_SPLASH_MS = SPLASH_MS_DEFAULT
+"""Default entry length: long enough to actually read the brand mark.
 
-560 rather than 600 leaves one paint frame of headroom so the *measured*
-first-paint → UI window stays under 600 ms on a busy terminal.
+The 2026-12-04 brief raised the entry from 560 ms ("a flash, nobody sees the
+logo") to 1.4 s.  The mark is fully opaque from 300 ms to 1250 ms — **950 ms**,
+comfortably above the 700 ms floor — while the overlay still runs *beside*
+bootstrap, so nothing about input latency changed.
 """
 
-MARK_IN_END_MS = 120
-WORDMARK_IN_END_MS = 280
-SCAN_START_MS = 280
-SCAN_END_MS = 460
-DISSOLVE_START_MS = 480
-REDUCED_TOTAL_MS = 120
-"""``NINI_REDUCED_MOTION=1``: one opacity fade, no sweep, no loop."""
+SPLASH_TOTAL_MS = DEFAULT_SPLASH_MS
+"""Back-compat alias for the *default* length (the resolved one is per-app)."""
+
+SPLASH_MIN_MS = SPLASH_MS_MIN
+"""``0`` disables the entry — same meaning as ``NINI_SPLASH=0``."""
+
+SPLASH_MAX_MS = SPLASH_MS_MAX
+"""Upper bound for ``[appearance] splash_ms`` / ``NINI_SPLASH_MS``."""
+
+_REFERENCE_TOTAL_MS = 1400
+"""Phase windows below are authored at 1400 ms and scaled to the configured
+length, so ``splash_ms = 800`` keeps the same rhythm, just quicker."""
+
+MARK_IN_END_MS = 300
+"""Mark fades in 0 → 300 ms, then stays fully opaque."""
+
+WORDMARK_IN_START_MS = 250
+WORDMARK_IN_END_MS = 650
+"""The wordmark overlaps the mark's fade by 50 ms (250 → 650 ms)."""
+
+SCAN_START_MS = 650
+SCAN_END_MS = 1050
+"""One indigo stroke crosses the wordmark, 650 → 1050 ms."""
+
+DISSOLVE_START_MS = 1250
+"""Hold 1050 → 1250 ms, then dissolve over the last 150 ms."""
+
+REDUCED_TOTAL_MS = 200
+"""``NINI_REDUCED_MOTION=1``: one 200 ms fade, no sweep, no loop."""
 
 FRAME_MS = 60
-"""The splash repaints at ~16 fps; 10 frames cover the whole entry."""
+"""The splash repaints at ~16 fps; ~23 frames cover the whole entry."""
+
+SPLASH_MS_ENV = "NINI_SPLASH_MS"
+"""Environment override for the entry length (wins over the config file)."""
 
 WORDMARK = "nini"
 """Lowercase lockup lettering, drawn with the terminal font (never a block copy)."""
@@ -135,28 +164,104 @@ def reduced_motion(env: Mapping[str, str] | None = None) -> bool:
     return raw in {"1", "true", "yes", "on", "enable", "enabled"}
 
 
-def splash_total_ms(*, reduced: bool = False) -> int:
-    return REDUCED_TOTAL_MS if reduced else SPLASH_TOTAL_MS
+def resolve_splash_ms(
+    configured: object | None = None,
+    *,
+    env: Mapping[str, str] | None = None,
+) -> tuple[int, list[str]]:
+    """Effective entry length and any warnings: env > config > 1400.
+
+    ``NINI_SPLASH_MS`` wins over ``[appearance] splash_ms`` (the same precedence
+    as every other ``NINI_*`` override).  A bad value never raises: it falls
+    back to :data:`DEFAULT_SPLASH_MS` (or is clamped into range) and appends one
+    warning, matching the tolerant ``[appearance]`` reads in ``config.py``.
+    ``0`` means "off" — the app then never pushes the overlay.
+    """
+
+    warnings: list[str] = []
+    raw = (_env(env).get(SPLASH_MS_ENV) or "").strip()
+    if raw:
+        try:
+            value = int(raw)
+        except ValueError:
+            warnings.append(
+                f"{SPLASH_MS_ENV}={raw!r} is not a number — using {DEFAULT_SPLASH_MS} ms"
+            )
+            return DEFAULT_SPLASH_MS, warnings
+        clamped, changed = _clamp_splash_ms(value)
+        if changed:
+            warnings.append(
+                f"{SPLASH_MS_ENV}={value} is outside {SPLASH_MIN_MS}–{SPLASH_MAX_MS} — "
+                f"using {clamped} ms"
+            )
+        return clamped, warnings
+    if configured is None:
+        return DEFAULT_SPLASH_MS, warnings
+    if isinstance(configured, bool) or not isinstance(configured, int):
+        warnings.append(
+            f"appearance.splash_ms must be an integer {SPLASH_MIN_MS}–{SPLASH_MAX_MS} — "
+            f"using {DEFAULT_SPLASH_MS} ms"
+        )
+        return DEFAULT_SPLASH_MS, warnings
+    clamped, changed = _clamp_splash_ms(configured)
+    if changed:
+        warnings.append(
+            f"appearance.splash_ms={configured} is outside {SPLASH_MIN_MS}–{SPLASH_MAX_MS} — "
+            f"using {clamped} ms"
+        )
+    return clamped, warnings
 
 
-def splash_visible(ms: float, *, reduced: bool = False) -> bool:
-    return 0 <= ms < splash_total_ms(reduced=reduced)
+def _clamp_splash_ms(value: int) -> tuple[int, bool]:
+    if value < SPLASH_MIN_MS:
+        return SPLASH_MIN_MS, True
+    if value > SPLASH_MAX_MS:
+        return SPLASH_MAX_MS, True
+    return value, False
 
 
-def splash_phase(ms: float, *, reduced: bool = False) -> str:
+def _scale(value: int, total_ms: int) -> int:
+    """Scale one 1400 ms reference boundary to ``total_ms``."""
+
+    return max(0, round(value * total_ms / _REFERENCE_TOTAL_MS))
+
+
+def phase_bounds(total_ms: int | None = None) -> tuple[int, int, int, int, int]:
+    """``(mark_end, wordmark_start, wordmark_end, scan_end, dissolve_start)``."""
+
+    total = DEFAULT_SPLASH_MS if total_ms is None else total_ms
+    return (
+        _scale(MARK_IN_END_MS, total),
+        _scale(WORDMARK_IN_START_MS, total),
+        _scale(WORDMARK_IN_END_MS, total),
+        _scale(SCAN_END_MS, total),
+        _scale(DISSOLVE_START_MS, total),
+    )
+
+
+def splash_total_ms(*, reduced: bool = False, total_ms: int | None = None) -> int:
+    return REDUCED_TOTAL_MS if reduced else (DEFAULT_SPLASH_MS if total_ms is None else total_ms)
+
+
+def splash_visible(ms: float, *, reduced: bool = False, total_ms: int | None = None) -> bool:
+    return 0 <= ms < splash_total_ms(reduced=reduced, total_ms=total_ms)
+
+
+def splash_phase(ms: float, *, reduced: bool = False, total_ms: int | None = None) -> str:
     """``mark`` → ``wordmark`` → ``scan`` → ``hold`` → ``dissolve`` → ``done``."""
 
-    if not splash_visible(ms, reduced=reduced):
+    if not splash_visible(ms, reduced=reduced, total_ms=total_ms):
         return "done"
     if reduced:
         return "hold"
-    if ms < MARK_IN_END_MS:
+    mark_end, _word_start, word_end, scan_end, dissolve = phase_bounds(total_ms)
+    if ms < mark_end:
         return "mark"
-    if ms < WORDMARK_IN_END_MS:
+    if ms < word_end:
         return "wordmark"
-    if ms < SCAN_END_MS:
+    if ms < scan_end:
         return "scan"
-    if ms < DISSOLVE_START_MS:
+    if ms < dissolve:
         return "hold"
     return "dissolve"
 
@@ -172,46 +277,62 @@ def _ease(value: float) -> float:
     return value * value * (3 - 2 * value)
 
 
-def mark_alpha(ms: float, *, reduced: bool = False) -> float:
-    total = splash_total_ms(reduced=reduced)
+def _reduced_alpha(ms: float, total: int) -> float:
+    """Reduced motion: one 200 ms fade in and out, no sweep, no hold to speak of."""
+
+    half = max(1, total // 2)
+    if ms < half:
+        return _ease(ms / half)
+    return 1.0 - _ease((ms - half) / max(1, total - half))
+
+
+def mark_alpha(ms: float, *, reduced: bool = False, total_ms: int | None = None) -> float:
+    total = splash_total_ms(reduced=reduced, total_ms=total_ms)
     if not (0 <= ms < total):
         return 0.0
     if reduced:
-        return 1.0 if ms < REDUCED_TOTAL_MS else 0.0
-    if ms < MARK_IN_END_MS:
-        return _ease(ms / MARK_IN_END_MS)
-    if ms >= DISSOLVE_START_MS:
-        return 1.0 - _ease((ms - DISSOLVE_START_MS) / max(1, total - DISSOLVE_START_MS))
+        return _reduced_alpha(ms, total)
+    mark_end, _word_start, _word_end, _scan_end, dissolve = phase_bounds(total_ms)
+    if ms < mark_end:
+        return _ease(ms / max(1, mark_end))
+    if ms >= dissolve:
+        return 1.0 - _ease((ms - dissolve) / max(1, total - dissolve))
     return 1.0
 
 
-def wordmark_alpha(ms: float, *, reduced: bool = False) -> float:
-    total = splash_total_ms(reduced=reduced)
+def wordmark_alpha(ms: float, *, reduced: bool = False, total_ms: int | None = None) -> float:
+    total = splash_total_ms(reduced=reduced, total_ms=total_ms)
     if not (0 <= ms < total):
         return 0.0
     if reduced:
-        return 1.0
-    if ms < MARK_IN_END_MS:
+        return _reduced_alpha(ms, total)
+    _mark_end, word_start, word_end, _scan_end, dissolve = phase_bounds(total_ms)
+    if ms < word_start:
         return 0.0
-    if ms < WORDMARK_IN_END_MS:
-        return _ease((ms - MARK_IN_END_MS) / (WORDMARK_IN_END_MS - MARK_IN_END_MS))
-    if ms >= DISSOLVE_START_MS:
-        return 1.0 - _ease((ms - DISSOLVE_START_MS) / max(1, total - DISSOLVE_START_MS))
+    if ms < word_end:
+        return _ease((ms - word_start) / max(1, word_end - word_start))
+    if ms >= dissolve:
+        return 1.0 - _ease((ms - dissolve) / max(1, total - dissolve))
     return 1.0
 
 
-def scan_progress(ms: float, *, reduced: bool = False) -> float | None:
+def scan_progress(ms: float, *, reduced: bool = False, total_ms: int | None = None) -> float | None:
     """0 → 1 while the indigo line crosses the wordmark, else ``None``."""
 
-    if reduced or not (SCAN_START_MS <= ms < SCAN_END_MS):
+    if reduced:
         return None
-    return _clamp((ms - SCAN_START_MS) / (SCAN_END_MS - SCAN_START_MS))
+    _mark_end, _word_start, word_end, scan_end, _dissolve = phase_bounds(total_ms)
+    if not (word_end <= ms < scan_end):
+        return None
+    return _clamp((ms - word_end) / max(1, scan_end - word_end))
 
 
-def scan_column(ms: float, cells: int, *, reduced: bool = False) -> int | None:
+def scan_column(
+    ms: float, cells: int, *, reduced: bool = False, total_ms: int | None = None
+) -> int | None:
     """The wordmark column the indigo scan line is over right now."""
 
-    progress = scan_progress(ms, reduced=reduced)
+    progress = scan_progress(ms, reduced=reduced, total_ms=total_ms)
     if progress is None or cells <= 0:
         return None
     return min(cells - 1, int(progress * cells))
@@ -330,6 +451,7 @@ def wordmark_text(
     *,
     theme: str = "dark",
     reduced: bool = False,
+    total_ms: int | None = None,
 ) -> Text:
     """The wordmark as terminal text: bold ``n i n i`` (never a raster copy).
 
@@ -339,7 +461,7 @@ def wordmark_text(
     """
 
     palette = pal.PALETTES.get(theme, pal.DARK)
-    alpha = wordmark_alpha(ms, reduced=reduced)
+    alpha = wordmark_alpha(ms, reduced=reduced, total_ms=total_ms)
     color = blend(palette.TEXT, palette.INK, alpha)
     return Text(WORDMARK_TRACKED, style=f"bold {color}")
 
@@ -349,6 +471,7 @@ def scan_rail(
     *,
     theme: str = "dark",
     reduced: bool = False,
+    total_ms: int | None = None,
 ) -> Text | None:
     """One indigo vertical stroke sweeping under the wordmark.
 
@@ -357,10 +480,10 @@ def scan_rail(
     """
 
     palette = pal.PALETTES.get(theme, pal.DARK)
-    progress = scan_progress(ms, reduced=reduced)
+    progress = scan_progress(ms, reduced=reduced, total_ms=total_ms)
     if progress is None:
         return None
-    column = scan_column(ms, WORDMARK_CELLS, reduced=reduced) or 0
+    column = scan_column(ms, WORDMARK_CELLS, reduced=reduced, total_ms=total_ms) or 0
     return Text(
         " " * column + "▏" + " " * (WORDMARK_CELLS - column - 1),
         style=f"bold {palette.BRAND}",
@@ -373,24 +496,25 @@ def render_splash(
     theme: str = "dark",
     truecolor: bool = True,
     reduced: bool = False,
+    total_ms: int | None = None,
 ) -> list[Text]:
     """The complete splash frame (mark, wordmark, one scan line) at ``ms``."""
 
-    if not splash_visible(ms, reduced=reduced):
+    if not splash_visible(ms, reduced=reduced, total_ms=total_ms):
         return []
     lines: list[Text] = list(
         mark_rows(
             theme=theme,
             truecolor=truecolor,
-            alpha=mark_alpha(ms, reduced=reduced),
+            alpha=mark_alpha(ms, reduced=reduced, total_ms=total_ms),
             splash=True,
         )
     )
     lines.append(Text(""))
-    lines.append(wordmark_text(ms, theme=theme, reduced=reduced))
+    lines.append(wordmark_text(ms, theme=theme, reduced=reduced, total_ms=total_ms))
     # The rail row is reserved even outside the scan window so the overlay
     # never shifts vertically when the sweep starts or ends.
-    lines.append(scan_rail(ms, theme=theme, reduced=reduced) or Text(""))
+    lines.append(scan_rail(ms, theme=theme, reduced=reduced, total_ms=total_ms) or Text(""))
     return lines
 
 
@@ -496,11 +620,15 @@ def _truncate(text: str, limit: int) -> str:
 
 
 __all__ = [
+    "DEFAULT_SPLASH_MS",
     "FALLBACK_LOADING",
     "FALLBACK_SPLASH",
     "FRAME_MS",
     "PULSE_PERIOD_MS",
     "REDUCED_TOTAL_MS",
+    "SPLASH_MAX_MS",
+    "SPLASH_MIN_MS",
+    "SPLASH_MS_ENV",
     "SPLASH_TOTAL_MS",
     "SWEEP_PERIOD_MS",
     "WORDMARK",
@@ -508,9 +636,11 @@ __all__ = [
     "loading_lines",
     "mark_alpha",
     "mark_rows",
+    "phase_bounds",
     "pulse_alpha",
     "reduced_motion",
     "render_splash",
+    "resolve_splash_ms",
     "running_under_pytest",
     "scan_column",
     "scan_progress",

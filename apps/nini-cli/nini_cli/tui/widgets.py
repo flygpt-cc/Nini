@@ -3783,10 +3783,11 @@ class SplashScreen(Screen):
     """The cold-start entry overlay (``docs/brand/MOTION.md``).
 
     It paints the brand mark + wordmark + one indigo scan line for at most
-    600 ms **while** bootstrap runs underneath.  It owns no focus: the app's key
-    handler skips it on the first key and inserts that key into the prompt, and
-    a click anywhere skips it too.  ``NINI_SPLASH=0`` / screenshot mode / the
-    test harness never push it at all.
+    ``total_ms`` (1400 ms by default, ``[appearance] splash_ms`` /
+    ``NINI_SPLASH_MS``, 0–5000) **while** bootstrap runs underneath.  It owns
+    no focus: the app's key handler skips it on the first key and inserts that
+    key into the prompt, and a click anywhere skips it too.  ``NINI_SPLASH=0``
+    / ``splash_ms = 0`` / screenshot mode / the test harness never push it.
     """
 
     DEFAULT_CSS = """
@@ -3809,11 +3810,14 @@ class SplashScreen(Screen):
         theme: str = "dark",
         clock: Any | None = None,
         auto: bool = True,
+        total_ms: int | None = None,
     ) -> None:
         super().__init__()
         self.reduced = reduced
         self.truecolor = truecolor
         self.theme = theme
+        #: Configured entry length (``None`` → :data:`splash.DEFAULT_SPLASH_MS`).
+        self.total_ms = total_ms
         self._clock = clock or time.monotonic
         self._auto = auto
         self._started = 0.0
@@ -3834,9 +3838,10 @@ class SplashScreen(Screen):
             interval = splash.FRAME_MS / 1000
             self._timer = self.set_interval(interval, self._tick)
             # One-shot deadline: the interval may skip frames on a busy loop,
-            # but the overlay must never outlive its 600 ms budget.
+            # but the overlay never outlives its configured budget — and it
+            # never extends the start either (the UI is live underneath).
             self._deadline = self.set_timer(
-                splash.splash_total_ms(reduced=self.reduced) / 1000,
+                splash.splash_total_ms(reduced=self.reduced, total_ms=self.total_ms) / 1000,
                 self._finish,
             )
 
@@ -3858,6 +3863,7 @@ class SplashScreen(Screen):
             theme=self.theme,
             truecolor=self.truecolor,
             reduced=self.reduced,
+            total_ms=self.total_ms,
         )
         self._rendered = frame
         self._elapsed_ms = max(0.0, float(elapsed))
@@ -3872,12 +3878,12 @@ class SplashScreen(Screen):
     def _apply(self, elapsed_ms: float) -> bool:
         """Paint ``elapsed_ms``; at the boundary stop and hand back to the app.
 
-        Public-ish so tests can drive the exact 600 ms edge with ``advance``
+        Public-ish so tests can drive the exact entry boundary with ``advance``
         instead of sleeping: the production interval and the test both go
         through this one function.
         """
 
-        if not splash.splash_visible(elapsed_ms, reduced=self.reduced):
+        if not splash.splash_visible(elapsed_ms, reduced=self.reduced, total_ms=self.total_ms):
             self._finish()
             return False
         self._paint(elapsed_ms)

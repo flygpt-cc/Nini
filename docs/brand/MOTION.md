@@ -10,8 +10,10 @@ slower.
 1. **One mark, three scales.** The mark is the rounded `n` tile from
    `docs/brand/`. Splash uses it large, loading uses it small, the header uses
    the wordmark. No second logo.
-2. **Short and skippable.** Entry ≤ 600 ms, loading loop only while actually
-   waiting, any key/tap skips. `NINI_SPLASH=0` / `?splash=0` disables it.
+2. **Short and skippable.** The TUI entry defaults to **1400 ms** (tunable
+   0–5000 via `[appearance] splash_ms` / `NINI_SPLASH_MS`); the app/shell entry
+   stays at ≤720 ms. Loading loops only while actually waiting, and any key/tap
+   skips. `NINI_SPLASH=0` / `splash_ms = 0` / `?splash=0` disables it.
 3. **No fake progress.** A determinate bar only when a real count exists
    (steps, files, bytes). Otherwise a pulse or an indeterminate sweep.
 4. **Quiet palette.** Indigo `#5B5BF5` only for the mark's focus/selection
@@ -22,6 +24,30 @@ slower.
    the skeleton resolves.
 
 ## Entry (cold start)
+
+**TUI (2026-12-04, default 1400 ms).** The entry was raised from 560 ms because
+users reported the logo "flashed past" — there was no time to read the mark.
+The longer budget costs nothing: the overlay runs *beside* the service
+probe / snapshot, the composer underneath accepts keys immediately, any
+key/click skips (one frame, no fade wait), and the overlay ends at its own
+budget — it never extends start-up. The mark is fully opaque 300 → 1250 ms
+(950 ms, above the 700 ms floor).
+
+```
+0 ms      mark fades in (0 → 300 ms)
+250 ms    wordmark "nini" fades in under the mark (250 → 650 ms; 50 ms overlap)
+650 ms    one indigo scan line sweeps the wordmark once (650 → 1050 ms)
+1050 ms   hold
+1250 ms   overlay dissolves (1250 → 1400 ms); the real UI is already mounted below
+```
+
+`[appearance] splash_ms = 1400` (`~/.nini/config.toml`, 0–5000) tunes the
+length; `NINI_SPLASH_MS` wins over it; `0` is the same "off" as
+`NINI_SPLASH=0`; a junk/out-of-range value falls back to 1400 (clamped to
+0/5000) with one warning. Other values scale every phase proportionally, so the
+rhythm never changes.
+
+**App / desktop (unchanged, native hand-off).**
 
 ```
 0 ms      mark tile appears, 92% → 100% scale, 0 → 1 opacity (160 ms)
@@ -37,8 +63,8 @@ slower.
   16-colour terminals), then clears; it runs **while** the service probe and
   snapshot are in flight, so it hides latency instead of adding to it.
 - Any key/tap during the entry skips to the UI immediately.
-- Screenshot/test modes (`--screenshot`, `NINI_SPLASH=0`) render the UI without
-  the overlay so evidence stays deterministic.
+- Screenshot/test modes (`--screenshot`, `NINI_SPLASH=0`, `splash_ms = 0`) render
+  the UI without the overlay so evidence stays deterministic.
 
 ## Loading (session open, relay connect, first token)
 
@@ -64,8 +90,8 @@ status row; Web uses the status pill and a 1.2 s pulse on the model chip.
 ## Reduced motion
 
 `prefers-reduced-motion` (web/app) and `NINI_REDUCED_MOTION=1` (CLI) replace
-scale/sweep with a single opacity fade (120 ms) and freeze the pulse at 70%.
-Nothing loops.
+scale/sweep with a single opacity fade (120 ms on web/app, **200 ms** on the
+CLI — one fade in, one fade out) and freeze the pulse at 70%. Nothing loops.
 
 ## Assets
 
