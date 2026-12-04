@@ -1,0 +1,59 @@
+{
+  "_note": "?mock=1 演示数据：子会话折叠（N140 契约）的树形结构。这是 demo fixture，不是跨端契约（跨端契约见 timeline-75.json）。时间用相对秒偏移，保证「运行中」的子代理永远看起来是刚跑起来的。",
+  "parents": [
+    {
+      "id": "ses_demo_auth",
+      "children": [
+        {
+          "id": "ses_demo_auth_explore",
+          "label": "explore",
+          "title": "explore · 路由分发现状",
+          "status": "running",
+          "started_offset_s": -95,
+          "finished_offset_s": null,
+          "tool_calls": 14,
+          "tokens": 8120
+        },
+        {
+          "id": "ses_demo_auth_plan",
+          "label": "plan",
+          "title": "plan · 三层拆分方案",
+          "status": "done",
+          "started_offset_s": -420,
+          "finished_offset_s": -300,
+          "tool_calls": 6,
+          "tokens": 3410
+        },
+        {
+          "id": "ses_demo_auth_review",
+          "label": "code-review",
+          "title": "code-review · 单测覆盖",
+          "status": "done",
+          "started_offset_s": -280,
+          "finished_offset_s": -240,
+          "tool_calls": 9,
+          "tokens": 5230
+        }
+      ]
+    },
+    {
+      "id": "ses_demo_replay",
+      "children": [
+        {
+          "id": "ses_demo_replay_explore",
+          "label": "explore",
+          "title": "explore · 重放游标落在哪",
+          "status": "done",
+          "started_offset_s": -90000,
+          "finished_offset_s": -89935,
+          "tool_calls": 11,
+          "tokens": 6480
+        }
+      ]
+    },
+    {
+      "id": "ses_demo_release",
+      "children": []
+    }
+  ]
+}

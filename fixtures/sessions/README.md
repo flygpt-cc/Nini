@@ -30,3 +30,18 @@ calendar day, and the fixture must produce the same groups in every timezone.
 
 Each consumer reads the JSON from the repository root and runs its own pure
 grouping function; no client is allowed to import another client's code.
+
+# Subagent demo fixture
+
+`subagents-demo.json` is **demo data**, not a cross-client contract (that is
+`timeline-75.json`): it backs the `?mock=1` walkthrough of the N140 fold, where a
+parent session shows its subagents under it.
+
+- `ses_demo_auth` — 3 subagents, one still running (the badge shows a live count).
+- `ses_demo_replay` — 1 subagent (a one-line fold).
+- `ses_demo_release` — 0 subagents, so the "never fold an empty parent" path is
+  visible next to the others.
+
+Times are **relative seconds** (`started_offset_s` / `finished_offset_s`, `null`
+while running) so the running child always looks freshly started; consumers
+resolve them against "now" instead of storing wall-clock stamps that go stale.
