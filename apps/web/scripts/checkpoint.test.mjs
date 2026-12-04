@@ -360,6 +360,30 @@ test('服务没报 checkpoints 时退回本地记录数', () => {
   assert.equal(state.checkpointExhausted[SESSION].checkpoints, 2);
 });
 
+test('服务明确报 0 时以 0 为准（预算先停，本地记录不得抬成 N 次）', () => {
+  let { state } = apply(emptyState(), [
+    envelope(1, 'turn.checkpoint', checkpoint('msg_a1', 1)),
+    envelope(2, 'turn.checkpoint', checkpoint('msg_a2', 2)),
+  ]);
+  ({ state } = apply(state, [
+    envelope(3, 'turn.finished', {
+      message_id: 'msg_a2',
+      reason: 'checkpoint_exhausted',
+      checkpoints: 0,
+      steps: 18,
+      budget_hit: 'tokens',
+      tokens_used: 402_113,
+      budget: 400_000,
+    }),
+  ]));
+  const pause = state.checkpointExhausted[SESSION];
+  assert.equal(pause.checkpoints, 0, '显式 0 是权威值');
+  assert.equal(
+    pauseText(pause),
+    '本回合共 18 步，达到 token 预算（402,113/400,000）。发送「继续」会重置预算，或把任务拆小。',
+  );
+});
+
 test('新回合开始（turn.started）清掉上一条暂停提示', () => {
   let { state } = apply(emptyState(), [
     envelope(1, 'turn.finished', {

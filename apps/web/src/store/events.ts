@@ -600,6 +600,11 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         const reported = typeof data.checkpoints === 'number' ? data.checkpoints : undefined;
         const reportedAttempt = typeof data.attempt === 'number' ? data.attempt : undefined;
         const recorded = state.checkpoints?.[sessionId]?.length ?? 0;
+        // An explicitly reported `0` is authoritative: a token/time budget can
+        // stop the turn before any auto-continue, and the local trace must not
+        // inflate it into "已自动继续 N 次" (the reported defect). Only a frame
+        // that omits the count falls back to what we recorded.
+        const reportedCount = reported ?? reportedAttempt;
         const steps = num(data.steps) || num(data.iterations);
         const budgetHit =
           data.budget_hit === 'tokens' || data.budget_hit === 'seconds' ? data.budget_hit : null;
@@ -608,7 +613,7 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
           [sessionId]: {
             exhausted: true,
             turnId: str(data.turn_id) || state.turnKey?.[sessionId] || undefined,
-            checkpoints: Math.max(reported ?? reportedAttempt ?? 0, recorded),
+            checkpoints: reportedCount !== undefined ? Math.max(0, reportedCount) : recorded,
             steps: Math.max(0, steps),
             // `0.3.1` budgets: absent on an older service, which must degrade
             // to the 「达到上限」 sentence instead of claiming a budget.
