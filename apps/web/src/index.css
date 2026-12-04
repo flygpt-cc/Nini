@@ -2141,6 +2141,24 @@ textarea {
   gap: 8px;
 }
 
+.chat-stop-turn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--danger, #b3261e);
+  border-radius: 7px;
+  background: transparent;
+  color: var(--danger, #b3261e);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.chat-stop-turn:hover {
+  background: color-mix(in srgb, var(--danger, #b3261e) 10%, transparent);
+}
+
 .chat-panel-tabs {
   display: inline-flex;
   flex: none;
@@ -3946,6 +3964,63 @@ kbd {
 .policy-detail li {
   display: flex;
   gap: 8px;
+}
+
+/* ------------------------------------------------- §34 turn checkpoints
+   A checkpoint is not a turn boundary: the engine continued the same turn, so
+   the transcript keeps everything in one place and only leaves a very quiet
+   `↳ 已自动继续 ×N` line *after* the message it happened on — no header, no
+   card, no message row. The paused banner at the transcript bottom is the only
+   affordance; it never sends anything by itself. */
+.checkpoint-mark {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 880px;
+  margin: -8px auto 12px;
+  padding: 0 2px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.checkpoint-arrow {
+  color: var(--text-faint);
+  font-size: 11px;
+}
+
+.checkpoint-text {
+  color: var(--muted);
+}
+
+.checkpoint-turn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  width: calc(100% - 48px);
+  max-width: 880px;
+  margin: 0 auto 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.checkpoint-turn-text {
+  min-width: 0;
+}
+
+.checkpoint-continue {
+  flex-shrink: 0;
+  padding: 3px 14px;
+  font-size: 12px;
 }
 
 /* ----------------------------------------------------------------- toasts */

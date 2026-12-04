@@ -223,6 +223,9 @@ export interface WebStore extends DataState {
    * while a turn is running is queued (`202`) instead of refused (`409`); an
    * older service still answers `409` and falls back to the busy banner.
    * `options.priority` (Alt/Cmd+Enter) asks the service to jump the queue.
+   * `options.continuation` (contract §34) marks the 「继续」 that follows a
+   * `checkpoint_exhausted` pause. It is a **UI tag only** — it is never written
+   * into the request body, so the wire stays exactly the frozen prompt shape.
    *
    * Returns what happened so the composer only clears the draft on a real
    * accept — a full queue (`429`) must keep the user's text.
@@ -230,7 +233,7 @@ export interface WebStore extends DataState {
   sendPrompt(
     text: string,
     attachments?: PromptAttachment[],
-    options?: { priority?: boolean },
+    options?: { priority?: boolean; continuation?: boolean },
   ): Promise<SendOutcome>;
 
   /** Contract §28: refresh a session's queue (`GET /queue`, failures silent). */
@@ -369,6 +372,8 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   fileVersion: 0,
   toasts: [],
   ptyVersion: 0,
+  checkpoints: {},
+  checkpointExhausted: {},
 };
 
 /**
@@ -530,6 +535,8 @@ function dataStateOf(state: WebStore): DataState {
     fileVersion: state.fileVersion,
     toasts: state.toasts,
     ptyVersion: state.ptyVersion,
+    checkpoints: state.checkpoints,
+    checkpointExhausted: state.checkpointExhausted,
   };
 }
 
@@ -1717,6 +1724,8 @@ export const useStore = create<WebStore>()((set, get) => {
       // Only-image turns are valid: trim may empty the text but the attachment
       // still has to reach the service.
       if (!id || !transport || (!trimmed && images.length === 0)) return 'failed';
+      // §34: `options.continuation` is deliberately *not* forwarded — it only
+      // tells the UI this send answers a checkpoint pause.
       return sendTo(
         id,
         trimmed,

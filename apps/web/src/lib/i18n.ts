@@ -988,6 +988,24 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '回到底部（有新消息）',
     en: 'Back to bottom (new messages)',
   },
+  /* §34 检查点：到达工具步数上限不算回合结束，引擎自动继续。
+     转录里只留一行很轻的标记；自动继续用尽后给一个「继续」动作。 */
+  'turn.checkpoint.auto': {
+    zh: '已自动继续 ×{n}',
+    en: 'Auto-continued ×{n}',
+  },
+  'turn.checkpoint.detail': {
+    zh: '第 {attempt} 次自动继续 · 第 {step} 步',
+    en: 'Auto-continue {attempt} · step {step}',
+  },
+  'turn.checkpoint.exhausted': {
+    zh: '已连续自动继续 {n} 次后暂停',
+    en: 'Paused after {n} auto-continues',
+  },
+  'turn.checkpoint.continue': {
+    zh: '继续',
+    en: 'Continue',
+  },
   'session.title': {
     zh: '会话',
     en: 'Sessions',

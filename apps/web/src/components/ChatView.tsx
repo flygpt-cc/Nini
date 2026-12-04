@@ -11,6 +11,15 @@ import {
 } from 'react';
 
 import { timeAgo } from '../lib/format';
+import {
+  checkpointMarkers,
+  continueLabel,
+  continuationSend,
+  markerText,
+  markerTitle,
+  pauseText,
+  type CheckpointMarker,
+} from '../lib/checkpoint';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
@@ -292,6 +301,36 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
   );
 });
 
+/**
+ * §34 checkpoint trace: one quiet line **after** the message the engine paused on.
+ *
+ * Deliberately not a message: no header, no role, no card, no part — just a
+ * dim 11.5px `↳ 已自动继续 ×2` indented under the row it belongs to. It must not
+ * disturb message headers (R1/R2) or the tool-run fold, so it renders as a
+ * sibling *between* blocks, never inside one.
+ */
+const CheckpointMark = memo(function CheckpointMark({
+  marker,
+}: {
+  marker: CheckpointMarker;
+}) {
+  // Copy: resubscribe so a language flip re-renders the line.
+  useLang();
+  return (
+    <div
+      className="checkpoint-mark"
+      data-checkpoint-mark={marker.count}
+      data-checkpoint-attempt={marker.n}
+      title={markerTitle(marker.latest)}
+    >
+      <span className="checkpoint-arrow" aria-hidden="true">
+        ↳
+      </span>
+      <span className="checkpoint-text">{markerText(marker.n)}</span>
+    </div>
+  );
+});
+
 export function ChatView({
   panel,
   onPanel,
@@ -318,8 +357,18 @@ export function ChatView({
   const busyNotice = useStore((state) => state.busyNotice);
   const retryBlockedSend = useStore((state) => state.retryBlockedSend);
   const dismissBusy = useStore((state) => state.dismissBusy);
+  const abort = useStore((state) => state.abort);
   const imageNotice = useStore((state) => state.imageNotice);
   const dismissImageNotice = useStore((state) => state.dismissImageNotice);
+  /** §34: checkpoints of the open session (null/undefined for an old service). */
+  const checkpoints = useStore((state) =>
+    state.activeSessionId ? state.checkpoints?.[state.activeSessionId] : undefined,
+  );
+  /** §34: the turn paused at the auto-continue ceiling (banner below). */
+  const paused = useStore((state) =>
+    state.activeSessionId ? state.checkpointExhausted?.[state.activeSessionId] : undefined,
+  );
+  const sendPrompt = useStore((state) => state.sendPrompt);
   /** Part order per message (structural: changes only when parts are added). */
   const partsById = useStore((state) => state.parts);
   /**
@@ -436,6 +485,13 @@ export function ChatView({
     .filter(([turn]) => !placedTurns.has(turn))
     .map(([, notices]) => notices);
 
+  /**
+   * §34: message id → the `↳` line drawn right after that row. Built once per
+   * checkpoint batch (`checkpoints` is replaced only when one arrives, so this
+   * is not a per-delta cost).
+   */
+  const checkpointAt = useMemo(() => checkpointMarkers(checkpoints), [checkpoints]);
+
   const scrollerRef = useRef<HTMLDivElement>(null);
   /** True while the view sits at the tail (new messages follow). */
   const stickRef = useRef(true);
@@ -455,6 +511,12 @@ export function ChatView({
 
   const [showJump, setShowJump] = useState(false);
   const [unread, setUnread] = useState(false);
+  /**
+   * §34: the `at` of the pause banner the user already acted on. Hiding it
+   * immediately makes the click feel acknowledged; a failed send puts it back
+   * (nothing else would).
+   */
+  const [dismissedPauseAt, setDismissedPauseAt] = useState<number | null>(null);
 
   /**
    * Pin to the tail after two frames: images/fonts/markdown can grow the
@@ -502,6 +564,7 @@ export function ChatView({
     prevCountRef.current = 0;
     setShowJump(false);
     setUnread(false);
+    setDismissedPauseAt(null);
     const element = scrollerRef.current;
     if (element) delete element.dataset.renderedAt;
     if (id) scrollToTail();
@@ -573,6 +636,22 @@ export function ChatView({
     if (element.scrollTop < LOAD_OLDER_AT) void requestOlder();
   };
 
+  /**
+   * §34: 「继续」 sends a normal prompt in the same session (`继续`, tagged
+   * `continuation:true` for the UI only). It is never sent automatically — the
+   * user decides whether the paused turn is worth another run.
+   *
+   * Declared before the empty-state early return: hooks must run in the same
+   * order whether or not a session is open.
+   */
+  const continuePaused = useCallback(async () => {
+    if (!paused) return;
+    const { text, options } = continuationSend();
+    setDismissedPauseAt(paused.at);
+    const outcome = await sendPrompt(text, undefined, options);
+    if (outcome === 'failed') setDismissedPauseAt(null);
+  }, [paused, sendPrompt]);
+
   if (!session) {
     return (
       <section className="chat">
@@ -584,6 +663,9 @@ export function ChatView({
       </section>
     );
   }
+
+  /** The banner stays up until the user acts on it (or another turn starts). */
+  const pauseRecord = paused && dismissedPauseAt !== paused.at ? paused : null;
 
   return (
     <section className="chat">
@@ -603,6 +685,20 @@ export function ChatView({
         {/* Session-scoped side panels: these used to sit in the global top bar,
             which the user reported as crowded and out of place. */}
         <div className="chat-head-actions">
+          {/* A turn started anywhere (CLI, phone) is visible and stoppable here,
+              not only from the composer's filled square. */}
+          {session.status === 'running' && (
+            <button
+              type="button"
+              className="chat-stop-turn"
+              data-chat-stop="1"
+              aria-label={t('action.stop')}
+              title={t('action.stop')}
+              onClick={() => void abort()}
+            >
+              <span aria-hidden="true">■</span> {t('action.stop')}
+            </button>
+          )}
           <div className="chat-panel-tabs" role="group" aria-label={t('app.filesTerminal')}>
             {tabs.map((tab) => (
               <button
@@ -649,6 +745,19 @@ export function ChatView({
             // owns several messages, so it is looked up by its last id.
             const tailId = block.kind === 'run' ? block.ids[block.ids.length - 1]! : block.id;
             const turn = noticeAt.get(tailId);
+            // §34: a checkpoint marks the message it happened on. Inside a folded
+            // tool run that message has no row of its own, so its mark follows
+            // the run (still "after the message", without breaking the fold).
+            const marks: CheckpointMarker[] = [];
+            if (block.kind === 'run') {
+              for (const id of block.ids) {
+                const mark = checkpointAt.get(id);
+                if (mark) marks.push(mark);
+              }
+            } else {
+              const mark = checkpointAt.get(block.id);
+              if (mark) marks.push(mark);
+            }
             return (
               <Fragment key={block.key}>
                 {block.kind === 'message' ? (
@@ -658,6 +767,9 @@ export function ChatView({
                 ) : (
                   <ToolRunRow block={block} />
                 )}
+                {marks.map((mark, index) => (
+                  <CheckpointMark key={`${block.key}-cp-${index}`} marker={mark} />
+                ))}
                 {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
               </Fragment>
             );
@@ -716,6 +828,22 @@ export function ChatView({
               {t('action.close')}
             </button>
           </div>
+        </div>
+      )}
+      {/* §34: the turn paused at the auto-continue ceiling. The transcript stays
+          as-is; this is the only affordance and it never fires on its own. */}
+      {pauseRecord && (
+        <div className="checkpoint-turn" role="status" data-checkpoint-exhausted="1">
+          <span className="checkpoint-turn-text">{pauseText(pauseRecord.checkpoints)}</span>
+          <button
+            type="button"
+            className="btn checkpoint-continue"
+            data-checkpoint-continue="1"
+            disabled={session.status === 'running'}
+            onClick={() => void continuePaused()}
+          >
+            {continueLabel()}
+          </button>
         </div>
       )}
       <QueueBar />

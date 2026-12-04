@@ -18,6 +18,7 @@ import {
   toolNameFrom,
 } from '../lib/parse';
 import { permissionRecordText } from '../lib/permission';
+import { appendCheckpoint, type CheckpointEntry, type CheckpointPause } from '../lib/checkpoint';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { isPermissionScope } from '../lib/permissionScope';
@@ -148,6 +149,18 @@ export interface DataState {
    * time, so the count is never derived from local state.
    */
   ptyVersion: number;
+  /**
+   * Contract §34: `turn.checkpoint` frames per session, in arrival order (last
+   * 20 kept). A checkpoint is *not* a turn boundary — the transcript only draws
+   * a quiet `↳` line after the message it names. Nothing here issues a request.
+   */
+  checkpoints: Record<string, CheckpointEntry[]>;
+  /**
+   * Contract §34: a turn that paused at the auto-continue ceiling
+   * (`turn.finished{reason:"checkpoint_exhausted"}`). The transcript offers a
+   * 继续 action; cleared as soon as the next turn starts.
+   */
+  checkpointExhausted: Record<string, CheckpointPause | undefined>;
 }
 
 /**
@@ -241,6 +254,23 @@ function patchSession(
   const session = state.sessions[sessionId];
   if (!session) return {};
   return { sessions: { ...state.sessions, [sessionId]: { ...session, ...patch } } };
+}
+
+/** Envelope `ts` in epoch ms; `Date.now()` for a frame with no usable stamp. */
+function eventAt(event: NiniEvent): number {
+  const parsed = typeof event.ts === 'string' ? Date.parse(event.ts) : Number.NaN;
+  return Number.isNaN(parsed) ? Date.now() : parsed;
+}
+
+/**
+ * Drop a session's paused-at-the-ceiling record. Returns `null` when there is
+ * nothing to drop, so callers can skip a pointless state write.
+ */
+function withoutExhausted(state: DataState, sessionId: string): Partial<DataState> | null {
+  if (!state.checkpointExhausted?.[sessionId]) return null;
+  const next = { ...state.checkpointExhausted };
+  delete next[sessionId];
+  return { checkpointExhausted: next };
 }
 
 /**
@@ -411,6 +441,10 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
   delete turnPermissionCount[id];
   const turnKey = { ...state.turnKey };
   delete turnKey[id];
+  const checkpoints = { ...(state.checkpoints ?? {}) };
+  delete checkpoints[id];
+  const checkpointExhausted = { ...(state.checkpointExhausted ?? {}) };
+  delete checkpointExhausted[id];
 
   // Deleting the open session opens the row that followed it, then the one
   // before it, then whatever is left — never a dangling `undefined` while the
@@ -442,6 +476,8 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
     sending,
     turnPermissionCount,
     turnKey,
+    checkpoints,
+    checkpointExhausted,
     permissions: state.permissions.filter((entry) => entry.request.session !== id),
     policyNotices: (state.policyNotices ?? []).filter((notice) => notice.session !== id),
     busyNotice: state.busyNotice?.sessionId === id ? null : state.busyNotice,
@@ -512,6 +548,68 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const id = str(data.session_id, sessionId ?? '');
       if (!id) return null;
       return forgetSession(state, id);
+    }
+
+    case 'turn.started': {
+      if (!sessionId) return null;
+      // §34: a new turn owns the transcript again — a stale 「继续」 banner from
+      // the previous turn must never linger next to a running turn.
+      return {
+        ...patchSession(state, sessionId, { status: 'running' }),
+        ...(withoutExhausted(state, sessionId) ?? {}),
+      };
+    }
+
+    case 'turn.checkpoint': {
+      // §34: the engine hit the step ceiling and continued the *same* turn.
+      // Record where it happened (transcript trace only, never a request).
+      if (!sessionId) return null;
+      const messageId = str(data.message_id);
+      if (!messageId) return null;
+      const recorded = state.checkpoints?.[sessionId] ?? [];
+      // A service that omits `attempt` still gets a monotonic counter.
+      const previousAttempt = recorded.at(-1)?.attempt ?? 0;
+      const entry: CheckpointEntry = {
+        turnId: str(data.turn_id) || state.turnKey?.[sessionId] || undefined,
+        attempt: num(data.attempt) || previousAttempt + 1,
+        step: num(data.step),
+        messageId,
+        at: eventAt(event),
+        auto: data.auto !== false,
+        maxAutoContinues: num(data.max_auto_continues) || undefined,
+        tokensUsed: typeof data.tokens_used === 'number' ? data.tokens_used : undefined,
+        elapsedMs: typeof data.elapsed_ms === 'number' ? data.elapsed_ms : undefined,
+      };
+      return {
+        checkpoints: {
+          ...(state.checkpoints ?? {}),
+          [sessionId]: appendCheckpoint(recorded, entry),
+        },
+      };
+    }
+
+    case 'turn.finished': {
+      if (!sessionId) return null;
+      const patch: Partial<DataState> = {
+        ...patchSession(state, sessionId, { status: 'idle' }),
+        sending: { ...state.sending, [sessionId]: false },
+      };
+      if (str(data.reason) === 'checkpoint_exhausted') {
+        // The engine stopped at the ceiling: the turn is over, but the user can
+        // ask for another run with the same context (the 继续 action below).
+        const reported = typeof data.checkpoints === 'number' ? data.checkpoints : undefined;
+        const recorded = state.checkpoints?.[sessionId]?.length ?? 0;
+        patch.checkpointExhausted = {
+          ...(state.checkpointExhausted ?? {}),
+          [sessionId]: {
+            exhausted: true,
+            turnId: str(data.turn_id) || state.turnKey?.[sessionId] || undefined,
+            checkpoints: Math.max(reported ?? 0, recorded),
+            at: eventAt(event),
+          },
+        };
+      }
+      return patch;
     }
 
     case 'message.created':
