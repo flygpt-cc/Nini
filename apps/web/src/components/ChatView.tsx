@@ -707,8 +707,8 @@ export function ChatView({
     <section className="chat">
       <header className="chat-head">
         <div className="chat-title">
-          <h2>
-            {session.title}
+          <div className="chat-title-row">
+            <h2>{session.title}</h2>
             {canRename && (
               <button
                 type="button"
@@ -721,7 +721,7 @@ export function ChatView({
                 ✎
               </button>
             )}
-          </h2>
+          </div>
           <div className="chat-sub muted small">
             <span className={clsx('dot', `dot-${session.status}`)} />{' '}
             {t(`status.session.${session.status}`)}

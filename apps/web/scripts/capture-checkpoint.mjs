@@ -15,7 +15,9 @@
  *      （`↳ 已自动继续 ×N`，11.5px、比正文淡），消息条数不变（不算一条消息）；
  *   C. 落在折叠工具段里的 checkpoint → 标记跟在工具段之后，段内不出现消息头；
  *   D. `turn.finished{reason:checkpoint_exhausted}` → 转录底部出现提示条
- *      `已连续自动继续 3 次后暂停 · [继续]`，且没有自动发送；
+ *      `本回合已自动继续 3 次（共 96 步），达到上限。… · [继续]`，且没有自动发送；
+ *      `0.3.1` 的 `budget_hit` 分支各自成句：token 预算（千分位）/ 单回合时间预算
+ *      （整分钟），`attempt = 0` 绝不出现「已自动继续 0 次」；
  *   E. 点「继续」→ POST prompt（text=继续），body **不带** continuation
  *      （UI 标记不上线路），提示条立即收起；
  *   F. 快照 + 截图（低视觉重量可以直接看图）。
@@ -499,13 +501,63 @@ const main = async () => {
       };
     })()`);
 
-    runner.check('D2 文案「已连续自动继续 3 次后暂停」', banner.text.includes('已连续自动继续 3 次后暂停'), banner.text);
+    runner.check(
+      'D2 文案「本回合已自动继续 3 次（共 96 步），达到上限」',
+      banner.text.includes('本回合已自动继续 3 次（共 96 步），达到上限'),
+      banner.text,
+    );
     runner.check('D3 动作是「继续」', banner.buttonText === '继续', String(banner.buttonText));
     runner.check('D4 提示条在转录底部（滚动区之后、输入框之前）', banner.afterScroll && banner.beforeComposer, JSON.stringify(banner));
     runner.check('D5 没有自动发送', service.prompts.length === 0, JSON.stringify(service.prompts));
     runner.check('D6 回合结束时按钮可用（会话已 idle）', banner.disabled === false, String(banner.disabled));
 
     await shoot(page, 'checkpoint-exhausted.png');
+
+    /* ---------------- D-budget. 0.3.1: the bar names the budget that fired */
+    service.emit('turn.finished', {
+      message_id: 'msg_a2',
+      reason: 'checkpoint_exhausted',
+      steps: 18,
+      iterations: 32,
+      checkpoints: 0,
+      budget_hit: 'tokens',
+      tokens_used: 402113,
+      budget: 400000,
+    });
+    await must(
+      'D7 token 预算提示条出现',
+      `(${BANNER}?.textContent ?? '').includes('token 预算（402,113/400,000）')`,
+      10000,
+    );
+    const tokenBanner = await evaluate(`${BANNER}?.textContent ?? ''`);
+    runner.check(
+      'D8 token 预算：千分位 + 不说「已自动继续 0 次」',
+      tokenBanner.includes('本回合共 18 步，达到 token 预算（402,113/400,000）') &&
+        !tokenBanner.includes('自动继续 0 次'),
+      String(tokenBanner),
+    );
+    await shoot(page, 'checkpoint-budget-token.png');
+
+    service.emit('turn.finished', {
+      message_id: 'msg_a2',
+      reason: 'checkpoint_exhausted',
+      steps: 18,
+      checkpoints: 0,
+      budget_hit: 'seconds',
+      budget: 1800,
+    });
+    await must(
+      'D9 时间预算提示条出现',
+      `(${BANNER}?.textContent ?? '').includes('单回合时间预算（30 分钟）')`,
+      10000,
+    );
+    const secondsBanner = await evaluate(`${BANNER}?.textContent ?? ''`);
+    runner.check(
+      'D10 时间预算：1800 s → 30 分钟',
+      secondsBanner.includes('达到单回合时间预算（30 分钟）'),
+      String(secondsBanner),
+    );
+    await shoot(page, 'checkpoint-budget-seconds.png');
 
     /* ------------------------------- E. click 继续 → prompt, banner closes */
     await evaluate(clickExpression('[data-checkpoint-continue]'));
