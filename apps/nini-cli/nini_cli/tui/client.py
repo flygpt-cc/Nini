@@ -48,6 +48,8 @@ class TuiClient(Protocol):
         self, session_id: str, limit: int = 50, before: Any = None
     ) -> dict[str, Any]: ...
 
+    async def session_children(self, session_id: str) -> list[dict[str, Any]]: ...
+
     async def prompt(self, session_id: str, text: str) -> str: ...
 
     async def prompt_queued(self, session_id: str, text: str) -> dict[str, Any]: ...
@@ -183,6 +185,28 @@ class NiniClientAdapter:
             "GET", f"/api/sessions/{_seg(session_id)}/messages", params=params
         )
         return data if isinstance(data, dict) else {}
+
+    async def session_children(self, session_id: str) -> list[dict[str, Any]]:
+        """``GET /api/sessions/{id}/children`` — every subagent of a parent.
+
+        The fold uses ``subagent_summary`` for the first frame and only pays this
+        request when the sample cannot answer "show all" (N140).  A bare array or
+        ``{items}`` / ``{children}`` are all accepted; an older service's 404
+        raises, which the picker turns into one retry row.
+        """
+
+        self.requests.add("children")
+        data = await self._client._request(  # noqa: SLF001
+            "GET", f"/api/sessions/{_seg(session_id)}/children"
+        )
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+        if isinstance(data, dict):
+            for key in ("items", "children"):
+                rows = data.get(key)
+                if isinstance(rows, list):
+                    return [item for item in rows if isinstance(item, dict)]
+        return []
 
     async def prompt(self, session_id: str, text: str) -> str:
         self.requests.add("prompt")

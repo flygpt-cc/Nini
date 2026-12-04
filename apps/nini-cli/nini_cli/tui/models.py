@@ -60,6 +60,133 @@ class MessageData:
 
 
 @dataclass
+class SubagentChild:
+    """One sub-session of a parent (``subagent_summary.children[]`` / ``/children``).
+
+    The service owns the child sessions; the picker only needs the handful of
+    fields it paints on an inline row.  Every accessor is tolerant: an older
+    service simply omits the whole ``subagent_summary`` block (contract §7).
+    """
+
+    id: str
+    #: ``explore`` / ``plan`` / … — the agent name, not the session title.
+    label: str = "subagent"
+    status: str = "unknown"
+    started_at: str | None = None
+    finished_at: str | None = None
+    tool_calls: int = 0
+    tokens: int = 0
+
+    @property
+    def running(self) -> bool:
+        return self.status == "running"
+
+    @classmethod
+    def from_wire(cls, raw: Mapping[str, Any]) -> SubagentChild | None:
+        def nonempty(key: str) -> str | None:
+            value = raw.get(key)
+            return value.strip() if isinstance(value, str) and value.strip() else None
+
+        def count(key: str, other: str | None = None) -> int:
+            value = raw.get(key)
+            if value is None and other is not None:
+                value = raw.get(other)
+            return _as_count(value)
+
+        child_id = nonempty("id") or nonempty("session_id")
+        if not child_id:
+            return None
+        return cls(
+            id=child_id,
+            label=nonempty("label") or nonempty("agent") or nonempty("title") or "subagent",
+            status=nonempty("status") or "unknown",
+            started_at=nonempty("started_at") or nonempty("created_at"),
+            finished_at=nonempty("finished_at") or nonempty("ended_at"),
+            tool_calls=count("tool_calls", "tools"),
+            tokens=count("tokens"),
+        )
+
+
+@dataclass
+class SubagentSummary:
+    """A parent's folded subagents (wire: ``subagent_summary``)."""
+
+    #: Every subagent of this parent, not only the sample in ``children``.
+    total: int = 0
+    running: int = 0
+    #: Sessions in the subtree (children of children included).
+    descendants: int = 0
+    #: A sample the service may have truncated (``len(children) <= total``).
+    children: list[SubagentChild] = field(default_factory=list)
+
+    @property
+    def has_children(self) -> bool:
+        return self.total > 0
+
+    @property
+    def badge(self) -> str:
+        """Compact parent-row badge: ``↳ N`` (``↳ N · k▸`` while running)."""
+
+        if self.total <= 0:
+            return ""
+        if self.running > 0:
+            return f"↳ {self.total} · {self.running}▸"
+        return f"↳ {self.total}"
+
+    @property
+    def needs_fetch(self) -> bool:
+        """True when the sample cannot answer "show every child" on its own."""
+
+        return len(self.children) < self.total
+
+    @classmethod
+    def from_wire(cls, raw: Any) -> SubagentSummary | None:
+        if not isinstance(raw, Mapping):
+            return None
+        children: list[SubagentChild] = []
+        raw_children = raw.get("children")
+        if isinstance(raw_children, list):
+            for item in raw_children:
+                if isinstance(item, Mapping):
+                    child = SubagentChild.from_wire(item)
+                    if child is not None:
+                        children.append(child)
+        # A summary that lists children is authoritative about the count even
+        # when ``total`` is missing; a service that only sends ``total`` folds
+        # correctly.  ``total: 0`` means "no subagents" → no fold, no badge.
+        total = max(_as_count(raw.get("total"), len(children)), len(children))
+        if total <= 0:
+            return None
+        running = min(
+            _as_count(
+                raw.get("running"), sum(1 for child in children if child.running)
+            ),
+            total,
+        )
+        descendants = max(_as_count(raw.get("descendants"), total), total)
+        return cls(total=total, running=running, descendants=descendants, children=children)
+
+
+def _as_count(value: Any, fallback: int = 0) -> int:
+    """Tolerant non-negative int (bools and junk never raise)."""
+
+    if isinstance(value, bool):
+        return fallback
+    if isinstance(value, int):
+        parsed = value
+    elif isinstance(value, float):
+        parsed = int(value)
+    elif isinstance(value, str):
+        try:
+            parsed = int(float(value.strip()))
+        except (TypeError, ValueError):
+            return fallback
+    else:
+        return fallback
+    return max(0, parsed)
+
+
+@dataclass
 class SessionData:
     id: str
     title: str = "New session"
@@ -71,6 +198,13 @@ class SessionData:
     #: Contract §32 pin instant; ``None`` means "not pinned". A pinned session
     #: is not a status — pinning never reorders ``updated_at``.
     pinned_at: str | None = None
+    #: N140 folding: ``parent_id`` / ``kind`` say whether this row is a
+    #: sub-session (the picker hides those from the timeline), ``label`` is the
+    #: agent name and ``subagent_summary`` the parent's folded children.
+    parent_id: str | None = None
+    kind: str = ""
+    label: str | None = None
+    subagent_summary: SubagentSummary | None = None
 
     @property
     def short_title(self) -> str:
@@ -80,6 +214,16 @@ class SessionData:
     @property
     def pinned(self) -> bool:
         return bool(self.pinned_at)
+
+    @property
+    def is_subagent(self) -> bool:
+        """True for a child row (``parent_id`` set **or** ``kind: subagent``)."""
+
+        return bool(self.parent_id) or self.kind == "subagent"
+
+    @property
+    def child_badge(self) -> str:
+        return self.subagent_summary.badge if self.subagent_summary is not None else ""
 
     @property
     def project(self) -> str | None:
@@ -104,6 +248,10 @@ class SessionData:
             value = raw.get(key)
             return value if isinstance(value, str) else default
 
+        def optional(key: str) -> str | None:
+            value = raw.get(key)
+            return value if isinstance(value, str) and value.strip() else None
+
         pinned = raw.get("pinned_at")
         return cls(
             id=text("id"),
@@ -114,6 +262,10 @@ class SessionData:
             created_at=text("created_at"),
             updated_at=text("updated_at"),
             pinned_at=pinned if isinstance(pinned, str) and pinned else None,
+            parent_id=optional("parent_id"),
+            kind=text("kind"),
+            label=optional("label"),
+            subagent_summary=SubagentSummary.from_wire(raw.get("subagent_summary")),
         )
 
 
@@ -270,5 +422,7 @@ __all__ = [
     "PolicyGroup",
     "QueueItem",
     "SessionData",
+    "SubagentChild",
+    "SubagentSummary",
     "TranscriptWindow",
 ]

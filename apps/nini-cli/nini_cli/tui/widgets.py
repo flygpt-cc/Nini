@@ -36,7 +36,7 @@ from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash
 from nini_cli.tui.keymap import ACTIONS, Keymap
-from nini_cli.tui.models import MessageData, PermissionEntry, SessionData
+from nini_cli.tui.models import MessageData, PermissionEntry, SessionData, SubagentChild
 from nini_cli.tui.render import (
     arg_summary,
     compact,
@@ -52,7 +52,12 @@ from nini_cli.tui.render import (
     strip_background,
     truncate_cells,
 )
-from nini_cli.tui.session_timeline import SessionTimeline, local_clock
+from nini_cli.tui.session_timeline import (
+    INLINE_CHILD_LIMIT,
+    SessionTimeline,
+    child_meta,
+    local_clock,
+)
 from nini_cli.tui.status_line import compose_status_line
 from nini_cli.tui.store import TuiStore
 
@@ -2798,6 +2803,14 @@ class SessionsScreen(KeymapDialog):
     LOADING_ID = "__sessions_loading__"
     CAP_ID = "__sessions_search_capped__"
 
+    CHILD_MORE_PREFIX = "__children_more__:"
+    CHILD_RETRY_PREFIX = "__children_retry__:"
+    CHILD_LOADING_ID = "__children_loading__"
+    """Per-parent rows append ``<parent_id>`` after the ``:`` separator."""
+
+    ROW_BUDGET = 66
+    """Cells available for one row's content (box 76 − border/padding)."""
+
     DEFAULT_CSS = """
     SessionsScreen { align: center middle; background: $nini-scrim; }
     #sessions-box {
@@ -2819,6 +2832,9 @@ class SessionsScreen(KeymapDialog):
         Binding("down", "list_next", "next", show=False),
         Binding("j", "list_next", "next", show=False),
         Binding("k", "list_previous", "previous", show=False),
+        Binding("tab", "expand_or_collapse", "subagents", show=False),
+        Binding("right", "expand", "expand", show=False),
+        Binding("left", "collapse", "collapse", show=False),
     ]
 
     def __init__(
@@ -2828,6 +2844,7 @@ class SessionsScreen(KeymapDialog):
         *,
         loader: Any = None,
         deleter: Any = None,
+        child_loader: Any = None,
         has_more: bool = False,
         cursor: str | None = None,
         now: Any = None,
@@ -2836,12 +2853,24 @@ class SessionsScreen(KeymapDialog):
         self._active = active
         self._loader = loader
         self._deleter = deleter
+        self._child_loader = child_loader
         self._now = now
         self.timeline = SessionTimeline(sessions, has_more=has_more, cursor=cursor)
         self._loading = False
         self._load_pending = False
         self._search_pages = 0
         self._status = ""
+        # -- subagent folding -------------------------------------------
+        #: Parents whose inline child list is open (folds only; pinned children
+        #: in the pin block are never folded away).
+        self._expanded: set[str] = set()
+        #: Fully loaded children per parent (from ``/children``) when the sample
+        #: in ``subagent_summary`` was not enough.
+        self._children: dict[str, list[SubagentChild]] = {}
+        self._child_loading: set[str] = set()
+        self._child_error: dict[str, str] = {}
+        #: Child option id → (parent id, child) — rebuilt on every repaint.
+        self._child_options: dict[str, tuple[str, SubagentChild]] = {}
 
     # -- layout ----------------------------------------------------------
     def compose(self) -> ComposeResult:
@@ -2909,14 +2938,27 @@ class SessionsScreen(KeymapDialog):
         text = Text()
         text.append(f"{dot} ", style=dot_style)
         text.append(f"{local_clock(row.updated_at) or '--:--'}  ", style=pal.MUTED)
-        text.append(
-            truncate_cells(row.title or t("tui.newSession"), 34),
-            style=f"bold {pal.TEXT}" if active else pal.TEXT,
-        )
+        # A pinned child lives in the pin block (folds never reach it): mark it
+        # so the reader knows the row is a subagent, not a root.
+        marker = "↳ " if row.is_subagent else ""
+        if marker:
+            text.append(marker, style=pal.WARN)
+        title = truncate_cells(row.title or t("tui.newSession"), 34 - cell_len(marker))
+        text.append(title, style=f"bold {pal.TEXT}" if active else pal.TEXT)
+        badge = row.child_badge
+        badge_part = f"  {badge}" if badge else ""
+        if badge:
+            running = row.subagent_summary is not None and row.subagent_summary.running > 0
+            text.append(badge_part, style=pal.BRAND if running else pal.FAINT)
+        # Width rule: keep the title and the badge, then fit what is left of the
+        # project name.  The badge is never the thing that gets cut, and the
+        # title is only shortened as a last resort.
+        used = 2 + 7 + cell_len(marker) + cell_len(title) + cell_len(badge_part)
+        remaining = self.ROW_BUDGET - used
         project = row.project
-        if project:
+        if project and remaining >= 4:
             text.append("  ")
-            text.append(truncate_cells(project, 14), style=pal.FAINT)
+            text.append(truncate_cells(project, remaining - 2), style=pal.FAINT)
         return text
 
     def _group_label(self, label: str) -> Text:
@@ -2926,9 +2968,77 @@ class SessionsScreen(KeymapDialog):
         text.append("─" * pad, style=pal.FAINT)
         return text
 
+    def _child_label(self, child: SubagentChild) -> Text:
+        """One inline child row: two-cell indent, dot, ``label · status · …``."""
+
+        if child.status in {"error", "failed"}:
+            dot, dot_style = "●", pal.ERR
+        elif child.status in {"running", "pending"}:
+            dot, dot_style = "●", pal.BRAND
+        elif child.status in {"done", "completed"}:
+            dot, dot_style = "●", pal.SUCCESS
+        else:
+            dot, dot_style = "·", pal.FAINT
+        text = Text()
+        text.append("  ")
+        text.append(f"{dot} ", style=dot_style)
+        text.append(
+            truncate_cells(child_meta(child, self._now_value()), self.ROW_BUDGET - 4),
+            style=pal.DIM,
+        )
+        return text
+
+    def _child_source(self, row: SessionData) -> tuple[list[SubagentChild], int]:
+        """Children available for a parent right now, and the parent's total."""
+
+        summary = row.subagent_summary
+        if summary is None:
+            return [], 0
+        loaded = self._children.get(row.id)
+        if loaded is not None:
+            return loaded, max(summary.total, len(loaded))
+        return list(summary.children), summary.total
+
     def _sentinel(self, text: str, *, ident: str, style: str, disabled: bool = False) -> None:
         options = self.query_one("#sessions-list", TimelineOptionList)
         options.add_option(Option(Text(text, style=style), id=ident, disabled=disabled))
+
+    def _paint_children(self, row: SessionData) -> None:
+        """Add one parent's open child rows (and loading/retry/``…`` sentinels)."""
+
+        options = self.query_one("#sessions-list", TimelineOptionList)
+        source, total = self._child_source(row)
+        limit = INLINE_CHILD_LIMIT if self._child_loader is not None else len(source)
+        visible = source[:limit]
+        for child in visible:
+            self._child_options[child.id] = (row.id, child)
+            options.add_option(Option(self._child_label(child), id=child.id))
+        parent = row.id
+        if parent in self._child_loading:
+            options.add_option(
+                Option(
+                    Text("  " + t("tui.subagent.loading"), style=pal.MUTED),
+                    id=f"{self.CHILD_LOADING_ID}:{parent}",
+                    disabled=True,
+                )
+            )
+        elif parent in self._child_error:
+            options.add_option(
+                Option(
+                    Text(
+                        "  " + t("tui.subagent.failed", detail=self._child_error[parent]),
+                        style=pal.ERR,
+                    ),
+                    id=f"{self.CHILD_RETRY_PREFIX}{parent}",
+                )
+            )
+        elif len(visible) < total:
+            options.add_option(
+                Option(
+                    Text("  " + t("tui.subagent.more", total=total), style=pal.BRAND),
+                    id=f"{self.CHILD_MORE_PREFIX}{parent}",
+                )
+            )
 
     # -- painting --------------------------------------------------------
     def _refresh_list(self) -> None:
@@ -2942,6 +3052,7 @@ class SessionsScreen(KeymapDialog):
         keep_id = self._highlighted_id()
         keep_scroll = options.scroll_target_y
         options.clear_options()
+        self._child_options = {}
 
         groups = self.timeline.groups(self._now_value())
         rows = 0
@@ -2950,6 +3061,8 @@ class SessionsScreen(KeymapDialog):
             for row in group.items:
                 options.add_option(Option(self._row_label(row), id=row.id))
                 rows += 1
+                if row.id in self._expanded:
+                    self._paint_children(row)
 
         searchable = bool(self.timeline.query.strip())
         if self.timeline.error:
@@ -3119,6 +3232,99 @@ class SessionsScreen(KeymapDialog):
             if self.is_mounted:
                 self._refresh_list()
 
+    # -- subagent folding ------------------------------------------------
+    def _parent_of(self, option_id: str | None) -> str | None:
+        """The parent a highlighted row folds — itself, or the child's parent."""
+
+        if not option_id:
+            return None
+        known = self._child_options.get(option_id)
+        if known is not None:
+            return known[0]
+        row = self.timeline.get(option_id)
+        if row is not None and row.subagent_summary is not None:
+            return option_id if row.subagent_summary.has_children else None
+        return None
+
+    def _start_children_load(self, parent_id: str, *, force: bool = False) -> None:
+        if self._child_loader is None or parent_id in self._child_loading:
+            return
+        if not force and parent_id in self._children:
+            return
+        self.run_worker(
+            self._load_children(parent_id), name="sessions-children", group="sessions"
+        )
+
+    async def _load_children(self, parent_id: str) -> None:
+        """``GET /api/sessions/{id}/children`` — the full list behind ``…``.
+
+        A failure leaves one retry row under the parent; the sample in
+        ``subagent_summary`` is still painted, so the fold never goes blank.
+        """
+
+        self._child_loading.add(parent_id)
+        self._child_error.pop(parent_id, None)
+        self._refresh_list()
+        try:
+            children = await self._child_loader(parent_id)
+        except Exception as exc:  # noqa: BLE001 — surfaced as a retry row
+            self._child_loading.discard(parent_id)
+            self._child_error[parent_id] = str(exc) or type(exc).__name__
+            if self.is_mounted:
+                self._refresh_list()
+            return
+        self._child_loading.discard(parent_id)
+        self._child_error.pop(parent_id, None)
+        self._children[parent_id] = list(children or [])
+        if self.is_mounted:
+            self._refresh_list()
+
+    def _expand(self, parent_id: str) -> None:
+        row = self.timeline.get(parent_id)
+        if row is None or row.subagent_summary is None:
+            return
+        self._expanded.add(parent_id)
+        summary = row.subagent_summary
+        if parent_id not in self._children and (
+            summary.total > INLINE_CHILD_LIMIT or summary.needs_fetch
+        ):
+            self._start_children_load(parent_id)
+        self._refresh_list()
+
+    def _collapse(self, parent_id: str) -> None:
+        self._expanded.discard(parent_id)
+        self._refresh_list()
+        self._highlight_option(parent_id)
+
+    def _highlight_option(self, option_id: str) -> None:
+        options = self.query_one("#sessions-list", TimelineOptionList)
+        for position in range(options.option_count):
+            if str(getattr(options.get_option_at_index(position), "id", "") or "") == option_id:
+                options.highlighted = position
+                return
+
+    def action_expand(self) -> None:
+        parent = self._parent_of(self._highlighted_id())
+        if parent is not None and parent not in self._expanded:
+            self._expand(parent)
+
+    def action_collapse(self) -> None:
+        parent = self._parent_of(self._highlighted_id())
+        if parent is not None and parent in self._expanded:
+            self._collapse(parent)
+
+    def action_expand_or_collapse(self) -> None:
+        """``tab``: expand a parent, collapse it (or its open child row) again."""
+
+        option_id = self._highlighted_id()
+        parent = self._parent_of(option_id)
+        if parent is None:
+            return
+        if parent in self._expanded:
+            self._collapse(parent)
+        else:
+            self._expand(parent)
+
     # -- actions ---------------------------------------------------------
     def action_focus_search(self) -> None:
         self.query_one("#sessions-query", Input).focus()
@@ -3191,6 +3397,30 @@ class SessionsScreen(KeymapDialog):
     def select(self, option_id: str | None) -> None:
         if not option_id:
             return
+        # A child row opens **read-only**: the picker never starts, stops or
+        # replies to a subagent (contract N140), it only shows its transcript.
+        child = self._child_options.get(option_id)
+        if child is not None:
+            parent_id, info = child
+            parent = self.timeline.get(parent_id)
+            title = (parent.title if parent is not None else "") or t("tui.newSession")
+            self.finish(
+                SessionChoice(
+                    "switch",
+                    info.id,
+                    readonly=True,
+                    parent_id=parent_id,
+                    parent_title=title,
+                    label=info.label,
+                )
+            )
+            return
+        if option_id.startswith(self.CHILD_MORE_PREFIX):
+            self._start_children_load(option_id[len(self.CHILD_MORE_PREFIX) :], force=True)
+            return
+        if option_id.startswith(self.CHILD_RETRY_PREFIX):
+            self._start_children_load(option_id[len(self.CHILD_RETRY_PREFIX) :], force=True)
+            return
         if option_id == self.LOAD_MORE_ID:
             self._start_load(for_search=False)
             return
@@ -3201,6 +3431,22 @@ class SessionsScreen(KeymapDialog):
             self._start_load(for_search=bool(self.timeline.query.strip()))
             return
         if option_id.startswith("__sessions_"):
+            return
+        # A pinned subagent is rendered at top level (the pin block never folds),
+        # but it still opens read-only, exactly like a child row under its parent.
+        row = self.timeline.get(option_id)
+        if row is not None and row.is_subagent:
+            parent = self.timeline.get(row.parent_id) if row.parent_id else None
+            self.finish(
+                SessionChoice(
+                    "switch",
+                    row.id,
+                    readonly=True,
+                    parent_id=row.parent_id,
+                    parent_title=(parent.title if parent is not None else "") or "",
+                    label=row.label or row.title or "subagent",
+                )
+            )
             return
         self.finish(SessionChoice("switch", option_id))
 
@@ -3216,11 +3462,17 @@ class SessionsScreen(KeymapDialog):
         session_id = self._highlighted_id()
         if not session_id or session_id.startswith("__sessions_"):
             return
+        # A child row is a session the service owns through its parent: the fold
+        # never offers to delete it (no such key in the subagent UI).
+        if session_id in self._child_options:
+            return
+        row = self.timeline.get(session_id)
+        if row is not None and row.is_subagent:
+            return
         if self._deleter is None:
             self._status = t("tui.deleteUnsupported")
             self._refresh_list()
             return
-        row = self.timeline.get(session_id)
         label = row.short_title if row is not None else session_id
         self.app.push_screen(
             ConfirmScreen(t("tui.confirmDelete", title=label)),
@@ -3253,6 +3505,12 @@ class SessionChoice:
 
     action: str  # "switch" (deletion is handled inside the panel)
     session_id: str
+    #: A subagent opens read-only (no typing, no sending); ``parent_id`` is what
+    #: ``esc`` returns to, and ``parent_title › label`` is the breadcrumb.
+    readonly: bool = False
+    parent_id: str | None = None
+    parent_title: str = ""
+    label: str = ""
 
 
 class ConfirmScreen(KeymapDialog):

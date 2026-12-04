@@ -263,8 +263,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.sessions.title": ("切换会话", "Sessions"),
     "tui.sessions.search": ("搜索标题 / 项目 / id", "Filter by title / project / id"),
     "tui.sessions.hint": (
-        "enter 打开 · / 搜索 · ctrl+d 删除 · esc 关闭",
-        "enter open · / search · ctrl+d delete · esc close",
+        "enter 打开 · tab 子代理 · / 搜索 · ctrl+d 删除 · esc 关闭",
+        "enter open · tab subagents · / search · ctrl+d delete · esc close",
     ),
     "tui.sessions.group.pinned": ("置顶", "Pinned"),
     "tui.sessions.group.today": ("今天", "Today"),
@@ -285,6 +285,31 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.sessions.count": (
         "{loaded} 个会话 · 继续下滚加载更早",
         "{loaded} sessions · scroll for older",
+    ),
+    # Subagent folding (N140): the picker only folds; it never starts or stops a
+    # subagent. A pinned child still shows in the pin block with a `↳` mark.
+    "tui.subagent.status.running": ("运行中", "Running"),
+    "tui.subagent.status.queued": ("排队中", "Queued"),
+    "tui.subagent.status.done": ("已完成", "Done"),
+    "tui.subagent.status.error": ("失败", "Failed"),
+    "tui.subagent.tools": ("{n} 次工具", "{n} tool calls"),
+    "tui.subagent.loading": ("正在读取子代理…", "Loading subagents…"),
+    "tui.subagent.more": ("… 查看全部 {total} 个", "… view all {total}"),
+    "tui.subagent.failed": (
+        "子代理加载失败：{detail} · enter 重试",
+        "Could not load subagents: {detail} · enter to retry",
+    ),
+    "tui.readonly.banner": (
+        "只读（子代理） · {crumb}",
+        "Read-only (subagent) · {crumb}",
+    ),
+    "tui.readonly.placeholder": (
+        "只读 · 子代理会话不能输入",
+        "Read-only · subagent session",
+    ),
+    "tui.readonly.blocked": (
+        "只读（子代理）会话：不能发送消息",
+        "Read-only (subagent): cannot send",
     ),
     "tui.noSessionHint": (
         "还没有会话：按 {key} 新建一个",

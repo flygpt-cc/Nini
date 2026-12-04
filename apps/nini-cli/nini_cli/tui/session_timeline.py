@@ -24,13 +24,16 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 
 from nini_cli.i18n import t
-from nini_cli.tui.models import SessionData
+from nini_cli.tui.models import SessionData, SubagentChild
 
 PINNED_KEY = "pinned"
 """Group key for the pin block (never a calendar day)."""
 
 UNKNOWN_KEY = "unknown"
 """Group key for a row whose ``updated_at`` cannot be parsed."""
+
+INLINE_CHILD_LIMIT = 5
+"""Inline rows a parent may expand before ``…`` / ``/children`` takes over."""
 
 
 @dataclass
@@ -119,6 +122,58 @@ def sort_sessions(rows: Iterable[SessionData]) -> list[SessionData]:
     return pinned + rest
 
 
+# ------------------------------------------------------------- subagent rows
+def format_span(ms: int) -> str:
+    """``3000`` → ``3s``, ``95000`` → ``1m 35s``, ``3900000`` → ``1h 05m``."""
+
+    if ms < 0:
+        return ""
+    seconds = round(ms / 1000)
+    if seconds < 60:
+        return f"{seconds}s"
+    minutes = seconds // 60
+    if minutes < 60:
+        return f"{minutes}m {seconds % 60:02d}s"
+    hours = minutes // 60
+    return f"{hours}h {minutes % 60:02d}m"
+
+
+def child_elapsed_ms(child: SubagentChild, now: datetime | None = None) -> int | None:
+    """How long the child ran (or has been running); ``None`` without a start."""
+
+    start = parse_iso(child.started_at or "")
+    if start is None:
+        return None
+    end = parse_iso(child.finished_at or "") or now or datetime.now(UTC)
+    return max(0, int((end - start).total_seconds() * 1000))
+
+
+def child_status_label(status: str) -> str:
+    """Localised child status (``运行中`` / ``已完成`` …), the raw value as fallback."""
+
+    key = {
+        "running": "tui.subagent.status.running",
+        "queued": "tui.subagent.status.queued",
+        "pending": "tui.subagent.status.queued",
+        "done": "tui.subagent.status.done",
+        "completed": "tui.subagent.status.done",
+        "error": "tui.subagent.status.error",
+        "failed": "tui.subagent.status.error",
+    }.get(status)
+    return t(key) if key else status
+
+
+def child_meta(child: SubagentChild, now: datetime | None = None) -> str:
+    """``label · 运行中 · 1m 35s · 14 次工具`` — one inline child row's tail."""
+
+    pieces = [child.label or "subagent", child_status_label(child.status)]
+    elapsed = child_elapsed_ms(child, now)
+    if elapsed is not None:
+        pieces.append(format_span(elapsed))
+    pieces.append(t("tui.subagent.tools", n=child.tool_calls))
+    return " · ".join(pieces)
+
+
 def filter_sessions(rows: Sequence[SessionData], query: str) -> list[SessionData]:
     """Case-insensitive substring match on title, project name and id.
 
@@ -200,7 +255,17 @@ class SessionTimeline:
 
     # -- data ------------------------------------------------------------
     def _remember(self, row: SessionData) -> bool:
+        """Add one row; a sub-session only joins the **pinned** block.
+
+        ``page_sessions`` already filters children out of the timeline, but a
+        service that has not started doing so (or an ``upsert`` from an event)
+        must not make a child look like a root group row.  A pinned child stays
+        visible in the pin block — that is the only place folds never reach.
+        """
+
         if not row.id or row.id in self._ids:
+            return False
+        if row.is_subagent and not row.pinned:
             return False
         self._ids.add(row.id)
         if row.pinned:
@@ -271,13 +336,18 @@ class SessionTimeline:
 
 
 __all__ = [
+    "INLINE_CHILD_LIMIT",
     "PINNED_KEY",
     "UNKNOWN_KEY",
     "SessionGroup",
     "SessionPage",
     "SessionTimeline",
+    "child_elapsed_ms",
+    "child_meta",
+    "child_status_label",
     "day_label",
     "filter_sessions",
+    "format_span",
     "group_sessions",
     "local_clock",
     "local_day_key",

@@ -56,6 +56,13 @@ SessionPanel {
     background: $nini-ink;
 }
 
+#readonly-banner {
+    height: auto;
+    padding: 0 1;
+    background: $nini-panel;
+    color: $nini-warn;
+}
+
 TranscriptView {
     height: 1fr;
     background: $nini-ink;

@@ -49,7 +49,7 @@ from nini_cli.tui.keymap import (
     Keymap,
     action_spec,
 )
-from nini_cli.tui.models import Change, PermissionEntry, SessionData
+from nini_cli.tui.models import Change, PermissionEntry, SessionData, SubagentChild
 from nini_cli.tui.pointer import PointerCursor
 from nini_cli.tui.render import flatten_tree
 from nini_cli.tui.session_timeline import SessionPage
@@ -278,6 +278,11 @@ class NiniTUIApp(App[None]):
         self.opening_session: str | None = None
         """Session whose snapshot is in flight (renders the opening line)."""
         self.opening_title = ""
+        #: N140: a subagent transcript opens **read-only**.  While true the
+        #: prompt refuses input and the banner shows `父标题 › label`.
+        self.readonly = False
+        self.readonly_crumb = ""
+        self._readonly_parent: str | None = None
         self._opening_timer: Any | None = None
         self.bootstrap_done = asyncio.Event()
         self._session_allow: set[tuple[str, str]] = set()
@@ -371,6 +376,11 @@ class NiniTUIApp(App[None]):
         if action_id == "session.interrupt" and self.completion_visible():
             self.file_complete.hide()
             return
+        # A read-only subagent transcript has nothing to interrupt: Esc goes
+        # back to the parent session (the only way out of the fold view).
+        if action_id == "session.interrupt" and self.readonly and not self._modal_open():
+            self._exit_readonly()
+            return
         spec = action_spec(action_id)
         handler = getattr(self, spec.handler, None) if spec is not None else None
         if spec is None or handler is None:
@@ -384,6 +394,7 @@ class NiniTUIApp(App[None]):
         with Horizontal(id="work"):
             yield SessionPanel()
             with Vertical(id="chat"):
+                yield Static(id="readonly-banner")
                 yield TranscriptView()
                 yield ApprovalBar()
                 yield QueuePanel()
@@ -452,6 +463,7 @@ class NiniTUIApp(App[None]):
         self.transcript.attach_store(self.store)
         self.transcript.set_scrollbar_mode(self._scrollbar_mode)
         self.sidebar.set_scrollbar_mode(self._scrollbar_mode)
+        self._refresh_readonly_banner()
         self.prompt.focus()
         self._load_model_labels()
         self._refresh_all(force=True)
@@ -1028,6 +1040,9 @@ class NiniTUIApp(App[None]):
     def type_through(self, character: str) -> None:
         """Focus the prompt and insert one character (click-through typing)."""
 
+        if self.readonly:
+            self._toast(t("tui.readonly.blocked"), severity="warning")
+            return
         self.prompt.focus()
         if character:
             self.prompt.insert(character)
@@ -1619,6 +1634,8 @@ class NiniTUIApp(App[None]):
         self.push_screen(QueueScreen(self.store.queue_items()))
 
     def _act_newline(self, action_id: str = "") -> None:
+        if self.readonly:
+            return
         self.prompt.insert("\n")
 
     def _act_command_palette(self, action_id: str = "") -> None:
@@ -1666,12 +1683,18 @@ class NiniTUIApp(App[None]):
             if client is not None and supports(client, "delete_session")
             else None
         )
+        child_loader = (
+            self._load_session_children
+            if client is not None and supports(client, "session_children")
+            else None
+        )
         self.push_screen(
             SessionsScreen(
                 rows,
                 self.store.active_session,
                 loader=loader,
                 deleter=deleter,
+                child_loader=child_loader,
                 has_more=self.store.sessions_has_more,
                 cursor=self.store.sessions_cursor,
             ),
@@ -1695,6 +1718,21 @@ class NiniTUIApp(App[None]):
             has_more=bool(payload.get("has_more")),
             cursor=cursor if isinstance(cursor, str) and cursor else None,
         )
+
+    async def _load_session_children(self, session_id: str) -> list[SubagentChild]:
+        """``GET /api/sessions/{id}/children`` for an expanded parent row."""
+
+        client = self._ensure_client()
+        if not supports(client, "session_children"):
+            return []
+        raw = await client.session_children(session_id)  # type: ignore[attr-defined]
+        children: list[SubagentChild] = []
+        for item in raw if isinstance(raw, list) else []:
+            if isinstance(item, dict):
+                child = SubagentChild.from_wire(item)
+                if child is not None:
+                    children.append(child)
+        return children
 
     def _act_session_interrupt(self, action_id: str = "") -> None:
         if self._modal_open():
@@ -1889,6 +1927,10 @@ class NiniTUIApp(App[None]):
     def action_submit(self, *, priority: bool = False) -> None:
         """Enter sends; Alt+Enter (``priority=True``) sends to the queue head."""
 
+        if self.readonly:
+            # A subagent transcript is a *view*: nothing here can reply to it.
+            self._toast(t("tui.readonly.blocked"), severity="warning")
+            return
         if self.store.pending_permission() is not None:
             self.bell()
             return
@@ -2199,7 +2241,15 @@ class NiniTUIApp(App[None]):
     async def _switch_session(self, session_id: str) -> None:
         await self.open_session(session_id)
 
-    async def open_session(self, session_id: str, *, refresh: bool = False) -> None:
+    async def open_session(
+        self,
+        session_id: str,
+        *,
+        refresh: bool = False,
+        readonly: bool = False,
+        breadcrumb: str = "",
+        parent_id: str | None = None,
+    ) -> None:
         """Open (or re-activate) one session's transcript.
 
         A warm session switches instantly out of the LRU cache; a cold one costs
@@ -2207,10 +2257,15 @@ class NiniTUIApp(App[None]):
         session.  The sidebar highlight moves **before** the request (the click
         must feel immediate), the transcript says ``正在打开 …`` until the page
         lands, and a generation counter drops a late page from an older click.
+
+        ``readonly`` opens a subagent (contract N140): the transcript renders
+        normally but the prompt refuses input, and ``breadcrumb`` (``父标题 ›
+        label``) is shown at the top.  ``parent_id`` is where ``esc`` returns.
         """
 
         if not session_id:
             return
+        self._apply_readonly(readonly, breadcrumb=breadcrumb, parent_id=parent_id)
         self._switch_generation += 1
         generation = self._switch_generation
         if self.store.has_transcript(session_id) and not refresh:
@@ -2265,6 +2320,53 @@ class NiniTUIApp(App[None]):
         session = self.store.sessions.get(session_id)
         title = (session.title or "") if session is not None else ""
         return title or t("tui.newSession")
+
+    # ------------------------------------------------------- read-only subagent
+    def _apply_readonly(
+        self, readonly: bool, *, breadcrumb: str = "", parent_id: str | None = None
+    ) -> None:
+        """Enter/leave the read-only subagent view (N140).
+
+        The prompt is disabled instead of hidden: the reader still sees where a
+        reply *would* go, and `只读（子代理）` sits above the transcript with the
+        breadcrumb back to the parent.
+        """
+
+        self.readonly = bool(readonly)
+        self.readonly_crumb = breadcrumb if readonly else ""
+        self._readonly_parent = parent_id if readonly else None
+        try:
+            self.prompt.read_only = self.readonly
+            self.prompt.placeholder = (
+                t("tui.readonly.placeholder") if self.readonly else t("tui.prompt.placeholder")
+            )
+        except Exception:  # noqa: BLE001 — prompt might not be mounted yet
+            pass
+        self._refresh_readonly_banner()
+
+    def _exit_readonly(self) -> None:
+        """Esc from a subagent transcript: back to its parent (or just unlock)."""
+
+        parent = self._readonly_parent
+        self._apply_readonly(False)
+        if parent:
+            self.run_worker(self.open_session(parent), name="session")
+        else:
+            self._refresh_all(force=True)
+
+    def _refresh_readonly_banner(self) -> None:
+        try:
+            banner = self.query_one("#readonly-banner", Static)
+        except Exception:  # noqa: BLE001 — before compose / teardown race
+            return
+        if self.readonly and self.readonly_crumb:
+            banner.update(
+                Text(t("tui.readonly.banner", crumb=self.readonly_crumb), style=pal.WARN)
+            )
+            banner.display = True
+        else:
+            banner.display = False
+            banner.update(Text(""))
 
     async def _open_recent_session(self) -> None:
         """Enter on an empty prompt with nothing open: the newest session."""
@@ -2515,6 +2617,22 @@ class NiniTUIApp(App[None]):
             return
         # Deleting happens inside the panel (confirm dialog on top, row removed
         # in place); the dialog only ever reports a session to open.
+        if result.readonly:
+            crumb = (
+                f"{result.parent_title} › {result.label}"
+                if result.parent_title
+                else result.label
+            )
+            self.run_worker(
+                self.open_session(
+                    result.session_id,
+                    readonly=True,
+                    breadcrumb=crumb,
+                    parent_id=result.parent_id,
+                ),
+                name="session",
+            )
+            return
         self.run_worker(self._switch_session(result.session_id), name="session")
 
     def _confirm_delete(self, session_id: str) -> None:
