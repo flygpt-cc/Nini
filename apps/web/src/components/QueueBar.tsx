@@ -55,6 +55,10 @@ export function QueueBar() {
               <button
                 type="button"
                 className="queue-btn queue-promote"
+                // Already first: promoting again is a no-op, so say so instead
+                // of leaving a button that appears to do nothing.
+                disabled={item.position <= 1}
+                title={item.position <= 1 ? t('queue.atHead') : t('queue.promote')}
                 onClick={() => void promoteQueueItem(sessionId, item.queue_id)}
               >
                 {t('queue.promote')}

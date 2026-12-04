@@ -4946,7 +4946,11 @@ html.nini-bg *::after {
  * ------------------------------------------------------------------------- */
 .queue-bar {
   flex: none;
-  margin: 0 16px 6px;
+  /* Same column as the composer (max-width 940, centred): a full-bleed strip
+     next to a narrow composer reads as two unrelated pieces of UI. */
+  width: 100%;
+  max-width: 940px;
+  margin: 0 auto 6px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg-soft);

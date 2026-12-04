@@ -1616,8 +1616,12 @@ export const useStore = create<WebStore>()((set, get) => {
         const next = applyQueueOrder(get().queues[sessionId] ?? [], items);
         if (next) {
           set((state) => ({ queues: { ...state.queues, [sessionId]: next } }));
-        } else {
-          await get().loadQueue(sessionId);
+        }
+        // Always reconcile with the service: the local order can be stale when
+        // the turn finished while the click was in flight.
+        await get().loadQueue(sessionId);
+        if (items && Array.isArray(items) && items.length > 1) {
+          get().notify(t('queue.promoted'), 'info');
         }
       } catch (error) {
         if (isAbortError(error)) return;

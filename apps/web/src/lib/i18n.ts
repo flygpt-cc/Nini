@@ -680,6 +680,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '队列 {n}',
     en: 'Queue {n}',
   },
+  'queue.atHead': {
+    zh: '已在队首',
+    en: 'Already first',
+  },
+  'queue.promoted': {
+    zh: '已插队到队首',
+    en: 'Moved to the front',
+  },
   'queue.promote': {
     zh: '↑ 插队',
     en: '↑ Jump',
