@@ -31,6 +31,7 @@ from nini_cli.tui.render import render_message
 from nini_cli.tui.widgets import CommandPaletteScreen, HelpScreen, SessionList
 from rich.color import Color
 from rich.console import Console
+from test_tui_app import sidebar_line
 
 pytestmark = pytest.mark.asyncio
 
@@ -563,14 +564,14 @@ async def test_space_in_a_focused_panel_is_prose_not_a_card_toggle() -> None:
 async def test_session_row_hover_writes_pointer_once_and_restores_on_leave() -> None:
     async with _App(messages=_short_history()) as (app, pilot):
         list_view = app.query_one(SessionList)
-        assert await pilot.hover(list_view, offset=(2, 0))
+        assert await pilot.hover(list_view, offset=(2, sidebar_line(list_view)))
         assert app.pointer.writes == [POINTER_SEQUENCE]
         assert app.pointer.on is True
         assert "点击打开" in app.status_bar._hover_hint
 
         # Sliding inside the same row: no second OSC 22, no extra repaint.
         repaints = list_view.hover_repaints
-        await pilot.hover(list_view, offset=(6, 0))
+        await pilot.hover(list_view, offset=(6, sidebar_line(list_view) + 1))
         assert app.pointer.writes == [POINTER_SEQUENCE]
         assert list_view.hover_repaints == repaints
 
@@ -658,7 +659,8 @@ async def test_panel_rows_make_the_pointer_a_hand_and_dismiss_restores_it() -> N
 
 async def test_opening_a_modal_or_leaving_restores_the_default_cursor() -> None:
     async with _App(messages=_short_history()) as (app, pilot):
-        await pilot.hover(app.query_one(SessionList), offset=(2, 0))
+        view = app.query_one(SessionList)
+        await pilot.hover(view, offset=(2, sidebar_line(view)))
         assert app.pointer.on is True
         app.push_screen(HelpScreen())
         await pilot.pause()
@@ -681,8 +683,14 @@ async def test_hover_row_uses_a_visible_plate_and_a_brand_tick() -> None:
     ]
     async with _App(messages=_short_history(), sessions=sessions) as (app, pilot):
         list_view = app.query_one(SessionList)
-        list_view._hover_index = 1  # second row, not the active one
-        strip = list_view.render_line(2)
+        second = sidebar_line(list_view, 1)
+        index = next(
+            i
+            for i, row in enumerate(list_view._rows)
+            if row.kind == "session" and list_view.line_offset(i) == second
+        )
+        list_view._hover_index = index  # second session, not the active one
+        strip = list_view.render_line(second)
         assert strip.text.startswith("▏")
         backgrounds = {
             segment.style.bgcolor
@@ -691,7 +699,7 @@ async def test_hover_row_uses_a_visible_plate_and_a_brand_tick() -> None:
         }
         assert Color.parse(pal.DARK.HOVER) in backgrounds
         list_view._hover_index = None
-        plain = list_view.render_line(2)
+        plain = list_view.render_line(second)
         assert all(
             segment.style is None or segment.style.bgcolor != Color.parse(pal.DARK.HOVER)
             for segment in plain
@@ -701,7 +709,7 @@ async def test_hover_row_uses_a_visible_plate_and_a_brand_tick() -> None:
 async def test_selected_row_rail_is_not_clipped() -> None:
     async with _App(messages=_short_history()) as (app, pilot):
         list_view = app.query_one(SessionList)
-        strip = list_view.render_line(0)
+        strip = list_view.render_line(sidebar_line(list_view))
         assert strip.cell_length == list_view.size.width
         first = list(strip)[0]
         assert first.text == " "
@@ -805,7 +813,8 @@ async def test_a_slow_snapshot_still_moves_the_highlight_and_shows_loading() -> 
         # Highlight is already on A while its snapshot is still in flight.
         assert app.store.active_session == "ses_a"
         list_view = app.query_one(SessionList)
-        assert list_view._rows[0].active is True
+        index = list_view.row_index("ses_a")
+        assert index is not None and list_view._rows[index].active is True
         assert "正在打开" in app.transcript.visible_text(10)
         # The prompt keeps working during the wait.
         assert app.prompt.has_focus

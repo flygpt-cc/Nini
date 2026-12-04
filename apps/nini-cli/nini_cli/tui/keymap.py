@@ -179,6 +179,20 @@ ACTIONS: tuple[ActionSpec, ...] = (
         group_key="tui.group.session",
     ),
     ActionSpec(
+        "session.sidebar.search",
+        "ctrl+f",
+        "tui.action.session.sidebar.search",
+        "_act_sidebar_search",
+        group_key="tui.group.session",
+    ),
+    ActionSpec(
+        "session.pin.toggle",
+        "<leader>p",
+        "tui.action.session.pin.toggle",
+        "_act_session_pin",
+        group_key="tui.group.session",
+    ),
+    ActionSpec(
         "session.interrupt",
         "escape",
         "tui.action.session.interrupt",

@@ -29,7 +29,7 @@ from nini_cli.tui import palette as pal
 from nini_cli.tui.pointer import DEFAULT_SEQUENCE, POINTER_SEQUENCE, TEXT_SEQUENCE
 from nini_cli.tui.widgets import PromptArea, QueueScreen, SessionList
 from rich.color import Color
-from test_tui_app import FakeClient, settle, tui
+from test_tui_app import FakeClient, settle, sidebar_line, tui
 
 pytestmark = pytest.mark.asyncio
 
@@ -412,7 +412,8 @@ async def test_hovering_the_prompt_is_an_i_beam_written_once() -> None:
 async def test_hovering_a_session_row_stays_a_hand() -> None:
     fake = FakeClient()
     async with tui(fake) as (app, pilot):
-        await pilot.hover(app.query_one(SessionList), offset=(2, 0))
+        view = app.query_one(SessionList)
+        await pilot.hover(view, offset=(2, sidebar_line(view)))
         assert app.pointer.writes[-1] == POINTER_SEQUENCE
         assert app.pointer.shape == "pointer"
 

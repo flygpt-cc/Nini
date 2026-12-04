@@ -17,7 +17,7 @@ from nini_cli.tui.render import render_message
 from nini_cli.tui.widgets import SessionList
 from rich.color import Color
 from rich.console import Console
-from test_tui_app import FakeClient, settle, tui
+from test_tui_app import FakeClient, settle, sidebar_line, tui
 
 FENCE = "`" * 3
 
@@ -262,11 +262,12 @@ async def test_sidebar_elides_long_titles_with_one_line() -> None:
         title = app.sidebar.titles[0]
         assert title.endswith("…")
         widget = app.query_one(SessionList)
-        strip = widget.render_line(0)
+        top = sidebar_line(widget)
+        strip = widget.render_line(top)
         assert strip.text.strip().endswith("…")
         assert "把 TUI" in strip.text
-        # Two lines per row: title, then ``time · count``.
-        meta = widget.render_line(1).text
+        # Two lines per session row: title, then ``time · count``.
+        meta = widget.render_line(top + 1).text
         assert "2 条" in meta
         assert "·" in meta
 
@@ -276,7 +277,7 @@ async def test_sidebar_highlights_the_current_row() -> None:
     fake = FakeClient()
     async with tui(fake) as (app, pilot):
         widget = app.query_one(SessionList)
-        row = widget.render_line(0)
+        row = widget.render_line(sidebar_line(widget))
         assert any(
             segment.style is not None and segment.style.bgcolor == Color.parse(SELECT)
             for segment in row._segments
@@ -428,8 +429,8 @@ async def test_clicking_a_sidebar_row_switches_session() -> None:
     )
     async with tui(fake) as (app, pilot):
         widget = app.query_one(SessionList)
-        # Two lines per row: row 1 starts at y=2.
-        await pilot.click(widget, offset=(4, 2))
+        # Headers occupy the top lines: the second session row starts below.
+        await pilot.click(widget, offset=(4, sidebar_line(widget, 1)))
         await settle(pilot, 0.25)
         assert app.store.active_session == "ses_2"
 

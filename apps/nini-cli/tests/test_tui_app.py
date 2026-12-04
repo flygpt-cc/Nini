@@ -417,6 +417,21 @@ def transcript_text(app: NiniTUIApp, lines: int = 30) -> str:
     return app.transcript.visible_text(lines)
 
 
+def sidebar_line(widget: Any, session: int = 0) -> int:
+    """First content line of the ``session``-th **session** row (0-based).
+
+    The ledger has section/day headers now, so a fixed ``row * 2`` no longer
+    addresses sessions: tests ask the widget's own offset table instead.
+    """
+
+    rows = [
+        index
+        for index, row in enumerate(widget._rows)
+        if getattr(row, "kind", "session") == "session"
+    ]
+    return widget.line_offset(rows[session])
+
+
 # --------------------------------------------------------------------- startup
 async def test_startup_renders_three_zones() -> None:
     fake = FakeClient(paired=2)

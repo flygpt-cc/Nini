@@ -29,7 +29,7 @@ import shlex
 import subprocess
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -78,6 +78,7 @@ from nini_cli.tui.widgets import (
     SessionPanel,
     SessionSelected,
     SessionsScreen,
+    SidebarAction,
     SplashScreen,
     StatusBar,
     TranscriptView,
@@ -295,6 +296,10 @@ class NiniTUIApp(App[None]):
         self.bootstrap_done = asyncio.Event()
         self._session_allow: set[tuple[str, str]] = set()
         self._clients = 1
+        #: `info.capabilities` — contract §32's `sessions.pin` lives here and in
+        #: `server.hello`; keeping our own copy means a hello that omits the
+        #: list cannot silently hide the pin entry.
+        self.capabilities: list[str] = []
         self._bootstrapping = False
         self._exiting = False
         self._last_change: Change | None = None
@@ -378,6 +383,24 @@ class NiniTUIApp(App[None]):
         if action_id == LEADER_KEY_ACTION:
             self._arm_leader()
             return
+        # The sidebar filter owns Esc (clear + close) and Enter (open the
+        # highlighted row) while it is visible: the global priority bindings
+        # would otherwise abort the turn / submit the prompt from under it.
+        if self._sidebar_search_visible():
+            if action_id == "session.interrupt":
+                self.sidebar.close_search()
+                return
+            if action_id == "session.new":
+                self.sidebar.close_search()
+        # With the ledger focused, End/Home move the row cursor instead of the
+        # transcript (``end`` is an App-level priority binding).
+        if isinstance(self.focused, SessionList):
+            if action_id == "messages.bottom":
+                self.query_one(SessionList).action_cursor_last()
+                return
+            if action_id == "messages.top":
+                self.query_one(SessionList).action_cursor_first()
+                return
         # `escape` is a *priority* app binding (interrupt the turn), so it never
         # reaches the prompt's own key handler. When the `@` panel is open, the
         # first Esc must close the panel instead of aborting the agent.
@@ -607,6 +630,9 @@ class NiniTUIApp(App[None]):
             info = await client.info()
             if isinstance(info, dict):
                 self.store.server = dict(info)
+                caps = info.get("capabilities")
+                if isinstance(caps, list):
+                    self.capabilities = [str(item) for item in caps if isinstance(item, str)]
                 # `/api/info` carries the live budget (§24); the ws hello may
                 # not.  Either way the bar goes determinate only when told.
                 self.store.set_max_iterations(info.get("max_iterations"))
@@ -1255,8 +1281,37 @@ class NiniTUIApp(App[None]):
         self._refresh_status()
 
     def _refresh_sidebar(self) -> None:
-        self.sidebar.update_view(self.store, self._clients)
+        self.sidebar.update_view(
+            self.store,
+            self._clients,
+            workspace_root=self.workspace_root,
+            can_pin=self.pin_capable(),
+        )
         self._sidebar_ready = True
+
+    def _sidebar_search_visible(self) -> bool:
+        try:
+            return self.sidebar.search_visible
+        except Exception:  # noqa: BLE001 — before mount / teardown race
+            return False
+
+    def pin_capable(self) -> bool:
+        """Contract §32 pin is opt-in: advertise bit *and* client method.
+
+        A service that does not advertise ``sessions.pin`` gets no pin entry at
+        all (an older daemon has no ``pinned_at``); the method check keeps a
+        protocol double that only implements the read side from showing one.
+        """
+
+        capabilities = set(self.capabilities)
+        server = self.store.server if isinstance(self.store.server, dict) else {}
+        advertised = server.get("capabilities")
+        if isinstance(advertised, list):
+            capabilities.update(str(item) for item in advertised if isinstance(item, str))
+        if "sessions.pin" not in capabilities:
+            return False
+        client = self._client
+        return client is not None and supports(client, "set_pin")
 
     def _primary_key(self, action_id: str) -> str:
         display = self.keymap.display(action_id)
@@ -1672,6 +1727,34 @@ class NiniTUIApp(App[None]):
     def _act_sidebar_toggle(self, action_id: str = "") -> None:
         self.action_toggle_sidebar()
 
+    def _act_sidebar_search(self, action_id: str = "") -> None:
+        """``ctrl+f``: filter the *loaded* sidebar rows (never the whole archive)."""
+
+        if self._modal_open():
+            return
+        panel = self.sidebar
+        if not panel.display:
+            panel.display = True
+        self._refresh_sidebar()
+        panel.show_search()
+
+    def on_sidebar_action(self, message: SidebarAction) -> None:
+        """Non-session rows: fold toggle, "new session here", pin, search hint."""
+
+        message.stop()
+        if message.action == "expand:current":
+            self.sidebar.toggle_current(True)
+        elif message.action == "collapse:current":
+            self.sidebar.toggle_current(False)
+        elif message.action == "new-here":
+            self._act_session_new()
+        elif message.action == "pin:toggle":
+            self._act_session_pin()
+        elif message.action == "search:older":
+            # The full picker pages backwards; the sidebar only filters what is
+            # already loaded (the row says so).
+            self._open_sessions()
+
     def _act_session_new(self, action_id: str = "") -> None:
         if self._modal_open():
             return
@@ -1801,6 +1884,48 @@ class NiniTUIApp(App[None]):
             self._toast(t("tui.noSessionToDelete"))
             return
         self._confirm_delete(session_id)
+
+    def _act_session_pin(self, action_id: str = "") -> None:
+        """Pin / unpin the open session (contract §32), idempotent by intent."""
+
+        if self._modal_open():
+            return
+        session = self.store.active
+        if session is None:
+            self._toast(t("tui.noSessionToPin"))
+            return
+        if not self.pin_capable():
+            self._toast(t("tui.pinUnsupported"))
+            return
+        self.run_worker(self._toggle_pin(session.id), name="pin")
+
+    async def _toggle_pin(self, session_id: str) -> None:
+        """Optimistic pin: the rail moves now, a failure puts it back.
+
+        The service returns the session with its new ``pinned_at``; an older
+        double that returns nothing keeps the optimistic local value.
+        """
+
+        session = self.store.sessions.get(session_id)
+        if session is None:
+            return
+        previous = session.pinned_at
+        pinned = not session.pinned
+        session.pinned_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()) if pinned else None
+        self.store._sort_sessions()
+        self._refresh_views(Change(sessions_changed=True))
+        client = self._ensure_client()
+        try:
+            raw = await client.set_pin(session_id, pinned=pinned)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 — the row must not lie
+            session.pinned_at = previous
+            self.store._sort_sessions()
+            self._refresh_views(Change(sessions_changed=True))
+            self._toast(t("tui.pinFailed", detail=exc), severity="error")
+            return
+        if isinstance(raw, Mapping) and raw.get("id"):
+            self.store.upsert_session(raw)
+        self._refresh_views(Change(sessions_changed=True))
 
     def _act_model_list(self, action_id: str = "") -> None:
         if self._modal_open():
@@ -2697,10 +2822,39 @@ class NiniTUIApp(App[None]):
     def _rename_result(self, title: str | None) -> None:
         session = self.store.active
         if title and session is not None:
-            session.title = title
-            self.store.add_system_message("· " + t("tui.renamed", title=session.short_title))
-            self._refresh_views(Change(structural=True, sessions_changed=True))
+            self.run_worker(self._apply_rename(session.id, title), name="rename")
         self.prompt.focus()
+
+    async def _apply_rename(self, session_id: str, title: str) -> None:
+        """Persist a rename through ``PATCH /api/sessions/{id}`` (contract TBD).
+
+        The title is painted optimistically (the row and the header move now);
+        a server that cannot rename is refused **before** the optimistic edit,
+        so the ledger never claims a rename that never happened. A failed call
+        restores the old title.
+        """
+
+        session = self.store.sessions.get(session_id)
+        if session is None:
+            return
+        client = self._ensure_client()
+        if not supports(client, "update_session"):
+            self._toast(t("tui.renameUnsupported"), severity="warning")
+            return
+        previous = session.title
+        session.title = title
+        self._refresh_views(Change(structural=True, sessions_changed=True))
+        try:
+            raw = await client.update_session(session_id, title=title)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 — roll back, then say so
+            session.title = previous
+            self._refresh_views(Change(structural=True, sessions_changed=True))
+            self._toast(t("tui.renameFailed", detail=exc), severity="error")
+            return
+        if isinstance(raw, Mapping) and raw.get("id"):
+            self.store.upsert_session(raw)
+        self.store.add_system_message("· " + t("tui.renamed", title=session.short_title))
+        self._refresh_views(Change(structural=True, sessions_changed=True))
 
     def _known_models(self) -> list[str]:
         models: list[str] = []
@@ -2968,6 +3122,7 @@ class NiniTUIApp(App[None]):
             pass
         try:
             self.sidebar.query_one(".panel-title", Static).update(t("tui.sidebar.title"))
+            self.sidebar.query_one("#session-search", Input).placeholder = t("tui.sidebar.search")
         except Exception:  # noqa: BLE001 — sidebar not built yet
             pass
         self._refresh_all(force=True)

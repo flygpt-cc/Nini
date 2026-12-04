@@ -8,6 +8,7 @@ session costs the same as a 10-message one.
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from bisect import bisect_right
 from collections.abc import Iterable, Sequence
@@ -56,7 +57,9 @@ from nini_cli.tui.render import (
 from nini_cli.tui.session_timeline import (
     INLINE_CHILD_LIMIT,
     SessionTimeline,
+    build_sidebar_sections,
     child_meta,
+    filter_sessions,
     local_clock,
 )
 from nini_cli.tui.status_line import compose_status_line
@@ -392,25 +395,68 @@ class SessionSelected(Message):
         self.session_id = session_id
 
 
+ROW_HEADER = "header"
+ROW_SESSION = "session"
+ROW_ACTION = "action"
+"""Sidebar row kinds. Headers and actions are one line tall, sessions two."""
+
+CURRENT_PROJECT_LIMIT = 3
+"""Current-project rows shown before ``＋ 还有 N 个`` folds the rest."""
+
+
 @dataclass
 class _Row:
-    """One two-line sidebar entry."""
+    """One sidebar row: a section/day header, a session, or an action.
 
-    id: str
-    title: str
-    meta: str
-    status: str
-    active: bool
+    Heights differ (header 1–2 lines, session 2, action 1), so ``SessionList``
+    keeps a precomputed offset table instead of the old ``divmod(y, 2)``.
+    """
+
+    kind: str = ROW_SESSION
+    id: str = ""
+    title: str = ""
+    meta: str = ""
+    status: str = "idle"
+    active: bool = False
+    #: Header second line — the current project's root path.
+    detail: str = ""
+    #: Action row id: ``expand:current`` / ``collapse:current`` / ``new-here``
+    #: / ``pin:toggle`` / ``search:older``.
+    action: str = ""
+    height: int = 2
+    #: ``current`` / ``pinned`` / ``timeline`` / ``day`` / ``search`` / ``pin``.
+    section: str = ""
+
+
+class SidebarAction(Message):
+    """A click / Enter on a non-session row (``＋ 还有 N 个``, ``＋ 新建``…)."""
+
+    def __init__(self, action: str) -> None:
+        super().__init__()
+        self.action = action
 
 
 class SessionList(ScrollView):
-    """Two-line rows: title over ``time · count``, painted straight to Strips."""
+    """Three-section ledger (当前项目 / 置顶 / 时间线) with variable line heights.
+
+    A row is a header (1–2 lines), a session (2 lines: title over ``meta``) or
+    an action (1 line).  Painting and hit-testing both go through ``_starts``, a
+    precomputed prefix table, so nothing assumes a fixed row height any more.
+    """
 
     can_focus = True
     FOCUS_ON_CLICK = True
     """Clicking a row opens the session *and* focuses the list (arrow keys),
     while any printable key is routed back to the prompt with the character
     intact (see ``NiniTUIApp._on_key``)."""
+
+    BINDINGS = [
+        Binding("up", "cursor_up", "up", show=False),
+        Binding("down", "cursor_down", "down", show=False),
+        Binding("home", "cursor_first", "first", show=False),
+        Binding("end", "cursor_last", "last", show=False),
+        Binding("enter", "open_cursor", "open", show=False),
+    ]
 
     DEFAULT_CSS = """
     SessionList {
@@ -430,6 +476,9 @@ class SessionList(ScrollView):
     def __init__(self) -> None:
         super().__init__(id="session-list")
         self._rows: list[_Row] = []
+        self._starts: list[int] = []
+        self._total_height = 0
+        self._cursor: int | None = None
         self._row_console = Console(width=40, color_system="truecolor", force_terminal=False)
         self._hover_index: int | None = None
         self.hover_repaints = 0
@@ -437,13 +486,28 @@ class SessionList(ScrollView):
     # -- data ------------------------------------------------------------
     def set_rows(self, rows: list[_Row]) -> None:
         self._rows = rows
+        self._reflow()
+        if (
+            self._cursor is None
+            or self._cursor >= len(rows)
+            or rows[self._cursor].kind != ROW_SESSION
+        ):
+            self._cursor = self.default_cursor()
         if self._hover_index is not None and self._hover_index >= len(rows):
             self._hover_index = None
-        self._sync_size()
         self.refresh()
 
+    def _reflow(self) -> None:
+        self._starts = []
+        top = 0
+        for row in self._rows:
+            self._starts.append(top)
+            top += max(1, row.height)
+        self._total_height = top
+        self._sync_size()
+
     def _sync_size(self) -> None:
-        self.virtual_size = Size(max(1, self.size.width), len(self._rows) * 2)
+        self.virtual_size = Size(max(1, self.size.width), max(1, self._total_height))
 
     def on_resize(self) -> None:
         self._sync_size()
@@ -456,37 +520,143 @@ class SessionList(ScrollView):
             mode = "auto"
         self.set_class(mode == "hidden", "scrollbar-hidden")
 
+    # -- rows / cursor ---------------------------------------------------
+    @property
+    def rows(self) -> list[_Row]:
+        return list(self._rows)
+
+    @property
+    def cursor(self) -> int | None:
+        return self._cursor
+
+    def row_index(self, session_id: str) -> int | None:
+        """Row index of a session (tests / deep links); ``None`` when absent."""
+
+        for index, row in enumerate(self._rows):
+            if row.kind == ROW_SESSION and row.id == session_id:
+                return index
+        return None
+
+    def line_offset(self, index: int) -> int:
+        """First content line of row ``index`` (the offset table in public)."""
+
+        return self._starts[index] if 0 <= index < len(self._starts) else 0
+
+    def default_cursor(self) -> int | None:
+        for index, row in enumerate(self._rows):
+            if row.kind == ROW_SESSION and row.active:
+                return index
+        return self.first_session_index()
+
+    def first_session_index(self) -> int | None:
+        return next(
+            (index for index, row in enumerate(self._rows) if row.kind == ROW_SESSION),
+            None,
+        )
+
+    def last_session_index(self) -> int | None:
+        return next(
+            (
+                index
+                for index in range(len(self._rows) - 1, -1, -1)
+                if self._rows[index].kind == ROW_SESSION
+            ),
+            None,
+        )
+
+    def _next_session(self, start: int, step: int) -> int | None:
+        probe = start + step
+        while 0 <= probe < len(self._rows):
+            if self._rows[probe].kind == ROW_SESSION:
+                return probe
+            probe += step
+        return None
+
+    def move_cursor(self, step: int) -> None:
+        """Move between session rows, skipping headers and action rows."""
+
+        current = self._cursor
+        if current is None or current >= len(self._rows):
+            target = self.default_cursor() if step > 0 else self.last_session_index()
+        else:
+            target = self._next_session(current, step)
+        if target is None:
+            return
+        self._cursor = target
+        self._scroll_to_row(target)
+        self.refresh()
+
+    def set_cursor(self, index: int | None) -> None:
+        if index is None or not (0 <= index < len(self._rows)):
+            return
+        if self._rows[index].kind != ROW_SESSION:
+            return
+        self._cursor = index
+        self._scroll_to_row(index)
+        self.refresh()
+
+    def _scroll_to_row(self, index: int) -> None:
+        if not self._starts:
+            return
+        top = self._starts[index]
+        height = max(1, self._rows[index].height)
+        viewport = self.size.height
+        start = int(self.scroll_offset.y)
+        if top < start:
+            self.scroll_to(y=top, animate=False)
+        elif viewport > 0 and top + height > start + viewport:
+            self.scroll_to(y=top + height - viewport, animate=False)
+
+    # -- keyboard --------------------------------------------------------
+    def action_cursor_up(self) -> None:
+        self.move_cursor(-1)
+
+    def action_cursor_down(self) -> None:
+        self.move_cursor(1)
+
+    def action_cursor_first(self) -> None:
+        self.set_cursor(self.first_session_index())
+
+    def action_cursor_last(self) -> None:
+        self.set_cursor(self.last_session_index())
+
+    def action_open_cursor(self) -> None:
+        if self._cursor is None or self._cursor >= len(self._rows):
+            return
+        row = self._rows[self._cursor]
+        if row.kind == ROW_SESSION:
+            self.post_message(SessionSelected(row.id))
+
     # -- painting --------------------------------------------------------
     @staticmethod
     def _tint(style: str, background: str | None) -> str:
         return f"{style} on {background}" if background else style
 
     def _dot(self, row: _Row) -> tuple[str, str]:
+        if row.section == "pinned":
+            return "★", pal.BRAND
         if row.status in {"error", "failed"}:
             return "●", pal.ERR
         if row.status in {"running", "pending"}:
             return "●", pal.BRAND
         return "·", pal.FAINT
 
-    def _row_line(self, row: _Row, sub: int, width: int) -> Strip:
-        hovered = (
-            not row.active
-            and self._hover_index is not None
-            and self._hover_index < len(self._rows)
-            and self._rows[self._hover_index].id == row.id
-        )
-        background = pal.SELECT if row.active else (pal.HOVER if hovered else None)
+    def _row_line(self, row: _Row, index: int, sub: int, width: int) -> Strip:
+        cursor = index == self._cursor
+        hovered = not row.active and self._hover_index == index
+        background = pal.SELECT if row.active else (pal.HOVER if (hovered or cursor) else None)
 
         def paint(chunk: str, fg: str | None = None, bg: str | None = background) -> None:
             style = " ".join(part for part in (fg or "", f"on {bg}" if bg else "") if part)
             text.append(chunk, style=style)
 
         text = Text()
-        # One-column rail: indigo block for the open session, a brand tick while
-        # hovered.  It starts at column 0 of the content, so nothing is clipped.
+        # One-column rail: indigo block for the open session, a brand tick for
+        # the keyboard cursor / hovered row.  It starts at column 0, so nothing
+        # is clipped.
         if row.active:
             paint(" ", bg=pal.BRAND)
-        elif hovered:
+        elif cursor or hovered:
             paint("▏", fg=pal.BRAND)
         else:
             paint(" ")
@@ -495,7 +665,7 @@ class SessionList(ScrollView):
             paint(" " + mark + " ", fg=colour)
             limit = max(4, width - 5)
             title = truncate_cells(row.title, limit)
-            paint(title, fg=f"bold {pal.TEXT}" if row.active else pal.DIM)
+            paint(title, fg=f"bold {pal.TEXT}" if row.active or cursor else pal.DIM)
         else:
             paint("   ")
             paint(truncate_cells(row.meta, max(4, width - 5)), fg=pal.FAINT)
@@ -504,15 +674,59 @@ class SessionList(ScrollView):
         strip = Strip(list(text.render(self._row_console))).adjust_cell_length(width)
         return strip_background(strip, pal.SIDEBAR)
 
+    def _header_line(self, row: _Row, sub: int, width: int) -> Strip:
+        text = Text()
+        if row.section == "day":
+            text.append("  " + truncate_cells(row.title, max(4, width - 2)), style=pal.FAINT)
+        elif row.section == "empty":
+            text.append(truncate_cells(row.title, width), style=pal.FAINT)
+        else:
+            mark = {"current": "▍ ", "pinned": "★ ", "timeline": ""}.get(row.section, "")
+            text.append(truncate_cells(mark + row.title, width), style=f"bold {pal.DIM}")
+        if sub > 0:
+            text = Text()
+            text.append("  " + truncate_cells(row.detail, max(4, width - 2)), style=pal.FAINT)
+        text.pad_right(max(0, width - text.cell_len))
+        strip = Strip(list(text.render(self._row_console))).adjust_cell_length(width)
+        return strip_background(strip, pal.SIDEBAR)
+
+    def _action_line(self, row: _Row, index: int, width: int) -> Strip:
+        hovered = self._hover_index == index
+        text = Text()
+        text.append(" ", style=f"on {pal.HOVER}" if hovered else "")
+        text.append(
+            truncate_cells(row.title, max(4, width - 1)),
+            style=f"{pal.FAINT} on {pal.HOVER}" if hovered else pal.FAINT,
+        )
+        if hovered and text.cell_len < width:
+            text.append(" " * (width - text.cell_len), style=f"on {pal.HOVER}")
+        strip = Strip(list(text.render(self._row_console))).adjust_cell_length(width)
+        return strip_background(strip, pal.SIDEBAR)
+
+    def _row_index_at(self, content_y: int) -> int | None:
+        if not self._rows or content_y < 0 or content_y >= self._total_height:
+            return None
+        index = bisect_right(self._starts, content_y) - 1
+        if 0 <= index < len(self._rows):
+            return index
+        return None
+
     def render_line(self, y: int) -> Strip:
         width = self.size.width
         if width <= 0:
             return strip_background(Strip.blank(1), pal.SIDEBAR)
         # ``y`` is viewport-relative: add the scroll offset to reach the row.
-        index, sub = divmod(y + int(self.scroll_offset.y), 2)
-        if index >= len(self._rows):
+        content_y = y + int(self.scroll_offset.y)
+        index = self._row_index_at(content_y)
+        if index is None:
             return strip_background(Strip.blank(width), pal.SIDEBAR)
-        return self._row_line(self._rows[index], sub, width)
+        row = self._rows[index]
+        sub = content_y - self._starts[index]
+        if row.kind == ROW_HEADER:
+            return self._header_line(row, sub, width)
+        if row.kind == ROW_ACTION:
+            return self._action_line(row, index, width)
+        return self._row_line(row, index, sub, width)
 
     async def _on_key(self, event: Any) -> None:
         """Any printable key is prose: hand it back to the prompt, char intact."""
@@ -524,11 +738,14 @@ class SessionList(ScrollView):
 
     def _row_at(self, event: Any) -> int | None:
         y = int(event.y) - int(self.styles.padding.top) + int(self.scroll_offset.y)
-        index = y // 2
-        return index if 0 <= index < len(self._rows) else None
+        return self._row_index_at(y)
 
     def row_at_screen(self, screen_x: float, screen_y: float) -> int | None:
-        """Row index under a *screen* coordinate (the app classifies the pointer)."""
+        """Clickable row (session / action) under a *screen* coordinate.
+
+        Headers answer ``None``: the pointer stays an arrow and a click there
+        does nothing, exactly like the section titles.
+        """
 
         region = self.region
         if not (region.x <= int(screen_x) < region.right):
@@ -538,13 +755,17 @@ class SessionList(ScrollView):
         )
         if local < 0:
             return None
-        index = local // 2
-        return index if 0 <= index < len(self._rows) else None
+        index = self._row_index_at(local)
+        if index is None or self._rows[index].kind == ROW_HEADER:
+            return None
+        return index
 
     def on_mouse_move(self, event: Any) -> None:
         """Row tint under the pointer; OSC 22 is written by the app's classifier."""
 
         index = self._row_at(event)
+        if index is not None and self._rows[index].kind == ROW_HEADER:
+            index = None
         if index == self._hover_index:
             return  # moving inside the same row: zero repaint, zero OSC writes
         self._hover_index = index
@@ -561,15 +782,27 @@ class SessionList(ScrollView):
         # Selecting text in the ledger must not also switch sessions.
         if self.text_selection is not None:
             return
-        index = self._row_at(event)
-        if index is not None:
-            event.stop()
-            self.focus()
-            self.post_message(SessionSelected(self._rows[index].id))
+        index = self.row_at_screen(event.screen_x, event.screen_y)
+        if index is None:
+            return
+        row = self._rows[index]
+        event.stop()
+        self.focus()
+        if row.kind == ROW_ACTION:
+            self.post_message(SidebarAction(row.action))
+            return
+        self._cursor = index
+        self.post_message(SessionSelected(row.id))
 
 
 class SessionPanel(Vertical):
-    """Session ledger: current item tinted, 2-cell indigo bar, no wrapping."""
+    """Session ledger with three blocks: 当前项目 / 置顶 / 时间线.
+
+    Grouping is a rendering concern: the data layer keeps contract §32's order
+    (pinned first, then newest ``updated_at``) untouched, and
+    :func:`~nini_cli.tui.session_timeline.build_sidebar_sections` splits the
+    loaded rows here.
+    """
 
     DEFAULT_CSS = """
     SessionPanel {
@@ -578,6 +811,14 @@ class SessionPanel(Vertical):
         background: $nini-sidebar;
     }
     .panel-title { height: 1; color: $nini-faint; margin-bottom: 1; }
+    #session-search {
+        height: 1;
+        display: none;
+        background: $nini-sidebar;
+        border: none;
+        padding: 0 1;
+    }
+    #session-search.visible { display: block; }
     #session-list { height: 1fr; background: $nini-sidebar; border: none; padding: 0; }
     #session-footer { height: 1; color: $nini-faint; }
     """
@@ -586,49 +827,244 @@ class SessionPanel(Vertical):
         super().__init__(id="sidebar")
         self._titles: list[str] = []
         self._clients_text = ""
+        self._store: TuiStore | None = None
+        self._clients = 1
+        self._workspace_root = ""
+        self._can_pin = False
+        self._search_text = ""
+        self._expanded_current = False
+        self._footer = ""
 
     def compose(self) -> ComposeResult:
         yield Static(t("tui.sidebar.title"), classes="panel-title")
+        yield Input(placeholder=t("tui.sidebar.search"), id="session-search")
         yield SessionList()
         yield Static("", id="session-footer")
 
-    def update_view(self, store: TuiStore, clients: int) -> None:
-        rows: list[_Row] = []
-        self._titles = []
-        for sid in store.session_order:
-            session = store.sessions.get(sid)
-            if session is None:
-                continue
-            # The count is "how many messages are in memory for this session",
-            # not "how many it has" — with lazy loading the latter is unknown
-            # until the session is opened (the footer shows the same number).
-            count = store.loaded_count(sid) if store.has_transcript(sid) else 0
-            meta = " · ".join(
-                part
-                for part in (
-                    relative_time(session.updated_at),
-                    t("tui.session.count", count=count) if count else "",
-                )
-                if part
-            )
-            rows.append(
-                _Row(
-                    id=session.id,
-                    title=session.title or t("tui.newSession"),
-                    meta=meta,
-                    status=session.status or "idle",
-                    active=session.id == store.active_session,
-                )
-            )
-            self._titles.append(truncate_cells(session.title or t("tui.newSession"), 26))
+    # -- data ------------------------------------------------------------
+    def update_view(
+        self,
+        store: TuiStore,
+        clients: int,
+        *,
+        workspace_root: str = "",
+        can_pin: bool = False,
+    ) -> None:
+        self._store = store
+        self._clients = clients
+        self._workspace_root = workspace_root
+        self._can_pin = can_pin
+        self.rebuild()
+
+    def rebuild(self) -> None:
+        store = self._store
+        if store is None:
+            return
+        rows = self._build_rows(store)
         self.query_one(SessionList).set_rows(rows)
-        footer = self.query_one("#session-footer", Static)
-        remote = max(0, clients - 1)
-        label = t("tui.clients", clients=clients)
+        self._footer = self._footer_text(store)
+        self.query_one("#session-footer", Static).update(Text(self._footer, style=pal.FAINT))
+
+    def _footer_text(self, store: TuiStore) -> str:
+        query = self._search_text.strip()
+        if query:
+            count = len(filter_sessions(self._session_rows(store), query))
+            return t("tui.sidebar.searchStatus", query=query, count=count)
+        remote = max(0, self._clients - 1)
+        label = t("tui.clients", clients=self._clients)
         if remote:
             label += t("tui.clients.remote", remote=remote)
         self._clients_text = label
-        footer.update(Text(label, style=pal.FAINT))
+        return label
+
+    @staticmethod
+    def _session_rows(store: TuiStore) -> list[SessionData]:
+        return [store.sessions[sid] for sid in store.session_order if sid in store.sessions]
+
+    @staticmethod
+    def _pretty_root(path: str) -> str:
+        """``/Users/me`` → ``~`` for the header line (the mock's ``~/nini``)."""
+
+        home = os.path.expanduser("~")
+        if home and home != "~" and (path == home or path.startswith(home + os.sep)):
+            return "~" + path[len(home) :]
+        return path
+
+    def _build_rows(self, store: TuiStore) -> list[_Row]:
+        rows: list[_Row] = []
+        self._titles = []
+        groups = build_sidebar_sections(
+            self._session_rows(store),
+            self._workspace_root,
+            query=self._search_text,
+        )
+        seen_sections: set[str] = set()
+        for group in groups:
+            if group.section not in seen_sections:
+                seen_sections.add(group.section)
+                label = t("tui.sidebar.timeline") if group.section == "timeline" else group.label
+                header = _Row(
+                    kind=ROW_HEADER,
+                    id=f"header:{group.section}",
+                    title=label,
+                    section=group.section,
+                    detail=self._pretty_root(group.detail) if group.detail else "",
+                    height=2 if group.detail else 1,
+                )
+                rows.append(header)
+            if group.section == "timeline":
+                rows.append(
+                    _Row(
+                        kind=ROW_HEADER,
+                        id=f"day:{group.key}",
+                        title=group.label,
+                        section="day",
+                        height=1,
+                    )
+                )
+            items = list(group.items)
+            total = len(items)
+            if group.section == "current" and not self._expanded_current:
+                items = items[:CURRENT_PROJECT_LIMIT]
+            for session in items:
+                rows.append(self._session_row(store, session, group.section))
+                self._titles.append(truncate_cells(session.title or t("tui.newSession"), 26))
+            if group.section == "current":
+                folded = total - len(items)
+                if total > CURRENT_PROJECT_LIMIT:
+                    expanded = self._expanded_current
+                    rows.append(
+                        _Row(
+                            kind=ROW_ACTION,
+                            id="action:current-fold",
+                            title=(
+                                t("tui.sidebar.less")
+                                if expanded
+                                else t("tui.sidebar.more", n=folded)
+                            ),
+                            action="collapse:current" if expanded else "expand:current",
+                            height=1,
+                            section="current",
+                        )
+                    )
+                rows.append(
+                    _Row(
+                        kind=ROW_ACTION,
+                        id="action:new-here",
+                        title=t("tui.sidebar.newHere"),
+                        action="new-here",
+                        height=1,
+                        section="current",
+                    )
+                )
+        if not groups and self._search_text.strip():
+            rows.append(
+                _Row(
+                    kind=ROW_HEADER,
+                    id="header:empty",
+                    title=t("tui.sessions.noMatch"),
+                    section="empty",
+                    height=1,
+                )
+            )
+        if self._can_pin and store.active is not None:
+            pinned = store.active.pinned
+            rows.append(
+                _Row(
+                    kind=ROW_ACTION,
+                    id="action:pin",
+                    title=t("tui.sidebar.unpin") if pinned else t("tui.sidebar.pin"),
+                    action="pin:toggle",
+                    height=1,
+                    section="pin",
+                )
+            )
+        if self._search_text.strip() and store.sessions_has_more:
+            rows.append(
+                _Row(
+                    kind=ROW_ACTION,
+                    id="action:search-older",
+                    title=t("tui.sidebar.searchOlder"),
+                    action="search:older",
+                    height=1,
+                    section="search",
+                )
+            )
+        return rows
+
+    def _session_row(self, store: TuiStore, session: SessionData, section: str) -> _Row:
+        # The count is "how many messages are in memory for this session", not
+        # "how many it has" — with lazy loading the latter is unknown until the
+        # session is opened (the footer shows the same number).
+        count = store.loaded_count(session.id) if store.has_transcript(session.id) else 0
+        meta = " · ".join(
+            part
+            for part in (
+                relative_time(session.updated_at),
+                t("tui.session.count", count=count) if count else "",
+            )
+            if part
+        )
+        return _Row(
+            id=session.id,
+            title=session.title or t("tui.newSession"),
+            meta=meta,
+            status=session.status or "idle",
+            active=session.id == store.active_session,
+            section=section,
+            height=2,
+        )
+
+    # -- search / fold state --------------------------------------------
+    @property
+    def search_visible(self) -> bool:
+        try:
+            return self.query_one("#session-search", Input).display
+        except Exception:  # noqa: BLE001 — before compose
+            return False
+
+    @property
+    def search_text(self) -> str:
+        return self._search_text
+
+    @property
+    def can_pin(self) -> bool:
+        return self._can_pin
+
+    def show_search(self) -> None:
+        field = self.query_one("#session-search", Input)
+        field.add_class("visible")
+        field.display = True
+        field.focus()
+        field.cursor_position = len(field.value)
+
+    def close_search(self) -> None:
+        field = self.query_one("#session-search", Input)
+        field.value = ""
+        self._search_text = ""
+        field.remove_class("visible")
+        field.display = False
+        self.rebuild()
+        self.query_one(SessionList).focus()
+
+    def set_query(self, query: str) -> None:
+        self._search_text = query
+        self.rebuild()
+
+    def toggle_current(self, expanded: bool | None = None) -> None:
+        self._expanded_current = not self._expanded_current if expanded is None else bool(expanded)
+        self.rebuild()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        if event.input.id != "session-search":
+            return
+        self.set_query(event.value)
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id != "session-search":
+            return
+        event.stop()
+        self.query_one(SessionList).action_open_cursor()
 
     @property
     def titles(self) -> list[str]:
@@ -640,6 +1076,10 @@ class SessionPanel(Vertical):
     @property
     def clients_text(self) -> str:
         return self._clients_text
+
+    @property
+    def footer_text(self) -> str:
+        return self._footer
 
 
 # ----------------------------------------------------------------- transcript
