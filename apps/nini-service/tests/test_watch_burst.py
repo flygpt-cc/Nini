@@ -325,8 +325,18 @@ def test_ignored_directories_produce_no_events(tmp_path) -> None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("x")
             (workspace / "src").mkdir()
-            (workspace / "src" / "app.py").write_text("print('hi')")
-            await asyncio.sleep(2.2)
+            # A recursive watcher learns about a *new* directory a beat after the
+            # mkdir; a write that lands inside that gap is reported for `src`
+            # only (or not at all), which made this test pass on a fast laptop
+            # and fail on a loaded CI box.  Keep writing until the event for the
+            # file shows up, then let the merge window drain.
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                (workspace / "src" / "app.py").write_text("print('hi')")
+                await asyncio.sleep(0.2)
+                if any(event["data"]["path"] == "src/app.py" for event in recorder.changed):
+                    break
+            await asyncio.sleep(0.5)
         finally:
             stop.set()
             await asyncio.wait_for(task, 10)

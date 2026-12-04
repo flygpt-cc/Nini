@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 from nini_service.files import FileService
 
@@ -113,9 +117,54 @@ def test_diff_outside_git_is_empty(client: TestClient) -> None:
     assert body["path"] == "hello.txt"
 
 
-def test_diff_inside_git_repo_is_read_only() -> None:
-    repo_root = Path(__file__).resolve().parents[3]
-    service = FileService(repo_root)
-    body = service.diff("pnpm-lock.yaml")
+def _git_repo(root: Path) -> None:
+    """A throwaway repo with one commit and a pristine, pinned git identity.
+
+    ``HOME`` is redirected into ``root`` so a developer's (or runner's)
+    ``~/.gitconfig`` — commit signing, hooks, ``init.defaultBranch`` — cannot
+    change the outcome, and ``safe.directory`` never has to be configured.
+    """
+
+    env = {
+        "PATH": os.environ.get("PATH", ""),
+        "HOME": str(root),
+        "XDG_CONFIG_HOME": str(root),
+        "GIT_CONFIG_GLOBAL": str(root / ".gitconfig"),
+        "GIT_CONFIG_SYSTEM": os.devnull,
+        "GIT_AUTHOR_NAME": "test",
+        "GIT_AUTHOR_EMAIL": "test@example.com",
+        "GIT_COMMITTER_NAME": "test",
+        "GIT_COMMITTER_EMAIL": "test@example.com",
+    }
+    (root / "app.py").write_text("print('v1')\n", encoding="utf-8")
+    for argv in (
+        ["init", "-q"],
+        ["add", "-A"],
+        ["commit", "-qm", "v1"],
+    ):
+        subprocess.run(  # noqa: S603, S607 - fixed argv, no shell
+            ["git", *argv], cwd=root, check=True, capture_output=True, text=True, env=env
+        )
+
+
+def test_diff_inside_git_repo_is_read_only(tmp_path: Path) -> None:
+    """The diff of a dirty tree is returned — and the tree is not touched.
+
+    The repo is built here rather than taken from the checkout the tests happen
+    to live in: a source tarball (or a shallow export) is not a work tree, and
+    the test used to fail for that reason alone.
+    """
+
+    if shutil.which("git") is None:  # pragma: no cover - dev boxes always have git
+        pytest.skip("git is not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git_repo(repo)
+    (repo / "app.py").write_text("print('v2')\n", encoding="utf-8")
+
+    body = FileService(repo).diff("app.py")
     assert body["is_git"] is True
-    assert isinstance(body["diff"], str)
+    assert "-print('v1')" in body["diff"]
+    assert "+print('v2')" in body["diff"]
+    # Read-only: reading the diff must not stage, stash or rewrite anything.
+    assert (repo / "app.py").read_text(encoding="utf-8") == "print('v2')\n"
