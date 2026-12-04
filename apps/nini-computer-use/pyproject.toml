@@ -1,6 +1,6 @@
 [project]
 name = "nini-computer-use"
-version = "0.3.1"
+version = "0.4.0"
 description = "Nini computer-use MCP server (macOS): screenshot, windows, mouse and keyboard control"
 requires-python = ">=3.12"
 dependencies = []

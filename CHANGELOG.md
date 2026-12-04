@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.4.0] - 2026-12-05
+
+### Added
+
+- carry the subagent wire types (§33) through SDK, web and mobile
+- subagent `task` tool with fan-out, depends_on and write conflicts
+- subagent fan-in contract, budgets and attached cancel cascade
+- two-sided token estimate with tighten-only calibration (S1 W1.1)
+- run '!cmd' as a detached background job ('<leader>k' stops it)
+- background shell jobs with a shared cwd sandbox
+- manage project roots, surface the cwd hint, SDK support (R2/R4)
+- file API per-root reads, session cwd moves, root removal
+- register the shell's project root, then create the session there (R1)
+- GET/POST /api/workspaces and a multi-root cwd check (R1)
+- one RootSet for workspace + registered project roots (R1)
+- three-block sidebar with pin, search and real rename
+- rename a session from the web console and the app
+- sessions.rename RPC + rename/pin client helpers (§35)
+- rename a session in place via PATCH /api/sessions/{id} (§35)
+- name the real turn budget in the checkpoint pause copy
+- stamp turn.finished with agent_version and model
+
+### Changed
+
+- keep the chat title and its rename entry on one row
+- keep sessions.rename out of the frozen METHODS tuple
+
+### Fixed
+
+- surface a refused PTY cwd from '!cmd' (R4.2)
+- trust an explicit checkpoint count instead of the local trace
+- join prompt.dequeued to turn.started and report enqueued_at
+
+### Docs
+
+- record the R2/R4 verification transcript
+- run the eval scripts through uv (the repo needs Python 3.12)
+
+### Internal
+
+- prove `task` fan-out over the real HTTP + WS API (§33)
+- allow the `const { drop, ...rest }` omit idiom
+- subagent execution dispatch plan (lead)
+- wrap get_shell_job onto one line
+- pin list_workspaces / register_workspace against respx (R1)
+- e2e the session rename flow against a stub service
+- freeze a holdout session set disjoint from the dev set
+
 ## [0.2.0] - 2026-12-04
 
 ### Added
