@@ -66,9 +66,7 @@ def connect(db: Path) -> sqlite3.Connection:
 
 def load_sessions(conn: sqlite3.Connection) -> dict[str, dict]:
     sessions: dict[str, dict] = {}
-    for row in conn.execute(
-        "select id, parent_id, agent, model, time_created from session_v2"
-    ):
+    for row in conn.execute("select id, parent_id, agent, model, time_created from session_v2"):
         sessions[row["id"]] = {
             "id": row["id"],
             "parent_id": row["parent_id"],

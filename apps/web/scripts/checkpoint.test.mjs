@@ -35,7 +35,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { compileForNode, webDir } from './lib/compile-ts.mjs';
+import { compileForNode } from './lib/compile-ts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(here, '..', 'src');

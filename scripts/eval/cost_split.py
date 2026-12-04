@@ -45,9 +45,7 @@ def main() -> int:
     conn = sqlite3.connect(f"file:{args.db}?mode=ro", uri=True)
     buckets = {"input": 0.0, "output": 0.0, "cache_read": 0.0}
     try:
-        rows = conn.execute(
-            "select data from session_message where type='assistant'"
-        ).fetchall()
+        rows = conn.execute("select data from session_message where type='assistant'").fetchall()
     finally:
         conn.close()
 
@@ -63,8 +61,11 @@ def main() -> int:
         fx = FX_USD_CNY if price.get("currency", "CNY") == "USD" else 1.0
         buckets["input"] += int(tokens.get("input") or 0) * price["input"] / 1e6 * fx
         buckets["output"] += (
-            int(tokens.get("output") or 0) + int(tokens.get("reasoning") or 0)
-        ) * price["output"] / 1e6 * fx
+            (int(tokens.get("output") or 0) + int(tokens.get("reasoning") or 0))
+            * price["output"]
+            / 1e6
+            * fx
+        )
         buckets["cache_read"] += int(cache.get("read") or 0) * price["cache_read"] / 1e6 * fx
 
     total = sum(buckets.values())
