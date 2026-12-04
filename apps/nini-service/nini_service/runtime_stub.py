@@ -192,6 +192,9 @@ class MemoryRuntime:
         # `providers.json` default mirrored here so /api/info and the WS hello
         # stay truthful after `PUT /api/providers/default` (the stub has no model).
         self._default_ref: str | None = None
+        # R1 writable roots: path -> project row (in-memory; the stub has no
+        # `projects` table, a real daemon uses SqliteRuntime's rows).
+        self._roots: dict[str, dict[str, Any]] = {}
 
     # ------------------------------------------------------------------ info
     def info(self) -> dict[str, Any]:
@@ -204,6 +207,28 @@ class MemoryRuntime:
                 "provider_id": provider_id or None,
             }
         return {"model": "echo", "model_source": "echo", "provider_id": None}
+
+    # -- writable roots (R1) -----------------------------------------------
+    async def workspace_roots(self) -> list[dict[str, Any]]:
+        return sorted(
+            (dict(row) for row in self._roots.values()),
+            key=lambda row: (str(row.get("last_used") or row.get("created_at") or ""), row["path"]),
+            reverse=True,
+        )
+
+    async def register_workspace(self, path: str | Path) -> dict[str, Any]:
+        from nini_core.roots import project_row, real_path
+
+        resolved = real_path(path)
+        key = str(resolved)
+        stamp = iso(now())
+        row = self._roots.get(key)
+        if row is None:
+            row = project_row(resolved, created_at=stamp, last_used=stamp)
+        else:
+            row = {**row, "last_used": stamp}
+        self._roots[key] = row
+        return row
 
     def set_default_model(self, ref: str) -> dict[str, Any]:
         """Validate against ``providers.json``, then remember the new default.

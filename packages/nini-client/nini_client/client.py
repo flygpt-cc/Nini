@@ -243,6 +243,19 @@ class NiniClient:
     async def get_session(self, session_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/api/sessions/{_seg(session_id)}") or {}
 
+    # ---------------------------------------------------------------- roots
+    async def list_workspaces(self) -> dict[str, Any]:
+        """`GET /api/workspaces` → `{roots: [...], workspace: "..."}` (R1)."""
+        return await self._request("GET", "/api/workspaces") or {}
+
+    async def register_workspace(self, path: str) -> dict[str, Any]:
+        """`POST /api/workspaces {"path"}` — make a directory writable (R1).
+
+        Idempotent on the daemon (same real path never forks a row); a service
+        older than R1 answers 404, which callers treat as "no such feature".
+        """
+        return await self._request("POST", "/api/workspaces", json_body={"path": path}) or {}
+
     async def update_session(self, session_id: str, *, title: str | None = None) -> dict[str, Any]:
         """Rename a session: ``PATCH /api/sessions/{id}`` with ``{"title": ...}``.
 
