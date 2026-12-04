@@ -18,6 +18,7 @@
     "e2e:queue": "node scripts/e2e-queue.mjs",
     "e2e:drawer": "node scripts/e2e-drawer.mjs",
     "e2e:pin": "node scripts/e2e-pin.mjs",
+    "e2e:rename": "node scripts/e2e-rename.mjs",
     "e2e:mode-remote": "node scripts/e2e-remote-entry.mjs",
     "e2e:composer": "node scripts/e2e-composer-safe-area.mjs",
     "e2e:margin": "node scripts/composer-margin.test.mjs --e2e",
