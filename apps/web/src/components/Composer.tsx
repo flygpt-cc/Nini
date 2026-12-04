@@ -34,6 +34,7 @@ import {
   type Trigger,
 } from '../lib/composerTrigger';
 import {
+  desktopInvoke,
   isDesktop,
   listenFileDrop,
   pickFiles,
@@ -566,6 +567,14 @@ export function Composer() {
         notify(t('composer.notice.mcp'));
         break;
       case 'import':
+        // The desktop shell can read opencode.db; the browser cannot. Prefer
+        // the native Import window and only fall back to the notice.
+        if (isDesktop()) {
+          void desktopInvoke('nini_desktop_open_import').catch(() =>
+            notify(t('composer.notice.import')),
+          );
+          return;
+        }
         notify(t('composer.notice.import'));
         break;
     }

@@ -84,6 +84,7 @@ fn main() {
             commands::nini_desktop_open_project,
             commands::nini_desktop_connect_remote,
             commands::nini_desktop_open_client,
+            commands::nini_desktop_open_import,
             commands::nini_desktop_record_remote,
             commands::nini_desktop_pairings,
             commands::nini_desktop_pairing_record,

@@ -268,6 +268,13 @@ pub fn nini_desktop_record_remote(app: AppHandle, remote: ClientRemote) -> Resul
 ///
 /// The full `clientToken` is returned here on purpose (the console needs it to
 /// reconnect); everything user-visible is the masked `tokenHint`.
+/// `/import` in the console: the browser cannot read `opencode.db`, but the
+/// desktop shell ships an Import window, so open it instead of a dead notice.
+#[tauri::command]
+pub fn nini_desktop_open_import(app: AppHandle) {
+    crate::windows::open_import_window(&app);
+}
+
 #[tauri::command]
 pub fn nini_desktop_pairings(app: AppHandle) -> Value {
     let path = app.state::<AppState>().language_path();
