@@ -1,12 +1,13 @@
-"""Contract §24: the tool-round budget (default 32, ``NINI_MAX_ITERATIONS``).
+"""Contract §24 + §34: the tool-round budget is a checkpoint, not a turn's end.
 
 The reported defect was a turn that silently stopped after 8 rounds. These tests
 pin the three things that made it a defect:
 
-* the default is 32 (an ordinary multi-file refactor fits),
+* the default interval is 32 (an ordinary multi-file refactor fits),
 * ``NINI_MAX_ITERATIONS`` overrides it, and a typo cannot break the daemon,
-* hitting the budget is *reported* — ``message.completed{error:"max_iterations",
-  iterations:N}`` — instead of a bare ``error`` event that reads like a crash.
+* reaching it is *reported* — and since §34 the same turn continues automatically
+  (``turn.checkpoint``), or, with ``max_auto_continues=0``, ends honestly with
+  ``turn.finished{reason:"checkpoint_exhausted"}`` instead of a silent stop.
 """
 
 from __future__ import annotations
@@ -81,12 +82,13 @@ async def test_ten_tool_rounds_are_no_longer_cut_short(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_exhausted_budget_is_reported_on_message_completed(tmp_path) -> None:
+async def test_checkpoint_ends_the_turn_when_auto_continue_is_off(tmp_path) -> None:
+    """$34: `max_auto_continues=0` is the pre-§34 behaviour at a checkpoint."""
     script = [
         tool_turn(call("write", {"path": f"g{index}.txt", "content": str(index)}))
         for index in range(3)
     ]
-    runtime = await _runtime(tmp_path, script, max_iterations=2)
+    runtime = await _runtime(tmp_path, script, max_iterations=2, max_auto_continues=0)
     session = await runtime.create_session()
     await runtime.prompt(session.id, "three files, two rounds")
     await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=20.0)
@@ -96,8 +98,16 @@ async def test_exhausted_budget_is_reported_on_message_completed(tmp_path) -> No
     assert not (tmp_path / "ws" / "g2.txt").exists(), "the budget must actually stop the loop"
 
     events = await runtime.replay(0)
+    assert not [item for item in events if event_type(item) == "turn.checkpoint"]
+    finished = [
+        event_data(item) for item in events if event_type(item) == "turn.finished"
+    ]
+    assert finished[-1]["reason"] == "checkpoint_exhausted"
+    assert finished[-1]["iterations"] == 2
+    assert "checkpoints" not in finished[-1], "no auto-continue happened"
+
     completed = [event_data(item) for item in events if event_type(item) == "message.completed"]
-    limit = [item for item in completed if item.get("error") == "max_iterations"]
+    limit = [item for item in completed if item.get("error") == "checkpoint_exhausted"]
     assert len(limit) == 1
     assert limit[0]["iterations"] == 2
     assert limit[0]["message_id"].startswith("msg_")

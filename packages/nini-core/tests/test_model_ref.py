@@ -313,3 +313,25 @@ def test_agent_wire_model_keeps_openrouter_refs(tmp_path, monkeypatch):
     assert agent.wire_model("deepseek/deepseek-chat:free") == "deepseek/deepseek-chat:free"
     assert agent.wire_model("openrouter/openai/gpt-5") == "openai/gpt-5"
     assert agent.wire_model("deepseek-flash") == "deepseek-flash"
+
+
+def test_stub_echo_model_falls_back_to_the_configured_default(tmp_path, monkeypatch):
+    """A session that stored `echo` (no provider yet) must not send `echo` on the wire."""
+    monkeypatch.setenv("NINI_HOME", str(_write_providers(tmp_path)))
+    provider = OpenAICompatProvider(base_url="http://or.test/v1", api_key="k")
+    provider.provider_id = "openrouter"
+    agent = Agent(
+        workspace=tmp_path / "ws",
+        provider=provider,
+        bus=None,
+        store=None,
+        permissions=None,
+        tools=None,
+    )
+    agent.model = "deepseek-v4-pro"
+    assert agent.wire_model_for("echo") == "deepseek-v4-pro"
+    assert agent.wire_model_for("default") == "deepseek-v4-pro"
+    assert agent.wire_model_for("") == "deepseek-v4-pro"
+    assert agent.wire_model_for(None) == "deepseek-v4-pro"
+    # An explicit model still wins.
+    assert agent.wire_model_for("deepseek-flash") == "deepseek-flash"

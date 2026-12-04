@@ -96,19 +96,63 @@ _ID_SUFFIX_RE = re.compile(r"[a-z0-9]{1,64}")
 
 
 DEFAULT_MAX_ITERATIONS = 32
-"""Contract §24: tool rounds per turn before the loop gives up.
+"""Contract §34: the *checkpoint interval*, not the end of a turn.
 
-The old default (8) was low enough that ordinary multi-file work ran out and the
-turn ended mid-task with a silent stop. 32 covers a realistic refactor and is
-overridable with ``NINI_MAX_ITERATIONS``.
+Reaching this many model rounds publishes ``turn.checkpoint`` and the same turn
+keeps going (up to :data:`DEFAULT_MAX_AUTO_CONTINUES` times). 32 covers a
+realistic refactor before the client is told "still going"; overridable with
+``NINI_MAX_ITERATIONS``. ``NINI_MAX_AUTO_CONTINUES=0`` restores the pre-§34
+behaviour (stop at the checkpoint).
 """
 
+DEFAULT_MAX_AUTO_CONTINUES = 3
+"""Contract §34: how many times one turn may continue itself past a checkpoint.
 
-#: Contract §29: the only legal ``turn.finished.reason`` values.
-TURN_REASONS = frozenset({"completed", "aborted", "error", "max_iterations", "empty"})
+``0`` = the pre-§34 behaviour (a checkpoint ends the turn with
+``checkpoint_exhausted``). Overridable with ``NINI_MAX_AUTO_CONTINUES``.
+"""
+
+DEFAULT_TURN_BUDGET_SECONDS = 1800.0
+"""Contract §34: wall-clock ceiling of one turn (30 min), like a tool budget.
+
+Checked after every step; exceeding it ends the turn through the same
+"summarise what is done / what remains" path as an exhausted checkpoint.
+"""
+
+DEFAULT_TURN_BUDGET_TOKENS = 400_000
+"""Contract §34: token ceiling of one turn (input + output + reasoning)."""
+
+CONTINUE_DIRECTIVE = (
+    "Automatic continuation (engine notice, not a new user message): you are in the "
+    "middle of the original task. Keep going from exactly where you stopped and do not "
+    "summarise what is unfinished — use tools until the task is really done, then answer "
+    "with a short summary.\n"
+    "（自动继续：直接接着做原任务，不要总结未完成的部分，任务真正完成后才做简短总结。）"
+)
+"""Contract §34 rule: the in-turn, system-level nudge after a checkpoint.
+
+It is appended to the *system* prompt of the running turn, never stored as a
+message: the transcript and the provider request gain no extra ``user`` turn.
+"""
+
+WRAPUP_DIRECTIVE = (
+    "Stop working now (engine notice: the turn reached its checkpoint or budget limit). "
+    "Do not call any tool. Reply with a short two-part summary: what is DONE and what "
+    "REMAINS (bullet list, no apologies).\n"
+    "（收尾：不要再调用工具，只输出「已完成」与「剩余步骤」两部分。）"
+)
+"""Contract §34 rule 2: the model must hand back a done/remaining summary."""
+
+
+#: Contract §29 (+ §34): the only legal ``turn.finished.reason`` values.
+#: ``max_iterations`` is kept for replayed pre-§34 event logs.
+TURN_REASONS = frozenset(
+    {"completed", "aborted", "error", "max_iterations", "empty", "checkpoint_exhausted"}
+)
 
 #: Visible text the engine appends to the turn's assistant message when the model
-#: itself said nothing meaningful. ``{limit}`` is filled from ``max_iterations``.
+#: itself said nothing meaningful. ``{limit}`` is filled from ``max_iterations``
+#: (``{attempt}`` / ``{steps}`` for ``checkpoint_exhausted``).
 #: The language follows ``NINI_LOCALE`` (default ``zh``, the product UI language).
 TURN_NOTICES: dict[str, dict[str, str]] = {
     "empty": {
@@ -126,10 +170,26 @@ TURN_NOTICES: dict[str, dict[str, str]] = {
             "to keep going, or split the task."
         ),
     },
+    "checkpoint_exhausted": {
+        "zh": (
+            "本回合已自动继续 {attempt} 次（共 {steps} 步），达到上限。"
+            "发送「继续」可以接着做，或把任务拆小。"
+        ),
+        "en": (
+            "This turn auto-continued {attempt} time(s) over {steps} steps and hit the "
+            "limit. Send \u201ccontinue\u201d to keep going, or split the task."
+        ),
+    },
 }
 
 
-def turn_notice(kind: str, *, limit: int | None = None, locale: str | None = None) -> str:
+def turn_notice(
+    kind: str,
+    *,
+    limit: int | None = None,
+    locale: str | None = None,
+    **fields: Any,
+) -> str:
     """The visible notice for ``kind`` in the configured language.
 
     ``NINI_LOCALE`` is read at call time so a TUI can switch language without a
@@ -138,7 +198,14 @@ def turn_notice(kind: str, *, limit: int | None = None, locale: str | None = Non
     messages = TURN_NOTICES[kind]
     language = (locale or os.environ.get("NINI_LOCALE") or "zh").strip().lower()
     template = messages.get(language) or messages["zh"]
-    return template.format(limit=limit) if limit is not None else template
+    values: dict[str, Any] = {"limit": limit if limit is not None else ""}
+    values.update(fields)
+    return template.format(**values)
+
+
+def _usage_tokens(usage: Usage) -> int:
+    """Whole-turn token accounting, same definition as contract §33 subagents."""
+    return int(usage.input_tokens + usage.output_tokens + usage.reasoning_tokens)
 
 
 def _error_summary(exc: BaseException, limit: int = 300) -> str:
@@ -190,6 +257,9 @@ class Agent:
         model: str | None = None,
         system_prompt: str | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
+        max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES,
+        turn_budget_seconds: float = DEFAULT_TURN_BUDGET_SECONDS,
+        turn_budget_tokens: int = DEFAULT_TURN_BUDGET_TOKENS,
         bash_timeout: float = DEFAULT_BASH_TIMEOUT,
         max_output: int = DEFAULT_MAX_OUTPUT,
         context_messages: int = DEFAULT_CONTEXT_MESSAGES,
@@ -217,6 +287,11 @@ class Agent:
         self.model = model
         self.system_prompt = system_prompt or DEFAULT_SYSTEM_PROMPT
         self.max_iterations = max(int(max_iterations), 1)
+        # Contract §34: `max_iterations` is the checkpoint interval; this is how
+        # many times a turn may continue itself past one (0 = pre-§34 behaviour).
+        self.max_auto_continues = max(int(max_auto_continues), 0)
+        self.turn_budget_seconds = max(float(turn_budget_seconds), 0.0)
+        self.turn_budget_tokens = max(int(turn_budget_tokens), 0)
         self.bash_timeout = float(bash_timeout)
         self.max_output = int(max_output)
         self.budget = ContextBudget(
@@ -240,6 +315,11 @@ class Agent:
         # runtime right before `start()`, consumed by every `_transcript()` call
         # of that turn and dropped when the turn ends — never persisted.
         self._turn_system: dict[str, str] = {}
+        # Contract §34: the in-turn system-level directive of the *running* turn
+        # (automatic continuation / wrap-up). Same lifecycle as `_turn_system`,
+        # but engine-owned: it is replaced at each checkpoint and never persisted,
+        # so the transcript gains no extra `user` message.
+        self._turn_directive: dict[str, str] = {}
         # Contract §28: called (synchronously, in the loop) once a turn task has
         # fully finished — normal completion, provider error or abort. The
         # runtime uses it to drain the prompt queue; it is deliberately *not*
@@ -262,11 +342,28 @@ class Agent:
         else:
             self._turn_system.pop(session_id, None)
 
+    def set_turn_directive(self, session_id: str, text: str | None) -> None:
+        """Attach (or clear) the engine's own system-level in-turn directive.
+
+        Contract §34: an automatic continuation must reach the model as a *system*
+        instruction — never as a new ``user`` message — so neither the stored
+        transcript nor the provider request grows an extra user turn.
+        """
+
+        if text:
+            self._turn_directive[session_id] = text
+        else:
+            self._turn_directive.pop(session_id, None)
+
     def _effective_system(self, session_id: str) -> str:
+        parts = [self.system_prompt]
         extra = self._turn_system.get(session_id)
-        if not extra:
-            return self.system_prompt
-        return f"{self.system_prompt}\n\n{extra}"
+        if extra:
+            parts.append(extra)
+        directive = self._turn_directive.get(session_id)
+        if directive:
+            parts.append(directive)
+        return "\n\n".join(parts)
 
     # -- lifecycle ---------------------------------------------------------
     def is_running(self, session_id: str) -> bool:
@@ -317,6 +414,7 @@ class Agent:
         self._last_turns.pop(session_id, None)
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)
+        self._turn_directive.pop(session_id, None)
         self._turn_ctx.pop(session_id, None)
         self._pending_user_message.pop(session_id, None)
         self._turn_started.pop(session_id, None)
@@ -384,6 +482,7 @@ class Agent:
         self._state.clear()
         self._turn_started.clear()
         self._turn_system.clear()
+        self._turn_directive.clear()
         self._turn_ctx.clear()
         self._pending_user_message.clear()
 
@@ -425,6 +524,7 @@ class Agent:
             self.permissions.end_turn(session_id, turn_id)
             self._turns.pop(session_id, None)
             self._turn_system.pop(session_id, None)
+            self._turn_directive.pop(session_id, None)
             self._scopes.pop(session_id, None)
             self._state.pop(session_id, None)
             self._turn_ctx.pop(session_id, None)
@@ -486,8 +586,15 @@ class Agent:
             "duration_ms": duration_ms,
             "steps": steps,
         }
-        if reason == "max_iterations":
+        if reason in {"max_iterations", "checkpoint_exhausted"}:
+            # The interval that was reached (same key as the legacy §24 surface,
+            # so a client that already renders "N 轮" needs no new branch).
             data["iterations"] = self.max_iterations
+        # Contract §34 rule 3: how many automatic continuations this turn did.
+        # Absent (not 0) for turns that never reached a checkpoint.
+        checkpoints = int(turn.get("checkpoints") or 0)
+        if checkpoints:
+            data["checkpoints"] = checkpoints
         error = turn.get("error")
         if reason == "error" and error:
             # A one-line summary, never a stack trace: the client renders it next
@@ -514,6 +621,7 @@ class Agent:
             "reason": reason,
             "duration_ms": duration_ms,
             "steps": steps,
+            "checkpoints": int(turn.get("checkpoints") or 0),
             "finished_at": iso_now(),
         }
 
@@ -533,7 +641,7 @@ class Agent:
         session = await self.store.get_session(session_id)
         if session is None:
             raise SessionNotFound(session_id)
-        model = self._wire_model(session.get("model") or self.model)
+        model = self.wire_model_for(session.get("model"))
         ctx = ToolContext(
             workspace=self.workspace,
             bash_timeout=self.bash_timeout,
@@ -541,14 +649,20 @@ class Agent:
             env=self.env,
         )
 
-        last_assistant: dict[str, Any] | None = None
-        last_usage = Usage()
-        exhausted = True
         # Contract §29: one "step" is one model round; tool-only turns are what
         # makes a turn long, so the count is what the TUI shows as "完成 · N 步".
         tool_calls_total = 0
-        for _ in range(self.max_iterations):
+        # Contract §34 bookkeeping: `window_steps` counts rounds since the last
+        # checkpoint, `attempt` how many automatic continuations already happened.
+        window_steps = 0
+        attempt = 0
+        tokens_used = 0
+        # Set when a checkpoint is refused (or a hard budget ran out): the loop
+        # stops asking for work and the turn wraps up with a done/remaining summary.
+        stop_cause: str | None = None
+        while True:
             turn["steps"] = int(turn.get("steps") or 0) + 1
+            window_steps += 1
             transcript = await self._transcript(session_id)
             assistant = await self._create_message(session_id, "assistant")
             self._state[session_id] = {
@@ -566,9 +680,8 @@ class Agent:
             await self._flush_reasoning(
                 session_id, assistant, "".join(self._state[session_id].get("reasoning", []))
             )
-            last_assistant, last_usage = assistant, usage
+            tokens_used += _usage_tokens(usage)
             if not tool_calls:
-                exhausted = False
                 await self._finish_assistant_message(
                     session_id,
                     assistant,
@@ -583,32 +696,140 @@ class Agent:
             for call in tool_calls:
                 await self._execute_tool(session_id, assistant["id"], call, ctx)
 
-        if exhausted and last_assistant is not None:
-            # Contract §24 + §29: an exhausted budget is *reported* — on the
-            # message (`error` + `iterations`) and as `turn.finished{
-            # reason:"max_iterations"}`, plus a visible line so the user knows
-            # sending "继续" is the way to continue. Never a silent stop.
-            notice = turn_notice("max_iterations", limit=self.max_iterations)
-            await self._append_notice(session_id, last_assistant, notice, kind="max_iterations")
-            await self.bus.publish(
-                "message.updated",
-                session_id,
-                {"message": build_message(last_assistant).model_dump(mode="json")},
+            # Contract §34 rule 4: a hard budget is checked after *every* step, so
+            # a runaway turn stops mid-window instead of at the next checkpoint.
+            if self._budget_exhausted(turn, tokens_used):
+                stop_cause = "checkpoint_exhausted"
+                break
+            if window_steps >= self.max_iterations:
+                # Contract §34: reaching the interval is a *checkpoint*, not the
+                # end of the turn. Same `turn_id`, same transcript, no new user
+                # message — just an event and a system-level nudge.
+                if attempt < self.max_auto_continues:
+                    attempt += 1
+                    window_steps = 0
+                    await self._publish_checkpoint(
+                        session_id, turn, attempt=attempt, tokens_used=tokens_used
+                    )
+                    self.set_turn_directive(session_id, CONTINUE_DIRECTIVE)
+                    continue
+                stop_cause = "checkpoint_exhausted"
+                break
+
+        if stop_cause is not None:
+            # Contract §34 rule 2: out of automatic continuations (or out of
+            # budget) — the model first hands back "done / remaining", then the
+            # turn ends as `checkpoint_exhausted`. Never a silent stop.
+            await self._finish_checkpoint_exhausted(
+                session_id, turn, model, attempt=attempt, tokens_used=tokens_used
             )
-            await self.bus.publish(
-                "message.completed",
-                session_id,
-                {
-                    "message_id": last_assistant["id"],
-                    "usage": last_usage.to_dict(),
-                    "error": "max_iterations",
-                    "iterations": self.max_iterations,
-                    "notice": "max_iterations",
-                },
-            )
-            turn["reason"] = "max_iterations"
 
         await self._set_status(session_id, "idle")
+
+    def _budget_exhausted(self, turn: dict[str, Any], tokens_used: int) -> str | None:
+        """Contract §34 rule 4: ``None`` or the name of the budget that ran out."""
+
+        if self.turn_budget_tokens > 0 and tokens_used > self.turn_budget_tokens:
+            return "tokens"
+        if self.turn_budget_seconds > 0:
+            started = float(turn.get("started_monotonic") or 0.0)
+            if started and time.monotonic() - started > self.turn_budget_seconds:
+                return "seconds"
+        return None
+
+    async def _publish_checkpoint(
+        self,
+        session_id: str,
+        turn: dict[str, Any],
+        *,
+        attempt: int,
+        tokens_used: int,
+    ) -> None:
+        """Broadcast ``turn.checkpoint`` (contract §34).
+
+        Deliberately cheap: it publishes one event and touches no transcript. A
+        failed publish must not end the turn — the loop keeps going, the client
+        merely misses one marker.
+        """
+        started = float(turn.get("started_monotonic") or time.monotonic())
+        # Bookkeeping for `turn.finished.checkpoints`: the count is what the turn
+        # did, no matter how it ends (completed / exhausted / aborted / error).
+        turn["checkpoints"] = attempt
+        data: dict[str, Any] = {
+            "message_id": turn.get("message_id"),
+            "step": int(turn.get("steps") or 0),
+            "attempt": attempt,
+            "max_auto_continues": self.max_auto_continues,
+            "auto": True,
+            "tokens_used": tokens_used,
+            "elapsed_ms": max(0, int((time.monotonic() - started) * 1000)),
+        }
+        try:
+            await self.bus.publish("turn.checkpoint", session_id, data)
+        except Exception:  # noqa: BLE001 - a marker must never kill a live turn
+            log.exception("could not publish turn.checkpoint for %s", session_id)
+
+    async def _finish_checkpoint_exhausted(
+        self,
+        session_id: str,
+        turn: dict[str, Any],
+        model: str | None,
+        *,
+        attempt: int,
+        tokens_used: int,
+    ) -> None:
+        """Wrap the turn up: ask for done/remaining, then close it honestly.
+
+        Contract §34 rule 2: after the last automatic continuation the model gets
+        exactly one more round with :data:`WRAPUP_DIRECTIVE` (system level, no new
+        user message). Tool calls in that round are ignored on purpose — the turn
+        is over; executing them would restart the work it is wrapping up.
+        """
+        self.set_turn_directive(session_id, WRAPUP_DIRECTIVE)
+        turn["steps"] = int(turn.get("steps") or 0) + 1
+        assistant = await self._create_message(session_id, "assistant")
+        self._state[session_id] = {
+            "message_id": assistant["id"],
+            "text_part_id": None,
+            "reasoning_part_id": None,
+            "text": [],
+            "reasoning": [],
+            "tool_calls": 0,
+        }
+        text = ""
+        usage = Usage()
+        try:
+            transcript = await self._transcript(session_id)
+            text, usage, _ = await self._stream_assistant(session_id, assistant, transcript, model)
+            await self._flush_text(session_id, assistant, text)
+            await self._flush_reasoning(
+                session_id, assistant, "".join(self._state[session_id].get("reasoning", []))
+            )
+        except Exception as exc:  # noqa: BLE001 - the turn must still close
+            log.warning("wrap-up round failed for %s: %s", session_id, exc)
+        tokens_used += _usage_tokens(usage)
+        if not str(text).strip():
+            # A silent wrap-up would reproduce the §29 defect ("… and then nothing").
+            notice = turn_notice(
+                "checkpoint_exhausted",
+                attempt=attempt,
+                steps=int(turn.get("steps") or 0),
+            )
+            await self._append_notice(
+                session_id, assistant, notice, kind="checkpoint_exhausted"
+            )
+            text = notice
+        await self._complete_message(
+            session_id,
+            assistant,
+            text,
+            usage,
+            error="checkpoint_exhausted",
+            extra={"iterations": self.max_iterations},
+        )
+        turn["reason"] = "checkpoint_exhausted"
+        turn["checkpoints"] = attempt
+        turn["tokens_used"] = tokens_used
 
     async def _finish_assistant_message(
         self,
@@ -1294,6 +1515,17 @@ class Agent:
     def wire_model(self, model: str | None = None) -> str | None:
         """The bare model id a gateway expects (defaults to this agent's model)."""
         return self._wire_model(self.model if model is None else model)
+
+    def wire_model_for(self, stored: str | None) -> str | None:
+        """The model to put on the wire for a session.
+
+        A session created while no provider was configured stores ``echo`` (the
+        local stub). Sending that to a real gateway is a 503 ``model_not_found``,
+        so an unset/stub value means "use the configured default".
+        """
+        if stored is None or str(stored).strip() in {"", "echo", "default"}:
+            stored = None
+        return self._wire_model(stored or self.model)
 
     def _wire_model(self, model: str | None) -> str | None:
         """Normalise a stored ``provider/model`` ref for the wire.

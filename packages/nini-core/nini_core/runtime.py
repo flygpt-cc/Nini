@@ -35,7 +35,13 @@ from ._compat import (
     new_id,
     now,
 )
-from .agent import DEFAULT_MAX_ITERATIONS, Agent
+from .agent import (
+    DEFAULT_MAX_AUTO_CONTINUES,
+    DEFAULT_MAX_ITERATIONS,
+    DEFAULT_TURN_BUDGET_SECONDS,
+    DEFAULT_TURN_BUDGET_TOKENS,
+    Agent,
+)
 from .bus import EventBus
 from .context import (
     DEFAULT_CONTEXT_CHARS,
@@ -84,7 +90,16 @@ item is answered with ``429 queue_full`` instead of being silently accepted.
 """
 
 MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
-"""Contract §24: overrides the 32 tool-round default for one environment."""
+"""Contract §24 / §34: the checkpoint interval (model rounds between them)."""
+
+MAX_AUTO_CONTINUES_ENV = "NINI_MAX_AUTO_CONTINUES"
+"""Contract §34: automatic continuations per turn (``0`` = stop at a checkpoint)."""
+
+TURN_BUDGET_SECONDS_ENV = "NINI_TURN_BUDGET_SECONDS"
+"""Contract §34: wall-clock ceiling of one turn (default 1800 s)."""
+
+TURN_BUDGET_TOKENS_ENV = "NINI_TURN_BUDGET_TOKENS"
+"""Contract §34: token ceiling of one turn (default 400 000)."""
 
 #: Contract §30: declared MIME -> the extension `POST /api/uploads` stores the
 #: bytes under (`<sha256>.<ext>`). Mirrors `nini_service.uploads.MIME_EXT`; a
@@ -112,6 +127,7 @@ def resolve_max_iterations(value: int | None = None) -> int:
 
     A malformed env value is logged and ignored: a typo in a shell profile must
     not stop the daemon (or change the budget silently to something absurd).
+    Contract §34: the number is the *checkpoint interval*, not a turn's end.
     """
     if value is None:
         raw = os.environ.get(MAX_ITERATIONS_ENV)
@@ -126,6 +142,88 @@ def resolve_max_iterations(value: int | None = None) -> int:
     if value is None:
         return DEFAULT_MAX_ITERATIONS
     return max(int(value), 1)
+
+
+def _env_number(name: str) -> str | None:
+    raw = os.environ.get(name)
+    return raw.strip() if raw is not None and raw.strip() else None
+
+
+def resolve_max_auto_continues(value: int | None = None) -> int:
+    """``NINI_MAX_AUTO_CONTINUES`` → how often one turn may continue itself.
+
+    Contract §34: ``0`` is *legal* and means "stop at the checkpoint" (the
+    pre-§34 behaviour), so this is the one knob where zero is not an error.
+    Anything unparseable or negative falls back to
+    :data:`~nini_core.agent.DEFAULT_MAX_AUTO_CONTINUES`.
+    """
+    if value is None:
+        raw = _env_number(MAX_AUTO_CONTINUES_ENV)
+        if raw is None:
+            return DEFAULT_MAX_AUTO_CONTINUES
+        try:
+            value = int(raw)
+        except ValueError:
+            log.warning(
+                "ignoring %s=%r (not an integer), using the default",
+                MAX_AUTO_CONTINUES_ENV,
+                raw,
+            )
+            return DEFAULT_MAX_AUTO_CONTINUES
+    if int(value) < 0:
+        log.warning(
+            "ignoring %s=%r (negative), using the default",
+            MAX_AUTO_CONTINUES_ENV,
+            value,
+        )
+        return DEFAULT_MAX_AUTO_CONTINUES
+    return int(value)
+
+
+def resolve_turn_budget_seconds(value: float | None = None) -> float:
+    """``NINI_TURN_BUDGET_SECONDS`` → one turn's wall-clock ceiling (30 min default)."""
+    if value is None:
+        raw = _env_number(TURN_BUDGET_SECONDS_ENV)
+        if raw is None:
+            return DEFAULT_TURN_BUDGET_SECONDS
+        try:
+            value = float(raw)
+        except ValueError:
+            log.warning(
+                "ignoring %s=%r (not a number), using the default",
+                TURN_BUDGET_SECONDS_ENV,
+                raw,
+            )
+            return DEFAULT_TURN_BUDGET_SECONDS
+    if float(value) <= 0:
+        log.warning(
+            "ignoring %s=%r (must be > 0), using the default", TURN_BUDGET_SECONDS_ENV, value
+        )
+        return DEFAULT_TURN_BUDGET_SECONDS
+    return float(value)
+
+
+def resolve_turn_budget_tokens(value: int | None = None) -> int:
+    """``NINI_TURN_BUDGET_TOKENS`` → one turn's token ceiling (400k default)."""
+    if value is None:
+        raw = _env_number(TURN_BUDGET_TOKENS_ENV)
+        if raw is None:
+            return DEFAULT_TURN_BUDGET_TOKENS
+        try:
+            value = int(raw)
+        except ValueError:
+            log.warning(
+                "ignoring %s=%r (not an integer), using the default",
+                TURN_BUDGET_TOKENS_ENV,
+                raw,
+            )
+            return DEFAULT_TURN_BUDGET_TOKENS
+    if int(value) <= 0:
+        log.warning(
+            "ignoring %s=%r (must be > 0), using the default", TURN_BUDGET_TOKENS_ENV, value
+        )
+        return DEFAULT_TURN_BUDGET_TOKENS
+    return int(value)
 
 
 CAPABILITIES = [
@@ -143,6 +241,11 @@ CAPABILITIES = [
     "permission.scope",
     "events.replay",
     "tools",
+    # Contract §34: reaching the tool-round interval emits `turn.checkpoint` and
+    # the same turn continues; a client that does not know the event still works
+    # (it ignores it), this string only lets a new client tell the daemon's
+    # behaviour before the first long turn.
+    "turn.checkpoint",
 ]
 
 
@@ -231,6 +334,9 @@ class RuntimeBase:
         bash_timeout: float = DEFAULT_BASH_TIMEOUT,
         max_output: int = DEFAULT_MAX_OUTPUT,
         max_iterations: int | None = None,
+        max_auto_continues: int | None = None,
+        turn_budget_seconds: float | None = None,
+        turn_budget_tokens: int | None = None,
         context_messages: int = DEFAULT_CONTEXT_MESSAGES,
         context_chars: int = DEFAULT_CONTEXT_CHARS,
         tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS,
@@ -253,6 +359,11 @@ class RuntimeBase:
         self.default_model = model or getattr(self.provider, "model", None) or "echo"
         self.bus = EventBus(store, replay_limit=replay_limit, queue_size=queue_size)
         self.max_iterations = resolve_max_iterations(max_iterations)
+        # Contract §34: the automatic-continuation knobs, resolved once at
+        # construction (a shell typo can never change them mid-run).
+        self.max_auto_continues = resolve_max_auto_continues(max_auto_continues)
+        self.turn_budget_seconds = resolve_turn_budget_seconds(turn_budget_seconds)
+        self.turn_budget_tokens = resolve_turn_budget_tokens(turn_budget_tokens)
         self.tools = ToolRegistry(default_tools())
         self.permissions = PermissionManager(
             publish=self.bus.publish,
@@ -271,6 +382,9 @@ class RuntimeBase:
             model=self.default_model,
             system_prompt=system_prompt,
             max_iterations=self.max_iterations,
+            max_auto_continues=self.max_auto_continues,
+            turn_budget_seconds=self.turn_budget_seconds,
+            turn_budget_tokens=self.turn_budget_tokens,
             bash_timeout=bash_timeout,
             max_output=max_output,
             context_messages=context_messages,
@@ -387,8 +501,13 @@ class RuntimeBase:
             # Bounded-context observability: stats of the last transcript
             # assembly plus the configured limits (`nini_core.context`).
             "context": self.agent.context_info(),
-            # Contract §24: how many tool rounds one turn gets (`NINI_MAX_ITERATIONS`).
+            # Contract §24/§34: the checkpoint interval (`NINI_MAX_ITERATIONS`).
             "max_iterations": self.max_iterations,
+            # Contract §34: automatic continuation + hard budgets, so a client
+            # can label "已自动继续 ×N" and predict when the turn will wrap up.
+            "max_auto_continues": self.max_auto_continues,
+            "turn_budget_seconds": self.turn_budget_seconds,
+            "turn_budget_tokens": self.turn_budget_tokens,
         }
 
     def set_default_model(self, ref: str) -> dict[str, Any]:
@@ -1428,10 +1547,16 @@ class SqliteRuntime(RuntimeBase):
 __all__ = [
     "CAPABILITIES",
     "DEFAULT_DB_PATH",
+    "MAX_AUTO_CONTINUES_ENV",
     "MAX_ITERATIONS_ENV",
     "PROMPT_KEY_MAX_LENGTH",
     "PROMPT_KEY_TTL_SECONDS",
     "RuntimeBase",
     "SqliteRuntime",
+    "TURN_BUDGET_SECONDS_ENV",
+    "TURN_BUDGET_TOKENS_ENV",
+    "resolve_max_auto_continues",
     "resolve_max_iterations",
+    "resolve_turn_budget_seconds",
+    "resolve_turn_budget_tokens",
 ]

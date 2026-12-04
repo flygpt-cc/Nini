@@ -239,7 +239,8 @@ async def test_tools_only_turn_is_completed_with_a_hint(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-async def test_exhausted_budget_reports_max_iterations_with_a_visible_line(tmp_path):
+async def test_exhausted_budget_reports_checkpoint_exhausted_with_a_visible_line(tmp_path):
+    """§34: with auto-continue off, a checkpoint ends the turn — visibly."""
     runtime = await make_runtime(
         tmp_path,
         [
@@ -248,19 +249,21 @@ async def test_exhausted_budget_reports_max_iterations_with_a_visible_line(tmp_p
         ],
         auto_allow=AUTO_ALL,
         max_iterations=2,
+        max_auto_continues=0,
     )
     session = await runtime.create_session("budget")
     await runtime.prompt(session.id, "three files, two rounds")
     await wait_idle(runtime, session.id)
 
     events = await assert_turn_finished_last(runtime, session.id)
-    finished = event_data(turn_events(events, reason="max_iterations")[0])
+    finished = event_data(turn_events(events, reason="checkpoint_exhausted")[0])
     assert finished["iterations"] == 2
-    assert finished["steps"] == 2
+    # 2 tool rounds + the engine's wrap-up round ("done / remaining").
+    assert finished["steps"] == 3
+    assert "checkpoints" not in finished
 
     completed = [event_data(item) for item in events if event_type(item) == "message.completed"]
-    assert completed[-1]["error"] == "max_iterations"
-    assert completed[-1]["iterations"] == 2
+    assert completed[-1]["error"] == "checkpoint_exhausted"
     assert not [item for item in events if event_type(item) == "error"], (
         "an exhausted budget is not a crash"
     )
@@ -268,7 +271,7 @@ async def test_exhausted_budget_reports_max_iterations_with_a_visible_line(tmp_p
     messages = await runtime.list_messages(session.id)
     assistant = assistant_messages(messages)[-1]
     text = "".join(part.text or "" for part in assistant.parts if str(part.type) == "text")
-    assert "2 次工具调用上限" in text
+    assert "自动继续 0 次" in text
     assert "继续" in text
     assert not (tmp_path / "ws" / "g2.txt").exists(), "the budget really stops the loop"
     await runtime.stop()
