@@ -96,6 +96,21 @@ class PtyIn(BaseModel):
     rows: int = 24
 
 
+class ShellJobIn(BaseModel):
+    """Body of ``POST /api/shell/jobs`` — a background command.
+
+    `session` is optional and only used for *routing* (the TUI shows the job's
+    lines in that conversation); a job is not owned by the session and survives
+    `DELETE /api/sessions/{id}`, exactly like a PTY (§30's TODO).
+    """
+
+    command: str
+    cwd: str | None = None
+    session: str | None = None
+    # 0 = run until it exits or the daemon does. Anything else is a hard cap.
+    timeout: float = Field(default=0.0, ge=0, le=86_400)
+
+
 class ImportIn(BaseModel):
     """Body of ``POST /api/import/opencode`` (docs/IMPORT_OPENCODE.md §5)."""
 
@@ -359,6 +374,9 @@ async def info(request: Request) -> dict[str, Any]:
         "files.diff",
         "files.search",
         "pty",
+        # Background `!cmd`: POST starts, kill stops, `/ws` streams. Absent when
+        # the adapter owns the shell (no honest way to proxy a process).
+        "shell.background",
         "file.watch",
         "snapshot",
         "messages.page",
@@ -375,6 +393,10 @@ async def info(request: Request) -> dict[str, Any]:
         # R2.1: `/api/files/*` accepts `?root=<abs path>` from the same set.
         "files.roots",
     ]
+    # Background shell jobs: advertised only when the daemon really serves them
+    # (`/api/shell/jobs` 404s otherwise — an adapter owns its own terminal, §25).
+    if getattr(request.app.state, "shelljobs", None) is not None:
+        capabilities.append("shell.background")
     # Contract §29 is a runtime feature, not a daemon one: only advertise the
     # turn events when the live runtime says it publishes them (the in-repo stub
     # and an adapter that does not implement §29 stay honest).
@@ -396,6 +418,10 @@ async def info(request: Request) -> dict[str, Any]:
         capabilities.append("sessions.subagents")
     if not getattr(request.app.state, "pty_available", True):
         capabilities.remove("pty")
+        # Same rule for background jobs: `app.state.shelljobs` is None exactly
+        # when the adapter owns the terminal, so the flag never outlives it.
+        if "shell.background" in capabilities:
+            capabilities.remove("shell.background")
     return {
         "server_id": settings.server_id(),
         "name": settings.name,
@@ -1122,6 +1148,63 @@ async def create_pty(request: Request, body: PtyIn | None = None) -> dict[str, A
         "cols": handle.cols,
         "rows": handle.rows,
     }
+
+
+# ------------------------------------------------------------- shell (bg jobs)
+def _shelljobs(request: Request) -> Any:
+    """The manager, or a clear refusal when the adapter owns the shell (§25)."""
+
+    manager = getattr(request.app.state, "shelljobs", None)
+    if manager is None:
+        raise ApiError(
+            404,
+            "shell_unavailable",
+            "this runtime owns its terminal (capabilities.pty=true); "
+            "background shell jobs are served by the daemon only",
+        )
+    return manager
+
+
+@router.post("/shell/jobs")
+async def create_shell_job(request: Request, body: ShellJobIn) -> dict[str, Any]:
+    """Start a background command; returns at once, output arrives on `/ws`.
+
+    Deliberately *not* a long poll: the whole point (opencode's shell mode) is
+    that the user can keep typing while `npm run dev` prints.
+    """
+
+    manager = _shelljobs(request)
+    job = await manager.create(
+        body.command, cwd=body.cwd, session=body.session, timeout=body.timeout
+    )
+    return job.snapshot()
+
+
+@router.get("/shell/jobs")
+async def list_shell_jobs(request: Request, session: str | None = None) -> dict[str, Any]:
+    return {"items": _shelljobs(request).list(session=session)}
+
+
+@router.get("/shell/jobs/{job_id}")
+async def get_shell_job(request: Request, job_id: str, limit: int | None = None) -> dict[str, Any]:
+    """One job plus its buffered output, newest `limit` characters only.
+
+    A client that only wants "what did it print at the end" asks for a tail
+    instead of pulling a 200 KB build log over the wire.
+    """
+
+    job = _shelljobs(request).get(job_id)
+    full = job.output()
+    output = full[-limit:] if limit is not None and limit > 0 else full
+    return {**job.snapshot(), "output": output, "truncated": len(output) < len(full)}
+
+
+@router.delete("/shell/jobs/{job_id}")
+async def kill_shell_job(request: Request, job_id: str) -> dict[str, Any]:
+    """Stop a running job (idempotent: a finished one just reports its state)."""
+
+    job = await _shelljobs(request).kill(job_id)
+    return job.snapshot()
 
 
 # --------------------------------------------------------------------- relay

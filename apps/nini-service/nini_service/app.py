@@ -30,6 +30,7 @@ from nini_service.relay import RelayClient
 from nini_service.routes import router as api_router
 from nini_service.runtime import DisabledPty, create_runtime, pty_manager_for
 from nini_service.security import TokenAuthMiddleware
+from nini_service.shelljobs import ShellJobManager
 from nini_service.skills_api import router as skills_router
 from nini_service.stream import LocalStream, build_stream
 from nini_service.uploads import router as uploads_router
@@ -88,6 +89,15 @@ def create_app(
     app.state.pty = pty_manager_for(runtime, settings, stream, workspaces=app.state.workspaces)
     # `/api/info.capabilities` must not advertise a PTY the daemon will refuse.
     app.state.pty_available = not isinstance(app.state.pty, DisabledPty)
+    # Background `!cmd`: one POST starts it, `/ws` streams it, nothing blocks.
+    # Same cwd rules as the PTY (they share `resolve_shell_cwd`), and the same
+    # "the daemon owns shells" rule (§25) — an adapter that owns a terminal owns
+    # background commands too, so there is nothing honest to advertise.
+    app.state.shelljobs = (
+        None
+        if isinstance(app.state.pty, DisabledPty)
+        else ShellJobManager(settings.workspace, stream, roots=app.state.workspaces.root_set)
+    )
     # Connectors are opt-in and optional: a broken mcp.json is recorded in
     # `state.mcp.error` (surfaced via /api/info) and never blocks the daemon.
     app.state.mcp = McpFacade(config_path(settings), runtime=runtime)
@@ -169,6 +179,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
                 await pump
         with contextlib.suppress(Exception):
             await state.pty.stop_all()
+        if getattr(state, "shelljobs", None) is not None:
+            with contextlib.suppress(Exception):
+                await state.shelljobs.stop_all()
         with contextlib.suppress(Exception):
             await state.mcp.stop()
         with contextlib.suppress(Exception):

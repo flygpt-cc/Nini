@@ -429,6 +429,48 @@ class NiniClient:
             headers=self._headers(auth=True),
         )
 
+    # -- background shell jobs ---------------------------------------------
+    async def start_shell_job(
+        self,
+        command: str,
+        *,
+        cwd: str | None = None,
+        session: str | None = None,
+        timeout: float = 0.0,
+    ) -> dict[str, Any]:
+        """``POST /api/shell/jobs`` — returns at once; output arrives on ``/ws``.
+
+        Unlike :meth:`create_pty` + a one-shot run, this does not wait for the
+        command: a caller keeps its prompt and renders ``shell.output`` events.
+        """
+
+        body: dict[str, Any] = {"command": command}
+        if cwd is not None:
+            body["cwd"] = cwd
+        if session is not None:
+            body["session"] = session
+        if timeout:
+            body["timeout"] = timeout
+        return await self._request("POST", "/api/shell/jobs", json_body=body) or {}
+
+    async def get_shell_job(self, job_id: str, *, limit: int | None = None) -> dict[str, Any]:
+        params = {"limit": limit} if limit else None
+        return (
+            await self._request(
+                "GET", f"/api/shell/jobs/{_seg(job_id)}", params=params
+            )
+            or {}
+        )
+
+    async def list_shell_jobs(self, *, session: str | None = None) -> list[dict[str, Any]]:
+        params = {"session": session} if session else None
+        data = await self._request("GET", "/api/shell/jobs", params=params) or {}
+        items = data.get("items") if isinstance(data, dict) else None
+        return [item for item in items or [] if isinstance(item, dict)]
+
+    async def kill_shell_job(self, job_id: str) -> dict[str, Any]:
+        return await self._request("DELETE", f"/api/shell/jobs/{_seg(job_id)}") or {}
+
     # -- events ------------------------------------------------------------
     def _ws_headers(self) -> dict[str, str]:
         return self._headers(auth=True)

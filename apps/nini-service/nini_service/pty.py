@@ -273,25 +273,34 @@ class PtyManager:
             return RootSet(self.workspace, ())
 
     def _resolve_cwd(self, cwd: str | None, roots: RootSet) -> Path:
-        """A terminal may open in any writable root, never anywhere else (R4.2).
+        return resolve_shell_cwd(cwd, roots)
 
-        A refusal is ``403 root_not_allowed`` with the registry's `hint` and the
-        rejected `path` on the body, so a client can print "nini workspace add
-        <path>" instead of an HTTP status. Older daemons answered the same 403
-        with `code: forbidden`; both are handled by clients.
-        """
-        try:
-            resolved = roots.resolve(cwd)
-        except RootNotAllowed as exc:
-            raise ApiError(
-                403,
-                "root_not_allowed",
-                str(exc),
-                extra={"hint": exc.hint, **({"path": exc.path} if exc.path else {})},
-            ) from None
-        if not resolved.is_dir():
-            raise forbidden(f"cwd {cwd!r} is not a directory")
-        return resolved
+
+def resolve_shell_cwd(cwd: str | None, roots: RootSet) -> Path:
+    """A terminal (or a background job) may open in any writable root (R4.2).
+
+    A refusal is ``403 root_not_allowed`` with the registry's `hint` and the
+    rejected `path` on the body, so a client can print "nini workspace add
+    <path>" instead of an HTTP status. Older daemons answered the same 403
+    with `code: forbidden`; both are handled by clients.
+
+    Shared by :class:`~nini_service.pty.PtyManager` and
+    :mod:`nini_service.shelljobs` on purpose: a background command must be
+    refused exactly where an interactive terminal would be, or the sandbox has
+    a hole that only `!cmd` can reach.
+    """
+    try:
+        resolved = roots.resolve(cwd)
+    except RootNotAllowed as exc:
+        raise ApiError(
+            403,
+            "root_not_allowed",
+            str(exc),
+            extra={"hint": exc.hint, **({"path": exc.path} if exc.path else {})},
+        ) from None
+    if not resolved.is_dir():
+        raise forbidden(f"cwd {cwd!r} is not a directory")
+    return resolved
 
 
 def _clamp(value: Any, low: int, high: int, fallback: int) -> int:
