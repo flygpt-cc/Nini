@@ -1361,6 +1361,8 @@ class NiniTUIApp(App[None]):
                 queue_len=store.queue_count(),
                 max_iterations=store.max_iterations,
                 keys=self._status_keys(),
+                continuations=store.checkpoint_exhausted_count(),
+                continue_key=self._primary_key("input.submit") or "enter",
             )
         except Exception:  # noqa: BLE001 — not mounted yet / teardown
             return
@@ -1369,7 +1371,13 @@ class NiniTUIApp(App[None]):
             self._ensure_turn_timer()
             return
         self._stop_turn_timer()
-        if store.turn_state in TurnStatus.FINAL_REASONS and not store.turn_faded:
+        if (
+            store.turn_state in TurnStatus.FINAL_REASONS
+            # §34: the cap line is an offer, not a notice — it must not dim while
+            # the user is still deciding, so it arms no hold timer at all.
+            and store.turn_state != "checkpoint_exhausted"
+            and not store.turn_faded
+        ):
             self._ensure_fade_timer()
 
     def _ensure_turn_timer(self) -> None:
@@ -1945,6 +1953,12 @@ class NiniTUIApp(App[None]):
             return
         text = self.prompt.text
         stripped = text.strip()
+        if not stripped and self.store.is_checkpoint_exhausted():
+            # Contract §34: the turn paused at the automatic-continuation cap and
+            # the status line says `enter 继续`. Enter sends the prompt; nothing
+            # is ever sent on the user's behalf.
+            text = t("tui.checkpoint.continuePrompt")
+            stripped = text.strip()
         if not stripped:
             # Enter with an empty prompt opens the most recent session (or creates
             # one when the workspace has none) — startup never picks one for you.

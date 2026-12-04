@@ -16,6 +16,8 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AttachmentChips } from '../components/AttachmentChips';
+import { CheckpointBar } from '../components/CheckpointBar';
+import { CheckpointMarker } from '../components/CheckpointMarker';
 import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { MessageBubble } from '../components/MessageBubble';
@@ -55,7 +57,15 @@ import { queueLayout } from '../queue/layout';
 import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
-import { getSession, messagesFor, permissionsFor, sessionStatusLabel } from '../store/selectors';
+import {
+  checkpointExhaustedFor,
+  checkpointsFor,
+  getSession,
+  messagesFor,
+  permissionsFor,
+  sessionStatusLabel,
+} from '../store/selectors';
+import { checkpointContinuePrompt } from '../store/checkpoints';
 import { shortModelLabel } from '../layout/details';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
@@ -146,6 +156,28 @@ export function ChatScreen({
   const permissions = useMemo(() => permissionsFor(state, sessionId), [state, sessionId]);
   // §28: the waiting prompts for this session, painted above the composer.
   const queued = useMemo(() => state.queues[sessionId] ?? [], [state.queues, sessionId]);
+  // §34: `message id → ×N`, so the marker is a map lookup inside the virtualised
+  // row instead of a scan of the checkpoint list on every paint.
+  const checkpointCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const record of checkpointsFor(state, sessionId)) {
+      const current = counts.get(record.message_id) ?? 0;
+      if (record.attempt > current) counts.set(record.message_id, record.attempt);
+    }
+    return counts;
+  }, [state, sessionId]);
+  const checkpointStopped = checkpointExhaustedFor(state, sessionId);
+  /**
+   * A `turn.checkpoint` touches no message, so the transcript's `data` is
+   * unchanged; without this signature in `extraData` the virtualised rows would
+   * keep their cached render and the marker would only appear on the next text
+   * delta (or never, for a turn that already finished).
+   */
+  const checkpointSignature = useMemo(() => {
+    let signature = '';
+    for (const [messageId, count] of checkpointCounts) signature += `${messageId}:${count};`;
+    return `${signature}|${checkpointStopped?.checkpoints ?? 0}`;
+  }, [checkpointCounts, checkpointStopped]);
   const listRef = useRef<FlatList<MessageView>>(null);
   const atBottomRef = useRef(true);
   const buttonShownRef = useRef(false);
@@ -336,6 +368,18 @@ export function ChatScreen({
     await abort(sessionId);
     setAborting(false);
   }, [abort, session?.status, sessionId]);
+
+  /**
+   * Contract §34: the turn paused at the continuation cap and the service is
+   * waiting for a human. This sends `继续` as an ordinary prompt — never
+   * automatically, and never in the background.
+   */
+  const continueStoppedTurn = useCallback(async () => {
+    if (sending || !checkpointStopped) return;
+    setSending(true);
+    await sendPrompt(sessionId, checkpointContinuePrompt());
+    setSending(false);
+  }, [checkpointStopped, sending, sendPrompt, sessionId]);
 
   /** `409 session_busy` → 中止（abort）then resend the refused draft. */
   const abortAndResend = useCallback(async () => {
@@ -773,10 +817,15 @@ export function ChatScreen({
         <FlatList
           ref={listRef}
           data={newestFirst}
-          extraData={lang}
+          extraData={`${lang}|${checkpointSignature}`}
           inverted
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => <MessageBubble message={item} />}
+          renderItem={({ item }) => (
+            <View>
+              <MessageBubble message={item} />
+              <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
+            </View>
+          )}
           // Tap-to-close the sheet must not also drop the keyboard.
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={
@@ -889,6 +938,14 @@ export function ChatScreen({
             </Pressable>
           ) : null}
         </ScrollView>
+
+        {/* §34: the turn stopped at the continuation cap — offer `继续`, never
+            send it. Hidden again the moment the user sends anything. */}
+        <CheckpointBar
+          count={checkpointStopped?.checkpoints ?? 0}
+          onContinue={() => void continueStoppedTurn()}
+          disabled={!ready || running || sending}
+        />
 
         {/* §28: one compact line per waiting prompt, above the composer. */}
         <QueueBar

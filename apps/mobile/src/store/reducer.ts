@@ -24,6 +24,13 @@ import { PROTOCOL_VERSION } from '../api/types';
 import { t } from '../i18n';
 import { applyQueueEventTo, normalizeQueueItems, type QueueItem } from '../queue/state';
 import { withPinnedAt } from '../sessions/pin';
+import {
+  appendCheckpoint,
+  parseCheckpoint,
+  parseExhausted,
+  type CheckpointExhausted,
+  type CheckpointRecord,
+} from './checkpoints';
 import { policyPermissionText, systemPermissionText } from './permission';
 import type {
   ErrorPayload,
@@ -76,6 +83,14 @@ export interface ChatState {
   policyCounts: Record<string, number>;
   /** Contract §28: prompts waiting behind the running turn, oldest first. */
   queues: Record<string, QueueItem[]>;
+  /**
+   * Contract §34: the last `turn.checkpoint` traces per session (max 20). The
+   * marker under a message is derived from this, so an older service simply
+   * leaves it empty and nothing renders.
+   */
+  checkpoints: Record<string, CheckpointRecord[]>;
+  /** Contract §34: the turn of this session ended at the continuation cap. */
+  checkpointExhausted: Record<string, CheckpointExhausted>;
 }
 
 export type ChatAction =
@@ -119,6 +134,8 @@ export const initialChatState: ChatState = {
   turnKey: {},
   policyCounts: {},
   queues: {},
+  checkpoints: {},
+  checkpointExhausted: {},
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -140,7 +157,9 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     sessionId in state.sessions ||
     sessionId in state.messages ||
     sessionId in state.queues ||
-    sessionId in state.history;
+    sessionId in state.history ||
+    sessionId in state.checkpoints ||
+    sessionId in state.checkpointExhausted;
   if (!known) return state;
   const sessions = { ...state.sessions };
   delete sessions[sessionId];
@@ -152,6 +171,11 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
   delete history[sessionId];
   const turnKey = { ...state.turnKey };
   delete turnKey[sessionId];
+  // Contract §34: checkpoint traces die with the transcript they annotate.
+  const checkpoints = { ...state.checkpoints };
+  delete checkpoints[sessionId];
+  const checkpointExhausted = { ...state.checkpointExhausted };
+  delete checkpointExhausted[sessionId];
   // Policy-approval counters are folded under `session|turn|tool|scope`.
   const policyCounts: ChatState['policyCounts'] = {};
   for (const [key, count] of Object.entries(state.policyCounts)) {
@@ -164,6 +188,8 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     queues,
     history,
     turnKey,
+    checkpoints,
+    checkpointExhausted,
     policyCounts,
     // §23: session scopes die with the session; its approval cards must too.
     permissions: state.permissions.filter((item) => item.session !== sessionId),
@@ -196,6 +222,17 @@ function findMessage(
 
 function writeMessage(state: ChatState, sessionId: string, list: MessageView[]): ChatState {
   return { ...state, messages: { ...state.messages, [sessionId]: list } };
+}
+
+/**
+ * Contract §34: the session a `turn.checkpoint` / `turn.finished` belongs to.
+ * The envelope may omit it (a few `turn.*` frames do), so fall back to the
+ * message the event names; an unknown message means "nothing to annotate".
+ */
+function turnSession(state: ChatState, event: EventEnvelope, messageId: string): string {
+  if (event.session) return event.session;
+  if (!messageId) return '';
+  return findMessage(state, messageId)?.sessionId ?? '';
 }
 
 function withMessage(state: ChatState, message: Message): ChatState {
@@ -326,7 +363,14 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       const next = withMessage(base, message);
       // A new user message opens a turn: policy counts start over under its id.
       if (message.role !== 'user') return next;
-      return { ...next, turnKey: { ...next.turnKey, [message.session]: message.id } };
+      // Contract §34: the user resumed, so the continuation cap is behind us.
+      const checkpointExhausted = { ...next.checkpointExhausted };
+      delete checkpointExhausted[message.session];
+      return {
+        ...next,
+        turnKey: { ...next.turnKey, [message.session]: message.id },
+        checkpointExhausted,
+      };
     }
     case 'part.updated': {
       const data = event.data as PartUpdatedPayload;
@@ -414,6 +458,36 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
     }
     case 'resync.required':
       return { ...base, resyncNeeded: true };
+    // Contract §34: a checkpoint is *not* the end of the turn — it only leaves
+    // a light marker under the message it fired in.
+    case 'turn.checkpoint': {
+      const record = parseCheckpoint(event.data);
+      if (!record) return base;
+      const sessionId = turnSession(base, event, record.message_id);
+      if (!sessionId) return base;
+      const current = base.checkpoints[sessionId] ?? [];
+      return {
+        ...base,
+        checkpoints: {
+          ...base.checkpoints,
+          [sessionId]: appendCheckpoint(current, record),
+        },
+      };
+    }
+    // Contract §34: only `checkpoint_exhausted` adds the 「继续」 action; every
+    // other reason ends the turn normally and clears a stale bar.
+    case 'turn.started':
+    case 'turn.finished': {
+      const message = event.data as { message_id?: unknown; reason?: unknown };
+      const messageId = typeof message.message_id === 'string' ? message.message_id : '';
+      const sessionId = turnSession(base, event, messageId);
+      if (!sessionId) return base;
+      const exhausted = event.type === 'turn.finished' ? parseExhausted(event.data) : null;
+      const checkpointExhausted = { ...base.checkpointExhausted };
+      if (exhausted) checkpointExhausted[sessionId] = exhausted;
+      else delete checkpointExhausted[sessionId];
+      return { ...base, checkpointExhausted };
+    }
     // Contract §28: the queue is authoritative on the wire, so every queue
     // event patches this session's list; an unknown `queue.*` name is ignored.
     case 'prompt.queued':

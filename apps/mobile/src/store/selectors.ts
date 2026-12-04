@@ -66,6 +66,18 @@ export function permissionsFor(state: ChatState, sessionId: string | null): Perm
   return state.permissions.filter((item) => item.session === sessionId);
 }
 
+/** Contract §34: this session's recent checkpoints (newest last, max 20). */
+export function checkpointsFor(state: ChatState, sessionId: string | null) {
+  if (!sessionId) return [];
+  return state.checkpoints[sessionId] ?? [];
+}
+
+/** Contract §34: set only while the last turn ended at the continuation cap. */
+export function checkpointExhaustedFor(state: ChatState, sessionId: string | null) {
+  if (!sessionId) return null;
+  return state.checkpointExhausted[sessionId] ?? null;
+}
+
 export function sessionStatusLabel(status: Session['status']): string {
   if (status === 'running') return t('status.session.running');
   if (status === 'error') return t('status.session.error');

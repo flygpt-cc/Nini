@@ -45,7 +45,9 @@ GAP = "  "
 """Minimum gap between the head and the right-aligned tail."""
 
 RUNNING_STATES = frozenset({"thinking", "tool", "generating"})
-FINAL_STATES = frozenset({"completed", "aborted", "error", "empty", "max_iterations"})
+FINAL_STATES = frozenset(
+    {"completed", "aborted", "error", "empty", "max_iterations", "checkpoint_exhausted"}
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,6 +134,7 @@ def phase_text(
     elapsed_ms: int = 0,
     steps: int = 0,
     error: str = "",
+    continuations: int = 0,
 ) -> str:
     """The words after the glyph — one per contract state."""
 
@@ -161,6 +164,10 @@ def phase_text(
         return t("tui.turn.empty")
     if state == "max_iterations":
         return t("tui.turn.maxIterations", steps=max(0, int(steps)) or 32)
+    if state == "checkpoint_exhausted":
+        # Contract §34: the turn paused on purpose; the copy counts the
+        # auto-continues that already happened.
+        return t("tui.turn.checkpointExhausted", count=max(1, int(continuations)))
     return ""
 
 
@@ -171,6 +178,9 @@ def _glyph(state: str, frame: int, faded: bool) -> tuple[str, str]:
         return "✓", pal.FAINT if faded else pal.OK
     if state in {"aborted", "max_iterations"}:
         return "■" if state == "aborted" else "!", pal.FAINT if faded else pal.WARN
+    if state == "checkpoint_exhausted":
+        # A pause, not a failure: the turn is waiting for the human.
+        return "⏸", pal.FAINT if faded else pal.WARN
     if state in {"error", "empty"}:
         return "!", pal.FAINT if faded else pal.ERR
     return "·", pal.FAINT
@@ -184,6 +194,8 @@ def _body_style(state: str, faded: bool) -> str:
     if state in {"error", "empty"}:
         return pal.ERR
     if state in {"aborted", "max_iterations"}:
+        return pal.WARN
+    if state == "checkpoint_exhausted":
         return pal.WARN
     return pal.DIM
 
@@ -296,13 +308,25 @@ def _finished_line(
     body: str,
     body_style: str,
     width: int,
+    tail: Text | None = None,
 ) -> Text:
-    """A finished turn: ``✓ 完成 · 18.4s · 5 步`` — no bar, no hints."""
+    """A finished turn: ``✓ 完成 · 18.4s · 5 步`` — no bar, no hints.
+
+    Contract §34 adds one exception: a turn that stopped at the continuation
+    cap carries a right-aligned action hint (``已达自动继续上限 · enter 继续``).
+    The hint drops before the body is clipped, so a narrow terminal still says
+    what happened.
+    """
 
     text = Text()
     text.append(glyph, style=glyph_style)
     text.append(" ")
     text.append(body, style=body_style)
+    if tail is not None and cell_len(tail.plain):
+        gap = width - cell_len(text.plain) - cell_len(tail.plain)
+        if gap >= len(GAP):
+            text.append(" " * gap)
+            text.append_text(tail)
     if cell_len(text.plain) > width:
         text.truncate(width)
     return text
@@ -324,6 +348,8 @@ def compose_status_line(
     error: str = "",
     faded: bool = False,
     keys: StatusKeys | None = None,
+    continuations: int = 0,
+    continue_key: str = "enter",
 ) -> Text:
     """Build the one status row for ``state`` at ``width`` cells.
 
@@ -338,16 +364,32 @@ def compose_status_line(
 
     keys = keys or StatusKeys()
     glyph, glyph_style = _glyph(state, frame, faded)
-    body = phase_text(state=state, tool=tool, elapsed_ms=elapsed_ms, steps=steps, error=error)
+    body = phase_text(
+        state=state,
+        tool=tool,
+        elapsed_ms=elapsed_ms,
+        steps=steps,
+        error=error,
+        continuations=continuations,
+    )
     body_style = _body_style(state, faded)
 
     if state not in RUNNING_STATES:
+        tail: Text | None = None
+        if state == "checkpoint_exhausted":
+            # The action is the point of this line: right-aligned so it reads as
+            # "the app is waiting for you", never as another failure notice.
+            tail = Text(
+                t("tui.checkpoint.exhaustedTail", key=continue_key or "enter"),
+                style=pal.FAINT if faded else pal.WARN,
+            )
         return _finished_line(
             glyph=glyph,
             glyph_style=glyph_style,
             body=body,
             body_style=body_style,
             width=width,
+            tail=tail,
         )
 
     bar = _bar_text(progress_cells(steps=steps, max_iterations=max_iterations, frame=frame))

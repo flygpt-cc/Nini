@@ -43,6 +43,7 @@ from nini_cli.tui.render import (
     emphasize_card,
     empty_transcript,
     relative_time,
+    render_checkpoint_marker,
     render_earlier,
     render_loading,
     render_message,
@@ -269,7 +270,14 @@ class TurnStatus(Static):
     """
 
     #: Final reasons that carry their own copy (contract N95).
-    FINAL_REASONS = ("completed", "aborted", "error", "empty", "max_iterations")
+    FINAL_REASONS = (
+        "completed",
+        "aborted",
+        "error",
+        "empty",
+        "max_iterations",
+        "checkpoint_exhausted",
+    )
 
     #: Used before the compositor knows the width (first paint, headless tests).
     FALLBACK_WIDTH = 108
@@ -304,6 +312,8 @@ class TurnStatus(Static):
         queue_len: int = 0,
         max_iterations: int | None = None,
         keys: Any = None,
+        continuations: int = 0,
+        continue_key: str = "enter",
     ) -> None:
         if state == "idle":
             self.clear()
@@ -321,6 +331,8 @@ class TurnStatus(Static):
             "queue_len": max(0, int(queue_len or 0)),
             "max_iterations": max_iterations,
             "keys": keys,
+            "continuations": max(0, int(continuations or 0)),
+            "continue_key": continue_key or "enter",
         }
         self._repaint()
 
@@ -1134,6 +1146,13 @@ class TranscriptView(ScrollView):
             console,
             now=time.monotonic(),
         )
+        # Contract §34: the marker belongs to the message, above the block's
+        # trailing blank line — same indent as the body, muted, one row.
+        count = self.store.checkpoint_count(message.id)
+        if count > 0:
+            marker = render_checkpoint_marker(count, console, width)
+            at = len(lines) - 1 if lines and not lines[-1].text.strip() else len(lines)
+            lines[at:at] = marker
         block.cards = cards
         return lines
 

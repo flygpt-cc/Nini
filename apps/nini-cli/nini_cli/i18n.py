@@ -236,6 +236,19 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.turn.error": ("失败: {detail}", "Failed: {detail}"),
     "tui.turn.empty": ("模型空响应", "Model returned an empty response"),
     "tui.turn.maxIterations": ("达到 {steps} 轮上限", "Hit the {steps}-round limit"),
+    # Contract §34: the turn paused at the automatic-continuation cap. The
+    # transcript keeps one muted marker per checkpoint (`↳ 已自动继续 ×2`), and
+    # the status line offers Enter to send 「继续」 — never automatically.
+    "tui.turn.checkpointExhausted": (
+        "已连续自动继续 {count} 次后暂停",
+        "Paused after {count} automatic continuations",
+    ),
+    "tui.checkpoint.marker": ("↳ 已自动继续 ×{count}", "↳ auto-continued ×{count}"),
+    "tui.checkpoint.exhaustedTail": (
+        "已达自动继续上限 · {key} 继续",
+        "auto-continue cap reached · {key} to continue",
+    ),
+    "tui.checkpoint.continuePrompt": ("继续", "Continue"),
     # §1.6.1: the animated row's model tag and the key hints on its right edge.
     "tui.status.build": ("Build", "Build"),
     "tui.status.interrupt": ("{key} 中断", "{key} interrupt"),

@@ -626,6 +626,24 @@ def render_message(
     return lines.wrap(), lines.cards
 
 
+def render_checkpoint_marker(count: int, console: Console, width: int) -> list[Strip]:
+    """Contract §34: one muted marker line after the message a checkpoint hit.
+
+    ``count`` is the message's continuation attempt (`2` → `↳ 已自动继续 ×2`),
+    indented two cells to sit under the message body rather than the role rule.
+    ``0`` renders nothing, so a session with no checkpoints keeps its old layout.
+    """
+
+    if count <= 0:
+        return []
+    lines = _Lines(console, max(1, width))
+    row = Text()
+    row.append(INDENT, style=pal.FAINT)
+    row.append(t("tui.checkpoint.marker", count=count), style=pal.DIM)
+    lines.add(row)
+    return lines.wrap()
+
+
 def render_policy_summary(
     groups: Sequence[PolicyGroup],
     console: Console,
@@ -848,6 +866,7 @@ __all__ = [
     "render_earlier",
     "render_loading",
     "render_opening",
+    "render_checkpoint_marker",
     "render_message",
     "render_policy_summary",
     "render_system_notice",

@@ -63,8 +63,14 @@ DEFAULT_CACHE_SIZE = 3
 TURN_RUNNING_STATES = frozenset({"thinking", "tool", "generating"})
 """States that mean a turn is live (the status line animates at 10 fps)."""
 
-TURN_FINAL_STATES = frozenset({"completed", "aborted", "error", "max_iterations", "empty"})
-"""``turn.finished`` reasons (§N95) — each has its own status-line copy."""
+TURN_FINAL_STATES = frozenset(
+    {"completed", "aborted", "error", "max_iterations", "empty", "checkpoint_exhausted"}
+)
+"""``turn.finished`` reasons (§N95) — each has its own status-line copy.
+
+``checkpoint_exhausted`` (contract §34) is the one that leaves an action behind:
+the turn paused at the automatic-continuation cap and Enter sends 「继续」.
+"""
 
 MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
 """Contract §24: the same variable the daemon uses for one turn's tool budget."""
@@ -172,6 +178,12 @@ class TuiStore:
         self._turn_event_seen: bool = False
         #: ``(session, turn key) -> [PolicyGroup]`` — one row per (turn, tool).
         self.policy_by_turn: dict[tuple[str, str], list[PolicyGroup]] = {}
+        #: Contract §34: ``message id -> highest continuation attempt``. One
+        #: muted line is painted under that message; dropped with the message.
+        self.checkpoints: dict[str, int] = {}
+        #: Contract §34: ``session -> turn.finished.checkpoints`` for a turn that
+        #: ended at the continuation cap (the status line offers 「继续」).
+        self.checkpoint_exhausted: dict[str, int] = {}
         #: ``session -> [QueueItem]`` — prompts waiting behind the running turn
         #: (contract §28).  Kept per session; dropped with its transcript.
         self.queues: dict[str, list[QueueItem]] = {}
@@ -280,6 +292,7 @@ class TuiStore:
             for pid in message.parts:
                 self.parts.pop(pid, None)
         self.part_order.pop(message_id, None)
+        self.checkpoints.pop(message_id, None)
 
     def cached_sessions(self) -> list[str]:
         """Sessions holding a transcript right now (most recent first)."""
@@ -631,7 +644,44 @@ class TuiStore:
         self.turn_finished_at = None
         self.turn_duration_ms = None
         self.turn_faded = False
+        # Contract §34: a new turn (or the user's 「继续」) resolves the pause.
+        if self.active_session is not None:
+            self.checkpoint_exhausted.pop(self.active_session, None)
         return Change(turn_changed=True)
+
+    # ------------------------------------------------------ checkpoints §34
+    def checkpoint_count(self, message_id: str) -> int:
+        """How many times this message was auto-continued (`0` → no marker)."""
+
+        return max(0, int(self.checkpoints.get(message_id, 0)))
+
+    def note_checkpoint(self, message_id: str, attempt: Any) -> bool:
+        """Record one ``turn.checkpoint``; returns True when the marker changed.
+
+        Attempts are 1-based and monotonic inside a turn, so a replayed frame
+        (``since=`` reconnect) or an out-of-order duplicate never lowers the
+        number the transcript shows.
+        """
+
+        value = _seq_or_none(attempt)
+        if not message_id or value is None or value < 1:
+            return False
+        if value <= self.checkpoint_count(message_id):
+            return False
+        self.checkpoints[message_id] = value
+        return True
+
+    def checkpoint_exhausted_count(self) -> int:
+        """``turn.finished.checkpoints`` of the active session, ``0`` if none."""
+
+        if self.active_session is None:
+            return 0
+        return max(0, int(self.checkpoint_exhausted.get(self.active_session, 0)))
+
+    def is_checkpoint_exhausted(self) -> bool:
+        """True while the active session's last turn stopped at the cap."""
+
+        return self.checkpoint_exhausted_count() > 0
 
     def finish_turn(
         self,
@@ -916,6 +966,18 @@ class TuiStore:
         return True
 
     def _dispatch(self, kind: str, data: dict, session_id: str | None, *, ts: str = "") -> Change:
+        if kind == "turn.checkpoint":
+            # Contract §34: not the end of the turn — only a light marker under
+            # the message it fired in. Another session's turn must not repaint
+            # the transcript the user is reading.
+            sid = _str(data.get("session")) or session_id
+            if sid and self.active_session and sid != self.active_session:
+                return Change()
+            message_id = _str(data.get("message_id"))
+            if not self.note_checkpoint(message_id, data.get("attempt")):
+                return Change()
+            return Change(touched_messages={message_id})
+
         if kind in {"turn.started", "turn.finished"}:
             sid = _str(data.get("session")) or session_id
             if sid and self.active_session and sid != self.active_session:
@@ -926,12 +988,27 @@ class TuiStore:
                 return self.begin_turn()
             self._turn_event_seen = True
             self.turn_started = False
-            return self.finish_turn(
-                _str(data.get("reason"), "completed"),
+            reason = _str(data.get("reason"), "completed")
+            change = self.finish_turn(
+                reason,
                 duration_ms=_duration(data.get("duration_ms")),
                 steps=_seq_or_none(data.get("steps")),
                 error=_str(data.get("error")),
             )
+            # §34: only the cap end leaves the 「继续」 affordance behind; every
+            # other reason (including a resumed turn's completion) clears it.
+            exhausted_session = sid or self.active_session
+            if exhausted_session:
+                if reason == "checkpoint_exhausted":
+                    count = _seq_or_none(data.get("checkpoints"))
+                    if count is None:
+                        # Older services may omit `checkpoints`; the markers
+                        # still tell how many continuations ran.
+                        count = max(self.checkpoints.values(), default=0)
+                    self.checkpoint_exhausted[exhausted_session] = max(0, int(count))
+                else:
+                    self.checkpoint_exhausted.pop(exhausted_session, None)
+            return change
 
         if kind == "server.hello":
             self.server = dict(data)

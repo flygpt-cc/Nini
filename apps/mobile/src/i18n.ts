@@ -1880,6 +1880,25 @@ export const MESSAGES: Record<string, Entry> = {
     zh: 'assistant',
     en: 'assistant',
   },
+  // ---- turn checkpoints (contract §34) ---------------------------------
+  // The marker is one muted line under the message the checkpoint fired in;
+  // the bar only appears when the turn ended at the continuation cap.
+  'mobile.checkpoint.marker': {
+    zh: '↳ 已自动继续 ×{count}',
+    en: '↳ auto-continued ×{count}',
+  },
+  'mobile.checkpoint.exhausted': {
+    zh: '已连续自动继续 {count} 次后暂停',
+    en: 'Paused after {count} automatic continuations',
+  },
+  'mobile.checkpoint.continue': {
+    zh: '继续',
+    en: 'Continue',
+  },
+  'mobile.checkpoint.continueAria': {
+    zh: '继续未完成的回合',
+    en: 'Continue the unfinished turn',
+  },
   // ---- iPad two-column shell (layout breakpoint at 700pt) ---------------
   'mobile.sidebar.collapse': {
     zh: '收起会话栏',
