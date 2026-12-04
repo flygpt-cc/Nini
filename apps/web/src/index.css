@@ -4723,13 +4723,21 @@ kbd {
     font-size: 16px;
   }
 
-  /* 聊天区：正文 15px、代码 12.5px，代码块横向滚动而不是整页滚动。 */
+  /* 聊天区：正文 15px、代码 12.5px，代码块横向滚动而不是整页滚动。
+   *
+   * 手机上标题和三个操作按钮不能同处一行：按钮是 `flex: none` 的 44px 触控
+   * 目标（停止 · 文件/终端 · 显示系统事件 ≈ 290px），390px 宽只剩 ~60px 给
+   * 标题，而中文标题的 min-content 只有**一个字**宽，于是被压成逐字竖排。
+   * 让标题占满第一行，操作整体换到第二行。 */
   .chat-head {
+    flex-wrap: wrap;
+    row-gap: 8px;
     padding: 10px 14px;
     gap: 8px;
   }
 
   .chat-title {
+    flex: 1 1 100%;
     min-width: 0;
   }
 
@@ -4745,14 +4753,42 @@ kbd {
     padding: 0 12px;
   }
 
+  /* 标题单行 + 省略号：完整标题在 ✎ 的重命名弹窗里，不需要靠折行显示。 */
   .chat-title h2 {
     font-size: 16px;
-    overflow-wrap: anywhere;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
+  /* 元信息同样单行省略。原来允许 `overflow-wrap: anywhere`，模型名和 cwd
+   * 会各折成两三行，比标题还高。`.dot` 已是 inline-block，转块级后可随文流动。 */
   .chat-sub {
+    display: block;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chat-sub .dot {
+    margin-right: 1px;
+    vertical-align: middle;
+  }
+
+  /* 操作行：占满第二行，真的更窄时再折行，而不是压扁自己。 */
+  .chat-head-actions {
+    flex: 1 1 100%;
     flex-wrap: wrap;
-    overflow-wrap: anywhere;
+    justify-content: flex-start;
+    row-gap: 8px;
+  }
+
+  /* 停止也是触控目标，和「文件/终端」「显示系统事件」同高。 */
+  .chat-stop-turn {
+    min-height: 44px;
+    padding: 0 14px;
+    font-size: 13px;
   }
 
   .chat-scroll {
