@@ -183,8 +183,14 @@ def test_is_within_matches_the_root_and_its_children_only() -> None:
 
 def test_day_bucket_reuses_the_local_calendar() -> None:
     now = datetime.now(UTC)
+    # "Yesterday" is a *local calendar* day, so derive it from `now`'s local date
+    # instead of subtracting a fixed offset: `now - 1d 2h` lands two days back
+    # whenever the wall clock is before 02:00 and would read as 本周, not 昨天.
+    yesterday = (now.astimezone() - timedelta(days=1)).replace(
+        hour=12, minute=0, second=0, microsecond=0
+    )
     assert sidebar_day_bucket(iso(now), now) == SIDEBAR_TODAY
-    assert sidebar_day_bucket(iso(now - timedelta(days=1, hours=2)), now) == SIDEBAR_YESTERDAY
+    assert sidebar_day_bucket(iso(yesterday.astimezone(UTC)), now) == SIDEBAR_YESTERDAY
     assert sidebar_day_bucket(iso(now - timedelta(days=40)), now) == SIDEBAR_EARLIER
     assert sidebar_day_bucket("not a timestamp", now) == SIDEBAR_EARLIER
 
