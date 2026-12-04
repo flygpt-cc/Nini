@@ -134,9 +134,37 @@ class EventBus:
         return self._seq
 
     async def replay(self, since: int, limit: int | None = None) -> list[dict[str, Any]]:
+        return await self._replay(since, limit)
+
+    async def open_stream(
+        self, since: int, limit: int | None = None
+    ) -> tuple[list[dict[str, Any]], Subscription]:
+        """Replay + subscribe in one critical section.
+
+        `publish()` assigns `_seq`, inserts and commits while holding `_lock`,
+        so no write can land between the replay read and the registration:
+        every event after `since` reaches this subscriber exactly once.
+        """
+        async with self._lock:
+            events = await self._replay(since, limit)
+            sub = Subscription(asyncio.Queue(maxsize=SUBSCRIBER_QUEUE))
+            self._subs.add(sub)
+            return events, sub
+
+    async def _replay(self, since: int, limit: int | None) -> list[dict[str, Any]]:
         if self._conn is None:
             raise RuntimeError("event bus is not started")
-        cap = self.replay_limit if limit is None else limit
+        since = max(int(since or 0), 0)
+        cap = self.replay_limit if limit is None else max(int(limit), 1)
+        if self._seq - since > cap:
+            return [
+                envelope(
+                    self._seq,
+                    "resync.required",
+                    data={"since": since, "latest": self._seq},
+                    ephemeral=True,
+                )
+            ]
         query = (
             "SELECT seq, ts, type, session, data FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?"
         )

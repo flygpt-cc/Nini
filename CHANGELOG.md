@@ -19,7 +19,11 @@ Entries are grouped by the commit that introduced them (short hash in parenthese
 
 ## [Unreleased]
 
-No unreleased changes yet.
+### Fixed
+
+- `/ws` no longer delivers an event twice when a client attaches mid-turn: replay and
+  subscribe now share one bus critical section (core `open_stream()`, service
+  `EventStream.follow()`), which is what made `test_core_runtime_serves_rest_and_ws` flaky.
 
 ## [0.1.0] - 2026-12-02
 

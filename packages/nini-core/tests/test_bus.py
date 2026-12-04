@@ -189,3 +189,92 @@ async def test_repeated_cancellation_does_not_reuse_a_seq():
     assert store.rows == [1], "the shielded write still landed"
     assert await bus.publish("next", None, {}) == 2
     assert store.rows == [1, 2]
+
+
+class _SlowReplayStore(_GatedStore):
+    """Gated store that also serves the replay queries `replay()` issues."""
+
+    async def count_since(self, since: int) -> int:
+        return sum(1 for seq in self.rows if seq > since)
+
+    async def events_since(self, since: int, limit: int) -> list[dict]:
+        return [
+            {
+                "seq": seq,
+                "v": 1,
+                "type": "t",
+                "session": None,
+                "data": {},
+                "ts": "2026-01-01T00:00:00Z",
+            }
+            for seq in sorted(self.rows)
+            if seq > since
+        ][:limit]
+
+
+async def test_open_stream_never_repeats_an_event_that_lands_mid_open():
+    """`replay()` then `subscribe()` raced the publisher (duplicate seq on /ws).
+
+    A publish that is mid-``append_event`` already holds the sequence; a replay
+    read *and* a subscription registered in that window both see its event. The
+    atomic opener takes the same lock, so the replay watermark and the
+    subscription baseline are the same instant.
+    """
+    store = _SlowReplayStore()
+    bus = EventBus(store)
+    await bus.start()
+
+    publishing = asyncio.create_task(bus.publish("racing", None, {"n": 1}))
+    for _ in range(50):  # let publish take the lock and block on the write
+        if bus._lock.locked():
+            break
+        await asyncio.sleep(0)
+    opening = asyncio.create_task(bus.open_stream(0))
+    await asyncio.sleep(0.01)
+    assert not opening.done(), "the opener must wait for the in-flight publish"
+
+    store.release.set()
+    replayed, subscription = await asyncio.wait_for(opening, timeout=10.0)
+    assert await publishing == 1
+    assert seqs(replayed) == [1], "the racing event is part of the replay"
+
+    await bus.publish("after", None, {"n": 2})
+    following = await asyncio.wait_for(subscription.__anext__(), timeout=10.0)
+    assert event_seq(following) == 2, "and must not be streamed a second time"
+    await subscription.aclose()
+
+
+async def _drain(bus: EventBus, since: int, total: int) -> list[int]:
+    """Open a stream mid-publish and read until ``total`` events exist."""
+    events, subscription = await bus.open_stream(since, 10_000)
+    seen = [event_seq(event) for event in events]
+    try:
+        while bus.latest_seq < total or not seen:
+            seen.append(event_seq(await asyncio.wait_for(subscription.__anext__(), 10.0)))
+            if len(seen) >= total:
+                break
+    finally:
+        await subscription.aclose()
+    return seen
+
+
+async def test_open_stream_loses_and_repeats_nothing_under_concurrent_publish(tmp_path):
+    """Property: an opener attached mid-flight still sees each event exactly once."""
+    store, bus = await open_bus(tmp_path)
+    total = 40
+
+    async def publish_all() -> None:
+        for _ in range(total):
+            await bus.publish("tick", None, {})
+            await asyncio.sleep(0)
+
+    publisher = asyncio.create_task(publish_all())
+    drains = [asyncio.create_task(_drain(bus, 0, total)) for _ in range(5)]
+    seen_per_drain = await asyncio.gather(*drains)
+    await publisher
+
+    for seen in seen_per_drain:
+        assert seen == list(range(1, total + 1)), (
+            f"stream saw {len(seen)} events, duplicates={len(seen) - len(set(seen))}"
+        )
+    await store.close()

@@ -103,6 +103,59 @@ def test_core_runtime_serves_rest_and_ws(core_live) -> None:
     asyncio.run(scenario())
 
 
+def test_ws_attach_mid_turn_never_repeats_a_seq(core_live) -> None:
+    """Regression: a `/ws` opened *while* a turn is publishing saw an event twice.
+
+    `serve_stream` used to replay and then subscribe as two separate calls, so an
+    event that became durable in between was replayed *and* fanned out to the
+    brand-new subscriber — one connection, one `seq`, delivered twice. Attaching
+    while a turn is in flight is what made `test_core_runtime_serves_rest_and_ws`
+    flaky; `/ws` now opens the stream in one bus critical section.
+    """
+    server = core_live
+
+    async def attach_mid_turn(url: str) -> list[int]:
+        seqs: list[int] = []
+        async with websockets.connect(url) as ws:
+            try:
+                while True:
+                    event = json.loads(await asyncio.wait_for(ws.recv(), 5))
+                    if event["type"] == "server.hello":
+                        continue
+                    seqs.append(event["seq"])
+                    if event["type"] == "message.completed":
+                        break
+            except TimeoutError:
+                pass
+        return seqs
+
+    async def scenario() -> None:
+        async with httpx.AsyncClient(
+            base_url=server.http, headers=server.headers, timeout=30
+        ) as api:
+            session = (await api.post("/api/sessions", json={})).json()
+        url = f"{server.ws}/ws?since=0&token={server.token}"
+
+        async with httpx.AsyncClient(
+            base_url=server.http, headers=server.headers, timeout=30
+        ) as api:
+            prompt = asyncio.create_task(
+                api.post(f"/api/sessions/{session['id']}/prompt", json={"text": "race me"})
+            )
+            # Several clients attach while that turn is already publishing: the
+            # narrower the attach window, the more often the old race fired.
+            streams = await asyncio.gather(*[attach_mid_turn(url) for _ in range(6)])
+            await prompt
+
+        assert any(streams), "attach mid-turn produced no events at all"
+        for seqs in streams:
+            duplicates = sorted({seq for seq in seqs if seqs.count(seq) > 1})
+            assert not duplicates, f"seq delivered twice on one connection: {duplicates}"
+            assert seqs == sorted(seqs), "events must arrive in seq order"
+
+    asyncio.run(scenario())
+
+
 # Overall deadline for PTY round-trips. These are deadlock backstops, not
 # latency budgets: the shell may take arbitrarily long to spawn on a loaded
 # CI box (it sources rc files), so we wait for observable transitions and only

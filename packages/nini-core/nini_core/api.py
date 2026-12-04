@@ -10,7 +10,9 @@ degrades to the v1 call when they are missing:
 * ``abort() -> bool`` — whether a turn was actually cancelled (idle ⇒ no event);
 * ``resolve_permission(..., by="cli", scope="once", tool=None) -> dict | None`` —
   the stored row, so a duplicate decision answers with the *effective* state
-  instead of an echo; ``scope``/``tool`` implement batch approval (contract §23).
+  instead of an echo; ``scope``/``tool`` implement batch approval (contract §23);
+* ``open_stream(since, limit) -> (events, subscription)`` — replay + subscribe in
+  one bus critical section, so a `/ws` client never sees an event twice.
 
 Additional (non-contract) conveniences implemented by the runtimes — `latest_seq`,
 `list_parts`, `info`, `workspace` — are documented in `runtime.py`; service must
@@ -20,7 +22,7 @@ treat them as optional (`getattr`).
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
 from ._compat import EventModel as Event
 from ._compat import MessageModel as Message
@@ -79,6 +81,8 @@ class Runtime(Protocol):
     ) -> dict | None: ...
 
     async def replay(self, since: int, limit: int = 5000) -> list[Event]: ...
+
+    async def open_stream(self, since: int, limit: int = 5000) -> tuple[list[Event], Any]: ...
 
     def subscribe(self) -> AsyncIterator[Event]: ...
 

@@ -1380,6 +1380,10 @@ class RuntimeBase:
     async def replay(self, since: int, limit: int = 5000) -> list[Any]:
         return await self.bus.replay(since, limit)
 
+    async def open_stream(self, since: int, limit: int = 5000) -> tuple[list[Any], Any]:
+        """Replay + subscribe atomically, so a live event is never also replayed."""
+        return await self.bus.open_stream(since, limit)
+
     def subscribe(self) -> AsyncIterator[Any]:
         return self.bus.subscribe()
 

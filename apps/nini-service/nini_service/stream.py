@@ -1,11 +1,12 @@
 """Event stream seam between the daemon and whoever owns the event log.
 
 Contract §9 says the runtime owns the bus and the service forwards it to `/ws`.
-`CoreStream` is exactly that: it reads `runtime.replay()`, `runtime.subscribe()`,
-`runtime.latest_seq` and publishes service-originated events (PTY, files) through
-`runtime.bus`. `LocalStream` is the fallback used with the in-repo runtime stub:
-the service keeps its own sqlite log with the same guarantees (monotonic seq,
-replay, bounded subscribers).
+`CoreStream` is exactly that: it opens a stream through `runtime.open_stream()`
+(replay + subscribe in one bus critical section, so `follow()` can never hand the
+same `seq` to a connection twice), reads `runtime.latest_seq` and publishes
+service-originated events (PTY, files) through `runtime.bus`. `LocalStream` is the
+fallback used with the in-repo runtime stub: the service keeps its own sqlite log
+with the same guarantees (monotonic seq, replay, bounded subscribers).
 
 Both expose the same tiny surface, so routes/WS/PTY never branch on which one is
 live. `seq` is synchronous on purpose — it is a cheap counter read, and tests can
@@ -19,7 +20,6 @@ from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
 
 from nini_service.bus import EventBus
-from nini_service.models import envelope
 
 REPLAY_LIMIT = 5000
 
@@ -49,6 +49,8 @@ class EventStream(Publisher, Protocol):
     async def replay(self, since: int, limit: int | None = None) -> list[dict[str, Any]]: ...
 
     def subscribe(self) -> AsyncIterator[dict[str, Any]]: ...
+
+    def follow(self, since: int, limit: int | None = None) -> AsyncIterator[dict[str, Any]]: ...
 
 
 class LocalStream:
@@ -80,22 +82,22 @@ class LocalStream:
 
     async def replay(self, since: int, limit: int | None = None) -> list[dict[str, Any]]:
         cap = self.replay_limit if limit is None else int(limit)
-        since = max(int(since or 0), 0)
-        latest = self.bus.seq
-        if latest - since > cap:
-            return [
-                envelope(
-                    latest,
-                    "resync.required",
-                    data={"since": since, "latest": latest},
-                    ephemeral=True,
-                )
-            ]
-        return await self.bus.replay(since, cap)
+        return await self.bus.replay(max(int(since or 0), 0), cap)
 
     async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
         subscription = self.bus.subscribe()
         try:
+            while True:
+                yield await subscription.get()
+        finally:
+            self.bus.unsubscribe(subscription)
+
+    async def follow(self, since: int, limit: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        """Replay then stream live, without a gap or a repeated `seq`."""
+        events, subscription = await self.bus.open_stream(since, limit)
+        try:
+            for event in events:
+                yield event
             while True:
                 yield await subscription.get()
         finally:
@@ -137,6 +139,31 @@ class CoreStream:
     async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
         subscription = self.runtime.subscribe()
         try:
+            async for event in subscription:
+                yield _to_wire(event)
+        finally:
+            close = getattr(subscription, "aclose", None)
+            if callable(close):
+                await close()
+
+    async def follow(self, since: int, limit: int | None = None) -> AsyncIterator[dict[str, Any]]:
+        """Replay then stream live, from one bus critical section.
+
+        Doing it as two calls (`replay()` then `subscribe()`) raced the publisher:
+        a core event that became durable in between was replayed *and* fanned out,
+        so one connection saw the same `seq` twice.
+        """
+        cap = self.replay_limit if limit is None else int(limit)
+        since = max(int(since or 0), 0)
+        opener = getattr(self.runtime, "open_stream", None)
+        if callable(opener):
+            events, subscription = await opener(since, cap)
+        else:  # pragma: no cover - runtimes that predate `open_stream()`
+            events = await self.runtime.replay(since, cap)
+            subscription = self.runtime.subscribe()
+        try:
+            for event in events:
+                yield _to_wire(event)
             async for event in subscription:
                 yield _to_wire(event)
         finally:

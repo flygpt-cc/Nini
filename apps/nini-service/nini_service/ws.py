@@ -152,11 +152,10 @@ async def serve_stream(socket: SocketLike, app: Any, since: int = 0) -> None:
     since = max(0, since)
     try:
         await sender.send(_hello(state))
-        # `replay` returns a single `resync.required` when the backlog is too big,
-        # in which case the client rebuilds from /snapshot and reconnects.
-        for event in await stream.replay(since, stream.replay_limit):
-            await sender.send(event)
-        await _supervise(socket, app, sender, ptys)
+        # `follow` replays and subscribes in one bus critical section (a single
+        # `resync.required` when the backlog is too big, in which case the client
+        # rebuilds from /snapshot and reconnects) and then streams live events.
+        await _supervise(socket, app, sender, ptys, since, stream.replay_limit)
     except SlowSubscriber:
         with contextlib.suppress(Exception):
             await socket.close(code=1011, reason="client too slow")
@@ -168,9 +167,16 @@ async def serve_stream(socket: SocketLike, app: Any, since: int = 0) -> None:
         await sender.stop()
 
 
-async def _supervise(socket: SocketLike, app: Any, sender: _Sender, ptys: PtyBridge) -> None:
+async def _supervise(
+    socket: SocketLike,
+    app: Any,
+    sender: _Sender,
+    ptys: PtyBridge,
+    since: int = 0,
+    replay_limit: int | None = None,
+) -> None:
     tasks = {
-        asyncio.create_task(_forward(sender, app.state.stream)),
+        asyncio.create_task(_forward(sender, app.state.stream, since, replay_limit)),
         asyncio.create_task(_receive(socket, app, sender, ptys)),
         asyncio.create_task(_heartbeat(app.state, sender)),
     }
@@ -191,8 +197,10 @@ async def _supervise(socket: SocketLike, app: Any, sender: _Sender, ptys: PtyBri
             await asyncio.gather(*tasks, return_exceptions=True)
 
 
-async def _forward(sender: _Sender, stream: EventStream) -> None:
-    async for event in stream.subscribe():
+async def _forward(
+    sender: _Sender, stream: EventStream, since: int = 0, replay_limit: int | None = None
+) -> None:
+    async for event in stream.follow(since, replay_limit):
         await sender.send(event)
 
 

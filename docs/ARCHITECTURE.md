@@ -129,6 +129,10 @@ TS 端目前是手抄镜像（`packages/nini-sdk-ts/src/types.ts`、`apps/web/sr
 2. 重放 `seq > since` 的事件（最多 `REPLAY_LIMIT`，超限发 `resync.required`）；
 3. 切到 live 流；30s 心跳保 NAT；停止读取的客户端被丢弃而不是被 await。
 
+第 2、3 步在总线的一个临界区里完成（`runtime.open_stream()` →
+`EventStream.follow()`）：重放水位与订阅起点一致，所以「重放完再订阅」期间新落库的事件
+既不会漏，也不会既重放又推送（同一条连接收到两次同一 `seq`）。
+
 客户端义务：按 `(session_id, seq)` 归属与去重，丢弃 `seq <= 已记录的最大 seq`（全局游标）；
 收到 `resync.required` 时用 session snapshot 重建，再从 `last_seq` 重连。服务端另有幂等写：
 `client_request_id` 在 24h 内绑定同一 `message_id`，重复审批返回已生效的决议，

@@ -88,9 +88,14 @@ class Subscription:
                     data={"since": self._sub.last_seq, "latest": latest},
                     v=self._bus.version,
                 )
-            self._sub.last_seq = int(item["seq"])
+            seq = int(item["seq"])
+            if seq <= self._sub.last_seq:
+                # Already delivered (or covered by the replay this subscriber
+                # was opened with): never hand the same `seq` out twice.
+                continue
+            self._sub.last_seq = seq
             return make_event(
-                seq=item["seq"],
+                seq=seq,
                 type=item["type"],
                 session=item.get("session"),
                 data=item.get("data") or {},
@@ -237,6 +242,25 @@ class EventBus:
         self._subs.discard(sub)
 
     # -- replay ------------------------------------------------------------
+    async def open_stream(self, since: int, limit: int | None = None) -> tuple[list[Any], Any]:
+        """Replay **and** subscribe in one critical section.
+
+        `publish()` writes the row, advances `_seq` and only then fans out, all
+        while holding `_lock`. A caller that replays and *then* subscribes can
+        therefore register mid-publish: `_seq` still reads N while the row for
+        N+1 is already durable, so the replay *and* the fan-out both deliver
+        N+1 — a duplicate `seq` on one connection (seen as a flaky
+        `test_core_runtime_serves_rest_and_ws`). Taking the same lock makes the
+        replay watermark and the subscription baseline agree: every event after
+        `since` is delivered exactly once.
+        """
+        async with self._lock:
+            events = await self.replay(since, limit)
+            sub = _Subscriber(self.queue_size)
+            sub.last_seq = self._seq
+            self._subs.add(sub)
+            return events, Subscription(self, sub)
+
     async def replay(self, since: int, limit: int | None = None) -> list[Any]:
         """Return the events with ``seq > since`` (ascending).
 

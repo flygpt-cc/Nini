@@ -191,3 +191,58 @@ def test_heartbeat_is_sent(live) -> None:
             raise AssertionError("no heartbeat")
 
     asyncio.run(scenario())
+
+
+def test_attach_during_a_publish_burst_never_repeats_a_seq(live) -> None:
+    """Regression: replay-then-subscribe handed mid-flight events out twice.
+
+    `/ws` used to `replay()` and only afterwards `subscribe()`. A publisher that
+    committed an event between the two calls had it delivered by *both*, so one
+    connection saw the same `seq` twice (the flake in
+    `test_core_runtime_serves_rest_and_ws`). `follow()` now opens the stream in a
+    single bus critical section; several clients attaching mid-burst must each
+    get a strictly ascending, duplicate-free log.
+    """
+    burst = 25
+
+    async def scenario() -> None:
+        url = f"{live.ws}/ws?since=0&token={live.token}"
+        last_title = f"burst-{burst - 1}"
+
+        async def publish_burst() -> None:
+            async with httpx.AsyncClient(
+                base_url=live.http, headers=live.headers, timeout=10
+            ) as api:
+                for i in range(burst):
+                    await api.post("/api/sessions", json={"title": f"burst-{i}"})
+                    await asyncio.sleep(0.005)
+
+        async def attach() -> list[int]:
+            seqs: list[int] = []
+            async with websockets.connect(url) as ws:
+                deadline = time.monotonic() + 15
+                while time.monotonic() < deadline:
+                    try:
+                        raw = await asyncio.wait_for(ws.recv(), 1)
+                    except TimeoutError:
+                        continue
+                    event = json.loads(raw)
+                    if event["type"] == "server.hello":
+                        continue
+                    seqs.append(event["seq"])
+                    title = event["data"].get("session", {}).get("title")
+                    if event["type"] == "session.created" and title == last_title:
+                        break
+            return seqs
+
+        publisher = asyncio.create_task(publish_burst())
+        per_client = await asyncio.gather(*[attach() for _ in range(6)])
+        await publisher
+
+        for seqs in per_client:
+            duplicates = sorted({seq for seq in seqs if seqs.count(seq) > 1})
+            assert not duplicates, f"seq delivered twice on one connection: {duplicates}"
+            assert seqs == sorted(seqs), seqs
+        assert any(per_client), "no client saw the burst"
+
+    asyncio.run(scenario())
