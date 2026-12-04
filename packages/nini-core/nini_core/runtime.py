@@ -81,6 +81,13 @@ app killed, laptop closed) may retry for a day and still get the original
 PROMPT_KEY_MAX_LENGTH = 200
 """Reject absurd keys at the edge; anything a UUID/ULID needs fits easily."""
 
+SESSION_TITLE_MAX = 200
+"""Contract §35: a session title is 1..200 characters after ``strip()``.
+
+The rule lives here (and in ``nini_service.routes``/the adapter) so a rename can
+never store an empty or unbounded string whatever the entry point.
+"""
+
 QUEUE_MAX = 10
 """Contract §28: how many queued prompts one session may hold.
 
@@ -236,6 +243,8 @@ CAPABILITIES = [
     "turn.events",
     # Contract §32: POST/DELETE /api/sessions/{id}/pin + the `pinned` list block.
     "sessions.pin",
+    # Contract §35: PATCH /api/sessions/{id} renames a session in place.
+    "sessions.rename",
     "abort",
     "permissions",
     "permission.scope",
@@ -637,6 +646,35 @@ class RuntimeBase:
             raise SessionNotFound(session_id)
         session = build_session(row)
         if changed:
+            await self.bus.publish("session.updated", session_id, {"session": _json(session)})
+        return session
+
+    async def rename_session(self, session_id: str, title: str) -> Any:
+        """Rename a session (contract §35). Only the title changes.
+
+        `updated_at`, `pinned_at`, `status` and every other column are left
+        exactly as they were: a rename must not reorder `items`, invalidate a
+        client's paging cursor, or move a pinned session. The caller (the
+        service route) validates the title; this method still rejects a blank or
+        oversized one so a non-HTTP caller cannot store garbage.
+
+        One `session.updated` carrying the full session is published when the
+        stored title actually changed, so a second client sees the new name
+        without polling. Renaming to the same title is a no-op and emits nothing.
+        """
+        clean = title.strip()
+        if not 1 <= len(clean) <= SESSION_TITLE_MAX:
+            raise ValueError(f"title must be 1..{SESSION_TITLE_MAX} characters")
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        if str(row.get("title") or "") != clean:
+            await self.store.update_session(session_id, title=clean)
+        fresh = await self.store.get_session(session_id)
+        if fresh is None:  # deleted while renaming; do not publish a phantom event
+            raise SessionNotFound(session_id)
+        session = build_session(fresh)
+        if str(row.get("title") or "") != clean:
             await self.bus.publish("session.updated", session_id, {"session": _json(session)})
         return session
 

@@ -44,6 +44,8 @@ PROMPT_KEY_TTL_SECONDS = 24 * 3600
 QUEUE_MAX = 10
 # Contract §32: mirrors `nini_core.store.PINNED_LIMIT` for the in-memory double.
 PINNED_LIMIT = 50
+# Contract §35: mirrors `nini_core.runtime.SESSION_TITLE_MAX` for the stub.
+SESSION_TITLE_MAX = 200
 
 
 def _attachment_summary(attachment: Any) -> dict[str, Any]:
@@ -108,6 +110,8 @@ class Runtime(Protocol):
     ) -> Session: ...
 
     async def get_session(self, session_id: str) -> Session: ...
+
+    async def rename_session(self, session_id: str, title: str) -> Session: ...
 
     async def delete_session(self, session_id: str) -> None: ...
 
@@ -390,6 +394,18 @@ class MemoryRuntime:
             return self._sessions[session_id]
         except KeyError:
             raise LookupError(f"unknown session {session_id}") from None
+
+    async def rename_session(self, session_id: str, title: str) -> Session:
+        """Contract §35: only the title changes; `updated_at` stays put."""
+        clean = title.strip()
+        if not 1 <= len(clean) <= SESSION_TITLE_MAX:
+            raise ValueError(f"title must be 1..{SESSION_TITLE_MAX} characters")
+        session = await self.get_session(session_id)
+        if session.title != clean:
+            session.title = clean
+            await self._save_session(session)
+            await self._emit("session.updated", session.id, {"session": dump(session)})
+        return session
 
     async def delete_session(self, session_id: str) -> None:
         session = await self.get_session(session_id)

@@ -120,6 +120,9 @@ export class HttpTransport implements Transport {
     body: unknown,
     signal: AbortSignal,
   ): Promise<T> {
+    // The verb is passed through untouched, `PATCH` included (contract §35
+    // renames a session with `PATCH /api/sessions/{id}`). Only GET/HEAD are
+    // merged/cached/retried by the coalescer, so a write can never be replayed.
     const headers: Record<string, string> = { accept: 'application/json' };
     if (body !== undefined) headers['content-type'] = 'application/json';
     if (this.token) headers.authorization = `Bearer ${this.token}`;

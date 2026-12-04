@@ -666,6 +666,7 @@ class RemoteRuntime:
             "subagent_summaries": ("sessions.subagents", self._subagent_summaries),
             "subagent_summary": ("sessions.subagents", self._subagent_summary),
             "pin_session": ("sessions.pin", self._pin_session),
+            "rename_session": ("sessions.rename", self._rename_session),
         }
         for name, (capability, impl) in optional.items():
             if self.capabilities.get(capability):
@@ -782,6 +783,17 @@ class RemoteRuntime:
         if session.pinned_at is not None:
             self._pinned.insert(0, session.model_dump(mode="json"))
         return session
+
+    async def _rename_session(self, session_id: str, title: str) -> WireSession:
+        """Rename (contract §35); bound only when the agent declares it.
+
+        The agent owns the store, so this only forwards ``sessions.rename`` and
+        adopts the returned session (which may carry a §33 summary). Untouched
+        fields — `updated_at` in particular — come straight from the agent.
+        """
+        payload = await self._rpc("sessions.rename", {"id": session_id, "title": title})
+        raw = payload.get("session") if isinstance(payload, Mapping) else payload
+        return self._adopt(raw)
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[WireMessage]:
         payload = await self._rpc(

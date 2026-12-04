@@ -26,6 +26,10 @@ router = APIRouter(prefix="/api")
 # Idempotency keys are opaque to the server; they only have to fit a DB column
 # and not be empty. 200 chars is enough for a UUID/ULID and rejects junk early.
 CLIENT_REQUEST_ID_MAX = 200
+# Contract §35: a session title is `strip()`ed to 1..200 characters. Mirrors
+# `nini_core.runtime.SESSION_TITLE_MAX`; the route is the one that turns a
+# violation into the documented `422 invalid_title`.
+SESSION_TITLE_MAX = 200
 
 
 # --------------------------------------------------------------------- payloads
@@ -33,6 +37,18 @@ class CreateSessionIn(BaseModel):
     title: str | None = None
     cwd: str | None = None
     model: str | None = None
+
+
+class RenameSessionIn(BaseModel):
+    """Body of ``PATCH /api/sessions/{id}`` (contract §35).
+
+    Only `title` is accepted: the rename route must never be a back door for
+    `updated_at` / `pinned_at` / `status`, so unknown keys are ignored and the
+    value is validated (strip → 1..200) by the route, not by pydantic, to keep
+    the documented ``422 invalid_title`` code.
+    """
+
+    title: str | None = None
 
 
 class PromptIn(BaseModel):
@@ -362,6 +378,10 @@ async def info(request: Request) -> dict[str, Any]:
     # Contract §32 is a runtime feature too (an adapter proxy may not pin).
     if "sessions.pin" not in capabilities and callable(getattr(runtime, "pin_session", None)):
         capabilities.append("sessions.pin")
+    # Contract §35: `PATCH /api/sessions/{id}`. Same rule as §32 — the daemon
+    # advertises what the live runtime can actually serve (`rename_unsupported`).
+    if "sessions.rename" not in capabilities and callable(getattr(runtime, "rename_session", None)):
+        capabilities.append("sessions.rename")
     # Contract §33: read-only subagent listing (stub/core both implement it).
     if callable(getattr(runtime, "subagent_summaries", None)):
         capabilities.append("sessions.subagents")
@@ -679,6 +699,50 @@ async def list_children(request: Request, session_id: str) -> dict[str, Any]:
     payload.setdefault("descendants", 0)
     payload.setdefault("children", [])
     return payload
+
+
+@router.patch("/sessions/{session_id}")
+async def rename_session(
+    request: Request,
+    session_id: str,
+    body: RenameSessionIn | None = None,
+) -> dict[str, Any]:
+    """Rename a session (contract §35). → ``{"session": Session}``.
+
+    * Title is `strip()`ed and must be 1..200 characters; otherwise
+      ``422 invalid_title``. A missing/blank/oversized value is the same error,
+      so a client has one code to handle.
+    * Only `title` changes: `updated_at`, `pinned_at` and `status` are left
+      untouched, so a rename never reorders `items`, never invalidates a paging
+      cursor, and never moves a pinned session.
+    * Unknown session → ``404 not_found``.
+    * The payload is the same dump as ``GET /api/sessions/{id}`` (including the
+      optional `last_turn`), so a client can replace its cached row with it.
+    """
+    runtime = runtime_of(request)
+    renamer = getattr(runtime, "rename_session", None)
+    if not callable(renamer):
+        raise ApiError(
+            501,
+            "rename_unsupported",
+            "this runtime cannot rename sessions (no `rename_session` support)",
+        )
+    clean = (body.title if body is not None else None) or ""
+    clean = clean.strip()
+    if not 1 <= len(clean) <= SESSION_TITLE_MAX:
+        raise ApiError(
+            422,
+            "invalid_title",
+            f"title must be 1..{SESSION_TITLE_MAX} characters after trimming",
+        )
+    await _session_or_404(runtime, session_id)
+    session = await renamer(session_id, clean)
+    payload = _dump_session(runtime, session)
+    await _attach_summaries(runtime, [payload])
+    last_turn = await _last_turn_of(runtime, session_id)
+    if last_turn is not None:
+        payload["last_turn"] = last_turn
+    return {"session": payload}
 
 
 @router.delete("/sessions/{session_id}")

@@ -307,18 +307,18 @@ async function startFakeHttp() {
   const wsRequests = [];
   let sockets = new Set();
 
-  const server = createServer((req, res) => {
-    const url = new URL(req.url || '/', 'http://local');
+  const handle = (req, res, url, body) => {
+    const json = (status, payload) => {
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(payload));
+    };
     requests.push({
       method: req.method,
       path: url.pathname,
       query: url.search,
       auth: req.headers.authorization,
+      body,
     });
-    const json = (status, body) => {
-      res.writeHead(status, { 'content-type': 'application/json' });
-      res.end(JSON.stringify(body));
-    };
     if (url.pathname === '/health') return json(200, { ok: true, name: 'fake', version: '1' });
     if (req.headers.authorization !== 'Bearer secret') {
       return json(401, { code: 'unauthorized', message: 'bad token' });
@@ -331,6 +331,24 @@ async function startFakeHttp() {
         workspace: '/tmp',
         capabilities: [],
       });
+    }
+    // Contract §32: POST pins, DELETE unpins; both answer `{ok, session}`.
+    const pinMatch = /^\/api\/sessions\/([^/]+)\/pin$/.exec(url.pathname);
+    if (pinMatch) {
+      if (req.method !== 'POST' && req.method !== 'DELETE') return json(405, { code: 'method' });
+      return json(200, {
+        ok: true,
+        session: {
+          ...sessionRow(pinMatch[1]),
+          pinned_at: req.method === 'POST' ? '2026-12-04T00:00:00.000Z' : null,
+        },
+      });
+    }
+    // Contract §35: PATCH renames, answering `{session}` like `GET /api/sessions/{id}`.
+    const renameMatch = /^\/api\/sessions\/([^/]+)$/.exec(url.pathname);
+    if (renameMatch && req.method === 'PATCH') {
+      const parsed = body ? JSON.parse(body) : {};
+      return json(200, { session: { ...sessionRow(renameMatch[1]), title: parsed.title } });
     }
     if (url.pathname === '/api/sessions') {
       // Contract §27 paging: `before` resumes, `next_before` is null on the last page.
@@ -345,6 +363,16 @@ async function startFakeHttp() {
       });
     }
     return json(404, { code: 'not_found', message: 'nope' });
+  };
+
+  const server = createServer((req, res) => {
+    const url = new URL(req.url || '/', 'http://local');
+    const chunks = [];
+    req.on('data', (chunk) => chunks.push(chunk));
+    req.on('end', () => {
+      const body = chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
+      handle(req, res, url, body);
+    });
   });
 
   const wss = new WS.Server({ server, path: '/ws' });
@@ -454,6 +482,60 @@ test('direct client sends the bearer token and unwraps {items}', async () => {
   }
 });
 
+test('updateSession PATCHes only the title and setPin toggles POST/DELETE (§35/§32)', async () => {
+  const http = await startFakeHttp();
+  const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
+  try {
+    const renamed = await client.updateSession('ses_1', { title: '新名字' });
+    assert.equal(renamed.id, 'ses_1');
+    assert.equal(renamed.title, '新名字');
+    const patch = http.requests.filter((r) => r.method === 'PATCH').at(-1);
+    assert.equal(patch.path, '/api/sessions/ses_1');
+    assert.deepEqual(JSON.parse(patch.body), { title: '新名字' });
+
+    const pinned = await client.setPin('ses_1', true);
+    assert.equal(pinned.pinned_at, '2026-12-04T00:00:00.000Z');
+    const pinRequest = http.requests.filter((r) => r.path === '/api/sessions/ses_1/pin').at(-1);
+    assert.equal(pinRequest.method, 'POST');
+
+    const unpinned = await client.setPin('ses_1', false);
+    assert.equal(unpinned.pinned_at, null);
+    const unpinRequest = http.requests.filter((r) => r.path === '/api/sessions/ses_1/pin').at(-1);
+    assert.equal(unpinRequest.method, 'DELETE');
+  } finally {
+    client.close();
+    http.close();
+  }
+});
+
+test('relay forwards PATCH / pin verbs verbatim, it does not unwrap them (§35/§15)', async () => {
+  const relay = await startFakeRelay((frame) => ({
+    status: 200,
+    body: frame.path.endsWith('/pin')
+      ? { ok: true, session: { ...sessionRow('ses_r'), pinned_at: 'p' } }
+      : { session: { ...sessionRow('ses_r'), title: 'renamed' } },
+  }));
+  const client = relayClient(relay);
+  try {
+    const renamed = await client.updateSession('ses_r', { title: 'renamed' });
+    assert.equal(renamed.title, 'renamed');
+    const patch = relay.frames.filter((f) => f.type === 'rpc').at(-1);
+    // Contract §15 speaks the REST verb over the bridge; the service dispatches
+    // it into its own ASGI app, which is what makes PATCH work behind a relay.
+    assert.equal(patch.method, 'PATCH');
+    assert.equal(patch.path, '/api/sessions/ses_r');
+    assert.deepEqual(patch.body, { title: 'renamed' });
+
+    await client.setPin('ses_r', true);
+    const pin = relay.frames.filter((f) => f.type === 'rpc').at(-1);
+    assert.equal(pin.method, 'POST');
+    assert.equal(pin.path, '/api/sessions/ses_r/pin');
+  } finally {
+    client.close();
+    relay.close();
+  }
+});
+
 test('direct events resume from the highest seq after a drop', async () => {
   const http = await startFakeHttp();
   const client = NiniClient.direct({ baseUrl: http.baseUrl, token: 'secret' });
@@ -508,6 +590,8 @@ test('direct and relay clients expose the same business surface', async () => {
       'listSessions',
       'createSession',
       'getSession',
+      'updateSession',
+      'setPin',
       'deleteSession',
       'listMessages',
       'snapshot',

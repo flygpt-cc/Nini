@@ -80,6 +80,7 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 | GET | `/api/sessions?limit=30&before=<cursor>` | 列表（游标分页，§27；置顶块 §32）→ `{items, pinned, has_more, next_before}` |
 | POST | `/api/sessions` | `{title?, cwd?, model?}` → Session |
 | GET | `/api/sessions/{id}` | 详情（含 `pinned_at`） |
+| PATCH | `/api/sessions/{id}` | 重命名（§35，只改 title）→ `{session}` |
 | DELETE | `/api/sessions/{id}` | 删除 |
 | POST | `/api/sessions/{id}/pin` | 置顶（§32，幂等）→ `{ok, session}` |
 | DELETE | `/api/sessions/{id}/pin` | 取消置顶（§32，幂等）→ `{ok, session}` |
@@ -1042,3 +1043,62 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
 8. `turn.finished` 另外**总是**带 `agent_version`（跑完该回合的引擎版本）以及 `model`
    （该回合实际使用的模型 id，回合在首次模型调用前被 abort 时可缺省）。两者都是增量可选
    字段，老客户端忽略即可；指标按版本分段与「模型慢还是预算紧」的排查都依赖它们。
+
+## 35. 会话重命名（增量，向后兼容）
+
+会话标题在协议里一直可读不可写：`POST /api/sessions` 只能创建时给标题，改名只能靠客户端
+本地改内存，重启即丢。§35 补上写路径，并且**只允许改 title**——`updated_at` 是列表排序与
+游标分页的依据，`pinned_at` 决定置顶块，`status` 是引擎状态，三者都不能被一次改名顺手动到。
+
+### 35.1 REST
+
+| 方法 | 路径 | body | 响应 |
+|---|---|---|---|
+| PATCH | `/api/sessions/{id}` | `{"title": "..."}` | `200 {"session": Session}` |
+
+```bash
+curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"title":"周报整理"}' "$BASE/api/sessions/ses_01H..." | jq
+# → {"session":{"id":"ses_01H...","title":"周报整理","cwd":"/w","model":"...",
+#               "status":"idle","pinned_at":null,
+#               "created_at":"2026-12-04T10:37:38.189Z",
+#               "updated_at":"2026-12-04T10:37:38.189Z","queue_len":0}}
+```
+
+- **标题规则**：`title.strip()` 后长度必须是 `1..200`。空白（含纯空白）、超过 200 字符、
+  缺字段 → `422 {"code":"invalid_title","message":"..."}`。
+- **未知会话** → `404 {"code":"not_found"}`。
+- **响应体**与 `GET /api/sessions/{id}` 的 dump 一致（`queue_len`、`subagent_summary` 等增量
+  字段照带；有回合历史时同样带可选 `last_turn`），客户端可以直接用它替换缓存行。
+- **语义**：只改 `title`。`updated_at`、`pinned_at`、`status` 及其它列**逐字节不变**，
+  因此改名不会让会话在 `items` 里换位置，也不会让已签发的 `before` / `next_before` 游标失效。
+- 标题**真正变化**时广播一条 `session.updated`（`data.session` 是完整 Session）；改成同一个
+  标题（strip 后相同）返回 `200` 且不产生事件。
+- 运行时（adapter 代理）不支持改名 → `501 {"code":"rename_unsupported"}`；
+  `GET /api/info.capabilities` 含 `sessions.rename` 时才可调用。
+
+### 35.2 能力位
+
+`GET /api/info` → `capabilities` 数组新增 `"sessions.rename"`（与 `sessions.pin` 同级、同样
+按运行时能力探测：stub 与 core 都为 true，不支持该 hook 的 adapter 代理不出现）。
+
+### 35.3 WS RPC（中继模式）
+
+| 方法 | params | 结果 |
+|---|---|---|
+| `sessions.rename` | `{"id": "...", "title": "..."}` | `{"session": Session}` |
+
+中继模式下客户端不直连 service，写通道走 §15 的 `rpc` 帧：帧里的 `method` 就是 REST 动词
+（`PATCH` / `POST` / `DELETE` 等），`path` 是 `/api/...`，service 把它派发进自己的 ASGI 应用，
+所以 `PATCH /api/sessions/{id}` 与直连的语义、状态码、错误体完全一致——中继只搬字节，不解包。
+对 agent 侧，adapter 用同名 JSON-RPC 方法 `sessions.rename`——它是 **§25 必需方法集合之外的可选扩展**
+（与 §32 的 `sessions.pin` 同级：只在 `_HANDLERS` 里可派发，不进 `protocol.METHODS`），
+能力位 `sessions.rename` 同样只在 adapter 覆盖了 `rename_session` hook 时声明；未覆盖时调用回
+`-32601 method_not_found`，且能力位不出现。
+
+### 35.4 兼容性
+
+- 纯增量：新路由 + 一个新能力位 + 一个可选 RPC 方法，无字段改名、无默认行为变化。
+- 老客户端不调用 `PATCH` 时行为完全不变；老 service 收到 `PATCH` 会回 `405`，新客户端应先
+  看 `/api/info.capabilities` 是否含 `sessions.rename`。
+- `Session` 模型不变（§2 已有 `title`）；存储不变（`sessions.title` 早已存在），无迁移。

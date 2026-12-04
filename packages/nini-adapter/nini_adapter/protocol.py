@@ -11,7 +11,10 @@ Frame shapes (newline-delimited JSON over stdio, or one WS text frame):
 * response      ``{"jsonrpc":"2.0","id":1,"result":{...}}``
 * error         ``{"jsonrpc":"2.0","id":1,"error":{"code":-32010,"message":"..."}}``
 
-The 9 methods (contract §25) are declared in :data:`METHODS`. Payload objects
+The 9 required methods (contract §25) are declared in :data:`METHODS`; optional
+extensions such as ``sessions.pin`` (§32) and ``sessions.rename`` (§35) are
+dispatched from ``server._HANDLERS`` and gated by a capability bit instead.
+Payload objects
 reuse :mod:`nini_protocol` (``Session`` / ``Message`` / ``Part``) so the adapter
 can never drift from the frozen wire contract.
 """
@@ -66,7 +69,14 @@ METHODS: tuple[str, ...] = (
     "abort",
     "permissions.resolve",
 )
-"""The 9 methods every Personal Agent adapter must implement."""
+"""The 9 methods every Personal Agent adapter must implement (contract §25).
+
+Optional extensions live only in ``server._HANDLERS`` and are advertised by a
+capability bit when the matching hook is overridden — ``sessions.pin`` (§32) and
+``sessions.rename`` (§35, the adapter half of ``PATCH /api/sessions/{id}``).
+This tuple stays frozen at nine so a third-party adapter's conformance check
+does not move with every additive method.
+"""
 
 
 class AdapterError(Exception):
