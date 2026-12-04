@@ -106,7 +106,7 @@ palette.py   两套调色板（dark / light）+ rich Theme；渲染层与 CSS �
 | 流式 | 按空行/围栏切块缓存；只有最后一块未闭合块每次重渲染；未闭合围栏按纯文本显示，闭合后才有高亮 |
 | reasoning | 默认折叠 `▸ thinking (N lines)`；展开为缩进 4 格的灰斜体 |
 | 工具卡 | 左竖线 `│ ▸ bash · completed · 12ms` + 缩进；参数 dim / 输出前 3 行 + `… +N lines` / `│ ctrl+t 展开`（无外框、无闭合角） |
-| 侧栏 | 宽 34；`SIDEBAR` 极浅底 + 1 列留白，**无右边框**；每项两行（标题省略号 + `相对时间 · 消息数`）；当前项 `SELECT` 底 + 1 列 indigo 竖条（hover 行换成 `HOVER` 底 + `▏`） |
+| 侧栏 | 宽 34；`SIDEBAR` 极浅底 + 1 列留白，**无右边框**；三段式（`当前项目` / `置顶` / `时间线`），分区标题 1 行、会话 2 行（标题省略号 + `相对时间 · 消息数`）、动作行 1 行；当前项 `SELECT` 底 + 1 列 indigo 竖条，键盘光标 / hover 行是 `HOVER` 底 + `▏`（见 §1.9） |
 | 输入框 | 无四边框：提示符 `› ` + 1 条底线（静止 `EDGE`，聚焦 indigo `BRAND`）；无面板底色；**左右各 2 列留白、上方 1 行留白**，不贴终端边框 |
 | 审批条 | 无方框：左侧 1 条 `WARN` 竖线 + 文本，底同页面 |
 | 状态栏 / 页脚 | 无边框、纯 `DIM` 文字 |
@@ -895,8 +895,46 @@ hold / 溶解中）。
 
 **与 Web / App 的一致性点**：排序（置顶→时间倒序）、分组（置顶 / 今天 / 昨天 / 日期）、
 行信息（时间 + 标题 + 项目 + 状态点）、分页（30/页、`has_more` + 不透明游标）、
-「搜索只过滤已加载、要继续得往下翻」、删除二次确认。差异只有呈现层：TUI 用终端行，
-没有 Web 的置顶按钮（TUI 只读展示置顶，不在本轮加写操作）。
+「搜索只过滤已加载、要继续得往下翻」、删除二次确认。差异只有呈现层：TUI 用终端行。
+
+### 1.9 侧栏三段式 / 搜索 / 置顶 / 重命名（2026-12-04）
+
+侧栏（不是 `<leader>l` 的完整选择器）比 Web / App 落后三件：没有置顶、没有搜索、
+平铺列表。这次把侧栏改成三段，并把「置顶 / 搜索 / 重命名」补到与另外两端同级。
+
+```
+▍ 当前项目
+  ~/nini
+  ● 修 sidebar 三段式            2m
+  · 上下文预算修复               2h
+  · 工具卡折叠与展开             2d
+  ＋ 还有 2 个
+  ＋ 在此路径新建会话
+★ 置顶
+  ★ relay 断线排查               4h
+时间线
+  今天
+   · nini 远程控制三端架构       5h
+  昨天
+   · Fav-boundary-1.3 克隆       昨天
+```
+
+| 规则 | 行为 | 说明 |
+| --- | --- | --- |
+| 当前项目 | `cwd` 等于项目根或位于其下（含子目录）的全部已加载会话，`updated_at` 倒序；前 3 条后折叠 `＋ 还有 N 个`，可展开 / 收起；底部固定 `＋ 在此路径新建会话` | 根取 `NiniTUIApp.workspace_root`（启动解析的项目根），**不跟随当前打开的会话**；根为空时整段隐藏（`session_timeline.build_sidebar_sections`） |
+| 置顶 | `pinned_at DESC`，全部展示；空则整段不渲染 | 置顶写入走 `client.set_pin(id, pinned=)`（`NiniClientAdapter` 直接走契约 §32 的 `POST/DELETE /api/sessions/{id}/pin`，Python SDK 还没有 typed 方法），`info.capabilities` 的 `sessions.pin` **且**客户端有该方法时才有入口；乐观更新（失败回滚 + toast） |
+| 时间线 | 其余会话，分组 `今天 / 昨天 / 本周 / 更早` | 复用 `session_timeline.local_day_key` 的本地日历口径；「本周」从周一算，只覆盖昨天之前 |
+| 互斥 | 一个会话只出现一次：`当前项目 > 置顶 > 时间线` | 数据层 `store.session_order` 保持契约 §32 顺序不变，分组只在渲染层做 |
+| 行高 | 分区标题 1–2 行、会话 2 行、动作 1 行 | `SessionList` 预计算 `_starts` 偏移表，`render_line` / `_row_at` / `row_at_screen` 都用它定位（不再 `divmod(y, 2)`） |
+| 键盘 | `↑` / `↓` 在会话行间移动并跳过标题行，`Enter` 打开，`Home` / `End` 到首尾；光标行有 `HOVER` 底 + `▏` | 面板聚焦时 `End` 被 App 级 priority binding 截获，`dispatch` 里改成移动行光标 |
+| 鼠标 | 点标题行无动作；点会话行切换；点 `＋ 还有 N 个` 展开；点 `＋ 在此路径新建会话` 走 `session.new`；点置顶动作行切换置顶 | 标题行 `row_at_screen` 返回 `None`：指针保持箭头，点击不切换 |
+| 搜索 | `ctrl+f` 打开过滤输入（过滤**已加载**行，标题 / 项目 / id），状态栏显示 `搜索「…」· N 个 · esc 清空`；`has_more` 时底部提示 `＋ 还有更早的没加载`（点它打开完整选择器继续翻页）；`esc` 清空 | 过滤不改游标、不发请求 |
+| 重命名 | `ctrl+r` → 输入框 → `client.update_session(id, title=)`；成功用返回的 session 更新 store；失败回滚标题并 toast | 客户端没有 `update_session`（老服务 / double）时只 toast「当前服务端不支持重命名」，**不改内存**（不再假成功） |
+| i18n | `tui.sidebar.{current,pinned,timeline,week,earlier,more,less,newHere,search,searchStatus,searchOlder,pin,unpin}`、`tui.renameUnsupported` / `tui.renameFailed` | 中英两栏；日分组复用 `tui.sessions.group.{today,yesterday}` |
+
+证据：`apps/nini-cli/tests/test_tui_sidebar.py`（三段顺序 / 互斥 / 折叠 / 键盘 / 点击 /
+置顶能力位与回滚 / 搜索 / 重命名），`apps/nini-cli/scripts/tui_sidebar_snapshot.py` 打印
+120×40 的纯文本快照（`uv run python apps/nini-cli/scripts/tui_sidebar_snapshot.py zh|en`）。
 
 **截图**（stub 分页 double，320 会话：2 置顶 + 今天 + 昨天 + 更早，104×32）：
 
@@ -924,6 +962,8 @@ hold / 溶解中）。
 | `session.new` | `ctrl+x n` / `ctrl+n` | 新建会话 | `_act_session_new` | app |
 | `session.list` | `ctrl+x l` | 会话列表 | `_act_session_list` | app |
 | `session.sidebar.toggle` | `ctrl+x b` / `ctrl+b` | 显示 / 隐藏侧栏 | `_act_sidebar_toggle` | app |
+| `session.sidebar.search` | `ctrl+f` | 过滤侧栏已加载的会话（`esc` 清空） | `_act_sidebar_search` | app |
+| `session.pin.toggle` | `ctrl+x p` | 置顶 / 取消置顶当前会话（需 `sessions.pin`） | `_act_session_pin` | app |
 | `session.interrupt` | `escape` | 中断当前回合 / 关闭弹窗 | `_act_session_interrupt` | app |
 | `session.rename` | `ctrl+r` | 重命名当前会话 | `_act_session_rename` | app |
 | `session.delete` | `ctrl+d` | 删除会话（二次确认） | `_act_session_delete` | dialog |

@@ -18,7 +18,7 @@ from typing import Any
 import pytest
 from nini_cli.tui.pointer import DEFAULT_SEQUENCE, POINTER_SEQUENCE, TEXT_SEQUENCE
 from nini_cli.tui.widgets import CommandPaletteScreen, SessionList
-from test_tui_app import FakeClient, tui
+from test_tui_app import FakeClient, sidebar_line, tui
 
 pytestmark = pytest.mark.asyncio
 
@@ -71,7 +71,8 @@ async def test_pointer_writes_only_on_flips_across_regions() -> None:
 
         await pilot.hover(app.prompt, offset=(3, 0))
         await pilot.hover(transcript, offset=(5, 1))  # prose (below the header)
-        await pilot.hover(app.query_one(SessionList), offset=(4, 0))
+        view = app.query_one(SessionList)
+        await pilot.hover(view, offset=(4, sidebar_line(view)))
         await pilot.hover(transcript, offset=(5, 1))
         await pilot.hover(transcript, offset=(card_x, card_y))
         await pilot.hover(transcript, offset=(5, 1))
@@ -92,10 +93,11 @@ async def test_pointer_writes_only_on_flips_across_regions() -> None:
 async def test_sliding_inside_the_same_target_writes_nothing() -> None:
     async with tui(FakeClient(messages=card_history())) as (app, pilot):
         row = app.query_one(SessionList)
-        await pilot.hover(row, offset=(3, 0))
+        top = sidebar_line(row)
+        await pilot.hover(row, offset=(3, top))
         before = len(app.pointer.writes)
-        await pilot.hover(row, offset=(7, 1))
-        await pilot.hover(row, offset=(9, 0))
+        await pilot.hover(row, offset=(7, top + 1))
+        await pilot.hover(row, offset=(9, top))
         assert len(app.pointer.writes) == before
 
         card_x, card_y = card_offset(app)
@@ -135,7 +137,8 @@ async def test_modal_resets_and_closing_reclassifies_the_same_position() -> None
 
 async def test_app_blur_and_unmount_restore_the_default_cursor() -> None:
     async with tui(FakeClient()) as (app, pilot):
-        await pilot.hover(app.query_one(SessionList), offset=(3, 0))
+        view = app.query_one(SessionList)
+        await pilot.hover(view, offset=(3, sidebar_line(view)))
         assert app.pointer.shape == "pointer"
         app.post_message(_app_blur())
         await pilot.pause()

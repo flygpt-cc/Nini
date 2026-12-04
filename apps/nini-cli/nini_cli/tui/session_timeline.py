@@ -32,6 +32,21 @@ PINNED_KEY = "pinned"
 UNKNOWN_KEY = "unknown"
 """Group key for a row whose ``updated_at`` cannot be parsed."""
 
+SIDEBAR_CURRENT = "current"
+"""Sidebar section: sessions whose ``cwd`` sits under the project root."""
+
+SIDEBAR_PINNED = "pinned"
+"""Sidebar section: pinned rows the current-project block did not claim."""
+
+SIDEBAR_TIMELINE = "timeline"
+"""Sidebar section: everything else, bucketed by local day."""
+
+SIDEBAR_TODAY = "today"
+SIDEBAR_YESTERDAY = "yesterday"
+SIDEBAR_WEEK = "week"
+SIDEBAR_EARLIER = "earlier"
+"""The timeline's four buckets (今天 / 昨天 / 本周 / 更早)."""
+
 INLINE_CHILD_LIMIT = 5
 """Inline rows a parent may expand before ``…`` / ``/children`` takes over."""
 
@@ -57,6 +72,23 @@ class SessionGroup:
     key: str
     label: str
     items: list[SessionData] = field(default_factory=list)
+
+
+@dataclass
+class SidebarGroup:
+    """One sidebar block: a section header plus the rows under it.
+
+    ``section`` is ``current`` / ``pinned`` / ``timeline``; a timeline group
+    also carries its day bucket (``today`` / ``yesterday`` / ``week`` /
+    ``earlier``) in ``key``. ``detail`` is the second header line — the
+    current project's root path.
+    """
+
+    section: str
+    key: str
+    label: str
+    items: list[SessionData] = field(default_factory=list)
+    detail: str = ""
 
 
 # ------------------------------------------------------------------ timestamps
@@ -227,6 +259,132 @@ def group_sessions(rows: Sequence[SessionData], now: datetime | None = None) -> 
     return result
 
 
+# --------------------------------------------------------------------- sidebar
+def _normalize_path(value: str) -> str:
+    """One spelling for path comparison: backslashes, duplicate/trailing slashes."""
+
+    text = (value or "").strip().replace("\\", "/")
+    while "//" in text:
+        text = text.replace("//", "/")
+    if not text:
+        return ""
+    text = text.rstrip("/")
+    return text or "/"
+
+
+def is_within(path: str, root: str) -> bool:
+    """True when ``path`` is ``root`` or sits below it (pure string compare)."""
+
+    if not path or not root:
+        return False
+    inner = _normalize_path(path)
+    outer = _normalize_path(root)
+    if not inner or not outer:
+        return False
+    if inner == outer:
+        return True
+    if outer == "/":
+        return inner.startswith("/")
+    return inner.startswith(outer + "/")
+
+
+def sidebar_day_bucket(value: str, now: datetime | None = None) -> str:
+    """``今天 / 昨天 / 本周 / 更早`` bucket for one ``updated_at``.
+
+    Reuses :func:`local_day_key` (local calendar, same as the picker) instead of
+    inventing a second time model; "本周" starts on Monday and only covers the
+    days *before* yesterday.
+    """
+
+    key = local_day_key(value)
+    parsed = parse_iso(value)
+    if key is None or parsed is None:
+        return SIDEBAR_EARLIER
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    today = current.astimezone().date()
+    day = parsed.astimezone().date()
+    if day == today:
+        return SIDEBAR_TODAY
+    if day == today - timedelta(days=1):
+        return SIDEBAR_YESTERDAY
+    week_start = today - timedelta(days=today.weekday())
+    if day >= week_start:
+        return SIDEBAR_WEEK
+    return SIDEBAR_EARLIER
+
+
+def sidebar_bucket_label(bucket: str) -> str:
+    """Localised bucket heading (``本周`` / ``更早`` share the day-group copy)."""
+
+    return {
+        SIDEBAR_TODAY: t("tui.sessions.group.today"),
+        SIDEBAR_YESTERDAY: t("tui.sessions.group.yesterday"),
+        SIDEBAR_WEEK: t("tui.sidebar.week"),
+        SIDEBAR_EARLIER: t("tui.sidebar.earlier"),
+    }.get(bucket, bucket)
+
+
+def build_sidebar_sections(
+    rows: Sequence[SessionData],
+    workspace_root: str = "",
+    *,
+    query: str = "",
+    now: datetime | None = None,
+) -> list[SidebarGroup]:
+    """Split **loaded** rows into the sidebar's three mutually exclusive blocks.
+
+    Priority is ``当前项目 > 置顶 > 时间线``: a session appears exactly once, in
+    the first block that claims it. A session belongs to the current project when
+    its ``cwd`` is the root itself or a directory below it (so subdirectories of
+    the project stay in the same block). The current-project header is rendered
+    even when the block is empty — it is the only place the "new session here"
+    row lives — but a non-matching search hides it.
+    """
+
+    loaded = filter_sessions(list(rows), query)
+    claimed: set[str] = set()
+    groups: list[SidebarGroup] = []
+
+    current: list[SessionData] = []
+    if workspace_root:
+        current = [row for row in loaded if is_within(row.cwd or "", workspace_root)]
+        current.sort(key=lambda row: (row.updated_at, row.id), reverse=True)
+        claimed.update(row.id for row in current)
+        if current or not query.strip():
+            groups.append(
+                SidebarGroup(
+                    SIDEBAR_CURRENT,
+                    SIDEBAR_CURRENT,
+                    t("tui.sidebar.current"),
+                    current,
+                    detail=workspace_root,
+                )
+            )
+
+    pinned = [row for row in loaded if row.pinned and row.id not in claimed]
+    pinned.sort(key=lambda row: (row.pinned_at or "", row.updated_at, row.id), reverse=True)
+    if pinned:
+        claimed.update(row.id for row in pinned)
+        groups.append(SidebarGroup(SIDEBAR_PINNED, SIDEBAR_PINNED, t("tui.sidebar.pinned"), pinned))
+
+    timeline = [row for row in loaded if row.id not in claimed and not row.pinned]
+    timeline.sort(key=lambda row: (row.updated_at, row.id), reverse=True)
+    for bucket in (SIDEBAR_TODAY, SIDEBAR_YESTERDAY, SIDEBAR_WEEK, SIDEBAR_EARLIER):
+        items = [row for row in timeline if sidebar_day_bucket(row.updated_at, now) == bucket]
+        if items:
+            groups.append(
+                SidebarGroup(
+                    SIDEBAR_TIMELINE,
+                    bucket,
+                    sidebar_bucket_label(bucket),
+                    items,
+                )
+            )
+    return groups
+
+
 # --------------------------------------------------------------------- timeline
 class SessionTimeline:
     """Everything the picker has loaded so far, plus where to resume.
@@ -338,10 +496,19 @@ class SessionTimeline:
 __all__ = [
     "INLINE_CHILD_LIMIT",
     "PINNED_KEY",
+    "SIDEBAR_CURRENT",
+    "SIDEBAR_EARLIER",
+    "SIDEBAR_PINNED",
+    "SIDEBAR_TIMELINE",
+    "SIDEBAR_TODAY",
+    "SIDEBAR_WEEK",
+    "SIDEBAR_YESTERDAY",
     "UNKNOWN_KEY",
     "SessionGroup",
     "SessionPage",
     "SessionTimeline",
+    "SidebarGroup",
+    "build_sidebar_sections",
     "child_elapsed_ms",
     "child_meta",
     "child_status_label",
@@ -349,8 +516,11 @@ __all__ = [
     "filter_sessions",
     "format_span",
     "group_sessions",
+    "is_within",
     "local_clock",
     "local_day_key",
     "parse_iso",
+    "sidebar_bucket_label",
+    "sidebar_day_bucket",
     "sort_sessions",
 ]

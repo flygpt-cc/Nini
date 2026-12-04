@@ -620,6 +620,14 @@ async def test_session_delete_needs_confirmation() -> None:
 
 async def test_ctrl_r_renames_the_active_session() -> None:
     fake = FakeClient()
+    calls: list[tuple[str, str]] = []
+
+    async def update_session(session_id: str, *, title: str | None = None) -> dict[str, Any]:
+        calls.append((session_id, title or ""))
+        row = next(item for item in fake.sessions if item["id"] == session_id)
+        return {**row, "title": title or row["title"]}
+
+    fake.update_session = update_session  # type: ignore[attr-defined]
     async with tui(fake) as (app, pilot):
         await pilot.press("ctrl+r")
         await pilot.pause()
@@ -633,6 +641,7 @@ async def test_ctrl_r_renames_the_active_session() -> None:
         assert app.store.active is not None
         assert app.store.active.title == "Renamed by keymap"
         assert "Renamed by keymap" in app.sidebar.titles
+        assert calls == [("ses_1", "Renamed by keymap")]
 
 
 # --------------------------------------------------------------- model/agent

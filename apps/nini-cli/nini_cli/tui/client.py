@@ -40,6 +40,10 @@ class TuiClient(Protocol):
 
     async def delete_session(self, session_id: str) -> None: ...
 
+    #: Optional seam: ``supports(client, "set_pin")`` gates the sidebar's pin
+    #: entry. (`update_session`, used by rename, is gated the same way.)
+    async def set_pin(self, session_id: str, *, pinned: bool = True) -> dict[str, Any]: ...
+
     async def snapshot(self, session_id: str) -> dict[str, Any]: ...
 
     async def snapshot_page(self, session_id: str, limit: int = 50) -> dict[str, Any]: ...
@@ -151,6 +155,23 @@ class NiniClientAdapter:
     async def delete_session(self, session_id: str) -> None:
         self.requests.add("session.delete")
         await self._client.delete_session(session_id)
+
+    async def set_pin(self, session_id: str, *, pinned: bool = True) -> dict[str, Any]:
+        """Contract §32: ``POST`` / ``DELETE /api/sessions/{id}/pin``.
+
+        The Python SDK has no typed method yet, so the adapter speaks the
+        documented route directly; a future SDK method wins when present.
+        """
+
+        self.requests.add("session.pin")
+        raw_setter = getattr(self._client, "set_pin", None)
+        if callable(raw_setter):
+            return await raw_setter(session_id, pinned=pinned)
+        method = "POST" if pinned else "DELETE"
+        payload = await self._client._request(method, f"/api/sessions/{_seg(session_id)}/pin")
+        body = payload if isinstance(payload, dict) else {}
+        session = body.get("session")
+        return dict(session) if isinstance(session, dict) else {}
 
     async def snapshot(self, session_id: str) -> dict[str, Any]:
         self.requests.add("snapshot")

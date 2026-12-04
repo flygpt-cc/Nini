@@ -103,7 +103,10 @@ async def test_modal_open_never_leaves_a_hand_behind() -> None:
     from nini_cli.tui.widgets import SessionList
 
     async with tui(FakeClient()) as (app, pilot):
-        await pilot.hover(app.query_one(SessionList), offset=(3, 0))
+        from test_tui_app import sidebar_line
+
+        view = app.query_one(SessionList)
+        await pilot.hover(view, offset=(3, sidebar_line(view)))
         assert app.pointer.shape == "pointer"
         app.push_screen(HelpScreen(app.keymap))
         await pilot.pause()

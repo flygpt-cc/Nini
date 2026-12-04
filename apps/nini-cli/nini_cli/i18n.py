@@ -202,6 +202,37 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "The embedded terminal is not implemented here. Use the web or desktop console.",
     ),
     "tui.sidebar.title": ("会话", "sessions"),
+    # Sidebar sections (三段式): current project / pinned / timeline.  The day
+    # bucket copy reuses `tui.sessions.group.*`; only the two extra buckets and
+    # the block headings live here.
+    "tui.sidebar.current": ("当前项目", "Current project"),
+    "tui.sidebar.pinned": ("置顶", "Pinned"),
+    "tui.sidebar.timeline": ("时间线", "Timeline"),
+    "tui.sidebar.week": ("本周", "This week"),
+    "tui.sidebar.earlier": ("更早", "Earlier"),
+    "tui.sidebar.more": ("＋ 还有 {n} 个", "+ {n} more"),
+    "tui.sidebar.less": ("＋ 收起", "+ Collapse"),
+    "tui.sidebar.newHere": ("＋ 在此路径新建会话", "+ New session here"),
+    "tui.sidebar.search": (
+        "搜索会话（标题 / 项目 / id）",
+        "Search sessions (title / project / id)",
+    ),
+    "tui.sidebar.searchStatus": (
+        "搜索「{query}」· {count} 个 · esc 清空",
+        "Search “{query}” · {count} · esc clears",
+    ),
+    "tui.sidebar.searchOlder": (
+        "＋ 还有更早的没加载",
+        "+ older sessions are not loaded",
+    ),
+    "tui.sidebar.pin": ("★ 置顶当前会话", "★ Pin current session"),
+    "tui.sidebar.unpin": ("★ 取消置顶当前会话", "★ Unpin current session"),
+    "tui.pinUnsupported": (
+        "当前服务端不支持置顶会话",
+        "this server cannot pin sessions",
+    ),
+    "tui.pinFailed": ("置顶失败：{detail}", "Pin failed: {detail}"),
+    "tui.noSessionToPin": ("没有可置顶的会话", "no session to pin"),
     "tui.prompt.placeholder": (
         "给 Nini 发消息…（/ 打开命令）",
         "Message Nini… (/ for commands)",
@@ -425,8 +456,16 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "tui.deleted": ("会话已删除", "session deleted"),
     "tui.renamed": (
-        "会话已重命名为「{title}」（服务端暂无重命名 API，仅本地显示生效）",
-        "Renamed to “{title}” locally (the daemon has no rename API yet)",
+        "会话已重命名为「{title}」",
+        "Renamed to “{title}”",
+    ),
+    "tui.renameUnsupported": (
+        "当前服务端不支持重命名",
+        "this server cannot rename sessions",
+    ),
+    "tui.renameFailed": (
+        "重命名失败：{detail}",
+        "Rename failed: {detail}",
     ),
     "tui.modelSelected": (
         "新会话将使用模型 {model}（现有会话的服务端模型不变；切换需重开会话）",
@@ -1020,6 +1059,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.action.session.new": ("新建会话", "New session"),
     "tui.action.session.list": ("会话列表", "Session list"),
     "tui.action.session.sidebar.toggle": ("显示 / 隐藏侧栏", "Toggle the sidebar"),
+    "tui.action.session.sidebar.search": ("搜索侧栏会话", "Search sidebar sessions"),
+    "tui.action.session.pin.toggle": ("置顶 / 取消置顶当前会话", "Pin / unpin the current session"),
     "tui.action.session.interrupt": (
         "中断当前回合 / 关闭弹窗",
         "Interrupt the turn / close a dialog",
