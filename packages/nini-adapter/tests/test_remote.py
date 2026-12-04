@@ -31,6 +31,78 @@ for line in sys.stdin:
         print(json.dumps(answer), flush=True)
 """
 
+SUBAGENT_ADAPTER = r"""
+import asyncio, sys
+from datetime import UTC, datetime
+
+from nini_adapter import AdapterServer
+from nini_protocol import Session
+
+PINNED_AT = datetime(2026, 12, 3, 5, 0, 0, tzinfo=UTC)
+
+
+class Sub(AdapterServer):
+    def __init__(self):
+        super().__init__(name="sub-agent", version="1.2.3")
+        self.rows = {
+            "ses_p": Session(id="ses_p", title="parent", status="running"),
+            "ses_c": Session(id="ses_c", title="child", parent_id="ses_p",
+                             kind="subagent", label="explore"),
+        }
+        self.pinned = []
+
+    async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
+        rows = list(self.rows.values())
+        if parent_id is not None:
+            rows = [row for row in rows if row.parent_id == parent_id]
+        elif not include_all:
+            rows = [row for row in rows if not row.parent_id]
+        return rows[:limit]
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        raise NotImplementedError("create is not exercised here")
+
+    async def get_session(self, session_id):
+        return self.rows[session_id]
+
+    async def delete_session(self, session_id):
+        self.rows.pop(session_id, None)
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        return []
+
+    async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
+        return "msg_1"
+
+    async def abort(self, session_id):
+        return False
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        return {"decision": decision}
+
+    async def subagent_summaries(self, parent_ids):
+        if "ses_p" not in parent_ids:
+            return {}
+        return {"ses_p": {"total": 1, "running": 0, "descendants": 1, "children": [
+            {"id": "ses_c", "label": "explore", "status": "idle", "started_at": None,
+             "finished_at": None, "tool_calls": 2, "tokens": 7, "cost": None}]}}
+
+    async def list_pinned_sessions(self, limit=50):
+        return [self.rows[sid] for sid in self.pinned[:limit]]
+
+    async def set_pin(self, session_id, *, pinned=True):
+        row = self.rows[session_id]
+        row.pinned_at = PINNED_AT if pinned else None
+        if pinned and session_id not in self.pinned:
+            self.pinned.insert(0, session_id)
+        elif not pinned and session_id in self.pinned:
+            self.pinned.remove(session_id)
+        return row
+
+
+asyncio.run(Sub().run_stdio())
+"""
+
 
 async def wait_for(runtime: RemoteRuntime, type_: str, timeout: float = 10.0) -> dict:
     deadline = asyncio.get_running_loop().time() + timeout
@@ -207,3 +279,53 @@ async def test_prompt_forwards_idempotency_key(runtime: RemoteRuntime) -> None:
     second = await runtime.prompt("ses_echo_1", "same prompt", client_request_id="req-1")
     assert first == second
     await runtime.abort("ses_echo_1")
+
+
+async def test_subagents_and_pins_round_trip_through_the_proxy() -> None:
+    """§33/§32 over the real wire: the daemon sees the same session shape as REST."""
+    spec = AdapterSpec(command=[sys.executable, "-c", SUBAGENT_ADAPTER], restart=False)
+    proxy = RemoteRuntime(spec)
+    await proxy.start()
+    try:
+        assert proxy.capabilities.get("sessions.subagents") is True
+        assert proxy.capabilities.get("sessions.pin") is True
+        # `/api/info` probes these attributes to decide what to advertise.
+        assert hasattr(proxy, "subagent_summaries")
+        assert hasattr(proxy, "pin_session")
+
+        sessions = await proxy.list_sessions()
+        assert [session.id for session in sessions] == ["ses_p"]
+        assert sessions[0].model_dump(mode="json")["subagent_summary"]["total"] == 1
+
+        # The service asks for the page it just read: a cache hit, no extra RPC.
+        summaries = await proxy.subagent_summaries(["ses_p", "ses_c"])
+        assert list(summaries) == ["ses_p"]
+        assert summaries["ses_p"]["children"][0]["label"] == "explore"
+
+        fetched = await proxy.get_session("ses_p")
+        assert fetched.subagent_summary is not None
+        assert fetched.subagent_summary.descendants == 1
+
+        # `/api/sessions/{id}/children` probes this one (contract §33.2).
+        single = await proxy.subagent_summary("ses_p")
+        assert single["total"] == 1 and single["children"][0]["id"] == "ses_c"
+        assert (await proxy.subagent_summary("ses_c"))["total"] == 0
+
+        pinned = await proxy.pin_session("ses_c", pinned=True)
+        assert pinned.pinned_at is not None
+        assert [session.id for session in await proxy.list_pinned_sessions()] == ["ses_c"]
+        await proxy.pin_session("ses_c", pinned=False)
+        assert await proxy.list_pinned_sessions() == []
+    finally:
+        await proxy.stop()
+
+
+async def test_an_old_agent_does_not_advertise_the_optional_reads(
+    runtime: RemoteRuntime,
+) -> None:
+    """A pre-§32/§33 agent keeps working: no capability, no summaries, no crash."""
+    assert "sessions.subagents" not in runtime.capabilities
+    assert not hasattr(runtime, "subagent_summaries")
+    assert not hasattr(runtime, "subagent_summary")
+    assert not hasattr(runtime, "pin_session")
+    assert await runtime.list_pinned_sessions() == []

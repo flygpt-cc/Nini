@@ -201,6 +201,42 @@ PermissionReason = Literal["timeout", "client_lost", "policy"]
 # ---------------------------------------------------------------------------
 
 
+class SubagentInfo(NiniModel):
+    """One row of ``subagent_summary.children`` (contract §33).
+
+    ``status`` reuses :class:`SessionStatus`; ``started_at`` is the child's
+    creation instant and ``finished_at`` is its last update once it is no longer
+    ``running`` (``null`` while it still runs). ``tool_calls`` / ``tokens`` are
+    aggregates over the child's own rows and events — the parent timeline never
+    loads the child transcript to draw the collapsed row. Both timestamps and
+    ``cost`` are always serialised (``null`` when unknown) so this model and the
+    REST payload carry exactly the same keys.
+    """
+
+    id: str
+    label: str | None = None
+    status: SessionStatus = SessionStatus.IDLE
+    started_at: Timestamp | None = None
+    finished_at: Timestamp | None = None
+    tool_calls: int = 0
+    tokens: int = 0
+    cost: float | None = None
+
+
+class SubagentSummary(NiniModel):
+    """``subagent_summary`` on a parent session (contract §33).
+
+    ``children`` lists **direct** children (what the expanded card shows);
+    ``total`` is their count and ``descendants`` counts every level below this
+    parent (what the collapsed `↳ N 个子代理` row shows).
+    """
+
+    total: int = 0
+    running: int = 0
+    descendants: int = 0
+    children: list[SubagentInfo] = Field(default_factory=list)
+
+
 class Session(NiniModel):
     """``Session { id, title, cwd, model, status, pinned_at?, created_at, updated_at }``.
 
@@ -231,40 +267,14 @@ class Session(NiniModel):
         exclude_if=lambda value: value in (SessionKind.ROOT, "root"),
     )
     label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    subagent_summary: SubagentSummary | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+    """Aggregate of the direct children (contract §33.1), parents only.
 
-
-class SubagentInfo(NiniModel):
-    """One row of ``subagent_summary.children`` (contract §33).
-
-    ``status`` reuses :class:`SessionStatus`; ``started_at`` is the child's
-    creation instant and ``finished_at`` is its last update once it is no longer
-    ``running`` (absent while it still runs). ``tool_calls`` / ``tokens`` are
-    aggregates over the child's own rows and events — the parent timeline never
-    loads the child transcript to draw the collapsed row.
+    Additive and optional: a session with no children never carries the key, so
+    a leaf keeps the pre-§33 wire shape byte-for-byte. Read-only for clients.
     """
-
-    id: str
-    label: str | None = None
-    status: SessionStatus = SessionStatus.IDLE
-    started_at: Timestamp | None = None
-    finished_at: Timestamp | None = Field(default=None, exclude_if=lambda value: value is None)
-    tool_calls: int = 0
-    tokens: int = 0
-    cost: float | None = Field(default=None, exclude_if=lambda value: value is None)
-
-
-class SubagentSummary(NiniModel):
-    """``subagent_summary`` on a parent session (contract §33).
-
-    ``children`` lists **direct** children (what the expanded card shows);
-    ``total`` is their count and ``descendants`` counts every level below this
-    parent (what the collapsed `↳ N 个子代理` row shows).
-    """
-
-    total: int = 0
-    running: int = 0
-    descendants: int = 0
-    children: list[SubagentInfo] = Field(default_factory=list)
 
 
 class Part(NiniModel):

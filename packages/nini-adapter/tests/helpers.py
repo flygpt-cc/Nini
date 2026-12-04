@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from typing import Any
 
 from nini_adapter import AdapterServer
@@ -125,6 +126,105 @@ class FakeAgent(AdapterServer):
         return {"ok": True, **stored}
 
 
+class SubagentAgent(FakeAgent):
+    """FakeAgent + contract §32/§33: summaries, the `pinned` block and pinning.
+
+    Kept separate from :class:`FakeAgent` on purpose: the stock double must keep
+    advertising exactly ``tools/pty/resume`` so the handshake test stays honest.
+    """
+
+    def __init__(self, *, seq_path: str | None = None, **kwargs: Any) -> None:
+        super().__init__(seq_path=seq_path, **kwargs)
+        self.summaries: dict[str, dict[str, Any]] = {}
+        self.pinned: list[str] = []
+        #: One entry per `subagent_summaries` call — proves the batch contract.
+        self.summary_calls: list[list[str]] = []
+        self.list_calls: list[tuple[int, bool, str | None]] = []
+        self.pinned_calls: list[int] = []
+
+    def add(
+        self,
+        session_id: str,
+        *,
+        parent_id: str | None = None,
+        label: str | None = None,
+        title: str = "New session",
+        status: str = "idle",
+    ) -> Session:
+        session = Session(
+            id=session_id,
+            title=title,
+            status=status,
+            parent_id=parent_id,
+            kind="subagent" if parent_id else "root",
+            label=label,
+        )
+        self.sessions[session.id] = session
+        self.messages.setdefault(session.id, [])
+        return session
+
+    def summarize(
+        self, parent_id: str, child_ids: list[str], *, descendants: int | None = None
+    ) -> dict[str, Any]:
+        """Register the aggregate `subagent_summaries` will answer for a parent."""
+        children = []
+        for child in child_ids:
+            row = self.sessions[child]
+            children.append(
+                {
+                    "id": child,
+                    "label": row.label,
+                    "status": row.status,
+                    "started_at": "2026-12-03T05:00:00.000Z",
+                    "finished_at": None,
+                    "tool_calls": 0,
+                    "tokens": 0,
+                    "cost": None,
+                }
+            )
+        summary = {
+            "total": len(child_ids),
+            "running": sum(1 for child in child_ids if self.sessions[child].status == "running"),
+            "descendants": len(child_ids) if descendants is None else descendants,
+            "children": children,
+        }
+        self.summaries[parent_id] = summary
+        return summary
+
+    async def list_sessions(
+        self,
+        limit: int = 50,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+    ) -> list[Session]:
+        self.list_calls.append((limit, include_all, parent_id))
+        rows = list(self.sessions.values())
+        if parent_id is not None:
+            rows = [row for row in rows if row.parent_id == parent_id]
+        elif not include_all:
+            rows = [row for row in rows if not row.parent_id]
+        return rows[:limit]
+
+    async def subagent_summaries(self, parent_ids: list[str]) -> dict[str, dict[str, Any]]:
+        self.summary_calls.append(list(parent_ids))
+        return {pid: self.summaries[pid] for pid in parent_ids if pid in self.summaries}
+
+    async def list_pinned_sessions(self, limit: int = 50) -> list[Session]:
+        self.pinned_calls.append(limit)
+        rows = [self.sessions[sid] for sid in self.pinned if sid in self.sessions]
+        return rows[:limit]
+
+    async def set_pin(self, session_id: str, *, pinned: bool = True) -> Session:
+        session = await self.get_session(session_id)
+        if pinned and session_id not in self.pinned:
+            self.pinned.insert(0, session_id)
+        elif not pinned and session_id in self.pinned:
+            self.pinned.remove(session_id)
+        session.pinned_at = datetime(2026, 12, 3, 5, 0, 0, tzinfo=UTC) if pinned else None
+        return session
+
+
 class Harness:
     """Drive a server without a transport: encode in, collect frames out."""
 
@@ -157,4 +257,4 @@ class Harness:
         return [frame["params"] for frame in self.sent if frame.get("method") == "event"]
 
 
-__all__ = ["FakeAgent", "Harness"]
+__all__ = ["FakeAgent", "Harness", "SubagentAgent"]

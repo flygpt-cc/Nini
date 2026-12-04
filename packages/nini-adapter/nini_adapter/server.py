@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import sys
@@ -74,6 +75,20 @@ log = logging.getLogger("nini_adapter.server")
 JSONRPC = "2.0"
 BACKLOG_LIMIT = 1000
 DEFAULT_CAPABILITIES: dict[str, Any] = {"tools": True, "pty": False, "resume": True}
+PINNED_LIMIT = 50
+"""Contract §32: at most this many pinned sessions in one `pinned` block."""
+
+
+def _overrides(cls: type[Any], name: str, base: type[Any]) -> bool:
+    """True when ``cls`` replaces ``base.name`` (i.e. implements that hook)."""
+    return getattr(cls, name, None) is not getattr(base, name, None)
+
+
+def _param_names(fn: Callable[..., Any]) -> set[str]:
+    try:
+        return set(inspect.signature(fn).parameters)
+    except (TypeError, ValueError):  # pragma: no cover - builtins/C callables
+        return set()
 
 
 class AdapterServer(ABC):
@@ -109,6 +124,12 @@ class AdapterServer(ABC):
         self.initialize_params: dict[str, Any] = {}
         self.client: dict[str, Any] = {}
         self.requests_served = 0
+        #: Whether the subclass's ``list_sessions`` knows the §33 scope keywords.
+        #: Cached once: the override is fixed at class definition time, and the
+        #: probe decides whether to push `include`/`parent_id` down or filter here.
+        self._list_sessions_scoped = {"include_all", "parent_id"} <= _param_names(
+            type(self).list_sessions
+        )
 
     # --------------------------------------------------------------- lifecycle
     @property
@@ -328,7 +349,7 @@ class AdapterServer(ABC):
         response: dict[str, Any] = {
             "name": self.name,
             "version": self.version,
-            "capabilities": dict(self.capabilities),
+            "capabilities": self.capabilities_for_wire(),
         }
         extra = await self.on_initialize(params)
         if isinstance(extra, Mapping):
@@ -344,9 +365,35 @@ class AdapterServer(ABC):
         return {"ok": True}
 
     async def _rpc_sessions_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Contract §33: root-only by default, one aggregate summary per page.
+
+        ``include`` is ``root`` (default) or ``all``; ``parent_id`` asks for one
+        parent's direct children. Both mirror ``GET /api/sessions`` so a client
+        parses one shape whether it is talking REST or RPC.
+
+        The result carries the `pinned` block next to `items` (contract §32):
+        pinned sessions are lifted out of `items` by the engine already, and a
+        pinned *subagent* is never filtered out by the root-only default — a pin
+        is an explicit user decision, so it must come back.
+        """
         limit = optional_int(params, "limit", 50) or 50
-        sessions = await self.list_sessions(limit)
-        return {"items": [session_to_wire(item) for item in sessions]}
+        include_all, parent_id = _session_scope(params)
+        sessions = await self._list_sessions_for(
+            limit, include_all=include_all, parent_id=parent_id
+        )
+        items = _scope_items(
+            [session_to_wire(item) for item in sessions],
+            include_all=include_all,
+            parent_id=parent_id,
+        )
+        await self._attach_summaries(items)
+        pinned = await self._pinned_payload()
+        return {"items": items, "pinned": pinned}
+
+    async def _rpc_sessions_pinned(self, params: dict[str, Any]) -> dict[str, Any]:
+        """The `pinned` block on its own (contract §32), for a cheap refresh."""
+        limit = optional_int(params, "limit", PINNED_LIMIT) or PINNED_LIMIT
+        return {"items": await self._pinned_payload(limit)}
 
     async def _rpc_sessions_create(self, params: dict[str, Any]) -> dict[str, Any]:
         session = await self.create_session(
@@ -357,7 +404,24 @@ class AdapterServer(ABC):
         return session_to_wire(session)
 
     async def _rpc_sessions_get(self, params: dict[str, Any]) -> dict[str, Any]:
-        return session_to_wire(await self.get_session(require_str(params, "id")))
+        payload = session_to_wire(await self.get_session(require_str(params, "id")))
+        await self._attach_summaries([payload])
+        return payload
+
+    async def _rpc_sessions_pin(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Pin/unpin (contract §32): ``{id, pinned?}`` → ``{ok, session}``.
+
+        Mirrors ``POST|DELETE /api/sessions/{id}/pin``; the agent owns the store,
+        so the adapter only translates. An agent that cannot pin leaves
+        :meth:`set_pin` unimplemented and does not advertise ``sessions.pin``.
+        """
+        session_id = require_str(params, "id")
+        pinned = params.get("pinned", True)
+        if not isinstance(pinned, bool):
+            raise AdapterError("pinned must be a boolean", code=INVALID_PARAMS)
+        payload = session_to_wire(await self.set_pin(session_id, pinned=pinned))
+        await self._attach_summaries([payload])
+        return {"ok": True, "session": payload}
 
     async def _rpc_sessions_delete(self, params: dict[str, Any]) -> dict[str, Any]:
         await self.delete_session(require_str(params, "id"))
@@ -438,9 +502,107 @@ class AdapterServer(ABC):
         payload.setdefault("ok", True)
         return payload
 
+    # ------------------------------------------------------------ §32/§33 glue
+    def capabilities_for_wire(self) -> dict[str, Any]:
+        """Handshake capabilities, with the optional features this agent implements.
+
+        The daemon decides what ``/api/info`` advertises from what it can call,
+        so a capability is declared here only when the matching hook is actually
+        overridden: a stock :class:`AdapterServer` stays exactly ``tools/pty/resume``.
+        """
+        caps = dict(self.capabilities)
+        cls = type(self)
+        if _overrides(cls, "subagent_summaries", AdapterServer):
+            caps.setdefault("sessions.subagents", True)
+        if _overrides(cls, "set_pin", AdapterServer):
+            caps.setdefault("sessions.pin", True)
+        return caps
+
+    async def _list_sessions_for(
+        self, limit: int, *, include_all: bool, parent_id: str | None
+    ) -> Sequence[Any]:
+        """Call ``list_sessions`` with the §33 scope, tolerating an old override.
+
+        A hook written before §33 only takes ``limit``; asking it for
+        ``include=all`` cannot be honoured (it never returns children), so we
+        call it the old way and let :func:`_scope_items` filter defensively.
+        """
+        if self._list_sessions_scoped:
+            return await self.list_sessions(limit, include_all=include_all, parent_id=parent_id)
+        sessions = await self.list_sessions(limit)
+        if include_all or parent_id:
+            log.debug(
+                "list_sessions does not accept include_all/parent_id; "
+                "answering from the default root page"
+            )
+        return sessions
+
+    async def _collect_summaries(self, session_ids: Sequence[str]) -> dict[str, Any]:
+        """``subagent_summaries(ids)`` in **one** call — never one per session.
+
+        Degrades to ``{}`` on any failure: a read model must not fail the list
+        (same rule the service's REST layer follows).
+        """
+        ids = [str(item) for item in session_ids if item]
+        hook = getattr(self, "subagent_summaries", None)
+        if not callable(hook) or not ids:
+            return {}
+        try:
+            result = hook(ids)
+            if inspect.isawaitable(result):
+                result = await result
+        except Exception:  # noqa: BLE001 - read-only decoration, never fatal
+            log.warning("subagent_summaries failed", exc_info=True)
+            return {}
+        return dict(result) if isinstance(result, Mapping) else {}
+
+    async def _attach_summaries(self, payloads: list[dict[str, Any]]) -> None:
+        """Attach ``subagent_summary`` to payloads that actually have children.
+
+        A leaf keeps its pre-§33 shape byte-for-byte (only a parent gains the
+        key), exactly like ``GET /api/sessions``.
+        """
+        summaries = await self._collect_summaries([str(item.get("id")) for item in payloads])
+        for payload in payloads:
+            summary = summaries.get(str(payload.get("id")))
+            if summary and summary.get("total"):
+                payload["subagent_summary"] = summary
+
+    async def _pinned_payload(self, limit: int = PINNED_LIMIT) -> list[dict[str, Any]]:
+        """The `pinned` block (contract §32) or ``[]`` when the agent cannot pin."""
+        hook = getattr(self, "list_pinned_sessions", None)
+        if not callable(hook):
+            return []
+        try:
+            sessions = hook(limit)
+            if inspect.isawaitable(sessions):
+                sessions = await sessions
+        except Exception:  # noqa: BLE001 - a pin block must not break the list
+            log.warning("list_pinned_sessions failed", exc_info=True)
+            return []
+        payloads = [session_to_wire(item) for item in sessions or ()]
+        # Pinned subagents are *not* filtered out: the pin is an explicit user
+        # decision taken before §33 folding existed (contract §32 + §33.4).
+        await self._attach_summaries(payloads)
+        return payloads
+
     # ------------------------------------------------------------------- hooks
     @abstractmethod
-    async def list_sessions(self, limit: int = 50) -> Sequence[WireSession]: ...
+    async def list_sessions(
+        self,
+        limit: int = 50,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+    ) -> Sequence[WireSession]:
+        """One page of sessions, newest first.
+
+        Contract §33: **roots only** by default (``WHERE parent_id IS NULL``);
+        ``include_all`` returns every session and ``parent_id`` one parent's
+        direct children. An implementation that predates §33 may take ``limit``
+        alone — the base class then falls back to the old call and filters.
+        """
+        ...
 
     @abstractmethod
     async def create_session(
@@ -490,6 +652,33 @@ class AdapterServer(ABC):
         by: str | None = None,
     ) -> Mapping[str, Any] | None: ...
 
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> Mapping[str, Any]:
+        """Optional hook (contract §33): ``{parent_id: summary}`` in one batch.
+
+        Return only the parents that actually have children; a missing key means
+        "no subagents". ``sessions.list`` / ``sessions.get`` call this **once**
+        per page (never per session) and attach the result as
+        ``subagent_summary``. The default answers ``{}``, which tells the daemon
+        this agent has no subagent support (``sessions.subagents`` stays off).
+        """
+        return {}
+
+    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> Sequence[WireSession]:
+        """Optional hook (contract §32): the `pinned` block, newest pin first.
+
+        Must include pinned **sub-sessions** as well: a pin is an explicit user
+        decision and the root-only list default never applies to it.
+        """
+        return []
+
+    async def set_pin(self, session_id: str, *, pinned: bool = True) -> WireSession:
+        """Optional hook (contract §32): pin/unpin one session, idempotently.
+
+        Returns the session with the new ``pinned_at``. The default refuses, so
+        an agent that cannot pin never advertises ``sessions.pin``.
+        """
+        raise AdapterError("this adapter cannot pin sessions", code=METHOD_NOT_FOUND)
+
     async def snapshot(self, session_id: str, *, limit: int | None = None) -> Mapping[str, Any]:
         """Cold-start payload; compose from the other hooks unless overridden."""
         session = await self.get_session(session_id)
@@ -510,6 +699,8 @@ _HANDLERS: dict[str, str] = {
     "sessions.create": "_rpc_sessions_create",
     "sessions.get": "_rpc_sessions_get",
     "sessions.delete": "_rpc_sessions_delete",
+    "sessions.pinned": "_rpc_sessions_pinned",
+    "sessions.pin": "_rpc_sessions_pin",
     "messages.list": "_rpc_messages_list",
     "snapshot": "_rpc_snapshot",
     "prompt": "_rpc_prompt",
@@ -517,6 +708,43 @@ _HANDLERS: dict[str, str] = {
     "permissions.resolve": "_rpc_permissions_resolve",
 }
 assert set(METHODS) <= set(_HANDLERS), "every contract method needs a handler"
+
+
+def _session_scope(params: Mapping[str, Any]) -> tuple[bool, str | None]:
+    """Parse ``include`` / ``parent_id`` exactly like ``GET /api/sessions``.
+
+    ``include`` is ``root`` (default) or ``all``; anything else is
+    ``-32602 invalid_params`` rather than a silently ignored filter.
+    """
+    raw = params.get("include")
+    if raw is None:
+        include_all = False
+    elif isinstance(raw, str) and raw.strip().lower() in ("root", ""):
+        include_all = False
+    elif isinstance(raw, str) and raw.strip().lower() == "all":
+        include_all = True
+    else:
+        raise AdapterError("include must be 'root' or 'all'", code=INVALID_PARAMS)
+    parent_id = optional_str(params, "parent_id")
+    parent_id = (parent_id or "").strip() or None
+    return include_all, parent_id
+
+
+def _scope_items(
+    payloads: list[dict[str, Any]], *, include_all: bool, parent_id: str | None
+) -> list[dict[str, Any]]:
+    """Defensive root/subagent filter on the wire payloads.
+
+    The engine already scopes the page; a hook that predates §33 (or one that
+    ignores the filter) must not leak children into a default list, so the same
+    rule is applied once more on the wire shape. ``parent_id`` in a payload is
+    absent for a root, which keeps leaf payloads unchanged.
+    """
+    if parent_id is not None:
+        return [item for item in payloads if item.get("parent_id") == parent_id]
+    if include_all:
+        return payloads
+    return [item for item in payloads if not item.get("parent_id")]
 
 
 class _StreamSender:

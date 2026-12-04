@@ -11,7 +11,7 @@
     },
     "SubagentInfo": {
       "additionalProperties": true,
-      "description": "One row of ``subagent_summary.children`` (contract §33).\n\n``status`` reuses :class:`SessionStatus`; ``started_at`` is the child's\ncreation instant and ``finished_at`` is its last update once it is no longer\n``running`` (absent while it still runs). ``tool_calls`` / ``tokens`` are\naggregates over the child's own rows and events — the parent timeline never\nloads the child transcript to draw the collapsed row.",
+      "description": "One row of ``subagent_summary.children`` (contract §33).\n\n``status`` reuses :class:`SessionStatus`; ``started_at`` is the child's\ncreation instant and ``finished_at`` is its last update once it is no longer\n``running`` (``null`` while it still runs). ``tool_calls`` / ``tokens`` are\naggregates over the child's own rows and events — the parent timeline never\nloads the child transcript to draw the collapsed row. Both timestamps and\n``cost`` are always serialised (``null`` when unknown) so this model and the\nREST payload carry exactly the same keys.",
       "properties": {
         "cost": {
           "anyOf": [

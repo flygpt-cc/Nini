@@ -23,7 +23,7 @@ import dataclasses
 import logging
 import os
 from collections import deque
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -266,6 +266,17 @@ class RemoteRuntime:
 
         # Local view of the agent's state (kept in sync by responses + events).
         self._sessions: dict[str, WireSession] = {}
+        #: Contract §33 aggregates, cached per parent from the last read that
+        #: carried them (``sessions.list`` / ``sessions.get`` / pin). The service
+        #: asks for the same page it just listed, so this is a cache hit and the
+        #: agent's one batch query is never repeated.
+        self._summaries: dict[str, dict[str, Any]] = {}
+        #: Contract §32 pinned block from the last ``sessions.list`` (the agent
+        #: answers it in the same reply, so no second round trip is needed).
+        self._pinned: list[dict[str, Any]] = []
+        #: ``_pinned`` is a *complete* snapshot (a list/pin reply filled it), so an
+        #: empty block means "nothing pinned", not "never asked".
+        self._pinned_known = False
         self._last_adapter_seq = 0
         # Wire-side view: the service bus owns the real numbering; this ring is
         # only what `replay()` can answer from (contract §9 completeness).
@@ -273,6 +284,7 @@ class RemoteRuntime:
         self._events: deque[dict[str, Any]] = deque(maxlen=event_buffer)
         self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
         self._runtime_error: str | None = None
+        self._apply_capabilities()
 
     # ------------------------------------------------------------- properties
     @property
@@ -380,6 +392,7 @@ class RemoteRuntime:
         self.agent_version = str(result.get("version") or "")
         capabilities = result.get("capabilities")
         self.capabilities = dict(capabilities) if isinstance(capabilities, Mapping) else {}
+        self._apply_capabilities()
         self._ready.set()
         self._runtime_error = None
         log.info(
@@ -559,6 +572,14 @@ class RemoteRuntime:
             key = data.get("session_id") or session
             if isinstance(key, str):
                 self._sessions.pop(key, None)
+                self._summaries.pop(key, None)
+                self._pinned = [item for item in self._pinned if item.get("id") != key]
+        elif type_ == "session.subagents":
+            # Contract §33: the parent's aggregate is pushed on its own stream.
+            parent = data.get("session_id") or session
+            if isinstance(parent, str) and data.get("total"):
+                summary = {key: value for key, value in data.items() if key != "session_id"}
+                self._summaries[parent] = summary
 
     async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:
         since = max(int(since or 0), 0)
@@ -632,12 +653,52 @@ class RemoteRuntime:
         return AdapterFailed(f"[{exc.name}] {exc.message}")
 
     # -------------------------------------------------------------- Runtime API
+    def _apply_capabilities(self) -> None:
+        """Bind the optional §32/§33 reads only when the agent declared them.
+
+        ``/api/info`` decides what a client may call by probing
+        ``getattr(runtime, name)`` (the daemon's ``routes.info``), so a method
+        that exists but cannot be served would be a lie. ``list_pinned_sessions``
+        is the exception: every agent answers the `pinned` block inside
+        ``sessions.list``, so binding it always is honest.
+        """
+        optional = {
+            "subagent_summaries": ("sessions.subagents", self._subagent_summaries),
+            "subagent_summary": ("sessions.subagents", self._subagent_summary),
+            "pin_session": ("sessions.pin", self._pin_session),
+        }
+        for name, (capability, impl) in optional.items():
+            if self.capabilities.get(capability):
+                self.__dict__[name] = impl
+            else:
+                self.__dict__.pop(name, None)
+
+    def _adopt(self, raw: Any) -> WireSession:
+        """Parse a session reply, cache it and record its §33 aggregate.
+
+        A reply that omits `subagent_summary` means "this session has no
+        children now", so the cached entry is dropped; that keeps a stale
+        aggregate from surviving a child being deleted.
+        """
+        session = session_from_wire(raw)
+        self._sessions[session.id] = session
+        summary = raw.get("subagent_summary") if isinstance(raw, Mapping) else None
+        if isinstance(summary, Mapping) and summary.get("total"):
+            self._summaries[session.id] = dict(summary)
+        else:
+            self._summaries.pop(session.id, None)
+        return session
+
     async def list_sessions(self, limit: int = 50) -> list[WireSession]:
         payload = await self._rpc("sessions.list", {"limit": max(int(limit), 1)})
-        items = (payload or {}).get("items") if isinstance(payload, Mapping) else None
-        sessions = [session_from_wire(item) for item in items or []]
-        for session in sessions:
-            self._sessions[session.id] = session
+        result = payload if isinstance(payload, Mapping) else {}
+        sessions = [self._adopt(raw) for raw in result.get("items") or ()]
+        pinned = result.get("pinned")
+        self._pinned = [dict(item) for item in pinned or () if isinstance(item, Mapping)]
+        self._pinned_known = True
+        for raw in self._pinned:
+            with contextlib.suppress(Exception):
+                self._adopt(raw)
         return sessions
 
     async def create_session(
@@ -647,19 +708,80 @@ class RemoteRuntime:
         model: str | None = None,
     ) -> WireSession:
         payload = await self._rpc("sessions.create", {"title": title, "cwd": cwd, "model": model})
-        session = session_from_wire(payload)
-        self._sessions[session.id] = session
-        return session
+        return self._adopt(payload)
 
     async def get_session(self, session_id: str) -> WireSession:
-        payload = await self._rpc("sessions.get", {"id": session_id})
-        session = session_from_wire(payload)
-        self._sessions[session.id] = session
-        return session
+        return self._adopt(await self._rpc("sessions.get", {"id": session_id}))
 
     async def delete_session(self, session_id: str) -> None:
         await self._rpc("sessions.delete", {"id": session_id})
         self._sessions.pop(session_id, None)
+        self._summaries.pop(session_id, None)
+        self._pinned = [item for item in self._pinned if item.get("id") != session_id]
+
+    # ------------------------------------------------- §33 subagents (read-only)
+    async def _subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """``{parent_id: summary}`` for a whole page — served from the read cache.
+
+        The service asks right after the list/detail read that populated it, so
+        no extra round trip is made and the agent's single batch query is never
+        repeated per session. Parents with no children are absent (contract
+        §33.4), exactly like ``runtime.subagent_summaries`` in nini-core.
+        """
+        found: dict[str, dict[str, Any]] = {}
+        for parent_id in parent_ids:
+            summary = self._summaries.get(str(parent_id))
+            if summary and summary.get("total"):
+                found[str(parent_id)] = dict(summary)
+        return found
+
+    async def _subagent_summary(self, parent_id: str) -> dict[str, Any]:
+        """One parent's aggregate (what ``GET /api/sessions/{id}/children`` needs).
+
+        Served from the read cache; a miss is one ``sessions.get`` (which carries
+        the summary) rather than a second RPC design. A parent with no children
+        answers the empty aggregate, exactly like ``runtime.subagent_summary``.
+        """
+        key = str(parent_id)
+        if key not in self._summaries:
+            with contextlib.suppress(Exception):
+                await self.get_session(key)
+        summary = self._summaries.get(key)
+        if summary and summary.get("total"):
+            return dict(summary)
+        return {"total": 0, "running": 0, "descendants": 0, "children": []}
+
+    # ------------------------------------------------------ §32 pinning (write)
+    async def list_pinned_sessions(self, limit: int = 50) -> list[WireSession]:
+        """The `pinned` block (contract §32).
+
+        ``sessions.list`` already carries it, so the cached block is authoritative
+        until the next list; the dedicated RPC is only used when the cache is
+        empty (e.g. another client pinned something) and the agent supports it.
+        """
+        size = max(int(limit), 1)
+        if not self._pinned_known:
+            try:
+                payload = await self._rpc("sessions.pinned", {"limit": size})
+            except NotImplementedError:
+                self._pinned_known = True
+                return []
+            items = payload.get("items") if isinstance(payload, Mapping) else None
+            self._pinned = [dict(item) for item in items or () if isinstance(item, Mapping)]
+            self._pinned_known = True
+        return [self._adopt(raw) for raw in self._pinned[:size]]
+
+    async def _pin_session(self, session_id: str, pinned: bool = True) -> WireSession:
+        """Pin/unpin (contract §32); bound only when the agent declares it."""
+        payload = await self._rpc("sessions.pin", {"id": session_id, "pinned": bool(pinned)})
+        raw = payload.get("session") if isinstance(payload, Mapping) else payload
+        session = self._adopt(raw)
+        # The cached pin block is stale in both directions now; drop the row and
+        # put it back on top when it is still pinned (pin order is newest first).
+        self._pinned = [item for item in self._pinned if item.get("id") != session_id]
+        if session.pinned_at is not None:
+            self._pinned.insert(0, session.model_dump(mode="json"))
+        return session
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[WireMessage]:
         payload = await self._rpc(

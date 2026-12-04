@@ -48,7 +48,8 @@ async def test_session_crud_roundtrip(harness: Harness) -> None:
     assert fetched["id"] == session_id
 
     assert await harness.result("sessions.delete", {"id": session_id}) == {"ok": True}
-    assert await harness.result("sessions.list", {}) == {"items": []}
+    empty = await harness.result("sessions.list", {})
+    assert empty["items"] == [] and empty["pinned"] == []
 
     missing = await harness.error("sessions.get", {"id": "ses_nope"})
     assert missing["code"] == -32010
