@@ -127,13 +127,9 @@ export function SessionList({
       ),
     [sorted, subagentIndex],
   );
-  const pinnedRoots = useMemo(
-    () =>
-      pinnedRows.filter(
-        (session) => !subagentIndex.childIds.has(session.id) && !isSubagentSession(session),
-      ),
-    [pinnedRows, subagentIndex],
-  );
+  // A pin is an explicit user decision: it survives folding even when the row
+  // happens to be a sub-session, so the pin block never loses what was pinned.
+  const pinnedRoots = pinnedRows;
 
   // One stable summary object per parent (the sheet uses it as an effect dep).
   const summaries = useMemo(() => {
@@ -386,6 +382,7 @@ export function SessionList({
                               <PinIcon filled size={11} />
                             </span>
                           )}
+                          {isSubagentSession(session) ? '↳ ' : ''}
                           {session.title}
                         </span>
                         <span className="session-meta">
