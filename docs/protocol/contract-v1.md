@@ -649,9 +649,12 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 | type | data | 时机 |
 |---|---|---|
 | `turn.started` | `{message_id, started_at}` | 用户消息落库之后、agent 开始跑之前（`session.updated{running}` 之后） |
-| `turn.finished` | `{message_id, reason, duration_ms, steps, error?, iterations?}` | 回合最后一个事件：`message.completed` 与 `session.updated{idle}` 之后 |
+| `turn.finished` | `{message_id, reason, duration_ms, steps, agent_version, model?, error?, iterations?}` | 回合最后一个事件：`message.completed` 与 `session.updated{idle}` 之后 |
 
 - `message_id`：本回合的**用户消息** id（回合身份；不是 assistant 消息 id）。
+- `agent_version`：跑完本回合的引擎版本（`nini_core.__version__`，跟随发行号）。**总是存在**，
+  指标/故障排查可按版本分段，不必再从 `budget_hit` 之类的可选字段反推。
+- `model`：本回合实际使用的模型 id（可选；回合在第一次模型调用前就被 abort 时缺省）。
 - `reason` ∈ `completed | aborted | error | max_iterations | empty`，**每个回合恰好一次** `turn.finished`。
 - `duration_ms`：从 `turn.started` 到结束，**包含工具执行时间**（不改任何工具超时）。
 - `steps`：本回合的模型轮次（= 工具轮次 + 最终回答轮），TUI 显示「完成 · N 步」。
@@ -1028,3 +1031,6 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
    等价旧行为（到达检查点即停）。`GET /api/info` 暴露 `max_iterations`、
    `max_auto_continues`、`turn_budget_seconds`、`turn_budget_tokens`（平铺）以及等价的
    `turn{}` 对象，`nini status` 的 `turn` 行展示同样四个数。
+8. `turn.finished` 另外**总是**带 `agent_version`（跑完该回合的引擎版本）以及 `model`
+   （该回合实际使用的模型 id，回合在首次模型调用前被 abort 时可缺省）。两者都是增量可选
+   字段，老客户端忽略即可；指标按版本分段与「模型慢还是预算紧」的排查都依赖它们。

@@ -38,6 +38,7 @@ from ._compat import (
     iso_now,
     new_id,
 )
+from ._version import __version__
 from .context import (
     DEFAULT_CONTEXT_CHARS,
     DEFAULT_CONTEXT_MESSAGES,
@@ -693,7 +694,16 @@ class Agent:
             "reason": reason,
             "duration_ms": duration_ms,
             "steps": steps,
+            # Contract §29/§34: provenance of the turn, so a metrics reader can
+            # segment by release without guessing from optional budget fields.
+            # `agent_version` is always present; `model` is the wire model id the
+            # turn actually ran with (absent when the turn never reached a model
+            # call, e.g. an abort before the first step).
+            "agent_version": __version__,
         }
+        model = turn.get("model")
+        if model:
+            data["model"] = str(model)
         if reason in {"max_iterations", "checkpoint_exhausted"}:
             # The interval that was reached (same key as the legacy §24 surface,
             # so a client that already renders "N 轮" needs no new branch).
@@ -765,6 +775,9 @@ class Agent:
         if session is None:
             raise SessionNotFound(session_id)
         model = self.wire_model_for(session.get("model"))
+        # Contract §29/§34: `turn.finished.model` reports the model this turn ran
+        # with (recorded before the first call so a failing turn still names it).
+        turn["model"] = model
         ctx = ToolContext(
             workspace=self.workspace,
             bash_timeout=self.bash_timeout,

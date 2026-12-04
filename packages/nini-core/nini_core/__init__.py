@@ -9,6 +9,7 @@ Public entry points
 
 from __future__ import annotations
 
+from ._version import __version__
 from .api import PROTOCOL_VERSION, Runtime
 from .bus import EventBus, Subscription
 from .context import ContextBudget
@@ -72,9 +73,8 @@ from .tools import (
     default_tools,
 )
 
-__version__ = "0.1.0"
-
 __all__ = [
+    "__version__",
     "AgentFailure",
     "ContextBudget",
     "DEFAULT_SCOPE",
