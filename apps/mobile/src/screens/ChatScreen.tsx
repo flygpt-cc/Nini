@@ -15,6 +15,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AttachmentChips } from '../components/AttachmentChips';
 import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { MessageBubble } from '../components/MessageBubble';
@@ -58,6 +59,8 @@ import { getSession, messagesFor, permissionsFor, sessionStatusLabel } from '../
 import { shortModelLabel } from '../layout/details';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
+import { useImageAttachments } from '../uploads/useImageAttachments';
+import { imageConnectionFrom } from '../uploads/render';
 
 export interface ChatScreenProps {
   sessionId: string;
@@ -131,6 +134,7 @@ export function ChatScreen({
     clearNotice,
     createSession,
     api,
+    config,
   } = useStore();
   const session = getSession(state, sessionId);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
@@ -177,6 +181,16 @@ export function ChatScreen({
   const [searchFailed, setSearchFailed] = useState(false);
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
   const caretRef = useRef(0);
+  // docs/UPLOADS.md: direct uploads (4 × 10 MiB) or relay base64 (2 × 1.5 MiB).
+  const uploadMode = transport === 'relay' ? 'relay' : 'direct';
+  const imageConnection = imageConnectionFrom(config);
+  const uploads = useImageAttachments({
+    transport: uploadMode,
+    connection: imageConnection && imageConnection.mode === 'direct' ? imageConnection : null,
+    // Demo mode never uploads; the tap explains why instead of faking a chip.
+    unavailable: config?.mode === 'demo',
+    onNotice: (message) => setComposerNotice(message),
+  });
   /**
    * Mirrors `text` synchronously. `onSelectionChange` fires right after
    * `onChangeText`, before React commits, so reading the `text` closure there
@@ -228,6 +242,10 @@ export function ChatScreen({
     setSearching(false);
     setSearchFailed(false);
     setComposerNotice(null);
+    uploads.clear();
+    // `uploads` is intentionally out of the deps: `clear` is stable and the
+    // hook owns the state (adding it would re-run on every pick).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionId]);
 
   /** Inverted list ⇒ offset 0 is the newest message. */
@@ -282,9 +300,21 @@ export function ChatScreen({
   const send = useCallback(
     async (priority = false) => {
       const value = text.trim();
-      if (!value || sending) return;
+      if (sending) return;
+      // An upload in flight must finish before the prompt goes out: sending a
+      // half-prepared attachment set would silently lose the user's pick.
+      if (uploads.busy) {
+        setComposerNotice(t('mobile.upload.waiting'));
+        return;
+      }
+      const attachments = uploads.ready;
+      if (!value && attachments.length === 0) {
+        // Nothing to send: empty text with no image is a no-op, not a request.
+        setComposerNotice('');
+        return;
+      }
       setSending(true);
-      const ok = await sendPrompt(sessionId, value, { priority });
+      const ok = await sendPrompt(sessionId, value, { priority, attachments });
       setSending(false);
       // `ok` covers both "ran now" and "accepted with 202": the draft is only
       // cleared when the service took it. 429 / 409 keep it for a retry.
@@ -293,9 +323,11 @@ export function ChatScreen({
         setText('');
         setTrigger(null);
         setHits([]);
+        // Failed chips stay so the user can retry them; sent ones are gone.
+        uploads.clearReady();
       }
     },
-    [sending, sendPrompt, sessionId, text],
+    [sending, sendPrompt, sessionId, text, uploads],
   );
 
   const stop = useCallback(async () => {
@@ -315,7 +347,9 @@ export function ChatScreen({
   const running = session?.status === 'running';
   const ready = canUseRest && phase === 'online';
   const hasDraft = text.trim().length > 0;
-  const canSend = ready && hasDraft;
+  const canSend = ready && hasDraft && !uploads.busy;
+  const canPick =
+    ready && !uploads.busy && uploads.count < uploads.maxImages;
   // One weight ladder for every client (`docs/brand/COMPOSER.md` §States).
   const composerInput = {
     offline: !ready,
@@ -894,9 +928,34 @@ export function ChatScreen({
               },
             ]}
           />
-          {/* Label row frames the editable line from above: `输入` / `输入中`
-              on the left, `↑` priority send + the key hint on the right. */}
+          {/* docs/UPLOADS.md: picked images sit as chips above the input, with
+              the transport's limit (`4 × 10 MiB` / `2 × 1.5 MiB`) visible. */}
+          <AttachmentChips api={uploads} />
+
+          {/* Label row frames the editable line from above: `+ 图片` + `输入` /
+              `输入中` on the left, `↑` priority send + the key hint on the right. */}
           <View style={styles.labelRow} testID="composer-label-row">
+            <Pressable
+              onPress={() => void uploads.pick()}
+              disabled={!canPick}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.upload.add')}
+              accessibilityHint={t('mobile.upload.addHint', { limit: uploads.limitLabel })}
+              testID="composer-attach"
+              hitSlop={8}
+              style={({ pressed }) => [
+                styles.attach,
+                !canPick ? styles.attachDisabled : null,
+                pressed ? styles.pressed : null,
+              ]}
+            >
+              <Text style={[styles.attachGlyph, !canPick ? styles.attachGlyphDisabled : null]}>
+                ＋
+              </Text>
+              <Text style={[styles.attachLabel, !canPick ? styles.attachGlyphDisabled : null]}>
+                {t('mobile.upload.addShort')}
+              </Text>
+            </Pressable>
             <Text
               style={[styles.label, visual.railActive ? styles.labelActive : null]}
               numberOfLines={1}
@@ -1252,9 +1311,34 @@ const makeStyles = (colors: Palette) =>
       height: COMPOSER_LABEL_HEIGHT,
       flexDirection: 'row',
       alignItems: 'center',
-      justifyContent: 'space-between',
+      justifyContent: 'flex-start',
       gap: spacing.sm,
       marginBottom: 2,
+    },
+    attach: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 3,
+      paddingRight: spacing.sm,
+      marginRight: spacing.xs,
+      borderRightWidth: StyleSheet.hairlineWidth,
+      borderRightColor: colors.line,
+    },
+    attachDisabled: {
+      opacity: 0.6,
+    },
+    attachGlyph: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.indigoText,
+    },
+    attachGlyphDisabled: {
+      color: colors.faint,
+    },
+    attachLabel: {
+      fontSize: 10,
+      fontWeight: '600',
+      color: colors.muted,
     },
     label: {
       flexShrink: 0,
@@ -1268,6 +1352,7 @@ const makeStyles = (colors: Palette) =>
       color: colors.indigoText,
     },
     labelRight: {
+      marginLeft: 'auto',
       flexDirection: 'row',
       alignItems: 'center',
       gap: 6,

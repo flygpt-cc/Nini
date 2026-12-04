@@ -50,6 +50,12 @@ export interface SendPromptOptions {
   priority?: boolean;
   /** Idempotency key; generated when omitted (retry across a stale 409). */
   clientRequestId?: string;
+  /**
+   * Image attachments (`docs/UPLOADS.md`): direct `{id,…}` objects or relay
+   * `{data,…}` objects. Passed through untouched — the store never rewrites
+   * a frozen attachment shape.
+   */
+  attachments?: unknown[];
 }
 
 export interface PromptResponse {
@@ -135,6 +141,9 @@ export async function sendPromptWithQueue(
     text,
     client_request_id: options.clientRequestId ?? newRequestId(),
   };
+  if (options.attachments && options.attachments.length > 0) {
+    body.attachments = options.attachments;
+  }
   // `queue` is always sent for a normal composer send (§28): an idle service
   // turns it into a normal turn, a busy one into a 202 instead of a 409.
   if (options.queue !== false) body.queue = true;

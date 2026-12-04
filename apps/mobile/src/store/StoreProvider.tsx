@@ -48,6 +48,7 @@ import {
   pinSessionOnServer,
 } from '../sessions/pin';
 import { mergeSessionPage, resetFromPage } from '../sessions/paging';
+import type { PromptAttachment } from '../uploads/attachment';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
@@ -183,9 +184,15 @@ export interface StoreValue {
   /**
    * Send a prompt. §28: the queue is offered automatically, so a busy session
    * accepts it with `202` instead of a 409. `priority` = insert at the head.
+   * `attachments` (docs/UPLOADS.md) is the frozen prompt shape; the composer
+   * only passes objects it already prepared (id- or base64-based).
    * `true` means "the draft can be cleared" (sent *or* queued).
    */
-  sendPrompt(sessionId: string, text: string, options?: { priority?: boolean }): Promise<boolean>;
+  sendPrompt(
+    sessionId: string,
+    text: string,
+    options?: { priority?: boolean; attachments?: PromptAttachment[] },
+  ): Promise<boolean>;
   abort(sessionId: string): Promise<boolean>;
   /** Re-read `GET /sessions/{id}/queue` (open / reconnect / fallback). */
   refreshQueue(sessionId: string): Promise<boolean>;
@@ -803,7 +810,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   const sendPrompt = useCallback(
-    async (sessionId: string, text: string, options?: { priority?: boolean }) => {
+    async (
+      sessionId: string,
+      text: string,
+      options?: { priority?: boolean; attachments?: PromptAttachment[] },
+    ) => {
       const http = apiRef.current;
       if (!http) {
         reportError('prompt', new Error(t('mobile.error.notConnected.prompt')));
@@ -814,6 +825,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       const outcome = await sendPromptWithQueue(http, sessionId, text, {
         queue: true,
         priority: options?.priority === true,
+        attachments: options?.attachments,
       });
       switch (outcome.kind) {
         case 'sent':

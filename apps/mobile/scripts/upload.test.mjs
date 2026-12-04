@@ -1,0 +1,291 @@
+#!/usr/bin/env node
+/**
+ * Image uploads (docs/UPLOADS.md) — pure rules, no device.
+ *
+ *   node apps/mobile/scripts/upload.test.mjs
+ *
+ * The composer's decisions (which MIME is accepted, which limits apply, what an
+ * attachment object looks like, what to do with a data-URI prefix) live in four
+ * dependency-free modules under `src/uploads`. This test compiles them with the
+ * workspace `tsc` and drives them directly — the same code the hook runs inside
+ * the app:
+ *
+ *   1. MIME whitelist (PNG/JPEG/WebP/GIF only, `; charset=` tolerated, SVG and
+ *      HEIC refused);
+ *   2. both size caps: direct 4 × 10 MiB, relay 2 × 1.5 MiB;
+ *   3. the attachment object fields the service stores and the bubble paints;
+ *   4. base64 never keeps a `data:image/…;base64,` prefix;
+ *   5. an over-limit image is an explicit `too_large`, never a silent drop;
+ *   6. the image count cap is enforced per transport;
+ *   7. `id` and `data` are mutually exclusive, and the render URL is private.
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(here, '..');
+const repoRoot = path.resolve(appRoot, '..', '..');
+const tscBin = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
+const outDir = mkdtempSync(path.join(tmpdir(), 'nini-mobile-upload-'));
+test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+execFileSync(
+  tscBin,
+  [
+    path.join(appRoot, 'src/uploads/limits.ts'),
+    path.join(appRoot, 'src/uploads/attachment.ts'),
+    path.join(appRoot, 'src/uploads/plan.ts'),
+    path.join(appRoot, 'src/uploads/render.ts'),
+    '--ignoreConfig',
+    '--outDir',
+    outDir,
+    '--rootDir',
+    path.join(appRoot, 'src'),
+    '--module',
+    'commonjs',
+    '--moduleResolution',
+    'node10',
+    '--target',
+    'es2022',
+    '--strict',
+    '--skipLibCheck',
+    '--ignoreDeprecations',
+    '6.0',
+  ],
+  { stdio: 'inherit' },
+);
+
+const require = createRequire(import.meta.url);
+const limits = require(path.join(outDir, 'uploads/limits.js'));
+const attachment = require(path.join(outDir, 'uploads/attachment.js'));
+const plan = require(path.join(outDir, 'uploads/plan.js'));
+const render = require(path.join(outDir, 'uploads/render.js'));
+
+const MiB = 1024 * 1024;
+
+/* ---------------------------------------------------------------- MIME ---- */
+
+test('MIME whitelist: the four accepted types (and only those)', () => {
+  for (const mime of ['image/png', 'image/jpeg', 'image/webp', 'image/gif']) {
+    assert.equal(limits.isSupportedMime(mime), true, mime);
+  }
+  // Contract: a parameter suffix is ignored, case is folded.
+  assert.equal(limits.isSupportedMime('Image/PNG; charset=binary'), true);
+  assert.equal(limits.normalizeMime('IMAGE/JPEG ; q=1'), 'image/jpeg');
+  // SVG is rejected on purpose (scriptable); HEIC is not in the contract.
+  for (const mime of ['image/svg+xml', 'image/heic', 'image/heif', 'application/pdf', '', null]) {
+    assert.equal(limits.isSupportedMime(mime), false, String(mime));
+  }
+});
+
+test('extension and MIME-from-name helpers', () => {
+  assert.equal(limits.extensionForMime('image/jpeg'), 'jpg');
+  assert.equal(limits.extensionForMime('image/png'), 'png');
+  assert.equal(limits.extensionForMime('image/heic'), 'jpg');
+  assert.equal(limits.mimeForName('IMG_0001.HEIC'), 'image/heic');
+  assert.equal(limits.mimeForName('shot.PNG'), 'image/png');
+  assert.equal(limits.mimeForName('noext'), '');
+});
+
+/* --------------------------------------------------------------- limits ---- */
+
+test('limits: direct 4 × 10 MiB, relay 2 × 1.5 MiB', () => {
+  assert.deepEqual(limits.DIRECT_LIMITS, { maxImages: 4, maxBytes: 10 * MiB });
+  assert.deepEqual(limits.RELAY_LIMITS, { maxImages: 2, maxBytes: Math.floor(1.5 * MiB) });
+  assert.equal(limits.limitsFor('direct').maxBytes, 10 * MiB);
+  assert.equal(limits.limitsFor('relay').maxBytes, 1572864);
+  assert.equal(limits.formatBytes(10 * MiB), '10 MiB');
+  assert.equal(limits.formatBytes(1.5 * MiB), '1.5 MiB');
+  assert.equal(limits.formatBytes(900 * 1024), '900 KiB');
+});
+
+test('size caps: the boundary is inclusive, one byte over is too_large', () => {
+  assert.equal(limits.checkSize(10 * MiB, 'direct'), null);
+  assert.equal(limits.checkSize(10 * MiB + 1, 'direct'), 'too_large');
+  assert.equal(limits.checkSize(1.5 * MiB, 'relay'), null);
+  assert.equal(limits.checkSize(1572865, 'relay'), 'too_large');
+  assert.equal(limits.checkSize(0, 'direct'), 'empty');
+});
+
+test('image count cap: per transport, whole batch must fit', () => {
+  assert.equal(limits.checkCount(0, 4, 'direct'), null);
+  assert.equal(limits.checkCount(0, 5, 'direct'), 'too_many');
+  assert.equal(limits.checkCount(3, 1, 'direct'), null);
+  assert.equal(limits.checkCount(4, 1, 'direct'), 'too_many');
+  assert.equal(limits.checkCount(0, 2, 'relay'), null);
+  assert.equal(limits.checkCount(1, 2, 'relay'), 'too_many');
+  assert.equal(limits.checkCount(0, 0, 'direct'), 'empty');
+});
+
+/* ----------------------------------------------------------- attachment ---- */
+
+test('direct attachment object: exactly the frozen fields', () => {
+  const result = {
+    id: 'up_1a2b3c4d5e6f7a8b9c0d1e2f',
+    name: 'shot.png',
+    mime: 'image/png',
+    size: 123456,
+    sha256: 'a'.repeat(64),
+    width: 1280,
+    height: 800,
+  };
+  const built = attachment.directAttachment(result);
+  assert.deepEqual(built, {
+    type: 'image',
+    id: 'up_1a2b3c4d5e6f7a8b9c0d1e2f',
+    name: 'shot.png',
+    mime: 'image/png',
+    size: 123456,
+    sha256: 'a'.repeat(64),
+    width: 1280,
+    height: 800,
+  });
+  // No base64 on the direct shape: `id` wins and `data` must not appear.
+  assert.equal('data' in built, false);
+  // Optional dimensions are omitted, not serialized as null.
+  const withoutSize = attachment.directAttachment({
+    id: 'up_x',
+    name: 'x.png',
+    mime: 'image/png',
+    size: 10,
+    sha256: 'b'.repeat(64),
+  });
+  assert.equal('width' in withoutSize, false);
+  assert.equal('height' in withoutSize, false);
+});
+
+test('relay attachment object: base64 only, no id', () => {
+  const built = attachment.relayAttachment({
+    name: 'shot.png',
+    mime: 'image/png',
+    size: 1234,
+    data: 'iVBORw0KGgo=',
+  });
+  assert.deepEqual(built, {
+    type: 'image',
+    name: 'shot.png',
+    mime: 'image/png',
+    size: 1234,
+    data: 'iVBORw0KGgo=',
+  });
+  assert.equal('id' in built, false);
+});
+
+test('base64: data-URI prefix is stripped, bare payload passes through', () => {
+  assert.equal(attachment.stripDataUri('data:image/png;base64,AAAA'), 'AAAA');
+  assert.equal(attachment.stripDataUri('data:image/jpeg;base64,/9j/4AAQ'), '/9j/4AAQ');
+  assert.equal(attachment.stripDataUri('  AAAA  '), 'AAAA');
+  assert.equal(attachment.stripDataUri(''), '');
+  const built = attachment.relayAttachment({
+    name: 'a.png',
+    mime: 'image/png',
+    size: 3,
+    data: 'data:image/png;base64,AAAA',
+  });
+  assert.equal(built.data, 'AAAA');
+});
+
+test('id/data are mutually exclusive in a prompt attachment', () => {
+  const direct = {
+    type: 'image',
+    id: 'up_abc',
+    name: 'a.png',
+    mime: 'image/png',
+    size: 1,
+    sha256: 'c'.repeat(64),
+  };
+  const relay = { type: 'image', name: 'a.png', mime: 'image/png', size: 1, data: 'AAAA' };
+  assert.equal(attachment.isValidAttachment(direct), true);
+  assert.equal(attachment.isValidAttachment(relay), true);
+  assert.equal(attachment.isValidAttachment({ ...direct, data: 'AAAA' }), false);
+  assert.equal(attachment.isValidAttachment({ ...relay, id: 'up_abc' }), false);
+  assert.equal(attachment.isValidAttachment({ ...relay, mime: 'image/svg+xml' }), false);
+  assert.equal(attachment.isValidAttachment(null), false);
+});
+
+test('file names keep the extension of their MIME', () => {
+  assert.equal(attachment.withExtension('IMG_0001.HEIC', 'image/jpeg'), 'IMG_0001.jpg');
+  assert.equal(attachment.withExtension('shot', 'image/png'), 'shot.png');
+  assert.equal(attachment.fileNameFromUri('file:///tmp/a/My%20Shot.jpg'), 'My Shot.jpg');
+  assert.equal(attachment.fileNameFromUri('', 'image.jpg'), 'image.jpg');
+});
+
+/* --------------------------------------------------------------- prepare ---- */
+
+test('prepare mode: keep originals on direct, always compress on relay', () => {
+  assert.equal(plan.prepareModeFor({ mime: 'image/png', size: 2 * MiB }, 'direct'), 'original');
+  // Unsupported MIME → JPEG transcode.
+  assert.equal(plan.prepareModeFor({ mime: 'image/heic', size: 2 * MiB }, 'direct'), 'transcode');
+  // Over 10 MiB → re-encode too.
+  assert.equal(plan.prepareModeFor({ mime: 'image/png', size: 11 * MiB }, 'direct'), 'transcode');
+  // Relay never sends original bytes.
+  assert.equal(plan.prepareModeFor({ mime: 'image/png', size: 100 }, 'relay'), 'compress');
+});
+
+test('compression ladder shrinks and ends with a quality-only rung', () => {
+  const tight = plan.compressionLadder(4000, 3000, 1.5 * MiB);
+  assert.ok(tight.length >= 3);
+  assert.equal(tight.at(-1).maxEdge, null);
+  assert.equal(tight.at(-1).quality, 0.4);
+  for (const step of tight) {
+    assert.ok(step.quality > 0 && step.quality <= 1);
+  }
+  const edges = tight.map((step) => step.maxEdge).filter((edge) => edge !== null);
+  // Non-increasing: every resize is at most as wide as the previous one.
+  for (let i = 1; i < edges.length; i += 1) assert.ok(edges[i] <= edges[i - 1]);
+  // A small image is never upscaled.
+  const small = plan.compressionLadder(320, 200, 1.5 * MiB);
+  assert.ok(small.every((step) => step.maxEdge === null || step.maxEdge <= 320));
+});
+
+/* ---------------------------------------------------------------- render ---- */
+
+test('direct render URL carries the token, relay renders inline base64', () => {
+  assert.equal(
+    render.directImageUrl('http://127.0.0.1:4096/', 'up_abc', 'tok/en+1'),
+    'http://127.0.0.1:4096/api/uploads/up_abc?token=tok%2Fen%2B1',
+  );
+  assert.equal(
+    render.uploadsUrl('http://h:1/', 'my shot.png'),
+    'http://h:1/api/uploads?name=my%20shot.png',
+  );
+
+  const directState = {
+    type: 'image',
+    id: 'up_abc',
+    name: 'a.png',
+    mime: 'image/png',
+    size: 10,
+    sha256: 'd'.repeat(64),
+    width: 40,
+    height: 20,
+  };
+  const directSource = render.imageSourceFor(directState, {
+    mode: 'direct',
+    baseUrl: 'http://h:1',
+    token: 't',
+  });
+  assert.deepEqual(directSource, {
+    uri: 'http://h:1/api/uploads/up_abc?token=t',
+    width: 40,
+    height: 20,
+  });
+  // A relay connection cannot resolve an id-only attachment.
+  assert.equal(render.imageSourceFor(directState, { mode: 'relay' }), null);
+
+  const relayState = { type: 'image', name: 'a.png', mime: 'image/png', size: 3, data: 'AAAA' };
+  assert.deepEqual(render.imageSourceFor(relayState, { mode: 'relay' }), {
+    uri: 'data:image/png;base64,AAAA',
+    width: null,
+    height: null,
+  });
+  // Not an image, nothing to paint.
+  assert.equal(render.imageSourceFor({ type: 'file', name: 'a.txt' }, null), null);
+});

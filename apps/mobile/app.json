@@ -27,7 +27,8 @@
           "NSAllowsLocalNetworking": true
         },
         "NSLocalNetworkUsageDescription": "Nini connects to the Nini service running on your own computer over the local network (for example http://192.168.1.10:4096). Nini 需要访问局域网内的 Nini service（运行在你自己的电脑上），用于连接、同步会话与审批工具调用。",
-        "ITSAppUsesNonExemptEncryption": false
+        "ITSAppUsesNonExemptEncryption": false,
+        "NSPhotoLibraryUsageDescription": "Nini 需要访问相册，用于把你选中的图片随消息一起发送给模型。Nini uses your photo library only for images you attach to a message."
       }
     },
     "android": {
@@ -48,7 +49,15 @@
     },
     "plugins": [
       "./plugins/withNetworkSecurityConfig",
-      "./plugins/withBrandNativeAssets"
+      "./plugins/withBrandNativeAssets",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Nini 需要访问相册，用于把你选中的图片随消息一起发送给模型。Nini uses your photo library only for images you attach to a message.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
+      ]
     ],
     "extra": {
       "_note": "Final IDs (2026-12-02): ios.bundleIdentifier and android.package are both cc.flygpt.nini, owned by the FlyGPT domain — decided before 备案 (ICP filing) because com.nini.app would use a domain we do not own. Version 1.0.0 is aligned with the 软著 (software copyright) V1.0 filing. Bonjour is not used, so NSBonjourServices is intentionally absent. Notification permissions are not declared because expo-notifications is not a dependency; add POST_NOTIFICATIONS only when the app actually posts notifications."

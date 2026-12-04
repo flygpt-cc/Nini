@@ -2347,6 +2347,76 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '队列操作失败，请重试',
     en: 'Queue action failed — try again',
   },
+  // --- image attachments / uploads (docs/UPLOADS.md) ------------------------
+  /** Composer button in the label row. */
+  'mobile.upload.add': {
+    zh: '添加图片',
+    en: 'Add image',
+  },
+  'mobile.upload.addShort': {
+    zh: '图片',
+    en: 'Photo',
+  },
+  'mobile.upload.addHint': {
+    zh: '从相册选择图片，上限 {limit}',
+    en: 'Pick photos from the library, up to {limit}',
+  },
+  'mobile.upload.counter': {
+    zh: '{count}/{max}',
+    en: '{count}/{max}',
+  },
+  'mobile.upload.tooMany': {
+    zh: '最多 {count} 张图片',
+    en: 'Up to {count} images',
+  },
+  'mobile.upload.tooLarge': {
+    zh: '图片超过 {size}，请换一张或先裁剪',
+    en: 'Image is larger than {size}. Pick another one or crop it first.',
+  },
+  'mobile.upload.unsupported': {
+    zh: '不支持的图片格式（仅支持 PNG / JPEG / WebP / GIF）',
+    en: 'Unsupported image format (PNG / JPEG / WebP / GIF only)',
+  },
+  'mobile.upload.empty': {
+    zh: '图片内容为空',
+    en: 'The image is empty',
+  },
+  'mobile.upload.demoDisabled': {
+    zh: '演示模式不支持上传图片',
+    en: 'Image uploads are disabled in the demo',
+  },
+  'mobile.upload.failed': {
+    zh: '图片处理失败，请重试',
+    en: 'Image processing failed — try again',
+  },
+  'mobile.upload.permissionDenied': {
+    zh: '没有相册权限。请到「设置 › Nini › 照片」打开后重试。',
+    en: 'Photo access is off. Enable it in Settings › Nini › Photos, then try again.',
+  },
+  'mobile.upload.retry': {
+    zh: '重试',
+    en: 'Retry',
+  },
+  'mobile.upload.remove': {
+    zh: '移除图片 {name}',
+    en: 'Remove image {name}',
+  },
+  'mobile.upload.openImage': {
+    zh: '查看图片 {name}',
+    en: 'Open image {name}',
+  },
+  'mobile.upload.closeImage': {
+    zh: '关闭图片',
+    en: 'Close image',
+  },
+  'mobile.upload.waiting': {
+    zh: '图片还在处理，请稍候',
+    en: 'Images are still being prepared — one moment',
+  },
+  'mobile.upload.needsText': {
+    zh: '图片要配一句说明才能发送',
+    en: 'Add a line of text to send images',
+  },
   // --- language choice (N126): the second group of the `⋯` sheet -------------
   // The UI language is also offered as a choice ("follow system" / zh / en) and
   // persisted under `nini.app.lang`; the values double as the row hints so the

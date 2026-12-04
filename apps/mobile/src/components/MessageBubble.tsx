@@ -5,6 +5,8 @@ import { t } from '../i18n';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
+import { isImageAttachment } from '../uploads/attachment';
+import { AttachmentImage } from './AttachmentImage';
 import { Markdown } from './Markdown';
 import { ToolCard } from './ToolCard';
 
@@ -62,6 +64,11 @@ export function MessageBubble({ message }: { message: MessageView }) {
           if (part.type === 'tool') return <ToolCard key={part.id} part={part} />;
           if (part.type === 'reasoning') return <ReasoningPart key={part.id} part={part} />;
           if (part.type === 'file') {
+            // docs/UPLOADS.md: image attachments render as a thumbnail that
+            // opens full screen; anything else keeps the filename chip.
+            if (isImageAttachment(part.state ?? null)) {
+              return <AttachmentImage key={part.id} state={part.state ?? null} />;
+            }
             return (
               <View key={part.id} style={styles.fileChip}>
                 <Text style={styles.fileText} numberOfLines={1}>
