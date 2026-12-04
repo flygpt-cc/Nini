@@ -48,10 +48,10 @@
 
 ```bash
 # 重新生成 fixture（只读 opencode.db）
-python3 scripts/eval/sample_sessions.py --per-stratum 4
+uv run python scripts/eval/sample_sessions.py --per-stratum 4
 
 # 看单层候选数 / 无需写文件
-python3 scripts/eval/sample_sessions.py --out /tmp/sessions.json --per-stratum 4
+uv run python scripts/eval/sample_sessions.py --out /tmp/sessions.json --per-stratum 4
 ```
 
 一条 SQL 复核总量（只读）：
@@ -95,14 +95,14 @@ sqlite3 -readonly ~/.local/share/opencode/opencode.db \
 
 ```bash
 # 已验证过就什么都不做：打印 "sealed and intact"，退出码 0
-python3 scripts/eval/sample_sessions.py --out fixtures/eval/holdout-sessions.json \
+uv run python scripts/eval/sample_sessions.py --out fixtures/eval/holdout-sessions.json \
   --exclude fixtures/eval/sessions.json --assert-holdout-sealed
 
 # 回放 holdout（只在阶段验收，聚合值输出）
-python3 scripts/eval/replay_context.py --sessions fixtures/eval/holdout-sessions.json --limit 3
+uv run python scripts/eval/replay_context.py --sessions fixtures/eval/holdout-sessions.json --limit 3
 
 # 脚本自带的行为自检（合成 fixture，不碰真库、不写仓库）
-python3 scripts/eval/sample_sessions.py --selftest
+uv run python scripts/eval/sample_sessions.py --selftest
 ```
 
 **为什么开发期不看**：holdout 的价值来自"没见过"。只要在开发期读过它的统计、
