@@ -58,7 +58,12 @@ def count_tokens(text: str) -> float:
     other = 0
     for char in text:
         code = ord(char)
-        if 0x3000 <= code <= 0x9FFF or 0xF900 <= code <= 0xFAFF or 0xFF00 <= code <= 0xFFEF:
+        if (
+            0x3000 <= code <= 0x9FFF
+            or 0xAC00 <= code <= 0xD7AF
+            or 0xF900 <= code <= 0xFAFF
+            or 0xFF00 <= code <= 0xFFEF
+        ):
             cjk += 1
         else:
             other += 1
