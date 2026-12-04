@@ -111,6 +111,63 @@ class WorkspaceRegistry:
         self._fallback[str(resolved)] = row
         return row
 
+    async def remove(self, path: str | Path, *, force: bool = False) -> dict[str, Any]:
+        """Drop a root from the writable set (R4.1), never touching a session.
+
+        * the daemon's own workspace (``serve --workspace``) cannot be removed;
+        * an unregistered path is a no-op (``removed: false``) — DELETE is
+          idempotent, so a retried `nini workspace remove` never fails;
+        * a root that still holds sessions is refused (``409 root_in_use``) with
+          the first five of them, unless ``force`` is given. ``force`` only
+          forgets the root: `sessions.cwd` keeps its directory and the session
+          can be moved back into the set by registering the path again.
+        """
+        resolved = Path(path).expanduser()
+        try:
+            resolved = resolved.resolve()
+        except (OSError, RuntimeError) as exc:
+            raise unprocessable(f"cannot resolve {path!r}: {exc}") from None
+        if resolved == self.workspace:
+            raise ApiError(
+                409,
+                "workspace_not_removable",
+                f"{resolved} is the daemon workspace (serve --workspace); it is always a root",
+            )
+        known = {str(row.get("path")): row for row in await self.rows()}
+        row = known.get(str(resolved))
+        if row is None:
+            return {"ok": True, "removed": False, "path": str(resolved), "root": None}
+        if not force:
+            usage = await self.sessions_under(resolved)
+            total = int(usage.get("total") or 0)
+            if total:
+                raise ApiError(
+                    409,
+                    "root_in_use",
+                    f"{total} session(s) still work in {resolved}; "
+                    f"move them first, or repeat with --force to leave them in place",
+                    details={"total": total, "sessions": usage.get("sessions") or []},
+                    extra={"hint": f"nini workspace remove {resolved} --force"},
+                )
+        unregister = getattr(self.runtime, "unregister_workspace", None)
+        if callable(unregister):
+            result = unregister(resolved)
+            await result if inspect.isawaitable(result) else result  # noqa: B018 - awaited for effect
+        self._fallback.pop(str(resolved), None)
+        return {"ok": True, "removed": True, "path": str(resolved), "root": row}
+
+    async def sessions_under(self, path: str | Path, limit: int = 5) -> dict[str, Any]:
+        """Sessions whose cwd is ``path`` or below it (the removal guard)."""
+        getter = getattr(self.runtime, "sessions_under", None)
+        if not callable(getter):
+            return {"total": 0, "sessions": []}
+        try:
+            result = getter(path, limit=limit)
+            return await result if inspect.isawaitable(result) else result
+        except Exception:  # noqa: BLE001 - the guard must not become a 500
+            log.warning("runtime.sessions_under failed", exc_info=True)
+            return {"total": 0, "sessions": []}
+
     # ----------------------------------------------------------------- helpers
     def _runtime_rows(self) -> Any:
         lister = getattr(self.runtime, "workspace_roots", None)
@@ -149,6 +206,30 @@ async def register_workspace(
         raise unprocessable("path: a directory is required")
     registry: WorkspaceRegistry = request.app.state.workspaces
     return {"root": await registry.register(raw)}
+
+
+@router.delete("/workspaces")
+async def unregister_workspace(
+    request: Request, path: str = "", force: bool = False
+) -> dict[str, Any]:
+    """Drop a root (R4.1). Loopback only; idempotent.
+
+    → ``{"ok", "removed", "path", "root"}``. A root still holding sessions is
+    ``409 root_in_use`` with ``details.sessions`` (first five) unless
+    ``force=true`` — and even then no session is deleted or moved. The daemon's
+    own workspace is ``409 workspace_not_removable``.
+    """
+    if not is_loopback(request):
+        raise ApiError(
+            403,
+            "local_only",
+            "removing a workspace writes to this machine: send it over loopback",
+        )
+    raw = (path or "").strip()
+    if not raw:
+        raise unprocessable("path: a directory is required")
+    registry: WorkspaceRegistry = request.app.state.workspaces
+    return await registry.remove(raw, force=force)
 
 
 __all__ = ["LOCAL_HOSTS", "RegisterWorkspaceIn", "WorkspaceRegistry", "is_loopback", "router"]

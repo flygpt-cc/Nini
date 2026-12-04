@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 
 from nini_service import __version__
 from nini_service.errors import ApiError, bad_request, not_found, unprocessable
+from nini_service.files import FileService
 from nini_service.models import Message, Session, dump
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.relay import RelayError, RelayOffline
@@ -39,16 +40,19 @@ class CreateSessionIn(BaseModel):
     model: str | None = None
 
 
-class RenameSessionIn(BaseModel):
-    """Body of ``PATCH /api/sessions/{id}`` (contract §35).
+class PatchSessionIn(BaseModel):
+    """Body of ``PATCH /api/sessions/{id}`` (contract §35 + R2.2).
 
-    Only `title` is accepted: the rename route must never be a back door for
-    `updated_at` / `pinned_at` / `status`, so unknown keys are ignored and the
-    value is validated (strip → 1..200) by the route, not by pydantic, to keep
-    the documented ``422 invalid_title`` code.
+    ``title`` and ``cwd`` are both optional, but **at least one** must be
+    present (``422 invalid_patch`` otherwise). Unknown keys are ignored and the
+    values are validated (strip → 1..200; cwd → the writable root set) by the
+    route, not by pydantic, to keep the documented ``422 invalid_title`` /
+    ``403 root_not_allowed`` codes. Neither field may become a back door for
+    `updated_at` / `pinned_at` / `status`.
     """
 
     title: str | None = None
+    cwd: str | None = None
 
 
 class PromptIn(BaseModel):
@@ -366,8 +370,10 @@ async def info(request: Request) -> dict[str, Any]:
         "mcp",
         "import.opencode",
         # R1: workspace ∪ projects.path is what a client may set as `cwd`
-        # (`GET/POST /api/workspaces`); the file API is still single-root (R2).
+        # (`GET/POST /api/workspaces`).
         "workspaces",
+        # R2.1: `/api/files/*` accepts `?root=<abs path>` from the same set.
+        "files.roots",
     ]
     # Contract §29 is a runtime feature, not a daemon one: only advertise the
     # turn events when the live runtime says it publishes them (the in-repo stub
@@ -708,20 +714,25 @@ async def list_children(request: Request, session_id: str) -> dict[str, Any]:
 
 
 @router.patch("/sessions/{session_id}")
-async def rename_session(
+async def patch_session(
     request: Request,
     session_id: str,
-    body: RenameSessionIn | None = None,
+    body: PatchSessionIn | None = None,
 ) -> dict[str, Any]:
-    """Rename a session (contract §35). → ``{"session": Session}``.
+    """Rename and/or move a session (contract §35 + R2.2). → ``{"session": Session}``.
 
-    * Title is `strip()`ed and must be 1..200 characters; otherwise
-      ``422 invalid_title``. A missing/blank/oversized value is the same error,
-      so a client has one code to handle.
-    * Only `title` changes: `updated_at`, `pinned_at` and `status` are left
-      untouched, so a rename never reorders `items`, never invalidates a paging
-      cursor, and never moves a pinned session.
-    * Unknown session → ``404 not_found``.
+    * `title` is `strip()`ed and must be 1..200 characters; otherwise
+      ``422 invalid_title``. A blank/oversized value is the same error, so a
+      client has one code to handle.
+    * `cwd` moves the **future** turns only: messages are never rewritten, and
+      the new directory must be a directory inside the writable root set
+      (``403 root_not_allowed`` otherwise, ``422`` for a file). A move also
+      refreshes `sessions.project_id` / `sessions.path` from the root that now
+      holds it, so the session files under the right project.
+    * Neither field changes `updated_at` / `pinned_at` / `status` — an edit must
+      never reorder `items`, invalidate a paging cursor, or move a pinned row.
+    * A body without any field (or with both empty) is ``422 invalid_patch``.
+    * Unknown session → ``404 not_found``. One `session.updated` is published.
     * The payload is the same dump as ``GET /api/sessions/{id}`` (including the
       optional `last_turn`), so a client can replace its cached row with it.
     """
@@ -733,16 +744,44 @@ async def rename_session(
             "rename_unsupported",
             "this runtime cannot rename sessions (no `rename_session` support)",
         )
-    clean = (body.title if body is not None else None) or ""
-    clean = clean.strip()
-    if not 1 <= len(clean) <= SESSION_TITLE_MAX:
+    raw_title = body.title if body is not None else None
+    raw_cwd = body.cwd if body is not None else None
+    title: str | None = None
+    if raw_title is not None:
+        title = raw_title.strip()
+        if not 1 <= len(title) <= SESSION_TITLE_MAX:
+            raise ApiError(
+                422,
+                "invalid_title",
+                f"title must be 1..{SESSION_TITLE_MAX} characters after trimming",
+            )
+    clean_cwd = (raw_cwd or "").strip() or None
+    if title is None and clean_cwd is None:
         raise ApiError(
             422,
-            "invalid_title",
-            f"title must be 1..{SESSION_TITLE_MAX} characters after trimming",
+            "invalid_patch",
+            'PATCH /api/sessions/{id} needs "title" and/or "cwd"',
         )
+    cwd: str | None = None
+    if clean_cwd is not None:
+        # R1's writable set: workspace ∪ registered project roots. The registry
+        # raises the same `403 root_not_allowed` as `POST /api/sessions`.
+        resolved = await request.app.state.workspaces.resolve(clean_cwd)
+        if not resolved.is_dir():
+            raise unprocessable(f"cwd {clean_cwd!r} is not a directory")
+        cwd = str(resolved)
+        if not callable(getattr(runtime, "update_session", None)):
+            raise ApiError(
+                501,
+                "cwd_unsupported",
+                "this runtime cannot move a session (no `update_session` support)",
+            )
     await _session_or_404(runtime, session_id)
-    session = await renamer(session_id, clean)
+    updater = getattr(runtime, "update_session", None)
+    if callable(updater):
+        session = await updater(session_id, title=title, cwd=cwd)
+    else:  # title-only on a §35 runtime: exactly the pre-R2 call
+        session = await renamer(session_id, title or "")
     payload = _dump_session(runtime, session)
     await _attach_summaries(runtime, [payload])
     last_turn = await _last_turn_of(runtime, session_id)
@@ -1028,31 +1067,45 @@ async def resolve_permission(
 
 
 # --------------------------------------------------------------------- files
+# R2.1: every route takes an optional `root=<abs path>` (default = the daemon
+# workspace, byte-identical to the pre-R2 behaviour). The value is validated
+# against `workspace ∪ projects.path`, so a client with a session in a
+# registered project root reads *that* tree instead of 403-ing.
+async def _files_of(request: Request, root: str | None) -> FileService:
+    return await request.app.state.files.scoped(root)
+
+
 @router.get("/files/tree")
-async def file_tree(request: Request, path: str = ".", depth: int = 2) -> dict[str, Any]:
-    return request.app.state.files.tree(path, depth=depth)
+async def file_tree(
+    request: Request, path: str = ".", depth: int = 2, root: str | None = None
+) -> dict[str, Any]:
+    return (await _files_of(request, root)).tree(path, depth=depth)
 
 
 @router.get("/files/search")
-async def file_search(request: Request, q: str = "", limit: int = 20) -> dict[str, Any]:
-    """`@` completion backend: fuzzy paths inside the workspace, best first."""
+async def file_search(
+    request: Request, q: str = "", limit: int = 20, root: str | None = None
+) -> dict[str, Any]:
+    """`@` completion backend: fuzzy paths inside the root, best first."""
 
-    return request.app.state.files.search(q, limit=limit)
+    return (await _files_of(request, root)).search(q, limit=limit)
 
 
 @router.get("/files/content")
-async def file_content(request: Request, path: str) -> dict[str, Any]:
-    return request.app.state.files.read(path)
+async def file_content(request: Request, path: str, root: str | None = None) -> dict[str, Any]:
+    return (await _files_of(request, root)).read(path)
 
 
 @router.put("/files/content")
-async def write_file(request: Request, body: WriteFileIn) -> dict[str, Any]:
-    return request.app.state.files.write(body.path, body.content, body.expected_hash)
+async def write_file(
+    request: Request, body: WriteFileIn, root: str | None = None
+) -> dict[str, Any]:
+    return (await _files_of(request, root)).write(body.path, body.content, body.expected_hash)
 
 
 @router.get("/files/diff")
-async def file_diff(request: Request, path: str = ".") -> dict[str, Any]:
-    return request.app.state.files.diff(path)
+async def file_diff(request: Request, path: str = ".", root: str | None = None) -> dict[str, Any]:
+    return (await _files_of(request, root)).diff(path)
 
 
 # --------------------------------------------------------------------- pty

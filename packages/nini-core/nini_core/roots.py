@@ -42,10 +42,24 @@ __all__ = [
 
 
 class RootNotAllowed(NiniError):
-    """``cwd`` is outside the workspace and every registered project root."""
+    """``cwd`` is outside the workspace and every registered project root.
+
+    ``path`` is the rejected real path and ``hint`` the one-line fix; the HTTP
+    layer copies both into the 403 body (R4.2: a client shows the hint instead
+    of "HTTP 403"), and an older daemon that only sends ``message`` still works
+    because the message teaches the same thing.
+    """
 
     code = "root_not_allowed"
     http_status = 403
+
+    def __init__(self, message: str = "", *, path: str | Path | None = None) -> None:
+        super().__init__(message)
+        self.path = str(path) if path is not None else None
+
+    @property
+    def hint(self) -> str:
+        return f"nini workspace add {self.path}" if self.path else "nini workspace add <path>"
 
 
 def real_path(path: str | Path) -> Path:
@@ -105,9 +119,25 @@ class RootSet:
             raise RootNotAllowed(
                 f"{resolved} is not inside the daemon workspace or a registered project root; "
                 f"start nini in that directory, or register it with POST /api/workspaces "
-                f'{{"path": "{resolved}"}} (nini workspace add <path>)'
+                f'{{"path": "{resolved}"}} (nini workspace add <path>)',
+                path=resolved,
             )
         return resolved
+
+    def root_for(self, path: Path | str) -> Path:
+        """The most specific root holding ``path`` (the workspace when none does).
+
+        Nested roots are legal (a repository registered under ``~``), so the
+        *deepest* match wins: it is the project a session at ``path`` belongs to,
+        matching what ``migrate`` files a session under. Never raises — a caller
+        that needs the 403 uses :meth:`resolve` first.
+        """
+        resolved = real_path(path)
+        best: Path | None = None
+        for root in self._roots:
+            if _inside(resolved, root) and (best is None or len(root.parts) > len(best.parts)):
+                best = root
+        return best or self.workspace
 
     def __len__(self) -> int:
         return len(self._roots)

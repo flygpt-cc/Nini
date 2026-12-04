@@ -78,10 +78,12 @@ def create_app(
     app.state.runtime_source = runtime_source
     app.state.stream = stream
     app.state.stream_source = stream_source
-    app.state.files = FileService(settings.workspace)
     # R1 writable roots = workspace ∪ projects.path; the registry is also what
     # the session route and the PTY validate a caller's cwd against.
     app.state.workspaces = WorkspaceRegistry(settings.workspace, runtime)
+    # R2.1: `?root=` on `/api/files/*` resolves through the same set; without
+    # it (no parameter) the service is the workspace one, exactly as before.
+    app.state.files = FileService(settings.workspace, roots=app.state.workspaces.root_set)
     # PTY stays the daemon's own (contract §25) unless the adapter owns a terminal.
     app.state.pty = pty_manager_for(runtime, settings, stream, workspaces=app.state.workspaces)
     # `/api/info.capabilities` must not advertise a PTY the daemon will refuse.

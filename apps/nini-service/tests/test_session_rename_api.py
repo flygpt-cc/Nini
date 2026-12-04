@@ -85,19 +85,22 @@ def test_patch_renames_and_keeps_updated_at_pinned_at_status(client: TestClient)
 
 def test_patch_rejects_bad_titles_with_invalid_title(client: TestClient) -> None:
     session_id = client.post("/api/sessions", json={"title": "keep"}).json()["id"]
-    bad_bodies: list[dict[str, Any] | None] = [
+    bad_bodies: list[dict[str, Any]] = [
         {"title": ""},
         {"title": "   "},
         {"title": "\n\t "},
         {"title": "x" * (SESSION_TITLE_MAX + 1)},
-        {},
-        None,
     ]
     for body in bad_bodies:
-        kwargs = {} if body is None else {"json": body}
-        response = client.patch(f"/api/sessions/{session_id}", **kwargs)
+        response = client.patch(f"/api/sessions/{session_id}", json=body)
         assert response.status_code == 422, (body, response.text)
         assert response.json()["code"] == "invalid_title", body
+    # R2.2: a body with no field at all is `invalid_patch`, not a blank title —
+    # the caller forgot the body, not the name.
+    for kwargs in ({}, {"json": {}}, {"json": {"title": None}}, {"json": {"cwd": "  "}}):
+        response = client.patch(f"/api/sessions/{session_id}", **kwargs)
+        assert response.status_code == 422, (kwargs, response.text)
+        assert response.json()["code"] == "invalid_patch", kwargs
     # Nothing was stored by any of the rejected calls.
     assert client.get(f"/api/sessions/{session_id}").json()["title"] == "keep"
 

@@ -62,7 +62,7 @@ from .mcp.manager import McpManager
 from .permission import PermissionManager, normalize_decision
 from .provider import provider_from_env
 from .provider.base import Provider
-from .roots import RootSet, project_row, real_path
+from .roots import RootSet, project_id, project_row, real_path
 from .skills import Skill, expand_skills, load_skills, referenced_skills
 from .store import SessionBefore, SessionCursor, SqliteStore, Store
 from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolRegistry, default_tools
@@ -547,6 +547,25 @@ class RuntimeBase:
         """
         return self._remember_root(path)
 
+    async def unregister_workspace(self, path: str | Path) -> bool:
+        """Drop a registered root; ``False`` when it was not registered (R4.1).
+
+        The base implementation only forgets the row. A *session* is never
+        touched: an existing ``cwd`` keeps pointing at its directory, it just
+        stops being writable until the root is registered again.
+        """
+        resolved = real_path(path)
+        return self._project_roots.pop(str(resolved), None) is not None
+
+    async def sessions_under(self, root: str | Path, limit: int = 5) -> dict[str, Any]:
+        """Sessions whose ``cwd`` is ``root`` or below it (R4.1 removal guard).
+
+        → ``{"total": n, "sessions": [{id,title,cwd,updated_at}, ...]}`` with at
+        most ``limit`` rows, newest first. The base implementation has no store
+        to read, so it reports none.
+        """
+        return {"total": 0, "sessions": []}
+
     def _remember_root(self, path: str | Path) -> dict[str, Any]:
         resolved = real_path(path)
         key = str(resolved)
@@ -715,6 +734,56 @@ class RuntimeBase:
             raise SessionNotFound(session_id)
         session = build_session(fresh)
         if str(row.get("title") or "") != clean:
+            await self.bus.publish("session.updated", session_id, {"session": _json(session)})
+        return session
+
+    async def update_session(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        cwd: str | None = None,
+    ) -> Any:
+        """Apply the optional fields of ``PATCH /api/sessions/{id}`` (R2).
+
+        ``title`` keeps the §35 rules; ``cwd`` moves **future** turns only —
+        messages are never rewritten — and is validated against the writable
+        root set (``RootNotAllowed`` for an outside path). A move also refreshes
+        ``project_id``/``path`` from the ``RootSet`` root that now holds the
+        directory, using the v5 migration's rule (relative path, ``""`` at root).
+
+        ``updated_at`` is deliberately untouched for both, exactly like
+        ``rename_session`` (§14 / §35): the history list must not reorder and a
+        paging cursor must not be invalidated by an edit. One ``session.updated``
+        is published when anything actually changed.
+        """
+        if title is None and cwd is None:
+            raise ValueError("update_session needs a title or a cwd")
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        updates: dict[str, Any] = {}
+        if title is not None:
+            clean = title.strip()
+            if not 1 <= len(clean) <= SESSION_TITLE_MAX:
+                raise ValueError(f"title must be 1..{SESSION_TITLE_MAX} characters")
+            if str(row.get("title") or "") != clean:
+                updates["title"] = clean
+        if cwd is not None:
+            await self.refresh_roots()
+            resolved = self._resolve_cwd(cwd)
+            if str(row.get("cwd") or "") != str(resolved):
+                updates["cwd"] = str(resolved)
+                root = self.root_set().root_for(resolved)
+                updates["project_id"] = project_id(root)
+                updates["path"] = "" if resolved == root else resolved.relative_to(root).as_posix()
+        if updates:
+            await self.store.update_session(session_id, **updates)
+        fresh = await self.store.get_session(session_id)
+        if fresh is None:  # deleted while patching; do not publish a phantom event
+            raise SessionNotFound(session_id)
+        session = build_session(fresh)
+        if updates:
             await self.bus.publish("session.updated", session_id, {"session": _json(session)})
         return session
 
@@ -1647,6 +1716,16 @@ class SqliteRuntime(RuntimeBase):
         row = self._remember_root(path)
         await self.store.upsert_project(row)
         return row
+
+    async def unregister_workspace(self, path: str | Path) -> bool:
+        """Drop the ``projects`` row (R4.1). ``sessions.cwd`` is never touched."""
+        removed = await self.store.delete_project(str(real_path(path)))
+        await self.refresh_roots()
+        return removed
+
+    async def sessions_under(self, root: str | Path, limit: int = 5) -> dict[str, Any]:
+        rows, total = await self.store.list_sessions_under(str(real_path(root)), limit=limit)
+        return {"total": total, "sessions": rows}
 
 
 __all__ = [

@@ -12,8 +12,11 @@ import os
 import shutil
 import subprocess
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
+
+from nini_core.roots import RootNotAllowed, RootSet, real_path
 
 from nini_service.errors import conflict, forbidden, not_found, unprocessable
 
@@ -97,12 +100,53 @@ def _match_rank(needle: str, segments: list[str], lower_path: str, lower_name: s
 
 
 class FileService:
-    def __init__(self, root: str | Path) -> None:
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        roots: Callable[[], Awaitable[RootSet]] | None = None,
+    ) -> None:
         self.root = Path(root).expanduser().resolve()
+        # R2.1: the daemon's writable root set (`GET /api/workspaces`), used to
+        # validate a caller-supplied `?root=`. None keeps the pre-R2 single-root
+        # behaviour for a caller that builds a service directly.
+        self._roots = roots
         # `@` completion index: relative path + kind, rebuilt at most every
         # `SEARCH_CACHE_TTL_S`. Keystrokes inside that window are free.
         self._index: list[tuple[str, str, str, str]] | None = None
         self._index_at = 0.0
+
+    async def scoped(self, root: str | None) -> FileService:
+        """The service for one ``?root=`` value (R2.1), ``self`` when absent.
+
+        Absent/blank `root` is the workspace and returns **this** object, so a
+        legacy client gets byte-identical paths (and the same search cache). A
+        given root must be inside the writable set, otherwise the same
+        ``403 root_not_allowed`` as a session cwd; the returned service is a
+        fresh instance rooted there, so relative paths resolve against it and an
+        absolute path can still not climb out (existing 403 semantics).
+        """
+        raw = (root or "").strip()
+        if not raw:
+            return self
+        if self._roots is None:
+            raise RootNotAllowed(
+                f"{raw!r} is not inside the daemon workspace; this file service has no root set",
+                path=raw,
+            )
+        candidate = Path(raw).expanduser()
+        if not candidate.is_absolute():
+            candidate = self.root / candidate
+        resolved = real_path(candidate)
+        writable = await self._roots()
+        if not writable.contains(resolved):
+            raise RootNotAllowed(
+                f"{resolved} is not inside the daemon workspace or a registered project root",
+                path=resolved,
+            )
+        if not resolved.is_dir():
+            raise unprocessable(f"root {raw!r} is not a directory")
+        return FileService(resolved)
 
     # ------------------------------------------------------------------ paths
     def resolve(self, path: str | None, *, must_exist: bool = False) -> Path:
