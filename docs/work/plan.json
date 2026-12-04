@@ -1,0 +1,70 @@
+{
+  "feature": "Nini 子代理执行面（Agent as Tool）：task 工具委派、fan-in 摘要、深度/并发/取消级联",
+  "modules": [
+    {
+      "id": "subagent-contract",
+      "name": "子代理契约（fan-in / 预算 / 取消原语）",
+      "files": [
+        "packages/nini-core/nini_core/subagent.py",
+        "packages/nini-core/tests/test_subagent.py"
+      ],
+      "deps": [],
+      "contract": "常量 SUBAGENT_TURN_BUDGET_TOKENS=60000、SUBAGENT_TURN_BUDGET_SECONDS=900.0、SUBAGENT_MAX_PARALLEL_PER_PARENT=3、SUBAGENT_MAX_DEPTH=2、FAN_IN_MAX_TOKENS=500、ABORT_CONFIRM_TIMEOUT_SECONDS=10.0、GLOBAL_SUBAGENT_CONCURRENCY=20；SubagentSummary.to_dict()/render()/tokens()/fit()，fit 后 conclusion 保底 ≥60%；SubagentSpec(prompt,label,model_tier,tools,context_mode,depends_on,wait,depth_budget)；SubagentLimitError(code)；run_attached(work, child_id, abort_child, force_cancel, timeout)：父取消先杀子再重抛。本模块只留契约/原语，policy 与 orchestrator 实现移出到下游模块。"
+    },
+    {
+      "id": "subagent-policy",
+      "name": "子代理门控（纯函数：深度/并发/依赖环/全局配额）",
+      "files": [
+        "packages/nini-core/nini_core/subagent_policy.py",
+        "packages/nini-core/tests/test_subagent_policy.py"
+      ],
+      "deps": [
+        "subagent-contract"
+      ],
+      "contract": "纯函数无 I/O：depth_exceeded(depth)（根父=1，子=2，孙=3 拒绝）；check_acyclic(depends_on)；check(parent_id, spec, depth_of, active_counts) -> {ok:false, code}，code ∈ subagent_depth/subagent_limit/subagent_cycle/subagent_rejected；全局并发上限 20、per-parent 上限 3，超限立即返回拒绝（不阻塞父）。"
+    },
+    {
+      "id": "subagent-orchestrator",
+      "name": "子代理编排（spawn→wait→fan-in→cancel）",
+      "files": [
+        "packages/nini-core/nini_core/orchestrator.py",
+        "packages/nini-core/tests/test_subagent_orchestrator.py"
+      ],
+      "deps": [
+        "subagent-contract",
+        "subagent-policy"
+      ],
+      "contract": "SubagentOrchestrator 依赖注入 create_child/start_child/abort_child/force_cancel/child_summary/depth_of；run_one(parent_id, spec) 先 policy.check 再 spawn，run_attached 处理取消，子失败返回 ok:false 不抛；run_many 并发上限由 policy 保证，结果按请求顺序；每子 fan-in ≤500 tokens。"
+    },
+    {
+      "id": "subagent-tool",
+      "name": "task 工具（schema + 错误码映射）",
+      "files": [
+        "packages/nini-core/nini_core/tools/task.py",
+        "packages/nini-core/tests/test_subagent_task_tool.py"
+      ],
+      "deps": [
+        "subagent-contract",
+        "subagent-policy",
+        "subagent-orchestrator"
+      ],
+      "contract": "TaskTool.name='task'；schema 含 prompt/label/tasks[]/model_tier/tools[]/context_mode(brief|history|snapshot)/depends_on[]/wait(固定 true)/depth_budget，序列化后 ≤400 字符；_run 调 ctx.subagents.run_many，将 SubagentLimitError.code 映射为 ToolError code（subagent_depth/subagent_limit/subagent_cycle/subagent_rejected），ctx.subagents 为空→subagent_unavailable；单次调用内 tasks[] fan-out。"
+    },
+    {
+      "id": "subagent-wiring",
+      "name": "运行时装配与记账",
+      "files": [
+        "packages/nini-core/nini_core/tools/base.py",
+        "packages/nini-core/nini_core/tools/__init__.py",
+        "packages/nini-core/nini_core/agent.py",
+        "packages/nini-core/nini_core/runtime.py",
+        "packages/nini-core/tests/test_subagent_wiring.py"
+      ],
+      "deps": [
+        "subagent-tool",
+        "subagent-orchestrator"
+      ],
+      "contract": "ToolContext 增 subagents 字段；tools/__init__.py 注册 TaskTool（tools_generation +1）；Agent 增 subagents/set_turn_budget/clear_turn_budget/running_task；RuntimeBase 用真实 store/provider 构造 SubagentOrchestrator 并注入；父 turn.finished 增 subagent_tokens=Σ子 与 subagent_wall_ms=Σ等待，父自身 tokens_in/out 不含子。"
+    }
+  ]
+}
