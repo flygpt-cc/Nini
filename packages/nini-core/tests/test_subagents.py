@@ -10,6 +10,7 @@ from __future__ import annotations
 import sqlite3
 
 import pytest
+from nini_core import Usage, text_turn
 from nini_core.memory import MemoryRuntime
 from nini_core.store import MIGRATIONS, SCHEMA_VERSION, MemoryStore, SqliteStore
 
@@ -330,3 +331,88 @@ async def test_delete_parent_emits_child_tombstones_and_removes_them(tmp_path):
         assert {parent.id, child.id, grand.id} <= deleted
     finally:
         await runtime.stop()
+
+
+@pytest.mark.parametrize("cls", [SqliteStore, MemoryStore])
+async def test_a_turn_scoped_closing_row_is_not_counted_twice(cls, tmp_path):
+    """Contract §33 x §34: a budget-stopped subagent turn must not read double.
+
+    The round rows of a turn each carry their own usage; the wrap-up row of a
+    `checkpoint_exhausted` turn carries the *whole turn* (`usage_scope:'turn'`,
+    so the console shows the real numbers instead of `0 → 0 tokens`). The card's
+    token count is the sum of the rows, so it has to skip the summary row —
+    otherwise a turn that hit its budget is counted twice.
+    """
+    store = await make_store(cls, tmp_path)
+    await store.insert_session(session_row("ses_root"))
+    await store.insert_session(session_row("ses_child", parent_id="ses_root", label="explore"))
+    # Two rounds of the same turn: 100+20 and 50+5.
+    await store.insert_message(
+        {
+            "id": "msg_round_1",
+            "session": "ses_child",
+            "role": "assistant",
+            "content": "",
+            "data": {"usage": {"input_tokens": 100, "output_tokens": 20}},
+            "created_at": BASE,
+        }
+    )
+    await store.insert_message(
+        {
+            "id": "msg_round_2",
+            "session": "ses_child",
+            "role": "assistant",
+            "content": "",
+            "data": {"usage": {"input_tokens": 50, "output_tokens": 5}},
+            "created_at": BASE,
+        }
+    )
+    # The closing row: whole turn (150 in + 25 out), not one more round.
+    await store.insert_message(
+        {
+            "id": "msg_closing",
+            "session": "ses_child",
+            "role": "assistant",
+            "content": "本回合共 18 步，达到 token 预算",
+            "data": {
+                "usage": {"input_tokens": 150, "output_tokens": 25},
+                "usage_scope": "turn",
+                "error": "checkpoint_exhausted",
+            },
+            "created_at": BASE,
+        }
+    )
+
+    summary = await store.subagent_summary("ses_root")
+    child = summary["children"][0]
+    assert child["tokens"] == 175, "the turn's own cost: 150 input + 25 output"
+    assert child["tokens"] != 350, "the summary row must not be added on top"
+    await store.close()
+
+
+async def test_a_budget_stopped_subagent_turn_reports_its_real_cost(tmp_path):
+    """End to end: engine rows -> §33 aggregate (no double counting)."""
+    from test_turn_budget import make_runtime, wait_idle, write_turns
+
+    runtime = await make_runtime(
+        tmp_path,
+        write_turns(1, usage=Usage(input_tokens=100, output_tokens=10))
+        + [text_turn("wrapped up", usage=Usage())],
+        turn_budget_tokens=1,
+    )
+    parent = await runtime.create_session("parent")
+    child = await runtime.create_session("child", parent_id=parent.id, label="explore")
+    await runtime.prompt(child.id, "one file")
+    await wait_idle(runtime, child.id)
+
+    finished = [
+        event["data"]
+        for event in await runtime.replay(0)
+        if event["type"] == "turn.finished" and event["session"] == child.id
+    ][-1]
+    assert finished["reason"] == "checkpoint_exhausted"
+    summary = await runtime.store.subagent_summary(parent.id)
+    assert len(summary["children"]) == 1
+    # One round (100 input + 10 output), the wrap-up round reported nothing.
+    assert summary["children"][0]["tokens"] == 110
+    await runtime.stop()

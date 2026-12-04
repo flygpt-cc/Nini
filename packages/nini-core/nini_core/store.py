@@ -1011,11 +1011,18 @@ class SqliteStore:
             measured = [cid for cid in child_ids if cid not in tokens]
             if measured:
                 marks_measured = ",".join("?" for _ in measured)
+                # `usage_scope:'turn'` marks the row that *summarises* a whole turn
+                # (the wrap-up message of a budget-stopped turn). Its round rows are
+                # already in the table, so counting it too would double that turn.
                 cursor = await self.db.execute(
                     f"SELECT session,"
                     f" SUM(CASE WHEN json_valid(data) THEN"
-                    f"   COALESCE(CAST(json_extract(data,'$.usage.input_tokens') AS INTEGER),0)"
-                    f"  + COALESCE(CAST(json_extract(data,'$.usage.output_tokens') AS INTEGER),0)"
+                    f"   CASE WHEN COALESCE(json_extract(data,'$.usage_scope'),'') = 'turn'"
+                    f"        THEN 0"
+                    f"   ELSE"
+                    f"     COALESCE(CAST(json_extract(data,'$.usage.input_tokens') AS INTEGER),0)"
+                    f"   + COALESCE(CAST(json_extract(data,'$.usage.output_tokens') AS INTEGER),0)"
+                    f"   END"
                     f" ELSE 0 END) AS tokens"
                     f" FROM messages WHERE session IN ({marks_measured}) GROUP BY session",
                     measured,
@@ -1807,6 +1814,10 @@ class MemoryStore:
             data = message.get("data")
             usage = data.get("usage") if isinstance(data, dict) else None
             if not isinstance(usage, dict):
+                continue
+            # `usage_scope:'turn'` = the wrap-up row that summarises the whole turn;
+            # its round rows are counted on their own (see the sqlite query).
+            if data.get("usage_scope") == "turn":
                 continue
             total = int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
             if total:

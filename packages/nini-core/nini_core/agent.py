@@ -982,7 +982,14 @@ class Agent:
             text,
             turn_usage,
             error="checkpoint_exhausted",
-            extra={"iterations": self.max_iterations},
+            extra={
+                "iterations": self.max_iterations,
+                # The row is a *summary* of the turn, not one more round: the round
+                # rows already carry their own usage, so the subagent aggregate
+                # (contract §33, `subagent_summaries`) must not add this one on top
+                # or a budget-stopped turn is counted twice.
+                "usage_scope": "turn",
+            },
         )
         turn["reason"] = "checkpoint_exhausted"
         turn["checkpoints"] = attempt
