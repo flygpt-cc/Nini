@@ -698,7 +698,14 @@ class Agent:
 
             # Contract §34 rule 4: a hard budget is checked after *every* step, so
             # a runaway turn stops mid-window instead of at the next checkpoint.
-            if self._budget_exhausted(turn, tokens_used):
+            budget_hit = self._budget_exhausted(turn, tokens_used)
+            if budget_hit:
+                log.info(
+                    "turn %s hit the %s budget at step %s; wrapping up",
+                    turn.get("id"),
+                    budget_hit,
+                    turn.get("steps"),
+                )
                 stop_cause = "checkpoint_exhausted"
                 break
             if window_steps >= self.max_iterations:
@@ -720,9 +727,7 @@ class Agent:
             # Contract §34 rule 2: out of automatic continuations (or out of
             # budget) — the model first hands back "done / remaining", then the
             # turn ends as `checkpoint_exhausted`. Never a silent stop.
-            await self._finish_checkpoint_exhausted(
-                session_id, turn, model, attempt=attempt, tokens_used=tokens_used
-            )
+            await self._finish_checkpoint_exhausted(session_id, turn, model, attempt=attempt)
 
         await self._set_status(session_id, "idle")
 
@@ -776,7 +781,6 @@ class Agent:
         model: str | None,
         *,
         attempt: int,
-        tokens_used: int,
     ) -> None:
         """Wrap the turn up: ask for done/remaining, then close it honestly.
 
@@ -807,7 +811,6 @@ class Agent:
             )
         except Exception as exc:  # noqa: BLE001 - the turn must still close
             log.warning("wrap-up round failed for %s: %s", session_id, exc)
-        tokens_used += _usage_tokens(usage)
         if not str(text).strip():
             # A silent wrap-up would reproduce the §29 defect ("… and then nothing").
             notice = turn_notice(
@@ -815,9 +818,7 @@ class Agent:
                 attempt=attempt,
                 steps=int(turn.get("steps") or 0),
             )
-            await self._append_notice(
-                session_id, assistant, notice, kind="checkpoint_exhausted"
-            )
+            await self._append_notice(session_id, assistant, notice, kind="checkpoint_exhausted")
             text = notice
         await self._complete_message(
             session_id,
@@ -829,7 +830,6 @@ class Agent:
         )
         turn["reason"] = "checkpoint_exhausted"
         turn["checkpoints"] = attempt
-        turn["tokens_used"] = tokens_used
 
     async def _finish_assistant_message(
         self,

@@ -1,21 +1,34 @@
 {
   "$defs": {
     "TurnReason": {
-      "description": "Contract §29: why a turn ended. Every turn ends with exactly one of these.",
+      "description": "Contract §29: why a turn ended. Every turn ends with exactly one of these.\n\n``MAX_ITERATIONS`` is legacy: since §34 the tool-round budget is a *checkpoint*\ninterval, so a turn that runs out of automatic continuations ends with\n``CHECKPOINT_EXHAUSTED``. The old value stays because replayed event logs and\npre-§34 daemons still carry it.",
       "enum": [
         "completed",
         "aborted",
         "error",
         "max_iterations",
-        "empty"
+        "empty",
+        "checkpoint_exhausted"
       ],
       "title": "TurnReason",
       "type": "string"
     }
   },
   "additionalProperties": true,
-  "description": "``turn.finished`` — the last event of a turn (contract §29).\n\n``duration_ms`` covers the whole turn including tool execution; ``steps`` is\nthe number of model rounds (the \"N 步\" a TUI shows). ``error`` is a one-line\nsummary and only present for ``reason=\"error\"``. ``iterations`` echoes the\n``max_iterations`` limit when that budget was the reason.",
+  "description": "``turn.finished`` — the last event of a turn (contract §29).\n\n``duration_ms`` covers the whole turn including tool execution; ``steps`` is\nthe number of model rounds (the \"N 步\" a TUI shows). ``error`` is a one-line\nsummary and only present for ``reason=\"error\"``. ``iterations`` echoes the\n``max_iterations`` limit when that budget was the reason. ``checkpoints`` is\nthe number of automatic continuations this turn performed (contract §34),\nabsent (not ``0``) for turns that never reached a checkpoint.",
   "properties": {
+    "checkpoints": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Checkpoints"
+    },
     "duration_ms": {
       "default": 0,
       "title": "Duration Ms",

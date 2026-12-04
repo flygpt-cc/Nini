@@ -158,9 +158,7 @@ class SubagentSummary:
         if total <= 0:
             return None
         running = min(
-            _as_count(
-                raw.get("running"), sum(1 for child in children if child.running)
-            ),
+            _as_count(raw.get("running"), sum(1 for child in children if child.running)),
             total,
         )
         descendants = max(_as_count(raw.get("descendants"), total), total)

@@ -33,8 +33,7 @@ from test_tui_app import FakeClient, settle, tui  # noqa: E402
 from tui_svg import fix_widths  # noqa: E402
 
 ANSWER = (
-    "按检查点继续执行：前 32 步已经把 `src/upload.ts` 的重试逻辑改完，"
-    "接下来跑 lint 与单元测试。"
+    "按检查点继续执行：前 32 步已经把 `src/upload.ts` 的重试逻辑改完，接下来跑 lint 与单元测试。"
 )
 
 
@@ -102,9 +101,7 @@ def story(fake: FakeClient) -> list[dict]:
                     "part_id": f"t{index}",
                     "tool": "bash",
                     "input": {
-                        "command": (
-                            "uv run pytest -q" if index == 2 else "pnpm -C apps/web lint"
-                        )
+                        "command": ("uv run pytest -q" if index == 2 else "pnpm -C apps/web lint")
                     },
                 },
             )

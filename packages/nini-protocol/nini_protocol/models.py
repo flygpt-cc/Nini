@@ -122,6 +122,7 @@ class EventType(StrEnum):
     PTY_EXIT = "pty.exit"
     FILE_CHANGED = "file.changed"
     TURN_STARTED = "turn.started"
+    TURN_CHECKPOINT = "turn.checkpoint"
     TURN_FINISHED = "turn.finished"
     ERROR = "error"
     RESYNC_REQUIRED = "resync.required"
@@ -606,13 +607,20 @@ class PartUpdatedData(NiniModel):
 
 
 class TurnReason(StrEnum):
-    """Contract §29: why a turn ended. Every turn ends with exactly one of these."""
+    """Contract §29: why a turn ended. Every turn ends with exactly one of these.
+
+    ``MAX_ITERATIONS`` is legacy: since §34 the tool-round budget is a *checkpoint*
+    interval, so a turn that runs out of automatic continuations ends with
+    ``CHECKPOINT_EXHAUSTED``. The old value stays because replayed event logs and
+    pre-§34 daemons still carry it.
+    """
 
     COMPLETED = "completed"
     ABORTED = "aborted"
     ERROR = "error"
     MAX_ITERATIONS = "max_iterations"
     EMPTY = "empty"
+    CHECKPOINT_EXHAUSTED = "checkpoint_exhausted"
 
 
 class TurnStartedData(NiniModel):
@@ -632,7 +640,9 @@ class TurnFinishedData(NiniModel):
     ``duration_ms`` covers the whole turn including tool execution; ``steps`` is
     the number of model rounds (the "N 步" a TUI shows). ``error`` is a one-line
     summary and only present for ``reason="error"``. ``iterations`` echoes the
-    ``max_iterations`` limit when that budget was the reason.
+    ``max_iterations`` limit when that budget was the reason. ``checkpoints`` is
+    the number of automatic continuations this turn performed (contract §34),
+    absent (not ``0``) for turns that never reached a checkpoint.
     """
 
     message_id: str
@@ -641,6 +651,27 @@ class TurnFinishedData(NiniModel):
     steps: int = 0
     error: str | None = Field(default=None, exclude_if=lambda value: value is None)
     iterations: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    checkpoints: int | None = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class TurnCheckpointData(NiniModel):
+    """``turn.checkpoint`` — the tool-round budget was reached (contract §34).
+
+    The turn does **not** end here: the engine keeps the same ``turn_id``, the
+    same transcript and the same user message, and simply continues. ``step`` is
+    the model round at which the checkpoint fired, ``attempt`` the 1-based
+    automatic continuation this event starts, and ``max_auto_continues`` the
+    configured ceiling. ``tokens_used`` / ``elapsed_ms`` are whole-turn totals
+    (both optional on the wire).
+    """
+
+    message_id: str
+    step: int = 0
+    attempt: int = 1
+    max_auto_continues: int = 0
+    auto: bool = True
+    tokens_used: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    elapsed_ms: int | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class PartDeltaData(NiniModel):
@@ -740,6 +771,7 @@ EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.PTY_EXIT: PtyExitData,
     EventType.FILE_CHANGED: FileChangedData,
     EventType.TURN_STARTED: TurnStartedData,
+    EventType.TURN_CHECKPOINT: TurnCheckpointData,
     EventType.TURN_FINISHED: TurnFinishedData,
     EventType.ERROR: ErrorData,
     EventType.RESYNC_REQUIRED: ResyncRequiredData,
@@ -861,6 +893,7 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     PtyExitData,
     FileChangedData,
     TurnStartedData,
+    TurnCheckpointData,
     TurnFinishedData,
     ErrorData,
     ResyncRequiredData,

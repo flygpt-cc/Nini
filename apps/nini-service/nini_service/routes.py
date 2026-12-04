@@ -355,6 +355,10 @@ async def info(request: Request) -> dict[str, Any]:
     # and an adapter that does not implement §29 stay honest).
     if "turn.events" in (runtime_info.get("capabilities") or []):
         capabilities.append("turn.events")
+    # Contract §34: `turn.checkpoint` is a runtime feature too — a client asks
+    # this before promising "自动继续" instead of guessing from the version.
+    if "turn.checkpoint" in (runtime_info.get("capabilities") or []):
+        capabilities.append("turn.checkpoint")
     # Contract §32 is a runtime feature too (an adapter proxy may not pin).
     if "sessions.pin" not in capabilities and callable(getattr(runtime, "pin_session", None)):
         capabilities.append("sessions.pin")
@@ -383,6 +387,17 @@ async def info(request: Request) -> dict[str, Any]:
         # Bounded-context stats of the last transcript assembly + configured
         # limits (null with the stub runtime, which never calls a model).
         "context": runtime_info.get("context"),
+        # Contract §34: the checkpoint interval is `max_iterations` (it used to be
+        # one turn's hard limit, so the key keeps its name for old clients), plus
+        # the automatic-continuation ceiling and the hard budgets. Every field is
+        # null when the live runtime does not implement §34 (stub / adapter).
+        "max_iterations": runtime_info.get("max_iterations"),
+        "turn": {
+            "steps": runtime_info.get("max_iterations"),
+            "max_auto_continues": runtime_info.get("max_auto_continues"),
+            "budget_seconds": runtime_info.get("turn_budget_seconds"),
+            "budget_tokens": runtime_info.get("turn_budget_tokens"),
+        },
         # Present but null when every connector loaded; a string when
         # ~/.nini/mcp.json is unusable, so the desktop UI can point at the file.
         "mcp_error": getattr(request.app.state.mcp, "error", None),

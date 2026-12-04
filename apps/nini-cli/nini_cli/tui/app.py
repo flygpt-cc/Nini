@@ -2383,9 +2383,7 @@ class NiniTUIApp(App[None]):
         except Exception:  # noqa: BLE001 — before compose / teardown race
             return
         if self.readonly and self.readonly_crumb:
-            banner.update(
-                Text(t("tui.readonly.banner", crumb=self.readonly_crumb), style=pal.WARN)
-            )
+            banner.update(Text(t("tui.readonly.banner", crumb=self.readonly_crumb), style=pal.WARN))
             banner.display = True
         else:
             banner.display = False
@@ -2642,9 +2640,7 @@ class NiniTUIApp(App[None]):
         # in place); the dialog only ever reports a session to open.
         if result.readonly:
             crumb = (
-                f"{result.parent_title} › {result.label}"
-                if result.parent_title
-                else result.label
+                f"{result.parent_title} › {result.label}" if result.parent_title else result.label
             )
             self.run_worker(
                 self.open_session(

@@ -24,6 +24,14 @@ DEFAULT_CONTEXT_MESSAGES = 60
 DEFAULT_CONTEXT_CHARS = 120_000
 DEFAULT_TOOL_OUTPUT_CHARS = 4_000
 
+# Turn checkpoint / auto-continue defaults (contract §34). Mirrored in
+# `nini_core.agent` on purpose: the daemon must not import nini-core just to read
+# its own configuration (an adapter runtime never loads it).
+DEFAULT_MAX_ITERATIONS = 32
+DEFAULT_MAX_AUTO_CONTINUES = 3
+DEFAULT_TURN_BUDGET_SECONDS = 1800
+DEFAULT_TURN_BUDGET_TOKENS = 400_000
+
 
 def default_home() -> Path:
     return Path(os.environ.get("NINI_HOME") or (Path.home() / ".nini")).expanduser()
@@ -62,6 +70,50 @@ def _env_int(name: str, default: int) -> int:
     return _positive_int(raw.strip(), default, name)
 
 
+def _non_negative_int(value: object, default: int, label: str) -> int:
+    """Parse an integer setting where ``0`` is *legal* (contract §34 knob)."""
+    if isinstance(value, bool):
+        value = None
+    try:
+        parsed = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed < 0:
+        if value is not None:
+            log.warning("invalid %s=%r; falling back to %d", label, value, default)
+        return default
+    return parsed
+
+
+def _env_non_negative_int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return _non_negative_int(raw.strip(), default, name)
+
+
+def _positive_float(value: object, default: float, label: str) -> float:
+    """Parse a float setting; invalid or non-positive values keep *default*."""
+    if isinstance(value, bool):
+        value = None
+    try:
+        parsed = float(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        parsed = None
+    if parsed is None or parsed <= 0:
+        if value is not None:
+            log.warning("invalid %s=%r; falling back to %s", label, value, default)
+        return default
+    return parsed
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return _positive_float(raw.strip(), default, name)
+
+
 @dataclass(slots=True)
 class Settings:
     """Everything the daemon needs to know before it starts accepting traffic."""
@@ -84,6 +136,12 @@ class Settings:
     context_messages: int = DEFAULT_CONTEXT_MESSAGES
     context_chars: int = DEFAULT_CONTEXT_CHARS
     tool_output_chars: int = DEFAULT_TOOL_OUTPUT_CHARS
+    # Contract §34: turn checkpoints. `max_iterations` is the *interval* between
+    # them; `max_auto_continues=0` restores the pre-§34 "stop at the checkpoint".
+    max_iterations: int = DEFAULT_MAX_ITERATIONS
+    max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES
+    turn_budget_seconds: float = float(DEFAULT_TURN_BUDGET_SECONDS)
+    turn_budget_tokens: int = DEFAULT_TURN_BUDGET_TOKENS
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser()
@@ -99,6 +157,22 @@ class Settings:
         )
         self.tool_output_chars = _positive_int(
             self.tool_output_chars, DEFAULT_TOOL_OUTPUT_CHARS, "NINI_TOOL_OUTPUT_CHARS"
+        )
+        # §34 knobs: invalid values fall back with a warning (a bad shell profile
+        # must not stop the daemon, and `0` is legal only for auto-continues).
+        self.max_iterations = _positive_int(
+            self.max_iterations, DEFAULT_MAX_ITERATIONS, "NINI_MAX_ITERATIONS"
+        )
+        self.max_auto_continues = _non_negative_int(
+            self.max_auto_continues, DEFAULT_MAX_AUTO_CONTINUES, "NINI_MAX_AUTO_CONTINUES"
+        )
+        self.turn_budget_seconds = _positive_float(
+            self.turn_budget_seconds,
+            float(DEFAULT_TURN_BUDGET_SECONDS),
+            "NINI_TURN_BUDGET_SECONDS",
+        )
+        self.turn_budget_tokens = _positive_int(
+            self.turn_budget_tokens, DEFAULT_TURN_BUDGET_TOKENS, "NINI_TURN_BUDGET_TOKENS"
         )
 
     @property
@@ -180,6 +254,14 @@ class Settings:
             context_messages=_env_int("NINI_CONTEXT_MESSAGES", DEFAULT_CONTEXT_MESSAGES),
             context_chars=_env_int("NINI_CONTEXT_CHARS", DEFAULT_CONTEXT_CHARS),
             tool_output_chars=_env_int("NINI_TOOL_OUTPUT_CHARS", DEFAULT_TOOL_OUTPUT_CHARS),
+            max_iterations=_env_int("NINI_MAX_ITERATIONS", DEFAULT_MAX_ITERATIONS),
+            max_auto_continues=_env_non_negative_int(
+                "NINI_MAX_AUTO_CONTINUES", DEFAULT_MAX_AUTO_CONTINUES
+            ),
+            turn_budget_seconds=_env_float(
+                "NINI_TURN_BUDGET_SECONDS", float(DEFAULT_TURN_BUDGET_SECONDS)
+            ),
+            turn_budget_tokens=_env_int("NINI_TURN_BUDGET_TOKENS", DEFAULT_TURN_BUDGET_TOKENS),
         )
 
 

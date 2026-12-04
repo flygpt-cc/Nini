@@ -65,7 +65,9 @@ from nini_protocol import (
     SubagentSummary,
     ToolCallData,
     ToolResultData,
+    TurnCheckpointData,
     TurnFinishedData,
+    TurnReason,
     TurnStartedData,
     Usage,
     WriteFileInput,
@@ -83,7 +85,7 @@ def test_protocol_version_is_one() -> None:
 
 
 def test_event_catalogue_covers_every_contract_type() -> None:
-    """Contract §2 lists 19 rows and §29 adds the two turn lifecycle events."""
+    """Contract §2 lists 19 rows; §29 adds the turn lifecycle pair, §34 a checkpoint."""
     expected = {
         "server.hello",
         "server.heartbeat",
@@ -104,6 +106,7 @@ def test_event_catalogue_covers_every_contract_type() -> None:
         "pty.exit",
         "file.changed",
         "turn.started",
+        "turn.checkpoint",
         "turn.finished",
         "error",
         "resync.required",
@@ -517,6 +520,77 @@ def test_hello_resync_and_terminal_payloads() -> None:
     assert isinstance(exited.payload(), PtyExitData)
 
 
+# ---------------------------------------------------------------------------
+# contract §34: turn.checkpoint / checkpoint_exhausted
+# ---------------------------------------------------------------------------
+
+
+def test_turn_checkpoint_payload_round_trips() -> None:
+    event = Event.make(
+        "turn.checkpoint",
+        {
+            "message_id": "msg_1",
+            "step": 32,
+            "attempt": 1,
+            "max_auto_continues": 3,
+            "auto": True,
+            "tokens_used": 82000,
+            "elapsed_ms": 540000,
+        },
+        session="ses_1",
+    )
+    payload = event.payload()
+    assert isinstance(payload, TurnCheckpointData)
+    assert payload.step == 32
+    assert payload.attempt == 1
+    assert payload.max_auto_continues == 3
+    assert payload.auto is True
+    assert payload.tokens_used == 82000
+    assert payload.elapsed_ms == 540000
+    wire = json.loads(event.model_dump_json())
+    assert wire["data"]["step"] == 32, "checkpoint fields stay on the wire verbatim"
+
+    minimal = Event.make("turn.checkpoint", {"message_id": "msg_1"})
+    assert isinstance(minimal.payload(), TurnCheckpointData)
+    assert "tokens_used" not in minimal.payload().model_dump(), "optional fields stay absent"
+
+
+def test_turn_finished_checkpoints_is_optional_and_absent_by_default() -> None:
+    plain = TurnFinishedData(message_id="msg_1", reason="completed")
+    assert "checkpoints" not in plain.model_dump(), "pre-§34 payloads keep their exact shape"
+
+    exhausted = TurnFinishedData(
+        message_id="msg_1", reason="checkpoint_exhausted", checkpoints=3, iterations=32
+    )
+    assert exhausted.reason == TurnReason.CHECKPOINT_EXHAUSTED
+    assert exhausted.checkpoints == 3
+    dumped = json.loads(exhausted.model_dump_json())
+    assert dumped["reason"] == "checkpoint_exhausted"
+    assert dumped["checkpoints"] == 3
+
+
+def test_pre_34_client_ignores_turn_checkpoint() -> None:
+    """The compatibility promise (§34 rule 5): unknown events are tolerated."""
+    event = Event.model_validate(
+        {
+            "v": 1,
+            "seq": 9,
+            "ts": "2026-12-04T00:00:00.000Z",
+            "type": "turn.checkpoint",
+            "session": "ses_1",
+            "data": {"message_id": "msg_1", "step": 32, "attempt": 1},
+        }
+    )
+    # This protocol version knows it (so new clients get a typed payload) …
+    assert event.known is True
+    assert isinstance(event.payload(), TurnCheckpointData)
+    # … and a client that predates §34 sees an unknown type it must skip, which
+    # the envelope supports: the payload is kept verbatim, never interpreted.
+    legacy = Event.model_validate({**event.model_dump(mode="json"), "type": "turn.checkpoint.v2"})
+    assert legacy.known is False
+    assert legacy.payload() is None
+
+
 def test_broken_payload_does_not_raise() -> None:
     partial = Event.make("message.completed", {"message_id": "m"})  # usage omitted -> default
     assert isinstance(partial.payload(), MessageCompletedData)
@@ -614,6 +688,9 @@ def _samples() -> dict[str, BaseModel]:
         "PtyExitData": PtyExitData(pty_id="p", code=0),
         "FileChangedData": FileChangedData(path="a", kind="modified"),
         "TurnStartedData": TurnStartedData(message_id="msg_1"),
+        "TurnCheckpointData": TurnCheckpointData(
+            message_id="msg_1", step=32, attempt=1, max_auto_continues=3, tokens_used=82000
+        ),
         "TurnFinishedData": TurnFinishedData(
             message_id="msg_1", reason="completed", duration_ms=12, steps=1
         ),

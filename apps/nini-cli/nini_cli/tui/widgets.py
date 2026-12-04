@@ -3270,9 +3270,7 @@ class SessionsScreen(KeymapDialog):
             return
         if not force and parent_id in self._children:
             return
-        self.run_worker(
-            self._load_children(parent_id), name="sessions-children", group="sessions"
-        )
+        self.run_worker(self._load_children(parent_id), name="sessions-children", group="sessions")
 
     async def _load_children(self, parent_id: str) -> None:
         """``GET /api/sessions/{id}/children`` — the full list behind ``…``.

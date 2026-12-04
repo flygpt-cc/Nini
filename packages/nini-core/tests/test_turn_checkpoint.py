@@ -129,9 +129,7 @@ async def test_auto_continue_is_a_system_directive_not_a_user_message(tmp_path):
 
 
 async def test_max_auto_continues_zero_is_the_old_stop_at_checkpoint(tmp_path):
-    runtime = await make_runtime(
-        tmp_path, write_turns(3), max_iterations=2, max_auto_continues=0
-    )
+    runtime = await make_runtime(tmp_path, write_turns(3), max_iterations=2, max_auto_continues=0)
     session = await runtime.create_session("legacy")
     await runtime.prompt(session.id, "three files")
     await wait_idle(runtime, session.id)
@@ -425,5 +423,3 @@ async def test_checkpoint_events_are_ordered_between_the_turn_brackets(tmp_path)
     assert kinds.count("turn.finished") == 1
     assert seqs(events) == sorted(seqs(events))
     await runtime.stop()
-
-

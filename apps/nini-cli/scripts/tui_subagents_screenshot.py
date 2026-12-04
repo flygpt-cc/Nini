@@ -238,12 +238,8 @@ class SubagentFake:
         ]
         self.pin_block = [row for row in self.all_rows if row.get("pinned_at")]
         self.children = {
-            PARENT_ID: [
-                item for item in self.all_rows[0]["subagent_summary"]["children"]
-            ],
-            "oc_ses_mobile": [
-                item for item in self.all_rows[2]["subagent_summary"]["children"]
-            ],
+            PARENT_ID: [item for item in self.all_rows[0]["subagent_summary"]["children"]],
+            "oc_ses_mobile": [item for item in self.all_rows[2]["subagent_summary"]["children"]],
         }
         self.child_calls: list[str] = []
 

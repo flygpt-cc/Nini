@@ -78,6 +78,7 @@ def _report_database(home: Path) -> None:
         hint = ", ".join(f"{p} ({n})" for p, n in others)
         ui.warn(t("cli.serve.dbEmpty", path=path, others=hint))
 
+
 START_TIMEOUT_S = 15.0
 #: The single host's port (``docs/IDENTITY.md``).
 DEFAULT_PORT = 4096

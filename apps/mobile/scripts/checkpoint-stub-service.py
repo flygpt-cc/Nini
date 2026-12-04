@@ -152,7 +152,9 @@ class Stub:
                     },
                 },
             ),
-            self.envelope("turn.started", {"message_id": user_id, "started_at": "2026-12-04T10:00:01.000Z"}),
+            self.envelope(
+                "turn.started", {"message_id": user_id, "started_at": "2026-12-04T10:00:01.000Z"}
+            ),
         )
         await asyncio.sleep(0.2)
         await self.broadcast(

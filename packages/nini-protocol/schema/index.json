@@ -1,5 +1,5 @@
 {
-  "count": 51,
+  "count": 52,
   "models": {
     "Attachment": "attachment.json",
     "CreateSessionInput": "create_session_input.json",
@@ -47,6 +47,7 @@
     "SubagentSummary": "subagent_summary.json",
     "ToolCallData": "tool_call_data.json",
     "ToolResultData": "tool_result_data.json",
+    "TurnCheckpointData": "turn_checkpoint_data.json",
     "TurnFinishedData": "turn_finished_data.json",
     "TurnStartedData": "turn_started_data.json",
     "Usage": "usage.json",

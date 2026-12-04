@@ -99,9 +99,7 @@ async def test_checkpoint_ends_the_turn_when_auto_continue_is_off(tmp_path) -> N
 
     events = await runtime.replay(0)
     assert not [item for item in events if event_type(item) == "turn.checkpoint"]
-    finished = [
-        event_data(item) for item in events if event_type(item) == "turn.finished"
-    ]
+    finished = [event_data(item) for item in events if event_type(item) == "turn.finished"]
     assert finished[-1]["reason"] == "checkpoint_exhausted"
     assert finished[-1]["iterations"] == 2
     assert "checkpoints" not in finished[-1], "no auto-continue happened"

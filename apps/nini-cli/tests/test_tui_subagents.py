@@ -316,9 +316,7 @@ async def test_tab_expands_children_and_tab_collapses_them() -> None:
 
 @pytest.mark.asyncio
 async def test_right_expands_and_left_collapses() -> None:
-    root = SessionData.from_wire(
-        root_row(sub=summary(1, children=[child("c1", "explore")]))
-    )
+    root = SessionData.from_wire(root_row(sub=summary(1, children=[child("c1", "explore")])))
     async with tui(SubagentFake([root_row()]), open_first=False) as (app, pilot):
         screen = SessionsScreen([root], None, now=lambda: FIXED_NOW)
         app.push_screen(screen)

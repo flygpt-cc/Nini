@@ -1,0 +1,59 @@
+{
+  "additionalProperties": true,
+  "description": "``turn.checkpoint`` — the tool-round budget was reached (contract §34).\n\nThe turn does **not** end here: the engine keeps the same ``turn_id``, the\nsame transcript and the same user message, and simply continues. ``step`` is\nthe model round at which the checkpoint fired, ``attempt`` the 1-based\nautomatic continuation this event starts, and ``max_auto_continues`` the\nconfigured ceiling. ``tokens_used`` / ``elapsed_ms`` are whole-turn totals\n(both optional on the wire).",
+  "properties": {
+    "attempt": {
+      "default": 1,
+      "title": "Attempt",
+      "type": "integer"
+    },
+    "auto": {
+      "default": true,
+      "title": "Auto",
+      "type": "boolean"
+    },
+    "elapsed_ms": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Elapsed Ms"
+    },
+    "max_auto_continues": {
+      "default": 0,
+      "title": "Max Auto Continues",
+      "type": "integer"
+    },
+    "message_id": {
+      "title": "Message Id",
+      "type": "string"
+    },
+    "step": {
+      "default": 0,
+      "title": "Step",
+      "type": "integer"
+    },
+    "tokens_used": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Tokens Used"
+    }
+  },
+  "required": [
+    "message_id"
+  ],
+  "title": "TurnCheckpointData",
+  "type": "object"
+}

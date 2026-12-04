@@ -54,6 +54,10 @@ TRANSPARENT_KWARGS = (
     "context_messages",
     "context_chars",
     "tool_output_chars",
+    "max_iterations",
+    "max_auto_continues",
+    "turn_budget_seconds",
+    "turn_budget_tokens",
     "skills_home",
     "uploads_dir",
 )
@@ -71,6 +75,11 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         "context_messages": settings.context_messages,
         "context_chars": settings.context_chars,
         "tool_output_chars": settings.tool_output_chars,
+        # Contract §34: checkpoint interval + automatic continuations + budgets.
+        "max_iterations": settings.max_iterations,
+        "max_auto_continues": settings.max_auto_continues,
+        "turn_budget_seconds": settings.turn_budget_seconds,
+        "turn_budget_tokens": settings.turn_budget_tokens,
         # `@skill:` expansion must read the same `<home>/skills` the daemon's
         # `/api/skills` scans (important when the daemon runs with `--home`).
         "skills_home": str(settings.home),

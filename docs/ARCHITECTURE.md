@@ -108,7 +108,19 @@ TS 端目前是手抄镜像（`packages/nini-sdk-ts/src/types.ts`、`apps/web/sr
 `EventType` 覆盖
 `server.hello`、`server.heartbeat`、`session.*`、`message.*`、`part.updated`、`part.delta`、
 `tool.call`、`tool.result`、`permission.requested`、`permission.resolved`、`pty.data`、
-`pty.exit`、`file.changed`、`error`、`resync.required`。
+`pty.exit`、`file.changed`、`turn.started`、`turn.checkpoint`、`turn.finished`、`error`、
+`resync.required`。
+
+回合（turn）生命周期：`turn.started` →（若干 `message.*` / `tool.*` / `part.*`）→（到达
+`max_iterations` 的**检查点**时 `turn.checkpoint`，同一回合继续）→ `turn.finished`
+（`reason ∈ completed｜aborted｜error｜checkpoint_exhausted｜empty｜max_iterations(legacy)`）。
+`max_iterations`（默认 32，`NINI_MAX_ITERATIONS`）自契约 §34 起是**检查点间隔**而不是回合上限；
+自动继续次数由 `NINI_MAX_AUTO_CONTINUES`（默认 3，`0` = 到点即停）限制，硬上限是
+`NINI_TURN_BUDGET_SECONDS` / `NINI_TURN_BUDGET_TOKENS`。自动继续通过**回合内 system 指令**
+下发给模型（`packages/nini-core/nini_core/agent.py` 的 `CONTINUE_DIRECTIVE`），不新增 user
+消息、不重发上下文；到上限时引擎要求模型先给「已完成 / 剩余步骤」小结，再以
+`turn.finished{reason:"checkpoint_exhausted", checkpoints:N}` 收尾。老客户端忽略
+`turn.checkpoint` 即回到旧行为（只是看不到「已自动继续 ×N」标记）。
 
 ### 3.2 分配与持久化
 
