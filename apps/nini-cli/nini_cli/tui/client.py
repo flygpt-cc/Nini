@@ -93,6 +93,20 @@ class TuiClient(Protocol):
     async def aclose(self) -> None: ...
 
 
+class ShellCwdRefused(Exception):
+    """`!cmd` was refused because the session's cwd is not writable any more.
+
+    R4.2: the daemon answers ``403 root_not_allowed`` with a ``hint`` (the
+    one-line fix) and the rejected ``path``; the TUI shows both instead of a raw
+    HTTP status and **never** changes the session's directory on its own.
+    """
+
+    def __init__(self, hint: str | None = None, path: str | None = None) -> None:
+        super().__init__(hint or "root_not_allowed")
+        self.hint = hint
+        self.path = path
+
+
 @dataclass
 class RequestCounter:
     """Per-route count of the requests a client actually sent.
@@ -423,6 +437,11 @@ class NiniClientAdapter:
                     await session.send("exit\r")
         except Exception as exc:  # noqa: BLE001 — a dead shell shows what it printed
             log.debug("run_shell failed: %s", exc)
+            if getattr(exc, "code", None) == "root_not_allowed":
+                # R4.2: surface the fix; the caller renders it and leaves cwd alone.
+                raise ShellCwdRefused(
+                    hint=getattr(exc, "hint", None), path=getattr(exc, "path", None)
+                ) from exc
         return _clean_shell_output(buffer, marker, command)
 
     def events(self, since: int = 0, *, reconnect: bool = True) -> AsyncIterator[dict[str, Any]]:

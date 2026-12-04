@@ -42,7 +42,7 @@ from textual.widgets import Input, OptionList, Static
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash as motion
-from nini_cli.tui.client import TuiClient, make_client, supports
+from nini_cli.tui.client import ShellCwdRefused, TuiClient, make_client, supports
 from nini_cli.tui.clipboard import copy_text
 from nini_cli.tui.keymap import (
     LEADER_KEY_ACTION,
@@ -2969,6 +2969,12 @@ class NiniTUIApp(App[None]):
         cwd = getattr(session, "cwd", None) if session is not None else None
         try:
             output = await client.run_shell(command, cwd=cwd)  # type: ignore[attr-defined]
+        except ShellCwdRefused as exc:
+            # R4.2: show the daemon's hint; the session keeps its cwd (no silent
+            # fallback to the parent root — that would hide the real problem).
+            path = exc.path or str(cwd or "")
+            hint = exc.hint or f"nini workspace add {path}".strip()
+            self.store.add_system_message("! " + t("tui.shellCwdNotAllowed", path=path, hint=hint))
         except Exception as exc:  # noqa: BLE001
             self.store.add_system_message("! " + t("tui.shell.failed", detail=exc))
         else:

@@ -256,17 +256,44 @@ class NiniClient:
         """
         return await self._request("POST", "/api/workspaces", json_body={"path": path}) or {}
 
-    async def update_session(self, session_id: str, *, title: str | None = None) -> dict[str, Any]:
-        """Rename a session: ``PATCH /api/sessions/{id}`` with ``{"title": ...}``.
+    async def delete_workspace(self, path: str, *, force: bool = False) -> dict[str, Any]:
+        """`DELETE /api/workspaces?path=…` — drop a root (R4.1).
 
-        Returns the session dump (same shape as :meth:`get_session`). Only the
-        title changes — `updated_at` / `pinned_at` / `status` are untouched by
-        the service. A blank or >200-character title raises
-        :class:`~nini_client.errors.NiniHTTPError` with status 422.
+        → ``{"ok", "removed", "path", "root"}``; idempotent (an unregistered path
+        answers ``removed: false``). The daemon refuses its own workspace
+        (``409 workspace_not_removable``) and a root that still holds sessions
+        (``409 root_in_use`` with the first five in ``details.sessions``) unless
+        ``force`` is set — and even then no session is deleted or moved. An older
+        service answers 404: no such endpoint.
+        """
+        params: dict[str, Any] = {"path": path}
+        if force:
+            params["force"] = "true"
+        return await self._request("DELETE", "/api/workspaces", params=params) or {}
+
+    async def update_session(
+        self,
+        session_id: str,
+        *,
+        title: str | None = None,
+        cwd: str | None = None,
+    ) -> dict[str, Any]:
+        """Rename and/or move a session: ``PATCH /api/sessions/{id}``.
+
+        Returns the session dump (same shape as :meth:`get_session`). ``title``
+        and ``cwd`` are independent; at least one is required (``422
+        invalid_patch``). Only those fields change — `updated_at` / `pinned_at` /
+        `status` are untouched by the service, so the history order and paging
+        cursors stay valid. ``cwd`` moves the *future* turns only and must be a
+        directory inside the daemon's writable roots (``403 root_not_allowed``
+        otherwise; the 403 body carries ``hint``). A blank or >200-character
+        title raises :class:`~nini_client.errors.NiniHTTPError` with status 422.
         """
         payload: dict[str, Any] = {}
         if title is not None:
             payload["title"] = title
+        if cwd is not None:
+            payload["cwd"] = cwd
         data = await self._request("PATCH", f"/api/sessions/{_seg(session_id)}", json_body=payload)
         return _unwrap_session(data)
 
@@ -343,22 +370,50 @@ class NiniClient:
         return data or {}
 
     # -- files -------------------------------------------------------------
-    async def files_tree(self, path: str = ".", depth: int = 2) -> Any:
-        return await self._request("GET", "/api/files/tree", params={"path": path, "depth": depth})
+    def _file_params(self, root: str | None, **params: Any) -> dict[str, Any]:
+        """`?root=` when the caller names another root (R2.1).
 
-    async def files_content(self, path: str) -> dict[str, Any]:
-        return await self._request("GET", "/api/files/content", params={"path": path}) or {}
+        Omitted => the daemon workspace, which is what every pre-R2 client sends.
+        """
+        if root is not None and str(root).strip():
+            params["root"] = root
+        return params
+
+    async def files_tree(self, path: str = ".", depth: int = 2, *, root: str | None = None) -> Any:
+        return await self._request(
+            "GET", "/api/files/tree", params=self._file_params(root, path=path, depth=depth)
+        )
+
+    async def files_content(self, path: str, *, root: str | None = None) -> dict[str, Any]:
+        return (
+            await self._request(
+                "GET", "/api/files/content", params=self._file_params(root, path=path)
+            )
+            or {}
+        )
 
     async def write_file(
-        self, path: str, content: str, expected_hash: str | None = None
+        self,
+        path: str,
+        content: str,
+        expected_hash: str | None = None,
+        *,
+        root: str | None = None,
     ) -> dict[str, Any]:
         body: dict[str, Any] = {"path": path, "content": content}
         if expected_hash is not None:
             body["expected_hash"] = expected_hash
-        return await self._request("PUT", "/api/files/content", json_body=body) or {}
+        return (
+            await self._request(
+                "PUT", "/api/files/content", json_body=body, params=self._file_params(root)
+            )
+            or {}
+        )
 
-    async def files_diff(self, path: str) -> Any:
-        return await self._request("GET", "/api/files/diff", params={"path": path})
+    async def files_diff(self, path: str, *, root: str | None = None) -> Any:
+        return await self._request(
+            "GET", "/api/files/diff", params=self._file_params(root, path=path)
+        )
 
     # -- pty ---------------------------------------------------------------
     async def create_pty(self, cwd: str | None = None, cols: int = 80, rows: int = 24) -> str:

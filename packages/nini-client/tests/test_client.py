@@ -306,3 +306,71 @@ async def test_workspaces_list_and_register(respx_mock):
     assert listed["roots"] == [root] and listed["workspace"] == "/w"
     assert created["root"]["id"] == root["id"]
     assert json.loads(register.calls[0].request.content) == {"path": "/w/repo"}
+
+
+async def test_delete_workspace_sends_path_and_force(respx_mock):
+    """R4.1: `DELETE /api/workspaces?path=…&force=true` and the idempotent body."""
+    route = respx_mock.delete(f"{BASE}/api/workspaces").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "removed": True, "path": "/w/repo", "root": {}}
+        )
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        plain = await client.delete_workspace("/w/repo")
+        forced = await client.delete_workspace("/w/repo", force=True)
+    assert plain["removed"] is True
+    assert forced["ok"] is True
+    assert route.calls[0].request.url.params["path"] == "/w/repo"
+    assert "force" not in route.calls[0].request.url.params
+    assert route.calls[1].request.url.params["force"] == "true"
+
+
+async def test_update_session_sends_both_fields(respx_mock):
+    """R2.2: `PATCH` carries `cwd` next to `title`, and `hint` survives the 403."""
+    session = {"id": "ses_1", "title": "t", "cwd": "/w/repo"}
+    patch = respx_mock.patch(f"{BASE}/api/sessions/ses_1").mock(
+        return_value=httpx.Response(200, json={"session": session})
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        moved = await client.update_session("ses_1", title="t", cwd="/w/repo")
+    assert moved["cwd"] == "/w/repo"
+    assert json.loads(patch.calls[0].request.content) == {"title": "t", "cwd": "/w/repo"}
+
+
+async def test_root_not_allowed_surfaces_hint_and_path(respx_mock):
+    """R4.2: the SDK exposes the one-line fix instead of only the status."""
+    respx_mock.get(f"{BASE}/api/pty").mock()  # never called
+    respx_mock.post(f"{BASE}/api/pty").mock(
+        return_value=httpx.Response(
+            403,
+            json={
+                "code": "root_not_allowed",
+                "message": "/tmp is not inside a registered root",
+                "hint": "nini workspace add /tmp",
+                "path": "/tmp",
+            },
+        )
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        with pytest.raises(NiniHTTPError) as caught:
+            await client.create_pty(cwd="/tmp")
+    error = caught.value
+    assert error.status_code == 403
+    assert error.code == "root_not_allowed"
+    assert error.hint == "nini workspace add /tmp"
+    assert error.path == "/tmp"
+
+
+async def test_files_routes_forward_root_only_when_given(respx_mock):
+    """R2.1: no `root` for a legacy call; `root` is forwarded verbatim."""
+    plain = respx_mock.get(f"{BASE}/api/files/tree").mock(
+        return_value=httpx.Response(200, json={"path": ".", "children": []})
+    )
+    scoped = respx_mock.get(f"{BASE}/api/files/content").mock(
+        return_value=httpx.Response(200, json={"path": "a.txt", "content": "x", "hash": "h"})
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        await client.files_tree(".", 2)
+        await client.files_content("a.txt", root="/w/repo")
+    assert "root" not in plain.calls[0].request.url.params
+    assert scoped.calls[0].request.url.params["root"] == "/w/repo"

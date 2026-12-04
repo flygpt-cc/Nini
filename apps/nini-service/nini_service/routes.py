@@ -770,13 +770,13 @@ async def patch_session(
         if not resolved.is_dir():
             raise unprocessable(f"cwd {clean_cwd!r} is not a directory")
         cwd = str(resolved)
-        if not callable(getattr(runtime, "update_session", None)):
-            raise ApiError(
-                501,
-                "cwd_unsupported",
-                "this runtime cannot move a session (no `update_session` support)",
-            )
     await _session_or_404(runtime, session_id)
+    if cwd is not None and not callable(getattr(runtime, "update_session", None)):
+        raise ApiError(
+            501,
+            "cwd_unsupported",
+            "this runtime cannot move a session (no `update_session` support)",
+        )
     updater = getattr(runtime, "update_session", None)
     if callable(updater):
         session = await updater(session_id, title=title, cwd=cwd)
