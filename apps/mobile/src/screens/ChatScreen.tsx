@@ -31,7 +31,6 @@ import {
   REDUCED_MOTION_RAIL_OPACITY,
 } from '../composer/state';
 import {
-  COMPOSER_GUTTER,
   COMPOSER_LABEL_HEIGHT,
   COMPOSER_PAD_LEFT,
   COMPOSER_PAD_RIGHT,
@@ -43,6 +42,19 @@ import {
   COMPOSER_SEND_SIZE,
   composerRowLayout,
 } from '../composer/row-layout';
+import {
+  COMPOSER_ATTACH_HEIGHT,
+  COMPOSER_ATTACH_HIT_SLOP,
+  COMPOSER_CARD_BORDER,
+  COMPOSER_CARD_PAD_V,
+  COMPOSER_CARD_RADIUS,
+  COMPOSER_INPUT_LINE_HEIGHT,
+  COMPOSER_INPUT_MAX_HEIGHT,
+  COMPOSER_INPUT_PAD_V,
+  COMPOSER_LABEL_SIZE,
+  COMPOSER_SEND_HIT_SLOP,
+  composerFrame,
+} from '../composer/card-layout';
 import {
   applyCompletion,
   fileInsertion,
@@ -190,8 +202,7 @@ export function ChatScreen({
   const { width: windowWidth } = useWindowDimensions();
   // One-row geometry for the current window: the 390pt phone drops the hint
   // to a bare `⏎`; 430pt and iPad keep `⏎ 发送` (`docs/brand/COMPOSER.md`).
-  const rowLayout = composerRowLayout(windowWidth);
-  /** OS "reduce motion": skip the 120ms rail grow and freeze the pulse at 70%. */
+  const rowLayout = composerRowLayout(windowWidth);  /** OS "reduce motion": skip the 120ms rail grow and freeze the pulse at 70%. */
   const [reduceMotion, setReduceMotion] = useState(false);
   const railScale = useRef(new Animated.Value(0)).current;
   const railOpacity = useRef(new Animated.Value(1)).current;
@@ -641,6 +652,19 @@ export function ChatScreen({
   const keyboard = useKeyboardInset();
   const keyboardVisible = keyboard.inset > 0;
 
+  // Outer geometry of the card (`docs/brand/COMPOSER.md`): 16/12pt side margins,
+  // `max(12|16, safeBottom + 8)` at the bottom, 720pt cap centred on a tablet.
+  // Recomputed from the *pane* width, so rotation, Split View and the sidebar
+  // collapsing all land on fresh numbers (nothing is cached across layouts).
+  // Keyboard-up uses the plain 12/16pt floor: the pane is already lifted by
+  // `keyboard.inset`, so the two must not stack into a dead gap.
+  const frame = composerFrame({
+    paneWidth: pane.width > 0 ? pane.width : windowWidth,
+    windowWidth,
+    safeAreaBottom: insets.bottom,
+    keyboardVisible,
+  });
+
   // Keyboard avoidance for the *whole* bottom stack: the sheet takes whatever
   // the composer does not need (never a hard-coded 264), so the input and Send
   // stay above the keyboard even at 380pt (Chinese 9-key) on a 667pt phone.
@@ -952,6 +976,7 @@ export function ChatScreen({
           items={queued}
           maxHeight={queue.queueHeight}
           rowsHeight={queue.rowsMaxHeight}
+          width={frame.cardWidth}
           onPromote={(queueId) => void promoteQueued(sessionId, queueId)}
           onRemove={(queueId) => void removeQueued(sessionId, queueId)}
         />
@@ -962,11 +987,12 @@ export function ChatScreen({
           style={[
             styles.composer,
             {
-              // Keyboard up: the screen already carries the keyboard overlap, so
-              // only an 8pt breathing room is added. Hidden: respect the home
-              // indicator so the input never sits under it.
-              paddingBottom: keyboardVisible ? spacing.sm : Math.max(insets.bottom, spacing.sm),
-              // No four-sided card: the bottom rule is the focus signal.
+              // Outer margins never stack with the keyboard: the pane itself is
+              // lifted by `keyboard.inset`, and the card keeps its 12/16pt floor
+              // so the input sits just above the keyboard instead of under it.
+              width: frame.cardWidth,
+              marginBottom: frame.bottom,
+              // The one hairline is `colors.line`; focus lights the bottom edge.
               borderBottomColor: visual.bottomBrand ? colors.indigo : colors.line,
             },
           ]}
@@ -999,7 +1025,7 @@ export function ChatScreen({
               accessibilityLabel={t('mobile.upload.add')}
               accessibilityHint={t('mobile.upload.addHint', { limit: uploads.limitLabel })}
               testID="composer-attach"
-              hitSlop={8}
+              hitSlop={COMPOSER_ATTACH_HIT_SLOP}
               style={({ pressed }) => [
                 styles.attach,
                 !canPick ? styles.attachDisabled : null,
@@ -1086,6 +1112,7 @@ export function ChatScreen({
               accessibilityRole="button"
               accessibilityLabel={t(running ? 'action.stop' : 'action.send')}
               testID="composer-send"
+              hitSlop={COMPOSER_SEND_HIT_SLOP}
               style={({ pressed }) => [
                 styles.send,
                 visual.tone === 'filled' ? styles.sendFilled : null,
@@ -1342,23 +1369,23 @@ const makeStyles = (colors: Palette) =>
       color: colors.muted,
     },
     composer: {
-      // Raised surface with a hairline top and (focus) brand bottom; never four
-      // closed borders. The 3px rail is the left edge.
-      marginHorizontal: COMPOSER_GUTTER,
-      marginBottom: spacing.xs,
+      // One surface card: 10pt radius, 1px hairline (`colors.line`), 8/12pt
+      // padding. It is centred by `alignSelf` and its own width, so the outer
+      // gutter never shrinks below 16 (tablet) / 12 (phone) and the card never
+      // touches a screen edge — including the keyboard-up frame.
+      alignSelf: 'center',
       paddingLeft: COMPOSER_PAD_LEFT,
       paddingRight: COMPOSER_PAD_RIGHT,
-      paddingTop: 6,
-      borderRadius: 14,
-      borderTopWidth: StyleSheet.hairlineWidth,
-      borderTopColor: colors.line,
-      borderBottomWidth: StyleSheet.hairlineWidth,
-      borderBottomColor: colors.line,
+      paddingTop: COMPOSER_CARD_PAD_V,
+      paddingBottom: COMPOSER_CARD_PAD_V,
+      borderRadius: COMPOSER_CARD_RADIUS,
+      borderWidth: COMPOSER_CARD_BORDER,
+      borderColor: colors.line,
       backgroundColor: colors.surface,
     },
     rail: {
       position: 'absolute',
-      left: 0,
+      left: COMPOSER_CARD_BORDER,
       top: COMPOSER_RAIL_INSET_Y,
       bottom: COMPOSER_RAIL_INSET_Y,
       width: COMPOSER_RAIL_WIDTH,
@@ -1376,10 +1403,9 @@ const makeStyles = (colors: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: 3,
-      paddingRight: spacing.sm,
+      height: COMPOSER_ATTACH_HEIGHT,
+      paddingRight: spacing.xs,
       marginRight: spacing.xs,
-      borderRightWidth: StyleSheet.hairlineWidth,
-      borderRightColor: colors.line,
     },
     attachDisabled: {
       opacity: 0.6,
@@ -1393,14 +1419,14 @@ const makeStyles = (colors: Palette) =>
       color: colors.faint,
     },
     attachLabel: {
-      fontSize: 10,
+      fontSize: COMPOSER_LABEL_SIZE,
       fontWeight: '600',
       color: colors.muted,
     },
     label: {
       flexShrink: 0,
       fontFamily: mono,
-      fontSize: 10,
+      fontSize: COMPOSER_LABEL_SIZE,
       letterSpacing: 1.4,
       textTransform: 'uppercase',
       color: colors.muted,
@@ -1416,7 +1442,7 @@ const makeStyles = (colors: Palette) =>
     },
     hint: {
       fontFamily: mono,
-      fontSize: 10,
+      fontSize: COMPOSER_LABEL_SIZE,
       letterSpacing: 0.2,
       color: colors.muted,
     },
@@ -1434,13 +1460,14 @@ const makeStyles = (colors: Palette) =>
     },
     input: {
       flex: 1,
-      maxHeight: 120,
+      // 1–8 lines: 8 × 20 + 22 padding, then the TextInput scrolls.
+      maxHeight: COMPOSER_INPUT_MAX_HEIGHT,
       minHeight: COMPOSER_SEND_SIZE,
       paddingHorizontal: 0,
-      paddingTop: 11,
-      paddingBottom: 11,
+      paddingTop: COMPOSER_INPUT_PAD_V,
+      paddingBottom: COMPOSER_INPUT_PAD_V,
       fontSize: 15,
-      lineHeight: 20,
+      lineHeight: COMPOSER_INPUT_LINE_HEIGHT,
       color: colors.text,
     },
     send: {
@@ -1448,7 +1475,7 @@ const makeStyles = (colors: Palette) =>
       height: COMPOSER_SEND_SIZE,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: 12,
+      borderRadius: COMPOSER_CARD_RADIUS,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
       backgroundColor: 'transparent',

@@ -9,13 +9,14 @@
  *   - unordered / ordered lists (indented, nested by two spaces per level)
  *   - fenced code blocks (``` ``` ``` / `~~~`, optional language), closed or not
  *   - block quotes `>`
+ *   - GFM tables (header row + delimiter row + body rows, `:--` alignment)
  *   - inline code, bold, italic, strikethrough, links
  *
  * Everything is a pure function so `scripts/markdown.test.mjs` can run the exact
  * code the app ships (compiled by the workspace `tsc`).
  *
  * Boundaries, on purpose:
- *   - tables, task lists, footnotes, HTML, images, setext headings: not parsed;
+ *   - task lists, footnotes, HTML, images, setext headings: not parsed;
  *   - `*` emphasis does not nest inside `**` (the inner text is kept verbatim);
  *   - a paragraph keeps its single newlines (chat replies use them as breaks)
  *     instead of joining them into one line like CommonMark does;
@@ -72,13 +73,25 @@ export interface DividerBlock {
   type: 'divider';
 }
 
+/** GFM column alignment; `null` means "no marker" (renderer falls back to left). */
+export type TableAlign = 'left' | 'center' | 'right';
+
+/**
+ * A GFM table. Cells are parsed inline at parse time (not raw strings like the
+ * other blocks) so `**a**` / `` `x` `` inside a cell cost nothing per render.
+ *
+ * Every `rows` entry has exactly `header.length` cells: short rows are padded
+ * with an empty cell and long rows are truncated, like cmark-gfm.
+ */
+export interface TableBlock {
+  type: 'table';
+  header: InlineToken[][];
+  align: (TableAlign | null)[];
+  rows: InlineToken[][][];
+}
+
 export type Block =
-  | HeadingBlock
-  | ParagraphBlock
-  | CodeBlock
-  | ListBlock
-  | QuoteBlock
-  | DividerBlock;
+  HeadingBlock | ParagraphBlock | CodeBlock | ListBlock | QuoteBlock | DividerBlock | TableBlock;
 
 export type InlineToken =
   | { type: 'text'; text: string }
@@ -94,7 +107,8 @@ const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const HEADING = /^ {0,3}(#{1,3})[ \t]+(.*?)[ \t]*#*[ \t]*$/;
 const QUOTE_LINE = /^ {0,3}>[ \t]?(.*)$/;
 const LIST_ITEM = /^([ \t]*)([-*+]|(\d{1,9})[.)])[ \t]+(.*)$/;
-const BLOCK_START = /^( {0,3}(`{3,}|~{3,})| {0,3}#{1,3}[ \t]| {0,3}>| {0,3}[-*+][ \t]| {0,3}\d{1,9}[.)][ \t])/;
+const BLOCK_START =
+  /^( {0,3}(`{3,}|~{3,})| {0,3}#{1,3}[ \t]| {0,3}>| {0,3}[-*+][ \t]| {0,3}\d{1,9}[.)][ \t])/;
 const HR = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const SAFE_HREF = /^https?:\/\/[^\s]+$/i;
 const MAX_LIST_DEPTH = 3;
@@ -173,7 +187,11 @@ export function parseInline(source: string): InlineToken[] {
         const hrefEnd = findClosing(source, ')', labelEnd + 2);
         if (hrefEnd !== -1) {
           const label = source.slice(i + 1, labelEnd);
-          const href = source.slice(labelEnd + 2, hrefEnd).trim().split(/\s+/)[0] ?? '';
+          const href =
+            source
+              .slice(labelEnd + 2, hrefEnd)
+              .trim()
+              .split(/\s+/)[0] ?? '';
           flush();
           if (isExternalHref(href)) {
             tokens.push({ type: 'link', text: label || href, href });
@@ -248,6 +266,115 @@ function isBlank(line: string): boolean {
   return line.trim().length === 0;
 }
 
+/* --------------------------------------------------------------------- table */
+
+const DELIM_CELL = /^:?-+:?$/;
+
+/**
+ * Split one table line into raw cell sources.
+ *
+ * `\|` is kept escaped (the inline parser turns it back into a literal `|`) and
+ * pipes inside `` `code spans` `` never split — both are ordinary table cells
+ * in the wild (`| `a|b` |`, `| x \| y |`). A leading / trailing `|` is framing,
+ * not an empty cell.
+ */
+function splitTableRow(line: string): string[] {
+  let text = line.trim();
+  if (text.startsWith('|')) text = text.slice(1);
+  if (text.endsWith('|')) {
+    const body = text.slice(0, -1);
+    // `x \|` is an escaped pipe in the last cell, not framing.
+    const trailingSlashes = /\\*$/.exec(body)?.[0].length ?? 0;
+    if (trailingSlashes % 2 === 0) text = body;
+  }
+
+  const cells: string[] = [];
+  let buffer = '';
+  let ticks = 0;
+  let i = 0;
+  while (i < text.length) {
+    const ch = text[i];
+    if (ch === '\\' && i + 1 < text.length) {
+      buffer += text[i] + text[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let run = 0;
+      while (text[i + run] === '`') run += 1;
+      // A run only closes a span of the same length (`` ` `` vs ``` `` ```).
+      ticks = ticks === 0 ? run : ticks === run ? 0 : ticks;
+      buffer += '`'.repeat(run);
+      i += run;
+      continue;
+    }
+    if (ch === '|' && ticks === 0) {
+      cells.push(buffer.trim());
+      buffer = '';
+      i += 1;
+      continue;
+    }
+    buffer += ch;
+    i += 1;
+  }
+  cells.push(buffer.trim());
+  return cells;
+}
+
+/** `null` when the line is not a delimiter row, else one align per column. */
+function parseDelimiterRow(line: string): (TableAlign | null)[] | null {
+  // A delimiter row without a pipe would be `---` (a divider / setext rule).
+  if (!line.includes('|')) return null;
+  const cells = splitTableRow(line);
+  if (cells.length === 0) return null;
+  const align: (TableAlign | null)[] = [];
+  for (const cell of cells) {
+    if (!DELIM_CELL.test(cell)) return null;
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    align.push(left && right ? 'center' : left ? 'left' : right ? 'right' : null);
+  }
+  return align;
+}
+
+/**
+ * True when `lines[index]` is a table header: it carries a pipe, the next line
+ * is a delimiter row of the same width, and the header itself is not blank.
+ *
+ * GFM lets a table start right after a paragraph line (no blank line in
+ * between), so callers also probe inside a paragraph — see `parseMarkdown`.
+ */
+function isTableStart(lines: string[], index: number): boolean {
+  const header = lines[index];
+  if (header === undefined || !header.includes('|')) return false;
+  const align = parseDelimiterRow(lines[index + 1] ?? '');
+  if (align === null) return false;
+  const headerCells = splitTableRow(header);
+  return headerCells.length === align.length && headerCells.some((cell) => cell !== '');
+}
+
+/** Parse a table starting at `start`; `next` is the first line after it. */
+function parseTable(lines: string[], start: number): { block: TableBlock; next: number } | null {
+  if (!isTableStart(lines, start)) return null;
+  const align = parseDelimiterRow(lines[start + 1]) ?? [];
+  const header = splitTableRow(lines[start]).map((cell) => parseInline(cell));
+  const rows: InlineToken[][][] = [];
+
+  let i = start + 2;
+  while (i < lines.length) {
+    const line = lines[i];
+    // A blank line ends the table (GFM); so does a new block (heading, quote,
+    // list, fence). A line without any pipe is prose, not a one-cell row:
+    // stopping keeps a following paragraph from being eaten.
+    if (isBlank(line) || !line.includes('|') || BLOCK_START.test(line)) break;
+    const cells = splitTableRow(line);
+    rows.push(align.map((_, column) => parseInline(cells[column] ?? '')));
+    i += 1;
+  }
+
+  return { block: { type: 'table', header, align, rows }, next: i };
+}
+
 /**
  * Parse a whole reply into blocks. Streaming-safe: an unterminated fence yields
  * `closed: false` so the renderer can show it as plain text until it closes.
@@ -295,6 +422,14 @@ export function parseMarkdown(source: string): Block[] {
         text: heading[2],
       });
       i += 1;
+      continue;
+    }
+
+    // A table starts at a header row whose next line is a delimiter row.
+    const table = parseTable(lines, i);
+    if (table) {
+      blocks.push(table.block);
+      i = table.next;
       continue;
     }
 
@@ -350,6 +485,9 @@ export function parseMarkdown(source: string): Block[] {
     let j = i;
     while (j < lines.length && !isBlank(lines[j])) {
       if (j > i && BLOCK_START.test(lines[j])) break;
+      // GFM: a table may begin directly after a paragraph line — the header row
+      // ends the paragraph instead of continuing it.
+      if (j > i && isTableStart(lines, j)) break;
       paragraph.push(lines[j].trim());
       j += 1;
     }

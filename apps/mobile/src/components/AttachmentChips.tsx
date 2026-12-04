@@ -18,10 +18,15 @@ import {
 } from 'react-native';
 
 import { t } from '../i18n';
+import {
+  COMPOSER_CHIP_GAP,
+  COMPOSER_CHIP_RADIUS,
+  COMPOSER_CHIP_SIZE,
+} from '../composer/card-layout';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 import type { ImageAttachmentsApi, PendingImage } from '../uploads/useImageAttachments';
 
-const CHIP = 56;
+const CHIP = COMPOSER_CHIP_SIZE;
 
 function Chip({
   item,
@@ -119,7 +124,7 @@ const makeStyles = (colors: Palette) =>
     list: {
       flexDirection: 'row',
       alignItems: 'flex-start',
-      gap: spacing.sm,
+      gap: COMPOSER_CHIP_GAP,
       paddingRight: spacing.sm,
     },
     chip: {
@@ -129,7 +134,7 @@ const makeStyles = (colors: Palette) =>
     thumb: {
       width: CHIP,
       height: CHIP,
-      borderRadius: radius.md,
+      borderRadius: COMPOSER_CHIP_RADIUS,
       backgroundColor: colors.inlineCodeBg,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
@@ -140,7 +145,7 @@ const makeStyles = (colors: Palette) =>
       left: 0,
       width: CHIP,
       height: CHIP,
-      borderRadius: radius.md,
+      borderRadius: COMPOSER_CHIP_RADIUS,
       backgroundColor: 'rgba(0,0,0,0.55)',
       alignItems: 'center',
       justifyContent: 'center',
@@ -157,8 +162,8 @@ const makeStyles = (colors: Palette) =>
     },
     remove: {
       position: 'absolute',
-      top: -4,
-      right: -4,
+      top: 2,
+      right: 2,
       width: 18,
       height: 18,
       borderRadius: radius.pill,

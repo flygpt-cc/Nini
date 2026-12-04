@@ -2,35 +2,47 @@
  * Composer row geometry (pure, unit-tested).
  *
  * `docs/brand/COMPOSER.md` gives the app a surface card with a 3px left rail,
- * a label row above the editable line, and one 44×44 send square. The label row
- * sits *inside* the measured composer band, so `ChatScreen`'s existing
- * `onLayout` budget (and `composerLayout` / `queueLayout` keyboard avoidance)
- * already accounts for it — this module pins the numbers that guarantee it.
+ * a label row above the editable line, and one 32×32 send square (44pt touch
+ * target via `hitSlop`). The label row sits *inside* the measured composer band,
+ * so `ChatScreen`'s existing `onLayout` budget (and `composerLayout` /
+ * `queueLayout` keyboard avoidance) already accounts for it — this module pins
+ * the numbers that guarantee it.
  *
- * Width budget at 390pt (iPhone 18 Pro):
+ * Width budget at 390pt (iPhone 18 Pro, phone gutter 12):
  *
  *   390
  *   − 12 × 2   outer gutter
- *   − 14 + 10  card padding (rail clearance left, breathing right)
+ *   − 12 × 2   card padding
  *   − 12 + 6   `›` prompt glyph + gap
- *   − 44       send square
- *   = 278pt for the input            (well above the 120pt floor)
+ *   − 32       send square
+ *   = 284pt for the input            (well above the 120pt floor)
+ *
+ * At 1194pt landscape the card is capped at 720pt and centred inside the chat
+ * pane (`composerFrame` in `./card-layout`), so the input gets 720 − 24 − 18 −
+ * 32 = 646pt and the card never spans the whole iPad.
  *
  * Below `COMPOSER_FULL_HINT_MIN_WIDTH` the label row's right hint collapses to
  * a bare `⏎`, so a 390pt phone never wraps or clips the row.
  */
 
-/** Gap between the composer card and the screen edges. */
-export const COMPOSER_GUTTER = 12;
+import {
+  COMPOSER_CARD_PAD_H,
+  COMPOSER_LABEL_HEIGHT,
+  COMPOSER_SEND_SIZE,
+  composerCardWidth,
+  composerGutter,
+} from './card-layout';
 
-/** Left padding clears the 3px rail. */
-export const COMPOSER_PAD_LEFT = 14;
+/**
+ * Left padding clears the 3px rail. Same 12pt as the right side: the spec's
+ * `8pt 12pt` card padding is measured from the border, and the rail sits in it.
+ */
+export const COMPOSER_PAD_LEFT = COMPOSER_CARD_PAD_H;
 
 /** Right padding of the card. */
-export const COMPOSER_PAD_RIGHT = 10;
+export const COMPOSER_PAD_RIGHT = COMPOSER_CARD_PAD_H;
 
-/** Label row (`输入` / `输入中` + hint) height in points. */
-export const COMPOSER_LABEL_HEIGHT = 16;
+export { COMPOSER_LABEL_HEIGHT, COMPOSER_SEND_SIZE };
 
 /** The rail is 3px wide, inset 8pt from the card's top and bottom. */
 export const COMPOSER_RAIL_WIDTH = 3;
@@ -40,9 +52,6 @@ export const COMPOSER_RAIL_INSET_Y = 8;
 export const COMPOSER_PROMPT_WIDTH = 12;
 /** Gap between `›` and the TextInput. */
 export const COMPOSER_PROMPT_GAP = 6;
-
-/** Platform touch minimum: one 44×44 square, no hitSlop fudge. */
-export const COMPOSER_SEND_SIZE = 44;
 
 /** The `↑` priority-send affordance in the label row (hitSlop makes it 44). */
 export const COMPOSER_PRIORITY_WIDTH = 28;
@@ -59,7 +68,7 @@ export const COMPOSER_FULL_HINT_MIN_WIDTH = 420;
 export interface ComposerRowLayout {
   /** Window width the row was solved for. */
   width: number;
-  /** Width of the card itself (window minus the two outer gutters). */
+  /** Width of the card itself (window minus the two outer gutters / 720 cap). */
   cardWidth: number;
   /** Inner width available to the row's children. */
   contentWidth: number;
@@ -80,7 +89,8 @@ function finiteWidth(width: number): number {
 /** Solve the one-row composer for a window width. Monotonic and NaN-safe. */
 export function composerRowLayout(windowWidth: number): ComposerRowLayout {
   const width = finiteWidth(windowWidth);
-  const cardWidth = Math.max(0, width - COMPOSER_GUTTER * 2);
+  // Phone: pane − 2 × 12; tablet: the same minus the 720pt cap.
+  const cardWidth = composerCardWidth(width, width);
   const contentWidth = Math.max(0, cardWidth - COMPOSER_PAD_LEFT - COMPOSER_PAD_RIGHT);
   const fixedWidth =
     COMPOSER_PROMPT_WIDTH + COMPOSER_PROMPT_GAP + COMPOSER_ROW_GAP + COMPOSER_SEND_SIZE;
@@ -95,3 +105,6 @@ export function composerRowLayout(windowWidth: number): ComposerRowLayout {
     fits: inputWidth >= COMPOSER_INPUT_MIN_WIDTH,
   };
 }
+
+/** Exported for tests / callers that need the phone-vs-tablet gutter class. */
+export { composerGutter, composerCardWidth };

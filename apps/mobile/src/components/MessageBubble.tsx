@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
 import type { Part } from '../api/types';
@@ -20,9 +21,26 @@ function TextPart({ part }: { part: Part }) {
 }
 
 /** Assistant copy is markdown; user copy stays literal (what you typed is what you see). */
-function AssistantTextPart({ part }: { part: Part }) {
-  return <Markdown text={part.text ?? ''} />;
+function AssistantTextPart({ part, frameWidth }: { part: Part; frameWidth?: number }) {
+  return <Markdown text={part.text ?? ''} frameWidth={frameWidth} />;
 }
+
+/**
+ * Readable width for a bubble's markdown, in points.
+ *
+ * The row is a plain flex child of the message list, so its width is the pane
+ * width — definite, unlike the bubble's own (content-sized) width. From it:
+ * page gutters, the bubble's `maxWidth` ratio and its horizontal padding.
+ * `0` until the first layout pass; tables then fall back to the screen width.
+ */
+export function bubbleFrameWidth(rowWidth: number): number {
+  if (rowWidth <= 0) return 0;
+  const content = rowWidth - spacing.lg * 2;
+  return Math.max(0, content * BUBBLE_MAX_WIDTH - spacing.md * 2);
+}
+
+/** Mirrors `bubble.maxWidth`; a ratio, so it holds on any screen size. */
+const BUBBLE_MAX_WIDTH = 0.92;
 
 function ReasoningPart({ part }: { part: Part }) {
   const styles = useThemedStyles(makeStyles);
@@ -38,6 +56,8 @@ function ReasoningPart({ part }: { part: Part }) {
 
 export function MessageBubble({ message }: { message: MessageView }) {
   const styles = useThemedStyles(makeStyles);
+  const [rowWidth, setRowWidth] = useState(0);
+  const frameWidth = bubbleFrameWidth(rowWidth);
   if (message.role === 'system') {
     return (
       <View style={styles.systemRow}>
@@ -52,7 +72,13 @@ export function MessageBubble({ message }: { message: MessageView }) {
   const hasContent = message.parts.length > 0;
 
   return (
-    <View style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}>
+    <View
+      style={[styles.row, isUser ? styles.rowUser : styles.rowAssistant]}
+      onLayout={(event) => {
+        const width = Math.round(event.nativeEvent.layout.width);
+        if (width !== rowWidth) setRowWidth(width);
+      }}
+    >
       <View style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble]}>
         <View style={styles.metaRow}>
           <Text style={styles.role}>
@@ -80,7 +106,7 @@ export function MessageBubble({ message }: { message: MessageView }) {
           return isUser ? (
             <TextPart key={part.id} part={part} />
           ) : (
-            <AssistantTextPart key={part.id} part={part} />
+            <AssistantTextPart key={part.id} part={part} frameWidth={frameWidth} />
           );
         })}
         {!hasContent && !isUser ? <Text style={styles.dots}>…</Text> : null}
@@ -91,95 +117,95 @@ export function MessageBubble({ message }: { message: MessageView }) {
 
 const makeStyles = (colors: Palette) =>
   StyleSheet.create({
-  row: {
-    flexDirection: 'row',
-    paddingHorizontal: spacing.lg,
-    marginBottom: spacing.md,
-  },
-  rowUser: {
-    justifyContent: 'flex-end',
-  },
-  rowAssistant: {
-    justifyContent: 'flex-start',
-  },
-  bubble: {
-    maxWidth: '92%',
-    borderRadius: radius.lg,
-    paddingHorizontal: spacing.md,
-    paddingVertical: spacing.sm,
-    gap: spacing.sm,
-  },
-  userBubble: {
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.lineStrong,
-    borderTopRightRadius: radius.sm,
-  },
-  assistantBubble: {
-    backgroundColor: colors.surface,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
-    borderTopLeftRadius: radius.sm,
-  },
-  metaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  role: {
-    fontSize: 11,
-    fontWeight: '700',
-    color: colors.muted,
-  },
-  time: {
-    fontSize: 10,
-    color: colors.faint,
-  },
-  text: {
-    fontSize: 15,
-    lineHeight: 22,
-    color: colors.text,
-  },
-  dots: {
-    fontSize: 15,
-    color: colors.faint,
-  },
-  reasoning: {
-    borderLeftWidth: 2,
-    borderLeftColor: colors.lineStrong,
-    paddingLeft: spacing.sm,
-    gap: 2,
-  },
-  reasoningLabel: {
-    fontSize: 10,
-    textTransform: 'uppercase',
-    letterSpacing: 0.5,
-    color: colors.faint,
-  },
-  reasoningText: {
-    fontSize: 13,
-    lineHeight: 19,
-    color: colors.muted,
-    fontStyle: 'italic',
-  },
-  fileChip: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.xs,
-    borderRadius: radius.sm,
-    backgroundColor: colors.inlineCodeBg,
-  },
-  fileText: {
-    fontSize: 12,
-    color: colors.muted,
-  },
-  systemRow: {
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    marginBottom: spacing.md,
-  },
-  systemText: {
-    fontSize: 11,
-    color: colors.faint,
-  },
+    row: {
+      flexDirection: 'row',
+      paddingHorizontal: spacing.lg,
+      marginBottom: spacing.md,
+    },
+    rowUser: {
+      justifyContent: 'flex-end',
+    },
+    rowAssistant: {
+      justifyContent: 'flex-start',
+    },
+    bubble: {
+      maxWidth: '92%',
+      borderRadius: radius.lg,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+      gap: spacing.sm,
+    },
+    userBubble: {
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      borderTopRightRadius: radius.sm,
+    },
+    assistantBubble: {
+      backgroundColor: colors.surface,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+      borderTopLeftRadius: radius.sm,
+    },
+    metaRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    role: {
+      fontSize: 11,
+      fontWeight: '700',
+      color: colors.muted,
+    },
+    time: {
+      fontSize: 10,
+      color: colors.faint,
+    },
+    text: {
+      fontSize: 15,
+      lineHeight: 22,
+      color: colors.text,
+    },
+    dots: {
+      fontSize: 15,
+      color: colors.faint,
+    },
+    reasoning: {
+      borderLeftWidth: 2,
+      borderLeftColor: colors.lineStrong,
+      paddingLeft: spacing.sm,
+      gap: 2,
+    },
+    reasoningLabel: {
+      fontSize: 10,
+      textTransform: 'uppercase',
+      letterSpacing: 0.5,
+      color: colors.faint,
+    },
+    reasoningText: {
+      fontSize: 13,
+      lineHeight: 19,
+      color: colors.muted,
+      fontStyle: 'italic',
+    },
+    fileChip: {
+      alignSelf: 'flex-start',
+      paddingHorizontal: spacing.sm,
+      paddingVertical: spacing.xs,
+      borderRadius: radius.sm,
+      backgroundColor: colors.inlineCodeBg,
+    },
+    fileText: {
+      fontSize: 12,
+      color: colors.muted,
+    },
+    systemRow: {
+      alignItems: 'center',
+      paddingHorizontal: spacing.lg,
+      marginBottom: spacing.md,
+    },
+    systemText: {
+      fontSize: 11,
+      color: colors.faint,
+    },
   });

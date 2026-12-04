@@ -1,6 +1,7 @@
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../i18n';
+import { COMPOSER_QUEUE_GAP } from '../composer/card-layout';
 import { QUEUE_ROW_HEIGHT, QUEUE_TEXT_MAX_CHARS, QUEUE_TITLE_HEIGHT } from '../queue/layout';
 import { queueTextPreview, type QueueItem } from '../queue/state';
 import { formatNumber } from '../store/selectors';
@@ -27,13 +28,21 @@ export interface QueueBarProps {
   maxHeight: number;
   /** Rows visible inside that height. */
   rowsHeight: number;
+  /**
+   * Width of the composer card: the strip is exactly as wide as the card and
+   * centred in the same column, 8pt above it (`docs/brand/COMPOSER.md`).
+   */
+  width?: number;
 }
 
-export function QueueBar({ items, onPromote, onRemove, maxHeight, rowsHeight }: QueueBarProps) {
+export function QueueBar({ items, onPromote, onRemove, maxHeight, rowsHeight, width }: QueueBarProps) {
   const styles = useThemedStyles(makeStyles);
   if (items.length === 0 || maxHeight <= 0) return null;
   return (
-    <View testID="composer-queue" style={[styles.bar, { maxHeight }]}>
+    <View
+      testID="composer-queue"
+      style={[styles.bar, width && width > 0 ? { width } : null, { maxHeight }]}
+    >
       <View style={styles.titleRow}>
         <Text style={styles.title} numberOfLines={1} testID="composer-queue-title">
           {t('mobile.queue.title', { count: formatNumber(items.length) })}
@@ -93,14 +102,17 @@ export function QueueBar({ items, onPromote, onRemove, maxHeight, rowsHeight }: 
 const makeStyles = (colors: Palette) =>
   StyleSheet.create({
     bar: {
-      marginHorizontal: spacing.md,
-      marginBottom: spacing.xs,
+      // Same width as the composer card, centred in the same column, 8pt above
+      // it (`COMPOSER_QUEUE_GAP`); no horizontal margin of its own, the width
+      // already includes the 16/12pt gutters.
+      alignSelf: 'center',
+      marginBottom: COMPOSER_QUEUE_GAP,
       paddingHorizontal: spacing.md,
       paddingBottom: 4,
       borderRadius: radius.sm,
       backgroundColor: colors.surface,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.lineStrong,
+      borderColor: colors.line,
       overflow: 'hidden',
     },
     titleRow: {

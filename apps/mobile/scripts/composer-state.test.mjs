@@ -67,7 +67,6 @@ const {
 } = await import(pathToFileURL(path.join(outDir, 'composer', 'state.js')).href);
 
 const {
-  COMPOSER_GUTTER,
   COMPOSER_LABEL_HEIGHT,
   COMPOSER_PAD_LEFT,
   COMPOSER_PAD_RIGHT,
@@ -76,6 +75,7 @@ const {
   COMPOSER_INPUT_MIN_WIDTH,
   COMPOSER_FULL_HINT_MIN_WIDTH,
   composerRowLayout,
+  composerGutter,
 } = await import(pathToFileURL(path.join(outDir, 'composer', 'row-layout.js')).href);
 
 const { setLang, t, MESSAGES } = await import(
@@ -164,22 +164,22 @@ test('reduced motion keeps the doc 70% freeze point', () => {
 
 // ------------------------------------------------------------- row geometry
 
-test('390pt phone: label row + 3px rail + 44pt send all fit with room for input', () => {
+test('390pt phone: label row + 3px rail + 32pt send all fit with room for input', () => {
   const layout = composerRowLayout(390);
-  // 390 − 2×12 gutter − 14 − 10 padding − 12 prompt − 6 gap − 8 gap − 44 send.
-  assert.equal(layout.cardWidth, 390 - COMPOSER_GUTTER * 2);
+  // 390 − 2×12 gutter − 12 − 12 padding − 12 prompt − 6 gap − 8 gap − 32 send.
+  assert.equal(layout.cardWidth, 390 - composerGutter(390) * 2);
   assert.equal(
     layout.inputWidth,
-    390 - COMPOSER_GUTTER * 2 - COMPOSER_PAD_LEFT - COMPOSER_PAD_RIGHT - 12 - 6 - 8 - 44,
+    390 - composerGutter(390) * 2 - COMPOSER_PAD_LEFT - COMPOSER_PAD_RIGHT - 12 - 6 - 8 - 32,
   );
   assert.ok(layout.inputWidth >= COMPOSER_INPUT_MIN_WIDTH, `input ${layout.inputWidth}`);
   assert.equal(layout.fits, true);
   // Phone keeps only `⏎` so the right cluster never wraps.
   assert.equal(layout.compactHint, true);
   // The label row is part of the measured composer band, not an overlay.
-  assert.equal(COMPOSER_LABEL_HEIGHT, 16);
+  assert.equal(COMPOSER_LABEL_HEIGHT, 18);
   assert.equal(COMPOSER_RAIL_WIDTH, 3);
-  assert.equal(COMPOSER_SEND_SIZE, 44);
+  assert.equal(COMPOSER_SEND_SIZE, 32);
 });
 
 test('430 / 834 keep `⏎ 发送`; 320 still fits the 120pt input floor', () => {

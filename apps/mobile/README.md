@@ -26,7 +26,7 @@ apps/mobile
     │   └── StoreProvider.tsx   # 客户端 + socket + reducer 的唯一入口，screens 只依赖它
     ├── components              # ConnectionBar / MessageBubble / ToolCard / PermissionBar / ErrorBanner
     │                           # Markdown（assistant 文本，自写小解析器，无重型依赖）
-    ├── markdown                # parse.ts：标题 / 列表 / 代码块 / 行内样式 / 链接（纯函数，可 node 单测）
+    ├── markdown                # parse.ts：标题 / 列表 / 代码块 / GFM 表格 / 行内样式 / 链接（纯函数，可 node 单测）
     ├── terminal                # ansi.ts（ANSI/\r/\b → 纯文本）/ input.ts（行提交）/ size.ts（cols×rows）
     └── screens                 # ConnectScreen / SessionsScreen / ChatScreen / FilesScreen / TerminalScreen
 ```
