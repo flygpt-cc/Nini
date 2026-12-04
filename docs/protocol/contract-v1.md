@@ -1083,8 +1083,10 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 中继模式下客户端不直连 service，写通道走 §15 的 `rpc` 帧：帧里的 `method` 就是 REST 动词
 （`PATCH` / `POST` / `DELETE` 等），`path` 是 `/api/...`，service 把它派发进自己的 ASGI 应用，
 所以 `PATCH /api/sessions/{id}` 与直连的语义、状态码、错误体完全一致——中继只搬字节，不解包。
-对 agent 侧，adapter 用同名 JSON-RPC 方法 `sessions.rename`（§25 方法表的 §35 扩展），
-能力位 `sessions.rename` 同样只在 adapter 覆盖了 `rename_session` hook 时声明。
+对 agent 侧，adapter 用同名 JSON-RPC 方法 `sessions.rename`——它是 **§25 必需方法集合之外的可选扩展**
+（与 §32 的 `sessions.pin` 同级：只在 `_HANDLERS` 里可派发，不进 `protocol.METHODS`），
+能力位 `sessions.rename` 同样只在 adapter 覆盖了 `rename_session` hook 时声明；未覆盖时调用回
+`-32601 method_not_found`，且能力位不出现。
 
 ### 35.4 兼容性
 

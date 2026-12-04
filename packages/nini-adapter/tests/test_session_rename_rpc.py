@@ -94,6 +94,25 @@ async def test_stock_agent_refuses_rename_and_advertises_nothing() -> None:
     assert "sessions.rename" not in caps
 
 
+async def test_rename_is_dispatch_only_not_a_required_method() -> None:
+    """§35 mirrors §32 exactly: in `_HANDLERS`, out of the frozen `METHODS`.
+
+    `METHODS` is contract §25's nine *required* methods, so a third-party
+    adapter's conformance check must not move when a feature is added. The
+    optional extension is reachable (a proper `METHOD_NOT_FOUND` when the hook
+    is missing, never "unknown method") and gated by a capability bit.
+    """
+    from nini_adapter.protocol import METHODS
+    from nini_adapter.server import _HANDLERS
+
+    assert "sessions.rename" in _HANDLERS
+    assert "sessions.pin" in _HANDLERS  # the pattern this one follows
+    assert "sessions.rename" not in METHODS
+    assert "sessions.pin" not in METHODS
+    assert set(METHODS) <= set(_HANDLERS)
+    assert len(METHODS) == 9
+
+
 async def test_capability_is_advertised_only_when_the_hook_is_overridden() -> None:
     caps = (await Harness(_agent()).result("initialize", {"protocol": 1}))["capabilities"]
     assert caps["sessions.rename"] is True

@@ -46,10 +46,13 @@ def test_contract_error_codes_are_stable() -> None:
     assert protocol.METHOD_NOT_FOUND == -32601
     assert protocol.INVALID_PARAMS == -32602
     assert protocol.ERROR_NAMES[protocol.SESSION_BUSY] == "session_busy"
-    # The frozen contract methods (§25) plus the §35 rename extension.
-    assert len(protocol.METHODS) == 10
+    # The 9 methods the contract freezes; additive features stay out of it.
+    assert len(protocol.METHODS) == 9
     assert "permissions.resolve" in protocol.METHODS
-    assert "sessions.rename" in protocol.METHODS
+    # §35 `sessions.rename` is an optional extension, exactly like §32
+    # `sessions.pin`: dispatched and advertised, but not a required method.
+    assert "sessions.rename" not in protocol.METHODS
+    assert "sessions.pin" not in protocol.METHODS
 
 
 def test_error_frame_carries_a_machine_readable_name() -> None:
