@@ -401,14 +401,16 @@ class NiniClientAdapter:
 
         import uuid
 
-        pty_id = await self._client.create_pty(cwd=cwd, cols=200, rows=60)
-        if not pty_id:
-            return ""
         marker = f"NINI_DONE_{uuid.uuid4().hex[:8]}"
         buffer = ""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + 20.0
         try:
+            # Inside the try: a refused cwd is answered by `POST /api/pty`
+            # itself (403 root_not_allowed), before any shell exists.
+            pty_id = await self._client.create_pty(cwd=cwd, cols=200, rows=60)
+            if not pty_id:
+                return ""
             async with self._client.pty(pty_id) as session:
                 # Wait for the shell to draw its first prompt: an interactive
                 # zsh can spend a second in rc files, and a command sent before

@@ -565,3 +565,34 @@ async def test_a_pinned_session_from_the_service_is_listed_first() -> None:
         first_group = screen.timeline.groups(FIXED_NOW)[0]
         assert first_group.key == PINNED_KEY
         assert [row.id for row in first_group.items] == ["ses_000", "ses_001"]
+
+
+@pytest.mark.asyncio
+async def test_run_shell_maps_root_not_allowed_to_the_hint(respx_mock) -> None:
+    """R4.2: the adapter turns the 403 body into `ShellCwdRefused`, not a log line.
+
+    `!cmd` in a session whose directory is no longer writable must reach the UI
+    as an actionable exception (hint + path), otherwise the user only sees an
+    empty pane and a `log.debug` line.
+    """
+    from nini_cli.tui.client import NiniClientAdapter, ShellCwdRefused
+    from nini_client import NiniClient
+
+    base = "http://svc.test"
+    respx_mock.post(f"{base}/api/pty").mock(
+        return_value=httpx.Response(
+            403,
+            json={
+                "code": "root_not_allowed",
+                "message": "/tmp/gone is not inside a registered root",
+                "hint": "nini workspace add /tmp/gone",
+                "path": "/tmp/gone",
+            },
+        )
+    )
+    async with NiniClient(base, token="tok") as raw:  # noqa: SIM117
+        client = NiniClientAdapter(raw)
+        with pytest.raises(ShellCwdRefused) as caught:
+            await client.run_shell("ls", cwd="/tmp/gone")
+    assert caught.value.hint == "nini workspace add /tmp/gone"
+    assert caught.value.path == "/tmp/gone"
