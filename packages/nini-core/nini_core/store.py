@@ -39,10 +39,12 @@ from .errors import DuplicateEvent, PromptKeyConflict
 # sessions). v5 adds the `projects` table plus `sessions.project_id` /
 # `sessions.path`, the shape one daemon needs to serve every project on the
 # machine (docs/IDENTITY.md "Data migration (v5)"). v6 adds the subagent
-# columns (`parent_id`/`kind`/`label`, contract §33) plus their indexes.
-# Migrations are additive only: an existing v1..v5 database opens, gains the new
-# columns/tables and is stamped v6 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 6
+# columns (`parent_id`/`kind`/`label`, contract §33) plus their indexes. v7 adds
+# `idx_parts_session_type` so the subagent tool-call rollup (contract §33) and
+# message-usage scans stop full-scanning `parts`. Migrations are additive only:
+# an existing v1..v6 database opens, gains the new columns/tables/indexes and is
+# stamped v7 without touching a single row (see `_migrate`).
+SCHEMA_VERSION = 7
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -224,6 +226,20 @@ _DDL_V6: list[str] = [
     "UPDATE sessions SET kind = CASE WHEN parent_id IS NULL THEN 'root' ELSE 'subagent' END",
 ]
 
+_DDL_V7: list[str] = [
+    # Contract §33 perf fix: the subagent rollup
+    # (`SELECT session, COUNT(*) FROM parts WHERE type='tool' AND session IN (...)
+    # GROUP BY session`) previously rode `idx_parts_session`, which is
+    # non-covering: sqlite read every part of every child and filtered `type`
+    # per row. That dominated `subagent_summaries` (and therefore the session
+    # list) on a 210k-part database. A composite `(session, type)` index turns
+    # the rollup into a covering index seek while still serving plain
+    # `session = ?` lookups. `IF NOT EXISTS` plus the `PRAGMA index_list` guard
+    # in `_migrate` keep repeated opens idempotent. Additive and
+    # behaviour-free: no data is rewritten, no row count changes.
+    "CREATE INDEX IF NOT EXISTS idx_parts_session_type ON parts(session, type)",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -231,7 +247,20 @@ MIGRATIONS: dict[int, list[str]] = {
     4: _DDL_V4,
     5: _DDL_V5,
     6: _DDL_V6,
+    7: _DDL_V7,
 }
+
+#: Indexes that must exist on any store this build opens, independent of the
+#: stamped version: a database can be marked current yet miss an index (a
+#: hand-edited file, a `DROP INDEX`, a VACUUM/replace restore). Checked against
+#: `PRAGMA index_list` so re-opening is a no-op rather than a rebuild.
+_REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
+    (
+        "parts",
+        "idx_parts_session_type",
+        "CREATE INDEX IF NOT EXISTS idx_parts_session_type ON parts(session, type)",
+    ),
+)
 
 
 def statements_for(version: int, session_columns: set[str]) -> list[str]:
@@ -686,6 +715,27 @@ class SqliteStore:
                 await self.db.execute("ROLLBACK")
                 raise
             current = version
+        await self._ensure_required_indexes()
+
+    async def _ensure_required_indexes(self) -> None:
+        """Create any :data:`_REQUIRED_INDEXES` entry missing from its table.
+
+        Kept separate from the versioned migration so a database already stamped
+        at the current version still gets a dropped index back (contract §33
+        perf: the subagent rollup relies on `idx_parts_session_type`). The
+        `PRAGMA index_list` guard means a normal open costs one pragma and no
+        I/O; only a genuinely missing index triggers a build.
+        """
+        for table, name, statement in _REQUIRED_INDEXES:
+            cursor = await self.db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)
+            )
+            if await cursor.fetchone() is None:
+                continue
+            cursor = await self.db.execute(f"PRAGMA index_list({table})")
+            existing = {str(row[1]) for row in await cursor.fetchall()}
+            if name not in existing:
+                await self.db.execute(statement)
 
     async def schema_version(self) -> int:
         cursor = await self.db.execute("PRAGMA user_version")

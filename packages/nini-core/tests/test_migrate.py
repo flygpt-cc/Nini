@@ -51,7 +51,7 @@ def create_db(
     permissions: tuple[dict, ...] = (),
     prompt_keys: tuple[dict, ...] = (),
 ) -> Path:
-    """A real nini database at ``version`` (1..4), filled with the given rows."""
+    """A real nini database at ``version`` (1..7), filled with the given rows."""
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(path)
     try:
@@ -148,7 +148,7 @@ def writable(db: Path) -> sqlite3.Connection:
 
 
 # ---------------------------------------------------------------------------
-# schema v5
+# schema versions
 # ---------------------------------------------------------------------------
 
 
@@ -162,8 +162,8 @@ async def test_v3_database_upgrades_to_v5_in_place(tmp_path: Path) -> None:
     store = SqliteStore(db)
     await store.open()
     try:
-        assert SCHEMA_VERSION == 6
-        assert await store.schema_version() == 6
+        assert SCHEMA_VERSION == 7
+        assert await store.schema_version() == 7
         row = await store.get_session("ses_old")
         assert row is not None and row["project_id"] is None
     finally:
@@ -210,6 +210,147 @@ async def test_existing_projects_table_is_not_recreated(tmp_path: Path) -> None:
     finally:
         conn.close()
     assert {"project_id", "path"} <= columns
+
+
+# ---------------------------------------------------------------------------
+# schema v7: parts(session, type) index for the subagent rollup
+# ---------------------------------------------------------------------------
+
+
+def _subagent_fixture(children: int = 50, parts_per_child: int = 100) -> tuple[tuple, tuple]:
+    """A parent plus `children` subagents, `parts_per_child` parts each.
+
+    Every other part is a tool part so the rollup has real work to skip over,
+    and the total (5k by default) is large enough that a plan over `parts`
+    without the composite index is measurably slower.
+    """
+    sessions: list[dict] = [
+        session("ses_p", updated="2026-03-01T00:00:00+00:00"),
+    ]
+    parts: list[dict] = []
+    for cid in range(children):
+        sessions.append(
+            session(
+                f"ses_c{cid}",
+                updated=f"2026-03-01T00:00:{cid % 60:02d}+00:00",
+                parent_id="ses_p",
+                kind="subagent",
+            )
+        )
+        for index in range(parts_per_child):
+            parts.append(
+                {
+                    "id": f"prt_{cid}_{index}",
+                    "message_id": f"msg_{cid}",
+                    "session": f"ses_c{cid}",
+                    "idx": index,
+                    "type": "tool" if index % 2 else "text",
+                    "text": "x",
+                    "data": "{}",
+                    "created_at": "2026-03-01T00:00:01+00:00",
+                }
+            )
+    return tuple(sessions), tuple(parts)
+
+
+async def test_v6_database_upgrades_to_v7_adding_parts_index(tmp_path: Path) -> None:
+    """v6→v7 is additive: the index appears, no row changes, reopen is a no-op."""
+    sessions, parts = _subagent_fixture()
+    db = create_db(tmp_path / "v6.db", version=6, sessions=sessions, parts=parts)
+    before_parts = read_rows(db, "SELECT COUNT(*) FROM parts")[0][0]
+    before_sessions = read_rows(db, "SELECT COUNT(*) FROM sessions")[0][0]
+    assert read_rows(db, "PRAGMA user_version")[0][0] == 6
+
+    store = SqliteStore(db)
+    await store.open()
+    try:
+        assert SCHEMA_VERSION == 7
+        assert await store.schema_version() == 7
+        cursor = await store.db.execute("PRAGMA index_list(parts)")
+        named = [row[1] for row in await cursor.fetchall() if row[1] == "idx_parts_session_type"]
+        assert named == ["idx_parts_session_type"]  # exists exactly once
+    finally:
+        await store.close()
+
+    assert read_rows(db, "SELECT COUNT(*) FROM parts")[0][0] == before_parts
+    assert read_rows(db, "SELECT COUNT(*) FROM sessions")[0][0] == before_sessions
+    assert read_rows(db, "PRAGMA user_version")[0][0] == 7
+
+    # Second open of an already-v7 file neither re-stamps nor duplicates the index.
+    again = SqliteStore(db)
+    await again.open()
+    try:
+        assert await again.schema_version() == 7
+        cursor = await again.db.execute("PRAGMA index_list(parts)")
+        names = [row[1] for row in await cursor.fetchall()]
+        assert names.count("idx_parts_session_type") == 1
+    finally:
+        await again.close()
+
+
+async def test_tool_count_query_uses_parts_session_type_index(tmp_path: Path) -> None:
+    """The subagent tool rollup is an index seek, not `SCAN parts`."""
+    sessions, parts = _subagent_fixture()
+    db = create_db(tmp_path / "plan.db", version=6, sessions=sessions, parts=parts)
+    store = SqliteStore(db)
+    await store.open()
+    try:
+        child_ids = [f"ses_c{cid}" for cid in range(50)]
+        marks = ",".join("?" for _ in child_ids)
+        # Same SQL shape as `SqliteStore.subagent_summaries`.
+        cursor = await store.db.execute(
+            f"EXPLAIN QUERY PLAN SELECT session, COUNT(*) AS n FROM parts"
+            f" WHERE type='tool' AND session IN ({marks}) GROUP BY session",
+            child_ids,
+        )
+        rows = await cursor.fetchall()
+        plan = " | ".join(str(row["detail"]) for row in rows)
+        assert "idx_parts_session_type" in plan, plan
+        assert "SCAN parts" not in plan, plan
+
+        # The message-usage rollup keeps riding `idx_messages_session`.
+        cursor = await store.db.execute(
+            f"EXPLAIN QUERY PLAN SELECT session, COUNT(*) FROM messages"
+            f" WHERE session IN ({marks}) GROUP BY session",
+            child_ids,
+        )
+        message_plan = " | ".join(str(row["detail"]) for row in await cursor.fetchall())
+        assert "idx_messages_session" in message_plan, message_plan
+
+        # Loose wall-clock bound (CI jitter): a full scan on 5k parts is still
+        # fast, so this only catches a pathological regression, while the plan
+        # assertion above pins the index usage.
+        started = time.perf_counter()
+        summaries = await store.subagent_summaries(["ses_p"])
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        assert summaries["ses_p"]["total"] == 50
+        assert summaries["ses_p"]["descendants"] == 50
+        # 100 parts per child, every second one a tool part.
+        assert all(child["tool_calls"] == 50 for child in summaries["ses_p"]["children"])
+        assert elapsed_ms < 250, f"subagent_summaries took {elapsed_ms:.1f}ms on 5k parts"
+    finally:
+        await store.close()
+
+
+async def test_required_index_is_rebuilt_when_missing(tmp_path: Path) -> None:
+    """A v7 file missing the index (hand-dropped) gets it back on open."""
+    db = create_db(tmp_path / "dropped.db", version=7, sessions=(session("ses_x", updated=NOW),))
+    conn = writable(db)
+    try:
+        conn.execute("DROP INDEX idx_parts_session_type")
+        conn.commit()
+        assert "idx_parts_session_type" not in {
+            row[1] for row in conn.execute("PRAGMA index_list(parts)")
+        }
+    finally:
+        conn.close()
+    store = SqliteStore(db)
+    await store.open()
+    try:
+        cursor = await store.db.execute("PRAGMA index_list(parts)")
+        assert "idx_parts_session_type" in {row[1] for row in await cursor.fetchall()}
+    finally:
+        await store.close()
 
 
 # ---------------------------------------------------------------------------

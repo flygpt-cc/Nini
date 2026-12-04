@@ -221,7 +221,7 @@ async def test_v5_database_migrates_forward_without_touching_rows(tmp_path):
     store = SqliteStore(path)
     await store.open()
     try:
-        assert await store.schema_version() == SCHEMA_VERSION == 6
+        assert await store.schema_version() == SCHEMA_VERSION == 7
         row = await store.get_session("ses_old")
         assert row is not None
         assert row["title"] == "old"
