@@ -91,6 +91,9 @@ async def _status(cfg: Config) -> int:
         truncated = _context_cell(info)
         if truncated:
             pairs.append(("context", truncated))
+        turn_cell = _turn_cell(info)
+        if turn_cell:
+            pairs.append(("turn", turn_cell))
     pairs.append(("relay", _relay_cell(relay_status)))
     pairs.append(("token", _token_state()))
     pid = _pid_state()
@@ -134,6 +137,35 @@ def _context_cell(info: dict) -> str | None:
         dropped=dropped,
         truncated=truncated,
     )
+
+
+def _turn_cell(info: dict) -> str | None:
+    """Contract §34: the turn budgets `nini status` shows so a client-side
+    "why did the turn stop" question is answerable from one screen.
+
+    Reads the flat keys first (``max_iterations`` / ``max_auto_continues`` /
+    ``turn_budget_seconds`` / ``turn_budget_tokens``), falling back to the nested
+    ``turn`` object for a service that only ships that shape. ``None`` when the
+    live runtime does not implement §34 (stub / adapter).
+    """
+    nested = info.get("turn") if isinstance(info.get("turn"), dict) else {}
+    steps = info.get("max_iterations", nested.get("steps"))
+    continues = info.get("max_auto_continues", nested.get("max_auto_continues"))
+    seconds = info.get("turn_budget_seconds", nested.get("budget_seconds"))
+    tokens = info.get("turn_budget_tokens", nested.get("budget_tokens"))
+    if steps is None and continues is None and seconds is None and tokens is None:
+        return None
+    parts: list[str] = []
+    if isinstance(steps, int):
+        parts.append(t("cli.status.turnSteps", steps=steps))
+    if isinstance(continues, int):
+        parts.append(t("cli.status.turnContinues", count=continues))
+    if isinstance(tokens, int):
+        parts.append(t("cli.status.turnTokens", tokens=f"{tokens:,}"))
+    if isinstance(seconds, (int, float)):
+        minutes = int(round(float(seconds) / 60)) or 1
+        parts.append(t("cli.status.turnSeconds", minutes=minutes))
+    return " · ".join(parts)
 
 
 def _resolve_project(cfg: Config) -> None:

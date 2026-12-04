@@ -314,6 +314,7 @@ class TurnStatus(Static):
         keys: Any = None,
         continuations: int = 0,
         continue_key: str = "enter",
+        budget_hit: str = "",
     ) -> None:
         if state == "idle":
             self.clear()
@@ -333,6 +334,8 @@ class TurnStatus(Static):
             "keys": keys,
             "continuations": max(0, int(continuations or 0)),
             "continue_key": continue_key or "enter",
+            # Contract §34: "tokens" / "seconds" / "" — which budget ended it.
+            "budget_hit": budget_hit if budget_hit in {"tokens", "seconds"} else "",
         }
         self._repaint()
 

@@ -120,7 +120,11 @@ Checked after every step; exceeding it ends the turn through the same
 """
 
 DEFAULT_TURN_BUDGET_TOKENS = 400_000
-"""Contract §34: token ceiling of one turn (input + output + reasoning)."""
+"""Contract §34: token ceiling of one turn.
+
+Counted as ``input_non_cached + output + reasoning`` — prompt cache hits are not
+budgeted (they cost ~10x less and would drain the budget far too early).
+"""
 
 CONTINUE_DIRECTIVE = (
     "Automatic continuation (engine notice, not a new user message): you are in the "
@@ -150,9 +154,24 @@ TURN_REASONS = frozenset(
     {"completed", "aborted", "error", "max_iterations", "empty", "checkpoint_exhausted"}
 )
 
+#: Contract §34: how far the turn got, prepended to every checkpoint notice.
+#: ``attempt == 0`` means a hard budget (tokens / seconds) ended the turn before
+#: any automatic continuation, and the copy must never read 「已自动继续 0 次」.
+CHECKPOINT_PROGRESS: dict[str, dict[str, str]] = {
+    "auto": {
+        "zh": "本回合已自动继续 {attempt} 次（共 {steps} 步）",
+        "en": "This turn auto-continued {attempt} time(s) over {steps} steps",
+    },
+    "plain": {
+        "zh": "本回合共 {steps} 步",
+        "en": "This turn ran {steps} steps",
+    },
+}
+
 #: Visible text the engine appends to the turn's assistant message when the model
 #: itself said nothing meaningful. ``{limit}`` is filled from ``max_iterations``
-#: (``{attempt}`` / ``{steps}`` for ``checkpoint_exhausted``).
+#: (``{progress}`` / ``{steps}`` / ``{used}`` / ``{budget}`` / ``{minutes}`` for
+#: ``checkpoint_exhausted*`` — see :func:`checkpoint_notice`).
 #: The language follows ``NINI_LOCALE`` (default ``zh``, the product UI language).
 TURN_NOTICES: dict[str, dict[str, str]] = {
     "empty": {
@@ -170,17 +189,42 @@ TURN_NOTICES: dict[str, dict[str, str]] = {
             "to keep going, or split the task."
         ),
     },
+    # Out of automatic continuations (the step interval really is the ceiling).
     "checkpoint_exhausted": {
+        "zh": "{progress}，达到上限。发送「继续」可以接着做，或把任务拆小。",
+        "en": (
+            "{progress} and hit the limit. Send \u201ccontinue\u201d to keep going, "
+            "or split the task."
+        ),
+    },
+    # Contract §34 rule 4: the *token* budget is what ended the turn. Saying so
+    # is the point — the old copy blamed the step limit, which was a lie.
+    "checkpoint_exhausted_tokens": {
         "zh": (
-            "本回合已自动继续 {attempt} 次（共 {steps} 步），达到上限。"
-            "发送「继续」可以接着做，或把任务拆小。"
+            "{progress}，达到 token 预算（{used}/{budget}）。发送「继续」会重置预算，或把任务拆小。"
         ),
         "en": (
-            "This turn auto-continued {attempt} time(s) over {steps} steps and hit the "
-            "limit. Send \u201ccontinue\u201d to keep going, or split the task."
+            "{progress} and hit the token budget ({used}/{budget}). "
+            "Send \u201ccontinue\u201d to reset the budget, or split the task."
+        ),
+    },
+    # Contract §34 rule 4: the wall-clock budget of one turn.
+    "checkpoint_exhausted_seconds": {
+        "zh": (
+            "{progress}，达到单回合时间预算（{minutes} 分钟）。"
+            "发送「继续」会重置预算，或把任务拆小。"
+        ),
+        "en": (
+            "{progress} and hit the single-turn time budget ({minutes} min). "
+            "Send \u201ccontinue\u201d to reset the budget, or split the task."
         ),
     },
 }
+
+
+def _locale(locale: str | None = None) -> str:
+    """``NINI_LOCALE`` resolved at call time (blank / unknown → ``zh``)."""
+    return (locale or os.environ.get("NINI_LOCALE") or "zh").strip().lower()
 
 
 def turn_notice(
@@ -196,16 +240,64 @@ def turn_notice(
     restart; an unknown/blank value falls back to Chinese (the default UI).
     """
     messages = TURN_NOTICES[kind]
-    language = (locale or os.environ.get("NINI_LOCALE") or "zh").strip().lower()
-    template = messages.get(language) or messages["zh"]
+    template = messages.get(_locale(locale)) or messages["zh"]
     values: dict[str, Any] = {"limit": limit if limit is not None else ""}
     values.update(fields)
     return template.format(**values)
 
 
+def checkpoint_notice(
+    *,
+    attempt: int,
+    steps: int,
+    budget_hit: str | None = None,
+    tokens_used: int = 0,
+    token_budget: int = 0,
+    second_budget: float = 0.0,
+    locale: str | None = None,
+) -> str:
+    """Contract §34: the visible line that names *which* budget ended the turn.
+
+    ``budget_hit`` is ``None`` (the step interval / continuation cap), ``"tokens"``
+    or ``"seconds"``. ``attempt == 0`` means no automatic continuation happened,
+    so the progress clause states the step count instead of "已自动继续 0 次".
+    """
+    kind = "checkpoint_exhausted"
+    if budget_hit == "tokens":
+        kind = "checkpoint_exhausted_tokens"
+    elif budget_hit == "seconds":
+        kind = "checkpoint_exhausted_seconds"
+    language = _locale(locale)
+    progress_template = CHECKPOINT_PROGRESS["auto" if attempt > 0 else "plain"]
+    progress = (progress_template.get(language) or progress_template["zh"]).format(
+        attempt=attempt, steps=steps
+    )
+    return turn_notice(
+        kind,
+        locale=locale,
+        progress=progress,
+        attempt=attempt,
+        steps=steps,
+        used=f"{max(0, int(tokens_used)):,}",
+        budget=f"{max(0, int(token_budget)):,}",
+        minutes=max(1, int(round(second_budget / 60))) if second_budget else 0,
+    )
+
+
 def _usage_tokens(usage: Usage) -> int:
-    """Whole-turn token accounting, same definition as contract §33 subagents."""
-    return int(usage.input_tokens + usage.output_tokens + usage.reasoning_tokens)
+    """Contract §34: the turn budget counts *real work*, not prompt cache hits.
+
+    ``input_tokens`` is the provider's ``prompt_tokens``, which already includes
+    the cached part of the prompt. A cache hit costs about an order of magnitude
+    less, so charging it to the budget drains the budget orders of magnitude too
+    early (a 44 s / 18 step turn reported "budget exhausted"). Only the
+    non-cached input, output and reasoning tokens count.
+
+    ``input_tokens - cached_tokens`` is floored at 0: a provider that reports
+    ``cached_tokens > input_tokens`` is broken, not a negative budget.
+    """
+    input_non_cached = int(usage.input_tokens) - int(usage.cached_tokens)
+    return max(0, input_non_cached) + int(usage.output_tokens) + int(usage.reasoning_tokens)
 
 
 def _error_summary(exc: BaseException, limit: int = 300) -> str:
@@ -595,6 +687,20 @@ class Agent:
         checkpoints = int(turn.get("checkpoints") or 0)
         if checkpoints:
             data["checkpoints"] = checkpoints
+        # Contract §34 rule 4: which hard budget ended the turn (when one did).
+        # All three fields are optional; an older client ignores them and keeps
+        # rendering `reason: checkpoint_exhausted` exactly as before.
+        budget_hit = turn.get("budget_hit")
+        if budget_hit in {"tokens", "seconds"}:
+            data["budget_hit"] = budget_hit
+            data["tokens_used"] = max(0, int(turn.get("tokens_used") or 0))
+            # `budget` is in the unit `budget_hit` names: tokens for "tokens",
+            # seconds for "seconds".
+            data["budget"] = (
+                self.turn_budget_tokens
+                if budget_hit == "tokens"
+                else float(self.turn_budget_seconds)
+            )
         error = turn.get("error")
         if reason == "error" and error:
             # A one-line summary, never a stack trace: the client renders it next
@@ -622,6 +728,7 @@ class Agent:
             "duration_ms": duration_ms,
             "steps": steps,
             "checkpoints": int(turn.get("checkpoints") or 0),
+            "budget_hit": turn.get("budget_hit"),
             "finished_at": iso_now(),
         }
 
@@ -681,6 +788,9 @@ class Agent:
                 session_id, assistant, "".join(self._state[session_id].get("reasoning", []))
             )
             tokens_used += _usage_tokens(usage)
+            # Contract §34: keep the running total on the turn so `turn.finished`
+            # and the wrap-up notice can report it without recomputing anything.
+            turn["tokens_used"] = tokens_used
             if not tool_calls:
                 await self._finish_assistant_message(
                     session_id,
@@ -707,6 +817,7 @@ class Agent:
                     turn.get("steps"),
                 )
                 stop_cause = "checkpoint_exhausted"
+                turn["budget_hit"] = budget_hit
                 break
             if window_steps >= self.max_iterations:
                 # Contract §34: reaching the interval is a *checkpoint*, not the
@@ -727,7 +838,9 @@ class Agent:
             # Contract §34 rule 2: out of automatic continuations (or out of
             # budget) — the model first hands back "done / remaining", then the
             # turn ends as `checkpoint_exhausted`. Never a silent stop.
-            await self._finish_checkpoint_exhausted(session_id, turn, model, attempt=attempt)
+            await self._finish_checkpoint_exhausted(
+                session_id, turn, model, attempt=attempt, tokens_used=tokens_used
+            )
 
         await self._set_status(session_id, "idle")
 
@@ -781,6 +894,7 @@ class Agent:
         model: str | None,
         *,
         attempt: int,
+        tokens_used: int = 0,
     ) -> None:
         """Wrap the turn up: ask for done/remaining, then close it honestly.
 
@@ -811,12 +925,17 @@ class Agent:
             )
         except Exception as exc:  # noqa: BLE001 - the turn must still close
             log.warning("wrap-up round failed for %s: %s", session_id, exc)
+        tokens_used += _usage_tokens(usage)
+        turn["tokens_used"] = tokens_used
         if not str(text).strip():
             # A silent wrap-up would reproduce the §29 defect ("… and then nothing").
-            notice = turn_notice(
-                "checkpoint_exhausted",
+            notice = checkpoint_notice(
                 attempt=attempt,
                 steps=int(turn.get("steps") or 0),
+                budget_hit=turn.get("budget_hit"),
+                tokens_used=tokens_used,
+                token_budget=self.turn_budget_tokens,
+                second_budget=self.turn_budget_seconds,
             )
             await self._append_notice(session_id, assistant, notice, kind="checkpoint_exhausted")
             text = notice

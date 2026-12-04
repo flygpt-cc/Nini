@@ -192,7 +192,10 @@ async def test_silent_wrap_up_still_leaves_a_visible_line(tmp_path):
     messages = await runtime.list_messages(session.id)
     last = [message for message in messages if str(message.role) == "assistant"][-1]
     text = "".join(part.text or "" for part in last.parts if str(part.type) == "text")
-    assert "自动继续 0 次" in text and "继续" in text
+    # Contract §34: `attempt == 0` must state the step count, never "已自动继续 0 次".
+    assert "本回合共 2 步" in text
+    assert "自动继续" not in text
+    assert "继续" in text
     assert (last.model_extra.get("data") or {}).get("notice") == "checkpoint_exhausted"
     await runtime.stop()
 

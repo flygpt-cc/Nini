@@ -40,7 +40,7 @@ def checkpoint(fake: FakeClient, attempt: int, *, message_id: str = MID, **extra
     return fake.make("turn.checkpoint", data)
 
 
-def finished(fake: FakeClient, reason: str, *, checkpoints: int | None = 3) -> dict:
+def finished(fake: FakeClient, reason: str, *, checkpoints: int | None = 3, **extra: Any) -> dict:
     data: dict[str, Any] = {
         "message_id": MID,
         "reason": reason,
@@ -49,6 +49,7 @@ def finished(fake: FakeClient, reason: str, *, checkpoints: int | None = 3) -> d
     }
     if checkpoints is not None:
         data["checkpoints"] = checkpoints
+    data.update(extra)
     return fake.make("turn.finished", data)
 
 
@@ -206,3 +207,83 @@ async def test_a_completed_turn_clears_a_stale_offer() -> None:
         assert app.store.is_checkpoint_exhausted() is False
         assert "已达自动继续上限" not in app.turn_status.plain_text
         assert started["type"] == "turn.started"
+
+
+# ------------------------------------------------- budget-hit copy (§34 rule 4)
+
+
+async def test_a_token_budget_stop_names_the_token_budget_not_the_cap() -> None:
+    """The reported defect: an 18-step / 0-continuation turn showed the cap copy."""
+    fake = FakeClient(auto_reply=False)
+    async with tui(fake) as (app, pilot):
+        fake.push(*answer(fake))
+        fake.push(fake.make("turn.started", {"message_id": "m_user"}))
+        fake.push(
+            finished(
+                fake,
+                "checkpoint_exhausted",
+                checkpoints=None,
+                budget_hit="tokens",
+                tokens_used=402_113,
+                budget=400_000,
+            )
+        )
+        await settle(pilot, 0.2)
+
+        status = app.turn_status.plain_text
+        assert app.store.turn_budget_hit == "tokens"
+        assert "token 预算" in status
+        assert "token 预算用完" in status
+        # The cap copy is a lie here: nothing auto-continued, the tok budget fired.
+        assert "自动继续" not in status
+        assert "已达自动继续上限" not in status
+
+
+async def test_a_seconds_budget_stop_names_the_time_budget() -> None:
+    fake = FakeClient(auto_reply=False)
+    async with tui(fake) as (app, pilot):
+        fake.push(*answer(fake))
+        fake.push(fake.make("turn.started", {"message_id": "m_user"}))
+        fake.push(
+            finished(
+                fake,
+                "checkpoint_exhausted",
+                checkpoints=None,
+                budget_hit="seconds",
+                tokens_used=1200,
+                budget=1800,
+            )
+        )
+        await settle(pilot, 0.2)
+
+        status = app.turn_status.plain_text
+        assert app.store.turn_budget_hit == "seconds"
+        assert "时间预算" in status
+        assert "时间预算用完" in status
+
+
+async def test_zero_continuations_never_read_automatic_continued_once() -> None:
+    """`checkpoints` absent/0 → the step wording, never "已自动继续 1 次"."""
+    fake = FakeClient(auto_reply=False)
+    async with tui(fake) as (app, pilot):
+        fake.push(*answer(fake))
+        fake.push(fake.make("turn.started", {"message_id": "m_user"}))
+        fake.push(finished(fake, "checkpoint_exhausted", checkpoints=None))
+        await settle(pilot, 0.2)
+
+        status = app.turn_status.plain_text
+        assert "已连续自动继续" not in status
+        assert "到达步数检查点后暂停" in status
+        assert "已到检查点" in status
+        assert "继续" in status
+
+
+async def test_an_older_service_budget_hit_stays_empty() -> None:
+    fake = FakeClient(auto_reply=False)
+    async with tui(fake) as (app, pilot):
+        fake.push(*answer(fake))
+        fake.push(fake.make("turn.started", {"message_id": "m_user"}))
+        fake.push(finished(fake, "checkpoint_exhausted", checkpoints=3))
+        await settle(pilot, 0.2)
+        assert app.store.turn_budget_hit == ""
+        assert "已连续自动继续 3 次后暂停" in app.turn_status.plain_text

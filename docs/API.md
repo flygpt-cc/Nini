@@ -119,7 +119,7 @@ GET /ws?since=L  ->  hello(seq=0)  ->  只收 seq > L 的事件
 | --- | --- | --- |
 | `turn.started` | `{message_id, started_at}` | `message_id` = 本回合的用户消息 id |
 | `turn.checkpoint` | `{message_id, step, attempt, max_auto_continues, auto, tokens_used?, elapsed_ms?}` | 到达检查点间隔（§34）；**回合继续**，不发 `turn.finished` |
-| `turn.finished` | `{message_id, reason, duration_ms, steps, error?, iterations?, checkpoints?}` | `reason ∈ completed\|aborted\|error\|checkpoint_exhausted\|empty\|max_iterations(legacy)` |
+| `turn.finished` | `{message_id, reason, duration_ms, steps, error?, iterations?, checkpoints?, budget_hit?, tokens_used?, budget?}` | `reason ∈ completed\|aborted\|error\|checkpoint_exhausted\|empty\|max_iterations(legacy)` |
 
 - `turn.checkpoint`（协议 §34）：`max_iterations`（默认 32，`NINI_MAX_ITERATIONS`）是**检查点间隔**
   而不是回合上限。到点后同一回合继续（同一 `turn_id`、同一条用户消息、不重发上下文），
@@ -128,6 +128,10 @@ GET /ws?since=L  ->  hello(seq=0)  ->  只收 seq > L 的事件
 - `reason="checkpoint_exhausted"`：自动继续次数用尽（`NINI_MAX_AUTO_CONTINUES`，默认 3，`0` = 到点即停）
   或硬预算超限（`NINI_TURN_BUDGET_SECONDS` / `NINI_TURN_BUDGET_TOKENS`）。引擎会先让模型输出
   「已完成 / 剩余步骤」小结，再收尾；客户端据此显示「继续」动作，复用同一会话上下文。
+  预算超限时额外带 `budget_hit: "tokens" | "seconds"`、`tokens_used` 与 `budget`（单位跟
+  `budget_hit` 走：token 数或秒数），三者都可缺省，`reason` 枚举不变。
+  `NINI_TURN_BUDGET_TOKENS` 只计 `input_non_cached + output + reasoning`（缓存命中的 prompt
+  token 不计入），否则预算会提前几个数量级耗尽。
 - `duration_ms` 含工具执行时间；`steps` = 模型轮次（TUI「完成 · N 步」；含自动继续的轮次与收尾轮）。
 - `error` 只有 `reason="error"` 时出现，是一行摘要（`<code>: <message>`），不是堆栈。
 - 空响应 / 只有工具 / 检查点用尽时，服务端会在 assistant 消息上追加一条可见 `text` part
@@ -136,7 +140,7 @@ GET /ws?since=L  ->  hello(seq=0)  ->  只收 seq > L 的事件
 - 去重规则不变：`turn.*` 是普通持久事件，按 `seq` 去重；`reason=aborted` 的回合也一定有
   `turn.finished`，客户端不能把「等 message.completed」当唯一终态信号。
 - 冷启动：`GET /api/sessions/{id}` 可选返回 `last_turn:{message_id, reason, duration_ms,
-  steps, checkpoints, finished_at}`（runtime 不提供时缺省），供客户端显示上次回合终态；
+  steps, checkpoints, budget_hit, finished_at}`（runtime 不提供时缺省），供客户端显示上次回合终态；
   事件流仍是唯一真源。
 
 ---

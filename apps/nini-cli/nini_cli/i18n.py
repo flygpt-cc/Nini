@@ -243,10 +243,30 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "已连续自动继续 {count} 次后暂停",
         "Paused after {count} automatic continuations",
     ),
+    # Contract §34: `continuations == 0` (a hard budget stopped the turn before
+    # any auto-continue) must not read "已自动继续 0 次".
+    "tui.turn.checkpointExhaustedPlain": (
+        "到达步数检查点后暂停",
+        "Paused at the step checkpoint",
+    ),
+    "tui.turn.budgetTokens": ("达到 token 预算后暂停", "Paused at the token budget"),
+    "tui.turn.budgetSeconds": ("达到单回合时间预算后暂停", "Paused at the turn time budget"),
     "tui.checkpoint.marker": ("↳ 已自动继续 ×{count}", "↳ auto-continued ×{count}"),
     "tui.checkpoint.exhaustedTail": (
         "已达自动继续上限 · {key} 继续",
         "auto-continue cap reached · {key} to continue",
+    ),
+    "tui.checkpoint.plainTail": (
+        "已到检查点 · {key} 继续",
+        "checkpoint reached · {key} to continue",
+    ),
+    "tui.checkpoint.budgetTokensTail": (
+        "token 预算用完 · {key} 继续",
+        "token budget spent · {key} to continue",
+    ),
+    "tui.checkpoint.budgetSecondsTail": (
+        "时间预算用完 · {key} 继续",
+        "time budget spent · {key} to continue",
     ),
     "tui.checkpoint.continuePrompt": ("继续", "Continue"),
     # §1.6.1: the animated row's model tag and the key hints on its right edge.
@@ -741,6 +761,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "{title}：丢弃 {dropped} 条消息 · 截断 {truncated} 条",
         "{title}: {dropped} messages dropped · {truncated} truncated",
     ),
+    # Contract §34: the turn budgets, so "why did the turn stop" is one screen.
+    "cli.status.turnSteps": ("检查点 {steps} 步", "checkpoint {steps} steps"),
+    "cli.status.turnContinues": ("自动继续 {count} 次", "auto-continue {count}x"),
+    "cli.status.turnTokens": ("token 预算 {tokens}", "token budget {tokens}"),
+    "cli.status.turnSeconds": ("时间预算 {minutes} 分钟", "time budget {minutes} min"),
     # -------------------------------------------------------------- CLI: pair
     "cli.pair.code": ("配对码：{code}", "pairing code: {code}"),
     "cli.pair.expiresIn": ("  {n}s 内有效", "  expires in {n}s"),

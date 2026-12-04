@@ -1012,11 +1012,19 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
    「已完成 / 剩余步骤」小结，再以 `turn.finished{reason:"checkpoint_exhausted"}` 结束。
 3. `turn.finished` 新增可选字段 `checkpoints: N`（本回合自动继续次数）。
 4. 硬上限用资源表达：`turn_budget_seconds`（默认 1800）与 `turn_budget_tokens`
-   （默认 400000）。任一超限也走第 2 条的收尾路径，`reason:"checkpoint_exhausted"`。
-5. 客户端：
+   （默认 400000）。任一超限也走第 2 条的收尾路径，`reason:"checkpoint_exhausted"`，
+   并带可选字段 `budget_hit: "tokens" | "seconds"`、`tokens_used`、`budget`
+   （`budget` 的单位由 `budget_hit` 决定：token 数或秒数）。三个字段都可缺省，
+   老客户端忽略；`reason` 枚举不变。
+5. `turn_budget_tokens` **只计真实工作量**：`input_non_cached + output + reasoning`
+   （`input_tokens - cached_tokens`，下限 0）。缓存命中的 prompt token 便宜一个数量级，
+   不计入预算，否则预算会提前几个数量级耗尽。
+6. 客户端：
    - 收到 checkpoint → 在对应消息后渲染一行 `↳ 已自动继续 ×N`（可点击展开细节）；
    - 收到 `checkpoint_exhausted` → 显示「继续」动作，复用同一会话上下文；
    - 老客户端忽略该事件即回到旧行为（只是看不到标记）。
-6. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`、
+7. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`、
    `NINI_TURN_BUDGET_SECONDS`、`NINI_TURN_BUDGET_TOKENS`；`NINI_MAX_AUTO_CONTINUES=0`
-   等价旧行为（到达检查点即停）。
+   等价旧行为（到达检查点即停）。`GET /api/info` 暴露 `max_iterations`、
+   `max_auto_continues`、`turn_budget_seconds`、`turn_budget_tokens`（平铺）以及等价的
+   `turn{}` 对象，`nini status` 的 `turn` 行展示同样四个数。

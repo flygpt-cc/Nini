@@ -135,6 +135,7 @@ def phase_text(
     steps: int = 0,
     error: str = "",
     continuations: int = 0,
+    budget_hit: str = "",
 ) -> str:
     """The words after the glyph — one per contract state."""
 
@@ -165,10 +166,32 @@ def phase_text(
     if state == "max_iterations":
         return t("tui.turn.maxIterations", steps=max(0, int(steps)) or 32)
     if state == "checkpoint_exhausted":
-        # Contract §34: the turn paused on purpose; the copy counts the
-        # auto-continues that already happened.
-        return t("tui.turn.checkpointExhausted", count=max(1, int(continuations)))
+        # Contract §34: the turn paused on purpose. Name the *actual* budget —
+        # blaming the continuation cap when a token/time budget fired is the
+        # reported defect. `continuations == 0` must never read "已自动继续 0 次".
+        if budget_hit == "tokens":
+            return t("tui.turn.budgetTokens")
+        if budget_hit == "seconds":
+            return t("tui.turn.budgetSeconds")
+        if int(continuations) > 0:
+            return t("tui.turn.checkpointExhausted", count=int(continuations))
+        return t("tui.turn.checkpointExhaustedPlain")
     return ""
+
+
+def _checkpoint_tail(*, budget_hit: str = "", continuations: int = 0, key: str = "enter") -> str:
+    """Contract §34: the right-aligned action under a paused turn.
+
+    It must name the same limit the body named — "已达自动继续上限" next to a token
+    budget hit is exactly the confusion that was reported.
+    """
+    if budget_hit == "tokens":
+        return t("tui.checkpoint.budgetTokensTail", key=key)
+    if budget_hit == "seconds":
+        return t("tui.checkpoint.budgetSecondsTail", key=key)
+    if int(continuations) > 0:
+        return t("tui.checkpoint.exhaustedTail", key=key)
+    return t("tui.checkpoint.plainTail", key=key)
 
 
 def _glyph(state: str, frame: int, faded: bool) -> tuple[str, str]:
@@ -350,6 +373,7 @@ def compose_status_line(
     keys: StatusKeys | None = None,
     continuations: int = 0,
     continue_key: str = "enter",
+    budget_hit: str = "",
 ) -> Text:
     """Build the one status row for ``state`` at ``width`` cells.
 
@@ -371,6 +395,7 @@ def compose_status_line(
         steps=steps,
         error=error,
         continuations=continuations,
+        budget_hit=budget_hit,
     )
     body_style = _body_style(state, faded)
 
@@ -379,8 +404,13 @@ def compose_status_line(
         if state == "checkpoint_exhausted":
             # The action is the point of this line: right-aligned so it reads as
             # "the app is waiting for you", never as another failure notice.
+            # Contract §34: the tail names the same budget the body just named.
             tail = Text(
-                t("tui.checkpoint.exhaustedTail", key=continue_key or "enter"),
+                _checkpoint_tail(
+                    budget_hit=budget_hit,
+                    continuations=continuations,
+                    key=continue_key or "enter",
+                ),
                 style=pal.FAINT if faded else pal.WARN,
             )
         return _finished_line(

@@ -392,6 +392,11 @@ async def info(request: Request) -> dict[str, Any]:
         # the automatic-continuation ceiling and the hard budgets. Every field is
         # null when the live runtime does not implement §34 (stub / adapter).
         "max_iterations": runtime_info.get("max_iterations"),
+        # Contract §34: the same four numbers, flat, so a client (and
+        # `nini status`) can read them without knowing the nested shape.
+        "max_auto_continues": runtime_info.get("max_auto_continues"),
+        "turn_budget_seconds": runtime_info.get("turn_budget_seconds"),
+        "turn_budget_tokens": runtime_info.get("turn_budget_tokens"),
         "turn": {
             "steps": runtime_info.get("max_iterations"),
             "max_auto_continues": runtime_info.get("max_auto_continues"),

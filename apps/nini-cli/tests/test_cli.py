@@ -281,6 +281,45 @@ def test_status_shows_service_info(respx_mock, tmp_path: Path) -> None:
     assert "token" in result.stdout
 
 
+def test_status_shows_the_turn_budgets(respx_mock, tmp_path: Path) -> None:
+    """Contract §34: `nini status` answers "why did the turn stop" from one screen."""
+    base = "https://svc.test"
+    respx_mock.get(f"{base}/health").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "name": "nini-service", "version": "0.1.0"}
+        )
+    )
+    respx_mock.get(f"{base}/api/info").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "server_id": "srv_1",
+                "name": "nini-service",
+                "version": "0.1.0",
+                "protocol": PROTOCOL_VERSION,
+                "workspace": "/w",
+                "capabilities": ["sessions"],
+                "max_iterations": 32,
+                "max_auto_continues": 3,
+                "turn_budget_seconds": 1800.0,
+                "turn_budget_tokens": 400_000,
+            },
+        )
+    )
+    respx_mock.get(f"{base}/api/sessions").mock(
+        return_value=httpx.Response(200, json={"items": []})
+    )
+    mock_relay_status(respx_mock, base)
+
+    result = runner.invoke(app, ["status"], env=env_for(tmp_path, base))
+    assert result.exit_code == 0, result.stdout
+    assert "turn" in result.stdout
+    assert t("cli.status.turnSteps", steps=32) in result.stdout
+    assert t("cli.status.turnContinues", count=3) in result.stdout
+    assert t("cli.status.turnTokens", tokens="400,000") in result.stdout
+    assert t("cli.status.turnSeconds", minutes=30) in result.stdout
+
+
 def test_status_reports_rejected_token(respx_mock, tmp_path: Path) -> None:
     base = "https://svc.test"
     respx_mock.get(f"{base}/health").mock(

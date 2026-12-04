@@ -1363,6 +1363,7 @@ class NiniTUIApp(App[None]):
                 keys=self._status_keys(),
                 continuations=store.checkpoint_exhausted_count(),
                 continue_key=self._primary_key("input.submit") or "enter",
+                budget_hit=store.turn_budget_hit,
             )
         except Exception:  # noqa: BLE001 — not mounted yet / teardown
             return

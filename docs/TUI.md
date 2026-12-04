@@ -727,6 +727,30 @@ import，帧号是入参，可用假时钟断言）+ `widgets.py::TurnStatus`（
 旧 service 没有 turn 事件时仍走 §1.6 的推断路径，动画不会卡在 spinner（`message.completed`
 → 终态 → 停表）。
 
+#### 1.6.2 检查点与「哪个预算」的提示（N112，2026-12-04）
+
+用户口径：截图里显示 **「本回合已自动继续 0 次（共 18 步），达到上限」**，但生产事件是
+`{"reason":"checkpoint_exhausted","steps":18,"iterations":32,"duration_ms":44028}`——
+18 步、0 次自动继续、44 秒。既不是步数上限也不是自动继续上限，**是 token 预算**；
+旧文案把原因全说错了。两处修正：
+
+1. **口径**：`turn_budget_tokens` 只计 `input_non_cached + output + reasoning`
+   （`input_tokens - cached_tokens`，下限 0）。缓存命中的 prompt token 便宜一个数量级，
+   算进预算会让 400k 提前几个数量级耗尽（契约 §34 rule 5）。
+2. **文案**：引擎写进转录的 notice 与状态行都按 `turn.finished.budget_hit` 分三路：
+
+```
+token 预算（attempt == 0）：本回合共 18 步，达到 token 预算（402,113/400,000）。
+                            发送「继续」会重置预算，或把任务拆小。
+时间预算（attempt == 0）：  本回合共 22 步，达到单回合时间预算（30 分钟）。发送「继续」会重置预算，或把任务拆小。
+步数上限（attempt > 0）：    本回合已自动继续 3 次（共 96 步），达到上限。发送「继续」可以接着做，或把任务拆小。
+```
+
+- `attempt == 0` 时**不出现**「已自动继续 0 次」，直接说步数/预算。
+- 状态行同步：`⏸ 达到 token 预算后暂停 · token 预算用完 · enter 继续`（时间预算同理，
+  步数保留 `已连续自动继续 N 次后暂停 · 已达自动继续上限`；`N=0` 时改为
+  `到达步数检查点后暂停 · 已到检查点`）。老 service 不发 `budget_hit` → 回到步数文案。
+
 测试：`test_tui_turn_status.py`（13，含 fake clock 12s、各 reason 文案、无 idle timer、
 旧 service 推断）；截图：`turn-running.png` / `turn-empty.png` / `turn-completed.png`
 （N95）与上面 N97 的六张。

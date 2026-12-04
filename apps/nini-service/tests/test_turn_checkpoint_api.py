@@ -117,6 +117,10 @@ def test_stub_runtime_does_not_advertise_turn_checkpoint(client):
     assert "turn.checkpoint" not in info["capabilities"], (
         "the in-process stub never publishes checkpoints"
     )
+    # Contract §34: the flat copies are present but null (the stub has no turn).
+    assert info["max_auto_continues"] is None
+    assert info["turn_budget_seconds"] is None
+    assert info["turn_budget_tokens"] is None
     assert info["turn"] == {
         "steps": None,
         "max_auto_continues": None,
@@ -167,6 +171,11 @@ def test_info_advertises_turn_checkpoint_with_its_numbers(core_checkpoint_live) 
 
         assert "turn.checkpoint" in info["capabilities"]
         assert info["max_iterations"] == 2, "the checkpoint interval keeps its old key"
+        # Contract §34: the same four numbers flat, so `nini status` can print
+        # them without knowing the nested shape.
+        assert info["max_auto_continues"] == 2
+        assert info["turn_budget_seconds"] == 1800.0
+        assert info["turn_budget_tokens"] == 400_000
         assert info["turn"] == {
             "steps": 2,
             "max_auto_continues": 2,

@@ -271,7 +271,10 @@ async def test_exhausted_budget_reports_checkpoint_exhausted_with_a_visible_line
     messages = await runtime.list_messages(session.id)
     assistant = assistant_messages(messages)[-1]
     text = "".join(part.text or "" for part in assistant.parts if str(part.type) == "text")
-    assert "自动继续 0 次" in text
+    # Contract §34: no automatic continuation happened (`attempt == 0`), so the
+    # notice states the step count instead of "已自动继续 0 次".
+    assert "本回合共 3 步" in text
+    assert "自动继续" not in text
     assert "继续" in text
     assert not (tmp_path / "ws" / "g2.txt").exists(), "the budget really stops the loop"
     await runtime.stop()

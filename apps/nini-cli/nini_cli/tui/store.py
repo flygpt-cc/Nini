@@ -194,6 +194,9 @@ class TuiStore:
         self.turn_tool: str = ""
         self.turn_error: str = ""
         self.turn_steps: int = 0
+        #: Contract §34: ``"tokens" | "seconds" | ""`` — which hard budget ended
+        #: the turn, so the status line can name it instead of blaming the steps.
+        self.turn_budget_hit: str = ""
         self.turn_started_at: float | None = None
         self.turn_finished_at: float | None = None
         self.turn_duration_ms: int | None = None
@@ -640,6 +643,7 @@ class TuiStore:
         self.turn_tool = ""
         self.turn_error = ""
         self.turn_steps = 0
+        self.turn_budget_hit = ""
         self.turn_started_at = time.monotonic()
         self.turn_finished_at = None
         self.turn_duration_ms = None
@@ -690,6 +694,7 @@ class TuiStore:
         duration_ms: int | None = None,
         steps: int | None = None,
         error: str = "",
+        budget_hit: str = "",
     ) -> Change:
         """A turn ended (``turn.finished`` or a local/fallback inference)."""
 
@@ -704,6 +709,9 @@ class TuiStore:
             self.turn_steps = max(0, steps)
         self.turn_state = state
         self.turn_error = error
+        # Contract §34: only an optional, additive field — an older service sends
+        # nothing and the status line falls back to the step wording.
+        self.turn_budget_hit = budget_hit if budget_hit in {"tokens", "seconds"} else ""
         self.turn_finished_at = now
         self.turn_duration_ms = (
             max(0, int(duration_ms))
@@ -994,6 +1002,7 @@ class TuiStore:
                 duration_ms=_duration(data.get("duration_ms")),
                 steps=_seq_or_none(data.get("steps")),
                 error=_str(data.get("error")),
+                budget_hit=_str(data.get("budget_hit")),
             )
             # §34: only the cap end leaves the 「继续」 affordance behind; every
             # other reason (including a resumed turn's completion) clears it.
