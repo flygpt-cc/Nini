@@ -99,6 +99,11 @@ PINNED: list[tuple[str, str, str]] = [
 VERSION_LITERALS = [
     "apps/nini-cli/nini_cli/__init__.py",
     "apps/nini-service/nini_service/__init__.py",
+    "apps/nini/nini_app/__init__.py",
+    "apps/nini-relay/nini_relay/__init__.py",
+    "packages/nini-adapter/nini_adapter/__init__.py",
+    "packages/nini-client/nini_client/__init__.py",
+    "packages/nini-protocol/nini_protocol/__init__.py",
 ]
 
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?$")
