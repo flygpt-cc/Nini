@@ -377,6 +377,12 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "tui.hover.text": ("↗ 点击输入", "↗ click to type"),
     "tui.newFailed": ("新建会话失败：{detail}", "Could not create the session: {detail}"),
+    # R1: the session cwd is outside workspace ∪ registered project roots.
+    "tui.cwdNotAllowed": (
+        "路径不在已登记的项目根内：{path}。先在该目录运行 nini，或用 nini workspace add 登记",
+        "That path is not inside a registered project root: {path}. Start nini in "
+        "that directory, or register it with nini workspace add",
+    ),
     "tui.openFailed": ("打开会话失败：{detail}", "Could not open the session: {detail}"),
     "tui.deleteFailed": ("删除会话失败：{detail}", "Could not delete the session: {detail}"),
     "tui.approveFailed": ("审批提交失败：{detail}", "Could not send the approval: {detail}"),
@@ -826,6 +832,18 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.turn.sessionError": ("会话进入错误状态", "session entered error state"),
     "cli.service.error": ("service 错误：{detail}", "service error: {detail}"),
     # -------------------------------------------------------------- CLI: misc
+    "cli.registerFailed": (
+        "登记项目根失败（会话仍会尝试创建）：{detail}",
+        "Could not register the project root (the session is still attempted): {detail}",
+    ),
+    "cli.rootNotAllowed": (
+        "路径不在已登记的项目根内：{path}",
+        "That path is not inside a registered project root: {path}",
+    ),
+    "cli.rootNotAllowedHint": (
+        "先在该目录运行 nini，或 POST /api/workspaces 登记该路径",
+        "Start nini in that directory, or register it with POST /api/workspaces",
+    ),
     "cli.run.defaultModel": ("默认模型", "default model"),
     "cli.attach.header": (
         "已接入 {session} · {title} · {model}",

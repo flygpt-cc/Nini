@@ -36,7 +36,11 @@ class TuiClient(Protocol):
 
     async def page_sessions(self, limit: int = 30, before: str | None = None) -> dict[str, Any]: ...
 
-    async def create_session(self, title: str | None = None) -> dict[str, Any]: ...
+    async def create_session(
+        self, title: str | None = None, *, model: str | None = None, cwd: str | None = None
+    ) -> dict[str, Any]: ...
+
+    async def register_workspace(self, path: str) -> dict[str, Any]: ...
 
     async def delete_session(self, session_id: str) -> None: ...
 
@@ -143,10 +147,15 @@ class NiniClientAdapter:
         return await self._client.list_sessions_page(limit=limit, before=before)
 
     async def create_session(
-        self, title: str | None = None, *, model: str | None = None
+        self, title: str | None = None, *, model: str | None = None, cwd: str | None = None
     ) -> dict[str, Any]:
         self.requests.add("session.create")
-        return await self._client.create_session(title=title, model=model)
+        return await self._client.create_session(title=title, model=model, cwd=cwd)
+
+    async def register_workspace(self, path: str) -> dict[str, Any]:
+        """R1: make the shell's project root writable before creating a session."""
+        self.requests.add("workspace.register")
+        return await self._client.register_workspace(path)
 
     async def delete_session(self, session_id: str) -> None:
         self.requests.add("session.delete")

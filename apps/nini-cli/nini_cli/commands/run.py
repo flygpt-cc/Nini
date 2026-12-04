@@ -17,6 +17,7 @@ from nini_cli.config import Config
 from nini_cli.events import EventPrinter
 from nini_cli.i18n import t
 from nini_cli.permissions import DEFAULT_PROMPT_TIMEOUT, PermissionBroker
+from nini_cli.roots import ensure_root_registered
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 from nini_cli.turn import run_turn, with_interrupt_guard
 
@@ -96,7 +97,11 @@ def run(
         ui.hint(start_hint())
         raise typer.Exit(EXIT_CONNECTION) from exc
     except NiniHTTPError as exc:
-        ui.error(f"service rejected the request: {exc}")
+        if getattr(exc, "code", None) == "root_not_allowed":
+            ui.error(t("cli.rootNotAllowed", path=os.getcwd()))
+            ui.hint(t("cli.rootNotAllowedHint"))
+        else:
+            ui.error(f"service rejected the request: {exc}")
         raise typer.Exit(EXIT_CONNECTION) from exc
     except NiniClientError as exc:
         ui.error(f"run failed: {exc}")
@@ -121,6 +126,12 @@ async def _run(
 
     async with client_for(cfg) as client:
         target = model or cfg.default_model
+        # R1: `cwd=os.getcwd()` is only allowed inside workspace ∪ registered
+        # roots, so register this shell's project root first (best effort: a
+        # pre-R1 daemon 404s and the session is created exactly like before).
+        _, register_error = await ensure_root_registered(client)
+        if register_error:
+            ui.note(t("cli.registerFailed", detail=register_error))
         try:
             if session_id:
                 session = await client.get_session(session_id)

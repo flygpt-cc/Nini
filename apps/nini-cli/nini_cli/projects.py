@@ -36,7 +36,6 @@ with ``NINI_HOME`` or an explicit service URL (``NINI_SERVICE_URL`` /
 from __future__ import annotations
 
 import contextlib
-import hashlib
 import json
 import os
 import secrets
@@ -51,6 +50,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
+from nini_core.roots import project_id as core_project_id
+from nini_core.roots import project_name as core_project_name
 
 from nini_cli.config import Config, load_config, nini_home
 from nini_cli.workspace import (
@@ -165,13 +166,18 @@ def git_meta(root: str | Path) -> tuple[str | None, str | None]:
 
 
 def project_id(root: str | Path) -> str:
-    return hashlib.sha256(str(realpath(root)).encode("utf-8")).hexdigest()[:12]
+    """``sha256(realpath)[:12]`` — one implementation, shared with the daemon (R1).
+
+    The service writes the same id into ``projects.id`` when it registers a root
+    at runtime, so a shell and `POST /api/workspaces` cannot fork two rows for
+    one directory.
+    """
+    return core_project_id(root)
 
 
 def project_name(root: str | Path, id_: str | None = None) -> str:
-    ident = id_ or project_id(root)
-    base = Path(realpath(root)).name or "project"
-    return f"{base}-{ident[:8]}"
+    """``"<basename>-<first 8 of id>"`` — same row name the daemon writes."""
+    return core_project_name(root, id_)
 
 
 def projects_root() -> Path:

@@ -2241,18 +2241,29 @@ class NiniTUIApp(App[None]):
     async def _new_session(self) -> None:
         client = self._ensure_client()
         model = self._new_model or None
+        cwd = os.getcwd()
+        # R1: the daemon writes into workspace ∪ registered roots, so register the
+        # directory this TUI was launched in before asking for a session there.
+        await self._register_root(client)
         try:
             if supports(client, "create_session"):
                 try:
                     # The default title is data (stored in the DB), not UI copy:
                     # keep the protocol default so tests and the web console
                     # agree on what a fresh session is called.
-                    created = await client.create_session("New session", model=model)  # type: ignore[call-arg]
+                    created = await client.create_session(  # type: ignore[call-arg]
+                        "New session", model=model, cwd=cwd
+                    )
                 except TypeError:
-                    created = await client.create_session("New session")
+                    try:
+                        created = await client.create_session("New session", model=model)  # type: ignore[call-arg]
+                    except TypeError:  # a minimal client that only takes the title
+                        created = await client.create_session("New session")  # type: ignore[call-arg]
             else:  # pragma: no cover - protocol requires it
                 raise RuntimeError("client cannot create sessions")
         except Exception as exc:  # noqa: BLE001
+            if getattr(exc, "code", None) == "root_not_allowed":
+                self._toast(t("tui.cwdNotAllowed", path=cwd), severity="warning")
             self.store.add_system_message("! " + t("tui.newFailed", detail=exc))
             self._refresh_views(Change(structural=True))
             return
@@ -2261,6 +2272,18 @@ class NiniTUIApp(App[None]):
             return
         self.store.upsert_session(created)
         await self._switch_session(session_id)
+
+    async def _register_root(self, client: TuiClient) -> None:
+        """Best effort R1: make this shell's project root writable on the daemon.
+
+        A pre-R1 daemon answers 404, which is not an error (`nini` behaves exactly
+        like today). Anything else is a warning, never a blocked new session.
+        """
+        from nini_cli.roots import ensure_root_registered
+
+        _, error = await ensure_root_registered(client)
+        if error:
+            self._toast(t("cli.registerFailed", detail=error), severity="warning")
 
     async def _switch_session(self, session_id: str) -> None:
         await self.open_session(session_id)

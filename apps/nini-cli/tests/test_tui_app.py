@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -89,6 +90,10 @@ class FakeClient:
         self.resolved: list[tuple[str, str]] = []
         self.created: list[str | None] = []
         self.created_models: list[str | None] = []
+        # R1: the TUI registers the shell's project root, then sends its cwd.
+        self.created_cwds: list[str | None] = []
+        self.registered: list[str] = []
+        self.create_error: Exception | None = None
         self.deleted: list[str] = []
         self.since_calls: list[int] = []
         self.paired = paired
@@ -154,10 +159,17 @@ class FakeClient:
         return [dict(item) for item in self.sessions]
 
     async def create_session(
-        self, title: str | None = None, *, model: str | None = None
+        self,
+        title: str | None = None,
+        *,
+        model: str | None = None,
+        cwd: str | None = None,
     ) -> dict[str, Any]:
+        if self.create_error is not None:
+            raise self.create_error
         self.created.append(title)
         self.created_models.append(model)
+        self.created_cwds.append(cwd)
         session = {
             "id": f"ses_new{len(self.created)}",
             "title": title or "New session",
@@ -167,6 +179,10 @@ class FakeClient:
         }
         self.sessions.insert(0, session)
         return dict(session)
+
+    async def register_workspace(self, path: str) -> dict[str, Any]:
+        self.registered.append(path)
+        return {"root": {"path": path}}
 
     async def delete_session(self, session_id: str) -> None:
         self.deleted.append(session_id)
@@ -612,6 +628,34 @@ async def test_ctrl_n_creates_and_switches_session() -> None:
         assert fake.created == ["New session"]
         assert app.store.active_session == "ses_new1"
         assert "New session" in app.sidebar.titles
+
+
+async def test_ctrl_n_registers_root_and_sends_cwd(tmp_path, monkeypatch) -> None:
+    """R1: `cd ~/other-repo && nini` must create the session *there*."""
+    monkeypatch.setattr("nini_cli.roots.host_root", lambda: tmp_path)
+    fake = FakeClient()
+    async with tui(fake) as (app, pilot):
+        await pilot.press("ctrl+n")
+        await settle(pilot, 0.25)
+    assert fake.registered == [str(tmp_path)]
+    assert fake.created_cwds == [os.getcwd()]
+
+
+async def test_new_session_surfaces_root_not_allowed() -> None:
+    """A refused cwd must say "not in a registered project root", not a bare 403."""
+
+    class _RootNotAllowed(Exception):
+        code = "root_not_allowed"
+
+    fake = FakeClient()
+    fake.create_error = _RootNotAllowed("403 root_not_allowed")
+    async with tui(fake) as (app, pilot):
+        toasts: list[str] = []
+        app._toast = lambda message, **kwargs: toasts.append(message)
+        await pilot.press("ctrl+n")
+        await settle(pilot, 0.25)
+        assert toasts and "不在已登记的项目根内" in toasts[0]
+        assert app.store.active_session != "ses_new1"
 
 
 async def test_slash_new_command_creates_session() -> None:
