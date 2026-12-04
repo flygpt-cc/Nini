@@ -29,8 +29,14 @@
  *      live behind 查看全部 / `/api/sessions/{id}/children`.
  *
  * Dependency-light on purpose: `i18n.ts` + `sessionGroups.ts` only, so the node
- * test (`scripts/subagents.test.mjs`) compiles and imports it directly.
+ * test (`scripts/subagents.test.mjs`) compiles and imports it directly. The SDK
+ * import below is `import type`, which the compiler erases before node sees it.
  */
+
+import type {
+  SubagentChild as WireSubagentChild,
+  SubagentSummary as WireSubagentSummary,
+} from '@nini/sdk-ts';
 
 import { getLang } from './i18n';
 import { filterSessions } from './sessionGroups';
@@ -38,24 +44,27 @@ import { filterSessions } from './sessionGroups';
 /** Rows shown under a parent before 查看全部 takes over. */
 export const INLINE_CHILD_LIMIT = 5;
 
-export interface SubagentChild {
-  id: string;
+/**
+ * The view model is the SDK's §33 type with the two fields a tolerant client
+ * must not trust narrowed differently:
+ *
+ *   - `status` is `string`, not `SessionStatus`: a service may answer with
+ *     `queued` / `cancelled` / something newer, and the fold shows that token
+ *     instead of throwing on an unknown union member;
+ *   - `label` is `string`, not `string | null`: `parseSubagentChild` normalises
+ *     a missing agent name to `''` so no view has to branch on null.
+ *
+ * Everything else (ids, timestamps, counters) comes straight from the SDK, so a
+ * field added to the contract shows up here without being restated.
+ */
+export interface SubagentChild extends Omit<WireSubagentChild, 'label' | 'status'> {
   /** `explore` / `plan` / … — the agent name, not the session title. */
   label: string;
   /** `running` | `done` | `error` | `queued` | anything the service sends. */
   status: string;
-  started_at: string | null;
-  finished_at: string | null;
-  tool_calls: number;
-  tokens: number;
 }
 
-export interface SubagentSummary {
-  /** Every subagent of this parent (not just the ones listed inline). */
-  total: number;
-  running: number;
-  /** Total sessions in the subtree (children of children included). */
-  descendants: number;
+export interface SubagentSummary extends Omit<WireSubagentSummary, 'children'> {
   /** A sample — the service may send fewer than `total`. */
   children: SubagentChild[];
 }
@@ -153,10 +162,7 @@ export function splitSessionRows<T>(rows: T[]): { roots: T[]; children: T[] } {
 }
 
 /** The children a parent can already resolve from its loaded rows. */
-export function childRowsOf<T extends { id: string }>(
-  rows: T[],
-  parentId: string,
-): T[] {
+export function childRowsOf<T extends { id: string }>(rows: T[], parentId: string): T[] {
   return rows.filter((row) => parentIdOf(row) === parentId);
 }
 
@@ -169,9 +175,7 @@ export function parseChildrenResponse(raw: unknown): SubagentChild[] {
       : Array.isArray(rec(raw).children)
         ? (rec(raw).children as unknown[])
         : [];
-  return source
-    .map(parseSubagentChild)
-    .filter((child): child is SubagentChild => child !== null);
+  return source.map(parseSubagentChild).filter((child): child is SubagentChild => child !== null);
 }
 
 /**
@@ -278,7 +282,9 @@ export interface SubagentCopy {
 const ZH: SubagentCopy = {
   badge: (total) => `↳ ${total} 个子代理`,
   badgeAria: (total, running) =>
-    running > 0 ? `${total} 个子代理，${running} 个运行中，展开或收起列表` : `${total} 个子代理，展开或收起列表`,
+    running > 0
+      ? `${total} 个子代理，${running} 个运行中，展开或收起列表`
+      : `${total} 个子代理，展开或收起列表`,
   inlineListAria: (parentTitle) => `「${parentTitle}」的子代理`,
   viewAll: (total) => `查看全部 ${total} 个…`,
   sheetTitle: (parentTitle) => `「${parentTitle}」的子代理`,
@@ -379,7 +385,9 @@ export interface SubagentSearchResult<T> {
  * does not match), moved to the front, and the matching children are reported
  * so the caller can expand exactly them.
  */
-export function searchSessionRows<T extends { id: string; title: string; cwd?: string | null }>(input: {
+export function searchSessionRows<
+  T extends { id: string; title: string; cwd?: string | null },
+>(input: {
   /** Root rows, newest first. */
   roots: T[];
   /** Every child row the client knows about (may be empty when the service filters). */

@@ -13,7 +13,8 @@ import type {
   PermissionDecision,
   PermissionRequest,
   ServerHelloData,
-  Session,
+  Session as WireSession,
+  SessionSubagentsData,
 } from '@nini/sdk-ts';
 
 export type {
@@ -29,8 +30,8 @@ export type {
   PermissionRequest,
   ServerHelloData,
   ServerInfo,
-  Session,
   SessionSnapshot,
+  SessionSubagentsData,
   SessionStatus,
   Usage,
 } from '@nini/sdk-ts';
@@ -40,37 +41,34 @@ export { PROTOCOL_VERSION } from '@nini/sdk-ts';
 export type FileEntry = FileNode;
 
 /**
- * Contract §33 additive session fields. The SDK `Session` carries
- * `[key: string]: unknown`, so REST/WS rows already keep them and the reducer
- * stores the whole object; this alias makes the fields explicit for screens.
- * Parsing lives in `src/sessions/subagents.ts` (total, never throws).
+ * Contract §33 additive session fields. The names and nullability come from the
+ * SDK (`WireSession`), which owns the wire shape; only `subagent_summary` is
+ * loosened, because the phone stores the aggregate *opaque* and reads it back
+ * through `sessions/subagents.ts#subagentSummaryOf` (total, never throws). A
+ * service that ships an unknown child `status` or a bare `total` is therefore
+ * handled by the parser instead of being asserted into the SDK's strict union
+ * at the storage boundary.
  */
-export interface SessionSubagentFields {
-  /** `ses_…` of the parent; `null`/absent on a root row. */
-  parent_id?: string | null;
-  /** `root` | `subagent`; the service derives it from `parent_id`. */
-  kind?: 'root' | 'subagent' | string;
-  /** Agent name (`explore` / `plan` / …) of a sub-session. */
-  label?: string | null;
-  /** Present only on a parent with at least one child. */
-  subagent_summary?: {
-    total: number;
-    running: number;
-    descendants: number;
-    children: Array<{
-      id: string;
-      label: string | null;
-      status: string;
-      started_at: string | null;
-      finished_at: string | null;
-      tool_calls: number;
-      tokens: number;
-    }>;
-  } | null;
-}
+export type SessionSubagentFields = Omit<
+  Pick<WireSession, 'parent_id' | 'kind' | 'label' | 'subagent_summary'>,
+  'subagent_summary'
+> & { subagent_summary?: unknown };
+
+/** The SDK's session keys, minus the ones the phone re-declares above. */
+type RestOfWireSession = Omit<NamedKeys<WireSession>, keyof SessionSubagentFields>;
+
+/** Strips the SDK's `[key: string]: unknown` so `Omit` keeps the named keys. */
+type NamedKeys<T> = { [K in keyof T as string extends K ? never : K]: T[K] };
+
+/**
+ * A session row as the store keeps it. Identical to the SDK type except for the
+ * §33 fields (see {@link SessionSubagentFields}); the index signature is
+ * restored so a service may ship fields this build does not know yet.
+ */
+export type Session = RestOfWireSession & SessionSubagentFields & { [key: string]: unknown };
 
 /** A session row with the §33 fields available to the fold UI. */
-export type SessionWithSubagents = Session & SessionSubagentFields;
+export type SessionWithSubagents = Session;
 
 /** UI connection phases (the SDK's ConnState mapped by StoreProvider). */
 export type ConnectionPhase =
@@ -128,6 +126,14 @@ export interface SessionPayload {
 export interface SessionDeletedPayload {
   session_id?: string;
 }
+/**
+ * `session.subagents` (contract §33): the parent's aggregate, pushed on the
+ * **parent** stream on every child create / status change / delete. Same shape
+ * REST ships as `subagent_summary`, plus the parent `session_id`. `total: 0`
+ * means "no subagents" — the badge goes away.
+ */
+export type SessionSubagentsPayload = SessionSubagentsData;
+
 export interface MessagePayload {
   message?: Message;
 }

@@ -29,6 +29,7 @@ export const EVENT_TYPES = [
   'session.created',
   'session.updated',
   'session.deleted',
+  'session.subagents',
   'message.created',
   'message.updated',
   'message.completed',
@@ -51,7 +52,7 @@ export type EventType = (typeof EVENT_TYPES)[number];
 
 const EVENT_TYPE_SET: ReadonlySet<string> = new Set<string>(EVENT_TYPES);
 
-/** True when `type` is one of the 21 types this protocol version knows. */
+/** True when `type` is one of the 22 types this protocol version knows. */
 export function isKnownEventType(type: string): type is EventType {
   return EVENT_TYPE_SET.has(type);
 }
@@ -98,7 +99,40 @@ export interface Session {
   updated_at: Timestamp;
   /** ISO timestamp when the user pinned it; null/absent means not pinned. */
   pinned_at?: string | null;
+  /** Contract §33: parent session id; `null`/absent on a root session. */
+  parent_id?: string | null;
+  /** Contract §33: `root` | `subagent`; absent means `root`. */
+  kind?: SessionKind;
+  /** Contract §33: short agent name (`explore` / `plan` / …). */
+  label?: string | null;
+  /** Contract §33.1: aggregate of the direct children (parents only). */
+  subagent_summary?: SubagentSummary | null;
   [key: string]: unknown;
+}
+
+export type SessionKind = 'root' | 'subagent';
+
+/** One row of `subagent_summary.children` (contract §33.1). */
+export interface SubagentChild {
+  id: string;
+  label: string | null;
+  status: SessionStatus;
+  started_at: Timestamp | null;
+  finished_at: Timestamp | null;
+  tool_calls: number;
+  tokens: number;
+}
+
+/**
+ * Contract §33.1: the aggregate a parent carries so a collapsed row can be
+ * drawn without ever loading a child transcript. Read-only for clients.
+ */
+export interface SubagentSummary {
+  total: number;
+  running: number;
+  descendants: number;
+  /** A capped sample; `/api/sessions/{id}/children` has the complete list. */
+  children: SubagentChild[];
 }
 
 /**
@@ -373,6 +407,16 @@ export interface SessionDeletedData {
   session_id: string;
 }
 
+/**
+ * `session.subagents` (contract §33) — the parent's aggregate, published on the
+ * **parent** stream whenever a child is created, changes status or is deleted.
+ * Identical to REST's `subagent_summary`, plus the parent `session_id`.
+ * `total: 0` means "no subagents" and the badge disappears.
+ */
+export interface SessionSubagentsData extends SubagentSummary {
+  session_id: string;
+}
+
 export interface MessageCreatedData {
   message: Message;
 }
@@ -457,6 +501,7 @@ export interface EventDataMap {
   'session.created': SessionCreatedData;
   'session.updated': SessionUpdatedData;
   'session.deleted': SessionDeletedData;
+  'session.subagents': SessionSubagentsData;
   'message.created': MessageCreatedData;
   'message.updated': MessageUpdatedData;
   'message.completed': MessageCompletedData;

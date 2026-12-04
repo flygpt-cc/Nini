@@ -13,7 +13,7 @@ import type {
   Part as WirePart,
   PermissionDecision,
   PermissionRequest,
-  Session,
+  Session as WireSession,
   SessionStatus,
 } from '@nini/sdk-ts';
 
@@ -22,7 +22,36 @@ import type { AttachmentState } from './upload';
 export type { ConnState, EventEnvelope, FileContent, FileNode } from '@nini/sdk-ts';
 export type { PtyHandle, PtyStatus, PermissionDecision } from '@nini/sdk-ts';
 export type { MessageRole as Role } from '@nini/sdk-ts';
-export type { Session, SessionStatus, PermissionRequest };
+export type { SessionStatus, PermissionRequest };
+
+/**
+ * A session row as the console stores it.
+ *
+ * Everything else is the SDK's protocol type verbatim; the two §33 fields are
+ * widened because the console keeps the *tolerant* view model
+ * (`sessions.ts#SubagentSummary` never throws on a status it does not know and
+ * folds `total: 0` to "no badge") while the SDK keeps the strict union. The
+ * wire shape is unchanged — this only lets a pre-§33 service's odd strings flow
+ * through to the parser, which is exactly what the console is built to survive.
+ */
+type NamedKeys<T> = { [K in keyof T as string extends K ? never : K]: T[K] };
+
+export type Session = Omit<NamedKeys<WireSession>, 'kind' | 'subagent_summary'> & {
+  kind?: string;
+  /**
+   * Contract §33 aggregate. Deliberately opaque: every read goes through
+   * `sessions.ts#subagentSummaryOf` (total, never throws), so a service that
+   * ships an odd `status` or a bare `total` is handled by the parser instead of
+   * being asserted into a strict union at the storage boundary.
+   */
+  subagent_summary?: unknown;
+  /**
+   * Re-added on purpose: the SDK keeps `[key: string]: unknown` so a service may
+   * ship fields this client does not know yet, and the console relies on that
+   * (a row is stored whole and only the parsed fields are read).
+   */
+  [key: string]: unknown;
+};
 export type Decision = PermissionDecision;
 
 /** Web reducer event shape: the wire envelope (unknown event types allowed). */

@@ -24,6 +24,7 @@ import { PROTOCOL_VERSION } from '../api/types';
 import { t } from '../i18n';
 import { applyQueueEventTo, normalizeQueueItems, type QueueItem } from '../queue/state';
 import { withPinnedAt } from '../sessions/pin';
+import { parseSubagentSummary } from '../sessions/subagents';
 import { withSessionTitle } from '../sessions/rename';
 import {
   appendCheckpoint,
@@ -43,6 +44,7 @@ import type {
   PermissionResolvedPayload,
   SessionDeletedPayload,
   SessionPayload,
+  SessionSubagentsPayload,
   ToolCallPayload,
   ToolResultPayload,
 } from '../api/types';
@@ -361,6 +363,23 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       const sessionId = (event.data as SessionDeletedPayload).session_id;
       if (!sessionId) return base;
       return dropSession(base, sessionId);
+    }
+    case 'session.subagents': {
+      // Contract §33: the parent's aggregate is pushed on the parent stream on
+      // every child create / status change / delete, so the collapsed row
+      // (`↳ N 个子代理`) tracks the run without reloading the session list and
+      // without ever pulling a child transcript into the parent timeline.
+      const data = event.data as unknown as SessionSubagentsPayload;
+      const parentId = typeof data.session_id === 'string' ? data.session_id : '';
+      const parent = parentId ? base.sessions[parentId] : undefined;
+      // A child whose parent row was never loaded stays out of the store; the
+      // row appears (with its summary) the next time the list page is read.
+      if (!parent) return base;
+      // `parseSubagentSummary` is the one §33 parser: it folds `total: 0` to
+      // `null` (the badge disappears instead of reading 「↳ 0」), falls back to
+      // `children.length` when a service ships no `total`, and never keeps
+      // `descendants` below `total`.
+      return upsertSession(base, { ...parent, subagent_summary: parseSubagentSummary(data) });
     }
     case 'message.created':
     case 'message.updated': {

@@ -64,6 +64,16 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
     // Contract §32: the pin instant (`null` = not pinned). A pre-§32 service
     // simply omits it, which is the same "not pinned" state.
     pinned_at: typeof r.pinned_at === 'string' && r.pinned_at ? r.pinned_at : null,
+    // Contract §33: the subagent linkage. Kept verbatim (not modelled) so the
+    // fold reads the *live* value off the store row: `session.subagents` patches
+    // exactly this key, and an older service simply omits all four.
+    parent_id: typeof r.parent_id === 'string' && r.parent_id ? r.parent_id : null,
+    kind: typeof r.kind === 'string' ? r.kind : undefined,
+    label: typeof r.label === 'string' ? r.label : null,
+    subagent_summary:
+      r.subagent_summary && typeof r.subagent_summary === 'object'
+        ? (r.subagent_summary as Record<string, unknown>)
+        : null,
   };
 }
 

@@ -344,3 +344,103 @@ test('a failed turn releases the composer (no message.completed will arrive)', (
   assert.equal(state.sessions[SESSION].status, 'idle');
   assert.ok(state.imageNotice);
 });
+
+/* ------------------------------------------- subagent aggregate (§33) */
+
+/**
+ * `session.subagents` is the only live feed the fold has: the parent badge is
+ * drawn from `state.sessions[parent].subagent_summary`, which the store keeps —
+ * before this, the console's badge froze at whatever the first `/api/sessions`
+ * page said until the reconnect refetch.
+ */
+const PARENT = 'ses_parent';
+const parentState = (summary = null) => ({
+  ...emptyState(),
+  sessions: {
+    [PARENT]: {
+      id: PARENT,
+      title: 'parent',
+      cwd: '/tmp',
+      model: 'm',
+      status: 'running',
+      created_at: 'x',
+      updated_at: 'x',
+      parent_id: null,
+      subagent_summary: summary,
+    },
+  },
+  sessionOrder: [PARENT],
+});
+
+const child = (id, status = 'running') => ({
+  id,
+  label: 'explore',
+  status,
+  started_at: 'x',
+  finished_at: status === 'running' ? null : 'y',
+  tool_calls: 3,
+  tokens: 1200,
+});
+
+test('session.subagents patches the parent summary without touching the transcript', () => {
+  const { state } = apply(parentState(), [
+    envelope(1, 'session.subagents', {
+      session_id: PARENT,
+      total: 2,
+      running: 1,
+      descendants: 2,
+      children: [child('ses_a'), child('ses_b', 'idle')],
+    }),
+  ]);
+  const summary = state.sessions[PARENT].subagent_summary;
+  assert.equal(summary.total, 2);
+  assert.equal(summary.running, 1);
+  assert.deepEqual(
+    summary.children.map((item) => item.id),
+    ['ses_a', 'ses_b'],
+  );
+  // The wrapper key must not leak into the stored aggregate (it is the parent's
+  // own id, and REST's `subagent_summary` does not carry it).
+  assert.ok(!('session_id' in summary));
+  // A later status change updates the same row in place (still one parent).
+  const { state: after } = apply(state, [
+    envelope(2, 'session.subagents', {
+      session_id: PARENT,
+      total: 2,
+      running: 0,
+      descendants: 2,
+      children: [child('ses_a', 'idle'), child('ses_b', 'idle')],
+    }),
+  ]);
+  assert.equal(after.sessions[PARENT].subagent_summary.running, 0);
+  assert.equal(after.sessions[PARENT].status, 'running', 'the parent status is its own field');
+});
+
+test('total: 0 clears the badge instead of rendering 「↳ 0」', () => {
+  const { state } = apply(
+    parentState({ total: 1, running: 1, descendants: 1, children: [child('ses_a')] }),
+    [
+      envelope(1, 'session.subagents', {
+        session_id: PARENT,
+        total: 0,
+        running: 0,
+        descendants: 0,
+        children: [],
+      }),
+    ],
+  );
+  assert.equal(state.sessions[PARENT].subagent_summary, null);
+});
+
+test('an aggregate for an unloaded parent is ignored (never creates a stub row)', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'session.subagents', {
+      session_id: 'ses_unknown',
+      total: 1,
+      running: 1,
+      descendants: 1,
+      children: [child('ses_a')],
+    }),
+  ]);
+  assert.deepEqual(state.sessions, {});
+});

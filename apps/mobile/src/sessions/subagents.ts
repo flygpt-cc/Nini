@@ -32,30 +32,39 @@
  *      pinned session, children included, so hiding only affects the timeline.
  *
  * Dependency-free on purpose: `scripts/subagents.test.mjs` imports it with
- * node's type stripping, and the copy lives in `i18n.ts` (`subagents.*`).
+ * node's type stripping, and the copy lives in `i18n.ts` (`subagents.*`). The
+ * only import below is `import type`, which the stripper erases.
  */
+
+import type {
+  SubagentChild as WireSubagentChild,
+  SubagentSummary as WireSubagentSummary,
+} from '@nini/sdk-ts';
 
 /** Rows shown under a parent before 查看全部 takes over. */
 export const INLINE_CHILD_LIMIT = 5;
 
-export interface SubagentChild {
-  id: string;
+/**
+ * The view model is the SDK's §33 type with the two fields a tolerant client
+ * must not trust narrowed differently:
+ *
+ *   - `status` is `string`, not `SessionStatus`: a pre-§33 service answers with
+ *     `queued` / `cancelled` / something newer, and the fold shows the raw token
+ *     (`childStatusKey` falls back to a summary count) instead of throwing;
+ *   - `label` is `string`, not `string | null`: `parseSubagentChild` normalises
+ *     a missing agent name to `''` so no view has to branch on null.
+ *
+ * Everything else (ids, timestamps, counters) comes straight from the SDK, so a
+ * field added to the contract shows up here without being restated.
+ */
+export interface SubagentChild extends Omit<WireSubagentChild, 'label' | 'status'> {
   /** `explore` / `plan` / … — the agent name, not the session title. */
   label: string;
   /** `running` | `idle` | `error` | anything the service sends. */
   status: string;
-  started_at: string | null;
-  finished_at: string | null;
-  tool_calls: number;
-  tokens: number;
 }
 
-export interface SubagentSummary {
-  /** Every direct subagent of this parent (not just the inline sample). */
-  total: number;
-  running: number;
-  /** Total sessions in the subtree (grandchildren included). */
-  descendants: number;
+export interface SubagentSummary extends Omit<WireSubagentSummary, 'children'> {
   /** A sample — the service may send fewer than `total`. */
   children: SubagentChild[];
 }

@@ -550,6 +550,26 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       return forgetSession(state, id);
     }
 
+    case 'session.subagents': {
+      // Contract §33: the parent's aggregate arrives on the parent stream, so
+      // the collapsed row (`↳ N 个子代理`) updates without a refetch and
+      // without ever loading a child transcript. The payload is the same shape
+      // REST ships as `subagent_summary`, minus the `session_id` wrapper.
+      const parentId = str(data.session_id, sessionId ?? '');
+      if (!parentId) return null;
+      const parent = state.sessions[parentId];
+      // A child whose parent page was never loaded stays out of the store; the
+      // `/children` route still has it once the row shows up.
+      if (!parent) return null;
+      const { session_id: _ignored, ...summary } = data;
+      // `total: 0` is "no subagents" — the badge must disappear, never read
+      // 「↳ 0」 (contract §33.1).
+      const total = num(summary.total);
+      return patchSession(state, parentId, {
+        subagent_summary: total > 0 ? summary : null,
+      });
+    }
+
     case 'turn.started': {
       if (!sessionId) return null;
       // §34: a new turn owns the transcript again — a stale 「继续」 banner from
