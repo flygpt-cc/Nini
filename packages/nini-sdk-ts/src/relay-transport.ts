@@ -297,6 +297,12 @@ export class RelayTransport implements Transport {
     body: unknown,
     signal: AbortSignal,
   ): Promise<T> {
+    // Contract §15 rides the REST verb itself over the bridge: the service
+    // dispatches an `rpc` frame into its own ASGI app, so `PATCH
+    // /api/sessions/{id}` (contract §35) and `POST|DELETE .../pin` (§32) are
+    // forwarded verbatim. The relay never inspects or unwraps the payload —
+    // it moves bytes, and the service answers with the same status/body REST
+    // would have produced.
     if (!path.startsWith('/api/')) {
       throw new NiniApiError(
         400,

@@ -224,3 +224,68 @@ async def test_list_sessions_page_tolerates_a_pre_cursor_service(respx_mock):
         "has_more": False,
         "next_before": None,
     }
+
+
+async def test_update_session_patches_only_the_title(respx_mock):
+    """Contract §35: `PATCH /api/sessions/{id}` with `{"title": ...}`."""
+    route = respx_mock.patch(f"{BASE}/api/sessions/ses_1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "session": {
+                    "id": "ses_1",
+                    "title": "新名字",
+                    "status": "idle",
+                    "updated_at": "2026-05-03T08:00:00+00:00",
+                    "pinned_at": None,
+                }
+            },
+        )
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        session = await client.update_session("ses_1", title="新名字")
+
+    assert session["id"] == "ses_1"
+    assert session["title"] == "新名字"
+    assert route.calls[0].request.method == "PATCH"
+    assert json.loads(route.calls[0].request.content) == {"title": "新名字"}
+
+
+async def test_update_session_surfaces_422_invalid_title(respx_mock):
+    respx_mock.patch(f"{BASE}/api/sessions/ses_1").mock(
+        return_value=httpx.Response(422, json={"code": "invalid_title", "message": "too long"})
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        with pytest.raises(NiniHTTPError) as failure:
+            await client.update_session("ses_1", title="x" * 201)
+    assert failure.value.status_code == 422
+    assert failure.value.code == "invalid_title"
+
+
+async def test_set_pin_uses_post_to_pin_and_delete_to_unpin(respx_mock):
+    pinned_at = "2026-05-03T08:00:00.000Z"
+    post_route = respx_mock.post(f"{BASE}/api/sessions/ses_1/pin").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "session": {"id": "ses_1", "pinned_at": pinned_at}}
+        )
+    )
+    delete_route = respx_mock.delete(f"{BASE}/api/sessions/ses_1/pin").mock(
+        return_value=httpx.Response(
+            200, json={"ok": True, "session": {"id": "ses_1", "pinned_at": None}}
+        )
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        pinned = await client.set_pin("ses_1")
+        assert pinned["pinned_at"] == pinned_at
+        unpinned = await client.set_pin("ses_1", pinned=False)
+        assert unpinned["pinned_at"] is None
+
+    assert post_route.calls[0].request.method == "POST"
+    assert delete_route.calls[0].request.method == "DELETE"
+
+
+async def test_capability_detection_uses_hasattr():
+    """`supports()`/feature probing is `hasattr`-based, so the new methods count."""
+    client = NiniClient(BASE, token="tok")
+    assert callable(getattr(client, "update_session", None))
+    assert callable(getattr(client, "set_pin", None))

@@ -77,6 +77,8 @@ BACKLOG_LIMIT = 1000
 DEFAULT_CAPABILITIES: dict[str, Any] = {"tools": True, "pty": False, "resume": True}
 PINNED_LIMIT = 50
 """Contract §32: at most this many pinned sessions in one `pinned` block."""
+SESSION_TITLE_MAX = 200
+"""Contract §35: a session title is `strip()`ed to 1..200 characters."""
 
 
 def _overrides(cls: type[Any], name: str, base: type[Any]) -> bool:
@@ -423,6 +425,29 @@ class AdapterServer(ABC):
         await self._attach_summaries([payload])
         return {"ok": True, "session": payload}
 
+    async def _rpc_sessions_rename(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Rename a session (contract §35): ``{id, title}`` → ``{session}``.
+
+        Mirrors ``PATCH /api/sessions/{id}``; the agent owns the store, so the
+        adapter only translates and validates the title the contract documents
+        (strip → 1..200). Only the title changes — `updated_at` stays put. An
+        agent without the hook keeps the base ``METHOD_NOT_FOUND`` and never
+        advertises ``sessions.rename``.
+        """
+        session_id = require_str(params, "id")
+        raw = params.get("title")
+        if not isinstance(raw, str):
+            raise AdapterError("title must be a string", code=INVALID_PARAMS)
+        title = raw.strip()
+        if not 1 <= len(title) <= SESSION_TITLE_MAX:
+            raise AdapterError(
+                f"title must be 1..{SESSION_TITLE_MAX} characters after trimming",
+                code=INVALID_PARAMS,
+            )
+        payload = session_to_wire(await self.rename_session(session_id, title))
+        await self._attach_summaries([payload])
+        return {"session": payload}
+
     async def _rpc_sessions_delete(self, params: dict[str, Any]) -> dict[str, Any]:
         await self.delete_session(require_str(params, "id"))
         return {"ok": True}
@@ -516,6 +541,8 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.subagents", True)
         if _overrides(cls, "set_pin", AdapterServer):
             caps.setdefault("sessions.pin", True)
+        if _overrides(cls, "rename_session", AdapterServer):
+            caps.setdefault("sessions.rename", True)
         return caps
 
     async def _list_sessions_for(
@@ -679,6 +706,15 @@ class AdapterServer(ABC):
         """
         raise AdapterError("this adapter cannot pin sessions", code=METHOD_NOT_FOUND)
 
+    async def rename_session(self, session_id: str, title: str) -> WireSession:
+        """Optional hook (contract §35): rename one session, returning it.
+
+        Only the title may change — `updated_at`/`pinned_at`/`status` must stay
+        as they are. The default refuses, so an agent that cannot rename never
+        advertises ``sessions.rename``.
+        """
+        raise AdapterError("this adapter cannot rename sessions", code=METHOD_NOT_FOUND)
+
     async def snapshot(self, session_id: str, *, limit: int | None = None) -> Mapping[str, Any]:
         """Cold-start payload; compose from the other hooks unless overridden."""
         session = await self.get_session(session_id)
@@ -701,6 +737,7 @@ _HANDLERS: dict[str, str] = {
     "sessions.delete": "_rpc_sessions_delete",
     "sessions.pinned": "_rpc_sessions_pinned",
     "sessions.pin": "_rpc_sessions_pin",
+    "sessions.rename": "_rpc_sessions_rename",
     "messages.list": "_rpc_messages_list",
     "snapshot": "_rpc_snapshot",
     "prompt": "_rpc_prompt",

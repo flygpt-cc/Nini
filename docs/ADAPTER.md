@@ -8,7 +8,7 @@
 Nini 本身不生产智能：它负责会话、事件流、审批、文件、PTY、五端 UI 和 relay。
 模型、工具、记忆属于 **agent**。适配器把这个边界固化成一条窄协议：
 
-- **agent 只实现 9 个方法**，就能被 CLI / TUI / Web / 桌面 / 移动同时接管；
+- **agent 实现 9 个必需方法**（§35 的 `sessions.rename` 可选）就能被 CLI / TUI / Web / 桌面 / 移动同时接管；
 - agent 不需要懂 REST、WS、鉴权、E2E 加密、relay、配对码；
 - Nini 不需要懂 agent 的内部实现（它是 Python/Node/Go 都行，只要能说话）。
 
@@ -63,7 +63,7 @@ restart = true
 （§25 职责边界表）；`true` 表示终端在 agent 侧，而协议 v1 没有 PTY 方法，
 因此 Nini 对 PTY 相关请求返回 `501 pty_unsupported`，而不是另开一个无关的 shell。
 
-## 3. 九个方法
+## 3. 方法表（10 个：9 个必需 + `sessions.rename`）
 
 | 方法 | 参数 | 返回 | 说明 |
 |---|---|---|---|
@@ -71,6 +71,7 @@ restart = true
 | `sessions.create` | `{title?,cwd?,model?}` | `Session` | `title` 缺省 `"New session"` |
 | `sessions.get` | `{id}` | `Session` | 不存在 → `-32010` |
 | `sessions.delete` | `{id}` | `{ok:true}` | 幂等 |
+| `sessions.rename` | `{id,title}` | `{session}` | 契约 §35：只改 title；agent 不覆盖 `rename_session` 时回 `-32601` 且不声明能力位 |
 | `messages.list` | `{session,limit?,before?}` | `{items,has_more,oldest_seq}` | 一条消息带 `parts` |
 | `snapshot` | `{session,limit?}` | `{session,messages,last_seq}` | 冷启动一次拿全 |
 | `prompt` | `{session,text,client_request_id?,attachments?}` | `{message_id}` | **立即返回**，内容走事件 |
@@ -246,7 +247,7 @@ echo-agent 刻意保留了真实 agent 的特征：`MEMORY.md` 记忆文件、�
 
 ## 8. 已知限制
 
-- **没有 PTY / 文件的适配方法**：协议 v1 只有 9 个方法。agent 的终端不能被
+- **没有 PTY / 文件的适配方法**：协议 v1 只有 9 个必需方法（§35 只加了一个改名）。agent 的终端不能被
   代理，文件由 Nini 侧服务（agent 用自己进程里的文件系统不受影响）。
 - **事件没有重放接口**：agent `seq` 只用于去重；断线重连后 host 用
   `snapshot` + 总线重放补齐，所以 agent 必须能稳定提供 `snapshot`。

@@ -11,7 +11,8 @@ Frame shapes (newline-delimited JSON over stdio, or one WS text frame):
 * response      ``{"jsonrpc":"2.0","id":1,"result":{...}}``
 * error         ``{"jsonrpc":"2.0","id":1,"error":{"code":-32010,"message":"..."}}``
 
-The 9 methods (contract §25) are declared in :data:`METHODS`. Payload objects
+The methods (contract §25, plus §35 ``sessions.rename``) are declared in
+:data:`METHODS`. Payload objects
 reuse :mod:`nini_protocol` (``Session`` / ``Message`` / ``Part``) so the adapter
 can never drift from the frozen wire contract.
 """
@@ -60,13 +61,20 @@ METHODS: tuple[str, ...] = (
     "sessions.create",
     "sessions.get",
     "sessions.delete",
+    "sessions.rename",
     "messages.list",
     "snapshot",
     "prompt",
     "abort",
     "permissions.resolve",
 )
-"""The 9 methods every Personal Agent adapter must implement."""
+"""The methods every Personal Agent adapter must answer.
+
+Contract §25 froze the original nine; §35 adds ``sessions.rename`` (the adapter
+half of ``PATCH /api/sessions/{id}``). An agent that has not implemented the
+hook still answers with a proper ``METHOD_NOT_FOUND`` error frame instead of
+"unknown method", and simply never advertises ``sessions.rename``.
+"""
 
 
 class AdapterError(Exception):

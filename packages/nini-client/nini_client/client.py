@@ -243,6 +243,30 @@ class NiniClient:
     async def get_session(self, session_id: str) -> dict[str, Any]:
         return await self._request("GET", f"/api/sessions/{_seg(session_id)}") or {}
 
+    async def update_session(self, session_id: str, *, title: str | None = None) -> dict[str, Any]:
+        """Rename a session: ``PATCH /api/sessions/{id}`` with ``{"title": ...}``.
+
+        Returns the session dump (same shape as :meth:`get_session`). Only the
+        title changes — `updated_at` / `pinned_at` / `status` are untouched by
+        the service. A blank or >200-character title raises
+        :class:`~nini_client.errors.NiniHTTPError` with status 422.
+        """
+        payload: dict[str, Any] = {}
+        if title is not None:
+            payload["title"] = title
+        data = await self._request("PATCH", f"/api/sessions/{_seg(session_id)}", json_body=payload)
+        return _unwrap_session(data)
+
+    async def set_pin(self, session_id: str, pinned: bool = True) -> dict[str, Any]:
+        """Pin/unpin a session (contract §32), idempotently.
+
+        ``POST /api/sessions/{id}/pin`` pins, ``DELETE`` unpins. Returns the
+        session dump; `pinned_at` carries the stored (first-write) timestamp.
+        """
+        method = "POST" if pinned else "DELETE"
+        data = await self._request(method, f"/api/sessions/{_seg(session_id)}/pin")
+        return _unwrap_session(data)
+
     async def delete_session(self, session_id: str) -> None:
         await self._request("DELETE", f"/api/sessions/{_seg(session_id)}")
 
@@ -410,6 +434,16 @@ def _as_list(data: Any, key: str) -> list[dict[str, Any]]:
             if isinstance(value, list):
                 return [item for item in value if isinstance(item, dict)]
     return []
+
+
+def _unwrap_session(data: Any) -> dict[str, Any]:
+    """`{ok, session}` / `{session}` / a bare session → the session dict."""
+    if isinstance(data, dict):
+        session = data.get("session")
+        if isinstance(session, dict):
+            return session
+        return data
+    return {}
 
 
 __all__ = ["DEFAULT_BASE_URL", "NiniClient", "PtySession", "read_token"]

@@ -99,6 +99,11 @@ class Sub(AdapterServer):
             self.pinned.remove(session_id)
         return row
 
+    async def rename_session(self, session_id, title):
+        row = self.rows[session_id]
+        row.title = title  # updated_at deliberately untouched (§35)
+        return row
+
 
 asyncio.run(Sub().run_stdio())
 """
@@ -289,9 +294,11 @@ async def test_subagents_and_pins_round_trip_through_the_proxy() -> None:
     try:
         assert proxy.capabilities.get("sessions.subagents") is True
         assert proxy.capabilities.get("sessions.pin") is True
+        assert proxy.capabilities.get("sessions.rename") is True
         # `/api/info` probes these attributes to decide what to advertise.
         assert hasattr(proxy, "subagent_summaries")
         assert hasattr(proxy, "pin_session")
+        assert hasattr(proxy, "rename_session")
 
         sessions = await proxy.list_sessions()
         assert [session.id for session in sessions] == ["ses_p"]
@@ -316,6 +323,13 @@ async def test_subagents_and_pins_round_trip_through_the_proxy() -> None:
         assert [session.id for session in await proxy.list_pinned_sessions()] == ["ses_c"]
         await proxy.pin_session("ses_c", pinned=False)
         assert await proxy.list_pinned_sessions() == []
+
+        # §35: rename round-trips through the proxy; the agent keeps updated_at.
+        before = await proxy.get_session("ses_p")
+        renamed = await proxy.rename_session("ses_p", "renamed parent")
+        assert renamed.title == "renamed parent"
+        assert renamed.updated_at == before.updated_at
+        assert (await proxy.get_session("ses_p")).title == "renamed parent"
     finally:
         await proxy.stop()
 

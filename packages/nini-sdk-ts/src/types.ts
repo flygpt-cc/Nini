@@ -236,6 +236,16 @@ export interface CreateSessionInput {
   model?: string;
 }
 
+/**
+ * Body of `PATCH /api/sessions/{id}` (contract §35). Only `title` is writable:
+ * `updated_at` / `pinned_at` / `status` are never client-settable through a
+ * rename, and the service rejects a blank or >200-character title with
+ * `422 invalid_title`.
+ */
+export interface UpdateSessionInput {
+  title: string;
+}
+
 export interface PromptInput {
   text: string;
   attachments?: Attachment[];

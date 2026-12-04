@@ -699,3 +699,63 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/children" | j
 - 父不存在（孤儿）的会话降级为 root 并计入 `orphaned_parents`。
 - `nini import opencode --relink`：只回填已导入行的 `parent_id`/`kind`/`label`，
   不重复插入、不重读消息、幂等；报告 `扫描 766 · 回填 646 · 已是根 107 · 未匹配 N`。
+
+---
+
+## 14. 会话重命名（`PATCH /api/sessions/{id}`，契约 §35）
+
+标题从「只能创建时给」变成「可以改」，但**只改标题**：`updated_at`、`pinned_at`、`status`
+一律不动。这条不是洁癖——`items` 按 `updated_at DESC, id DESC` 排序，`before` /
+`next_before` 游标也是它算出来的；一次改名如果顺手更新 `updated_at`，会话会在列表里跳到
+顶部，正在翻页的客户端还会漏行。
+
+### 14.1 改名（只动 title）
+
+```bash
+curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"title":"周报整理"}' "$BASE/api/sessions/$SID" | jq
+# → {"session":{"id":"ses_01H…","title":"周报整理","cwd":"/w","model":"m",
+#               "status":"idle","pinned_at":null,
+#               "created_at":"2026-12-04T10:37:38.189Z",
+#               "updated_at":"2026-12-04T10:37:38.189Z","queue_len":0}}
+```
+
+- 响应体是 `{"session": Session}`，与 `GET /api/sessions/{id}` 同一 dump（含
+  `subagent_summary`、`queue_len`，有回合历史时还有可选 `last_turn`）。
+- 标题规则：`strip()` 后 **1..200** 字符。空白 / 超长 / 缺字段 →
+  `422 {"code":"invalid_title","message":"title must be 1..200 characters after trimming"}`。
+- 未知会话 → `404 {"code":"not_found","message":"unknown session …"}`。
+- 改成同一个标题（strip 后相同）也返回 `200`，状态无变化、无事件。
+- 标题真正变化时发一条 `session.updated`（`data.session` 是完整 Session），别的端据此刷新。
+
+```bash
+# 边界：201 个字符
+python3 -c 'print("x"*201)' | jq -R '{title: .}' \
+  | curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+      -d @- "$BASE/api/sessions/$SID" | jq -c
+# → {"code":"invalid_title","message":"title must be 1..200 characters after trimming"}
+```
+
+### 14.2 为什么 `updated_at` 不变（用固定时间戳验）
+
+```bash
+BE=$(curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID" | jq -r .updated_at)
+curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"title":"改了名也不上浮"}' "$BASE/api/sessions/$SID" \
+  | jq --arg be "$BE" '{title: .session.title, same_updated_at: (.session.updated_at == $be)}'
+# → {"title":"改了名也不上浮","same_updated_at":true}
+```
+
+置顶会话同样：`pinned_at` 原样返回，`pinned` 块的顺序不变。
+
+### 14.3 能力位与中继
+
+- `GET /api/info.capabilities` 含 `sessions.rename` 时才可调用；运行时（adapter 代理）
+  不支持 → `501 {"code":"rename_unsupported"}`。
+- 中继模式：SDK 把 `PATCH /api/sessions/{id}` 原样放进 §15 的 `rpc` 帧（`method` 就是
+  `PATCH`，`path` 是 `/api/sessions/...`），service 在自己的 ASGI 应用里派发，语义与直连
+  完全一致；adapter 侧对应方法是 JSON-RPC `sessions.rename`。
+- SDK：
+  - Python：`await client.update_session(sid, title="新的名字")` → Session dict；
+    `await client.set_pin(sid, True)` / `set_pin(sid, False)` → Session dict。
+  - TS：`await client.updateSession(id, { title })`、`await client.setPin(id, true)` → `Session`。

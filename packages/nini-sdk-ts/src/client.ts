@@ -43,6 +43,7 @@ import type {
   Session,
   SessionSnapshot,
   SessionsPage,
+  UpdateSessionInput,
   WriteFileInput,
   WriteFileResult,
 } from './types.js';
@@ -276,6 +277,40 @@ export class NiniClient {
     );
   }
 
+  /**
+   * `PATCH /api/sessions/{id}` → the renamed session (contract §35).
+   *
+   * Only the title changes: `updated_at`, `pinned_at` and `status` are left
+   * exactly as they were, so a rename never reorders the list or invalidates a
+   * paging cursor. A blank or >200-character title is rejected with
+   * `422 invalid_title`; an unknown id is `404 not_found`.
+   */
+  async updateSession(sessionId: string, patch: UpdateSessionInput): Promise<Session> {
+    this.assertWritable();
+    const raw = await this.transport.request<unknown>(
+      'PATCH',
+      `/api/sessions/${encodeSegment(sessionId)}`,
+      patch,
+    );
+    return unwrapSession(raw);
+  }
+
+  /**
+   * Pin/unpin a session (contract §32), idempotently.
+   *
+   * `POST /api/sessions/{id}/pin` pins, `DELETE` unpins; both return the
+   * session with its stored `pinned_at` (first write wins). Pinning does not
+   * touch `updated_at`.
+   */
+  async setPin(sessionId: string, pinned: boolean): Promise<Session> {
+    this.assertWritable();
+    const raw = await this.transport.request<unknown>(
+      pinned ? 'POST' : 'DELETE',
+      `/api/sessions/${encodeSegment(sessionId)}/pin`,
+    );
+    return unwrapSession(raw);
+  }
+
   /** `DELETE /api/sessions/{id}`. */
   async deleteSession(sessionId: string): Promise<void> {
     this.assertWritable();
@@ -462,6 +497,19 @@ export class NiniClient {
 
 function encodeSegment(value: string): string {
   return encodeURIComponent(value);
+}
+
+/**
+ * `{ok, session}` (pin/rename) or a bare session → the session object.
+ * Both verbs answer with the full session dump, so one helper is enough.
+ */
+function unwrapSession(raw: unknown): Session {
+  const record = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const session = (record.session ?? raw) as Session;
+  if (!session || typeof session !== 'object' || typeof session.id !== 'string') {
+    throw new NiniApiError(500, 'bad_payload', 'service 返回了无法解析的会话', raw);
+  }
+  return session;
 }
 
 export { NiniApiError, messageForError };
