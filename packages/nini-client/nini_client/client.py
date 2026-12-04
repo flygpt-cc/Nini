@@ -455,12 +455,7 @@ class NiniClient:
 
     async def get_shell_job(self, job_id: str, *, limit: int | None = None) -> dict[str, Any]:
         params = {"limit": limit} if limit else None
-        return (
-            await self._request(
-                "GET", f"/api/shell/jobs/{_seg(job_id)}", params=params
-            )
-            or {}
-        )
+        return await self._request("GET", f"/api/shell/jobs/{_seg(job_id)}", params=params) or {}
 
     async def list_shell_jobs(self, *, session: str | None = None) -> list[dict[str, Any]]:
         params = {"session": session} if session else None
