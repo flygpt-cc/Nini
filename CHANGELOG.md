@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.4.1] - 2026-12-05
+
+### Fixed
+
+- give the phone chat header two rows instead of squeezing the title
+- draw the focus ring as a two-tone ring that follows the surface
+
+### Docs
+
+- ADR 0004 and the design package for the skill mechanism
+
+### Internal
+
+- assert the phone chat title is one horizontal line, not a column
+- derive 昨天 from the local calendar day, not a fixed offset
+- pin the §33 subagent aggregate on the phone
+- refresh the composer safe-area screenshots to the fixed layout
+
 ## [0.4.0] - 2026-12-05
 
 ### Added
