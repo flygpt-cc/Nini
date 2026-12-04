@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import socket
 import stat
+from importlib.metadata import version as metadata_version
 from pathlib import Path
 from typing import Any
 
 import httpx
+import nini_cli
 import pytest
 from nini_cli import ui
 from nini_cli.app import app
@@ -207,7 +209,13 @@ def mock_permissions(respx_mock, base: str, server, decisions: list[str], ids=No
 def test_version() -> None:
     result = runner.invoke(app, ["--version"])
     assert result.exit_code == 0
-    assert result.stdout.strip() == "0.1.0"
+    assert result.stdout.strip() == nini_cli.__version__
+
+
+def test_version_matches_packaging_metadata() -> None:
+    """``--version`` and the wheel must not drift when the version is bumped."""
+
+    assert nini_cli.__version__ == metadata_version("nini-cli")
 
 
 @pytest.mark.parametrize(
@@ -231,7 +239,7 @@ def test_module_entrypoint_version() -> None:
         check=False,
     )
     assert result.returncode == 0
-    assert result.stdout.strip() == "0.1.0"
+    assert result.stdout.strip() == nini_cli.__version__
 
 
 # --------------------------------------------------------------------- status
