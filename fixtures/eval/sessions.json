@@ -1,0 +1,483 @@
+{
+  "schema": 1,
+  "source": "opencode.db",
+  "sampled_at": "2026-12-04",
+  "selection": {
+    "strata": [
+      "tiny",
+      "small",
+      "medium",
+      "large",
+      "subagent-heavy",
+      "tool-heavy",
+      "reasoning-heavy"
+    ],
+    "per_stratum": 4,
+    "seed": "nini-eval-v1",
+    "percentiles": {
+      "messages_p25": 38,
+      "messages_p50": 83,
+      "messages_p90": 255
+    },
+    "method": {
+      "tiny": "message band (tiny); pick smallest",
+      "small": "message band (small); pick hash",
+      "medium": "message band (medium); pick hash",
+      "large": "message band (large); pick largest",
+      "subagent-heavy": "direct child sessions (fanout) descending",
+      "tool-heavy": "tool parts / messages descending, min 20 messages",
+      "reasoning-heavy": "reasoning / (output + reasoning) descending, min 20 messages"
+    },
+    "unique_sessions": 28
+  },
+  "sessions": [
+    {
+      "id": "ses_dc978eeb1ffesJcibND1m1sn8i",
+      "parent_id": "ses_dd473e47fffecMBzr3pUfOihZb",
+      "messages": 43,
+      "parts": 70,
+      "tool_calls": 37,
+      "input": 44125,
+      "output": 11572,
+      "reasoning": 8287,
+      "cache_read": 1756544,
+      "agent": "general",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "small"
+      ]
+    },
+    {
+      "id": "ses_dcafc35e7ffeSPG2Y0APAc8ymU",
+      "parent_id": null,
+      "messages": 3610,
+      "parts": 5163,
+      "tool_calls": 2375,
+      "input": 2197687,
+      "output": 741512,
+      "reasoning": 543848,
+      "cache_read": 1121180543,
+      "agent": "build",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "large"
+      ]
+    },
+    {
+      "id": "ses_dd533afd6ffe6mMbopWJXE6o4x",
+      "parent_id": "ses_ded95b889ffeg6kiA492OfdIG1",
+      "messages": 4,
+      "parts": 6,
+      "tool_calls": 2,
+      "input": 22828,
+      "output": 790,
+      "reasoning": 2297,
+      "cache_read": 20224,
+      "agent": "arch-scorer",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "tiny"
+      ]
+    },
+    {
+      "id": "ses_de2c704d1ffe5LhQj4MdVXib7I",
+      "parent_id": null,
+      "messages": 458,
+      "parts": 690,
+      "tool_calls": 371,
+      "input": 320760,
+      "output": 166974,
+      "reasoning": 96243,
+      "cache_read": 113377664,
+      "agent": "build",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "subagent-heavy"
+      ]
+    },
+    {
+      "id": "ses_de3d26772ffe3CHNXbsyOPMLiU",
+      "parent_id": null,
+      "messages": 292,
+      "parts": 457,
+      "tool_calls": 239,
+      "input": 204208,
+      "output": 116733,
+      "reasoning": 90306,
+      "cache_read": 52977920,
+      "agent": "build",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "subagent-heavy"
+      ]
+    },
+    {
+      "id": "ses_de9c8caa6ffepoPZ9nRbxLCzah",
+      "parent_id": null,
+      "messages": 2859,
+      "parts": 4304,
+      "tool_calls": 1769,
+      "input": 2198457,
+      "output": 696626,
+      "reasoning": 693773,
+      "cache_read": 725375999,
+      "agent": "build",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "subagent-heavy"
+      ]
+    },
+    {
+      "id": "ses_ded95b889ffeg6kiA492OfdIG1",
+      "parent_id": null,
+      "messages": 2104,
+      "parts": 3181,
+      "tool_calls": 1519,
+      "input": 1061594,
+      "output": 591248,
+      "reasoning": 403495,
+      "cache_read": 575904768,
+      "agent": "build",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "subagent-heavy"
+      ]
+    },
+    {
+      "id": "ses_df9d08cd5ffe6WPmZPrs6zFNHT",
+      "parent_id": "ses_e0806adffffetvVTGT1euO2Urz",
+      "messages": 81,
+      "parts": 191,
+      "tool_calls": 111,
+      "input": 165393,
+      "output": 27338,
+      "reasoning": 29769,
+      "cache_read": 9518336,
+      "agent": "explore",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "small"
+      ]
+    },
+    {
+      "id": "ses_e031a53f3ffezWTwJ1uF32Wpl3",
+      "parent_id": "ses_e0806adffffetvVTGT1euO2Urz",
+      "messages": 84,
+      "parts": 144,
+      "tool_calls": 89,
+      "input": 52142,
+      "output": 22932,
+      "reasoning": 11547,
+      "cache_read": 4259840,
+      "agent": "fullstack-dev",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "medium"
+      ]
+    },
+    {
+      "id": "ses_e0751f93cffeJ7TBNwQZyFYogz",
+      "parent_id": "ses_e0806adffffetvVTGT1euO2Urz",
+      "messages": 61,
+      "parts": 157,
+      "tool_calls": 96,
+      "input": 93113,
+      "output": 16804,
+      "reasoning": 39517,
+      "cache_read": 4987520,
+      "agent": "explore",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "small"
+      ]
+    },
+    {
+      "id": "ses_e07d5e21affe863WwrrS9IUklN",
+      "parent_id": "ses_e0850e3fdffeRcTrBZOgPUmk2X",
+      "messages": 54,
+      "parts": 202,
+      "tool_calls": 150,
+      "input": 101099,
+      "output": 25900,
+      "reasoning": 15169,
+      "cache_read": 3513856,
+      "agent": "explore",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "tool-heavy"
+      ]
+    },
+    {
+      "id": "ses_e0806adffffetvVTGT1euO2Urz",
+      "parent_id": null,
+      "messages": 7880,
+      "parts": 9686,
+      "tool_calls": 4124,
+      "input": 3818202,
+      "output": 2076832,
+      "reasoning": 1190811,
+      "cache_read": 2296720384,
+      "agent": "build",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "large"
+      ]
+    },
+    {
+      "id": "ses_e082ba033ffe48zFM1b4uBuIk3",
+      "parent_id": "ses_e0850e3fdffeRcTrBZOgPUmk2X",
+      "messages": 29,
+      "parts": 101,
+      "tool_calls": 73,
+      "input": 114469,
+      "output": 15632,
+      "reasoning": 7559,
+      "cache_read": 2013824,
+      "agent": "explore",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "tool-heavy"
+      ]
+    },
+    {
+      "id": "ses_e16668673ffexNStDwAEm9PcRd",
+      "parent_id": "ses_e2c36cce6ffehk93j9uqHswhqD",
+      "messages": 30,
+      "parts": 68,
+      "tool_calls": 42,
+      "input": 89721,
+      "output": 6725,
+      "reasoning": 45006,
+      "cache_read": 2626304,
+      "agent": "general",
+      "model": "deepseek-v4-pro",
+      "picked_for": [
+        "reasoning-heavy"
+      ]
+    },
+    {
+      "id": "ses_e168cc280ffe1rIvCXW0Il7owT",
+      "parent_id": "ses_e2c36cce6ffehk93j9uqHswhqD",
+      "messages": 41,
+      "parts": 110,
+      "tool_calls": 69,
+      "input": 89631,
+      "output": 9256,
+      "reasoning": 60785,
+      "cache_read": 4053504,
+      "agent": "general",
+      "model": "deepseek-v4-pro",
+      "picked_for": [
+        "reasoning-heavy"
+      ]
+    },
+    {
+      "id": "ses_e173e91b6ffeagq4l5bl87eGJF",
+      "parent_id": "ses_e2c36cce6ffehk93j9uqHswhqD",
+      "messages": 141,
+      "parts": 282,
+      "tool_calls": 155,
+      "input": 167275,
+      "output": 27623,
+      "reasoning": 194080,
+      "cache_read": 28146816,
+      "agent": "general",
+      "model": "deepseek-v4-pro",
+      "picked_for": [
+        "reasoning-heavy"
+      ]
+    },
+    {
+      "id": "ses_e17cd1166ffeduhTnSE42eK93h",
+      "parent_id": "ses_e2c36cce6ffehk93j9uqHswhqD",
+      "messages": 96,
+      "parts": 217,
+      "tool_calls": 123,
+      "input": 173026,
+      "output": 18089,
+      "reasoning": 78213,
+      "cache_read": 13686144,
+      "agent": "general",
+      "model": "deepseek-v4-pro",
+      "picked_for": [
+        "medium"
+      ]
+    },
+    {
+      "id": "ses_e2b2a66d1ffeFHHeDbcWBJU3JZ",
+      "parent_id": null,
+      "messages": 63,
+      "parts": 123,
+      "tool_calls": 66,
+      "input": 80201,
+      "output": 10956,
+      "reasoning": 81392,
+      "cache_read": 5042560,
+      "agent": "build",
+      "model": "deepseek-v4-pro",
+      "picked_for": [
+        "reasoning-heavy"
+      ]
+    },
+    {
+      "id": "ses_e2c36cce6ffehk93j9uqHswhqD",
+      "parent_id": null,
+      "messages": 5378,
+      "parts": 8013,
+      "tool_calls": 3043,
+      "input": 3720114,
+      "output": 1044386,
+      "reasoning": 2404398,
+      "cache_read": 1560444032,
+      "agent": "build",
+      "model": "deepseek-flash",
+      "picked_for": [
+        "large"
+      ]
+    },
+    {
+      "id": "ses_e3aaeb688ffeGRZzDh8BZ47vJl",
+      "parent_id": "ses_e3c964408ffe4Nt5zZzCk4GzmE",
+      "messages": 169,
+      "parts": 334,
+      "tool_calls": 229,
+      "input": 284662,
+      "output": 62216,
+      "reasoning": 43299,
+      "cache_read": 15150464,
+      "agent": "general",
+      "model": "deepseek-flash-v4-1-261017",
+      "picked_for": [
+        "medium"
+      ]
+    },
+    {
+      "id": "ses_e3b0d8e98ffe1eETwcBG2gNgeS",
+      "parent_id": null,
+      "messages": 4009,
+      "parts": 7076,
+      "tool_calls": 4193,
+      "input": 5444190,
+      "output": 873871,
+      "reasoning": 947875,
+      "cache_read": 400768896,
+      "agent": "build",
+      "model": "deepseek-flash-v4-1-261017",
+      "picked_for": [
+        "large"
+      ]
+    },
+    {
+      "id": "ses_e3bb652b1ffeHjotsbI70M0uSi",
+      "parent_id": "ses_e3c3101c5ffeFpNZfwHv78vh4Z",
+      "messages": 78,
+      "parts": 161,
+      "tool_calls": 95,
+      "input": 167859,
+      "output": 27723,
+      "reasoning": 30048,
+      "cache_read": 7151744,
+      "agent": "general",
+      "model": "deepseek-flash-v4-1-261017",
+      "picked_for": [
+        "small"
+      ]
+    },
+    {
+      "id": "ses_e3ed3b19cffdokIJPFNAfOG7g4",
+      "parent_id": "ses_e3f87e3a2ffeqrwjyOu5daWSjP",
+      "messages": 108,
+      "parts": 172,
+      "tool_calls": 103,
+      "input": 97458,
+      "output": 13634,
+      "reasoning": 16997,
+      "cache_read": 4995584,
+      "agent": "fullstack-dev",
+      "model": "deepseek-flash-v4-1-261017",
+      "picked_for": [
+        "medium"
+      ]
+    },
+    {
+      "id": "ses_e54208864ffe9XTEbCmMy5KSI7",
+      "parent_id": "ses_e542f9761ffeD1IEVMt9hwFgvs",
+      "messages": 46,
+      "parts": 152,
+      "tool_calls": 106,
+      "input": 163029,
+      "output": 14603,
+      "reasoning": 12305,
+      "cache_read": 3588224,
+      "agent": "explore",
+      "model": "deepseek-v4-pro",
+      "picked_for": [
+        "tool-heavy"
+      ]
+    },
+    {
+      "id": "ses_e5454161effedFFrDCxiWaW2w8",
+      "parent_id": null,
+      "messages": 3,
+      "parts": 3,
+      "tool_calls": 0,
+      "input": 152,
+      "output": 224,
+      "reasoning": 124,
+      "cache_read": 5760,
+      "agent": "build",
+      "model": "deepseek-v4-pro",
+      "picked_for": [
+        "tiny"
+      ]
+    },
+    {
+      "id": "ses_e545dd205ffep34k8ZziU69LBR",
+      "parent_id": null,
+      "messages": 65,
+      "parts": 207,
+      "tool_calls": 144,
+      "input": 189800,
+      "output": 28210,
+      "reasoning": 75202,
+      "cache_read": 8226176,
+      "agent": "build",
+      "model": "deepseek-v4-pro",
+      "picked_for": [
+        "tool-heavy"
+      ]
+    },
+    {
+      "id": "ses_e6498d5b6ffeUpGv3cxANEZjnZ",
+      "parent_id": "ses_e649c16f6ffeRIQ51t7Us39IKg",
+      "messages": 3,
+      "parts": 1,
+      "tool_calls": 0,
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache_read": 0,
+      "agent": "general",
+      "model": "nemotron-3.5-super-vl-free",
+      "picked_for": [
+        "tiny"
+      ]
+    },
+    {
+      "id": "ses_e649de803ffeYZlosMLyGUFtjM",
+      "parent_id": null,
+      "messages": 3,
+      "parts": 1,
+      "tool_calls": 0,
+      "input": 0,
+      "output": 0,
+      "reasoning": 0,
+      "cache_read": 0,
+      "agent": null,
+      "model": "unknown",
+      "picked_for": [
+        "tiny"
+      ]
+    }
+  ]
+}
