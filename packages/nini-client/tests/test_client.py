@@ -289,3 +289,20 @@ async def test_capability_detection_uses_hasattr():
     client = NiniClient(BASE, token="tok")
     assert callable(getattr(client, "update_session", None))
     assert callable(getattr(client, "set_pin", None))
+
+
+async def test_workspaces_list_and_register(respx_mock):
+    """R1: the SDK mirrors `GET/POST /api/workspaces` verbatim."""
+    root = {"id": "abc123def456", "path": "/w/repo", "name": "repo-abc123de"}
+    respx_mock.get(f"{BASE}/api/workspaces").mock(
+        return_value=httpx.Response(200, json={"roots": [root], "workspace": "/w"})
+    )
+    register = respx_mock.post(f"{BASE}/api/workspaces").mock(
+        return_value=httpx.Response(200, json={"root": root})
+    )
+    async with NiniClient(BASE, token="tok") as client:
+        listed = await client.list_workspaces()
+        created = await client.register_workspace("/w/repo")
+    assert listed["roots"] == [root] and listed["workspace"] == "/w"
+    assert created["root"]["id"] == root["id"]
+    assert json.loads(register.calls[0].request.content) == {"path": "/w/repo"}
