@@ -519,11 +519,10 @@ async def _pinned_block(runtime: Any) -> list[dict[str, Any]]:
     except Exception:  # noqa: BLE001 - a decorated read model must not 500 the list
         log.warning("runtime.list_pinned_sessions failed", exc_info=True)
         return []
-    payloads = [_dump_session(runtime, session) for session in sessions]
-    # Contract §33: the pin block is a root-session surface; a subagent can never
-    # be pinned through the UI, and showing one inline would break the collapsed
-    # row. Filter defensively (pre-§33 payloads have no kind = root).
-    return [item for item in payloads if item.get("kind") != "subagent"]
+    # A pin is an explicit user decision taken before §33 folding existed, so a
+    # pinned sub-session still has to come back in the pin block. Clients mark
+    # those rows with a `↳` and keep folding only in the day timeline.
+    return [_dump_session(runtime, session) for session in sessions]
 
 
 @router.get("/sessions")
