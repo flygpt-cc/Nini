@@ -455,7 +455,7 @@ async function phoneScenario({ runner, page, base, service, must }) {
   })()`);
   await page.waitFor(renameButtonOpacity(TARGET.id) === '1', 3000);
   runner.check('390 点 ⋯ 后 ✎ 可见', true);
-  await shoot(page, 'rename-row-actions-light.png');
+  await shoot(page, 'rename-row-actions.png');
 
   const before = patchCalls(service).length;
   await evaluate(
@@ -547,12 +547,16 @@ async function phoneScenario({ runner, page, base, service, must }) {
   await evaluate(setterExpression('[data-testid="session-rename-input"]', SECOND_TITLE));
   await sleep(60);
   await evaluate(clickExpression('[data-testid="session-rename-confirm"]'));
-  // The heading also carries the ✎ button, so compare the leading text.
   const headerRenamed = await page.waitFor(
-    `!document.querySelector('[data-testid="session-rename-dialog"]') && document.querySelector('.chat-title h2')?.textContent.trim().startsWith(${JSON.stringify(SECOND_TITLE)})`,
+    `!document.querySelector('[data-testid="session-rename-dialog"]') && document.querySelector('.chat-title h2')?.textContent.trim() === ${JSON.stringify(SECOND_TITLE)}`,
     6000,
   );
   runner.check('390 头部保存后标题栏更新', Boolean(headerRenamed));
+  // Close the drawer (if it re-opened) so the screenshot shows the header + toast.
+  if (await evaluate(`document.querySelector('.sessions')?.classList.contains('is-open')`)) {
+    await evaluate(clickExpression('.topbar-menu'));
+    await sleep(400);
+  }
   await shoot(page, 'rename-chat-header.png');
 }
 
