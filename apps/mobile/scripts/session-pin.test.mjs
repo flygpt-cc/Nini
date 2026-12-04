@@ -185,7 +185,13 @@ test('pinSessionOnServer uses POST to pin and DELETE to unpin', async () => {
   await pin.pinSessionOnServer(client, 'a', false);
   assert.deepEqual(calls[0], { method: 'DELETE', path: '/api/sessions/a/pin', body: undefined });
   // An acknowledgement without a row keeps the optimistic value (null here).
-  const empty = { transport: { async request() { return { ok: true }; } } };
+  const empty = {
+    transport: {
+      async request() {
+        return { ok: true };
+      },
+    },
+  };
   assert.equal(await pin.pinSessionOnServer(empty, 'a', true), null);
 });
 
@@ -206,7 +212,11 @@ test('rollback restores the exact previous pinned_at', () => {
   const first = at(2026, 12, 3, 9, 10);
   const pinned = chatReducer(before, { type: 'session-pinned', sessionId: 'a', pinnedAt: first });
   // A failed first pin rolls back to null…
-  const rolledBack = chatReducer(pinned, { type: 'session-pinned', sessionId: 'a', pinnedAt: null });
+  const rolledBack = chatReducer(pinned, {
+    type: 'session-pinned',
+    sessionId: 'a',
+    pinnedAt: null,
+  });
   assert.equal(rolledBack.sessions.a.pinned_at, null);
   assert.equal(rolledBack.sessions.a.updated_at, updatedAt);
 
@@ -216,13 +226,20 @@ test('rollback restores the exact previous pinned_at', () => {
     sessionId: 'a',
     pinnedAt: at(2026, 12, 3, 9, 20),
   });
-  const restored = chatReducer(rePinned, { type: 'session-pinned', sessionId: 'a', pinnedAt: first });
+  const restored = chatReducer(rePinned, {
+    type: 'session-pinned',
+    sessionId: 'a',
+    pinnedAt: first,
+  });
   assert.equal(restored.sessions.a.pinned_at, first);
 });
 
 test('a pin for an unknown session is a no-op', () => {
   const state = stateWith([session('a', at(2026, 12, 3))]);
-  assert.equal(chatReducer(state, { type: 'session-pinned', sessionId: 'gone', pinnedAt: 'x' }), state);
+  assert.equal(
+    chatReducer(state, { type: 'session-pinned', sessionId: 'gone', pinnedAt: 'x' }),
+    state,
+  );
 });
 
 /* -------------------------------------------------------- event sync (§32) */
@@ -241,18 +258,24 @@ test('session.updated from another device moves the row into 置顶', () => {
     },
   });
   assert.equal(next.sessions.a.pinned_at, pinnedAt);
-  assert.deepEqual(pinnedSessions(next).map((item) => item.id), ['a']);
+  assert.deepEqual(
+    pinnedSessions(next).map((item) => item.id),
+    ['a'],
+  );
   // A replayed seq is dropped (idempotent).
-  assert.equal(chatReducer(next, {
-    type: 'event',
-    event: {
-      v: 1,
-      seq: 7,
-      ts: at(2026, 12, 3, 9, 31),
-      type: 'session.updated',
-      data: { session: { ...session('a', at(2026, 12, 3, 9, 0)), pinned_at: null } },
-    },
-  }), next);
+  assert.equal(
+    chatReducer(next, {
+      type: 'event',
+      event: {
+        v: 1,
+        seq: 7,
+        ts: at(2026, 12, 3, 9, 31),
+        type: 'session.updated',
+        data: { session: { ...session('a', at(2026, 12, 3, 9, 0)), pinned_at: null } },
+      },
+    }),
+    next,
+  );
 });
 
 /* --------------------------------------------------------------- grouping */
@@ -267,11 +290,17 @@ test('置顶 renders before 今天, ordered by pinned_at DESC, without repeating
     session('pin-new', updatedAt, { pinned_at: newPin }),
   ]);
   const pinned = pinnedSessions(state);
-  assert.deepEqual(pinned.map((item) => item.id), ['pin-new', 'pin-old']);
+  assert.deepEqual(
+    pinned.map((item) => item.id),
+    ['pin-new', 'pin-old'],
+  );
 
   const sections = groupSessionsByDay(Object.values(state.sessions), pinned, now);
   assert.equal(sections[0].kind, 'pinned');
-  assert.deepEqual(sections[0].data.map((item) => item.id), ['pin-new', 'pin-old']);
+  assert.deepEqual(
+    sections[0].data.map((item) => item.id),
+    ['pin-new', 'pin-old'],
+  );
   const dayIds = sections
     .filter((section) => section.kind !== 'pinned')
     .flatMap((section) => section.data.map((item) => item.id));
@@ -283,13 +312,12 @@ test('an optimistic pin moves the row into 置顶 before any response', () => {
   const state = stateWith([session('a', updatedAt), session('b', updatedAt)]);
   const pinnedAt = at(2026, 12, 3, 9, 30);
   const next = chatReducer(state, { type: 'session-pinned', sessionId: 'a', pinnedAt });
-  const sections = groupSessionsByDay(
-    Object.values(next.sessions),
-    pinnedSessions(next),
-    now,
-  );
+  const sections = groupSessionsByDay(Object.values(next.sessions), pinnedSessions(next), now);
   assert.equal(sections[0].kind, 'pinned');
-  assert.deepEqual(sections[0].data.map((item) => item.id), ['a']);
+  assert.deepEqual(
+    sections[0].data.map((item) => item.id),
+    ['a'],
+  );
   const dayIds = sections
     .filter((section) => section.kind !== 'pinned')
     .flatMap((section) => section.data.map((item) => item.id));
@@ -305,11 +333,20 @@ test('the title filter searches the pin block and the timeline alike', () => {
   ];
   const filteredSessions = filterSessionsByTitle(rows, 'web');
   const filteredPinned = filterSessionsByTitle([rows[0]], 'web');
-  assert.deepEqual(filteredSessions.map((item) => item.id), ['pin-web', 'plain-web']);
-  assert.deepEqual(filteredPinned.map((item) => item.id), ['pin-web']);
+  assert.deepEqual(
+    filteredSessions.map((item) => item.id),
+    ['pin-web', 'plain-web'],
+  );
+  assert.deepEqual(
+    filteredPinned.map((item) => item.id),
+    ['pin-web'],
+  );
   const sections = groupSessionsByDay(filteredSessions, filteredPinned, now);
   assert.equal(sections[0].kind, 'pinned');
-  assert.deepEqual(sections[0].data.map((item) => item.id), ['pin-web']);
+  assert.deepEqual(
+    sections[0].data.map((item) => item.id),
+    ['pin-web'],
+  );
   const dayIds = sections
     .filter((section) => section.kind !== 'pinned')
     .flatMap((section) => section.data.map((item) => item.id));
@@ -323,7 +360,10 @@ test('unpin returns the row to the day its updated_at earns', () => {
     session('yesterday', yesterday, { pinned_at: at(2026, 12, 3, 8, 0) }),
   ]);
   const pinned = pinnedSessions(state);
-  assert.deepEqual(pinned.map((item) => item.id), ['yesterday']);
+  assert.deepEqual(
+    pinned.map((item) => item.id),
+    ['yesterday'],
+  );
 
   const unpinnedState = chatReducer(state, {
     type: 'session-pinned',
@@ -338,8 +378,14 @@ test('unpin returns the row to the day its updated_at earns', () => {
   );
   const byKind = Object.fromEntries(sections.map((section) => [section.kind, section]));
   assert.equal(byKind.pinned, undefined);
-  assert.deepEqual(byKind.today.data.map((item) => item.id), ['today']);
-  assert.deepEqual(byKind.yesterday.data.map((item) => item.id), ['yesterday']);
+  assert.deepEqual(
+    byKind.today.data.map((item) => item.id),
+    ['today'],
+  );
+  assert.deepEqual(
+    byKind.yesterday.data.map((item) => item.id),
+    ['yesterday'],
+  );
 });
 
 test('the pin block is capped at 50 and overflow pins still show in their day', () => {
@@ -371,7 +417,10 @@ test('the pin block is capped at 50 and overflow pins still show in their day', 
     .flatMap((section) => section.data.map((item) => item.id));
   assert.equal(dayIds.length, 5, 'the overflow rows are not lost');
   // Every row exactly once, across the whole list.
-  const allIds = [...pinnedSection.data, ...sections.filter((s) => s.kind !== 'pinned').flatMap((s) => s.data)].map((item) => item.id);
+  const allIds = [
+    ...pinnedSection.data,
+    ...sections.filter((s) => s.kind !== 'pinned').flatMap((s) => s.data),
+  ].map((item) => item.id);
   assert.equal(new Set(allIds).size, 55);
 });
 
@@ -387,4 +436,105 @@ test('withPinnedAt copies the row and never rewrites updated_at', () => {
   const unpinned = pin.withPinnedAt(pinned, null);
   assert.equal(unpinned.pinned_at, null);
   assert.equal(unpinned.updated_at, row.updated_at);
+});
+
+/* ---------------------------------------------- subagent aggregate (§33) */
+
+/**
+ * `session.subagents` is the phone's only live feed for the fold badge: the
+ * row's `subagent_summary` is what `subagentSummaryOf` reads, so it has to be
+ * patched in place — otherwise 「↳ N 个子代理」 stays frozen at the value the
+ * session list happened to carry when it was fetched.
+ */
+const PARENT = 'ses_parent';
+const parentState = (summary = null) =>
+  stateWith([{ ...session(PARENT, at(2026, 12, 3, 9, 0)), subagent_summary: summary }]);
+
+const aggregate = (seq, data) => ({
+  type: 'event',
+  event: { v: 1, seq, ts: at(2026, 12, 3, 9, 31), type: 'session.subagents', data },
+});
+
+const kid = (id, status = 'running') => ({
+  id,
+  label: 'explore',
+  status,
+  started_at: at(2026, 12, 3, 9, 0),
+  finished_at: status === 'running' ? null : at(2026, 12, 3, 9, 5),
+  tool_calls: 2,
+  tokens: 400,
+});
+
+test('session.subagents patches the parent row in place', () => {
+  const first = chatReducer(
+    parentState(),
+    aggregate(4, {
+      session_id: PARENT,
+      total: 2,
+      running: 1,
+      descendants: 2,
+      children: [kid('ses_a'), kid('ses_b', 'idle')],
+    }),
+  );
+  assert.equal(first.sessions[PARENT].subagent_summary.total, 2);
+  assert.equal(first.sessions[PARENT].subagent_summary.running, 1);
+  // The parent id wrapper is not part of the stored aggregate.
+  assert.ok(!('session_id' in first.sessions[PARENT].subagent_summary));
+  // The rest of the row is untouched (a summary update is not a rename).
+  assert.equal(first.sessions[PARENT].title, `title-${PARENT}`);
+  assert.equal(first.sessions[PARENT].updated_at, at(2026, 12, 3, 9, 0));
+
+  // A child finishing re-publishes the same parent: updated, still one row.
+  const second = chatReducer(
+    first,
+    aggregate(5, {
+      session_id: PARENT,
+      total: 2,
+      running: 0,
+      descendants: 2,
+      children: [kid('ses_a', 'idle'), kid('ses_b', 'idle')],
+    }),
+  );
+  assert.equal(second.sessions[PARENT].subagent_summary.running, 0);
+  assert.deepEqual(Object.keys(second.sessions), [PARENT]);
+
+  // Replayed seq is dropped (idempotent, contract §4).
+  assert.equal(
+    chatReducer(
+      second,
+      aggregate(5, { session_id: PARENT, total: 9, running: 9, descendants: 9, children: [] }),
+    ),
+    second,
+  );
+});
+
+test('total: 0 clears the badge instead of rendering 「↳ 0」', () => {
+  const running = chatReducer(
+    parentState(),
+    aggregate(2, {
+      session_id: PARENT,
+      total: 1,
+      running: 1,
+      descendants: 1,
+      children: [kid('ses_a')],
+    }),
+  );
+  assert.ok(running.sessions[PARENT].subagent_summary);
+  const done = chatReducer(
+    running,
+    aggregate(3, { session_id: PARENT, total: 0, running: 0, descendants: 0, children: [] }),
+  );
+  assert.equal(done.sessions[PARENT].subagent_summary, null);
+});
+
+test('an aggregate for an unloaded parent is ignored (never creates a stub)', () => {
+  const state = parentState();
+  const next = chatReducer(
+    state,
+    aggregate(3, { session_id: 'ses_missing', total: 1, running: 1, descendants: 1, children: [] }),
+  );
+  // No row is invented for a session the list never loaded...
+  assert.deepEqual(next.sessions, state.sessions);
+  // ...but the event is still consumed, so the `since=` cursor moves on.
+  assert.equal(next.lastSeq, 3);
 });
