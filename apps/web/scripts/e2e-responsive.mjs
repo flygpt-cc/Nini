@@ -202,6 +202,34 @@ async function phoneScenario({ runner, page, viewport, base }) {
     (await page.evaluate(`[...document.querySelectorAll('.chat-head .chat-panel-tab')]
       .filter((el) => el.getBoundingClientRect().height >= 43.5).length`)) === 2,
   );
+  // 标题必须是一条完整的横排文字，不能被右侧按钮挤成逐字竖排。
+  // 曾经的回归：`.chat-head` 是不换行的单行 flex，actions 全是 `flex: none`
+  // （停止 + 文件/终端 + 显示系统事件 ≈ 290px），390px 下只剩 ~60px 给标题；
+  // 中文标题的 min-content 只有一个字宽，于是被压成 5 行 41px 的竖条。
+  // 只断言 textContent 是看不出这个的，必须量盒子。
+  const head = await page.evaluate(`(() => {
+    const h2 = document.querySelector('.chat-title h2');
+    if (!h2) return null;
+    const b = h2.getBoundingClientRect();
+    const cs = getComputedStyle(h2);
+    const lineHeight = parseFloat(cs.lineHeight) || parseFloat(cs.fontSize) * 1.25;
+    return {
+      titleWidth: Math.round(b.width),
+      titleHeight: Math.round(b.height),
+      lines: Math.round(b.height / lineHeight),
+      overflowX: document.documentElement.scrollWidth > window.innerWidth + 1,
+    };
+  })()`);
+  runner.check(
+    `${label} 标题单行横排（不被按钮挤成竖排）`,
+    head !== null && head.lines === 1 && head.titleWidth >= 120,
+    JSON.stringify(head),
+  );
+  runner.check(
+    `${label} 标题换行后横不溢出`,
+    head !== null && !head.overflowX,
+    JSON.stringify(head),
+  );
   runner.check(
     `${label} 顶栏只剩这四项（隐藏工作区/旧 seg/断开/徽标）`,
     !(await page.evaluate(visibleExpr('.topbar .workspace'))) &&
