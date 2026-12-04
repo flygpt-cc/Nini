@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { ErrorBanner } from '../components/ErrorBanner';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
+import { RenameSessionSheet } from '../components/RenameSessionSheet';
 import { Toast } from '../components/Toast';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { t } from '../i18n';
@@ -58,7 +59,16 @@ export function SessionsScreen({
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const pinned = useMemo(() => pinnedSessions(state), [state]);
   // One action sheet for both layouts (see `sessions/useSessionActions.ts`).
-  const { requestActions, toast, dismissToast } = useSessionActions();
+  const {
+    requestActions,
+    toast,
+    dismissToast,
+    renameTarget,
+    renameSaving,
+    renameError,
+    closeRename,
+    submitRename,
+  } = useSessionActions();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   // v1.2 §15: relay writes go through the WS, so "online" now gates them too.
@@ -151,6 +161,16 @@ export function SessionsScreen({
             <Text style={styles.relayHint}>{t('mobile.sessions.relayHint')}</Text>
           ) : null
         }
+      />
+
+      {/* Contract §35: the rename sheet lives with the list so both layouts
+          share the one controller. */}
+      <RenameSessionSheet
+        session={renameTarget}
+        saving={renameSaving}
+        error={renameError}
+        onCancel={closeRename}
+        onSubmit={(title) => void submitRename(title)}
       />
 
       <Toast message={toast} onHide={dismissToast} />

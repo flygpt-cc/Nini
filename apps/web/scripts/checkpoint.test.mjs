@@ -246,7 +246,11 @@ test('checkpoint_exhausted 记录暂停次数，并结束回合（不写消息�
       reason: 'checkpoint_exhausted',
       duration_ms: 540_000,
       steps: 96,
+      iterations: 96,
       checkpoints: 3,
+      budget_hit: 'tokens',
+      tokens_used: 402_113,
+      budget: 400_000,
     }),
   ]);
 
@@ -254,13 +258,95 @@ test('checkpoint_exhausted 记录暂停次数，并结束回合（不写消息�
   assert.ok(pause, '必须记录这次暂停');
   assert.equal(pause.exhausted, true);
   assert.equal(pause.checkpoints, 3, '数字来自 turn.finished.checkpoints');
+  assert.equal(pause.steps, 96, 'steps 供四路文案使用');
+  assert.equal(pause.budgetHit, 'tokens');
+  assert.equal(pause.tokensUsed, 402_113);
+  assert.equal(pause.budget, 400_000);
   assert.equal(state.sessions[SESSION].status, 'idle');
   assert.equal(state.sending[SESSION], false);
   assert.deepEqual(state.messages, base.messages, '提示条不是一条消息');
-  assert.equal(pauseText(3), '已连续自动继续 3 次后暂停');
-  setLang('en');
-  assert.equal(pauseText(3), 'Paused after 3 auto-continues');
+});
+
+test('四路文案：token / 时间 / 上限（attempt 0）/ 已自动继续 N 次', () => {
+  const pauseOf = (fields) => ({
+    exhausted: true,
+    checkpoints: 0,
+    steps: 18,
+    budgetHit: null,
+    tokensUsed: 0,
+    budget: null,
+    at: 0,
+    ...fields,
+  });
+
   setLang('zh');
+  assert.equal(
+    pauseText(pauseOf({ budgetHit: 'tokens', tokensUsed: 402_113, budget: 400_000 })),
+    '本回合共 18 步，达到 token 预算（402,113/400,000）。发送「继续」会重置预算，或把任务拆小。',
+  );
+  assert.equal(
+    pauseText(pauseOf({ budgetHit: 'seconds', budget: 1800 })),
+    '本回合共 18 步，达到单回合时间预算（30 分钟）。发送「继续」会重置预算，或把任务拆小。',
+  );
+  const plain = pauseText(pauseOf({}));
+  assert.equal(plain, '本回合共 18 步，达到上限。发送「继续」可以接着做，或把任务拆小。');
+  assert.doesNotMatch(plain, /自动继续 0 次/, 'attempt 0 不得出现「已自动继续 0 次」');
+  assert.equal(
+    pauseText(pauseOf({ checkpoints: 2 })),
+    '本回合已自动继续 2 次（共 18 步），达到上限。发送「继续」可以接着做，或把任务拆小。',
+  );
+
+  setLang('en');
+  assert.equal(
+    pauseText(pauseOf({ budgetHit: 'tokens', tokensUsed: 402_113, budget: 400_000 })),
+    'This turn ran 18 steps and hit the token budget (402,113/400,000). Send “continue” to reset the budget, or split the task.',
+  );
+  assert.equal(
+    pauseText(pauseOf({ budgetHit: 'seconds', budget: 1800 })),
+    'This turn ran 18 steps and hit the single-turn time budget (30 min). Send “continue” to reset the budget, or split the task.',
+  );
+  assert.equal(
+    pauseText(pauseOf({})),
+    'This turn ran 18 steps and hit the limit. Send “continue” to keep going, or split the task.',
+  );
+  assert.equal(
+    pauseText(pauseOf({ checkpoints: 2 })),
+    'This turn auto-continued 2 time(s) over 18 steps and hit the limit. Send “continue” to keep going, or split the task.',
+  );
+  setLang('zh');
+});
+
+test('老服务（没有 0.3.1 字段）退化为「达到上限」，不编造预算', () => {
+  const { state } = apply(emptyState(), [
+    envelope(1, 'turn.finished', {
+      message_id: 'msg_a9',
+      reason: 'checkpoint_exhausted',
+      checkpoints: 3,
+      // no steps / budget_hit / tokens_used / budget
+    }),
+  ]);
+  const pause = state.checkpointExhausted[SESSION];
+  assert.equal(pause.steps, 0);
+  assert.equal(pause.budgetHit, null);
+  assert.equal(pause.tokensUsed, 0);
+  assert.equal(pause.budget, null);
+  assert.equal(
+    pauseText(pause),
+    '本回合已自动继续 3 次，达到上限。发送「继续」可以接着做，或把任务拆小。',
+  );
+  // A bare pause record (nothing but the reason) still says 达到上限.
+  assert.equal(
+    pauseText({
+      exhausted: true,
+      checkpoints: 0,
+      steps: 0,
+      budgetHit: null,
+      tokensUsed: 0,
+      budget: null,
+      at: 0,
+    }),
+    '达到上限。发送「继续」可以接着做，或把任务拆小。',
+  );
 });
 
 test('服务没报 checkpoints 时退回本地记录数', () => {
@@ -356,7 +442,7 @@ test('提示条渲染在转录底部、转录区之外，且带「继续」按�
   assert.ok(banner < scrollClose, '提示条在队列条/输入框之前（转录底部）');
   assert.match(chatView, /data-checkpoint-exhausted="1"/);
   assert.match(chatView, /data-checkpoint-continue="1"/);
-  assert.match(chatView, /\{pauseText\(pauseRecord\.checkpoints\)\}/, '文案用服务报的次数');
+  assert.match(chatView, /\{pauseText\(pauseRecord\)\}/, '文案用服务报的次数/预算');
 });
 
 test('点击「继续」走 sendPrompt(继续) 且带 continuation 标记', () => {

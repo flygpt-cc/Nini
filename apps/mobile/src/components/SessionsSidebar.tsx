@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { ErrorBanner } from './ErrorBanner';
 import { SessionList, sessionEmptyCopy } from './SessionList';
+import { RenameSessionSheet } from './RenameSessionSheet';
 import { Toast } from './Toast';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
@@ -66,7 +67,16 @@ export function SessionsSidebar({
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const pinned = useMemo(() => pinnedSessions(state), [state]);
-  const { requestActions, toast, dismissToast } = useSessionActions();
+  const {
+    requestActions,
+    toast,
+    dismissToast,
+    renameTarget,
+    renameSaving,
+    renameError,
+    closeRename,
+    submitRename,
+  } = useSessionActions();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const writable = canUseRest && phase === 'online';
@@ -187,6 +197,16 @@ export function SessionsSidebar({
           emptyBody={empty.body}
         />
       </View>
+      {/* Contract §35: the rename sheet lives with the list so both layouts
+          share the one controller. */}
+      <RenameSessionSheet
+        session={renameTarget}
+        saving={renameSaving}
+        error={renameError}
+        onCancel={closeRename}
+        onSubmit={(title) => void submitRename(title)}
+      />
+
       <Toast message={toast} onHide={dismissToast} />
     </View>
   );

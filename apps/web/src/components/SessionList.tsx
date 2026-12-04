@@ -26,6 +26,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { PinIcon } from './PinIcon';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
+import { SessionRenameDialog } from './SessionRenameDialog';
 import { SubagentSheet, useSubagentIndex } from './SubagentSheet';
 
 /** Load the next page when the list is this close to the bottom. */
@@ -60,6 +61,7 @@ export function SessionList({
   const selectSession = useStore((state) => state.selectSession);
   const newSession = useStore((state) => state.newSession);
   const deleteSession = useStore((state) => state.deleteSession);
+  const renameSession = useStore((state) => state.renameSession);
   const setSessionPinned = useStore((state) => state.setSessionPinned);
   const loadMoreSessions = useStore((state) => state.loadMoreSessions);
   const hasMore = useStore((state) => state.sessionHasMore);
@@ -80,6 +82,10 @@ export function SessionList({
   const [pending, setPending] = useState<Session | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  /** Contract §35: the row being renamed (the dialog is the only entry). */
+  const [renaming, setRenaming] = useState<Session | null>(null);
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
   /** Element that opened the dialog; focus goes back there on cancel. */
   const triggerRef = useRef<HTMLElement | null>(null);
 
@@ -158,6 +164,9 @@ export function SessionList({
     setSheet({ parent, summary, childId });
   };
   const canPin = connected && Boolean(server?.capabilities?.includes('sessions.pin'));
+  // Contract §35: an older daemon does not advertise renaming — hide the entry
+  // instead of showing a button that would 501.
+  const canRename = connected && Boolean(server?.capabilities?.includes('sessions.rename'));
 
   const searching = query.trim().length > 0;
   // Search filters both halves; the group builder then removes any id that the
@@ -219,6 +228,41 @@ export function SessionList({
     setDeleteError(
       t('session.deleteFailed', { message: outcome.message ?? outcome.code ?? '' }),
     );
+  };
+
+  /* ------------------------------------------------- contract §35: rename */
+
+  const openRename = (session: Session, trigger: HTMLElement) => {
+    triggerRef.current = trigger;
+    setRenameError(null);
+    setRenameSaving(false);
+    setRenaming(session);
+  };
+
+  const closeRename = useCallback(() => {
+    setRenaming(null);
+    setRenameError(null);
+    setRenameSaving(false);
+    const trigger = triggerRef.current;
+    triggerRef.current = null;
+    if (trigger && document.body.contains(trigger)) trigger.focus();
+  }, []);
+
+  /**
+   * The store updates the row optimistically and rolls it back on failure; the
+   * dialog only reports the failure in place (the toast is the store's).
+   */
+  const confirmRename = async (title: string) => {
+    if (!renaming || renameSaving) return;
+    setRenameSaving(true);
+    setRenameError(null);
+    const outcome = await renameSession(renaming.id, title);
+    if (outcome.ok) {
+      closeRename();
+      return;
+    }
+    setRenameSaving(false);
+    setRenameError(t('session.renameFailed', { message: outcome.message ?? outcome.code ?? '' }));
   };
 
   const project = projectNameOf(server?.workspace) ?? '—';
@@ -365,6 +409,7 @@ export function SessionList({
                       )}
                       data-session-id={session.id}
                       data-pinned={pinned ? 'true' : undefined}
+                      data-can-rename={canRename ? 'true' : undefined}
                       data-subagents={summary ? summary.total : undefined}
                     >
                       <button
@@ -409,6 +454,22 @@ export function SessionList({
                           }}
                         >
                           <PinIcon filled={pinned} size={14} />
+                        </button>
+                      )}
+                      {canRename && (
+                        <button
+                          type="button"
+                          className="session-action session-rename-toggle"
+                          title={t('session.rename')}
+                          aria-label={t('session.renameAria', { title: session.title })}
+                          data-testid={`session-rename-${session.id}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setActionsFor(null);
+                            openRename(session, event.currentTarget);
+                          }}
+                        >
+                          ✎
                         </button>
                       )}
                       <button
@@ -559,6 +620,16 @@ export function SessionList({
           error={deleteError}
           onCancel={closeDelete}
           onConfirm={() => void confirmDelete()}
+        />
+      )}
+
+      {renaming && (
+        <SessionRenameDialog
+          session={renaming}
+          saving={renameSaving}
+          error={renameError}
+          onCancel={closeRename}
+          onConfirm={(title) => void confirmRename(title)}
         />
       )}
 

@@ -42,15 +42,46 @@ export interface CheckpointRecord {
   elapsed_ms?: number;
 }
 
+/**
+ * Contract §34 (`0.3.1`): which hard budget ended the turn, if any.
+ *
+ * `null` means the step interval / continuation cap stopped it — the copy then
+ * must not claim a token or time budget was spent.
+ */
+export type BudgetHit = 'tokens' | 'seconds';
+
 /** A turn that ended at the continuation cap. */
 export interface CheckpointExhausted {
   message_id: string;
-  /** `turn.finished.checkpoints`: how many auto-continues ran. */
+  /** `turn.finished.checkpoints`: how many auto-continues ran (= `attempt`). */
   checkpoints: number;
+  /** Model round-trips executed in the whole turn (`steps`, then `iterations`). */
+  steps: number;
+  /** Which budget fired; `null` when the step interval was the ceiling. */
+  budget_hit: BudgetHit | null;
+  /** Tokens charged to the turn budget (0 when the service did not report it). */
+  tokens_used: number;
+  /** The budget that fired — tokens for `"tokens"`, seconds for `"seconds"`. */
+  budget: number | null;
 }
 
 function int(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : undefined;
+}
+
+function num(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
+}
+
+/** `402113` → `402,113` (the service prints tokens with thousands separators). */
+export function groupThousands(value: number): string {
+  return String(Math.max(0, Math.floor(value))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** `1800` → `30`; mirrors `nini_core.checkpoint_notice` (round, minimum 1). */
+export function budgetMinutes(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.max(1, Math.round(seconds / 60));
 }
 
 /**
@@ -106,9 +137,44 @@ export function checkpointMarkerText(count: number): string {
   return t('mobile.checkpoint.marker', { count: Math.max(1, Math.floor(count)) });
 }
 
-/** `已连续自动继续 3 次后暂停` — the bar title above the composer. */
-export function checkpointExhaustedText(count: number): string {
-  return t('mobile.checkpoint.exhausted', { count: Math.max(1, Math.floor(count)) });
+/**
+ * `已连续自动继续 3 次后暂停` — the bar title above the composer.
+ *
+ * Contract §34 (`0.3.1`): the sentence must name the limit that *actually*
+ * fired. `attempt == 0` (a token/time budget ended the turn before any
+ * auto-continue) must never read 「已自动继续 0 次」 — the progress clause then
+ * states the step count instead.
+ */
+export function checkpointExhaustedText(exhausted: CheckpointExhausted | null): string {
+  if (!exhausted) return '';
+  const attempt = Math.max(0, Math.floor(exhausted.checkpoints || 0));
+  const steps = Math.max(0, Math.floor(exhausted.steps || 0));
+  const progress =
+    attempt > 0
+      ? steps > 0
+        ? t('mobile.checkpoint.progress.auto', { attempt, steps })
+        : t('mobile.checkpoint.progress.autoNoSteps', { attempt })
+      : steps > 0
+        ? t('mobile.checkpoint.progress.plain', { steps })
+        : '';
+  const budget = exhausted.budget ?? 0;
+  if (exhausted.budget_hit === 'tokens') {
+    return t('mobile.checkpoint.limitTokens', {
+      progress,
+      used: groupThousands(exhausted.tokens_used || 0),
+      budget: groupThousands(budget),
+    });
+  }
+  if (exhausted.budget_hit === 'seconds') {
+    return t('mobile.checkpoint.limitSeconds', {
+      progress,
+      minutes: budgetMinutes(budget),
+    });
+  }
+  // No budget claim: the step interval / continuation cap was the ceiling.
+  return progress
+    ? t('mobile.checkpoint.limit', { progress })
+    : t('mobile.checkpoint.limitBare');
 }
 
 /** `继续` — the prompt the button sends (never sent automatically). */
@@ -120,13 +186,23 @@ export function checkpointContinuePrompt(): string {
  * Narrow `turn.finished`. Returns the exhausted state only for
  * `reason:"checkpoint_exhausted"`; every other reason returns `null`, which
  * also *clears* a stale bar.
+ *
+ * Contract §34 (`0.3.1`) fields are optional on purpose: a service older than
+ * `0.3.1` sends neither `budget_hit` nor `budget`, so the client degrades to the
+ * 「达到上限」 wording instead of guessing a budget.
  */
 export function parseExhausted(data: unknown): CheckpointExhausted | null {
   if (!data || typeof data !== 'object') return null;
   const raw = data as Record<string, unknown>;
   if (raw.reason !== EXHAUSTED_REASON) return null;
+  const budgetHit = raw.budget_hit === 'tokens' || raw.budget_hit === 'seconds' ? raw.budget_hit : null;
   return {
     message_id: typeof raw.message_id === 'string' ? raw.message_id : '',
-    checkpoints: Math.max(0, int(raw.checkpoints) ?? 0),
+    // `attempt` is the new field name; `checkpoints` is what 0.2/0.3.0 sent.
+    checkpoints: Math.max(0, int(raw.checkpoints) ?? int(raw.attempt) ?? 0),
+    steps: Math.max(0, int(raw.steps) ?? int(raw.iterations) ?? 0),
+    budget_hit: budgetHit,
+    tokens_used: Math.max(0, int(raw.tokens_used) ?? 0),
+    budget: num(raw.budget) ?? null,
   };
 }

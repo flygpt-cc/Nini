@@ -999,8 +999,32 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Auto-continue {attempt} · step {step}',
   },
   'turn.checkpoint.exhausted': {
-    zh: '已连续自动继续 {n} 次后暂停',
-    en: 'Paused after {n} auto-continues',
+    zh: '{progress}，达到上限。发送「继续」可以接着做，或把任务拆小。',
+    en: '{progress} and hit the limit. Send “continue” to keep going, or split the task.',
+  },
+  'turn.checkpoint.exhaustedBare': {
+    zh: '达到上限。发送「继续」可以接着做，或把任务拆小。',
+    en: 'Hit the limit. Send “continue” to keep going, or split the task.',
+  },
+  'turn.checkpoint.exhaustedTokens': {
+    zh: '{progress}，达到 token 预算（{used}/{budget}）。发送「继续」会重置预算，或把任务拆小。',
+    en: '{progress} and hit the token budget ({used}/{budget}). Send “continue” to reset the budget, or split the task.',
+  },
+  'turn.checkpoint.exhaustedSeconds': {
+    zh: '{progress}，达到单回合时间预算（{minutes} 分钟）。发送「继续」会重置预算，或把任务拆小。',
+    en: '{progress} and hit the single-turn time budget ({minutes} min). Send “continue” to reset the budget, or split the task.',
+  },
+  'turn.checkpoint.progress.plain': {
+    zh: '本回合共 {steps} 步',
+    en: 'This turn ran {steps} steps',
+  },
+  'turn.checkpoint.progress.auto': {
+    zh: '本回合已自动继续 {attempt} 次（共 {steps} 步）',
+    en: 'This turn auto-continued {attempt} time(s) over {steps} steps',
+  },
+  'turn.checkpoint.progress.autoNoSteps': {
+    zh: '本回合已自动继续 {attempt} 次',
+    en: 'This turn auto-continued {attempt} time(s)',
   },
   'turn.checkpoint.continue': {
     zh: '继续',
@@ -1129,6 +1153,68 @@ export const MESSAGES: Record<string, Entry> = {
   'session.unpinFailed': {
     zh: '取消置顶失败：{message}',
     en: 'Could not unpin the session: {message}',
+  },
+  /* Contract §35: PATCH /api/sessions/{id}. Hidden when the connected service
+     does not advertise `sessions.rename` (an older daemon). */
+  'session.rename': {
+    zh: '重命名',
+    en: 'Rename',
+  },
+  'session.renameTitle': {
+    zh: '重命名会话',
+    en: 'Rename session',
+  },
+  'session.renameAria': {
+    zh: '重命名会话「{title}」',
+    en: 'Rename the session “{title}”',
+  },
+  'session.renameLabel': {
+    zh: '会话标题',
+    en: 'Session title',
+  },
+  'session.renamePlaceholder': {
+    zh: '输入新的会话标题',
+    en: 'Enter a new session title',
+  },
+  'session.renameEmpty': {
+    zh: '标题不能为空',
+    en: 'A title is required',
+  },
+  'session.renameHint': {
+    zh: '只改标题，不会移动会话、清空消息或中止正在运行的回合。',
+    en: 'Only the title changes: the row keeps its place, its messages and any running turn.',
+  },
+  'session.renameSave': {
+    zh: '保存',
+    en: 'Save',
+  },
+  'session.renameSaving': {
+    zh: '保存中…',
+    en: 'Saving…',
+  },
+  'session.renameDone': {
+    zh: '已重命名为「{title}」',
+    en: 'Renamed to “{title}”',
+  },
+  'session.renameFailed': {
+    zh: '重命名失败：{message}',
+    en: 'Could not rename the session: {message}',
+  },
+  'session.renameFailedFallback': {
+    zh: '请稍后重试',
+    en: 'Try again shortly',
+  },
+  'session.renameInvalid': {
+    zh: '标题需为 1–200 个字符',
+    en: 'A title must be 1–200 characters',
+  },
+  'session.renameMissing': {
+    zh: '会话已不存在',
+    en: 'The session no longer exists',
+  },
+  'session.renameUnsupported': {
+    zh: '该服务版本不支持重命名，请升级',
+    en: 'This service version cannot rename sessions — upgrade it',
   },
   'session.loadFailed': {
     zh: '加载失败',
