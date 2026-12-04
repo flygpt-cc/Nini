@@ -560,6 +560,11 @@ class Store(Protocol):
         self, source: str, rows: Sequence[dict[str, Any]]
     ) -> dict[str, int]: ...
 
+    # projects (v5): one row per writable root, the daemon's RootSet allow-list
+    async def list_projects(self) -> list[dict[str, Any]]: ...
+
+    async def upsert_project(self, row: dict[str, Any]) -> None: ...
+
     # messages
     async def insert_message(self, row: dict[str, Any]) -> None: ...
 
@@ -1091,6 +1096,35 @@ class SqliteStore:
             "matched_subagents": matched_subagents,
         }
 
+    # -- projects (v5) -----------------------------------------------------
+    _PROJECT_COLUMNS = ("id", "path", "name", "git_common_dir", "remote", "created_at", "last_used")
+
+    async def list_projects(self) -> list[dict[str, Any]]:
+        """Every project row, most recently used first (the RootSet allow-list)."""
+        cursor = await self.db.execute(
+            "SELECT id, path, name, git_common_dir, remote, created_at, last_used"
+            " FROM projects"
+            " ORDER BY COALESCE(last_used, created_at) DESC, path ASC"
+        )
+        return [dict(row) for row in await cursor.fetchall()]
+
+    async def upsert_project(self, row: dict[str, Any]) -> None:
+        """Register a root idempotently: same ``path`` never forks a second row.
+
+        A repeat registration only refreshes ``last_used`` (and any metadata the
+        caller filled in); ``id``/``path``/``created_at`` stay put.
+        """
+        await self.db.execute(
+            "INSERT INTO projects(id, path, name, git_common_dir, remote, created_at, last_used)"
+            " VALUES(?,?,?,?,?,?,?)"
+            " ON CONFLICT(path) DO UPDATE SET"
+            "  name=COALESCE(excluded.name, projects.name),"
+            "  git_common_dir=COALESCE(excluded.git_common_dir, projects.git_common_dir),"
+            "  remote=COALESCE(excluded.remote, projects.remote),"
+            "  last_used=COALESCE(excluded.last_used, projects.last_used)",
+            tuple(row.get(column) for column in self._PROJECT_COLUMNS),
+        )
+
     # -- messages ----------------------------------------------------------
     async def insert_message(self, row: dict[str, Any]) -> None:
         await self.db.execute(
@@ -1615,6 +1649,8 @@ class MemoryStore:
         self.import_states: dict[tuple[str, str], dict[str, Any]] = {}
         self._message_order: list[str] = []
         self._part_order: list[str] = []
+        # Projects (v5): path -> row, same shape as the sqlite table.
+        self.projects: dict[str, dict[str, Any]] = {}
         self.opened = False
 
     async def open(self) -> None:
@@ -1875,6 +1911,28 @@ class MemoryStore:
             "matched_roots": matched_roots,
             "matched_subagents": matched_subagents,
         }
+
+    # projects (v5) — dict-backed twin of the sqlite table
+    async def list_projects(self) -> list[dict[str, Any]]:
+        rows = [dict(row) for row in self.projects.values()]
+        rows.sort(
+            key=lambda row: (
+                str(row.get("last_used") or row.get("created_at") or ""),
+                row.get("path") or "",
+            ),
+            reverse=True,
+        )
+        return rows
+
+    async def upsert_project(self, row: dict[str, Any]) -> None:
+        current = self.projects.get(str(row.get("path")))
+        if current is None:
+            self.projects[str(row.get("path"))] = dict(row)
+            return
+        for key in ("name", "git_common_dir", "remote", "last_used"):
+            value = row.get(key)
+            if value is not None:
+                current[key] = value
 
     # messages
     async def insert_message(self, row: dict[str, Any]) -> None:

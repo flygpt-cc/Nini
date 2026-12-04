@@ -60,6 +60,7 @@ from .provider import (
     text_turn,
     tool_turn,
 )
+from .roots import RootNotAllowed, RootSet, project_id, project_name
 from .runtime import RuntimeBase, SqliteRuntime
 from .skills import Skill, expand_skills, load_skills, parse_frontmatter
 from .store import MemoryStore, SqliteStore, Store
@@ -98,6 +99,8 @@ __all__ = [
     "Provider",
     "ProviderFailure",
     "ReasoningDelta",
+    "RootNotAllowed",
+    "RootSet",
     "Runtime",
     "RuntimeBase",
     "SCOPES",
@@ -130,6 +133,8 @@ __all__ = [
     "os_username",
     "parse_frontmatter",
     "platform_id",
+    "project_id",
+    "project_name",
     "load_mcp_config",
     "normalize_decision",
     "normalize_scope",
