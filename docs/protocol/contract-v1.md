@@ -985,3 +985,38 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
   `session.subagents` 也照常工作。
 - 删除父会话 → 级联删除后代（选定策略）；删除子会话 → 只影响自身，并刷新父摘要。
 - 存储迁移是追加式（`SCHEMA_VERSION` 5 → 6），旧数据库无损打开。
+
+## 34. 回合检查点与自动继续（`turn.checkpoint`）
+
+单回合的工具步数上限是**检查点**，不是回合终点。到达 `max_iterations`（默认 32）时，
+引擎继续同一回合，并广播 `turn.checkpoint`；客户端据此在转录里留一个轻量标记。
+
+```jsonc
+// turn.checkpoint
+{
+  "message_id": "msg_…",
+  "step": 32,              // 本轮已执行的模型往返数
+  "attempt": 1,            // 第几次自动继续（从 1 开始）
+  "max_auto_continues": 3, // 上限，attempt 超过它就不再自动继续
+  "auto": true,
+  "tokens_used": 82000,    // 可选，整回合累计
+  "elapsed_ms": 540000     // 可选
+}
+```
+
+规则：
+
+1. 发出 `turn.checkpoint` 后**不结束回合**：同一 `turn_id` 继续，助理消息与工具结果
+   保持在同一条转录里（不新开 user 消息，不重发上下文）。
+2. `attempt <= max_auto_continues` 时自动继续；超过后引擎要求模型先给出
+   「已完成 / 剩余步骤」小结，再以 `turn.finished{reason:"checkpoint_exhausted"}` 结束。
+3. `turn.finished` 新增可选字段 `checkpoints: N`（本回合自动继续次数）。
+4. 硬上限用资源表达：`turn_budget_seconds`（默认 1800）与 `turn_budget_tokens`
+   （默认 400000）。任一超限也走第 2 条的收尾路径，`reason:"checkpoint_exhausted"`。
+5. 客户端：
+   - 收到 checkpoint → 在对应消息后渲染一行 `↳ 已自动继续 ×N`（可点击展开细节）；
+   - 收到 `checkpoint_exhausted` → 显示「继续」动作，复用同一会话上下文；
+   - 老客户端忽略该事件即回到旧行为（只是看不到标记）。
+6. 配置：`NINI_MAX_ITERATIONS`（检查点步数）、`NINI_MAX_AUTO_CONTINUES`、
+   `NINI_TURN_BUDGET_SECONDS`、`NINI_TURN_BUDGET_TOKENS`；`NINI_MAX_AUTO_CONTINUES=0`
+   等价旧行为（到达检查点即停）。
