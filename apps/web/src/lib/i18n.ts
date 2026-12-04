@@ -836,6 +836,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '添加图片附件',
     en: 'Add image attachment',
   },
+  'composer.attach.button': {
+    zh: '图片',
+    en: 'Image',
+  },
+  'composer.attach.readFailed': {
+    zh: '无法读取这张图片，请重新选择',
+    en: 'Could not read that image — please pick it again',
+  },
   'composer.attach.list': {
     zh: '待发送的图片',
     en: 'Staged images',
@@ -933,8 +941,24 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'System',
   },
   'chat.reasoning': {
-    zh: '思考过程',
+    zh: '思考',
     en: 'Reasoning',
+  },
+  'chat.reasoning.tokens': {
+    zh: '思考 · {tokens} tokens',
+    en: 'Reasoning · {tokens} tokens',
+  },
+  'chat.tools.summary': {
+    zh: '{n} 次工具调用',
+    en: '{n} tool calls',
+  },
+  'chat.tools.failed': {
+    zh: '{n} 失败',
+    en: '{n} failed',
+  },
+  'chat.system.toggle': {
+    zh: '显示系统事件',
+    en: 'System events',
   },
   'chat.thinking': {
     zh: '思考中…',

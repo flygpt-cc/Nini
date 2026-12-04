@@ -771,7 +771,9 @@ async def session_snapshot(
 async def prompt(
     request: Request, session_id: str, body: PromptIn, response: Response
 ) -> dict[str, Any]:
-    if not body.text.strip():
+    # An image on its own is a valid prompt ("what is wrong with this screen?"),
+    # so the empty-text guard only applies when there is nothing attached.
+    if not body.text.strip() and not body.attachments:
         raise unprocessable("prompt text must not be empty")
     client_request_id = client_request_id_of(body, request)
     await _session_or_404(runtime_of(request), session_id)

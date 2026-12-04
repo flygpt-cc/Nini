@@ -89,11 +89,7 @@ export const UPLOAD_ERROR_MESSAGE: Record<UploadErrorCode, string> = {
 };
 
 export type UploadErrorCode =
-  | 'bad_type'
-  | 'too_large'
-  | 'too_large_relay'
-  | 'too_many'
-  | 'too_many_relay';
+  'bad_type' | 'too_large' | 'too_large_relay' | 'too_many' | 'too_many_relay';
 
 export type UploadVerdict = { ok: true } | { ok: false; code: UploadErrorCode };
 
@@ -104,6 +100,63 @@ const EXTENSION_MIME: Record<string, ImageMime> = {
   webp: 'image/webp',
   gif: 'image/gif',
 };
+
+/** Last path segment — handles both `/` (Finder) and `\` (Windows shell). */
+export function imageNameFromPath(path: string): string {
+  const cut = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  return cut >= 0 ? path.slice(cut + 1) : path;
+}
+
+/** `true` for the four accepted raster extensions (case-insensitive). */
+export function isImagePath(path: string): boolean {
+  const name = imageNameFromPath(path);
+  const extension = name.includes('.') ? (name.split('.').pop() ?? '').toLowerCase() : '';
+  return Object.prototype.hasOwnProperty.call(EXTENSION_MIME, extension);
+}
+
+/**
+ * A Finder drop can mix images with documents/projects. Images become upload
+ * attachments; everything else keeps the existing `@path` insertion.
+ */
+export function splitImagePaths(paths: readonly string[]): {
+  images: string[];
+  others: string[];
+} {
+  const images: string[] = [];
+  const others: string[] = [];
+  for (const path of paths) {
+    if (!path) continue;
+    (isImagePath(path) ? images : others).push(path);
+  }
+  return { images, others };
+}
+
+/** What the Rust clipboard/file reader hands back (`nini_desktop_*_image`). */
+export interface DesktopImagePayload {
+  name: string;
+  mime: string;
+  size: number;
+  /** Bare base64; absent/empty when the file was too large to inline. */
+  base64?: string;
+}
+
+export function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index);
+  }
+  return bytes;
+}
+
+/**
+ * Desktop payload → `File`, so the drop/paste/picker paths all reach the same
+ * upload pipeline (direct bytes or relay base64).
+ */
+export function fileFromDesktopImage(payload: DesktopImagePayload): File {
+  const mime = normalizeImageMime(payload.name, payload.mime);
+  return new File([base64ToBytes(payload.base64 ?? '')], payload.name, { type: mime });
+}
 
 /**
  * Browsers occasionally report `''` (or `application/octet-stream`) for a
@@ -253,17 +306,14 @@ export async function uploadImageDirect(options: {
   name: string;
 }): Promise<UploadResult> {
   const base = options.baseUrl.replace(/\/+$/, '');
-  const response = await fetch(
-    `${base}/api/uploads?name=${encodeURIComponent(options.name)}`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${options.token}`,
-        'Content-Type': options.mime,
-      },
-      body: options.file,
+  const response = await fetch(`${base}/api/uploads?name=${encodeURIComponent(options.name)}`, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${options.token}`,
+      'Content-Type': options.mime,
     },
-  );
+    body: options.file,
+  });
   if (!response.ok) {
     const error = new Error(`upload failed (${response.status})`) as Error & { code?: string };
     error.code = response.status === 413 ? 'too_large' : 'invalid_image';

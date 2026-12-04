@@ -538,3 +538,307 @@ pub fn nini_desktop_identity_write(
         .ok_or_else(|| "没有活动工作区".to_string())?;
     state.workspaces.write_identity(&workspace, &file, &content)
 }
+
+// ------------------------------------------------------------------- images
+
+/// One image handed to the web composer (Finder drop, paste, picker).
+///
+/// `base64` is empty when the source is larger than [`IMAGE_READ_CAP`]: the
+/// renderer still sees the honest `size` and reports 「图片超过 10 MiB」 instead
+/// of paying for a 100 MB IPC string. The upload contract itself is unchanged —
+/// this is only the shell → page transport.
+#[derive(serde::Serialize, Clone)]
+pub struct DesktopImage {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub base64: String,
+}
+
+/// Slightly above the 10 MiB contract so an oversized file is still described.
+const IMAGE_READ_CAP: u64 = 11 * 1024 * 1024;
+
+/// Extension → mime for the four raster formats the service accepts.
+pub(crate) fn image_mime(path: &std::path::Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+    match extension.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// Magic bytes decide the MIME the upload will declare (`docs/UPLOADS.md`):
+/// a `.png` that is really a JPEG must not be rejected by the service, and a
+/// mislabelled file still fails loudly there (`400 invalid_image`).
+pub(crate) fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some("image/webp");
+    }
+    None
+}
+
+fn desktop_image(name: String, mime: &str, size: u64, bytes: &[u8]) -> DesktopImage {
+    use base64::Engine as _;
+    DesktopImage {
+        name,
+        mime: mime.to_string(),
+        size,
+        base64: if bytes.is_empty() {
+            String::new()
+        } else {
+            base64::engine::general_purpose::STANDARD.encode(bytes)
+        },
+    }
+}
+
+/// Read one image file; `None` for a missing/unreadable/non-image path.
+fn read_image_path(path: &std::path::Path) -> Option<DesktopImage> {
+    let mime = image_mime(path)?;
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() {
+        return None;
+    }
+    let size = meta.len();
+    let bytes = if size <= IMAGE_READ_CAP {
+        std::fs::read(path).ok()?
+    } else {
+        Vec::new()
+    };
+    // Bytes win over the extension; an over-cap file has no bytes to sniff.
+    let mime = sniff_image_mime(&bytes).unwrap_or(mime);
+    let name = path
+        .file_name()
+        .and_then(|value| value.to_str())
+        .unwrap_or("image")
+        .to_string();
+    Some(desktop_image(name, mime, size, &bytes))
+}
+
+/// Finder drop / native picker: absolute paths → image payloads.
+///
+/// Non-image paths are skipped (the web keeps the `@path` behaviour for those).
+#[tauri::command]
+pub fn nini_desktop_read_image(paths: Vec<String>) -> Result<Vec<DesktopImage>, String> {
+    let mut images = Vec::new();
+    let mut failed = 0usize;
+    for raw in paths {
+        let path = std::path::PathBuf::from(&raw);
+        match read_image_path(&path) {
+            Some(image) => images.push(image),
+            None => {
+                if image_mime(&path).is_some() {
+                    failed += 1;
+                }
+            }
+        }
+    }
+    // Every *image* path failed (permissions, removed file): say so instead of
+    // silently dropping the drop.
+    if images.is_empty() && failed > 0 {
+        return Err("image read failed".to_string());
+    }
+    Ok(images)
+}
+
+/// ⌘V on macOS: the WebView clipboard event usually has no image file, so the
+/// shell reads `NSPasteboard` and hands back the same payload as a dropped file.
+/// TIFF (what a screenshot puts on the pasteboard) is re-encoded to PNG.
+#[tauri::command]
+pub async fn nini_desktop_clipboard_image(
+    app: AppHandle,
+) -> Result<Option<DesktopImage>, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        app.run_on_main_thread(move || {
+            let _ = sender.send(clipboard_image_on_main());
+        })
+        .map_err(|error| error.to_string())?;
+        return receiver.recv().map_err(|error| error.to_string())?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app;
+        Ok(None)
+    }
+}
+
+/// Must run on the main thread (AppKit).
+#[cfg(target_os = "macos")]
+fn clipboard_image_on_main() -> Result<Option<DesktopImage>, String> {
+    use objc2_app_kit::{
+        NSPasteboard, NSPasteboardTypeFileURL, NSPasteboardTypePNG, NSPasteboardTypeTIFF,
+    };
+
+    let pasteboard = NSPasteboard::generalPasteboard();
+
+    let encode = |bytes: Vec<u8>| -> DesktopImage {
+        let size = bytes.len() as u64;
+        // Same cap as a dropped file: describe an oversized image, never ship
+        // tens of megabytes of base64 just to reject it in the renderer.
+        let inline: &[u8] = if size <= IMAGE_READ_CAP { &bytes } else { &[] };
+        desktop_image("clipboard.png".to_string(), "image/png", size, inline)
+    };
+
+    // 1. A screenshot puts TIFF (and often PNG) on the pasteboard.
+    if let Some(data) = unsafe { pasteboard.dataForType(NSPasteboardTypePNG) } {
+        return Ok(Some(encode(data.to_vec())));
+    }
+    if let Some(data) = unsafe { pasteboard.dataForType(NSPasteboardTypeTIFF) } {
+        let tiff = data.to_vec();
+        let png = tiff_to_png(&tiff)?;
+        return Ok(Some(encode(png)));
+    }
+
+    // 2. Copying an image file in Finder pastes a `file://` URL.
+    if let Some(url) = unsafe { pasteboard.stringForType(NSPasteboardTypeFileURL) } {
+        let text = url.to_string();
+        if let Ok(parsed) = url::Url::parse(&text) {
+            if let Ok(path) = parsed.to_file_path() {
+                return Ok(read_image_path(&path));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// QA only: the title of the sheet attached to a window (the native open panel
+/// is an AppKit *sheet*, which `NSApp.modalWindow` does not report). `None` →
+/// no sheet is up. Must run on the main thread; takes the raw `NSWindow`.
+#[cfg(target_os = "macos")]
+pub fn qa_attached_sheet(window: usize) -> Option<String> {
+    use objc2_app_kit::NSWindow;
+
+    if window == 0 {
+        return None;
+    }
+    let window = unsafe { &*(window as *const NSWindow) };
+    window
+        .attachedSheet()
+        .map(|sheet| sheet.title().to_string())
+}
+
+/// QA only: put `path` on the pasteboard as TIFF (what ⌘⇧4 writes), so the
+/// paste scenario does not race other apps for the system clipboard. Runs on
+/// the caller's thread — the QA hook calls it via `run_on_main_thread`.
+#[cfg(target_os = "macos")]
+pub fn qa_put_pasteboard_image(path: &std::path::Path) -> Result<(), String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSPasteboard, NSPasteboardTypeTIFF,
+    };
+    use objc2_foundation::{NSData, NSDictionary};
+
+    let png = std::fs::read(path).map_err(|error| error.to_string())?;
+    let data = NSData::with_bytes(&png);
+    let rep = NSBitmapImageRep::imageRepWithData(&data)
+        .ok_or_else(|| "qa clipboard: PNG could not be decoded".to_string())?;
+    let properties: Retained<NSDictionary<objc2_app_kit::NSBitmapImageRepPropertyKey, AnyObject>> =
+        NSDictionary::new();
+    let tiff = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::TIFF, &properties)
+    }
+    .ok_or_else(|| "qa clipboard: TIFF could not be encoded".to_string())?;
+    let pasteboard = NSPasteboard::generalPasteboard();
+    pasteboard.clearContents();
+    if pasteboard.setData_forType(Some(&tiff), unsafe { NSPasteboardTypeTIFF }) {
+        Ok(())
+    } else {
+        Err("qa clipboard: pasteboard refused the TIFF".to_string())
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn tiff_to_png(tiff: &[u8]) -> Result<Vec<u8>, String> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep};
+    use objc2_foundation::{NSData, NSDictionary};
+
+    let data = NSData::with_bytes(tiff);
+    let rep = NSBitmapImageRep::imageRepWithData(&data)
+        .ok_or_else(|| "clipboard TIFF could not be decoded".to_string())?;
+    let properties: Retained<NSDictionary<objc2_app_kit::NSBitmapImageRepPropertyKey, AnyObject>> =
+        NSDictionary::new();
+    let png = unsafe {
+        rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &properties)
+    }
+    .ok_or_else(|| "clipboard TIFF could not be encoded as PNG".to_string())?;
+    Ok(png.to_vec())
+}
+
+#[cfg(test)]
+mod image_tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn only_the_four_raster_extensions_are_images() {
+        assert_eq!(image_mime(Path::new("/a/shot.PNG")), Some("image/png"));
+        assert_eq!(image_mime(Path::new("/a/photo.jpeg")), Some("image/jpeg"));
+        assert_eq!(image_mime(Path::new("/a/photo.jpg")), Some("image/jpeg"));
+        assert_eq!(image_mime(Path::new("/a/x.webp")), Some("image/webp"));
+        assert_eq!(image_mime(Path::new("/a/x.gif")), Some("image/gif"));
+        assert_eq!(image_mime(Path::new("/a/icon.svg")), None);
+        assert_eq!(image_mime(Path::new("/a/notes.txt")), None);
+        assert_eq!(image_mime(Path::new("/a/noext")), None);
+    }
+
+    #[test]
+    fn the_mime_follows_the_magic_bytes_not_the_extension() {
+        assert_eq!(sniff_image_mime(b"\x89PNG\r\n\x1a\nrest"), Some("image/png"));
+        assert_eq!(sniff_image_mime(&[0xff, 0xd8, 0xff, 0xe0]), Some("image/jpeg"));
+        assert_eq!(sniff_image_mime(b"GIF89a...."), Some("image/gif"));
+        assert_eq!(sniff_image_mime(b"RIFF\x00\x00\x00\x00WEBPVP8 "), Some("image/webp"));
+        assert_eq!(sniff_image_mime(b"not an image"), None);
+    }
+
+    #[test]
+    fn a_read_image_carries_name_mime_size_and_base64() {
+        let dir = std::env::temp_dir().join(format!("nini-img-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("shot.png");
+        std::fs::write(&path, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let image = read_image_path(&path).expect("readable png");
+        assert_eq!(image.name, "shot.png");
+        assert_eq!(image.mime, "image/png");
+        assert_eq!(image.size, 8);
+        assert_eq!(image.base64, "iVBORw0KGgo=");
+
+        std::fs::remove_file(&path).ok();
+        std::fs::remove_dir(&dir).ok();
+    }
+
+    #[test]
+    fn an_oversized_file_is_described_without_paying_for_the_bytes() {
+        let image = desktop_image("big.png".to_string(), "image/png", 42 * 1024 * 1024, &[]);
+        assert_eq!(image.size, 42 * 1024 * 1024);
+        assert!(image.base64.is_empty());
+    }
+
+    #[test]
+    fn a_non_image_suffix_is_skipped_not_an_error() {
+        let dir = std::env::temp_dir().join(format!("nini-img-skip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = dir.join("notes.txt");
+        std::fs::write(&text, b"hello").unwrap();
+        let images = nini_desktop_read_image(vec![text.to_string_lossy().to_string()]).unwrap();
+        assert!(images.is_empty());
+        std::fs::remove_file(&text).ok();
+        std::fs::remove_dir(&dir).ok();
+    }
+}

@@ -14,7 +14,19 @@ import { timeAgo } from '../lib/format';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
-import type { FilePart, Message, PolicyNotice } from '../lib/types';
+import {
+  compactTokens,
+  formatToolDuration,
+  groupTranscript,
+  parseSummaryKey,
+  readShowSystem,
+  summarizeRun,
+  summaryKey,
+  writeShowSystem,
+  type RunBlock,
+  type TranscriptMessage,
+} from '../lib/transcript';
+import type { FilePart, Message, Part, PolicyNotice } from '../lib/types';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
@@ -97,27 +109,153 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
  * Both rows subscribe to their own slice but their *parent* re-renders on every
  * `lastSeq` tick, so `memo` keeps a hot stream from re-parsing every message's
  * markdown on each delta.
+ *
+ * Empty parts render nothing: the store creates a text part before its first
+ * delta, and a `reasoning` part can arrive blank — neither is worth a line.
  */
 const PartView = memo(function PartView({ id }: { id: string }) {
   // See ImageAttachment: memoised rows still need the language subscription.
   useLang();
   const part = useStore((state) => state.partById[id]);
+  /** Reasoning token count lives on the message (part carries only text). */
+  const tokens = useStore((state) => {
+    if (!part || part.type !== 'reasoning') return 0;
+    return state.messageById[part.message_id]?.usage?.reasoning_tokens ?? 0;
+  });
   if (!part) return null;
   switch (part.type) {
     case 'tool':
       return <ToolCard part={part} />;
-    case 'reasoning':
+    case 'reasoning': {
+      if (!part.text || !part.text.trim()) return null;
+      const compact = compactTokens(tokens);
       return (
         <details className="reasoning">
-          <summary>{t('chat.reasoning')}</summary>
+          <summary>
+            {compact ? t('chat.reasoning.tokens', { tokens: compact }) : t('chat.reasoning')}
+          </summary>
           <Markdown text={part.text} />
         </details>
       );
+    }
     case 'file':
       return <ImageAttachment part={part} />;
     default:
-      return part.text ? <Markdown text={part.text} /> : null;
+      return part.text && part.text.trim() ? <Markdown text={part.text} /> : null;
   }
+});
+
+/**
+ * One part inside a folded run. The run hides every message header, so a tool
+ * card is handed the message's timestamp — the expanded row still answers
+ * "when did this call happen?" (the run header only carries the span).
+ */
+const RunPart = memo(function RunPart({ id }: { id: string }) {
+  const part = useStore((state) => state.partById[id]);
+  const time = useStore((state) =>
+    part ? state.messageById[part.message_id]?.created_at : undefined,
+  );
+  if (part?.type === 'tool') return <ToolCard part={part} time={time} />;
+  return <PartView id={id} />;
+});
+
+/**
+ * A fold over a stretch of tool-only assistant messages.
+ *
+ * 用户反馈（2026-12-04）：87% 的 assistant 消息只有工具调用，旧视图给每条都画
+ * 消息头 + 工具卡。现在它们收成一行 `⚙ 12 次工具调用 · 2 失败 · 41s`，展开后
+ * 才按原顺序露出每张卡（卡片自己的折叠行为不变）。
+ *
+ * The tally is a *string* selector so the header only re-renders when a count
+ * actually changes — a token delta elsewhere in the session does not touch it.
+ */
+const ToolRunRow = memo(function ToolRunRow({ block }: { block: RunBlock }) {
+  useLang();
+  const [open, setOpen] = useState(false);
+  const { partIds } = block;
+  const tally = useStore((state) =>
+    summaryKey(summarizeRun(partIds.map((partId) => state.partById[partId]))),
+  );
+  const { calls, failed } = parseSummaryKey(tally);
+  const duration = formatToolDuration(block.durationMs);
+
+  const body = (
+    <div className="tool-run-body">
+      {partIds.map((partId) => (
+        <RunPart key={partId} id={partId} />
+      ))}
+    </div>
+  );
+
+  // A run of reasoning-only messages has no tools to count: show its parts
+  // (each reasoning block is still collapsed) without a misleading `⚙ 0`.
+  if (calls === 0) {
+    return (
+      <div className="tool-run is-quiet" data-message-id={block.ids[0]}>
+        {body}
+      </div>
+    );
+  }
+
+  return (
+    <div className="tool-run" data-message-id={block.ids[0]} data-tool-run={calls}>
+      <button
+        type="button"
+        className="tool-run-head"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <span className="tool-run-caret" aria-hidden="true">
+          {open ? '▾' : '▸'}
+        </span>
+        <span className="tool-run-icon" aria-hidden="true">
+          ⚙
+        </span>
+        <span className="tool-run-label">{t('chat.tools.summary', { n: calls })}</span>
+        {failed > 0 && (
+          <span className="tool-run-failed">{t('chat.tools.failed', { n: failed })}</span>
+        )}
+        {duration && <span className="tool-run-duration">{duration}</span>}
+      </button>
+      {open && body}
+    </div>
+  );
+});
+
+/**
+ * One internal `system` event (injected prompt context, date bump, …).
+ *
+ * Off by default (`显示系统事件`), and when on it is a single muted line —
+ * no avatar, no role label, no card.
+ */
+const SystemRow = memo(function SystemRow({ id }: { id: string }) {
+  useLang();
+  const message = useStore((state) => state.messageById[id]);
+  const partIds = useStore((state) => state.parts[id] ?? EMPTY_IDS);
+  if (!message) return null;
+  return (
+    <div className="sys-line" data-message-id={id} data-system-message="1">
+      <time className="sys-time" dateTime={message.created_at}>
+        {timeAgo(message.created_at)}
+      </time>
+      <span className="sys-text">
+        {partIds.map((partId) => (
+          <SystemPart key={partId} id={partId} />
+        ))}
+      </span>
+    </div>
+  );
+});
+
+const SystemPart = memo(function SystemPart({ id }: { id: string }) {
+  const part = useStore((state) => state.partById[id]);
+  const text = (part?.type === 'text' || part?.type === 'reasoning' ? part.text : '') ?? '';
+  if (!text.trim()) return null;
+  return (
+    <span className="sys-chunk" title={text}>
+      {text.replace(/\s+/g, ' ').trim()}
+    </span>
+  );
 });
 
 const MessageRow = memo(function MessageRow({ id }: { id: string }) {
@@ -182,9 +320,55 @@ export function ChatView({
   const dismissBusy = useStore((state) => state.dismissBusy);
   const imageNotice = useStore((state) => state.imageNotice);
   const dismissImageNotice = useStore((state) => state.dismissImageNotice);
+  /** Part order per message (structural: changes only when parts are added). */
+  const partsById = useStore((state) => state.parts);
+  /**
+   * Part contents. Deliberately read but *not* a grouping dependency: a delta
+   * rewrites `partById` on every token, while the grouping only needs types and
+   * emptiness (see the memo below).
+   */
+  const partById = useStore((state) => state.partById);
 
   // 「文件 / 终端」只属于一个真实会话；空态页（下面提前 return）没有它们。
   const tabs = panelTabs(Boolean(session));
+
+  /** `显示系统事件` — off by default (423 injected rows in one real library). */
+  const [showSystem, setShowSystem] = useState(readShowSystem);
+  const toggleSystem = useCallback(() => {
+    setShowSystem((value) => {
+      writeShowSystem(!value);
+      return !value;
+    });
+  }, []);
+
+  /**
+   * The visible transcript: rows, tool runs, hidden system events.
+   *
+   * 一个会话可能有上千条 part（真实库 `oc_ses_e0806adfffe…` 有 9697 个），所以分组
+   * 只在**结构**变化时重算：新增消息、新增 part、消息状态（streaming→completed）、
+   * 开关切换。`partById` 的内容（token 级 delta、工具状态）不参与分组，卡片与计数
+   * 各自订阅自己的切片。
+   */
+  const blocks = useMemo(() => {
+    const entries: TranscriptMessage[] = [];
+    for (const id of messageIds) {
+      const message = messageById[id];
+      if (!message) continue;
+      const partIds = partsById[id] ?? EMPTY_IDS;
+      entries.push({
+        id: message.id,
+        role: message.role,
+        created_at: message.created_at,
+        status: message.status,
+        parts: partIds
+          .map((partId) => partById[partId])
+          .filter((part): part is Part => Boolean(part)),
+      });
+    }
+    return groupTranscript(entries, { showSystem });
+    // `partById` is intentionally not a dependency: deltas rewrite it on every
+    // token, and only the *structure* (`parts`) can change a block's kind.
+  }, [messageIds, messageById, partsById, showSystem]);
 
   /**
    * The notice keeps the raw fields, so the banner reads in whatever language
@@ -418,20 +602,33 @@ export function ChatView({
         )}
         {/* Session-scoped side panels: these used to sit in the global top bar,
             which the user reported as crowded and out of place. */}
-        <div className="chat-panel-tabs" role="group" aria-label={t('app.filesTerminal')}>
-          {tabs.map((tab) => (
-            <button
-              key={tab.kind}
-              type="button"
-              className={clsx('chat-panel-tab', panel === tab.kind && 'is-active')}
-              data-panel-tab={tab.kind}
-              aria-pressed={panel === tab.kind}
-              title={t(tab.labelKey)}
-              onClick={() => onPanel(tab.kind)}
-            >
-              {t(tab.labelKey)}
-            </button>
-          ))}
+        <div className="chat-head-actions">
+          <div className="chat-panel-tabs" role="group" aria-label={t('app.filesTerminal')}>
+            {tabs.map((tab) => (
+              <button
+                key={tab.kind}
+                type="button"
+                className={clsx('chat-panel-tab', panel === tab.kind && 'is-active')}
+                data-panel-tab={tab.kind}
+                aria-pressed={panel === tab.kind}
+                title={t(tab.labelKey)}
+                onClick={() => onPanel(tab.kind)}
+              >
+                {t(tab.labelKey)}
+              </button>
+            ))}
+          </div>
+          {/* 内部 system 事件默认不渲染；打开后是一行小字（无头像、无角色标签）。 */}
+          <button
+            type="button"
+            className={clsx('chat-sys-toggle', showSystem && 'is-active')}
+            aria-pressed={showSystem}
+            data-testid="chat-system-toggle"
+            title={t('chat.system.toggle')}
+            onClick={toggleSystem}
+          >
+            {t('chat.system.toggle')}
+          </button>
         </div>
       </header>
       <div
@@ -440,17 +637,27 @@ export function ChatView({
         onScroll={onScroll}
         data-loaded={messageIds.length}
         data-has-more={history?.hasMore ? '1' : '0'}
+        data-blocks={blocks.length}
       >
         {messageIds.length === 0 ? (
           <div className="empty">
             <p className="muted">{t('empty.messages')}</p>
           </div>
         ) : (
-          messageIds.map((id) => {
-            const turn = noticeAt.get(id);
+          blocks.map((block) => {
+            // The policy summary follows the row that *ends* the turn; a run
+            // owns several messages, so it is looked up by its last id.
+            const tailId = block.kind === 'run' ? block.ids[block.ids.length - 1]! : block.id;
+            const turn = noticeAt.get(tailId);
             return (
-              <Fragment key={id}>
-                <MessageRow id={id} />
+              <Fragment key={block.key}>
+                {block.kind === 'message' ? (
+                  <MessageRow id={block.id} />
+                ) : block.kind === 'system' ? (
+                  <SystemRow id={block.id} />
+                ) : (
+                  <ToolRunRow block={block} />
+                )}
                 {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
               </Fragment>
             );

@@ -207,6 +207,8 @@ export class MockTransport implements Transport {
       { type: 'text', text: REPLAY_ANSWER },
     ]);
 
+    this.seedToolLoop(sessionA.id);
+
     this.seedSubagents();
   }
 
@@ -247,8 +249,7 @@ export class MockTransport implements Transport {
         parent_id: null,
         kind: 'root',
         // `total: 0` is a summary a service may send; it must render no badge.
-        subagent_summary:
-          summary ?? { total: 0, running: 0, descendants: 0, children: [] },
+        subagent_summary: summary ?? { total: 0, running: 0, descendants: 0, children: [] },
       });
       this.childSummaries.set(id, children);
       for (const child of children) {
@@ -312,12 +313,16 @@ export class MockTransport implements Transport {
     seedParent('ses_demo_solo', '整理发布检查单', 'idle', 420_000, []);
 
     // The parents' own turns, so opening one is not an empty conversation.
-    this.seedExchange('ses_demo_fanout', '让两个子代理分别看路由和计划，再让 review 检查依赖方向。', [
-      {
-        type: 'text',
-        text: '已经拆给 3 个子代理：`explore`、`plan`、`review`；review 还在跑，结果会落回这个会话。',
-      },
-    ]);
+    this.seedExchange(
+      'ses_demo_fanout',
+      '让两个子代理分别看路由和计划，再让 review 检查依赖方向。',
+      [
+        {
+          type: 'text',
+          text: '已经拆给 3 个子代理：`explore`、`plan`、`review`；review 还在跑，结果会落回这个会话。',
+        },
+      ],
+    );
     this.seedExchange('ses_demo_single', '顺手让子代理把 README 的脚本一节摘出来。', [
       { type: 'text', text: '`explore` 已完成，结论在子代理列表里。' },
     ]);
@@ -327,7 +332,10 @@ export class MockTransport implements Transport {
 
     // Read-only transcripts: the sheet's child view renders these.
     this.seedExchange('ses_demo_fanout_explore', '找出路由分发的所有入口。', [
-      { type: 'text', text: '入口共 2 处：`src/app.ts` 的 `createApp()`，`src/server.ts` 的启动。' },
+      {
+        type: 'text',
+        text: '入口共 2 处：`src/app.ts` 的 `createApp()`，`src/server.ts` 的启动。',
+      },
       {
         type: 'tool',
         tool: 'grep',
@@ -354,6 +362,133 @@ export class MockTransport implements Transport {
   }
 
   /* ------------------------------------------------------------ fixtures */
+
+  /**
+   * N-noise demo fixture: the transcript shape a *real* session has.
+   *
+   * 用户反馈（2026-12-04）：「会话页面里充斥很多无效信息」。真实库里 87% 的
+   * assistant 消息只有 `reasoning` + `tool`，旧视图给每条都画了消息头 + 工具卡。
+   * `ses_demo_auth` 的第二回合刻意做成同一形状（5 条 tool-only + 1 条只有空
+   * text part 的消息 + 1 条 system），这样 `?mock=1` 就能看到折叠效果。
+   */
+  private seedToolLoop(sessionId: string): void {
+    const base = Date.now() - 90_000;
+    const at = (ms: number) => new Date(base + ms).toISOString();
+
+    const user = this.newMessage(sessionId, 'user', at(0));
+    this.addTextPart(user.id, 'lint 一直卡在 12s，查一下是谁在拖慢，最后给个结论。');
+
+    const noise = (
+      ms: number,
+      reasoningText: string,
+      tools: Array<{
+        tool: string;
+        status: ToolState['status'];
+        input: unknown;
+        output?: unknown;
+        error?: string;
+        duration_ms?: number;
+      }>,
+    ) => {
+      const message = this.newMessage(sessionId, 'assistant', at(ms), 'completed');
+      this.messages.set(message.id, { ...message, usage: { reasoning_tokens: 640 } });
+      const reasoning: Part = {
+        id: uid('prt'),
+        message_id: message.id,
+        type: 'reasoning',
+        text: reasoningText,
+      };
+      this.parts.set(reasoning.id, reasoning);
+      this.appendPartId(message.id, reasoning.id);
+      for (const item of tools) {
+        const part: Part = {
+          id: uid('prt'),
+          message_id: message.id,
+          type: 'tool',
+          tool: item.tool,
+          state: {
+            status: item.status,
+            input: item.input,
+            output: item.output,
+            error: item.error,
+            duration_ms: item.duration_ms,
+          },
+        };
+        this.parts.set(part.id, part);
+        this.appendPartId(message.id, part.id);
+      }
+      return message;
+    };
+
+    noise(1_400, '先量一下 lint 的实际耗时分布。', [
+      {
+        tool: 'shell',
+        status: 'done',
+        input: { command: 'npx eslint . --format json > /tmp/lint.json' },
+        output: '{"ok":true,"files":312}',
+        duration_ms: 12_180,
+      },
+    ]);
+    noise(15_000, '312 个文件里大概只有一个规则慢，按规则耗时排序。', [
+      {
+        tool: 'shell',
+        status: 'done',
+        input: {
+          command:
+            'jq -r ".[].messages[].ruleId" /tmp/lint.json | sort | uniq -c | sort -rn | head',
+        },
+        output: '   286 no-restricted-imports\n    24 import/order',
+        duration_ms: 240,
+      },
+      {
+        tool: 'read_file',
+        status: 'done',
+        input: { path: 'eslint.config.mjs' },
+        output: 'export default tseslint.config(...)',
+        duration_ms: 9,
+      },
+    ]);
+    noise(23_500, '`no-restricted-imports` 每个文件都要解析一遍 import 图。', [
+      {
+        tool: 'grep',
+        status: 'error',
+        input: { pattern: 'no-restricted-imports' },
+        output: undefined,
+        error: 'ripgrep exited 2: no such file or directory: src/legacy',
+        duration_ms: 41,
+      },
+    ]);
+    // 只有空 text part 的消息：旧视图会留下一个空消息头，现在整行都不渲染。
+    const blank = this.newMessage(sessionId, 'assistant', at(31_000), 'completed');
+    this.addTextPart(blank.id, '   ');
+    noise(33_000, '把这条规则的作用域收窄到 src 即可。', [
+      {
+        tool: 'shell',
+        status: 'done',
+        input: { command: 'npx eslint . --format json > /tmp/lint2.json' },
+        output: '{"ok":true,"files":312}',
+        duration_ms: 4_120,
+      },
+    ]);
+
+    // 注入式 system 事件：真实库里 423 条，默认不渲染。
+    const system = this.newMessage(sessionId, 'system', at(40_500));
+    this.addTextPart(
+      system.id,
+      'New skills are available in addition to those previously listed:\n  <skill><id>ai-daily-digest</id>…',
+    );
+
+    const answer = this.newMessage(sessionId, 'assistant', at(41_000), 'completed');
+    this.messages.set(answer.id, {
+      ...answer,
+      usage: { input_tokens: 9_120, output_tokens: 412 },
+    });
+    this.addTextPart(
+      answer.id,
+      '结论：慢在 `no-restricted-imports`（286 次命中，每次重建 import 图）。' +
+        '把它的 `files` 收窄到 `src/**` 后，lint 从 12.2s 降到 4.1s；顺手修掉了 grep 里那条失效的旧路径。',
+    );
+  }
 
   private seedExchange(
     sessionId: string,
@@ -528,9 +663,8 @@ export class MockTransport implements Transport {
       );
     }
 
-    const sessionMatch = /^\/api\/sessions\/([^/]+)(?:\/(snapshot|messages|prompt|abort|children))?$/.exec(
-      pathname,
-    );
+    const sessionMatch =
+      /^\/api\/sessions\/([^/]+)(?:\/(snapshot|messages|prompt|abort|children))?$/.exec(pathname);
     if (sessionMatch) {
       const sessionId = decodeURIComponent(sessionMatch[1] ?? '');
       const action = sessionMatch[2] ?? '';

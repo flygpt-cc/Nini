@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { useState } from 'react';
 
-import { prettyJSON, toolArgSummary } from '../lib/format';
+import { formatClock, prettyJSON, timeAgo, toolArgSummary } from '../lib/format';
 import { t } from '../lib/i18n';
 import type { ToolPart, ToolStatus } from '../lib/types';
 
@@ -18,7 +18,7 @@ function toolTitle(name: string): string {
   return !trimmed || trimmed === 'tool' ? t('tool.fallback') : trimmed;
 }
 
-export function ToolCard({ part }: { part: ToolPart }) {
+export function ToolCard({ part, time }: { part: ToolPart; time?: string }) {
   const [open, setOpen] = useState(part.state.status === 'error');
   const input = prettyJSON(part.state.input);
   const output = prettyJSON(part.state.output);
@@ -44,6 +44,13 @@ export function ToolCard({ part }: { part: ToolPart }) {
           <span className="tool-summary" title={summary}>
             {summary}
           </span>
+        )}
+        {/* A folded tool run hides every message header, so each card keeps its
+            own wall clock (the run header only shows the first→last span). */}
+        {time && (
+          <time className="tool-time" dateTime={time} title={timeAgo(time)}>
+            {formatClock(time)}
+          </time>
         )}
         <span className={clsx('tool-status', `is-${part.state.status}`)}>
           {t(LABEL_KEY[part.state.status])}

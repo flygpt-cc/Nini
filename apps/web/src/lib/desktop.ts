@@ -433,6 +433,103 @@ export function fileDropPaths(payload: unknown): string[] {
 }
 
 /**
+ * One image read by the Rust shell (`nini_desktop_read_image` /
+ * `nini_desktop_clipboard_image`): bare base64, never a data-URI prefix.
+ * `base64` is empty when the file exceeded the shell's read cap — `size` is
+ * still honest so the composer reports 「超过 10 MiB」 instead of a bad type.
+ */
+export interface DesktopImagePayload {
+  name: string;
+  mime: string;
+  size: number;
+  base64?: string;
+}
+
+/** Defensive parse: one broken row is dropped, never thrown. */
+export function desktopImagesFromPayload(payload: unknown): DesktopImagePayload[] {
+  const rows = Array.isArray(payload)
+    ? payload
+    : payload && typeof payload === 'object'
+      ? [payload]
+      : [];
+  const out: DesktopImagePayload[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const entry = row as Record<string, unknown>;
+    if (typeof entry.name !== 'string' || !entry.name) continue;
+    const size = typeof entry.size === 'number' ? entry.size : 0;
+    out.push({
+      name: entry.name,
+      mime: typeof entry.mime === 'string' ? entry.mime : '',
+      size,
+      base64: typeof entry.base64 === 'string' ? entry.base64 : '',
+    });
+  }
+  return out;
+}
+
+/**
+ * Finder drop / picker paths → image payloads. Outside the desktop shell this
+ * is `[]`; a Rust error (all paths unreadable) also degrades to `[]` so the
+ * composer keeps the plain `@path` insertion.
+ */
+export async function readImageFiles(paths: readonly string[]): Promise<DesktopImagePayload[]> {
+  if (paths.length === 0) return [];
+  try {
+    const payload = await desktopInvoke<unknown>('nini_desktop_read_image', {
+      paths: [...paths],
+    });
+    return desktopImagesFromPayload(payload);
+  } catch {
+    return [];
+  }
+}
+
+/** The macOS pasteboard image (screenshot ⌘V), or `null` when there is none. */
+export async function readClipboardImage(): Promise<DesktopImagePayload | null> {
+  try {
+    const payload = await desktopInvoke<unknown>('nini_desktop_clipboard_image');
+    return desktopImagesFromPayload(payload)[0] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Extensions the native picker offers (mirrors `IMAGE_MIME_TYPES`). */
+export const IMAGE_PICKER_EXTENSIONS = ['png', 'jpg', 'jpeg', 'webp', 'gif'] as const;
+
+/**
+ * Native image picker (absolute paths). Unlike `pickFiles` there is no
+ * `<input type="file">` fallback: a browser has the composer's own input, and a
+ * bare file name would be useless for reading bytes.
+ */
+export async function pickImageFiles(): Promise<string[]> {
+  const bridge = tauri();
+  const options = {
+    multiple: true,
+    directory: false,
+    title: 'Nini',
+    filters: [{ name: 'Images', extensions: [...IMAGE_PICKER_EXTENSIONS] }],
+  };
+  // Cancelling resolves `null` (not an error). A missing bridge or a rejected
+  // command is thrown so the composer can say 「无法读取图片」 instead of a click
+  // that appears to do nothing.
+  if (bridge?.dialog?.open) {
+    const picked = await bridge.dialog.open(options);
+    if (Array.isArray(picked)) return picked.filter((item) => typeof item === 'string');
+    return typeof picked === 'string' ? [picked] : [];
+  }
+  if (bridge?.core?.invoke && isDesktop()) {
+    const picked = await bridge.core.invoke<string | string[] | null>('plugin:dialog|open', {
+      options,
+    });
+    if (Array.isArray(picked)) return picked.filter((item) => typeof item === 'string');
+    return typeof picked === 'string' ? [picked] : [];
+  }
+  throw new Error('image picker unavailable');
+}
+
+/**
  * Subscribe to desktop file drops. Returns a teardown; a browser (or a failed
  * registration) gets a no-op teardown and the composer behaves as before.
  */

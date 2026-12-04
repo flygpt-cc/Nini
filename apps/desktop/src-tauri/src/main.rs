@@ -26,6 +26,8 @@ mod workspace_ops;
 
 use std::time::Duration;
 
+use serde_json::json;
+
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_deep_link::DeepLinkExt;
@@ -92,6 +94,8 @@ fn main() {
             commands::nini_desktop_client_window,
             commands::nini_desktop_focus_client,
             commands::nini_desktop_snapshot,
+            commands::nini_desktop_read_image,
+            commands::nini_desktop_clipboard_image,
             commands::nini_desktop_workspaces,
             commands::nini_desktop_workspace_create,
             commands::nini_desktop_workspace_switch,
@@ -268,6 +272,17 @@ fn main() {
             // boot has created the window and the page has painted.
             if let Ok(path) = std::env::var("NINI_DESKTOP_SNAPSHOT") {
                 spawn_snapshot(handle.clone(), "main", path, 4);
+            }
+
+            // Upload QA hook (Finder drop / ⌘V paste / 「+ 图片」):
+            //   NINI_DESKTOP_QA_UPLOAD=paste|drop|button
+            //   NINI_DESKTOP_QA_UPLOAD_PATH=<png>        (drop)
+            //   NINI_DESKTOP_QA_UPLOAD_SNAPSHOT=<dir>    (writes <step>-chip.png / <step>-chat.png)
+            //   NINI_DESKTOP_QA_UPLOAD_SEND=1            (click send once a chip is ready)
+            // It drives the same handlers a user does; the keyboard/picker itself
+            // stays manual (macOS TCC does not let a headless agent send keys).
+            if let Ok(step) = std::env::var("NINI_DESKTOP_QA_UPLOAD") {
+                spawn_upload_qa(handle.clone(), step);
             }
 
             // `NINI_DESKTOP_OPEN_IDENTITY=1` opens the workspace/identity editor
@@ -639,6 +654,141 @@ fn spawn_lang_qa(handle: AppHandle, lang: String, path: Option<String>) {
                 Err(error) => eprintln!("[nini-desktop][qa] language snapshot failed: {error}"),
             }
         }
+    });
+}
+
+/// Upload QA: create a session, then trigger one upload path in the real
+/// window and snapshot the composer chip + the sent message.
+///
+/// `paste` dispatches the same `paste` event the WebView fires on ⌘V (with no
+/// `clipboardData`, so the shell's `NSPasteboard` fallback runs); `drop` emits
+/// the exact `nini://files` payload the `DragDropEvent::Drop` handler emits.
+fn spawn_upload_qa(handle: AppHandle, step: String) {
+    tauri::async_runtime::spawn(async move {
+        for _ in 0..80 {
+            if handle.get_webview_window("main").is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let Some(window) = handle.get_webview_window("main") else {
+            eprintln!("[nini-desktop][qa] upload: main window missing");
+            return;
+        };
+
+        // The composer is disabled without an active session. The sidebar's
+        // 「新建会话」 opens a title field; confirm it with 「创建」 (empty title is
+        // valid) so the turn can actually be sent.
+        let _ = window.eval(
+            "(() => { const b=[...document.querySelectorAll('button')].find((x) => { \
+               const l=(x.getAttribute('aria-label')||'').toLowerCase(); \
+               return l.includes('新建会话') || l.includes('new session'); }); \
+               if (b) b.click(); })();",
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let _ = window.eval(
+            "(() => { const b=[...document.querySelectorAll('button')].find((x) => \
+               (x.textContent||'').trim() === '创建' || (x.textContent||'').trim() === 'Create'); \
+               if (b) b.click(); })();",
+        );
+        tokio::time::sleep(Duration::from_secs(2)).await;
+
+        match step.as_str() {
+            "paste" => {
+                // A real ⌘⇧4 screenshot puts TIFF on the pasteboard. Prime it
+                // ourselves (the system clipboard is shared with other apps) and
+                // then fire the same event the WebView fires on ⌘V.
+                if let Ok(source) = std::env::var("NINI_DESKTOP_QA_UPLOAD_CLIPBOARD") {
+                    let path = std::path::PathBuf::from(source);
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    let app = window.app_handle().clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let _ = sender.send(commands::qa_put_pasteboard_image(&path));
+                    });
+                    match receiver.recv() {
+                        Ok(Ok(())) => eprintln!("[nini-desktop][qa] upload: pasteboard primed (TIFF)"),
+                        Ok(Err(error)) => eprintln!("[nini-desktop][qa] upload: pasteboard failed: {error}"),
+                        Err(error) => eprintln!("[nini-desktop][qa] upload: pasteboard channel: {error}"),
+                    }
+                }
+                let _ = window.eval("window.dispatchEvent(new ClipboardEvent('paste'));");
+                eprintln!("[nini-desktop][qa] upload: dispatched paste");
+            }
+            "drop" => match std::env::var("NINI_DESKTOP_QA_UPLOAD_PATH") {
+                Ok(path) => {
+                    let _ = window.emit("nini://files", json!({ "paths": [path] }));
+                    eprintln!("[nini-desktop][qa] upload: emitted nini://files");
+                }
+                Err(_) => eprintln!("[nini-desktop][qa] upload: drop needs NINI_DESKTOP_QA_UPLOAD_PATH"),
+            },
+            "button" => {
+                let _ = window.eval("document.querySelector('[data-composer-image-pick]')?.click();");
+                eprintln!("[nini-desktop][qa] upload: clicked the image picker");
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                // The picker is an AppKit modal sheet, not a Tauri window: ask
+                // the app itself instead of guessing from a screenshot.
+                #[cfg(target_os = "macos")]
+                {
+                    let raw = window.ns_window().map(|ptr| ptr as usize).unwrap_or(0);
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    let app = window.app_handle().clone();
+                    let _ = app.run_on_main_thread(move || {
+                        let _ = sender.send(commands::qa_attached_sheet(raw));
+                    });
+                    match receiver.recv() {
+                        Ok(Some(title)) => {
+                            eprintln!("[nini-desktop][qa] upload: modal sheet open ({title})")
+                        }
+                        Ok(None) => eprintln!("[nini-desktop][qa] upload: no modal sheet"),
+                        Err(error) => eprintln!("[nini-desktop][qa] upload: modal channel {error}"),
+                    }
+                }
+            }
+            other => eprintln!("[nini-desktop][qa] upload: unknown step {other}"),
+        }
+
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        if let Ok(dir) = std::env::var("NINI_DESKTOP_QA_UPLOAD_SNAPSHOT") {
+            let chip = std::path::Path::new(&dir).join(format!("{step}-chip.png"));
+            if let Err(error) = snapshot::capture(&window, &chip) {
+                eprintln!("[nini-desktop][qa] upload: chip snapshot failed: {error}");
+            } else {
+                eprintln!("[nini-desktop][qa] upload: chip snapshot → {}", chip.display());
+            }
+        }
+
+        if step != "button"
+            && std::env::var("NINI_DESKTOP_QA_UPLOAD_SEND").map(|v| v == "1").unwrap_or(false)
+        {
+            // The service still rejects an empty prompt text (HTTP 422), so the
+            // scripted send types a short caption through the real React input.
+            let _ = window.eval(
+                "(() => { const ta=document.querySelector('[data-composer-input]'); if (!ta) return; \
+                   const setter=Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set; \
+                   setter.call(ta, '看看这张图'); \
+                   ta.dispatchEvent(new Event('input', { bubbles: true })); })();",
+            );
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            let _ = window.eval("document.querySelector('[data-composer-send]')?.click();");
+            tokio::time::sleep(Duration::from_secs(3)).await;
+            // The demo provider echoes the whole prompt (base64 included), so the
+            // transcript is long: put the sent image in the middle of the frame.
+            let _ = window.eval(
+                "(() => { const img=document.querySelector('[data-message-image]'); \
+                   if (img) img.scrollIntoView({ block: 'center' }); })();",
+            );
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            if let Ok(dir) = std::env::var("NINI_DESKTOP_QA_UPLOAD_SNAPSHOT") {
+                let chat = std::path::Path::new(&dir).join(format!("{step}-chat.png"));
+                if let Err(error) = snapshot::capture(&window, &chat) {
+                    eprintln!("[nini-desktop][qa] upload: chat snapshot failed: {error}");
+                } else {
+                    eprintln!("[nini-desktop][qa] upload: chat snapshot → {}", chat.display());
+                }
+            }
+        }
+        eprintln!("[nini-desktop][qa] upload scenario done");
     });
 }
 

@@ -33,7 +33,14 @@ import {
   fuzzyScore,
   type Trigger,
 } from '../lib/composerTrigger';
-import { listenFileDrop, pickFiles } from '../lib/desktop';
+import {
+  isDesktop,
+  listenFileDrop,
+  pickFiles,
+  pickImageFiles,
+  readClipboardImage,
+  readImageFiles,
+} from '../lib/desktop';
 import { t } from '../lib/i18n';
 import {
   matchSkills,
@@ -51,12 +58,15 @@ import {
   buildDirectAttachment,
   buildRelayAttachment,
   canSendPrompt,
+  fileFromDesktopImage,
   formatBytes,
   isImageMime,
   normalizeImageMime,
   readFileAsBase64,
+  splitImagePaths,
   uploadImageDirect,
   validateImageFile,
+  type DesktopImagePayload,
   type PromptAttachment,
   type UploadErrorCode,
   type UploadMode,
@@ -78,6 +88,15 @@ interface PendingAttachment {
   attachment?: PromptAttachment;
 }
 
+/** One validated candidate before a chip is staged. */
+interface IncomingImage {
+  name: string;
+  mime: string;
+  size: number;
+  /** Built only after the size/count rules accept the candidate. */
+  file: () => File;
+}
+
 let attachmentSeq = 0;
 
 /** Images hidden inside a paste/drop ClipboardData/DataTransfer. */
@@ -93,7 +112,8 @@ function transferImages(data: DataTransfer | null | undefined): File[] {
     seen.add(stamp);
     out.push(file);
   };
-  if (data.items) for (const item of Array.from(data.items)) if (item.kind === 'file') push(item.getAsFile());
+  if (data.items)
+    for (const item of Array.from(data.items)) if (item.kind === 'file') push(item.getAsFile());
   if (out.length === 0 && data.files) for (const file of Array.from(data.files)) push(file);
   return out;
 }
@@ -214,10 +234,7 @@ export function Composer() {
     const publish = () => {
       const height = element.getBoundingClientRect().height;
       const margin = Number.parseFloat(window.getComputedStyle(element).marginBottom) || 0;
-      document.documentElement.style.setProperty(
-        '--composer-h',
-        `${Math.ceil(height + margin)}px`,
-      );
+      document.documentElement.style.setProperty('--composer-h', `${Math.ceil(height + margin)}px`);
     };
     publish();
     const observer = new ResizeObserver(publish);
@@ -654,13 +671,15 @@ export function Composer() {
         patchAttachment(item.key, { status: 'ready', attachment, errorKey: undefined });
       } catch (error) {
         const code = (error as { code?: string } | null)?.code;
-        patchAttachment(item.key, {
-          status: 'error',
-          errorKey:
-            code === 'too_large'
-              ? UPLOAD_ERROR_MESSAGE.too_large
-              : 'composer.attach.failed',
-        });
+        // `400 invalid_image` is the service's magic-byte verdict (docs/UPLOADS.md)
+        // — the same user-facing fix as a disallowed type, not a generic failure.
+        const errorKey =
+          code === 'too_large'
+            ? UPLOAD_ERROR_MESSAGE.too_large
+            : code === 'invalid_image'
+              ? UPLOAD_ERROR_MESSAGE.bad_type
+              : 'composer.attach.failed';
+        patchAttachment(item.key, { status: 'error', errorKey });
       }
     },
     [uploadMode, uploadBaseUrl, uploadToken, patchAttachment],
@@ -670,29 +689,39 @@ export function Composer() {
    * Validate a whole paste/drop/picker batch: accepted files are staged at once
    * (so a 5-file drop shows four chips and one readable error), then each
    * uploads independently — one failure never blocks the others or the draft.
+   *
+   * `file` is a thunk because a desktop payload can legitimately arrive without
+   * bytes: the shell reports `size` but skips inlining a >11 MiB file, so the
+   * chip must be rejected by size *before* a `File` is ever decoded.
    */
-  const addFiles = useCallback(
-    (incoming: FileList | File[] | null | undefined) => {
-      if (!incoming || mock || !session || !connected) return;
-      const files = Array.from(incoming as ArrayLike<File>);
+  const addIncoming = useCallback(
+    (incoming: IncomingImage[]) => {
+      if (mock || !session || !connected) return;
       const accepted: PendingAttachment[] = [];
       let firstError: UploadErrorCode | null = null;
-      for (const file of files) {
-        const mime = normalizeImageMime(file.name, file.type);
+      for (const item of incoming) {
         const verdict = validateImageFile(
-          { name: file.name, mime, size: file.size },
+          { name: item.name, mime: item.mime, size: item.size },
           { mode: uploadMode, count: attachmentsRef.current.length + accepted.length },
         );
         if (!verdict.ok) {
           firstError ??= verdict.code;
           continue;
         }
+        let file: File;
+        try {
+          file = item.file();
+        } catch {
+          // A payload whose base64 failed to decode is not an image we can send.
+          firstError ??= 'bad_type';
+          continue;
+        }
         attachmentSeq += 1;
         accepted.push({
           key: `att_${attachmentSeq}`,
-          name: file.name,
-          mime,
-          size: file.size,
+          name: item.name,
+          mime: item.mime,
+          size: item.size,
           file,
           preview: URL.createObjectURL(file),
           status: 'uploading',
@@ -711,6 +740,38 @@ export function Composer() {
       for (const item of accepted) void uploadOne(item);
     },
     [mock, session, connected, uploadMode, maxImages, commitAttachments, uploadOne, notify],
+  );
+
+  /** Browser `File`s (paste, DOM drop, `<input type=file>`). */
+  const addFiles = useCallback(
+    (incoming: FileList | File[] | null | undefined) => {
+      if (!incoming) return;
+      const files = Array.from(incoming as ArrayLike<File>);
+      addIncoming(
+        files.map((file) => ({
+          name: file.name,
+          mime: normalizeImageMime(file.name, file.type),
+          size: file.size,
+          file: () => file,
+        })),
+      );
+    },
+    [addIncoming],
+  );
+
+  /** Shell payloads (Finder drop, ⌘V pasteboard, native picker). */
+  const addDesktopImages = useCallback(
+    (payloads: DesktopImagePayload[]) => {
+      addIncoming(
+        payloads.map((payload) => ({
+          name: payload.name,
+          mime: normalizeImageMime(payload.name, payload.mime),
+          size: payload.size,
+          file: () => fileFromDesktopImage(payload),
+        })),
+      );
+    },
+    [addIncoming],
   );
 
   // Unsent attachments belong to the session they were staged in: a switch
@@ -770,10 +831,26 @@ export function Composer() {
     [text, setMenuSuppressed, setTrigger],
   );
 
+  /**
+   * Finder drop. Images are read through Rust (the event carries paths, not
+   * `File`s) and staged like any other attachment; everything else keeps the
+   * long-standing `@path` insertion.
+   */
   useEffect(() => {
     let teardown: (() => void) | null = null;
     let cancelled = false;
-    void listenFileDrop((paths) => insertPaths(paths)).then((off) => {
+    void listenFileDrop((paths) => {
+      const { images, others } = splitImagePaths(paths);
+      if (others.length > 0) insertPaths(others);
+      if (images.length === 0) return;
+      void readImageFiles(images).then((payloads) => {
+        if (payloads.length > 0) {
+          addDesktopImages(payloads);
+        } else {
+          notify(t('composer.attach.readFailed'), 'error');
+        }
+      });
+    }).then((off) => {
       if (cancelled) off();
       else teardown = off;
     });
@@ -781,7 +858,57 @@ export function Composer() {
       cancelled = true;
       teardown?.();
     };
-  }, [insertPaths]);
+  }, [insertPaths, addDesktopImages, notify]);
+
+  /**
+   * ⌘V in the desktop shell. WebKit's `clipboardData` usually has no image file
+   * for a macOS screenshot, so when the synchronous event has none we ask the
+   * shell for the pasteboard image (PNG bytes → same upload path).
+   */
+  useEffect(() => {
+    if (!isDesktop()) return;
+    const onWindowPaste = (event: ClipboardEvent) => {
+      const images = transferImages(event.clipboardData);
+      if (images.length > 0) {
+        event.preventDefault();
+        addFiles(images);
+        return;
+      }
+      void readClipboardImage().then((payload) => {
+        if (payload) addDesktopImages([payload]);
+      });
+    };
+    window.addEventListener('paste', onWindowPaste);
+    return () => window.removeEventListener('paste', onWindowPaste);
+  }, [addFiles, addDesktopImages]);
+
+  /**
+   * The attach button. Desktop opens the native image picker and reads bytes
+   * from the returned paths; a browser uses its own `<input type=file>`.
+   */
+  const openImagePicker = useCallback(async () => {
+    if (!isDesktop()) {
+      fileInputRef.current?.click();
+      return;
+    }
+    let paths: string[];
+    try {
+      paths = await pickImageFiles();
+    } catch {
+      notify(t('composer.attach.readFailed'), 'error');
+      return;
+    }
+    if (paths.length === 0) return;
+    const { images, others } = splitImagePaths(paths);
+    if (others.length > 0) insertPaths(others);
+    if (images.length === 0) return;
+    const payloads = await readImageFiles(images);
+    if (payloads.length > 0) {
+      addDesktopImages(payloads);
+    } else {
+      notify(t('composer.attach.readFailed'), 'error');
+    }
+  }, [insertPaths, addDesktopImages, notify]);
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     // While an IME composition is in flight every key belongs to the candidate
@@ -998,19 +1125,12 @@ export function Composer() {
                     </>
                   )}
                   {item.status === 'error' && (
-                    <>
-                      {' '}
-                      · {t(item.errorKey ?? 'composer.attach.failed')}
-                    </>
+                    <> · {t(item.errorKey ?? 'composer.attach.failed')}</>
                   )}
                 </span>
               </span>
               {item.status === 'error' && (
-                <button
-                  type="button"
-                  className="attach-retry"
-                  onClick={() => void uploadOne(item)}
-                >
+                <button type="button" className="attach-retry" onClick={() => void uploadOne(item)}>
                   {t('action.retry')}
                 </button>
               )}
@@ -1059,7 +1179,9 @@ export function Composer() {
               );
             }}
             onPaste={(event) => {
-              if (mock) return;
+              // Desktop: the window-level listener owns paste — WebKit usually
+              // exposes no image `File` for a macOS screenshot.
+              if (mock || isDesktop()) return;
               const images = transferImages(event.clipboardData);
               if (images.length === 0) return;
               event.preventDefault();
@@ -1075,12 +1197,19 @@ export function Composer() {
             title={mock ? t('composer.attach.mock') : t('composer.attach.aria')}
             disabled={mock || !session || !connected}
             data-composer-attach="1"
+            data-composer-image-pick="1"
             // Keep the caret in the textarea: picking a file must not steal
             // focus from what the user is writing.
             onMouseDown={(event) => event.preventDefault()}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => void openImagePicker()}
           >
-            ▧
+            <span className="composer-attach-plus" aria-hidden="true">
+              +
+            </span>
+            <span className="composer-attach-glyph" aria-hidden="true">
+              ▧
+            </span>
+            <span className="composer-attach-text">{t('composer.attach.button')}</span>
           </button>
           <input
             ref={fileInputRef}

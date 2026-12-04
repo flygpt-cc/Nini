@@ -891,7 +891,11 @@ class RuntimeBase:
         """
         if await self.store.get_session(session_id) is None:
             raise SessionNotFound(session_id)
-        if not isinstance(text, str) or not text.strip():
+        if not isinstance(text, str):
+            raise NiniError("prompt text must not be empty", code="bad_request")
+        # Images may be the whole prompt; only reject when there is no text and
+        # no attachment to carry the turn.
+        if not text.strip() and not attachments:
             raise NiniError("prompt text must not be empty", code="bad_request")
         # `@skill:<name>` is expanded once, here: the body becomes a turn-scoped
         # system append (never stored, never replayed). An unknown name fails
