@@ -1,0 +1,63 @@
+{
+  "project": "Nini Skill 机制（渐进披露 + 来源分层 + 技能级权限）",
+  "layers": [
+    {"name": "infrastructure", "order": 0},
+    {"name": "domain", "order": 1},
+    {"name": "application", "order": 2},
+    {"name": "interface", "order": 3}
+  ],
+  "modules": [
+    {
+      "name": "core.skill.contract",
+      "layer": "domain",
+      "dependsOn": []
+    },
+    {
+      "name": "core.ports.skill-source",
+      "layer": "domain",
+      "dependsOn": ["core.skill.contract"]
+    },
+    {
+      "name": "core.skill.policy",
+      "layer": "domain",
+      "dependsOn": ["core.skill.contract"]
+    },
+    {
+      "name": "app.skill-registry",
+      "layer": "application",
+      "dependsOn": ["core.skill.contract", "core.skill.policy", "core.ports.skill-source"]
+    },
+    {
+      "name": "app.skill-tool",
+      "layer": "application",
+      "dependsOn": ["core.skill.contract", "core.skill.policy", "app.skill-registry"]
+    },
+    {
+      "name": "app.tool-executor",
+      "layer": "application",
+      "dependsOn": ["app.skill-tool"]
+    },
+    {
+      "name": "infra.skill-loader-fs",
+      "layer": "infrastructure",
+      "dependsOn": [],
+      "implements": ["core.ports.skill-source"]
+    },
+    {
+      "name": "infra.skill-loader-http",
+      "layer": "infrastructure",
+      "dependsOn": [],
+      "implements": ["core.ports.skill-source"]
+    },
+    {
+      "name": "api.skills",
+      "layer": "interface",
+      "dependsOn": ["app.skill-registry"]
+    },
+    {
+      "name": "api.cli",
+      "layer": "interface",
+      "dependsOn": ["app.skill-registry"]
+    }
+  ]
+}

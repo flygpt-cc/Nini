@@ -1,0 +1,12 @@
+{"ts":"2026-12-04T16:23:53.357Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/architecture/20261204-skill-mechanism.md","summary":"skill 机制架构方案：渐进披露 + 来源四级 + 技能级权限 + MCP/Codemode 扩展点"}
+{"ts":"2026-12-04T16:23:55.547Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/architecture/assets/20261204-skill-mechanism.manifest.json","summary":"10 模块 manifest，依赖无环、无向上依赖"}
+{"ts":"2026-12-04T16:23:57.448Z","type":"change","kind":"adr","action":"create","path":"docs/adr/0004-skill-mechanism.md","summary":"ADR 0004：渐进披露 + 来源分层 + 技能级权限"}
+{"ts":"2026-12-04T17:00:12.822Z","type":"change","kind":"artifact","action":"update","path":"docs/arch-design/architecture/20261204-skill-mechanism.md","summary":"v2 排期：远程签名+沙箱；@skill: 引导式；索引裁剪信号定为 LRU"}
+{"ts":"2026-12-04T17:00:13.784Z","type":"change","kind":"adr","action":"update","path":"docs/adr/0004-skill-mechanism.md","summary":"ADR 0004 决策更新：引导式 @skill:、LRU 裁剪、v2 签名/沙箱"}
+{"ts":"2026-12-04T17:16:30.152Z","type":"change","kind":"artifact","action":"update","path":"docs/arch-design/architecture/20261204-skill-mechanism.md","summary":"补齐 ADR 索引与评分报告（R1 4/5 通过门禁）"}
+{"ts":"2026-12-04T17:16:32.293Z","type":"change","kind":"artifact","action":"update","path":"docs/adr/0004-skill-mechanism.md","summary":"ADR 0004 对齐模板：补备选方案/决策者/相关"}
+{"ts":"2026-12-04T17:49:38.056Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/requirements/20261204-skill-mechanism-requirements.md","summary":"阶段0需求小结：渐进披露/来源四级/权限先行，8功能+7非功能+5成功判据"}
+{"ts":"2026-12-04T17:49:39.332Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/review/20261204-skill-mechanism-review.md","summary":"arch-reviewer 复核：无P0/P1，5项P2（迁移标注/schema示例/TTL状态机/端口多实现/度量口径）"}
+{"ts":"2026-12-04T17:49:41.730Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/review/20261204-skill-mechanism-score.md","summary":"arch-scorer 评分：4/5，无P0/P1，门禁通过"}
+{"ts":"2026-12-04T17:50:41.685Z","type":"change","kind":"adr","action":"update","path":"docs/adr/0004-skill-mechanism.md","summary":"ADR 0004 状态确认：proposed → accepted"}
+{"ts":"2026-12-04T17:50:43.269Z","type":"change","kind":"artifact","action":"update","path":"docs/arch-design/architecture/20261204-skill-mechanism.md","summary":"方案状态定稿：candidate → accepted"}
