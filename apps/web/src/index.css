@@ -49,6 +49,12 @@
   --indigo-soft-bg: #101010;
   --indigo-line: #2a2a2a;
   --focus-ring: rgb(91 91 245 / 40%);
+  /* 品牌焦点环（docs/brand/BRAND.md §5）：双圈 box-shadow，内圈 2px 用页面底
+   * 与控件隔开，外圈 indigo；按钮统一走这个，不要用浏览器默认 outline。
+   * 内圈颜色走 `--ring-gap`，因为「页面底」并不处处相同：侧栏是 `--drawer-bg`、
+   * 选中行是 `--bg-selected`。写死 `--bg` 会在深色侧栏上描出一圈偏黑的缝。 */
+  --ring-gap: var(--bg);
+  --ring: 0 0 0 2px var(--ring-gap), 0 0 0 4px var(--indigo);
 
   /* 双主题补充 token：深色保持 2026-12-02 的观感不变 */
   --on-text: #000000; /* 反色按钮 / 徽标上的字 */
@@ -1255,9 +1261,11 @@ textarea {
   background: var(--bg-selected);
 }
 
+/* 自身有底（`--bg-raised-2`），内圈跟着走，否则深色下会描出一圈更黑的边。 */
 .theme-toggle:focus-visible {
-  outline: 2px solid var(--indigo);
-  outline-offset: 2px;
+  outline: none;
+  --ring-gap: var(--bg-raised-2);
+  box-shadow: var(--ring);
 }
 
 .theme-toggle-glyph {
@@ -1332,9 +1340,11 @@ textarea {
   font-weight: 600;
 }
 
+/* 透明底，坐在顶栏（`--bg-soft`）上。 */
 .lang-btn:focus-visible {
-  outline: 2px solid var(--indigo);
-  outline-offset: 1px;
+  outline: none;
+  --ring-gap: var(--bg-soft);
+  box-shadow: var(--ring);
 }
 
 /* 宽屏完整词；窄屏回到 中 / EN。 */
@@ -1420,8 +1430,9 @@ textarea {
 }
 
 .theme-menu-item:focus-visible {
-  outline: 2px solid var(--indigo);
-  outline-offset: -1px;
+  outline: none;
+  --ring-gap: var(--bg-raised-2);
+  box-shadow: var(--ring);
 }
 
 .theme-menu-item.is-active {
@@ -1960,11 +1971,13 @@ textarea {
 }
 
 .session-pin-toggle:focus-visible,
+/* 侧栏是 `--drawer-bg`，比页面底浅一档。 */
 .session-rename-toggle:focus-visible,
 .session-delete:focus-visible,
 .session-dots:focus-visible {
-  outline: 2px solid var(--indigo);
-  outline-offset: 1px;
+  outline: none;
+  --ring-gap: var(--drawer-bg);
+  box-shadow: var(--ring);
   opacity: 1;
 }
 
@@ -2140,8 +2153,9 @@ textarea {
 }
 
 .session-rename-input:focus-visible {
-  outline: 2px solid var(--indigo);
-  outline-offset: 1px;
+  outline: none;
+  border-color: var(--indigo);
+  box-shadow: 0 0 0 3px var(--focus-ring);
 }
 
 .session-rename-input[aria-invalid='true'] {
@@ -2274,8 +2288,8 @@ textarea {
 }
 
 .chat-panel-tab:focus-visible {
-  outline: 2px solid var(--indigo);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 /* 「显示系统事件」开关：和分片同一种 ghost 按钮，但单独一格（它不是面板入口，
@@ -2308,8 +2322,8 @@ textarea {
 }
 
 .chat-sys-toggle:focus-visible {
-  outline: 2px solid var(--indigo);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 .chat-title h2 {
@@ -2346,6 +2360,11 @@ textarea {
   opacity: 1;
   color: var(--text);
   background: transparent;
+}
+
+.chat-rename:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 .chat-sub {
@@ -2406,8 +2425,8 @@ textarea {
 }
 
 .scroll-jump:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--ring), var(--shadow-float);
 }
 
 .scroll-jump-icon {
@@ -2772,8 +2791,8 @@ textarea {
 }
 
 .tool-run-head:focus-visible {
-  outline: 2px solid var(--indigo);
-  outline-offset: 1px;
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 .tool-run-caret {
@@ -2876,8 +2895,8 @@ textarea {
 }
 
 .msg-image-btn:focus-visible {
-  outline: 2px solid var(--focus-ring);
-  outline-offset: 2px;
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 .msg-image {
