@@ -8,6 +8,8 @@
 - 生成脚本：`scripts/eval/sample_sessions.py`（stdlib，无需安装依赖）
 - 采样日：见 JSON 的 `sampled_at`
 - 规模：7 层 × 4 = **28 个唯一会话**（`selection.per_stratum` 可调）
+- 另有 `fixtures/eval/holdout-sessions.json`：同一规则生成、与 dev 互斥并冻结的
+  holdout，只在阶段验收跑一次，详见下文「holdout 与 dev 的关系」。
 
 ## 分层规则
 
@@ -60,6 +62,56 @@ sqlite3 -readonly ~/.local/share/opencode/opencode.db \
           sum(tokens_input), sum(tokens_output), sum(tokens_reasoning), sum(tokens_cache_read)
    from session_v2;"
 ```
+
+## holdout 与 dev 的关系
+
+两个 fixture 由同一个脚本、同一套分层规则、同一个数据库生成，但**互斥**：
+
+| | dev | holdout |
+| --- | --- | --- |
+| 文件 | `fixtures/eval/sessions.json` | `fixtures/eval/holdout-sessions.json` |
+| 用途 | 开发期调参、日常回归 | 阶段验收**只跑一次** |
+| 生成 | 不带 `--exclude` | `--exclude fixtures/eval/sessions.json` |
+| 顶层 `role` | 无（保持原有 schema） | `"holdout"` |
+| 可变 | 否；要改就显式重生成并复核 diff | 否；`sealed.frozen: true` |
+
+**互斥**：生成 holdout 时 dev 的 28 个 id 会被整个从候选池里剔除（不是选完再筛），
+所以 `sealed.overlap` 恒为 `0`；脚本写完前再断言一次交集，非 0 直接拒绝落盘。
+分位（p25/p50/p90）仍按整库现算，两份 fixture 用的是同一条分层规则，只是候选池更小。
+
+**冻结**：
+
+- `sealed.sha256` = `sha256("\n".join(sorted(ids)))`，即**排序后的 id 列表用换行连接**
+  （无尾随换行），只覆盖 id 集合，不覆盖计数与 `sampled_at`。
+- `sealed.dev_set_sha256` = 生成当时 dev 文件的整文件 sha256，用来锁定"这份 holdout
+  排除的是哪一版 dev"。
+- `--assert-holdout-sealed` 会校验：目标文件已存在且完整 → **拒绝重写**（退出码 0，
+  不写盘）；`sealed.frozen` 不为真、`sealed.sha256` 与 id 列表不符、`sealed.overlap`
+  与实际交集不符、或与 dev 有交集 → 退出码 1。
+- 只有显式 `--force` 才允许覆盖已存在的 holdout，且覆盖前**仍然先跑一遍校验**，
+  被篡改的文件不会被静默重生成。
+
+**怎么校验**（不需要数据库也能验密封态）：
+
+```bash
+# 已验证过就什么都不做：打印 "sealed and intact"，退出码 0
+python3 scripts/eval/sample_sessions.py --out fixtures/eval/holdout-sessions.json \
+  --exclude fixtures/eval/sessions.json --assert-holdout-sealed
+
+# 回放 holdout（只在阶段验收，聚合值输出）
+python3 scripts/eval/replay_context.py --sessions fixtures/eval/holdout-sessions.json --limit 3
+
+# 脚本自带的行为自检（合成 fixture，不碰真库、不写仓库）
+python3 scripts/eval/sample_sessions.py --selftest
+```
+
+**为什么开发期不看**：holdout 的价值来自"没见过"。只要在开发期读过它的统计、
+按它的表现调过一次参数，它就会退化成第二份 dev，阶段对比的 `control vs treatment`
+也就不再有意义。所以约定：holdout 只在阶段验收跑一次，结果随报告存档；日常开发一律
+用 dev。分位是活库现算的，所以重跑 holdout 得到的是"当前数据库"下的等价分层，
+**不要**为了对齐 dev 记录的分位去改 seed 或硬编码分位——互斥与冻结只约束 id 集合
+（例如本次 dev 记录 `p90=255`，holdout 生成时活库已增长为 `p90=252` 对应区间，
+两份文件的 id 仍然零交集）。
 
 ## 隐私
 

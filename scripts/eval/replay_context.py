@@ -22,6 +22,7 @@ Usage::
 
     python3 scripts/eval/replay_context.py --session ses_abc --session ses_def
     python3 scripts/eval/replay_context.py --fixture fixtures/eval/sessions.json --limit 3
+    python3 scripts/eval/replay_context.py --sessions fixtures/eval/holdout-sessions.json --limit 3
     python3 scripts/eval/replay_context.py --fixture fixtures/eval/sessions.json --limit 3 --json
 """
 
@@ -193,11 +194,11 @@ def replay(
     }
 
 
-def load_ids(args: argparse.Namespace) -> list[str]:
+def load_ids(args: argparse.Namespace, sessions_path: Path) -> list[str]:
     ids = list(args.session or [])
     if ids:
         return ids
-    fixture = json.loads(args.fixture.read_text(encoding="utf-8"))
+    fixture = json.loads(sessions_path.read_text(encoding="utf-8"))
     ids = [entry["id"] for entry in fixture.get("sessions", [])]
     return ids[: args.limit]
 
@@ -226,6 +227,12 @@ def main() -> int:
     parser.add_argument("--db", type=Path, default=DEFAULT_DB)
     parser.add_argument("--session", action="append", help="session id (repeatable)")
     parser.add_argument("--fixture", type=Path, default=DEFAULT_FIXTURE)
+    parser.add_argument(
+        "--sessions",
+        type=Path,
+        help="fixture to read when --session is absent (default: fixtures/eval/sessions.json); "
+        "point this at fixtures/eval/holdout-sessions.json for stage acceptance",
+    )
     parser.add_argument("--limit", type=int, default=3)
     parser.add_argument("--prefix-messages", type=int, default=PREFIX_MESSAGES)
     parser.add_argument("--context-window", type=int, default=CONTEXT_WINDOW)
@@ -237,7 +244,8 @@ def main() -> int:
 
     if not args.db.exists():
         parser.error(f"database not found: {args.db}")
-    ids = load_ids(args)
+    sessions_path = args.sessions or args.fixture
+    ids = load_ids(args, sessions_path)
     if not ids:
         parser.error("no session ids (pass --session or --fixture)")
 
