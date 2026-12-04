@@ -73,9 +73,16 @@ def test_cwd_is_resolved_inside_workspace(client: TestClient, workspace) -> None
 
 
 def test_cwd_escape_is_403(client: TestClient) -> None:
+    """R1: outside workspace ∪ registered roots is `root_not_allowed`, not 500.
+
+    The message must teach the caller how to register the directory — the whole
+    point of R1 is that `cd ~/other-repo && nini` can be made to work.
+    """
     response = client.post("/api/sessions", json={"cwd": "../.."})
     assert response.status_code == 403
-    assert response.json()["code"] == "forbidden"
+    body = response.json()
+    assert body["code"] == "root_not_allowed"
+    assert "POST /api/workspaces" in body["message"]
 
 
 def test_unknown_session_is_404(client: TestClient) -> None:

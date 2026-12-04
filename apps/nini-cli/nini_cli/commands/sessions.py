@@ -14,6 +14,7 @@ from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
 from nini_cli.i18n import t
+from nini_cli.roots import ensure_root_registered
 from nini_cli.service_boot import ensure_service_or_exit, start_hint
 
 
@@ -112,6 +113,10 @@ async def create_session(
     the shared host stores the same mapping regardless of which shell asked.
     """
     async with client_for(cfg) as client:
+        # R1: the session's cwd must be inside workspace ∪ registered roots.
+        _, error = await ensure_root_registered(client, cwd or os.getcwd())
+        if error:
+            ui.note(t("cli.registerFailed", detail=error))
         return await client.create_session(
             title=title,
             model=model or cfg.default_model,

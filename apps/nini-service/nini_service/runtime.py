@@ -196,7 +196,9 @@ class DisabledPty:
         return None
 
 
-def pty_manager_for(runtime: object, settings: Settings, stream: object) -> object:
+def pty_manager_for(
+    runtime: object, settings: Settings, stream: object, *, workspaces: object | None = None
+) -> object:
     """Who owns the PTY: the daemon, unless the adapter says it owns one (§25)."""
     supports = getattr(runtime, "supports_pty", None)
     if supports is True:
@@ -206,4 +208,7 @@ def pty_manager_for(runtime: object, settings: Settings, stream: object) -> obje
         )
     from nini_service.pty import PtyManager
 
-    return PtyManager(settings.workspace, stream)
+    # R1: a terminal may open in any registered project root (not just the
+    # workspace), so the manager asks the registry for the current RootSet.
+    roots = getattr(workspaces, "root_set", None)
+    return PtyManager(settings.workspace, stream, roots=roots)

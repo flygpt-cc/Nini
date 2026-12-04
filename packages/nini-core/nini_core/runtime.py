@@ -62,6 +62,7 @@ from .mcp.manager import McpManager
 from .permission import PermissionManager, normalize_decision
 from .provider import provider_from_env
 from .provider.base import Provider
+from .roots import RootSet, project_row, real_path
 from .skills import Skill, expand_skills, load_skills, referenced_skills
 from .store import SessionBefore, SessionCursor, SqliteStore, Store
 from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolRegistry, default_tools
@@ -360,6 +361,9 @@ class RuntimeBase:
     ) -> None:
         self.workspace = Path(workspace or os.getcwd()).resolve()
         self.workspace.mkdir(parents=True, exist_ok=True)
+        # R1 writable roots: `workspace` ∪ the `projects.path` rows. The cache is
+        # refreshed from storage before every cwd check (see `refresh_roots`).
+        self._project_roots: dict[str, dict[str, Any]] = {}
         self.store = store
         self.name = server_name
         self.server_id = server_id or new_id("srv")
@@ -518,6 +522,42 @@ class RuntimeBase:
             "turn_budget_seconds": self.turn_budget_seconds,
             "turn_budget_tokens": self.turn_budget_tokens,
         }
+
+    # -- writable roots (R1) -----------------------------------------------
+    def root_set(self) -> RootSet:
+        """``workspace`` ∪ every registered project root, as one value object."""
+        return RootSet(self.workspace, (row["path"] for row in self._project_roots.values()))
+
+    async def refresh_roots(self) -> None:
+        """Reload registered roots from storage (the base has nothing to reload)."""
+
+    async def workspace_roots(self) -> list[dict[str, Any]]:
+        """Registered project roots, most recently used first."""
+        return sorted(
+            (dict(row) for row in self._project_roots.values()),
+            key=lambda row: (str(row.get("last_used") or row.get("created_at") or ""), row["path"]),
+            reverse=True,
+        )
+
+    async def register_workspace(self, path: str | Path) -> dict[str, Any]:
+        """Make ``path`` writable, idempotently (same path never forks a row).
+
+        The base implementation keeps the row in memory; :class:`SqliteRuntime`
+        persists it into ``projects`` so a restart keeps the root.
+        """
+        return self._remember_root(path)
+
+    def _remember_root(self, path: str | Path) -> dict[str, Any]:
+        resolved = real_path(path)
+        key = str(resolved)
+        now = iso_now()
+        row = self._project_roots.get(key)
+        if row is None:
+            row = project_row(resolved, created_at=now, last_used=now)
+        else:
+            row = {**row, "last_used": now}
+        self._project_roots[key] = row
+        return row
 
     def set_default_model(self, ref: str) -> dict[str, Any]:
         """Point *new* sessions at ``provider/model`` without a restart.
@@ -697,6 +737,9 @@ class RuntimeBase:
             parent = await self.store.get_session(parent_id)
             if parent is None:
                 raise SessionNotFound(parent_id)
+        # A root registered while the daemon runs (POST /api/workspaces) must be
+        # honoured by the very next session, so re-read before validating cwd.
+        await self.refresh_roots()
         directory = self._resolve_cwd(cwd)
         stamp = iso_now()
         row = {
@@ -1558,13 +1601,14 @@ class RuntimeBase:
 
     # -- helpers -----------------------------------------------------------
     def _resolve_cwd(self, cwd: str | None) -> Path:
-        """Session ``cwd`` is metadata (tools are always confined to ``workspace``)."""
-        if cwd in (None, "", "."):
-            return self.workspace
-        candidate = Path(str(cwd)).expanduser()
-        if not candidate.is_absolute():
-            candidate = self.workspace / candidate
-        resolved = candidate.resolve()
+        """Session ``cwd`` must be inside the workspace or a registered root.
+
+        The session ``cwd`` is metadata for the *session*, not a tool sandbox:
+        tools stay confined to ``workspace`` (R2 will widen the file API).
+        ``RootSet`` still refuses a cwd nobody registered, so a client cannot
+        make the daemon believe it works in ``/`` or in someone else's tree.
+        """
+        resolved = self.root_set().resolve(cwd)
         if not resolved.is_dir():
             raise NiniError(f"cwd is not a directory: {cwd}", code="bad_request")
         return resolved
@@ -1588,6 +1632,21 @@ class SqliteRuntime(RuntimeBase):
         )
         self.db_path = path
         super().__init__(SqliteStore(path), workspace=workspace, provider=provider, **kwargs)
+
+    # -- writable roots (R1) -----------------------------------------------
+    async def start(self) -> None:
+        await super().start()
+        await self.refresh_roots()
+
+    async def refresh_roots(self) -> None:
+        """Re-read ``projects.path`` — the root list can grow while we run."""
+        rows = await self.store.list_projects()
+        self._project_roots = {str(row["path"]): row for row in rows if row.get("path")}
+
+    async def register_workspace(self, path: str | Path) -> dict[str, Any]:
+        row = self._remember_root(path)
+        await self.store.upsert_project(row)
+        return row
 
 
 __all__ = [

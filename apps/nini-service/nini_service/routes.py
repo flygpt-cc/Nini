@@ -365,6 +365,9 @@ async def info(request: Request) -> dict[str, Any]:
         "relay.rotate_key",
         "mcp",
         "import.opencode",
+        # R1: workspace ∪ projects.path is what a client may set as `cwd`
+        # (`GET/POST /api/workspaces`); the file API is still single-root (R2).
+        "workspaces",
     ]
     # Contract §29 is a runtime feature, not a daemon one: only advertise the
     # turn events when the live runtime says it publishes them (the in-repo stub
@@ -649,7 +652,10 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
     payload = body or CreateSessionIn()
     cwd = payload.cwd
     if cwd is not None:
-        resolved = request.app.state.files.resolve(cwd)
+        # R1: the writable set is workspace ∪ registered project roots. The file
+        # API keeps its own single root (FileService, R2), so this validates
+        # through the registry instead of `files.resolve`.
+        resolved = await request.app.state.workspaces.resolve(cwd)
         if not resolved.is_dir():
             raise unprocessable(f"cwd {cwd!r} is not a directory")
         cwd = str(resolved)

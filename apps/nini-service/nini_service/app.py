@@ -34,6 +34,8 @@ from nini_service.skills_api import router as skills_router
 from nini_service.stream import LocalStream, build_stream
 from nini_service.uploads import router as uploads_router
 from nini_service.watcher import watch_workspace
+from nini_service.workspaces_api import WorkspaceRegistry
+from nini_service.workspaces_api import router as workspaces_router
 from nini_service.ws import router as ws_router
 
 
@@ -77,8 +79,11 @@ def create_app(
     app.state.stream = stream
     app.state.stream_source = stream_source
     app.state.files = FileService(settings.workspace)
+    # R1 writable roots = workspace ∪ projects.path; the registry is also what
+    # the session route and the PTY validate a caller's cwd against.
+    app.state.workspaces = WorkspaceRegistry(settings.workspace, runtime)
     # PTY stays the daemon's own (contract §25) unless the adapter owns a terminal.
-    app.state.pty = pty_manager_for(runtime, settings, stream)
+    app.state.pty = pty_manager_for(runtime, settings, stream, workspaces=app.state.workspaces)
     # `/api/info.capabilities` must not advertise a PTY the daemon will refuse.
     app.state.pty_available = not isinstance(app.state.pty, DisabledPty)
     # Connectors are opt-in and optional: a broken mcp.json is recorded in
@@ -104,6 +109,7 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
+    app.include_router(workspaces_router)
     app.include_router(providers_router)
     app.include_router(mcp_router)
     app.include_router(skills_router)

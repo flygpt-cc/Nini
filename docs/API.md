@@ -759,3 +759,62 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
   - Python：`await client.update_session(sid, title="新的名字")` → Session dict；
     `await client.set_pin(sid, True)` / `set_pin(sid, False)` → Session dict。
   - TS：`await client.updateSession(id, { title })`、`await client.setPin(id, true)` → `Session`。
+
+## 15. 多根工作区（`GET/POST /api/workspaces`，R1）
+
+服务端曾经只有**一个**可写根（`serve --workspace`），于是
+
+```bash
+cd ~/my-other-repo && nini        # 新会话的 cwd 被静默改成 workspace
+cd ~/my-other-repo && nini run …  # POST /api/sessions {"cwd": …} → 403 escapes the workspace
+```
+
+R1 把「写权限」对齐到数据模型：可写根集合 = `workspace ∪ projects.path`。
+
+### 15.1 列出与登记
+
+```http
+GET  /api/workspaces
+→ {"roots": [{"id","path","name","git_common_dir","remote","created_at","last_used"}], "workspace": "..."}
+
+POST /api/workspaces
+{"path": "/Users/jerry/my-other-repo"}
+→ 200 {"root": {...}}
+```
+
+- **只接受 loopback**（`127.0.0.1` / `::1`）；其它来源 → `403 {"code":"local_only"}`。
+  中继对端不能扩大本机可写范围。
+- `path` 必须是**已存在的目录**（`realpath` 之后判断），否则 `422`。
+- **幂等**：同一个 realpath 再登记只刷新 `last_used`，`id` / `created_at` 不变；
+  行写进 `projects` 表（`id = sha256(realpath)[:12]`，`name = "<basename>-<id[:8]>"`，
+  与 v5 导入口径一致），重启后依旧有效。
+- 能力位：`GET /api/info.capabilities` 含 `workspaces`。
+
+### 15.2 `cwd` 校验
+
+`POST /api/sessions {"cwd": …}` 与 `POST /api/pty {"cwd": …}` 都按同一个集合校验：
+
+- `workspace` 本身及其子目录 → 通过（无需登记）；
+- 已登记项目根及其子目录 → 通过；
+- 其它路径（含 `..` 穿越、指向根外的符号链接）→ `403 {"code":"root_not_allowed"}`，
+  `message` 里带被拒路径与登记方法：
+
+```json
+{"code":"root_not_allowed","message":"/tmp is not inside the daemon workspace or a registered project root; start nini in that directory, or register it with POST /api/workspaces {\"path\": \"/tmp\"} (nini workspace add <path>)"}
+```
+
+PTY 沿用旧错误码 `403 forbidden`（消息相同），客户端按 message 提示即可。
+
+**文件 API 仍是单根**（`FileService.root` = workspace）：R1 只放宽「会话 cwd / 终端 cwd」，
+`?root=` 与跨根读写属于 R2，不在本节范围内。
+
+### 15.3 CLI 自动登记
+
+`nini`（TUI 新建会话）与 `nini run` 在创建会话前，把 `projects.host_root()`（git 根，
+否则当前目录）`POST` 到 `/api/workspaces`，随后以 `cwd=os.getcwd()` 创建会话；
+所以 `cd ~/my-other-repo && nini` 的会话就属于那个仓库。
+
+- 失败是 **best effort**：旧服务端（404）静默跳过，行为与 R1 之前完全一致；其它错误只在
+  终端提示一行，不阻断。
+- 被服务端拒绝时，`nini run` 提示「路径不在已登记的项目根内」+ 登记方法；TUI 用同一个
+  文案弹出 toast。

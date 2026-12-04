@@ -58,6 +58,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from .roots import git_metadata as _git_metadata
+from .roots import project_id as _project_id
+from .roots import project_name as _project_name
 from .store import SCHEMA_VERSION, statements_for
 
 #: Name of the marker written into the target state directory.
@@ -502,36 +505,6 @@ def repo_root(cwd: str | None) -> str | None:
         probe = parent
 
 
-def _git_metadata(root: str) -> tuple[str | None, str | None]:
-    """``(git_common_dir, remote)`` from ``<root>/.git/config`` if present."""
-    git_dir = os.path.join(root, ".git")
-    if not os.path.exists(git_dir):
-        return None, None
-    if os.path.isfile(git_dir):  # worktree: "gitdir: /path/to/.git/worktrees/x"
-        try:
-            pointer = Path(git_dir).read_text(encoding="utf-8").strip()
-        except OSError:
-            return git_dir, None
-        common = pointer.split(":", 1)[1].strip() if ":" in pointer else git_dir
-        git_dir = common
-    config = Path(git_dir) / "config"
-    remote = None
-    try:
-        text = config.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return git_dir, None
-    section = ""
-    for line in text.splitlines():
-        stripped = line.strip()
-        if stripped.startswith("[") and stripped.endswith("]"):
-            section = stripped[1:-1].strip()
-            continue
-        if section == 'remote "origin"' and stripped.startswith("url"):
-            _, _, value = stripped.partition("=")
-            remote = value.strip() or None
-    return git_dir, remote
-
-
 @dataclass
 class Project:
     id: str
@@ -570,9 +543,9 @@ class ProjectIndex:
             return existing
         git_common_dir, remote = _git_metadata(normalised)
         project = Project(
-            id=_sha(normalised)[:12],
+            id=_project_id(normalised),
             path=normalised,
-            name=f"{os.path.basename(normalised) or normalised}-{_sha(normalised)[:8]}",
+            name=_project_name(normalised),
             git_common_dir=git_common_dir,
             remote=remote,
             created_at=self.now,

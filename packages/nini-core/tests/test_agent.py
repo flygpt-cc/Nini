@@ -374,9 +374,21 @@ async def test_sessions_are_isolated(tmp_path):
     await runtime.stop()
 
 
-async def test_session_cwd_is_metadata_but_tools_stay_confined(tmp_path):
+async def test_session_cwd_must_be_a_registered_root_but_tools_stay_confined(tmp_path):
+    """R1: the session cwd may be outside the workspace *if* it is registered.
+
+    Before R1 the cwd was unchecked metadata ("anything goes"); the daemon now
+    owns workspace ∪ projects.path, so an unregistered directory is refused and
+    a registered one is accepted — while tools remain confined to the workspace.
+    """
     runtime = MemoryRuntime(workspace=tmp_path / "ws")
     await runtime.start()
+
+    with pytest.raises(NiniError) as denied:
+        await runtime.create_session("outside cwd", cwd=str(tmp_path))
+    assert getattr(denied.value, "code", None) == "root_not_allowed"
+
+    await runtime.register_workspace(tmp_path)
     session = await runtime.create_session("outside cwd", cwd=str(tmp_path))
     assert session.cwd == str(tmp_path.resolve())
 

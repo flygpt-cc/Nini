@@ -21,9 +21,12 @@ import termios
 import time
 import uuid
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from nini_core.roots import RootNotAllowed, RootSet
 
 from nini_service.errors import forbidden
 from nini_service.stream import Publisher
@@ -74,16 +77,24 @@ class PtyManager:
     """
 
     def __init__(
-        self, workspace: str | Path, stream: Publisher, *, shell: str | None = None
+        self,
+        workspace: str | Path,
+        stream: Publisher,
+        *,
+        shell: str | None = None,
+        roots: Callable[[], Awaitable[RootSet]] | None = None,
     ) -> None:
         self.workspace = Path(workspace).expanduser().resolve()
         self.stream = stream
         self.shell = shell or os.environ.get("SHELL") or "/bin/sh"
+        # R1: `workspace` ∪ registered project roots. None keeps the pre-R1
+        # single-root behaviour for a caller that builds a manager directly.
+        self._roots = roots
         self._sessions: dict[str, PtyHandle] = {}
 
     # ------------------------------------------------------------------ lifecycle
     async def create(self, cwd: str | None = None, cols: int = 80, rows: int = 24) -> PtyHandle:
-        cwd_path = self._resolve_cwd(cwd)
+        cwd_path = self._resolve_cwd(cwd, await self._root_set())
         cols = _clamp(cols, 2, 500, 80)
         rows = _clamp(rows, 2, 300, 24)
         master, slave = pty.openpty()
@@ -253,13 +264,20 @@ class PtyManager:
         with contextlib.suppress(RuntimeError):
             await self.stream.publish("pty.exit", None, {"pty_id": handle.id, "code": code})
 
-    def _resolve_cwd(self, cwd: str | None) -> Path:
-        candidate = Path(cwd).expanduser() if cwd else self.workspace
-        if not candidate.is_absolute():
-            candidate = self.workspace / candidate
-        resolved = candidate.resolve(strict=False)
-        if resolved != self.workspace and self.workspace not in resolved.parents:
-            raise forbidden(f"cwd {cwd!r} escapes the workspace")
+    async def _root_set(self) -> RootSet:
+        if self._roots is None:
+            return RootSet(self.workspace, ())
+        try:
+            return await self._roots()
+        except Exception:  # noqa: BLE001 - a broken registry must not break terminals
+            return RootSet(self.workspace, ())
+
+    def _resolve_cwd(self, cwd: str | None, roots: RootSet) -> Path:
+        """A terminal may open in any writable root, never anywhere else."""
+        try:
+            resolved = roots.resolve(cwd)
+        except RootNotAllowed as exc:
+            raise forbidden(str(exc)) from None
         if not resolved.is_dir():
             raise forbidden(f"cwd {cwd!r} is not a directory")
         return resolved

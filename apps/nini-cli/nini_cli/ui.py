@@ -73,6 +73,15 @@ def warn(message: str) -> None:
     line(f"! {message}", style="yellow")
 
 
+def note(message: str) -> None:
+    """Non-fatal warning on stderr, so ``--json`` stdout stays parseable."""
+    if stderr_is_tty() and not os.environ.get("NO_COLOR"):
+        Console(file=sys.stderr, highlight=False).print(f"[yellow]![/yellow] {message}")
+    else:
+        sys.stderr.write(f"! {message}\n")
+    sys.stderr.flush()
+
+
 def hint(message: str) -> None:
     """Advisory line on stderr — never pollutes a ``--json`` stdout."""
     sys.stderr.write(f"hint: {message}\n")
