@@ -700,6 +700,22 @@ curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/sessions/$SID/children" | j
 - `nini import opencode --relink`：只回填已导入行的 `parent_id`/`kind`/`label`，
   不重复插入、不重读消息、幂等；报告 `扫描 766 · 回填 646 · 已是根 107 · 未匹配 N`。
 
+### 13.5 端到端实测
+
+本章的每条结论都有一次真实服务的跑批兜底（退出码 0 = 全部成立）：
+
+```bash
+# 真 service + 真 nini_core runtime + 真 sqlite + 真 WS，脚本化模型调 `task`
+uv run python scripts/e2e_subagent_task.py          # --verbose 看每步耗时，--dump-events P 存原始 WS 帧
+```
+
+它走的是 Web/Mobile 真正说的那条路（HTTP + `/ws`），逐步断言：`task` 先卡在
+`permission.requested(tool=task)`；`POST /api/permissions/{id}` 放行后才真建出子会话
+（一行 `kind=subagent`，不是内层循环）；`/children` 报出它；子级在默认列表里隐藏、
+`include=all` 才出现；父行带 `subagent_summary`；父 transcript 里只有**摘要**（子会话的
+正文只出现在卡片输出里，不再作为父自己的话），子会话正文留在子会话；父流上 `session.subagents`
+照发而子事件不进父时间线；`seq` 单调；服务日志无 traceback、无 500。
+
 ---
 
 ## 14. 会话改名与改目录（`PATCH /api/sessions/{id}`，契约 §35 / R2.2）
