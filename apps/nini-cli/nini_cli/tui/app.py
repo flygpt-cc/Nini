@@ -816,14 +816,19 @@ class NiniTUIApp(App[None]):
 
     def _consume_leader_key(self, event: events.Key) -> bool:
         deadline = self._leader_deadline
-        self._clear_leader()
-        event.stop()
-        event.prevent_default()
         if deadline is None:
             return False
         if time.monotonic() > deadline:
+            # The window closed after the timer was due but before its callback
+            # ran (a busy loop can let a keystroke win that race). The leader is
+            # dead, so this is an ordinary keystroke — swallow it and the user
+            # loses the first character they typed after the timeout.
+            self._clear_leader()
             self._set_hint_extra(t("tui.leader.timeout"))
-            return True
+            return False
+        self._clear_leader()
+        event.stop()
+        event.prevent_default()
         key = event.key
         if key == self.keymap.leader:
             self._set_hint_extra(t("tui.leader.cancelled"))

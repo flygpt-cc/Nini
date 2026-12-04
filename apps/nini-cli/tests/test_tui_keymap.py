@@ -449,6 +449,17 @@ async def test_leader_combo_new_session() -> None:
         assert not app.leader_armed
 
 
+async def _wait_until(predicate: Any, timeout: float = 5.0) -> bool:
+    """Poll a TUI condition; a fixed sleep makes these tests load-sensitive."""
+
+    deadline = asyncio.get_running_loop().time() + timeout
+    while asyncio.get_running_loop().time() < deadline:
+        if predicate():
+            return True
+        await asyncio.sleep(0.02)
+    return predicate()
+
+
 async def test_leader_timeout_expires_and_the_next_key_goes_to_the_prompt() -> None:
     fake = FakeClient()
     keymap = Keymap.default()
@@ -458,13 +469,40 @@ async def test_leader_timeout_expires_and_the_next_key_goes_to_the_prompt() -> N
         await pilot.press("ctrl+x")
         await pilot.pause()
         assert app.leader_armed
-        await asyncio.sleep(0.25)
-        await pilot.pause()
-        assert not app.leader_armed
+        # Wait for the *timer callback*, not for a wall-clock delay: on a loaded
+        # CI box the 250 ms sleep used to elapse before Textual processed the
+        # timer message, so `leader_armed` was still true.
+        assert await _wait_until(lambda: not app.leader_armed)
+        assert "leader 超时" in app._hint_extra
         await pilot.press("n")
         await pilot.pause()
         assert fake.created == []
         assert app.prompt.text == "n"
+
+
+async def test_a_key_that_arrives_after_the_deadline_is_not_swallowed() -> None:
+    """The timer callback can lose the race to the keystroke that follows it.
+
+    Reproduced deterministically by keeping the timer armed while the deadline
+    itself is already in the past: the leader is over, so ``n`` must reach the
+    prompt instead of being eaten as a (too late) leader chord.
+    """
+
+    fake = FakeClient()
+    keymap = Keymap.default()
+    keymap.leader_timeout_ms = 5000
+    async with tui(fake, keymap=keymap) as (app, pilot):
+        app.prompt.focus()
+        await pilot.press("ctrl+x")
+        await pilot.pause()
+        assert app.leader_armed
+        app._leader_deadline = 0.0  # expired, but `_leader_expired` has not run
+        await pilot.press("n")
+        await pilot.pause()
+        assert fake.created == []
+        assert app.prompt.text == "n"
+        assert not app.leader_armed
+        assert "leader 超时" in app._hint_extra
 
 
 async def test_leader_double_press_cancels() -> None:
