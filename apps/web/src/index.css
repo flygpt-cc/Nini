@@ -2261,7 +2261,9 @@ textarea {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 24px 8px;
+  /* 12px bottom = the frozen gap to the composer card (§ Layout); the card
+     itself clears the window edge, so the transcript is never pinched. */
+  padding: 18px 24px 12px;
 }
 
 .chat-paging {
@@ -2835,12 +2837,14 @@ textarea {
 .composer {
   flex: none;
   position: relative;
-  width: 100%;
+  /* Breathing room on every side (`docs/brand/COMPOSER.md` § Layout):
+   * width = column − 2 × gutter + auto inline margins ⇒ centred once 940px
+   * binds, and never flush with the window edge. 16px / 12px are the frozen
+   * contract; the page background must show under the rounded corners. */
+  width: calc(100% - 32px);
   max-width: 940px;
-  /* Page background must show under the rounded card: never flush with the
-     window edge (and never inside a notch / home indicator). */
-  margin: 0 auto max(14px, env(safe-area-inset-bottom, 0px));
-  padding: 6px 20px 8px 22px;
+  margin: 0 auto max(16px, env(safe-area-inset-bottom, 0px) + 8px);
+  padding: 8px 12px;
   background: var(--bg-raised-2);
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
@@ -2854,11 +2858,12 @@ textarea {
   border-bottom-color: var(--indigo);
 }
 
-/* Left rail: 2px. Hidden at idle (scaleY 0), grows to full height in 120ms on
+/* Left rail: 2px. Sits in the card's 12px inline padding (4px in, 6px before
+ * the text), hidden at idle (scaleY 0), grows to full height in 120ms on
  * focus, stays while there is a draft, pulses slowly (1.2s) while running. */
 .composer-rail {
   position: absolute;
-  left: 8px;
+  left: 4px;
   top: 8px;
   bottom: 8px;
   width: 2px;
@@ -2913,7 +2918,7 @@ textarea {
   flex: none;
   color: var(--text-muted);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.14em;
   text-transform: uppercase;
   transition: color 120ms ease;
@@ -2938,7 +2943,7 @@ textarea {
   white-space: nowrap;
   color: var(--text-muted);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.02em;
 }
 
@@ -2954,7 +2959,7 @@ textarea {
   flex: none;
   color: var(--text-muted);
   font-family: var(--mono);
-  font-size: 10px;
+  font-size: 11px;
   letter-spacing: 0.02em;
   white-space: nowrap;
 }
@@ -2994,8 +2999,9 @@ textarea {
  * menu floats over the transcript, never over the input. */
 .composer-menu {
   position: absolute;
-  left: 20px;
-  right: 20px;
+  /* Aligned with the card's 12px inline padding. */
+  left: 12px;
+  right: 12px;
   bottom: calc(100% - 6px);
   z-index: 34;
   max-height: min(320px, 45dvh);
@@ -3262,11 +3268,13 @@ textarea {
   display: flex;
   align-items: center;
   gap: 8px;
+  /* Contract height 56px, radius 8px (`docs/brand/COMPOSER.md` § Layout). */
+  min-height: 56px;
   min-width: 0;
   max-width: 280px;
   padding: 5px 8px 5px 5px;
   border: 1px solid var(--line-strong);
-  border-radius: 10px;
+  border-radius: 8px;
   background: var(--bg-raised-2);
 }
 
@@ -4625,7 +4633,7 @@ kbd {
   }
 
   .chat-scroll {
-    padding: 14px 14px 8px;
+    padding: 14px 14px 12px;
   }
 
   .msg {
@@ -4656,12 +4664,13 @@ kbd {
     padding: 28px 16px;
   }
 
-  /* 输入框是贴着底部的卡片，但不贴边：外边距吃掉 safe-area + 呼吸区，
-     卡片内部仍保留自己的 8px 内边距（否则 home 指示条会顶进输入行）。 */
+  /* 输入框是贴在底部的卡片，但四边都不贴边：左右 12px、底部吃掉 safe-area
+     + 8px（≥12px）。间距数值见 docs/brand/COMPOSER.md § Layout，改一处三端对齐。 */
   .composer {
+    width: calc(100% - 24px);
     max-width: none;
-    margin: 0 0 max(12px, env(safe-area-inset-bottom, 0px));
-    padding: 6px 12px 8px 16px;
+    margin: 0 auto max(12px, env(safe-area-inset-bottom, 0px) + 8px);
+    padding: 8px 12px;
   }
 
   .composer-rail {
@@ -4671,7 +4680,8 @@ kbd {
   }
 
   .queue-bar {
-    margin: 0 12px 6px;
+    width: calc(100% - 24px);
+    margin: 0 auto 8px;
   }
 
   .composer textarea {
@@ -5021,11 +5031,11 @@ html.nini-bg *::after {
  * ------------------------------------------------------------------------- */
 .queue-bar {
   flex: none;
-  /* Same column as the composer (max-width 940, centred): a full-bleed strip
-     next to a narrow composer reads as two unrelated pieces of UI. */
-  width: 100%;
+  /* Same column *and* the same inline gutter as the composer card
+     (`docs/brand/COMPOSER.md` § Layout): 16px each side, 12px under 768px. */
+  width: calc(100% - 32px);
   max-width: 940px;
-  margin: 0 auto 6px;
+  margin: 0 auto 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg-soft);

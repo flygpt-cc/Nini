@@ -222,17 +222,19 @@ async function phoneScenario({ runner, page, viewport, base }) {
     })()`),
   );
 
-  // --- 输入框贴底 -----------------------------------------------------------
+  // --- 输入框离底边留白（docs/brand/COMPOSER.md § Layout） -------------------
   const composer = await page.evaluate(rectExpr('.composer'));
   const viewportHeight = await page.evaluate('window.innerHeight');
+  const bottomGap = composer ? Math.round(viewportHeight - composer.bottom) : null;
+  const expectedGap = width < 768 ? 12 : 16;
   runner.check(
-    `${label} 输入框可见且贴底`,
+    `${label} 输入框四边留白（底 ${expectedGap}px）`,
     Boolean(composer) &&
       composer.top > 0 &&
       composer.bottom <= viewportHeight + 1 &&
-      composer.bottom >= viewportHeight - 2 &&
+      Math.abs(bottomGap - expectedGap) <= 1 &&
       composer.h >= 44,
-    JSON.stringify(composer),
+    JSON.stringify({ ...composer, bottomGap, expectedGap }),
   );
   runner.check(
     `${label} 输入框高度已发布为 --composer-h`,

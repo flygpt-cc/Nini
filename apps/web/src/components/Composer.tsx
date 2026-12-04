@@ -1160,10 +1160,13 @@ export function Composer() {
           <span className="composer-prompt" aria-hidden="true">
             ›
           </span>
+          {/* 1–8 rows (`docs/brand/COMPOSER.md` § Feature parity): the field
+           *  grows with the draft and scrolls past 8; the CSS min-height keeps
+           *  a 44px floor so a one-line draft never looks collapsed. */}
           <textarea
             ref={textareaRef}
             value={text}
-            rows={Math.min(8, Math.max(2, text.split('\n').length))}
+            rows={Math.min(8, Math.max(1, text.split('\n').length))}
             placeholder={placeholder}
             disabled={!session || !connected}
             aria-label={t('composer.input.label')}

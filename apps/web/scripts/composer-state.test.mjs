@@ -120,16 +120,16 @@ test('badge fades in 80ms; compact hint exists for phones', () => {
   assert.match(rule('.composer-hint-compact'), /display:\s*none/);
 });
 
-test('label row: 10px uppercase with letter-spacing, hint uses a readable muted', () => {
+test('label row: 11px uppercase with letter-spacing, hint uses a readable muted', () => {
   const label = rule('.composer-label');
-  assert.match(label, /font-size:\s*10px/);
+  assert.match(label, /font-size:\s*11px/);
   assert.match(label, /letter-spacing:\s*0\.14em/);
   assert.match(label, /text-transform:\s*uppercase/);
-  // Muted (not faint) — 10px text still needs ≥4.5:1 on the raised surface.
+  // Muted (not faint) — the label/hint copy still needs ≥4.5:1 on the surface.
   assert.match(rule('.composer-hint'), /color:\s*var\(--text-muted\)/);
   assert.match(css, /\.composer textarea::placeholder \{[^}]*color:\s*var\(--text-muted\)/);
   // Active label brightens to the text token (brand indigo-soft is 4.45:1 on
-  // the raised surface, below the doc's ≥4.5 gate for 10px copy).
+  // the raised surface, below the doc's ≥4.5 gate for label copy).
   assert.match(
     css,
     /\.composer\[data-state='running'\] \.composer-label \{\s*color: var\(--text\)/,

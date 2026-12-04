@@ -1,0 +1,442 @@
+#!/usr/bin/env node
+/**
+ * Composer breathing room — the frozen box from `docs/brand/COMPOSER.md`
+ * § Layout. Two layers, one file:
+ *
+ *   node apps/web/scripts/composer-margin.test.mjs          # CSS + doc drift guard
+ *   node apps/web/scripts/composer-margin.test.mjs --e2e    # + real DOM geometry
+ *
+ * User report (2026-12-04): 「输入框外面边界尽量留有 margin，各端设计都要这样
+ * 设计…一处更改，所有对齐」. The card was flush with the left window edge and
+ * the bottom. Pinned here:
+ *
+ *   1. the CSS carries the contract numbers (16px / 12px inline gutter, bottom
+ *      `max(16px, env(safe-area-inset-bottom) + 8px)`, max-width 940px, 12px
+ *      gap to the transcript) and the queue strip shares the card's gutter;
+ *   2. the *document* carries the same numbers and all nine parity items — so
+ *      the spec and the implementation cannot drift apart silently;
+ *   3. `--e2e`: at 1280 / 1100 / 768 / 390 the DOM agrees — gutter =
+ *      max(16, (column − 940) / 2) (12 below 768), card ≤ 940px, bottom gap
+ *      16px (12px on phones). Screenshots in both themes.
+ *
+ * Screenshots: `apps/web/screenshots/composer-margin-{1280,1100,768,390}.png`
+ * (+ `-dark` variants).
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(HERE, '..');
+const REPO_ROOT = path.resolve(WEB_DIR, '../..');
+const CSS = readFileSync(path.join(WEB_DIR, 'src', 'index.css'), 'utf8');
+const DOC = readFileSync(path.join(REPO_ROOT, 'docs', 'brand', 'COMPOSER.md'), 'utf8');
+const OUT = path.join(WEB_DIR, 'screenshots');
+
+const NARROW_QUERY = '@media (max-width: 767px)';
+
+/** Normalise a declaration block so `a:b` and `a: b;` compare the same. */
+const norm = (text) => text.replace(/\s+/g, ' ').replace(/\s*;\s*/g, ';').trim();
+
+function escapeRe(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/** Body of the first `selector { … }` rule at or after `from`. */
+function ruleBody(css, selector, from = 0, { topLevel = false } = {}) {
+  const re = new RegExp(`(?:^|\\n)[ \\t]*${escapeRe(selector)} \\{`, 'g');
+  re.lastIndex = from;
+  let match;
+  while ((match = re.exec(css))) {
+    // Rules nested in `@media` also match the selector; the desktop contract
+    // lives at the top level (`topLevel: true`), breakpoints are looked up
+    // inside their own block instead.
+    if (topLevel && depthAt(css, match.index) !== 0) continue;
+    const open = css.indexOf('{', match.index);
+    let depth = 0;
+    for (let i = open; i < css.length; i += 1) {
+      if (css[i] === '{') depth += 1;
+      else if (css[i] === '}') {
+        depth -= 1;
+        if (depth === 0) return css.slice(open + 1, i);
+      }
+    }
+    return null;
+  }
+  return null;
+}
+
+/** Brace depth before `index` (0 = top level, 1 = inside one `@media`). */
+function depthAt(css, index) {
+  let depth = 0;
+  for (let i = 0; i < index; i += 1) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}') depth = Math.max(0, depth - 1);
+  }
+  return depth;
+}
+
+/** Every `@media (…) { … }` body, so a rule inside the right breakpoint is found. */
+function mediaBodies(css, query) {
+  const out = [];
+  let from = 0;
+  for (;;) {
+    const at = css.indexOf(`${query} {`, from);
+    if (at < 0) return out;
+    const open = css.indexOf('{', at);
+    let depth = 0;
+    for (let i = open; i < css.length; i += 1) {
+      if (css[i] === '{') depth += 1;
+      else if (css[i] === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          out.push(css.slice(open + 1, i));
+          from = i;
+          break;
+        }
+      }
+    }
+  }
+}
+
+/** The first narrow-screen block that styles the composer. */
+function narrowBlock() {
+  const block = mediaBodies(CSS, NARROW_QUERY).find((body) => ruleBody(body, '.composer'));
+  assert.ok(block, `找不到 ${NARROW_QUERY} 里的 .composer 规则`);
+  return block;
+}
+
+/** A markdown table row beginning with `| label |`. */
+function docRow(label) {
+  const line = DOC.split('\n').find((row) => row.startsWith(`| ${label} |`));
+  assert.ok(line, `规范文档缺少「${label}」这一行`);
+  return line;
+}
+
+// --------------------------------------------------------------------------
+// 1. CSS = contract
+// --------------------------------------------------------------------------
+
+test('desktop: 16px inline gutter, 940px cap, bottom max(16px, safe-area + 8px)', () => {
+  const body = ruleBody(CSS, '.composer', 0, { topLevel: true });
+  assert.ok(body, '找不到 .composer 规则');
+
+  // width: calc(100% - 32px) = 100% − 2 × 16px, then centred by auto margins.
+  assert.match(norm(body), /width: calc\(100% - 32px\)/);
+  assert.match(norm(body), /max-width: 940px/);
+  // auto inline margins ⇒ centred; the gutter is the hard 16px floor.
+  assert.match(
+    norm(body),
+    /margin: 0 auto max\(16px, env\(safe-area-inset-bottom, 0px\) \+ 8px\)/,
+  );
+  // Card padding is part of the frozen box.
+  assert.match(norm(body), /padding: 8px 12px/);
+});
+
+test('narrow (<768px): 12px inline gutter and 12px bottom floor', () => {
+  const body = ruleBody(narrowBlock(), '.composer');
+  assert.ok(body, '窄屏块里没有 .composer');
+
+  assert.match(norm(body), /width: calc\(100% - 24px\)/);
+  assert.match(
+    norm(body),
+    /margin: 0 auto max\(12px, env\(safe-area-inset-bottom, 0px\) \+ 8px\)/,
+  );
+  assert.match(norm(body), /max-width: none/);
+});
+
+test('the queue strip shares the card gutter (same width, 8px above the card)', () => {
+  const desktop = ruleBody(CSS, '.queue-bar', 0, { topLevel: true });
+  assert.ok(desktop, '找不到 .queue-bar 规则');
+  assert.match(norm(desktop), /width: calc\(100% - 32px\)/);
+  assert.match(norm(desktop), /max-width: 940px/);
+  assert.match(norm(desktop), /margin: 0 auto 8px/);
+
+  const narrow = ruleBody(narrowBlock(), '.queue-bar');
+  assert.ok(narrow, '窄屏块里没有 .queue-bar');
+  assert.match(norm(narrow), /width: calc\(100% - 24px\)/);
+  assert.match(norm(narrow), /margin: 0 auto 8px/);
+});
+
+test('transcript keeps a 12px gap to the card, on both layouts', () => {
+  assert.match(norm(ruleBody(CSS, '.chat-scroll', 0, { topLevel: true })), /padding: 18px 24px 12px/);
+  assert.match(norm(ruleBody(narrowBlock(), '.chat-scroll')), /padding: 14px 14px 12px/);
+});
+
+test('card anatomy: 10px radius, 11px label row, 36px send, 56px chip', () => {
+  assert.match(norm(ruleBody(CSS, '.composer', 0, { topLevel: true })), /border-radius: 10px/);
+  assert.match(norm(ruleBody(CSS, '.composer-label', 0, { topLevel: true })), /font-size: 11px/);
+  assert.match(norm(ruleBody(CSS, '.composer-hint', 0, { topLevel: true })), /font-size: 11px/);
+
+  const send = norm(ruleBody(CSS, '.composer .composer-send', 0, { topLevel: true }));
+  assert.match(send, /width: 36px/);
+  assert.match(send, /height: 36px/);
+  assert.match(send, /border-radius: 8px/);
+
+  const chip = norm(ruleBody(CSS, '.attach-chip', 0, { topLevel: true }));
+  assert.match(chip, /min-height: 56px/);
+  assert.match(chip, /border-radius: 8px/);
+
+  // Phones: the same square grows to the 44px touch target.
+  assert.match(norm(ruleBody(narrowBlock(), '.composer .composer-send')), /width: 44px/);
+});
+
+// --------------------------------------------------------------------------
+// 2. Document = same numbers (one change, every client aligned)
+// --------------------------------------------------------------------------
+
+test('spec table carries the same geometry as the CSS', () => {
+  const width = docRow('Card max width');
+  assert.match(width, /940px/, '卡片最大宽度必须是 940px');
+  assert.match(width, /940pt/, 'App 端必须是 940pt');
+
+  const inline = docRow('Margin, inline');
+  assert.match(inline, /16px/);
+  assert.match(inline, /12px/, '窄屏边距必须是 12px');
+
+  const bottom = docRow('Margin, bottom');
+  assert.match(bottom, /max\(16px, env\(safe-area-inset-bottom\) \+ 8px\)/, '底部必须是 max(16px, safe+8px)');
+  assert.match(bottom, /max\(12px, env\(safe-area-inset-bottom\) \+ 8px\)/, '窄屏底部必须是 max(12px, safe+8px)');
+  assert.match(bottom, /max\(12pt, safeAreaBottom \+ 8pt\)/, 'App 底部必须是 max(12pt, safeAreaBottom + 8pt)');
+
+  const gap = docRow('Gap to transcript');
+  assert.match(gap, /12px/);
+
+  const radius = docRow('Card radius / border');
+  assert.match(radius, /10px/);
+
+  const padding = docRow('Card padding');
+  assert.match(padding, /8px 12px/);
+
+  const send = docRow('Send button');
+  assert.match(send, /36×36/, '发送按钮与 e2e 钉住的 36px 保持一致');
+  assert.match(send, /44×44/);
+
+  const chip = docRow('Attachment chip');
+  assert.match(chip, /56px/);
+  assert.match(chip, /8px/);
+});
+
+test('spec lists all nine parity items (missing one = not done)', () => {
+  const start = DOC.indexOf('## Feature parity');
+  assert.ok(start > 0, '规范缺少 Feature parity 章节');
+  const end = DOC.indexOf('\n## ', start + 1);
+  const section = DOC.slice(start, end < 0 ? undefined : end);
+
+  const items = section.split('\n').filter((line) => line.startsWith('- [ ]'));
+  assert.equal(items.length, 9, `功能清单应为 9 条，实际 ${items.length} 条`);
+
+  const required = [
+    /Text input/i,
+    /Send \/ stop toggle/i,
+    /Image upload/i,
+    /Attachment preview & delete/i,
+    /Queue insert & delete/i,
+    /Key hints/i,
+    /Error surface/i,
+    /Read-only \/ disabled state/i,
+    /Overflow & growth/i,
+  ];
+  for (const pattern of required) {
+    assert.match(section, pattern, `功能清单缺少 ${pattern}`);
+  }
+  // The 1–8 line growth is explicit, not "auto".
+  assert.match(section, /1 to 8 lines/);
+});
+
+// --------------------------------------------------------------------------
+// 3. Real DOM (opt-in: needs a build + headless Chrome)
+// --------------------------------------------------------------------------
+
+const CASES = [
+  { width: 1280, height: 900, mobile: false, shell: true },
+  { width: 1100, height: 800, mobile: false, shell: true },
+  { width: 768, height: 1024, mobile: false, shell: false },
+  { width: 390, height: 844, mobile: true, shell: false },
+];
+
+const MEASURE = `(() => {
+  const card = document.querySelector('.composer');
+  if (!card) return null;
+  const column = card.parentElement; // .chat — the column the card lives in
+  const cr = card.getBoundingClientRect();
+  const kr = column.getBoundingClientRect();
+  const cs = getComputedStyle(card);
+  const bar = document.querySelector('.queue-bar');
+  return {
+    viewport: window.innerWidth,
+    viewportLeft: Math.round(cr.left * 10) / 10,
+    columnWidth: Math.round(kr.width * 10) / 10,
+    left: Math.round((cr.left - kr.left) * 10) / 10,
+    right: Math.round((kr.right - cr.right) * 10) / 10,
+    width: Math.round(cr.width * 10) / 10,
+    bottomGap: Math.round((window.innerHeight - cr.bottom) * 10) / 10,
+    maxWidth: cs.maxWidth,
+    marginBottom: cs.marginBottom,
+    bar: bar
+      ? {
+          left: Math.round((bar.getBoundingClientRect().left - kr.left) * 10) / 10,
+          width: Math.round(bar.getBoundingClientRect().width * 10) / 10,
+        }
+      : null,
+    scrollBottom: (() => {
+      const scroll = document.querySelector('.chat-scroll');
+      return scroll ? getComputedStyle(scroll).paddingBottom : null;
+    })(),
+  };
+})()`;
+
+/** Expected geometry, straight from the spec. The breakpoint is on the
+ *  *viewport* (that is what the media query sees); the gutter is computed from
+ *  the column the card actually lives in (sidebar + right panel included). */
+function expected(viewportWidth, columnWidth) {
+  const narrow = viewportWidth < 768;
+  const gutter = narrow ? 12 : Math.max(16, (columnWidth - 940) / 2);
+  const width = Math.min(columnWidth - (narrow ? 24 : 32), 940);
+  return { gutter, width, bottomGap: narrow ? 12 : 16 };
+}
+
+async function runDomE2E() {
+  const harness = await import('./lib/e2e-harness.mjs');
+  const {
+    buildWeb,
+    captureFailure,
+    connectCdp,
+    createRunner,
+    freePort,
+    log,
+    makeMust,
+    openPage,
+    sleep,
+    startChrome,
+    startStaticServer,
+  } = harness;
+
+  const runner = createRunner();
+  buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
+  await mkdir(OUT, { recursive: true });
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const server = await startStaticServer({ port, distDir: path.join(WEB_DIR, 'dist') });
+  let chrome = null;
+  let cdp = null;
+  let sessionId = null;
+
+  const shoot = async (page, file) => {
+    const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+    const target = path.join(OUT, file);
+    await writeFile(target, Buffer.from(data, 'base64'));
+    log(`· 截图：${path.relative(WEB_DIR, target)}`);
+  };
+
+  try {
+    chrome = await startChrome();
+    cdp = await connectCdp(chrome.wsUrl);
+
+    for (const item of CASES) {
+      const page = await openPage(cdp, 'about:blank');
+      sessionId = page.sessionId;
+      if (item.shell) {
+        // Same bootstrap the desktop shell seeds: the screenshot is the real
+        // host window (badge + status pill), not a bare browser tab.
+        await page.send('Page.addScriptToEvaluateOnNewDocument', {
+          source: `window.__NINI_DESKTOP__ = { shell: 'tauri', mode: 'host', port: 47821,
+            workspace: 'default', project: '/Users/example/nini', projectSelected: true };`,
+        });
+      }
+      await page.send('Emulation.setDeviceMetricsOverride', {
+        width: item.width,
+        height: item.height,
+        deviceScaleFactor: 2,
+        mobile: item.mobile,
+      });
+      await page.send('Page.navigate', {
+        url: `${base}/?mock=1${item.shell ? '&mode=host' : ''}`,
+      });
+      const must = makeMust(runner, page.waitFor);
+      await must(`${item.width} 输入区渲染`, `!!document.querySelector('.composer')`, 25000);
+      await sleep(350); // let the card settle (fonts, ResizeObserver publish)
+
+      const metrics = await page.evaluate(MEASURE);
+      const want = expected(item.width, metrics.columnWidth);
+      const label = `${item.width}px`;
+
+      runner.check(
+        `${label} 卡片宽度 ${Math.round(want.width)}px（≤ 940）`,
+        Math.abs(metrics.width - want.width) <= 1 && metrics.width <= 940.5,
+        JSON.stringify(metrics),
+      );
+      runner.check(
+        `${label} 左右边距各 ${Math.round(want.gutter)}px`,
+        Math.abs(metrics.left - want.gutter) <= 1 &&
+          Math.abs(metrics.right - want.gutter) <= 1,
+        JSON.stringify({ left: metrics.left, right: metrics.right, want: want.gutter }),
+      );
+      runner.check(
+        `${label} 底部留白 ${want.bottomGap}px`,
+        Math.abs(metrics.bottomGap - want.bottomGap) <= 1,
+        JSON.stringify({ bottomGap: metrics.bottomGap, want: want.bottomGap }),
+      );
+      runner.check(
+        `${label} 卡片不贴窗口左边缘`,
+        metrics.viewportLeft >= 11.5,
+        JSON.stringify({ viewportLeft: metrics.viewportLeft }),
+      );
+      runner.check(
+        `${label} 转录区底部 12px`,
+        metrics.scrollBottom === '12px',
+        String(metrics.scrollBottom),
+      );
+
+      // Light first, then (1280 only) the wide-column cap proof, then dark.
+      await shoot(page, `composer-margin-${item.width}.png`);
+
+      // 1280 only: the files panel is open by default (three-column desk), so
+      // the column is narrower than 940 and the 16px floor is what we measure
+      // above. Close it to prove the *cap*: card 940px, gutter (column−940)/2.
+      if (item.width === 1280) {
+        await page.evaluate(`document.querySelector('.chat-panel-tab.is-active')?.click()`);
+        await must('关闭文件面板（露出宽列）', `!document.querySelector('.right-panel')`, 5000);
+        await sleep(350);
+        const wide = await page.evaluate(MEASURE);
+        const wantWide = expected(item.width, wide.columnWidth);
+        runner.check(
+          `1280px 宽列：卡片封顶 940px 且居中（左右各 ${Math.round(wantWide.gutter)}px）`,
+          Math.abs(wide.width - 940) <= 1 &&
+            Math.abs(wide.left - wantWide.gutter) <= 1 &&
+            Math.abs(wide.right - wantWide.gutter) <= 1,
+          JSON.stringify(wide),
+        );
+        await shoot(page, 'composer-margin-1280-wide.png');
+      }
+
+      await page.evaluate(`document.documentElement.setAttribute('data-theme', 'dark')`);
+      await sleep(120);
+      await shoot(page, `composer-margin-${item.width}-dark.png`);
+
+      await page.send('Page.close');
+      sessionId = null;
+    }
+
+    const failed = runner.summary('composer margin e2e');
+    if (failed > 0) throw new Error(`${failed} 项几何断言失败`);
+  } catch (error) {
+    if (sessionId && cdp) await captureFailure(cdp, sessionId);
+    throw error;
+  } finally {
+    cdp?.close?.();
+    chrome?.proc?.kill('SIGTERM');
+    server.close();
+  }
+}
+
+if (process.argv.includes('--e2e')) {
+  test('DOM: 1280 / 1100 / 768 / 390 geometry matches the spec', { timeout: 300000 }, async () => {
+    await runDomE2E();
+  });
+}
