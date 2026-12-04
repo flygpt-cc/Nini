@@ -32,6 +32,12 @@ import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, pinIdsOf, insertByUpdatedAt } from '../lib/sessionPin';
 import {
+  normalizeSessionTitle,
+  renameFailureMessage,
+  renameSessionOnServer,
+  withSessionTitle,
+} from '../lib/sessionRename';
+import {
   applyQueueOrder,
   insertQueueItem,
   isQueueFull,
@@ -93,6 +99,13 @@ export interface ProviderDeleteOutcome {
 
 /** Outcome of deleting a session (a 404 still counts as deleted). */
 export interface DeleteSessionOutcome {
+  ok: boolean;
+  code?: string;
+  message?: string;
+}
+
+/** Contract §35 rename result: the dialog keeps the readable line in place. */
+export interface SessionRenameOutcome {
   ok: boolean;
   code?: string;
   message?: string;
@@ -213,6 +226,15 @@ export interface WebStore extends DataState {
    * change is acknowledged.
    */
   setSessionPinned(id: string, pinned: boolean): Promise<boolean>;
+  /**
+   * Contract §35: `PATCH /api/sessions/{id}` with `{title}`.
+   *
+   * Optimistic: the row shows the new title immediately and is rolled back with
+   * a toast if the service refuses (blank / oversized / unknown session). Only
+   * the title changes — `updated_at` and `pinned_at` are never touched, so the
+   * timeline and the pin block keep their order.
+   */
+  renameSession(id: string, title: string): Promise<SessionRenameOutcome>;
   /** Pull the page of messages just before what is loaded (scroll-up paging). */
   loadOlder(sessionId: string): Promise<number>;
   /**
@@ -1581,6 +1603,45 @@ export const useStore = create<WebStore>()((set, get) => {
           'error',
         );
         return false;
+      }
+    },
+
+    renameSession: async (id, title) => {
+      const transport = get().transport;
+      const clean = normalizeSessionTitle(title);
+      const before = get();
+      const previousSession = before.sessions[id];
+      // A blank / oversized title never reaches the wire: the dialog disables
+      // 保存, and this guard also covers Enter and a stale caller.
+      if (clean === null) return { ok: false, code: 'invalid_title' };
+      if (!transport || !previousSession) return { ok: false, code: 'offline' };
+      if ((previousSession.title ?? '') === clean) return { ok: true };
+      // Optimistic: the new title shows now; `updated_at` is untouched, so the
+      // row keeps its slot in the timeline and in the pin block.
+      set((state) => ({
+        sessions: { ...state.sessions, [id]: withSessionTitle(previousSession, clean) },
+      }));
+      try {
+        const confirmed = await renameSessionOnServer(transport, id, clean);
+        if (get().transport !== transport) {
+          set((state) => ({ sessions: { ...state.sessions, [id]: previousSession } }));
+          return { ok: false, code: 'stale' };
+        }
+        const session = confirmed ? parseSession(confirmed, id) : null;
+        if (session) {
+          // The acknowledgement is the authoritative row (the service strips and
+          // may normalise); merge it so the console shows exactly what it stored.
+          set((state) => ({ sessions: { ...state.sessions, [id]: session } }));
+        }
+        get().notify(t('session.renameDone', { title: session?.title ?? clean }), 'success');
+        return { ok: true };
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false, code: 'aborted' };
+        // Roll back just this row (other rows may have changed meanwhile).
+        set((state) => ({ sessions: { ...state.sessions, [id]: previousSession } }));
+        const message = renameFailureMessage(error);
+        get().notify(t('session.renameFailed', { message }), 'error');
+        return { ok: false, code: errorCodeOf(error), message };
       }
     },
 

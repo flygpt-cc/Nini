@@ -44,6 +44,7 @@ import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
 import { QueueBar } from './QueueBar';
+import { SessionRenameDialog } from './SessionRenameDialog';
 import { ToolCard } from './ToolCard';
 
 const EMPTY_IDS: string[] = [];
@@ -372,6 +373,11 @@ export function ChatView({
     state.activeSessionId ? state.checkpointExhausted?.[state.activeSessionId] : undefined,
   );
   const sendPrompt = useStore((state) => state.sendPrompt);
+  const renameSession = useStore((state) => state.renameSession);
+  /** Contract §35: `sessions.rename` gates the header entry (old daemon → hidden). */
+  const canRename = useStore((state) =>
+    Boolean(state.server?.capabilities?.includes('sessions.rename')),
+  );
   /** Part order per message (structural: changes only when parts are added). */
   const partsById = useStore((state) => state.parts);
   /**
@@ -655,6 +661,33 @@ export function ChatView({
     if (outcome === 'failed') setDismissedPauseAt(null);
   }, [paused, sendPrompt]);
 
+  /* ---------------------------------------------- contract §35: rename */
+
+  const [renaming, setRenaming] = useState(false);
+  const [renameSaving, setRenameSaving] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const closeRename = useCallback(() => {
+    setRenaming(false);
+    setRenameSaving(false);
+    setRenameError(null);
+  }, []);
+  const confirmRename = useCallback(
+    async (title: string) => {
+      const id = session?.id;
+      if (!id || renameSaving) return;
+      setRenameSaving(true);
+      setRenameError(null);
+      const outcome = await renameSession(id, title);
+      if (outcome.ok) {
+        closeRename();
+        return;
+      }
+      setRenameSaving(false);
+      setRenameError(t('session.renameFailed', { message: outcome.message ?? outcome.code ?? '' }));
+    },
+    [closeRename, renameSaving, renameSession, session?.id],
+  );
+
   if (!session) {
     return (
       <section className="chat">
@@ -674,7 +707,21 @@ export function ChatView({
     <section className="chat">
       <header className="chat-head">
         <div className="chat-title">
-          <h2>{session.title}</h2>
+          <h2>
+            {session.title}
+            {canRename && (
+              <button
+                type="button"
+                className="chat-rename"
+                title={t('session.rename')}
+                aria-label={t('session.renameAria', { title: session.title })}
+                data-testid="chat-rename"
+                onClick={() => setRenaming(true)}
+              >
+                ✎
+              </button>
+            )}
+          </h2>
           <div className="chat-sub muted small">
             <span className={clsx('dot', `dot-${session.status}`)} />{' '}
             {t(`status.session.${session.status}`)}
@@ -851,6 +898,17 @@ export function ChatView({
       )}
       <QueueBar />
       <Composer />
+
+      {/* Contract §35: the header entry reuses the one dialog the list uses. */}
+      {renaming && (
+        <SessionRenameDialog
+          session={session}
+          saving={renameSaving}
+          error={renameError}
+          onCancel={closeRename}
+          onConfirm={(title) => void confirmRename(title)}
+        />
+      )}
     </section>
   );
 }

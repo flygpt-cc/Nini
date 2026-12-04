@@ -1720,16 +1720,26 @@ textarea {
    * 行内容的右内边距跟着它走，所以 hover 出现图标时标题不会跳。 */
   --action-size: 26px;
   /* 行尾操作槽位数：触屏 `⋯` 打开后是 2 个（置顶 + 删除），
-   * 鼠标 hover 时是 3 个（置顶 + 删除 + ⋯）。 */
+   * 鼠标 hover 时是 3 个（置顶 + 删除 + ⋯）。§35 重命名多占一个槽位。 */
   --action-slots: 2;
   position: relative;
   display: flex;
   align-items: stretch;
 }
 
+/* Contract §35: the rename entry is a fourth action when the service
+ * advertises `sessions.rename` (an older daemon renders no button at all). */
+.session-row[data-can-rename] {
+  --action-slots: 3;
+}
+
 @media (hover: hover) {
   .session-row {
     --action-slots: 3;
+  }
+
+  .session-row[data-can-rename] {
+    --action-slots: 4;
   }
 }
 
@@ -1830,6 +1840,7 @@ textarea {
  * `⋯` is the touch affordance; on a mouse it is the secondary entry so the row
  * end stays calm until the pointer touches it. */
 .session-pin-toggle,
+.session-rename-toggle,
 .session-delete,
 .session-dots {
   position: absolute;
@@ -1855,10 +1866,21 @@ textarea {
   right: calc(4px + var(--action-size) + 4px);
 }
 
-/* Mouse only: the pin button is the third slot, left of `⌫`. */
+/* Contract §35: `✎` is the third slot, between `⌫` and the pin. */
+.session-rename-toggle {
+  right: calc(4px + 2 * (var(--action-size) + 4px));
+  color: var(--text-muted);
+}
+
+/* Mouse only: the pin button is the last slot, left of `✎` when renaming is
+ * available and left of `⌫` otherwise (no empty slot in either case). */
 @media (hover: hover) {
   .session-pin-toggle {
     right: calc(4px + 2 * (var(--action-size) + 4px));
+  }
+
+  .session-row[data-can-rename] .session-pin-toggle {
+    right: calc(4px + 3 * (var(--action-size) + 4px));
   }
 }
 
@@ -1881,6 +1903,9 @@ textarea {
   .session-row:hover .session-delete,
   .session-row:focus-within .session-delete,
   .session-row.is-actions .session-delete,
+  .session-row:hover .session-rename-toggle,
+  .session-row:focus-within .session-rename-toggle,
+  .session-row.is-actions .session-rename-toggle,
   .session-row:hover .session-pin-toggle,
   .session-row:focus-within .session-pin-toggle,
   .session-row.is-actions .session-pin-toggle {
@@ -1907,6 +1932,10 @@ textarea {
     opacity: 1;
   }
 
+  .session-row.is-actions .session-rename-toggle {
+    opacity: 1;
+  }
+
   .session-row.is-actions .session-pin-toggle {
     opacity: 1;
   }
@@ -1920,12 +1949,18 @@ textarea {
   color: var(--err);
 }
 
+.session-rename-toggle:hover {
+  background: transparent;
+  color: var(--text);
+}
+
 .session-pin-toggle:hover {
   background: transparent;
   color: var(--indigo);
 }
 
 .session-pin-toggle:focus-visible,
+.session-rename-toggle:focus-visible,
 .session-delete:focus-visible,
 .session-dots:focus-visible {
   outline: 2px solid var(--indigo);
@@ -2079,6 +2114,45 @@ textarea {
   font-size: 12.5px;
   line-height: 1.5;
   word-break: break-word;
+}
+
+/* ------------------------------------------------- session rename dialog */
+
+.session-rename-label {
+  display: block;
+  margin: 12px 0 4px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.session-rename-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  background: var(--bg-sunken);
+  color: var(--text);
+  font-size: 13.5px;
+  font-family: inherit;
+}
+
+.session-rename-input:focus-visible {
+  outline: 2px solid var(--indigo);
+  outline-offset: 1px;
+}
+
+.session-rename-input[aria-invalid='true'] {
+  border-color: var(--err);
+}
+
+.session-rename-hint {
+  margin: 6px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-muted);
 }
 
 /* The destructive action is the only filled red button in the console. */
@@ -2242,6 +2316,27 @@ textarea {
   margin: 0;
   font-size: 15px;
   font-weight: 600;
+}
+
+/* Contract §35: the header rename entry — quiet until hovered, never a card. */
+.chat-rename {
+  margin-left: 8px;
+  padding: 1px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.4;
+  opacity: 0.55;
+  cursor: pointer;
+}
+
+.chat-rename:hover,
+.chat-rename:focus-visible {
+  opacity: 1;
+  color: var(--text);
+  background: transparent;
 }
 
 .chat-sub {

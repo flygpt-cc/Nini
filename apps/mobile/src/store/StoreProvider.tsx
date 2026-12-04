@@ -48,6 +48,12 @@ import {
   pinSessionOnServer,
 } from '../sessions/pin';
 import { mergeSessionPage, resetFromPage } from '../sessions/paging';
+import {
+  hasRenameCapability,
+  normalizeSessionTitle,
+  renameFailureMessage,
+  renameSessionOnServer,
+} from '../sessions/rename';
 import type { PromptAttachment } from '../uploads/attachment';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
@@ -140,6 +146,8 @@ export interface StoreValue {
   capabilities: string[] | null;
   /** `sessions.pin` is advertised: the action sheet offers 置顶 / 取消置顶. */
   canPin: boolean;
+  /** `sessions.rename` is advertised: the action sheet offers 重命名. */
+  canRename: boolean;
   /** Provider catalogue for the picker; `null` until first loaded. */
   providers: ProviderInfo[] | null;
   providersError?: string;
@@ -177,6 +185,15 @@ export interface StoreValue {
    * caller shows as a toast. `updated_at` is never modified.
    */
   setPinned(sessionId: string, pinned: boolean): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Contract §35: `PATCH /api/sessions/{id}` with `{title}`.
+   *
+   * Optimistic: the row shows the new title immediately; a failed request
+   * restores the previous title and returns the message the caller shows as a
+   * toast. `updated_at` / `pinned_at` are never modified, so the list order and
+   * the 置顶 group stay put.
+   */
+  renameSession(sessionId: string, title: string): Promise<{ ok: boolean; error?: string }>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
   openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
@@ -688,9 +705,45 @@ export function StoreProvider({ children }: PropsWithChildren) {
     [],
   );
 
-  /** Re-read the waiting prompts (open / reconnect / after a queue action). */
-  const refreshQueue = useCallback(async (sessionId: string) => {
+  /**
+   * Contract §35: rename with an optimistic title and a rollback.
+   *
+   * The optimistic step is the reducer action (`session-renamed`), which only
+   * rewrites `title` — `updated_at` stays, so the row neither jumps in the
+   * timeline nor leaves the 置顶 group. A failure dispatches the previous title
+   * back (byte-exact) and the caller shows the returned message as a toast.
+   */
+  const renameSession = useCallback(async (sessionId: string, title: string) => {
+    const clean = normalizeSessionTitle(title);
+    if (clean === null) return { ok: false, error: t('session.renameInvalid') };
     const http = apiRef.current;
+    if (!http) return { ok: false, error: t('mobile.error.notConnected.rename') };
+    const current = stateRef.current.sessions[sessionId];
+    if (!current) return { ok: false, error: t('session.renameMissing') };
+    const previous = current.title ?? '';
+    if (previous === clean) return { ok: true };
+    dispatch({ type: 'session-renamed', sessionId, title: clean });
+    try {
+      const confirmed = await renameSessionOnServer(http, sessionId, clean);
+      if (apiRef.current !== http) {
+        dispatch({ type: 'session-renamed', sessionId, title: previous });
+        return { ok: false, error: t('session.renameFailed') };
+      }
+      // The service answers with the authoritative row: merge it so the title
+      // shown is exactly what it stored.
+      if (confirmed && confirmed.id === sessionId) {
+        dispatch({ type: 'session', session: { ...current, ...confirmed } as Session });
+      }
+      return { ok: true };
+    } catch (error) {
+      dispatch({ type: 'session-renamed', sessionId, title: previous });
+      // The copy says it failed *and* that the change was reverted.
+      return { ok: false, error: renameFailureMessage(error) };
+    }
+  }, []);
+
+  /** Re-read the waiting prompts (open / reconnect / after a queue action). */
+  const refreshQueue = useCallback(async (sessionId: string) => {    const http = apiRef.current;
     if (!http || !canRequest()) return false;
     try {
       const items = await fetchQueue(http, sessionId);
@@ -1080,6 +1133,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       providerId,
       capabilities,
       canPin: hasPinCapability(capabilities),
+      canRename: hasRenameCapability(capabilities),
       providers,
       providersError,
       loadProviders,
@@ -1095,6 +1149,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       createSession,
       deleteSession,
       setPinned,
+      renameSession,
       openSession,
       loadOlder,
       sendPrompt,
@@ -1135,6 +1190,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       createSession,
       deleteSession,
       setPinned,
+      renameSession,
       openSession,
       loadOlder,
       sendPrompt,

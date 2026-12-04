@@ -753,6 +753,64 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '取消置顶失败，已恢复原状',
     en: 'Could not unpin — the change was reverted',
   },
+  /* Contract §35: PATCH /api/sessions/{id}. The entry only exists when the
+     connected service advertises `sessions.rename`. */
+  'session.rename': {
+    zh: '重命名',
+    en: 'Rename',
+  },
+  'session.renameTitle': {
+    zh: '重命名会话',
+    en: 'Rename session',
+  },
+  'session.renameAria': {
+    zh: '重命名会话「{title}」',
+    en: 'Rename the session “{title}”',
+  },
+  'session.renameLabel': {
+    zh: '会话标题',
+    en: 'Session title',
+  },
+  'session.renamePlaceholder': {
+    zh: '输入新的会话标题',
+    en: 'Enter a new session title',
+  },
+  'session.renameEmpty': {
+    zh: '标题不能为空',
+    en: 'A title is required',
+  },
+  'session.renameHint': {
+    zh: '只改标题，不会移动会话、清空消息或中止正在运行的回合。',
+    en: 'Only the title changes: the row keeps its place, its messages and any running turn.',
+  },
+  'session.renameSave': {
+    zh: '保存',
+    en: 'Save',
+  },
+  'session.renameSaving': {
+    zh: '保存中…',
+    en: 'Saving…',
+  },
+  'session.renameDone': {
+    zh: '已重命名为「{title}」',
+    en: 'Renamed to “{title}”',
+  },
+  'session.renameFailed': {
+    zh: '重命名失败，已恢复原状',
+    en: 'Could not rename — the change was reverted',
+  },
+  'session.renameInvalid': {
+    zh: '标题需为 1–200 个字符',
+    en: 'A title must be 1–200 characters',
+  },
+  'session.renameMissing': {
+    zh: '会话已不存在',
+    en: 'The session no longer exists',
+  },
+  'session.renameUnsupported': {
+    zh: '该服务版本不支持重命名，请升级',
+    en: 'This service version cannot rename sessions — upgrade it',
+  },
   /** Action sheet opened by long press / the row's `⋯`. */
   'session.actionsTitle': {
     zh: '会话操作',
@@ -2156,6 +2214,10 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.error.notConnected.pin': {
     zh: '未连接 service，无法置顶',
     en: 'Not connected to the service; cannot pin the session',
+  },
+  'mobile.error.notConnected.rename': {
+    zh: '未连接 service，无法重命名会话',
+    en: 'Not connected to the service; cannot rename the session',
   },
   'mobile.error.notConnected.prompt': {
     zh: '未连接 service，无法发送消息',

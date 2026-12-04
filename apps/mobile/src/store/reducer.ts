@@ -24,6 +24,7 @@ import { PROTOCOL_VERSION } from '../api/types';
 import { t } from '../i18n';
 import { applyQueueEventTo, normalizeQueueItems, type QueueItem } from '../queue/state';
 import { withPinnedAt } from '../sessions/pin';
+import { withSessionTitle } from '../sessions/rename';
 import {
   appendCheckpoint,
   parseCheckpoint,
@@ -107,6 +108,11 @@ export type ChatAction =
    * touching `updated_at`, so a rollback is exactly the previous instant.
    */
   | { type: 'session-pinned'; sessionId: string; pinnedAt: string | null }
+  /**
+   * Contract §35 optimistic rename: replace only the title (and thus never
+   * touch `updated_at`), so a rollback is exactly the previous string.
+   */
+  | { type: 'session-renamed'; sessionId: string; title: string }
   /** Local delete (no event yet / service answered 404): drop the session + its data. */
   | { type: 'session-deleted'; sessionId: string }
   /** Replace one session's waiting prompts (202 response, GET fallback). */
@@ -618,6 +624,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       if (!session) return state;
       // `withPinnedAt` copies the row and never rewrites `updated_at`.
       return upsertSession(state, withPinnedAt(session, action.pinnedAt));
+    }
+    case 'session-renamed': {
+      const session = state.sessions[action.sessionId];
+      if (!session) return state;
+      // `withSessionTitle` copies the row and never rewrites `updated_at`.
+      return upsertSession(state, withSessionTitle(session, action.title));
     }
     case 'session-deleted':
       return dropSession(state, action.sessionId);
