@@ -9,7 +9,8 @@
  *   1. `turn.checkpoint` is stored per session and trimmed to the newest 20;
  *      a replayed frame (same message + attempt) never double-counts;
  *   2. the marker copy is `↳ 已自动继续 ×N` (en: `↳ auto-continued ×N`) and the
- *      exhausted bar reads `已连续自动继续 3 次后暂停`;
+ *      exhausted bar names the budget that fired (token / time / step cap) and
+ *      never reads 「已自动继续 0 次」;
  *   3. the `继续` button sends the prompt through `sendPrompt` — it is never
  *      fired automatically;
  *   4. an older service (no `turn.checkpoint`, `turn.finished{completed}`)
@@ -137,14 +138,123 @@ test('parseCheckpoint rejects rows the UI cannot place', () => {
 test('marker and bar copy are paired zh/en', () => {
   setLang('zh');
   assert.equal(checkpointMarkerText(2), '↳ 已自动继续 ×2');
-  assert.equal(checkpointExhaustedText(3), '已连续自动继续 3 次后暂停');
   assert.equal(checkpointContinuePrompt(), '继续');
-
   setLang('en');
   assert.equal(checkpointMarkerText(2), '↳ auto-continued ×2');
-  assert.equal(checkpointExhaustedText(3), 'Paused after 3 automatic continuations');
   assert.equal(checkpointContinuePrompt(), 'Continue');
+});
+
+/* ------------------------------------------- 2b. the four budget branches */
+
+const pause = (fields = {}) => ({
+  message_id: 'msg_a',
+  checkpoints: 0,
+  steps: 18,
+  budget_hit: null,
+  tokens_used: 402113,
+  budget: 400000,
+  ...fields,
+});
+
+test('token budget (attempt 0) names used/budget with thousands separators', () => {
+  setLang('zh');
+  assert.equal(
+    checkpointExhaustedText(pause({ budget_hit: 'tokens' })),
+    '本回合共 18 步，达到 token 预算（402,113/400,000）。发送「继续」会重置预算，或把任务拆小。',
+  );
+  setLang('en');
+  assert.equal(
+    checkpointExhaustedText(pause({ budget_hit: 'tokens' })),
+    'This turn ran 18 steps and hit the token budget (402,113/400,000). Send “continue” to reset the budget, or split the task.',
+  );
+});
+
+test('time budget (attempt 0) renders whole minutes from seconds', () => {
+  setLang('zh');
+  assert.equal(
+    checkpointExhaustedText(pause({ budget_hit: 'seconds', budget: 1800 })),
+    '本回合共 18 步，达到单回合时间预算（30 分钟）。发送「继续」会重置预算，或把任务拆小。',
+  );
+  setLang('en');
+  assert.equal(
+    checkpointExhaustedText(pause({ budget_hit: 'seconds', budget: 1800 })),
+    'This turn ran 18 steps and hit the single-turn time budget (30 min). Send “continue” to reset the budget, or split the task.',
+  );
+});
+
+test('no budget (attempt 0) reads 达到上限 and never says 已自动继续 0 次', () => {
+  setLang('zh');
+  const zh = checkpointExhaustedText(pause({ budget_hit: null }));
+  assert.equal(zh, '本回合共 18 步，达到上限。发送「继续」可以接着做，或把任务拆小。');
+  assert.doesNotMatch(zh, /自动继续 0 次/);
+  setLang('en');
+  const en = checkpointExhaustedText(pause({ budget_hit: null }));
+  assert.equal(
+    en,
+    'This turn ran 18 steps and hit the limit. Send “continue” to keep going, or split the task.',
+  );
+  assert.doesNotMatch(en, /0 time/);
+});
+
+test('attempt > 0 states the auto-continues and the step total', () => {
+  setLang('zh');
+  assert.equal(
+    checkpointExhaustedText(pause({ checkpoints: 2 })),
+    '本回合已自动继续 2 次（共 18 步），达到上限。发送「继续」可以接着做，或把任务拆小。',
+  );
+  setLang('en');
+  assert.equal(
+    checkpointExhaustedText(pause({ checkpoints: 2 })),
+    'This turn auto-continued 2 time(s) over 18 steps and hit the limit. Send “continue” to keep going, or split the task.',
+  );
   setLang(null);
+});
+
+test('an older service without steps/budget degrades to 达到上限', () => {
+  setLang('zh');
+  // What a pre-0.3.1 `turn.finished{reason:"checkpoint_exhausted"}` narrows to.
+  const legacy = parseExhausted({ reason: 'checkpoint_exhausted', message_id: 'm' });
+  assert.deepEqual(legacy, {
+    message_id: 'm',
+    checkpoints: 0,
+    steps: 0,
+    budget_hit: null,
+    tokens_used: 0,
+    budget: null,
+  });
+  assert.equal(
+    checkpointExhaustedText(legacy),
+    '达到上限。发送「继续」可以接着做，或把任务拆小。',
+  );
+  // Nothing to render before a pause exists.
+  assert.equal(checkpointExhaustedText(null), '');
+  setLang(null);
+});
+
+test('parseExhausted folds the 0.3.1 fields and tolerates attempt/iterations', () => {
+  assert.deepEqual(
+    parseExhausted({
+      reason: 'checkpoint_exhausted',
+      message_id: 'm',
+      steps: 18,
+      iterations: 32,
+      budget_hit: 'tokens',
+      tokens_used: 402113,
+      budget: 400000,
+    }),
+    {
+      message_id: 'm',
+      checkpoints: 0,
+      steps: 18,
+      budget_hit: 'tokens',
+      tokens_used: 402113,
+      budget: 400000,
+    },
+  );
+  // A service that only sends `attempt` (no `checkpoints`) still counts them.
+  assert.equal(parseExhausted({ reason: 'checkpoint_exhausted', attempt: 3 }).checkpoints, 3);
+  // An unknown budget value is not mistaken for a budget hit.
+  assert.equal(parseExhausted({ reason: 'checkpoint_exhausted', budget_hit: 'cpu' }).budget_hit, null);
 });
 
 /* --------------------------------------------------------- 3. reducer */
@@ -183,12 +293,19 @@ test('the reducer records checkpoints and the exhausted end per session', () => 
       message_id: 'msg_assistant',
       reason: 'checkpoint_exhausted',
       checkpoints: 2,
+      steps: 48,
+      budget_hit: 'tokens',
+      tokens_used: 402113,
+      budget: 400000,
     }),
   );
-  assert.deepEqual(state.checkpointExhausted.ses_1, {
-    message_id: 'msg_assistant',
-    checkpoints: 2,
-  });
+  const pause = state.checkpointExhausted.ses_1;
+  assert.equal(pause.message_id, 'msg_assistant');
+  assert.equal(pause.checkpoints, 2);
+  assert.equal(pause.steps, 48);
+  assert.equal(pause.budget_hit, 'tokens');
+  assert.equal(pause.tokens_used, 402113);
+  assert.equal(pause.budget, 400000);
 
   // A new user message resumes the turn: the bar is stale from here on.
   state = applyEvent(
@@ -256,6 +373,11 @@ test('继续 is offered by a button that calls sendPrompt — never auto-sent', 
   const bar = readFileSync(path.join(srcDir, 'components', 'CheckpointBar.tsx'), 'utf8');
   assert.match(bar, /onPress=\{onContinue\}/);
   assert.doesNotMatch(bar, /sendPrompt|useEffect/);
+  // `attempt == 0` (a budget stopped the turn before any auto-continue) still
+  // renders the bar: the old `count <= 0 → null` guard is what hid the truth.
+  assert.doesNotMatch(bar, /count\s*<=\s*0/, 'the bar must not be hidden on attempt 0');
+  assert.match(bar, /if \(!exhausted\) return null;/);
+  assert.match(chat, /exhausted=\{checkpointStopped\}/);
 
   const marker = readFileSync(path.join(srcDir, 'components', 'CheckpointMarker.tsx'), 'utf8');
   assert.match(marker, /if \(!Number\.isFinite\(count\) \|\| count < 1\) return null;/);

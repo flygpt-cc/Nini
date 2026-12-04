@@ -53,8 +53,20 @@ export interface CheckpointPause {
   /** Always true — the record only exists for an exhausted turn. */
   exhausted: true;
   turnId?: string;
-  /** How many auto-continues the turn already used. */
+  /** How many auto-continues the turn already used (`attempt` on the wire). */
   checkpoints: number;
+  /** Model round-trips of the whole turn (`steps`, then `iterations`). */
+  steps: number;
+  /**
+   * Which hard budget ended the turn (contract §34, `0.3.1`).
+   * `null` = the step interval / continuation cap was the ceiling. Absent on an
+   * older service, which is why the copy degrades to 「达到上限」.
+   */
+  budgetHit: 'tokens' | 'seconds' | null;
+  /** Tokens charged to the turn budget, `0` when the service did not report it. */
+  tokensUsed: number;
+  /** The budget that fired: tokens for `"tokens"`, seconds for `"seconds"`. */
+  budget: number | null;
   at: number;
 }
 
@@ -131,13 +143,51 @@ export function markerTitle(entry: CheckpointEntry): string {
 }
 
 /**
- * The paused-at-the-ceiling banner copy: `已连续自动继续 3 次后暂停`.
+ * The paused-at-the-ceiling banner copy (contract §34, `0.3.1`).
  *
- * `n` comes from `turn.finished.checkpoints` (falling back to what we recorded),
- * so the sentence always matches the number the engine reported.
+ * It names *which* budget ended the turn — the old 「已连续自动继续 0 次后暂停」
+ * blamed the continuation cap even when tokens or wall-clock stopped it, and
+ * read absurdly when no continuation had run. `attempt == 0` therefore states
+ * the step count instead of "已自动继续 0 次"; a service older than `0.3.1`
+ * (no `budget_hit`) degrades to the plain 「达到上限」 sentence.
  */
-export function pauseText(n: number): string {
-  return t('turn.checkpoint.exhausted', { n: Math.max(0, Math.trunc(n)) });
+export function pauseText(pause: CheckpointPause): string {
+  const attempt = Math.max(0, Math.trunc(pause.checkpoints || 0));
+  const steps = Math.max(0, Math.trunc(pause.steps || 0));
+  const progress =
+    attempt > 0
+      ? steps > 0
+        ? t('turn.checkpoint.progress.auto', { attempt, steps })
+        : t('turn.checkpoint.progress.autoNoSteps', { attempt })
+      : steps > 0
+        ? t('turn.checkpoint.progress.plain', { steps })
+        : '';
+  const budget = pause.budget ?? 0;
+  if (pause.budgetHit === 'tokens') {
+    return t('turn.checkpoint.exhaustedTokens', {
+      progress,
+      used: groupThousands(pause.tokensUsed || 0),
+      budget: groupThousands(budget),
+    });
+  }
+  if (pause.budgetHit === 'seconds') {
+    return t('turn.checkpoint.exhaustedSeconds', {
+      progress,
+      minutes: budgetMinutes(budget),
+    });
+  }
+  return progress ? t('turn.checkpoint.exhausted', { progress }) : t('turn.checkpoint.exhaustedBare');
+}
+
+/** `402113` → `402,113` (same rendering as the service's own notice). */
+export function groupThousands(value: number): string {
+  return String(Math.max(0, Math.floor(value))).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+}
+
+/** `1800` → `30`; mirrors `nini_core.checkpoint_notice` (round, minimum 1). */
+export function budgetMinutes(seconds: number): number {
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.max(1, Math.round(seconds / 60));
 }
 
 /** The banner's action label (`继续` / `Continue`). */

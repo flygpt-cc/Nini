@@ -598,13 +598,23 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         // The engine stopped at the ceiling: the turn is over, but the user can
         // ask for another run with the same context (the 继续 action below).
         const reported = typeof data.checkpoints === 'number' ? data.checkpoints : undefined;
+        const reportedAttempt = typeof data.attempt === 'number' ? data.attempt : undefined;
         const recorded = state.checkpoints?.[sessionId]?.length ?? 0;
+        const steps = num(data.steps) || num(data.iterations);
+        const budgetHit =
+          data.budget_hit === 'tokens' || data.budget_hit === 'seconds' ? data.budget_hit : null;
         patch.checkpointExhausted = {
           ...(state.checkpointExhausted ?? {}),
           [sessionId]: {
             exhausted: true,
             turnId: str(data.turn_id) || state.turnKey?.[sessionId] || undefined,
-            checkpoints: Math.max(reported ?? 0, recorded),
+            checkpoints: Math.max(reported ?? reportedAttempt ?? 0, recorded),
+            steps: Math.max(0, steps),
+            // `0.3.1` budgets: absent on an older service, which must degrade
+            // to the 「达到上限」 sentence instead of claiming a budget.
+            budgetHit,
+            tokensUsed: Math.max(0, num(data.tokens_used)),
+            budget: typeof data.budget === 'number' && Number.isFinite(data.budget) ? data.budget : null,
             at: eventAt(event),
           },
         };

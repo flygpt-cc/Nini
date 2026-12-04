@@ -1,7 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { t } from '../i18n';
-import { checkpointExhaustedText } from '../store/checkpoints';
+import { checkpointExhaustedText, type CheckpointExhausted } from '../store/checkpoints';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 
 /**
@@ -14,25 +14,31 @@ import { radius, spacing, useThemedStyles, type Palette } from '../theme';
  * user's back. A new user message (or a new turn) clears the state, which makes
  * this bar disappear on its own.
  *
- * Renders nothing for `count <= 0`, so an older service never reserves a gap.
+ * Contract §34 (`0.3.1`): the bar is rendered for `attempt == 0` too — a token
+ * or time budget can stop the turn before any auto-continue, and the old
+ * 「已连续自动继续 0 次」 copy was exactly the reported defect. The sentence now
+ * names the budget that fired (see `checkpointExhaustedText`).
+ *
+ * Renders nothing when there is no pause record, so an older service never
+ * reserves a gap.
  */
 export interface CheckpointBarProps {
-  /** `turn.finished.checkpoints`, i.e. how many auto-continues ran. */
-  count: number;
+  /** The `turn.finished` pause record (`checkpoints` = attempt, `steps`, budget). */
+  exhausted: CheckpointExhausted | null;
   onContinue(): void;
   disabled?: boolean;
 }
 
-export function CheckpointBar({ count, onContinue, disabled = false }: CheckpointBarProps) {
+export function CheckpointBar({ exhausted, onContinue, disabled = false }: CheckpointBarProps) {
   const styles = useThemedStyles(makeStyles);
-  if (!Number.isFinite(count) || count <= 0) return null;
+  if (!exhausted) return null;
   return (
     <View style={styles.bar} testID="checkpoint-exhausted">
       <Text style={styles.icon} accessibilityElementsHidden>
         ⏸
       </Text>
       <Text style={styles.text} numberOfLines={2}>
-        {checkpointExhaustedText(count)}
+        {checkpointExhaustedText(exhausted)}
       </Text>
       <Pressable
         accessibilityRole="button"

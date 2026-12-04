@@ -966,7 +966,7 @@ export function ChatScreen({
         {/* §34: the turn stopped at the continuation cap — offer `继续`, never
             send it. Hidden again the moment the user sends anything. */}
         <CheckpointBar
-          count={checkpointStopped?.checkpoints ?? 0}
+          exhausted={checkpointStopped}
           onContinue={() => void continueStoppedTurn()}
           disabled={!ready || running || sending}
         />

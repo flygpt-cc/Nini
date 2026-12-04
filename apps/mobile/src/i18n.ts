@@ -1887,9 +1887,38 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '↳ 已自动继续 ×{count}',
     en: '↳ auto-continued ×{count}',
   },
-  'mobile.checkpoint.exhausted': {
-    zh: '已连续自动继续 {count} 次后暂停',
-    en: 'Paused after {count} automatic continuations',
+  // Contract §34 (0.3.1): the bar names *which* budget ended the turn, and the
+  // progress clause never says 「已自动继续 0 次」 (attempt 0 = a hard budget
+  // stopped the turn before any auto-continue). The pieces compose exactly like
+  // `nini_core.checkpoint_notice`, so the phone bar and the transcript notice
+  // read the same sentence.
+  'mobile.checkpoint.progress.plain': {
+    zh: '本回合共 {steps} 步',
+    en: 'This turn ran {steps} steps',
+  },
+  'mobile.checkpoint.progress.auto': {
+    zh: '本回合已自动继续 {attempt} 次（共 {steps} 步）',
+    en: 'This turn auto-continued {attempt} time(s) over {steps} steps',
+  },
+  'mobile.checkpoint.progress.autoNoSteps': {
+    zh: '本回合已自动继续 {attempt} 次',
+    en: 'This turn auto-continued {attempt} time(s)',
+  },
+  'mobile.checkpoint.limit': {
+    zh: '{progress}，达到上限。发送「继续」可以接着做，或把任务拆小。',
+    en: '{progress} and hit the limit. Send “continue” to keep going, or split the task.',
+  },
+  'mobile.checkpoint.limitBare': {
+    zh: '达到上限。发送「继续」可以接着做，或把任务拆小。',
+    en: 'Hit the limit. Send “continue” to keep going, or split the task.',
+  },
+  'mobile.checkpoint.limitTokens': {
+    zh: '{progress}，达到 token 预算（{used}/{budget}）。发送「继续」会重置预算，或把任务拆小。',
+    en: '{progress} and hit the token budget ({used}/{budget}). Send “continue” to reset the budget, or split the task.',
+  },
+  'mobile.checkpoint.limitSeconds': {
+    zh: '{progress}，达到单回合时间预算（{minutes} 分钟）。发送「继续」会重置预算，或把任务拆小。',
+    en: '{progress} and hit the single-turn time budget ({minutes} min). Send “continue” to reset the budget, or split the task.',
   },
   'mobile.checkpoint.continue': {
     zh: '继续',

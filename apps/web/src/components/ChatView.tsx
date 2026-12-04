@@ -837,7 +837,7 @@ export function ChatView({
           as-is; this is the only affordance and it never fires on its own. */}
       {pauseRecord && (
         <div className="checkpoint-turn" role="status" data-checkpoint-exhausted="1">
-          <span className="checkpoint-turn-text">{pauseText(pauseRecord.checkpoints)}</span>
+          <span className="checkpoint-turn-text">{pauseText(pauseRecord)}</span>
           <button
             type="button"
             className="btn checkpoint-continue"

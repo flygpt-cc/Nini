@@ -999,8 +999,32 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Auto-continue {attempt} · step {step}',
   },
   'turn.checkpoint.exhausted': {
-    zh: '已连续自动继续 {n} 次后暂停',
-    en: 'Paused after {n} auto-continues',
+    zh: '{progress}，达到上限。发送「继续」可以接着做，或把任务拆小。',
+    en: '{progress} and hit the limit. Send “continue” to keep going, or split the task.',
+  },
+  'turn.checkpoint.exhaustedBare': {
+    zh: '达到上限。发送「继续」可以接着做，或把任务拆小。',
+    en: 'Hit the limit. Send “continue” to keep going, or split the task.',
+  },
+  'turn.checkpoint.exhaustedTokens': {
+    zh: '{progress}，达到 token 预算（{used}/{budget}）。发送「继续」会重置预算，或把任务拆小。',
+    en: '{progress} and hit the token budget ({used}/{budget}). Send “continue” to reset the budget, or split the task.',
+  },
+  'turn.checkpoint.exhaustedSeconds': {
+    zh: '{progress}，达到单回合时间预算（{minutes} 分钟）。发送「继续」会重置预算，或把任务拆小。',
+    en: '{progress} and hit the single-turn time budget ({minutes} min). Send “continue” to reset the budget, or split the task.',
+  },
+  'turn.checkpoint.progress.plain': {
+    zh: '本回合共 {steps} 步',
+    en: 'This turn ran {steps} steps',
+  },
+  'turn.checkpoint.progress.auto': {
+    zh: '本回合已自动继续 {attempt} 次（共 {steps} 步）',
+    en: 'This turn auto-continued {attempt} time(s) over {steps} steps',
+  },
+  'turn.checkpoint.progress.autoNoSteps': {
+    zh: '本回合已自动继续 {attempt} 次',
+    en: 'This turn auto-continued {attempt} time(s)',
   },
   'turn.checkpoint.continue': {
     zh: '继续',
