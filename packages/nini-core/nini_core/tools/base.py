@@ -63,6 +63,17 @@ class ToolContext:
     bash_timeout: float = DEFAULT_BASH_TIMEOUT
     max_output: int = DEFAULT_MAX_OUTPUT
     env: dict[str, str] | None = None
+    #: The session this turn belongs to. Required by `task` (a subagent needs a
+    #: parent to hang off and a depth to inherit); every other tool ignores it.
+    session_id: str | None = None
+    #: The `task` tool's door to the runtime (ADR-0020 "agent as tool").
+    #:
+    #: Typed as ``Any`` on purpose: this module is the bottom of the import
+    #: graph — `nini_core.subagent` imports nothing from `tools`, so naming the
+    #: protocol here would invert the dependency. A tool must still feature-detect
+    #: (``ctx.subagents is None``) and answer ``subagent_unavailable`` rather than
+    #: assume a runtime is attached.
+    subagents: Any = None
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).resolve()

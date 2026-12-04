@@ -20,6 +20,7 @@ from .edit import EditTool
 from .glob import GlobTool
 from .grep import GrepTool
 from .read import ReadTool
+from .task import TaskTool
 from .write import WriteTool
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "GlobTool",
     "GrepTool",
     "ReadTool",
+    "TaskTool",
     "Tool",
     "ToolContext",
     "ToolError",
@@ -46,7 +48,15 @@ __all__ = [
 
 
 def default_tools() -> list[Tool]:
-    return [ReadTool(), WriteTool(), EditTool(), BashTool(), GrepTool(), GlobTool()]
+    return [
+        ReadTool(),
+        WriteTool(),
+        EditTool(),
+        BashTool(),
+        GrepTool(),
+        GlobTool(),
+        TaskTool(),
+    ]
 
 
 def default_registry() -> ToolRegistry:

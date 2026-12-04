@@ -65,6 +65,14 @@ from .provider.base import Provider
 from .roots import RootSet, project_id, project_row, real_path
 from .skills import Skill, expand_skills, load_skills, referenced_skills
 from .store import SessionBefore, SessionCursor, SqliteStore, Store
+from .subagent import (
+    SUBAGENT_MAX_DEPTH,
+    SUBAGENT_SYSTEM_PROMPT,
+    SUBAGENT_TURN_BUDGET_SECONDS,
+    SUBAGENT_TURN_BUDGET_TOKENS,
+    SubagentOrchestrator,
+    SubagentSummary,
+)
 from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolRegistry, default_tools
 
 log = logging.getLogger("nini_core.runtime")
@@ -450,7 +458,128 @@ class RuntimeBase:
                 # the desktop app surfaces ``mcp_error`` and lets the user fix it.
                 log.warning("MCP config rejected, connectors disabled: %s", exc)
                 self.mcp_error = str(exc)
+        # ADR-0020 "agent as tool": the `task` tool delegates to a child session.
+        # Every dependency is a runtime method, so the orchestration logic itself
+        # lives in `nini_core.subagent` and is testable with fakes.
+        self.subagents = SubagentOrchestrator(
+            create_child=self._spawn_child,
+            start_child=self._start_child,
+            abort_child=self._abort_child,
+            force_cancel=self._force_cancel_child,
+            child_summary=self._child_summary,
+            depth_of=self._subagent_depth,
+        )
+        self.agent.subagents = self.subagents
         self._started = False
+
+    # -- subagent orchestration (ADR-0014/0020/0021) -----------------------
+    async def _subagent_depth(self, session_id: str) -> int:
+        """How many parents ``session_id`` has (root = 0).
+
+        Walked from the cheap ``parent_id`` column rather than kept as a counter:
+        a session can be created through the plain ``POST /api/sessions`` path, and
+        the store is the only place that can never drift from the truth.
+        """
+
+        depth = 0
+        current = session_id
+        seen: set[str] = set()
+        while depth <= SUBAGENT_MAX_DEPTH:
+            row = await self.store.get_session(current)
+            parent = (row or {}).get("parent_id")
+            if not parent or parent in seen:
+                break
+            seen.add(parent)
+            depth += 1
+            current = parent
+        return depth
+
+    async def _spawn_child(self, parent_id: str, label: str) -> str:
+        """Create the child session and pin its ADR-0014 budget slice."""
+
+        parent = await self.store.get_session(parent_id)
+        model = (parent or {}).get("model") or None
+        child = await self.create_session(
+            title=label,
+            cwd=(parent or {}).get("cwd"),
+            model=model,
+            parent_id=parent_id,
+            label=label,
+        )
+        # Per-child caps travel on the agent, not on the prompt: a child that
+        # auto-continues runs several turns and each must respect the same slice.
+        self.agent.set_turn_budget(
+            child.id,
+            tokens=SUBAGENT_TURN_BUDGET_TOKENS,
+            seconds=SUBAGENT_TURN_BUDGET_SECONDS,
+        )
+        # The child must know it is a child on *every* turn, not just the first:
+        # it is the only thing making its last message an answer rather than a
+        # status log. Session-scoped for exactly that reason.
+        self.agent.set_session_system(child.id, SUBAGENT_SYSTEM_PROMPT)
+        return child.id
+
+    async def _start_child(self, child_id: str, prompt: str) -> asyncio.Task[None]:
+        """Insert the child's opening prompt and hand back its turn task."""
+
+        await self.prompt(child_id, prompt)
+        task = self.agent.running_task(child_id)
+        if task is None:  # pragma: no cover - prompt() always starts one
+            raise NiniError("subagent did not start a turn", code="subagent_unavailable")
+        return task
+
+    async def _abort_child(self, child_id: str) -> bool:
+        """ADR-0021: the polite cancel — the child emits its own turn.finished."""
+
+        try:
+            return await self.abort(child_id)
+        except Exception:  # noqa: BLE001 - a failing child must not block the parent
+            log.warning("could not abort subagent %s", child_id, exc_info=True)
+            return False
+
+    async def _force_cancel_child(self, child_id: str) -> None:
+        await self.agent.force_cancel(child_id)
+
+    async def _child_summary(self, child_id: str) -> SubagentSummary:
+        """Fold a finished child's transcript into the ADR-0014 §4 summary.
+
+        The parent never sees the transcript: it gets the child's last assistant
+        text as ``conclusion``, every path the child wrote as ``files_touched``
+        (the merge-time conflict signal), and nothing else. ``fit()`` in the
+        orchestrator then trims it to 500 tokens.
+        """
+
+        row = await self.store.get_session(child_id) or {}
+        parts = await self.store.list_parts_for_session(child_id)
+        messages = await self.store.list_messages(child_id, limit=400)
+        roles = {m["id"]: m.get("role") for m in messages}
+        conclusion = ""
+        files: list[str] = []
+        for part in parts:
+            role = roles.get(part.get("message_id"))
+            if part.get("type") == "text" and role == "assistant" and part.get("text"):
+                # Last non-empty assistant text wins: that is where a subagent
+                # states what it found, after any mid-turn narration.
+                conclusion = part["text"]
+            tool = part.get("tool") or {}
+            if tool.get("name") in {"write", "edit"}:
+                path = (tool.get("input") or {}).get("path")
+                if isinstance(path, str) and path not in files:
+                    files.append(path)
+        status = str(row.get("status") or "idle")
+        if status == "error":
+            return SubagentSummary(
+                ok=False,
+                label=str(row.get("label") or "subagent"),
+                reason="the subagent turn failed",
+                partial=bool(files),
+            )
+        return SubagentSummary(
+            ok=True,
+            label=str(row.get("label") or "subagent"),
+            conclusion=conclusion,
+            files_touched=files,
+        )
 
     # -- permission persistence hooks -------------------------------------
     async def _persist_permission(self, row: dict[str, Any]) -> None:

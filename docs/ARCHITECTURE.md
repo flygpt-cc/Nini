@@ -62,7 +62,8 @@ Nini 的一句话：**一台机器上的 daemon 独占全部状态，终端 / �
 - 会话（`Session`）、消息（`Message`）、part（文本 / 推理 / 工具）；
 - 子代理会话关系（`Session.parent_id` / `kind` / `label`）：子会话有自己的消息与工具，
   默认不进主列表；父会话只通过 `subagent_summary` 聚合与 `session.subagents` 事件暴露，
-  客户端只读；删除父会话级联删除后代（契约 §33）；
+  客户端只读；删除父会话级联删除后代（契约 §33）。想直接看效果又不想装任何客户端：
+  `uv run python examples/subagent-task/demo.py`（`--offline` 走脚本化 provider）；
 - 事件日志（`events`，`seq` 的来源）与快照（session snapshot）；
 - 工具调用与权限请求/决议；
 - 文件树、文件内容、diff（写入带 `expected_hash` 乐观锁）；

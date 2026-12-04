@@ -8,12 +8,17 @@ Implements the *order-independent* half of the subagent design:
 * ADR-0021 — attached cancellation: parent dies ⇒ child dies, with a forced
   terminal state as the orphan fallback.
 
-Deliberately **not** here: spawning a child turn. That needs the S2 admission
-layer first (``docs/arch-design/plan/…-build-plan.md``: "子代理与后台 job 必须
-晚于 S2，否则绕过全局配额"), and ``ToolContext`` currently has no handle that
-can reach an :class:`~nini_core.agent.Agent`. Shipping a spawner before those
-two land would create exactly the quota bypass the plan forbids, so this module
-stays a pure contract: no session writes, no provider calls, no I/O.
+The spawner (:class:`SubagentOrchestrator`) lives here too, but it owns no I/O:
+every effect — creating a session, starting a turn, aborting it, reading the
+child's transcript — arrives as an injected callable, so this module never
+touches a store or a provider and stays testable with fakes.
+
+That spawner exists *before* the S2 admission layer, which the build plan forbids
+in general ("子代理与后台 job 必须晚于 S2，否则绕过全局配额"). The reason it is
+allowed to exist: it carries the minimum guard itself — one semaphore per parent
+and one per process — so nothing fans out unbounded. When S2 lands those two
+semaphores become admission callers; until then they are the only thing capping
+subagent spend, so they must not be removed without a replacement.
 """
 
 from __future__ import annotations
@@ -44,6 +49,33 @@ FAN_IN_MAX_TOKENS = 500
 #: ADR-0021 §3: how long the cascade waits for a child to confirm its own end
 #: before forcing the terminal state.
 ABORT_CONFIRM_TIMEOUT_SECONDS = 10.0
+
+#: ADR-0006: the provider concurrency window is 4 (canary 2). Inherited here so a
+#: fan-out cannot open more provider streams than the daemon is allowed to hold.
+GLOBAL_SUBAGENT_CONCURRENCY = 4
+
+#: ADR-0020. The child's whole contract in one system append: it is a subagent,
+#: nobody is watching, and the *only* thing that leaves this session is its last
+#: assistant text. Without this a child happily narrates progress ("let me look
+#: around…") and the parent's summary reads like a status log instead of an
+#: answer. Stable text, not a per-call string, so it stays prompt-cacheable.
+SUBAGENT_SYSTEM_PROMPT = """\
+You are a subagent: a child session spawned by a parent agent through the `task` tool.
+
+Your final assistant message is the *entire* result the parent will ever see. The
+parent cannot read your transcript, your intermediate steps, or any file you did
+not write — it receives only your last message, cut to fit a hard token cap.
+
+Therefore:
+- Do the work with your tools, then answer the question that was asked. No
+  play-by-play, no "I will now…", no summary of what you are about to do.
+- Lead with the finding. Keep it short: a few sentences, plus concrete details
+  (paths, line numbers, values) that let the parent act without re-doing the work.
+- If something blocked you, say exactly what and what you tried. A clear failure
+  is worth more to the parent than a confident guess.
+- Do not ask the parent questions; it cannot answer you mid-turn. If the task is
+  ambiguous, pick the most reasonable reading, do it, and state the assumption.
+"""
 
 
 @dataclass(slots=True)
@@ -127,6 +159,31 @@ class SubagentSummary:
         # dangling whitespace so the parent never gets a ragged edge.
         self.conclusion = self.conclusion.rstrip()
         return self
+
+
+def detect_write_conflicts(summaries: Sequence[SubagentSummary]) -> dict[str, list[str]]:
+    """Paths written by more than one child, mapped to the labels that wrote them.
+
+    This is what ``files_touched`` exists for: ``fit()`` never drops it, on the
+    promise that the parent can detect a merge conflict. Without this function
+    that promise is unkept — the parent receives N path lists and has to compute
+    the intersection itself, which no model does reliably.
+
+    Only *duplicates* are returned. A path one child wrote is not a conflict, and
+    reporting it would train the parent to ignore the field. Failed children are
+    included: a child that wrote half a file and then died is exactly the case
+    where its sibling's write needs re-checking.
+    """
+
+    writers: dict[str, list[str]] = {}
+    for summary in summaries:
+        # A label can repeat a path if the child wrote it twice; `dict.fromkeys`
+        # keeps that from counting as a conflict with itself.
+        for path in dict.fromkeys(summary.files_touched):
+            writers.setdefault(path, [])
+            if summary.label not in writers[path]:
+                writers[path].append(summary.label)
+    return {path: labels for path, labels in writers.items() if len(labels) > 1}
 
 
 def depth_exceeded(depth: int) -> bool:
@@ -247,3 +304,260 @@ async def _take_down(
         await force_cancel(child_id)
     except Exception:  # noqa: BLE001 - last resort, log and let the parent cancel
         log.exception("forced cancel of subagent %s failed", child_id)
+
+
+#: Defensive bound on a single ``task`` call. The semaphores cap how many run at
+#: once, not how many exist: without this, one tool call could ask for 200 real
+#: sessions and the fan-in would still be "legal". Same rationale as the
+#: semaphores themselves — a stand-in until S2 admission answers "may I?".
+SUBAGENT_MAX_PER_CALL = 8
+
+
+class SubagentSpecError(RuntimeError):
+    """A ``tasks=[...]`` batch is internally inconsistent; nothing was spawned.
+
+    Raised for a duplicate label, a ``depends_on`` naming a spec that is not in
+    the batch, and an over-size batch. Separate from :class:`SubagentLimitError`
+    because the fix is different: this one is a *malformed request* the model can
+    correct, that one is a cap it cannot.
+    """
+
+    def __init__(self, message: str, *, code: str = "subagent_spec") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class SubagentLimitError(RuntimeError):
+    """A spawn was refused by a hard cap, before any session was created."""
+
+    def __init__(self, message: str, *, code: str = "subagent_limit") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(slots=True)
+class SubagentSpec:
+    """One child to spawn. ``label`` is what the parent sees in the fan-in.
+
+    ``depends_on`` names *sibling labels* in the same batch (ADR-0014 §5): the
+    child is not started until those have finished. It exists for the shard plans
+    that cannot be fully parallel — "write the module" after "decide the module
+    layout" — where a blind fan-out would have both children guess independently.
+    """
+
+    prompt: str
+    label: str = "subagent"
+    depends_on: tuple[str, ...] = ()
+
+
+class SubagentOrchestrator:
+    """Spawns children, enforces the caps, and folds their work into summaries.
+
+    ADR-0020 *agent as tool*: a child is a real session with a real turn, but the
+    parent only ever receives a :class:`SubagentSummary` — the child's transcript
+    never enters the parent's context.
+
+    Quota guard (why this class exists at all): the build plan requires subagents
+    to sit *behind* a global concurrency limit. S2 admission is not built yet, so
+    this class carries the minimum guard itself — ``SUBAGENT_MAX_PARALLEL_PER_PARENT``
+    per parent and ``global_parallel`` per process. When S2 lands, these become
+    admission callers instead of local semaphores; until then nothing else in the
+    codebase limits concurrency, so removing them would uncap spend outright.
+
+    Every dependency is injected, so the orchestration logic is testable without
+    a store, a provider or a bus.
+    """
+
+    def __init__(
+        self,
+        *,
+        create_child: Callable[[str, str], Awaitable[str]],
+        start_child: Callable[[str, str], Awaitable[asyncio.Task[None]]],
+        abort_child: Callable[[str], Awaitable[bool]],
+        force_cancel: Callable[[str], Awaitable[None]],
+        child_summary: Callable[[str], Awaitable[SubagentSummary]],
+        depth_of: Callable[[str], Awaitable[int]],
+        max_parallel: int = SUBAGENT_MAX_PARALLEL_PER_PARENT,
+        global_parallel: int = GLOBAL_SUBAGENT_CONCURRENCY,
+        abort_timeout: float = ABORT_CONFIRM_TIMEOUT_SECONDS,
+    ) -> None:
+        self.create_child = create_child
+        self.start_child = start_child
+        self.abort_child = abort_child
+        self.force_cancel = force_cancel
+        self.child_summary = child_summary
+        self.depth_of = depth_of
+        self.max_parallel = max(int(max_parallel), 1)
+        self.global_parallel = max(int(global_parallel), 1)
+        self.abort_timeout = float(abort_timeout)
+        self._global = asyncio.Semaphore(self.global_parallel)
+        self._parents: dict[str, asyncio.Semaphore] = {}
+
+    def _parent_sem(self, parent_id: str) -> asyncio.Semaphore:
+        sem = self._parents.get(parent_id)
+        if sem is None:
+            sem = asyncio.Semaphore(self.max_parallel)
+            self._parents[parent_id] = sem
+        return sem
+
+    async def run_one(self, parent_id: str, spec: SubagentSpec) -> SubagentSummary:
+        """Spawn one child and wait for its summary. Never raises on child failure.
+
+        Acquires its semaphores only after being called, so a caller that waits on
+        a dependency *before* calling this holds no permit while waiting — which
+        is what keeps a dependent shard from starving its own prerequisite.
+        """
+
+        depth = await self.depth_of(parent_id) + 1
+        if depth_exceeded(depth):
+            # ADR-0014 §2: refuse *before* creating anything, so a runaway tree
+            # cannot leave empty sessions behind.
+            raise SubagentLimitError(
+                f"subagent depth {depth} exceeds the cap of {SUBAGENT_MAX_DEPTH}",
+                code="subagent_depth_exceeded",
+            )
+
+        async with self._parent_sem(parent_id), self._global:
+            child_id = await self.create_child(parent_id, spec.label)
+            try:
+                task = await self.start_child(child_id, spec.prompt)
+                await run_attached(
+                    task,
+                    child_id=child_id,
+                    abort_child=self.abort_child,
+                    force_cancel=self.force_cancel,
+                    timeout=self.abort_timeout,
+                )
+            except asyncio.CancelledError:
+                # ADR-0021: the parent was cancelled; the child is already down
+                # (run_attached did that) and the cancellation must keep going.
+                raise
+            except Exception as exc:  # noqa: BLE001 - ADR-0014 §5 failure isolation
+                log.warning("subagent %s failed: %s", child_id, exc)
+                return SubagentSummary(
+                    ok=False,
+                    label=spec.label,
+                    reason=f"{type(exc).__name__}: {exc}",
+                    partial=False,
+                )
+            summary = await self.child_summary(child_id)
+            return summary.fit(FAN_IN_MAX_TOKENS)
+
+    async def run_many(
+        self, parent_id: str, specs: Sequence[SubagentSpec]
+    ) -> list[SubagentSummary]:
+        """Fan out, honouring ``depends_on``; results in request order.
+
+        Three things happen before a single child exists, because ADR-0014 §5
+        requires every one of them at *enqueue* time:
+
+        * the batch is bounded (``SUBAGENT_MAX_PER_CALL``);
+        * labels are unique — ``depends_on`` names labels, so two shards called
+          ``explore`` make the graph ambiguous;
+        * every ``depends_on`` resolves inside the batch, and the graph is a DAG.
+
+        A dependent shard waits for its prerequisites *outside* the semaphores.
+        ``run_one`` only takes permits once it is called, so a waiting shard holds
+        none — which is what makes a dependency chain safe at the concurrency cap.
+
+        A failed prerequisite is not a wave failure: its dependents are skipped
+        with an ``ok=False`` summary that says so, and the parent gets every other
+        result. That is the §5 failure-isolation rule — one bad shard must not cost
+        the parent the whole wave.
+        """
+
+        batch = list(specs)
+        if not batch:
+            raise SubagentSpecError("tasks must not be empty", code="bad_arguments")
+        # Depth is a property of the parent, not of a shard: every spec in the
+        # batch would sit at the same depth. Checking it here refuses the whole
+        # wave before any session exists, and keeps the cap error out of the
+        # per-shard failure path where its reason would turn into "1 of 1
+        # subagents failed" (the reason the parent needs is *depth*).
+        depth = await self.depth_of(parent_id) + 1
+        if depth_exceeded(depth):
+            raise SubagentLimitError(
+                f"subagent depth {depth} exceeds the cap of {SUBAGENT_MAX_DEPTH}",
+                code="subagent_depth_exceeded",
+            )
+        if len(batch) > SUBAGENT_MAX_PER_CALL:
+            raise SubagentLimitError(
+                f"{len(batch)} subagents exceeds the per-call cap of {SUBAGENT_MAX_PER_CALL}",
+                code="subagent_batch_too_large",
+            )
+        labels = [spec.label for spec in batch]
+        duplicates = sorted({label for label in labels if labels.count(label) > 1})
+        if duplicates:
+            raise SubagentSpecError(
+                "subagent labels must be unique, repeated: " + ", ".join(duplicates),
+                code="bad_arguments",
+            )
+        graph = {spec.label: tuple(spec.depends_on) for spec in batch}
+        for label, deps in graph.items():
+            unknown = sorted(set(deps) - graph.keys())
+            if unknown:
+                raise SubagentSpecError(
+                    f"subagent {label!r} depends_on unknown label(s): " + ", ".join(unknown),
+                    code="bad_arguments",
+                )
+            if label in deps:
+                raise SubagentSpecError(
+                    f"subagent {label!r} cannot depend on itself", code="bad_arguments"
+                )
+        try:
+            check_acyclic(graph)
+        except DependencyCycle as exc:
+            # Re-raised as a spec error so the tool layer reports one code for
+            # "your plan is malformed" instead of leaking the DAG exception.
+            raise SubagentSpecError(str(exc), code="bad_arguments") from exc
+
+        results: dict[str, SubagentSummary] = {}
+        done: dict[str, asyncio.Event] = {label: asyncio.Event() for label in graph}
+        # A failure settles the label too: dependents must wake and skip rather
+        # than wait forever for a summary that will never arrive.
+        failed: dict[str, str] = {}
+
+        async def run_shard(spec: SubagentSpec) -> None:
+            for dep in spec.depends_on:
+                await done[dep].wait()
+            blocked = [dep for dep in spec.depends_on if dep in failed]
+            if blocked:
+                results[spec.label] = SubagentSummary(
+                    ok=False,
+                    label=spec.label,
+                    reason=(
+                        "not started: depends on failed subagent(s) " + ", ".join(sorted(blocked))
+                    ),
+                    partial=False,
+                )
+                failed[spec.label] = results[spec.label].reason
+                done[spec.label].set()
+                return
+            try:
+                summary = await self.run_one(parent_id, spec)
+            except asyncio.CancelledError:
+                # Settle dependents on the way out, then keep unwinding: a
+                # cancelled wave must not leave coroutines parked on an Event.
+                done[spec.label].set()
+                raise
+            except (SubagentLimitError, SubagentSpecError):
+                # A cap is not a shard failure: it says nothing about this child's
+                # work, so folding it into a summary would hide the real reason.
+                # Settle dependents first so none is left parked on an Event.
+                done[spec.label].set()
+                raise
+            except Exception as exc:  # noqa: BLE001 - §5: one shard, not the wave
+                log.warning("subagent %s failed: %s", spec.label, exc)
+                summary = SubagentSummary(
+                    ok=False,
+                    label=spec.label,
+                    reason=f"{type(exc).__name__}: {exc}",
+                    partial=False,
+                )
+            results[spec.label] = summary
+            if not summary.ok:
+                failed[spec.label] = summary.reason
+            done[spec.label].set()
+
+        await asyncio.gather(*(run_shard(spec) for spec in batch))
+        return [results[spec.label] for spec in batch]

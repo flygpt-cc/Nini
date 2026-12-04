@@ -389,6 +389,16 @@ class Agent:
             else self.workspace / ".nini" / "uploads"
         )
         self.provider = provider
+        # ADR-0020: set by the runtime after construction (the orchestrator needs
+        # this agent, so it cannot be a constructor argument without a cycle).
+        self.subagents: Any = None
+        # ADR-0014 §2: per-child caps. A subagent turn must not spend the parent's
+        # 400k, so the runtime pins a smaller budget per child session here.
+        self._turn_budgets: dict[str, tuple[int, float]] = {}
+        # ADR-0020: a subagent's identity is a property of the *session*, not of
+        # one turn — a child that auto-continues must still know it owes its
+        # parent a conclusion. Keyed by session, cleared by `forget_session`.
+        self._session_system: dict[str, str] = {}
         self.bus = bus
         self.store = store
         self.permissions = permissions
@@ -447,6 +457,41 @@ class Agent:
         # (cold start shows "完成 · N 步" without replaying the whole event log).
         self._last_turns: dict[str, dict[str, Any]] = {}
 
+    def set_turn_budget(
+        self, session_id: str, *, tokens: int | None = None, seconds: float | None = None
+    ) -> None:
+        """Pin this session's per-turn caps (0/None keeps the engine default).
+
+        Used by the subagent orchestrator to keep a child inside its 60k/900s
+        slice. Stored per session rather than per turn because a child may run
+        several turns (an auto-continuation) and each must respect the same cap.
+        """
+
+        self._turn_budgets[session_id] = (
+            int(tokens) if tokens is not None else 0,
+            float(seconds) if seconds is not None else 0.0,
+        )
+
+    def running_task(self, session_id: str) -> asyncio.Task[None] | None:
+        """The live turn task, or ``None``. Lets a caller await a turn it started."""
+
+        task = self._tasks.get(session_id)
+        return None if task is None or task.done() else task
+
+    def set_session_system(self, session_id: str, text: str | None) -> None:
+        """Attach a system append that *every* turn of this session can see.
+
+        Distinct from :meth:`set_turn_system`: that one is consumed by a single
+        request, this one describes what the session *is*. The only current user
+        is a subagent child, which must keep answering like a subagent across the
+        auto-continuations of a long turn (ADR-0020).
+        """
+
+        if text:
+            self._session_system[session_id] = text
+        else:
+            self._session_system.pop(session_id, None)
+
     def set_turn_system(self, session_id: str, text: str | None) -> None:
         """Attach a system append that only this turn's request can see."""
 
@@ -470,6 +515,11 @@ class Agent:
 
     def _effective_system(self, session_id: str) -> str:
         parts = [self.system_prompt]
+        # Stable → specific: the session's role, then the turn's skill bodies,
+        # then the engine's continuation directive.
+        role = self._session_system.get(session_id)
+        if role:
+            parts.append(role)
         extra = self._turn_system.get(session_id)
         if extra:
             parts.append(extra)
@@ -524,6 +574,8 @@ class Agent:
         The turn task itself is already gone (the runtime aborts with
         ``wait=True`` before calling this).
         """
+        self._turn_budgets.pop(session_id, None)
+        self._session_system.pop(session_id, None)
         self._last_turns.pop(session_id, None)
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)
@@ -670,6 +722,8 @@ class Agent:
             await self._publish_turn_finished(session_id, turn)
 
     def _begin_turn(self, session_id: str) -> dict[str, Any]:
+        # ADR-0014 §2: a child's pinned caps; `None` means "use the engine default".
+        budget = self._turn_budgets.get(session_id)
         turn: dict[str, Any] = {
             "id": new_id("turn"),
             "message_id": self._pending_user_message.get(session_id),
@@ -677,6 +731,10 @@ class Agent:
             "enqueued_at": self._pending_enqueued_at.get(session_id),
             "started_monotonic": time.monotonic(),
             "started_at": iso_now(),
+            # `None` for a root turn: `_budget_exhausted` then falls back to the
+            # instance defaults, so a root session keeps contract §34 exactly.
+            "budget_tokens": budget[0] if budget else None,
+            "budget_seconds": budget[1] if budget else None,
             "steps": 0,
             "reason": None,
             "error": None,
@@ -817,6 +875,11 @@ class Agent:
             bash_timeout=self.bash_timeout,
             max_output=self.max_output,
             env=self.env,
+            session_id=session_id,
+            # ADR-0020: the `task` tool reaches the runtime through here. `None`
+            # (MemoryRuntime, a bare Agent in tests) makes `task` answer
+            # `subagent_unavailable` instead of pretending to spawn.
+            subagents=self.subagents,
         )
 
         # Contract §29: one "step" is one model round; tool-only turns are what
@@ -921,11 +984,15 @@ class Agent:
     def _budget_exhausted(self, turn: dict[str, Any], tokens_used: int) -> str | None:
         """Contract §34 rule 4: ``None`` or the name of the budget that ran out."""
 
-        if self.turn_budget_tokens > 0 and tokens_used > self.turn_budget_tokens:
+        # A subagent child carves a *smaller* budget out of the parent's turn
+        # (ADR-0014 §2), so the effective caps travel on the turn itself.
+        cap_tokens = int(turn.get("budget_tokens") or self.turn_budget_tokens)
+        cap_seconds = float(turn.get("budget_seconds") or self.turn_budget_seconds)
+        if cap_tokens > 0 and tokens_used > cap_tokens:
             return "tokens"
-        if self.turn_budget_seconds > 0:
+        if cap_seconds > 0:
             started = float(turn.get("started_monotonic") or 0.0)
-            if started and time.monotonic() - started > self.turn_budget_seconds:
+            if started and time.monotonic() - started > cap_seconds:
                 return "seconds"
         return None
 
@@ -1886,6 +1953,27 @@ class Agent:
                     )
             except Exception:  # noqa: BLE001 - one row must not stop the cleanup
                 log.debug("could not settle permission %s", request_id, exc_info=True)
+
+    async def force_cancel(self, session_id: str) -> bool:
+        """Cancel a live turn and force the row idle, whatever the turn says.
+
+        ADR-0021's orphan fallback: :meth:`abort` asks the turn to stop and waits
+        for it to unwind, which is the polite path. If a child ignores that (a tool
+        blocked in a syscall) the cascade cannot wait forever — this cancels the
+        task outright and marks the session idle so the parent is not held hostage
+        by a dead child. Returns whether a live task was actually cancelled.
+        """
+
+        task = self._tasks.get(session_id)
+        cancelled = task is not None and not task.done()
+        if cancelled:
+            task.cancel()
+        self._tasks.pop(session_id, None)
+        try:
+            await self._set_status(session_id, "idle")
+        except Exception:  # noqa: BLE001 - bookkeeping must not raise mid-cascade
+            log.debug("could not force %s idle", session_id)
+        return cancelled
 
     async def force_idle(self, session_id: str) -> bool:
         """Reset a session whose status row is stuck, *without* touching a live turn.
