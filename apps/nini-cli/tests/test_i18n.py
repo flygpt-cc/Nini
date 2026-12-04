@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import subprocess  # noqa: S404 - the help text is only real in a fresh process
 import sys
 from pathlib import Path
@@ -133,6 +134,47 @@ def test_every_key_is_paired_and_keeps_its_placeholders() -> None:
         if fields["zh"] != fields["en"]:
             problems.append(f"{key}: placeholders differ {fields['zh']} != {fields['en']}")
     assert not problems, problems
+
+
+def test_every_key_used_in_the_source_exists_in_the_catalog() -> None:
+    """A typo'd `t("tui.shell.jobsExit")` must fail here, not render the key.
+
+    `t()` degrades gracefully (returns the key plus a warning), which is right at
+    runtime but hides the mistake until a user sees `tui.shell.jobsExit` in the
+    transcript. Scanning the source keeps that a test failure instead.
+    """
+
+    pattern = re.compile(r"""\bt\(\s*["']([a-z][A-Za-z0-9_.]*)["']""")
+    source_root = Path(__file__).resolve().parent.parent / "nini_cli"
+    missing: list[str] = []
+    for path in sorted(source_root.rglob("*.py")):
+        for line_no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for key in pattern.findall(line):
+                if key not in CATALOG:
+                    missing.append(f"{path.relative_to(source_root)}:{line_no} {key}")
+    assert not missing, missing
+
+
+def test_the_dynamic_status_keys_all_exist() -> None:
+    """`t(f"status.connection.{state}")` needs every state spelled out."""
+
+    dynamic = [key for key in keys() if key.startswith("status.connection.")]
+    assert dynamic, "the dynamic family should still be catalogued"
+    for state in ("connecting", "connected", "reconnecting", "disconnected"):
+        assert f"status.connection.{state}" in CATALOG
+
+
+def test_shell_job_copy_reads_as_a_finished_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The background `!cmd` footer must name the outcome, not just stop."""
+
+    for lang, exit_copy, killed_copy in (
+        ("zh", "退出码 2", "超时被终止"),
+        ("en", "exit 2", "killed by timeout"),
+    ):
+        monkeypatch.setenv("NINI_LANG", lang)
+        assert exit_copy in t("tui.shell.jobExit", code=2)
+        assert killed_copy in t("tui.shell.jobTimedOut")
+        assert t("tui.shell.jobHeader", command="npm run dev").endswith(("后台运行", "background"))
 
 
 # -------------------------------------------------- 80-column CLI rendering

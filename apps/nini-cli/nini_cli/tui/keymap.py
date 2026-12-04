@@ -340,6 +340,13 @@ ACTIONS: tuple[ActionSpec, ...] = (
         group_key="tui.group.view",
     ),
     ActionSpec(
+        "shell.kill",
+        "<leader>k",
+        "tui.action.shell.kill",
+        "_act_shell_kill",
+        group_key="tui.group.view",
+    ),
+    ActionSpec(
         "files.open",
         "<leader>f",
         "tui.action.files.open",

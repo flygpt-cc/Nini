@@ -35,6 +35,7 @@ from __future__ import annotations
 import os
 import time
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from nini_cli.i18n import error_title, t
@@ -70,6 +71,23 @@ TURN_FINAL_STATES = frozenset(
 
 ``checkpoint_exhausted`` (contract §34) is the one that leaves an action behind:
 the turn paused at the automatic-continuation cap and Enter sends 「继续」.
+"""
+
+SHELL_JOB_HISTORY = 8
+"""How many *finished* `!cmd` blocks stay addressable by ``shell_jobs``.
+
+The transcript keeps every block forever (they are ordinary messages); this cap
+is only about the side table the store needs to route ``shell.output``. Without
+it a long session that runs ``!`` a few hundred times would hold a view — and
+its 8k tail — for every one of them. Running jobs are never trimmed.
+"""
+
+SHELL_TAIL_CHARS = 8_000
+"""How much of a `!cmd` job's output the transcript keeps.
+
+`npm run dev` prints for hours; the daemon already tails its own buffer, and a
+TUI that kept everything would be the process that runs out of memory. The
+newest characters win — that is the part the user is looking at.
 """
 
 MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
@@ -140,6 +158,31 @@ def _tool_input(part: Mapping[str, Any]) -> Any:
     return None
 
 
+@dataclass
+class ShellJobView:
+    """One background `!cmd` as the transcript renders it.
+
+    The block is a normal local system message whose single text part is
+    rewritten on every ``shell.output``. Keeping it in the transcript (rather
+    than in a floating panel) means it scrolls, copies and survives a redraw
+    like any other line — the same choice `!cmd` made before it could stream.
+    """
+
+    job_id: str
+    command: str
+    message_id: str
+    part_id: str
+    status: str = "running"
+    exit_code: int | None = None
+    timed_out: bool = False
+    #: Newest output only, capped at :data:`SHELL_TAIL_CHARS`.
+    tail: str = ""
+
+    @property
+    def finished(self) -> bool:
+        return self.status != "running"
+
+
 class TuiStore:
     """Everything the three zones render, plus the event cursor."""
 
@@ -170,6 +213,8 @@ class TuiStore:
         self.tokens: dict = {"input_tokens": 0, "output_tokens": 0}
         self.turn_started: bool = False
         self._local_seq: int = 0
+        #: `!cmd` jobs this client started, by job id (`shell.background`).
+        self.shell_jobs: dict[str, ShellJobView] = {}
         # §23: the user message that opened the current turn, per session. It is
         # the stable turn key for folded policy approvals.
         self.turn_key: dict[str, str] = {}
@@ -1051,6 +1096,20 @@ class TuiStore:
             sid = _str(data.get("session")) or _str(data.get("session_id")) or session_id
             return self.reorder_queue(sid, data)
 
+        if kind in {"shell.output", "shell.exited"}:
+            # Only jobs this client started are in `shell_jobs`, so another
+            # client's `!cmd` (or a job from a previous run) paints nothing here.
+            job_id = _str(data.get("job_id"))
+            if kind == "shell.output":
+                return self.append_shell_output(job_id, _str(data.get("data")))
+            code = data.get("exit_code")
+            return self.finish_shell_job(
+                job_id,
+                status=_str(data.get("status")),
+                exit_code=code if isinstance(code, int) and not isinstance(code, bool) else None,
+                timed_out=data.get("timed_out") is True,
+            )
+
         if kind in {
             "message.created",
             "message.updated",
@@ -1433,6 +1492,111 @@ class TuiStore:
         pending = [entry for entry in self.permissions if not entry.decision]
         decided = [entry for entry in self.permissions if entry.decision][-8:]
         self.permissions = pending + decided
+
+    # ------------------------------------------------------- background `!cmd`
+    def begin_shell_job(self, job_id: str, command: str, session_id: str | None = None) -> Change:
+        """Start the transcript block a `!cmd` job streams into.
+
+        The block is a local system message with one mutable text part, so
+        every ``shell.output`` repaints one message instead of appending lines.
+        Repeated calls for the same job are idempotent (a reconnect replays
+        ``shell.started``).
+        """
+
+        view = self.shell_jobs.get(job_id)
+        if view is not None:
+            return Change(touched_messages={view.message_id})
+        sid = session_id or self.active_session
+        if not sid:
+            # No transcript open: keep it as chrome, like `add_system_message`.
+            self.pending_notices = [
+                *self.pending_notices[-7:],
+                t("tui.shell.jobHeader", command=command),
+            ]
+            return Change(structural=True)
+        self._local_seq += 1
+        mid = f"local_{self._local_seq}"
+        pid = f"{mid}_part"
+        message = MessageData(id=mid, session=sid, role="system")
+        part = PartData(id=pid, message_id=mid, type="text", text="")
+        self.message_by_id[mid] = message
+        self.parts[pid] = part
+        message.parts.append(pid)
+        self.part_order[mid] = [pid]
+        self.messages.setdefault(sid, []).append(mid)
+        view = ShellJobView(job_id=job_id, command=command, message_id=mid, part_id=pid)
+        self.shell_jobs[job_id] = view
+        self._render_shell_job(view)
+        return Change(touched_messages={mid}, structural=True)
+
+    def running_shell_jobs(self) -> list[ShellJobView]:
+        """Jobs still running, newest last (dict order = start order)."""
+
+        return [view for view in self.shell_jobs.values() if not view.finished]
+
+    def append_shell_output(self, job_id: str, data: str) -> Change:
+        """One ``shell.output`` chunk: keep the newest tail and repaint the block."""
+
+        view = self.shell_jobs.get(job_id)
+        if view is None or not data:
+            return Change()
+        view.tail = (view.tail + data)[-SHELL_TAIL_CHARS:]
+        self._render_shell_job(view)
+        return Change(touched_messages={view.message_id})
+
+    def finish_shell_job(
+        self,
+        job_id: str,
+        *,
+        status: str = "",
+        exit_code: int | None = None,
+        timed_out: bool = False,
+    ) -> Change:
+        """One ``shell.exited``: freeze the status line under the output."""
+
+        view = self.shell_jobs.get(job_id)
+        if view is None:
+            return Change()
+        view.status = status or view.status
+        if view.status == "running":
+            view.status = "exited"
+        view.exit_code = exit_code
+        view.timed_out = timed_out
+        self._render_shell_job(view)
+        self._trim_shell_jobs()
+        return Change(touched_messages={view.message_id})
+
+    def _trim_shell_jobs(self) -> None:
+        """Forget the oldest finished blocks; their text already lives in `parts`."""
+
+        finished = [job_id for job_id, view in self.shell_jobs.items() if view.finished]
+        for job_id in finished[:-SHELL_JOB_HISTORY] if len(finished) > SHELL_JOB_HISTORY else []:
+            del self.shell_jobs[job_id]
+
+    def _render_shell_job(self, view: ShellJobView) -> None:
+        part = self.parts.get(view.part_id)
+        if part is None:
+            return
+        body = view.tail.rstrip() or t("tui.shell.jobWaiting")
+        part.text = f"{t('tui.shell.jobHeader', command=view.command)}\n{body}"
+        if not view.finished:
+            return
+        if view.timed_out:
+            footer = t("tui.shell.jobTimedOut")
+        elif view.status == "killed":
+            footer = t("tui.shell.jobKilled")
+        elif view.exit_code is None:
+            # A daemon that dropped the code (or a proxy that ate the field) must
+            # not render as "exit 0": that reads as success, and the user would
+            # believe a failed command ran fine.
+            footer = t("tui.shell.jobExitUnknown")
+        elif view.exit_code < 0:
+            # `proc.wait()` is negative when a signal ended the process; "exit -9"
+            # means nothing to a shell user, "signal 9" does.
+            footer = t("tui.shell.jobSignal", signal=-view.exit_code)
+        else:
+            footer = t("tui.shell.jobExit", code=view.exit_code)
+        part.text = f"{part.text}\n\n{footer}"
 
     # ------------------------------------------------------------- local text
     def add_system_message(self, text: str, session_id: str | None = None) -> Change:

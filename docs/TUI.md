@@ -983,11 +983,17 @@ hold / 溶解中）。
 | `agent.list` | `ctrl+x a` | Agent 列表 | `_act_agent_list` | app |
 | `agent.cycle` | `shift+tab` | 切换 Agent | `_act_agent_cycle` | app |
 | `input.submit` | `enter` | 发送消息 | `_act_submit` | prompt |
+| `input.submitPriority` | `alt+enter` | 插队发送（忙时排到队首） | `_act_submit_priority` | prompt |
+| `prompt.history.search` | `ctrl+r` | 搜索输入历史 | `_act_history_search` | prompt |
+| `queue.open` | `ctrl+x q` | 打开发送队列 | `_act_queue_open` | app |
+| `files.open` | `ctrl+x f` | 打开文件列表 | `_act_files_open` | app |
+| `import.open` | `ctrl+x i` | 导入 opencode 历史 | `_act_import_open` | app |
 | `input.newline` | `shift+enter` / `ctrl+enter` / `alt+enter` / `ctrl+j` | 输入换行 | `_act_newline` | prompt |
 | `prompt.clear` | `ctrl+c` | 清空草稿 | `_act_prompt_clear` | prompt |
 | `prompt.editor` | `ctrl+x e` | 用 `$EDITOR` 编辑草稿并写回 | `_act_prompt_editor` | app |
 | `prompt.history.previous` | `up` | 上一条输入历史 | `_act_prompt_history_previous` | prompt |
 | `prompt.history.next` | `down` | 下一条输入历史 | `_act_prompt_history_next` | prompt |
+| `shell.kill` | `ctrl+x k` | 终止最近启动的后台 `!cmd`（见 §4.1.4） | `_act_shell_kill` | app |
 | `terminal.toggle` | `ctrl+x t` | 切换终端面板（见差异清单：stub） | `_act_terminal_toggle` | app |
 | `diff.open` | `ctrl+x d` | 查看改动 diff（见差异清单：stub） | `_act_diff_open` | app |
 | `messages.copy` | `ctrl+x y` | 复制选区；无选区则复制最后一条 assistant 文本 | `_act_messages_copy` | app |
@@ -998,10 +1004,10 @@ hold / 溶解中）。
 | `messages.half_page_down` | `ctrl+d` | 下翻半页 | `_act_half_page_down` | messages |
 | `messages.top` | `ctrl+g` | 跳到顶部 | `_act_top` | messages |
 | `messages.bottom` | `end` | 跳到底部 | `_act_bottom` | messages |
-| `dialog.previous` | `up` / `ctrl+p` | 上一项 | 屏幕自身 `action_dialog_previous` | dialog |
-| `dialog.next` | `down` / `ctrl+n` | 下一项 | 屏幕自身 `action_dialog_next` | dialog |
-| `dialog.accept` | `enter` | 选中 | 屏幕自身 `action_dialog_accept` | dialog |
-| `dialog.close` | `escape` | 关闭 | 屏幕自身 `action_dialog_close` | dialog |
+| `dialog.previous` | `up` / `ctrl+p` | 上一项 | `action_dialog_previous` | dialog |
+| `dialog.next` | `down` / `ctrl+n` | 下一项 | `action_dialog_next` | dialog |
+| `dialog.accept` | `enter` | 选中 | `action_dialog_accept` | dialog |
+| `dialog.close` | `escape` | 关闭 | `action_dialog_close` | dialog |
 
 **别名说明**：`command.palette.show` 额外保留 `ctrl+k`；`session.new` 保留 `ctrl+n`；
 `session.sidebar.toggle` 保留 `ctrl+b`；`messages.toggle_card`（`ctrl+t`）是 nini 自有。
@@ -1116,9 +1122,31 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 
 ### 4.1.4 `!cmd` 与 `#note`
 
-- `!cmd`：在该会话 cwd 的 **PTY** 里执行（`POST /api/pty` + `WS /api/pty/{id}`），输出作为一条系统消息进入主区，
-  然后关闭这个一次性 PTY。没有打开会话时先打开最近会话（和直接发消息一致）。
-  终端里的回显、ANSI、提示符会清掉；超过 20s 视为超时，返回已捕获的输出。
+- `!cmd`：在该会话 cwd 里执行，输出作为**一条系统消息**进入主区。两种路径按 daemon 能力自动选择
+  （`supports(client, "start_shell_job")`，即服务端有 `shell.background`）：
+  - **后台任务（新 daemon）**：`POST /api/shell/jobs` 只等「启动」就返回，提示符立刻可用——
+    `!npm run dev` 不会把界面冻住。输出随后以 `shell.output` 事件流进**同一块**并原地改写
+    （只保留最新 8000 字符，见 `SHELL_TAIL_CHARS`），`shell.exited` 在下方冻结尾行：
+    退出码 / 已终止 / 超时被终止 / 退出码未知 / 被信号 N 终止。
+    尾行只说它**确实知道**的事：daemon 没带 `exit_code`（丢帧、旧版本、中间代理吃掉字段）时
+    显示「已结束 · 退出码未知」，**不**回落到 `退出码 0`——那会把「不知道」读成「成功」；
+    进程被信号杀掉时 `proc.wait()` 返回负数，显示「已结束 · 被信号 9 终止」而不是无意义的 `-9`。
+    首块输出到达前块体显示「（等待输出…）」，不是空块。
+    生命周期：`shell.started`（重连重放时复用同一块，不复制）→ 若干 `shell.output` → `shell.exited`。
+    只有本客户端启动的 job 帧会被接收；无会话打开时降级为欢迎页的一行提示。
+    已结束的块在侧表里只保留最近 8 个（`SHELL_JOB_HISTORY`），转录里的块本身不删。
+  - **阻塞路径（旧 daemon，无 job 路由）**：`POST /api/pty` + `WS /api/pty/{id}` 执行完再返回，
+    终端回显、ANSI、提示符清掉，超过 20s 视为超时并返回已捕获的输出。
+  - 两条路径的 403 `root_not_allowed` 共用 R4.2 规则：显示可执行的 hint，
+    **绝不**自动改写会话 cwd。旧 daemon 回退路径见 `test_tui_shell_background.py` 的
+    `test_older_daemon_still_gets_the_blocking_round_trip`。
+- **终止**：`<leader>k`（默认 `ctrl+x k`）停掉**最近启动**的正在运行的后台 job
+  （`kill_shell_job` → `DELETE /api/shell/jobs/{id}`）。按两次停掉最近两个；没有运行中的 job 时
+  提示「没有正在运行的后台命令」。停止后块体就地冻结尾行「已结束 · 已终止」——即使 daemon 的
+  `shell.exited` 帧丢失（socket 已断），转录也不会一直停在「运行中」的样子。
+  只做「最近一个」而不做选择器：常见场景就是一个跑飞的 `!npm run dev`，多一层选择比问题本身更烦。
+  终止成功后额外在主区落一行「已终止后台命令：`<命令>`」——被停的那块往往早已滚出视口，
+  只改它的尾行等于没有反馈，按键看起来像没生效。
 - `#note`：把 `#` 后的内容追加到 `<NINI_HOME>/MEMORY.md`（一行），并在主区回显「已记入记忆：<path>」。
 
 ### 4.1.5 Skills 注册表与 `@skill:` 注入

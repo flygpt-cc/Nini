@@ -9,6 +9,7 @@ here rather than in a screenshot.
 from __future__ import annotations
 
 import asyncio
+import re
 import stat
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -34,6 +35,9 @@ from nini_cli.tui.widgets import (
     RenameScreen,
     SessionsScreen,
 )
+
+REPO = Path(__file__).resolve().parents[3]
+"""Repo root: the doc-sync test reads `docs/TUI.md` from here."""
 
 pytestmark = pytest.mark.asyncio
 
@@ -307,6 +311,7 @@ async def test_default_keymap_matches_opencode() -> None:
         "terminal.toggle": {"<leader>t"},
         "diff.open": {"<leader>d"},
         "messages.copy": {"<leader>y"},
+        "shell.kill": {"<leader>k"},
         "messages.page_up": {"pageup"},
         "messages.page_down": {"pagedown"},
         "messages.half_page_up": {"ctrl+u"},
@@ -320,6 +325,37 @@ async def test_default_keymap_matches_opencode() -> None:
     # Every quick-switch slot is bound.
     for index in range(1, 10):
         assert keymap.keys_for(f"session.quick_switch.{index}") == (f"<leader>{index}",)
+
+
+async def test_the_documented_keymap_table_matches_the_action_table() -> None:
+    """`docs/TUI.md` claims its table is generated from `ACTIONS`. Enforce it.
+
+    The doc can drift in two directions: an action missing from the table (users
+    cannot discover it) or a row naming an action/handler that no longer exists
+    (the doc lies). Both are silent until someone follows the doc and the key
+    does nothing.
+    """
+
+    doc = (REPO / "docs" / "TUI.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| `([a-z][\w.]*)` \| ([^|]+) \| ([^|]+) \| `([\w.]+)` \|", doc, re.M)
+    assert rows, "the keymap table should still parse"
+
+    documented = {action_id for action_id, *_ in rows}
+    actual = {spec.id for spec in ACTIONS}
+    assert documented == actual, {
+        "missing_from_doc": sorted(actual - documented),
+        "stale_in_doc": sorted(documented - actual),
+    }
+
+    # Every action-scoped handler must be a real method on the app. `dialog.*`
+    # rows name a screen method (`action_dialog_*`), which lives elsewhere.
+    app_source = (REPO / "apps" / "nini-cli" / "nini_cli" / "tui" / "app.py").read_text(
+        encoding="utf-8"
+    )
+    for action_id, _keys, _desc, handler in rows:
+        if action_id.startswith("dialog."):
+            continue
+        assert f"def {handler}(" in app_source, (action_id, handler)
 
 
 async def test_key_parsing_accepts_aliases_lists_and_disable_words() -> None:

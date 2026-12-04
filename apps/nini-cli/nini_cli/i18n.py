@@ -520,6 +520,23 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.shell.empty": ("`!` 后需要一条命令", "`!` needs a command"),
     "tui.shell.header": ("终端 · $ {command}", "Terminal · $ {command}"),
     "tui.shell.failed": ("命令执行失败：{detail}", "Command failed: {detail}"),
+    # `!cmd` runs as a background job so the prompt stays usable while it runs.
+    "tui.shell.jobHeader": ("终端 · $ {command} · 后台运行", "Terminal · $ {command} · background"),
+    "tui.shell.jobWaiting": ("（等待输出…）", "(waiting for output…)"),
+    "tui.shell.jobExit": ("已结束 · 退出码 {code}", "finished · exit {code}"),
+    "tui.shell.jobKilled": ("已结束 · 已终止", "finished · killed"),
+    "tui.shell.jobTimedOut": ("已结束 · 超时被终止", "finished · killed by timeout"),
+    "tui.shell.jobExitUnknown": ("已结束 · 退出码未知", "finished · exit code unknown"),
+    "tui.shell.jobSignal": (
+        "已结束 · 被信号 {signal} 终止",
+        "finished · killed by signal {signal}",
+    ),
+    "tui.shell.jobNoneRunning": ("没有正在运行的后台命令", "No background command is running"),
+    "tui.shell.killedNotice": (
+        "已终止后台命令：{command}",
+        "Stopped background command: {command}",
+    ),
+    "tui.action.shell.kill": ("终止最近的后台命令", "Stop the newest background command"),
     "tui.history.title": ("历史搜索 · ctrl+r", "History search · ctrl+r"),
     "tui.history.placeholder": ("输入关键词过滤已发送的输入…", "Filter sent prompts…"),
     "tui.history.empty": ("还没有可搜索的输入历史", "No prompt history yet"),

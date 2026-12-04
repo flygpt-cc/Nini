@@ -2960,13 +2960,18 @@ class NiniTUIApp(App[None]):
             # block, so open the newest one instead of writing to the welcome pane.
             await self._open_recent_session()
         client = self._ensure_client()
-        if not supports(client, "run_shell"):
+        if not (supports(client, "run_shell") or supports(client, "start_shell_job")):
             self.store.add_system_message("! " + t("tui.shell.failed", detail="unsupported"))
             self._refresh_views(Change(structural=True))
             self.prompt.focus()
             return
         session = self.store.active
         cwd = getattr(session, "cwd", None) if session is not None else None
+        if supports(client, "start_shell_job"):
+            # A daemon with `shell.background` does not make the prompt wait:
+            # the job streams into a transcript block while typing stays live.
+            await self._start_shell_job(client, command, cwd=cwd, session=session)
+            return
         try:
             output = await client.run_shell(command, cwd=cwd)  # type: ignore[attr-defined]
         except ShellCwdRefused as exc:
@@ -2981,6 +2986,82 @@ class NiniTUIApp(App[None]):
             header = t("tui.shell.header", command=command)
             body = str(output or "").rstrip() or "(no output)"
             self.store.add_system_message(f"{header}\n{body}")
+        self._refresh_views(Change(structural=True))
+        self._refresh_hint()
+        self.prompt.focus()
+
+    def _act_shell_kill(self, action_id: str = "") -> None:
+        """`<leader>k`: stop the newest background `!cmd`.
+
+        Only one at a time: the common case is a single runaway `npm run dev`,
+        and a picker would be more ceremony than the problem. Jobs are killed
+        newest-first, so pressing it twice stops the last two.
+        """
+
+        running = self.store.running_shell_jobs()
+        if not running:
+            self.run_worker(self._notice(t("tui.shell.jobNoneRunning")), name="notice")
+            return
+        self.run_worker(self._kill_shell_job(running[-1]), name="shell-kill")
+
+    async def _kill_shell_job(self, view: object) -> None:
+        """Ask the daemon to stop a job, then freeze the block either way.
+
+        The daemon also emits ``shell.exited`` with ``status="killed"``; freezing
+        here means the transcript stops looking live even if that frame is lost
+        (dead socket, daemon restarted mid-kill). The event path is idempotent.
+        """
+
+        job_id = str(getattr(view, "job_id", "") or "")
+        if not job_id:
+            return
+        client = self._ensure_client()
+        try:
+            if not supports(client, "kill_shell_job"):
+                raise RuntimeError("unsupported")
+            await client.kill_shell_job(job_id)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001 — a dead daemon lands here too
+            self.store.add_system_message("! " + t("tui.shell.failed", detail=exc))
+        else:
+            self._refresh_views(
+                self.store.finish_shell_job(job_id, status="killed", exit_code=None)
+            )
+            # The block's footer changes, but the block itself is often scrolled
+            # out of view by the time the user wants to stop a job. Without a
+            # line at the bottom, the keypress looks like it did nothing.
+            self.store.add_system_message(
+                t("tui.shell.killedNotice", command=str(getattr(view, "command", "")))
+            )
+        self._refresh_views(Change(structural=True))
+        self._refresh_hint()
+        self.prompt.focus()
+
+    async def _start_shell_job(
+        self, client: TuiClient, command: str, *, cwd: str | None, session: object
+    ) -> None:
+        """`!cmd` on a daemon with `shell.background`: start it and keep typing.
+
+        Only the *start* is awaited. Output arrives later as ``shell.output``
+        events and lands in the block this creates, so a long command never
+        freezes the prompt (the old `run_shell` path had to wait for the marker).
+        """
+
+        sid = getattr(session, "id", None)
+        try:
+            job = await client.start_shell_job(command, cwd=cwd, session=sid)
+        except ShellCwdRefused as exc:
+            # R4.2: same rule as the blocking path — show the fix, keep cwd.
+            path = exc.path or str(cwd or "")
+            hint = exc.hint or f"nini workspace add {path}".strip()
+            self.store.add_system_message("! " + t("tui.shellCwdNotAllowed", path=path, hint=hint))
+        except Exception as exc:  # noqa: BLE001 — a dead daemon lands here too
+            self.store.add_system_message("! " + t("tui.shell.failed", detail=exc))
+        else:
+            job_id = str(job.get("job_id") or "")
+            if not job_id:
+                self.store.add_system_message("! " + t("tui.shell.failed", detail="no job_id"))
+            else:
+                self._refresh_views(self.store.begin_shell_job(job_id, command, session_id=sid))
         self._refresh_views(Change(structural=True))
         self._refresh_hint()
         self.prompt.focus()

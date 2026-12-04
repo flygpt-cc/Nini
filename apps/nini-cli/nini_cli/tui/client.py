@@ -86,6 +86,10 @@ class TuiClient(Protocol):
 
     async def run_shell(self, command: str, cwd: str | None = None) -> str: ...
 
+    async def start_shell_job(
+        self, command: str, *, cwd: str | None = None, session: str | None = None
+    ) -> dict[str, Any]: ...
+
     def events(
         self, since: int = 0, *, reconnect: bool = True
     ) -> AsyncIterator[dict[str, Any]]: ...
@@ -389,6 +393,27 @@ class NiniClientAdapter:
         if not isinstance(items, list):
             return []
         return [item for item in items if isinstance(item, dict)]
+
+    async def start_shell_job(
+        self, command: str, *, cwd: str | None = None, session: str | None = None
+    ) -> dict[str, Any]:
+        """`!cmd` on a daemon that has background jobs: return before it finishes.
+
+        Present only when the SDK has the route (``supports(client,
+        "start_shell_job")``), which is how the TUI tells a daemon with
+        ``shell.background`` from an older one that can only do :meth:`run_shell`.
+        """
+
+        self.requests.add("shell.start")
+        return await self._client.start_shell_job(command, cwd=cwd, session=session)
+
+    async def get_shell_job(self, job_id: str) -> dict[str, Any]:
+        self.requests.add("shell.get")
+        return await self._client.get_shell_job(job_id)
+
+    async def kill_shell_job(self, job_id: str) -> dict[str, Any]:
+        self.requests.add("shell.kill")
+        return await self._client.kill_shell_job(job_id)
 
     async def run_shell(self, command: str, cwd: str | None = None) -> str:
         """`!cmd`: one command in a throwaway PTY, output returned as text.
