@@ -3,6 +3,7 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
+  BackHandler,
   Pressable,
   StyleSheet,
   Text,
@@ -23,6 +24,8 @@ import { DemoBanner } from './src/components/DemoBanner';
 import { DetailsSheet } from './src/components/DetailsSheet';
 import { ModelSheet } from './src/components/ModelSheet';
 import { SessionsSidebar } from './src/components/SessionsSidebar';
+import { SubagentSheet } from './src/components/SubagentSheet';
+import { SwipeBack } from './src/components/SwipeBack';
 import { ThemeMenu } from './src/components/ThemeMenu';
 import { resolveLayout } from './src/layout/breakpoints';
 import type { ChatTool } from './src/layout/chat-tools';
@@ -32,6 +35,13 @@ import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
 import { TerminalScreen } from './src/screens/TerminalScreen';
+import {
+  parentIdOf,
+  subagentLabelOf,
+  timelineSessionRows,
+  type SubagentChild,
+  type SubagentSummary,
+} from './src/sessions/subagents';
 import { PairingSheet } from './src/components/PairingSheet';
 import { planPairingSwitch } from './src/layout/addressbook';
 import { removePairing, renamePairing } from './src/pairings/runtime';
@@ -42,6 +52,7 @@ import { shortcutLabel, type ShortcutAction } from './src/shortcuts/keys';
 import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
 import { StoreProvider, useStore } from './src/store/StoreProvider';
 import { sortedSessions } from './src/store/selectors';
+import type { Session } from './src/api/types';
 import { t } from './src/i18n';
 import { hydrateLang, refreshLang } from './src/lang/runtime';
 import { useLang } from './src/lang/useLang';
@@ -56,12 +67,19 @@ import {
 
 type ScreenBack =
   | { name: 'sessions' }
-  | { name: 'chat'; sessionId: string };
+  | { name: 'chat'; sessionId: string; readOnly?: ReadOnlyCrumb };
+
+/** Contract §33: breadcrumb + 只读 badge for a sub-session opened from the fold. */
+interface ReadOnlyCrumb {
+  parentId: string;
+  parentTitle: string;
+  label: string;
+}
 
 type Screen =
   | { name: 'connect'; updatePairingId?: string }
   | { name: 'sessions' }
-  | { name: 'chat'; sessionId: string }
+  | { name: 'chat'; sessionId: string; readOnly?: ReadOnlyCrumb }
   | { name: 'files'; backTo: ScreenBack }
   | { name: 'terminal'; backTo: ScreenBack };
 
@@ -102,9 +120,14 @@ function Shell() {
     createSession,
     connect,
     disconnect,
+    api,
   } = useStore();
   const pairingState = usePairings();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
+  const [subagentSheet, setSubagentSheet] = useState<{
+    parent: Session;
+    summary: SubagentSummary;
+  } | null>(null);
   const [modelSheet, setModelSheet] = useState(false);
   const [themeOpen, setThemeOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -145,6 +168,9 @@ function Shell() {
     if (!seenSessions.current) return;
     setScreen((current) => {
       if (current.name !== 'chat') return current;
+      // A read-only sub-session is not part of the root list; its row arrives
+      // from the snapshot, so "not in state" must not bounce the user out.
+      if (current.readOnly) return current;
       if (state.sessions[current.sessionId]) return current;
       const next = sortedSessions(state)[0];
       return next ? { name: 'chat', sessionId: next.id } : { name: 'sessions' };
@@ -240,9 +266,72 @@ function Shell() {
     [anyRunning, connect, currentPairingId, disconnect, openUpdateCode],
   );
 
-  const openSession = useCallback((sessionId: string) => {
-    setScreen({ name: 'chat', sessionId });
+  const openSession = useCallback(
+    (sessionId: string, crumb?: ReadOnlyCrumb) => {
+      if (crumb) {
+        setScreen({ name: 'chat', sessionId, readOnly: crumb });
+        return;
+      }
+      // A pinned/child row tapped directly: keep it read-only with the same
+      // breadcrumb the inline row would have produced.
+      const target = state.sessions[sessionId];
+      const parentId = parentIdOf(target);
+      if (parentId) {
+        const parent = state.sessions[parentId];
+        setScreen({
+          name: 'chat',
+          sessionId,
+          readOnly: {
+            parentId,
+            parentTitle: parent?.title || parentId,
+            label: subagentLabelOf(target) ?? target?.title ?? sessionId,
+          },
+        });
+        return;
+      }
+      setScreen({ name: 'chat', sessionId });
+    },
+    [state.sessions],
+  );
+
+  /** Inline child row / sheet row: open the read-only sub-session view. */
+  const openSubagent = useCallback((parent: Session, child: SubagentChild) => {
+    setSubagentSheet(null);
+    setScreen({
+      name: 'chat',
+      sessionId: child.id,
+      readOnly: { parentId: parent.id, parentTitle: parent.title || parent.id, label: child.label },
+    });
   }, []);
+
+  const viewAllSubagents = useCallback((parent: Session, summary: SubagentSummary) => {
+    setSubagentSheet({ parent, summary });
+  }, []);
+
+  /**
+   * One "back" for the header button, edge swipe and Android hardware key.
+   * The session list is the root: nothing to pop there.
+   */
+  const goBack = useCallback(() => {
+    setScreen((current) => {
+      if (current.name === 'chat') return { name: 'sessions' };
+      if (current.name === 'files' || current.name === 'terminal') return current.backTo;
+      return current;
+    });
+  }, []);
+
+  const canGoBack = screen.name === 'chat' || screen.name === 'files' || screen.name === 'terminal';
+
+  // Android hardware back: pop the same screens the swipe pops; on the session
+  // list return `false` so the OS closes the app normally.
+  useEffect(() => {
+    if (!canGoBack) return;
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+      goBack();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [canGoBack, goBack]);
 
   /**
    * One entry point for the chat header tabs, `/files` · `/terminal`, the
@@ -255,7 +344,7 @@ function Shell() {
     setScreen((current) => {
       const backTo: ScreenBack =
         current.name === 'chat'
-          ? { name: 'chat', sessionId: current.sessionId }
+          ? { name: 'chat', sessionId: current.sessionId, readOnly: current.readOnly }
           : current.name === 'files' || current.name === 'terminal'
             ? current.backTo
             : { name: 'sessions' };
@@ -359,7 +448,7 @@ function Shell() {
     [shortcuts.platform, lang],
   );
 
-  const paletteSessions = useMemo(() => sortedSessions(state), [state]);
+  const paletteSessions = useMemo(() => timelineSessionRows(sortedSessions(state)), [state]);
   const paletteLabel = shortcutLabel('palette', shortcuts.platform);
 
   if (!ready) {
@@ -400,6 +489,7 @@ function Shell() {
       return (
         <ChatScreen
           sessionId={screen.sessionId}
+          readOnly={screen.readOnly ?? null}
           onBack={() => setScreen({ name: 'sessions' })}
           onOpenSession={openSession}
           onOpenTool={openTool}
@@ -412,7 +502,11 @@ function Shell() {
     if (showSidebar)
       return <EmptyPane onOpenPalette={() => setPaletteOpen(true)} paletteLabel={paletteLabel} />;
     return (
-      <SessionsScreen onOpenSession={openSession} />
+      <SessionsScreen
+        onOpenSession={openSession}
+        onOpenSubagent={openSubagent}
+        onViewAllSubagents={viewAllSubagents}
+      />
     );
   };
 
@@ -447,11 +541,21 @@ function Shell() {
             onToggleCollapse={() => setSidebarCollapsed((value) => !value)}
             activeSessionId={activeSessionId}
             onOpenSession={openSession}
+            onOpenSubagent={openSubagent}
+            onViewAllSubagents={viewAllSubagents}
             onOpenPalette={() => setPaletteOpen(true)}
             paletteLabel={paletteLabel}
           />
         ) : null}
-        <View style={styles.main}>{renderPane()}</View>
+        <View style={styles.main}>
+          {canGoBack ? (
+            <SwipeBack onBack={goBack} enabled>
+              {renderPane()}
+            </SwipeBack>
+          ) : (
+            renderPane()
+          )}
+        </View>
       </View>
 
       <CommandPalette
@@ -465,6 +569,15 @@ function Shell() {
       />
 
       <ThemeMenu visible={themeOpen} onClose={() => setThemeOpen(false)} />
+
+      <SubagentSheet
+        visible={subagentSheet !== null}
+        parent={subagentSheet?.parent ?? null}
+        summary={subagentSheet?.summary ?? null}
+        client={api}
+        onClose={() => setSubagentSheet(null)}
+        onOpenChild={openSubagent}
+      />
 
       <DetailsSheet
         visible={detailsOpen}

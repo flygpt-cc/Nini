@@ -4,14 +4,20 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ErrorBanner } from '../components/ErrorBanner';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { Toast } from '../components/Toast';
+import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import type { Session } from '../api/types';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useSessionActions } from '../sessions/useSessionActions';
 
 export interface SessionsScreenProps {
   onOpenSession(sessionId: string): void;
+  /** Contract §33: inline child row → read-only sub-session view. */
+  onOpenSubagent?(parent: Session, child: SubagentChild): void;
+  /** Contract §33: 查看全部 → bottom sheet with lazy `/children`. */
+  onViewAllSubagents?(parent: Session, summary: SubagentSummary): void;
   /** iPad `⌘K` chip; the phone toolbar only carries the new-session action. */
   onOpenPalette?(): void;
   paletteLabel?: string;
@@ -29,6 +35,8 @@ export interface SessionsScreenProps {
  */
 export function SessionsScreen({
   onOpenSession,
+  onOpenSubagent,
+  onViewAllSubagents,
   onOpenPalette,
   paletteLabel,
 }: SessionsScreenProps) {
@@ -126,6 +134,8 @@ export function SessionsScreen({
         sessions={sessions}
         pinned={pinned}
         onOpenSession={onOpenSession}
+        onOpenSubagent={onOpenSubagent}
+        onViewAllSubagents={onViewAllSubagents}
         onSessionActions={requestActions}
         writable={writable}
         refreshing={refreshing}

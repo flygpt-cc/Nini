@@ -3,6 +3,13 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Session } from '../api/types';
 import { t } from '../i18n';
+import { badgeAria, badgeText, childMetaLine } from '../sessions/subagent-copy';
+import {
+  hasOverflowChildren,
+  inlineChildList,
+  type SubagentChild,
+  type SubagentSummary,
+} from '../sessions/subagents';
 import { formatRelative, sessionStatusLabel } from '../store/selectors';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
@@ -21,6 +28,21 @@ export interface SessionRowProps {
   compact?: boolean;
   /** Render the 置顶 marker (contract §32). Defaults to the row's own `pinned_at`. */
   pinned?: boolean;
+  /** Contract §33: the parent's children, when it has any. Omitted = no fold UI. */
+  summary?: SubagentSummary | null;
+  /** Inline list open? The list owns this so only one parent is expanded. */
+  expanded?: boolean;
+  /** Tap the badge: expand / collapse the inline list. */
+  onToggleSubagents?(session: Session): void;
+  /** Tap an inline child: open the read-only sub-session. */
+  onOpenSubagent?(child: SubagentChild): void;
+  /** `查看全部 N 个…`: open the sheet and lazily load `/children`. */
+  onViewAllSubagents?(session: Session, summary: SubagentSummary): void;
+  /**
+   * 置顶 shows every pinned row, sub-sessions included. This is the `↳ label`
+   * marker such a row carries; `null` for a root row.
+   */
+  subagentMarker?: string | null;
 }
 
 function statusColor(status: Session['status'], colors: Palette): string {
@@ -44,6 +66,12 @@ export function SessionRow({
   selected = false,
   compact = false,
   pinned,
+  summary = null,
+  expanded = false,
+  onToggleSubagents,
+  onOpenSubagent,
+  onViewAllSubagents,
+  subagentMarker = null,
 }: SessionRowProps) {
   const [hovered, setHovered] = useState(false);
   const { colors } = useTheme();
@@ -52,6 +80,8 @@ export function SessionRow({
   const title = session.title || session.id;
   const actionable = typeof onRequestActions === 'function';
   const isPinned = pinned ?? Boolean(session.pinned_at);
+  const inlineChildren = summary ? inlineChildList(summary) : [];
+  const overflow = summary ? hasOverflowChildren(summary) : false;
 
   return (
     <Pressable
@@ -80,6 +110,15 @@ export function SessionRow({
     >
       {selected ? <View style={styles.rail} /> : null}
       <View style={styles.header}>
+        {subagentMarker ? (
+          <Text
+            style={styles.subagentMarker}
+            numberOfLines={1}
+            testID={`session-subagent-marker-${session.id}`}
+          >
+            {subagentMarker}
+          </Text>
+        ) : null}
         <Text style={[styles.title, selected ? styles.titleSelected : null]} numberOfLines={1}>
           {title}
         </Text>
@@ -106,6 +145,66 @@ export function SessionRow({
           {formatRelative(session.updated_at || session.created_at || '')}
         </Text>
       </View>
+      {summary && typeof onToggleSubagents === 'function' ? (
+        <View style={styles.subagents} testID={`session-subagents-${session.id}`}>
+          <Pressable
+            onPress={() => onToggleSubagents(session)}
+            accessibilityRole="button"
+            accessibilityLabel={badgeAria(summary)}
+            accessibilityState={{ expanded }}
+            hitSlop={8}
+            testID={`session-subagents-toggle-${session.id}`}
+            style={({ pressed }) => [styles.badge, pressed ? styles.pressed : null]}
+          >
+            <Text style={styles.badgeText} numberOfLines={1}>
+              {badgeText(summary)}
+            </Text>
+          </Pressable>
+          {expanded ? (
+            <View
+              style={styles.inline}
+              accessibilityLabel={t('subagents.inlineAria', { title })}
+              testID={`subagent-inline-list-${session.id}`}
+            >
+              {inlineChildren.map((child) => (
+                <Pressable
+                  key={child.id}
+                  onPress={() => onOpenSubagent?.(child)}
+                  accessibilityRole="button"
+                  accessibilityLabel={`${child.label} ${childMetaLine(child)}`}
+                  testID={`subagent-inline-${child.id}`}
+                  style={({ pressed }) => [
+                    styles.inlineRow,
+                    pressed ? styles.inlinePressed : null,
+                  ]}
+                >
+                  <Text style={styles.inlineLabel} numberOfLines={1}>
+                    {child.label}
+                  </Text>
+                  <Text style={styles.inlineMeta} numberOfLines={1}>
+                    {childMetaLine(child)}
+                  </Text>
+                </Pressable>
+              ))}
+              {overflow && typeof onViewAllSubagents === 'function' ? (
+                <Pressable
+                  onPress={() => onViewAllSubagents(session, summary)}
+                  accessibilityRole="button"
+                  testID={`subagent-viewall-${session.id}`}
+                  style={({ pressed }) => [
+                    styles.viewAll,
+                    pressed ? styles.inlinePressed : null,
+                  ]}
+                >
+                  <Text style={styles.viewAllText}>
+                    {t('subagents.viewAll', { count: summary.total })}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
       {actionable ? (
         <Pressable
           onPress={() => onRequestActions(session)}
@@ -193,6 +292,73 @@ const makeStyles = (colors: Palette) =>
     fontSize: 15,
     fontWeight: '600',
     color: colors.text,
+  },
+  subagentMarker: {
+    flexShrink: 0,
+    maxWidth: '45%',
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.indigoText,
+  },
+  subagents: {
+    gap: 2,
+    paddingTop: 2,
+  },
+  badge: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    alignSelf: 'flex-start',
+    gap: 5,
+    paddingVertical: 2,
+    paddingRight: 6,
+  },
+  badgeText: {
+    flexShrink: 1,
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.indigoText,
+  },
+  pressed: {
+    opacity: 0.6,
+  },
+  inline: {
+    marginTop: 2,
+    marginLeft: 10,
+    borderLeftWidth: StyleSheet.hairlineWidth,
+    borderLeftColor: colors.lineStrong,
+    paddingLeft: spacing.sm,
+  },
+  inlineRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    paddingVertical: 6,
+    borderRadius: radius.sm,
+    paddingHorizontal: 4,
+  },
+  inlinePressed: {
+    backgroundColor: colors.selected,
+  },
+  inlineLabel: {
+    flexShrink: 0,
+    maxWidth: '40%',
+    fontSize: 12,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  inlineMeta: {
+    flex: 1,
+    fontSize: 11,
+    color: colors.faint,
+  },
+  viewAll: {
+    paddingVertical: 7,
+    paddingHorizontal: 4,
+  },
+  viewAllText: {
+    fontSize: 11,
+    fontWeight: '700',
+    color: colors.indigoText,
   },
   titleSelected: {
     color: colors.text,

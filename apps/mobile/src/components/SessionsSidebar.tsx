@@ -8,7 +8,9 @@ import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useSessionActions } from '../sessions/useSessionActions';
+import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import type { Session } from '../api/types';
 
 export interface SessionsSidebarProps {
   /** Width chosen by `resolveLayout` (300–320pt, or 56pt collapsed). */
@@ -17,6 +19,10 @@ export interface SessionsSidebarProps {
   onToggleCollapse(): void;
   activeSessionId: string | null;
   onOpenSession(sessionId: string): void;
+  /** Contract §33: inline child row → read-only sub-session view. */
+  onOpenSubagent?(parent: Session, child: SubagentChild): void;
+  /** Contract §33: 查看全部 → bottom sheet with lazy `/children`. */
+  onViewAllSubagents?(parent: Session, summary: SubagentSummary): void;
   onOpenPalette(): void;
   /** `⌘K` chip label, platform-formatted. */
   paletteLabel: string;
@@ -39,6 +45,8 @@ export function SessionsSidebar({
   onToggleCollapse,
   activeSessionId,
   onOpenSession,
+  onOpenSubagent,
+  onViewAllSubagents,
   onOpenPalette,
   paletteLabel,
 }: SessionsSidebarProps) {
@@ -163,6 +171,8 @@ export function SessionsSidebar({
           pinned={pinned}
           selectedId={activeSessionId}
           onOpenSession={onOpenSession}
+          onOpenSubagent={onOpenSubagent}
+          onViewAllSubagents={onViewAllSubagents}
           onSessionActions={requestActions}
           writable={writable}
           refreshing={refreshing}

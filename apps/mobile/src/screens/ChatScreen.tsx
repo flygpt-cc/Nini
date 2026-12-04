@@ -62,6 +62,11 @@ import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '
 export interface ChatScreenProps {
   sessionId: string;
   onBack(): void;
+  /**
+   * Contract §33: a sub-session opened from the fold. Read-only: no composer,
+   * no start/stop, no approvals — only the transcript and a breadcrumb back.
+   */
+  readOnly?: { parentTitle: string; label: string } | null;
   /** `/sessions`, `/files`, `/model`, `/new` need the shell's navigation. */
   onOpenSession?(sessionId: string): void;
   /**
@@ -98,6 +103,7 @@ function fileGlyph(hit: FileHit): string {
 export function ChatScreen({
   sessionId,
   onBack,
+  readOnly = null,
   onOpenSession,
   onOpenTool,
   onOpenModel,
@@ -390,10 +396,12 @@ export function ChatScreen({
   useEffect(
     () =>
       registerChatCommandHandler((command) => {
+        // A read-only child view must not be able to send or stop anything.
+        if (readOnly) return;
         if (command === 'send') void send(false);
         else void stop();
       }),
-    [send, stop],
+    [send, stop, readOnly],
   );
 
   // ---------------------------------------------------- completion behaviour
@@ -624,8 +632,9 @@ export function ChatScreen({
   }, []);
 
   // Files / terminal belong to the open session; without one there is nothing
-  // for them to act on, so the header renders no tools at all.
-  const toolTabs = chatToolTabs(session !== null);
+  // for them to act on, so the header renders no tools at all. A read-only
+  // sub-session also exposes no tools (terminal is writable).
+  const toolTabs = readOnly ? [] : chatToolTabs(session !== null);
 
   return (
     <View style={[styles.flex, { paddingBottom: keyboard.inset }]} onLayout={onPaneLayout}>
@@ -640,6 +649,18 @@ export function ChatScreen({
             <Text style={styles.back}>{t('mobile.chat.back')}</Text>
           </Pressable>
           <View style={styles.headerTexts}>
+            {readOnly ? (
+              <View style={styles.crumbRow} testID="subagent-breadcrumb">
+                <Text style={styles.crumbText} numberOfLines={1}>
+                  {readOnly.parentTitle}
+                  {' › '}
+                  <Text style={styles.crumbLabel}>{readOnly.label}</Text>
+                </Text>
+                <Text style={styles.readOnlyBadge} testID="subagent-readonly-badge">
+                  {t('subagents.readOnly')}
+                </Text>
+              </View>
+            ) : null}
             <Text style={styles.title} numberOfLines={1}>
               {session?.title || sessionId}
             </Text>
@@ -674,7 +695,7 @@ export function ChatScreen({
               ) : null}
             </View>
           </View>
-          {running ? (
+          {running && !readOnly ? (
             <Pressable
               onPress={stop}
               disabled={aborting}
@@ -794,7 +815,9 @@ export function ChatScreen({
       ) : null}
 
       {/* Everything below the transcript, measured as one band: the sheet is
-          sized from what this band and the header leave over. */}
+          sized from what this band and the header leave over. A read-only child
+          view has no composer at all: no send, no stop, no approvals. */}
+      {readOnly ? null : (
       <View onLayout={onBottomLayout}>
         <ScrollView
           // Approval cards / relay notice can be tall; they scroll instead of
@@ -971,6 +994,7 @@ export function ChatScreen({
           </View>
         </View>
       </View>
+      )}
 
       {/* §28 toast: "cleared N queued prompts" / "queue action failed". Sits
           just above the bottom band, inside the keyboard-safe pane. */}
@@ -1008,6 +1032,31 @@ const makeStyles = (colors: Palette) =>
       flex: 1,
       minWidth: 0,
       gap: 1,
+    },
+    crumbRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 6,
+    },
+    crumbText: {
+      flexShrink: 1,
+      fontSize: 11,
+      color: colors.muted,
+    },
+    crumbLabel: {
+      fontWeight: '700',
+      color: colors.text,
+    },
+    readOnlyBadge: {
+      flexShrink: 0,
+      paddingHorizontal: 6,
+      paddingVertical: 1,
+      borderRadius: radius.sm,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      fontSize: 10,
+      fontWeight: '700',
+      color: colors.muted,
     },
     subtitleRow: {
       flexDirection: 'row',

@@ -1562,6 +1562,118 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已置顶：{title}',
     en: 'Pinned: {title}',
   },
+  'subagents.badge': {
+    zh: '↳ {count} 个子代理',
+    en: '↳ {count} subagents',
+  },
+  'subagents.badge.one': {
+    zh: '↳ 1 个子代理',
+    en: '↳ 1 subagent',
+  },
+  'subagents.badge.running': {
+    zh: '↳ {count} 个子代理 · {running} 运行中',
+    en: '↳ {count} subagents · {running} running',
+  },
+  'subagents.badge.aria': {
+    zh: '{count} 个子代理，展开或收起列表',
+    en: '{count} subagents — expand or collapse',
+  },
+  'subagents.badge.ariaRunning': {
+    zh: '{count} 个子代理，{running} 个运行中，展开或收起列表',
+    en: '{count} subagents, {running} running — expand or collapse',
+  },
+  'subagents.pinnedChild': {
+    zh: '↳ {label}',
+    en: '↳ {label}',
+  },
+  'subagents.pinnedChildFallback': {
+    zh: '↳ 子代理',
+    en: '↳ subagent',
+  },
+  'subagents.viewAll': {
+    zh: '查看全部 {count} 个…',
+    en: 'View all {count}…',
+  },
+  'subagents.inlineAria': {
+    zh: '「{title}」的子代理',
+    en: 'Subagents of “{title}”',
+  },
+  'subagents.sheetTitle': {
+    zh: '「{title}」的子代理',
+    en: 'Subagents of “{title}”',
+  },
+  'subagents.sheetHint': {
+    zh: '子代理只读：不能在这里启动、停止或继续对话。',
+    en: 'Subagents are read-only: nothing here can start, stop or reply.',
+  },
+  'subagents.loading': {
+    zh: '正在读取子代理…',
+    en: 'Loading subagents…',
+  },
+  'subagents.loadFailed': {
+    zh: '读取子代理失败',
+    en: "Couldn't load the subagents",
+  },
+  'subagents.empty': {
+    zh: '这个会话没有子代理。',
+    en: 'This session has no subagents.',
+  },
+  'subagents.close': {
+    zh: '关闭',
+    en: 'Close',
+  },
+  'subagents.back': {
+    zh: '返回',
+    en: 'Back',
+  },
+  'subagents.readOnly': {
+    zh: '只读',
+    en: 'Read-only',
+  },
+  'subagents.parent': {
+    zh: '父会话',
+    en: 'Parent',
+  },
+  'subagents.transcriptEmpty': {
+    zh: '这个子代理还没有输出。',
+    en: 'This subagent has not produced any output yet.',
+  },
+  'subagents.transcriptFailed': {
+    zh: '读取这个子代理的记录失败。',
+    en: 'Could not load this subagent’s transcript.',
+  },
+  'subagents.meta': {
+    zh: '{status} · {span} · {tools} 次工具',
+    en: '{status} · {span} · {tools} tool calls',
+  },
+  'subagents.metaNoSpan': {
+    zh: '{status} · {tools} 次工具',
+    en: '{status} · {tools} tool calls',
+  },
+  'subagents.status.running': {
+    zh: '运行中',
+    en: 'Running',
+  },
+  'subagents.status.idle': {
+    zh: '空闲',
+    en: 'Idle',
+  },
+  'subagents.status.done': {
+    zh: '已完成',
+    en: 'Done',
+  },
+  'subagents.status.error': {
+    zh: '失败',
+    en: 'Failed',
+  },
+  'subagents.status.queued': {
+    zh: '排队中',
+    en: 'Queued',
+  },
+  'subagents.status.unknown': {
+    zh: '未知',
+    en: 'Unknown',
+  },
   'sessions.search.placeholder': {
     zh: '搜索会话',
     en: 'Search sessions',

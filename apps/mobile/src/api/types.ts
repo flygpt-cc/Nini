@@ -39,6 +39,39 @@ export { PROTOCOL_VERSION } from '@nini/sdk-ts';
 /** The phone keeps a flat file list for its one-level browser. */
 export type FileEntry = FileNode;
 
+/**
+ * Contract §33 additive session fields. The SDK `Session` carries
+ * `[key: string]: unknown`, so REST/WS rows already keep them and the reducer
+ * stores the whole object; this alias makes the fields explicit for screens.
+ * Parsing lives in `src/sessions/subagents.ts` (total, never throws).
+ */
+export interface SessionSubagentFields {
+  /** `ses_…` of the parent; `null`/absent on a root row. */
+  parent_id?: string | null;
+  /** `root` | `subagent`; the service derives it from `parent_id`. */
+  kind?: 'root' | 'subagent' | string;
+  /** Agent name (`explore` / `plan` / …) of a sub-session. */
+  label?: string | null;
+  /** Present only on a parent with at least one child. */
+  subagent_summary?: {
+    total: number;
+    running: number;
+    descendants: number;
+    children: Array<{
+      id: string;
+      label: string | null;
+      status: string;
+      started_at: string | null;
+      finished_at: string | null;
+      tool_calls: number;
+      tokens: number;
+    }>;
+  } | null;
+}
+
+/** A session row with the §33 fields available to the fold UI. */
+export type SessionWithSubagents = Session & SessionSubagentFields;
+
 /** UI connection phases (the SDK's ConnState mapped by StoreProvider). */
 export type ConnectionPhase =
   'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline' | 'error';

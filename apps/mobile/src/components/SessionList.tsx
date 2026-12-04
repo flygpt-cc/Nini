@@ -18,6 +18,13 @@ import {
   groupSessionsByDay,
   type SessionSection,
 } from '../sessions/grouping';
+import {
+  pinnedSubagentMarker,
+  subagentSummaryOf,
+  timelineSessionRows,
+  type SubagentChild,
+  type SubagentSummary,
+} from '../sessions/subagents';
 import { formatDayKey } from '../store/selectors';
 import { spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { SessionRow } from './SessionRow';
@@ -29,6 +36,14 @@ export interface SessionListProps {
   pinned?: Session[];
   selectedId?: string | null;
   onOpenSession(sessionId: string): void;
+  /**
+   * Tap an inline sub-session row: open the read-only child view. The list
+   * passes the parent so the shell can draw the breadcrumb even when the child
+   * row itself is not in `state.sessions` (the service only lists roots).
+   */
+  onOpenSubagent?(parent: Session, child: SubagentChild): void;
+  /** `查看全部 N 个…`: open the sheet and lazily load `/children`. */
+  onViewAllSubagents?(parent: Session, summary: SubagentSummary): void;
   /** Long press / `⋯` on a row: open the action sheet (置顶 / 删除), phone + iPad. */
   onSessionActions?(session: Session): void;
   /** Writes require `canUseRest && phase === 'online'`; also gates pull-to-refresh. */
@@ -79,6 +94,8 @@ export function SessionList({
   pinned = [],
   selectedId = null,
   onOpenSession,
+  onOpenSubagent,
+  onViewAllSubagents,
   onSessionActions,
   writable,
   refreshing,
@@ -97,13 +114,17 @@ export function SessionList({
   const styles = useThemedStyles(makeStyles);
   const lang = useLang();
   const [query, setQuery] = useState('');
+  /** Which parents have their inline list open (default:全部折叠). */
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const searching = query.trim().length > 0;
 
   // The filter is local: only rows already loaded are searched. The hint below
   // tells the user older rows need another page instead of pretending "no match".
   const filtered = useMemo(
     () => ({
-      sessions: filterSessionsByTitle(sessions, query),
+      // An older service still lists sub-sessions in `items`; they must never
+      // become timeline rows. The 置顶 block keeps every pinned row (below).
+      sessions: timelineSessionRows(filterSessionsByTitle(sessions, query)),
       pinned: filterSessionsByTitle(pinned, query),
     }),
     [sessions, pinned, query],
@@ -156,16 +177,27 @@ export function SessionList({
         // prop that tells VirtualizedList to repaint its recycled cells.
         extraData={lang}
         keyExtractor={(item) => item.id}
-        renderItem={({ item, section }) => (
-          <SessionRow
-            session={item}
-            onPress={onOpenSession}
-            onRequestActions={onSessionActions}
-            selected={selectedId === item.id}
-            compact={compact}
-            pinned={section.kind === 'pinned'}
-          />
-        )}
+        renderItem={({ item, section }) => {
+          const summary = subagentSummaryOf(item);
+          return (
+            <SessionRow
+              session={item}
+              onPress={onOpenSession}
+              onRequestActions={onSessionActions}
+              selected={selectedId === item.id}
+              compact={compact}
+              pinned={section.kind === 'pinned'}
+              summary={summary}
+              expanded={expanded[item.id] === true}
+              onToggleSubagents={(session) =>
+                setExpanded((current) => ({ ...current, [session.id]: !current[session.id] }))
+              }
+              onOpenSubagent={(child) => onOpenSubagent?.(item, child)}
+              onViewAllSubagents={(parent, value) => onViewAllSubagents?.(parent, value)}
+              subagentMarker={pinnedSubagentMarker(item)}
+            />
+          );
+        }}
         renderSectionHeader={({ section }) => (
           <View style={styles.sectionHeader}>
             <Text style={styles.sectionTitle}>{sectionLabel(section)}</Text>
