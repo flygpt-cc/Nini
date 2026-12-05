@@ -164,9 +164,7 @@ class TaskTool(Tool):
             label = args.get("label") or "subagent"
             if not isinstance(label, str):
                 raise ToolError("label must be a string", code="bad_arguments")
-            return [
-                SubagentSpec(prompt=prompt, label=label, detach=bool(args.get("detach")))
-            ]
+            return [SubagentSpec(prompt=prompt, label=label, detach=bool(args.get("detach")))]
 
         if not isinstance(raw_tasks, list) or not raw_tasks:
             raise ToolError("tasks must be a non-empty array", code="bad_arguments")

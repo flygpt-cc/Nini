@@ -1158,12 +1158,18 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 - prompt 里的 `@skill:<name>` 由 core 展开（文本中间也识别），作为**本轮 system 追加**：
   每个 skill 一个 `<skill name=… source=… dir=…>` 块，单条正文上限 **4KB**（超出截断；
   注记给出原始大小、`SKILL.md` 绝对路径、**截断处的 0-based 行号**（可直接作 `read` 的 `offset` 续读），
-  以及尚未注入的 `##` 章节名 @行号 —— 绝大多数 skill 都超 4KB（最长 81KB，只注入 5%），
-  「去读剩下 76KB」没有地图就不是模型能执行的指令），
+  以及尚未注入的 `##` 章节名 @行号（超过 8 个时末条写作「…另有 N 个」——只写一个 `…` 会被
+  读成「没有更多章节」，正好是这张地图要避免的死胡同）—— 绝大多数 skill 都超 4KB
+  （最长 81KB，只注入 5%），「去读剩下 76KB」没有地图就不是模型能执行的指令），
   回合结束即丢弃（不落库、不重放）。未知 skill → `400 {"code":"skill_not_found"}`，在写入消息之前失败。
   `dir` 是 skill 的基础目录：`SKILL.md` 正文大量用 `scripts/…`、`bin/…`、`$SKILL/…` 引用自带文件，
   而这些目录在 `NINI_HOME` 下、不在 workspace 里，不给绝对目录模型就跑不了这套流程。
   远端（`remote:`）skill 被物化成 `bodies/<name>.md`，没有同级文件，因此**不带** `dir`。
+- 本回合展开的本地 skill 目录**只读放行**（契约 §21.1）：`read`/`grep`/`glob` 落在
+  `<dir>` 之内不再走 `external_path` 审批。因为那条审批在无人值守会话（子代理）里没有应答者
+  （`no_approval_channel`），「按 skill 说的去读自带脚本」恰好成了唯一读不到的东西。
+  写入侧不变：`write`/`edit`/`bash` 照常审批——能读绝不等于能改；范围按路径分量判断
+  （`skills/deploy` 不覆盖 `skills/deploy-secrets`），回合结束即清除，不留给下一轮。
 
 截图（仓库内）：`apps/nini-cli/screenshots/inline-slash.png`（`/` 列表）·
 `apps/nini-cli/screenshots/inline-at.png`（文件 + Skills 分组）·
