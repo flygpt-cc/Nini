@@ -285,3 +285,102 @@ class TestCancelCascade:
             asyncio.run(run())
         assert forced == ["c1"]
         assert "subagent_abort_orphan_forced" in caplog.text
+
+
+class TestAccounting:
+    """ADR-0014 §3: a child's spend is reported on the parent, never absorbed."""
+
+    def _orchestrator(self, spend: dict[str, int], *, boom: bool = False):
+        from nini_core.subagent import SubagentOrchestrator, SubagentSpec
+
+        async def create_child(parent_id: str, label: str) -> str:
+            return label
+
+        async def start_child(child_id: str, prompt: str) -> asyncio.Task[None]:
+            if boom:
+                # The failure path that matters for accounting: the child ran,
+                # spent tokens, then the turn died.
+                raise RuntimeError("child blew up")
+
+            async def run() -> None:
+                await asyncio.sleep(0)
+
+            return asyncio.ensure_future(run())
+
+        async def abort_child(child_id: str) -> bool:
+            return True
+
+        async def force_cancel(child_id: str) -> None:
+            return None
+
+        async def child_summary(child_id: str) -> SubagentSummary:
+            return SubagentSummary(ok=True, label=child_id, conclusion="done")
+
+        async def depth_of(session_id: str) -> int:
+            return 0
+
+        async def child_usage(child_id: str) -> int:
+            return spend.get(child_id, 0)
+
+        orch = SubagentOrchestrator(
+            create_child=create_child,
+            start_child=start_child,
+            abort_child=abort_child,
+            force_cancel=force_cancel,
+            child_summary=child_summary,
+            depth_of=depth_of,
+            child_usage=child_usage,
+        )
+        return orch, SubagentSpec
+
+    def test_a_child_s_tokens_are_charged_to_its_parent(self) -> None:
+        # The point of the field: 3 children spending 60k each was 45% of the
+        # parent's 400k turn, and before this the parent's report said nothing.
+        orch, Spec = self._orchestrator({"a": 1200, "b": 800})
+
+        async def run() -> tuple[int, int]:
+            await orch.run_many(
+                "parent", [Spec(label="a", prompt="x"), Spec(label="b", prompt="y")]
+            )
+            return orch.drain_usage("parent")
+
+        tokens, wall_ms = asyncio.run(run())
+        assert tokens == 2000
+        assert wall_ms >= 0
+
+    def test_draining_is_turn_scoped_not_cumulative(self) -> None:
+        orch, Spec = self._orchestrator({"a": 500})
+
+        async def run() -> None:
+            await orch.run_one("parent", Spec(label="a", prompt="x"))
+
+        asyncio.run(run())
+        assert orch.drain_usage("parent")[0] == 500
+        # A second turn must not inherit the first turn's bill.
+        assert orch.drain_usage("parent") == (0, 0)
+
+    def test_a_failed_child_still_charges_its_spend(self) -> None:
+        # A child that blew up after 30k tokens still cost those tokens; hiding
+        # them would make delegation look cheaper than it is.
+        orch, Spec = self._orchestrator({"a": 900}, boom=True)
+
+        async def run() -> None:
+            summary = await orch.run_one("parent", Spec(label="a", prompt="x"))
+            assert summary.ok is False
+
+        asyncio.run(run())
+        assert orch.drain_usage("parent")[0] == 900
+
+    def test_without_a_child_usage_reader_accounting_stays_zero(self) -> None:
+        # A bare Agent / MemoryRuntime may wire the orchestrator without a store.
+        # The wall time is still real; only the token half degrades to 0.
+        orch, Spec = self._orchestrator({"a": 900})
+        orch.child_usage = None
+
+        async def run() -> tuple[int, int]:
+            await orch.run_one("parent", Spec(label="a", prompt="x"))
+            return orch.drain_usage("parent")
+
+        tokens, wall_ms = asyncio.run(run())
+        assert tokens == 0
+        assert wall_ms >= 0

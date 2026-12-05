@@ -556,6 +556,10 @@ class Store(Protocol):
 
     async def subagent_summary(self, parent_id: str) -> dict[str, Any]: ...
 
+    # ADR-0014 §3: a child's own token spend, so the parent can report it
+    # separately from its own turn budget instead of silently absorbing it.
+    async def session_tokens(self, session_id: str) -> int: ...
+
     async def relink_import_sessions(
         self, source: str, rows: Sequence[dict[str, Any]]
     ) -> dict[str, int]: ...
@@ -962,6 +966,36 @@ class SqliteStore:
         return (await self.subagent_summaries([parent_id])).get(
             parent_id, {"total": 0, "running": 0, "descendants": 0, "children": []}
         )
+
+    async def session_tokens(self, session_id: str) -> int:
+        """Sum this session's persisted round usage (ADR-0014 §3).
+
+        Mirrors the arithmetic of :meth:`subagent_summaries`: the
+        ``usage_scope='turn'`` wrap-up row is skipped because its round rows are
+        already counted, and a session imported from elsewhere reports its own
+        ``metadata.tokens`` when present.
+        """
+
+        row = await self.get_session(session_id)
+        if row is None:
+            return 0
+        meta = _loads(row.get("metadata"))
+        if meta.get("tokens") is not None:
+            return int(meta.get("tokens") or 0)
+        cursor = await self.db.execute(
+            "SELECT SUM(CASE WHEN json_valid(data) THEN"
+            "   CASE WHEN COALESCE(json_extract(data,'$.usage_scope'),'') = 'turn'"
+            "        THEN 0"
+            "   ELSE"
+            "     COALESCE(CAST(json_extract(data,'$.usage.input_tokens') AS INTEGER),0)"
+            "   + COALESCE(CAST(json_extract(data,'$.usage.output_tokens') AS INTEGER),0)"
+            "   END"
+            " ELSE 0 END) AS tokens"
+            " FROM messages WHERE session=?",
+            (session_id,),
+        )
+        result = await cursor.fetchone()
+        return int((result["tokens"] if result else 0) or 0)
 
     async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Aggregate subagent rows for many parents in a **fixed** number of queries.
@@ -1863,6 +1897,25 @@ class MemoryStore:
         return (await self.subagent_summaries([parent_id])).get(
             parent_id, {"total": 0, "running": 0, "descendants": 0, "children": []}
         )
+
+    async def session_tokens(self, session_id: str) -> int:
+        """Same arithmetic as sqlite, over the in-memory message dicts."""
+
+        row = await self.get_session(session_id)
+        if row is not None:
+            meta = row.get("metadata")
+            if isinstance(meta, dict) and meta.get("tokens") is not None:
+                return int(meta.get("tokens") or 0)
+        total = 0
+        for message in self.messages.values():
+            if str(message.get("session")) != str(session_id):
+                continue
+            data = message.get("data")
+            usage = data.get("usage") if isinstance(data, dict) else None
+            if not isinstance(usage, dict) or data.get("usage_scope") == "turn":
+                continue
+            total += int(usage.get("input_tokens") or 0) + int(usage.get("output_tokens") or 0)
+        return total
 
     async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Same aggregate shape as sqlite, computed from the in-memory dicts."""
