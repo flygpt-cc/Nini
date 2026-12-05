@@ -1889,7 +1889,9 @@ class Agent:
         widened to the number of rows actually kept, so the request prefix is
         identical from one step to the next and the provider's prompt cache can
         hit. The character budget stays exactly as configured — it is the safety
-        valve that keeps a runaway turn bounded, and it drops from the oldest end.
+        valve that keeps a runaway turn bounded. When it trips, it drops the
+        oldest units in one chunk down to ``TRIM_TARGET_RATIO`` of the budget, so
+        the prefix changes on that step only (see :mod:`nini_core.context`).
         """
         turn = self._turn_ctx.get(session_id)
         floor = turn.get("history_floor") if turn is not None else None

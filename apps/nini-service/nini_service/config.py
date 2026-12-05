@@ -21,7 +21,7 @@ E2E_MODES = {"required", "off"}
 # Context budget defaults (mirrored in `nini_core.context`; the daemon must not
 # depend on nini-core being importable just to read its own config).
 DEFAULT_CONTEXT_MESSAGES = 60
-DEFAULT_CONTEXT_CHARS = 120_000
+DEFAULT_CONTEXT_CHARS = 200_000
 DEFAULT_TOOL_OUTPUT_CHARS = 4_000
 
 # Turn checkpoint / auto-continue defaults (contract §34). Mirrored in

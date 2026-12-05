@@ -75,15 +75,20 @@ def test_count_window_keeps_only_the_newest_messages():
     assert stats["dropped_messages"] == 25
 
 
-def test_char_budget_drops_oldest_messages_until_it_fits():
+def test_char_budget_trims_a_chunk_down_to_the_target():
     units = [user("x" * 100) for _ in range(6)]  # 600 chars of user content
     budget = ContextBudget(messages=50, chars=320, tool_output_chars=10_000)
     wire, stats = assemble_context(units, budget=budget, system_prompt="")
 
-    assert len(wire) == 3  # 300 chars of content fits, 400 does not
-    assert stats["chars"] <= 320
-    assert stats["dropped_messages"] == 3
-    assert stats["dropped_chars"] == 300
+    # Over budget (600 > 320), so the oldest half goes in *one* pass: 2 units
+    # (200 chars) is the first stop at or under 70 % of 320 (= 224). Trimming to
+    # the brim (4 units, 400 chars) would leave no headroom and re-trim on the
+    # next step, which is exactly what the prompt cache cannot afford.
+    assert len(wire) == 2
+    assert stats["chars"] == 200
+    assert stats["chars"] <= int(320 * 0.7)
+    assert stats["dropped_messages"] == 4
+    assert stats["dropped_chars"] == 400
 
 
 def test_char_budget_boundary_equal_is_kept_and_one_over_drops():
@@ -95,6 +100,7 @@ def test_char_budget_boundary_equal_is_kept_and_one_over_drops():
 
     one_less = ContextBudget(messages=50, chars=199, tool_output_chars=10_000)
     wire, stats = assemble_context(units, budget=one_less, system_prompt="")
+    # Triggered by one char, then trimmed to the target (<= 139), i.e. one unit.
     assert len(wire) == 1
     assert stats["dropped_messages"] == 1
 
@@ -119,17 +125,35 @@ def test_last_user_message_survives_the_count_window():
     assert stats["dropped_messages"] == 7  # 11 stored messages, 4 sent
 
 
+def test_char_budget_never_drops_the_protected_set():
+    """The system prompt and the newest user message survive even over budget."""
+    units = [
+        *[user(f"old question {i} " + "x" * 200) for i in range(5)],
+        assistant("y" * 500),
+        user("final question " + "q" * 2000),
+    ]
+    budget = ContextBudget(messages=50, chars=500, tool_output_chars=10_000)
+    wire, stats = assemble_context(units, budget=budget, system_prompt=SYSTEM)
+
+    assert wire[0] == {"role": "system", "content": SYSTEM}
+    assert wire[-1]["role"] == "user"
+    assert wire[-1]["content"] == "final question " + "q" * 2000
+    # Everything before the last user was dropped, and the turn overruns the
+    # budget rather than losing its question (allowed: no infinite loop).
+    assert stats["dropped_messages"] == 6
+    assert len(wire) == 2
+    assert stats["chars"] > budget.chars
+
+
 def test_last_user_message_survives_the_char_budget():
     units = [user("old question"), *[assistant("x" * 200) for _ in range(5)], user("new question")]
     budget = ContextBudget(messages=50, chars=250, tool_output_chars=10_000)
     wire, stats = assemble_context(units, budget=budget, system_prompt="")
 
-    # 212 chars fit (one assistant + the newest question); older turns are gone.
-    assert wire == [
-        {"role": "assistant", "content": "x" * 200},
-        {"role": "user", "content": "new question"},
-    ]
-    assert stats["dropped_messages"] == 5
+    # The chunk trim does not stop at 250: it keeps dropping down to 175 (70 %),
+    # which leaves only the newest question (12 chars). Everything older goes.
+    assert wire == [{"role": "user", "content": "new question"}]
+    assert stats["dropped_messages"] == 6
 
 
 # --------------------------------------------------------------- orphan tool pairs

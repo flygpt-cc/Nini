@@ -166,14 +166,80 @@ async def test_window_slides_at_the_turn_boundary_only(tmp_path):
     await runtime.stop()
 
 
+async def test_char_budget_trims_in_one_chunk_and_then_stays_stable(tmp_path, monkeypatch):
+    """A 250k+ history trims once at the start of the turn, then the prefix holds.
+
+    Trimming to the brim would re-drop on every step (each step grows the
+    request), invalidating the whole prefix each time. Trimming to 70 % of the
+    budget gives the turn 30 % of headroom, so steps 2..N are an exact
+    extension of step 1's request.
+    """
+    import nini_core.agent as agent_module
+
+    stats_log: list[dict[str, int]] = []
+    original_assemble = agent_module.assemble_context
+
+    def spy(units, *, budget, system_prompt):
+        messages, stats = original_assemble(units, budget=budget, system_prompt=system_prompt)
+        stats_log.append(dict(stats))
+        return messages, stats
+
+    monkeypatch.setattr(agent_module, "assemble_context", spy)
+
+    runtime, provider = await make_runtime(tmp_path, tool_steps(5))
+    session = await runtime.create_session("chunk")
+    # 55 rows x 5000 chars = 275k, i.e. over the 200k char budget *and* under the
+    # 60-row count window, so the char budget is the only thing that trims
+    # (dropped_messages therefore counts char trims alone).
+    for index in range(55):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(
+            runtime.store, session.id, role, f"h{index:04d} " + "z" * 4994, index=index
+        )
+
+    await runtime.prompt(session.id, "keep going")
+    await wait_idle(runtime, session.id, timeout=60.0)
+
+    assert len(provider.calls) == 6, "five tool steps plus the closing text step"
+    assert len(stats_log) == len(provider.calls)
+
+    # Exactly one effective trim: every later request is an exact extension of
+    # the previous one, so the prefix never moves again inside the turn.
+    # (`dropped_messages` is recomputed from the full row set on every step, so
+    # it stays > 0 once history exceeds the budget — what matters is that the
+    # dropped *set* is the same set and the kept list only grows.)
+    for previous, current in zip(provider.calls, provider.calls[1:], strict=False):
+        assert_prefix(previous, current)
+    leaders = [sent[1] for sent in provider.calls]
+    assert leaders[1:] == [leaders[0]] * (len(leaders) - 1), (
+        "the char trim moved the left edge mid-turn"
+    )
+
+    first_chars = stats_log[0]["chars"]
+    assert first_chars <= int(DEFAULT_CONTEXT_CHARS * 0.7) + 1, (
+        "the trim must leave 30 % headroom, not just squeeze under the budget"
+    )
+    # The trim took the oldest quarter-ish of the 55 rows, not just one row.
+    kept_from = int(provider.calls[0][1]["content"][1:5])
+    assert 20 <= kept_from <= 35, f"expected a chunk drop, first kept row h{kept_from:04d}"
+    assert stats_log[0]["dropped_messages"] == kept_from
+    assert not any(message.get("content", "").startswith("h0000") for message in provider.calls[0])
+
+    # No request ever exceeds the budget.
+    for sent, stats in zip(provider.calls, stats_log, strict=True):
+        assert sum(message_chars(message) for message in sent) <= DEFAULT_CONTEXT_CHARS
+        assert stats["chars"] <= DEFAULT_CONTEXT_CHARS
+    await runtime.stop()
+
+
 async def test_char_budget_still_bounds_a_long_turn(tmp_path):
     """The char budget is the safety valve: a huge history cannot blow the request."""
     runtime, provider = await make_runtime(tmp_path, tool_steps(2))
     session = await runtime.create_session("chars")
-    # 100 messages x 3000 chars = 300k chars, over the 120k char budget even
-    # after the count window keeps only the newest 60 (180k).
+    # 100 messages x 4000 chars = 400k chars; the count window keeps the newest
+    # 60 (240k), which is still over the 200k char budget.
     for index in range(100):
-        await store_message(runtime.store, session.id, "user", "x" * 3000, index=index)
+        await store_message(runtime.store, session.id, "user", "x" * 4000, index=index)
 
     await runtime.prompt(session.id, "answer")
     await wait_idle(runtime, session.id)

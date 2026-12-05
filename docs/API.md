@@ -207,15 +207,19 @@ node packages/nini-sdk-ts/scripts/test.mjs
 | 环境变量 | 默认值 | 作用 |
 | --- | --- | --- |
 | `NINI_CONTEXT_MESSAGES` | `60` | 只保留最近 N 条**存储消息**（一条 assistant 消息连同它的工具结果算一条；发出的 wire 消息可能更多） |
-| `NINI_CONTEXT_CHARS` | `120000` | 整份 transcript 的字符预算；超预算从最旧开始丢 |
+| `NINI_CONTEXT_CHARS` | `200000` | 整份 transcript 的字符预算；超预算时从最旧端**一次性**裁到预算的 70%（留 30% 余量，见下） |
 | `NINI_TOOL_OUTPUT_CHARS` | `4000` | 单条 tool 输出上限；超出截断并追加 `\n…[truncated N chars]` |
 
 工具调用参数（`function.arguments` JSON）超过 2000 字符也会截断，但**保持 JSON 有效**：
 超限时替换成 `{"_truncated": true, "_original_chars": N, "preview": "<原文开头>"}`，
 避免把半个 JSON 丢给网关。
 
-**保留规则**（不会因为预算/窗口被丢）：
+**按块裁剪**：字符预算超限时不是「刚好压线」，而是从最旧的单元一次丢到剩余 ≤ 70%
+预算（`TRIM_TARGET_RATIO`）。多出来的 30% 是同一个回合后续步骤的增长余量，所以一次
+回合里前缀最多只在真正裁剪的那一步变化，provider 的 prompt cache 不会被每步打掉。
+若只剩保护集（system + 最后一条 user + 最新单元）仍超限，允许超限，不会无限裁剪。
 
+**保留规则**（不会因为预算/窗口被丢）：
 1. system prompt 永远是第一条；
 2. 最后一条 `user` 消息一定保留（丢了问题就没意义了）；
 3. 不产生孤儿 tool 消息：assistant 消息与它产生的 tool 结果按「单元」一起丢弃，
@@ -233,7 +237,7 @@ node packages/nini-sdk-ts/scripts/test.mjs
     "dropped_chars": 153583,
     "truncated_messages": 15, // 被截断的存储消息数
     "truncated_chars": 13735,
-    "limits": {"messages": 60, "chars": 120000, "tool_output_chars": 4000, "tool_arguments_chars": 2000}
+    "limits": {"messages": 60, "chars": 200000, "tool_output_chars": 4000, "tool_arguments_chars": 2000}
   }
 }
 ```

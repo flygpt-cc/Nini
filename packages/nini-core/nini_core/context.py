@@ -12,8 +12,11 @@ What V1 does (**lossy on purpose**)
 * **count window** — only the most recent ``context_messages`` stored messages
   are considered (default 60, ``NINI_CONTEXT_MESSAGES``);
 * **char budget** — the assembled transcript is capped at ``context_chars``
-  characters (default 120 000, ``NINI_CONTEXT_CHARS``). Over budget, the oldest
-  messages are dropped until the request fits;
+  characters (default 200 000, ``NINI_CONTEXT_CHARS``). Over budget, the oldest
+  messages are dropped in one chunk, down to :data:`TRIM_TARGET_RATIO` of the
+  budget. Trimming to a target instead of the brim is deliberate: the next steps
+  of the same turn have 30 % headroom, so the request prefix only changes on the
+  step that actually trims and the provider prompt cache keeps hitting;
 * **truncation** — tool output longer than ``tool_output_chars`` (default
   4 000, ``NINI_TOOL_OUTPUT_CHARS``) is cut and marked
   ``\\n…[truncated N chars]``; tool-call ``arguments`` JSON longer than
@@ -42,7 +45,12 @@ from typing import Any
 log = logging.getLogger("nini_core.context")
 
 DEFAULT_CONTEXT_MESSAGES = 60
-DEFAULT_CONTEXT_CHARS = 120_000
+DEFAULT_CONTEXT_CHARS = 200_000
+#: When the char budget is exceeded, drop oldest units until the request is back
+#: under this fraction of the budget (not merely under the budget). The 30 %
+#: headroom means a turn trims at most once per 30 % of growth, instead of on
+#: every step, which is what keeps the prompt-cache prefix stable inside a turn.
+TRIM_TARGET_RATIO = 0.7
 DEFAULT_TOOL_OUTPUT_CHARS = 4_000
 DEFAULT_TOOL_ARGUMENTS_CHARS = 2_000
 
@@ -359,17 +367,23 @@ def assemble_context(
         window_dropped = [unit for index, unit in enumerate(window_dropped) if index != last_user]
 
     # 4. Char budget: drop from the oldest end, but never past the last user
-    #    message (and never drop the final unit either).
+    #    message (and never drop the final unit either). Once we start dropping,
+    #    keep going until the request is under TRIM_TARGET_RATIO of the budget:
+    #    the freed 30 % is the headroom that lets the rest of the turn grow
+    #    without touching the prefix again (prompt cache).
     protected_from = len(kept) - 1
     for index, unit in enumerate(kept):
         if unit.role == "user":
             protected_from = index
     kept_chars = sum(unit_chars(unit) for unit in kept)
+    trim_target = int(budget.chars * TRIM_TARGET_RATIO)
     dropped: list[TranscriptUnit] = [*window_dropped]
-    while kept and kept_chars + len(system_prompt) > budget.chars and protected_from > 0:
+    over = kept_chars + len(system_prompt) > budget.chars
+    while over and protected_from > 0:
         dropped.append(kept.pop(0))
         kept_chars -= unit_chars(dropped[-1])
         protected_from -= 1
+        over = kept_chars + len(system_prompt) > trim_target
 
     dropped_chars = sum(unit_chars(unit) for unit in dropped)
     wire: list[dict[str, Any]] = []
@@ -399,6 +413,7 @@ __all__ = [
     "ENV_CONTEXT_MESSAGES",
     "ENV_TOOL_OUTPUT_CHARS",
     "IMAGE_PART_COST",
+    "TRIM_TARGET_RATIO",
     "ContextBudget",
     "TranscriptUnit",
     "assemble_context",
