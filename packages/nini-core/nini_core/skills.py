@@ -259,7 +259,7 @@ def referenced_skills(text: str) -> list[str]:
 
 
 def skill_body(skill: Skill, *, max_bytes: int = MAX_SKILL_BYTES) -> str:
-    """The body, capped. The truncation note names the original size."""
+    """The body, capped. The truncation note says how to read the rest."""
 
     try:
         text = Path(skill.path).read_text(encoding="utf-8", errors="replace")
@@ -268,6 +268,11 @@ def skill_body(skill: Skill, *, max_bytes: int = MAX_SKILL_BYTES) -> str:
     meta, body = parse_frontmatter(text)
     if not body.strip() and meta:
         body = text
+    # Line numbers in the note must be *file* lines, because they are handed to
+    # `read` as `offset` and that tool counts from the top of the file. Dropping
+    # the frontmatter (and its blank tail) shifts every body line up, so the
+    # shift is measured here rather than assumed to be zero.
+    line_shift = _body_start_line(text, body)
     body = body.strip()
     encoded = body.encode("utf-8")
     if len(encoded) <= max_bytes:
@@ -277,8 +282,60 @@ def skill_body(skill: Skill, *, max_bytes: int = MAX_SKILL_BYTES) -> str:
     while clipped and (clipped[-1] & 0xC0) == 0x80:
         clipped = clipped[:-1]
     text_out = clipped.decode("utf-8", "ignore")
-    note = f"[已截断：仅注入前 {max_bytes} 字节，原始 {len(encoded)} 字节]"
-    return f"{text_out}\n\n{note}"
+    # The path is part of the note on purpose: a capped body is only usable if
+    # the model can go read the rest, and skill files live under
+    # `<NINI_HOME>/skills` (or the opencode import dir), not in the workspace —
+    # so a bare skill name is not an addressable path for the `read` tool.
+    #
+    # The 0-based line where the cut landed makes that `read` call exact, and
+    # the remaining `##` headings tell the model whether it needs the tail at
+    # all. Long skills are the norm, not the exception — one here is 81KB, i.e.
+    # 5% injected — and "go read 76KB more" without a map is not an instruction
+    # a model can follow.
+    resume_line = line_shift + text_out.count("\n")
+    note = (
+        f"[已截断：仅注入前 {max_bytes} 字节，原始 {len(encoded)} 字节；"
+        f"全文：{skill.path}（第 {resume_line} 行起为未注入部分，"
+        f"可用 read 的 offset={resume_line} 续读）"
+    )
+    remaining = _remaining_headings(text_out, body, line_shift=line_shift)
+    if remaining:
+        note += "\n未注入的章节：" + "；".join(remaining)
+    return f"{text_out}\n\n{note}]"
+
+
+MAX_LISTED_HEADINGS = 8
+
+
+def _body_start_line(text: str, body: str) -> int:
+    """How many lines of *text* precede the first non-blank line of *body*."""
+
+    normalized = text.replace("\r\n", "\n")
+    body_lines = body.replace("\r\n", "\n").split("\n")
+    front = len(normalized.split("\n")) - len(body_lines)
+    for index, line in enumerate(body_lines):
+        if line.strip():
+            return front + index
+    return front
+
+
+def _remaining_headings(injected: str, body: str, *, line_shift: int = 0) -> list[str]:
+    """``## heading @line`` for sections that fell past the cut (capped).
+
+    Line numbers are 0-based file lines so they match both ``skill_body``'s
+    ``offset=`` hint and the `read` tool's own 0-based ``offset``.
+    """
+
+    seen_lines = injected.count("\n")
+    out: list[str] = []
+    for index, line in enumerate(body.split("\n")):
+        if index <= seen_lines or not line.startswith("## "):
+            continue
+        out.append(f"{line[3:].strip()} @{line_shift + index}")
+        if len(out) >= MAX_LISTED_HEADINGS:
+            out.append("…")
+            break
+    return out
 
 
 def expand_skills(
@@ -301,11 +358,29 @@ def expand_skills(
         skill = find_skill(skills, name)
         if skill is None:
             raise SkillNotFound(name)
-        blocks.append(
-            f'<skill name="{skill.name}" source="{skill.source}">\n'
-            f"{skill_body(skill, max_bytes=max_bytes)}\n</skill>"
-        )
-    header = "本轮引用的 Skills（@skill:<name>）作为临时上下文，只作用于这一个回合："
+        # ``dir`` is the skill's base directory, and it is not decoration: a
+        # SKILL.md addresses its own bundled files relative to that directory
+        # (``scripts/…``, ``bin/…``, ``$SKILL/…``) and the text of most skills
+        # says the base directory is told to the model on load. Without it the
+        # model has a procedure it cannot execute — the script names resolve
+        # nowhere from the workspace cwd.
+        #
+        # Only a real ``SKILL.md`` layout has a base directory to name. A remote
+        # skill is localized to ``<cache>/bodies/<name>.md``: its siblings are
+        # other bodies, not that skill's files, so naming the cache dir would
+        # point the model at the wrong place.
+        path = Path(skill.path)
+        if path.name == SKILL_FILE:
+            attrs = f' name="{skill.name}" source="{skill.source}" dir="{path.parent}"'
+        else:
+            attrs = f' name="{skill.name}" source="{skill.source}"'
+        blocks.append(f"<skill{attrs}>\n{skill_body(skill, max_bytes=max_bytes)}\n</skill>")
+    header = (
+        "本轮引用的 Skills（@skill:<name>）作为临时上下文，只作用于这一个回合。\n"
+        "带 dir 属性的 <skill>：dir 是它的基础目录，正文里的 scripts/、bin/ 等相对路径"
+        "以及 $SKILL 都指向该目录（在 bash 里先 SKILL=<dir> 再用）。"
+        "不带 dir 的 skill（远端导入）只是一段正文，没有自带文件。"
+    )
     return header + "\n\n" + "\n\n".join(blocks)
 
 

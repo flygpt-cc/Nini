@@ -1156,8 +1156,14 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
   （`NINI_OPENCODE_SKILLS` 可覆盖导入源）。同名以 `.nini` 优先；`description` 取 frontmatter，缺失回落到首个非空行。
 - `GET /api/skills` → `{items:[{name,description,source,path,triggers}],count,generated_at}`；`?q=` 过滤。
 - prompt 里的 `@skill:<name>` 由 core 展开（文本中间也识别），作为**本轮 system 追加**：
-  每个 skill 一个 `<skill name=… source=…>` 块，单条正文上限 **4KB**（超出截断并标注原始大小），
+  每个 skill 一个 `<skill name=… source=… dir=…>` 块，单条正文上限 **4KB**（超出截断；
+  注记给出原始大小、`SKILL.md` 绝对路径、**截断处的 0-based 行号**（可直接作 `read` 的 `offset` 续读），
+  以及尚未注入的 `##` 章节名 @行号 —— 绝大多数 skill 都超 4KB（最长 81KB，只注入 5%），
+  「去读剩下 76KB」没有地图就不是模型能执行的指令），
   回合结束即丢弃（不落库、不重放）。未知 skill → `400 {"code":"skill_not_found"}`，在写入消息之前失败。
+  `dir` 是 skill 的基础目录：`SKILL.md` 正文大量用 `scripts/…`、`bin/…`、`$SKILL/…` 引用自带文件，
+  而这些目录在 `NINI_HOME` 下、不在 workspace 里，不给绝对目录模型就跑不了这套流程。
+  远端（`remote:`）skill 被物化成 `bodies/<name>.md`，没有同级文件，因此**不带** `dir`。
 
 截图（仓库内）：`apps/nini-cli/screenshots/inline-slash.png`（`/` 列表）·
 `apps/nini-cli/screenshots/inline-at.png`（文件 + Skills 分组）·

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 from core_helpers import wait_until
 from nini_core import EchoProvider, SqliteRuntime
@@ -111,9 +114,51 @@ async def test_expansion_returns_a_system_block_with_the_body(tmp_path) -> None:
     skills = load_skills(home=tmp_path, opencode_dir=tmp_path / "missing")
     block = expand_skills("use @skill:release-notes", skills)
     assert block is not None
-    assert '<skill name="release-notes" source="nini">' in block
+    assert '<skill name="release-notes" source="nini"' in block
     assert "Group commits by area" in block
+
+
+async def test_expansion_names_the_skill_base_dir(tmp_path) -> None:
+    """A SKILL.md addresses its own files relative to its directory.
+
+    Without the base directory the model gets a procedure whose `scripts/…`
+    paths resolve nowhere: skill dirs live under NINI_HOME, not the workspace.
+    """
+
+    write_skill(tmp_path / "skills", "release-notes")
+    skills = load_skills(home=tmp_path, opencode_dir=tmp_path / "missing")
+    block = expand_skills("use @skill:release-notes", skills)
+    assert block is not None
+    skill_dir = tmp_path / "skills" / "release-notes"
+    assert f'dir="{skill_dir}"' in block
+    # And the header has to explain the attribute, or the model won't use it.
+    assert "$SKILL" in block
     assert expand_skills("nothing to see", skills) is None
+
+
+async def test_a_remote_skill_body_gets_no_base_dir(tmp_path) -> None:
+    """A remote skill is localized to `<cache>/bodies/<name>.md`.
+
+    Its siblings are other bodies, not that skill's own files, so naming the
+    cache directory would point the model at the wrong place — worse than
+    naming none.
+    """
+
+    bodies = tmp_path / "cache" / "bodies"
+    bodies.mkdir(parents=True)
+    (bodies / "remote-one.md").write_text("# Remote\n\ndo the thing\n", encoding="utf-8")
+    remote = Skill(
+        name="remote-one",
+        description="from a url",
+        source="remote",
+        path=str(bodies / "remote-one.md"),
+    )
+    block = expand_skills("@skill:remote-one", [remote])
+    assert block is not None
+    assert "<skill" in block
+    assert 'name="remote-one"' in block
+    assert "do the thing" in block
+    assert "dir=" not in block
 
 
 async def test_unknown_skill_raises_skill_not_found(tmp_path) -> None:
@@ -132,7 +177,102 @@ async def test_body_is_capped_at_four_kilobytes_with_a_note(tmp_path) -> None:
     skill = skills[0]
     body = skill_body(skill)
     assert "已截断" in body
-    assert len(body.encode("utf-8")) < MAX_SKILL_BYTES + 200
+    # The note has to name the file, otherwise a capped body is a dead end.
+    assert str(skill.path) in body
+    # Cap + the note (which now carries a path, so no fixed 200-byte slack).
+    assert len(body.encode("utf-8")) < MAX_SKILL_BYTES + len(str(skill.path)) + 200
+
+
+async def test_the_cap_note_says_where_to_resume_reading(tmp_path) -> None:
+    """A 4KB cut of a multi-section skill must not be a dead end.
+
+    Most skills are far over the cap (one here is 81KB, so 5% is injected), and
+    "go read the rest" without a map is not an instruction a model can follow.
+    The note therefore carries the 0-based *file* line the cut landed on — the
+    exact `read` offset — plus the `##` headings still unread.
+    """
+
+    sections = "".join(f"\n## section {n}\n" + ("filler line\n" * 200) for n in range(4))
+    text = "---\nname: big\ndescription: many sections\n---\n" + sections
+    write_skill(tmp_path / "skills", "big", text)
+    skills = load_skills(home=tmp_path, opencode_dir=tmp_path / "missing")
+    skill = skills[0]
+    body = skill_body(skill)
+    resume = int(re.search(r"offset=(\d+)", body).group(1))
+    assert resume > 0
+
+    file_lines = Path(skill.path).read_text(encoding="utf-8").split("\n")
+    injected = body.rsplit("\n\n[已截断", 1)[0]
+
+    # The offset is a *file* line, so `read` lands on real content: the line the
+    # cut landed on, re-read in full (it may have been injected only partially).
+    assert file_lines[resume - 1].startswith(injected.split("\n")[-1][:20])
+    # Everything after the injected part is reachable from that line.
+    # The cut is mid-character-run, so the first unread snippet is a partial
+    # word: reading from the line the cut landed on repeats that one line, which
+    # is why the offset is the *cut* line and not the line after it.
+    unread = parse_frontmatter(text)[1].strip()[len(injected) :].strip()
+    assert unread
+    assert unread in "\n".join(file_lines[resume - 1 :])
+
+    # Unread headings are listed with their file lines; injected ones are not.
+    listed = body.split("未注入的章节：")[1].rstrip("]")
+    assert "section 3" in listed
+    assert "section 0 @" not in listed
+    for entry in listed.split("；"):
+        heading, _, line = entry.partition(" @")
+        if line.isdigit():
+            assert file_lines[int(line)].strip() == f"## {heading}"
+
+
+async def test_crlf_skill_still_yields_correct_offsets(tmp_path) -> None:
+    """A CRLF file must not skew the offsets.
+
+    `parse_frontmatter` normalises line endings while the note is handed to a
+    tool that counts *file* lines, so the shift has to be measured on normalised
+    text — otherwise every CRLF skill (common on Windows, and in hand-edited
+    files) points the model one column of the map off.
+    """
+
+    sections = "".join(f"\r\n## s{n}\r\n" + "filler line\r\n" * 200 for n in range(6))
+    text = "---\r\nname: crlf\r\ndescription: d\r\n---\r\n" + sections
+    skill_dir = tmp_path / "skills" / "crlf"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_bytes(text.encode("utf-8"))
+    skills = load_skills(home=tmp_path, opencode_dir=tmp_path / "missing")
+    skill = skills[0]
+    body = skill_body(skill)
+    assert "\r" not in body, "CR would leak into the injected prompt"
+    file_lines = Path(skill.path).read_text(encoding="utf-8").splitlines()
+    resume = int(re.search(r"offset=(\d+)", body).group(1))
+    assert file_lines[resume - 1] == "filler line"
+    # Section headings are file lines too, and only the unread ones are listed.
+    listed = body.split("未注入的章节：")[1].rstrip("]")
+    assert "s2 @" in listed
+    for entry in listed.split("；"):
+        heading, _, line = entry.partition(" @")
+        assert file_lines[int(line)] == f"## {heading}"
+
+
+async def test_body_line_numbers_are_file_lines_not_body_lines(tmp_path) -> None:
+    """Frontmatter must not silently shift the `offset=` hint.
+
+    `read` counts from the top of the file; the expansion works on a body with
+    the frontmatter (and the blank lines after it) stripped. Confusing the two
+    hands the model an offset that lands inside the frontmatter.
+    """
+
+    text = "---\nname: shifted\ndescription: d\n---\n\n\n" + "## only\n" + ("row\n" * 3000)
+    write_skill(tmp_path / "skills", "shifted", text)
+    skills = load_skills(home=tmp_path, opencode_dir=tmp_path / "missing")
+    skill = skills[0]
+    body = skill_body(skill)
+    resume = int(re.search(r"offset=(\d+)", body).group(1))
+    file_lines = Path(skill.path).read_text(encoding="utf-8").split("\n")
+    # Six lines of frontmatter + blanks precede the content.
+    assert resume >= 6
+    assert not file_lines[resume - 1].startswith("---")
+    assert "row" in file_lines[resume] or file_lines[resume - 1].startswith("row")
 
 
 # ------------------------------------------------------------- runtime wiring
