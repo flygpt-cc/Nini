@@ -22,7 +22,7 @@ function Connecting({ label }: { label: string }) {
 }
 
 /** Boots the connection (mock or saved live config) and guards the console route. */
-function Shell() {
+function Shell({ view }: { view: 'chat' | 'insights' }) {
   const [params] = useSearchParams();
   // `?mock=1` must work with the plain query string (what users type), not only
   // with router-owned search params, so check both.
@@ -68,7 +68,7 @@ function Shell() {
   if (!transport || status === 'idle' || (status === 'connecting' && !booted)) {
     return <Connecting label={mock ? t('app.connecting.mock') : t('app.connecting.restore')} />;
   }
-  return <AppLayout />;
+  return <AppLayout view={view} />;
 }
 
 export default function App() {
@@ -79,7 +79,8 @@ export default function App() {
     <BrowserRouter>
       <Routes>
         <Route path="/connect" element={<ConnectPage />} />
-        <Route path="/" element={<Shell />} />
+        <Route path="/insights" element={<Shell view="insights" />} />
+        <Route path="/" element={<Shell view="chat" />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </BrowserRouter>

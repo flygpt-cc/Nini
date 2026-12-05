@@ -11,6 +11,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
 import { FilePanel } from './FilePanel';
+import { InsightsPage } from './InsightsPage';
 import { LangToggle } from './LangToggle';
 import { MachineSwitcher, ModeBadge, type RemotePrefill } from './ModeBadge';
 import { ModeSwitch } from './ModeSwitch';
@@ -142,7 +143,7 @@ function TopbarMoreMenu({
   );
 }
 
-export function AppLayout() {
+export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}) {
   const navigate = useNavigate();
   // The layout itself owns plenty of `t()` copy (top bar, tabs, toasts); the
   // root App also subscribes, but re-rendering here keeps the shell in step even
@@ -161,10 +162,13 @@ export function AppLayout() {
   );
   // ≥1024px keeps today's three-column desk (files open by default); phones and
   // tablets start on the conversation and open the sheet/overlay on demand.
+  // The insights view is session-independent: it never opens the right panel.
   const [panel, setPanel] = useState<Panel | null>(() =>
-    typeof window !== 'undefined' && window.matchMedia('(max-width: 1023.98px)').matches
+    view === 'insights'
       ? null
-      : 'files',
+      : typeof window !== 'undefined' && window.matchMedia('(max-width: 1023.98px)').matches
+        ? null
+        : 'files',
   );
   const [closing, setClosing] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -361,8 +365,15 @@ export function AppLayout() {
             {t('session.title')}
           </span>
         </button>
-        <span className="topbar-title" title={activeSession?.title ?? t('app.openSessions')}>
-          {activeSession?.title ?? t('app.noSession')}
+        <span
+          className="topbar-title"
+          title={
+            view === 'insights'
+              ? t('insights.title')
+              : (activeSession?.title ?? t('app.openSessions'))
+          }
+        >
+          {view === 'insights' ? t('insights.title') : (activeSession?.title ?? t('app.noSession'))}
         </span>
 
         {/* identity: role switch + one merged identity chip (no duplicate badges) */}
@@ -445,9 +456,9 @@ export function AppLayout() {
           <SessionList onPick={() => setDrawerOpen(false)} onClose={() => setDrawerOpen(false)} />
         </aside>
         <main className="chat-col">
-          <ChatView panel={panel} onPanel={openPanel} />
+          {view === 'insights' ? <InsightsPage /> : <ChatView panel={panel} onPanel={openPanel} />}
         </main>
-        {panel !== null && (
+        {view === 'chat' && panel !== null && (
           <>
             <div className="sheet-scrim" aria-hidden="true" onClick={closePanel} />
             <aside

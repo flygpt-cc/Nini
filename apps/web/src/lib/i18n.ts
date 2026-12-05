@@ -2847,6 +2847,162 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '测试失败，检查配置后重试',
     en: 'The test failed. Check the configuration and try again.',
   },
+  'insights.eyebrow': {
+    zh: '上下文洞察',
+    en: 'Context insights',
+  },
+  'insights.title': {
+    zh: '上下文命中与裁剪',
+    en: 'Context cache & trimming',
+  },
+  'insights.subtitle': {
+    zh: '缓存命中率、非缓存 token 与每一回合的裁剪原因。',
+    en: 'Cache hit rate, non-cached tokens and why each turn was trimmed.',
+  },
+  'insights.entry': {
+    zh: '上下文洞察',
+    en: 'Insights',
+  },
+  'insights.back': {
+    zh: '返回会话',
+    en: 'Back to chats',
+  },
+  'insights.rangeAria': {
+    zh: '统计时间范围',
+    en: 'Insights time range',
+  },
+  'insights.rangeOption': {
+    zh: '{n} 天',
+    en: '{n}d',
+  },
+  'insights.generated': {
+    zh: '最近 {n} 天 · 更新于 {time}',
+    en: 'Last {n} days · updated {time}',
+  },
+  'insights.card.hitRate': {
+    zh: '加权缓存命中率',
+    en: 'Weighted cache hit rate',
+  },
+  'insights.card.hitRateHint': {
+    zh: 'p50 {p50} · p90 {p90}',
+    en: 'p50 {p50} · p90 {p90}',
+  },
+  'insights.card.nonCached': {
+    zh: '非缓存 token',
+    en: 'Non-cached tokens',
+  },
+  'insights.card.nonCachedHint': {
+    zh: '每回合中位数 {value}',
+    en: 'Median {value} per turn',
+  },
+  'insights.card.triggers': {
+    zh: '裁剪触发分布',
+    en: 'Trim triggers',
+  },
+  'insights.card.sample': {
+    zh: '样本回合',
+    en: 'Sampled turns',
+  },
+  'insights.card.sampleHint': {
+    zh: '{measured} / {total} 个回合参与统计',
+    en: '{measured} of {total} turns measured',
+  },
+  'insights.chart.title': {
+    zh: '每日缓存命中率',
+    en: 'Daily cache hit rate',
+  },
+  'insights.chart.hint': {
+    zh: '悬停或点击某一天查看回合数与非缓存 token。',
+    en: 'Hover or tap a day for turns and non-cached tokens.',
+  },
+  'insights.chart.point': {
+    zh: '{date} · 命中 {ratio} · {steps} 个回合 · 非缓存 {tokens}',
+    en: '{date} · {ratio} hit · {steps} turns · {tokens} non-cached',
+  },
+  'insights.chart.empty': {
+    zh: '窗口内还没有按天的数据。',
+    en: 'No daily data in this window.',
+  },
+  'insights.table.title': {
+    zh: '会话排行',
+    en: 'Sessions ranked',
+  },
+  'insights.table.hint': {
+    zh: '按非缓存 token 降序，点击打开会话。',
+    en: 'Sorted by non-cached tokens; click a row to open the session.',
+  },
+  'insights.table.session': {
+    zh: '会话',
+    en: 'Session',
+  },
+  'insights.table.steps': {
+    zh: '回合',
+    en: 'Turns',
+  },
+  'insights.table.hitRate': {
+    zh: '命中率',
+    en: 'Hit rate',
+  },
+  'insights.table.nonCached': {
+    zh: '非缓存',
+    en: 'Non-cached',
+  },
+  'insights.table.triggers': {
+    zh: '触发',
+    en: 'Triggers',
+  },
+  'insights.table.empty': {
+    zh: '窗口内没有会话数据。',
+    en: 'No session data in this window.',
+  },
+  'insights.openSession': {
+    zh: '打开会话 {title}',
+    en: 'Open session {title}',
+  },
+  'insights.trigger.none': {
+    zh: '未裁剪',
+    en: 'No trim',
+  },
+  'insights.trigger.message_count': {
+    zh: '消息数',
+    en: 'Messages',
+  },
+  'insights.trigger.char_count': {
+    zh: '字符数',
+    en: 'Chars',
+  },
+  'insights.trigger.both': {
+    zh: '两者',
+    en: 'Both',
+  },
+  'insights.trigger.unknown': {
+    zh: '未知',
+    en: 'Unknown',
+  },
+  'insights.state.loading': {
+    zh: '正在加载洞察…',
+    en: 'Loading insights…',
+  },
+  'insights.state.error': {
+    zh: '洞察数据加载失败',
+    en: 'Could not load insights',
+  },
+  'insights.state.unsupported.title': {
+    zh: '当前 daemon 版本不支持',
+    en: "This daemon doesn't support insights",
+  },
+  'insights.state.unsupported.body': {
+    zh: '升级 service 后即可查看缓存命中率与裁剪原因。',
+    en: 'Upgrade the service to see cache hit rates and trim reasons.',
+  },
+  'insights.empty.title': {
+    zh: '还没有足够的回合',
+    en: 'Not enough turns yet',
+  },
+  'insights.empty.body': {
+    zh: '在最近的时间窗口里完成几轮对话，再回来看缓存表现。',
+    en: 'Finish a few turns in this window, then come back to see cache behaviour.',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */

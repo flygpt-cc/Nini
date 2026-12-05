@@ -597,6 +597,85 @@ export class MockTransport implements Transport {
     return this.seq;
   }
 
+  /**
+   * Deterministic demo payload for `GET /api/insights/context` (`?mock=1`).
+   * Days walk backwards from today and ratios cycle, so the 7/30/90-day
+   * switches show different windows instead of one repeated number.
+   */
+  private insightPayload(days: number, limit: number): Record<string, unknown> {
+    const ratios = [0.31, 0.24, 0.18, 0.36, 0.28, 0.22, 0.42, 0.15, 0.47, 0.26];
+    const series: Array<Record<string, unknown>> = [];
+    const totals = { none: 0, message_count: 0, char_count: 0, both: 0, unknown: 0 };
+    let totalSteps = 0;
+    let weightedSum = 0;
+    for (let index = 0; index < days; index += 1) {
+      const day = new Date(Date.now() - (days - 1 - index) * 86_400_000);
+      const ratio = ratios[index % ratios.length] ?? 0.3;
+      const steps = 140 + ((index * 37) % 110);
+      const none = Math.round(steps * 0.52);
+      const messageCount = Math.round(steps * 0.24);
+      const charCount = Math.round(steps * 0.12);
+      const both = Math.round(steps * 0.06);
+      const unknown = Math.max(0, steps - none - messageCount - charCount - both);
+      const triggers = {
+        none,
+        message_count: messageCount,
+        char_count: charCount,
+        both,
+        unknown,
+      };
+      series.push({
+        date: day.toISOString().slice(0, 10),
+        steps,
+        cached_ratio: ratio,
+        non_cached: Math.round(steps * 24_000 * (1 - ratio)),
+        triggers,
+      });
+      totalSteps += steps;
+      weightedSum += steps * ratio;
+      for (const key of Object.keys(totals) as Array<keyof typeof totals>) {
+        totals[key] += triggers[key];
+      }
+    }
+    const sessions = [...this.sessions.values()]
+      .slice(0, Math.min(limit, 12))
+      .map((session, index) => {
+        const ratio = ratios[(index + 2) % ratios.length] ?? 0.2;
+        const steps = 3 + ((index * 7) % 22);
+        let triggers: Record<string, number>;
+        if (index % 3 === 0) triggers = { char_count: steps };
+        else if (index % 3 === 1) triggers = { message_count: Math.max(1, steps - 2), both: 2 };
+        else triggers = { none: steps };
+        return {
+          id: session.id,
+          title: session.title,
+          steps,
+          cached_ratio: ratio,
+          non_cached: Math.round(((index + 1) * 419_316) / (1 + index * 0.2)),
+          triggers,
+        };
+      })
+      .sort((left, right) => right.non_cached - left.non_cached);
+
+    return {
+      window_days: days,
+      generated_at: now(),
+      steps: { total: totalSteps, measured: Math.max(0, totalSteps - 90) },
+      cached_ratio: {
+        weighted: totalSteps > 0 ? weightedSum / totalSteps : 0,
+        p50: 0.044,
+        p90: 0.985,
+      },
+      non_cached_tokens: {
+        total: series.reduce((sum, point) => sum + Number(point.non_cached), 0),
+        per_turn_p50: 60_000,
+      },
+      triggers: totals,
+      series,
+      sessions,
+    };
+  }
+
   private emit(
     type: NiniEvent['type'],
     session: string | null,
@@ -633,7 +712,7 @@ export class MockTransport implements Transport {
         version: '0.1.0-mock',
         protocol: 1,
         workspace: WORKSPACE,
-        capabilities: ['files', 'pty', 'permissions', 'mock'],
+        capabilities: ['files', 'pty', 'permissions', 'insights.context', 'mock'],
         model: 'echo',
         model_source: 'echo',
         provider_id: null,
@@ -649,6 +728,12 @@ export class MockTransport implements Transport {
     }
     if (method === 'PUT' && pathname === '/api/providers/default') {
       throw new NiniApiError(400, 'mock_readonly', 'mock 模式不能切换真实模型');
+    }
+    if (method === 'GET' && pathname === '/api/insights/context') {
+      // `?mock=1` demos the dashboard without a backend (see InsightsPage).
+      const days = Math.max(1, Math.min(365, Number(query.get('days') ?? '7') || 7));
+      const limit = Math.max(1, Math.min(200, Number(query.get('limit') ?? '50') || 50));
+      return ok(this.insightPayload(days, limit));
     }
     if (pathname === '/api/sessions' && method === 'GET') {
       return ok({ items: [...this.sessions.values()] });

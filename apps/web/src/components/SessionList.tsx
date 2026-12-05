@@ -1,8 +1,10 @@
 import clsx from 'clsx';
 import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 
 import { formatClock } from '../lib/format';
 import { t } from '../lib/i18n';
+import { hasInsightsCapability } from '../lib/insights';
 import {
   filterSessions,
   groupSessionList,
@@ -32,6 +34,17 @@ import { SubagentSheet, useSubagentIndex } from './SubagentSheet';
 /** Load the next page when the list is this close to the bottom. */
 const LOAD_MORE_THRESHOLD_PX = 120;
 
+/** Three rising bars: the insights board, drawn inline (no new dependency). */
+function InsightsIcon() {
+  return (
+    <svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">
+      <rect x="1.5" y="9" width="3" height="5.5" rx="1" />
+      <rect x="6.5" y="5" width="3" height="9.5" rx="1" />
+      <rect x="11.5" y="1.5" width="3" height="13" rx="1" />
+    </svg>
+  );
+}
+
 /**
  * The one session timeline, shared by the desktop sidebar and the phone drawer
  * (`docs/PROJECTS.md` → “Session lists and the timeline”).
@@ -54,6 +67,13 @@ export function SessionList({
   /** Drawer-only close affordance; omitted on the desktop sidebar. */
   onClose?: () => void;
 }) {
+  const navigate = useNavigate();
+  const onInsights = useLocation().pathname === '/insights';
+  const isMock = useStore((state) => state.mode === 'mock');
+  // Carry `?mock=1` across internal navigation: the guarded shell treats a
+  // missing mock flag *and* no saved connection as "not connected".
+  const chatPath = isMock ? '/?mock=1' : '/';
+  const insightsPath = isMock ? '/insights?mock=1' : '/insights';
   const sessions = useStore((state) => state.sessions);
   const order = useStore((state) => state.sessionOrder);
   const pinnedIds = useStore((state) => state.pinnedIds);
@@ -70,6 +90,9 @@ export function SessionList({
   const status = useStore((state) => state.status);
   const server = useStore((state) => state.server);
   const connected = status === 'connected';
+  // Contract gate: a daemon without the capability never advertises the entry
+  // (a direct `/insights` visit still renders the "unsupported" state).
+  const canInsights = hasInsightsCapability(server?.capabilities);
   // Labels (`今天` / `昨天`) are copy, so a language switch must re-render them.
   useLang();
 
@@ -117,9 +140,7 @@ export function SessionList({
   // another client visible before its page was ever loaded.
   const pinnedRows = useMemo(
     () =>
-      pinnedIds
-        .map((id) => sessions[id])
-        .filter((session): session is Session => Boolean(session)),
+      pinnedIds.map((id) => sessions[id]).filter((session): session is Session => Boolean(session)),
     [pinnedIds, sessions],
   );
 
@@ -155,11 +176,7 @@ export function SessionList({
     return elapsed === null ? '' : formatSpan(elapsed);
   };
 
-  const openSheet = (
-    parent: Session,
-    summary: SubagentSummary | null,
-    childId: string | null,
-  ) => {
+  const openSheet = (parent: Session, summary: SubagentSummary | null, childId: string | null) => {
     setActionsFor(null);
     setSheet({ parent, summary, childId });
   };
@@ -189,7 +206,10 @@ export function SessionList({
       // After a failure the retry row owns the next attempt: scrolling must not
       // hammer the service (and must not hide the row the user needs to tap).
       if (!hasMore || loadingMore || loadError) return;
-      if (element.scrollTop + element.clientHeight >= element.scrollHeight - LOAD_MORE_THRESHOLD_PX) {
+      if (
+        element.scrollTop + element.clientHeight >=
+        element.scrollHeight - LOAD_MORE_THRESHOLD_PX
+      ) {
         setActionsFor(null);
         void loadMoreSessions();
       }
@@ -225,9 +245,7 @@ export function SessionList({
     }
     // Keep the dialog open with a readable line; nothing was deleted.
     setDeleting(false);
-    setDeleteError(
-      t('session.deleteFailed', { message: outcome.message ?? outcome.code ?? '' }),
-    );
+    setDeleteError(t('session.deleteFailed', { message: outcome.message ?? outcome.code ?? '' }));
   };
 
   /* ------------------------------------------------- contract §35: rename */
@@ -303,6 +321,26 @@ export function SessionList({
           </button>
         )}
       </header>
+
+      {(canInsights || onInsights) && (
+        <button
+          type="button"
+          className={clsx('session-insights-link', onInsights && 'is-active')}
+          title={onInsights ? t('insights.back') : t('insights.entry')}
+          aria-current={onInsights ? 'page' : undefined}
+          data-testid="session-insights-link"
+          onClick={() => {
+            setActionsFor(null);
+            navigate(onInsights ? chatPath : insightsPath);
+            onPick?.();
+          }}
+        >
+          <span className="session-insights-icon" aria-hidden="true">
+            {onInsights ? '←' : <InsightsIcon />}
+          </span>
+          <span>{onInsights ? t('insights.back') : t('insights.entry')}</span>
+        </button>
+      )}
 
       <div className="session-search">
         <input
@@ -431,9 +469,14 @@ export function SessionList({
                           {session.title}
                         </span>
                         <span className="session-meta">
-                          <span className={clsx('dot', `dot-${session.status}`)} aria-hidden="true" />
+                          <span
+                            className={clsx('dot', `dot-${session.status}`)}
+                            aria-hidden="true"
+                          />
                           <span className="session-time">{formatClock(session.updated_at)}</span>
-                          {sessionProject && <span className="session-project">{sessionProject}</span>}
+                          {sessionProject && (
+                            <span className="session-project">{sessionProject}</span>
+                          )}
                         </span>
                       </button>
                       {canPin && (
@@ -544,10 +587,7 @@ export function SessionList({
                                   />
                                   <span className="subagent-inline-label">{child.label}</span>
                                   <span className="subagent-inline-meta">{inlineSpan(child)}</span>
-                                  <span
-                                    className="subagent-inline-tools"
-                                    title={copy.meta(child)}
-                                  >
+                                  <span className="subagent-inline-tools" title={copy.meta(child)}>
                                     ⚙{child.tool_calls}
                                   </span>
                                 </button>
