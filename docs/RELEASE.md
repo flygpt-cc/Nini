@@ -155,7 +155,32 @@ rsync -av dist/release/0.1.0/install.sh  deploy@nini-host:/opt/nini/web/install.
 # 3) 校验线上真拿到了什么
 curl -fsSL https://nini.flygpt.cc/latest.json | head -20
 curl -fsSL https://nini.flygpt.cc/dl/0.1.0/SHA256SUMS | head -3
+
+# 4) 但上面两条 curl 只能证明「有东西」，不能证明「东西是对的」。
+#    用脚本自带的断言，任何一条不满足就非 0 退出：
+./scripts/release-cli.sh --verify
 ```
+
+### `--verify` 查什么
+
+`--verify` 只读线上，不构建、不需要 `uv`，可以放进 CI 或发布后手动跑：
+
+| 检查 | 失败的典型原因 |
+| --- | --- |
+| `<base>/latest.json` 可解析且是 schema-1 | 上传漏了，或静态服务把 404 写成了 HTML |
+| 线上 `version` == 期望版本（默认取 `apps/nini-cli/pyproject.toml`） | **版本目录传了、根指针没传** —— 2026-12 就是这样让 0.3.1 在线上挂了两个版本 |
+| 清单里的 bundle 能下载，且 sha256 与清单一致 | 产物没上传，SPA fallback 把 `/dl/*` 答成 200 + `index.html` |
+| `/dl/` 下一个不存在的路径返回 **404** | vhost 缺 `try_files $uri =404`，所有链接检查器与 `curl -f` 都不会告警 |
+| `/install.sh`、`/SHA256SUMS` 返回 200 且不是 `text/html` | 同上；用户拿到的是网页而不是脚本 |
+
+核对某个历史版本（工作区已在 0.4.1 时问「线上 0.3.1 到底对不对」）：
+
+```bash
+./scripts/release-cli.sh --verify --version 0.3.1
+```
+
+`release-cli.sh` 在构建结束时也会顺手跑一遍同样的检查（**仅供参考，不影响构建退出码**），
+因为「构建好了」和「用户能装上」是两件事，而只有后者算数。
 
 服务端就是普通静态文件服务。Caddy 例子：
 
@@ -173,8 +198,25 @@ nini.flygpt.cc {
 }
 ```
 
-nginx 对应的是 `add_header Cache-Control` 两条规则，语义同上。要点只有一条：
-**`latest.json` 与 `install.sh` 不能长缓存**，否则发了新版用户装到的还是旧的。
+nginx 对应的是 `add_header Cache-Control` 两条规则，语义同上。要点只有两条：
+
+1. **`latest.json` 与 `install.sh` 不能长缓存**，否则发了新版用户装到的还是旧的。
+2. **`/dl/` 下不存在的文件必须返回 404**。如果站点根是 SPA 且配了
+   `try_files $uri $uri/ /index.html`，那么 `/dl/anything` 会返回 **200 + 首页 HTML**：
+   安装器拿到 2611 字节的网页去算 sha256，失败后报的是「checksum 不匹配」，
+   指向网络问题而不是「服务器上没有这个文件」；同时链接检查器、`curl -f`、
+   uptime 监控**全都不会告警**。
+
+```nginx
+location /dl/ {
+    try_files $uri =404;
+    add_header Cache-Control "public, max-age=31536000, immutable" always;
+}
+```
+
+生产 vhost 的完整写法见 `deploy/nginx/nini-flygpt.conf`（`location /` 的 SPA fallback
+必须排在所有精确/前缀匹配之后）。改完用 `./scripts/release-cli.sh --verify` 确认
+「不存在的路径返回 404」这条变绿。
 
 镜像备份：把 `dist/release/<version>/` 整个目录作为 GitHub Release 的 assets 上传即可，用于
 离线/灾备下载。安装器目前只认主站这套「根指针 + `dl/<version>/`」布局，GitHub 这边是人工下载
