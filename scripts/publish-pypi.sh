@@ -276,6 +276,7 @@ done
 step "build (uv build, sdist + wheel per package)"
 BUILT=()
 for pkg in "${PACKAGES[@]}"; do
+  src="$(pkg_dir "$pkg")"
   uv build "$STAGE/$pkg" --out-dir "$OUT_DIR" >/dev/null
   count=0
   for file in "$OUT_DIR/${pkg//-/_}"-*.whl "$OUT_DIR/${pkg//-/_}"-*.tar.gz; do
