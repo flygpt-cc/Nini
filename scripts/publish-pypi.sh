@@ -103,22 +103,40 @@ done
 command -v uv >/dev/null 2>&1 || die "uv not found (curl -LsSf https://astral.sh/uv/install.sh | sh)"
 command -v python3 >/dev/null 2>&1 || die "python3 not found"
 
+# The build steps parse pyproject.toml with `tomllib` (3.11+). macOS ships 3.9
+# as `python3`, and a silent ImportError there copies *nothing* into the staging
+# tree — which produced metadata-only wheels on PyPI (0.1.0 and 0.4.1). Pick an
+# interpreter that can actually read the file, and fail loudly if none can.
+PY="${NINI_PUBLISH_PYTHON:-}"
+if [[ -z "$PY" ]]; then
+  for candidate in python3.13 python3.12 python3.11 python3; do
+    if command -v "$candidate" >/dev/null 2>&1 && "$candidate" -c 'import tomllib' >/dev/null 2>&1; then
+      PY="$candidate"
+      break
+    fi
+  done
+fi
+[[ -n "$PY" ]] || die "no Python with tomllib (3.11+); set NINI_PUBLISH_PYTHON=/path/to/python3.12"
+"$PY" -c 'import tomllib' >/dev/null 2>&1 || die "$PY cannot import tomllib"
+note "python for build metadata: $PY ($("$PY" -V 2>&1))"
+
+
 # --- optional version bump -------------------------------------------------
 if [[ -n "$VERSION" ]]; then
   step "bump version to ${VERSION#v}"
-  python3 scripts/bump-version.py "${VERSION#v}"
+  "$PY" scripts/bump-version.py "${VERSION#v}"
 fi
 
 PYPROJECT="apps/nini-cli/pyproject.toml"
 [[ -f "$PYPROJECT" ]] || die "missing $PYPROJECT (single source of truth for the version)"
-VERSION="$(python3 - "$PYPROJECT" <<'PY'
+VERSION="$("$PY" - "$PYPROJECT" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 m = re.search(r'(?m)^version\s*=\s*"([^"]+)"', text)
 sys.exit("no [project].version") if not m else print(m.group(1))
 PY
 )"
-REQUIRES_PYTHON="$(python3 - "$PYPROJECT" <<'PY'
+REQUIRES_PYTHON="$("$PY" - "$PYPROJECT" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 m = re.search(r'(?m)^requires-python\s*=\s*"([^"]+)"', text)
@@ -168,7 +186,7 @@ for pkg in "${PACKAGES[@]}"; do
     [[ -n "$rel" ]] || continue
     [[ -e "$src/$rel" ]] || die "$src/pyproject.toml lists '$rel' but it does not exist"
     cp -R "$src/$rel" "$dst/"
-  done < <(python3 - "$src/pyproject.toml" <<'PY'
+  done < <("$PY" - "$src/pyproject.toml" <<'PY'
 import sys
 try:
     import tomllib
@@ -186,7 +204,7 @@ PY
   done
   [[ -f "$ROOT/LICENSE" ]] && cp "$ROOT/LICENSE" "$dst/LICENSE"
 
-  python3 - "$dst/pyproject.toml" "$VERSION" "$NAMES_JSON" <<'PY'
+  "$PY" - "$dst/pyproject.toml" "$VERSION" "$NAMES_JSON" <<'PY'
 import json
 import re
 import sys
@@ -264,6 +282,28 @@ for pkg in "${PACKAGES[@]}"; do
     [[ -f "$file" ]] && { BUILT+=("$file"); count=$((count + 1)); }
   done
   [[ "$count" -eq 2 ]] || die "$pkg produced $count distributions (expected wheel + sdist)"
+  # An empty wheel is still a *valid* wheel, so twine check cannot catch it —
+  # that is exactly how metadata-only builds reached PyPI. Assert the module
+  # directories the pyproject declares actually made it in (a meta package such
+  # as `nini` declares none and is allowed to be metadata-only).
+  "$PY" - "$OUT_DIR/${pkg//-/_}"-*.whl "$src/pyproject.toml" "$pkg" <<'PY'
+import glob, sys, tomllib, zipfile
+wheel, pyproject, pkg = sys.argv[1], sys.argv[2], sys.argv[3]
+declared = (
+    tomllib.load(open(pyproject, "rb"))
+    .get("tool", {}).get("hatch", {}).get("build", {}).get("targets", {})
+    .get("wheel", {}).get("packages", []) or []
+)
+path = glob.glob(wheel)[0]
+names = zipfile.ZipFile(path).namelist()
+if not declared:
+    print(f"  {path.rsplit('/', 1)[-1]}: meta package (no modules declared)")
+    raise SystemExit(0)
+missing = [d for d in declared if f"{d}/__init__.py" not in names]
+if missing:
+    sys.exit(f"{path} is metadata-only: missing {', '.join(m + '/__init__.py' for m in missing)}")
+print(f"  verified {path.rsplit('/', 1)[-1]}: {len(declared)} module(s), {len(names)} entries")
+PY
   note "$pkg -> $(basename "$OUT_DIR/${pkg//-/_}"-*.whl) , $(basename "$OUT_DIR/${pkg//-/_}"-*.tar.gz)"
 done
 note "total: ${#BUILT[@]} distributions"
@@ -316,7 +356,7 @@ cp "$ROOT/scripts/install-cli.sh" "$OUT_DIR/install.sh"
 chmod +x "$OUT_DIR/install.sh"
 note "$BUNDLE ($(wc -c <"$OUT_DIR/$BUNDLE" | tr -d ' ') bytes), install.sh"
 
-python3 - "$OUT_DIR" "$VERSION" "$REQUIRES_PYTHON" "$(sha256_of "$OUT_DIR/$BUNDLE")" <<'PY'
+"$PY" - "$OUT_DIR" "$VERSION" "$REQUIRES_PYTHON" "$(sha256_of "$OUT_DIR/$BUNDLE")" <<'PY'
 import datetime
 import hashlib
 import json
@@ -394,7 +434,7 @@ if [[ "$MODE" == "upload" ]]; then
     # uv does not read ~/.pypirc on its own; lift the password out of it and
     # pass it as --token. `uv publish` otherwise guesses "trusted publishing"
     # and fails with "Trusted publishing failed" outside GitHub Actions.
-    TOKEN="$(python3 - <<'PY'
+    TOKEN="$("$PY" - <<'PY'
 import configparser, pathlib
 parser = configparser.ConfigParser()
 parser.read(pathlib.Path.home() / ".pypirc")
@@ -443,7 +483,7 @@ PY
   done
   step "uploaded"
   printf '  %s\n' "${UPLOADED[@]}"
-  cat <<EOF
+  cat <<'EOF'
 
 PyPI cannot overwrite an existing version: if you need to fix a release, bump
 the version (scripts/bump-version.py X.Y.Z) and publish again, or `yank` the
