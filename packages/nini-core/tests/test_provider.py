@@ -153,6 +153,36 @@ async def test_openai_sse_reasoning_content_and_usage_details(respx_mock):
     await provider.aclose()
 
 
+async def test_openai_sse_reads_deepseek_prompt_cache_hit_tokens(respx_mock):
+    """DeepSeek reports the cache hit at the top level of ``usage``.
+
+    ``prompt_tokens`` is the hit + miss total; ``prompt_cache_hit_tokens`` is the
+    part that must not count against the turn budget (contract §34 rule 5). The
+    OpenAI shape sits in ``prompt_tokens_details.cached_tokens``.
+    """
+    body = "\n\n".join(
+        [
+            'data: {"choices":[{"delta":{"content":"ok"}}]}',
+            'data: {"choices":[],"usage":{"prompt_tokens":500000,"completion_tokens":1000,'
+            '"prompt_cache_hit_tokens":497000,"prompt_cache_miss_tokens":3000,'
+            '"completion_tokens_details":{"reasoning_tokens":40}}}',
+            "data: [DONE]",
+        ]
+    )
+    respx_mock.post("https://api.test/v1/chat/completions").mock(
+        return_value=httpx.Response(200, text=body, headers={"content-type": "text/event-stream"})
+    )
+    provider = OpenAICompatProvider(base_url="https://api.test/v1", api_key="secret", model="m")
+    events = [event async for event in provider.stream([{"role": "user", "content": "hi"}])]
+
+    done = events[-1]
+    assert isinstance(done, Done)
+    assert done.usage.input_tokens == 500000
+    assert done.usage.cached_tokens == 497000
+    assert done.usage.reasoning_tokens == 40
+    await provider.aclose()
+
+
 async def test_openai_http_error_becomes_error_event(respx_mock):
     respx_mock.post("https://api.test/v1/chat/completions").mock(
         return_value=httpx.Response(401, text="invalid api key")
