@@ -6,6 +6,8 @@
 #   ./scripts/release-cli.sh --out /tmp/nini-rel       # custom output directory
 #   ./scripts/release-cli.sh --base-url https://nini.flygpt.cc
 #   ./scripts/release-cli.sh --force                  # reuse a non-release dir
+#   ./scripts/release-cli.sh --verify                 # only check what is LIVE at <base>
+#   ./scripts/release-cli.sh --verify --version 0.1.1 # assert the live channel is 0.1.1
 #
 # The version has exactly one source of truth: `apps/nini-cli/pyproject.toml`.
 # `--version` only relabels the output directory and the manifest; if it does
@@ -25,7 +27,14 @@
 #       └── ... (nini-cli / nini-service / nini-core / nini-client /
 #                nini-protocol / nini-adapter / nini-relay, wheels + sdists)
 #
-# Exit codes: 0 ok, 1 build/packaging failure, 2 usage error.
+# --verify closes the loop that let 0.3.1 sit on the live channel while the repo
+# was at 0.4.1: it fetches `<base>/latest.json`, asserts the published version,
+# re-downloads the bundle it advertises and compares the sha256. It also asserts
+# that a path under `/dl/` which does not exist returns 404 -- the SPA fallback
+# used to answer 200 + index.html, so every link checker and `curl -f` stayed
+# quiet while every `--from-url` install failed on a checksum mismatch.
+#
+# Exit codes: 0 ok, 1 build/packaging failure or verification failure, 2 usage error.
 
 set -euo pipefail
 
@@ -43,9 +52,10 @@ VERSION=""
 OUT=""
 ALLOW_MISMATCH=0
 FORCE=0
+VERIFY=0
 
 usage() {
-  sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,37p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 die() {
@@ -67,6 +77,7 @@ while [[ $# -gt 0 ]]; do
     --base-url) BASE_URL="${2:-}"; shift 2 ;;
     --allow-version-mismatch) ALLOW_MISMATCH=1; shift ;;
     --force) FORCE=1; shift ;;
+    --verify) VERIFY=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) printf 'release-cli: unknown argument: %s (see --help)\n' "$1" >&2; exit 2 ;;
   esac
@@ -80,6 +91,116 @@ BASE_URL="${BASE_URL%/}"
 
 command -v python3 >/dev/null 2>&1 || die "python3 is required (3.9+)"
 command -v uv >/dev/null 2>&1 || die "uv not found. Install it first:  curl -LsSf https://astral.sh/uv/install.sh | sh"
+
+# ---------------------------------------------------------------------------
+# --verify: assert what is actually LIVE, instead of trusting that "the build
+# succeeded" means "users can install it".
+#
+# History: the release dir was built and checksummed correctly for 0.4.0 and
+# 0.4.1, but the rsync in the summary template was never run, so the live
+# channel kept advertising 0.3.1 while /dl/ served the SPA fallback for every
+# artifact (HTTP 200 + 2611B of HTML). Nothing failed loudly -- `curl -f` was
+# happy -- until a user hit a sha256 mismatch on install.
+# ---------------------------------------------------------------------------
+http_code() { # url -> status code, "000" when the host is unreachable
+  curl -sS -o /dev/null -m 20 -w '%{http_code}' "$1" 2>/dev/null || printf '000'
+}
+
+http_ct() { # url -> content-type
+  curl -sS -o /dev/null -m 20 -w '%{content_type}' "$1" 2>/dev/null || printf '(none)'
+}
+
+verify_live() {
+  local want="$1" failures=0 live_json live_ver live_sha live_url
+
+  step "verify live channel ($BASE_URL)"
+
+  live_json="$(curl -fsSL -m 20 "$BASE_URL/latest.json" 2>/dev/null || true)"
+  if [[ -z "$live_json" ]]; then
+    printf '  FAIL  %s/latest.json is not reachable or not JSON\n' "$BASE_URL" >&2
+    return 1
+  fi
+
+  local parsed
+  if ! parsed="$(printf '%s' "$live_json" | python3 -c '
+import json, sys
+d = json.load(sys.stdin)
+b = d["bundles"]["universal"]
+print(d["version"], b["sha256"], b["url"])
+' 2>/dev/null)"; then
+    printf '  FAIL  live latest.json is not a schema-1 manifest\n' >&2
+    return 1
+  fi
+  read -r live_ver live_sha live_url <<<"$parsed"
+  printf '  live version : %s\n' "$live_ver"
+  printf '  live bundle  : %s\n' "$live_url"
+
+  # 1) version the channel advertises
+  if [[ -n "$want" ]]; then
+    if [[ "$live_ver" == "$want" ]]; then
+      printf '  ok    live version == %s\n' "$want"
+    else
+      printf '  FAIL  live version is %s, expected %s -> upload the release dir first\n' \
+        "$live_ver" "$want" >&2
+      failures=$((failures + 1))
+    fi
+  fi
+
+  # 2) the artifact the manifest advertises must really be there, byte-identical
+  local tmp
+  tmp="$(mktemp -d)"
+  if curl -fsSL -m 120 -o "$tmp/bundle" "$BASE_URL/$live_url" 2>/dev/null; then
+    local got bytes
+    got="$(sha256_of "$tmp/bundle")"
+    bytes="$(file_bytes "$tmp/bundle")"
+    if [[ "$got" == "$live_sha" ]]; then
+      printf '  ok    %s matches its sha256 (%s B)\n' "$live_url" "$bytes"
+    else
+      printf '  FAIL  %s sha256 is %s, manifest says %s\n' \
+        "$live_url" "${got:0:16}…" "${live_sha:0:16}…" >&2
+      printf '        (a %s B body usually means the SPA fallback answered instead)\n' "$bytes" >&2
+      failures=$((failures + 1))
+    fi
+  else
+    printf '  FAIL  %s cannot be downloaded\n' "$live_url" >&2
+    failures=$((failures + 1))
+  fi
+  rm -rf "$tmp"
+
+  # 3) a missing artifact must be a 404, not a 200 + HTML. This is the guard
+  #    whose absence kept every monitor green while installs failed.
+  local missing="$BASE_URL/dl/nini-verify-$$-does-not-exist.tar.gz"
+  local code
+  code="$(http_code "$missing")"
+  if [[ "$code" == "404" ]]; then
+    printf '  ok    missing path under /dl/ returns 404\n'
+  else
+    printf '  FAIL  missing path under /dl/ returns %s (want 404) -- the SPA fallback\n' "$code" >&2
+    printf '        is swallowing it; add `location /dl/ { try_files $uri =404; }`\n' >&2
+    printf '        to the production vhost (see deploy/nginx/nini-flygpt.conf)\n' >&2
+    failures=$((failures + 1))
+  fi
+
+  # 4) the channel pointers must be served as themselves, not as the app shell
+  local ptr
+  for ptr in install.sh SHA256SUMS; do
+    code="$(http_code "$BASE_URL/$ptr")"
+    local ct
+    ct="$(http_ct "$BASE_URL/$ptr")"
+    if [[ "$code" == "200" && "$ct" != text/html* ]]; then
+      printf '  ok    /%s is %s\n' "$ptr" "$ct"
+    else
+      printf '  FAIL  /%s -> %s %s (want 200 + non-HTML)\n' "$ptr" "$code" "$ct" >&2
+      failures=$((failures + 1))
+    fi
+  done
+
+  if ((failures > 0)); then
+    printf '\n  %d check(s) failed\n' "$failures" >&2
+    return 1
+  fi
+  printf '  all live checks passed\n'
+}
 
 sha256_of() { # file -> hex digest, sha256sum on Linux / shasum on macOS
   if command -v sha256sum >/dev/null 2>&1; then
@@ -125,7 +246,19 @@ REQUIRES_PYTHON="$(requires_python "$PYPROJECT")"
 
 if [[ -z "$VERSION" ]]; then
   VERSION="$PY_VERSION"
-elif [[ "$VERSION" != "$PY_VERSION" && "$ALLOW_MISMATCH" = "0" ]]; then
+fi
+
+if [[ "$VERIFY" = "1" ]]; then
+  # --verify only reads the live channel: no build, no `uv`, no toolchain.
+  # It is deliberately NOT subject to the pyproject version check below --
+  # "what is live at 0.3.1?" is a legitimate question even when the working
+  # tree is at 0.4.1.
+  command -v curl >/dev/null 2>&1 || die "curl is required for --verify"
+  verify_live "$VERSION" || exit 1
+  exit 0
+fi
+
+if [[ "$VERSION" != "$PY_VERSION" && "$ALLOW_MISMATCH" = "0" ]]; then
   die "version mismatch: --version $VERSION but apps/nini-cli/pyproject.toml says $PY_VERSION.
        bump apps/nini-cli/pyproject.toml (and scripts/release.sh) first, or pass
        --allow-version-mismatch if you really mean to relabel a build."
@@ -342,3 +475,12 @@ step "done"
 printf 'version: %s\n' "$VERSION"
 printf 'dir    : %s\n' "$OUT"
 printf 'install: %s/scripts/install-cli.sh --from-url %s --version %s\n' "$ROOT" "$BASE_URL" "$VERSION"
+
+# The build is not the release: a dir that was built but never uploaded leaves
+# the live channel advertising an older version, and the only person who finds
+# out is the user who cannot install. Nag loudly, then offer the one command
+# that answers the question.
+printf '\nnext: upload %s to %s (see docs/RELEASE.md), then:\n' "$OUT" "$BASE_URL"
+printf '        %s --verify\n' "${BASH_SOURCE[0]}"
+step "live channel (informational, not a failure)"
+verify_live "" || printf '\n  ^ expected until the upload happens\n' >&2
