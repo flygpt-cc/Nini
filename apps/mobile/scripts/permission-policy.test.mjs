@@ -58,7 +58,11 @@ writeFileSync(
   path.join(stubDir, 'package.json'),
   JSON.stringify({ name: '@nini/sdk-ts', version: '0.0.0-test', main: 'index.js' }),
 );
-writeFileSync(path.join(stubDir, 'index.js'), 'exports.PROTOCOL_VERSION = 1;\n');
+writeFileSync(
+  path.join(stubDir, 'index.js'),
+  'exports.PROTOCOL_VERSION = 1;\n' +
+    'exports.SEQ_SHARED_FRAMES = new Set(["server.hello", "server.heartbeat", "ack", "error", "resync.required"]);\n',
+);
 
 const { applyEvent, initialChatState } = await import(
   pathToFileURL(path.join(outDir, 'store/reducer.js')).href

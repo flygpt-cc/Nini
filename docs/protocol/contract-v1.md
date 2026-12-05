@@ -102,6 +102,10 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 - 连接成功先收 `server.hello`，随后补发 `> since` 的事件，再 live。
 - 客户端可发 `{"type":"ping"}`，service 回 `{"type":"pong","seq":n}`。
 - 客户端可发 `{"type":"prompt","session":...,"text":...}` 作为 REST 的等价快捷方式（CLI 用）。
+- `server.heartbeat` / `ack` / `error` 的 `seq` 是**当前最大指针**（`ws.py` 用 `stream.seq` 盖戳），
+  不是持久位置：已追平的客户端会收到 `seq == last_seq`。这类帧不参与 `seq <= since` 去重
+  （否则失败回合的 `error` 会被静默丢掉），也不推进游标（否则重连的 `since` 会跳过尚未重放的间隔）。
+  `server.hello` 的 `seq` 固定为 `0`，`resync.required` 带 `latest` 且在去重之前处理，二者不受影响。
 
 ## 5. 认证
 

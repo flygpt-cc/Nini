@@ -4,7 +4,13 @@
  * through the same SDK client here.
  */
 
-import { NiniClient, isAbortError, requestStats, type ConnState } from '@nini/sdk-ts';
+import {
+  NiniClient,
+  SEQ_SHARED_FRAMES,
+  isAbortError,
+  requestStats,
+  type ConnState,
+} from '@nini/sdk-ts';
 import { AppState } from 'react-native';
 import {
   createContext,
@@ -284,7 +290,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
   }, []);
 
   const handleEvent = useCallback((event: EventEnvelope) => {
-    if (typeof event.seq === 'number' && event.seq > 0) {
+    // `seqRef` is the `since=` cursor of the next resume, so it may only move
+    // from durable events. `server.heartbeat`, `ack` and `error` carry the live
+    // max seq: advancing from one while a replay is still in flight would make
+    // the next resume skip the gap (`bus.py`, `SEQ_SHARED_FRAMES`). The reducer
+    // applies the same exclusion.
+    if (
+      typeof event.seq === 'number' &&
+      event.seq > 0 &&
+      !SEQ_SHARED_FRAMES.has(event.type)
+    ) {
       seqRef.current = Math.max(seqRef.current, event.seq);
     }
     dispatch({ type: 'event', event });

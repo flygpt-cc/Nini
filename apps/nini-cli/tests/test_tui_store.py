@@ -409,3 +409,50 @@ def test_thousand_message_snapshot_is_fast() -> None:
     assert store.window("ses_1").dropped == 1000 - store.message_limit
     assert change.notices, "the cap must be visible, not silent"
     assert elapsed < 1.0, f"snapshot ingest took {elapsed:.2f}s"
+
+
+def test_pointer_frames_survive_a_caught_up_cursor() -> None:
+    """`error`/`heartbeat` carry the live max seq, so `seq == last_seq` is normal.
+
+    A caught-up client used to drop them (`0 < seq <= last_seq`), which silenced a
+    failed turn: no notice, and the TUI stayed on 「停止」 because `finish_turn`
+    never ran (contract §4/§7).
+    """
+
+    store = opened_store()
+    store.load_snapshot(snapshot([], last_seq=7), session_id="ses_1", reset_cursor=True)
+    assert store.last_seq == 7
+
+    failed = store.apply_event(event(7, "error", {"code": "http_503", "message": "boom"}))
+    assert failed.notices, "an error at the cursor is a live frame, not a replay"
+    assert "boom" in failed.notices[0]
+
+    heartbeat = store.apply_event(event(7, "server.heartbeat", {"uptime_s": 1}))
+    assert heartbeat.notices == []
+
+    # A pointer frame must never move the cursor: a later replay has to still work.
+    assert store.last_seq == 7
+    assert (
+        store.apply_event(
+            event(8, "part.delta", {"message_id": "m1", "part_id": "p1", "delta": "x"})
+        ).resync
+        is False
+    )
+    assert store.last_seq == 8
+
+
+def test_duplicate_durable_events_are_still_dropped() -> None:
+    store = opened_store()
+    created = event(1, "message.created", {"message": message("m1")})
+    delta = event(2, "part.delta", {"message_id": "m1", "part_id": "p1", "delta": "hi"})
+    store.apply(
+        [
+            created,
+            event(1, "part.updated", {"message_id": "m1", "part": text_part("p1", "m1", "")}),
+            delta,
+        ]
+    )
+    assert store.last_seq == 2
+    # Replaying the same durable frames changes nothing.
+    store.apply([created, delta])
+    assert store.last_seq == 2

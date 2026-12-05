@@ -8,6 +8,12 @@ contract:
    ``?since=``, duplicated frames, overlapping snapshot) is dropped when
    ``0 < seq <= last_seq``.  ``resync.required`` is honoured *before* that
    check, because the whole point of the event is that the cursor is stale.
+   The pointer frames stamped with the live max (``server.heartbeat``, ``ack``,
+   ``error``) skip the check *and* never move the cursor, so a caught-up client
+   sees ``seq == last_seq`` without losing the frame (see
+   :data:`SEQ_SHARED_FRAMES`; ``server.hello`` is ``seq: 0`` and
+   ``resync.required`` carries ``latest``, so for those two the exclusion is
+   inert — they are listed to keep the set identical across clients).
 2. Text accumulates per ``(message_id, part_id)``.  A part id reused by a
    different message never absorbs another message's text.
 3. A ``part.updated`` snapshot never shortens text that already streamed in.
@@ -54,6 +60,20 @@ from nini_cli.tui.models import (
 DEFAULT_PAGE_SIZE = 50
 """Messages per page — the same number the service's snapshot/limit and the
 TUI's ``messages?before=`` request use."""
+
+SEQ_SHARED_FRAMES = frozenset(
+    {"server.hello", "server.heartbeat", "ack", "error", "resync.required"}
+)
+"""Frames whose ``seq`` is the *live maximum pointer*, not a durable position.
+
+Contract §4.  The service stamps ``server.heartbeat``, ``ack`` and ``error`` with
+``stream.seq`` (``nini_service/ws.py``), so a caught-up client receives them with
+``seq == last_seq``.  Deduping them would swallow the frame (a failed turn would
+never reach the notice line and the TUI would stay on 「停止」), and advancing the
+cursor from one would skip the replay a reconnect just asked for.  Kept in sync
+with ``SEQ_SHARED_FRAMES`` in ``@nini/sdk-ts`` and ``SEQ_POINTER_FRAMES`` in
+``apps/web/src/store/events.ts``.
+"""
 
 DEFAULT_SESSION_LIMIT = 500
 """Hard cap on the messages one session may keep in memory."""
@@ -990,10 +1010,16 @@ class TuiStore:
             return Change(resync=True)
 
         seq = event.get("seq")
-        if isinstance(seq, int) and not isinstance(seq, bool) and 0 < seq <= self.last_seq:
+        shared = kind in SEQ_SHARED_FRAMES
+        if (
+            not shared
+            and isinstance(seq, int)
+            and not isinstance(seq, bool)
+            and 0 < seq <= self.last_seq
+        ):
             return Change()
         change = self._dispatch(kind, data, session_id, ts=_str(event.get("ts")))
-        if isinstance(seq, int) and not isinstance(seq, bool):
+        if not shared and isinstance(seq, int) and not isinstance(seq, bool):
             self.last_seq = max(self.last_seq, seq)
         return change
 

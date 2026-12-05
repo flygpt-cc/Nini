@@ -52,6 +52,12 @@ export type {
   TransportKind,
 } from './transport.js';
 
-export { base64ToUtf8, newRequestId, utf8ByteLength, utf8ToBase64 } from './util.js';
+export {
+  base64ToUtf8,
+  newRequestId,
+  SEQ_SHARED_FRAMES,
+  utf8ByteLength,
+  utf8ToBase64,
+} from './util.js';
 
 export * from './types.js';

@@ -35,7 +35,9 @@ export type {
   SessionStatus,
   Usage,
 } from '@nini/sdk-ts';
-export { PROTOCOL_VERSION } from '@nini/sdk-ts';
+export { PROTOCOL_VERSION, SEQ_SHARED_FRAMES } from '@nini/sdk-ts';
+// `SEQ_SHARED_FRAMES` is re-exported so the reducer can name the pointer frames
+// without a second import path: the list is the SDK's, not a local copy.
 
 /** The phone keeps a flat file list for its one-level browser. */
 export type FileEntry = FileNode;

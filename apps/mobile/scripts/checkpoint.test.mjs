@@ -64,7 +64,11 @@ execFileSync(
 // The reducer only reads `PROTOCOL_VERSION` from the SDK at runtime.
 const sdkDir = path.join(outDir, 'node_modules', '@nini', 'sdk-ts');
 mkdirSync(sdkDir, { recursive: true });
-writeFileSync(path.join(sdkDir, 'index.js'), 'exports.PROTOCOL_VERSION = 1;\n');
+writeFileSync(
+  path.join(sdkDir, 'index.js'),
+  'exports.PROTOCOL_VERSION = 1;\n' +
+    'exports.SEQ_SHARED_FRAMES = new Set(["server.hello", "server.heartbeat", "ack", "error", "resync.required"]);\n',
+);
 
 const checkpoints = await import(
   pathToFileURL(path.join(outDir, 'store/checkpoints.js')).href

@@ -151,6 +151,15 @@ TS 端目前是手抄镜像（`packages/nini-sdk-ts/src/types.ts`、`apps/web/sr
 `client_request_id` 在 24h 内绑定同一 `message_id`，重复审批返回已生效的决议，
 重复 abort 不产生事件（见 [`API.md`](API.md)）。
 
+去重有一个必须的例外：`server.heartbeat`、`ack`、`error` 的 `seq` 是**当前最大指针**而不是持久位置
+（`ws.py` 用 `stream.seq` 盖戳），所以已追平的客户端收到它们时 `seq == last_seq` 是正常的。这类帧既不能
+按 `seq` 丢弃（否则 WS 的 `error` 永远到不了用户，失败回合的界面停在「停止」），也不能拿它推进游标
+（否则重连时 `since` 会跳过尚未重放的间隔）。`server.hello`（`seq: 0`）与 `resync.required`
+（带 `latest`，客户端在去重之前就处理）本来就不受影响，为保持三端名单一致才一并列入：
+`SEQ_SHARED_FRAMES`（`packages/nini-sdk-ts/src/util.ts`，手机端 `store/reducer.ts` 与
+`StoreProvider` 的 `seqRef`）、`SEQ_POINTER_FRAMES`（`apps/web/src/store/events.ts`）、
+`SEQ_SHARED_FRAMES`（`apps/nini-cli/nini_cli/tui/store.py`）。
+
 ---
 
 ## 4. 传输：直连、relay 与 RPC

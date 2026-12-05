@@ -4,6 +4,10 @@
  * Idempotency rules (contract §1/§2):
  *  - events carry a monotonic `seq`; anything `<= lastSeq` is dropped, so the
  *    `since=` replay after a reconnect cannot double-apply text deltas.
+ *    Pointer frames (`SEQ_SHARED_FRAMES`) are exempt — `server.heartbeat`,
+ *    `ack` and `error` are stamped with the live max seq, so a caught-up phone
+ *    receives them with `seq === lastSeq` and dropping them would silence a
+ *    failed turn's error.
  *  - `part.updated` replaces a whole part; `part.delta` appends.
  *  - unknown event types are ignored (forward compatibility), and `v > 1`
  *    only raises a banner instead of corrupting state.
@@ -20,7 +24,7 @@ import type {
   SessionStatus,
   ToolState,
 } from '../api/types';
-import { PROTOCOL_VERSION } from '../api/types';
+import { PROTOCOL_VERSION, SEQ_SHARED_FRAMES } from '../api/types';
 import { t } from '../i18n';
 import { applyQueueEventTo, normalizeQueueItems, type QueueItem } from '../queue/state';
 import { withPinnedAt } from '../sessions/pin';
@@ -63,6 +67,15 @@ export interface HistoryState {
   oldestSeq: number | null;
   loading: boolean;
 }
+
+// `SEQ_SHARED_FRAMES` (re-exported by `../api/types` from `@nini/sdk-ts`) is the
+// pointer-frame list: the service stamps `server.heartbeat`, `ack` and `error`
+// with `stream.seq` (`nini_service/ws.py`), so a client that is already caught up
+// receives them with `seq === lastSeq`. Deduping them would swallow the frame — a
+// WS `error` would never reach `lastError` — and advancing the cursor from one
+// would skip the replay a reconnect just asked for. (`server.hello` arrives with
+// `seq: 0` and `resync.required` carries `latest`, so for those two the set is
+// inert; they are listed to keep the list identical across the three clients.)
 
 export interface ChatState {
   lastSeq: number;
@@ -335,11 +348,14 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
     return state.protocolTooNew ? state : { ...state, protocolTooNew: true };
   }
   const seq = typeof event.seq === 'number' ? event.seq : 0;
-  if (seq > 0 && seq <= state.lastSeq) {
+  // Pointer frames carry the live max seq, so `seq <= lastSeq` is their normal
+  // state, not evidence of a replay: neither drop them nor move the cursor.
+  const shared = SEQ_SHARED_FRAMES.has(event.type);
+  if (!shared && seq > 0 && seq <= state.lastSeq) {
     // already applied through `since=` replay
     return state;
   }
-  const base: ChatState = seq > state.lastSeq ? { ...state, lastSeq: seq } : state;
+  const base: ChatState = !shared && seq > state.lastSeq ? { ...state, lastSeq: seq } : state;
 
   switch (event.type) {
     case 'server.hello': {
