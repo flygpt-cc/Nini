@@ -18,6 +18,7 @@ import json
 from typing import Any
 
 from ..subagent import (
+    SubagentHandle,
     SubagentLimitError,
     SubagentSpec,
     SubagentSpecError,
@@ -43,6 +44,15 @@ class TaskTool(Tool):
                 "type": "string",
                 "description": "Short name for this subagent (shown in the UI).",
             },
+            "detach": {
+                "type": "boolean",
+                "description": (
+                    "Return immediately with a handle instead of waiting. The "
+                    "subagent keeps running while you do other work in this same "
+                    "turn, and its result reaches you before the turn ends. Use it "
+                    "to overlap a slow delegation with work you can do now."
+                ),
+            },
             "tasks": {
                 "type": "array",
                 "description": "Several independent subagents to run in parallel.",
@@ -51,6 +61,10 @@ class TaskTool(Tool):
                     "properties": {
                         "prompt": {"type": "string"},
                         "label": {"type": "string"},
+                        "detach": {
+                            "type": "boolean",
+                            "description": "Detach this task; overrides the top-level flag.",
+                        },
                         "depends_on": {
                             "type": "array",
                             "items": {"type": "string"},
@@ -80,6 +94,16 @@ class TaskTool(Tool):
 
         specs = self._specs(args)
         try:
+            detached = await self._detached(orchestrator, ctx.session_id, specs)
+            if detached is not None:
+                # ADR-0024: the parent asked not to wait. What it gets back is a
+                # handle, never a summary — the results arrive as an engine
+                # directive before the turn ends.
+                return ToolResult(
+                    ok=True,
+                    output=json.dumps([handle.to_dict() for handle in detached], indent=2),
+                    meta={"detached": [handle.to_dict() for handle in detached]},
+                )
             summaries = await orchestrator.run_many(ctx.session_id, specs)
         except (SubagentLimitError, SubagentSpecError) as exc:
             # Both are "nothing was spawned" refusals; the codes differ so the
@@ -108,6 +132,30 @@ class TaskTool(Tool):
         )
 
     @staticmethod
+    async def _detached(
+        orchestrator: Any, parent_id: str, specs: list[SubagentSpec]
+    ) -> list[SubagentHandle] | None:
+        """Spawn detached; ``None`` means "no detaching asked for".
+
+        ``depends_on`` is refused here rather than silently ignored: a dependency
+        chain is a *plan* that converges inside one call, while detaching exists
+        to let the parent walk away. Honouring one and not the other would start
+        a shard before its prerequisite without saying so.
+        """
+
+        if not any(spec.detach for spec in specs):
+            return None
+        if any(spec.depends_on for spec in specs):
+            raise ToolError(
+                "detach cannot be combined with depends_on; run the chain attached",
+                code="bad_arguments",
+            )
+        handles: list[SubagentHandle] = []
+        for spec in specs:
+            handles.append(await orchestrator.run_detached(parent_id, spec))
+        return handles
+
+    @staticmethod
     def _specs(args: dict[str, Any]) -> list[SubagentSpec]:
         raw_tasks = args.get("tasks")
         if raw_tasks is None:
@@ -116,7 +164,9 @@ class TaskTool(Tool):
             label = args.get("label") or "subagent"
             if not isinstance(label, str):
                 raise ToolError("label must be a string", code="bad_arguments")
-            return [SubagentSpec(prompt=prompt, label=label)]
+            return [
+                SubagentSpec(prompt=prompt, label=label, detach=bool(args.get("detach")))
+            ]
 
         if not isinstance(raw_tasks, list) or not raw_tasks:
             raise ToolError("tasks must be a non-empty array", code="bad_arguments")
@@ -135,9 +185,19 @@ class TaskTool(Tool):
                     prompt=prompt,
                     label=label,
                     depends_on=_deps(item.get("depends_on"), index),
+                    detach=_detach(item, args),
                 )
             )
         return specs
+
+
+def _detach(item: dict[str, Any], args: dict[str, Any]) -> bool:
+    """Per-task ``detach``, defaulting to the call-wide flag."""
+
+    raw = item.get("detach")
+    if raw is None:
+        return bool(args.get("detach"))
+    return bool(raw)
 
 
 def _deps(raw: Any, index: int) -> tuple[str, ...]:

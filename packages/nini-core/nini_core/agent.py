@@ -818,6 +818,82 @@ class Agent:
             log.debug("could not drain subagent usage for %s", session_id, exc_info=True)
             return (0, 0)
 
+    async def _detach_round(
+        self, session_id: str, turn: dict[str, Any], tokens_used: int
+    ) -> bool:
+        """Resolve this turn's detached children; ``True`` = take one more round.
+
+        ADR-0024 §4. Three things have to hold before the turn spends another
+        provider call on fresh results: something was detached, the turn has not
+        used its one extra round, and there is budget left to pay for it. When
+        any fails the results are simply dropped — the children still get taken
+        down by ``_cancel_detached`` and their spend is still charged to the turn.
+        """
+
+        converge = getattr(self.subagents, "converge", None)
+        if converge is None:
+            return False
+        still_running = getattr(self.subagents, "has_detached", None)
+        if still_running is not None and not still_running(session_id):
+            return False
+
+        rounds = int(turn.get("detached_rounds") or 0)
+        cap = int(getattr(self.subagents, "max_detached_continues", 1))
+        affordable = rounds < cap and self._budget_exhausted(turn, tokens_used) is None
+        if not affordable:
+            # Converge anyway: the children must still be resolved before
+            # `turn.finished`, so the turn's cost report is complete.
+            await self._call_converge(converge, session_id, turn, immediate=True)
+            return False
+
+        summaries = await self._call_converge(converge, session_id, turn)
+        if not summaries:
+            return False
+        turn["detached_rounds"] = rounds + 1
+        # Contract §34: an engine notice reaches the model as a *system*
+        # directive, so the continuation costs no extra user turn.
+        from .subagent import render_detached_directive
+
+        self.set_turn_directive(session_id, render_detached_directive(summaries))
+        return True
+
+    async def _call_converge(
+        self, converge: Any, session_id: str, turn: dict[str, Any], *, immediate: bool = False
+    ) -> list[Any]:
+        """Call ``converge`` with this turn's remaining wall time as the cap.
+
+        ``immediate`` waits nothing: the turn is already out of budget, so the
+        children are cut now instead of being given a grace period the turn
+        cannot pay for.
+        """
+
+        if immediate:
+            timeout = 0.0
+        else:
+            fallback = float(getattr(self.subagents, "converge_fallback", 600.0))
+            budget = float(turn.get("budget_seconds") or 0.0)
+            started = float(turn.get("started_monotonic") or 0.0)
+            if budget > 0 and started:
+                timeout = max(0.0, budget - (time.monotonic() - started))
+            else:
+                timeout = fallback
+        try:
+            return await converge(session_id, timeout)
+        except Exception:  # noqa: BLE001 - convergence never fails a finished turn
+            log.debug("could not converge detached subagents for %s", session_id, exc_info=True)
+            return []
+
+    async def _cancel_detached(self, session_id: str) -> None:
+        """Take down any detached child still owed by this turn (ADR-0024 §3)."""
+
+        cancel = getattr(self.subagents, "cancel_detached", None)
+        if cancel is None:
+            return
+        try:
+            await cancel(session_id)
+        except Exception:  # noqa: BLE001 - teardown must never mask the turn's cause
+            log.debug("could not cancel detached subagents for %s", session_id, exc_info=True)
+
     async def _publish_turn_finished(self, session_id: str, turn: dict[str, Any]) -> None:
         """Publish ``turn.finished`` exactly once per turn (idempotent by design)."""
         if turn.get("finished"):
@@ -1023,6 +1099,12 @@ class Agent:
             # and the wrap-up notice can report it without recomputing anything.
             turn["tokens_used"] = tokens_used
             if not tool_calls:
+                # ADR-0024 §4: a turn is not over while it still owes detached
+                # results. One more round lets the model act on them; past that
+                # the turn would just be paying for its own tail.
+                if await self._detach_round(session_id, turn, tokens_used):
+                    window_steps += 1
+                    continue
                 await self._finish_assistant_message(
                     session_id,
                     assistant,
@@ -1078,6 +1160,8 @@ class Agent:
                 usage_total=usage_total,
             )
 
+        # ADR-0024 §3: whatever ends a turn, its detached children end with it.
+        await self._cancel_detached(session_id)
         await self._set_status(session_id, "idle")
 
     def _budget_exhausted(self, turn: dict[str, Any], tokens_used: int) -> str | None:
@@ -1994,6 +2078,8 @@ class Agent:
             if message is not None:
                 await self._complete_message(session_id, message, text, Usage(), aborted=True)
         await self._settle_pending_permissions(session_id, reason="aborted")
+        # ADR-0024 §3: an aborted turn still owns its detached children.
+        await self._cancel_detached(session_id)
         await self._set_status(session_id, "idle")
 
     async def _finish_failed(self, session_id: str, exc: Exception) -> None:
@@ -2034,6 +2120,8 @@ class Agent:
             {"code": code, "message": str(exc), **provider_model},
         )
         await self._settle_pending_permissions(session_id, reason="failed")
+        # ADR-0024 §3: a failed turn still owns its detached children.
+        await self._cancel_detached(session_id)
         try:
             await self._set_status(session_id, "idle")
         except Exception:  # noqa: BLE001 - never mask the original failure

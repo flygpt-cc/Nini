@@ -55,6 +55,17 @@ ABORT_CONFIRM_TIMEOUT_SECONDS = 10.0
 #: fan-out cannot open more provider streams than the daemon is allowed to hold.
 GLOBAL_SUBAGENT_CONCURRENCY = 4
 
+#: ADR-0024 §3: how long a turn waits at its own end for its detached children
+#: when the turn carries no budget of its own (MemoryRuntime, a bare Agent in
+#: tests). A budgeted turn waits what is *left* of its ``budget_seconds``
+#: instead, so convergence can never outlive the turn it belongs to.
+DETACHED_CONVERGE_FALLBACK_SECONDS = 600.0
+
+#: ADR-0024 §4: how many extra model rounds a turn may take to act on the
+#: summaries its detached children produced. One is enough to fold fresh results
+#: into an answer; more would let a turn keep paying for its own tail.
+MAX_DETACHED_CONTINUES = 1
+
 #: ADR-0020. The child's whole contract in one system append: it is a subagent,
 #: nobody is watching, and the *only* thing that leaves this session is its last
 #: assistant text. Without this a child happily narrates progress ("let me look
@@ -349,6 +360,33 @@ class SubagentSpec:
     prompt: str
     label: str = "subagent"
     depends_on: tuple[str, ...] = ()
+    #: ADR-0024: return a handle instead of waiting for the summary. The parent
+    #: keeps working and the turn converges on the results before it ends.
+    detach: bool = False
+
+
+@dataclass(slots=True)
+class SubagentHandle:
+    """What a detached spawn hands back (ADR-0024).
+
+    It is deliberately *not* a summary: the child has not finished. The parent
+    gets a session id it can talk about and nothing else — no partial answer, no
+    progress channel. Detaching buys latency, never a second way to read a child.
+    """
+
+    label: str
+    session_id: str
+    parent_id: str
+    #: ``time.monotonic()`` when the child was created; kept off the wire.
+    started: float = 0.0
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "label": self.label,
+            "session_id": self.session_id,
+            "detached": True,
+            "state": "running",
+        }
 
 
 class SubagentOrchestrator:
@@ -395,11 +433,22 @@ class SubagentOrchestrator:
         self.max_parallel = max(int(max_parallel), 1)
         self.global_parallel = max(int(global_parallel), 1)
         self.abort_timeout = float(abort_timeout)
+        # ADR-0024: the turn-side policy lives here so `agent.py` can stay
+        # decoupled from this module's constants (it reads them with getattr).
+        self.max_detached_continues = MAX_DETACHED_CONTINUES
+        self.converge_fallback = DETACHED_CONVERGE_FALLBACK_SECONDS
         self._global = asyncio.Semaphore(self.global_parallel)
         self._parents: dict[str, asyncio.Semaphore] = {}
         #: parent_id -> [tokens, wall_ms] spent by its children since the last
         #: drain. Drained by the parent's `turn.finished` (ADR-0014 §3).
         self._usage: dict[str, list[int]] = {}
+        #: parent_id -> [(handle, supervisor task)] still owed to that parent's
+        #: turn. Popped by `converge` (or `cancel_detached` on an abnormal end),
+        #: so a detached child can never outlive the turn that spawned it.
+        self._detached: dict[str, list[tuple[SubagentHandle, asyncio.Task]]] = {}
+        #: child ids already taken down, so the several cancel paths (queued
+        #: supervisor, mid-start, `_stop`) can all ask without double-aborting.
+        self._torn_down: set[str] = set()
 
     def _parent_sem(self, parent_id: str) -> asyncio.Semaphore:
         sem = self._parents.get(parent_id)
@@ -407,6 +456,64 @@ class SubagentOrchestrator:
             sem = asyncio.Semaphore(self.max_parallel)
             self._parents[parent_id] = sem
         return sem
+
+    async def _admit(self, parent_id: str) -> None:
+        """ADR-0014 §2: refuse a too-deep child *before* any session exists."""
+
+        depth = await self.depth_of(parent_id) + 1
+        if depth_exceeded(depth):
+            # Refuse before creating anything, so a runaway tree cannot leave
+            # empty sessions behind.
+            raise SubagentLimitError(
+                f"subagent depth {depth} exceeds the cap of {SUBAGENT_MAX_DEPTH}",
+                code="subagent_depth_exceeded",
+            )
+
+    async def _run_child(
+        self, parent_id: str, spec: SubagentSpec, child_id: str, started: float
+    ) -> SubagentSummary:
+        """Run one already-created child to its summary. Never raises on failure.
+
+        Split out of :meth:`run_one` so the attached and detached paths share one
+        contract — identical failure isolation (ADR-0014 §5) and identical
+        accounting (ADR-0014 §3) — whichever way the parent chose to wait.
+        """
+
+        try:
+            try:
+                task = await self.start_child(child_id, spec.prompt)
+            except asyncio.CancelledError:
+                # Cancelled mid-start: `run_attached` was never entered, so the
+                # cascade it normally provides has to be started here.
+                await self._teardown(child_id)
+                raise
+            await run_attached(
+                task,
+                child_id=child_id,
+                abort_child=self.abort_child,
+                force_cancel=self.force_cancel,
+                timeout=self.abort_timeout,
+            )
+        except asyncio.CancelledError:
+            # ADR-0021: the parent was cancelled; the child is already down
+            # (run_attached did that) and the cancellation must keep going.
+            # Record it, so the caller's own teardown does not abort twice.
+            self._torn_down.add(child_id)
+            raise
+        except Exception as exc:  # noqa: BLE001 - ADR-0014 §5 failure isolation
+            log.warning("subagent %s failed: %s", child_id, exc)
+            # A failed child still spent tokens and wall time; charging it
+            # keeps the parent's cost report honest about what it bought.
+            await self._record_usage(parent_id, child_id, started)
+            return SubagentSummary(
+                ok=False,
+                label=spec.label,
+                reason=f"{type(exc).__name__}: {exc}",
+                partial=False,
+            )
+        summary = await self.child_summary(child_id)
+        await self._record_usage(parent_id, child_id, started)
+        return summary.fit(FAN_IN_MAX_TOKENS)
 
     async def run_one(self, parent_id: str, spec: SubagentSpec) -> SubagentSummary:
         """Spawn one child and wait for its summary. Never raises on child failure.
@@ -416,45 +523,150 @@ class SubagentOrchestrator:
         is what keeps a dependent shard from starving its own prerequisite.
         """
 
-        depth = await self.depth_of(parent_id) + 1
-        if depth_exceeded(depth):
-            # ADR-0014 §2: refuse *before* creating anything, so a runaway tree
-            # cannot leave empty sessions behind.
-            raise SubagentLimitError(
-                f"subagent depth {depth} exceeds the cap of {SUBAGENT_MAX_DEPTH}",
-                code="subagent_depth_exceeded",
-            )
-
+        await self._admit(parent_id)
         async with self._parent_sem(parent_id), self._global:
             started = time.monotonic()
             child_id = await self.create_child(parent_id, spec.label)
-            try:
-                task = await self.start_child(child_id, spec.prompt)
-                await run_attached(
-                    task,
-                    child_id=child_id,
-                    abort_child=self.abort_child,
-                    force_cancel=self.force_cancel,
-                    timeout=self.abort_timeout,
+            return await self._run_child(parent_id, spec, child_id, started)
+
+    async def run_detached(self, parent_id: str, spec: SubagentSpec) -> SubagentHandle:
+        """Create a child and hand back a handle instead of waiting (ADR-0024).
+
+        The child session exists the moment this returns, but its *turn* — the
+        thing that eats a provider stream — does not start until the supervisor
+        holds both permits. That ordering is deliberate: ADR-0006 bounds provider
+        streams, not session rows, so a queued child must not burn a stream.
+        """
+
+        await self._admit(parent_id)
+        started = time.monotonic()
+        child_id = await self.create_child(parent_id, spec.label)
+        handle = SubagentHandle(
+            label=spec.label, session_id=child_id, parent_id=parent_id, started=started
+        )
+        task = asyncio.ensure_future(self._supervise(parent_id, spec, child_id, started))
+        self._detached.setdefault(parent_id, []).append((handle, task))
+        return handle
+
+    async def _supervise(
+        self, parent_id: str, spec: SubagentSpec, child_id: str, started: float
+    ) -> SubagentSummary:
+        """Run a detached child under both caps, for the child's whole life."""
+
+        entered = False
+        try:
+            async with self._parent_sem(parent_id), self._global:
+                entered = True
+                return await self._run_child(parent_id, spec, child_id, started)
+        except asyncio.CancelledError:
+            if not entered:
+                # Cancelled while still queued. `_run_child` never began, so
+                # nothing has taken the child down: without this the session row
+                # would be an orphan no convergence step ever collects.
+                await self._teardown(child_id)
+            raise
+
+    def has_detached(self, parent_id: str) -> bool:
+        """Whether this parent's turn still owes a convergence step.
+
+        A child that already *finished* still counts: its summary is owed to the
+        parent's next round until ``converge`` actually collects it. Treating
+        "done" as "nothing owed" would silently drop finished results.
+        """
+
+        return bool(self._detached.get(parent_id))
+
+    async def converge(self, parent_id: str, timeout: float) -> list[SubagentSummary]:
+        """Wait for a turn's detached children, taking down any straggler.
+
+        Called once, at the turn's own end: every detached child is resolved
+        before ``turn.finished``, so the parent's cost report is complete
+        (ADR-0014 §3) and no child outlives the turn (ADR-0021 §3). A child that
+        cannot finish inside the turn's remaining budget is cancelled rather than
+        left running — the turn, not the child, owns the deadline.
+        """
+
+        entries = self._detached.pop(parent_id, [])
+        if not entries:
+            return []
+        await asyncio.wait([task for _, task in entries], timeout=max(0.0, float(timeout)))
+        results: list[SubagentSummary] = []
+        for handle, task in entries:
+            if not task.done():
+                await self._stop(handle, task)
+                # It spent tokens even though it was cut short; the parent's
+                # bill must say so.
+                await self._record_usage(parent_id, handle.session_id, handle.started)
+                results.append(
+                    SubagentSummary(
+                        ok=False,
+                        label=handle.label,
+                        reason="stopped at the end of the turn before it finished",
+                        partial=True,
+                    )
                 )
-            except asyncio.CancelledError:
-                # ADR-0021: the parent was cancelled; the child is already down
-                # (run_attached did that) and the cancellation must keep going.
-                raise
-            except Exception as exc:  # noqa: BLE001 - ADR-0014 §5 failure isolation
-                log.warning("subagent %s failed: %s", child_id, exc)
-                # A failed child still spent tokens and wall time; charging it
-                # keeps the parent's cost report honest about what it bought.
-                await self._record_usage(parent_id, child_id, started)
-                return SubagentSummary(
-                    ok=False,
-                    label=spec.label,
-                    reason=f"{type(exc).__name__}: {exc}",
-                    partial=False,
+            elif task.cancelled():
+                results.append(
+                    SubagentSummary(
+                        ok=False, label=handle.label, reason="cancelled before it finished"
+                    )
                 )
-            summary = await self.child_summary(child_id)
-            await self._record_usage(parent_id, child_id, started)
-            return summary.fit(FAN_IN_MAX_TOKENS)
+            elif task.exception() is not None:
+                exc = task.exception()
+                results.append(
+                    SubagentSummary(
+                        ok=False, label=handle.label, reason=f"{type(exc).__name__}: {exc}"
+                    )
+                )
+            else:
+                results.append(task.result())
+        return results
+
+    async def _teardown(self, child_id: str) -> None:
+        """Take a child down at most once, from whichever path gets here first.
+
+        The cancel paths overlap on purpose: a supervisor may be cancelled while
+        queued (its body never runs at all), mid-start, or inside
+        ``run_attached``. Each one calls this, and the registry makes the
+        repeats free — a child is never aborted twice, never left running.
+        """
+
+        if child_id in self._torn_down:
+            return
+        self._torn_down.add(child_id)
+        await _take_down(child_id, self.abort_child, self.force_cancel, self.abort_timeout)
+
+    async def _stop(self, handle: SubagentHandle, task: asyncio.Task) -> None:
+        """Cancel a detached child's supervisor and let the cascade finish it.
+
+        ``run_attached`` inside the supervisor already takes a child down on
+        cancellation (ADR-0021 §3), so cancelling the task *is* the teardown;
+        this only waits for it, and never raises.
+
+        A supervisor cancelled before it ever ran has no body in which to do the
+        work — for that case ``_teardown`` is called too. It is idempotent, so
+        the ordinary path pays nothing for the safety net.
+        """
+
+        task.cancel()
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=self.abort_timeout)
+        except (TimeoutError, asyncio.CancelledError):
+            pass
+        except Exception:  # noqa: BLE001 - teardown must never mask the cause
+            log.debug("detached subagent %s did not stop cleanly", handle.session_id)
+        await self._teardown(handle.session_id)
+
+    async def cancel_detached(self, parent_id: str) -> None:
+        """Take down every detached child of a turn ending abnormally.
+
+        An aborted or failed turn still owns its children (ADR-0021 §3): the
+        cascade is the same one an attached child gets, it just has to be started
+        from here because no convergence step will run.
+        """
+
+        for handle, task in self._detached.pop(parent_id, []):
+            await self._stop(handle, task)
 
     async def _record_usage(self, parent_id: str, child_id: str, started: float) -> None:
         """Charge one child's spend to its parent (ADR-0014 §3).
@@ -606,3 +818,35 @@ class SubagentOrchestrator:
 
         await asyncio.gather(*(run_shard(spec) for spec in batch))
         return [results[spec.label] for spec in batch]
+
+
+def render_detached_directive(summaries: Sequence[SubagentSummary]) -> str:
+    """The engine notice that hands detached results back (ADR-0024 §4).
+
+    Delivered as a *system* directive, never as a new user message (contract
+    §34), so an automatic continuation costs no extra user turn. It names every
+    child and its outcome, because the model asked for these results earlier and
+    must not re-delegate work whose answer is already in hand.
+    """
+
+    lines = [
+        "Detached subagent results (engine notice, not a new user message): the",
+        "subagents you detached have finished. Use their results now — do not",
+        "re-run or re-delegate the same work. Reply with the final answer for the",
+        "original task, or use more tools if a result leaves real work undone.",
+        "（分离式子代理已返回结果：直接用这些结果完成任务，不要重复委派。）",
+        "",
+    ]
+    for summary in summaries:
+        if summary.ok:
+            lines.append(f"### {summary.label}")
+            lines.append(summary.conclusion or "(no conclusion)")
+            if summary.files_touched:
+                lines.append("files: " + ", ".join(summary.files_touched))
+            if summary.truncated:
+                lines.append("(conclusion was cut to fit the fan-in cap)")
+        else:
+            lines.append(f"### {summary.label} — FAILED")
+            lines.append(summary.reason or "no reason given")
+        lines.append("")
+    return "\n".join(lines).rstrip() + "\n"
