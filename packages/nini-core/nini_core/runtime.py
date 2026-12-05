@@ -582,23 +582,61 @@ class RuntimeBase:
                 conclusion = part["text"]
             tool = part.get("tool") or {}
             if tool.get("name") in {"write", "edit"}:
+                # Only a *successful* write/edit touched the file. A denied or
+                # failed one left it untouched, and counting it would invent a
+                # merge conflict between two children that never wrote.
+                state = part.get("state") or {}
+                if state and state.get("status") != "completed":
+                    continue
                 path = (tool.get("input") or {}).get("path")
                 if isinstance(path, str) and path not in files:
                     files.append(path)
         status = str(row.get("status") or "idle")
-        if status == "error":
+        label = str(row.get("label") or "subagent")
+        # An aborted / budget-stopped child is `idle`, not `error`: its status
+        # alone cannot tell "finished" from "was cut short". The only honest
+        # source is the child's last `turn.finished` reason.
+        reason = await self._last_turn_reason(child_id)
+        if reason == "aborted":
             return SubagentSummary(
                 ok=False,
-                label=str(row.get("label") or "subagent"),
+                label=label,
+                reason="the subagent turn was aborted",
+                partial=bool(files),
+            )
+        if status == "error" or reason == "error":
+            return SubagentSummary(
+                ok=False,
+                label=label,
                 reason="the subagent turn failed",
+                partial=bool(files),
+            )
+        if reason in {"checkpoint_exhausted", "max_iterations"}:
+            return SubagentSummary(
+                ok=False,
+                label=label,
+                reason="the subagent ran out of budget",
                 partial=bool(files),
             )
         return SubagentSummary(
             ok=True,
-            label=str(row.get("label") or "subagent"),
+            label=label,
             conclusion=conclusion,
             files_touched=files,
         )
+
+    async def _last_turn_reason(self, session_id: str) -> str | None:
+        """The ``reason`` on a session's newest ``turn.finished``, if any."""
+
+        try:
+            event = await self.store.last_event(session_id, "turn.finished")
+        except Exception:  # noqa: BLE001 - the summary must still be built
+            log.debug("could not read the last turn.finished for %s", session_id, exc_info=True)
+            return None
+        if not event:
+            return None
+        reason = (event.get("data") or {}).get("reason")
+        return str(reason) if reason else None
 
     # -- permission persistence hooks -------------------------------------
     async def _persist_permission(self, row: dict[str, Any]) -> None:

@@ -985,11 +985,13 @@ class Agent:
             data["budget_hit"] = budget_hit
             data["tokens_used"] = max(0, int(turn.get("tokens_used") or 0))
             # `budget` is in the unit `budget_hit` names: tokens for "tokens",
-            # seconds for "seconds".
+            # seconds for "seconds". ADR-0014 §2: the cap that actually fired is
+            # the one on the turn (a child's 60k/900s slice), not the engine
+            # default a root turn inherits.
             data["budget"] = (
-                self.turn_budget_tokens
+                int(turn.get("budget_tokens") or self.turn_budget_tokens)
                 if budget_hit == "tokens"
-                else float(self.turn_budget_seconds)
+                else float(turn.get("budget_seconds") or self.turn_budget_seconds)
             )
         error = turn.get("error")
         if reason == "error" and error:
@@ -1138,9 +1140,11 @@ class Agent:
             if not tool_calls:
                 # ADR-0024 §4: a turn is not over while it still owes detached
                 # results. One more round lets the model act on them; past that
-                # the turn would just be paying for its own tail.
+                # the turn would just be paying for its own tail. The extra round
+                # is a model call like any other: the loop top already counts it,
+                # so counting it here too made one round consume two checkpoint
+                # intervals (the checkpoint fired a full round early).
                 if await self._detach_round(session_id, turn, tokens_used):
-                    window_steps += 1
                     continue
                 await self._finish_assistant_message(
                     session_id,

@@ -611,6 +611,11 @@ class Store(Protocol):
 
     async def events_since(self, since: int, limit: int) -> list[dict[str, Any]]: ...
 
+    # Read-only: the newest event of one type for one session. Backed by
+    # `idx_events_session(session, seq)`, so a caller never scans the table just
+    # to learn how a session's last turn ended.
+    async def last_event(self, session_id: str, type: str) -> dict[str, Any] | None: ...
+
     async def count_since(self, since: int) -> int: ...
 
     # permissions
@@ -1383,6 +1388,15 @@ class SqliteStore:
         )
         return [self._event_row(r) for r in await cursor.fetchall()]
 
+    async def last_event(self, session_id: str, type: str) -> dict[str, Any] | None:
+        """Newest event of ``type`` for one session (indexed, never a table scan)."""
+        cursor = await self.db.execute(
+            "SELECT * FROM events WHERE session=? AND type=? ORDER BY seq DESC LIMIT 1",
+            (session_id, type),
+        )
+        row = await cursor.fetchone()
+        return self._event_row(row) if row else None
+
     async def count_since(self, since: int) -> int:
         cursor = await self.db.execute(
             "SELECT COUNT(*) FROM events WHERE seq > ?", (max(int(since), 0),)
@@ -2146,6 +2160,12 @@ class MemoryStore:
     async def events_since(self, since: int, limit: int) -> list[dict[str, Any]]:
         rows = [e for e in self.events if e["seq"] > int(since)]
         return [dict(e) for e in rows[: max(int(limit), 0)]]
+
+    async def last_event(self, session_id: str, type: str) -> dict[str, Any] | None:
+        for event in reversed(self.events):
+            if event.get("session") == session_id and event.get("type") == type:
+                return dict(event)
+        return None
 
     async def count_since(self, since: int) -> int:
         return sum(1 for e in self.events if e["seq"] > int(since))

@@ -25,6 +25,7 @@ import pytest
 from core_helpers import event_data, event_type, wait_until
 from nini_core import EchoProvider, SqliteRuntime, Usage, call, text_turn, tool_turn
 from nini_core.agent import _usage_tokens, checkpoint_notice
+from nini_core.subagent import SUBAGENT_TURN_BUDGET_SECONDS, SUBAGENT_TURN_BUDGET_TOKENS
 
 AUTO_ALL = {"read", "grep", "glob", "write", "edit", "bash"}
 
@@ -212,6 +213,39 @@ async def test_seconds_budget_reports_seconds_and_minutes(tmp_path):
     assert "时间预算" in text
     assert "1 分钟" in text, "a sub-minute ceiling still reads as 1 minute, never 0"
     await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_child_turn_reports_its_own_budget_not_the_engines_default(tmp_path):
+    """ADR-0014 §2: the 60k slice is the cap that fired, so say 60k.
+
+    A child's caps live on the turn (``_budget_exhausted`` reads them there), but
+    ``turn.finished.budget`` used to report the *engine* default instead — a
+    subagent stopped at 60k told the client (and its parent) 400k.
+    """
+    runtime = await make_runtime(
+        tmp_path,
+        write_turns(2, usage=Usage(input_tokens=70_000, output_tokens=1)),
+        max_iterations=8,
+        max_auto_continues=3,
+    )
+    session = await runtime.create_session("child-like")
+    runtime.agent.set_turn_budget(
+        session.id,
+        tokens=SUBAGENT_TURN_BUDGET_TOKENS,
+        seconds=SUBAGENT_TURN_BUDGET_SECONDS,
+    )
+    try:
+        await runtime.prompt(session.id, "work")
+        await wait_idle(runtime, session.id)
+
+        finished = of_type(await runtime.replay(0), "turn.finished")[-1]
+        assert finished["reason"] == "checkpoint_exhausted"
+        assert finished["budget_hit"] == "tokens"
+        assert finished["budget"] == 60000, "the child's own slice, not the 400k default"
+        assert runtime.turn_budget_tokens == 400_000
+    finally:
+        await runtime.stop()
 
 
 @pytest.mark.asyncio

@@ -16,7 +16,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from core_helpers import wait_until
+from core_helpers import event_data, event_session, event_type, wait_until
 from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.subagent import (
     DETACHED_CONVERGE_FALLBACK_SECONDS,
@@ -233,12 +233,13 @@ class RoutingProvider(EchoProvider):
             yield event
 
 
-async def make_runtime(tmp_path, provider):
+async def make_runtime(tmp_path, provider, **kwargs):
     runtime = SqliteRuntime(
         tmp_path / "nini.db",
         workspace=tmp_path / "ws",
         provider=provider,
         auto_allow=AUTO_ALL,
+        **kwargs,
     )
     await runtime.start()
     return runtime
@@ -246,6 +247,16 @@ async def make_runtime(tmp_path, provider):
 
 async def wait_idle(runtime, session_id, timeout=15.0):
     await wait_until(lambda: not runtime.agent.is_running(session_id), timeout=timeout)
+
+
+def of_type(events, kind, session_id: str | None = None):
+    """Payloads of ``kind`` events, optionally only those of one session."""
+
+    return [
+        event_data(event)
+        for event in events
+        if event_type(event) == kind and (session_id is None or event_session(event) == session_id)
+    ]
 
 
 async def user_message_count(messages) -> int:
@@ -331,5 +342,48 @@ class TestEndToEnd:
             assert len(children) == 1
             # No orphan: the abort cascade reached the detached child too.
             assert children[0]["status"] in {"idle", "cancelled", "aborted", "error"}
+        finally:
+            await runtime.stop()
+
+    async def test_the_detach_round_counts_as_exactly_one_step(self, tmp_path):
+        """A round is one model call — including the detached convergence round.
+
+        The loop top already increments `window_steps` for every round, and the
+        detach branch incremented it again, so one convergence round ate two
+        checkpoint intervals: the checkpoint fired a round early and
+        `turn.finished` reported a continuation the turn never needed.
+        """
+        provider = RoutingProvider(
+            parent_turns=[
+                # R1: delegate, detached.
+                tool_turn(call("task", {"prompt": "find it", "label": "explore", "detach": True})),
+                # R2: ordinary round, no tool calls → converge and take R3.
+                text_turn("meanwhile, waiting"),
+                # R3: act on the result.
+                tool_turn(call("write", {"path": "out.txt", "content": "answer"})),
+                # R4: finish.
+                text_turn("final answer"),
+            ],
+            child_turns=[text_turn("found it")],
+        )
+        # Four rounds is the interval. By R3 the window holds exactly 3 rounds,
+        # so no checkpoint is due; the double count made it 4 and fired one.
+        runtime = await make_runtime(tmp_path, provider, max_iterations=4, max_auto_continues=3)
+        parent = await runtime.create_session("root")
+        try:
+            await runtime.prompt(parent.id, "go")
+            await wait_idle(runtime, parent.id)
+            await wait_idle(runtime, parent.id)
+
+            events = await runtime.replay(0)
+            finished = of_type(events, "turn.finished", parent.id)[-1]
+            assert finished["reason"] == "completed"
+            assert finished["steps"] == len(provider.parent_calls) == 4, (
+                "every model call is exactly one step"
+            )
+            assert of_type(events, "turn.checkpoint", parent.id) == [], (
+                "the double count fired a checkpoint one round early"
+            )
+            assert "checkpoints" not in finished
         finally:
             await runtime.stop()

@@ -244,3 +244,111 @@ async def test_task_is_unavailable_without_an_orchestrator(tmp_path):
             {"prompt": "hi"}, ToolContext(workspace=tmp_path / "ws", session_id="ses_x")
         )
     assert getattr(caught.value, "code", None) == "subagent_unavailable"
+
+
+class GatedChildProvider(EchoProvider):
+    """Scripted parent; the child blocks until the test releases or aborts it."""
+
+    def __init__(self, parent_turns: list) -> None:
+        super().__init__()
+        self._parent_turns = list(parent_turns)
+        self.child_started = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def stream(self, messages, tools=None, *, model=None):
+        self.calls.append(list(messages))
+        system = str(messages[0].get("content")) if messages else ""
+        if "You are a subagent" in system:
+            self.child_started.set()
+            await self.release.wait()
+            for event in text_turn("child finished after all"):  # pragma: no cover
+                yield event
+            return
+        turn = self._parent_turns.pop(0) if self._parent_turns else text_turn("parent script ended")
+        for event in turn:
+            yield event
+
+
+async def wait_child(runtime, parent_id, timeout=10.0):
+    """Poll for the child session row (the parent creates it before its turn)."""
+
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while loop.time() < deadline:
+        children = await children_of(runtime, parent_id)
+        if children:
+            return children[0]
+        await asyncio.sleep(0.01)
+    raise AssertionError("the child session never appeared")
+
+
+async def test_an_aborted_child_is_reported_as_a_failure_not_a_success(tmp_path):
+    """The child's status alone cannot tell "finished" from "was cut short".
+
+    An aborted turn ends as ``idle`` (contract §29 says the reason is `aborted`,
+    the status is not `error`), so the old summary read ``ok=True`` with an empty
+    conclusion — the parent was told a delegated run it killed had succeeded.
+    """
+    provider = GatedChildProvider(
+        [
+            tool_turn(call("task", {"prompt": "slow work", "label": "slow"}), text="delegating"),
+            text_turn("it was cut short, I will continue myself"),
+        ]
+    )
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=tmp_path / "ws",
+        provider=provider,
+        auto_allow=AUTO_ALL,
+    )
+    await runtime.start()
+    parent = await runtime.create_session("root")
+    try:
+        await runtime.prompt(parent.id, "start")
+        await asyncio.wait_for(provider.child_started.wait(), 10)
+        child = await wait_child(runtime, parent.id)
+        assert await runtime.abort(child["id"]) is True
+        provider.release.set()
+        await wait_idle(runtime, parent.id)
+        await wait_idle(runtime, parent.id)
+
+        state, payload = await task_payload(runtime, parent.id)
+        assert state["status"] == "error"
+        assert payload[0]["ok"] is False
+        assert "aborted" in payload[0]["reason"]
+    finally:
+        await runtime.stop()
+
+
+async def test_files_touched_counts_only_successful_writes(tmp_path):
+    """A write that failed (or was denied) never touched the file.
+
+    ``files_touched`` is the merge-conflict signal between sibling children; a
+    failed write listed there invents a conflict that does not exist.
+    """
+    runtime = await make_runtime(
+        tmp_path,
+        [
+            tool_turn(call("task", {"prompt": "write two things", "label": "writer"})),
+            tool_turn(call("write", {"path": "ok.txt", "content": "fine"})),
+            # Writing to the workspace root is a directory: the tool fails.
+            tool_turn(call("write", {"path": ".", "content": "nope"})),
+            text_turn("child done"),
+            text_turn("parent done"),
+        ],
+    )
+    parent = await runtime.create_session("root")
+    try:
+        await runtime.prompt(parent.id, "delegate")
+        await wait_idle(runtime, parent.id)
+        await wait_idle(runtime, parent.id)
+
+        child = (await children_of(runtime, parent.id))[0]
+        tool_states = [p["state"]["status"] for p in await tool_result_parts(runtime, child["id"])]
+        assert "completed" in tool_states and "error" in tool_states
+
+        _, payload = await task_payload(runtime, parent.id)
+        assert payload[0]["ok"] is True
+        assert payload[0]["files_touched"] == ["ok.txt"], "only the write that succeeded"
+    finally:
+        await runtime.stop()
