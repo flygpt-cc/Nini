@@ -10,3 +10,9 @@
 {"ts":"2026-12-04T17:49:41.730Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/review/20261204-skill-mechanism-score.md","summary":"arch-scorer 评分：4/5，无P0/P1，门禁通过"}
 {"ts":"2026-12-04T17:50:41.685Z","type":"change","kind":"adr","action":"update","path":"docs/adr/0004-skill-mechanism.md","summary":"ADR 0004 状态确认：proposed → accepted"}
 {"ts":"2026-12-04T17:50:43.269Z","type":"change","kind":"artifact","action":"update","path":"docs/arch-design/architecture/20261204-skill-mechanism.md","summary":"方案状态定稿：candidate → accepted"}
+{"ts":"2026-12-05T07:12:52.653Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/requirements/20261205-workbuddy-acp-adapter-requirements.md","summary":"WorkBuddy ACP Adapter 需求澄清（阶段0）"}
+{"ts":"2026-12-05T07:12:55.062Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/architecture/20261205-workbuddy-acp-adapter.md","summary":"WorkBuddy ACP Adapter 主方案（阶段1）"}
+{"ts":"2026-12-05T07:12:56.618Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/architecture/assets/20261205-workbuddy-acp-adapter.manifest.json","summary":"WorkBuddy ACP Adapter manifest 15 模块"}
+{"ts":"2026-12-05T07:12:59.128Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/review/20261205-workbuddy-acp-adapter-review.md","summary":"WorkBuddy ACP Adapter 评审（0 P0/P1，4 P2）"}
+{"ts":"2026-12-05T07:13:00.967Z","type":"change","kind":"artifact","action":"create","path":"docs/arch-design/review/20261205-workbuddy-acp-adapter-score.md","summary":"WorkBuddy ACP Adapter 评分 4/5，门禁通过"}
+{"ts":"2026-12-05T07:13:02.144Z","type":"change","kind":"artifact","action":"create","path":"docs/adr/0005-workbuddy-acp-adapter-以-acp-为接入面的协议桥接.md","summary":"ADR-0005 WorkBuddy ACP 接入决策"}

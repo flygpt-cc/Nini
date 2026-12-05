@@ -1,0 +1,26 @@
+{
+  "project": "WorkBuddy ACP Adapter（C 方案：WorkBuddy 作为完整 agent 接入 Nini Runtime Adapter）",
+  "layers": [
+    { "name": "infrastructure", "order": 0 },
+    { "name": "domain", "order": 1 },
+    { "name": "application", "order": 2 },
+    { "name": "interface", "order": 3 }
+  ],
+  "modules": [
+    { "name": "domain.nini-adapter-contract", "layer": "domain", "dependsOn": [] },
+    { "name": "domain.acp-contract", "layer": "domain", "dependsOn": [] },
+    { "name": "domain.mapping", "layer": "domain", "dependsOn": ["domain.nini-adapter-contract", "domain.acp-contract"] },
+    { "name": "domain.capabilities", "layer": "domain", "dependsOn": ["domain.acp-contract"] },
+    { "name": "domain.ports.acp-transport", "layer": "domain", "dependsOn": ["domain.acp-contract"] },
+    { "name": "domain.ports.seq-store", "layer": "domain", "dependsOn": [] },
+    { "name": "domain.ports.process-supervisor", "layer": "domain", "dependsOn": [] },
+    { "name": "app.workbuddy-session", "layer": "application", "dependsOn": ["domain.nini-adapter-contract", "domain.acp-contract", "domain.mapping", "domain.capabilities", "domain.ports.acp-transport", "domain.ports.process-supervisor"] },
+    { "name": "app.event-pump", "layer": "application", "dependsOn": ["domain.nini-adapter-contract", "domain.acp-contract", "domain.mapping", "domain.ports.seq-store"] },
+    { "name": "app.permission-relay", "layer": "application", "dependsOn": ["domain.acp-contract", "domain.mapping"] },
+    { "name": "interface.acp-bridge-main", "layer": "interface", "dependsOn": ["domain.nini-adapter-contract", "domain.ports.acp-transport", "domain.ports.seq-store", "domain.ports.process-supervisor", "app.workbuddy-session", "app.event-pump", "app.permission-relay"] },
+    { "name": "infra.acp-stdio-transport", "layer": "infrastructure", "dependsOn": [], "implements": ["domain.ports.acp-transport"] },
+    { "name": "infra.acp-http-transport", "layer": "infrastructure", "dependsOn": [], "implements": ["domain.ports.acp-transport"] },
+    { "name": "infra.workbuddy-supervisor", "layer": "infrastructure", "dependsOn": [], "implements": ["domain.ports.process-supervisor"] },
+    { "name": "infra.seq-store", "layer": "infrastructure", "dependsOn": [], "implements": ["domain.ports.seq-store"] }
+  ]
+}
