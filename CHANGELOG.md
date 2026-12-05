@@ -1,5 +1,53 @@
 # Changelog
 
+## [0.4.3] - 2026-12-06
+
+### Security
+
+- refuse filesystem roots: `POST /api/workspaces` rejects `/` (422
+  `path_too_broad`) and `RootSet` refuses one on either argument
+- block `/api/workspaces` over rpc: an rpc frame is dispatched with a synthetic
+  loopback client, so the endpoint's loopback guard never applied to relay peers
+
+### Fixed
+
+- bind a provider per turn instead of one process-global instance: a session
+  whose model belongs to another provider no longer hits the wrong gateway
+  (503 `model_not_found`), and concurrent sessions on different providers no
+  longer race
+- retire replaced providers instead of closing them mid-turn, and close them
+  once at shutdown
+- report a subagent's own token budget (60k) instead of the engine default
+  (400k); a detached convergence round counts as one step, not two; an aborted
+  subagent is reported as a failure instead of a success
+- count only successful writes in a subagent's `files_touched`
+- stop double-counting reasoning tokens in the turn budget
+- keep the history prefix stable inside a turn: the 60-message window used to
+  drop the two oldest messages on every step, which invalidated the provider's
+  prefix cache (a 18-step turn burned 419k tokens with `cached_tokens` pinned
+  at 1024). The window now slides at turn boundaries only
+
+### Performance
+
+- run `grep` / `glob` / `read` off the event loop; a 1000-file grep used to
+  freeze every websocket for ~52ms (10.8x the idle gap)
+- replay events outside the publish lock and catch up under it; replaying 6000
+  events cost ~27ms of stream stall, now ~6ms
+
+### Added
+
+- `Tool.deadline_s` (300s default) with `code="timeout"`
+- publish `nini-computer-use` as the ninth PyPI package and the macOS
+  conditional dependency of `nini`
+- report server / runtime / client versions from the installed package instead
+  of a stale literal
+
+### Internal
+
+- CI: style gates moved to their own job so pytest always reports; the web job
+  now runs the 697 web + mobile + SDK assertions that were only run by hand
+- `scripts/bench_event_latency.py` and a context-cache evaluation script
+
 ## [0.4.1] - 2026-12-05
 
 ### Fixed
