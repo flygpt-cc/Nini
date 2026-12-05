@@ -35,23 +35,40 @@ nini.flygpt.cc {
 	root * /srv/nini
 	encode zstd gzip
 
-	@assets path /assets/*
-	header @assets Cache-Control "public, max-age=31536000, immutable"
+	route {
+		@assets path /assets/*
+		@dl path /dl/*
+		@shell path / /index.html
 
-	# The shell must never be cached: it names the hashed bundle, so a stale
-	# index.html pins every visitor to an old build (symptom: "a feature
-	# disappeared" right after a deploy).
-	@shell path / /index.html
-	header @shell Cache-Control "no-cache, must-revalidate"
+		header @assets Cache-Control "public, max-age=31536000, immutable"
 
-	header {
-		X-Content-Type-Options nosniff
-		Referrer-Policy strict-origin-when-cross-origin
-		X-Frame-Options DENY
+		# 发布产物 /dl/* 是不可变文件：文件在就照原样返回，不在就 404，
+		# 绝不能落入 SPA fallback。否则丢包/未上传时，/dl/anything 会回
+		# 200 + index.html，安装器 sha256 校验失败，而监控却一直是绿的。
+		header @dl Cache-Control "public, max-age=31536000, immutable"
+
+		# The shell must never be cached: it names the hashed bundle, so a stale
+		# index.html pins every visitor to an old build (symptom: "a feature
+		# disappeared" right after a deploy).
+		header @shell Cache-Control "no-cache, must-revalidate"
+
+		header {
+			X-Content-Type-Options nosniff
+			Referrer-Policy strict-origin-when-cross-origin
+			X-Frame-Options DENY
+		}
+
+		# /dl/* 只做真实文件服务，缺文件直接 404
+		handle @dl {
+			file_server
+		}
+
+		# 其余路径（含前端路由）走 SPA fallback
+		handle {
+			try_files {path} /index.html
+			file_server
+		}
 	}
-
-	try_files {path} /index.html
-	file_server
 
 	log {
 		output file /data/access-web.log {

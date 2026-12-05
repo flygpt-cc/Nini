@@ -124,14 +124,32 @@ verify_live() {
   local parsed
   if ! parsed="$(printf '%s' "$live_json" | python3 -c '
 import json, sys
+from urllib.parse import urljoin
+
+base = sys.argv[1]
 d = json.load(sys.stdin)
+if d.get("schema") != 1:
+    raise SystemExit("not schema 1")
 b = d["bundles"]["universal"]
-print(d["version"], b["sha256"], b["url"])
-' 2>/dev/null)"; then
+url, sha = b["url"], b["sha256"]
+version = str(d["version"])
+if url.startswith(("http://", "https://")):
+    candidates = [url]
+else:
+    base_root = base.rstrip("/") + "/"
+    candidates = []
+    if version:
+        candidates.append(urljoin(base_root, f"dl/{version}/{url}"))
+    candidates.append(urljoin(base_root, url))
+    seen = set()
+    candidates = [c for c in candidates if not (c in seen or seen.add(c))]
+print(version, sha, url)
+print("\n".join(candidates))
+' "$BASE_URL" 2>/dev/null)"; then
     printf '  FAIL  live latest.json is not a schema-1 manifest\n' >&2
     return 1
   fi
-  read -r live_ver live_sha live_url <<<"$parsed"
+  read -r live_ver live_sha live_url <<< "$(printf '%s\n' "$parsed" | sed -n '1p')"
   printf '  live version : %s\n' "$live_ver"
   printf '  live bundle  : %s\n' "$live_url"
 
@@ -146,22 +164,33 @@ print(d["version"], b["sha256"], b["url"])
     fi
   fi
 
-  # 2) the artifact the manifest advertises must really be there, byte-identical
+  # 2) the artifact the manifest advertises must really be there, byte-identical.
+  #    The manifest url is relative to the release base, so resolve it the same
+  #    way install-cli.sh does: <base>/dl/<version>/<url> first, then flat
+  #    <base>/<url>. The first URL that actually downloads is the one whose
+  #    sha256 must match (same trust model as the installer).
+  local candidate_lines candidate found=0 got bytes
+  candidate_lines="$(printf '%s\n' "$parsed" | sed '1d')"
   local tmp
   tmp="$(mktemp -d)"
-  if curl -fsSL -m 120 -o "$tmp/bundle" "$BASE_URL/$live_url" 2>/dev/null; then
-    local got bytes
-    got="$(sha256_of "$tmp/bundle")"
-    bytes="$(file_bytes "$tmp/bundle")"
-    if [[ "$got" == "$live_sha" ]]; then
-      printf '  ok    %s matches its sha256 (%s B)\n' "$live_url" "$bytes"
-    else
-      printf '  FAIL  %s sha256 is %s, manifest says %s\n' \
-        "$live_url" "${got:0:16}…" "${live_sha:0:16}…" >&2
-      printf '        (a %s B body usually means the SPA fallback answered instead)\n' "$bytes" >&2
-      failures=$((failures + 1))
+  while IFS= read -r candidate; do
+    [[ -z "$candidate" ]] && continue
+    if curl -fsSL -m 120 -o "$tmp/bundle" "$candidate" 2>/dev/null; then
+      found=1
+      got="$(sha256_of "$tmp/bundle")"
+      bytes="$(file_bytes "$tmp/bundle")"
+      if [[ "$got" == "$live_sha" ]]; then
+        printf '  ok    %s matches its sha256 (%s B)\n' "$candidate" "$bytes"
+      else
+        printf '  FAIL  %s sha256 is %s, manifest says %s\n' \
+          "$candidate" "${got:0:16}…" "${live_sha:0:16}…" >&2
+        printf '        (a %s B body usually means the SPA fallback answered instead)\n' "$bytes" >&2
+        failures=$((failures + 1))
+      fi
+      break
     fi
-  else
+  done <<<"$candidate_lines"
+  if [[ "$found" == "0" ]]; then
     printf '  FAIL  %s cannot be downloaded\n' "$live_url" >&2
     failures=$((failures + 1))
   fi
