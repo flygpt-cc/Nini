@@ -39,7 +39,7 @@ from .protocol import (
 from .remote import RemoteRuntime, probe, probe_sync
 from .server import AdapterServer
 
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 
 __all__ = [
     "ADAPTER_FAILED",

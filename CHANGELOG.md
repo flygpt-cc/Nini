@@ -1,5 +1,35 @@
 # Changelog
 
+## [0.4.4] - 2026-12-06
+
+### Added
+
+- load the workspace identity files (`IDENTITY.md`, `SOUL.md`, `USER.md`,
+  `MEMORY.md`) into the system prompt, in that order, with an 8 KB per-file and
+  24 KB total cap and a `truncated` / `skipped_budget` status on `/api/info`;
+  edits are picked up on the next turn without a restart
+- record which budget trimmed the context (`trigger: none | message_count |
+  char_count | both`) on every step, and expose `GET /api/insights/context`
+  with cache-hit ratios, non-cached tokens, trigger counts, a daily series and
+  the worst sessions (imported opencode history is excluded and reported as
+  `excluded_imported`)
+- a `/insights` dashboard in the web console: hit-rate cards, an SVG daily
+  curve, trigger shares and a per-session ranking, with 7/30/90-day ranges
+
+### Fixed
+
+- `server.hello` / `heartbeat` / `ack` / `error` / `resync.required` carry the
+  live max seq, not a position; clients no longer dedupe them or advance the
+  cursor on them, so a failed turn's error reaches the notice line
+- the character budget now trims in one chunk (down to 70%) instead of shaving
+  a message per step, and its default rises to 200k — a step that used to drop
+  the two oldest messages on every round no longer invalidates the provider's
+  prefix cache
+
+### Internal
+
+- the splash-skip test no longer races a 200 ms wall clock
+
 ## [0.4.3] - 2026-12-06
 
 ### Security

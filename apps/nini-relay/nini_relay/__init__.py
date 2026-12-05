@@ -1,6 +1,6 @@
 """Nini relay package — stateless NAT-traversal relay for nini-service."""
 
-__version__ = "0.4.3"
+__version__ = "0.4.4"
 
 from nini_relay.app import create_app  # noqa: E402  (needs __version__ above)
 
