@@ -25,6 +25,7 @@ from nini_core import (
 )
 from nini_core.api import Runtime
 from nini_core.errors import NiniError, SessionBusy, SessionNotFound
+from nini_core.permission import UNATTENDED_REASON
 
 pytestmark = pytest.mark.asyncio
 
@@ -486,3 +487,221 @@ async def test_turn_scope_stops_repeat_approvals_within_one_turn(tmp_path):
     await wait_idle(runtime, session.id)
     assert not (workspace / "d.txt").exists()
     await runtime.stop()
+
+
+# -- a refusal must say who refused -----------------------------------------
+# "system + timeout" and "cli + no" both end as `denied`, but only the second is
+# a human decision. Replaying both as "denied by the user" makes the model
+# report a refusal nobody made — the exact trap a headless child falls into.
+
+
+async def test_timeout_denial_records_system_and_reason(tmp_path):
+    runtime, _ = await make_runtime(
+        tmp_path,
+        [tool_turn(call("write", {"path": "a.txt", "content": "x"})), text_turn("ok")],
+    )
+    try:
+        # Shrink the window so the test does not wait the 120s default.
+        runtime.permissions.timeout = 0.05
+        session = await runtime.create_session()
+        await runtime.prompt(session.id, "write it")
+        await wait_idle(runtime, session.id)
+
+        messages = await runtime.list_messages(session.id)
+        part = [p for m in messages for p in (m.parts or []) if str(p.type) == "tool"][-1]
+        assert part.state["status"] == "denied"
+        # The part must carry enough to tell this apart from a user saying no.
+        assert part.state["by"] == "system"
+        assert part.state["reason"] == "timeout"
+    finally:
+        await runtime.stop()
+
+
+async def test_unattended_permission_is_denied_without_waiting(tmp_path):
+    """A headless child has nobody to answer, so it must not burn the timeout."""
+    runtime, _ = await make_runtime(tmp_path, [text_turn("ok")])
+    try:
+        runtime.permissions.mark_unattended("ses_child")
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        outcome = await runtime.permissions.request(
+            session="ses_child", tool="write", title="write: a.txt"
+        )
+        elapsed = loop.time() - started
+
+        assert outcome.allowed is False
+        assert outcome.by == "system"
+        assert outcome.reason == UNATTENDED_REASON
+        assert outcome.reason != "timeout"
+        # The whole point of the fast path: no human, no 120s stall.
+        assert elapsed < 1.0
+        assert runtime.permissions.pending_count == 0
+    finally:
+        await runtime.stop()
+
+
+async def test_a_client_prompt_makes_a_child_session_attended(tmp_path):
+    """A user who prompts a child session directly is now watching it.
+
+    This is the reachable trigger: an unattended child denies dialogs *without*
+    leaving a pending row, so the take-over has to happen when a client engages
+    the session, not when it resolves a permission.
+    """
+    runtime, _ = await make_runtime(tmp_path, [text_turn("ok")])
+    try:
+        session = await runtime.create_session()
+        runtime.permissions.mark_unattended(session.id)
+
+        await runtime.prompt(session.id, "take over", internal=False)
+
+        assert runtime.permissions.is_unattended(session.id) is False
+    finally:
+        await runtime.stop()
+
+
+async def test_the_internal_child_kickoff_keeps_the_child_unattended(tmp_path):
+    """The spawn path must not accidentally re-attend the child it just marked."""
+    runtime, _ = await make_runtime(tmp_path, [text_turn("ok")])
+    try:
+        parent = await runtime.create_session()
+        child_id = await runtime._spawn_child(parent.id, "scout")
+        await runtime.prompt(child_id, "go", internal=True)
+        assert runtime.permissions.is_unattended(child_id) is True
+    finally:
+        await runtime.stop()
+
+
+async def test_subagent_session_is_marked_unattended(tmp_path):
+    """The marker is applied where the child is created, not by the caller."""
+    runtime, _ = await make_runtime(tmp_path, [text_turn("ok")])
+    try:
+        parent = await runtime.create_session()
+        child_id = await runtime._spawn_child(parent.id, "scout")
+        assert runtime.permissions.is_unattended(child_id) is True
+        # The parent keeps its own dialogs: it is the session a user watches.
+        assert runtime.permissions.is_unattended(parent.id) is False
+    finally:
+        await runtime.stop()
+
+
+# -- the workspace is a declaration, not a cage ------------------------------
+# Outside paths ask first. The two things that go wrong here are silent: the
+# dialog appears once per file (bulk work becomes unusable) or the refusal is
+# recorded indistinguishably from a workspace escape (the model cannot tell the
+# user "you said no" from "the sandbox stopped me").
+
+
+async def test_session_scope_covers_every_external_path_in_the_session(tmp_path):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+    (outside / "a.txt").write_text("A\n")
+    (outside / "b.txt").write_text("B\n")
+    runtime, _ = await make_runtime(
+        tmp_path,
+        [
+            tool_turn(call("read", {"path": str(outside / "a.txt")})),
+            tool_turn(call("read", {"path": str(outside / "b.txt")})),
+            text_turn("done"),
+        ],
+    )
+    try:
+        session = await runtime.create_session()
+        asked: list[str] = []
+
+        async def answer() -> None:
+            while True:
+                await asyncio.sleep(0.01)
+                for rid in list(runtime.permissions.pending_ids):
+                    asked.append(rid)
+                    runtime.permissions.resolve(
+                        rid, "allow", by="web", scope="session", tool="external_path"
+                    )
+
+        watcher = asyncio.create_task(answer())
+        await runtime.prompt(session.id, "read both")
+        await wait_idle(runtime, session.id)
+        watcher.cancel()
+
+        messages = await runtime.list_messages(session.id)
+        outputs = [
+            p.state.get("output")
+            for m in messages
+            for p in (m.parts or [])
+            if str(p.type) == "tool"
+        ]
+        # One dialog, two reads: that is the whole point of the session scope.
+        assert len(asked) == 1
+        assert outputs == ["A\n", "B\n"]
+    finally:
+        await runtime.stop()
+
+
+async def test_refused_external_path_is_recorded_as_denied(tmp_path):
+    runtime, workspace = await make_runtime(
+        tmp_path,
+        [tool_turn(call("read", {"path": str(tmp_path / "outside.txt")})), text_turn("ok")],
+    )
+    try:
+        (tmp_path / "outside.txt").write_text("secret\n")
+        session = await runtime.create_session()
+
+        async def refuse() -> None:
+            while True:
+                await asyncio.sleep(0.01)
+                for rid in list(runtime.permissions.pending_ids):
+                    runtime.permissions.resolve(rid, "deny", by="web")
+
+        watcher = asyncio.create_task(refuse())
+        await runtime.prompt(session.id, "read it")
+        await wait_idle(runtime, session.id)
+        watcher.cancel()
+
+        messages = await runtime.list_messages(session.id)
+        part = [p for m in messages for p in (m.parts or []) if str(p.type) == "tool"][-1]
+        assert part.state["status"] == "denied"
+        # A human answered, so it is attributed to them — not to the sandbox.
+        assert part.state["by"] == "web"
+        # Nothing may have been written despite the outside path being readable.
+        assert not (workspace / "outside.txt").exists()
+    finally:
+        await runtime.stop()
+
+
+async def test_an_unattended_external_path_names_the_real_reason(tmp_path):
+    """A headless child must not be told its refusal was a timeout.
+
+    The path is outside the workspace, so it goes through the permission
+    manager; nobody is attached to an unattended session, so the manager denies
+    it immediately with ``no_approval_channel``. The tool part has to carry that
+    reason — reporting "timeout" would invent 120s of waiting that never
+    happened, and "the user said no" would invent a user.
+    """
+    runtime, _ = await make_runtime(
+        tmp_path,
+        [tool_turn(call("read", {"path": str(tmp_path / "outside.txt")})), text_turn("ok")],
+    )
+    try:
+        (tmp_path / "outside.txt").write_text("secret\n")
+        session = await runtime.create_session()
+        runtime.permissions.mark_unattended(session.id)
+
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        # `internal=True` is the subagent kickoff: it does *not* re-mark the
+        # session attended, which is exactly the headless case under test.
+        await runtime.prompt(session.id, "read it", internal=True)
+        await wait_idle(runtime, session.id)
+        elapsed = loop.time() - started
+
+        messages = await runtime.list_messages(session.id)
+        part = [p for m in messages for p in (m.parts or []) if str(p.type) == "tool"][-1]
+        assert part.state["status"] == "denied"
+        assert part.state["reason"] == UNATTENDED_REASON
+        assert part.state["reason"] != "timeout"
+        assert part.state["by"] == "system"
+        assert "output" not in part.state or not part.state["output"]
+        # The fast path still applies end to end: no dialog, no 120s stall.
+        assert elapsed < 5.0
+        assert runtime.permissions.pending_count == 0
+    finally:
+        await runtime.stop()

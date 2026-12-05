@@ -50,7 +50,13 @@ from .context import (
     empty_stats,
 )
 from .errors import AgentFailure, SessionBusy, SessionNotFound
-from .permission import PermissionManager
+from .permission import (
+    CLIENT_DECIDERS,
+    EXTERNAL_PATH_DENIED,
+    EXTERNAL_PATH_TOOL,
+    UNATTENDED_REASON,
+    PermissionManager,
+)
 from .provider.base import (
     Done,
     ErrorEvent,
@@ -326,6 +332,41 @@ def _error_summary(exc: BaseException, limit: int = 300) -> str:
     if code and not text.startswith(str(code)):
         return f"{code}: {text}"
     return text
+
+
+def _denied_message(state: dict[str, Any]) -> str:
+    """What the *model* is told when a tool call was refused.
+
+    The distinction matters for behaviour, not just for tone. A user clicking
+    "no" means "do not do this"; a timeout or an unstaffed child means "nobody
+    was there to say yes", which the model may legitimately surface as a
+    limitation. Collapsing both into "denied by the user" makes the model
+    believe it was explicitly forbidden, and it then reports a human decision
+    that never happened (that is how a headless subagent ends up telling its
+    parent "the user rejected it" when no dialog was ever shown).
+    """
+    by = str(state.get("by") or "")
+    reason = str(state.get("reason") or "")
+    if reason == UNATTENDED_REASON:
+        return (
+            "Permission denied: this session is a subagent with no one to approve "
+            "dialogs. Do not retry and do not assume a user refused — report the "
+            "blocked action in your summary so the parent can decide."
+        )
+    if reason == "timeout" or by == "system":
+        return (
+            "Permission denied: no one answered the approval request in time "
+            "(timeout). This is not a user refusal; do not retry the same call."
+        )
+    if reason == "client_lost":
+        return (
+            "Permission denied: the client that could approve this went away. "
+            "This is not a user refusal."
+        )
+    if by and by not in CLIENT_DECIDERS:
+        # An internal decider we do not recognise: never claim a human did it.
+        return f"Permission denied by {by}."
+    return "Permission denied by the user."
 
 
 def _provider_catalog() -> Any:
@@ -870,6 +911,38 @@ class Agent:
         # Contract §29/§34: `turn.finished.model` reports the model this turn ran
         # with (recorded before the first call so a failing turn still names it).
         turn["model"] = model
+        # Who refused an outside-workspace path during this turn, in order. The
+        # tool only learns `False`, so the decider is captured here, where the
+        # permission outcome still exists.
+        refusals: list[tuple[str, str | None]] = []
+
+        async def _request_external(resolved: Any, raw: str) -> bool:
+            """Ask before touching a path outside the workspace.
+
+            The workspace is a declaration, not a cage: stepping outside asks
+            the same permission manager the other tools use, so the answer is
+            attributed to a real decider (`cli`/`web`/`mobile`) instead of being
+            silently refused. A `session`-scoped grant covers later external
+            paths in this session, which is what stops a bulk operation from
+            asking once per file.
+            """
+            outcome = await self.permissions.request(
+                session=session_id,
+                tool=EXTERNAL_PATH_TOOL,
+                title=f"use path outside workspace: {resolved}",
+                payload={
+                    "path": str(resolved),
+                    "argument": raw,
+                    "workspace": str(self.workspace),
+                },
+                turn=self._turns.get(session_id),
+            )
+            if not outcome.allowed:
+                # Remember *who* refused so the tool part can be attributed to a
+                # real decider rather than invented.
+                refusals.append((outcome.by, outcome.reason))
+            return outcome.allowed
+
         ctx = ToolContext(
             workspace=self.workspace,
             bash_timeout=self.bash_timeout,
@@ -880,6 +953,8 @@ class Agent:
             # (MemoryRuntime, a bare Agent in tests) makes `task` answer
             # `subagent_unavailable` instead of pretending to spawn.
             subagents=self.subagents,
+            request_external=_request_external,
+            external_refusals=refusals,
         )
 
         # Contract §29: one "step" is one model round; tool-only turns are what
@@ -1638,7 +1713,7 @@ class Agent:
                         tool_meta = part.get("tool") or {}
                         content = self._as_text(state.get("output"))
                         if state.get("status") == "denied":
-                            content = "Permission denied by the user."
+                            content = _denied_message(state)
                         elif state.get("status") == "error":
                             content = self._as_text(state.get("error")) or "Tool failed."
                         wire.append(
@@ -1727,9 +1802,20 @@ class Agent:
             turn=self._turns.get(session_id),
         )
         if not outcome.allowed:
+            # Contract §21: `by` alone cannot explain a refusal. "system +
+            # timeout" and "cli + no" both answer `denied`, but only the second
+            # is a human decision — so the reason travels with the part and the
+            # replay tells the model which one it got.
+            state: dict[str, Any] = {
+                "status": "denied",
+                "error": "permission denied",
+                "by": outcome.by,
+            }
+            if outcome.reason:
+                state["reason"] = outcome.reason
             await self._finish_tool_part(
                 part,
-                {"status": "denied", "error": "permission denied", "by": outcome.by},
+                state,
                 status="denied",
                 output="",
                 duration_ms=0,
@@ -1739,9 +1825,32 @@ class Agent:
 
         result = await self.tools.execute(call.name, call.arguments, ctx)
         status = "completed" if result.ok else "error"
+        state: dict[str, Any] = {
+            "status": status,
+            "output": result.output,
+            "error": result.error,
+        }
+        # A tool that stopped because the operation was refused is not the same
+        # as a tool that failed: `external_path_denied` means a human said no.
+        # Recording it as a plain `error` would let the model report "the read
+        # failed" for a refusal the user actually made.
+        if result.code:
+            state["code"] = result.code
+        if result.code == EXTERNAL_PATH_DENIED:
+            status = "denied"
+            state["status"] = "denied"
+            # Keep the *real* refusal reason (timeout / unattended / none) so
+            # `_denied_message` can tell an unattended session apart from a
+            # timeout; `code` already records that the path was external.
+            if ctx.external_refusals:
+                by, reason = ctx.external_refusals[-1]
+                state["by"] = by
+                if reason:
+                    state["reason"] = reason
+            state.setdefault("reason", EXTERNAL_PATH_DENIED)
         await self._finish_tool_part(
             part,
-            {"status": status, "output": result.output, "error": result.error},
+            state,
             status=status,
             output=result.output,
             duration_ms=result.duration_ms,

@@ -32,6 +32,21 @@ export function decidedByLabel(by: string | undefined): string {
   }
 }
 
+/**
+ * Display name for the tool an approval is about.
+ *
+ * `external_path` is a *pseudo-tool* (contract §21.1): the service asks it before
+ * a tool leaves the workspace. It is sent on the wire under that name — the
+ * scope grants use it too — but showing the raw identifier made the dialog read
+ * 「本会话对 external_path 允许」, which explains nothing. Only the *label* is
+ * translated; `scope` grants keep sending the raw value.
+ */
+export function permissionToolLabel(tool: string | undefined): string {
+  const value = (tool ?? '').trim();
+  if (value === 'external_path') return t('permission.tool.externalPath');
+  return value || 'tool';
+}
+
 /** Full verdict phrase: 「系统超时拒绝」 / 「web 允许」 / 「mobile 拒绝」. */
 export function permissionVerdict(
   by: string | undefined,
@@ -42,6 +57,7 @@ export function permissionVerdict(
     if (reason === 'timeout') return t('approval.timeout');
     if (reason === 'client_lost') return t('permission.system.clientLost');
     if (reason === 'policy') return t('permission.system.policy');
+    if (reason === 'no_approval_channel') return t('permission.system.noChannel');
     return decision === 'allow' ? t('permission.system.allow') : t('permission.system.deny');
   }
   return t(decision === 'allow' ? 'permission.verdict.allow' : 'permission.verdict.deny', {

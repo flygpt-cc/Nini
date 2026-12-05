@@ -46,6 +46,7 @@ from typing import Any
 
 from nini_cli import ui
 from nini_cli.i18n import t
+from nini_cli.policy import EXTERNAL_PATH
 
 DEFAULT_PROMPT_TIMEOUT = 30.0
 PARAM_PREVIEW_CHARS = 500
@@ -92,9 +93,23 @@ def tool_name(request: dict[str, Any]) -> str:
     return str(tool or "tool")
 
 
+def tool_label(request: dict[str, Any]) -> str:
+    """Display name for the request's tool.
+
+    Split from `tool_name` on purpose: that one is the *wire* value — it keys the
+    `always` set and travels back inside `scope` grants, so translating it would
+    send 「工作区外路径」 where the service expects `external_path`. Only what a
+    person reads is translated here.
+    """
+    raw = tool_name(request)
+    if raw == EXTERNAL_PATH:
+        return t("approval.tool.externalPath")
+    return raw
+
+
 def request_label(request: dict[str, Any]) -> str:
     title = str(request.get("title") or "").strip()
-    return f"{tool_name(request)} {title}".strip()
+    return f"{tool_label(request)} {title}".strip()
 
 
 def parameter_preview(request: dict[str, Any], limit: int = PARAM_PREVIEW_CHARS) -> str:
@@ -153,7 +168,9 @@ class PermissionBroker:
     # ------------------------------------------------------------ internals
     async def _ask(self, request: dict[str, Any], tool: str) -> Decision:
         _render_request(request, self.notice)
-        prompt = t("cli.permission.prompt", tool=tool, choices=choices())
+        # `tool` stays raw for the grants below; only the wording is translated.
+        label = tool_label(request)
+        prompt = t("cli.permission.prompt", tool=label, choices=choices())
         reader = self.reader or read_answer
         call = reader(prompt, self.timeout)
         try:
@@ -162,20 +179,20 @@ class PermissionBroker:
             else:  # 0 = wait forever
                 answer = await call
         except TimeoutError:
-            self.notice(t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=tool))
+            self.notice(t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=label))
             return Decision("deny", "timeout")
         except asyncio.CancelledError:
             # Ctrl-C with the prompt up: deny *this* request and keep the turn
             # (and the REPL) alive instead of tearing the client down.
             _uncancel()
-            self.notice(t("cli.permission.interrupted", tool=tool))
+            self.notice(t("cli.permission.interrupted", tool=label))
             return Decision("deny", "interrupt")
         except (EOFError, OSError):
             return Decision("deny", "you")
 
         if answer is None:
             # The reader's own timeout fired (e.g. select() saw nothing to read).
-            self.notice(t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=tool))
+            self.notice(t("cli.permission.timeout", seconds=f"{self.timeout:g}", tool=label))
             return Decision("deny", "timeout")
 
         # Case-sensitive on purpose: `a` (this tool, this session) and `A` (every
@@ -227,5 +244,6 @@ __all__ = [
     "parameter_preview",
     "read_answer",
     "request_label",
+    "tool_label",
     "tool_name",
 ]

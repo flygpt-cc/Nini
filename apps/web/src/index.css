@@ -2631,7 +2631,8 @@ textarea {
   border-color: var(--line-strong);
 }
 
-.tool-error {
+.tool-error,
+.tool-denied {
   border-color: var(--line-strong);
 }
 
@@ -2699,6 +2700,13 @@ textarea {
 
 .tool-status.is-error {
   color: var(--err);
+  border-color: var(--line-strong);
+  background: transparent;
+}
+
+/* 拒绝是「决定」而非「故障」：用告警色，别用报错色。 */
+.tool-status.is-denied {
+  color: var(--warn);
   border-color: var(--line-strong);
   background: transparent;
 }

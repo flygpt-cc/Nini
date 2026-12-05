@@ -3,6 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import type { PermissionDecision, PermissionRequest } from '../api/types';
 import { t } from '../i18n';
+import { permissionToolLabel } from '../store/permission';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 /** Contract §23 approval lifetimes. */
@@ -102,7 +103,7 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
           <Text style={styles.badgeText}>{t('mobile.approval.badge')}</Text>
         </View>
         <Text style={styles.tool} numberOfLines={1}>
-          {request.tool}
+          {permissionToolLabel(request.tool)}
         </Text>
         {requests.length > 1 ? <Text style={styles.count}>+{requests.length - 1}</Text> : null}
       </View>
@@ -146,7 +147,7 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
         >
           <Text style={styles.turnText}>{t('approval.scope.turn.label')}</Text>
           <Text style={styles.sub} numberOfLines={1}>
-            {t('mobile.approval.turnSub', { tool: request.tool })}
+            {t('mobile.approval.turnSub', { tool: permissionToolLabel(request.tool) })}
           </Text>
         </Pressable>
         <Pressable
@@ -181,7 +182,7 @@ export function PermissionBar({ requests, onResolve, flash = 0 }: PermissionBarP
           >
             <Text style={styles.menuName}>{t('approval.scope.session.label')}</Text>
             <Text style={styles.menuSub}>
-              {t('mobile.approval.sessionSub', { tool: request.tool })}
+              {t('mobile.approval.sessionSub', { tool: permissionToolLabel(request.tool) })}
             </Text>
           </Pressable>
         </View>

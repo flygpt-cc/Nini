@@ -2008,6 +2008,12 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '失败',
     en: 'Failed',
   },
+  // A refusal is a decision, not a fault: 「失败」 would blame the tool.
+  // Same word as the mobile badge (`mobile.tool.denied`) for the same state.
+  'tool.denied': {
+    zh: '拒绝',
+    en: 'Denied',
+  },
   'tool.input': {
     zh: '输入',
     en: 'Input',
@@ -2163,6 +2169,15 @@ export const MESSAGES: Record<string, Entry> = {
   'permission.system.policy': {
     zh: '系统拒绝（策略）',
     en: 'Denied by the system (policy)',
+  },
+  // `external_path` 是伪工具（契约 §21.1）：审批的是「越出工作区」这件事。
+  'permission.tool.externalPath': {
+    zh: '工作区外路径',
+    en: 'Path outside workspace',
+  },
+  'permission.system.noChannel': {
+    zh: '未询问（无人值守，无客户端可应答）',
+    en: 'Not asked (unattended: no client to answer)',
   },
   'permission.record': {
     zh: '权限「{name}」{verdict}',

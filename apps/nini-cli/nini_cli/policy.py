@@ -39,11 +39,19 @@ def scope_name(tool: str | None, scope: str | None) -> str:
     return t(key)
 
 
+#: Pseudo-tool the service asks about before a tool leaves the workspace
+#: (contract §21.1). It travels on the wire under this name; only its *label*
+#: is translated, because 「对 external_path 授权」 explains nothing.
+EXTERNAL_PATH = "external_path"
+
+
 def tool_name(tool: str | None) -> str:
-    """``*`` → 全部工具; missing → 该操作; otherwise the tool name."""
+    """``*`` → 全部工具; missing → 该操作; ``external_path`` → 工作区外路径."""
 
     if tool == "*":
         return t("approval.toolAll")
+    if tool == EXTERNAL_PATH:
+        return t("approval.tool.externalPath")
     return tool or t("approval.toolFallback")
 
 
@@ -87,4 +95,4 @@ class PolicyTally:
         self._counts.clear()
 
 
-__all__ = ["PolicyTally", "policy_text", "scope_name", "tool_name"]
+__all__ = ["EXTERNAL_PATH", "PolicyTally", "policy_text", "scope_name", "tool_name"]

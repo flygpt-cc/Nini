@@ -12,6 +12,20 @@
 
 import { t } from '../i18n';
 
+/**
+ * Display name for the tool an approval is about.
+ *
+ * `external_path` is a *pseudo-tool* (contract §21.1): the service asks it before
+ * a tool leaves the workspace. The wire keeps that identifier (scope grants send
+ * it back verbatim), but the bar showed 「本会话对 external_path 允许」, which
+ * explains nothing to a person reading it. Only the label is translated.
+ */
+export function permissionToolLabel(tool?: string): string {
+  const value = (tool ?? '').trim();
+  if (value === 'external_path') return t('mobile.permission.tool.externalPath');
+  return value || 'tool';
+}
+
 /** `reason` → user-facing sentence. */
 export function systemPermissionText(reason?: string): string {
   switch (reason) {
@@ -21,6 +35,8 @@ export function systemPermissionText(reason?: string): string {
       return t('mobile.permission.system.clientLost');
     case 'policy':
       return t('mobile.permission.system.policy');
+    case 'no_approval_channel':
+      return t('mobile.permission.system.noChannel');
     default:
       return t('mobile.permission.system.default');
   }

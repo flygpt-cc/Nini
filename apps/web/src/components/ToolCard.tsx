@@ -10,6 +10,8 @@ const LABEL_KEY: Record<ToolStatus, string> = {
   running: 'status.session.running',
   done: 'tool.done',
   error: 'tool.failed',
+  // Not 「失败」: nothing broke, the call was refused (contract §21).
+  denied: 'tool.denied',
 };
 
 /** Legacy parts persisted with the placeholder name still read 「工具调用」. */
@@ -19,7 +21,7 @@ function toolTitle(name: string): string {
 }
 
 export function ToolCard({ part, time }: { part: ToolPart; time?: string }) {
-  const [open, setOpen] = useState(part.state.status === 'error');
+  const [open, setOpen] = useState(part.state.status === 'error' || part.state.status === 'denied');
   const input = prettyJSON(part.state.input);
   const output = prettyJSON(part.state.output);
   const summary = toolArgSummary(part.state.input);

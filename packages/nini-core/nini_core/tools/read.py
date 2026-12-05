@@ -11,7 +11,7 @@ from .base import (
     ToolResult,
     relative,
     require_str,
-    safe_path,
+    resolve_path,
     truncate,
 )
 
@@ -33,7 +33,7 @@ class ReadTool(Tool):
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         raw_path = require_str(args, "path")
-        path = safe_path(ctx.workspace, raw_path, must_exist=True)
+        path = await resolve_path(ctx, raw_path, must_exist=True)
         if path.is_dir():
             raise ToolError(f"is a directory: {raw_path}", code="is_directory")
         data = path.read_bytes()

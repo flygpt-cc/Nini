@@ -174,3 +174,62 @@ async def test_read_respects_offset_and_limit(registry, workspace):
     )
     assert result.ok
     assert result.output == "b\nc"
+
+
+# -- workspace is a declaration, not a cage ---------------------------------
+# The strict default above applies only when there is nobody to ask. Given an
+# approval channel, leaving the workspace is a *question*, not an error.
+
+
+async def test_approved_external_path_is_used(registry, workspace, tmp_path):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+    (outside / "data.txt").write_text("shared data\n")
+    asked: list[str] = []
+
+    async def approve(resolved, raw):
+        asked.append(str(resolved))
+        return True
+
+    context = ctx(workspace)
+    context.request_external = approve
+    result = await registry.execute("read", {"path": str(outside / "data.txt")}, context)
+
+    assert result.ok is True, result.error
+    assert result.output == "shared data\n"
+    assert asked == [str((outside / "data.txt").resolve())]
+
+
+async def test_refused_external_path_says_it_was_not_approved(registry, workspace, tmp_path):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+    (outside / "data.txt").write_text("shared data\n")
+
+    async def refuse(resolved, raw):
+        return False
+
+    context = ctx(workspace)
+    context.request_external = refuse
+    result = await registry.execute("read", {"path": str(outside / "data.txt")}, context)
+
+    assert result.ok is False
+    # Not the same code as a blind escape: the user *was* asked and said no.
+    assert result.code == "external_path_denied"
+
+
+async def test_external_write_is_approved_before_touching_disk(registry, workspace, tmp_path):
+    outside = tmp_path / "shared"
+    outside.mkdir()
+
+    async def refuse(resolved, raw):
+        return False
+
+    context = ctx(workspace)
+    context.request_external = refuse
+    result = await registry.execute(
+        "write", {"path": str(outside / "new.txt"), "content": "nope"}, context
+    )
+
+    assert result.ok is False and result.code == "external_path_denied"
+    # The refusal must happen *before* the write, not after.
+    assert not (outside / "new.txt").exists()

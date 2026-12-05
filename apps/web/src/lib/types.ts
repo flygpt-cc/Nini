@@ -57,8 +57,14 @@ export type Decision = PermissionDecision;
 /** Web reducer event shape: the wire envelope (unknown event types allowed). */
 export type NiniEvent = EventEnvelope;
 
-/** Web-only: the console normalises tool statuses to `done` for display. */
-export type ToolStatus = 'pending' | 'running' | 'done' | 'error';
+/** Web-only: the console normalises tool statuses to `done` for display.
+ *
+ * `denied` stays separate from `error` on purpose: a refusal is a decision
+ * (by the user, or by the system on timeout), not a failure. Folding the two
+ * together made the card read 「失败」 for something the user themselves had
+ * turned down.
+ */
+export type ToolStatus = 'pending' | 'running' | 'done' | 'error' | 'denied';
 export type MessageStatus = 'streaming' | 'completed' | 'error';
 /** Who decided a permission. `system` = the service itself (contract §21 timeout). */
 export type DecidedBy = 'cli' | 'web' | 'mobile' | 'system' | string;

@@ -14,7 +14,7 @@ from .base import (
     ToolResult,
     relative,
     require_str,
-    safe_path,
+    resolve_path,
     truncate,
 )
 
@@ -49,7 +49,7 @@ class BashTool(Tool):
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         command = require_str(args, "command")
-        cwd = safe_path(ctx.workspace, args.get("cwd") or ".", must_exist=True)
+        cwd = await resolve_path(ctx, args.get("cwd") or ".", must_exist=True)
         if not cwd.is_dir():
             raise ToolError(
                 f"cwd is not a directory: {relative(ctx.workspace, cwd)}", code="not_a_directory"

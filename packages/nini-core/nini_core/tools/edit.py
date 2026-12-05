@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import Tool, ToolContext, ToolError, ToolResult, relative, require_str, safe_path
+from .base import Tool, ToolContext, ToolError, ToolResult, relative, require_str, resolve_path
 
 
 class EditTool(Tool):
@@ -28,7 +28,7 @@ class EditTool(Tool):
         if not isinstance(new, str):
             raise ToolError("argument new_string must be a string", code="bad_arguments")
         replace_all = bool(args.get("replace_all"))
-        path = safe_path(ctx.workspace, raw_path, must_exist=True)
+        path = await resolve_path(ctx, raw_path, must_exist=True)
         if path.is_dir():
             raise ToolError(f"is a directory: {raw_path}", code="is_directory")
 

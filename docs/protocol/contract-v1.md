@@ -331,7 +331,26 @@ FileDiff { path, diff }
 
 - `permission.resolved.by` 枚举增加 `system`。
 - 超时拒绝写作 `{decision:"deny", by:"system", reason:"timeout"}`。
-- `reason` 为可选字符串，枚举 `timeout|client_lost|policy`。
+- `reason` 为可选字符串，枚举 `timeout|client_lost|policy|no_approval_channel`。
+  「用户主动拒绝」不设 reason：它由 `by ∈ cli|web|mobile` 表达。
+- `no_approval_channel`：会话无人值守（子代理会话），没有客户端能应答，立即拒绝而不空等超时。
+  它必须与 `timeout` 区分：前者是「问了没人」，后者是「没人来得及答」，混写会让模型向用户
+  报告一次并不存在的拒绝。
+- 拒绝原因随 `Part.state` 落库（`state.reason`），回放时一并返回；仅靠 `state.by` 无法区分
+  「用户点了拒绝」与「系统超时」。
+
+## 21.1 工作区外路径审批
+
+- 工作区是**声明**而非牢笼：工具默认拒绝工作区外路径（`path_escape`），但当审批通道存在时，
+  应先请求授权，而不是直接报错。
+- 该请求以 `tool:"external_path"` 发出，`payload` 含 `path`（已解析的绝对路径）、`argument`
+  （模型原本的入参）与 `workspace`。
+- 批准后若客户端回传 `scope:"session"`，本会话后续外部路径自动放行，不再逐次打扰——批量
+  操作正是靠这一点避免每个文件弹一次；`scope:"once"` 则每次都问。
+- 拒绝则工具返回 `external_path_denied`，与 `path_escape` 区分：前者是「问了，被拒」
+  （含无人值守的 `no_approval_channel`——通道存在但无人应答）；后者是「宿主根本没有接上
+  审批通道」，只能按安全默认直接拒绝，连问都没法问。
+- 写入类工具必须在**落盘前**请求授权，拒绝时磁盘不得有任何改动。
 
 ## 26. Provider 管理 API（应用内配置模型）
 

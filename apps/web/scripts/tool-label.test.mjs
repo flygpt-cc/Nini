@@ -76,6 +76,29 @@ test('a tool part carries the name, never the placeholder', () => {
   assert.equal(fromObject.tool, 'write');
 });
 
+test('a refusal stays a refusal, not a failure', () => {
+  // A denied call is a *decision* (by the user, or by the system on timeout).
+  // Folding it into `error` made the card read 「失败」 for a call the user
+  // themselves had turned down.
+  const denied = parsePart({
+    id: 'p3',
+    message_id: 'm1',
+    type: 'tool',
+    tool: 'bash',
+    state: { status: 'denied', reason: 'no_approval_channel', by: 'system' },
+  });
+  assert.equal(denied.state.status, 'denied');
+
+  const failed = parsePart({
+    id: 'p4',
+    message_id: 'm1',
+    type: 'tool',
+    tool: 'bash',
+    state: { status: 'error', error: 'exit 1' },
+  });
+  assert.equal(failed.state.status, 'error');
+});
+
 test('the argument summary is a single truncated line', () => {
   assert.equal(toolArgSummary({ command: 'echo hi' }), 'echo hi');
   assert.equal(toolArgSummary({ path: 'src/app.tsx' }), 'src/app.tsx');

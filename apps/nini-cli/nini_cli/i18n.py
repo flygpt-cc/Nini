@@ -74,6 +74,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "approval.scopeName.once": ("单次", "single approval"),
     "approval.toolAll": ("全部工具", "all tools"),
     "approval.toolFallback": ("该操作", "this action"),
+    # `external_path` 是伪工具（契约 §21.1）：审批的是「越出工作区」这件事。
+    "approval.tool.externalPath": ("工作区外路径", "path outside workspace"),
     "approval.deny.label": ("拒绝", "Deny"),
     # --------------------------------------------------------------- errors
     "error.unauthorized.title": ("连接被拒绝", "Connection refused"),

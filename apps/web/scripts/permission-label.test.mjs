@@ -26,7 +26,7 @@ const build = await compileForNode(
   [path.join(webDir, 'src/lib/permission.ts'), path.join(webDir, 'src/lib/i18n.ts')],
   'nini-label-',
 );
-const { decidedByLabel, permissionRecordText, permissionVerdict } =
+const { decidedByLabel, permissionRecordText, permissionToolLabel, permissionVerdict } =
   await build.load('lib/permission.js');
 const { setLang } = await build.load('lib/i18n.js');
 
@@ -52,6 +52,10 @@ test('human decisions keep their existing wording', () => {
 test('other system reasons stay distinguishable', () => {
   assert.equal(permissionVerdict('system', 'deny', 'client_lost'), '系统拒绝（客户端已断开）');
   assert.equal(permissionVerdict('system', 'deny', 'policy'), '系统拒绝（策略）');
+  assert.equal(
+    permissionVerdict('system', 'deny', 'no_approval_channel'),
+    '未询问（无人值守，无客户端可应答）',
+  );
   // unknown/absent reason must still not pretend a client decided
   assert.ok(!permissionVerdict('system', 'deny').includes('cli'));
 });
@@ -72,5 +76,25 @@ test('the same verdicts read in English after a language switch', () => {
     permissionRecordText('删除 tmp', 'web', 'allow'),
     'Permission “删除 tmp” web allowed',
   );
+  assert.equal(
+    permissionVerdict('system', 'deny', 'no_approval_channel'),
+    'Not asked (unattended: no client to answer)',
+  );
+  setLang('zh');
+});
+
+test('the external_path pseudo-tool gets a real label, not its wire name', () => {
+  // Contract §21.1: the service asks under `tool:"external_path"` before a tool
+  // leaves the workspace. The dialog read 「本会话对 external_path 允许」, which
+  // explains nothing; only the *label* is translated.
+  assert.equal(permissionToolLabel('external_path'), '工作区外路径');
+  // Real tools are already known names and must pass through untouched.
+  assert.equal(permissionToolLabel('bash'), 'bash');
+  assert.equal(permissionToolLabel('write'), 'write');
+  // A missing tool must never render as an empty tag.
+  assert.equal(permissionToolLabel(undefined), 'tool');
+
+  setLang('en');
+  assert.equal(permissionToolLabel('external_path'), 'Path outside workspace');
   setLang('zh');
 });

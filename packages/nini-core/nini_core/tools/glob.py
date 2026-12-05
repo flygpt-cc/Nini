@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .base import Tool, ToolContext, ToolError, ToolResult, relative, require_str, safe_path
+from .base import Tool, ToolContext, ToolError, ToolResult, relative, require_str, resolve_path
 
 MAX_RESULTS = 1000
 
@@ -23,7 +23,7 @@ class GlobTool(Tool):
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         pattern = require_str(args, "pattern")
-        base = safe_path(ctx.workspace, args.get("path") or ".", must_exist=True)
+        base = await resolve_path(ctx, args.get("path") or ".", must_exist=True)
         if not base.is_dir():
             raise ToolError("path must be a directory for glob", code="not_a_directory")
         if pattern.startswith("/"):

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { prettyJSON } from '../lib/format';
 import { t } from '../lib/i18n';
+import { permissionToolLabel } from '../lib/permission';
 import {
   permissionKeyAction,
   turnApprovalLabel,
@@ -52,7 +53,10 @@ export function PermissionModal() {
     [requestId, resolvePermission],
   );
 
+  /** Raw value: `scope` grants must send exactly what the service asked about. */
   const tool = entry?.request.tool ?? 'tool';
+  /** Localised: `external_path` is a pseudo-tool and reads as jargon. */
+  const toolLabel = permissionToolLabel(entry?.request.tool);
 
   const allowOnce = useCallback(() => decide('allow', 'once'), [decide]);
   const allowTurn = useCallback(() => decide('allow', 'turn', tool), [decide, tool]);
@@ -127,7 +131,7 @@ export function PermissionModal() {
         <div className="modal-eyebrow">{t('approval.eyebrow', { n: turnCount })}</div>
         <h2 id="permission-title">{request.title || t('approval.titleFallback')}</h2>
         <div className="modal-meta">
-          <span className="tag">{request.tool}</span>
+          <span className="tag">{toolLabel}</span>
           <span className="muted">
             {t('approval.params.session', { session: request.session || '—' })}
           </span>

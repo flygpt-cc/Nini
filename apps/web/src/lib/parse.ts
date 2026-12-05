@@ -117,7 +117,7 @@ function parseToolStatus(value: unknown): ToolStatus {
   const v = str(value, 'pending');
   if (v === 'running' || v === 'pending' || v === 'error') return v;
   if (v === 'done' || v === 'completed' || v === 'success') return 'done';
-  if (v === 'denied') return 'error';
+  if (v === 'denied') return 'denied';
   if (v === 'failed' || v === 'failure') return 'error';
   return 'pending';
 }

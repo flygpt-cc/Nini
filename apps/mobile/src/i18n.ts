@@ -2271,6 +2271,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '策略不允许，系统已拒绝该操作',
     en: 'Policy does not allow it, so the system denied it',
   },
+  'mobile.permission.tool.externalPath': {
+    zh: '工作区外路径',
+    en: 'Path outside workspace',
+  },
+  'mobile.permission.system.noChannel': {
+    zh: '无人值守，没有客户端可以应答，已直接拒绝',
+    en: 'Unattended, with no client able to answer, so it was denied outright',
+  },
   'mobile.permission.system.default': {
     zh: '系统已处理该审批',
     en: 'The system handled the approval',

@@ -46,7 +46,7 @@ execFileSync(
   { stdio: ['ignore', 'ignore', 'inherit'] },
 );
 
-const { isSystemDecision, systemPermissionText } = await import(
+const { isSystemDecision, permissionToolLabel, systemPermissionText } = await import(
   pathToFileURL(path.join(outDir, 'store/permission.js')).href
 );
 
@@ -65,5 +65,21 @@ test('timeout is announced as a system decision, never as a client approval', ()
 test('other system reasons stay distinguishable', () => {
   assert.equal(systemPermissionText('client_lost'), '审批端已断开，系统已拒绝该操作');
   assert.equal(systemPermissionText('policy'), '策略不允许，系统已拒绝该操作');
+  // An unattended session was never asked: saying "the system denied it" would
+  // read like a considered refusal rather than "nobody was there to ask".
+  assert.equal(
+    systemPermissionText('no_approval_channel'),
+    '无人值守，没有客户端可以应答，已直接拒绝',
+  );
   assert.equal(systemPermissionText(undefined), '系统已处理该审批');
+});
+
+test('the external_path pseudo-tool reads as a sentence, not an identifier', () => {
+  // Contract §21.1: the request arrives with `tool:"external_path"`, and the bar
+  // printed it verbatim (「本轮对 external_path 允许」). The wire value is still
+  // what `scope` grants send back; only the label is translated.
+  assert.equal(permissionToolLabel('external_path'), '工作区外路径');
+  assert.equal(permissionToolLabel('bash'), 'bash');
+  assert.equal(permissionToolLabel(''), 'tool');
+  assert.equal(permissionToolLabel(undefined), 'tool');
 });

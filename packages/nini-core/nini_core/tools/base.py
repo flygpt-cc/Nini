@@ -20,6 +20,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ..permission import EXTERNAL_PATH_DENIED
+
 DEFAULT_MAX_OUTPUT = 100_000  # 100 KB, contract default
 DEFAULT_BASH_TIMEOUT = 30.0
 
@@ -74,13 +76,30 @@ class ToolContext:
     #: (``ctx.subagents is None``) and answer ``subagent_unavailable`` rather than
     #: assume a runtime is attached.
     subagents: Any = None
+    #: Asks the permission manager whether a path outside the workspace may be
+    #: used. ``async (resolved: Path, raw: str) -> bool``. ``None`` means "no one
+    #: to ask" — the strict :func:`safe_path` behaviour applies instead.
+    #:
+    #: Typed as ``Any`` for the same import-graph reason as ``subagents``: the
+    #: agent builds this closure, and ``tools`` must not import the agent.
+    request_external: Any = None
+    #: Who refused an outside-workspace path during this turn, in order
+    #: (``[(by, reason), ...]``). The tool only learns ``False``, so the decider
+    #: is captured where the permission outcome still exists and read back when
+    #: the tool part is recorded.
+    external_refusals: list[tuple[str, str | None]] | None = None
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).resolve()
 
 
 def safe_path(root: Path | str, path: str | None, *, must_exist: bool = False) -> Path:
-    """Resolve ``path`` inside ``root`` or raise ``ToolError(code='path_escape')``."""
+    """Resolve ``path`` inside ``root`` or raise ``ToolError(code='path_escape')``.
+
+    This is the *strict* check: it refuses anything outside the root. Tools that
+    can ask a human should use :func:`resolve_path` instead — the workspace is a
+    declaration of where work defaults to, not a cage.
+    """
     workspace = Path(root).resolve()
     raw = str(path).strip() if path not in (None, "") else "."
     candidate = Path(raw).expanduser()
@@ -91,6 +110,36 @@ def safe_path(root: Path | str, path: str | None, *, must_exist: bool = False) -
         raise ToolError(
             f"path escapes workspace: {raw} (workspace={workspace})", code="path_escape"
         )
+    if must_exist and not resolved.exists():
+        raise ToolError(f"path does not exist: {raw}", code="not_found")
+    return resolved
+
+
+async def resolve_path(ctx: ToolContext, path: str | None, *, must_exist: bool = False) -> Path:
+    """Resolve ``path``, asking for approval before leaving the workspace.
+
+    The workspace states where work happens *by default*. A path that lands
+    outside it is not an error: it raises one ``external_path`` approval and is
+    refused only when that approval is refused. Keeping the boundary declarative
+    is what makes it honest — a hard wall here does not stop a ``bash`` command
+    from ``cd``-ing anywhere, it only pushes the model into doing exactly that.
+    """
+    workspace = Path(ctx.workspace).resolve()
+    raw = str(path).strip() if path not in (None, "") else "."
+    candidate = Path(raw).expanduser()
+    if not candidate.is_absolute():
+        candidate = workspace / candidate
+    resolved = candidate.resolve()
+    if resolved != workspace and not resolved.is_relative_to(workspace):
+        if ctx.request_external is None:
+            raise ToolError(
+                f"path escapes workspace: {raw} (workspace={workspace})", code="path_escape"
+            )
+        if not await ctx.request_external(resolved, raw):
+            raise ToolError(
+                f"access outside the workspace was not approved: {resolved}",
+                code=EXTERNAL_PATH_DENIED,
+            )
     if must_exist and not resolved.exists():
         raise ToolError(f"path does not exist: {raw}", code="not_found")
     return resolved

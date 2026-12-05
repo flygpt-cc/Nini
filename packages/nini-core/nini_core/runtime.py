@@ -515,6 +515,11 @@ class RuntimeBase:
             parent_id=parent_id,
             label=label,
         )
+        # A child is headless: no client is attached to its session, so any
+        # approval dialog it raises has nobody to answer. Marking it here makes
+        # the permission manager deny immediately with an explicit reason
+        # instead of stalling the full timeout and then blaming the user.
+        self.permissions.mark_unattended(child.id)
         # Per-child caps travel on the agent, not on the prompt: a child that
         # auto-continues runs several turns and each must respect the same slice.
         self.agent.set_turn_budget(
@@ -531,7 +536,7 @@ class RuntimeBase:
     async def _start_child(self, child_id: str, prompt: str) -> asyncio.Task[None]:
         """Insert the child's opening prompt and hand back its turn task."""
 
-        await self.prompt(child_id, prompt)
+        await self.prompt(child_id, prompt, internal=True)
         task = self.agent.running_task(child_id)
         if task is None:  # pragma: no cover - prompt() always starts one
             raise NiniError("subagent did not start a turn", code="subagent_unavailable")
@@ -1358,6 +1363,7 @@ class RuntimeBase:
         client_request_id: str | None = None,
         queue: bool = False,
         priority: bool = False,
+        internal: bool = False,
     ) -> str | dict[str, Any]:
         """Create one user message and start the turn. Returns the message id.
 
@@ -1385,6 +1391,12 @@ class RuntimeBase:
         """
         if await self.store.get_session(session_id) is None:
             raise SessionNotFound(session_id)
+        # A prompt that is not the subagent kickoff comes from a client, so a
+        # human is watching this session: its dialogs can be answered again.
+        # (An unattended child denies them immediately; this is what lets a user
+        # who opens the child session take it over.)
+        if not internal:
+            self.permissions.mark_attended(session_id)
         if not isinstance(text, str):
             raise NiniError("prompt text must not be empty", code="bad_request")
         # Images may be the whole prompt; only reject when there is no text and

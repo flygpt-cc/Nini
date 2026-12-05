@@ -17,6 +17,9 @@ from nini_cli.permissions import (
     Decision,
     PermissionBroker,
     parameter_preview,
+    request_label,
+    tool_label,
+    tool_name,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -176,3 +179,24 @@ async def test_decision_is_frozen() -> None:
     decision = Decision("allow", "you")
     with pytest.raises(dataclasses.FrozenInstanceError):
         decision.decision = "deny"  # type: ignore[misc]
+
+
+def test_external_path_is_labelled_but_still_sent_as_its_wire_name() -> None:
+    """Contract §21.1: `external_path` is a pseudo-tool, not a tool.
+
+    The prompt must read 「工作区外路径」 — 「对 external_path 授权」 explains
+    nothing — but the *wire* value has to survive untouched: it keys the `always`
+    set and travels back inside `scope` grants, so a translated grant would ask
+    the service to auto-approve a tool that does not exist.
+    """
+    request = {"tool": "external_path", "title": "use path outside workspace: /etc/x"}
+
+    assert tool_name(request) == "external_path"
+    assert tool_label(request) == "工作区外路径"
+    assert request_label(request).startswith("工作区外路径")
+
+    # Real tools are already readable and pass through both paths unchanged.
+    assert tool_name({"tool": "bash"}) == "bash"
+    assert tool_label({"tool": "bash"}) == "bash"
+    # A missing tool never renders as an empty label.
+    assert tool_label({}) == "tool"

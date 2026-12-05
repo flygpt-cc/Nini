@@ -6,11 +6,15 @@ Policy (contract v1)
   configuration layer and it wins over everything else: a tool the config already
   allows never even consults the scope table.
 * ``task`` is auto-allowed too: it only *delegates*. The child runs under the same
-  manager, so its own ``write`` / ``edit`` / ``bash`` still ask — auto-allowing
-  ``task`` does not widen what a child may do, it only stops the parent from
-  asking why it wants to look something up.
+  manager, so its own ``write`` / ``edit`` / ``bash`` still go through a decision
+  — auto-allowing ``task`` does not widen what a child may do, it only stops the
+  parent from asking why it wants to look something up. Because a child is
+  headless, those decisions are *denied immediately* (``UNATTENDED_REASON``)
+  rather than left to time out: a subagent may not silently widen its own scope.
 * ``write`` / ``edit`` / ``bash`` (configurable) require an explicit decision.
-* A request that is not resolved within ``timeout`` (default 120s) is **denied**.
+* A request that is not resolved within ``timeout`` (default 120s) is **denied**;
+  the outcome keeps ``by="system"`` and ``reason="timeout"`` so callers can tell
+  a timeout apart from a user clicking "no".
 * ``resolve()`` is idempotent and concurrency-safe: it only wakes the exact
   waiter for ``request_id`` and never raises for unknown/expired ids.
 
@@ -59,6 +63,33 @@ ALL_TOOLS = "*"
 
 CLIENT_DECIDERS = frozenset({"cli", "web", "mobile"})
 """Who may approve over REST/WS; ``system``/``policy`` are produced internally (§21/§23)."""
+
+EXTERNAL_PATH_TOOL = "external_path"
+"""Pseudo-tool used to ask before a tool leaves the workspace.
+
+The workspace is the *default* place to work, not a cage: stepping outside it is
+allowed once the user says so. Routing that question through the permission
+manager (instead of a hard ``path_escape`` wall) is what makes the boundary
+explainable — and it means the decision is attributed to a real decision maker
+rather than silently refused.
+"""
+
+EXTERNAL_PATH_DENIED = "external_path_denied"
+"""Tool-error code for an outside-workspace path the user refused.
+
+Distinct from ``path_escape`` on purpose: ``path_escape`` means no approval
+channel existed and the default was to refuse, while this means a decider was
+asked and said no. The tool part is recorded as ``denied`` (not ``error``) so a
+replayed transcript cannot make the model report a failed read for a refusal.
+"""
+
+UNATTENDED_REASON = "no_approval_channel"
+"""Why a request from an unstaffed session is denied without waiting.
+
+A subagent is headless: no client is attached to its session, so a dialog has
+nobody to answer it. Waiting the full timeout only converts *certain* denial
+into a 120s stall, and the eventual "denied" then reads like a human said no.
+"""
 
 _ALLOW = {"allow", "allowed", "approve", "approved", "yes", "true", "ok"}
 _DENY = {"deny", "denied", "no", "false", "reject", "rejected", "cancel", "cancelled"}
@@ -134,9 +165,24 @@ class PermissionManager:
         self.auto_allow = frozenset(auto_allow if auto_allow is not None else DEFAULT_AUTO_ALLOW)
         self._pending: dict[str, _Pending] = {}
         self._lock = asyncio.Lock()
+        # Sessions with no attached client (subagents). Their requests are
+        # denied immediately instead of burning the timeout on a dialog that
+        # cannot be answered; see ``UNATTENDED_REASON``.
+        self._unattended: set[str] = set()
         # Contract §23 scope tables (memory only).
         self._session_scopes: dict[str, set[str]] = {}
         self._turn_scopes: dict[tuple[str, str], set[str]] = {}
+
+    # -- attendance --------------------------------------------------------
+    def mark_unattended(self, session: str) -> None:
+        """No client can answer this session's dialogs (a subagent's turn)."""
+        self._unattended.add(session)
+
+    def mark_attended(self, session: str) -> None:
+        self._unattended.discard(session)
+
+    def is_unattended(self, session: str) -> bool:
+        return session in self._unattended
 
     # -- policy ------------------------------------------------------------
     def needs_approval(self, tool: str) -> bool:
@@ -261,6 +307,31 @@ class PermissionManager:
                 by="policy",
                 auto=True,
                 scope=standing,
+                tool=tool,
+            )
+
+        # A headless child has nobody to answer the dialog. Deny now and say
+        # *why*, so the parent reads "no approval channel" instead of mistaking
+        # a 120s silence for a human refusal.
+        if session in self._unattended:
+            request_id = new_id("perm")
+            if self.publish is not None:
+                await self.publish(
+                    "permission.resolved",
+                    session,
+                    {
+                        "request_id": request_id,
+                        "decision": "deny",
+                        "by": "system",
+                        "reason": UNATTENDED_REASON,
+                        "tool": tool,
+                    },
+                )
+            return PermissionOutcome(
+                request_id=request_id,
+                decision="deny",
+                by="system",
+                reason=UNATTENDED_REASON,
                 tool=tool,
             )
 
