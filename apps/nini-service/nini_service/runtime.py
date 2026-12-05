@@ -60,7 +60,27 @@ TRANSPARENT_KWARGS = (
     "turn_budget_tokens",
     "skills_home",
     "uploads_dir",
+    "skill_sources",
 )
+
+
+def _skill_sources(settings: Settings) -> list[Any]:
+    """``NINI_SKILL_REMOTES`` → live ``HttpSkillSource`` objects (may be empty)."""
+
+    raw = getattr(settings, "skill_remotes", "")
+    if not raw:
+        return []
+    try:
+        from nini_core.skill_remote import sources_from_config
+    except Exception:  # pragma: no cover - older nini-core without remotes
+        log.warning("nini_core.skill_remote is unavailable; remote skills are disabled")
+        return []
+    return sources_from_config(
+        raw,
+        ttl=settings.skill_remote_ttl,
+        timeout=settings.skill_remote_timeout,
+        cache_dir=settings.home / "skills-cache",
+    )
 
 
 def _instantiate(cls: object, settings: Settings) -> object | None:
@@ -86,6 +106,9 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         # `POST /api/uploads` stores `<sha256>.<ext>` here; the agent reads the
         # same directory so a direct-transport attachment resolves to its bytes.
         "uploads_dir": settings.home / "uploads",
+        # Remote skill catalogues (ADR-0004 §4.4). Parsed here so the runtime
+        # receives ready objects: core must not read the daemon's env.
+        "skill_sources": _skill_sources(settings),
     }
     try:
         signature = inspect.signature(cls)  # type: ignore[arg-type]

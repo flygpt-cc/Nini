@@ -56,6 +56,13 @@ class Skill:
     source: str
     path: str
     triggers: tuple[str, ...] = field(default_factory=tuple)
+    stale: bool = False
+    """True when the entry came from cache because its remote source was unreachable.
+
+    A local skill is never stale — it was read from disk a moment ago. The flag
+    exists so the API can say "this list is 3 hours old" instead of presenting a
+    frozen remote catalogue as current (ADR-0004 §4.4).
+    """
 
     def as_dict(self) -> dict[str, object]:
         return {
@@ -64,6 +71,7 @@ class Skill:
             "source": self.source,
             "path": self.path,
             "triggers": list(self.triggers),
+            "stale": self.stale,
         }
 
 
@@ -207,8 +215,14 @@ def load_skills(
     home: Path | str | None = None,
     opencode_dir: Path | str | None = None,
     environ: Mapping[str, str] | None = None,
+    remote: Sequence[Skill] = (),
 ) -> list[Skill]:
-    """Both sources merged; a name present in ``.nini`` wins over opencode."""
+    """Every source merged, first wins on a name clash.
+
+    Priority (ADR-0004 §4.3/S4): ``.nini`` > remote > opencode. A local skill
+    beats a remote one because whoever edits ``<home>/skills`` is the operator of
+    this machine; opencode comes last because it is an import, not a decision.
+    """
 
     home_path = Path(home).expanduser() if home is not None else nini_home(environ)
     opencode_path = (
@@ -219,6 +233,8 @@ def load_skills(
     merged: dict[str, Skill] = {}
     for skill in scan_dir(opencode_path, source="opencode"):
         merged.setdefault(skill.name, skill)
+    for skill in remote:
+        merged[skill.name] = skill  # a remote catalogue outranks the import
     for skill in scan_dir(home_path / "skills", source="nini"):
         merged[skill.name] = skill  # .nini always wins
     return sorted(merged.values(), key=lambda skill: skill.name)

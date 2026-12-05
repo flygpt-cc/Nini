@@ -85,6 +85,20 @@ Entries are grouped by the commit that introduced them (short hash in parenthese
 
 ## [Unreleased]
 
+### Added
+
+- remote skill catalogues (ADR-0004 §4.4): `@skill:` can now resolve skills served
+  over http(s). Configure with `NINI_SKILL_REMOTES` as `id=url` pairs; `NINI_SKILL_REMOTE_TTL`
+  (default 300 s) bounds how long a fetched catalogue is reused and
+  `NINI_SKILL_REMOTE_TIMEOUT` (default 5 s) bounds each request. Empty by default — a
+  stock install still reads local files only and never touches the network.
+- priority is `.nini` > remote > opencode: a skill edited on this machine always beats a
+  remote one, and the opencode import ranks last because it is an import, not a decision.
+- a remote that is unreachable degrades instead of failing: its cached rows are kept and
+  flagged `stale` (and the envelope's `sources` reports which answered, which were stale
+  and which never worked) so a frozen list is never presented as live. A dead remote never
+  blanks the local catalogue.
+
 ### Fixed
 
 - `/ws` no longer delivers an event twice when a client attaches mid-turn: replay and

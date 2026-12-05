@@ -109,6 +109,23 @@ class SkillNotFound(NiniError):
         self.name = name
 
 
+class SkillSourceUnavailable(NiniError):
+    """A remote skill source failed *and* there is no cached snapshot to fall back on.
+
+    Deliberately distinct from :class:`SkillNotFound`: "this source is down and
+    has never worked" is an operator problem, not a typo in the user's prompt.
+    The registry degrades to whatever sources *did* answer, so a dead remote
+    never breaks a turn that does not need it.
+    """
+
+    code = "skill_source_unavailable"
+    http_status = 503
+
+    def __init__(self, source_id: str = "", detail: str = "") -> None:
+        super().__init__(f"skill source {source_id!r} unavailable: {detail}".strip())
+        self.source_id = source_id
+
+
 class PathEscape(NiniError):
     """A tool tried to touch a path outside the workspace root."""
 

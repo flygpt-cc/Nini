@@ -9,11 +9,19 @@ Two sources are scanned on every request (cheap: one ``iterdir`` per root):
 The response is the contract the TUI `@` panel and `/skills` consumers code
 against::
 
-    {"items": [{"name": …, "description": …, "source": "nini"|"opencode",
-                "path": …, "triggers": [...]}]}
+    {"items": [{"name": …, "description": …, "source": "nini"|"opencode"|<remote>,
+                "path": …, "triggers": [...], "stale": false}]}
 
-Same-name skills merge with ``.nini`` winning. A broken skill file is skipped,
-never a 500: the picker degrades to fewer rows, it does not break the daemon.
+Same-name skills merge with ``.nini`` > remote > opencode. A broken skill file is
+skipped, never a 500: the picker degrades to fewer rows, it does not break the
+daemon.
+
+``stale`` is per item (ADR-0004 §4.4): a remote catalogue served from cache
+because its origin was unreachable keeps its rows but flags them, so a client can
+render "离线缓存" instead of presenting a frozen list as live. ``sources`` in the
+envelope reports which remotes answered, which were stale, and which failed
+outright — an operator needs to see a remote that has *never* worked, and that
+distinction is invisible in the item list alone.
 """
 
 from __future__ import annotations
@@ -27,11 +35,21 @@ from fastapi import APIRouter, Request
 router = APIRouter(prefix="/api")
 
 
+def _runtime(request: Request) -> Any | None:
+    return getattr(request.app.state, "runtime", None)
+
+
 def _load(request: Request, *, query: str = "") -> list[dict[str, Any]]:
     from nini_core.skills import load_skills
 
     settings = request.app.state.settings
-    skills = load_skills(home=settings.home)
+    runtime = _runtime(request)
+    # The real runtime owns the registry (local + remote, already merged). The
+    # in-repo stub has no skills concept at all, so it falls back to a plain
+    # local scan — same rows as before, just without remote sources.
+    skills = getattr(runtime, "skills", None) if runtime is not None else None
+    if skills is None:
+        skills = load_skills(home=settings.home)
     needle = query.strip().lower()
     items: list[dict[str, Any]] = []
     for skill in skills:
@@ -48,11 +66,18 @@ async def list_skills(request: Request, q: str = "") -> dict[str, Any]:
 
     items = _load(request, query=q)
     generated = datetime.now(UTC)
-    return {
+    runtime = _runtime(request)
+    payload: dict[str, Any] = {
         "items": items,
         "count": len(items),
         "generated_at": format_datetime(generated, usegmt=True),
     }
+    if runtime is not None:
+        payload["stale"] = bool(getattr(runtime, "skills_stale", False))
+        unavailable = getattr(runtime, "skills_unavailable", [])
+        if unavailable:
+            payload["unavailable_sources"] = unavailable
+    return payload
 
 
 __all__ = ["router"]

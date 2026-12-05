@@ -142,6 +142,13 @@ class Settings:
     max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES
     turn_budget_seconds: float = float(DEFAULT_TURN_BUDGET_SECONDS)
     turn_budget_tokens: int = DEFAULT_TURN_BUDGET_TOKENS
+    # Remote skill catalogues, ADR-0004 §4.4: `id=url` pairs. Empty by default —
+    # a stock install never touches the network to list skills. Parsed lazily by
+    # `nini_core.skill_remote.sources_from_config`, which skips typos per entry rather
+    # than failing the daemon's boot over one bad URL.
+    skill_remotes: str = ""
+    skill_remote_ttl: float = 300.0
+    skill_remote_timeout: float = 5.0
 
     def __post_init__(self) -> None:
         self.home = Path(self.home).expanduser()
@@ -262,6 +269,11 @@ class Settings:
                 "NINI_TURN_BUDGET_SECONDS", float(DEFAULT_TURN_BUDGET_SECONDS)
             ),
             turn_budget_tokens=_env_int("NINI_TURN_BUDGET_TOKENS", DEFAULT_TURN_BUDGET_TOKENS),
+            skill_remotes=os.environ.get("NINI_SKILL_REMOTES", ""),
+            # `_env_float` rejects non-positive values, so a TTL of 0 (which
+            # would re-fetch on every list) falls back to the documented 300 s.
+            skill_remote_ttl=_env_float("NINI_SKILL_REMOTE_TTL", 300.0),
+            skill_remote_timeout=_env_float("NINI_SKILL_REMOTE_TIMEOUT", 5.0),
         )
 
 

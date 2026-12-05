@@ -23,6 +23,7 @@ import logging
 import os
 import stat
 from collections.abc import AsyncIterator, Sequence
+from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,7 @@ from .errors import (
     SessionBusy,
     SessionNotFound,
     SkillNotFound,
+    SkillSourceUnavailable,
 )
 from .mcp.config import McpConfigError
 from .mcp.manager import McpManager
@@ -365,6 +367,7 @@ class RuntimeBase:
         mcp_timeout: float = 30.0,
         skills: Sequence[Skill] | None = None,
         skills_home: str | Path | None = None,
+        skill_sources: Sequence[Any] | None = None,
         uploads_dir: str | Path | None = None,
     ) -> None:
         self.workspace = Path(workspace or os.getcwd()).resolve()
@@ -440,6 +443,12 @@ class RuntimeBase:
         # own settings.home so `@skill:` expansion and `GET /api/skills` always
         # read the same directory (even with `--home`).
         self.skills_home = Path(skills_home).expanduser() if skills_home else None
+        # Remote catalogues (ADR-0004 §4.4). Empty by default: a stock install
+        # reads local files only and never touches the network.
+        self.skill_sources = list(skill_sources or ())
+        self._skills_stale = False
+        self._skills_failed: list[str] = []
+        self._skill_refresh_task: asyncio.Task[list[Skill]] | None = None
         self.mcp: McpManager | None = None
         self.mcp_error: str | None = None
         if mcp_manager is not None:
@@ -598,6 +607,11 @@ class RuntimeBase:
             # A broken connector is reported in ``mcp.status()``; it must not
             # prevent the runtime (and the built-in tools) from starting.
             await self.mcp.start_all()
+        if self.skill_sources:
+            # Warm the remote catalogues off the boot path: a dead origin costs
+            # one timeout in the background, not a daemon that takes 5 s to
+            # answer `/health`. `refresh_skills` never raises.
+            self._skill_refresh_task = asyncio.create_task(self.refresh_skills())
         self._started = True
 
     async def stop(self) -> None:
@@ -613,6 +627,9 @@ class RuntimeBase:
         await self.agent.stop()
         if self.mcp is not None:
             await self.mcp.stop_all()
+        task = getattr(self, "_skill_refresh_task", None)
+        if task is not None and not task.done():
+            task.cancel()
         await self.bus.stop()
         await self.store.close()
         close = getattr(self.provider, "aclose", None)
@@ -1247,10 +1264,89 @@ class RuntimeBase:
         return self._skills
 
     def reload_skills(self) -> list[Skill]:
-        """Re-scan both sources (a skill installed mid-session shows up)."""
+        """Re-scan the local sources, keeping the remotes last fetched.
 
-        self._skills = load_skills(home=self.skills_home)
+        Remote entries are kept rather than dropped: ``reload_skills`` is the
+        "I just installed a SKILL.md" path, and silently losing the network
+        catalogue here would make a local edit look like a remote outage.
+        Use :meth:`refresh_skills` to re-fetch a remote.
+        """
+
+        remote = [skill for skill in (self._skills or ()) if skill.path.startswith("remote:")]
+        self._skills = load_skills(home=self.skills_home, remote=remote)
         return self._skills
+
+    @property
+    def skills_stale(self) -> bool:
+        """True when any listed skill came from cache because its source was down."""
+
+        return self._skills_stale
+
+    @property
+    def skills_unavailable(self) -> list[str]:
+        """Ids of remote sources that failed *and* had no cache to fall back on."""
+
+        return list(self._skills_failed)
+
+    async def refresh_skills(self, *, force: bool = False) -> list[Skill]:
+        """Local scan + every remote source, merged in priority order.
+
+        A dead remote with a cache still contributes its entries, flagged
+        ``stale``; a dead remote with no cache is reported in
+        :attr:`skills_unavailable` and skipped. Neither raises — a broken
+        catalogue must not make ``@skill:`` fail for a skill that is local.
+        """
+
+        remote: list[Skill] = []
+        failed: list[str] = []
+        if self.skill_sources:
+            from .skill_remote import HttpSkillSource, collect
+
+            sources = [s for s in self.skill_sources if isinstance(s, HttpSkillSource)]
+            remote, failed = await collect(sources, force=force)
+        self._skills = load_skills(home=self.skills_home, remote=remote)
+        self._skills_stale = any(skill.stale for skill in remote)
+        self._skills_failed = failed
+        return self._skills
+
+    def _remote_source(self, source_id: str) -> Any | None:
+        for source in self.skill_sources:
+            if getattr(source, "source_id", None) == source_id:
+                return source
+        return None
+
+    async def localize_remote_skills(self, skills: Sequence[Skill]) -> list[Skill]:
+        """Point remote skills at a cached local body so ``skill_body`` can read them.
+
+        ``@skill:`` expansion is a synchronous file read; a remote entry's
+        ``path`` is ``remote:<relpath>``, which is not a file. Rather than make
+        expansion async (it runs deep inside a pure prompt helper), each requested
+        remote body is materialised into the cache first and the ``Skill`` is
+        returned pointing at that copy.
+
+        A body that is neither fetchable nor cached raises ``SkillNotFound``: the
+        user asked for that skill, so silently shipping a turn without it is a
+        lie about what the model was told.
+        """
+
+        resolved: list[Skill] = []
+        for skill in skills:
+            if not skill.path.startswith("remote:"):
+                resolved.append(skill)
+                continue
+            source = self._remote_source(skill.source)
+            if source is None:
+                raise SkillNotFound(f"skill {skill.name!r} has no live source")
+            try:
+                path, stale = await source.ensure_body(skill.name)
+            except SkillSourceUnavailable as exc:
+                # A source bug (not a transport error) must still surface: only
+                # "this skill cannot be fetched" becomes a 400 by name.
+                raise SkillNotFound(
+                    f"skill {skill.name!r} is unavailable from {skill.source}: {exc}"
+                ) from None
+            resolved.append(replace(skill, path=str(path), stale=stale))
+        return resolved
 
     # -- prompt / abort ----------------------------------------------------
     async def prompt(
@@ -1303,7 +1399,12 @@ class RuntimeBase:
             # The scan itself is lazy: a prompt without `@skill:` never reads
             # the skills directory at all.
             try:
-                skill_append = expand_skills(text, self.skills)
+                requested = set(referenced_skills(text))
+                # Only the skills this prompt actually mentions pay for a fetch.
+                body_ready = await self.localize_remote_skills(
+                    [skill for skill in self.skills if skill.name in requested]
+                )
+                skill_append = expand_skills(text, body_ready)
             except SkillNotFound:
                 raise
         key = _prompt_key(client_request_id)

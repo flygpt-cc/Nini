@@ -92,9 +92,11 @@ async def test_skill_metadata_shape_matches_the_api_contract(tmp_path) -> None:
     write_skill(tmp_path / "skills", "release-notes")
     skill = load_skills(home=tmp_path, opencode_dir=tmp_path / "missing")[0]
     payload = skill.as_dict()
-    assert set(payload) == {"name", "description", "source", "path", "triggers"}
+    assert set(payload) == {"name", "description", "source", "path", "triggers", "stale"}
     assert payload["path"].endswith("SKILL.md")
     assert payload["triggers"] == ["release", "changelog"]
+    # A skill read from disk a moment ago is never stale (ADR-0004 §4.4).
+    assert payload["stale"] is False
 
 
 # ---------------------------------------------------------------- references
