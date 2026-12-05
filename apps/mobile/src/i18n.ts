@@ -1516,6 +1516,65 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '首次连接，或为已过期的记录换一个新配对码。',
     en: 'Use this for a first connection, or to refresh an expired record with a new code.',
   },
+  // S2b — confirm which machine a pairing code opens, before connecting.
+  // A code is full access to that workspace (ADR-0002 §4), so this screen exists
+  // to show *which* machine and *which* directory before anything is granted.
+  'mobile.confirm.title': {
+    zh: '连接这台机器？',
+    en: 'Connect to this machine?',
+  },
+  'mobile.confirm.scope': {
+    zh: '工作区 {path}',
+    en: 'Workspace {path}',
+  },
+  'mobile.confirm.machineId': {
+    zh: '机器标识 {id}',
+    en: 'Machine ID {id}',
+  },
+  'mobile.confirm.grant': {
+    zh: '配对码等于这台机器的完全访问权：可以读写它的文件、在它上面运行命令。确认是你自己的机器再继续。',
+    en: 'A pairing code is full access to this machine: it can read and write its files and run commands on it. Continue only if this machine is yours.',
+  },
+  'mobile.confirm.known': {
+    zh: '这是你已经配过的机器。',
+    en: 'You have paired with this machine before.',
+  },
+  'mobile.confirm.connect': {
+    zh: '连接',
+    en: 'Connect',
+  },
+  'mobile.confirm.back': {
+    zh: '返回修改',
+    en: 'Back',
+  },
+  'mobile.confirm.probing': {
+    zh: '正在确认是哪台机器…',
+    en: 'Checking which machine this is…',
+  },
+  'mobile.confirm.unknown': {
+    zh: '这台机器的版本较旧，无法显示机器标识。',
+    en: 'This machine runs an older version and cannot report its identity.',
+  },
+  'mobile.confirm.badCode': {
+    zh: '配对码无效或已过期。在电脑上按回车换一个新码。',
+    en: 'That code is invalid or expired. Press enter on the computer for a new one.',
+  },
+  'mobile.confirm.relayOffline': {
+    zh: '连不上中继，无法确认这台机器。稍后再试。',
+    en: 'The relay is unreachable, so this machine cannot be confirmed. Try again later.',
+  },
+  'mobile.confirm.failed': {
+    zh: '无法确认这台机器：{message}',
+    en: 'Could not confirm this machine: {message}',
+  },
+  // The code stopped working between the confirm probe and the real dial. Most
+  // often a one-use code (legacy /v1/pairing) spent by the probe itself, hence
+  // "generate a new one"; an expired code lands here too, so the wording covers
+  // both instead of guessing.
+  'mobile.confirm.codeBurned': {
+    zh: '这台机器已经确认过了，但配对码在连接时失效了——它可能是一码一用（刚才的确认已经用掉），也可能刚好过期。在电脑上重新生成一个再试。',
+    en: 'This machine was confirmed, but the code stopped working when connecting — it may be a single-use code (the confirmation step spent it) or it expired. Generate a new one on the computer and try again.',
+  },
   'mobile.addressbook.title': {
     zh: '已配对的机器',
     en: 'Paired machines',

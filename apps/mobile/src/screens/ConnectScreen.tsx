@@ -12,6 +12,8 @@ import {
   View,
 } from 'react-native';
 
+import { NiniClient } from '@nini/sdk-ts';
+
 import { formatRelayCode, isRelayCode, normalizeRelayCode } from '../api/config';
 import type { ConnectionConfig } from '../api/config';
 import { serviceUrlProblem } from '../api/network-policy';
@@ -33,8 +35,30 @@ import {
   connectFieldsFrom,
   type ConnectMode,
 } from './connect-fields';
+import {
+  isKnownMachine,
+  peerFromInfo,
+  peerHeading,
+  peerProblemFromError,
+  peerScope,
+  type Peer,
+  type PeerProblem,
+} from './connect-confirm';
 
 type Mode = ConnectMode;
+
+/**
+ * Copy for a probe failure (S2b). Lives outside the component because it is
+ * pure string selection; `peerProblemFromError` decides *which* problem, this
+ * decides what the user reads.
+ */
+function confirmProblemCopy(problem: PeerProblem, cause: unknown): string {
+  if (problem === 'bad-code') return t('mobile.confirm.badCode');
+  if (problem === 'relay-offline') return t('mobile.confirm.relayOffline');
+  if (problem === 'no-identity') return t('mobile.confirm.unknown');
+  const message = cause instanceof Error ? cause.message : String(cause ?? '');
+  return t('mobile.confirm.failed', { message });
+}
 
 /** Rendered lazily through `t()` so a language switch is picked up. */
 const HINT_KEY = {
@@ -76,6 +100,15 @@ export function ConnectScreen({
   const [code, setCode] = useState(prefill.code);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /**
+   * S2b: the machine the typed code opens, awaiting an explicit confirm.
+   * Non-null replaces the form with the confirm card. "Whoever holds a valid
+   * pairing code (or a `client_token`) can attach as a client"
+   * (`docs/adr/0002-relay-security.md`, Remaining risks §4), so the user gets
+   * one look at *which* machine and *which* directory before anything is
+   * granted.
+   */
+  const [pendingPeer, setPendingPeer] = useState<Peer | null>(null);
   const [focused, setFocused] = useState<string | null>(null);
   const codeRef = useRef<ComponentRef<typeof TextInput>>(null);
 
@@ -155,6 +188,42 @@ export function ConnectScreen({
     }
   };
 
+  /**
+   * One cheap probe connection to learn *which* machine the code opens.
+   *
+   * The machine identity lives on the far side of the bridge (`/api/info` →
+   * `relay.machine_id`), and the relay deliberately has no "which machine does
+   * this code open" endpoint — that would be a probing oracle. So attaching is
+   * the only way to answer it.
+   *
+   * This costs one use of the code. `POST /api/relay/pair` mints multi-use codes
+   * by default (`apps/nini-service/nini_service/routes.py`, `PairIn.single_use
+   * = False`: "one code onboards CLI + web + mobile"), so the probe and the real
+   * dial share one code. The legacy v1.2 `/v1/pairing` path mints `single_use=
+   * True`, though, and there the probe consumes the code — `confirmAndConnect`
+   * names that case instead of failing cryptically.
+   *
+   * Returns `null` after setting `error` when the probe cannot produce a
+   * confirmable peer; the caller must not connect in that case.
+   */
+  const probePeer = async (relay: string, pairingCode: string): Promise<Peer | null> => {
+    const probe = NiniClient.relay({ relayUrl: relay, code: pairingCode, clientKind: 'mobile' });
+    try {
+      const peer = peerFromInfo(await probe.info());
+      if (peer) return peer;
+      // A daemon too old to report `relay.machine_id`: there is nothing honest
+      // to show on a confirm screen, so say so instead of a blank card.
+      setError(t('mobile.confirm.unknown'));
+      return null;
+    } catch (cause) {
+      setError(confirmProblemCopy(peerProblemFromError(cause), cause));
+      return null;
+    } finally {
+      // The probe is not the connection: drop its socket and timers.
+      probe.close();
+    }
+  };
+
   const submit = async () => {
     setError(null);
     if (mode === 'direct') {
@@ -178,23 +247,61 @@ export function ConnectScreen({
       }
     }
 
+    if (mode === 'direct') {
+      // Direct mode has no third party to confirm: the user typed the address of
+      // a service they already control, and `/health` fails fast if it is wrong.
+      setBusy(true);
+      try {
+        await connect({ mode: 'direct', baseUrl: baseUrl.trim(), token: token.trim() });
+        onConnected();
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
+    // Relay: probe first, then let the user confirm the machine (S2b).
     setBusy(true);
     try {
-      if (mode === 'direct') {
-        await connect({ mode: 'direct', baseUrl: baseUrl.trim(), token: token.trim() });
-      } else {
-        await connect(
-          {
-            mode: 'relay',
-            relayUrl: relayUrl.trim(),
-            code: normalizeRelayCode(code),
-          },
-          pairingTarget ? { pairingId: pairingTarget.id } : undefined,
-        );
-      }
+      const peer = await probePeer(relayUrl.trim(), normalizeRelayCode(code));
+      if (peer) setPendingPeer(peer);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** Actually connect, after the confirm card was accepted. */
+  const confirmAndConnect = async () => {
+    if (!pendingPeer) return;
+    setError(null);
+    setBusy(true);
+    try {
+      await connect(
+        {
+          mode: 'relay',
+          relayUrl: relayUrl.trim(),
+          code: normalizeRelayCode(code),
+        },
+        pairingTarget ? { pairingId: pairingTarget.id } : undefined,
+      );
+      setPendingPeer(null);
       onConnected();
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
+      // The code can be gone between the probe and the dial (300 s TTL, or a
+      // one-use code the probe itself spent): drop the stale card so the user is
+      // looking at the form, not a dead confirm. A bad-code failure here is not
+      // a typo — the probe just proved the code opened this machine — so say what
+      // actually happened instead of echoing the relay's error.
+      setPendingPeer(null);
+      setError(
+        peerProblemFromError(cause) === 'bad-code'
+          ? t('mobile.confirm.codeBurned')
+          : cause instanceof Error
+            ? cause.message
+            : String(cause),
+      );
     } finally {
       setBusy(false);
     }
@@ -230,6 +337,68 @@ export function ConnectScreen({
       setBusy(false);
     }
   };
+
+  /**
+   * S2b: what the code opens, shown before anything is granted.
+   *
+   * Order matters — heading (which machine), then the directory (what it opens),
+   * then the id (identity the address book keys on), then the consequence. The
+   * grant sentence is not fine print: a code can read files and run commands on
+   * that machine, so it sits in the reading path, not below the button.
+   */
+  if (pendingPeer) {
+    const known = isKnownMachine(pendingPeer, pairingState.pairings);
+    return (
+      <View style={styles.flex}>
+        <ScrollView contentContainerStyle={styles.content}>
+          <View style={styles.confirmCard}>
+            <Text style={styles.confirmTitle}>{t('mobile.confirm.title')}</Text>
+            <Text style={styles.confirmMachine}>{peerHeading(pendingPeer)}</Text>
+            {peerScope(pendingPeer) ? (
+              <Text style={styles.confirmScope}>
+                {t('mobile.confirm.scope', { path: peerScope(pendingPeer) })}
+              </Text>
+            ) : null}
+            <Text style={styles.confirmId}>
+              {t('mobile.confirm.machineId', { id: pendingPeer.machineId })}
+            </Text>
+            {known ? <Text style={styles.confirmKnown}>{t('mobile.confirm.known')}</Text> : null}
+            <Text style={styles.confirmGrant}>{t('mobile.confirm.grant')}</Text>
+          </View>
+
+          {error ? <Text style={styles.error}>{error}</Text> : null}
+
+          <Pressable
+            onPress={() => void confirmAndConnect()}
+            disabled={busy}
+            style={[styles.button, busy ? styles.buttonBusy : null]}
+          >
+            {busy ? (
+              <ActivityIndicator color={colors.onPrimary} />
+            ) : (
+              <Text style={styles.buttonText}>{t('mobile.confirm.connect')}</Text>
+            )}
+          </Pressable>
+
+          <Pressable
+            onPress={() => {
+              // Nothing was connected; keep the typed code so Back is cheap and
+              // the user can fix a mistyped relay without retyping the code.
+              setPendingPeer(null);
+              setError(null);
+            }}
+            disabled={busy}
+            style={({ pressed }) => [
+              styles.reconnectButton,
+              pressed ? styles.reconnectPressed : null,
+            ]}
+          >
+            <Text style={styles.reconnectText}>{t('mobile.confirm.back')}</Text>
+          </Pressable>
+        </ScrollView>
+      </View>
+    );
+  }
 
   return (
     <View style={styles.flex}>
@@ -404,6 +573,12 @@ export function ConnectScreen({
               <Text style={styles.buttonText}>{t('mobile.connect')}</Text>
             )}
           </Pressable>
+
+          {/* Relay mode dials before it asks: naming the wait keeps the spinner
+              from reading as "stuck". Direct/demo connect in one step. */}
+          {busy && mode === 'relay' ? (
+            <Text style={styles.hint}>{t('mobile.confirm.probing')}</Text>
+          ) : null}
 
           {reconnectTarget ? (
             <Pressable
@@ -586,6 +761,52 @@ const makeStyles = (colors: Palette) =>
     fontSize: 11,
     lineHeight: 16,
     color: colors.warn,
+  },
+  /** S2b confirm card: the machine, the directory, then the consequence. */
+  confirmCard: {
+    gap: spacing.xs,
+    padding: spacing.lg,
+    borderRadius: radius.lg,
+    backgroundColor: colors.surface,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.lineStrong,
+  },
+  confirmTitle: {
+    fontSize: 13,
+    fontWeight: '600',
+    color: colors.muted,
+  },
+  /** The machine name — the largest thing on the card, read first. */
+  confirmMachine: {
+    fontSize: 20,
+    fontWeight: '700',
+    color: colors.text,
+  },
+  /** The directory the code opens: monospace, breaks anywhere (long paths). */
+  confirmScope: {
+    fontFamily: mono,
+    fontSize: 12,
+    lineHeight: 17,
+    color: colors.indigoText,
+  },
+  confirmId: {
+    fontFamily: mono,
+    fontSize: 11,
+    color: colors.faint,
+  },
+  confirmKnown: {
+    marginTop: spacing.sm,
+    fontSize: 12,
+    lineHeight: 17,
+    fontWeight: '600',
+    color: colors.text,
+  },
+  /** Not fine print: this is the access being granted, read before the button. */
+  confirmGrant: {
+    marginTop: spacing.xs,
+    fontSize: 12,
+    lineHeight: 18,
+    color: colors.muted,
   },
   error: {
     marginTop: spacing.xs,
