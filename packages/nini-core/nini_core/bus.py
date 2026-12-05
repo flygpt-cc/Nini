@@ -13,6 +13,10 @@ Guarantees
 * **Replay is gap-aware**: `replay(since, limit)` returns the events with
   ``seq > since``. If the backlog exceeds ``limit`` (contract: 5000), it returns
   a single ``resync.required`` event instead, which the service forwards as-is.
+* **Replay never blocks publishing**: `open_stream()` reads a watermark, does
+  the (possibly large) replay *outside* the lock, then catches up the handful of
+  events published meanwhile and registers the subscriber in one critical
+  section. Publishing therefore never waits for a 5000-row replay.
 """
 
 from __future__ import annotations
@@ -26,6 +30,12 @@ from .store import Store
 
 _RESYNC = object()
 _CLOSED = object()
+
+#: Rows converted per event-loop turn while replaying. A 6000-row backlog has to
+#: be json-decoded and wrapped in one envelope per row; doing that in one go
+#: blocks the loop for ~15 ms, which shows up as a gap in every live stream
+#: (measured with ``scripts/bench_event_latency.py``). Pages bound that stall.
+_REPLAY_PAGE = 512
 
 
 class _Subscriber:
@@ -243,23 +253,50 @@ class EventBus:
 
     # -- replay ------------------------------------------------------------
     async def open_stream(self, since: int, limit: int | None = None) -> tuple[list[Any], Any]:
-        """Replay **and** subscribe in one critical section.
+        """Replay **and** subscribe, without holding the publish lock over the replay.
 
-        `publish()` writes the row, advances `_seq` and only then fans out, all
-        while holding `_lock`. A caller that replays and *then* subscribes can
-        therefore register mid-publish: `_seq` still reads N while the row for
-        N+1 is already durable, so the replay *and* the fan-out both deliver
-        N+1 — a duplicate `seq` on one connection (seen as a flaky
-        `test_core_runtime_serves_rest_and_ws`). Taking the same lock makes the
-        replay watermark and the subscription baseline agree: every event after
-        `since` is delivered exactly once.
+        Replaying a reconnecting client can read thousands of rows. Doing that
+        under `_lock` stalled every `publish()` — and therefore every live
+        ``part.delta`` — for the whole read. The opener now runs in three phases:
+
+        1. **watermark under the lock** — one read of `_seq`, no I/O;
+        2. **replay outside the lock** — every event with
+           ``since < seq <= watermark`` (a single ``resync.required`` instead
+           when that backlog exceeds ``limit``);
+        3. **tail + register under the lock** — the events published while the
+           replay ran (``watermark < seq <= _seq``) are read *and* the subscriber
+           joins the fan-out in the same critical section.
+
+        `publish()` writes, advances `_seq` and fans out while holding `_lock`,
+        so no event can land between the tail read and the registration: replay ∪
+        queue covers every `seq` after `since` exactly once. The tail only spans
+        the replay's own duration, never the whole backlog, which is what removes
+        the stall.
         """
+        since = max(int(since or 0), 0)
         async with self._lock:
-            events = await self.replay(since, limit)
+            watermark = self._seq
+        events = await self._replay_until(since, limit, watermark)
+
+        # A resync tells the client to re-fetch the world: none of the backlog is
+        # streamed, so the subscription only has to carry what comes next.
+        resync = len(events) == 1 and events[0]["type"] == "resync.required"
+
+        async with self._lock:
             sub = _Subscriber(self.queue_size)
-            sub.last_seq = self._seq
+            if resync:
+                sub.last_seq = self._seq
+            else:
+                # The replay already delivered up to the watermark; queue the
+                # tail (watermark, _seq] so the subscriber starts exactly where
+                # the replay stopped. An overflowing tail goes through the normal
+                # resync path (`_Subscriber.offer`).
+                sub.last_seq = watermark
+                tail = await self._replay_until(watermark, self.replay_limit, self._seq)
+                for event in tail:
+                    sub.offer(event)
             self._subs.add(sub)
-            return events, Subscription(self, sub)
+        return events, Subscription(self, sub)
 
     async def replay(self, since: int, limit: int | None = None) -> list[Any]:
         """Return the events with ``seq > since`` (ascending).
@@ -267,34 +304,86 @@ class EventBus:
         If the backlog is larger than ``limit`` — or older events were pruned —
         a single ``resync.required`` event is returned instead of a partial gap.
         """
+        return await self._replay_until(since, limit, None)
+
+    async def _replay_until(self, since: int, limit: int | None, until: int | None) -> list[Any]:
+        """Events with ``since < seq <= until`` (ascending), or one ``resync``.
+
+        `until` bounds the read to a watermark taken under the lock, so the
+        caller can replay outside the lock without picking up an event a
+        concurrent `publish()` makes durable mid-read — that one is caught up by
+        the tail under the lock instead. ``until=None`` means "no upper bound",
+        which is what the public `replay()` needs: another writer sharing the
+        database may have appended rows past this bus's own `_seq`.
+
+        Rows are read and converted :data:`_REPLAY_PAGE` at a time, yielding to
+        the loop between pages: a 6000-row backlog materialised in one go froze
+        the loop for ~15 ms (json decode + envelope per row), which stalls live
+        publishing just as surely as the old lock did.
+        """
         limit = self.replay_limit if limit is None else int(limit)
         since = max(int(since or 0), 0)
         limit = max(limit, 1)
-        latest = self._seq
+        latest = self._seq if until is None else max(int(until), 0)
 
         if self._store is not None:
-            latest = max(latest, await self._store.max_seq())
-            backlog = await self._store.count_since(since)
-            if backlog > limit:
+            if until is None:
+                latest = max(latest, await self._store.max_seq())
+            if await self._store.count_since(since, until) > limit:
                 return [self._resync_event(since, latest)]
-            rows = await self._store.events_since(since, limit)
-        else:
-            rows = [dict(e) for e in self._ring if e["seq"] > since]
-            pruned = bool(self._ring) and since + 1 < self._ring[0]["seq"] and since < latest
-            if len(rows) > limit or pruned:
-                return [self._resync_event(since, latest)]
+            return await self._replay_pages(since, limit, latest)
 
-        return [
-            make_event(
-                seq=row["seq"],
-                type=row["type"],
-                session=row.get("session"),
-                data=row.get("data") or {},
-                ts=to_iso(row.get("ts")),
-                v=row.get("v", self.version),
-            )
-            for row in rows
-        ]
+        rows = [dict(e) for e in self._ring if since < e["seq"] <= latest]
+        pruned = bool(self._ring) and since + 1 < self._ring[0]["seq"] and since < latest
+        if len(rows) > limit or pruned:
+            return [self._resync_event(since, latest)]
+        return await self._materialise(rows)
+
+    async def _replay_pages(self, since: int, limit: int, latest: int) -> list[Any]:
+        """Page through ``since < seq <= latest`` so the loop keeps running.
+
+        `events_since` has no upper bound, so each page is capped at `latest`
+        here: an event that becomes durable mid-read must not appear in the
+        replay *and* again in the tail (a duplicate `seq` on one connection).
+        """
+        events: list[Any] = []
+        cursor = since
+        store = self._store
+        if store is None:  # pragma: no cover - only reachable when a store exists
+            return events
+        while len(events) < limit and cursor < latest:
+            size = min(_REPLAY_PAGE, limit - len(events))
+            page = await store.events_since(cursor, size)
+            if not page:
+                break
+            for row in page:
+                if row["seq"] > latest:
+                    return events
+                events.append(self._wire(row))
+            cursor = int(page[-1]["seq"])
+            if len(page) < size or cursor >= latest:
+                break
+            await asyncio.sleep(0)
+        return events
+
+    async def _materialise(self, rows: list[dict[str, Any]]) -> list[Any]:
+        """Convert ring rows to envelopes, yielding every :data:`_REPLAY_PAGE`."""
+        events: list[Any] = []
+        for start in range(0, len(rows), _REPLAY_PAGE):
+            events.extend(self._wire(row) for row in rows[start : start + _REPLAY_PAGE])
+            if start + _REPLAY_PAGE < len(rows):
+                await asyncio.sleep(0)
+        return events
+
+    def _wire(self, row: dict[str, Any]) -> WireEvent:
+        return make_event(
+            seq=row["seq"],
+            type=row["type"],
+            session=row.get("session"),
+            data=row.get("data") or {},
+            ts=to_iso(row.get("ts")),
+            v=row.get("v", self.version),
+        )
 
     def _resync_event(self, since: int, latest: int) -> WireEvent:
         return make_event(

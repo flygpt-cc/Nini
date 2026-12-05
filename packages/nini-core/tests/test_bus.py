@@ -194,8 +194,9 @@ async def test_repeated_cancellation_does_not_reuse_a_seq():
 class _SlowReplayStore(_GatedStore):
     """Gated store that also serves the replay queries `replay()` issues."""
 
-    async def count_since(self, since: int) -> int:
-        return sum(1 for seq in self.rows if seq > since)
+    async def count_since(self, since: int, until: int | None = None) -> int:
+        cap = len(self.rows) if until is None else int(until)
+        return sum(1 for seq in self.rows if since < seq <= cap)
 
     async def events_since(self, since: int, limit: int) -> list[dict]:
         return [
@@ -277,4 +278,183 @@ async def test_open_stream_loses_and_repeats_nothing_under_concurrent_publish(tm
         assert seen == list(range(1, total + 1)), (
             f"stream saw {len(seen)} events, duplicates={len(seen) - len(set(seen))}"
         )
+    await store.close()
+
+
+# ---------------------------------------------------------------------------
+# replay moved out of the publish lock (perf 2.3)
+#
+# The replay of a reconnecting client used to run inside `EventBus._lock`, so
+# every `publish()` waited for the whole backlog read. These tests pin the new
+# three-phase opener: watermark under the lock → replay outside it → tail +
+# register under it. The latches below are the tests' own synchronisation
+# points (a stand-in for a slow store); production code has no sleeps.
+# ---------------------------------------------------------------------------
+
+
+class _GatedReplayStore(SqliteStore):
+    """``SqliteStore`` whose *first* replay read waits for the test to release it.
+
+    Rows are fetched first, then the gate is held: the sqlite connection is free
+    while the replay "runs", exactly like a replay that is slow because it is
+    materialising / shipping a large backlog.
+    """
+
+    def __init__(self, path) -> None:
+        super().__init__(path)
+        self.replay_entered = asyncio.Event()
+        self.replay_release = asyncio.Event()
+        self._gated = False
+
+    async def events_since(self, since: int, limit: int) -> list[dict]:
+        rows = await super().events_since(since, limit)
+        if not self._gated:
+            self._gated = True
+            self.replay_entered.set()
+            await self.replay_release.wait()
+        return rows
+
+    async def max_seq(self) -> int:
+        return await super().max_seq()
+
+
+class _DelayedReplayStore(SqliteStore):
+    """``SqliteStore`` that adds one pure-asyncio delay to the first replay read."""
+
+    def __init__(self, path, *, delay: float) -> None:
+        super().__init__(path)
+        self.replay_entered = asyncio.Event()
+        self.delay = delay
+        self._delayed = False
+
+    async def events_since(self, since: int, limit: int) -> list[dict]:
+        rows = await super().events_since(since, limit)
+        if not self._delayed:
+            self._delayed = True
+            self.replay_entered.set()
+            await asyncio.sleep(self.delay)
+        return rows
+
+
+async def test_publishes_during_a_replay_are_neither_gapped_nor_duplicated(tmp_path):
+    """400 persisted + 200 published *while* the replay runs ⇒ exactly 1..600.
+
+    The opener must hand the 200 racing events over exactly once: not as part of
+    the replay (they are past its watermark) and not twice through the tail.
+    """
+    store = _GatedReplayStore(tmp_path / "events.db")
+    await store.open()
+    bus = EventBus(store)
+    await bus.start()
+    for i in range(400):
+        await bus.publish("history", None, {"i": i})
+
+    opening = asyncio.create_task(bus.open_stream(0))
+    await asyncio.wait_for(store.replay_entered.wait(), 10.0)
+
+    racing = [await bus.publish("live", None, {"i": i}) for i in range(200)]
+    assert racing == list(range(401, 601)), "publishing must not wait for the replay"
+    assert not opening.done(), "the replay is still held open"
+
+    store.replay_release.set()
+    events, subscription = await asyncio.wait_for(opening, 10.0)
+    seen = [event_seq(event) for event in events]
+    try:
+        while len(seen) < 600:
+            seen.append(event_seq(await asyncio.wait_for(subscription.__anext__(), 10.0)))
+    finally:
+        await subscription.aclose()
+
+    assert seen == list(range(1, 601)), (
+        f"got {len(seen)} seqs, duplicates={len(seen) - len(set(seen))}, "
+        f"gaps={sorted(set(range(1, 601)) - set(seen))[:5]}"
+    )
+    await store.close()
+
+
+async def test_replay_of_5000_events_does_not_block_a_publish(tmp_path):
+    """A publish issued mid-replay finishes in well under half the replay time.
+
+    Under the old opener both took the same lock, so the publish queued behind
+    the whole read (the 26 ms stall the benchmark measures). The delay stands in
+    for a slow backlog read, so the test measures lock discipline, not sqlite.
+    """
+    delay = 0.05
+    store = _DelayedReplayStore(tmp_path / "events.db", delay=delay)
+    await store.open()
+    # Same cap as the benchmark: the heartbeat below publishes from the first
+    # scheduling tick, so the backlog must stay comfortably under the limit.
+    bus = EventBus(store, replay_limit=12_000)
+    await bus.start()
+    for i in range(5000):
+        await bus.publish("filler", None, {"i": i})
+
+    ticks: list[float] = []
+    stop = asyncio.Event()
+
+    async def heartbeat() -> None:
+        # A live `part.delta` publisher: must keep ticking while the replay runs.
+        while not stop.is_set():
+            ticks.append(await bus.publish("heartbeat", None, {}))
+            await asyncio.sleep(0.005)
+
+    beat = asyncio.create_task(heartbeat())
+    started = asyncio.get_running_loop().time()
+    opening = asyncio.create_task(bus.open_stream(0))
+    await asyncio.wait_for(store.replay_entered.wait(), 10.0)
+
+    publish_started = asyncio.get_running_loop().time()
+    seq = await bus.publish("live", None, {"during": "replay"})
+    publish_ms = (asyncio.get_running_loop().time() - publish_started) * 1000
+
+    events, subscription = await asyncio.wait_for(opening, 30.0)
+    replay_ms = (asyncio.get_running_loop().time() - started) * 1000
+    stop.set()
+    await beat
+
+    assert publish_ms < replay_ms / 2, (
+        f"publish waited {publish_ms:.1f} ms of a {replay_ms:.1f} ms replay"
+    )
+    assert replay_ms >= delay * 1000, "the replay really was slow (test is not vacuous)"
+    assert len(ticks) >= 2, "the heartbeat publisher kept running during the replay"
+    replayed = seqs(events)
+    assert replayed == list(range(1, len(replayed) + 1)), "replay is contiguous from 1"
+    assert len(replayed) >= 5000
+    base = len(replayed)
+    assert seq > base, "the timed publish landed after the replay watermark"
+    # EVERY event published mid-replay (heartbeats included) is the tail: the
+    # stream picks up right after the watermark and delivers each exactly once.
+    expected_tail = list(range(base + 1, bus.latest_seq + 1))
+    tail = [
+        event_seq(await asyncio.wait_for(subscription.__anext__(), 10.0)) for _ in expected_tail
+    ]
+    assert tail == expected_tail
+    assert tail.count(seq) == 1
+    await subscription.aclose()
+    await store.close()
+
+
+async def test_open_stream_still_resyncs_when_the_backlog_exceeds_the_limit(tmp_path):
+    """Over-limit backlog ⇒ one ``resync.required`` (watermark as ``latest``).
+
+    Moving the replay out of the lock must not turn an over-limit backlog into a
+    partial replay, and the subscription must still be live afterwards.
+    """
+    store = SqliteStore(tmp_path / "events.db")
+    await store.open()
+    bus = EventBus(store, replay_limit=10)
+    await bus.start()
+    for i in range(100):
+        await bus.publish("history", None, {"i": i})
+
+    events, subscription = await bus.open_stream(0)
+    assert len(events) == 1
+    assert event_type(events[0]) == "resync.required"
+    assert event_data(events[0]) == {"since": 0, "latest": 100}
+    assert bus.subscriber_count == 1
+
+    seq = await bus.publish("after", None, {})
+    following = await asyncio.wait_for(subscription.__anext__(), 10.0)
+    assert event_seq(following) == seq == 101
+    await subscription.aclose()
     await store.close()

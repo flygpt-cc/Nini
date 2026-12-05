@@ -616,7 +616,7 @@ class Store(Protocol):
     # to learn how a session's last turn ended.
     async def last_event(self, session_id: str, type: str) -> dict[str, Any] | None: ...
 
-    async def count_since(self, since: int) -> int: ...
+    async def count_since(self, since: int, until: int | None = None) -> int: ...
 
     # permissions
     async def insert_permission(self, row: dict[str, Any]) -> None: ...
@@ -1397,10 +1397,21 @@ class SqliteStore:
         row = await cursor.fetchone()
         return self._event_row(row) if row else None
 
-    async def count_since(self, since: int) -> int:
-        cursor = await self.db.execute(
-            "SELECT COUNT(*) FROM events WHERE seq > ?", (max(int(since), 0),)
-        )
+    async def count_since(self, since: int, until: int | None = None) -> int:
+        """How many rows have ``since < seq`` (and ``seq <= until`` if given).
+
+        The optional upper bound lets a reader act on a watermark it took
+        earlier: `EventBus.open_stream()` counts only what it is about to
+        replay, so events published while it reads are left for the tail.
+        ``until=None`` keeps the original "count everything after `since`".
+        """
+        since = max(int(since), 0)
+        if until is None:
+            query, args = "SELECT COUNT(*) FROM events WHERE seq > ?", (since,)
+        else:
+            query = "SELECT COUNT(*) FROM events WHERE seq > ? AND seq <= ?"
+            args = (since, max(int(until), 0))
+        cursor = await self.db.execute(query, args)
         row = await cursor.fetchone()
         return int(row[0]) if row else 0
 
@@ -2167,8 +2178,12 @@ class MemoryStore:
                 return dict(event)
         return None
 
-    async def count_since(self, since: int) -> int:
-        return sum(1 for e in self.events if e["seq"] > int(since))
+    async def count_since(self, since: int, until: int | None = None) -> int:
+        since = int(since)
+        if until is None:
+            return sum(1 for e in self.events if e["seq"] > since)
+        cap = int(until)
+        return sum(1 for e in self.events if since < e["seq"] <= cap)
 
     # permissions
     async def insert_permission(self, row: dict[str, Any]) -> None:
