@@ -1,5 +1,6 @@
 import js from '@eslint/js';
 import globals from 'globals';
+import reactHooks from 'eslint-plugin-react-hooks';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
@@ -28,6 +29,23 @@ export default tseslint.config(
         'error',
         { argsIgnorePattern: '^_', ignoreRestSiblings: true },
       ],
+    },
+  },
+  {
+    // React hooks rules. Only these two are on: several files carry
+    // `eslint-disable react-hooks/exhaustive-deps` comments, which error out
+    // outright ("definition for rule not found") when the plugin is missing —
+    // the disable silently does nothing and the rule never runs. Registering
+    // the plugin makes the directive real and the stale-closure check live.
+    //
+    // The plugin's full `recommended` set (16 rules incl. the React Compiler
+    // family: purity, immutability, refs, set-state-in-effect) is deliberately
+    // not adopted here — it is a migration of its own, not a lint fix.
+    files: ['**/*.{tsx,jsx}'],
+    plugins: { 'react-hooks': reactHooks },
+    rules: {
+      'react-hooks/rules-of-hooks': 'error',
+      'react-hooks/exhaustive-deps': 'warn',
     },
   },
   {

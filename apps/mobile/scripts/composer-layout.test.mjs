@@ -506,7 +506,8 @@ test('card width is monotonic, never flush, never over the pane', () => {
       assert.ok((width - card) / 2 >= COMPOSER_GUTTER_WIDE - 0.5, `side < 16 at ${width}`);
     } else {
       assert.ok(card <= width - 2 * COMPOSER_GUTTER_NARROW + 0.5, `over at ${width}`);
-      assert.equal(width - card, 2 * COMPOSER_GUTTER_NARROW, `gutter at ${width}`);
+      assert.equal(gutter, COMPOSER_GUTTER_NARROW, `gutter fn at ${width}`);
+      assert.equal(width - card, 2 * gutter, `gutter at ${width}`);
     }
   }
   assert.ok(composerWide(768));

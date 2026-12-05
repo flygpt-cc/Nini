@@ -76,7 +76,7 @@ export function FilesScreen({ onBack }: FilesScreenProps) {
     return () => {
       cancelled = true;
     };
-  }, [api, path]);
+  }, [api, path, ready]);
 
   const open = useCallback(
     async (entry: FileEntry) => {

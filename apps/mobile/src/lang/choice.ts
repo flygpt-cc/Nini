@@ -96,7 +96,9 @@ export function createLangStore(deps: LangStoreDeps): LangStore {
     getChoice: () => choice,
 
     async hydrate(): Promise<LangChoice> {
-      let raw: string | null = null;
+      // Declared without an initialiser: every path below assigns before use
+      // (the catch is a real assignment, not a fallthrough).
+      let raw: string | null;
       try {
         raw = await deps.read();
       } catch {

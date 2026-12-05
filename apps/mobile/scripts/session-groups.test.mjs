@@ -43,8 +43,6 @@ const row = (id, updatedAt, extra = {}) => ({
   status: 'idle',
 });
 
-const byKey = (sections) => Object.fromEntries(sections.map((section) => [section.key, section]));
-
 test('today / yesterday / explicit day use the local calendar', () => {
   const now = new Date(2026, 11, 3, 10, 0);
   assert.equal(localDayKey(now), '2026-12-03');

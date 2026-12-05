@@ -570,7 +570,7 @@ export function ChatScreen({
       pathKind: hit.kind,
     }));
     // Copy inside (`t()`), so the rows rebuild when the language flips.
-  }, [trigger, hits, searching, lang]);
+  }, [trigger, hits, searching, searchFailed, lang]);
 
   const menuOpen = trigger !== null && menuRows.length > 0;
 

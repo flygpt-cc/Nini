@@ -533,7 +533,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       void loadModelInfo(client);
       startEvents(client);
     },
-    [loadModelInfo, startEvents, tearDown],
+    [loadModelInfo, startEvents, tearDown, handlePhase],
   );
 
   const disconnect = useCallback(async () => {

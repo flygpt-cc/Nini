@@ -122,7 +122,6 @@ export function ConnectScreen({
     appliedUpdateRef.current = updatePairing.id;
     beginUpdate(updatePairing);
     // `beginUpdate` is recreated per render; the ref guard makes this a one-shot.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [updatePairing]);
 
   const connectSaved = async (pairing: Pairing) => {

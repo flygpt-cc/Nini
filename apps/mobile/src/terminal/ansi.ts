@@ -31,6 +31,10 @@ export interface TerminalBuffer {
 
 export const TERMINAL_BUFFER_LIMIT = 120_000;
 
+/* eslint-disable no-control-regex -- This file exists to match control
+   characters: ESC (0x1b), BEL (0x07) and the 0x00–0x1f range *are* the ANSI
+   grammar. Excluding them from the regexes would defeat the parser. */
+
 /* ---------------------------------------------------------------------- ANSI */
 
 const OSC = /\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g;
