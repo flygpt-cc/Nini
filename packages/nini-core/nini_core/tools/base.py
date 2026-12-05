@@ -139,7 +139,16 @@ def safe_path(root: Path | str, path: str | None, *, must_exist: bool = False) -
 
 
 def _within_readable_roots(ctx: ToolContext, resolved: Path) -> bool:
-    """True when *resolved* is inside a directory this turn may read freely."""
+    """True when *resolved* is inside a directory this turn may read freely.
+
+    Both sides are already resolved by the time this runs — *resolved* by the
+    caller, the roots by :meth:`ToolContext.__post_init__`. That matters more
+    than it looks: the comparison is lexical, so a root left in its ``/var``
+    spelling while the candidate arrived as ``/private/var`` would make the
+    exemption silently never match. It would fail closed into the exact wall the
+    list exists to remove, and the only symptom would be the approval prompt
+    coming back.
+    """
 
     return any(not _outside(root, resolved) for root in ctx.readable_roots)
 

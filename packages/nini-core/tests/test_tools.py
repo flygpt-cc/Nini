@@ -298,6 +298,29 @@ async def test_the_skill_exemption_is_read_only(registry, workspace, tmp_path):
     assert target.read_text(encoding="utf-8") == "# deploy\n"
 
 
+async def test_a_linked_root_is_normalised_before_it_is_compared(registry, workspace, tmp_path):
+    """The exemption's comparison is lexical, so the roots must arrive resolved.
+
+    ``ToolContext.__post_init__`` resolves them, which is the only reason a root
+    handed over in its symlinked spelling still covers the real directory. Drop
+    that and the exemption fails closed — into the very wall it exists to
+    remove — with the approval prompt as the sole symptom.
+    """
+
+    skill_dir = tmp_path / "skills" / "deploy"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "note.md").write_text("hi\n", encoding="utf-8")
+    # Deliberately the *unresolved* spelling of the very same directory: a link
+    # standing in for it, with no `..` to give the game away.
+    link = tmp_path / "deploy-link"
+    link.symlink_to(skill_dir, target_is_directory=True)
+
+    context = ToolContext(workspace=workspace, readable_roots=(link,))
+    result = await registry.execute("read", {"path": str(skill_dir / "note.md")}, context)
+    assert result.ok is True, result.error
+    assert result.output == "hi\n"
+
+
 async def test_a_sibling_dir_is_not_covered_by_the_skill_root(registry, workspace, tmp_path):
     """ "Beneath" must not degrade into "starts with the same characters"."""
 
