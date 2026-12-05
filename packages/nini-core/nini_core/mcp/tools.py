@@ -185,6 +185,11 @@ def tool_result_from_call(
 class McpTool(Tool):
     """A remote MCP tool exposed under ``mcp__<server>__<tool>``."""
 
+    # A remote session brings its own request deadline; a local wall clock would
+    # only guess at it (and would report ``timeout`` for a call the server is
+    # still servicing).
+    deadline_s = None
+
     def __init__(
         self,
         *,

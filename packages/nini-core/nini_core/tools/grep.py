@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 from collections.abc import Iterator
@@ -42,6 +43,57 @@ def iter_files(root: Path) -> Iterator[Path]:
             yield Path(dirpath) / name
 
 
+def search(
+    base: Path,
+    name_glob: str | None,
+    regex: re.Pattern[str],
+    max_results: int,
+    workspace: Path,
+) -> tuple[list[str], int]:
+    """The blocking half of ``grep``: walk, stat, read, scan, format.
+
+    Runs on a worker thread via ``asyncio.to_thread`` — a 1000-file tree used to
+    freeze the loop for the whole wall time of the scan (see
+    ``scripts/bench_event_latency.py``, scenario ``grep``). It reads nothing but
+    paths and a compiled pattern, both safe to touch off the loop's thread, and
+    it keeps the truncation/limit decisions with the data so the returned
+    ``(lines, matched_files)`` pair is exactly what the old inline loop produced.
+    """
+
+    files: list[Path]
+    if base.is_file():
+        files = [base]
+    else:
+        files = [path for path in iter_files(base) if name_glob is None or path.match(name_glob)]
+
+    lines: list[str] = []
+    matched_files = 0
+    for file_path in sorted(files):
+        try:
+            if file_path.stat().st_size > MAX_FILE_BYTES:
+                continue
+            with file_path.open("rb") as handle:
+                head = handle.read(4096)
+            if b"\x00" in head:
+                continue
+            text = file_path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        hit_any = False
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if regex.search(line):
+                hit_any = True
+                lines.append(f"{relative(workspace, file_path)}:{lineno}:{line}")
+                if len(lines) >= max_results:
+                    break
+        if hit_any:
+            matched_files += 1
+        if len(lines) >= max_results:
+            lines.append(f"... [stopped at {max_results} matches]")
+            break
+    return lines, matched_files
+
+
 class GrepTool(Tool):
     name = "grep"
     description = "Search workspace files with a Python regular expression."
@@ -76,38 +128,9 @@ class GrepTool(Tool):
         except (TypeError, ValueError):
             max_results = 200
 
-        files: list[Path]
-        if base.is_file():
-            files = [base]
-        else:
-            files = [
-                path for path in iter_files(base) if name_glob is None or path.match(name_glob)
-            ]
-
-        lines: list[str] = []
-        matched_files = 0
-        for file_path in sorted(files):
-            try:
-                if file_path.stat().st_size > MAX_FILE_BYTES:
-                    continue
-                head = file_path.open("rb").read(4096)
-                if b"\x00" in head:
-                    continue
-                text = file_path.read_text(encoding="utf-8", errors="replace")
-            except OSError:
-                continue
-            hit_any = False
-            for lineno, line in enumerate(text.splitlines(), start=1):
-                if regex.search(line):
-                    hit_any = True
-                    lines.append(f"{relative(ctx.workspace, file_path)}:{lineno}:{line}")
-                    if len(lines) >= max_results:
-                        break
-            if hit_any:
-                matched_files += 1
-            if len(lines) >= max_results:
-                lines.append(f"... [stopped at {max_results} matches]")
-                break
+        lines, matched_files = await asyncio.to_thread(
+            search, base, name_glob, regex, max_results, ctx.workspace
+        )
 
         output, dropped = truncate("\n".join(lines), ctx.max_output)
         if dropped:

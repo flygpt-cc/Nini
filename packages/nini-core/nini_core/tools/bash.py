@@ -37,6 +37,10 @@ class BashTool(Tool):
         "Run a shell command inside the workspace. Returns combined stdout/stderr, "
         "times out after 30s by default and truncates output at 100KB."
     )
+    # The tool already owns a deadline (`timeout_s`, handed to the process and
+    # enforced by killing the process group); a second, coarser one on top would
+    # silently cap a `timeout_s=600` the caller explicitly asked for.
+    deadline_s = None
     schema: dict[str, Any] = {
         "type": "object",
         "properties": {

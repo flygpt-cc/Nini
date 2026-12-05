@@ -14,6 +14,7 @@ Design rules
 
 from __future__ import annotations
 
+import asyncio
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -24,6 +25,10 @@ from ..permission import EXTERNAL_PATH_DENIED
 
 DEFAULT_MAX_OUTPUT = 100_000  # 100 KB, contract default
 DEFAULT_BASH_TIMEOUT = 30.0
+#: Loose wall-clock ceiling for a single ``Tool.run`` (seconds). Deliberately far
+#: above any honest call: its job is to keep one wedged tool from holding the
+#: turn open forever, not to police slow-but-working operations.
+DEFAULT_TOOL_DEADLINE = 300.0
 
 
 class ToolError(Exception):
@@ -233,6 +238,16 @@ class Tool(ABC):
     name: str = ""
     description: str = ""
     schema: dict[str, Any] = {"type": "object", "properties": {}}
+    #: Wall-clock ceiling for one :meth:`run`, in seconds; ``None`` disables it.
+    #: The tools that own their own timer opt out: ``bash`` hands ``timeout_s``
+    #: to the child process, ``task`` waits on a whole child turn, and an MCP
+    #: tool waits on a remote session's own deadline. Everything else answers
+    #: ``{ok: False, code: "timeout"}`` rather than holding the turn hostage.
+    #:
+    #: Note this is a *turn* guard, not a thread killer: a tool that has already
+    #: handed work to ``asyncio.to_thread`` cannot be un-run, so the worker
+    #: finishes in the background while the loop goes free.
+    deadline_s: float | None = DEFAULT_TOOL_DEADLINE
 
     def spec(self) -> dict[str, Any]:
         return {
@@ -251,7 +266,7 @@ class Tool(ABC):
     async def run(self, args: dict[str, Any] | None, ctx: ToolContext) -> ToolResult:
         started = time.perf_counter()
         try:
-            result = await self._run(dict(args or {}), ctx)
+            result = await self._run_within_deadline(dict(args or {}), ctx)
             if not isinstance(result, ToolResult):  # pragma: no cover - defensive
                 result = ToolResult(ok=True, output=str(result))
         except ToolError as exc:
@@ -262,6 +277,31 @@ class Tool(ABC):
             )
         result.duration_ms = int((time.perf_counter() - started) * 1000)
         return result
+
+    async def _run_within_deadline(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """Await ``_run`` under :attr:`deadline_s`, if the tool has one.
+
+        ``timer.expired()`` is what keeps this honest: a ``TimeoutError`` raised
+        *by the tool itself* (``bash`` does, on its own shorter timeout) must
+        pass through as itself, not get relabelled as this guard firing.
+        """
+
+        deadline = self.deadline_s
+        if deadline is None:
+            return await self._run(args, ctx)
+        timer = asyncio.timeout(deadline)
+        try:
+            async with timer:
+                return await self._run(args, ctx)
+        except TimeoutError:
+            if not timer.expired():  # pragma: no cover - a tool's own TimeoutError
+                raise
+            return ToolResult(
+                ok=False,
+                error=f"tool {self.name or type(self).__name__} timed out after {deadline:g}s",
+                code="timeout",
+                meta={"timed_out": True, "deadline_s": deadline},
+            )
 
     @abstractmethod
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult: ...

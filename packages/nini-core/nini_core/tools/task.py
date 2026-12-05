@@ -29,6 +29,9 @@ from .base import Tool, ToolContext, ToolError, ToolResult, require_str
 
 class TaskTool(Tool):
     name = "task"
+    # A child turn is legitimately minutes long; the subagent orchestrator owns
+    # its own limits, so the generic tool deadline must not cut a delegation.
+    deadline_s = None
     description = (
         "Delegate a self-contained question to a subagent and get a short summary "
         "back. The subagent has the same workspace and tools but its transcript "
