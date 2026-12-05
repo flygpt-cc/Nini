@@ -429,6 +429,11 @@ class RuntimeBase:
         # process-global `self.provider`. Empty/unknown refs return None: the
         # caller keeps the default provider (never raises).
         self._provider_cache: dict[tuple[str, str], Provider] = {}
+        # Instances swapped out of the default slot or the routing cache. A turn
+        # that already bound one (`turn["provider"]`) may still be streaming on
+        # its HTTP client, so they are *never* closed eagerly; `close()` is the
+        # only place that does it (no background reaper for now).
+        self._retired_providers: list[Provider] = []
         self._provider_catalog_config: Any = None
         self._provider_catalog_stamp: Any = _CATALOG_UNLOADED
         # The seam tests (and a future non-HTTP provider) override; the router
@@ -734,19 +739,43 @@ class RuntimeBase:
             task.cancel()
         await self.bus.stop()
         await self.store.close()
-        # Close the default provider plus every foreign instance the router built,
-        # so a daemon shutdown does not leak one HTTP client per routed provider.
-        routed = [
-            provider
-            for provider in self._provider_cache.values()
-            if provider is not getattr(self, "provider", None)
-        ]
+        # Close the default provider plus every foreign / retired instance this
+        # runtime owns, so a daemon shutdown does not leak one HTTP client per
+        # routed provider or per `set_default_model` switch.
+        await self.close()
+        self._started = False
+
+    async def close(self) -> None:
+        """Close every provider this runtime owns, once (idempotent).
+
+        Providers are collected from the three places that can hold one: the
+        current default, the routing cache, and :attr:`_retired_providers`.
+        Retired instances were swapped out while a turn may still have been
+        using them, so they survive until here — a daemon shutdown is the only
+        moment where "no turn can still need that client" is guaranteed. There
+        is no background reaper: the cost is a client kept alive slightly longer,
+        the benefit is never closing an HTTP client under a running stream.
+
+        Deduplicated by ``id()`` because the same instance can legitimately sit
+        in more than one of those places (``_routed_instance`` reuses
+        ``self.provider``); ``aclose`` must therefore run at most once each.
+        Calling it twice is safe (the lists are emptied, and the providers
+        themselves are idempotent) — ``stop()`` calls it as part of teardown.
+        """
+
+        candidates: list[Provider] = [getattr(self, "provider", None)]
+        candidates.extend(self._provider_cache.values())
+        candidates.extend(self._retired_providers)
         self._provider_cache.clear()
-        for provider in [getattr(self, "provider", None), *routed]:
+        self._retired_providers.clear()
+        seen: set[int] = set()
+        for provider in candidates:
+            if provider is None or id(provider) in seen:
+                continue
+            seen.add(id(provider))
             close = getattr(provider, "aclose", None)
             if close is not None:
                 await close()
-        self._started = False
 
     async def __aenter__(self) -> RuntimeBase:
         await self.start()
@@ -836,6 +865,27 @@ class RuntimeBase:
         return row
 
     # -- provider routing --------------------------------------------------
+    def _retire_provider(self, provider: Any) -> None:
+        """Park ``provider`` so a turn still using it is not cut off.
+
+        Called when an instance leaves the default slot or the routing cache.
+        Identity-deduped (``is``, not equality: providers are not value objects)
+        so a repeated switch cannot grow the list without bound.
+        """
+
+        if provider is None:
+            return
+        if any(existing is provider for existing in self._retired_providers):
+            return
+        self._retired_providers.append(provider)
+
+    def _retire_cached_providers(self) -> None:
+        """Retire every instance the routing cache holds, then empty it."""
+
+        for cached in self._provider_cache.values():
+            self._retire_provider(cached)
+        self._provider_cache.clear()
+
     def _catalog_for_routing(self) -> Any:
         """The parsed ``providers.json`` for routing, re-read when it changes.
 
@@ -856,7 +906,10 @@ class RuntimeBase:
         if stamp == self._provider_catalog_stamp:
             return self._provider_catalog_config
         self._provider_catalog_stamp = stamp
-        self._provider_cache.clear()
+        # The catalogue may have moved a model to another provider; the cached
+        # instances are parked (not closed) for the same reason a replaced
+        # default is: a turn bound to one may still be streaming on it.
+        self._retire_cached_providers()
         try:
             self._provider_catalog_config = load()
         except Exception:  # noqa: BLE001 - a broken file must not fail a turn
@@ -948,6 +1001,9 @@ class RuntimeBase:
         in the store keep the ``model`` string recorded on their row — this
         method never rewrites them.
 
+        The previous default instance is *retired*, not closed: a turn that
+        already bound it may still be streaming. :meth:`close` closes it later.
+
         Raises :class:`~nini_core.errors.NiniError` with a machine code the
         service maps to 422 (``invalid_model_ref`` / ``provider_not_found`` /
         ``model_not_found`` / ``provider_incomplete``).
@@ -995,15 +1051,14 @@ class RuntimeBase:
         self.agent.model = ref
         # The default changed: routing must not keep reusing the old instance for
         # this provider id, and the catalogue may have been edited to add it.
-        self._provider_cache.clear()
+        self._retire_cached_providers()
+        # Do **not** close `previous`: a turn that already bound it in
+        # `_begin_turn` (`turn["provider"]`) may be mid-stream, and closing its
+        # HTTP client would fail that request. It is retired and closed by
+        # `close()` at shutdown instead.
+        if previous is not replacement:
+            self._retire_provider(previous)
         self._provider_catalog_stamp = _CATALOG_UNLOADED
-
-        close = getattr(previous, "aclose", None)
-        if callable(close) and previous is not replacement:
-            try:
-                asyncio.get_running_loop().create_task(close())
-            except RuntimeError:  # sync caller (tests): nobody to await the close
-                pass
         return self.info()
 
     @property

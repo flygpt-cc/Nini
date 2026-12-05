@@ -43,6 +43,10 @@ class RecordingProvider(EchoProvider):
         self.provider_id = provider_id
         self._started = started
         self._release = release
+        # `aclose` bookkeeping: a runtime must never close an instance a live
+        # turn is streaming on, and must close each retired one exactly once.
+        self.closed = False
+        self.closes = 0
 
     async def stream(self, messages, tools=None, *, model=None):  # noqa: ANN001, ANN201
         if self._started is not None:
@@ -51,6 +55,10 @@ class RecordingProvider(EchoProvider):
             await self._release.wait()
         async for event in super().stream(messages, tools, model=model):
             yield event
+
+    async def aclose(self) -> None:
+        self.closes += 1
+        self.closed = True
 
 
 def _transcripts(provider: EchoProvider) -> list[str]:
@@ -175,6 +183,91 @@ async def test_set_default_model_does_not_retarget_a_running_turn(tmp_path, monk
     # The switch did stick for the runtime itself (new sessions see it).
     assert runtime.info()["provider_id"] == "alpha"
     await runtime.stop()
+
+
+async def test_switching_the_default_does_not_close_a_running_turns_provider(tmp_path, monkeypatch):
+    """The instance a live turn bound is retired, never closed, by a switch.
+
+    A turn scheduled on the *default* provider binds ``self.provider`` in
+    ``_begin_turn``; ``set_default_model`` replaces that instance. Closing the
+    old one eagerly killed the in-flight stream (and every later round of the
+    same turn), so the old client must stay open until the daemon shuts down.
+    """
+
+    monkeypatch.setenv("NINI_HOME", str(_write_catalog(tmp_path)))
+    started, release = asyncio.Event(), asyncio.Event()
+    default = RecordingProvider("pa", started=started, release=release)
+    runtime = MemoryRuntime(workspace=tmp_path / "ws", provider=default)
+    await runtime.start()
+
+    session = await runtime.create_session("running")  # model "echo" -> default
+    await runtime.prompt(session.id, "hello-default")
+    # Park the turn inside default.stream: `turn["provider"]` is `default` now.
+    await asyncio.wait_for(started.wait(), timeout=5)
+
+    runtime.set_default_model("alpha/only-alpha")
+
+    assert runtime.provider is not default
+    assert default.closed is False
+    assert default in runtime._retired_providers  # noqa: SLF001 - the retirement list
+
+    release.set()
+    await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10)
+
+    # The turn completed on the instance it bound before the switch.
+    assert default.closed is False
+    assert _saw(default, "hello-default")
+    assert getattr(runtime.provider, "calls", []) == []
+    assert str((await runtime.get_session(session.id)).status) == "idle"
+    await runtime.stop()
+    # Teardown is the one place that closes it.
+    assert default.closes == 1
+
+
+async def test_close_closes_retired_providers_once(tmp_path, monkeypatch):
+    """A switch and a cache invalidation both retire; ``close`` closes each once."""
+
+    home = _write_catalog(tmp_path)
+    monkeypatch.setenv("NINI_HOME", str(home))
+    original = RecordingProvider("orig")
+    runtime = MemoryRuntime(workspace=tmp_path / "ws", provider=original)
+    await runtime.start()
+
+    built: list[RecordingProvider] = []
+
+    def factory(entry, model_id):  # noqa: ANN001, ANN202 - the routing seam
+        provider = RecordingProvider(entry.id)
+        built.append(provider)
+        return provider
+
+    runtime._provider_factory = factory  # noqa: SLF001 - the seam the router reads
+
+    # 1) A cached foreign instance, retired by switching the default.
+    cached = runtime.provider_router("only-alpha")
+    assert cached is not None and cached is built[-1]
+    runtime.set_default_model("alpha/only-alpha")
+
+    # 2) Another cached instance, retired by a catalogue invalidation.
+    second = runtime.provider_router("shared-model")
+    assert second is not None and second is not cached and second is built[-1]
+    (home / "providers.json").write_text(
+        json.dumps(json.loads((home / "providers.json").read_text()), indent=2),
+        encoding="utf-8",
+    )
+    runtime.provider_router("shared-model")  # changed stamp -> old cache retired
+
+    assert all(provider.closes == 0 for provider in [original, *built])
+
+    await runtime.close()
+
+    # Each retired / cached instance is closed exactly once, even though it can
+    # only be reached through one of the three slots at a time.
+    assert all(provider.closes == 1 for provider in [original, *built])
+    # Idempotent: `stop()` calls `close()` again after an explicit close.
+    await runtime.close()
+    assert all(provider.closes == 1 for provider in [original, *built])
+    await runtime.stop()
+    assert all(provider.closes == 1 for provider in [original, *built])
 
 
 def _write_catalog(tmp_path):
