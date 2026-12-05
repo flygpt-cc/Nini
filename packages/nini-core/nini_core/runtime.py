@@ -131,6 +131,47 @@ UPLOAD_MIME_EXT: dict[str, str] = {
 }
 
 
+_CATALOG_UNLOADED = object()
+"""Sentinel: the routing catalogue has never been read (force the first load)."""
+
+
+def _clean_routing_ref(ref: str | None) -> str | None:
+    """The stored model ref that can name a provider, or ``None``.
+
+    ``echo``/``default`` are the local stub markers a session row may carry when
+    no provider was configured yet; they never name a catalogue provider, so the
+    turn keeps the runtime default.
+    """
+
+    if ref is None:
+        return None
+    text = str(ref).strip()
+    if not text or text in {"echo", "default"}:
+        return None
+    return text
+
+
+def _default_provider_factory(entry: Any, model_id: str) -> Provider:
+    """Build the HTTP provider for one ``providers.json`` entry and model.
+
+    Kept module-level (not a closure) so it is the single place that turns
+    catalogue credentials into a live provider, and so tests can swap the
+    runtime's ``_provider_factory`` for a fake without touching the catalogue.
+    """
+
+    from .provider.openai import OpenAICompatProvider
+    from .providers import provider_api_key
+
+    provider = OpenAICompatProvider(
+        base_url=entry.base_url,
+        api_key=provider_api_key(entry) or "",
+        model=model_id,
+    )
+    provider.source = "file"
+    provider.provider_id = entry.id
+    return provider
+
+
 def _is_sha256(value: Any) -> bool:
     """A full lowercase hex sha256 — the only name an upload file may have."""
 
@@ -382,6 +423,18 @@ class RuntimeBase:
         self.version = version
         self.provider = provider if provider is not None else provider_from_env()
         self.default_model = model or getattr(self.provider, "model", None) or "echo"
+        # ADR: a session row names the model it was created with, which may belong
+        # to a provider other than the default one. The router maps that stored
+        # ref to a *cached* provider instance so concurrent turns never swap the
+        # process-global `self.provider`. Empty/unknown refs return None: the
+        # caller keeps the default provider (never raises).
+        self._provider_cache: dict[tuple[str, str], Provider] = {}
+        self._provider_catalog_config: Any = None
+        self._provider_catalog_stamp: Any = _CATALOG_UNLOADED
+        # The seam tests (and a future non-HTTP provider) override; the router
+        # only reads it, so construction stays a single known call site.
+        self._provider_factory: Any = _default_provider_factory
+        self.provider_router: Any = self._route_provider
         self.bus = EventBus(store, replay_limit=replay_limit, queue_size=queue_size)
         self.max_iterations = resolve_max_iterations(max_iterations)
         # Contract §34: the automatic-continuation knobs, resolved once at
@@ -400,6 +453,7 @@ class RuntimeBase:
         self.agent = Agent(
             workspace=self.workspace,
             provider=self.provider,
+            provider_router=self.provider_router,
             bus=self.bus,
             store=store,
             permissions=self.permissions,
@@ -680,9 +734,18 @@ class RuntimeBase:
             task.cancel()
         await self.bus.stop()
         await self.store.close()
-        close = getattr(self.provider, "aclose", None)
-        if close is not None:
-            await close()
+        # Close the default provider plus every foreign instance the router built,
+        # so a daemon shutdown does not leak one HTTP client per routed provider.
+        routed = [
+            provider
+            for provider in self._provider_cache.values()
+            if provider is not getattr(self, "provider", None)
+        ]
+        self._provider_cache.clear()
+        for provider in [getattr(self, "provider", None), *routed]:
+            close = getattr(provider, "aclose", None)
+            if close is not None:
+                await close()
         self._started = False
 
     async def __aenter__(self) -> RuntimeBase:
@@ -772,6 +835,110 @@ class RuntimeBase:
         self._project_roots[key] = row
         return row
 
+    # -- provider routing --------------------------------------------------
+    def _catalog_for_routing(self) -> Any:
+        """The parsed ``providers.json`` for routing, re-read when it changes.
+
+        The file is keyed by ``(path, mtime_ns, size)`` so an edited catalogue is
+        picked up without a restart while a stable file costs one ``stat`` per
+        turn. A missing/corrupt file yields ``None`` (routing then falls back to
+        the default provider) instead of raising inside a turn.
+        """
+
+        from .providers import load, providers_path
+
+        try:
+            path = providers_path()
+            stat = path.stat()
+            stamp: Any = (str(path), stat.st_mtime_ns, stat.st_size)
+        except OSError:
+            stamp = ("", -1, -1)
+        if stamp == self._provider_catalog_stamp:
+            return self._provider_catalog_config
+        self._provider_catalog_stamp = stamp
+        self._provider_cache.clear()
+        try:
+            self._provider_catalog_config = load()
+        except Exception:  # noqa: BLE001 - a broken file must not fail a turn
+            log.debug("providers.json is unusable for provider routing", exc_info=True)
+            self._provider_catalog_config = None
+        return self._provider_catalog_config
+
+    def _route_provider(self, ref: str | None) -> Provider | None:
+        """Map a stored session model ref to a provider instance, or ``None``.
+
+        Rules (never raises; any failure is a fallback to the default provider):
+
+        * ``provider/model`` whose prefix names a catalogue provider → that
+          provider + the trailing model id;
+        * a bare model id → a provider that lists it (the ``default`` entry wins
+          when several do);
+        * anything else → ``None``.
+        """
+
+        try:
+            return self._route_provider_impl(ref)
+        except Exception:  # noqa: BLE001 - routing is best-effort, never a failure
+            log.debug("could not route model %r to a provider", ref, exc_info=True)
+            return None
+
+    def _route_provider_impl(self, ref: str | None) -> Provider | None:
+        stored = _clean_routing_ref(ref)
+        if stored is None:
+            return None
+        catalog = self._catalog_for_routing()
+        if catalog is None:
+            return None
+        entries = getattr(catalog, "providers", None) or {}
+        if not entries:
+            return None
+        current_id = getattr(self.provider, "provider_id", None)
+        if "/" in stored:
+            prefix, _, rest = stored.partition("/")
+            entry = entries.get(prefix)
+            if entry is not None and rest:
+                return self._routed_instance(entry, rest, current_id)
+        matches = [entry for entry in entries.values() if entry.model(stored) is not None]
+        if not matches:
+            return None
+        entry = self._prefer_default_provider(matches, catalog)
+        return self._routed_instance(entry, stored, current_id)
+
+    @staticmethod
+    def _prefer_default_provider(matches: list[Any], catalog: Any) -> Any:
+        """``default`` wins on a tie; otherwise a stable first-declared match."""
+
+        default_ref = getattr(catalog, "default", None)
+        if default_ref:
+            from .providers import split_model_ref
+
+            try:
+                default_id, _ = split_model_ref(default_ref)
+            except Exception:  # noqa: BLE001 - a malformed default is just no tie-break
+                default_id = None
+            for entry in matches:
+                if entry.id == default_id:
+                    return entry
+        return matches[0]
+
+    def _routed_instance(self, entry: Any, model_id: str, current_id: str | None) -> Provider:
+        """A cached provider for ``(entry, model)``, reusing the current one.
+
+        Reusing ``self.provider`` when the entry is the provider already in use
+        keeps that instance's client/credentials (and matches the pre-router
+        behaviour for the default provider). Foreign providers are built once
+        and cached by ``(provider_id, model_id)``.
+        """
+
+        if current_id and entry.id == current_id:
+            return self.provider
+        key = (entry.id, model_id)
+        instance = self._provider_cache.get(key)
+        if instance is None:
+            instance = self._provider_factory(entry, model_id)
+            self._provider_cache[key] = instance
+        return instance
+
     def set_default_model(self, ref: str) -> dict[str, Any]:
         """Point *new* sessions at ``provider/model`` without a restart.
 
@@ -826,6 +993,10 @@ class RuntimeBase:
         self.default_model = ref
         self.agent.provider = replacement
         self.agent.model = ref
+        # The default changed: routing must not keep reusing the old instance for
+        # this provider id, and the catalogue may have been edited to add it.
+        self._provider_cache.clear()
+        self._provider_catalog_stamp = _CATALOG_UNLOADED
 
         close = getattr(previous, "aclose", None)
         if callable(close) and previous is not replacement:

@@ -411,6 +411,7 @@ class Agent:
         permissions: PermissionManager,
         tools: ToolRegistry,
         model: str | None = None,
+        provider_router: Any = None,
         system_prompt: str | None = None,
         max_iterations: int = DEFAULT_MAX_ITERATIONS,
         max_auto_continues: int = DEFAULT_MAX_AUTO_CONTINUES,
@@ -436,6 +437,12 @@ class Agent:
             else self.workspace / ".nini" / "uploads"
         )
         self.provider = provider
+        # Per-turn provider binding. ``None`` (the default) keeps the pre-router
+        # behaviour byte-for-byte: every turn uses ``self.provider``. The runtime
+        # injects a callable that maps a session's stored model ref to a provider
+        # instance; it is consulted once per turn and never written back to
+        # ``self.provider`` (concurrent turns would race otherwise).
+        self.provider_router = provider_router
         # ADR-0020: set by the runtime after construction (the orchestrator needs
         # this agent, so it cannot be a constructor argument without a cycle).
         self.subagents: Any = None
@@ -748,7 +755,15 @@ class Agent:
     async def _turn(self, session_id: str) -> None:
         scope = anyio.CancelScope()
         self._scopes[session_id] = scope
-        turn = self._begin_turn(session_id)
+        # Read the row once: its `model` names the provider this turn must use.
+        # A missing row is handled by `_run` (SessionNotFound), not here.
+        try:
+            session = await self.store.get_session(session_id)
+        except Exception:  # noqa: BLE001 - `_run` reports the real failure
+            session = None
+        turn = self._begin_turn(
+            session_id, stored_model=session.get("model") if session is not None else None
+        )
         turn_id = turn["id"]
         self._turns[session_id] = turn_id
         try:
@@ -757,7 +772,7 @@ class Agent:
             await self._set_status(session_id, "running")
             await self._publish_turn_started(session_id, turn)
             with scope:
-                await self._run(session_id, turn)
+                await self._run(session_id, turn, session=session)
             # `_run` records the terminal reason itself (completed / empty /
             # max_iterations); a scope that was cancelled before `_run` recorded
             # one is an abort. Never overwrite a recorded reason: the turn really
@@ -795,12 +810,23 @@ class Agent:
             # not fail the task; the session is already idle.
             await self._publish_turn_finished(session_id, turn)
 
-    def _begin_turn(self, session_id: str) -> dict[str, Any]:
+    def _begin_turn(self, session_id: str, *, stored_model: str | None = None) -> dict[str, Any]:
         # ADR-0014 §2: a child's pinned caps; `None` means "use the engine default".
         budget = self._turn_budgets.get(session_id)
+        # The provider this turn runs on, resolved from the session's stored model
+        # ref. Kept on the turn (not on `self`) so two concurrent sessions on two
+        # providers cannot overwrite each other. ``None`` = keep the default.
+        provider = None
+        if self.provider_router is not None:
+            try:
+                provider = self.provider_router(stored_model)
+            except Exception:  # noqa: BLE001 - routing must never fail a turn
+                provider = None
         turn: dict[str, Any] = {
             "id": new_id("turn"),
             "message_id": self._pending_user_message.get(session_id),
+            # The provider this turn is bound to (``None`` = the default provider).
+            "provider": provider,
             # Contract §29: only a prompt that waited in the §28 queue has one.
             "enqueued_at": self._pending_enqueued_at.get(session_id),
             "started_monotonic": time.monotonic(),
@@ -1036,11 +1062,17 @@ class Agent:
                 return row.get("id")
         return None
 
-    async def _run(self, session_id: str, turn: dict[str, Any]) -> None:
-        session = await self.store.get_session(session_id)
+    async def _run(
+        self, session_id: str, turn: dict[str, Any], *, session: dict | None = None
+    ) -> None:
+        if session is None:
+            session = await self.store.get_session(session_id)
         if session is None:
             raise SessionNotFound(session_id)
-        model = self.wire_model_for(session.get("model"))
+        # This turn's provider (``turn["provider"]``, resolved in `_begin_turn`)
+        # or the runtime default. Never assigned to `self.provider`.
+        provider = turn.get("provider") or self.provider
+        model = self._wire_model_for_session(session.get("model"), provider)
         # Contract §29/§34: `turn.finished.model` reports the model this turn ran
         # with (recorded before the first call so a failing turn still names it).
         turn["model"] = model
@@ -1379,7 +1411,12 @@ class Agent:
         tool_calls: list[ToolCall] = []
         fragments: dict[int, dict[str, Any]] = {}
 
-        async for event in self.provider.stream(transcript, self.tools.specs(), model=model):
+        turn = self._turn_ctx.get(session_id) or {}
+        # The provider this turn is bound to; falls back to the runtime default.
+        # Never writes back to `self.provider` (concurrent turns must not race).
+        provider = turn.get("provider") or self.provider
+
+        async for event in provider.stream(transcript, self.tools.specs(), model=model):
             if isinstance(event, TextDelta):
                 if not event.text:
                     continue
@@ -2051,26 +2088,38 @@ class Agent:
         """The bare model id a gateway expects (defaults to this agent's model)."""
         return self._wire_model(self.model if model is None else model)
 
-    def wire_model_for(self, stored: str | None) -> str | None:
+    def wire_model_for(self, stored: str | None, provider: Provider | None = None) -> str | None:
         """The model to put on the wire for a session.
 
         A session created while no provider was configured stores ``echo`` (the
         local stub). Sending that to a real gateway is a 503 ``model_not_found``,
         so an unset/stub value means "use the configured default".
+
+        ``provider`` is the provider the turn is bound to; it decides which
+        ``provider/`` prefix is stripped. Omitted, the default provider is used.
         """
+        return self._wire_model_for_session(stored, provider)
+
+    def _wire_model_for_session(
+        self, stored: str | None, provider: Provider | None = None
+    ) -> str | None:
         if stored is None or str(stored).strip() in {"", "echo", "default"}:
             stored = None
-        return self._wire_model(stored or self.model)
+        return self._wire_model(stored or self.model, provider)
 
-    def _wire_model(self, model: str | None) -> str | None:
+    def _wire_model(self, model: str | None, provider: Provider | None = None) -> str | None:
         """Normalise a stored ``provider/model`` ref for the wire.
 
         ``providers.json`` is consulted so a session imported from a *different*
         provider (``deepseek-oversea/deepseek-flash`` while the default is
         ``deepseek-mainland``) still sends ``deepseek-flash``; an aggregator model
         such as OpenRouter's ``deepseek/deepseek-chat:free`` stays intact.
+
+        ``provider`` is the one this turn actually streams to, so its
+        ``provider_id`` (not the global default's) decides the prefix.
         """
-        provider_id = getattr(self.provider, "provider_id", None)
+        provider = provider or self.provider
+        provider_id = getattr(provider, "provider_id", None)
         catalog = _provider_catalog()
         known: frozenset[str] = frozenset()
         own: frozenset[str] = frozenset()
@@ -2134,7 +2183,7 @@ class Agent:
         ``error``, which clients render as a stuck, un-sendable conversation.
         """
         code = getattr(exc, "code", "agent_error")
-        provider_model = self._failure_context()
+        provider_model = self._failure_context(session_id)
         turn = self._turn_ctx.get(session_id)
         if turn is not None:
             # Contract §29: a failed turn reports a *readable* summary (code +
@@ -2168,17 +2217,19 @@ class Agent:
         except Exception:  # noqa: BLE001 - never mask the original failure
             log.exception("failed to mark session %s as idle", session_id)
 
-    def _failure_context(self) -> dict[str, Any]:
+    def _failure_context(self, session_id: str | None = None) -> dict[str, Any]:
         """``{"provider_id", "model"}`` of the turn that failed (diagnosis only)."""
-        provider_id = getattr(self.provider, "provider_id", None)
+        turn = self._turn_ctx.get(session_id) if session_id else None
+        provider = (turn or {}).get("provider") or self.provider
+        provider_id = getattr(provider, "provider_id", None)
         model = None
         try:
-            model = self._wire_model(self.model)
+            model = self._wire_model(self.model, provider)
         except Exception:  # noqa: BLE001 - diagnostics must never mask a failure
             model = None
         return {
             "provider_id": provider_id,
-            "model": model or getattr(self.provider, "model", None),
+            "model": model or getattr(provider, "model", None),
         }
 
     async def _settle_pending_permissions(self, session_id: str, *, reason: str) -> None:

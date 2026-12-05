@@ -125,8 +125,10 @@ class RecordingGateway:
 
     def __init__(self) -> None:
         self.payloads: list[dict] = []
+        self.urls: list[str] = []
 
     def handler(self, request: httpx.Request) -> httpx.Response:
+        self.urls.append(str(request.url))
         self.payloads.append(json.loads(request.content.decode()))
         body = (
             'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n\n'
@@ -148,48 +150,69 @@ async def _run_one_turn(tmp_path, monkeypatch, *, provider_id: str, session_mode
     )
     provider.provider_id = provider_id
     runtime = MemoryRuntime(workspace=tmp_path / "ws", provider=provider, model="deepseek-flash")
+
+    def factory(entry, model_id):
+        """Every routed provider goes through the same mock transport."""
+
+        routed = OpenAICompatProvider(
+            base_url=entry.base_url,
+            api_key=entry.api_key or "",
+            model=model_id,
+            client=httpx.AsyncClient(transport=httpx.MockTransport(gateway.handler)),
+        )
+        routed.provider_id = entry.id
+        return routed
+
+    runtime._provider_factory = factory  # noqa: SLF001 - test seam for routing
     await runtime.start()
     session = await runtime.create_session(model=session_model)
     await runtime.prompt(session.id, "hi")
     await wait_until(lambda: not runtime.agent.is_running(session.id), timeout=10)
     await runtime.stop()
-    return gateway.payloads, session
+    return gateway, session
 
 
 @pytest.mark.asyncio
 async def test_request_carries_the_bare_model_id_for_a_foreign_prefix(tmp_path, monkeypatch):
-    """The reported bug: session model names another provider's prefix."""
+    """The reported bug: session model names another provider's prefix.
 
-    payloads, _ = await _run_one_turn(
+    The turn is now routed to *that* provider's gateway (the old code sent the
+    bare model to the default one and got ``503 model_not_found``), and the wire
+    still carries only the bare model id.
+    """
+
+    gateway, _ = await _run_one_turn(
         tmp_path,
         monkeypatch,
         provider_id="deepseek-mainland",
         session_model="deepseek-oversea/deepseek-flash",
     )
-    assert payloads, "the gateway was never called"
-    assert payloads[0]["model"] == "deepseek-flash"
+    assert gateway.payloads, "the gateway was never called"
+    assert gateway.payloads[0]["model"] == "deepseek-flash"
+    assert "oversea.test" in gateway.urls[0]
 
 
 @pytest.mark.asyncio
 async def test_request_carries_the_bare_model_id_for_the_same_provider(tmp_path, monkeypatch):
-    payloads, _ = await _run_one_turn(
+    gateway, _ = await _run_one_turn(
         tmp_path,
         monkeypatch,
         provider_id="deepseek-mainland",
         session_model="deepseek-mainland/deepseek-flash",
     )
-    assert payloads[0]["model"] == "deepseek-flash"
+    assert gateway.payloads[0]["model"] == "deepseek-flash"
+    assert "gw.test" in gateway.urls[0]
 
 
 @pytest.mark.asyncio
 async def test_openrouter_namespaced_model_survives_untouched(tmp_path, monkeypatch):
-    payloads, _ = await _run_one_turn(
+    gateway, _ = await _run_one_turn(
         tmp_path,
         monkeypatch,
         provider_id="openrouter",
         session_model="deepseek/deepseek-chat:free",
     )
-    assert payloads[0]["model"] == "deepseek/deepseek-chat:free"
+    assert gateway.payloads[0]["model"] == "deepseek/deepseek-chat:free"
 
 
 # --------------------------------------------------------------------------- #
@@ -222,6 +245,10 @@ async def test_failed_turn_is_idle_and_promptable_again(tmp_path, monkeypatch):
     # alone.  Pin the catalogue instead of inheriting the machine's ~/.nini.
     monkeypatch.setenv("NINI_HOME", str(_write_providers(tmp_path)))
     runtime = await _make_runtime(tmp_path, [], provider=_FailingProvider())
+    # This test pins failed-turn cleanup/diagnosis of an explicitly injected
+    # provider; routing a foreign ref would build a live provider and dial the
+    # network. Behaviour without a router is still a supported path (bare Agent).
+    runtime.agent.provider_router = None  # noqa: SLF001 - see comment above
     session = await runtime.create_session(model="deepseek-oversea/deepseek-flash")
     await runtime.prompt(session.id, "hello")
 
