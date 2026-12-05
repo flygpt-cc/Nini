@@ -37,6 +37,8 @@ class Permissions:
     error: str | None = None
     checked_at: float = field(default=0.0)
     cause: Exception | None = field(default=None, repr=False, compare=False)
+    host: dict[str, Any] | None = None
+    chain: list[dict[str, Any]] = field(default_factory=list)
 
     @property
     def granted(self) -> bool:
@@ -58,6 +60,27 @@ class Permissions:
             links.append(SCREEN_RECORDING_DEEPLINK)
         return links
 
+    def host_name(self) -> str:
+        """Best human name for the process TCC will actually blame."""
+        host = self.host or {}
+        return str(host.get("name") or host.get("bundle_id") or "").strip()
+
+    def host_label(self) -> str:
+        """``Terminal (com.apple.Terminal)`` — or ``''`` when nothing is known."""
+        host = self.host or {}
+        name = str(host.get("name") or "").strip()
+        bundle = str(host.get("bundle_id") or "").strip()
+        if not name and not bundle:
+            return ""
+        if name and bundle and name != bundle:
+            return f"{name} ({bundle})"
+        return name or bundle
+
+    def has_gui_host(self) -> bool:
+        """A bundle id means the host is a real app with a System Settings entry."""
+        host = self.host or {}
+        return bool(str(host.get("bundle_id") or "").strip())
+
     def to_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "accessibility": self.accessibility,
@@ -65,6 +88,10 @@ class Permissions:
             "granted": self.granted,
             "missing": self.missing(),
         }
+        if self.host:
+            payload["host"] = self.host
+        if self.chain:
+            payload["chain"] = self.chain
         if self.deeplinks():
             payload["deeplinks"] = self.deeplinks()
         if not self.available:
@@ -112,11 +139,21 @@ class PermissionProbe:
             )
             self._cached = snapshot
             return snapshot
+        host = payload.get("host")
+        chain = payload.get("chain")
         snapshot = Permissions(
             accessibility=bool(payload.get("accessibility")),
             screen_recording=bool(payload.get("screen_recording")),
             available=True,
             checked_at=now,
+            host=dict(host) if isinstance(host, dict) else None,
+            chain=[
+                dict(item)
+                for item in chain
+                if isinstance(item, dict)
+            ]
+            if isinstance(chain, list)
+            else [],
         )
         self._cached = snapshot
         return snapshot
@@ -154,14 +191,23 @@ class PermissionProbe:
             links.append(ACCESSIBILITY_DEEPLINK)
         if "screen_recording" in missing:
             links.append(SCREEN_RECORDING_DEEPLINK)
+        if snapshot.has_gui_host():
+            host_label = snapshot.host_label()
+            hint = (
+                f"open the deeplink(s), enable them for {host_label} "
+                "(the app hosting this MCP server), then restart that app"
+            )
+        else:
+            hint = (
+                "open the deeplink(s), but the current host has no GUI identity "
+                "(daemon/launchd or bare CLI); start the service from an authorized "
+                "Terminal or Nini app instead"
+            )
         raise PermissionDenied(
             f"'{tool or 'tool'}' needs macOS permission(s): {', '.join(missing)}",
             data={**snapshot.to_payload(), "missing": missing},
             deeplinks=links,
-            hint=(
-                "open the deeplink(s), enable them for the app hosting this MCP server "
-                "(Terminal/iTerm2/Nini), then restart that app"
-            ),
+            hint=hint,
         )
 
     @staticmethod

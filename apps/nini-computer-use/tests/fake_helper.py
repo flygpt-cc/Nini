@@ -11,6 +11,8 @@ Controls (environment variables):
 ========================================  ==================================
 ``FAKE_HELPER_PERMISSIONS``               ``granted`` (default), ``denied``,
                                           ``accessibility``, ``screen``
+``FAKE_HELPER_HOST_NAME``                 host app name (default ``Terminal``)
+``FAKE_HELPER_HOST_BUNDLE``               host bundle id (default ``com.apple.Terminal``)
 ``FAKE_HELPER_FRONT_APP``                 frontmost app name (default Terminal)
 ``FAKE_HELPER_FRONT_BUNDLE``              frontmost bundle id
 ``FAKE_HELPER_CALLS``                     file to append one JSON line per call
@@ -96,7 +98,28 @@ def main() -> int:
     screen = mode in {"granted", "screen"}
 
     if command == "permissions":
-        print(json.dumps({"ok": True, "accessibility": accessibility, "screen_recording": screen}))
+        host_name = os.environ.get("FAKE_HELPER_HOST_NAME", "Terminal")
+        # An empty name simulates a daemon/launchd host: no bundle id, so the
+        # hint must say "start from an authorized Terminal/Nini app".
+        host_bundle = "" if host_name == "" else os.environ.get(
+            "FAKE_HELPER_HOST_BUNDLE", "com.apple.Terminal"
+        )
+        host = {
+            "pid": int(os.environ.get("FAKE_HELPER_HOST_PID", "100")),
+            "name": host_name,
+            "bundle_id": host_bundle,
+        }
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "accessibility": accessibility,
+                    "screen_recording": screen,
+                    "host": host,
+                    "chain": [host],
+                }
+            )
+        )
         return 0
     if command == "frontmost":
         print(

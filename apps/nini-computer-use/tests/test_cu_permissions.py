@@ -43,6 +43,22 @@ def test_click_without_accessibility_returns_permission_denied_with_deeplink(
     assert "deeplink" in error["hint"]
 
 
+def test_permission_denied_hint_names_the_host_app(service, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_HELPER_PERMISSIONS", "denied")
+    error = error_of(service.call_tool("click", {"x": 1, "y": 2}))
+    # The fake helper reports Terminal as the GUI host TCC will blame.
+    assert "Terminal" in error["hint"]
+    assert error["data"]["host"]["name"] == "Terminal"
+
+
+def test_permission_denied_hint_without_gui_host(service, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_HELPER_PERMISSIONS", "denied")
+    monkeypatch.setenv("FAKE_HELPER_HOST_NAME", "")
+    error = error_of(service.call_tool("click", {"x": 1, "y": 2}))
+    assert "no GUI" in error["hint"]
+    assert "Terminal or Nini app" in error["hint"]
+
+
 def test_screenshot_without_screen_recording_names_that_permission(service, monkeypatch) -> None:
     monkeypatch.setenv("FAKE_HELPER_PERMISSIONS", "accessibility")
     error = error_of(service.call_tool("screenshot", {}))
@@ -94,6 +110,13 @@ def test_permission_snapshot_payload_is_stable(service) -> None:
     assert payload["granted"] is True
     assert payload["missing"] == []
     assert "deeplinks" not in payload
+
+
+def test_permission_snapshot_payload_includes_host_identity(service) -> None:
+    payload = service.probe.snapshot(refresh=True).to_payload()
+    assert payload["host"]["name"] == "Terminal"
+    assert payload["host"]["bundle_id"] == "com.apple.Terminal"
+    assert payload["chain"] == [payload["host"]]
 
 
 def test_probe_returns_unavailable_snapshot_instead_of_raising(nini_home, monkeypatch) -> None:

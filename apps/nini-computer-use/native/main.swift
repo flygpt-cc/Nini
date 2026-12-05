@@ -16,6 +16,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import Foundation
 import ImageIO
 
@@ -102,15 +103,75 @@ struct Options {
 
 // MARK: - permissions
 
+/// Return the parent pid of ``pid`` (0 when unknown, e.g. launchd's parent).
+func parentPid(of pid: Int32) -> Int32 {
+    var info = proc_bsdinfo()
+    let size = proc_pidinfo(
+        pid, PROC_PIDTBSDINFO, 0, &info, Int32(MemoryLayout<proc_bsdinfo>.size)
+    )
+    guard size > 0 else { return 0 }
+    return Int32(info.pbi_ppid)
+}
+
+/// Executable name (``python``, ``Terminal``, …) even for CLI processes that
+/// ``NSRunningApplication`` does not register as apps.
+func processName(of pid: Int32) -> String {
+    var buffer = [CChar](repeating: 0, count: 64)
+    guard proc_name(pid, &buffer, UInt32(buffer.count)) > 0 else { return "" }
+    return String(cString: buffer)
+}
+
+/// Walk from this helper's parent towards launchd.
+///
+/// macOS attributes TCC to the *responsible* process, which in practice is the
+/// first ancestor with a real app identity (Terminal, iTerm2, Nini desktop…),
+/// not this bare ``nini-cu`` executable. The walk reports that process plus the
+/// full chain so ``--doctor`` can tell a human *who* to enable in System
+/// Settings instead of leaving them guessing.
+func hostProcessChain() -> (host: [String: Any], chain: [[String: Any]]) {
+    var chain: [[String: Any]] = []
+    var host: [String: Any] = [:]
+    var pid = getppid()
+    var seen = Set<Int32>()
+    var depth = 0
+
+    while pid > 1 && !seen.contains(pid) && depth < 16 {
+        seen.insert(pid)
+        depth += 1
+
+        let app = NSRunningApplication(processIdentifier: pid)
+        let appName = app?.localizedName ?? ""
+        let name = !appName.isEmpty ? appName : processName(of: pid)
+        let bundle = app?.bundleIdentifier ?? ""
+        var entry: [String: Any] = ["pid": Int(pid)]
+        if !name.isEmpty { entry["name"] = name }
+        if !bundle.isEmpty { entry["bundle_id"] = bundle }
+        chain.append(entry)
+
+        if host.isEmpty && !bundle.isEmpty {
+            host = entry
+        }
+        pid = parentPid(of: pid)
+    }
+
+    if host.isEmpty {
+        host = chain.last ?? [:]
+    }
+    return (host, chain)
+}
+
 func permissionsSnapshot() -> [String: Any] {
     let accessibility = AXIsProcessTrusted()
     let screenRecording = CGPreflightScreenCaptureAccess()
+    let (host, chain) = hostProcessChain()
     return [
         "ok": true,
         "accessibility": accessibility,
         "screen_recording": screenRecording,
         "bundle_id": Bundle.main.bundleIdentifier ?? "",
         "pid": Int(ProcessInfo.processInfo.processIdentifier),
+        "host": host,
+        "chain": chain,
     ]
 }
 

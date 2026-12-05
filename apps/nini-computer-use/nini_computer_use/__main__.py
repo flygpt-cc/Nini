@@ -80,13 +80,28 @@ def _doctor(service: ComputerUseService) -> int:
         print(f"  {label:46s} {'granted' if granted else 'MISSING'}")
         if not granted:
             missing += 1
+
+    snapshot = service.probe.snapshot()
+    host = permissions.get("host") or {}
+    host_label = snapshot.host_label()
+    if snapshot.has_gui_host():
+        print(f"  host       : TCC attributes to: {host_label} (pid {host.get('pid')})")
+        print("               → 在系统设置里给这个 app 授权，不是 nini-cu")
+    elif host_label:
+        print(f"  host       : {host_label} (pid {host.get('pid')}) — no GUI identity")
+    else:
+        print("  host       : no GUI app detected in the parent chain")
+
     if missing:
         for link in permissions.get("deeplinks", []):
             print(f"  grant via  : {link}")
-        print(
-            "  note       : enable it for the app hosting this MCP server "
-            "(Terminal / iTerm2 / Nini), then restart that app."
-        )
+        if snapshot.has_gui_host():
+            print(f"  note       : enable it for {host_label}, then restart that app.")
+        else:
+            print(
+                "  note       : no GUI app to enable — start the service from an "
+                "authorized Terminal or Nini app instead."
+            )
         return 1
     print("  status     : all permissions granted")
     return 0

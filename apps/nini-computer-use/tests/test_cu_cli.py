@@ -37,6 +37,26 @@ def test_doctor_exits_one_and_prints_deeplinks_when_permissions_are_missing(
     assert "Privacy_Accessibility" in out and "Privacy_ScreenCapture" in out
 
 
+def test_doctor_names_the_host_app_tcc_will_blame(
+    capsys, service, fake_helper, monkeypatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_PERMISSIONS", "denied")
+    assert main(["--doctor"]) == 1
+    out = capsys.readouterr().out
+    assert "TCC attributes to" in out and "Terminal" in out
+
+
+def test_doctor_warns_when_host_has_no_gui_identity(
+    capsys, service, fake_helper, monkeypatch
+) -> None:
+    monkeypatch.setenv("FAKE_HELPER_PERMISSIONS", "denied")
+    monkeypatch.setenv("FAKE_HELPER_HOST_NAME", "")
+    assert main(["--doctor"]) == 1
+    out = capsys.readouterr().out
+    assert "no GUI app detected" in out
+    assert "authorized Terminal or Nini app" in out
+
+
 @pytest.mark.parametrize("flag", ["--no-precompile", "--verbose"])
 def test_stdin_eof_shuts_down_cleanly(flag, monkeypatch, fake_helper) -> None:
     import io
