@@ -9,9 +9,11 @@ told the user "本回合已自动继续 0 次（共 18 步），达到上限" �
 true. Two real bugs:
 
 * the copy never named the budget, so a token-budget stop read as a step limit;
-* ``_usage_tokens`` charged ``input + output + reasoning``, and ``input_tokens``
-  is the provider's ``prompt_tokens`` *including* the prompt-cache hit. Cached
-  tokens cost ~10x less, so the 400k budget drained orders of magnitude early.
+* ``_usage_tokens`` charged ``input + output + reasoning``, but ``input_tokens``
+  is the provider's ``prompt_tokens`` *including* the prompt-cache hit and
+  ``output_tokens`` is ``completion_tokens`` *including* reasoning. Cached tokens
+  cost ~10x less and thinking tokens were charged twice, so the 400k budget
+  drained orders of magnitude early.
 
 These tests pin the accounting, the copy and the new optional ``turn.finished``
 fields (``budget_hit`` / ``tokens_used`` / ``budget``).
@@ -65,15 +67,16 @@ async def last_assistant_text(runtime, session_id) -> str:
 # ---------------------------------------------------------------------------
 
 
-def test_usage_tokens_without_a_cache_is_input_plus_output_plus_reasoning():
+def test_usage_tokens_without_a_cache_is_input_plus_output():
+    """`output_tokens` is raw `completion_tokens`; reasoning is already inside it."""
     usage = Usage(input_tokens=1000, output_tokens=100, reasoning_tokens=50)
-    assert _usage_tokens(usage) == 1150
+    assert _usage_tokens(usage) == 1100
 
 
 def test_usage_tokens_subtracts_the_prompt_cache_hit():
     """`input_tokens` is `prompt_tokens` (cache included); only the miss counts."""
     usage = Usage(input_tokens=1000, output_tokens=100, reasoning_tokens=50, cached_tokens=900)
-    assert _usage_tokens(usage) == 250, "100 non-cached input + 100 output + 50 reasoning"
+    assert _usage_tokens(usage) == 200, "100 non-cached input + 100 output"
 
 
 def test_usage_tokens_is_zero_when_every_input_token_was_cached():
@@ -293,7 +296,7 @@ async def test_the_closing_row_carries_the_whole_turns_raw_usage(tmp_path):
         "reasoning_tokens": 40,
         "cached_tokens": 4000,
     }, "the closing row reports the whole turn; its own round said nothing"
-    assert finished["tokens_used"] == 1140, "the budget keeps the non-cached view"
+    assert finished["tokens_used"] == 1100, "the budget keeps the non-cached view"
     await runtime.stop()
 
 

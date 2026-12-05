@@ -1047,9 +1047,11 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
    并带可选字段 `budget_hit: "tokens" | "seconds"`、`tokens_used`、`budget`
    （`budget` 的单位由 `budget_hit` 决定：token 数或秒数）。三个字段都可缺省，
    老客户端忽略；`reason` 枚举不变。
-5. `turn_budget_tokens` **只计真实工作量**：`input_non_cached + output + reasoning`
-   （`input_tokens - cached_tokens`，下限 0）。缓存命中的 prompt token 便宜一个数量级，
-   不计入预算，否则预算会提前几个数量级耗尽。
+5. `turn_budget_tokens` **只计真实工作量**：`input_non_cached + output`
+   （`input_tokens - cached_tokens`，下限 0）。`output` 即提供方的
+   `completion_tokens`，已经包含 reasoning token
+   （`completion_tokens_details.reasoning_tokens` 是其子集，不能重复加）。
+   缓存命中的 prompt token 便宜一个数量级，不计入预算，否则预算会提前几个数量级耗尽。
 6. 客户端：
    - 收到 checkpoint → 在对应消息后渲染一行 `↳ 已自动继续 ×N`（可点击展开细节）；
    - 收到 `checkpoint_exhausted` → 显示「继续」动作，复用同一会话上下文；

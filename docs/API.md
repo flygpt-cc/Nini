@@ -130,8 +130,9 @@ GET /ws?since=L  ->  hello(seq=0)  ->  只收 seq > L 的事件
   「已完成 / 剩余步骤」小结，再收尾；客户端据此显示「继续」动作，复用同一会话上下文。
   预算超限时额外带 `budget_hit: "tokens" | "seconds"`、`tokens_used` 与 `budget`（单位跟
   `budget_hit` 走：token 数或秒数），三者都可缺省，`reason` 枚举不变。
-  `NINI_TURN_BUDGET_TOKENS` 只计 `input_non_cached + output + reasoning`（缓存命中的 prompt
-  token 不计入），否则预算会提前几个数量级耗尽。
+  `NINI_TURN_BUDGET_TOKENS` 只计 `input_non_cached + output`（缓存命中的 prompt token 不计入；
+  `output` = 提供方的 `completion_tokens`，已含 reasoning，不能重复加），否则预算会提前几个
+  数量级耗尽。
 - `duration_ms` 含工具执行时间；`steps` = 模型轮次（TUI「完成 · N 步」；含自动继续的轮次与收尾轮）。
 - `error` 只有 `reason="error"` 时出现，是一行摘要（`<code>: <message>`），不是堆栈。
 - 空响应 / 只有工具 / 检查点用尽时，服务端会在 assistant 消息上追加一条可见 `text` part

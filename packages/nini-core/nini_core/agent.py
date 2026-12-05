@@ -129,8 +129,9 @@ Checked after every step; exceeding it ends the turn through the same
 DEFAULT_TURN_BUDGET_TOKENS = 400_000
 """Contract §34: token ceiling of one turn.
 
-Counted as ``input_non_cached + output + reasoning`` — prompt cache hits are not
-budgeted (they cost ~10x less and would drain the budget far too early).
+Counted as ``input_non_cached + output`` — prompt cache hits are not budgeted
+(they cost ~10x less and would drain the budget far too early), and reasoning
+tokens are already inside the provider's ``completion_tokens`` (``output``).
 """
 
 CONTINUE_DIRECTIVE = (
@@ -298,13 +299,18 @@ def _usage_tokens(usage: Usage) -> int:
     the cached part of the prompt. A cache hit costs about an order of magnitude
     less, so charging it to the budget drains the budget orders of magnitude too
     early (a 44 s / 18 step turn reported "budget exhausted"). Only the
-    non-cached input, output and reasoning tokens count.
+    non-cached input and the output count.
+
+    ``output_tokens`` is the provider's ``completion_tokens``. OpenAI and
+    DeepSeek both report ``completion_tokens_details.reasoning_tokens`` as a
+    *subset* of ``completion_tokens``, so adding ``reasoning_tokens`` on top
+    would charge every thinking token twice.
 
     ``input_tokens - cached_tokens`` is floored at 0: a provider that reports
     ``cached_tokens > input_tokens`` is broken, not a negative budget.
     """
     input_non_cached = int(usage.input_tokens) - int(usage.cached_tokens)
-    return max(0, input_non_cached) + int(usage.output_tokens) + int(usage.reasoning_tokens)
+    return max(0, input_non_cached) + int(usage.output_tokens)
 
 
 def _add_usage(total: Usage, usage: Usage) -> Usage:

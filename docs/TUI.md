@@ -734,9 +734,10 @@ import，帧号是入参，可用假时钟断言）+ `widgets.py::TurnStatus`（
 18 步、0 次自动继续、44 秒。既不是步数上限也不是自动继续上限，**是 token 预算**；
 旧文案把原因全说错了。两处修正：
 
-1. **口径**：`turn_budget_tokens` 只计 `input_non_cached + output + reasoning`
-   （`input_tokens - cached_tokens`，下限 0）。缓存命中的 prompt token 便宜一个数量级，
-   算进预算会让 400k 提前几个数量级耗尽（契约 §34 rule 5）。
+1. **口径**：`turn_budget_tokens` 只计 `input_non_cached + output`
+   （`input_tokens - cached_tokens`，下限 0）。`output` 即提供方的
+   `completion_tokens`，已含 reasoning token，不能重复加。缓存命中的 prompt token
+   便宜一个数量级，算进预算会让 400k 提前几个数量级耗尽（契约 §34 rule 5）。
 2. **文案**：引擎写进转录的 notice 与状态行都按 `turn.finished.budget_hit` 分三路：
 
 ```
