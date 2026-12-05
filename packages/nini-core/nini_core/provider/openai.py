@@ -126,11 +126,22 @@ class OpenAICompatProvider:
                     if isinstance(obj.get("usage"), dict):
                         completion_details = obj["usage"].get("completion_tokens_details") or {}
                         prompt_details = obj["usage"].get("prompt_tokens_details") or {}
+                        # DeepSeek reports the cache hit as the top-level
+                        # ``prompt_cache_hit_tokens`` (``prompt_tokens`` = hit + miss);
+                        # OpenAI reports it as ``prompt_tokens_details.cached_tokens``.
+                        # Reading both shapes keeps the turn budget from charging the
+                        # cached prefix as real work (which made long sessions trip the
+                        # token budget every few steps).
+                        cached_tokens = int(
+                            obj["usage"].get("prompt_cache_hit_tokens")
+                            or prompt_details.get("cached_tokens")
+                            or 0
+                        )
                         usage = Usage(
                             input_tokens=int(obj["usage"].get("prompt_tokens") or 0),
                             output_tokens=int(obj["usage"].get("completion_tokens") or 0),
                             reasoning_tokens=int(completion_details.get("reasoning_tokens") or 0),
-                            cached_tokens=int(prompt_details.get("cached_tokens") or 0),
+                            cached_tokens=cached_tokens,
                         )
                     for choice in obj.get("choices") or []:
                         delta = choice.get("delta") or {}
