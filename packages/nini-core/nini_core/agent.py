@@ -481,6 +481,12 @@ class Agent:
         # runtime right before `start()`, consumed by every `_transcript()` call
         # of that turn and dropped when the turn ends — never persisted.
         self._turn_system: dict[str, str] = {}
+        # Directories the running turn may read even though they sit outside the
+        # workspace (the base dir of each skill it expanded). Same lifecycle as
+        # `_turn_system`: set by the runtime next to the append, dropped when the
+        # turn ends. Kept apart from the append text on purpose — the tool layer
+        # needs paths, not the prose that mentions them.
+        self._turn_readable: dict[str, tuple[Any, ...]] = {}
         # Contract §34: the in-turn system-level directive of the *running* turn
         # (automatic continuation / wrap-up). Same lifecycle as `_turn_system`,
         # but engine-owned: it is replaced at each checkpoint and never persisted,
@@ -546,6 +552,24 @@ class Agent:
             self._turn_system[session_id] = text
         else:
             self._turn_system.pop(session_id, None)
+
+    def set_turn_readable_roots(self, session_id: str, roots: tuple[Any, ...]) -> None:
+        """Declare paths this turn may read without an external-path approval.
+
+        Set by the runtime beside :meth:`set_turn_system`, because the roots are
+        exactly the ``dir="…"`` directories of the skills that append names.
+
+        Resolved here rather than at each use so the stored value has one shape
+        (absolute, symlink-free ``Path``) no matter which caller set it — the
+        tool layer's containment check compares against resolved paths, and a
+        raw string would silently never match.
+        """
+
+        resolved = tuple(Path(root).expanduser().resolve() for root in roots)
+        if resolved:
+            self._turn_readable[session_id] = resolved
+        else:
+            self._turn_readable.pop(session_id, None)
 
     def set_turn_directive(self, session_id: str, text: str | None) -> None:
         """Attach (or clear) the engine's own system-level in-turn directive.
@@ -626,6 +650,7 @@ class Agent:
         self._last_turns.pop(session_id, None)
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)
+        self._turn_readable.pop(session_id, None)
         self._turn_directive.pop(session_id, None)
         self._turn_ctx.pop(session_id, None)
         self._pending_user_message.pop(session_id, None)
@@ -713,6 +738,7 @@ class Agent:
         self._state.clear()
         self._turn_started.clear()
         self._turn_system.clear()
+        self._turn_readable.clear()
         self._turn_directive.clear()
         self._turn_ctx.clear()
         self._pending_user_message.clear()
@@ -756,6 +782,7 @@ class Agent:
             self.permissions.end_turn(session_id, turn_id)
             self._turns.pop(session_id, None)
             self._turn_system.pop(session_id, None)
+            self._turn_readable.pop(session_id, None)
             self._turn_directive.pop(session_id, None)
             self._scopes.pop(session_id, None)
             self._state.pop(session_id, None)
@@ -824,9 +851,7 @@ class Agent:
             log.debug("could not drain subagent usage for %s", session_id, exc_info=True)
             return (0, 0)
 
-    async def _detach_round(
-        self, session_id: str, turn: dict[str, Any], tokens_used: int
-    ) -> bool:
+    async def _detach_round(self, session_id: str, turn: dict[str, Any], tokens_used: int) -> bool:
         """Resolve this turn's detached children; ``True`` = take one more round.
 
         ADR-0024 §4. Three things have to hold before the turn spends another
@@ -1061,6 +1086,12 @@ class Agent:
             subagents=self.subagents,
             request_external=_request_external,
             external_refusals=refusals,
+            # The skills this turn expanded name their own base directory in the
+            # injected text (`dir="…"`, `scripts/…`, `offset=`), so reading it is
+            # following instructions, not a new request. Without this the hint was
+            # undeliverable exactly where it mattered most: a subagent's dialog
+            # has no one to answer it and is denied immediately.
+            readable_roots=self._turn_readable.get(session_id, ()),
         )
 
         # Contract §29: one "step" is one model round; tool-only turns are what
@@ -2219,6 +2250,7 @@ class Agent:
         self._scopes.pop(session_id, None)
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)
+        self._turn_readable.pop(session_id, None)
         self._turn_ctx.pop(session_id, None)
         self._pending_user_message.pop(session_id, None)
         self._pending_enqueued_at.pop(session_id, None)

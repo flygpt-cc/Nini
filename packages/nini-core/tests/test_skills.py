@@ -10,6 +10,7 @@ from core_helpers import wait_until
 from nini_core import EchoProvider, SqliteRuntime
 from nini_core.errors import SkillNotFound
 from nini_core.skills import (
+    MAX_LISTED_HEADINGS,
     MAX_SKILL_BYTES,
     Skill,
     expand_skills,
@@ -225,6 +226,40 @@ async def test_the_cap_note_says_where_to_resume_reading(tmp_path) -> None:
             assert file_lines[int(line)].strip() == f"## {heading}"
 
 
+async def test_the_heading_map_says_how_many_it_did_not_list(tmp_path) -> None:
+    """A bare "…" reads as "that's all" — the exact dead end the map prevents.
+
+    The map is capped so a 40-section skill cannot flood the prompt, but a cap
+    that does not announce itself tells the model the tail has no more sections.
+    """
+
+    # Enough sections that several fall past the cap *and* past the 8-name map.
+    sections = "".join(f"\n## section {n}\n" + ("filler line\n" * 40) for n in range(20))
+    write_skill(tmp_path / "skills", "many", "---\nname: many\ndescription: d\n---\n" + sections)
+    skills = load_skills(home=tmp_path, opencode_dir=tmp_path / "missing")
+    body = skill_body(skills[0])
+
+    listed = body.split("未注入的章节：")[1].rstrip("]")
+    entries = [entry.strip() for entry in listed.split("；") if entry.strip()]
+    named = [entry for entry in entries if " @" in entry]
+    assert len(named) == MAX_LISTED_HEADINGS
+    # The overflow entry carries a count, and the count matches what is missing.
+    overflow = [entry for entry in entries if "@" not in entry]
+    assert len(overflow) == 1
+    hidden = int(re.search(r"另有 (\d+) 个", overflow[0]).group(1))
+
+    # Recount from the file: every section heading the map never names.
+    injected = body.rsplit("\n\n[已截断", 1)[0]
+    file_lines = Path(skills[0].path).read_text(encoding="utf-8").split("\n")
+    unread = [
+        line[3:].strip()
+        for line in file_lines
+        if line.startswith("## ") and line not in injected.split("\n")
+    ]
+    assert hidden == len(unread) - len(named)
+    assert hidden > 0  # otherwise this test proves nothing
+
+
 async def test_crlf_skill_still_yields_correct_offsets(tmp_path) -> None:
     """A CRLF file must not skew the offsets.
 
@@ -359,3 +394,52 @@ async def test_explicit_skill_list_is_not_re_scanned(tmp_path) -> None:
     )
     assert runtime.skills == [skill]
     await runtime.stop()
+
+
+async def test_a_turn_that_expands_a_skill_can_read_that_skill(tmp_path) -> None:
+    """The paths the append names must actually be readable when a turn runs.
+
+    `expand_skills` hands the model `dir="…"` and (for a capped body) a `read
+    offset=N` hint. Both live outside the workspace, so without the readable-root
+    wiring the agent's own instructions are the one thing its `read` tool cannot
+    follow — and in a subagent (no approver) it cannot even ask.
+    """
+
+    write_skill(tmp_path / "skills", "release-notes")
+    base = tmp_path / "skills" / "release-notes"
+    (base / "scripts").mkdir()
+    (base / "scripts" / "notes.sh").write_text("echo notes\n", encoding="utf-8")
+    skills = load_skills(home=tmp_path, opencode_dir=tmp_path / "missing")
+
+    seen: list[tuple[Path, ...]] = []
+
+    class WatchingProvider(EchoProvider):
+        """Samples the turn state at the moment the model is actually called."""
+
+        async def stream(self, messages, tools=None, *, model=None):
+            seen.append(runtime.agent._turn_readable.get(session.id, ()))
+            async for event in super().stream(messages, tools, model=model):
+                yield event
+
+    provider = WatchingProvider()
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=tmp_path / "ws",
+        provider=provider,
+        auto_allow={"bash"},
+        skills=skills,
+    )
+    await runtime.start()
+    session = await runtime.create_session("skills")
+    try:
+        await runtime.prompt(session.id, "run @skill:release-notes")
+        await wait_until(lambda: not runtime.agent.is_running(session.id))
+        await wait_until(lambda: len(provider.calls) >= 1)
+
+        # The skill's own dir was declared readable while the turn ran...
+        assert seen, "the provider was never called"
+        assert base.resolve() in seen[0]
+        # ...and the declaration died with the turn, like the append it came from.
+        assert runtime.agent._turn_readable == {}, "roots must not outlive the turn"
+    finally:
+        await runtime.stop()

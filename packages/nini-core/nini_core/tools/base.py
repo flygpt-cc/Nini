@@ -88,9 +88,32 @@ class ToolContext:
     #: is captured where the permission outcome still exists and read back when
     #: the tool part is recorded.
     external_refusals: list[tuple[str, str | None]] | None = None
+    #: Directories the turn may **read** without an approval, even though they
+    #: sit outside the workspace. Today that is the base directory of each skill
+    #: this turn expanded.
+    #:
+    #: This exists because a skill's own text hands the model paths it must
+    #: follow — ``dir="<base>"``, ``scripts/…``, and the ``offset=`` hint on a
+    #: capped body — and every one of those used to land on the ``external_path``
+    #: dialog. Outside an attended session that dialog is not an inconvenience
+    #: but a wall: a subagent has no one to answer it (``UNATTENDED_REASON``), so
+    #: the documented way to read the rest of a skill was exactly the case where
+    #: it could not run. Read-only by construction: only call sites that pass
+    #: ``for_read=True`` to :func:`resolve_path` consult this list, so the
+    #: ``write``/``edit``/``bash`` paths keep asking exactly as before.
+    readable_roots: tuple[Path, ...] = ()
 
     def __post_init__(self) -> None:
         self.workspace = Path(self.workspace).resolve()
+        self.readable_roots = tuple(
+            Path(root).expanduser().resolve() for root in self.readable_roots
+        )
+
+
+def _outside(root: Path, path: Path) -> bool:
+    """True when *path* is neither *root* nor beneath it."""
+
+    return path != root and not path.is_relative_to(root)
 
 
 def safe_path(root: Path | str, path: str | None, *, must_exist: bool = False) -> Path:
@@ -106,7 +129,7 @@ def safe_path(root: Path | str, path: str | None, *, must_exist: bool = False) -
     if not candidate.is_absolute():
         candidate = workspace / candidate
     resolved = candidate.resolve()
-    if resolved != workspace and not resolved.is_relative_to(workspace):
+    if _outside(workspace, resolved):
         raise ToolError(
             f"path escapes workspace: {raw} (workspace={workspace})", code="path_escape"
         )
@@ -115,7 +138,19 @@ def safe_path(root: Path | str, path: str | None, *, must_exist: bool = False) -
     return resolved
 
 
-async def resolve_path(ctx: ToolContext, path: str | None, *, must_exist: bool = False) -> Path:
+def _within_readable_roots(ctx: ToolContext, resolved: Path) -> bool:
+    """True when *resolved* is inside a directory this turn may read freely."""
+
+    return any(not _outside(root, resolved) for root in ctx.readable_roots)
+
+
+async def resolve_path(
+    ctx: ToolContext,
+    path: str | None,
+    *,
+    must_exist: bool = False,
+    for_read: bool = False,
+) -> Path:
     """Resolve ``path``, asking for approval before leaving the workspace.
 
     The workspace states where work happens *by default*. A path that lands
@@ -123,6 +158,16 @@ async def resolve_path(ctx: ToolContext, path: str | None, *, must_exist: bool =
     refused only when that approval is refused. Keeping the boundary declarative
     is what makes it honest — a hard wall here does not stop a ``bash`` command
     from ``cd``-ing anywhere, it only pushes the model into doing exactly that.
+
+    ``for_read=True`` is what lets a path inside
+    :attr:`ToolContext.readable_roots` skip the question: those roots are the
+    base directories of the skills this turn expanded, so *reading* them is the
+    turn following its own instructions rather than a new request. The flag is
+    opt-in per call site and never inferred from the directory, because the same
+    helper serves ``write``/``edit``/``bash`` — and "the model can read its own
+    skill" must not quietly become "the model can edit its own skill".
+    ``must_exist`` still applies either way: the exemption is about *where*, not
+    *what*.
     """
     workspace = Path(ctx.workspace).resolve()
     raw = str(path).strip() if path not in (None, "") else "."
@@ -130,7 +175,8 @@ async def resolve_path(ctx: ToolContext, path: str | None, *, must_exist: bool =
     if not candidate.is_absolute():
         candidate = workspace / candidate
     resolved = candidate.resolve()
-    if resolved != workspace and not resolved.is_relative_to(workspace):
+    exempt = for_read and _within_readable_roots(ctx, resolved)
+    if not exempt and _outside(workspace, resolved):
         if ctx.request_external is None:
             raise ToolError(
                 f"path escapes workspace: {raw} (workspace={workspace})", code="path_escape"

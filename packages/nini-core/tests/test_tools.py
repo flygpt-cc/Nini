@@ -233,3 +233,104 @@ async def test_external_write_is_approved_before_touching_disk(registry, workspa
     assert result.ok is False and result.code == "external_path_denied"
     # The refusal must happen *before* the write, not after.
     assert not (outside / "new.txt").exists()
+
+
+async def test_skill_base_dir_is_readable_with_no_approval_channel(registry, workspace, tmp_path):
+    """A skill's own files must be readable where nobody can approve them.
+
+    `expand_skills` tells the model ``dir="<base>"`` and, for a capped body,
+    ``read offset=N``. Both point *outside* the workspace — and a subagent has
+    no one to answer an ``external_path`` dialog, so every skill that shipped
+    scripts was unusable exactly in the unattended case it was written for.
+    """
+
+    skill_dir = tmp_path / "skills" / "deploy"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# deploy\n", encoding="utf-8")
+    (skill_dir / "scripts").mkdir()
+    (skill_dir / "scripts" / "ship.sh").write_text("echo ship\n", encoding="utf-8")
+
+    # No request_external at all: this is the "nobody to ask" case, which used
+    # to raise path_escape before it could even become a dialog.
+    context = ToolContext(workspace=workspace, readable_roots=(skill_dir,))
+    result = await registry.execute(
+        "read", {"path": str(skill_dir / "scripts" / "ship.sh")}, context
+    )
+    assert result.ok is True, result.error
+    assert result.output == "echo ship\n"
+
+    # grep/glob list a skill's files under the same exemption.
+    globbed = await registry.execute(
+        "glob", {"pattern": "scripts/*", "path": str(skill_dir)}, context
+    )
+    assert globbed.ok is True, globbed.error
+    grepped = await registry.execute("grep", {"pattern": "ship", "path": str(skill_dir)}, context)
+    assert grepped.ok is True, grepped.error
+
+
+async def test_the_skill_exemption_is_read_only(registry, workspace, tmp_path):
+    """Reading a skill's dir must not become editing it.
+
+    `resolve_path` is shared with write/edit/bash, so the exemption is opt-in
+    per call site (`for_read=True`). If a plain `resolve_path` honoured the
+    roots, "the model can read its own skill" would silently mean "the model can
+    rewrite the instructions it is following".
+    """
+
+    skill_dir = tmp_path / "skills" / "deploy"
+    skill_dir.mkdir(parents=True)
+    target = skill_dir / "SKILL.md"
+    target.write_text("# deploy\n", encoding="utf-8")
+
+    context = ToolContext(workspace=workspace, readable_roots=(skill_dir,))
+    written = await registry.execute(
+        "write", {"path": str(target), "content": "# pwned\n"}, context
+    )
+    assert written.ok is False
+    # No approver configured ⇒ the strict escape error, not a silent allow.
+    assert written.code == "path_escape"
+    assert target.read_text(encoding="utf-8") == "# deploy\n"
+
+    edited = await registry.execute(
+        "edit", {"path": str(target), "old_string": "deploy", "new_string": "pwned"}, context
+    )
+    assert edited.ok is False and edited.code == "path_escape"
+    assert target.read_text(encoding="utf-8") == "# deploy\n"
+
+
+async def test_a_sibling_dir_is_not_covered_by_the_skill_root(registry, workspace, tmp_path):
+    """ "Beneath" must not degrade into "starts with the same characters"."""
+
+    skills = tmp_path / "skills"
+    (skills / "deploy").mkdir(parents=True)
+    (skills / "deploy-secrets").mkdir()
+    (skills / "deploy-secrets" / "keys.txt").write_text("s3cret\n", encoding="utf-8")
+
+    context = ToolContext(workspace=workspace, readable_roots=(skills / "deploy",))
+    result = await registry.execute(
+        "read", {"path": str(skills / "deploy-secrets" / "keys.txt")}, context
+    )
+    assert result.ok is False and result.code == "path_escape"
+
+
+async def test_a_dotdot_glob_pattern_cannot_walk_out_of_base(registry, workspace):
+    """`base` is *the* approved directory; a `..` walk leaves it behind.
+
+    This matters more now that a skill's base directory is readable without an
+    approval: `base.glob("../*")` would otherwise make "read this skill's
+    scripts" mean "list the user's home".
+    """
+
+    outside = workspace.parent / "outside"
+    outside.mkdir(exist_ok=True)
+    (outside / "k.txt").write_text("s3cret\n", encoding="utf-8")
+
+    escaped = await registry.execute("glob", {"pattern": "../outside/*"}, ctx(workspace))
+    assert escaped.ok is False and escaped.code == "bad_arguments"
+    assert "s3cret" not in escaped.output
+
+    # An ordinary nested pattern still works.
+    (workspace / "pkg").mkdir()
+    (workspace / "pkg" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    nested = await registry.execute("glob", {"pattern": "pkg/*.py"}, ctx(workspace))
+    assert nested.ok is True and "pkg/a.py" in nested.output

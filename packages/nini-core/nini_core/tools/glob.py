@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from .base import Tool, ToolContext, ToolError, ToolResult, relative, require_str, resolve_path
@@ -23,11 +24,16 @@ class GlobTool(Tool):
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         pattern = require_str(args, "pattern")
-        base = await resolve_path(ctx, args.get("path") or ".", must_exist=True)
+        base = await resolve_path(ctx, args.get("path") or ".", must_exist=True, for_read=True)
         if not base.is_dir():
             raise ToolError("path must be a directory for glob", code="not_a_directory")
         if pattern.startswith("/"):
             raise ToolError("pattern must be relative", code="bad_arguments")
+        # `..` would walk out of `base` and enumerate files nobody approved —
+        # and `base` is itself an approved-or-exempt directory, so the walk has
+        # to stay beneath it rather than merely beneath the workspace.
+        if ".." in Path(pattern).parts:
+            raise ToolError("pattern must not contain '..'", code="bad_arguments")
         try:
             matches = sorted(base.glob(pattern))
         except (NotImplementedError, ValueError) as exc:

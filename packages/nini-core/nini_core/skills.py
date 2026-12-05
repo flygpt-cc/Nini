@@ -327,15 +327,17 @@ def _remaining_headings(injected: str, body: str, *, line_shift: int = 0) -> lis
     """
 
     seen_lines = injected.count("\n")
-    out: list[str] = []
-    for index, line in enumerate(body.split("\n")):
-        if index <= seen_lines or not line.startswith("## "):
-            continue
-        out.append(f"{line[3:].strip()} @{line_shift + index}")
-        if len(out) >= MAX_LISTED_HEADINGS:
-            out.append("…")
-            break
-    return out
+    found = [
+        f"{line[3:].strip()} @{line_shift + index}"
+        for index, line in enumerate(body.split("\n"))
+        if index > seen_lines and line.startswith("## ")
+    ]
+    if len(found) <= MAX_LISTED_HEADINGS:
+        return found
+    # A bare "…" hides not just the names but *how many* — a model reading it
+    # concludes the map is complete and stops, which is the dead end this note
+    # exists to prevent. Say the size of what is not shown.
+    return [*found[:MAX_LISTED_HEADINGS], f"…另有 {len(found) - MAX_LISTED_HEADINGS} 个"]
 
 
 def expand_skills(
@@ -384,6 +386,31 @@ def expand_skills(
     return header + "\n\n" + "\n\n".join(blocks)
 
 
+def skill_base_dirs(names: Sequence[str], skills: Sequence[Skill]) -> tuple[Path, ...]:
+    """Base directories of the local skills among *names* (deduplicated, ordered).
+
+    Exactly the directories ``expand_skills`` names in its ``dir="…"`` attribute,
+    collected separately so the turn can declare them readable without parsing
+    its own prompt text back out. A remote skill contributes nothing: it was
+    localized to ``<cache>/bodies/<name>.md``, whose siblings are other bodies
+    rather than that skill's files. Returned paths are resolved so the tool layer
+    can compare them against the paths it already resolves.
+    """
+
+    dirs: list[Path] = []
+    for name in names:
+        skill = find_skill(skills, name)
+        if skill is None:
+            continue
+        path = Path(skill.path)
+        if path.name != SKILL_FILE:
+            continue
+        base = path.parent.resolve()
+        if base not in dirs:
+            dirs.append(base)
+    return tuple(dirs)
+
+
 def render_skill_block(text: str, skills: Sequence[Skill]) -> str | None:
     """Alias kept for callers that read better as "render" than "expand"."""
 
@@ -405,5 +432,6 @@ __all__ = [
     "referenced_skills",
     "render_skill_block",
     "scan_dir",
+    "skill_base_dirs",
     "skill_body",
 ]

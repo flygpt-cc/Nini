@@ -66,7 +66,7 @@ from .permission import PermissionManager, normalize_decision
 from .provider import provider_from_env
 from .provider.base import Provider
 from .roots import RootSet, project_id, project_row, real_path
-from .skills import Skill, expand_skills, load_skills, referenced_skills
+from .skills import Skill, expand_skills, load_skills, referenced_skills, skill_base_dirs
 from .store import SessionBefore, SessionCursor, SqliteStore, Store
 from .subagent import (
     SUBAGENT_MAX_DEPTH,
@@ -1412,6 +1412,11 @@ class RuntimeBase:
         # system append (never stored, never replayed). An unknown name fails
         # the request with 400 skill_not_found *before* anything is persisted.
         skill_append = None
+        # Base dirs of the skills expanded this turn. Collected with the append
+        # because the *same* names drive both: the text names each `dir="…"` and
+        # the tool layer must let `read`/`grep`/`glob` reach those dirs, or the
+        # instructions the append just handed the model are unexecutable.
+        skill_roots: tuple[Path, ...] = ()
         if referenced_skills(text):
             # The scan itself is lazy: a prompt without `@skill:` never reads
             # the skills directory at all.
@@ -1422,6 +1427,7 @@ class RuntimeBase:
                     [skill for skill in self.skills if skill.name in requested]
                 )
                 skill_append = expand_skills(text, body_ready)
+                skill_roots = skill_base_dirs(referenced_skills(text), body_ready)
             except SkillNotFound:
                 raise
         key = _prompt_key(client_request_id)
@@ -1431,7 +1437,13 @@ class RuntimeBase:
         # unconditionally.
         if queue and (self.agent.is_running(session_id) or self._prompt_queues.get(session_id)):
             return await self._enqueue_prompt(
-                session_id, text, normalized_attachments, key, skill_append, priority=priority
+                session_id,
+                text,
+                normalized_attachments,
+                key,
+                skill_append,
+                skill_roots,
+                priority=priority,
             )
         message_id = new_id("msg")
         if key is not None:
@@ -1452,7 +1464,7 @@ class RuntimeBase:
                 info = self.agent.running_info(session_id)
                 raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
             await self._insert_user_message(
-                session_id, text, normalized_attachments, message_id, skill_append
+                session_id, text, normalized_attachments, message_id, skill_append, skill_roots
             )
             # Contract §29: the turn event names the user message that opened it.
             self.agent.start(session_id, message_id=message_id)
@@ -1471,6 +1483,7 @@ class RuntimeBase:
         normalized_attachments: list[dict[str, Any]],
         message_id: str,
         skill_append: str | None,
+        skill_roots: tuple[Path, ...] = (),
     ) -> dict[str, Any]:
         """Persist one user message + parts and publish ``message.created``.
 
@@ -1498,6 +1511,9 @@ class RuntimeBase:
             await self._add_part(message, index, "file", state=attachment)
         if skill_append:
             self.agent.set_turn_system(session_id, skill_append)
+        # Set unconditionally beside the append: a turn that expands no skill
+        # must clear whatever the previous turn declared, not inherit it.
+        self.agent.set_turn_readable_roots(session_id, skill_roots)
         return message
 
     # -- prompt queue (contract §28) --------------------------------------
@@ -1532,6 +1548,7 @@ class RuntimeBase:
         normalized_attachments: list[dict[str, Any]],
         key: str | None,
         skill_append: str | None,
+        skill_roots: tuple[Path, ...] = (),
         *,
         priority: bool = False,
     ) -> dict[str, Any]:
@@ -1564,6 +1581,7 @@ class RuntimeBase:
             "attachments": normalized_attachments,
             "client_request_id": key,
             "skill_append": skill_append,
+            "skill_roots": skill_roots,
             "created_at": iso_now(),
         }
         if priority:
@@ -1764,7 +1782,12 @@ class RuntimeBase:
                 return message_id
         try:
             await self._insert_user_message(
-                session_id, text, normalized_attachments, message_id, item.get("skill_append")
+                session_id,
+                text,
+                normalized_attachments,
+                message_id,
+                item.get("skill_append"),
+                item.get("skill_roots") or (),
             )
         except BaseException:
             if key is not None:

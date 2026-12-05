@@ -64,7 +64,7 @@ class GrepTool(Tool):
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         pattern = require_str(args, "pattern")
-        base = await resolve_path(ctx, args.get("path") or ".", must_exist=True)
+        base = await resolve_path(ctx, args.get("path") or ".", must_exist=True, for_read=True)
         name_glob = args.get("glob") or None
         flags = re.IGNORECASE if args.get("ignore_case") else 0
         try:
