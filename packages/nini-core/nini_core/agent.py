@@ -26,6 +26,7 @@ import logging
 import os
 import re
 import time
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -766,6 +767,14 @@ class Agent:
         )
         turn_id = turn["id"]
         self._turns[session_id] = turn_id
+        # Pin the oldest history message this turn may keep. The count window
+        # used to slide on *every* step, which dropped a message from the front
+        # of the request each time and invalidated the provider's prompt cache
+        # (`cached_tokens` collapsed to the system prompt only). Fixing the floor
+        # for the whole turn keeps the prefix byte-identical across steps; the
+        # window may slide again at the next turn boundary, the one unavoidable
+        # cache miss.
+        await self._pin_history_floor(session_id, turn)
         try:
             # Contract §29: turn.started comes after the user message and after
             # the session is visibly `running`, before the first model call.
@@ -843,6 +852,36 @@ class Agent:
         }
         self._turn_ctx[session_id] = turn
         return turn
+
+    async def _pin_history_floor(self, session_id: str, turn: dict[str, Any]) -> None:
+        """Pin the oldest stored message the transcript may keep for this turn.
+
+        The default transcript is a sliding window of ``budget.messages`` stored
+        messages, recomputed on every provider call. Inside a multi-step turn
+        that means each request begins one message later than the last, so the
+        prompt prefix changes at step 2 and the provider's prompt cache (which
+        matches on the *longest identical prefix*) hits only the system prompt —
+        roughly ``1k`` cached tokens instead of the whole prefix, which is what
+        drained a 400k token budget in an 18-step turn (2026-12-06 report).
+
+        Fix: compute the window's left edge once, when the turn starts, and keep
+        it fixed while the turn runs. The window slides again at the next turn
+        boundary — a cache miss there is unavoidable, but it happens once per
+        turn instead of once per step.
+
+        ``None`` means "history is shorter than the window; keep everything".
+        """
+        turn["history_floor"] = None
+        turn["history_floor_lost"] = False
+        try:
+            rows = await self.store.list_messages(
+                session_id, limit=max(200, self.budget.messages + 20)
+            )
+        except Exception:  # noqa: BLE001 - a floor is an optimisation, not a rule
+            log.debug("could not read history for %s; window stays dynamic", session_id)
+            return
+        if len(rows) > self.budget.messages:
+            turn["history_floor"] = rows[-self.budget.messages]["id"]
 
     async def _publish_turn_started(self, session_id: str, turn: dict[str, Any]) -> None:
         if not turn.get("message_id"):
@@ -1844,18 +1883,62 @@ class Agent:
         at ``budget.chars`` characters, and long tool output is truncated. The
         system prompt and the newest ``user`` message are always kept, and an
         assistant message is never separated from its tool results.
+
+        Inside a turn the *count* window is pinned to ``turn["history_floor"]``
+        (see :meth:`_pin_history_floor`) and the effective ``messages`` budget is
+        widened to the number of rows actually kept, so the request prefix is
+        identical from one step to the next and the provider's prompt cache can
+        hit. The character budget stays exactly as configured — it is the safety
+        valve that keeps a runaway turn bounded, and it drops from the oldest end.
         """
-        units: list[TranscriptUnit] = []
-        # Fetch a bit more than the window so the "last user message" guard can
-        # still find the question when it sits just outside the window.
-        limit = max(200, self.budget.messages + 20)
+        turn = self._turn_ctx.get(session_id)
+        floor = turn.get("history_floor") if turn is not None else None
+        # Fetch enough headroom for the messages this turn keeps adding after the
+        # floor: a step appends an assistant row plus one row per tool result, so
+        # a long turn needs room beyond the window itself or the floor would be
+        # pushed out of the fetch window.
+        limit = max(300, self.budget.messages + 130)
         rows = await self.store.list_messages(session_id, limit=limit)
+        # The count window is expressed as "how many newest rows to keep", which
+        # is what `assemble_context` already implements (and reports as
+        # `dropped_messages`); the floor only tells it where the left edge is.
+        # Fixing that number for the whole turn is what keeps the prefix stable:
+        # the window start stays at the floor row no matter how many new rows the
+        # turn appends, because both sides grow by the same amount.
+        messages_budget = self.budget.messages
+        if turn is not None:
+            if floor is None:
+                # Short history at turn start: keep everything that accumulates.
+                # Without this a session that began below the window would start
+                # sliding mid-turn as soon as it crossed it.
+                messages_budget = len(rows)
+            else:
+                floor_index = next(
+                    (index for index, row in enumerate(rows) if row.get("id") == floor),
+                    None,
+                )
+                if floor_index is None:
+                    # The turn grew past the fetch window: fall back to the old
+                    # dynamic window rather than send an unbounded request.
+                    if not turn.get("history_floor_lost"):
+                        turn["history_floor_lost"] = True
+                        log.warning(
+                            "history floor %s fell out of the %d-row window for %s;"
+                            " reverting to the sliding window",
+                            floor,
+                            limit,
+                            session_id,
+                        )
+                else:
+                    messages_budget = len(rows) - floor_index
+        budget = replace(self.budget, messages=max(messages_budget, 1))
         # Vision is billable: only the newest user message carries its images.
         # Older attachments stay in the UI/history but are not re-sent.
         latest_user_index = max(
             (index for index, row in enumerate(rows) if (row.get("role") or "user") == "user"),
             default=None,
         )
+        units: list[TranscriptUnit] = []
         for index, row in enumerate(rows):
             role = row.get("role") or "user"
             wire: list[dict[str, Any]]
@@ -1914,7 +1997,7 @@ class Agent:
             units.append(TranscriptUnit(role=role, messages=wire))
 
         messages, stats = assemble_context(
-            units, budget=self.budget, system_prompt=self._effective_system(session_id)
+            units, budget=budget, system_prompt=self._effective_system(session_id)
         )
         self._context_stats = stats
         log.debug(

@@ -1,0 +1,189 @@
+"""Prompt-cache stability: the history prefix must not change *inside* a turn.
+
+Reported defect (2026-12-06, session ``ses_001a244cb19f80c173221``): an 18-step
+turn sent ~20 559 -> 28 375 input tokens per step but reported
+``cached_tokens == 1024`` on every step — only the system prompt ever hit the
+cache. Cumulative ``tokens_used`` reached 419 316 and tripped the 400k budget at
+step 17. Replaying the same gateway showed the cache itself is fine: a repeated
+identical prefix reported ``cached_tokens = 7424/7612``.
+
+Cause: ``ContextBudget.messages`` (60) is a *sliding* window recomputed on every
+provider call, so each step dropped the oldest message from the front of the
+request. A prefix cache matches on the longest identical prefix, so removing one
+message at the front invalidates everything after it. The session had more than
+60 messages and its last 60 were only ~37k chars — far under the 120k char
+budget — so the count window, not the char budget, was at fault.
+
+Fix: pin the window's left edge (the "history floor") when the turn starts and
+hold it for the whole turn. The window may slide again at the next turn
+boundary, the one cache miss that cannot be avoided.
+
+These tests capture what ``provider.stream`` actually receives, step by step.
+"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+from core_helpers import wait_until
+from nini_core import EchoProvider, SqliteRuntime, call, text_turn, tool_turn
+from nini_core.context import DEFAULT_CONTEXT_CHARS, DEFAULT_CONTEXT_MESSAGES, message_chars
+
+pytestmark = pytest.mark.asyncio
+
+AUTO_ALL = {"read", "grep", "glob", "write", "edit", "bash"}
+
+
+async def make_runtime(tmp_path, script, **kwargs):
+    workspace = tmp_path / "ws"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "note.txt").write_text("hello\n")
+    provider = EchoProvider(script)
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=workspace,
+        provider=provider,
+        auto_allow=AUTO_ALL,
+        **kwargs,
+    )
+    await runtime.start()
+    return runtime, provider
+
+
+async def store_message(store, session: str, role: str, content: str, *, index: int) -> dict:
+    """Persist one history message *and* a text part, so both roles carry text."""
+    message = {
+        "id": f"msg_hist_{index:04d}",
+        "session": session,
+        "role": role,
+        "content": content,
+        "data": {},
+        "created_at": "2026-12-01T00:00:00+00:00",
+    }
+    await store.insert_message(message)
+    await store.upsert_part(
+        {
+            "id": f"{message['id']}:0",
+            "message_id": message["id"],
+            "session": session,
+            "idx": 0,
+            "type": "text",
+            "text": content,
+            "tool": None,
+            "state": None,
+            "created_at": "2026-12-01T00:00:00+00:00",
+        }
+    )
+    return message
+
+
+def tool_steps(count: int) -> list[list]:
+    """`count` steps that each ask for a `read`, then one closing text step."""
+    return [
+        tool_turn(call("read", {"path": "note.txt"}, id=f"call_{index}")) for index in range(count)
+    ] + [text_turn("done")]
+
+
+async def wait_idle(runtime, session_id, timeout=30.0) -> None:
+    await wait_until(lambda: not runtime.agent.is_running(session_id), timeout=timeout)
+
+
+def assert_prefix(stable: list[dict], grown: list[dict]) -> None:
+    """`stable` must be an exact (element-wise JSON) prefix of `grown`."""
+    assert len(grown) >= len(stable)
+    for position, expected in enumerate(stable):
+        assert json.dumps(grown[position], sort_keys=True) == json.dumps(
+            expected, sort_keys=True
+        ), f"message {position} changed inside the turn"
+
+
+async def test_history_prefix_is_stable_across_the_steps_of_one_turn(tmp_path):
+    """Steps 2..N keep step 1's whole list as a prefix and drop no history."""
+    runtime, provider = await make_runtime(tmp_path, tool_steps(3))
+    session = await runtime.create_session("prefix")
+    for index in range(120):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(runtime.store, session.id, role, f"history {index}", index=index)
+
+    await runtime.prompt(session.id, "keep going")
+    await wait_idle(runtime, session.id)
+
+    assert len(provider.calls) == 4, "one provider call per step"
+    first = provider.calls[0]
+    # The window holds the newest 60 stored rows: rows[61:] of 120 history rows
+    # plus the prompt that opened the turn.
+    assert first[0]["role"] == "system"
+    assert len(first) == DEFAULT_CONTEXT_MESSAGES + 1
+    assert first[1] == {"role": "assistant", "content": "history 61"}
+    assert first[-1] == {"role": "user", "content": "keep going"}
+
+    for step in provider.calls[1:]:
+        assert_prefix(first, step)
+
+    # The oldest message the turn agreed to send is still there at the end: the
+    # window never slid, so nothing was silently dropped mid-turn.
+    assert provider.calls[-1][1] == {"role": "assistant", "content": "history 61"}
+    await runtime.stop()
+
+
+async def test_window_slides_at_the_turn_boundary_only(tmp_path):
+    """A new turn gets a fresh floor, so its first request is not the old prefix."""
+    runtime, provider = await make_runtime(tmp_path, tool_steps(3))
+    session = await runtime.create_session("boundary")
+    for index in range(120):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(runtime.store, session.id, role, f"history {index}", index=index)
+
+    await runtime.prompt(session.id, "first question")
+    await wait_idle(runtime, session.id)
+    first_turn_first_step = provider.calls[0]
+
+    # Snapshot the store *before* turn 2: its floor is computed just after the
+    # new question row lands, i.e. windowed over `rows_before + question`.
+    rows_before = await runtime.store.list_messages(session.id, limit=300)
+    provider.queue(text_turn("second"))
+    await runtime.prompt(session.id, "second question")
+    await wait_idle(runtime, session.id)
+    second_turn_first_step = provider.calls[-1]
+
+    # The old leading message is gone: the new request is a *suffix*, not a
+    # prefix of the previous turn's request (that is the allowed cache miss).
+    assert first_turn_first_step[1] == {"role": "assistant", "content": "history 61"}
+    at_floor = [*rows_before, {"role": "user", "content": "second question"}]
+    floor_row = at_floor[-DEFAULT_CONTEXT_MESSAGES]
+    assert second_turn_first_step[1] == {
+        "role": floor_row["role"],
+        "content": floor_row["content"],
+    }, "a new turn must start its window at the fresh floor"
+    assert second_turn_first_step[1] != first_turn_first_step[1]
+    assert {"role": "assistant", "content": "history 61"} not in second_turn_first_step
+    # Still bounded by the count window: 60 *stored* rows, and a tool-bearing
+    # assistant row yields two wire messages (itself + its result), so 2x is the
+    # exact wire ceiling for this fixture.
+    assert len(second_turn_first_step) - 1 <= DEFAULT_CONTEXT_MESSAGES * 2
+    assert second_turn_first_step[-1] == {"role": "user", "content": "second question"}
+    await runtime.stop()
+
+
+async def test_char_budget_still_bounds_a_long_turn(tmp_path):
+    """The char budget is the safety valve: a huge history cannot blow the request."""
+    runtime, provider = await make_runtime(tmp_path, tool_steps(2))
+    session = await runtime.create_session("chars")
+    # 100 messages x 3000 chars = 300k chars, over the 120k char budget even
+    # after the count window keeps only the newest 60 (180k).
+    for index in range(100):
+        await store_message(runtime.store, session.id, "user", "x" * 3000, index=index)
+
+    await runtime.prompt(session.id, "answer")
+    await wait_idle(runtime, session.id)
+
+    assert len(provider.calls) == 3
+    for sent in provider.calls:
+        total = sum(message_chars(message) for message in sent)
+        assert total <= DEFAULT_CONTEXT_CHARS, "request exceeded the char budget"
+
+    stats = runtime.info()["context"]
+    assert stats["dropped_messages"] > 0, "the oldest messages had to go"
+    assert stats["chars"] <= DEFAULT_CONTEXT_CHARS
+    await runtime.stop()
