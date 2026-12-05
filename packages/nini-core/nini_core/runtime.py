@@ -477,6 +477,10 @@ class RuntimeBase:
             force_cancel=self._force_cancel_child,
             child_summary=self._child_summary,
             depth_of=self._subagent_depth,
+            # ADR-0014 §3: the child's tokens are read from the store, so the
+            # parent's `turn.finished` can report them without the orchestrator
+            # ever touching I/O itself.
+            child_usage=self.store.session_tokens,
         )
         self.agent.subagents = self.subagents
         self._started = False

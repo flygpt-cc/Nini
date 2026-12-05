@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -377,6 +378,7 @@ class SubagentOrchestrator:
         force_cancel: Callable[[str], Awaitable[None]],
         child_summary: Callable[[str], Awaitable[SubagentSummary]],
         depth_of: Callable[[str], Awaitable[int]],
+        child_usage: Callable[[str], Awaitable[int]] | None = None,
         max_parallel: int = SUBAGENT_MAX_PARALLEL_PER_PARENT,
         global_parallel: int = GLOBAL_SUBAGENT_CONCURRENCY,
         abort_timeout: float = ABORT_CONFIRM_TIMEOUT_SECONDS,
@@ -387,11 +389,17 @@ class SubagentOrchestrator:
         self.force_cancel = force_cancel
         self.child_summary = child_summary
         self.depth_of = depth_of
+        # ADR-0014 §3: the child's tokens are *its* spend, never the parent's.
+        # Read from an injected callable so this module keeps owning no I/O.
+        self.child_usage = child_usage
         self.max_parallel = max(int(max_parallel), 1)
         self.global_parallel = max(int(global_parallel), 1)
         self.abort_timeout = float(abort_timeout)
         self._global = asyncio.Semaphore(self.global_parallel)
         self._parents: dict[str, asyncio.Semaphore] = {}
+        #: parent_id -> [tokens, wall_ms] spent by its children since the last
+        #: drain. Drained by the parent's `turn.finished` (ADR-0014 §3).
+        self._usage: dict[str, list[int]] = {}
 
     def _parent_sem(self, parent_id: str) -> asyncio.Semaphore:
         sem = self._parents.get(parent_id)
@@ -418,6 +426,7 @@ class SubagentOrchestrator:
             )
 
         async with self._parent_sem(parent_id), self._global:
+            started = time.monotonic()
             child_id = await self.create_child(parent_id, spec.label)
             try:
                 task = await self.start_child(child_id, spec.prompt)
@@ -434,6 +443,9 @@ class SubagentOrchestrator:
                 raise
             except Exception as exc:  # noqa: BLE001 - ADR-0014 §5 failure isolation
                 log.warning("subagent %s failed: %s", child_id, exc)
+                # A failed child still spent tokens and wall time; charging it
+                # keeps the parent's cost report honest about what it bought.
+                await self._record_usage(parent_id, child_id, started)
                 return SubagentSummary(
                     ok=False,
                     label=spec.label,
@@ -441,7 +453,40 @@ class SubagentOrchestrator:
                     partial=False,
                 )
             summary = await self.child_summary(child_id)
+            await self._record_usage(parent_id, child_id, started)
             return summary.fit(FAN_IN_MAX_TOKENS)
+
+    async def _record_usage(self, parent_id: str, child_id: str, started: float) -> None:
+        """Charge one child's spend to its parent (ADR-0014 §3).
+
+        A cancellation is deliberately *not* recorded: the await below cannot run
+        while unwinding, and the parent's own turn is ending anyway, so there is
+        no `turn.finished` left to carry the numbers.
+        """
+
+        wall_ms = max(0, int((time.monotonic() - started) * 1000))
+        tokens = 0
+        if self.child_usage is not None:
+            try:
+                tokens = max(0, int(await self.child_usage(child_id)))
+            except Exception:  # noqa: BLE001 - accounting must never fail a shard
+                log.debug("no token usage for subagent %s", child_id, exc_info=True)
+        bucket = self._usage.setdefault(parent_id, [0, 0])
+        bucket[0] += tokens
+        bucket[1] += wall_ms
+
+    def drain_usage(self, parent_id: str) -> tuple[int, int]:
+        """`(tokens, wall_ms)` its children spent, and reset the accumulator.
+
+        Draining (not reading) is what keeps the numbers turn-scoped: the parent's
+        `turn.finished` reports this turn's delegation, and a later turn starts
+        from zero instead of inheriting the previous wave's bill.
+        """
+
+        bucket = self._usage.pop(parent_id, None)
+        if bucket is None:
+            return (0, 0)
+        return (bucket[0], bucket[1])
 
     async def run_many(
         self, parent_id: str, specs: Sequence[SubagentSpec]

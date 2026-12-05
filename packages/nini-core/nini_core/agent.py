@@ -802,6 +802,22 @@ class Agent:
         )
         turn["started"] = True
 
+    def _drain_subagent_usage(self, session_id: str) -> tuple[int, int]:
+        """`(tokens, wall_ms)` this turn's children spent; `(0, 0)` without a spawner.
+
+        A bare ``Agent`` in tests has no orchestrator, and ``MemoryRuntime`` may
+        not either — both must report exactly what they reported before.
+        """
+
+        drain = getattr(self.subagents, "drain_usage", None)
+        if drain is None:
+            return (0, 0)
+        try:
+            return drain(session_id)
+        except Exception:  # noqa: BLE001 - accounting never fails a finished turn
+            log.debug("could not drain subagent usage for %s", session_id, exc_info=True)
+            return (0, 0)
+
     async def _publish_turn_finished(self, session_id: str, turn: dict[str, Any]) -> None:
         """Publish ``turn.finished`` exactly once per turn (idempotent by design)."""
         if turn.get("finished"):
@@ -849,6 +865,14 @@ class Agent:
         # Contract §34 rule 4: which hard budget ended the turn (when one did).
         # All three fields are optional; an older client ignores them and keeps
         # rendering `reason: checkpoint_exhausted` exactly as before.
+        # ADR-0014 §3: what this turn spent *delegating*, reported separately
+        # from the parent's own budget. Absent (not 0) when the turn spawned
+        # nothing, so a client that does not know the field sees byte-identical
+        # output for every non-delegating turn.
+        subagent_tokens, subagent_wall_ms = self._drain_subagent_usage(session_id)
+        if subagent_tokens or subagent_wall_ms:
+            data["subagent_tokens"] = subagent_tokens
+            data["subagent_wall_ms"] = subagent_wall_ms
         budget_hit = turn.get("budget_hit")
         if budget_hit in {"tokens", "seconds"}:
             data["budget_hit"] = budget_hit
