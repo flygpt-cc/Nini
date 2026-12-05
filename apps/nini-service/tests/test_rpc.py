@@ -133,7 +133,17 @@ def test_rpc_forbidden_paths_are_403(live) -> None:
         async with websockets.connect(f"{live.ws}/ws?since=0&token={live.token}") as ws:
             await recv_until(ws, lambda frame: frame["type"] == "server.hello")
             for index, path in enumerate(
-                ["/health", "/api/pty", "/api/pty/pty_1", "api/sessions", "/ws"]
+                [
+                    "/health",
+                    "/api/pty",
+                    "/api/pty/pty_1",
+                    # Loopback-only over REST; over RPC the synthetic client is
+                    # always 127.0.0.1, so the path itself must be refused.
+                    "/api/workspaces",
+                    "/api/workspaces/x",
+                    "api/sessions",
+                    "/ws",
+                ]
             ):
                 result = await call_rpc(ws, f"bad{index}", "GET", path)
                 assert result["status"] == 403, (path, result)

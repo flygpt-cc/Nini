@@ -99,6 +99,20 @@ def test_register_requires_a_path(local_client: TestClient) -> None:
     assert local_client.post("/api/workspaces", json={"path": "  "}).status_code == 422
 
 
+def test_register_rejects_the_filesystem_root(local_client: TestClient, project: Path) -> None:
+    """Registering `/` (or `C:\\`) would make the whole machine writable."""
+    root = Path.cwd().anchor
+    response = local_client.post("/api/workspaces", json={"path": root})
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "path_too_broad"
+    assert "project" in body["message"]
+    assert local_client.get("/api/workspaces").json()["roots"] == []
+
+    # A concrete directory is still accepted right after the refusal.
+    assert register(local_client, project)["path"] == str(project.resolve())
+
+
 def test_info_advertises_workspaces(local_client: TestClient) -> None:
     assert "workspaces" in local_client.get("/api/info").json()["capabilities"]
 

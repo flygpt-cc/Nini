@@ -34,6 +34,7 @@ __all__ = [
     "RootNotAllowed",
     "RootSet",
     "git_metadata",
+    "is_filesystem_root",
     "project_id",
     "project_name",
     "project_row",
@@ -70,8 +71,33 @@ def real_path(path: str | Path) -> Path:
         return Path(path).expanduser().absolute()
 
 
+def is_filesystem_root(path: str | Path) -> bool:
+    """Whether ``path`` is a filesystem root (``/``, ``C:\\``, ``\\\\host\\share``).
+
+    A root contains *every* path on the machine, so making one writable is the
+    same as having no allow-list at all. ``parent == self`` is the portable
+    test: it holds for ``/`` on POSIX and for a drive/UNC anchor on Windows,
+    and for nothing else. POSIX keeps a leading ``//`` distinct from ``/`` in
+    ``realpath`` on some systems, so a path that *is* its own anchor counts too.
+    """
+    resolved = real_path(path)
+    if resolved.parent == resolved:
+        return True
+    return bool(resolved.anchor) and str(resolved) == resolved.anchor
+
+
 def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
+
+
+def _refuse_filesystem_root(path: Path) -> Path:
+    """``path`` unchanged, or ``ValueError`` when it is a filesystem root."""
+    if is_filesystem_root(path):
+        raise ValueError(
+            f"{path} is a filesystem root: a writable root must be a concrete "
+            f"project directory, not the whole machine"
+        )
+    return path
 
 
 class RootSet:
@@ -80,14 +106,20 @@ class RootSet:
     ``workspace`` is always a root (it is the daemon's own state anchor); every
     entry of ``roots`` adds another tree. Relative paths (``""``, ``"."``) mean
     the workspace; any other relative path is resolved against it, matching what
-    a client that only knows its own cwd would send.
+    a client that only knows its own cwd would send. A filesystem root (``/``,
+    ``C:\\``) is refused with ``ValueError`` on either argument: it contains
+    everything, so it would make the allow-list meaningless.
     """
 
     def __init__(self, workspace: Path | str, roots: Iterable[Path | str] = ()) -> None:
-        self.workspace = real_path(workspace)
+        # Defence in depth: the HTTP layer already refuses to *register* a
+        # filesystem root (422 `path_too_broad`), and `serve --workspace /` is
+        # just as wide. A `RootSet` is the allow-list itself, so it never
+        # accepts one — this also covers a `/` row persisted before the fix.
+        self.workspace = _refuse_filesystem_root(real_path(workspace))
         ordered: list[Path] = [self.workspace]
         for root in roots:
-            resolved = real_path(root)
+            resolved = _refuse_filesystem_root(real_path(root))
             if resolved not in ordered:
                 ordered.append(resolved)
         self._roots: tuple[Path, ...] = tuple(ordered)

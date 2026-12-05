@@ -109,6 +109,15 @@ def test_refusal_carries_path_and_hint(roots: RootSet, tmp_path: Path) -> None:
     assert caught.value.hint == f"nini workspace add {outside.resolve()}"
 
 
+def test_filesystem_root_is_refused(tmp_path: Path) -> None:
+    """Depth defence: `/` (or `C:\\`) as a root would make everything writable."""
+    root = Path.cwd().anchor
+    with pytest.raises(ValueError):
+        RootSet(tmp_path, [root])
+    with pytest.raises(ValueError):
+        RootSet(root, [])
+
+
 def test_root_for_picks_the_deepest_containing_root(tmp_path: Path) -> None:
     from nini_core.roots import RootSet
 

@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Request
-from nini_core.roots import RootSet, project_row
+from nini_core.roots import RootSet, is_filesystem_root, project_row
 from pydantic import BaseModel
 
 from nini_service.errors import ApiError, unprocessable
@@ -97,6 +97,16 @@ class WorkspaceRegistry:
             resolved = resolved.resolve()
         except (OSError, RuntimeError) as exc:
             raise unprocessable(f"cannot resolve {path!r}: {exc}") from None
+        if is_filesystem_root(resolved):
+            # Registering `/` (or `C:\`) would make every file readable and
+            # every directory a valid shell cwd — the daemon's allow-list is
+            # then empty in effect. Only concrete project directories count.
+            raise ApiError(
+                422,
+                "path_too_broad",
+                f"{resolved} is a filesystem root; register a concrete project "
+                f"directory instead of the whole machine",
+            )
         if not resolved.is_dir():
             raise unprocessable(f"path {path!r} is not an existing directory")
         register = getattr(self.runtime, "register_workspace", None)

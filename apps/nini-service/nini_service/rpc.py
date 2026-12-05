@@ -30,7 +30,11 @@ from urllib.parse import urlsplit
 # fits through the relay instead of being killed with close 1009 before the 413.
 MAX_BODY_BYTES = 8 * 1024 * 1024 - 8 * 1024  # 8_380_416
 API_PREFIX = "/api/"
-FORBIDDEN_PATHS = ("/api/pty",)  # exact path and everything below it
+# Exact path and everything below it. `/api/workspaces` is loopback-only by
+# design (`is_loopback` in `workspaces_api`), but an RPC frame is dispatched with
+# a synthetic `("127.0.0.1", 0)` client, so over RPC that guard would always
+# pass — a relay peer could register `/` and widen every writable root.
+FORBIDDEN_PATHS = ("/api/pty", "/api/workspaces")
 ALLOWED_METHODS = frozenset({"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"})
 
 JSON_HEADERS = [(b"content-type", b"application/json")]
