@@ -61,6 +61,9 @@ TRANSPARENT_KWARGS = (
     "skills_home",
     "uploads_dir",
     "skill_sources",
+    # Workspace identity files (docs/IDENTITY-FILES.md): `<settings.home>` holds
+    # IDENTITY.md / SOUL.md / USER.md / MEMORY.md.
+    "identity_home",
 )
 
 
@@ -103,6 +106,8 @@ def _instantiate(cls: object, settings: Settings) -> object | None:
         # `@skill:` expansion must read the same `<home>/skills` the daemon's
         # `/api/skills` scans (important when the daemon runs with `--home`).
         "skills_home": str(settings.home),
+        # Workspace identity files live in the same home (docs/IDENTITY-FILES.md).
+        "identity_home": str(settings.home),
         # `POST /api/uploads` stores `<sha256>.<ext>` here; the agent reads the
         # same directory so a direct-transport attachment resolves to its bytes.
         "uploads_dir": settings.home / "uploads",

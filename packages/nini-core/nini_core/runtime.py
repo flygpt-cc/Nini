@@ -40,6 +40,7 @@ from ._version import __version__
 from .agent import (
     DEFAULT_MAX_AUTO_CONTINUES,
     DEFAULT_MAX_ITERATIONS,
+    DEFAULT_SYSTEM_PROMPT,
     DEFAULT_TURN_BUDGET_SECONDS,
     DEFAULT_TURN_BUDGET_TOKENS,
     Agent,
@@ -60,6 +61,7 @@ from .errors import (
     SkillNotFound,
     SkillSourceUnavailable,
 )
+from .identity_prompt import IDENTITY_FILES, IdentityPrompt, load_identity_prompt
 from .mcp.config import McpConfigError
 from .mcp.manager import McpManager
 from .permission import PermissionManager, normalize_decision
@@ -386,6 +388,7 @@ class RuntimeBase:
         provider: Provider | None = None,
         model: str | None = None,
         system_prompt: str | None = None,
+        identity_home: str | Path | None = None,
         server_name: str = "nini",
         server_id: str | None = None,
         version: str = RUNTIME_VERSION,
@@ -455,6 +458,29 @@ class RuntimeBase:
             timeout=permission_timeout,
             auto_allow=auto_allow,
         )
+        # Workspace identity files (docs/IDENTITY-FILES.md). An explicit
+        # `system_prompt` always wins (tests/embedders keep full control); only a
+        # caller that passed none gets `<home>/{IDENTITY,SOUL,USER,MEMORY}.md`
+        # appended to the default prompt. Loaded here so the very first turn and
+        # the context stats already see the final text; `prompt()` re-stats the
+        # four files and reloads when one changed (no restart needed).
+        self._identity_home: Path | None = None
+        self._identity: IdentityPrompt | None = None
+        self._identity_stamps: tuple[tuple[str, int, int], ...] | None = None
+        identity_prompt = system_prompt
+        if system_prompt is None and identity_home and str(identity_home).strip():
+            self._identity_home = Path(identity_home).expanduser()
+            self._identity = load_identity_prompt(self._identity_home)
+            identity_prompt = self._identity.render(DEFAULT_SYSTEM_PROMPT)
+            self._identity_stamps = self._identity_signature()
+        self.identity_files: list[dict[str, object]] = (
+            self._identity.as_files() if self._identity is not None else []
+        )
+        self.identity_chars = (
+            len(identity_prompt) - len(DEFAULT_SYSTEM_PROMPT)
+            if self._identity is not None and identity_prompt is not None
+            else 0
+        )
         self.agent = Agent(
             workspace=self.workspace,
             provider=self.provider,
@@ -464,7 +490,7 @@ class RuntimeBase:
             permissions=self.permissions,
             tools=self.tools,
             model=self.default_model,
-            system_prompt=system_prompt,
+            system_prompt=identity_prompt,
             max_iterations=self.max_iterations,
             max_auto_continues=self.max_auto_continues,
             turn_budget_seconds=self.turn_budget_seconds,
@@ -544,6 +570,42 @@ class RuntimeBase:
         )
         self.agent.subagents = self.subagents
         self._started = False
+
+    # -- workspace identity files (docs/IDENTITY-FILES.md) ------------------
+    def _identity_signature(self) -> tuple[tuple[str, int, int], ...]:
+        """``(name, mtime_ns, size)`` per file; ``-1`` when it cannot be stat'ed.
+
+        Four cheap stats per turn is the whole refresh cost while nothing
+        changes. A directory counts as a change too (`size` moves), so replacing
+        a file with a directory degrades the same way a reload does.
+        """
+
+        home = self._identity_home
+        stamps: list[tuple[str, int, int]] = []
+        for name in IDENTITY_FILES:
+            try:
+                info = (home / name).stat()  # type: ignore[operator]
+            except OSError:
+                stamps.append((name, -1, -1))
+            else:
+                stamps.append((name, info.st_mtime_ns, info.st_size))
+        return tuple(stamps)
+
+    def refresh_identity(self) -> bool:
+        """Reload the identity files if any of them changed. Returns "reloaded"."""
+
+        if self._identity_home is None:
+            return False
+        if self._identity_signature() == self._identity_stamps:
+            return False
+        prompt = load_identity_prompt(self._identity_home)
+        rendered = prompt.render(DEFAULT_SYSTEM_PROMPT)
+        self._identity = prompt
+        self.identity_files = prompt.as_files()
+        self.identity_chars = len(rendered) - len(DEFAULT_SYSTEM_PROMPT)
+        self.agent.system_prompt = rendered
+        self._identity_stamps = self._identity_signature()
+        return True
 
     # -- subagent orchestration (ADR-0014/0020/0021) -----------------------
     async def _subagent_depth(self, session_id: str) -> int:
@@ -794,6 +856,13 @@ class RuntimeBase:
             "protocol": 1,
             "workspace": str(self.workspace),
             "capabilities": list(CAPABILITIES),
+            # Workspace identity files appended to the system prompt
+            # (docs/IDENTITY-FILES.md). Read-only: names/statuses only, never
+            # the file contents (the daemon is paired to a remote client).
+            "identity": {
+                "files": [dict(item) for item in self.identity_files],
+                "chars": self.identity_chars,
+            },
             "model": getattr(provider, "model", None) or self.default_model,
             "model_source": getattr(provider, "source", "echo"),
             "provider_id": getattr(provider, "provider_id", None),
@@ -1658,6 +1727,9 @@ class RuntimeBase:
         question. ``queue=False`` keeps the old behaviour exactly: a busy session
         raises :class:`SessionBusy` (HTTP 409).
         """
+        # docs/IDENTITY-FILES.md: a MEMORY.md edit must apply to the *next* turn.
+        # Four stats when nothing changed; a reload only when one did.
+        self.refresh_identity()
         if await self.store.get_session(session_id) is None:
             raise SessionNotFound(session_id)
         # A prompt that is not the subagent kickoff comes from a client, so a

@@ -1,5 +1,10 @@
 # Identity and one local data source
 
+> Workspace identity files (`IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md`
+> in the daemon home) are a different concept: see
+> [`IDENTITY-FILES.md`](./IDENTITY-FILES.md). This document is about the machine
+> `user_id`.
+
 Status: design + implementation, 2026-12-03. The machine has **one host, one
 database, one user id**; a project is metadata, not a separate process or file.
 Step 1 of the rollout below is implemented in

@@ -436,6 +436,13 @@ async def info(request: Request) -> dict[str, Any]:
         "workspace": str(settings.workspace),
         # Stable machine identity (docs/IDENTITY.md). Not a data key/account.
         "user_id": getattr(getattr(request.app.state, "identity", None), "user_id", None),
+        # Workspace identity files that were appended to the system prompt
+        # (docs/IDENTITY-FILES.md). Names/statuses only — never the contents.
+        # Always an object so a client can render "no files" without null checks.
+        "identity": {
+            "files": list((runtime_info.get("identity") or {}).get("files") or []),
+            "chars": int((runtime_info.get("identity") or {}).get("chars") or 0),
+        },
         "capabilities": capabilities,
         "runtime": request.app.state.runtime_source,
         # Why an adapter fell back to the stub (null when nothing failed). Contract §25:

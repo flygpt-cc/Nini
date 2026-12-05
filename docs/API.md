@@ -349,6 +349,37 @@ Authorization: Bearer <token>
 能力位：`GET /api/info` 的 `capabilities` 含 `insights.context` 时该端点才可用。
 **adapter 模式下不声明**——事件在远端 adapter 里，本地聚合出来的是别人的日志，宁可不说。
 
+### 6.3 工作区身份文件（`identity`）
+
+`GET /api/info` 的 `identity` 是**只读**信息：home 目录下
+`IDENTITY.md` / `SOUL.md` / `USER.md` / `MEMORY.md` 四个文件是否被拼进了
+system prompt（设计见 [`IDENTITY-FILES.md`](./IDENTITY-FILES.md)）。
+
+```json
+{
+  "identity": {
+    "files": [
+      {"name": "IDENTITY.md", "status": "loaded", "bytes": 1022},
+      {"name": "SOUL.md", "status": "skipped_missing", "bytes": 0}
+    ],
+    "chars": 2411
+  }
+}
+```
+
+| 字段 | 口径 |
+| --- | --- |
+| `files[].name` | 固定四项，顺序永远是 `IDENTITY.md`、`SOUL.md`、`USER.md`、`MEMORY.md` |
+| `files[].status` | `loaded` / `truncated` / `skipped_missing` / `skipped_empty` / `skipped_not_file` / `skipped_unreadable` / `skipped_budget` |
+| `files[].bytes` | 该文件实际拼入的字节数（跳过 = `0`，截断 = `8192`） |
+| `chars` | 拼入后 system prompt 比默认 prompt 多出的字符数；没有加载任何文件时为 `0` |
+
+- **没有身份文件时**返回 `{"files": [], "chars": 0}`（stub / adapter 同样如此），
+  不是 `null`，客户端不需要额外判空。
+- 只给文件名、状态与大小，**不返回文件内容**。
+- 纯信息字段，**不新增能力位**：老客户端忽略即可。
+- 文件改动在**下一次 `prompt` 时生效**（每次 prompt 前 4 次 `stat`；内容变了才重载），
+  不需要重启 daemon。
 
 ---
 
