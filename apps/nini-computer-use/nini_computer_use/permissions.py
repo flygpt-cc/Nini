@@ -147,11 +147,7 @@ class PermissionProbe:
             available=True,
             checked_at=now,
             host=dict(host) if isinstance(host, dict) else None,
-            chain=[
-                dict(item)
-                for item in chain
-                if isinstance(item, dict)
-            ]
+            chain=[dict(item) for item in chain if isinstance(item, dict)]
             if isinstance(chain, list)
             else [],
         )

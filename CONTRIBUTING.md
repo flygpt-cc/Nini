@@ -16,7 +16,7 @@
 | --- | --- | --- |
 | Python | **3.12** | 由 `uv` 管理；根 `pyproject.toml` 的 `requires-python = ">=3.12"` |
 | uv | 最新稳定版 | 安装：`curl -LsSf https://astral.sh/uv/install.sh \| sh` |
-| Node.js | **≥ 24** | 本地开发要求（README「5 分钟上手」）；CI 的 web job 目前用 Node 22 构建，见 `.github/workflows/ci.yml` |
+| Node.js | **≥ 24** | 本地开发要求（README「5 分钟上手」）；CI 的 `web` / `desktop-windows` job 也用 **Node 24**（`.github/workflows/ci.yml`），本地与 CI 主版本保持一致 |
 | pnpm | **10** | 仓库 `package.json` 固定 `packageManager: pnpm@10.34.5`，建议 `corepack enable` |
 | Rust | stable | 只有改 `apps/desktop`（Tauri 2）时需要 |
 
@@ -37,8 +37,35 @@ make e2e         # 真 relay + 真 service + CLI/Web/App 三个中继客户端
 make e2e-web     # 无头浏览器对真 service（直连 + 中继）
 ```
 
-`make lint` / `make test` / `make e2e` 三个都通过，才具备开 PR 的条件。CI 还会额外跑
-web 构建与 `cargo check`（`.github/workflows/ci.yml`）。
+`make lint` / `make test` / `make e2e` 三个都通过，才具备开 PR 的条件。
+
+**本地命令与 CI job 的对应关系**（`.github/workflows/ci.yml`，按 CI 里的名字）：
+
+| 本地命令 | CI job / step | 说明 |
+| --- | --- | --- |
+| `make lint`（= `lint-py` + `lint-ts`） | `style` job（`Ruff lint` + `Ruff format check`）+ `web` job 的 `ESLint` | 代码风格检查单独成 job，**不会**挡住测试。**prettier 尚未进 CI**（见下），只有本地 `make lint` 会跑它 |
+| `make test` 的第一行 `uv run pytest -q` | `python` job 的 `Pytest` | 该 job 里 pytest 之前只有 checkout / 版本一致性 / uv sync，**没有任何 lint 或 format 步骤** |
+| `make test` 的第二行 `pnpm -r --if-present run test` | `web` job 的 `Test (web + mobile + TS SDK)` | 就是 `package.json` 的根 `test` script；web / mobile 的 `tsc --noEmit` 与 `scripts/*.test.mjs` 断言、SDK 的 tsc + node 测试都在这里 |
+| `make e2e` | `e2e` job（`Three-end E2E`） | 只在 main、PR、tag、手动触发时跑 |
+| — | `web` job 的 `Build SDK` / `Build web console` | 本地无对应命令，`pnpm -r run build` 可近似 |
+| — | `desktop` / `desktop-windows` job 的 `cargo check` | macOS / Windows 各一次（`cargo check --locked` 可本地复现） |
+
+CI 的分工是刻意的：**风格检查（ruff format）与测试分开报**。格式化问题只让 `style` 变红，
+`python` 的 pytest 结果照样产出 —— 之前把 `ruff format --check` 放在 `Pytest` 前面，连续多次
+main 红在 format 上而测试被 skip，等于丢掉了测试信号。
+
+**prettier 目前只在本地跑，不在 CI 里**（`ci.yml` 的 `web` job 留有
+`TODO(2026-12-07): repo-wide prettier pass`）。仓库里有 **177 个历史文件**不满足
+`prettier --check`，所以本地 `make lint` 现在会在 prettier 这一步报一堆格式问题——那是存量债
+务，不是你这次改动引入的。想确认自己没添新问题：
+
+```bash
+pnpm exec prettier --check <你改过的文件>   # 只查自己动过的文件
+pnpm exec prettier --write <你改过的文件>   # 顺便格式化（不要 --write .，那是全局重排）
+```
+
+一次性的全仓格式化单独开 PR；合入后 CI 的 `web` job 会把 `prettier --check .` 加回来（放在
+build 之后、测试步骤之后）。
 
 ---
 
@@ -53,6 +80,9 @@ web 构建与 `cargo check`（`.github/workflows/ci.yml`）。
 PR 合并前必须满足：
 
 1. `make lint`、`make test`、`make e2e` 全绿（或说明为何某一步不适用，并给出替代证据）。
+   CI 侧对应 `style` / `python` / `web` / `desktop` / `desktop-windows` / `e2e` 六个 job：风格检查（`style`）与
+   测试（`python`、`web` 的 Test）分开报红，所以「`style` 红了但 pytest 绿」不是通过，是要修的
+   格式问题；反过来「pytest 红」也不会被风格问题掩盖。（prettier 暂未进 CI，见 §1。）
 2. 改动落在自己声明的范围内，不顺手重构无关模块。
 3. 涉及协议、迁移或用户可见行为时，PR 描述里写清兼容性与回滚方式。
 
@@ -155,8 +185,8 @@ refactor(sdk): move http/relay transports into @nini/sdk-ts; web/mobile consume 
 | `packages/nini-core` | `uv run pytest packages/nini-core`（事件 seq/重放、store、工具、权限） |
 | `apps/nini-service` | `uv run pytest apps/nini-service`（REST/WS、幂等、relay、PTY） |
 | `apps/nini-cli` | `uv run pytest apps/nini-cli`；**附 `nini` 行为说明**（见下） |
-| `apps/web` | `pnpm -C apps/web test`（tsc）+ 受影响时 `make e2e-web` |
-| `apps/mobile` | `pnpm -C apps/mobile exec tsc --noEmit` + `node apps/mobile/scripts/*.test.mjs`（无 `test` npm script，需逐个跑） |
+| `apps/web` | `pnpm -C apps/web test`（`tsc --noEmit` + `scripts/*.test.mjs` 断言）+ 受影响时 `make e2e-web` |
+| `apps/mobile` | `pnpm -C apps/mobile test`（`tsc --noEmit` + `node scripts/*.test.mjs`，与 `make test` / CI 同一条命令） |
 | `apps/desktop` | `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml` + 手测清单 |
 | 跨端 / relay / 协议 | `make e2e`，并在 PR 里贴运行输出与 run id（如有） |
 

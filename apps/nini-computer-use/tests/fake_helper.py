@@ -101,8 +101,10 @@ def main() -> int:
         host_name = os.environ.get("FAKE_HELPER_HOST_NAME", "Terminal")
         # An empty name simulates a daemon/launchd host: no bundle id, so the
         # hint must say "start from an authorized Terminal/Nini app".
-        host_bundle = "" if host_name == "" else os.environ.get(
-            "FAKE_HELPER_HOST_BUNDLE", "com.apple.Terminal"
+        host_bundle = (
+            ""
+            if host_name == ""
+            else os.environ.get("FAKE_HELPER_HOST_BUNDLE", "com.apple.Terminal")
         )
         host = {
             "pid": int(os.environ.get("FAKE_HELPER_HOST_PID", "100")),
