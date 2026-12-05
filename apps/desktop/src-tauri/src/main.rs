@@ -28,7 +28,9 @@ use std::time::Duration;
 
 use serde_json::json;
 
-use tauri::{AppHandle, Emitter, Manager, RunEvent};
+use tauri::{AppHandle, Emitter, Manager};
+#[cfg(target_os = "macos")]
+use tauri::RunEvent;
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_global_shortcut::ShortcutState;
@@ -700,6 +702,7 @@ fn spawn_upload_qa(handle: AppHandle, step: String) {
                 // A real ⌘⇧4 screenshot puts TIFF on the pasteboard. Prime it
                 // ourselves (the system clipboard is shared with other apps) and
                 // then fire the same event the WebView fires on ⌘V.
+                #[cfg(target_os = "macos")]
                 if let Ok(source) = std::env::var("NINI_DESKTOP_QA_UPLOAD_CLIPBOARD") {
                     let path = std::path::PathBuf::from(source);
                     let (sender, receiver) = std::sync::mpsc::channel();
