@@ -25,9 +25,9 @@ Deliberately *not* locked
   App Store version backwards). It is still *checked* here against `PINNED` so
   an accidental edit is caught.
 * The `__version__` literals inside `nini_cli/__init__.py` /
-  `nini_service/__init__.py` are owned by their packages; this script reports
-  them when they drift, it does not edit them (that keeps `nini --version` an
-  explicit, reviewable change).
+  `nini_service/__init__.py` / `nini_computer_use/__init__.py` are owned by
+  their packages; this script reports them when they drift, it does not edit
+  them (that keeps `nini --version` an explicit, reviewable change).
 
 Notes
 -----
@@ -104,6 +104,7 @@ VERSION_LITERALS = [
     "packages/nini-adapter/nini_adapter/__init__.py",
     "packages/nini-client/nini_client/__init__.py",
     "packages/nini-protocol/nini_protocol/__init__.py",
+    "apps/nini-computer-use/nini_computer_use/__init__.py",
 ]
 
 SEMVER = re.compile(r"^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.\-]+)?$")

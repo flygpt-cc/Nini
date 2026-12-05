@@ -486,12 +486,14 @@ version = "0.4.2"
 source = { editable = "apps/nini" }
 dependencies = [
     { name = "nini-cli" },
+    { name = "nini-computer-use", marker = "sys_platform == 'darwin'" },
     { name = "nini-service" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "nini-cli", editable = "apps/nini-cli" },
+    { name = "nini-computer-use", marker = "sys_platform == 'darwin'", editable = "apps/nini-computer-use" },
     { name = "nini-service", editable = "apps/nini-service" },
 ]
 

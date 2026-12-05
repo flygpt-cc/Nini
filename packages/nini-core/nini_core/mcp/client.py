@@ -33,13 +33,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .._version import __version__
 from .config import McpServerConfig
 
 log = logging.getLogger("nini_core.mcp.client")
 
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_NAME = "nini-core"
-CLIENT_VERSION = "0.1.0"
+CLIENT_VERSION = __version__
 REQUEST_TIMEOUT = 30.0
 MAX_RESTARTS = 3
 RESTART_WINDOW = 300.0

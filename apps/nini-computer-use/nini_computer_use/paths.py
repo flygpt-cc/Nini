@@ -17,8 +17,21 @@ from collections.abc import Mapping
 from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
-NATIVE_DIR = APP_DIR.parent / "native"
-DEFAULT_SWIFT_SOURCE = NATIVE_DIR / "main.swift"
+# Source checkout (editable install) keeps the Swift file next to the package;
+# a wheel install embeds it inside the package. Prefer the checkout so a dirty
+# working tree keeps beating the wheel copy, then fall back to the packaged one.
+NATIVE_DIR = APP_DIR / "native"
+REPO_NATIVE_DIR = APP_DIR.parent / "native"
+
+
+def _default_swift_source() -> Path:
+    repo_source = REPO_NATIVE_DIR / "main.swift"
+    if repo_source.is_file():
+        return repo_source
+    return NATIVE_DIR / "main.swift"
+
+
+DEFAULT_SWIFT_SOURCE = _default_swift_source()
 
 STATE_ENV = "NINI_CU_DIR"
 HELPER_ENV = "NINI_CU_HELPER"

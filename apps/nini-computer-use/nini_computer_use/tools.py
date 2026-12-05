@@ -22,7 +22,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from . import safety, validate
+from . import __version__, safety, validate
 from .audit import AuditLog
 from .errors import BadArguments, CuError, HelperFailed
 from .helper import HelperClient
@@ -30,7 +30,7 @@ from .paths import environ_of, last_screenshot_path
 from .permissions import PermissionProbe
 
 SERVER_NAME = "nini-computer-use"
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = __version__
 INSTRUCTIONS = (
     "macOS computer-use tools. Screenshots stay on this machine "
     "(~/.nini/computer-use/last.png); every call is appended to "

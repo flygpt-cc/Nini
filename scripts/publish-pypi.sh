@@ -27,7 +27,7 @@
 #
 # Upload order is the dependency order:
 #   nini-protocol -> nini-core -> nini-client -> nini-adapter
-#   -> nini-service -> nini-relay -> nini-cli -> nini
+#   -> nini-service -> nini-relay -> nini-cli -> nini-computer-use -> nini
 # A failure stops the run and prints exactly which distributions already went up
 # (never a silent half-publish).
 #
@@ -38,7 +38,8 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-# Publish order == dependency order. `nini` last: it depends on cli + service.
+# Publish order == dependency order. `nini` last: it depends on cli + service
+# (plus computer-use on macOS).
 PACKAGES=(
   nini-protocol
   nini-core
@@ -47,6 +48,7 @@ PACKAGES=(
   nini-service
   nini-relay
   nini-cli
+  nini-computer-use
   nini
 )
 
@@ -73,6 +75,7 @@ pkg_dir() {
     nini-service) echo "apps/nini-service" ;;
     nini-relay) echo "apps/nini-relay" ;;
     nini-cli) echo "apps/nini-cli" ;;
+    nini-computer-use) echo "apps/nini-computer-use" ;;
     nini) echo "apps/nini" ;;
     *) die "unknown package '$1'" ;;
   esac
@@ -185,7 +188,8 @@ for pkg in "${PACKAGES[@]}"; do
   while IFS= read -r rel; do
     [[ -n "$rel" ]] || continue
     [[ -e "$src/$rel" ]] || die "$src/pyproject.toml lists '$rel' but it does not exist"
-    cp -R "$src/$rel" "$dst/"
+    mkdir -p "$dst/$(dirname "$rel")"
+    cp -R "$src/$rel" "$dst/$rel"
   done < <("$PY" - "$src/pyproject.toml" <<'PY'
 import sys
 try:
@@ -195,6 +199,10 @@ except ModuleNotFoundError:  # pragma: no cover
 data = tomllib.load(open(sys.argv[1], "rb"))
 wheel = data.get("tool", {}).get("hatch", {}).get("build", {}).get("targets", {}).get("wheel", {})
 for rel in wheel.get("packages", []) or []:
+    print(rel)
+# force-include sources must exist in the staged project root too (they are
+# copied verbatim so the wheel build can re-map them, e.g. native/main.swift).
+for rel in (wheel.get("force-include") or {}).keys():
     print(rel)
 PY
 )
@@ -227,6 +235,15 @@ text = "".join(kept)
 #    Only dependency *array* entries are rewritten, never `name = "nini-core"`.
 def pin(line: str) -> str:
     for name in names:
+        # Env-marker form: "nini-computer-use; sys_platform == 'darwin'". The
+        # marker sits before the closing quote, so the plain rule below never
+        # sees it; pin just in front of the `;`.
+        line = re.sub(
+            r'(["\'])' + re.escape(name) + r'(\s*;)',
+            lambda m, n=name: f"{m.group(1)}{n}=={version}{m.group(2)}",
+            line,
+        )
+        # Plain dependency element: "nini-core" -> "nini-core==0.1.0".
         line = re.sub(
             r'(["\'])' + re.escape(name) + r'\1',
             lambda m, n=name: f"{m.group(1)}{n}=={version}{m.group(1)}",
@@ -320,10 +337,14 @@ if [[ "$SMOKE" == "1" ]]; then
   note "venv: $VENV"
   # All nini-* resolve from $OUT_DIR (--find-links); third-party deps come from
   # the configured index (the repo's uv.toml points at a reachable mirror).
-  VIRTUAL_ENV="$VENV" uv pip install --quiet --find-links "$OUT_DIR" "nini==$VERSION"
-  # nini-relay is standalone (nothing depends on it) — install it explicitly so
-  # every published distribution is proven installable from the built dists.
-  VIRTUAL_ENV="$VENV" uv pip install --quiet --find-links "$OUT_DIR" "nini-relay==$VERSION"
+  # --no-cache: the wheels in $OUT_DIR can be rebuilt in place (same version,
+  # new bytes); without it uv may satisfy the requirement from its archive cache
+  # and we'd validate a stale wheel.
+  VIRTUAL_ENV="$VENV" uv pip install --quiet --no-cache --find-links "$OUT_DIR" "nini==$VERSION"
+  # nini-relay and nini-computer-use are standalone (nothing depends on them on
+  # every platform) — install them explicitly so every published distribution is
+  # proven installable from the built dists.
+  VIRTUAL_ENV="$VENV" uv pip install --quiet --no-cache --find-links "$OUT_DIR" "nini-relay==$VERSION" "nini-computer-use==$VERSION"
   note "installed: $(VIRTUAL_ENV="$VENV" uv pip list --format=freeze 2>/dev/null | grep -c '^nini') nini distributions"
   VIRTUAL_ENV="$VENV" uv pip list --format=freeze | grep '^nini' | sed 's/^/    /'
 
@@ -331,16 +352,16 @@ if [[ "$SMOKE" == "1" ]]; then
   "$VENV/bin/nini" --version | sed 's/^/    /'
   note "\$ nini --help (first lines)"
   "$VENV/bin/nini" --help 2>&1 | head -12 | sed 's/^/    /'
-  note "\$ python -c 'import nini_core, nini_protocol, nini_client, nini_adapter, nini_service, nini_relay'"
+  note "\$ python -c 'import nini_core, nini_protocol, nini_client, nini_adapter, nini_service, nini_relay, nini_computer_use'"
   "$VENV/bin/python" - <<'PY' | sed 's/^/    /'
-import nini_adapter, nini_client, nini_core, nini_protocol, nini_relay, nini_service
+import nini_adapter, nini_client, nini_computer_use, nini_core, nini_protocol, nini_relay, nini_service
 
 print("imports ok:", ", ".join(
     f"{m.__name__}={getattr(m, '__version__', 'n/a')}"
-    for m in (nini_protocol, nini_core, nini_client, nini_adapter, nini_service, nini_relay)
+    for m in (nini_protocol, nini_core, nini_client, nini_adapter, nini_service, nini_relay, nini_computer_use)
 ))
 PY
-  for script in nini-service nini-relay; do
+  for script in nini-service nini-relay nini-computer-use; do
     [[ -x "$VENV/bin/$script" ]] && note "console script present: $script"
   done
 fi

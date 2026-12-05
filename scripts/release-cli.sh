@@ -42,10 +42,10 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
 # Packages that ship to users. `nini` is the one-click app (it pulls in
-# nini-cli + nini-service); the rest are its workspace dependencies, plus
-# nini-relay for self-hosted relays. echo-agent / nini-computer-use are NOT
-# part of the CLI release.
-PACKAGES=(nini nini-cli nini-service nini-core nini-client nini-protocol nini-adapter nini-relay)
+# nini-cli + nini-service, and nini-computer-use on macOS); the rest are its
+# workspace dependencies, plus nini-relay for self-hosted relays. echo-agent
+# is NOT part of the CLI release.
+PACKAGES=(nini nini-cli nini-service nini-core nini-client nini-protocol nini-adapter nini-relay nini-computer-use)
 
 BASE_URL="https://nini.flygpt.cc"
 VERSION=""

@@ -16,7 +16,7 @@ from __future__ import annotations
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as _dist_version
 
-_FALLBACK = "0.3.1"
+_FALLBACK = "0.4.2"
 
 
 def resolve_version() -> str:

@@ -36,6 +36,7 @@ from ._compat import (
     new_id,
     now,
 )
+from ._version import __version__
 from .agent import (
     DEFAULT_MAX_AUTO_CONTINUES,
     DEFAULT_MAX_ITERATIONS,
@@ -80,7 +81,7 @@ from .tools import DEFAULT_BASH_TIMEOUT, DEFAULT_MAX_OUTPUT, ToolRegistry, defau
 log = logging.getLogger("nini_core.runtime")
 
 DEFAULT_DB_PATH = "~/.nini/nini.db"
-RUNTIME_VERSION = "0.1.0"
+RUNTIME_VERSION = __version__
 SNAPSHOT_MESSAGE_LIMIT = 1000
 PROMPT_KEY_TTL_SECONDS = 24 * 3600
 """How long a ``client_request_id`` keeps answering with the same message.

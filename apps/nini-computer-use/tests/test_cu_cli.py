@@ -5,12 +5,13 @@ from __future__ import annotations
 import json
 
 import pytest
+from nini_computer_use import __version__
 from nini_computer_use.__main__ import main
 
 
 def test_version_prints_the_package_version(capsys) -> None:
     assert main(["--version"]) == 0
-    assert capsys.readouterr().out.strip() == "0.1.0"
+    assert capsys.readouterr().out.strip() == __version__
 
 
 def test_info_is_machine_readable_and_lists_tools(capsys, service, fake_helper) -> None:

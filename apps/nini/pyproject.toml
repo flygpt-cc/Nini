@@ -15,6 +15,7 @@ requires-python = ">=3.12"
 dependencies = [
     "nini-cli",
     "nini-service",
+    "nini-computer-use; sys_platform == 'darwin'",
 ]
 
 [project.urls]
@@ -24,6 +25,7 @@ Repository = "https://github.com/xusai2014/Nini"
 [tool.uv.sources]
 nini-cli = { workspace = true }
 nini-service = { workspace = true }
+nini-computer-use = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]
