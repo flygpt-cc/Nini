@@ -48,6 +48,7 @@ from .context import (
     ContextBudget,
     TranscriptUnit,
     assemble_context,
+    context_payload,
     empty_stats,
 )
 from .errors import AgentFailure, SessionBusy, SessionNotFound
@@ -1186,7 +1187,7 @@ class Agent:
         while True:
             turn["steps"] = int(turn.get("steps") or 0) + 1
             window_steps += 1
-            transcript = await self._transcript(session_id)
+            transcript, context_stats = await self._transcript(session_id)
             assistant = await self._create_message(session_id, "assistant")
             self._state[session_id] = {
                 "message_id": assistant["id"],
@@ -1224,10 +1225,21 @@ class Agent:
                     usage,
                     tool_calls_total=tool_calls_total,
                     turn=turn,
+                    context=context_stats,
                 )
                 break
             tool_calls_total += len(tool_calls)
-            await self._complete_message(session_id, assistant, text, usage, tool_calls=tool_calls)
+            await self._complete_message(
+                session_id,
+                assistant,
+                text,
+                usage,
+                tool_calls=tool_calls,
+                # Which budget trimmed *this* step's request and by how much:
+                # the insights board attributes a later cache miss to the
+                # window (`message_count`) or the char budget (`char_count`).
+                extra={"context": context_payload(context_stats)},
+            )
             for call in tool_calls:
                 await self._execute_tool(session_id, assistant["id"], call, ctx)
 
@@ -1361,7 +1373,7 @@ class Agent:
         text = ""
         usage = Usage()
         try:
-            transcript = await self._transcript(session_id)
+            transcript, _ = await self._transcript(session_id)
             text, usage, _ = await self._stream_assistant(session_id, assistant, transcript, model)
             await self._flush_text(session_id, assistant, text)
             await self._flush_reasoning(
@@ -1412,6 +1424,7 @@ class Agent:
         *,
         tool_calls_total: int,
         turn: dict[str, Any],
+        context: dict[str, Any] | None = None,
     ) -> None:
         """Close the final assistant message, making a silent turn *visible*.
 
@@ -1422,20 +1435,29 @@ class Agent:
         * text present → ``completed``, unchanged wire format;
         * no text and no tool call this turn → ``empty`` + a visible notice;
         * no text but tools ran → ``completed`` + "only tools, no summary".
+
+        ``context`` is this step's transcript stats: every closing variant carries
+        them in ``extra["context"]`` so the last round of a turn is attributable
+        to a budget just like a tool-calling round.
         """
+        extra = {"context": context_payload(context)} if context else None
         if text.strip():
-            await self._complete_message(session_id, assistant, text, usage)
+            await self._complete_message(session_id, assistant, text, usage, extra=extra)
             turn["reason"] = "completed"
             return
         if tool_calls_total == 0:
             notice = turn_notice("empty")
             await self._append_notice(session_id, assistant, notice, kind="empty")
-            await self._complete_message(session_id, assistant, notice, usage, notice="empty")
+            await self._complete_message(
+                session_id, assistant, notice, usage, notice="empty", extra=extra
+            )
             turn["reason"] = "empty"
             return
         notice = turn_notice("tools_only")
         await self._append_notice(session_id, assistant, notice, kind="tools_only")
-        await self._complete_message(session_id, assistant, notice, usage, notice="tools_only")
+        await self._complete_message(
+            session_id, assistant, notice, usage, notice="tools_only", extra=extra
+        )
         turn["reason"] = "completed"
 
     async def _stream_assistant(
@@ -1875,7 +1897,7 @@ class Agent:
         parts.extend({"type": "image_url", "image_url": {"url": url}} for url in urls)
         return parts
 
-    async def _transcript(self, session_id: str) -> list[dict[str, Any]]:
+    async def _transcript(self, session_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Build the bounded provider transcript (window + budget + truncation).
 
         The assembly is lossy on purpose (see :mod:`nini_core.context`): only the
@@ -1883,6 +1905,11 @@ class Agent:
         at ``budget.chars`` characters, and long tool output is truncated. The
         system prompt and the newest ``user`` message are always kept, and an
         assistant message is never separated from its tool results.
+
+        Returns ``(wire_messages, stats)``. The stats include ``trigger`` /
+        ``dropped_by_window`` / ``dropped_by_chars``; the turn loop puts them on
+        that step's ``message.completed`` (``extra["context"]``) so a cache-miss
+        can be attributed to the window or the char budget after the fact.
 
         Inside a turn the *count* window is pinned to ``turn["history_floor"]``
         (see :meth:`_pin_history_floor`) and the effective ``messages`` budget is
@@ -2004,16 +2031,17 @@ class Agent:
         self._context_stats = stats
         log.debug(
             "context session=%s messages=%d chars=%d dropped_messages=%d dropped_chars=%d"
-            " truncated_messages=%d limits=%s",
+            " trigger=%s truncated_messages=%d limits=%s",
             session_id,
             stats["messages"],
             stats["chars"],
             stats["dropped_messages"],
             stats["dropped_chars"],
+            stats["trigger"],
             stats["truncated_messages"],
             self.budget.as_dict(),
         )
-        return messages
+        return messages, stats
 
     # -- tools -------------------------------------------------------------
     def _approval_title(self, call: ToolCall) -> str:

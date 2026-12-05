@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field
 from nini_service import __version__
 from nini_service.errors import ApiError, bad_request, not_found, unprocessable
 from nini_service.files import FileService
+from nini_service.insights_api import INSIGHTS_CONTEXT, insights_available
 from nini_service.models import Message, Session, dump
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.relay import RelayError, RelayOffline
@@ -416,6 +417,11 @@ async def info(request: Request) -> dict[str, Any]:
     # Contract §33: read-only subagent listing (stub/core both implement it).
     if callable(getattr(runtime, "subagent_summaries", None)):
         capabilities.append("sessions.subagents")
+    # Insights board: `GET /api/insights/context` reads the persisted event log.
+    # Declared only when the events are on this machine (never in adapter mode,
+    # where the numbers would describe someone else's log).
+    if insights_available(runtime):
+        capabilities.append(INSIGHTS_CONTEXT)
     if not getattr(request.app.state, "pty_available", True):
         capabilities.remove("pty")
         # Same rule for background jobs: `app.state.shelljobs` is None exactly

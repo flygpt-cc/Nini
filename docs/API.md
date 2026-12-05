@@ -233,8 +233,13 @@ node packages/nini-sdk-ts/scripts/test.mjs
   "context": {
     "messages": 103,          // 实际发给模型的条数（含 system）
     "chars": 38224,           // 载荷字符数（content + tool 参数）
-    "dropped_messages": 140,  // 被窗口/预算丢弃的存储消息数
+    "limit_messages": 60,     // 本次生效的条数窗口
+    "limit_chars": 200000,    // 本次生效的字符预算
+    "dropped_messages": 140,  // 被窗口/预算丢弃的存储消息数（= 下面两者之和）
     "dropped_chars": 153583,
+    "dropped_by_window": 140, // 只被条数窗口丢掉的单元数
+    "dropped_by_chars": 0,    // 只被字符预算丢掉的单元数
+    "trigger": "message_count", // none | message_count | char_count | both
     "truncated_messages": 15, // 被截断的存储消息数
     "truncated_chars": 13735,
     "limits": {"messages": 60, "chars": 200000, "tool_output_chars": 4000, "tool_arguments_chars": 2000}
@@ -243,6 +248,96 @@ node packages/nini-sdk-ts/scripts/test.mjs
 ```
 
 非法配置（非数字、0、负数）回落默认值并打 warning，不会让 daemon 起不来。
+
+### 6.1 每步裁剪归因（`message.completed.data.context`）
+
+`GET /api/info` 只能看到「最近一次」，而缓存失效要回溯到**具体哪一步**被裁。因此每个
+`message.completed` 事件（除 `usage_scope="turn"` 的回合汇总行）都带 `context`：
+
+```json
+{
+  "type": "message.completed",
+  "session": "ses_…",
+  "data": {
+    "message_id": "msg_…",
+    "usage": {"input_tokens": 38300, "output_tokens": 412, "reasoning_tokens": 0, "cached_tokens": 1024},
+    "context": {
+      "messages": 60, "chars": 149027,
+      "limit_messages": 60, "limit_chars": 200000,
+      "dropped_messages": 9, "dropped_by_window": 0, "dropped_by_chars": 9,
+      "trigger": "char_count", "truncated_messages": 3
+    }
+  }
+}
+```
+
+`trigger` 判定（`nini_core/context.py::trim_trigger`）：
+
+| 值 | 含义 |
+| --- | --- |
+| `none` | 没丢任何东西（窗口和字符预算都没触发） |
+| `message_count` | 只有条数窗口（`NINI_CONTEXT_MESSAGES`）在裁 |
+| `char_count` | 只有字符预算（`NINI_CONTEXT_CHARS`）在裁 |
+| `both` | 同一请求里窗口先丢，字符预算又丢 |
+
+`dropped_messages` 保持为 `dropped_by_window + dropped_by_chars`（向后兼容）。
+老版本写的事件没有 `context` 字段：读取方必须按「未知」处理，不能报错。
+
+### 6.2 聚合接口 `GET /api/insights/context`
+
+只读，回答一个问题：**缓存为什么失效，是哪种裁剪造成的**。数据源是 `events` 表里
+带 `usage` 的 `message.completed`（排除 `usage_scope="turn"` 的回合汇总行），按 `ts`
+取最近 N 天。
+
+```
+GET /api/insights/context?days=7&limit=50
+Authorization: Bearer <token>
+```
+
+| 参数 | 默认 | 范围 | 说明 |
+| --- | --- | --- | --- |
+| `days` | `7` | 1–90 | 时间窗（越界 422 `unprocessable`） |
+| `limit` | `50` | 1–200 | `sessions` 最多返回几条（越界 422） |
+
+响应：
+
+```json
+{
+  "window_days": 7,
+  "generated_at": "2026-12-06T09:12:33.412Z",
+  "steps": {"total": 2147, "measured": 1694},
+  "cached_ratio": {"weighted": 0.278, "p50": 0.044, "p90": 0.985},
+  "non_cached_tokens": {"total": 35230000, "per_turn_p50": 60000},
+  "triggers": {"none": 900, "message_count": 500, "char_count": 200, "both": 94, "unknown": 453},
+  "series": [
+    {"date": "2026-12-01", "steps": 200, "cached_ratio": 0.31, "non_cached": 120000,
+     "triggers": {"none": 120, "message_count": 60, "char_count": 10, "both": 5, "unknown": 5}}
+  ],
+  "sessions": [
+    {"id": "ses_…", "title": "…", "steps": 18, "cached_ratio": 0.04, "non_cached": 419316,
+     "triggers": {"char_count": 18}}
+  ]
+}
+```
+
+字段口径：
+
+* `steps.total` — 窗口内带 `usage` 的步数（`message.completed` 一行 = 一次模型轮次）；
+  `steps.measured` — 其中 `input_tokens > 0`、能算出缓存比的步数；
+* `cached_ratio.weighted` — `sum(cached_tokens) / sum(input_tokens)`；
+  `p50` / `p90` — 每步 `cached_tokens / input_tokens` 的分位数（Python `statistics`，
+  插值法），40% 命中与 100% 命中的分布是双峰的，均值会骗人；
+* `non_cached_tokens.total` — `sum(input_tokens - cached_tokens)`，即真正为缓存未命中
+  付费的 token 数；`per_turn_p50` — 按回合（`turn.finished` 的 `seq` 为边界，一个回合
+  可含多步）汇总后再取中位数；
+* `triggers` — 五个桶之和 = `steps.total`；`unknown` 是老数据（没有 `context`、没有
+  `trigger`，或未来新增的取值）；
+* `series` — 按 UTC 日期聚合，只含窗口内有数据的天；`sessions` — 按 `non_cached` 降序，
+  只含实际出现的 trigger 键（`{"char_count": 18}`，不打印 `none: 0`）；
+* 无数据（事件表为空 / 表还没建）→ `200` + 全 0 + `series: []`，不报错。
+
+能力位：`GET /api/info` 的 `capabilities` 含 `insights.context` 时该端点才可用。
+**adapter 模式下不声明**——事件在远端 adapter 里，本地聚合出来的是别人的日志，宁可不说。
 
 
 ---

@@ -23,6 +23,7 @@ from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
 from nini_service.files import FileService
 from nini_service.imports import ImportManager
+from nini_service.insights_api import router as insights_router
 from nini_service.mcp_api import McpFacade, config_path
 from nini_service.mcp_api import router as mcp_router
 from nini_service.providers_api import router as providers_router
@@ -121,6 +122,7 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
+    app.include_router(insights_router)
     app.include_router(workspaces_router)
     app.include_router(providers_router)
     app.include_router(mcp_router)

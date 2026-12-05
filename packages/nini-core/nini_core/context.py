@@ -32,7 +32,10 @@ What V1 does (**lossy on purpose**)
 
 The truncation/dropping is observable: :func:`assemble_context` returns a
 ``stats`` dict and the agent keeps the last one for ``runtime.info()`` under
-``context``.
+``context``. The stats also say **which** of the two conditions trimmed the
+request (``trigger``) and how many units each one dropped, because "the prompt
+cache broke" and "the char budget broke it" are different problems and only the
+latter is fixable by raising ``context_chars``.
 """
 
 from __future__ import annotations
@@ -281,15 +284,62 @@ def _truncate_unit(unit: TranscriptUnit, budget: ContextBudget) -> tuple[Transcr
     return TranscriptUnit(role=unit.role, messages=messages), removed
 
 
-def empty_stats(*, budget: ContextBudget, system_prompt: str = "") -> dict[str, int]:
+def empty_stats(*, budget: ContextBudget, system_prompt: str = "") -> dict[str, Any]:
     return {
         "messages": 0,
         "chars": len(system_prompt),
+        "limit_messages": budget.messages,
+        "limit_chars": budget.chars,
         "dropped_messages": 0,
         "dropped_chars": 0,
+        "dropped_by_window": 0,
+        "dropped_by_chars": 0,
+        "trigger": "none",
         "truncated_messages": 0,
         "truncated_chars": 0,
     }
+
+
+#: Why the transcript was trimmed, newest taxonomy (``dropped_messages`` stays
+#: the sum of the two counters below for backwards compatibility):
+#:
+#: * ``none`` — nothing was dropped;
+#: * ``message_count`` — only the count window (``ContextBudget.messages``) cut;
+#: * ``char_count`` — only the char budget (``ContextBudget.chars``) cut;
+#: * ``both`` — the window cut *and* the char budget cut on the same request.
+TRIGGERS = ("none", "message_count", "char_count", "both")
+
+
+def trim_trigger(*, by_window: int, by_chars: int) -> str:
+    """``trigger`` value for the two drop counters (see :data:`TRIGGERS`)."""
+    if by_window and by_chars:
+        return "both"
+    if by_window:
+        return "message_count"
+    if by_chars:
+        return "char_count"
+    return "none"
+
+
+#: Keys of the per-step ``message.completed`` payload the Web insights board
+#: reads. ``trigger`` says which budget trimmed, the two counters say how much
+#: each one did, the limits let the board render "60/60 messages, 149k/200k".
+CONTEXT_PAYLOAD_KEYS = (
+    "messages",
+    "chars",
+    "limit_messages",
+    "limit_chars",
+    "dropped_messages",
+    "dropped_by_window",
+    "dropped_by_chars",
+    "trigger",
+    "truncated_messages",
+)
+
+
+def context_payload(stats: dict[str, Any]) -> dict[str, Any]:
+    """Project ``assemble_context`` stats onto the event payload contract."""
+    return {key: stats.get(key) for key in CONTEXT_PAYLOAD_KEYS}
 
 
 def _drop_orphan_tools(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -325,17 +375,26 @@ def assemble_context(
     *,
     budget: ContextBudget,
     system_prompt: str,
-) -> tuple[list[dict[str, Any]], dict[str, int]]:
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Apply truncation, the count window and the char budget.
 
     Returns ``(wire_messages, stats)`` where ``stats`` is::
 
-        {"messages": int,          # messages sent (including the system prompt)
-         "chars": int,             # characters sent (including the system prompt)
-         "dropped_messages": int,  # stored messages removed by window/budget
-         "dropped_chars": int,     # their characters
-         "truncated_messages": int,# stored messages whose payload was cut
-         "truncated_chars": int}   # characters removed by truncation
+        {"messages": int,            # messages sent (including the system prompt)
+         "chars": int,               # characters sent (including the system prompt)
+         "limit_messages": int,      # the count-window budget used for this call
+         "limit_chars": int,         # the char budget used for this call
+         "dropped_messages": int,    # stored messages removed by window/budget
+         "dropped_chars": int,       # their characters
+         "dropped_by_window": int,   # units dropped by the count window alone
+         "dropped_by_chars": int,    # units dropped by the char budget alone
+         "trigger": str,             # "none" | "message_count" | "char_count" | "both"
+         "truncated_messages": int,  # stored messages whose payload was cut
+         "truncated_chars": int}     # characters removed by truncation
+
+    ``dropped_messages`` stays the sum of ``dropped_by_window`` and
+    ``dropped_by_chars`` (it predates the split; clients read it as "how many
+    stored messages went missing").
     """
     # 1. Truncate long tool output / arguments first, so the budget is measured
     #    on what will actually be sent.
@@ -378,9 +437,12 @@ def assemble_context(
     kept_chars = sum(unit_chars(unit) for unit in kept)
     trim_target = int(budget.chars * TRIM_TARGET_RATIO)
     dropped: list[TranscriptUnit] = [*window_dropped]
+    dropped_by_window = len(window_dropped)
+    dropped_by_chars = 0
     over = kept_chars + len(system_prompt) > budget.chars
     while over and protected_from > 0:
         dropped.append(kept.pop(0))
+        dropped_by_chars += 1
         kept_chars -= unit_chars(dropped[-1])
         protected_from -= 1
         over = kept_chars + len(system_prompt) > trim_target
@@ -396,8 +458,13 @@ def assemble_context(
     stats = {
         "messages": len(wire),
         "chars": sum(message_chars(message) for message in wire),
-        "dropped_messages": len(dropped),
+        "limit_messages": budget.messages,
+        "limit_chars": budget.chars,
+        "dropped_messages": dropped_by_window + dropped_by_chars,
         "dropped_chars": dropped_chars,
+        "dropped_by_window": dropped_by_window,
+        "dropped_by_chars": dropped_by_chars,
+        "trigger": trim_trigger(by_window=dropped_by_window, by_chars=dropped_by_chars),
         "truncated_messages": truncated_messages,
         "truncated_chars": truncated_chars,
     }
@@ -405,6 +472,7 @@ def assemble_context(
 
 
 __all__ = [
+    "CONTEXT_PAYLOAD_KEYS",
     "DEFAULT_CONTEXT_CHARS",
     "DEFAULT_CONTEXT_MESSAGES",
     "DEFAULT_TOOL_ARGUMENTS_CHARS",
@@ -413,13 +481,16 @@ __all__ = [
     "ENV_CONTEXT_MESSAGES",
     "ENV_TOOL_OUTPUT_CHARS",
     "IMAGE_PART_COST",
+    "TRIGGERS",
     "TRIM_TARGET_RATIO",
     "ContextBudget",
     "TranscriptUnit",
     "assemble_context",
     "content_chars",
+    "context_payload",
     "empty_stats",
     "message_chars",
+    "trim_trigger",
     "truncate_arguments",
     "truncate_text",
     "truncation_marker",

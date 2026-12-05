@@ -23,6 +23,8 @@ from nini_core.context import (
     TranscriptUnit,
     assemble_context,
     content_chars,
+    context_payload,
+    empty_stats,
     message_chars,
     truncate_text,
 )
@@ -154,6 +156,94 @@ def test_last_user_message_survives_the_char_budget():
     # which leaves only the newest question (12 chars). Everything older goes.
     assert wire == [{"role": "user", "content": "new question"}]
     assert stats["dropped_messages"] == 6
+
+
+# --------------------------------------------------- which budget trimmed (trigger)
+def test_trigger_is_none_when_the_whole_history_fits():
+    units = [user("u0"), assistant("a0")]
+    _, stats = assemble_context(
+        units, budget=ContextBudget(messages=10, chars=10_000), system_prompt=SYSTEM
+    )
+
+    assert stats["trigger"] == "none"
+    assert stats["dropped_by_window"] == 0
+    assert stats["dropped_by_chars"] == 0
+    assert stats["dropped_messages"] == 0
+    # The limits travel with the stats so a reader never has to guess them.
+    assert stats["limit_messages"] == 10
+    assert stats["limit_chars"] == 10_000
+
+
+def test_trigger_is_message_count_when_only_the_window_cuts():
+    units = [user(f"u{i}") for i in range(10)]
+    _, stats = assemble_context(
+        units, budget=ContextBudget(messages=4, chars=100_000), system_prompt=SYSTEM
+    )
+
+    assert stats["trigger"] == "message_count"
+    assert stats["dropped_by_window"] == 6
+    assert stats["dropped_by_chars"] == 0
+    assert stats["dropped_messages"] == 6
+
+
+def test_trigger_is_char_count_when_only_the_budget_cuts():
+    units = [user("x" * 100) for _ in range(6)]
+    _, stats = assemble_context(
+        units,
+        budget=ContextBudget(messages=50, chars=320, tool_output_chars=10_000),
+        system_prompt="",
+    )
+
+    assert stats["trigger"] == "char_count"
+    assert stats["dropped_by_chars"] == 4
+    assert stats["dropped_by_window"] == 0
+    assert stats["dropped_messages"] == 4
+
+
+def test_trigger_is_both_when_window_and_budget_each_cut():
+    units = [user("x" * 100) for _ in range(20)]
+    _, stats = assemble_context(
+        units,
+        budget=ContextBudget(messages=10, chars=320, tool_output_chars=10_000),
+        system_prompt="",
+    )
+
+    assert stats["trigger"] == "both"
+    assert stats["dropped_by_window"] == 10
+    assert stats["dropped_by_chars"] > 0
+    # `dropped_messages` stays the sum (old clients keep reading it).
+    assert stats["dropped_messages"] == stats["dropped_by_window"] + stats["dropped_by_chars"]
+
+
+def test_empty_stats_declare_none_and_carry_the_limits():
+    stats = empty_stats(budget=ContextBudget(messages=7, chars=1234))
+
+    assert stats["trigger"] == "none"
+    assert stats["dropped_by_window"] == 0
+    assert stats["dropped_by_chars"] == 0
+    assert stats["limit_messages"] == 7
+    assert stats["limit_chars"] == 1234
+
+
+def test_context_payload_is_the_event_contract():
+    _, stats = assemble_context(
+        [user("x" * 100) for _ in range(6)],
+        budget=ContextBudget(messages=50, chars=320, tool_output_chars=10_000),
+        system_prompt="",
+    )
+    payload = context_payload(stats)
+
+    assert payload == {
+        "messages": stats["messages"],
+        "chars": stats["chars"],
+        "limit_messages": 50,
+        "limit_chars": 320,
+        "dropped_messages": 4,
+        "dropped_by_window": 0,
+        "dropped_by_chars": 4,
+        "trigger": "char_count",
+        "truncated_messages": 0,
+    }
 
 
 # --------------------------------------------------------------- orphan tool pairs
@@ -427,6 +517,55 @@ async def test_agent_applies_window_and_exposes_context_info(tmp_path):
     assert info["context"]["dropped_messages"] > 0
     assert info["context"]["limits"]["messages"] == 5
     assert info["context"]["limits"]["chars"] == 1000
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_message_completed_attributes_the_trim_to_the_window(tmp_path):
+    """Every step's `message.completed` says *which* budget trimmed the request.
+
+    The insights board needs this to answer "the cache broke on the count window
+    or the char budget", so the event (not just `runtime.info()`) must carry it.
+    """
+    provider = EchoProvider([])
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=tmp_path / "ws",
+        provider=provider,
+        context_messages=5,
+        context_chars=100_000,
+        tool_output_chars=100,
+    )
+    await runtime.start()
+    session = await runtime.create_session("attribution")
+    for index in range(12):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "user" if index % 2 == 0 else "assistant",
+            f"m{index}",
+            tag=str(index),
+        )
+
+    await runtime.prompt(session.id, "the last question")
+    await wait_until(lambda: bool(provider.calls))
+    await wait_until(lambda: not runtime.agent.is_running(session.id))
+
+    events = [
+        event
+        for event in await runtime.store.events_since(0, 500)
+        if event["type"] == "message.completed" and event.get("session") == session.id
+    ]
+    assert events, "the turn must publish message.completed"
+    payload = events[-1]["data"]
+    context = payload["context"]
+    # The window kept 5 of the 12 stored rows; the 100k char budget never fired.
+    assert context["limit_messages"] >= 5
+    assert context["limit_chars"] == 100_000
+    assert context["trigger"] == "message_count"
+    assert context["dropped_by_window"] > 0
+    assert context["dropped_by_chars"] == 0
+    assert context["dropped_messages"] == context["dropped_by_window"]
     await runtime.stop()
 
 
