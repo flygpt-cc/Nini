@@ -289,6 +289,13 @@ node packages/nini-sdk-ts/scripts/test.mjs
 带 `usage` 的 `message.completed`（排除 `usage_scope="turn"` 的回合汇总行），按 `ts`
 取最近 N 天。
 
+**只统计 Nini 原生会话**：从 opencode 导入的历史（`sessions.source IS NOT NULL`，
+id 形如 `oc_…`）不计入任何统计——它们的 `message.completed` 没有 `context` 字段、
+缓存语义也属于另一个客户端，混进来会把原生会话的曲线冲平（真实机器上一条 2 870 步的
+导入会话就做到了）。被排除的步数单独放在 `excluded_imported` 里，口径可见、可核对。
+判据只认 `sessions.source` 这一列（`nini_core/store.py`：本地行该列恒为 `NULL`），
+不靠 id 前缀猜。本次不提供参数切换该行为。
+
 ```
 GET /api/insights/context?days=7&limit=50
 Authorization: Bearer <token>
@@ -306,6 +313,7 @@ Authorization: Bearer <token>
   "window_days": 7,
   "generated_at": "2026-12-06T09:12:33.412Z",
   "steps": {"total": 2147, "measured": 1694},
+  "excluded_imported": 2870,
   "cached_ratio": {"weighted": 0.278, "p50": 0.044, "p90": 0.985},
   "non_cached_tokens": {"total": 35230000, "per_turn_p50": 60000},
   "triggers": {"none": 900, "message_count": 500, "char_count": 200, "both": 94, "unknown": 453},
@@ -322,16 +330,18 @@ Authorization: Bearer <token>
 
 字段口径：
 
-* `steps.total` — 窗口内带 `usage` 的步数（`message.completed` 一行 = 一次模型轮次）；
-  `steps.measured` — 其中 `input_tokens > 0`、能算出缓存比的步数；
+* `steps.total` — 窗口内带 `usage` 的步数（`message.completed` 一行 = 一次模型轮次），
+  只含原生会话；`steps.measured` — 其中 `input_tokens > 0`、能算出缓存比的步数；
+* `excluded_imported` — 同一窗口里因属于导入会话而被排除的步数（不参与
+  `steps` / `cached_ratio` / `non_cached_tokens` / `triggers` / `series` / `sessions`）；
 * `cached_ratio.weighted` — `sum(cached_tokens) / sum(input_tokens)`；
   `p50` / `p90` — 每步 `cached_tokens / input_tokens` 的分位数（Python `statistics`，
   插值法），40% 命中与 100% 命中的分布是双峰的，均值会骗人；
 * `non_cached_tokens.total` — `sum(input_tokens - cached_tokens)`，即真正为缓存未命中
   付费的 token 数；`per_turn_p50` — 按回合（`turn.finished` 的 `seq` 为边界，一个回合
   可含多步）汇总后再取中位数；
-* `triggers` — 五个桶之和 = `steps.total`；`unknown` 是老数据（没有 `context`、没有
-  `trigger`，或未来新增的取值）；
+* `triggers` — 五个桶之和 = `steps.total`（排除导入会话之后）；`unknown` 是老数据
+  （没有 `context`、没有 `trigger`，或未来新增的取值）；
 * `series` — 按 UTC 日期聚合，只含窗口内有数据的天；`sessions` — 按 `non_cached` 降序，
   只含实际出现的 trigger 键（`{"char_count": 18}`，不打印 `none: 0`）；
 * 无数据（事件表为空 / 表还没建）→ `200` + 全 0 + `series: []`，不报错。

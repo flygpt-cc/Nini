@@ -19,6 +19,12 @@ module answers it from the persisted event log in one read-only pass:
 * ``series`` / ``sessions`` — the same numbers per UTC day and per session, so
   the board can plot a trend and point at the worst offenders.
 
+Imported history (``sessions.source IS NOT NULL`` — opencode's ``oc_…`` rows)
+is **not** mixed in: those rows have no ``context`` payload and their cache
+semantics belong to another client, and one 2 870-step import was enough to wash
+out every native session on a real daemon. The dropped steps are reported as
+``excluded_imported`` so the board can say what it left out.
+
 Everything is read-only: no table is created, no index is added, no row is
 written. Percentiles are computed in Python (``statistics``); SQL only returns
 the per-step numbers it can extract from the JSON payloads.
@@ -78,6 +84,15 @@ SELECT session, seq FROM events
  WHERE type = 'turn.finished' AND ts >= ?
  ORDER BY seq ASC
 """
+
+#: Sessions that came from an import, not from this daemon. `source` is the
+#: provenance column (`nini_core/store.py`: "`source` stays NULL for local
+#: rows"), set by the opencode importer on every session it upserts
+#: (`import_upsert(..., source='opencode')`) and copied verbatim by
+#: `nini_core.migrate`. Testing the column beats guessing from the id: the
+#: `oc_` prefix is an importer convention, while `source` is the documented
+#: meaning, and it keeps working for the next importer too.
+_IMPORTED_SQL = "SELECT id FROM sessions WHERE source IS NOT NULL"
 
 
 # ----------------------------------------------------------------- data source
@@ -148,6 +163,16 @@ async def _fetch(connection: aiosqlite.Connection | None, sql: str, args: tuple)
         log.info("insights: event log not queryable (%s)", exc)
         return []
     return list(rows)
+
+
+async def _imported_session_ids(connection: aiosqlite.Connection | None) -> set[str]:
+    """Ids of sessions that came from an import (``source IS NOT NULL``).
+
+    A stub/local event database has no ``sessions`` table (or an older one
+    without the provenance column): ``_fetch`` swallows the ``OperationalError``,
+    which reads as "nothing was imported here" — exactly right for that file.
+    """
+    return {str(row[0]) for row in await _fetch(connection, _IMPORTED_SQL, ())}
 
 
 async def _session_titles(
@@ -247,6 +272,7 @@ def _aggregate(
     steps: list[_Step],
     boundaries: dict[str, list[int]],
     titles: dict[str, str],
+    excluded_imported: int,
     window_days: int,
     limit: int,
     generated_at: str,
@@ -340,6 +366,10 @@ def _aggregate(
         "window_days": window_days,
         "generated_at": generated_at,
         "steps": {"total": total_steps, "measured": len(measured)},
+        # Steps dropped because their session is imported history. Exposed so
+        # the board says "2870 steps of opencode history are not in here"
+        # instead of silently reporting a number that does not add up.
+        "excluded_imported": excluded_imported,
         "cached_ratio": {
             "weighted": _round(_ratio(total_cached, total_input)),
             "p50": _round(_percentile(ratios, 0.50)),
@@ -356,7 +386,14 @@ def _aggregate(
 
 
 async def build_report(runtime: Any, settings: Any, *, days: int, limit: int) -> dict[str, Any]:
-    """Read the event log and fold it into the ``/api/insights/context`` body."""
+    """Read the event log and fold it into the ``/api/insights/context`` body.
+
+    Imported history (``sessions.source`` set — today that is opencode's
+    ``oc_…`` sessions) is filtered out before folding: it has no ``context``
+    payload and its cache numbers come from a different client, so mixing it in
+    drowned the native sessions the board exists for. The dropped step count
+    survives as ``excluded_imported``.
+    """
     at = now()
     since = iso(at - timedelta(days=days))
     async with _reader(runtime, settings) as connection:
@@ -364,7 +401,15 @@ async def build_report(runtime: Any, settings: Any, *, days: int, limit: int) ->
         boundaries: dict[str, list[int]] = {}
         for turn in await _fetch(connection, _TURNS_SQL, (since,)):
             boundaries.setdefault(str(turn[0] or ""), []).append(int(turn[1] or 0))
-        steps = [_Step(row) for row in rows]
+        imported = await _imported_session_ids(connection)
+        steps: list[_Step] = []
+        excluded_imported = 0
+        for row in rows:
+            step = _Step(row)
+            if step.session in imported:
+                excluded_imported += 1
+                continue
+            steps.append(step)
         # Titles only for the sessions that can actually make the cut, ranked
         # with the same key `_aggregate` sorts by (a tie at the cut must not
         # leave a card without its title).
@@ -385,6 +430,7 @@ async def build_report(runtime: Any, settings: Any, *, days: int, limit: int) ->
         steps=steps,
         boundaries=boundaries,
         titles=titles,
+        excluded_imported=excluded_imported,
         window_days=days,
         limit=limit,
         generated_at=iso(at),

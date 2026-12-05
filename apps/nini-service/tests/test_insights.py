@@ -208,6 +208,9 @@ def test_aggregates_triggers_and_cache_ratios(app):
     # Nine steps with usage in the window; one of them reported no input tokens,
     # so it counts as a step but carries no cache ratio.
     assert body["steps"] == {"total": 9, "measured": 8}
+    # No `sessions` table in this file at all → nothing is known to be imported.
+    assert body["excluded_imported"] == 0
+    assert sum(body["triggers"].values()) == body["steps"]["total"]
 
     # input 10 000 - 1 000 (ses_A has 6 000 in, 2 000 cached; ses_B 4 000 in,
     # 1 500 cached) → weighted 3 500 / 9 500.
@@ -303,6 +306,115 @@ def test_turn_scoped_and_usage_less_rows_are_excluded(app):
     assert body["sessions"] == []
 
 
+# ------------------------------------------------------- imported opencode rows
+def _write_sessions(db_path, rows: list[tuple[str, str, str | None]]) -> None:
+    """A minimal `sessions` table: id + title + the provenance column."""
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS sessions ("
+            " id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '', source TEXT)"
+        )
+        conn.executemany(
+            "INSERT OR REPLACE INTO sessions (id, title, source) VALUES (?, ?, ?)", rows
+        )
+        conn.commit()
+
+
+def test_imported_opencode_history_is_excluded_from_the_board(app):
+    """One 2 870-step import must not drown the native sessions.
+
+    `sessions.source` is the provenance column (`NULL` = local row); the
+    opencode importer sets `source='opencode'` and ids like `oc_…`. The board
+    counts native steps only and reports the dropped ones as
+    `excluded_imported`.
+    """
+    with TestClient(app) as client:
+        db = app.state.settings.local_db_path
+        _write_sessions(
+            db,
+            [("ses_native", "Native", None), ("oc_abc123", "Imported", "opencode")],
+        )
+        _write_events(
+            db,
+            [
+                # Native: one cached step.
+                (
+                    1,
+                    _ts(1),
+                    "message.completed",
+                    "ses_native",
+                    _completed(input_tokens=1000, cached_tokens=500, trigger="none"),
+                ),
+                # Imported: huge, no `context` block, different cache semantics.
+                (
+                    2,
+                    _ts(1),
+                    "message.completed",
+                    "oc_abc123",
+                    _completed(
+                        input_tokens=99999, cached_tokens=0, trigger=None, with_context=False
+                    ),
+                ),
+                (
+                    3,
+                    _ts(1),
+                    "message.completed",
+                    "oc_abc123",
+                    _completed(input_tokens=88888, cached_tokens=0, trigger="char_count"),
+                ),
+                (4, _ts(1), "turn.finished", "oc_abc123", {"reason": "completed", "steps": 2}),
+            ],
+        )
+        body = client.get("/api/insights/context?days=7", headers=_auth(app)).json()
+
+    # The two imported steps are accounted for, but nowhere else.
+    assert body["excluded_imported"] == 2
+    assert body["steps"] == {"total": 1, "measured": 1}
+    assert body["triggers"] == {
+        "none": 1,
+        "message_count": 0,
+        "char_count": 0,
+        "both": 0,
+        "unknown": 0,
+    }
+    assert sum(body["triggers"].values()) == body["steps"]["total"]
+    # Totals, series and cards only see the native step.
+    assert body["non_cached_tokens"]["total"] == 500
+    assert body["cached_ratio"]["weighted"] == pytest.approx(0.5)
+    assert [card["id"] for card in body["sessions"]] == ["ses_native"]
+    assert body["sessions"][0]["title"] == "Native"
+    assert sum(row["steps"] for row in body["series"]) == 1
+    assert sum(row["non_cached"] for row in body["series"]) == 500
+
+
+def test_imported_rows_are_recognised_by_source_not_by_id(app):
+    """`source` is the criterion: an `oc_` id whose row says NULL is native.
+
+    Guessing from the id prefix would hide a real session the moment an
+    importer changes its prefix; the column is what the store documents.
+    """
+    with TestClient(app) as client:
+        db = app.state.settings.local_db_path
+        _write_sessions(db, [("oc_looks_imported", "Actually native", None)])
+        _write_events(
+            db,
+            [
+                (
+                    1,
+                    _ts(1),
+                    "message.completed",
+                    "oc_looks_imported",
+                    _completed(input_tokens=1000, cached_tokens=0, trigger="message_count"),
+                ),
+            ],
+        )
+        body = client.get("/api/insights/context?days=7", headers=_auth(app)).json()
+
+    assert body["excluded_imported"] == 0
+    assert body["steps"]["total"] == 1
+    assert [card["id"] for card in body["sessions"]] == ["oc_looks_imported"]
+
+
 # ------------------------------------------------------------------ empty state
 def test_empty_event_log_is_all_zeros(app):
     with TestClient(app) as client:
@@ -312,6 +424,7 @@ def test_empty_event_log_is_all_zeros(app):
     body = response.json()
     assert body["window_days"] == 7, "the documented default"
     assert body["steps"] == {"total": 0, "measured": 0}
+    assert body["excluded_imported"] == 0
     assert body["cached_ratio"] == {"weighted": 0.0, "p50": 0.0, "p90": 0.0}
     assert body["non_cached_tokens"] == {"total": 0, "per_turn_p50": 0}
     assert body["triggers"] == {
@@ -403,6 +516,7 @@ def test_unknown_trigger_bucket_absorbs_unexpected_values():
         steps=[_Step(row) for row in rows],
         boundaries={},
         titles={"ses_A": "A"},
+        excluded_imported=0,
         window_days=7,
         limit=50,
         generated_at=_ts(0),
