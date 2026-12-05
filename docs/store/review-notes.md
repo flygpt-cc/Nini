@@ -77,7 +77,7 @@ STEP-BY-STEP
 
 WHAT TO CHECK
 - The UI is native React Native (no WebView).
-- Approvals are explicit; read/grep/glob are automatic by design.
+- Approvals are explicit; read/grep/glob/task are automatic by design (`task` only delegates — its sub-agent's writes still ask).
 - A dropped connection resumes by sequence number; you can kill the app and reopen it.
 
 LOCAL NETWORK PROMPT

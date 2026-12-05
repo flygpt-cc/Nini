@@ -112,7 +112,7 @@ Nini is my attempt at a cleaner split: one daemon (`nini-service`) owns all stat
 Three things that mattered to me:
 
 - **Reconnect, don't restart.** Every event has a monotonic `seq`; clients reconnect with `since=seq` and replay the gap. Our three-client E2E asserts zero missing and zero duplicate frames after a reconnect.
-- **Approve from anywhere.** `read`/`grep`/`glob` auto-run; `write`/`edit`/`bash` ask. The request fans out to every connected client, and the resolution event records who approved it.
+- **Approve from anywhere.** `read`/`grep`/`glob`/`task` auto-run; `write`/`edit`/`bash` ask. The request fans out to every connected client, and the resolution event records who approved it.
 - **NAT without exposing a port.** The service dials out to a relay; clients join with a 10-char pairing code (5 min; one code can attach several clients). The channel is end-to-end encrypted, so the relay only sees ciphertext. A verification script records every relay-side payload and asserts none contains the prompt.
 
 Status: early. 1115 Python tests, 8/8 three-client E2E steps, 49/49 web real-chain checks, 13/13 relay-crypto checks, 11 PTY-over-relay checks. Known gaps: no app-store build or push for mobile yet, relay needs Redis for multi-instance, Windows is unsupported.
@@ -129,7 +129,7 @@ Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol desig
 
 3/ The detail I care most about: every event has a monotonic `seq`. Reconnect with `since=seq` and the server replays the gap. Our 3-client E2E asserts 0 missing / 0 duplicate frames after a reconnect.
 
-4/ Permissions fan out. read/grep/glob auto-run; write/edit/bash ask. Any GUI client (web, mobile, desktop) can approve, and the resolution event records `by`. Approve from your phone, watch the terminal event stream update.
+4/ Permissions fan out. read/grep/glob/task auto-run; write/edit/bash ask. Any GUI client (web, mobile, desktop) can approve, and the resolution event records `by`. Approve from your phone, watch the terminal event stream update.
 
 5/ NAT: the service dials out to a relay, so no inbound port. Clients join with a 10-char code (5 min; it can attach several clients at once). The channel is end-to-end encrypted — the relay sees ciphertext only.
 

@@ -20,7 +20,7 @@ async def test_auto_allowed_tools_never_publish_or_wait():
         return 0
 
     manager = PermissionManager(publish=publish)
-    for tool in ("read", "grep", "glob"):
+    for tool in ("read", "grep", "glob", "task"):
         outcome = await manager.request(session="ses_1", tool=tool, title=tool)
         assert outcome.allowed and outcome.auto
         assert outcome.request_id is None
@@ -28,6 +28,27 @@ async def test_auto_allowed_tools_never_publish_or_wait():
     assert manager.needs_approval("write")
     assert manager.needs_approval("edit")
     assert manager.needs_approval("bash")
+
+
+async def test_auto_allowed_task_does_not_widen_the_child():
+    """`task` delegates; the child's own write/bash must still ask.
+
+    Auto-allowing `task` is not a privilege grant — the child runs under this
+    same manager, so widening the parent's list must not widen the child's.
+    """
+    published = []
+
+    async def publish(event_type, session, data):
+        published.append((event_type, data))
+        return 0
+
+    manager = PermissionManager(publish=publish)
+    delegated = await manager.request(session="ses_parent", tool="task", title="task")
+    assert delegated.allowed and delegated.auto
+    assert published == []
+
+    for tool in ("write", "edit", "bash"):
+        assert manager.needs_approval(tool)
 
 
 async def test_approval_flow_publishes_request_and_resolution():

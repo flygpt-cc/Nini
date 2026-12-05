@@ -123,7 +123,7 @@ Web 控制台与 CLI 不走上架渠道，只在官网/文档分发，因此不�
 | F2 | 官方当前**没有**遥测/分析/崩溃上报 SDK | 依赖清单无 sentry/posthog/firebase 等；`apps/mobile/package.json`、`apps/web/package.json` |
 | F3 | 中继只转发不透明帧，E2E 后只见密文 | `apps/nini-relay/nini_relay/app.py`；`apps/nini-service/nini_service/e2e.py`；`packages/nini-sdk-ts/src/e2e.ts` |
 | F4 | 加密算法：X25519 + HKDF-SHA256 + AES-256-GCM，AAD=channel_id | `nini_service/e2e.py:93-113`、`nini-sdk-ts/src/e2e.ts:115-156` |
-| F5 | 写文件/改文件/执行命令需显式批准；read/grep/glob 自动放行 | `packages/nini-core/nini_core/permission.py`（`DEFAULT_AUTO_ALLOW`、`needs_approval`） |
+| F5 | 写文件/改文件/执行命令需显式批准；read/grep/glob/task 自动放行（task 只委派，子代理的写/执行仍需批准） | `packages/nini-core/nini_core/permission.py`（`DEFAULT_AUTO_ALLOW`、`needs_approval`） |
 | F6 | **没有账号/登录**，只有本地 token 与配对码 | 全局搜索无 login/signup/oauth；`config.py: TokenStore`；`relay/pairing` |
 | F7 | 无内购、无订阅；云服务未上线 | 代码无 IAP/StoreKit/Play Billing；无账号后端 |
 | F8 | 模型调用走用户配置的 OpenAI 兼容端点；未配置时用内置 echo（不出网） | `packages/nini-core/nini_core/provider/__init__.py: provider_from_env` |

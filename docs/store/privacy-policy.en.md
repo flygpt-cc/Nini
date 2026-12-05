@@ -149,7 +149,7 @@ We use the following measures, and we describe them precisely rather than with m
 - **End-to-end encryption (relay mode):** X25519 key agreement, HKDF-SHA256 key derivation, AES-256-GCM authenticated encryption with the channel id as associated data. A relay that tampers with or replays a frame causes the channel to fail closed.
 - **Local token:** a 32-byte random token stored in `~/.nini/token` with mode `0600`. The daemon binds to `127.0.0.1` by default.
 - **Workspace sandbox:** file API paths are resolved (including symlinks) and must remain inside the workspace; otherwise the request is rejected with 403.
-- **Approval gate:** `read`, `grep` and `glob` run automatically; `write`, `edit` and `bash` require an explicit approval from a connected client.
+- **Approval gate:** `read`, `grep`, `glob` and `task` run automatically; `write`, `edit` and `bash` require an explicit approval from a connected client. `task` only delegates to a sub-agent, which is gated by the same policy for its own `write`/`edit`/`bash`.
 - **No fallback to plaintext:** if the end-to-end handshake fails, the relay channel is dropped.
 
 No system is perfectly secure. You are responsible for protecting your device, your token and your workspace permissions.

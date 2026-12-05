@@ -5,6 +5,10 @@ Policy (contract v1)
 * ``read`` / ``grep`` / ``glob`` are auto-allowed — no event, no wait. This is the
   configuration layer and it wins over everything else: a tool the config already
   allows never even consults the scope table.
+* ``task`` is auto-allowed too: it only *delegates*. The child runs under the same
+  manager, so its own ``write`` / ``edit`` / ``bash`` still ask — auto-allowing
+  ``task`` does not widen what a child may do, it only stops the parent from
+  asking why it wants to look something up.
 * ``write`` / ``edit`` / ``bash`` (configurable) require an explicit decision.
 * A request that is not resolved within ``timeout`` (default 120s) is **denied**.
 * ``resolve()`` is idempotent and concurrency-safe: it only wakes the exact
@@ -44,7 +48,7 @@ from ._compat import build_permission_request, new_id, now
 
 log = logging.getLogger("nini_core.permission")
 
-DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob"})
+DEFAULT_AUTO_ALLOW = frozenset({"read", "grep", "glob", "task"})
 DEFAULT_TIMEOUT = 120.0
 
 SCOPES = frozenset({"once", "turn", "session"})
