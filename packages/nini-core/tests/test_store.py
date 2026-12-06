@@ -28,7 +28,7 @@ async def make_store(cls, tmp_path):
 async def test_schema_version_tables_and_indexes(cls, tmp_path):
     store = await make_store(cls, tmp_path)
     if cls is SqliteStore:
-        assert await store.schema_version() == SCHEMA_VERSION == 7
+        assert await store.schema_version() == SCHEMA_VERSION == 8
         cursor = await store.db.execute("SELECT name, type FROM sqlite_master")
         objects = {(row["name"], row["type"]) for row in await cursor.fetchall()}
         tables = {name for name, kind in objects if kind == "table"}
@@ -171,4 +171,55 @@ async def test_events_are_ordered_and_queryable(tmp_path):
     rows = await store.events_since(1, 10)
     assert [row["seq"] for row in rows] == [2, 3]
     assert rows[0]["data"] == {"seq": 2}
+    await store.close()
+
+
+@pytest.mark.parametrize("cls", [SqliteStore, MemoryStore])
+async def test_session_agent_roundtrips_and_defaults_to_null(cls, tmp_path):
+    """ADR-0006: the agent column is additive — present, nullable, never guessed."""
+    store = await make_store(cls, tmp_path)
+    await store.insert_session(SESSION)
+    legal = await store.list_sessions()
+    # A plain single-agent row keeps no agent (the wire shape is unchanged) but
+    # both stores agree that the column exists and reads back as `None`.
+    assert legal[0].get("agent") is None
+
+    await store.insert_session({**SESSION, "id": "ses_beta", "agent": "beta"})
+    assert (await store.get_session("ses_beta"))["agent"] == "beta"
+    assert (await store.get_session("ses_1"))["agent"] is None
+    agents = {row["id"]: row.get("agent") for row in await store.list_sessions()}
+    assert agents == {"ses_1": None, "ses_beta": "beta"}
+
+    # `update_session` accepts `agent` like every other session field.
+    await store.update_session("ses_1", agent="alpha")
+    assert (await store.get_session("ses_1"))["agent"] == "alpha"
+    await store.close()
+
+
+async def test_a_pre_v8_database_gains_the_agent_column_in_place(tmp_path):
+    """A v7 store (no `agent` column) opens, migrates to v8 and keeps its rows."""
+    import aiosqlite
+
+    path = tmp_path / "legacy-v7.db"
+    legacy = await aiosqlite.connect(str(path))
+    await legacy.execute(
+        "CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL DEFAULT '',"
+        " cwd TEXT, model TEXT, status TEXT NOT NULL DEFAULT 'idle',"
+        " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+    )
+    await legacy.execute(
+        "INSERT INTO sessions(id, title, created_at, updated_at) VALUES(?,?,?,?)",
+        ("ses_old", "kept", "2026-12-01T00:00:00+00:00", "2026-12-01T00:00:00+00:00"),
+    )
+    await legacy.execute("PRAGMA user_version=7")
+    await legacy.commit()
+    await legacy.close()
+
+    store = SqliteStore(path)
+    await store.open()
+    assert await store.schema_version() == SCHEMA_VERSION == 8
+    kept = await store.get_session("ses_old")
+    assert kept is not None and kept["title"] == "kept" and kept["agent"] is None
+    await store.update_session("ses_old", agent="doubao")
+    assert (await store.get_session("ses_old"))["agent"] == "doubao"
     await store.close()

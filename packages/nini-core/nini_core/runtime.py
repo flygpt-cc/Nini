@@ -1284,8 +1284,13 @@ class RuntimeBase:
         *,
         parent_id: str | None = None,
         label: str | None = None,
+        agent: str | None = None,
     ) -> Any:
         """Create a session. Additive §33: `parent_id`/`label` make a subagent.
+
+        ADR-0006: `agent` records which configured agent owns the session. The
+        single-agent daemon never passes it, so every row it writes keeps
+        `sessions.agent = NULL` and the wire shape is unchanged.
 
         The HTTP surface never passes them (clients are read-only towards
         subagents); the engine and tests do. `kind` is derived from `parent_id`
@@ -1311,6 +1316,7 @@ class RuntimeBase:
             "parent_id": parent_id or None,
             "kind": "subagent" if parent_id else "root",
             "label": (label or "subagent") if parent_id else None,
+            "agent": agent,
         }
         await self.store.insert_session(row)
         await self.bus.publish("session.created", row["id"], {"session": _json(build_session(row))})

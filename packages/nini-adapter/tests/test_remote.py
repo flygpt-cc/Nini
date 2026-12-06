@@ -108,6 +108,59 @@ class Sub(AdapterServer):
 asyncio.run(Sub().run_stdio())
 """
 
+MULTI_ADAPTER = r"""
+import asyncio
+
+from nini_adapter import AdapterServer
+from nini_protocol import Session
+
+
+class Multi(AdapterServer):
+    def __init__(self):
+        super().__init__(name="multi-agent", version="1.0.0")
+        self.rows = {}
+
+    async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
+        return []
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        row = Session(id="ses_multi", title=title or "multi")
+        self.rows[row.id] = row
+        return row
+
+    async def get_session(self, session_id):
+        return self.rows[session_id]
+
+    async def delete_session(self, session_id):
+        self.rows.pop(session_id, None)
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        return []
+
+    async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
+        return {"message_id": "msg_1"}
+
+    async def abort(self, session_id):
+        return False
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        return {"decision": decision}
+
+    async def agents_list(self):
+        return {
+            "items": [
+                {"id": "alpha", "name": "Alpha", "transport": "stdio",
+                 "default": True, "running": True, "pid": 1},
+                {"id": "beta", "name": "Beta", "transport": "stdio",
+                 "default": False, "running": False, "pid": None},
+            ],
+            "default": "alpha",
+        }
+
+
+asyncio.run(Multi().run_stdio())
+"""
+
 
 async def wait_for(runtime: RemoteRuntime, type_: str, timeout: float = 10.0) -> dict:
     deadline = asyncio.get_running_loop().time() + timeout
@@ -339,7 +392,25 @@ async def test_an_old_agent_does_not_advertise_the_optional_reads(
 ) -> None:
     """A pre-§32/§33 agent keeps working: no capability, no summaries, no crash."""
     assert "sessions.subagents" not in runtime.capabilities
+    assert "agents.multi" not in runtime.capabilities
     assert not hasattr(runtime, "subagent_summaries")
     assert not hasattr(runtime, "subagent_summary")
     assert not hasattr(runtime, "pin_session")
+    # ADR-0006: no `agents.list` => no `agents()`; the host treats it as one agent.
+    assert getattr(runtime, "agents", None) is None
     assert await runtime.list_pinned_sessions() == []
+
+
+async def test_agents_list_is_exposed_only_when_the_adapter_declares_it() -> None:
+    """A multi-agent adapter's catalogue travels over the same proxy (§25 + ADR-0006)."""
+    spec = AdapterSpec(command=[sys.executable, "-c", MULTI_ADAPTER], restart=False)
+    proxy = RemoteRuntime(spec)
+    await proxy.start()
+    try:
+        assert proxy.capabilities.get("agents.multi") is True
+        assert callable(getattr(proxy, "agents", None))
+        catalogue = await proxy.agents()
+        assert catalogue["default"] == "alpha"
+        assert [item["id"] for item in catalogue["items"]] == ["alpha", "beta"]
+    finally:
+        await proxy.stop()

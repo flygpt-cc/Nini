@@ -448,6 +448,20 @@ class AdapterServer(ABC):
         await self._attach_summaries([payload])
         return {"session": payload}
 
+    async def _rpc_agents_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``agents.list`` (ADR-0006): the agents this adapter fronts.
+
+        Optional extension, not one of the frozen 9 methods: an adapter that
+        serves a single agent leaves :meth:`agents_list` unimplemented, so the
+        call is ``-32601`` and the host keeps treating it as a single agent.
+        """
+        payload = await self.agents_list()
+        if payload is None:
+            raise AdapterError(
+                "this adapter does not expose an agent registry", code=METHOD_NOT_FOUND
+            )
+        return dict(payload)
+
     async def _rpc_sessions_delete(self, params: dict[str, Any]) -> dict[str, Any]:
         await self.delete_session(require_str(params, "id"))
         return {"ok": True}
@@ -543,6 +557,8 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.pin", True)
         if _overrides(cls, "rename_session", AdapterServer):
             caps.setdefault("sessions.rename", True)
+        if _overrides(cls, "agents_list", AdapterServer):
+            caps.setdefault("agents.multi", True)
         return caps
 
     async def _list_sessions_for(
@@ -715,6 +731,16 @@ class AdapterServer(ABC):
         """
         raise AdapterError("this adapter cannot rename sessions", code=METHOD_NOT_FOUND)
 
+    async def agents_list(self) -> Mapping[str, Any] | None:
+        """Optional hook (ADR-0006): the agents behind this one adapter.
+
+        A multi-agent adapter (an ACP bridge fronting several profiles) returns
+        ``{"items": [...], "default": "<id>"}``; a single-agent adapter returns
+        ``None`` and never advertises ``agents.multi``. The host keeps treating
+        the latter as one agent, so no existing adapter has to change.
+        """
+        return None
+
     async def snapshot(self, session_id: str, *, limit: int | None = None) -> Mapping[str, Any]:
         """Cold-start payload; compose from the other hooks unless overridden."""
         session = await self.get_session(session_id)
@@ -743,6 +769,7 @@ _HANDLERS: dict[str, str] = {
     "prompt": "_rpc_prompt",
     "abort": "_rpc_abort",
     "permissions.resolve": "_rpc_permissions_resolve",
+    "agents.list": "_rpc_agents_list",
 }
 assert set(METHODS) <= set(_HANDLERS), "every contract method needs a handler"
 

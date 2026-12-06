@@ -430,7 +430,9 @@ class AgentRouter:
         async with self._use(session_id) as runtime:
             snap = await runtime.snapshot(session_id)
             session = snap.get("session")
-            if isinstance(session, Mapping):
+            if session is not None:
+                # Stamp the owning agent onto the row (ADR-0006) even when the
+                # agent answered `snapshot` without echoing `agent`.
                 snap = {**snap, "session": self._remember(session, agent_id=runtime.agent_id)}
             return snap
 

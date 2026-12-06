@@ -201,6 +201,7 @@ async def _pump_events(state: Any) -> None:
                 event.get("type", "unknown"),
                 event.get("session"),
                 event.get("data") or {},
+                agent=event.get("agent"),
             )
     except asyncio.CancelledError:
         raise

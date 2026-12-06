@@ -276,6 +276,7 @@ def build_session(row: dict[str, Any]) -> BaseModel:
             "parent_id": row.get("parent_id"),
             "kind": row.get("kind") or "root",
             "label": row.get("label"),
+            "agent": row.get("agent"),
         },
         context="session",
     )

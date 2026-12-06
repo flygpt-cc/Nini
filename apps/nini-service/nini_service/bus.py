@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS events (
     ts TEXT NOT NULL,
     type TEXT NOT NULL,
     session TEXT,
+    agent TEXT,
     data TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS events_type_idx ON events (type);
@@ -82,6 +83,12 @@ class EventBus:
         self.db_path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self._conn = await aiosqlite.connect(self.db_path)
         await self._conn.executescript(_SCHEMA)
+        # ADR-0006: a database written before the `agent` column existed gains it
+        # in place (the event log is additive, so no row is rewritten).
+        async with self._conn.execute("PRAGMA table_info(events)") as cur:
+            columns = {str(row[1]) for row in await cur.fetchall()}
+        if "agent" not in columns:
+            await self._conn.execute("ALTER TABLE events ADD COLUMN agent TEXT")
         await self._conn.execute("PRAGMA journal_mode=WAL")
         await self._conn.commit()
         async with self._conn.execute("SELECT COALESCE(MAX(seq), 0) FROM events") as cur:
@@ -106,26 +113,31 @@ class EventBus:
         data: dict[str, Any] | None = None,
         *,
         persist: bool = True,
+        agent: str | None = None,
     ) -> dict[str, Any]:
         if self._conn is None:
             raise RuntimeError("event bus is not started")
         async with self._lock:
             if persist:
                 self._seq += 1
-                event = envelope(self._seq, type_, session=session, data=data)
+                event = envelope(self._seq, type_, session=session, data=data, agent=agent)
                 await self._conn.execute(
-                    "INSERT INTO events (seq, ts, type, session, data) VALUES (?, ?, ?, ?, ?)",
+                    "INSERT INTO events (seq, ts, type, session, agent, data)"
+                    " VALUES (?, ?, ?, ?, ?, ?)",
                     (
                         event["seq"],
                         event["ts"],
                         event["type"],
                         event["session"],
+                        event.get("agent"),
                         json.dumps(event["data"], separators=(",", ":")),
                     ),
                 )
                 await self._conn.commit()
             else:
-                event = envelope(self._seq, type_, session=session, data=data, ephemeral=True)
+                event = envelope(
+                    self._seq, type_, session=session, data=data, ephemeral=True, agent=agent
+                )
         for sub in list(self._subs):
             sub.push(event)
         return event
@@ -166,21 +178,25 @@ class EventBus:
                 )
             ]
         query = (
-            "SELECT seq, ts, type, session, data FROM events WHERE seq > ? ORDER BY seq ASC LIMIT ?"
+            "SELECT seq, ts, type, session, agent, data FROM events WHERE seq > ?"
+            " ORDER BY seq ASC LIMIT ?"
         )
         async with self._conn.execute(query, (since, cap)) as cur:
             rows = await cur.fetchall()
-        return [
-            {
+        events = []
+        for row in rows:
+            event = {
                 "v": 1,
                 "seq": row[0],
                 "ts": row[1],
                 "type": row[2],
                 "session": row[3],
-                "data": json.loads(row[4]),
+                "data": json.loads(row[5]),
             }
-            for row in rows
-        ]
+            if row[4]:
+                event["agent"] = row[4]
+            events.append(event)
+        return events
 
     def subscribe(self) -> Subscription:
         sub = Subscription(asyncio.Queue(maxsize=SUBSCRIBER_QUEUE))

@@ -1112,3 +1112,54 @@ nini workspace remove <path> [--force] [--yes]
   「服务端版本不支持」。
 - 注意：`nini workspace ls|new|use|rm` 管理的是 `$NINI_HOME` 下的**工作区（profile）**，
   `list|add|remove` 管理的是 daemon 的**可写项目根**——两套东西，同一组命令。
+
+## 16. 多 agent 路由（ADR-0006）
+
+一个 daemon 可以同时接入多个 agent。配置写在 `[runtime]` 的 `[[runtime.agents]]`
+（见 `docs/ADAPTER.md` §10）；本节只写客户端可见的 REST 面。
+
+### 16.1 `GET /api/info` 的 `agents` 与能力位
+
+多 profile 时：
+
+```jsonc
+{
+  "runtime": "adapter",
+  "capabilities": ["...", "agents.multi"],
+  "agents": {
+    "items": [
+      {"id": "opencode", "name": "OpenCode", "transport": "stdio",
+       "default": true, "running": true, "pid": 4123, "capabilities": {}, "error": null},
+      {"id": "doubao", "name": "doubao", "transport": "stdio",
+       "default": false, "running": false, "pid": null, "capabilities": {}, "error": null}
+    ],
+    "default": "opencode"
+  }
+}
+```
+
+- 单 profile（旧行为）→ **没有** `agents` 字段，`capabilities` 也**不含** `agents.multi`，
+  客户端据能力位决定是否展示 agent 选择。
+- `running`/`pid` 反映 agent 进程现状；懒启动，第一次用到才拉起。
+
+### 16.2 `GET /api/agents`
+
+返回与 `/api/info.agents` 相同的 `{items, default}`。单 agent daemon 没有目录，返回
+`404 agents_unsupported`。
+
+```bash
+curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7654/api/agents
+```
+
+### 16.3 `POST /api/sessions` 的 `agent`
+
+```jsonc
+{"title": "on doubao", "agent": "doubao"}
+```
+
+- 响应与 `GET /api/sessions/{id}`、`snapshot.session` 都带 `"agent": "doubao"`。
+- 不传 `agent` → 绑到 `default`；老数据（`sessions.agent` 为空）不输出该字段。
+- 未知 id → `422`，body `{"code": "unknown_agent", "message": "..."}`。
+- 绑定是持久的：同一会话后续 `prompt`/`abort`/`snapshot` 都路由回该 agent，事件信封
+  额外带 `"agent": "<id>"`。
+- 单 agent daemon 只认它自己那一个 id（旧 adapter 是 `"default"`），其它 id 一律 422。

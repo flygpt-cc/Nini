@@ -74,6 +74,9 @@ class Session(BaseModel):
     parent_id: str | None = Field(default=None, exclude_if=lambda value: value is None)
     kind: str = Field(default="root", exclude_if=lambda value: value == "root")
     label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # ADR-0006: the configured agent that owns this session. Host-owned and
+    # additive — absent for single-agent installs, so their payload is unchanged.
+    agent: str | None = Field(default=None, exclude_if=lambda value: value is None)
     created_at: datetime = Field(default_factory=now)
     updated_at: datetime = Field(default_factory=now)
 
@@ -104,8 +107,13 @@ def envelope(
     session: str | None = None,
     data: dict[str, Any] | None = None,
     ephemeral: bool = False,
+    agent: str | None = None,
 ) -> dict[str, Any]:
-    """Build an event envelope (contract §1)."""
+    """Build an event envelope (contract §1).
+
+    ``agent`` (ADR-0006) tags an event with the agent that produced it. It is
+    omitted unless known, so single-agent streams keep the exact §1 shape.
+    """
     event: dict[str, Any] = {
         "v": 1,
         "seq": seq,
@@ -116,6 +124,8 @@ def envelope(
     }
     if ephemeral:
         event["ephemeral"] = True
+    if agent:
+        event["agent"] = agent
     return event
 
 

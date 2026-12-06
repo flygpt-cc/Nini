@@ -36,6 +36,37 @@ async def test_initialize_refuses_a_future_protocol(harness: Harness) -> None:
     assert error["data"]["supported"] == ADAPTER_PROTOCOL
 
 
+class _MultiAgent(FakeAgent):
+    """FakeAgent plus the ADR-0006 catalogue hook, so `agents.list` is callable."""
+
+    async def agents_list(self):
+        return {
+            "items": [
+                {"id": "alpha", "name": "Alpha", "default": True},
+                {"id": "beta", "name": "Beta", "default": False},
+            ],
+            "default": "alpha",
+        }
+
+
+async def test_agents_list_is_an_optional_method(harness: Harness) -> None:
+    """A stock single-agent adapter refuses `agents.list` and declares nothing."""
+    error = await harness.error("agents.list", {})
+    assert error["code"] == -32601
+    info = await harness.result("initialize", {"protocol": ADAPTER_PROTOCOL})
+    assert "agents.multi" not in info["capabilities"]
+
+
+async def test_a_multi_agent_adapter_declares_and_answers_agents_list() -> None:
+    agent = _MultiAgent()
+    harness = Harness(agent)
+    info = await harness.result("initialize", {"protocol": ADAPTER_PROTOCOL})
+    assert info["capabilities"]["agents.multi"] is True
+    catalogue = await harness.result("agents.list", {})
+    assert catalogue["default"] == "alpha"
+    assert [item["id"] for item in catalogue["items"]] == ["alpha", "beta"]
+
+
 async def test_session_crud_roundtrip(harness: Harness) -> None:
     created = await harness.result("sessions.create", {"title": "Ship it", "model": "m1"})
     assert created["title"] == "Ship it" and created["status"] == "idle"

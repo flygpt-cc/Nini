@@ -151,7 +151,7 @@ def _adapter(settings: Settings, *, forced: bool) -> tuple[object, str] | None:
     `/api/info`), never leave a daemon that answers 503 to every request.
     """
     try:
-        from nini_adapter.config import resolve_spec
+        from nini_adapter.config import resolve_agents
         from nini_adapter.errors import AdapterConfigError
         from nini_adapter.remote import RemoteRuntime, probe_sync
     except Exception as exc:  # SDK not installed (pip/uv without the workspace)
@@ -160,11 +160,16 @@ def _adapter(settings: Settings, *, forced: bool) -> tuple[object, str] | None:
         return _degraded(settings, f"nini-adapter is not installed: {exc}")
 
     try:
-        spec = resolve_spec(home=settings.home)
+        specs = resolve_agents(home=settings.home)
     except AdapterConfigError as exc:
         return _degraded(settings, f"adapter config is unusable: {exc}")
     except Exception as exc:  # pragma: no cover - unreadable config file
         return _degraded(settings, f"adapter config could not be read: {exc}")
+    # ADR-0006: more than one profile means the daemon routes by session binding.
+    # One profile keeps the pre-multi-agent `RemoteRuntime` path byte for byte.
+    if len(specs) > 1:
+        return _multi_adapter(settings, specs)
+    spec = specs[0] if specs else None
     if spec is None:
         if not forced:
             return None
@@ -190,6 +195,37 @@ def _adapter(settings: Settings, *, forced: bool) -> tuple[object, str] | None:
         spec.transport,
     )
     return runtime, ADAPTER_MODE
+
+
+def _multi_adapter(settings: Settings, specs: list[Any]) -> tuple[object, str]:
+    """Several profiles: one `AgentRegistry` behind an `AgentRouter` (ADR-0006).
+
+    The default profile is probed first so a broken adapter is still a loud
+    startup error (the same rule as the single-agent path). Session → agent
+    bindings persist to ``<home>/agents.json``; the agents' own stores remain the
+    source of truth for session rows, and the router stamps ``Session.agent``.
+    """
+    from nini_adapter.registry import AgentRegistry
+    from nini_adapter.remote import probe_sync
+    from nini_adapter.router import AgentRouter, SessionBindings
+
+    default = next((spec for spec in specs if spec.default), specs[0])
+    try:
+        probe_sync(default, workspace=str(settings.workspace))
+    except Exception as exc:
+        return _degraded(settings, f"adapter handshake failed for {default.describe()!r}: {exc}")
+    registry = AgentRegistry(specs, workspace=str(settings.workspace))
+    router = AgentRouter(
+        registry,
+        bindings=SessionBindings(settings.home / "agents.json"),
+        workspace=str(settings.workspace),
+    )
+    log.info(
+        "using multi-agent router (%s; default %s)",
+        ", ".join(spec.id for spec in specs),
+        default.id,
+    )
+    return router, ADAPTER_MODE
 
 
 def _degraded(settings: Settings, message: str) -> tuple[object, str]:

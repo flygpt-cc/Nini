@@ -85,6 +85,7 @@ restart = true
 |---|---|---|---|---|
 | `sessions.pin` | `{id,pinned?}` | `{ok,session}` | `sessions.pin`（§32） | 覆盖 `set_pin` 才声明 |
 | `sessions.rename` | `{id,title}` | `{session}` | `sessions.rename`（§35） | 覆盖 `rename_session` 才声明；只改 title，`updated_at` 不动 |
+| `agents.list` | `{}` | `{items,default}` | `agents.multi`（ADR-0006） | 覆盖 `agents_list` 才声明；单 agent 适配器不实现 |
 
 `Session` / `Message` / `Part` 直接复用 `nini_protocol` 的模型：适配器不会和
 契约漂移。`by`（`cli|web|mobile`）和 `attachments` 是 host 侧的附加字段，
@@ -280,3 +281,42 @@ uv run pytest apps/nini-service/tests/test_adapter_runtime.py -q
 
 覆盖：握手、9 方法、事件转发、adapter/wire 两套 seq、崩溃重启与重新对齐、
 请求超时、非法参数、`session_busy`、启动失败降级、PTY 归属、relay 接管。
+
+## 10. 多 agent：一个 daemon，多个 agent（ADR-0006）
+
+一个 `[runtime]` 只描述一个 agent，所以旧 daemon 只跑一个。现在可以在同一份
+`config.toml` 里声明多个 profile，由 `AgentRegistry` 懒启动、空闲回收，
+`AgentRouter` 按 **会话绑定** 选路：
+
+```toml
+[runtime]
+kind = "adapter"
+default = "opencode"          # 新会话默认绑到谁；必须出现在下面的 profile 里
+
+[[runtime.agents]]
+id = "opencode"               # 稳定 id，会话行记住它
+name = "OpenCode"             # 展示名，缺省等于 id
+command = ["opencode", "acp"]
+
+[[runtime.agents]]
+id = "doubao"
+command = ["nini-agent-doubao"]
+```
+
+- **一个 profile** → 仍是原来的单 `RemoteRuntime` 路径，行为逐字节不变，`/api/info`
+  不出现 `agents`、不声明 `agents.multi`。
+- **多个 profile** → `AgentRouter`；`GET /api/info` 增加 `agents` 块
+  （`{items, default}`），`capabilities` 含 `agents.multi`。
+- 绑定落在两处：`sessions.agent`（core store schema v8，adapter 的会话行由 router
+  盖上）与 `<home>/agents.json`（router 的路由表）。重启后按绑定重新拉起，不会
+  悄悄回落到 default。
+- `POST /api/sessions {"agent": "doubao"}` 只传给支持 `agent` 的运行时；未知 id →
+  `422 unknown_agent`。不传 `agent` → router 用 `default`。
+- 读路径：`GET /api/sessions*`、`GET /api/sessions/{id}`、`snapshot` 回 `session.agent`
+  （只有数据库有值才带，老数据不带）；事件在总线信封上多一个 `agent`，客户端不用二次查表。
+- `GET /api/agents` 返回 `registry.describe()`；单 agent daemon 没有目录，回
+  `404 agents_unsupported`。
+
+多 agent 适配器（一个进程内部再分多个 agent）可覆盖 `agents_list()` 钩子并返回
+`{items, default}`；host 侧 `RemoteRuntime` 只有看到 `agents.multi` 能力位才暴露
+`agents()`，否则视为单 agent（调用 `agents.list` 是 `-32601`）。

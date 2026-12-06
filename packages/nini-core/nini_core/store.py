@@ -41,10 +41,12 @@ from .errors import DuplicateEvent, PromptKeyConflict
 # machine (docs/IDENTITY.md "Data migration (v5)"). v6 adds the subagent
 # columns (`parent_id`/`kind`/`label`, contract §33) plus their indexes. v7 adds
 # `idx_parts_session_type` so the subagent tool-call rollup (contract §33) and
-# message-usage scans stop full-scanning `parts`. Migrations are additive only:
-# an existing v1..v6 database opens, gains the new columns/tables/indexes and is
-# stamped v7 without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 7
+# message-usage scans stop full-scanning `parts`. v8 adds `sessions.agent` — the
+# configured agent a session is bound to (ADR-0006), `NULL` for every session a
+# single-agent install ever writes. Migrations are additive only: an existing
+# v1..v7 database opens, gains the new columns/tables/indexes and is stamped v8
+# without touching a single row (see `_migrate`).
+SCHEMA_VERSION = 8
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -240,6 +242,14 @@ _DDL_V7: list[str] = [
     "CREATE INDEX IF NOT EXISTS idx_parts_session_type ON parts(session, type)",
 ]
 
+_DDL_V8: list[str] = [
+    # ADR-0006: a session belongs to exactly one configured agent. The column is
+    # additive and nullable, so every pre-multi-agent row (and every single-agent
+    # install) stays `NULL` and its wire shape is unchanged. `ADD COLUMN` is not
+    # idempotent, so `_migrate` skips it if a database already carries the column.
+    "ALTER TABLE sessions ADD COLUMN agent TEXT",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -248,6 +258,7 @@ MIGRATIONS: dict[int, list[str]] = {
     5: _DDL_V5,
     6: _DDL_V6,
     7: _DDL_V7,
+    8: _DDL_V8,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -292,6 +303,7 @@ _SESSION_FIELDS = {
     "kind",
     "label",
     "metadata",
+    "agent",
 }
 _MESSAGE_FIELDS = {"content", "role", "data", "created_at"}
 
@@ -784,8 +796,8 @@ class SqliteStore:
         parent_id = row.get("parent_id") or None
         await self.db.execute(
             "INSERT INTO sessions(id, title, cwd, model, status, created_at, updated_at,"
-            " pinned_at, project_id, path, parent_id, kind, label, metadata)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            " pinned_at, project_id, path, parent_id, kind, label, metadata, agent)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
                 row["id"],
                 row.get("title") or "New session",
@@ -801,6 +813,7 @@ class SqliteStore:
                 derive_kind(parent_id),
                 session_label(parent_id, row.get("label")),
                 _metadata_text(row.get("metadata")),
+                row.get("agent"),
             ),
         )
 
@@ -1763,6 +1776,9 @@ class MemoryStore:
     async def insert_session(self, row: dict[str, Any]) -> None:
         stored = dict(row)
         stored.setdefault("pinned_at", None)
+        # Parity with sqlite: the v8 column exists on every row, `NULL` for the
+        # single-agent installs that never name one.
+        stored.setdefault("agent", None)
         parent_id = stored.get("parent_id") or None
         stored["parent_id"] = parent_id
         stored["kind"] = derive_kind(parent_id)

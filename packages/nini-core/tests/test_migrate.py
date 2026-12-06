@@ -162,8 +162,8 @@ async def test_v3_database_upgrades_to_v5_in_place(tmp_path: Path) -> None:
     store = SqliteStore(db)
     await store.open()
     try:
-        assert SCHEMA_VERSION == 7
-        assert await store.schema_version() == 7
+        assert SCHEMA_VERSION == 8
+        assert await store.schema_version() == 8
         row = await store.get_session("ses_old")
         assert row is not None and row["project_id"] is None
     finally:
@@ -173,7 +173,7 @@ async def test_v3_database_upgrades_to_v5_in_place(tmp_path: Path) -> None:
     }
     assert "projects" in tables
     columns = {row[1] for row in read_rows(db, "PRAGMA table_info(sessions)")}
-    assert {"project_id", "path", "pinned_at"} <= columns
+    assert {"project_id", "path", "pinned_at", "agent"} <= columns
     indexes = {row[1] for row in read_rows(db, "PRAGMA index_list(sessions)")}
     assert "idx_sessions_project_updated" in indexes
 
@@ -264,8 +264,8 @@ async def test_v6_database_upgrades_to_v7_adding_parts_index(tmp_path: Path) -> 
     store = SqliteStore(db)
     await store.open()
     try:
-        assert SCHEMA_VERSION == 7
-        assert await store.schema_version() == 7
+        assert SCHEMA_VERSION == 8
+        assert await store.schema_version() == 8
         cursor = await store.db.execute("PRAGMA index_list(parts)")
         named = [row[1] for row in await cursor.fetchall() if row[1] == "idx_parts_session_type"]
         assert named == ["idx_parts_session_type"]  # exists exactly once
@@ -274,13 +274,13 @@ async def test_v6_database_upgrades_to_v7_adding_parts_index(tmp_path: Path) -> 
 
     assert read_rows(db, "SELECT COUNT(*) FROM parts")[0][0] == before_parts
     assert read_rows(db, "SELECT COUNT(*) FROM sessions")[0][0] == before_sessions
-    assert read_rows(db, "PRAGMA user_version")[0][0] == 7
+    assert read_rows(db, "PRAGMA user_version")[0][0] == 8
 
-    # Second open of an already-v7 file neither re-stamps nor duplicates the index.
+    # Second open of an already-current file neither re-stamps nor duplicates the index.
     again = SqliteStore(db)
     await again.open()
     try:
-        assert await again.schema_version() == 7
+        assert await again.schema_version() == 8
         cursor = await again.db.execute("PRAGMA index_list(parts)")
         names = [row[1] for row in await cursor.fetchall()]
         assert names.count("idx_parts_session_type") == 1

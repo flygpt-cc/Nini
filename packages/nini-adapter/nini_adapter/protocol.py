@@ -78,6 +78,18 @@ This tuple stays frozen at nine so a third-party adapter's conformance check
 does not move with every additive method.
 """
 
+OPTIONAL_METHODS: tuple[str, ...] = (
+    "sessions.pinned",
+    "sessions.pin",
+    "sessions.rename",
+    "agents.list",
+)
+"""Additive extensions dispatched from ``server._HANDLERS``, never ``METHODS``.
+
+``agents.list`` (ADR-0006) is advertised by the ``agents.multi`` capability bit
+only when the adapter overrides :meth:`~nini_adapter.server.AdapterServer.agents_list`.
+"""
+
 
 class AdapterError(Exception):
     """An error that travels back to the host as a JSON-RPC ``error`` object.
@@ -343,6 +355,7 @@ __all__ = [
     "METHOD_NOT_FOUND",
     "METHODS",
     "MethodNotFound",
+    "OPTIONAL_METHODS",
     "PARSE_ERROR",
     "PROTOCOL_VERSION",
     "SESSION_BUSY",

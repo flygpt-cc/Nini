@@ -77,8 +77,10 @@ class LocalStream:
         type_: str,
         session: str | None = None,
         data: dict[str, Any] | None = None,
+        *,
+        agent: str | None = None,
     ) -> dict[str, Any]:
-        return await self.bus.publish(type_, session, data)
+        return await self.bus.publish(type_, session, data, agent=agent)
 
     async def replay(self, since: int, limit: int | None = None) -> list[dict[str, Any]]:
         cap = self.replay_limit if limit is None else int(limit)

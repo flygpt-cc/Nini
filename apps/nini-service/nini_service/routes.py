@@ -39,6 +39,9 @@ class CreateSessionIn(BaseModel):
     title: str | None = None
     cwd: str | None = None
     model: str | None = None
+    # ADR-0006: bind the new session to a configured agent. Omitted => the
+    # router's `default` (single-agent runtimes keep the pre-multi-agent path).
+    agent: str | None = None
 
 
 class PatchSessionIn(BaseModel):
@@ -264,6 +267,51 @@ def _accepts_priority(func: Any) -> bool:
         return False
 
 
+@functools.cache
+def _accepts_agent(func: Any) -> bool:
+    """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
+    try:
+        return "agent" in inspect.signature(func).parameters
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return False
+
+
+def _validate_agent(runtime: Any, agent: str) -> None:
+    """Reject an agent this daemon does not know with the documented 422.
+
+    Router mode has a registry to ask; single-adapter mode knows exactly one id
+    (`RemoteRuntime.agent_id`); any other runtime (stub/core) has no agents at
+    all, so a caller that names one is wrong. Never silently binds a typo.
+    """
+    registry = getattr(runtime, "registry", None)
+    if registry is not None:
+        try:
+            registry.spec(agent)
+        except Exception:  # UnknownAgent (AdapterConfigError) - a 422, not a 500
+            raise ApiError(422, "unknown_agent", f"unknown agent {agent!r}") from None
+        return
+    known = getattr(runtime, "agent_id", None)
+    if not known or agent != known:
+        raise ApiError(422, "unknown_agent", f"unknown agent {agent!r}")
+
+
+async def create_session_on(
+    runtime: Any,
+    *,
+    title: str,
+    cwd: str | None,
+    model: str | None,
+    agent: str | None = None,
+) -> Any:
+    """Call `runtime.create_session`, forwarding `agent` only when it is accepted."""
+    fn = runtime.create_session
+    inner = getattr(fn, "__func__", fn)
+    kwargs: dict[str, Any] = {"title": title, "cwd": cwd, "model": model}
+    if agent is not None and _accepts_agent(inner):
+        kwargs["agent"] = agent
+    return await fn(**kwargs)
+
+
 async def call_prompt(
     runtime: Runtime,
     session_id: str,
@@ -428,7 +476,13 @@ async def info(request: Request) -> dict[str, Any]:
         # when the adapter owns the terminal, so the flag never outlives it.
         if "shell.background" in capabilities:
             capabilities.remove("shell.background")
-    return {
+    # ADR-0006: a multi-agent router reports its catalogue and the one bit that
+    # tells a client it may name `agent` on create. A single adapter reports
+    # neither, so its `/api/info` payload is exactly what it was before.
+    agents_info = runtime_info.get("agents")
+    if isinstance(agents_info, dict):
+        capabilities.append("agents.multi")
+    payload = {
         "server_id": settings.server_id(),
         "name": settings.name,
         "version": __version__,
@@ -481,6 +535,31 @@ async def info(request: Request) -> dict[str, Any]:
         "importing": bool(getattr(request.app.state, "importer", None))
         and bool(request.app.state.importer.active),
     }
+    if isinstance(agents_info, dict):
+        payload["agents"] = agents_info
+    return payload
+
+
+@router.get("/agents")
+async def agents(request: Request) -> dict[str, Any]:
+    """ADR-0006: the configured agents and which one new sessions bind to.
+
+    Router mode answers ``registry.describe()``; a multi-agent adapter proxied by
+    ``RemoteRuntime`` answers ``agents.list``; a single-agent daemon has no
+    catalogue and says so (404) instead of inventing one entry.
+    """
+    runtime = runtime_of(request)
+    registry = getattr(runtime, "registry", None)
+    if registry is not None:
+        return registry.describe()
+    getter = getattr(runtime, "agents", None)
+    if callable(getter):
+        result = getter()
+        if inspect.isawaitable(result):
+            result = await result
+        if isinstance(result, dict):
+            return result
+    raise ApiError(404, "agents_unsupported", "this daemon runs a single agent")
 
 
 def _relay_info(request: Request) -> dict[str, Any] | None:
@@ -695,6 +774,11 @@ async def list_sessions(
 @router.post("/sessions", status_code=201)
 async def create_session(request: Request, body: CreateSessionIn | None = None) -> dict[str, Any]:
     payload = body or CreateSessionIn()
+    runtime = runtime_of(request)
+    if payload.agent is not None:
+        # Validate before creating, so a typo can never leave a session on the
+        # default agent while the client thinks it asked for another one.
+        _validate_agent(runtime, payload.agent)
     cwd = payload.cwd
     if cwd is not None:
         # R1: the writable set is workspace ∪ registered project roots. The file
@@ -704,8 +788,12 @@ async def create_session(request: Request, body: CreateSessionIn | None = None) 
         if not resolved.is_dir():
             raise unprocessable(f"cwd {cwd!r} is not a directory")
         cwd = str(resolved)
-    session = await runtime_of(request).create_session(
-        title=payload.title or "New session", cwd=cwd, model=payload.model
+    session = await create_session_on(
+        runtime_of(request),
+        title=payload.title or "New session",
+        cwd=cwd,
+        model=payload.model,
+        agent=payload.agent,
     )
     return _dump_session(runtime_of(request), session)
 
