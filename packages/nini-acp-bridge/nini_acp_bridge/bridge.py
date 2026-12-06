@@ -716,15 +716,18 @@ class AcpBridge(AdapterServer):
     async def _assistant_message(
         self, state: SessionState, turn: _Turn, acp_message_id: str | None
     ) -> Message:
+        # opencode appends `:reasoning:<n>` / `:tool:<n>` to the streamed id; fold
+        # it back so reasoning, text and tool parts land on one Nini message.
+        message_id = mapping.normalize_message_id(acp_message_id)
         current = turn.assistant
-        if current is not None and (acp_message_id is None or current.id == acp_message_id):
+        if current is not None and (message_id is None or current.id == message_id):
             return current
-        if acp_message_id:
+        if message_id:
             for message in turn.assistants:
-                if message.id == acp_message_id:
+                if message.id == message_id:
                     return message
         message = Message(
-            id=acp_message_id or self.new_id("msg"),
+            id=message_id or self.new_id("msg"),
             session=state.session.id,
             role="assistant",
             parts=[],

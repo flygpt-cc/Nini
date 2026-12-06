@@ -85,6 +85,26 @@ def test_split_update_accepts_nested_and_flat_shapes() -> None:
     assert mapping.split_update(None) == (None, {})
 
 
+def test_normalize_message_id_folds_opencode_chunk_suffixes() -> None:
+    assert mapping.normalize_message_id("msg_x:reasoning:0") == "msg_x"
+    assert mapping.normalize_message_id("msg_x:reasoning:12") == "msg_x"
+    assert mapping.normalize_message_id("msg_x:tool:3") == "msg_x"
+    assert mapping.normalize_message_id("msg_x:part:7") == "msg_x"
+    assert mapping.normalize_message_id("msg_x") == "msg_x"
+    assert mapping.normalize_message_id("  msg_x:reasoning:0  ") == "msg_x"
+    assert mapping.normalize_message_id(None) is None
+    assert mapping.normalize_message_id(42) is None
+    assert mapping.normalize_message_id("") is None
+    assert mapping.normalize_message_id("   ") is None
+
+
+def test_message_id_of_normalizes_the_chunk_suffix() -> None:
+    assert mapping.message_id_of({"messageId": "msg_x:reasoning:0"}) == "msg_x"
+    assert mapping.message_id_of({"message_id": "msg_x:tool:2"}) == "msg_x"
+    assert mapping.message_id_of({"messageId": "msg_x"}) == "msg_x"
+    assert mapping.message_id_of({}) is None
+
+
 def test_content_and_plan_text() -> None:
     assert mapping.text_of_content({"type": "text", "text": "hi"}) == "hi"
     assert (

@@ -161,6 +161,46 @@ async def test_prompt_streams_updates_and_finishes_the_turn(tmp_path: Path, fake
         assert by_type["reasoning"]["text"] == "think"
 
 
+async def test_reasoning_and_tool_updates_fold_into_one_message(tmp_path: Path, fake) -> None:
+    command, _log = fake("reasoning")
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        session = await _create(harness, tmp_path)
+        start = len(harness.sent)
+        message_id = (await harness.result("prompt", {"session": session["id"], "text": "go"}))[
+            "message_id"
+        ]
+        assert message_id.startswith("msg_")
+
+        events = await harness.wait_type("turn.finished", start=start)
+        created = [
+            event
+            for event in events
+            if event["type"] == "message.created"
+            and event["data"]["message"]["role"] == "assistant"
+        ]
+        assert len(created) == 1
+        assistant_id = created[0]["data"]["message"]["id"]
+        # The suffixed chunk ids are folded onto the bare message id.
+        assert assistant_id == "msg_fake_1"
+
+        snap = await harness.result("snapshot", {"session": session["id"]})
+        assert [message["role"] for message in snap["messages"]] == ["user", "assistant"]
+        assistant = snap["messages"][1]
+        assert assistant["id"] == assistant_id
+        by_type = {part["type"]: part for part in assistant["parts"]}
+        # reasoning + text + tool all hang off the one assistant message
+        assert {"reasoning", "text", "tool"} <= set(by_type)
+        assert by_type["reasoning"]["text"] == "think"
+        assert by_type["text"]["text"] == "ok"
+
+        calls = [event for event in events if event["type"] == "tool.call"]
+        assert len(calls) == 1
+        assert calls[0]["data"]["message_id"] == "msg_fake_1"
+        results = [event for event in events if event["type"] == "tool.result"]
+        assert results
+        assert results[0]["data"]["message_id"] == "msg_fake_1"
+
+
 async def test_abort_sends_session_cancel_and_reports_aborted(tmp_path: Path, fake) -> None:
     command, log = fake("cancel")
     async with running_bridge(tmp_path, command) as (_bridge, harness):

@@ -231,6 +231,16 @@ class FakeAcpAgent:
                 },
             )
             return
+        if mode == "reasoning":
+            self.emit_reasoning_tool_updates(session_id)
+            self.result(
+                request_id,
+                {
+                    "stopReason": "end_turn",
+                    "usage": {"inputTokens": 5, "outputTokens": 4},
+                },
+            )
+            return
         self.emit_prompt_updates(session_id)
         self.result(
             request_id,
@@ -272,6 +282,50 @@ class FakeAcpAgent:
                 "used": 100,
                 "size": 1000,
                 "cost": {"amount": 0.0, "currency": "USD"},
+            },
+        )
+
+    def emit_reasoning_tool_updates(self, session_id: str) -> None:
+        """opencode-style chunked ids: same base id, per-part suffixes."""
+        message_id = "msg_fake_1:reasoning:0"
+        self.update(
+            session_id,
+            {
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": message_id,
+                "content": {"type": "text", "text": "think"},
+            },
+        )
+        self.update(
+            session_id,
+            {
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": message_id,
+                "content": {"type": "text", "text": "ok"},
+            },
+        )
+        self.update(
+            session_id,
+            {
+                "sessionUpdate": "tool_call",
+                "messageId": "msg_fake_1:tool:0",
+                "toolCallId": "tc_reasoning",
+                "title": "read",
+                "kind": "read",
+                "status": "pending",
+                "rawInput": {"path": "README.md"},
+            },
+        )
+        self.update(
+            session_id,
+            {
+                "sessionUpdate": "tool_call_update",
+                "messageId": "msg_fake_1:tool:0",
+                "toolCallId": "tc_reasoning",
+                "title": "read",
+                "kind": "read",
+                "status": "completed",
+                "content": [{"type": "content", "content": {"type": "text", "text": "hello"}}],
             },
         )
 
@@ -322,7 +376,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode",
         default="normal",
-        choices=["normal", "cancel", "permission", "fail", "silent", "exit"],
+        choices=["normal", "cancel", "permission", "fail", "silent", "exit", "reasoning"],
     )
     parser.add_argument("--log", default=None)
     parser.add_argument("--no-list", action="store_true")

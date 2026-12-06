@@ -13,6 +13,7 @@ ACP references (agentclientprotocol.com): ``session/new``, ``session/update``
 from __future__ import annotations
 
 import os
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
@@ -21,6 +22,9 @@ from nini_protocol import Session, TurnReason, utcnow
 
 DEFAULT_TITLE = "New session"
 TITLE_MAX = 200
+
+_MESSAGE_ID_SUFFIX = re.compile(r"(?::(?:reasoning|tool|part):\d+)+$")
+"""opencode tags each streamed chunk's id, e.g. ``msg_x:reasoning:0``."""
 
 STOP_REASONS: dict[str, TurnReason] = {
     "end_turn": TurnReason.COMPLETED,
@@ -211,11 +215,27 @@ def text_of_content(content: Any) -> str | None:
     return None
 
 
+def normalize_message_id(raw: Any) -> str | None:
+    """Fold opencode's per-chunk id back onto the bare message id.
+
+    opencode streams reasoning with ``<messageId>:reasoning:<n>`` (and similar
+    ``:tool:<n>`` / ``:part:<n>`` suffixes). Treating those as separate messages
+    splits one answer across several Nini ``Message`` rows, so the suffix is
+    stripped here — reasoning, text and tool parts then share the same message.
+    """
+    if not isinstance(raw, str):
+        return None
+    value = raw.strip()
+    if not value:
+        return None
+    return _MESSAGE_ID_SUFFIX.sub("", value) or None
+
+
 def message_id_of(update: Mapping[str, Any]) -> str | None:
     for key in ("messageId", "message_id"):
         value = update.get(key)
         if isinstance(value, str) and value:
-            return value
+            return normalize_message_id(value)
     return None
 
 
@@ -421,6 +441,7 @@ __all__ = [
     "choose_option",
     "current_model",
     "message_id_of",
+    "normalize_message_id",
     "parse_time",
     "permission_options",
     "permission_request",
