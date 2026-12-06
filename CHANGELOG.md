@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.4.9] - 2026-12-06
+
+### Fixed
+
+- pinned sessions survive the multi-agent switch: the router now delegates
+  `list_pinned_sessions` and `pin_session` to the core profile, so
+  `GET /api/sessions.pinned` is populated again and the pin action is offered;
+  pinning an external agent's session answers 501 instead of hiding the feature
+- ACP agents no longer split one answer across several messages: reasoning
+  chunks carry ids like `msg_x:reasoning:0`, and those suffixes are stripped so
+  reasoning, text and tool parts land on the same Nini message
+
 ## [0.4.8] - 2026-12-06
 
 ### Added

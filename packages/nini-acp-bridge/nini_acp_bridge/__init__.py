@@ -6,7 +6,7 @@ from .bridge import AcpBridge
 from .supervisor import AcpSupervisor
 from .transport import AcpError, AcpProcessExited, AcpTimeout, AcpTransport, AcpUnavailable
 
-__version__ = "0.4.8"
+__version__ = "0.4.9"
 
 __all__ = [
     "AcpBridge",
