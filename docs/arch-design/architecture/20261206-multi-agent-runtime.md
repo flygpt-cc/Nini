@@ -1,6 +1,6 @@
 # 多 Agent 并存架构（OpenCode / 豆包 / WorkBuddy）
 
-- 状态：proposed · 配置层已实现（`packages/nini-adapter/nini_adapter/config.py`）
+- 状态：accepted · 配置层、宿主路由、会话绑定、前端选择器与 ACP HTTP 传输均已实现（0.4.6–0.4.11）
 - 日期：2026-12-06
 - 上游：ADR-0005（ACP 接入面）、ADR-0006（多 agent 决策）、`docs/protocol/contract-v1.md` §25
 - 替代：本文件取代 `20261205-workbuddy-acp-adapter.md` 中「单一 workbuddy」的措辞；
