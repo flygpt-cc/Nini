@@ -484,9 +484,22 @@ elif [[ "$DRY_RUN" == 1 ]]; then
   printf '  $ curl -fsS http://127.0.0.1:%s/api/info   # poll up to 60s\n' "$SERVICE_PORT"
   printf '  $   … assert .version == %s\n' "$VERSION"
 else
+  # `/api/info` requires the bearer token; an unauthenticated poll gets 401 and
+  # would look like "the daemon never came up".
+  TOKEN_FILE=""
+  for candidate in "$HOME/.nini/workspaces/default/token" "$HOME/.nini/token"; do
+    if [[ -f "$candidate" ]]; then TOKEN_FILE="$candidate"; break; fi
+  done
+  if [[ -z "$TOKEN_FILE" ]]; then
+    for candidate in "$HOME/.nini/workspaces/"*/token; do
+      if [[ -f "$candidate" ]]; then TOKEN_FILE="$candidate"; break; fi
+    done
+  fi
+  [[ -n "$TOKEN_FILE" ]] || die "no daemon token found under ~/.nini (needed for /api/info)"
+  TOKEN="$(cat "$TOKEN_FILE")"
   info_ok=0
   for _ in $(seq 1 60); do
-    info_json="$(curl -fsS -m 5 "http://127.0.0.1:$SERVICE_PORT/api/info" 2>/dev/null || true)"
+    info_json="$(curl -fsS -m 5 -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$SERVICE_PORT/api/info" 2>/dev/null || true)"
     if [[ -n "$info_json" ]]; then
       seen="$(printf '%s' "$info_json" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
       if [[ "$seen" == "$VERSION" ]]; then
