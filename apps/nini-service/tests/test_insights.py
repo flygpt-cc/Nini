@@ -70,6 +70,8 @@ def _completed(
         }
         if trigger is not None:
             context["trigger"] = trigger
+            # New key: the prefix signal the trigger was derived from.
+            context["window_moved"] = trigger in ("message_count", "both")
         data["context"] = context
     if usage_scope is not None:
         data["usage_scope"] = usage_scope

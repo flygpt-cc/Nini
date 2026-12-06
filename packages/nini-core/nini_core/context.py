@@ -182,10 +182,16 @@ class TranscriptUnit:
     An assistant message that requested tools keeps its ``tool`` results in the
     same unit, which is what makes "no orphan tool messages" structural rather
     than something we have to repair afterwards.
+
+    ``source_id`` is the id of the stored message this unit came from (``None``
+    for hand-built units in tests). :func:`assemble_context` reports the first
+    kept unit's id in its stats so the agent can tell whether the *sent prefix*
+    moved from one step to the next (see ``window_moved``).
     """
 
     role: str
     messages: list[dict[str, Any]]
+    source_id: str | None = None
 
 
 def content_chars(content: Any) -> int:
@@ -281,7 +287,7 @@ def _truncate_unit(unit: TranscriptUnit, budget: ContextBudget) -> tuple[Transcr
         messages.append(new_message)
     if not hits:
         return unit, 0
-    return TranscriptUnit(role=unit.role, messages=messages), removed
+    return TranscriptUnit(role=unit.role, messages=messages, source_id=unit.source_id), removed
 
 
 def empty_stats(*, budget: ContextBudget, system_prompt: str = "") -> dict[str, Any]:
@@ -294,6 +300,7 @@ def empty_stats(*, budget: ContextBudget, system_prompt: str = "") -> dict[str, 
         "dropped_chars": 0,
         "dropped_by_window": 0,
         "dropped_by_chars": 0,
+        "window_moved": False,
         "trigger": "none",
         "truncated_messages": 0,
         "truncated_chars": 0,
@@ -307,11 +314,22 @@ def empty_stats(*, budget: ContextBudget, system_prompt: str = "") -> dict[str, 
 #: * ``message_count`` — only the count window (``ContextBudget.messages``) cut;
 #: * ``char_count`` — only the char budget (``ContextBudget.chars``) cut;
 #: * ``both`` — the window cut *and* the char budget cut on the same request.
+#:
+#: These are the *trim* buckets :func:`trim_trigger` produces from the two drop
+#: counters. They describe **how much was excluded**, not whether the prefix
+#: moved: a stable window still excludes the same 200-odd old messages on every
+#: step of a turn. The value written to a ``message.completed`` event comes from
+#: :func:`resolve_trigger`, which combines the ``window_moved`` signal with
+#: ``dropped_by_chars``; see :func:`context_payload`.
 TRIGGERS = ("none", "message_count", "char_count", "both")
 
 
 def trim_trigger(*, by_window: int, by_chars: int) -> str:
-    """``trigger`` value for the two drop counters (see :data:`TRIGGERS`)."""
+    """*Trim-only* ``trigger`` value for the two drop counters.
+
+    Kept for :func:`empty_stats` and for reading old data; a live step uses
+    :func:`resolve_trigger` instead (it also knows whether the prefix moved).
+    """
     if by_window and by_chars:
         return "both"
     if by_window:
@@ -321,9 +339,37 @@ def trim_trigger(*, by_window: int, by_chars: int) -> str:
     return "none"
 
 
+def resolve_trigger(*, window_moved: bool, by_chars: int) -> str:
+    """Prefix-aware ``trigger``: did the *sent prefix* actually change?
+
+    ``window_moved`` says the first stored message sent on this step differs
+    from the previous step's first message — the only thing that can break the
+    provider's prompt cache. ``by_chars`` says the char budget excluded
+    messages on this request. The four buckets are:
+
+    * ``both`` — the prefix moved and the char budget also trimmed;
+    * ``message_count`` — the prefix moved (window/floor slid; no char trim);
+    * ``char_count`` — the prefix held but the char budget trimmed;
+    * ``none`` — the prefix held and nothing was dropped by the char budget.
+
+    ``dropped_by_window`` deliberately does **not** feed this: it is the volume
+    of history the request excluded (``267 history, 60 window → 207``), which is
+    true even while the window is pinned and the prefix is byte-identical.
+    """
+    if window_moved and by_chars:
+        return "both"
+    if window_moved:
+        return "message_count"
+    if by_chars:
+        return "char_count"
+    return "none"
+
+
 #: Keys of the per-step ``message.completed`` payload the Web insights board
-#: reads. ``trigger`` says which budget trimmed, the two counters say how much
-#: each one did, the limits let the board render "60/60 messages, 149k/200k".
+#: reads. ``trigger`` says whether the prefix moved, the two counters say how
+#: much each budget excluded, the limits let the board render
+#: "60/60 messages, 149k/200k", and ``window_moved`` is the prefix signal the
+#: trigger is derived from.
 CONTEXT_PAYLOAD_KEYS = (
     "messages",
     "chars",
@@ -332,14 +378,28 @@ CONTEXT_PAYLOAD_KEYS = (
     "dropped_messages",
     "dropped_by_window",
     "dropped_by_chars",
+    "window_moved",
     "trigger",
     "truncated_messages",
 )
 
 
-def context_payload(stats: dict[str, Any]) -> dict[str, Any]:
-    """Project ``assemble_context`` stats onto the event payload contract."""
-    return {key: stats.get(key) for key in CONTEXT_PAYLOAD_KEYS}
+def context_payload(stats: dict[str, Any], *, window_moved: bool | None = None) -> dict[str, Any]:
+    """Project ``assemble_context`` stats onto the event payload contract.
+
+    ``trigger`` is recomputed here from ``window_moved`` and
+    ``stats["dropped_by_chars"]`` (see :func:`resolve_trigger`), so a caller can
+    pass the prefix signal explicitly or rely on the value the agent already
+    stored on ``stats["window_moved"]``. ``dropped_by_window`` is carried as
+    volume only and never decides the bucket.
+    """
+    moved = bool(stats.get("window_moved", False)) if window_moved is None else window_moved
+    payload = {key: stats.get(key) for key in CONTEXT_PAYLOAD_KEYS}
+    payload["window_moved"] = moved
+    payload["trigger"] = resolve_trigger(
+        window_moved=moved, by_chars=int(stats.get("dropped_by_chars") or 0)
+    )
+    return payload
 
 
 def _drop_orphan_tools(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -394,7 +454,9 @@ def assemble_context(
 
     ``dropped_messages`` stays the sum of ``dropped_by_window`` and
     ``dropped_by_chars`` (it predates the split; clients read it as "how many
-    stored messages went missing").
+    stored messages went missing"). The private ``_first_unit_id`` key names
+    the first kept stored message; the agent pops it and turns it into
+    ``window_moved`` before anything is published.
     """
     # 1. Truncate long tool output / arguments first, so the budget is measured
     #    on what will actually be sent.
@@ -464,9 +526,17 @@ def assemble_context(
         "dropped_chars": dropped_chars,
         "dropped_by_window": dropped_by_window,
         "dropped_by_chars": dropped_by_chars,
+        # Trim-only bucket: a stable, pinned window still reports
+        # `message_count` here because it *excluded* history. The agent replaces
+        # it with `resolve_trigger(...)` once it knows whether the sent prefix
+        # moved (`window_moved`), which is the value the event carries.
         "trigger": trim_trigger(by_window=dropped_by_window, by_chars=dropped_by_chars),
         "truncated_messages": truncated_messages,
         "truncated_chars": truncated_chars,
+        # Internal: id of the first stored message actually kept (private; the
+        # agent pops it and uses it to compute `window_moved`). Not part of the
+        # event contract.
+        "_first_unit_id": kept[0].source_id if kept else None,
     }
     return wire, stats
 
@@ -490,6 +560,7 @@ __all__ = [
     "context_payload",
     "empty_stats",
     "message_chars",
+    "resolve_trigger",
     "trim_trigger",
     "truncate_arguments",
     "truncate_text",

@@ -237,9 +237,10 @@ node packages/nini-sdk-ts/scripts/test.mjs
     "limit_chars": 200000,    // 本次生效的字符预算
     "dropped_messages": 140,  // 被窗口/预算丢弃的存储消息数（= 下面两者之和）
     "dropped_chars": 153583,
-    "dropped_by_window": 140, // 只被条数窗口丢掉的单元数
+    "dropped_by_window": 140, // 本次请求排除的历史条数（体积，不参与 trigger 判定）
     "dropped_by_chars": 0,    // 只被字符预算丢掉的单元数
-    "trigger": "message_count", // none | message_count | char_count | both
+    "window_moved": false,    // 本步首条消息相对上一步是否变了（前缀是否真的移动）
+    "trigger": "none",        // none | message_count | char_count | both
     "truncated_messages": 15, // 被截断的存储消息数
     "truncated_chars": 13735,
     "limits": {"messages": 60, "chars": 200000, "tool_output_chars": 4000, "tool_arguments_chars": 2000}
@@ -265,23 +266,39 @@ node packages/nini-sdk-ts/scripts/test.mjs
       "messages": 60, "chars": 149027,
       "limit_messages": 60, "limit_chars": 200000,
       "dropped_messages": 9, "dropped_by_window": 0, "dropped_by_chars": 9,
+      "window_moved": false,
       "trigger": "char_count", "truncated_messages": 3
     }
   }
 }
 ```
 
-`trigger` 判定（`nini_core/context.py::trim_trigger`）：
+两个字段回答两个不同的问题，不要混用：
 
-| 值 | 含义 |
-| --- | --- |
-| `none` | 没丢任何东西（窗口和字符预算都没触发） |
-| `message_count` | 只有条数窗口（`NINI_CONTEXT_MESSAGES`）在裁 |
-| `char_count` | 只有字符预算（`NINI_CONTEXT_CHARS`）在裁 |
-| `both` | 同一请求里窗口先丢，字符预算又丢 |
+* `dropped_by_window` 是**体积**——本次请求没带上的历史条数（例如历史 267 条、窗口 60，
+  就是 207）。只要历史比窗口长它就一直 `> 0`，哪怕窗口在整个回合里被钉死、前缀一个字节
+  都没变。它**不参与** `trigger` 判定。
+* `window_moved` 是**前缀信号**——这一步实际发出的第一条消息 id 与上一步是否不同。
+  每个会话记住上一步的第一条消息 id（跨回合保留：窗口只允许在回合边界滑一次）；第一次
+  请求没有上一步，记 `false`。只有它为 `true` 才可能打断 provider 的前缀缓存。
+
+`trigger` 判定（`nini_core/context.py::resolve_trigger`，由 `window_moved` +
+`dropped_by_chars` 决定）：
+
+| 值 | 判定 | 含义 |
+| --- | --- | --- |
+| `both` | `window_moved && dropped_by_chars > 0` | 前缀移动了，字符预算又裁了 |
+| `message_count` | `window_moved` 且字符没裁 | 前缀移动了（窗口/地板滑了） |
+| `char_count` | `!window_moved` 且 `dropped_by_chars > 0` | 前缀没动，但字符预算排除了消息 |
+| `none` | 其余 | 前缀没动，字符预算也没丢东西 |
 
 `dropped_messages` 保持为 `dropped_by_window + dropped_by_chars`（向后兼容）。
-老版本写的事件没有 `context` 字段：读取方必须按「未知」处理，不能报错。
+`dropped_by_window` 只描述「这次请求排除了多少历史」，`trigger` 只描述「前缀有没有真的
+变化」；两者解耦，正是为了让「正常排除历史」（97–99% 缓存命中）不再被误报为
+`message_count`。
+老版本写的事件没有 `context`、或没有 `window_moved` / `trigger` 字段：读取方必须按
+「未知」/ `false` 处理，不能报错（`/api/insights/context` 仍把缺失的 `trigger` 计入
+`unknown`，取值集合不变）。
 
 ### 6.2 聚合接口 `GET /api/insights/context`
 

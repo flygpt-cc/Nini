@@ -13,7 +13,7 @@ import json
 
 import pytest
 from core_helpers import wait_until
-from nini_core import EchoProvider, MemoryRuntime, SqliteRuntime, text_turn
+from nini_core import EchoProvider, MemoryRuntime, SqliteRuntime, call, text_turn, tool_turn
 from nini_core.context import (
     DEFAULT_CONTEXT_CHARS,
     DEFAULT_CONTEXT_MESSAGES,
@@ -159,6 +159,10 @@ def test_last_user_message_survives_the_char_budget():
 
 
 # --------------------------------------------------- which budget trimmed (trigger)
+# These pin `assemble_context`'s *trim-only* bucket. It describes what was
+# excluded, not whether the sent prefix moved — the agent overrides it with
+# `resolve_trigger(window_moved=...)` before publishing (see the agent-level
+# tests below and `test_context_payload_carries_window_moved`).
 def test_trigger_is_none_when_the_whole_history_fits():
     units = [user("u0"), assistant("a0")]
     _, stats = assemble_context(
@@ -225,14 +229,15 @@ def test_empty_stats_declare_none_and_carry_the_limits():
     assert stats["limit_chars"] == 1234
 
 
-def test_context_payload_is_the_event_contract():
+def test_context_payload_carries_window_moved():
     _, stats = assemble_context(
         [user("x" * 100) for _ in range(6)],
         budget=ContextBudget(messages=50, chars=320, tool_output_chars=10_000),
         system_prompt="",
     )
-    payload = context_payload(stats)
 
+    # Default: the agent did not record a move, so the char trim alone decides.
+    payload = context_payload(stats)
     assert payload == {
         "messages": stats["messages"],
         "chars": stats["chars"],
@@ -241,9 +246,17 @@ def test_context_payload_is_the_event_contract():
         "dropped_messages": 4,
         "dropped_by_window": 0,
         "dropped_by_chars": 4,
+        "window_moved": False,
         "trigger": "char_count",
         "truncated_messages": 0,
     }
+    assert len(payload) == 10
+
+    # A caller that knows the prefix moved overrides the bucket: chars trimmed
+    # *and* the window moved is `both`.
+    moved = context_payload(stats, window_moved=True)
+    assert moved["window_moved"] is True
+    assert moved["trigger"] == "both"
 
 
 # --------------------------------------------------------------- orphan tool pairs
@@ -521,11 +534,12 @@ async def test_agent_applies_window_and_exposes_context_info(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_message_completed_attributes_the_trim_to_the_window(tmp_path):
-    """Every step's `message.completed` says *which* budget trimmed the request.
+async def test_message_completed_separates_excluded_volume_from_a_prefix_move(tmp_path):
+    """`dropped_by_window` is volume; the first request has no prefix to move.
 
-    The insights board needs this to answer "the cache broke on the count window
-    or the char budget", so the event (not just `runtime.info()`) must carry it.
+    12 stored rows against a 5-row window excludes 8 messages — but the session
+    had no previous request, so no prefix moved. The event must report the
+    volume (`dropped_by_window > 0`) while the trigger stays `none`.
     """
     provider = EchoProvider([])
     runtime = SqliteRuntime(
@@ -562,10 +576,191 @@ async def test_message_completed_attributes_the_trim_to_the_window(tmp_path):
     # The window kept 5 of the 12 stored rows; the 100k char budget never fired.
     assert context["limit_messages"] >= 5
     assert context["limit_chars"] == 100_000
-    assert context["trigger"] == "message_count"
-    assert context["dropped_by_window"] > 0
+    assert context["dropped_by_window"] > 0, "history was excluded by volume"
     assert context["dropped_by_chars"] == 0
     assert context["dropped_messages"] == context["dropped_by_window"]
+    # ... yet the prefix did not move: this is the first request of the session.
+    assert context["window_moved"] is False
+    assert context["trigger"] == "none"
+    await runtime.stop()
+
+
+# -------------------------------- prefix move vs. excluded volume (trigger v2)
+AUTO_ALL = {"read", "grep", "glob", "write", "edit", "bash"}
+
+
+async def _make_turn_runtime(tmp_path, script, *, note="hello\n", **kwargs):
+    workspace = tmp_path / "ws"
+    workspace.mkdir(parents=True, exist_ok=True)
+    (workspace / "note.txt").write_text(note)
+    provider = EchoProvider(script)
+    runtime = SqliteRuntime(
+        tmp_path / "nini.db",
+        workspace=workspace,
+        provider=provider,
+        auto_allow=AUTO_ALL,
+        **kwargs,
+    )
+    await runtime.start()
+    return runtime, provider
+
+
+def _read_tool_steps(count: int) -> list[list]:
+    """`count` steps that each read a file, then one closing text step."""
+    return [
+        tool_turn(call("read", {"path": "note.txt"}, id=f"call_{index}")) for index in range(count)
+    ] + [text_turn("done")]
+
+
+async def _wait_idle(runtime, session_id, timeout=30.0) -> None:
+    await wait_until(lambda: not runtime.agent.is_running(session_id), timeout=timeout)
+
+
+async def _context_events(runtime, session_id, *, since_seq=0):
+    events = await runtime.store.events_since(since_seq, 10000)
+    return [
+        event["data"]["context"]
+        for event in events
+        if event["type"] == "message.completed"
+        and event.get("session") == session_id
+        and (event.get("data") or {}).get("context") is not None
+        and (event.get("data") or {}).get("usage_scope") != "turn"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_window_moved_is_false_when_the_window_is_pinned(tmp_path):
+    """A pinned window excludes history by volume but never moves the prefix."""
+    runtime, _ = await _make_turn_runtime(
+        tmp_path, _read_tool_steps(4), context_messages=60, context_chars=200_000
+    )
+    session = await runtime.create_session("pinned")
+    for index in range(267):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "user" if index % 2 == 0 else "assistant",
+            f"history {index}",
+            tag=str(index),
+        )
+
+    await runtime.prompt(session.id, "keep going")
+    await _wait_idle(runtime, session.id)
+
+    contexts = await _context_events(runtime, session.id)
+    assert len(contexts) == 5, "four tool steps plus the closing text step"
+    # The first request has no previous prefix; every later step keeps the same
+    # pinned left edge, so none of them "moved" either.
+    for context in contexts:
+        assert context["window_moved"] is False
+        assert context["trigger"] == "none"
+        assert context["dropped_by_chars"] == 0
+    for context in contexts[1:]:
+        assert context["dropped_by_window"] > 0, (
+            "excluded volume must stay visible even though the trigger is none"
+        )
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_window_moved_is_true_on_the_step_the_window_slides(tmp_path):
+    """A new turn re-pins the floor one message later: the first step moved."""
+    runtime, provider = await _make_turn_runtime(
+        tmp_path, _read_tool_steps(1), context_messages=60, context_chars=200_000
+    )
+    session = await runtime.create_session("slides")
+    for index in range(120):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "user" if index % 2 == 0 else "assistant",
+            f"history {index}",
+            tag=str(index),
+        )
+
+    await runtime.prompt(session.id, "first question")
+    await _wait_idle(runtime, session.id)
+    watermark = (await runtime.store.events_since(0, 10000))[-1]["seq"]
+
+    provider.queue(text_turn("second"))
+    await runtime.prompt(session.id, "second question")
+    await _wait_idle(runtime, session.id)
+
+    turn_two = await _context_events(runtime, session.id, since_seq=watermark)
+    assert turn_two, "the second turn must publish message.completed"
+    first_step = turn_two[0]
+    assert first_step["window_moved"] is True
+    assert first_step["trigger"] == "message_count"
+    assert first_step["dropped_by_chars"] == 0
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_char_trim_without_window_move_is_char_count(tmp_path):
+    """The char budget excluding messages is not a prefix move."""
+    runtime, _ = await _make_turn_runtime(
+        tmp_path, _read_tool_steps(2), context_messages=60, context_chars=200_000
+    )
+    session = await runtime.create_session("chars")
+    # 55 rows x 5000 chars = 275k: over the 200k char budget, under the 60-row
+    # window, so the char budget is the only thing that excludes anything.
+    for index in range(55):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "user" if index % 2 == 0 else "assistant",
+            f"h{index:04d} " + "z" * 4994,
+            parts=[{"type": "text", "text": f"h{index:04d} " + "z" * 4994}],
+            tag=str(index),
+        )
+
+    await runtime.prompt(session.id, "keep going")
+    await _wait_idle(runtime, session.id, timeout=60.0)
+
+    contexts = await _context_events(runtime, session.id)
+    assert contexts
+    for context in contexts:
+        assert context["window_moved"] is False
+        assert context["trigger"] == "char_count"
+        assert context["dropped_by_chars"] > 0
+        assert context["dropped_by_window"] == 0
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_both_when_window_moves_and_chars_are_trimmed(tmp_path):
+    """Big outputs shift the char trim landing inside a turn: prefix moves + chars."""
+    runtime, _ = await _make_turn_runtime(
+        tmp_path,
+        _read_tool_steps(8),
+        note="x" * 8000,
+        context_messages=60,
+        context_chars=200_000,
+    )
+    session = await runtime.create_session("both")
+    # 100 rows x 5000 chars = 500k: the 60-row window keeps 300k, which is still
+    # over the char budget. Each ~4k-char tool output then pushes the trim
+    # landing (where the kept suffix starts) one row earlier, so `window_moved`
+    # and `dropped_by_chars` are both true on those steps.
+    for index in range(100):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "user" if index % 2 == 0 else "assistant",
+            f"h{index:04d} " + "z" * 4994,
+            parts=[{"type": "text", "text": f"h{index:04d} " + "z" * 4994}],
+            tag=str(index),
+        )
+
+    await runtime.prompt(session.id, "first question")
+    await _wait_idle(runtime, session.id, timeout=60.0)
+
+    contexts = await _context_events(runtime, session.id)
+    both_steps = [context for context in contexts if context["trigger"] == "both"]
+    assert both_steps, "a moving trim landing that also trims chars must report both"
+    for context in both_steps:
+        assert context["window_moved"] is True
+        assert context["dropped_by_chars"] > 0
     await runtime.stop()
 
 

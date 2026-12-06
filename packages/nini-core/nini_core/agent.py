@@ -50,6 +50,7 @@ from .context import (
     assemble_context,
     context_payload,
     empty_stats,
+    resolve_trigger,
 )
 from .errors import AgentFailure, SessionBusy, SessionNotFound
 from .permission import (
@@ -477,6 +478,12 @@ class Agent:
         )
         # Stats of the most recent transcript assembly (observability only).
         self._context_stats = empty_stats(budget=self.budget, system_prompt=self.system_prompt)
+        # Prefix-cache signal: the id of the first stored message the *previous*
+        # request sent, per session. Cross-turn on purpose — the only cache miss
+        # that matters is the first request of a turn sliding off the previous
+        # turn's prefix. `None`/missing means "no previous request yet", which
+        # reports `window_moved=False` (there is no prefix to have moved from).
+        self._last_window_start: dict[str, str] = {}
         self.env = env
         self._tasks: dict[str, asyncio.Task[None]] = {}
         self._scopes: dict[str, anyio.CancelScope] = {}
@@ -657,6 +664,7 @@ class Agent:
         self._turn_budgets.pop(session_id, None)
         self._session_system.pop(session_id, None)
         self._last_turns.pop(session_id, None)
+        self._last_window_start.pop(session_id, None)
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)
         self._turn_readable.pop(session_id, None)
@@ -1906,10 +1914,11 @@ class Agent:
         system prompt and the newest ``user`` message are always kept, and an
         assistant message is never separated from its tool results.
 
-        Returns ``(wire_messages, stats)``. The stats include ``trigger`` /
-        ``dropped_by_window`` / ``dropped_by_chars``; the turn loop puts them on
-        that step's ``message.completed`` (``extra["context"]``) so a cache-miss
-        can be attributed to the window or the char budget after the fact.
+        Returns ``(wire_messages, stats)``. The stats include ``window_moved`` /
+        ``trigger`` / ``dropped_by_window`` / ``dropped_by_chars``; the turn loop
+        puts them on that step's ``message.completed`` (``extra["context"]``) so a
+        cache-miss can be attributed to the window actually moving vs. the char
+        budget trimming.
 
         Inside a turn the *count* window is pinned to ``turn["history_floor"]``
         (see :meth:`_pin_history_floor`) and the effective ``messages`` budget is
@@ -2023,20 +2032,43 @@ class Agent:
                         )
                 else:
                     wire = [entry]
-            units.append(TranscriptUnit(role=role, messages=wire))
+            units.append(TranscriptUnit(role=role, messages=wire, source_id=row.get("id")))
 
         messages, stats = assemble_context(
             units, budget=budget, system_prompt=self._effective_system(session_id)
         )
+        # Prefix-cache signal, computed from what this request *actually* sends:
+        # the first stored message kept after the window/floor and char trims.
+        # `dropped_by_window > 0` only means "history was excluded by volume";
+        # it says nothing about whether the prefix changed, so it must not decide
+        # `trigger`. A moving first message is the only thing that can invalidate
+        # the provider's longest-identical-prefix cache.
+        first_unit_id = stats.pop("_first_unit_id", None)
+        previous_start = self._last_window_start.get(session_id)
+        window_moved = (
+            previous_start is not None
+            and first_unit_id is not None
+            and first_unit_id != previous_start
+        )
+        if first_unit_id is not None:
+            self._last_window_start[session_id] = first_unit_id
+        stats["window_moved"] = window_moved
+        # Override the trim-only bucket `assemble_context` produced: a pinned
+        # window that excludes the same 207 old messages on every step is
+        # `none`, not `message_count`.
+        stats["trigger"] = resolve_trigger(
+            window_moved=window_moved, by_chars=int(stats["dropped_by_chars"] or 0)
+        )
         self._context_stats = stats
         log.debug(
             "context session=%s messages=%d chars=%d dropped_messages=%d dropped_chars=%d"
-            " trigger=%s truncated_messages=%d limits=%s",
+            " window_moved=%s trigger=%s truncated_messages=%d limits=%s",
             session_id,
             stats["messages"],
             stats["chars"],
             stats["dropped_messages"],
             stats["dropped_chars"],
+            stats["window_moved"],
             stats["trigger"],
             stats["truncated_messages"],
             self.budget.as_dict(),
