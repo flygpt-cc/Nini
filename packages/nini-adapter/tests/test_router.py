@@ -17,6 +17,7 @@ from nini_adapter.errors import PinUnsupported
 from nini_adapter.registry import AgentRegistry
 from nini_adapter.remote import RemoteRuntime
 from nini_adapter.router import AgentRouter, SessionBindings
+from nini_protocol import Session
 
 # Two tiny agents that echo their own label, so "who answered" is visible in the
 # data instead of inferred from which object we happened to call.
@@ -453,5 +454,136 @@ async def test_pin_capability_stays_off_without_a_core_profile() -> None:
         # all (→ 501 at the callable check), not a method that always refuses.
         assert "sessions.pin" not in router.info()["capabilities"]
         assert getattr(router, "pin_session", None) is None
+    finally:
+        await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# Agent history: browse one agent's own sessions, import one (optional §25 pair)
+# ---------------------------------------------------------------------------
+
+
+class _FakeHistoryAgent:
+    """Duck-typed runtime: only the history hooks the router actually calls."""
+
+    pid = None
+    runtime_error = None
+    connected = True
+
+    def __init__(self, agent_id: str, *, supports: bool = True) -> None:
+        self.agent_id = agent_id
+        self.capabilities = {"sessions.remote": True, "sessions.adopt": True} if supports else {}
+        self.own = {
+            "ses_own_2": "second chat",
+            "ses_own_1": "first chat",
+        }
+        self.rows: dict[str, Session] = {}
+        self.message_calls: list[str] = []
+        if not supports:
+            # Mirror `RemoteRuntime._apply_capabilities`: a stock agent does not
+            # even have these methods, so the router sees a plain miss.
+            self.remote_sessions = None  # type: ignore[assignment]
+            self.adopt_session = None  # type: ignore[assignment]
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    def subscribe(self):
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def _gen():
+            while True:
+                yield await queue.get()
+
+        return _gen()
+
+    async def list_sessions(self, limit: int = 50, **_: object) -> list[Session]:
+        return list(self.rows.values())[:limit]
+
+    async def list_messages(self, session_id: str, limit: int = 200) -> list[dict]:
+        self.message_calls.append(session_id)
+        return [{"id": f"m_{session_id}", "session": session_id, "role": "assistant"}]
+
+    async def remote_sessions(self, limit: int = 50, before: str | None = None) -> dict:
+        rows = [
+            {
+                "id": session_id,
+                "title": title,
+                "cwd": "/tmp/own",
+                "updated_at": f"2026-12-0{index + 1}T00:00:00.000Z",
+            }
+            for index, (session_id, title) in enumerate(self.own.items())
+        ]
+        return {"items": rows[:limit], "has_more": len(rows) > limit, "next_before": None}
+
+    async def adopt_session(
+        self, session_id: str, *, title: str | None = None, cwd: str | None = None
+    ) -> tuple[Session, bool]:
+        if session_id in self.rows:
+            return self.rows[session_id], True
+        row = Session(id=session_id, title=title or self.own.get(session_id, "adopted"), cwd=cwd)
+        self.rows[row.id] = row
+        return row, False
+
+
+def history_router(*, beta_supports: bool = False) -> tuple[AgentRouter, dict]:
+    agents = {
+        "alpha": _FakeHistoryAgent("alpha"),
+        "beta": _FakeHistoryAgent("beta", supports=beta_supports),
+    }
+    specs = [
+        AgentSpec(id="alpha", command=["true"], default=True, restart=False),
+        AgentSpec(id="beta", command=["true"], default=False, restart=False),
+    ]
+    registry = AgentRegistry(specs, factory=lambda spec: agents[spec.id])
+    return AgentRouter(registry, bindings=SessionBindings()), agents
+
+
+@pytest.mark.asyncio
+async def test_history_listing_and_adoption_bind_the_session_to_its_agent() -> None:
+    router, agents = history_router()
+    try:
+        # Nothing has handshaked yet: no agent can claim the capability.
+        assert router.history_supported() is False
+
+        page = await router.remote_sessions("alpha", limit=1)
+        assert [item["id"] for item in page["items"]] == ["ses_own_2"]
+        assert page["has_more"] is True
+        assert router.history_supported() is True
+
+        session, already = await router.adopt_session("alpha", "ses_own_2", title="imported")
+        assert already is False
+        assert session.id == "ses_own_2"
+        assert session.agent == "alpha"
+        # The binding is the promise that the imported id routes back here.
+        assert router.bindings.get("ses_own_2") == "alpha"
+
+        await router.list_messages("ses_own_2", 10)
+        assert agents["alpha"].message_calls == ["ses_own_2"]
+
+        again, already_again = await router.adopt_session("alpha", "ses_own_2")
+        assert already_again is True
+        assert again.title == "imported"
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_history_never_falls_back_to_the_default_agent() -> None:
+    router, _agents = history_router()
+    try:
+        # An id nobody configured is a miss (404), not "alpha answered instead".
+        with pytest.raises(KeyError):
+            await router.remote_sessions("gamma")
+        with pytest.raises(KeyError):
+            await router.adopt_session("gamma", "ses_own_1")
+        # A configured agent that never declared the bits refuses loudly (501).
+        with pytest.raises(NotImplementedError):
+            await router.remote_sessions("beta")
+        with pytest.raises(NotImplementedError):
+            await router.adopt_session("beta", "ses_own_1")
     finally:
         await router.stop()

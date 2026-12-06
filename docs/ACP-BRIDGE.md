@@ -88,11 +88,13 @@ export NINI_ADAPTER_CMD='nini-acp-bridge --acp-command "opencode acp" --model de
 
 | §25 方法 | ACP 调用 | 说明 |
 |---|---|---|
-| `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true,pty:false,resume:<loadSession>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）。 |
+| `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true,pty:false,resume:<loadSession>,sessions.remote:<list∧load>,sessions.adopt:<list∧load>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）。 |
 | `sessions.create` | `session/new {cwd, mcpServers:[]}`；再 `session/set_config_option {configId:"model", value}` | 会话 id **复用 ACP `sessionId`**；`title` 用参数或 cwd basename；`model` 缺省时读 `configOptions.currentValue`。 |
 | `sessions.list` | 桥接器本地索引（`sessions.json`） | **只列通过 Nini 创建的会话**，按 `updated_at desc, id desc` 分页：`limit`（默认 50，上限 = 索引容量 500）+ `before` 游标，返回 `items` / `pinned` / `has_more` / `next_before`。不合并 ACP `session/list`（那是 agent 的全局历史，会用「空消息」会话污染列表），仅 `--list-remote` 调试时合并。索引持久化在 `--state-dir`，重启后列表不丢（上限 500，按 `updated_at` 淘汰）。 |
 | `sessions.get` | 本地索引，必要时刷新 `session/list` | 未知 → `-32010 session_not_found`。 |
 | `sessions.delete` | `session/delete`（能力位存在时） | 删除后清本地索引 + sqlite 历史并推 `session.deleted`；ACP 拒绝删除时仍删本地（幂等）。 |
+| `sessions.remote` | `session/list` | **可选扩展**。列 agent 自己的会话（`session/list` 去掉 `sessions.json` 里的 id），按 `updated_at desc, id desc` 用与 `sessions.list` 相同的游标分页。仅当 agent 同时声明 `session/list` 与 `loadSession` 时才在握手能力里出现；行形状 `{id,title,cwd,created_at,updated_at,messages?}`。 |
+| `sessions.adopt` | `session/list`（校验 id） | **可选扩展**。把 agent 的一个 id 写进 `sessions.json`（`adopted:true`）成为 Nini 会话，id 原样复用；已在索引里 → `already:true` 幂等返回，不重建。见 §3.3。 |
 | `messages.list` | 本地 sqlite（首次读时 `session/load`） | 分页：`limit` 默认 200、上限 1000，`before` 接受 1-based 序号或 message id；返回 `items` / `has_more` / `oldest_seq` + 附加的 `history` 标记。未知会话返回**空页**，不报 500。 |
 | `snapshot` | 本地 sqlite（首次读时 `session/load`） | 返回会话元数据 + **最新** `limit` 条（默认 200、上限 1000）；未知会话返回合成的空 `Session`，仍带 `last_seq`。 |
 | `prompt` | `session/prompt {sessionId, prompt:[{type:"text",text}]}` | **立即返回 user message id**；ACP `session/update` 在后台逐条翻译成 §25 事件。 |
@@ -157,6 +159,39 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 重新 load 的条件是「本地没有该会话的消息」——一旦本地有行（自己建的会话，或重启前
 参与过的轮次），就不会再 `session/load`，避免把 Nini 自己生成的 user 消息和 ACP 重放
 的同一条用户输入重复落库。
+
+### 3.3 agent 自己的历史：`sessions.remote` / `sessions.adopt`
+
+`sessions.list` 只列 Nini 创建的会话是有意的（ACP `session/list` 是本机所有
+`opencode` 会话，混进来点开是「还没有消息」）。但这些历史不该只能靠调试开关
+`--list-remote` 偷看，所以它们是**单独一扇门**：
+
+| 方法 | 参数 | 返回 | 语义 |
+|---|---|---|---|
+| `sessions.remote` | `{limit?,before?}` | `{items,has_more,next_before}` | `session/list` 减去 `sessions.json` 里的一切（Nini 创建的 + 已 adopt 的），`updated_at desc, id desc`，游标与 `sessions.list` 同一套 |
+| `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | 把某个 ACP `sessionId` 写进 `sessions.json`（`"adopted": true`），返回 Nini `Session`；id 原样复用 |
+
+能力位：只有 agent 同时声明 ACP `session/list` 和 `loadSession` 时，握手才带
+`sessions.remote` / `sessions.adopt`（少了 list 没法浏览，少了 load 导入后读不出历史）。
+否则这两个调用返回 `-32601`，host 的 `/api/info.capabilities` 也不会出现 `agents.history`。
+
+行形状：`{id, title, cwd, created_at, updated_at, messages?}`；`messages` 是 ACP 行里
+给了（数字）才原样带出，没有就不出现这个键。
+
+去重只有一条判据 —— **`sessions.json`**：
+
+- 已在索引里（Nini 创建过的、或之前 adopt 过的）→ `already: true`，返回原会话，不重建；
+- 不在 `session/list` 里的 id → `-32010 session_not_found`，**不**凭空造一个空会话。
+
+adopt 之后它就是普通 Nini 会话：
+
+1. 出现在 `sessions.list`（`sessions.json` 持久化，重启后仍在）；
+2. 第一次 `messages.list` / `snapshot` 走 §3.2 的冷加载：`session/load` 重放一次、
+   落 `transcripts.db`，之后按 sqlite 分页；**不**把它塞进「本进程创建」集合
+   （那个集合的含义是「没有冷历史可加载」）；
+3. 每轮结束 `_finish_turn` 会重写这行，但 `adopted: true` 不会被抹掉；
+4. agent 那边删掉它之后，Nini 行仍在，历史读回 `unknown` / 空页 —— 是否
+   `sessions.delete` 交给用户（删除会尽量同步调 ACP `session/delete`）。
 
 ## 4. 事件映射（ACP `session/update` → §25 event）
 

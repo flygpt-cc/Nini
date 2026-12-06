@@ -85,7 +85,24 @@ restart = true
 |---|---|---|---|---|
 | `sessions.pin` | `{id,pinned?}` | `{ok,session}` | `sessions.pin`（§32） | 覆盖 `set_pin` 才声明 |
 | `sessions.rename` | `{id,title}` | `{session}` | `sessions.rename`（§35） | 覆盖 `rename_session` 才声明；只改 title，`updated_at` 不动 |
+| `sessions.remote` | `{limit?,before?}` | `{items,has_more,next_before}` | `sessions.remote` | 覆盖 `remote_sessions` 才声明；列 agent **自己**的会话（不是 Nini 创建的） |
+| `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | `sessions.adopt` | 覆盖 `adopt_session` 才声明；把 agent 的一个会话登记成 Nini 会话（幂等） |
 | `agents.list` | `{}` | `{items,default}` | `agents.multi`（ADR-0006） | 覆盖 `agents_list` 才声明；单 agent 适配器不实现 |
+
+**agent history（`sessions.remote` / `sessions.adopt`）** 针对「agent 自己本来就有一份
+历史」（例如本机所有 `opencode` CLI 会话、某个聊天 App 的历史线程）。它是可选的：
+不覆盖 hook 就返回 `-32601`、能力位不出现、host 的 `/api/info.capabilities` 也不会有
+`agents.history`。
+
+- `remote_sessions(limit=50, *, before=None)` 返回
+  `{"items": [{"id","title","cwd","updated_at","messages"?}], "has_more", "next_before"}`：
+  `messages` 是条数，agent 知道才给；`before` 是 agent 自己签的游标，host 只原样回传。
+- `adopt_session(session_id, *, title=None, cwd=None)` 返回 `(session, already)`：
+  **id 复用 agent 自己的 id**，`already=True` 表示这个 id 早就是 Nini 会话（重复导入幂等，
+  不要新建）。去重判据只有一个 —— agent 自己的存储；host 不建表。
+- 导入后它就是普通 Nini 会话：出现在 `sessions.list`，`messages.list` 按 §25 正常读
+  （ACP 桥接器会在首次读时 `session/load`）。agent 侧把它删掉后，Nini 侧的行仍在，
+  只是历史读回空（`history: unknown` / 空页），由用户决定是否 `DELETE`。
 
 `Session` / `Message` / `Part` 直接复用 `nini_protocol` 的模型：适配器不会和
 契约漂移。`by`（`cli|web|mobile`）和 `attachments` 是 host 侧的附加字段，

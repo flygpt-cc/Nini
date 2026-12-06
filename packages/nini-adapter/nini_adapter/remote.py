@@ -679,6 +679,11 @@ class RemoteRuntime:
             # ADR-0006: only a multi-agent adapter answers `agents.list`, so the
             # proxy exposes `agents()` exactly when the capability is declared.
             "agents": ("agents.multi", self._agents),
+            # Agent history: browse the agent's own sessions and import one.
+            # A stock adapter declares neither bit, so neither method exists —
+            # the daemon can tell "cannot do it" apart from "not asked yet".
+            "remote_sessions": ("sessions.remote", self._remote_sessions),
+            "adopt_session": ("sessions.adopt", self._adopt_session),
         }
         for name, (capability, impl) in optional.items():
             if self.capabilities.get(capability):
@@ -813,6 +818,47 @@ class RemoteRuntime:
         """ADR-0006: the agent catalogue a multi-agent adapter publishes."""
         payload = await self._rpc("agents.list")
         return dict(payload) if isinstance(payload, Mapping) else {}
+
+    # ------------------------------------------------ agent history (optional)
+    async def _remote_sessions(self, limit: int = 50, before: str | None = None) -> dict[str, Any]:
+        """The agent's own sessions (``sessions.remote``), newest first, paged.
+
+        Rows are passed through as the agent reported them — they are *not*
+        Nini sessions yet (no binding, no transcript), so they must not enter
+        the session cache the way ``list_sessions`` rows do. ``adopt_session``
+        is what turns one into a Nini session.
+        """
+        params: dict[str, Any] = {"limit": max(int(limit), 1)}
+        if before:
+            params["before"] = before
+        payload = await self._rpc("sessions.remote", params)
+        result = payload if isinstance(payload, Mapping) else {}
+        items = [dict(item) for item in result.get("items") or () if isinstance(item, Mapping)]
+        return {
+            "items": items,
+            "has_more": bool(result.get("has_more", False)),
+            "next_before": result.get("next_before"),
+        }
+
+    async def _adopt_session(
+        self, session_id: str, *, title: str | None = None, cwd: str | None = None
+    ) -> tuple[WireSession, bool]:
+        """Import one of the agent's sessions (``sessions.adopt``), idempotently.
+
+        The reply is adopted into the session cache and stamped with this
+        runtime's agent id, exactly like a create — the router binds the id, so
+        the next ``messages.list`` (and the first ``session/load`` it triggers)
+        routes back to this agent.
+        """
+        params: dict[str, Any] = {"id": session_id}
+        if title:
+            params["title"] = title
+        if cwd:
+            params["cwd"] = cwd
+        payload = await self._rpc("sessions.adopt", params)
+        body = payload if isinstance(payload, Mapping) else {}
+        raw = body.get("session", payload)
+        return self._adopt(raw), bool(body.get("already"))
 
     async def list_messages(self, session_id: str, limit: int = 200) -> list[WireMessage]:
         payload = await self._rpc(

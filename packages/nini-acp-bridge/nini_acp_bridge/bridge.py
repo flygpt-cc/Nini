@@ -27,6 +27,14 @@ including ones Nini never created), and mixing it in produces list entries that
 open onto "no messages". Only sessions created through this bridge are listed;
 ``--list-remote`` opts back into the merge for debugging.
 
+The agent's own history is not hidden any more — it has its own door. The
+optional ``sessions.remote`` lists it (``session/list`` minus everything in
+``sessions.json``, paged with the same opaque cursor) and ``sessions.adopt``
+imports one of those ids into ``sessions.json`` (``adopted: true``, id reused
+verbatim, idempotent). An adopted session is a Nini session like any other: it
+shows up in ``sessions.list``, and its first ``messages.list`` replays
+``session/load`` into ``transcripts.db`` (see below).
+
 ``messages.list`` / ``snapshot`` answer from ``transcripts.db`` (sqlite under
 ``--state-dir``). The first read of a session this bridge has no messages for
 replays ACP ``session/load`` **once** — persisting frame by frame, so a 5 000
@@ -56,6 +64,7 @@ from nini_adapter import AdapterError, AdapterServer
 from nini_adapter.protocol import (
     ADAPTER_FAILED,
     INVALID_PARAMS,
+    METHOD_NOT_FOUND,
     SessionBusy,
     messages_to_wire,
     optional_int,
@@ -248,6 +257,12 @@ class AcpBridge(AdapterServer):
             "pty": False,
             # ACP `loadSession`/`resume` only exist when the agent advertises them.
             "resume": bool(self.acp_capabilities.get("loadSession", True)),
+            # Agent history (§25 extension): browsing needs `session/list` and
+            # importing needs `loadSession` for the transcript, so both bits
+            # require both ACP capabilities. False keeps `capabilities_for_wire`
+            # from adding them just because this class overrides the hooks.
+            "sessions.remote": self._remote_supported(),
+            "sessions.adopt": self._remote_supported(),
         }
 
     # ------------------------------------------------------------------ events
@@ -405,9 +420,9 @@ class AcpBridge(AdapterServer):
             "next_before": next_before,
         }
 
-    async def _acp_list_sessions(self, *, cache: bool = False) -> list[Session]:
-        caps = self.acp_capabilities.get("sessionCapabilities")
-        if not isinstance(caps, Mapping) or "list" not in caps:
+    async def _acp_session_rows(self) -> list[Mapping[str, Any]]:
+        """Raw ``session/list`` rows; empty when the agent cannot list (never raises)."""
+        if not self._list_supported():
             return []
         try:
             result = await self.supervisor.call("session/list", {})
@@ -420,8 +435,13 @@ class AcpBridge(AdapterServer):
             log.warning("ACP session/list unavailable: %s", exc)
             return []
         raw = result.get("sessions") if isinstance(result, Mapping) else result
+        if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
+            return []
+        return [item for item in raw if isinstance(item, Mapping)]
+
+    async def _acp_list_sessions(self, *, cache: bool = False) -> list[Session]:
         sessions: list[Session] = []
-        for item in raw if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes)) else []:
+        for item in await self._acp_session_rows():
             session = mapping.session_from_acp(item, cwd=self.workspace)
             if not session.id:
                 continue
@@ -463,6 +483,123 @@ class AcpBridge(AdapterServer):
         self.history.delete_session(session_id)
         await self._event("session.deleted", session_id, {"session_id": session_id})
 
+    # -------------------------------------------------- the agent's own history
+    async def remote_sessions(
+        self, limit: int = DEFAULT_SESSION_PAGE, *, before: str | None = None
+    ) -> Mapping[str, Any]:
+        """``sessions.remote``: the agent's own sessions, minus the ones Nini owns."""
+        await self._ensure_agent()
+        if not self.capabilities.get("sessions.remote"):
+            raise AdapterError(
+                "this agent cannot list its own sessions (needs ACP session/list + loadSession)",
+                code=METHOD_NOT_FOUND,
+            )
+        # `sessions.json` is the only rule for "Nini already has this": created
+        # rows and adopted rows are both owned, and an owned row must never come
+        # back through the remote list (it would show up twice).
+        owned = {session.id for session in self.index.sessions()}
+        owned.update(self._created)
+        rows: list[tuple[Session, Mapping[str, Any]]] = []
+        for raw in await self._acp_session_rows():
+            session = mapping.session_from_acp(raw, cwd=self.workspace)
+            if not session.id or session.id in owned:
+                continue
+            known = self.store.peek(session.id)
+            if known is not None:
+                session.model = session.model or known.session.model
+            rows.append((session, raw))
+        rows.sort(
+            key=lambda row: paging.sort_key(row[0].updated_at, row[0].id),
+            reverse=True,
+        )
+        cursor = (before or "").strip() or None
+        if cursor:
+            boundary = self._session_cursor(cursor, [session for session, _raw in rows])
+            if boundary is not None:
+                rows = [
+                    row for row in rows if paging.sort_key(row[0].updated_at, row[0].id) < boundary
+                ]
+            else:
+                log.warning("sessions.remote: ignoring unknown cursor %r", cursor)
+        size = max(1, min(int(limit), MAX_SESSION_PAGE))
+        page = rows[:size]
+        has_more = len(rows) > size
+        next_before = (
+            paging.encode_cursor(page[-1][0].updated_at, page[-1][0].id)
+            if has_more and page
+            else None
+        )
+        return {
+            "items": [self._remote_item(session, raw) for session, raw in page],
+            "has_more": has_more,
+            "next_before": next_before,
+        }
+
+    @staticmethod
+    def _remote_item(session: Session, raw: Mapping[str, Any]) -> dict[str, Any]:
+        """One ACP row in the documented shape (`messages?` only when ACP has it)."""
+        wire = session_to_wire(session)
+        item = {key: wire.get(key) for key in ("id", "title", "cwd", "created_at", "updated_at")}
+        count = raw.get("messages")
+        if isinstance(count, int) and not isinstance(count, bool):
+            item["messages"] = count
+        return item
+
+    async def adopt_session(
+        self, session_id: str, *, title: str | None = None, cwd: str | None = None
+    ) -> tuple[Session, bool]:
+        """``sessions.adopt``: record one ACP session as a Nini session (idempotent).
+
+        ``sessions.json`` decides "already ours": a second call for an adopted id
+        returns the stored row with ``already=True`` and touches nothing. The
+        adopted row is **not** added to ``_created`` on purpose — that set means
+        "no cold history to load", while an adopted session must replay
+        ``session/load`` on its first ``messages.list``.
+        """
+        await self._ensure_agent()
+        if not self.capabilities.get("sessions.adopt"):
+            raise AdapterError(
+                "this agent cannot adopt its own sessions (needs ACP session/list + loadSession)",
+                code=METHOD_NOT_FOUND,
+            )
+        stored = self.index.get(session_id)
+        if stored is not None:
+            state = self.store.peek(session_id)
+            return (state.session if state is not None else stored), True
+        meta = self._known_session(session_id)
+        if meta is None:
+            for raw in await self._acp_session_rows():
+                candidate = mapping.session_from_acp(raw, cwd=self.workspace)
+                if candidate.id == session_id:
+                    meta = candidate
+                    break
+        if meta is None:
+            # Not in `session/list`: never invent a Nini session for an id the
+            # agent does not know — it would open onto an empty transcript.
+            raise self.not_found(session_id)
+        target = cwd or meta.cwd or self.workspace or os.getcwd()
+        session = Session(
+            id=session_id,
+            title=(
+                mapping.trim_title(title, target)
+                if title
+                else (meta.title or mapping.trim_title(None, target))
+            ),
+            cwd=target,
+            model=meta.model,
+            created_at=meta.created_at,
+            updated_at=meta.updated_at,
+        )
+        self.store.put(SessionState(session=session))
+        self.index.upsert(session, adopted=True)
+        self.history.upsert_session(session)
+        await self._event(
+            "session.created",
+            session_id,
+            {"session": session_to_wire(session), "adopted": True},
+        )
+        return session, False
+
     # ---------------------------------------------------------------- messages
     async def _ensure_history(self, session_id: str) -> str:
         """Make the transcript readable, loading it from ACP exactly once.
@@ -500,6 +637,15 @@ class AcpBridge(AdapterServer):
 
     def _load_supported(self) -> bool:
         return bool(self.acp_capabilities.get("loadSession", False))
+
+    def _list_supported(self) -> bool:
+        """ACP ``session/list``: the agent advertises a ``list`` session capability."""
+        caps = self.acp_capabilities.get("sessionCapabilities")
+        return isinstance(caps, Mapping) and "list" in caps
+
+    def _remote_supported(self) -> bool:
+        """Browsing/importing the agent's own history needs list **and** load."""
+        return self._list_supported() and self._load_supported()
 
     def _known_session(self, session_id: str) -> Session | None:
         state = self.store.peek(session_id)

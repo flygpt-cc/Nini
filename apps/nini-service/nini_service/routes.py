@@ -127,6 +127,17 @@ class ImportIn(BaseModel):
     include_config: bool = True
 
 
+class AdoptSessionIn(BaseModel):
+    """Body of ``POST /api/agents/{id}/sessions/import``.
+
+    ``id`` is the agent's own session id (reused verbatim as the Nini id, so a
+    retry targets the same row); ``title`` optionally renames it on import.
+    """
+
+    id: str = Field(min_length=1)
+    title: str | None = Field(default=None, max_length=SESSION_TITLE_MAX)
+
+
 # --------------------------------------------------------------------- helpers
 def runtime_of(request: Request) -> Runtime:
     return request.app.state.runtime
@@ -400,6 +411,26 @@ async def _snapshot_state(runtime: Runtime, session_id: str) -> tuple[Any, list[
 
 
 # --------------------------------------------------------------------- meta
+def _agent_history_supported(runtime: Any) -> bool:
+    """True when at least one agent behind *runtime* can browse its own history.
+
+    A single adapter answers from its handshake (``sessions.remote``); a router
+    asks the agents it currently has up, because capabilities exist only after a
+    handshake — its default profile is warmed at boot, so a normally configured
+    daemon reports the bit from the first ``/api/info``.
+    """
+    probe = getattr(runtime, "history_supported", None)
+    if callable(probe):
+        try:
+            return bool(probe())
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    caps = getattr(runtime, "capabilities", None)
+    if not isinstance(caps, dict) or not caps.get("sessions.remote"):
+        return False
+    return callable(getattr(runtime, "remote_sessions", None))
+
+
 @router.get("/info")
 async def info(request: Request) -> dict[str, Any]:
     settings = request.app.state.settings
@@ -486,6 +517,11 @@ async def info(request: Request) -> dict[str, Any]:
         # may fetch `/api/agents` and offer "built-in + external" choices.
         if "agents.items" in (runtime_info.get("capabilities") or []):
             capabilities.append("agents.items")
+    # Agent history: browse an external agent's own sessions and import one.
+    # Declared only when some agent really serves `sessions.remote` — a client
+    # that renders "from this agent" tabs must not discover a 501 at click time.
+    if _agent_history_supported(runtime):
+        capabilities.append("agents.history")
     payload = {
         "server_id": settings.server_id(),
         "name": settings.name,
@@ -564,6 +600,103 @@ async def agents(request: Request) -> dict[str, Any]:
         if isinstance(result, dict):
             return result
     raise ApiError(404, "agents_unsupported", "this daemon runs a single agent")
+
+
+# ------------------------------------------------------- agent history (browse)
+#: `GET /api/agents/{id}/sessions` page size when the caller does not ask.
+AGENT_HISTORY_DEFAULT_LIMIT = 50
+#: Hard cap on one page of the agent's own sessions (clamped, not rejected).
+AGENT_HISTORY_MAX_LIMIT = 200
+
+
+def _agent_history_unsupported(agent_id: str) -> ApiError:
+    return ApiError(
+        501,
+        "agent_history_unsupported",
+        f"agent {agent_id!r} cannot list its own sessions (no `sessions.remote`)",
+    )
+
+
+def _require_known_agent(runtime: Any, agent_id: str) -> None:
+    """404 for an id this daemon does not configure — never a silent default.
+
+    Router mode asks the registry; a single-adapter daemon knows exactly one id
+    (``RemoteRuntime.agent_id``, ``"default"`` for a pre-multi-agent config);
+    any other runtime (stub/core) has no agents at all, so naming one is wrong.
+    """
+    registry = getattr(runtime, "registry", None)
+    if registry is not None:
+        try:
+            registry.spec(agent_id)
+        except Exception:  # UnknownAgent (AdapterConfigError) - a 404, not a 500
+            raise ApiError(404, "unknown_agent", f"unknown agent {agent_id!r}") from None
+        return
+    known = getattr(runtime, "agent_id", None)
+    if not known or agent_id != known:
+        raise ApiError(404, "unknown_agent", f"unknown agent {agent_id!r}")
+
+
+@router.get("/agents/{agent_id}/sessions")
+async def agent_remote_sessions(
+    request: Request,
+    agent_id: str,
+    limit: int = AGENT_HISTORY_DEFAULT_LIMIT,
+    before: str | None = None,
+) -> dict[str, Any]:
+    """The sessions an external agent keeps on its own (not Nini-created).
+
+    Rows carry ``id`` / ``title`` / ``cwd`` / ``updated_at`` and ``messages``
+    when the agent knows the count. Nothing is stored: importing one is
+    ``POST /api/agents/{id}/sessions/import``. Paged like ``/api/sessions``
+    (``limit`` + opaque ``before`` → ``has_more`` / ``next_before``).
+    """
+    runtime = runtime_of(request)
+    _require_known_agent(runtime, agent_id)
+    hook = getattr(runtime, "remote_sessions", None)
+    if not callable(hook):
+        raise _agent_history_unsupported(agent_id)
+    size = max(1, min(int(limit), AGENT_HISTORY_MAX_LIMIT))
+    try:
+        if getattr(runtime, "registry", None) is not None:
+            result = await hook(agent_id, size, before=before)
+        else:
+            result = await hook(size, before=before)
+    except NotImplementedError:
+        raise _agent_history_unsupported(agent_id) from None
+    payload = dict(result) if isinstance(result, dict) else {}
+    return {
+        "items": [dict(item) for item in payload.get("items") or () if isinstance(item, dict)],
+        "has_more": bool(payload.get("has_more", False)),
+        "next_before": payload.get("next_before"),
+    }
+
+
+@router.post("/agents/{agent_id}/sessions/import")
+async def import_agent_session(
+    request: Request, agent_id: str, body: AdoptSessionIn
+) -> dict[str, Any]:
+    """Import one of an external agent's sessions into Nini (idempotent).
+
+    The Nini session id is the agent's own id, reused verbatim. A second call for
+    the same id answers ``already: true`` with the same row and creates nothing —
+    the dedupe judge is the agent's own store (the bridge's ``sessions.json``),
+    so the host has no table of its own to keep in sync.
+    """
+    runtime = runtime_of(request)
+    _require_known_agent(runtime, agent_id)
+    hook = getattr(runtime, "adopt_session", None)
+    if not callable(hook):
+        raise _agent_history_unsupported(agent_id)
+    try:
+        if getattr(runtime, "registry", None) is not None:
+            session, already = await hook(agent_id, body.id, title=body.title)
+        else:
+            session, already = await hook(body.id, title=body.title)
+    except NotImplementedError:
+        raise _agent_history_unsupported(agent_id) from None
+    except LookupError:
+        raise not_found(f"unknown session {body.id}") from None
+    return {"session": _as_dict(session), "already": bool(already)}
 
 
 def _relay_info(request: Request) -> dict[str, Any] | None:

@@ -1,0 +1,272 @@
+"""Agent history over REST: browse an external agent's own sessions, import one.
+
+Two real adapter subprocesses run behind one daemon: ``alpha`` (the default)
+overrides ``sessions.remote`` / ``sessions.adopt``, ``beta`` is a stock adapter
+that never does. The daemon must route each call to the agent named in the path
+(no session binding exists yet), answer ``501 agent_history_unsupported`` for an
+agent that cannot browse, and ``404 unknown_agent`` for an id it does not have.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from nini_service.app import create_app
+from nini_service.config import Settings
+
+AGENT_HEAD = r"""
+import asyncio, sys
+
+from nini_adapter import AdapterServer
+from nini_protocol import Message, Part, Session
+
+LABEL = sys.argv[1]
+
+# The agent's own history: it existed before Nini, and Nini never created it.
+OWN = {
+    "ses_own_2": ("second chat", "2026-12-02T00:00:00.000Z", 2),
+    "ses_own_1": ("first chat", "2026-12-01T00:00:00.000Z", 1),
+}
+
+
+class Agent(AdapterServer):
+    def __init__(self):
+        super().__init__(name=LABEL, version="1.0.0")
+        self.rows = {}
+        self.messages = {}
+
+    async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
+        return list(self.rows.values())[:limit]
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        row = Session(id=f"ses_{LABEL}_{len(self.rows)}", title=title or LABEL)
+        self.rows[row.id] = row
+        return row
+
+    async def get_session(self, session_id):
+        return self.rows[session_id]
+
+    async def delete_session(self, session_id):
+        self.rows.pop(session_id, None)
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        return self.messages.get(session_id, [])
+
+    async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
+        return {"message_id": "msg_1"}
+
+    async def abort(self, session_id):
+        return True
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        return {"request_id": request_id, "decision": decision}
+"""
+
+AGENT_HISTORY = r"""
+    async def remote_sessions(self, limit=50, *, before=None):
+        # Same rule the bridge follows: once an id is adopted it is a Nini
+        # session and must not be offered again (``sessions.json`` dedupe).
+        rows = [
+            {"id": session_id, "title": title, "cwd": "/tmp/own",
+             "updated_at": updated_at, "messages": messages}
+            for session_id, (title, updated_at, messages) in OWN.items()
+            if session_id not in self.rows
+        ]
+        rows.sort(key=lambda row: row["updated_at"], reverse=True)
+        if before:
+            rows = [row for row in rows if row["updated_at"] < before]
+        page = rows[:limit]
+        has_more = len(rows) > limit
+        return {
+            "items": page,
+            "has_more": has_more,
+            "next_before": page[-1]["updated_at"] if has_more and page else None,
+        }
+
+    async def adopt_session(self, session_id, *, title=None, cwd=None):
+        if session_id not in OWN and session_id not in self.rows:
+            raise KeyError(session_id)
+        if session_id in self.rows:
+            return self.rows[session_id], True
+        row = Session(id=session_id, title=title or OWN[session_id][0], cwd=cwd)
+        self.rows[row.id] = row
+        self.messages[row.id] = [
+            Message(
+                id=f"m_{session_id}",
+                session=session_id,
+                role="user",
+                parts=[
+                    Part(
+                        id=f"p_{session_id}",
+                        message_id=f"m_{session_id}",
+                        type="text",
+                        text="hello from the agent",
+                    )
+                ],
+            )
+        ]
+        return row, False
+"""
+
+AGENT_TAIL = r"""
+
+asyncio.run(Agent().run_stdio())
+"""
+
+
+def _command(label: str, *, history: bool) -> list[str]:
+    source = AGENT_HEAD + (AGENT_HISTORY if history else "") + AGENT_TAIL
+    return [sys.executable, "-c", source, label]
+
+
+def _multi_config() -> str:
+    return (
+        '[runtime]\nkind = "adapter"\ndefault = "alpha"\n\n'
+        "[[runtime.agents]]\n"
+        'id = "alpha"\n'
+        f"command = {json.dumps(_command('alpha', history=True))}\n\n"
+        "[[runtime.agents]]\n"
+        'id = "beta"\n'
+        f"command = {json.dumps(_command('beta', history=False))}\n"
+    )
+
+
+def _app(tmp_path: Path, config: str | None = None):
+    home = tmp_path / "home"
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(config or _multi_config(), encoding="utf-8")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(parents=True, exist_ok=True)
+    return create_app(
+        settings=Settings(home=home, workspace=workspace, watch_files=False, e2e="off")
+    )
+
+
+def _client(app) -> TestClient:
+    client = TestClient(app)
+    client.headers["Authorization"] = f"Bearer {app.state.token}"
+    return client
+
+
+def test_info_declares_agents_history_and_lists_the_agents_page(tmp_path: Path) -> None:
+    with _client(_app(tmp_path)) as client:
+        info = client.get("/api/info").json()
+        assert "agents.history" in info["capabilities"]
+
+        page = client.get("/api/agents/alpha/sessions", params={"limit": 1}).json()
+        assert [item["id"] for item in page["items"]] == ["ses_own_2"]
+        assert page["items"][0]["title"] == "second chat"
+        assert page["items"][0]["cwd"] == "/tmp/own"
+        assert page["items"][0]["messages"] == 2
+        assert page["has_more"] is True
+        assert isinstance(page["next_before"], str) and page["next_before"]
+
+        rest = client.get(
+            "/api/agents/alpha/sessions",
+            params={"limit": 2, "before": page["next_before"]},
+        ).json()
+        assert [item["id"] for item in rest["items"]] == ["ses_own_1"]
+        assert rest["has_more"] is False
+        assert rest["next_before"] is None
+
+
+def test_import_adopts_the_session_and_is_idempotent(tmp_path: Path) -> None:
+    with _client(_app(tmp_path)) as client:
+        created = client.post(
+            "/api/agents/alpha/sessions/import",
+            json={"id": "ses_own_1", "title": "imported"},
+        )
+        assert created.status_code == 200
+        payload = created.json()
+        assert payload["already"] is False
+        assert payload["session"]["id"] == "ses_own_1"
+        assert payload["session"]["title"] == "imported"
+        assert payload["session"]["agent"] == "alpha"
+
+        # Retrying creates nothing and keeps the imported title.
+        again = client.post("/api/agents/alpha/sessions/import", json={"id": "ses_own_1"})
+        assert again.status_code == 200
+        assert again.json()["already"] is True
+        assert again.json()["session"]["title"] == "imported"
+
+        # It is a Nini session now: listed under alpha, and its history opens.
+        listed = {
+            item["id"]: item.get("agent") for item in client.get("/api/sessions").json()["items"]
+        }
+        assert listed == {"ses_own_1": "alpha"}
+        messages = client.get("/api/sessions/ses_own_1/messages").json()["items"]
+        assert [part["text"] for message in messages for part in message["parts"]] == [
+            "hello from the agent"
+        ]
+        # Adopted sessions are no longer offered by the remote page.
+        remote = client.get("/api/agents/alpha/sessions").json()
+        assert [item["id"] for item in remote["items"]] == ["ses_own_2"]
+
+
+def test_unsupported_and_unknown_agents_are_told_apart(tmp_path: Path) -> None:
+    with _client(_app(tmp_path)) as client:
+        unsupported = client.get("/api/agents/beta/sessions")
+        assert unsupported.status_code == 501
+        assert unsupported.json()["code"] == "agent_history_unsupported"
+        refused = client.post("/api/agents/beta/sessions/import", json={"id": "ses_own_1"})
+        assert refused.status_code == 501
+        assert refused.json()["code"] == "agent_history_unsupported"
+
+        unknown = client.get("/api/agents/gamma/sessions")
+        assert unknown.status_code == 404
+        assert unknown.json()["code"] == "unknown_agent"
+        missing = client.post("/api/agents/gamma/sessions/import", json={"id": "ses_own_1"})
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "unknown_agent"
+
+
+def test_importing_an_unknown_session_is_404(tmp_path: Path) -> None:
+    with _client(_app(tmp_path)) as client:
+        missing = client.post("/api/agents/alpha/sessions/import", json={"id": "ses_missing"})
+        assert missing.status_code == 404
+        assert missing.json()["code"] == "not_found"
+
+
+def test_info_omits_the_bit_when_no_agent_can_browse(tmp_path: Path) -> None:
+    config = (
+        '[runtime]\nkind = "adapter"\ndefault = "solo"\n\n'
+        "[[runtime.agents]]\n"
+        'id = "solo"\n'
+        f"command = {json.dumps(_command('solo', history=False))}\n\n"
+        "[[runtime.agents]]\n"
+        'id = "plain"\n'
+        f"command = {json.dumps(_command('plain', history=False))}\n"
+    )
+    with _client(_app(tmp_path, config)) as client:
+        info = client.get("/api/info").json()
+        assert "agents.history" not in info["capabilities"]
+        assert "agents.multi" in info["capabilities"]
+        assert client.get("/api/agents/solo/sessions").status_code == 501
+        # The id check comes first: a typo is a 404 even when nobody can browse.
+        assert client.get("/api/agents/nope/sessions").status_code == 404
+
+
+def test_a_single_adapter_daemon_routes_by_its_own_id(tmp_path: Path) -> None:
+    """No registry: the one profile is ``default`` and every other id is a 404."""
+    config = (
+        f'[runtime]\nkind = "adapter"\ncommand = {json.dumps(_command("solo", history=True))}\n'
+    )
+    with _client(_app(tmp_path, config)) as client:
+        info = client.get("/api/info").json()
+        assert "agents.history" in info["capabilities"]
+        assert "agents.multi" not in info["capabilities"]
+
+        page = client.get("/api/agents/default/sessions").json()
+        assert [item["id"] for item in page["items"]] == ["ses_own_2", "ses_own_1"]
+        assert client.get("/api/agents/other/sessions").status_code == 404
+
+        imported = client.post("/api/agents/default/sessions/import", json={"id": "ses_own_2"})
+        assert imported.status_code == 200
+        assert imported.json()["session"]["id"] == "ses_own_2"
+
+
+pytestmark = pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")

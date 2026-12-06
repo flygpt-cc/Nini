@@ -82,12 +82,20 @@ OPTIONAL_METHODS: tuple[str, ...] = (
     "sessions.pinned",
     "sessions.pin",
     "sessions.rename",
+    "sessions.remote",
+    "sessions.adopt",
     "agents.list",
 )
 """Additive extensions dispatched from ``server._HANDLERS``, never ``METHODS``.
 
 ``agents.list`` (ADR-0006) is advertised by the ``agents.multi`` capability bit
 only when the adapter overrides :meth:`~nini_adapter.server.AdapterServer.agents_list`.
+
+``sessions.remote`` / ``sessions.adopt`` (the "agent history" pair) are declared
+under the same-named capability bits only when the adapter overrides
+:meth:`~nini_adapter.server.AdapterServer.remote_sessions` / ``adopt_session``:
+an agent that keeps its own session store can be browsed and imported, one that
+cannot keeps answering ``-32601`` and never advertises the bit.
 """
 
 

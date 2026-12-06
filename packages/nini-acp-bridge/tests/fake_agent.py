@@ -55,6 +55,8 @@ class FakeAcpAgent:
                 "title": f"agent own history {index + 1}",
                 "cwd": "/tmp/agent-history",
                 "updatedAt": f"2026-12-0{index + 1}T00:00:00.000Z",
+                # ACP agents may report a message count; the bridge passes it on.
+                "messages": (index + 1) * 2,
             }
         if args.history:
             self.sessions[HISTORY_SESSION] = {

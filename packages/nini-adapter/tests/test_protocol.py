@@ -53,6 +53,11 @@ def test_contract_error_codes_are_stable() -> None:
     # `sessions.pin`: dispatched and advertised, but not a required method.
     assert "sessions.rename" not in protocol.METHODS
     assert "sessions.pin" not in protocol.METHODS
+    # The agent-history pair is additive too: the frozen 9 do not move.
+    assert "sessions.remote" in protocol.OPTIONAL_METHODS
+    assert "sessions.adopt" in protocol.OPTIONAL_METHODS
+    assert "sessions.remote" not in protocol.METHODS
+    assert "sessions.adopt" not in protocol.METHODS
 
 
 def test_error_frame_carries_a_machine_readable_name() -> None:

@@ -1165,3 +1165,69 @@ curl -H "Authorization: Bearer $TOKEN" http://127.0.0.1:7654/api/agents
 - 绑定是持久的：同一会话后续 `prompt`/`abort`/`snapshot` 都路由回该 agent，事件信封
   额外带 `"agent": "<id>"`。
 - 单 agent daemon 只认它自己那一个 id（旧 adapter 是 `"default"`），其它 id 一律 422。
+
+### 16.4 agent 自己的历史：浏览与导入
+
+某个 agent 本来就有自己的历史（本机所有 `opencode` CLI 会话、某个聊天 App 的旧线程）。
+Nini 的会话列表只含 Nini 创建的会话（否则点开是「还没有消息」），这些历史通过下面两个
+端点单独提供：**先浏览，再导入**。导入后就是一个普通 Nini 会话。
+
+前提：该 agent 的适配器实现了 `sessions.remote` / `sessions.adopt`（`docs/ADAPTER.md` §3），
+`GET /api/info.capabilities` 才会出现 `agents.history`。
+
+#### 浏览：`GET /api/agents/{id}/sessions`
+
+```bash
+# 第一页（默认 50，上限 200）
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/agents/opencode/sessions?limit=2" | jq
+# → {"items":[
+#      {"id":"ses_own_2","title":"second chat","cwd":"/tmp/own",
+#       "created_at":"2026-12-02T00:00:00.000Z","updated_at":"2026-12-02T00:00:00.000Z",
+#       "messages":2},
+#      {"id":"ses_own_1","title":"first chat","cwd":"/tmp/own",
+#       "created_at":"2026-12-01T00:00:00.000Z","updated_at":"2026-12-01T00:00:00.000Z",
+#       "messages":1}],
+#    "has_more":true,"next_before":"MjAyNi0xMi0wMlQwMDowMDowMC4wMDBafHNlc19vd25fMg"}
+
+# 下一页：原样回传 next_before
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/agents/opencode/sessions?limit=2&before=$NEXT" | jq
+```
+
+- `items` 是 **agent 自己的**会话，不含 Nini 创建的、也不含已导入的；`messages` 是条数，
+  agent 知道才带（缺省就没有这个键）。
+- 分页与 `GET /api/sessions` 同一个信封：`limit` + 不透明 `before` → `has_more` /
+  `next_before`；`before` 也可以用上一页最后一行的 `id`。
+- 未知 agent → `404 {"code":"unknown_agent"}`；agent 不支持 → `501
+  {"code":"agent_history_unsupported"}`。**不需要**先绑定会话——这是列表场景。
+
+#### 导入：`POST /api/agents/{id}/sessions/import`
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"ses_own_2","title":"导入的历史"}' \
+  "$BASE/api/agents/opencode/sessions/import" | jq
+# → {"session":{"id":"ses_own_2","title":"导入的历史","cwd":"/tmp/own",
+#               "agent":"opencode","status":"idle","created_at":"…","updated_at":"…"},
+#    "already":false}
+
+# 重试 / 重复点「导入」：同一个 id 不再新建
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"ses_own_2"}' "$BASE/api/agents/opencode/sessions/import" | jq .already
+# → true
+```
+
+- **Nini 会话 id 就是 agent 的会话 id**（原样复用），所以重试指向同一行；
+  响应再带 `"agent": "<id>"`，后续 `prompt`/`messages`/`snapshot` 按绑定路由回该 agent。
+- `title` 可选；缺省沿用 agent 那边的标题。
+- 去重判据只有一个：**agent 自己那份会话表**（ACP 桥接器是 `sessions.json`），
+  `already:true` 表示早就导入过，本次没有新建任何东西。host 不新增表。
+- 导入后行为：
+  - 立刻出现在 `GET /api/sessions`；
+  - `GET /api/sessions/{id}/messages` 按正常首次加载逻辑读历史（ACP 桥接器在这里
+    `session/load` 一次，落 sqlite 后再分页）；
+  - agent 那边把它删了以后，Nini 的行还在、历史读回空 → 用 `DELETE /api/sessions/{id}`
+    清掉即可。
+- 错误：未知 agent → `404 unknown_agent`；agent 不支持 → `501
+  agent_history_unsupported`；agent 不认识这个会话 id → `404 not_found`。

@@ -162,6 +162,69 @@ asyncio.run(Multi().run_stdio())
 """
 
 
+HISTORY_ADAPTER = r"""
+import asyncio
+
+from nini_adapter import AdapterServer
+from nini_protocol import Session
+
+
+class History(AdapterServer):
+    def __init__(self):
+        super().__init__(name="history-agent", version="2.0.0")
+        self.own = {
+            "ses_own_2": "second chat",
+            "ses_own_1": "first chat",
+        }
+        self.rows = {}
+
+    async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
+        return list(self.rows.values())[:limit]
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        row = Session(id="ses_new", title=title or "new")
+        self.rows[row.id] = row
+        return row
+
+    async def get_session(self, session_id):
+        return self.rows[session_id]
+
+    async def delete_session(self, session_id):
+        self.rows.pop(session_id, None)
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        return []
+
+    async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
+        return {"message_id": "msg_1"}
+
+    async def abort(self, session_id):
+        return False
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        return {"decision": decision}
+
+    async def remote_sessions(self, limit=50, *, before=None):
+        rows = [
+            {"id": sid, "title": title, "cwd": "/tmp/own",
+             "updated_at": f"2026-12-0{index + 1}T00:00:00.000Z", "messages": index + 1}
+            for index, (sid, title) in enumerate(self.own.items())
+        ]
+        return {"items": rows[:limit], "has_more": len(rows) > limit, "next_before": None}
+
+    async def adopt_session(self, session_id, *, title=None, cwd=None):
+        already = session_id in self.rows
+        if already:
+            return self.rows[session_id], True
+        row = Session(id=session_id, title=title or self.own.get(session_id, "adopted"), cwd=cwd)
+        self.rows[row.id] = row
+        return row, False
+
+
+asyncio.run(History().run_stdio())
+"""
+
+
 async def wait_for(runtime: RemoteRuntime, type_: str, timeout: float = 10.0) -> dict:
     deadline = asyncio.get_running_loop().time() + timeout
     while asyncio.get_running_loop().time() < deadline:
@@ -398,7 +461,42 @@ async def test_an_old_agent_does_not_advertise_the_optional_reads(
     assert not hasattr(runtime, "pin_session")
     # ADR-0006: no `agents.list` => no `agents()`; the host treats it as one agent.
     assert getattr(runtime, "agents", None) is None
+    # Agent history: no `sessions.remote`/`adopt` => neither method is bound.
+    assert getattr(runtime, "remote_sessions", None) is None
+    assert getattr(runtime, "adopt_session", None) is None
     assert await runtime.list_pinned_sessions() == []
+
+
+async def test_agent_history_round_trips_through_the_proxy() -> None:
+    """`sessions.remote` / `sessions.adopt` over the real wire (additive §25)."""
+    spec = AdapterSpec(command=[sys.executable, "-c", HISTORY_ADAPTER], restart=False)
+    proxy = RemoteRuntime(spec)
+    await proxy.start()
+    try:
+        assert proxy.capabilities.get("sessions.remote") is True
+        assert proxy.capabilities.get("sessions.adopt") is True
+        assert callable(getattr(proxy, "remote_sessions", None))
+        assert callable(getattr(proxy, "adopt_session", None))
+
+        page = await proxy.remote_sessions(limit=1)
+        assert [item["id"] for item in page["items"]] == ["ses_own_2"]
+        assert page["has_more"] is True
+        assert page["items"][0]["messages"] == 1
+
+        session, already = await proxy.adopt_session("ses_own_2", title="imported")
+        assert already is False
+        assert session.id == "ses_own_2"
+        assert session.title == "imported"
+
+        again, already_again = await proxy.adopt_session("ses_own_2")
+        assert already_again is True
+        assert again.title == "imported"
+
+        # Remote rows are not Nini sessions: only the adopted one entered the
+        # local session cache (the proxy never caches un-adopted history rows).
+        assert [row.id for row in await proxy.list_sessions()] == ["ses_own_2"]
+    finally:
+        await proxy.stop()
 
 
 async def test_agents_list_is_exposed_only_when_the_adapter_declares_it() -> None:

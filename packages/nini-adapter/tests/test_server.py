@@ -11,6 +11,7 @@ from helpers import FakeAgent, Harness
 from nini_adapter import ADAPTER_PROTOCOL, AdapterServer
 from nini_adapter.protocol import encode, request
 from nini_adapter.seq import SeqStore
+from nini_protocol import Session
 
 pytestmark = pytest.mark.asyncio
 
@@ -155,6 +156,77 @@ async def test_unknown_method_and_bad_params(harness: Harness) -> None:
         "permissions.resolve", {"request_id": "p", "decision": "maybe"}
     )
     assert bad_decision["code"] == -32602
+
+
+class _HistoryAgent(FakeAgent):
+    """FakeAgent plus the agent-history hooks, so both optional bits are declared."""
+
+    async def remote_sessions(self, limit: int = 50, *, before: str | None = None):
+        rows = [
+            {
+                "id": f"ses_own_{index}",
+                "title": f"own {index}",
+                "cwd": "/tmp/agent-history",
+                "updated_at": f"2026-12-0{index}T00:00:00.000Z",
+                "messages": index,
+            }
+            for index in range(3, 0, -1)
+        ]
+        return {"items": rows[:limit], "has_more": len(rows) > limit, "next_before": None}
+
+    async def adopt_session(
+        self, session_id: str, *, title: str | None = None, cwd: str | None = None
+    ):
+        already = session_id in self.sessions
+        if already:
+            return self.sessions[session_id], True
+        session = Session(id=session_id, title=title or "adopted", cwd=cwd)
+        self.sessions[session.id] = session
+        self.messages[session.id] = []
+        return session, False
+
+
+async def test_history_extensions_are_optional_and_capability_gated() -> None:
+    agent = _HistoryAgent()
+    harness = Harness(agent)
+    info = await harness.result("initialize", {"protocol": ADAPTER_PROTOCOL})
+    assert info["capabilities"]["sessions.remote"] is True
+    assert info["capabilities"]["sessions.adopt"] is True
+
+    listed = await harness.result("sessions.remote", {"limit": 2})
+    assert [item["id"] for item in listed["items"]] == ["ses_own_3", "ses_own_2"]
+    assert listed["has_more"] is True
+    assert listed["next_before"] is None
+    assert listed["items"][0]["messages"] == 3
+
+    adopted = await harness.result("sessions.adopt", {"id": "ses_own_9", "title": "mine"})
+    assert adopted["already"] is False
+    assert adopted["session"]["id"] == "ses_own_9"
+    assert adopted["session"]["title"] == "mine"
+    again = await harness.result("sessions.adopt", {"id": "ses_own_9"})
+    assert again["already"] is True
+    assert again["session"]["title"] == "mine"
+
+
+async def test_a_stock_adapter_answers_minus_32601_and_declares_nothing(
+    harness: Harness,
+) -> None:
+    for method in ("sessions.remote", "sessions.adopt"):
+        assert (await harness.error(method, {"id": "ses_x"}))["code"] == -32601
+    info = await harness.result("initialize", {"protocol": ADAPTER_PROTOCOL})
+    assert "sessions.remote" not in info["capabilities"]
+    assert "sessions.adopt" not in info["capabilities"]
+
+
+async def test_history_remote_rejects_a_non_string_cursor() -> None:
+    harness = Harness(_HistoryAgent())
+    error = await harness.error("sessions.remote", {"before": 7})
+    assert error["code"] == -32602
+
+
+async def test_history_adopt_requires_an_id() -> None:
+    harness = Harness(_HistoryAgent())
+    assert (await harness.error("sessions.adopt", {"title": "no id"}))["code"] == -32602
 
 
 async def test_agent_crash_becomes_adapter_failed_not_a_dead_socket(harness: Harness) -> None:

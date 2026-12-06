@@ -448,6 +448,48 @@ class AdapterServer(ABC):
         await self._attach_summaries([payload])
         return {"session": payload}
 
+    async def _rpc_sessions_remote(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``sessions.remote``: the agent's **own** sessions, paged (additive).
+
+        Only an agent that overrides :meth:`remote_sessions` answers this and
+        advertises ``sessions.remote``; a stock adapter keeps ``-32601``. The
+        page shape mirrors ``GET /api/sessions`` (`has_more` / `next_before`) so
+        a client parses one envelope whether the rows are Nini's or the agent's.
+        """
+        limit = optional_int(params, "limit", 50) or 50
+        before = params.get("before")
+        if before is not None and not isinstance(before, str):
+            raise AdapterError("before must be a string cursor", code=INVALID_PARAMS)
+        result = await self.remote_sessions(limit, before=before)
+        payload = dict(result) if isinstance(result, Mapping) else {}
+        items = [dict(item) for item in payload.get("items") or () if isinstance(item, Mapping)]
+        return {
+            "items": items,
+            "has_more": bool(payload.get("has_more", False)),
+            "next_before": payload.get("next_before"),
+        }
+
+    async def _rpc_sessions_adopt(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``sessions.adopt``: import one of the agent's sessions as a Nini one.
+
+        ``{id, title?, cwd?}`` → ``{session, already}``. ``already`` tells the
+        client nothing was created (the agent, or Nini, already owned this id),
+        which makes the call safe to retry after a dropped connection.
+        """
+        session_id = require_str(params, "id")
+        outcome = await self.adopt_session(
+            session_id,
+            title=optional_str(params, "title"),
+            cwd=optional_str(params, "cwd"),
+        )
+        if isinstance(outcome, tuple) and len(outcome) == 2:
+            session, already = outcome
+        else:  # a sloppy hook that returns the bare session
+            session, already = outcome, False
+        payload = session_to_wire(session)
+        await self._attach_summaries([payload])
+        return {"session": payload, "already": bool(already)}
+
     async def _rpc_agents_list(self, params: dict[str, Any]) -> dict[str, Any]:
         """``agents.list`` (ADR-0006): the agents this adapter fronts.
 
@@ -559,6 +601,10 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.rename", True)
         if _overrides(cls, "agents_list", AdapterServer):
             caps.setdefault("agents.multi", True)
+        if _overrides(cls, "remote_sessions", AdapterServer):
+            caps.setdefault("sessions.remote", True)
+        if _overrides(cls, "adopt_session", AdapterServer):
+            caps.setdefault("sessions.adopt", True)
         return caps
 
     async def _list_sessions_for(
@@ -731,6 +777,35 @@ class AdapterServer(ABC):
         """
         raise AdapterError("this adapter cannot rename sessions", code=METHOD_NOT_FOUND)
 
+    async def remote_sessions(
+        self, limit: int = 50, *, before: str | None = None
+    ) -> Mapping[str, Any]:
+        """Optional hook (agent history): the sessions **the agent itself** keeps.
+
+        This is the agent's own store — opencode's CLI history, a chat app's
+        past threads — not what Nini created. Return
+        ``{"items": [...], "has_more": bool, "next_before": str|None}`` where an
+        item is ``{id, title, cwd, updated_at, messages?}`` (``messages`` is a
+        count, only when the agent knows it). ``before`` is an opaque cursor the
+        agent minted; the host only echoes it back.
+
+        The default refuses, so an adapter that cannot browse its history never
+        advertises ``sessions.remote`` and answers ``-32601``.
+        """
+        raise AdapterError("this adapter cannot list its own sessions", code=METHOD_NOT_FOUND)
+
+    async def adopt_session(
+        self, session_id: str, *, title: str | None = None, cwd: str | None = None
+    ) -> tuple[WireSession, bool]:
+        """Optional hook (agent history): turn one agent session into a Nini one.
+
+        Returns ``(session, already)``. ``id`` is reused verbatim (the ids are
+        the agent's own), and the call must be idempotent: an id this agent
+        already exposes answers ``already=True`` with the same session and
+        creates nothing. The default refuses, so ``sessions.adopt`` stays off.
+        """
+        raise AdapterError("this adapter cannot adopt its own sessions", code=METHOD_NOT_FOUND)
+
     async def agents_list(self) -> Mapping[str, Any] | None:
         """Optional hook (ADR-0006): the agents behind this one adapter.
 
@@ -764,6 +839,8 @@ _HANDLERS: dict[str, str] = {
     "sessions.pinned": "_rpc_sessions_pinned",
     "sessions.pin": "_rpc_sessions_pin",
     "sessions.rename": "_rpc_sessions_rename",
+    "sessions.remote": "_rpc_sessions_remote",
+    "sessions.adopt": "_rpc_sessions_adopt",
     "messages.list": "_rpc_messages_list",
     "snapshot": "_rpc_snapshot",
     "prompt": "_rpc_prompt",

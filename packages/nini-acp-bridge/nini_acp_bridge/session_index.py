@@ -13,8 +13,13 @@ restart instead of emptying out.
 Shape (``<state-dir>/sessions.json``)::
 
     {"version": 1, "sessions": [
-      {"id": "ses_…", "title": "…", "cwd": "…", "created_at": "…", "updated_at": "…"}
+      {"id": "ses_…", "title": "…", "cwd": "…", "created_at": "…", "updated_at": "…",
+       "adopted": true}
     ]}
+
+``adopted`` is present only for a session that came from the agent's *own* store
+(``sessions.adopt``) instead of ``sessions.create``: it is the bridge's record of
+provenance, and a plain create row keeps the pre-adopt shape byte-for-byte.
 
 A missing or corrupt file is *not* fatal: the bridge starts with an empty index
 and refills it on the next ``sessions.create``. Capacity matches the in-memory
@@ -70,14 +75,17 @@ def _session_of(raw: Any) -> Session | None:
     )
 
 
-def _row(session: Session) -> dict[str, Any]:
-    return {
+def _row(session: Session, *, adopted: bool = False) -> dict[str, Any]:
+    row = {
         "id": session.id,
         "title": session.title,
         "cwd": session.cwd,
         "created_at": _iso(session.created_at),
         "updated_at": _iso(session.updated_at),
     }
+    if adopted:
+        row["adopted"] = True
+    return row
 
 
 class SessionIndex:
@@ -87,6 +95,7 @@ class SessionIndex:
         self.path = Path(path).expanduser() if path is not None else None
         self.capacity = max(1, int(capacity))
         self._rows: dict[str, Session] = {}
+        self._adopted: set[str] = set()
         if self.path is not None:
             self._load()
 
@@ -96,6 +105,16 @@ class SessionIndex:
 
     def __contains__(self, session_id: object) -> bool:
         return session_id in self._rows
+
+    def get(self, session_id: str) -> Session | None:
+        return self._rows.get(session_id)
+
+    def is_adopted(self, session_id: str) -> bool:
+        """True for a session imported from the agent's own store."""
+        return session_id in self._adopted
+
+    def adopted_ids(self) -> set[str]:
+        return set(self._adopted)
 
     def sessions(self) -> list[Session]:
         """Newest first by ``updated_at`` (matches ``sessions.list``)."""
@@ -127,16 +146,25 @@ class SessionIndex:
             session = _session_of(item)
             if session is not None:
                 self._rows[session.id] = session
+                if isinstance(item, Mapping) and item.get("adopted"):
+                    self._adopted.add(session.id)
         self._shrink()
 
     # ----------------------------------------------------------------- writes
-    def upsert(self, session: Session) -> None:
-        """Record (or refresh) one Nini session and persist the index."""
+    def upsert(self, session: Session, *, adopted: bool = False) -> None:
+        """Record (or refresh) one Nini session and persist the index.
+
+        Refreshing a row (a turn finished, a title changed) never unsets the
+        ``adopted`` flag: provenance survives every later write.
+        """
         self._rows[session.id] = session
+        if adopted:
+            self._adopted.add(session.id)
         self._shrink()
         self._persist()
 
     def remove(self, session_id: str) -> None:
+        self._adopted.discard(session_id)
         if self._rows.pop(session_id, None) is not None:
             self._persist()
 
@@ -144,13 +172,16 @@ class SessionIndex:
         while len(self._rows) > self.capacity:
             oldest = min(self._rows.values(), key=lambda session: (session.updated_at, session.id))
             del self._rows[oldest.id]
+            self._adopted.discard(oldest.id)
 
     def _persist(self) -> None:
         if self.path is None:
             return
         payload = {
             "version": INDEX_VERSION,
-            "sessions": [_row(session) for session in self.sessions()],
+            "sessions": [
+                _row(session, adopted=session.id in self._adopted) for session in self.sessions()
+            ],
         }
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)

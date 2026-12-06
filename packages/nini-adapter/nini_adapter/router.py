@@ -41,7 +41,7 @@ from nini_protocol import Session as WireSession
 
 from .errors import PinUnsupported
 from .protocol import session_from_wire
-from .registry import AgentRegistry
+from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
 
 log = logging.getLogger("nini_adapter.router")
@@ -483,6 +483,78 @@ class AgentRouter:
                 self.registry.release(core.id)
         ordered = sorted(rows.values(), key=lambda row: str(row.pinned_at), reverse=True)
         return ordered[:size]
+
+    # ------------------------------------------------- agent history (optional)
+    def history_supported(self) -> bool:
+        """True when at least one *running* agent can browse its own sessions.
+
+        Capabilities only exist after a handshake, and listing must never
+        cold-start every configured agent, so this answers from the agents that
+        are up. ``start()`` warms the default profile, which is enough for
+        ``/api/info`` to tell the truth on a normally configured daemon.
+        """
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - a capability probe must not raise
+                continue
+            if runtime.capabilities.get("sessions.remote"):
+                return True
+        return False
+
+    async def _history_runtime(self, agent_id: str) -> RemoteRuntime:
+        """The runtime for *agent_id*, acquired for one history call.
+
+        Deliberately **not** ``_use``: browsing happens before any session (and
+        so any binding) exists. An unknown id is a miss — ``KeyError`` → 404 —
+        never a silent fallback to the default agent, which would show one
+        agent's history under another agent's name.
+        """
+        try:
+            runtime = await self.registry.acquire(agent_id)
+        except UnknownAgent:
+            raise KeyError(agent_id) from None
+        self._ensure_pump(runtime.agent_id, runtime)
+        return runtime
+
+    async def remote_sessions(
+        self, agent_id: str, limit: int = 50, before: str | None = None
+    ) -> dict[str, Any]:
+        """The agent's own sessions (`sessions.remote`), routed by agent id."""
+        runtime = await self._history_runtime(agent_id)
+        try:
+            hook = getattr(runtime, "remote_sessions", None)
+            if not callable(hook):
+                raise NotImplementedError(
+                    f"agent {agent_id!r} cannot list its own sessions (no `sessions.remote`)"
+                )
+            return await hook(limit, before=before)
+        finally:
+            self.registry.release(runtime.agent_id)
+
+    async def adopt_session(
+        self,
+        agent_id: str,
+        session_id: str,
+        *,
+        title: str | None = None,
+        cwd: str | None = None,
+    ) -> tuple[WireSession, bool]:
+        """Import one of *agent_id*'s sessions and bind it to that agent."""
+        runtime = await self._history_runtime(agent_id)
+        try:
+            hook = getattr(runtime, "adopt_session", None)
+            if not callable(hook):
+                raise NotImplementedError(
+                    f"agent {agent_id!r} cannot adopt its own sessions (no `sessions.adopt`)"
+                )
+            session, already = await hook(session_id, title=title, cwd=cwd)
+            # The binding is the promise that this id now routes here: without
+            # it the imported session would 404 on its first messages.list.
+            claimed = self._claim(session, agent_id=runtime.agent_id)
+            return (claimed if claimed is not None else session), bool(already)
+        finally:
+            self.registry.release(runtime.agent_id)
 
     async def create_session(
         self,
