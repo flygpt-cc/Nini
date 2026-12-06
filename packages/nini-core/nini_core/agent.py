@@ -2096,6 +2096,17 @@ class Agent:
             and first_unit_id is not None
             and first_unit_id != previous_start
         )
+        # A char trim dropped the oldest units from *this* request. Advance the
+        # turn's floor to the first unit actually sent; otherwise the next step
+        # rebuilds from the old floor, brings the dropped ~40k back, and trims
+        # the same block again — every step, which invalidates the prefix on
+        # every step. The floor is turn-scoped, so the next turn re-pins it.
+        if (
+            first_unit_id is not None
+            and turn is not None
+            and int(stats["dropped_by_chars"] or 0) > 0
+        ):
+            turn["history_floor"] = first_unit_id
         if first_unit_id is not None:
             self._last_window_start[session_id] = first_unit_id
         stats["window_moved"] = window_moved

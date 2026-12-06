@@ -297,6 +297,12 @@ node packages/nini-sdk-ts/scripts/test.mjs
 重取成功时前缀仍然不变（`window_moved` 仍为 `false`）；只有 `floor_lost` 并且走了滑动
 回退时，后续步才会出现 `window_moved=true`。
 
+**裁剪推进地板**：当 `dropped_by_chars > 0`（字符预算真的裁了东西）时，本回合的
+`history_floor` 会推进到这一步**第一个被保留的单元**；下一步从新地板取数，不会把刚裁掉
+的那 40k 又从老地板重建回来。因此一次超预算通常只产生 1 次 char trim（会持续增长的长回合
+最多 2 次），`trigger` 在裁剪步是 `char_count`（若同时移动了前缀则 `both`），之后回到
+`none`，而不是每步都裁同一批消息。
+
 `trigger` 判定（`nini_core/context.py::resolve_trigger`，由 `window_moved` +
 `dropped_by_chars` 决定）：
 

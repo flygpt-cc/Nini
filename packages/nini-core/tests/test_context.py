@@ -684,6 +684,49 @@ async def test_window_moved_is_false_when_the_window_is_pinned(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_floor_advance_does_not_break_tool_pairing(tmp_path):
+    """After a char trim the first kept unit is an assistant, not an orphan tool."""
+    runtime, provider = await _make_turn_runtime(tmp_path, _read_tool_steps(1))
+    session = await runtime.create_session("pairing")
+    for index in range(40):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "assistant",
+            "",
+            parts=[
+                {"type": "text", "text": f"a{index:03d} " + "z" * 3000},
+                {
+                    "type": "tool",
+                    "tool": {"name": "bash", "input": {}, "call_id": f"h{index}"},
+                    "state": {"status": "completed", "output": "o" * 3000},
+                },
+            ],
+            tag=str(index),
+        )
+
+    await runtime.prompt(session.id, "go")
+    await _wait_idle(runtime, session.id)
+
+    contexts = await _context_events(runtime, session.id)
+    trim_index = next(
+        index for index, context in enumerate(contexts) if context["dropped_by_chars"] > 0
+    )
+    sent = provider.calls[trim_index]
+    assert sent[1]["role"] == "assistant", "the trim landed on a bare tool message"
+    active: set[str] = set()
+    tool_ids: list[str] = []
+    for message in sent[1:]:
+        if message["role"] == "assistant":
+            active = {call["id"] for call in (message.get("tool_calls") or [])}
+        elif message["role"] == "tool":
+            assert message["tool_call_id"] in active, "orphan tool message survived"
+            tool_ids.append(message["tool_call_id"])
+    assert tool_ids, "the paired tool results must still be sent"
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
 async def test_healthy_steps_report_floor_lost_false(tmp_path):
     """Normal pinned steps carry the health defaults and one stable window_start."""
     runtime, _ = await _make_turn_runtime(
@@ -790,7 +833,7 @@ async def test_window_moved_is_true_on_the_step_the_window_slides(tmp_path):
 
 @pytest.mark.asyncio
 async def test_char_trim_without_window_move_is_char_count(tmp_path):
-    """The char budget excluding messages is not a prefix move."""
+    """One char trim, then the advanced floor keeps the prefix stable."""
     runtime, _ = await _make_turn_runtime(
         tmp_path, _read_tool_steps(2), context_messages=60, context_chars=200_000
     )
@@ -812,46 +855,60 @@ async def test_char_trim_without_window_move_is_char_count(tmp_path):
 
     contexts = await _context_events(runtime, session.id)
     assert contexts
+    # The trim happens once; advancing the floor means later steps no longer
+    # retrim the same block (which is what kept breaking the prefix cache).
+    first = contexts[0]
+    assert first["dropped_by_chars"] > 0
+    assert first["dropped_by_window"] == 0
+    assert first["trigger"] == "char_count"
+    first_start = first["window_start"]
     for context in contexts:
         assert context["window_moved"] is False
-        assert context["trigger"] == "char_count"
-        assert context["dropped_by_chars"] > 0
-        assert context["dropped_by_window"] == 0
+    for context in contexts[1:]:
+        assert context["dropped_by_chars"] == 0
+        assert context["trigger"] == "none"
+        assert context["window_start"] == first_start
     await runtime.stop()
 
 
 @pytest.mark.asyncio
 async def test_both_when_window_moves_and_chars_are_trimmed(tmp_path):
-    """Big outputs shift the char trim landing inside a turn: prefix moves + chars."""
+    """A mid-turn char retrim also moves the prefix: `both`."""
+    script = [
+        tool_turn(call("read", {"path": "note.txt"}, id=f"call_{index}")) for index in range(14)
+    ] + [text_turn("done")]
     runtime, _ = await _make_turn_runtime(
         tmp_path,
-        _read_tool_steps(8),
-        note="x" * 8000,
+        script,
+        note="y" * 7000,
+        tool_output_chars=10_000,
         context_messages=60,
         context_chars=200_000,
     )
     session = await runtime.create_session("both")
-    # 100 rows x 5000 chars = 500k: the 60-row window keeps 300k, which is still
-    # over the char budget. Each ~4k-char tool output then pushes the trim
-    # landing (where the kept suffix starts) one row earlier, so `window_moved`
-    # and `dropped_by_chars` are both true on those steps.
-    for index in range(100):
+    # 60 rows x ~4200 chars = ~252k: step 1 trims to 140k and advances the
+    # floor. Each ~7k tool output then grows the kept block until it crosses the
+    # budget again mid-turn; that retrim moves the floor, so `window_moved` and
+    # `dropped_by_chars` are true together.
+    for index in range(60):
         await _store_message(
             runtime.store,
             session.id,
             "user" if index % 2 == 0 else "assistant",
-            f"h{index:04d} " + "z" * 4994,
-            parts=[{"type": "text", "text": f"h{index:04d} " + "z" * 4994}],
+            f"h{index:03d} " + "z" * 4200,
+            parts=[{"type": "text", "text": f"h{index:03d} " + "z" * 4200}],
             tag=str(index),
         )
 
-    await runtime.prompt(session.id, "first question")
+    await runtime.prompt(session.id, "keep going")
     await _wait_idle(runtime, session.id, timeout=60.0)
 
     contexts = await _context_events(runtime, session.id)
-    both_steps = [context for context in contexts if context["trigger"] == "both"]
-    assert both_steps, "a moving trim landing that also trims chars must report both"
-    for context in both_steps:
+    both_steps = [
+        (index, context) for index, context in enumerate(contexts) if context["trigger"] == "both"
+    ]
+    assert both_steps, "a retrim that moves the floor must report both"
+    for _, context in both_steps:
         assert context["window_moved"] is True
         assert context["dropped_by_chars"] > 0
     await runtime.stop()

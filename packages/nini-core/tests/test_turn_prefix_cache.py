@@ -360,3 +360,42 @@ async def test_floor_loss_falls_back_once_not_every_step(tmp_path, monkeypatch, 
     assert all(context["dropped_by_chars"] == 0 for context in contexts)
     assert not any(context["trigger"] in {"both", "char_count"} for context in contexts)
     await runtime.stop()
+
+
+async def test_char_trim_advances_the_floor_so_the_next_step_does_not_retrim(tmp_path):
+    """A char trim moves the floor; later steps must not rebuild the dropped block."""
+    script = [
+        tool_turn(call("read", {"path": "big.txt"}, id=f"call_{index}")) for index in range(10)
+    ] + [text_turn("done")]
+    runtime, provider = await make_runtime(tmp_path, script)
+    (tmp_path / "ws" / "big.txt").write_text("x" * 1900, encoding="utf-8")
+    session = await runtime.create_session("floor-advance")
+    # 60 rows x ~4205 chars = ~252k, over the 200k budget and inside the 60-row
+    # window: the first step trims to 70 % (140k), then each step adds ~1.9k.
+    for index in range(60):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(
+            runtime.store, session.id, role, f"h{index:03d} " + "z" * 4200, index=index
+        )
+
+    await runtime.prompt(session.id, "keep going")
+    await wait_idle(runtime, session.id, timeout=60.0)
+
+    contexts = _completed_contexts(await runtime.store.events_since(0, 10000), session.id)
+    assert len(contexts) == 11, "ten tool steps plus the closing text step"
+    trims = [index for index, context in enumerate(contexts) if context["dropped_by_chars"] > 0]
+    assert 1 <= len(trims) <= 2, f"char trimming repeated on {trims}"
+    for index in trims:
+        if index + 1 >= len(contexts):
+            continue
+        this, following = contexts[index], contexts[index + 1]
+        assert following["dropped_by_chars"] == 0, "the next step re-trimmed the same block"
+        assert following["window_start"] == this["window_start"]
+        assert following["trigger"] == "none"
+
+    leads = [sent[1] for sent in provider.calls]
+    changes = {index + 1 for index in range(1, len(leads)) if leads[index] != leads[index - 1]}
+    assert changes <= {index + 1 for index in trims}, (
+        f"prefix changed on steps that did not trim: {changes}"
+    )
+    await runtime.stop()
