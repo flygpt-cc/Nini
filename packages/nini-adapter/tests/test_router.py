@@ -479,6 +479,7 @@ class _FakeHistoryAgent:
         }
         self.rows: dict[str, Session] = {}
         self.message_calls: list[str] = []
+        self.remote_calls: list[str | None] = []
         if not supports:
             # Mirror `RemoteRuntime._apply_capabilities`: a stock agent does not
             # even have these methods, so the router sees a plain miss.
@@ -507,7 +508,10 @@ class _FakeHistoryAgent:
         self.message_calls.append(session_id)
         return [{"id": f"m_{session_id}", "session": session_id, "role": "assistant"}]
 
-    async def remote_sessions(self, limit: int = 50, before: str | None = None) -> dict:
+    async def remote_sessions(
+        self, limit: int = 50, before: str | None = None, cwd: str | None = None
+    ) -> dict:
+        self.remote_calls.append(cwd)
         rows = [
             {
                 "id": session_id,
@@ -549,9 +553,10 @@ async def test_history_listing_and_adoption_bind_the_session_to_its_agent() -> N
         # Nothing has handshaked yet: no agent can claim the capability.
         assert router.history_supported() is False
 
-        page = await router.remote_sessions("alpha", limit=1)
+        page = await router.remote_sessions("alpha", limit=1, cwd="/tmp/own")
         assert [item["id"] for item in page["items"]] == ["ses_own_2"]
         assert page["has_more"] is True
+        assert agents["alpha"].remote_calls == ["/tmp/own"]
         assert router.history_supported() is True
 
         session, already = await router.adopt_session("alpha", "ses_own_2", title="imported")

@@ -206,3 +206,72 @@ def _read_log(path: Path) -> list[dict]:
         if line.strip():
             rows.append(json.loads(line))
     return rows
+
+
+async def test_deleting_an_adopted_session_keeps_the_agents_history(tmp_path: Path, fake) -> None:
+    """ADR-0005: Nini deletes its own record; the agent's session must survive."""
+    command, log = fake(own_sessions=2)
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        await harness.result("sessions.adopt", {"id": "ses_own_1"})
+        listed = await harness.result("sessions.list", {"limit": 50})
+        assert [item["id"] for item in listed["items"]] == ["ses_own_1"]
+
+        await harness.result("sessions.delete", {"id": "ses_own_1"})
+        assert (await harness.result("sessions.list", {"limit": 50}))["items"] == []
+        # The ACP agent was never asked to delete anything...
+        assert _methods(log).count("session/delete") == 0
+        # ...and its own list still has the session, so it can be re-imported.
+        remote = await harness.result("sessions.remote", {"limit": 50})
+        assert "ses_own_1" in _ids(remote["items"])
+
+
+async def test_remote_sessions_scopes_to_the_given_workspace(tmp_path: Path, fake) -> None:
+    workspace = tmp_path / "workspace"
+    project = workspace / "project"
+    project.mkdir(parents=True)
+    command, _log = fake(
+        own_sessions=2,
+        own_cwd=str(project),
+        foreign_sessions=1,
+        no_cwd=1,
+    )
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        scoped = await harness.result("sessions.remote", {"limit": 50, "cwd": str(workspace)})
+        assert _ids(scoped["items"]) == ["ses_own_2", "ses_own_1"]
+
+        # scope=all (no cwd): every row, including another project and cwd-less.
+        everything = await harness.result("sessions.remote", {"limit": 50})
+        assert set(_ids(everything["items"])) == {
+            "ses_own_2",
+            "ses_own_1",
+            "ses_foreign_1",
+            "ses_nocwd_1",
+        }
+
+        # A sibling whose name *starts with* the workspace is not inside it.
+        sibling = await harness.result(
+            "sessions.remote", {"limit": 50, "cwd": str(workspace) + "-other"}
+        )
+        assert sibling["items"] == []
+
+
+async def test_scope_compares_real_paths_so_symlinked_roots_work(tmp_path: Path, fake) -> None:
+    # The fake rows live under /tmp, which is a symlink to /private/tmp on macOS.
+    command, _log = fake(own_sessions=1)
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        scoped = await harness.result("sessions.remote", {"limit": 10, "cwd": "/tmp"})
+        assert _ids(scoped["items"]) == ["ses_own_1"]
+
+
+async def test_remote_sessions_falls_back_to_the_bridge_workspace(tmp_path: Path, fake) -> None:
+    workspace = tmp_path / "workspace"
+    project = workspace / "project"
+    project.mkdir(parents=True)
+    command, _log = fake(own_sessions=1, own_cwd=str(project), foreign_sessions=1)
+    async with running_bridge(tmp_path, command, cwd=str(workspace)) as (_bridge, harness):
+        scoped = await harness.result("sessions.remote", {"limit": 50})
+        assert _ids(scoped["items"]) == ["ses_own_1"]
+
+
+def _methods(log: Path) -> list[str]:
+    return [row.get("method") for row in _read_log(log)]

@@ -33,6 +33,7 @@ import contextlib
 import inspect
 import json
 import logging
+import os
 import sys
 import threading
 import uuid
@@ -455,14 +456,33 @@ class AdapterServer(ABC):
         advertises ``sessions.remote``; a stock adapter keeps ``-32601``. The
         page shape mirrors ``GET /api/sessions`` (`has_more` / `next_before`) so
         a client parses one envelope whether the rows are Nini's or the agent's.
+
+        ``cwd`` scopes the list to sessions under that directory. A hook that
+        predates the parameter still works: the page is filtered here as well
+        (the same defensive rule :func:`_scope_items` applies to §33).
         """
         limit = optional_int(params, "limit", 50) or 50
         before = params.get("before")
         if before is not None and not isinstance(before, str):
             raise AdapterError("before must be a string cursor", code=INVALID_PARAMS)
-        result = await self.remote_sessions(limit, before=before)
+        raw_cwd = params.get("cwd")
+        if raw_cwd is not None and not isinstance(raw_cwd, str):
+            raise AdapterError("cwd must be a string path", code=INVALID_PARAMS)
+        cwd = (raw_cwd or "").strip() or None
+        if "cwd" in _param_names(type(self).remote_sessions):
+            result = await self.remote_sessions(limit, before=before, cwd=cwd)
+        else:
+            log.debug("remote_sessions does not accept cwd; filtering the page here")
+            result = await self.remote_sessions(limit, before=before)
         payload = dict(result) if isinstance(result, Mapping) else {}
         items = [dict(item) for item in payload.get("items") or () if isinstance(item, Mapping)]
+        if cwd is not None:
+            # Defensive net for a hook that predates `cwd`: it may have paged
+            # without the scope, so this page can come back short (the rows it
+            # dropped are out of scope anyway; the client's next page resumes
+            # from the upstream cursor). An agent that honours `cwd` filters
+            # *before* paging and never hits this branch.
+            items = [item for item in items if _under_path(item.get("cwd"), cwd)]
         return {
             "items": items,
             "has_more": bool(payload.get("has_more", False)),
@@ -778,7 +798,11 @@ class AdapterServer(ABC):
         raise AdapterError("this adapter cannot rename sessions", code=METHOD_NOT_FOUND)
 
     async def remote_sessions(
-        self, limit: int = 50, *, before: str | None = None
+        self,
+        limit: int = 50,
+        *,
+        before: str | None = None,
+        cwd: str | None = None,
     ) -> Mapping[str, Any]:
         """Optional hook (agent history): the sessions **the agent itself** keeps.
 
@@ -788,6 +812,11 @@ class AdapterServer(ABC):
         item is ``{id, title, cwd, updated_at, messages?}`` (``messages`` is a
         count, only when the agent knows it). ``before`` is an opaque cursor the
         agent minted; the host only echoes it back.
+
+        ``cwd`` is a **scope filter**: return only rows whose own ``cwd`` is that
+        path or below it (``realpath`` prefix); ``None`` means "no filter" (the
+        host's explicit ``scope=all``). A hook written before this parameter is
+        still called the old way and the base class filters the page itself.
 
         The default refuses, so an adapter that cannot browse its history never
         advertises ``sessions.remote`` and answers ``-32601``.
@@ -869,6 +898,26 @@ def _session_scope(params: Mapping[str, Any]) -> tuple[bool, str | None]:
     parent_id = optional_str(params, "parent_id")
     parent_id = (parent_id or "").strip() or None
     return include_all, parent_id
+
+
+def _under_path(path: Any, root: Any) -> bool:
+    """True when *path* is *root* or inside it, after ``realpath`` on both.
+
+    Same rule the ACP bridge applies to its own rows: symlinked roots must
+    compare equal (``/tmp`` vs ``/private/tmp``), and a relative path is refused
+    — a session's cwd is absolute, and resolving a relative one against the
+    host's process cwd could match a workspace by accident.
+    """
+    if not isinstance(path, str) or not isinstance(root, str):
+        return False
+    if not path.strip() or not root.strip() or not os.path.isabs(path):
+        return False
+    try:
+        target = os.path.realpath(path)
+        base = os.path.realpath(root)
+    except OSError:  # pragma: no cover - realpath rarely fails on a string
+        return False
+    return target == base or target.startswith(base.rstrip(os.sep) + os.sep)
 
 
 def _scope_items(

@@ -48,15 +48,31 @@ class FakeAcpAgent:
         self.permission_for: dict[int | str, str] = {}
         # The agent's own history (``opencode`` CLI sessions): present in
         # ``session/list`` but never created through the bridge.
+        own_cwd = args.own_cwd
         for index in range(max(0, int(args.own_sessions))):
             session_id = f"ses_own_{index + 1}"
             self.sessions[session_id] = {
                 "sessionId": session_id,
                 "title": f"agent own history {index + 1}",
-                "cwd": "/tmp/agent-history",
+                "cwd": own_cwd,
                 "updatedAt": f"2026-12-0{index + 1}T00:00:00.000Z",
                 # ACP agents may report a message count; the bridge passes it on.
                 "messages": (index + 1) * 2,
+            }
+        for index in range(max(0, int(args.foreign_sessions))):
+            session_id = f"ses_foreign_{index + 1}"
+            self.sessions[session_id] = {
+                "sessionId": session_id,
+                "title": f"another project {index + 1}",
+                "cwd": "/tmp/other",
+                "updatedAt": f"2026-12-09T00:00:0{index}.000Z",
+            }
+        for index in range(max(0, int(args.no_cwd))):
+            session_id = f"ses_nocwd_{index + 1}"
+            self.sessions[session_id] = {
+                "sessionId": session_id,
+                "title": f"cwd-less session {index + 1}",
+                "updatedAt": f"2026-12-08T00:00:0{index}.000Z",
             }
         if args.history:
             self.sessions[HISTORY_SESSION] = {
@@ -443,6 +459,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log", default=None)
     parser.add_argument("--no-list", action="store_true")
     parser.add_argument("--own-sessions", type=int, default=0)
+    parser.add_argument("--own-cwd", default="/tmp/agent-history")
+    parser.add_argument("--foreign-sessions", type=int, default=0)
+    parser.add_argument("--no-cwd", type=int, default=0)
     parser.add_argument("--history", type=int, default=0)
     parser.add_argument("--no-load", action="store_true")
     parser.add_argument("--fail-new", action="store_true")

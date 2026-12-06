@@ -168,7 +168,8 @@ async def test_delete_removes_the_local_session(tmp_path: Path, fake) -> None:
         result = await harness.result("sessions.delete", {"id": session["id"]})
         assert result == {"ok": True}
         assert "session.deleted" in harness.event_types()
-        assert any(row.get("method") == "session/delete" for row in read_log(log))
+        # ADR-0005: deleting in Nini never reaches into the agent's own store.
+        assert not any(row.get("method") == "session/delete" for row in read_log(log))
         with pytest.raises(AssertionError):
             await harness.result("sessions.get", {"id": session["id"]})
 

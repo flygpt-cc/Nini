@@ -518,9 +518,17 @@ class AgentRouter:
         return runtime
 
     async def remote_sessions(
-        self, agent_id: str, limit: int = 50, before: str | None = None
+        self,
+        agent_id: str,
+        limit: int = 50,
+        before: str | None = None,
+        cwd: str | None = None,
     ) -> dict[str, Any]:
-        """The agent's own sessions (`sessions.remote`), routed by agent id."""
+        """The agent's own sessions (`sessions.remote`), routed by agent id.
+
+        ``cwd`` is the daemon workspace for the default (scoped) browse; passing
+        ``None`` is the explicit ``scope=all`` superset.
+        """
         runtime = await self._history_runtime(agent_id)
         try:
             hook = getattr(runtime, "remote_sessions", None)
@@ -528,7 +536,7 @@ class AgentRouter:
                 raise NotImplementedError(
                     f"agent {agent_id!r} cannot list its own sessions (no `sessions.remote`)"
                 )
-            return await hook(limit, before=before)
+            return await hook(limit, before=before, cwd=cwd)
         finally:
             self.registry.release(runtime.agent_id)
 

@@ -19,17 +19,19 @@ from nini_service.app import create_app
 from nini_service.config import Settings
 
 AGENT_HEAD = r"""
-import asyncio, sys
+import asyncio, os, sys
 
 from nini_adapter import AdapterServer
 from nini_protocol import Message, Part, Session
 
-LABEL = sys.argv[1]
+LABEL, WORKSPACE = sys.argv[1], sys.argv[2]
 
 # The agent's own history: it existed before Nini, and Nini never created it.
+# (title, cwd suffix — None means another project — updated_at, message count)
 OWN = {
-    "ses_own_2": ("second chat", "2026-12-02T00:00:00.000Z", 2),
-    "ses_own_1": ("first chat", "2026-12-01T00:00:00.000Z", 1),
+    "ses_own_2": ("second chat", "apps/web", "2026-12-02T00:00:00.000Z", 2),
+    "ses_own_1": ("first chat", "packages/nini-sdk-ts", "2026-12-01T00:00:00.000Z", 1),
+    "ses_foreign_1": ("another project", None, "2026-12-03T00:00:00.000Z", 3),
 }
 
 
@@ -67,15 +69,23 @@ class Agent(AdapterServer):
 """
 
 AGENT_HISTORY = r"""
-    async def remote_sessions(self, limit=50, *, before=None):
+    async def remote_sessions(self, limit=50, *, before=None, cwd=None):
         # Same rule the bridge follows: once an id is adopted it is a Nini
         # session and must not be offered again (``sessions.json`` dedupe).
         rows = [
-            {"id": session_id, "title": title, "cwd": "/tmp/own",
+            {"id": session_id, "title": title,
+             "cwd": f"{WORKSPACE}/{sub}" if sub else "/tmp/other",
              "updated_at": updated_at, "messages": messages}
-            for session_id, (title, updated_at, messages) in OWN.items()
+            for session_id, (title, sub, updated_at, messages) in OWN.items()
             if session_id not in self.rows
         ]
+        if cwd:
+            root = os.path.realpath(cwd)
+            rows = [
+                row for row in rows
+                if os.path.realpath(row["cwd"]) == root
+                or os.path.realpath(row["cwd"]).startswith(root + os.sep)
+            ]
         rows.sort(key=lambda row: row["updated_at"], reverse=True)
         if before:
             rows = [row for row in rows if row["updated_at"] < before]
@@ -118,29 +128,29 @@ asyncio.run(Agent().run_stdio())
 """
 
 
-def _command(label: str, *, history: bool) -> list[str]:
+def _command(label: str, *, history: bool, workspace: Path) -> list[str]:
     source = AGENT_HEAD + (AGENT_HISTORY if history else "") + AGENT_TAIL
-    return [sys.executable, "-c", source, label]
+    return [sys.executable, "-c", source, label, str(workspace)]
 
 
-def _multi_config() -> str:
+def _multi_config(workspace: Path) -> str:
     return (
         '[runtime]\nkind = "adapter"\ndefault = "alpha"\n\n'
         "[[runtime.agents]]\n"
         'id = "alpha"\n'
-        f"command = {json.dumps(_command('alpha', history=True))}\n\n"
+        f"command = {json.dumps(_command('alpha', history=True, workspace=workspace))}\n\n"
         "[[runtime.agents]]\n"
         'id = "beta"\n'
-        f"command = {json.dumps(_command('beta', history=False))}\n"
+        f"command = {json.dumps(_command('beta', history=False, workspace=workspace))}\n"
     )
 
 
 def _app(tmp_path: Path, config: str | None = None):
     home = tmp_path / "home"
     home.mkdir(parents=True, exist_ok=True)
-    (home / "config.toml").write_text(config or _multi_config(), encoding="utf-8")
     workspace = tmp_path / "workspace"
     workspace.mkdir(parents=True, exist_ok=True)
+    (home / "config.toml").write_text(config or _multi_config(workspace), encoding="utf-8")
     return create_app(
         settings=Settings(home=home, workspace=workspace, watch_files=False, e2e="off")
     )
@@ -160,7 +170,7 @@ def test_info_declares_agents_history_and_lists_the_agents_page(tmp_path: Path) 
         page = client.get("/api/agents/alpha/sessions", params={"limit": 1}).json()
         assert [item["id"] for item in page["items"]] == ["ses_own_2"]
         assert page["items"][0]["title"] == "second chat"
-        assert page["items"][0]["cwd"] == "/tmp/own"
+        assert page["items"][0]["cwd"] == str(tmp_path / "workspace" / "apps/web")
         assert page["items"][0]["messages"] == 2
         assert page["has_more"] is True
         assert isinstance(page["next_before"], str) and page["next_before"]
@@ -172,6 +182,27 @@ def test_info_declares_agents_history_and_lists_the_agents_page(tmp_path: Path) 
         assert [item["id"] for item in rest["items"]] == ["ses_own_1"]
         assert rest["has_more"] is False
         assert rest["next_before"] is None
+
+
+def test_remote_sessions_scopes_to_the_workspace_by_default(tmp_path: Path) -> None:
+    """A machine-wide agent history must not leak the user's other projects."""
+    with _client(_app(tmp_path)) as client:
+        scoped = client.get("/api/agents/alpha/sessions").json()
+        assert [item["id"] for item in scoped["items"]] == ["ses_own_2", "ses_own_1"]
+        assert all(item["cwd"].startswith(str(tmp_path / "workspace")) for item in scoped["items"])
+
+        # `scope=all` is the explicit, visible opt-in to the whole history.
+        everywhere = client.get("/api/agents/alpha/sessions", params={"scope": "all"}).json()
+        assert [item["id"] for item in everywhere["items"]] == [
+            "ses_foreign_1",
+            "ses_own_2",
+            "ses_own_1",
+        ]
+        assert everywhere["items"][0]["cwd"] == "/tmp/other"
+
+        bad = client.get("/api/agents/alpha/sessions", params={"scope": "everything"})
+        assert bad.status_code == 400
+        assert bad.json()["code"] == "invalid_scope"
 
 
 def test_import_adopts_the_session_and_is_idempotent(tmp_path: Path) -> None:
@@ -232,14 +263,15 @@ def test_importing_an_unknown_session_is_404(tmp_path: Path) -> None:
 
 
 def test_info_omits_the_bit_when_no_agent_can_browse(tmp_path: Path) -> None:
+    workspace = tmp_path / "workspace"
     config = (
         '[runtime]\nkind = "adapter"\ndefault = "solo"\n\n'
         "[[runtime.agents]]\n"
         'id = "solo"\n'
-        f"command = {json.dumps(_command('solo', history=False))}\n\n"
+        f"command = {json.dumps(_command('solo', history=False, workspace=workspace))}\n\n"
         "[[runtime.agents]]\n"
         'id = "plain"\n'
-        f"command = {json.dumps(_command('plain', history=False))}\n"
+        f"command = {json.dumps(_command('plain', history=False, workspace=workspace))}\n"
     )
     with _client(_app(tmp_path, config)) as client:
         info = client.get("/api/info").json()
@@ -252,8 +284,10 @@ def test_info_omits_the_bit_when_no_agent_can_browse(tmp_path: Path) -> None:
 
 def test_a_single_adapter_daemon_routes_by_its_own_id(tmp_path: Path) -> None:
     """No registry: the one profile is ``default`` and every other id is a 404."""
+    workspace = tmp_path / "workspace"
     config = (
-        f'[runtime]\nkind = "adapter"\ncommand = {json.dumps(_command("solo", history=True))}\n'
+        f'[runtime]\nkind = "adapter"\ncommand = '
+        f"{json.dumps(_command('solo', history=True, workspace=workspace))}\n"
     )
     with _client(_app(tmp_path, config)) as client:
         info = client.get("/api/info").json()
@@ -262,6 +296,8 @@ def test_a_single_adapter_daemon_routes_by_its_own_id(tmp_path: Path) -> None:
 
         page = client.get("/api/agents/default/sessions").json()
         assert [item["id"] for item in page["items"]] == ["ses_own_2", "ses_own_1"]
+        everything = client.get("/api/agents/default/sessions", params={"scope": "all"}).json()
+        assert len(everything["items"]) == 3
         assert client.get("/api/agents/other/sessions").status_code == 404
 
         imported = client.post("/api/agents/default/sessions/import", json={"id": "ses_own_2"})

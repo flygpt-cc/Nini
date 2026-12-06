@@ -85,7 +85,7 @@ restart = true
 |---|---|---|---|---|
 | `sessions.pin` | `{id,pinned?}` | `{ok,session}` | `sessions.pin`（§32） | 覆盖 `set_pin` 才声明 |
 | `sessions.rename` | `{id,title}` | `{session}` | `sessions.rename`（§35） | 覆盖 `rename_session` 才声明；只改 title，`updated_at` 不动 |
-| `sessions.remote` | `{limit?,before?}` | `{items,has_more,next_before}` | `sessions.remote` | 覆盖 `remote_sessions` 才声明；列 agent **自己**的会话（不是 Nini 创建的） |
+| `sessions.remote` | `{limit?,before?,cwd?}` | `{items,has_more,next_before}` | `sessions.remote` | 覆盖 `remote_sessions` 才声明；列 agent **自己**的会话（不是 Nini 创建的），`cwd` 给出时只留该目录（含子目录）下的行 |
 | `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | `sessions.adopt` | 覆盖 `adopt_session` 才声明；把 agent 的一个会话登记成 Nini 会话（幂等） |
 | `agents.list` | `{}` | `{items,default}` | `agents.multi`（ADR-0006） | 覆盖 `agents_list` 才声明；单 agent 适配器不实现 |
 
@@ -94,15 +94,22 @@ restart = true
 不覆盖 hook 就返回 `-32601`、能力位不出现、host 的 `/api/info.capabilities` 也不会有
 `agents.history`。
 
-- `remote_sessions(limit=50, *, before=None)` 返回
+- `remote_sessions(limit=50, *, before=None, cwd=None)` 返回
   `{"items": [{"id","title","cwd","updated_at","messages"?}], "has_more", "next_before"}`：
   `messages` 是条数，agent 知道才给；`before` 是 agent 自己签的游标，host 只原样回传。
+  `cwd` 是**范围过滤**：只返回自己的 cwd 等于它或在其下的行（`realpath` 前缀，
+  没有 cwd 的行不返回），要**在分页之前**过滤；`None` 表示不过滤（host 的显式
+  `scope=all`）。不接 `cwd` 的老 hook 仍能工作：base 类会在这一页上再过滤一次，
+  但那一页可能偏短（被丢掉的行本来也不在范围内）。
 - `adopt_session(session_id, *, title=None, cwd=None)` 返回 `(session, already)`：
   **id 复用 agent 自己的 id**，`already=True` 表示这个 id 早就是 Nini 会话（重复导入幂等，
   不要新建）。去重判据只有一个 —— agent 自己的存储；host 不建表。
 - 导入后它就是普通 Nini 会话：出现在 `sessions.list`，`messages.list` 按 §25 正常读
   （ACP 桥接器会在首次读时 `session/load`）。agent 侧把它删掉后，Nini 侧的行仍在，
   只是历史读回空（`history: unknown` / 空页），由用户决定是否 `DELETE`。
+- **删除只删 Nini 侧记录**：`sessions.delete` 不会调用 agent 的任何删除方法，
+  adopt 的会话在 Nini 侧被删除**不影响 agent 原生历史**（ADR-0005）。宿主需要
+  「真删 agent 历史」时应由用户在 agent 自己那边操作。
 
 `Session` / `Message` / `Part` 直接复用 `nini_protocol` 的模型：适配器不会和
 契约漂移。`by`（`cli|web|mobile`）和 `attachments` 是 host 侧的附加字段，

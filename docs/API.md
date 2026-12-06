@@ -1178,14 +1178,14 @@ Nini 的会话列表只含 Nini 创建的会话（否则点开是「还没有消
 #### 浏览：`GET /api/agents/{id}/sessions`
 
 ```bash
-# 第一页（默认 50，上限 200）
+# 第一页（默认 50，上限 200；默认只含 cwd 在 daemon workspace 下的会话）
 curl -s -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/agents/opencode/sessions?limit=2" | jq
 # → {"items":[
-#      {"id":"ses_own_2","title":"second chat","cwd":"/tmp/own",
+#      {"id":"ses_own_2","title":"second chat","cwd":"/Users/me/proj/nini-app",
 #       "created_at":"2026-12-02T00:00:00.000Z","updated_at":"2026-12-02T00:00:00.000Z",
 #       "messages":2},
-#      {"id":"ses_own_1","title":"first chat","cwd":"/tmp/own",
+#      {"id":"ses_own_1","title":"first chat","cwd":"/Users/me/proj/nini-app",
 #       "created_at":"2026-12-01T00:00:00.000Z","updated_at":"2026-12-01T00:00:00.000Z",
 #       "messages":1}],
 #    "has_more":true,"next_before":"MjAyNi0xMi0wMlQwMDowMDowMC4wMDBafHNlc19vd25fMg"}
@@ -1193,10 +1193,21 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 # 下一页：原样回传 next_before
 curl -s -H "Authorization: Bearer $TOKEN" \
   "$BASE/api/agents/opencode/sessions?limit=2&before=$NEXT" | jq
+
+# 看这个 agent 在同一台机器上的**全部**历史（含其他项目）：必须显式 opt-in
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/agents/opencode/sessions?scope=all" | jq
 ```
 
 - `items` 是 **agent 自己的**会话，不含 Nini 创建的、也不含已导入的；`messages` 是条数，
   agent 知道才带（缺省就没有这个键）。
+- **`scope` 默认 `workspace`（隐私）**：只返回 `cwd` 等于 daemon workspace 或在其下的会话
+  （`realpath` 前缀比较，没有 `cwd` 字段的行不返回）。agent 的历史是整个机器范围的
+  —— 本机所有 `opencode` 会话、其他项目的线程都在里面 —— 默认把它们挡在外面，
+  免得「来自该 agent」的标签页一点就翻到别人的项目。
+  `?scope=all` 才返回全部；其它值 → `400 invalid_scope`。
+  注意：`scope` 只是**产品默认值**，不是 ACL —— 持有 token 的客户端仍然可以显式
+  `scope=all` 看到该 agent 的全部原生会话，按用户/工作区隔离需要后续的鉴权层。
 - 分页与 `GET /api/sessions` 同一个信封：`limit` + 不透明 `before` → `has_more` /
   `next_before`；`before` 也可以用上一页最后一行的 `id`。
 - 未知 agent → `404 {"code":"unknown_agent"}`；agent 不支持 → `501
@@ -1208,7 +1219,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"id":"ses_own_2","title":"导入的历史"}' \
   "$BASE/api/agents/opencode/sessions/import" | jq
-# → {"session":{"id":"ses_own_2","title":"导入的历史","cwd":"/tmp/own",
+# → {"session":{"id":"ses_own_2","title":"导入的历史","cwd":"/Users/me/proj/nini-app",
 #               "agent":"opencode","status":"idle","created_at":"…","updated_at":"…"},
 #    "already":false}
 
@@ -1229,5 +1240,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
     `session/load` 一次，落 sqlite 后再分页）；
   - agent 那边把它删了以后，Nini 的行还在、历史读回空 → 用 `DELETE /api/sessions/{id}`
     清掉即可。
+  - **`DELETE /api/sessions/{id}` 只删 Nini 侧记录**（本地索引 + 转录），不会调用 agent 的
+    删除：adopt 的会话在 Nini 侧删除**不影响 agent 原生历史**，删完还能在
+    `GET /api/agents/{id}/sessions` 里看到并再次导入。
 - 错误：未知 agent → `404 unknown_agent`；agent 不支持 → `501
   agent_history_unsupported`；agent 不认识这个会话 id → `404 not_found`。

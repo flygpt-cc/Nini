@@ -14,7 +14,7 @@ Nine methods map onto ACP (see ``docs/ACP-BRIDGE.md`` for the full table)::
     sessions.create       → session/new (+ session/set_config_option for model)
     sessions.list         → the bridge's own persisted index (Nini-created only, paged)
     sessions.get          → local index / session/list
-    sessions.delete       → session/delete, then local index
+    sessions.delete       → the local index + transcripts only (never ACP session/delete)
     messages.list         → sqlite transcript, paged (session/load on first read)
     snapshot              → sqlite transcript, latest page (session/load on first read)
     prompt                → session/prompt; returns the user message id at once
@@ -466,14 +466,15 @@ class AcpBridge(AdapterServer):
         return state.session
 
     async def delete_session(self, session_id: str) -> None:
-        caps = self.acp_capabilities.get("sessionCapabilities")
-        if isinstance(caps, Mapping) and "delete" in caps:
-            try:
-                await self.supervisor.call("session/delete", {"sessionId": session_id})
-            except AcpError as exc:
-                log.warning("ACP session/delete %s failed: %s", session_id, exc)
-            except (AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
-                raise self._failure("session/delete", exc) from None
+        """Delete the Nini-side record only — the agent's own history is untouched.
+
+        ADR-0005 makes the Nini host the single source of truth for *its* list:
+        deleting a session hides it from Nini and drops our transcripts, and
+        never calls ACP ``session/delete``. That matters most for an adopted
+        session: it is the agent's original conversation, so Nini deleting its
+        own row must not destroy the agent's history (the user can still re-open
+        it from ``sessions.remote``).
+        """
         task = self._tasks.pop(session_id, None)
         if task is not None:
             task.cancel()
@@ -485,15 +486,30 @@ class AcpBridge(AdapterServer):
 
     # -------------------------------------------------- the agent's own history
     async def remote_sessions(
-        self, limit: int = DEFAULT_SESSION_PAGE, *, before: str | None = None
+        self,
+        limit: int = DEFAULT_SESSION_PAGE,
+        *,
+        before: str | None = None,
+        cwd: str | None = None,
     ) -> Mapping[str, Any]:
-        """``sessions.remote``: the agent's own sessions, minus the ones Nini owns."""
+        """``sessions.remote``: the agent's own sessions, minus the ones Nini owns.
+
+        ``cwd`` scopes the list to sessions whose **own** working directory is
+        that path or below it (``realpath`` prefix, so ``/tmp`` vs ``/private/tmp``
+        does not split a workspace). The host passes the daemon workspace by
+        default: an agent's history is machine-wide (every ``opencode`` session),
+        and browsing someone's unrelated project by accident is a privacy bug.
+        ``cwd=None`` returns everything (the explicit ``scope=all`` path).
+        A row without a ``cwd`` never matches a scope: guessing it from
+        ``self.workspace`` would let someone else's session slip through.
+        """
         await self._ensure_agent()
         if not self.capabilities.get("sessions.remote"):
             raise AdapterError(
                 "this agent cannot list its own sessions (needs ACP session/list + loadSession)",
                 code=METHOD_NOT_FOUND,
             )
+        scope_root = cwd or self.workspace
         # `sessions.json` is the only rule for "Nini already has this": created
         # rows and adopted rows are both owned, and an owned row must never come
         # back through the remote list (it would show up twice).
@@ -501,6 +517,8 @@ class AcpBridge(AdapterServer):
         owned.update(self._created)
         rows: list[tuple[Session, Mapping[str, Any]]] = []
         for raw in await self._acp_session_rows():
+            if scope_root is not None and not _under(_row_cwd(raw), scope_root):
+                continue
             session = mapping.session_from_acp(raw, cwd=self.workspace)
             if not session.id or session.id in owned:
                 continue
@@ -1311,6 +1329,28 @@ def _list_of_mappings(value: Any) -> list[dict[str, Any]]:
 
 def _string(value: Any) -> str | None:
     return value if isinstance(value, str) and value.strip() else None
+
+
+def _row_cwd(raw: Mapping[str, Any]) -> str | None:
+    """The ACP row's own ``cwd`` — never a fallback (see ``remote_sessions``)."""
+    return _string(raw.get("cwd"))
+
+
+def _under(path: str | None, root: str | None) -> bool:
+    """True when *path* is *root* or inside it, after ``realpath`` on both.
+
+    Symlinked roots (``/tmp`` → ``/private/tmp`` on macOS) must compare equal,
+    and a relative path is refused: an agent's cwd is absolute by contract, and
+    resolving a relative one against *our* process cwd could match by accident.
+    """
+    if not path or not root or not os.path.isabs(path):
+        return False
+    try:
+        target = os.path.realpath(path)
+        base = os.path.realpath(root)
+    except OSError:  # pragma: no cover - realpath rarely fails on a string
+        return False
+    return target == base or target.startswith(base.rstrip(os.sep) + os.sep)
 
 
 def _stop_error(stop_reason: Any) -> str | None:

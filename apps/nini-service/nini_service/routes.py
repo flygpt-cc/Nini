@@ -642,6 +642,7 @@ async def agent_remote_sessions(
     agent_id: str,
     limit: int = AGENT_HISTORY_DEFAULT_LIMIT,
     before: str | None = None,
+    scope: str = "workspace",
 ) -> dict[str, Any]:
     """The sessions an external agent keeps on its own (not Nini-created).
 
@@ -649,18 +650,27 @@ async def agent_remote_sessions(
     when the agent knows the count. Nothing is stored: importing one is
     ``POST /api/agents/{id}/sessions/import``. Paged like ``/api/sessions``
     (``limit`` + opaque ``before`` → ``has_more`` / ``next_before``).
+
+    ``scope`` is ``workspace`` (default) or ``all``. An agent's history is
+    machine-wide, so the default only offers sessions whose own ``cwd`` sits in
+    the daemon workspace — the user's other projects are not one click away from
+    a "from this agent" tab. ``all`` is the explicit, visible opt-in.
     """
     runtime = runtime_of(request)
     _require_known_agent(runtime, agent_id)
     hook = getattr(runtime, "remote_sessions", None)
     if not callable(hook):
         raise _agent_history_unsupported(agent_id)
+    chosen = (scope or "workspace").strip().lower()
+    if chosen not in ("workspace", "all"):
+        raise bad_request("scope must be 'workspace' or 'all'", code="invalid_scope")
+    cwd = str(request.app.state.settings.workspace) if chosen == "workspace" else None
     size = max(1, min(int(limit), AGENT_HISTORY_MAX_LIMIT))
     try:
         if getattr(runtime, "registry", None) is not None:
-            result = await hook(agent_id, size, before=before)
+            result = await hook(agent_id, size, before=before, cwd=cwd)
         else:
-            result = await hook(size, before=before)
+            result = await hook(size, before=before, cwd=cwd)
     except NotImplementedError:
         raise _agent_history_unsupported(agent_id) from None
     payload = dict(result) if isinstance(result, dict) else {}

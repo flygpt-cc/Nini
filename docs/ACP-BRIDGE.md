@@ -92,8 +92,8 @@ export NINI_ADAPTER_CMD='nini-acp-bridge --acp-command "opencode acp" --model de
 | `sessions.create` | `session/new {cwd, mcpServers:[]}`；再 `session/set_config_option {configId:"model", value}` | 会话 id **复用 ACP `sessionId`**；`title` 用参数或 cwd basename；`model` 缺省时读 `configOptions.currentValue`。 |
 | `sessions.list` | 桥接器本地索引（`sessions.json`） | **只列通过 Nini 创建的会话**，按 `updated_at desc, id desc` 分页：`limit`（默认 50，上限 = 索引容量 500）+ `before` 游标，返回 `items` / `pinned` / `has_more` / `next_before`。不合并 ACP `session/list`（那是 agent 的全局历史，会用「空消息」会话污染列表），仅 `--list-remote` 调试时合并。索引持久化在 `--state-dir`，重启后列表不丢（上限 500，按 `updated_at` 淘汰）。 |
 | `sessions.get` | 本地索引，必要时刷新 `session/list` | 未知 → `-32010 session_not_found`。 |
-| `sessions.delete` | `session/delete`（能力位存在时） | 删除后清本地索引 + sqlite 历史并推 `session.deleted`；ACP 拒绝删除时仍删本地（幂等）。 |
-| `sessions.remote` | `session/list` | **可选扩展**。列 agent 自己的会话（`session/list` 去掉 `sessions.json` 里的 id），按 `updated_at desc, id desc` 用与 `sessions.list` 相同的游标分页。仅当 agent 同时声明 `session/list` 与 `loadSession` 时才在握手能力里出现；行形状 `{id,title,cwd,created_at,updated_at,messages?}`。 |
+| `sessions.delete` | **无 ACP 调用** | 只删 Nini 侧记录：本地索引 + sqlite 历史，并推 `session.deleted`。**绝不调用 ACP `session/delete`**（即使 agent 声明了该能力）——adopt 的会话是 agent 自己的历史，Nini 侧删除不能把它销毁（ADR-0005「删除仅删 Nini 侧记录」）。 |
+| `sessions.remote` | `session/list` | **可选扩展**。列 agent 自己的会话（`session/list` 去掉 `sessions.json` 里的 id），按 `updated_at desc, id desc` 用与 `sessions.list` 相同的游标分页。`cwd` 参数按 workspace 过滤（`realpath` 前缀，无 `cwd` 字段的行不返回）。仅当 agent 同时声明 `session/list` 与 `loadSession` 时才在握手能力里出现；行形状 `{id,title,cwd,created_at,updated_at,messages?}`。 |
 | `sessions.adopt` | `session/list`（校验 id） | **可选扩展**。把 agent 的一个 id 写进 `sessions.json`（`adopted:true`）成为 Nini 会话，id 原样复用；已在索引里 → `already:true` 幂等返回，不重建。见 §3.3。 |
 | `messages.list` | 本地 sqlite（首次读时 `session/load`） | 分页：`limit` 默认 200、上限 1000，`before` 接受 1-based 序号或 message id；返回 `items` / `has_more` / `oldest_seq` + 附加的 `history` 标记。未知会话返回**空页**，不报 500。 |
 | `snapshot` | 本地 sqlite（首次读时 `session/load`） | 返回会话元数据 + **最新** `limit` 条（默认 200、上限 1000）；未知会话返回合成的空 `Session`，仍带 `last_seq`。 |
@@ -168,7 +168,7 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 
 | 方法 | 参数 | 返回 | 语义 |
 |---|---|---|---|
-| `sessions.remote` | `{limit?,before?}` | `{items,has_more,next_before}` | `session/list` 减去 `sessions.json` 里的一切（Nini 创建的 + 已 adopt 的），`updated_at desc, id desc`，游标与 `sessions.list` 同一套 |
+| `sessions.remote` | `{limit?,before?,cwd?}` | `{items,has_more,next_before}` | `session/list` 减去 `sessions.json` 里的一切（Nini 创建的 + 已 adopt 的），`updated_at desc, id desc`，游标与 `sessions.list` 同一套；`cwd` 给出时只保留该目录（含子目录）下的行 |
 | `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | 把某个 ACP `sessionId` 写进 `sessions.json`（`"adopted": true`），返回 Nini `Session`；id 原样复用 |
 
 能力位：只有 agent 同时声明 ACP `session/list` 和 `loadSession` 时，握手才带
@@ -177,6 +177,13 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 
 行形状：`{id, title, cwd, created_at, updated_at, messages?}`；`messages` 是 ACP 行里
 给了（数字）才原样带出，没有就不出现这个键。
+
+**按 workspace 过滤（默认）**：`cwd` 参数比较的是 `realpath` 前缀 —— 行的 cwd 等于它
+或在其下才返回（macOS 上 `/tmp` 与 `/private/tmp` 视为同一处）；**没有 `cwd` 字段的行
+一律不返回**，不会拿桥接器自身的 workspace 去猜。agent 的历史是整个机器范围的（例如
+本机全部 `opencode` 会话），不传 `cwd` 就等于把用户其他项目也暴露出来；host 的
+`GET /api/agents/{id}/sessions` 默认传 daemon workspace，只有显式 `?scope=all` 才不传。
+桥接器自己的 workspace（`--cwd`）是 `cwd` 缺省时的兜底；两者都没有时不过滤。
 
 去重只有一条判据 —— **`sessions.json`**：
 
@@ -191,7 +198,9 @@ adopt 之后它就是普通 Nini 会话：
    （那个集合的含义是「没有冷历史可加载」）；
 3. 每轮结束 `_finish_turn` 会重写这行，但 `adopted: true` 不会被抹掉；
 4. agent 那边删掉它之后，Nini 行仍在，历史读回 `unknown` / 空页 —— 是否
-   `sessions.delete` 交给用户（删除会尽量同步调 ACP `session/delete`）。
+   `sessions.delete` 交给用户；**Nini 侧删除只删自己的记录，不会调用 ACP
+   `session/delete`**，所以 agent 的原生历史保持不变（删完还能在 `sessions.remote`
+   里重新看到并再次导入）。
 
 ## 4. 事件映射（ACP `session/update` → §25 event）
 

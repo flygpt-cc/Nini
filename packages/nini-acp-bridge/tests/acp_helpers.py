@@ -22,6 +22,9 @@ def fake_command(
     mode: str = "normal",
     no_list: bool = False,
     own_sessions: int = 0,
+    own_cwd: str | None = None,
+    foreign_sessions: int = 0,
+    no_cwd: int = 0,
     history: int = 0,
     no_load: bool = False,
     fail_new: bool = False,
@@ -32,6 +35,12 @@ def fake_command(
         command.append("--no-list")
     if own_sessions:
         command.extend(["--own-sessions", str(own_sessions)])
+    if own_cwd:
+        command.extend(["--own-cwd", own_cwd])
+    if foreign_sessions:
+        command.extend(["--foreign-sessions", str(foreign_sessions)])
+    if no_cwd:
+        command.extend(["--no-cwd", str(no_cwd)])
     if history:
         command.extend(["--history", str(history)])
     if no_load:

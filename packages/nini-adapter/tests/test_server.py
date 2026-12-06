@@ -162,15 +162,35 @@ class _HistoryAgent(FakeAgent):
     """FakeAgent plus the agent-history hooks, so both optional bits are declared."""
 
     async def remote_sessions(self, limit: int = 50, *, before: str | None = None):
+        """A pre-``cwd`` hook on purpose: the base class filters the page itself."""
         rows = [
             {
-                "id": f"ses_own_{index}",
-                "title": f"own {index}",
+                "id": "ses_own_3",
+                "title": "own 3",
+                "cwd": "/tmp/agent-history/sub",
+                "updated_at": "2026-12-03T00:00:00.000Z",
+                "messages": 3,
+            },
+            {
+                "id": "ses_own_2",
+                "title": "own 2",
                 "cwd": "/tmp/agent-history",
-                "updated_at": f"2026-12-0{index}T00:00:00.000Z",
-                "messages": index,
-            }
-            for index in range(3, 0, -1)
+                "updated_at": "2026-12-02T00:00:00.000Z",
+                "messages": 2,
+            },
+            {
+                "id": "ses_own_1",
+                "title": "own 1",
+                "cwd": "/tmp/other",
+                "updated_at": "2026-12-01T00:00:00.000Z",
+                "messages": 1,
+            },
+            {
+                "id": "ses_own_4",
+                "title": "cwd-less",
+                "updated_at": "2026-11-30T00:00:00.000Z",
+                "messages": 0,
+            },
         ]
         return {"items": rows[:limit], "has_more": len(rows) > limit, "next_before": None}
 
@@ -222,6 +242,53 @@ async def test_history_remote_rejects_a_non_string_cursor() -> None:
     harness = Harness(_HistoryAgent())
     error = await harness.error("sessions.remote", {"before": 7})
     assert error["code"] == -32602
+
+
+class _CwdHistoryAgent(_HistoryAgent):
+    """The same rows, but the hook accepts ``cwd`` and records every call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cwd_calls: list[str | None] = []
+
+    async def remote_sessions(
+        self, limit: int = 50, *, before: str | None = None, cwd: str | None = None
+    ):
+        self.cwd_calls.append(cwd)
+        return await super().remote_sessions(limit, before=before)
+
+
+async def test_history_remote_scopes_to_a_cwd_and_drops_rows_without_one() -> None:
+    # Legacy hook (no `cwd` kwarg): the base class applies the scope itself.
+    harness = Harness(_HistoryAgent())
+    scoped = await harness.result("sessions.remote", {"cwd": "/tmp/agent-history"})
+    assert [item["id"] for item in scoped["items"]] == ["ses_own_3", "ses_own_2"]
+    # /tmp/other and the cwd-less row are not "in the workspace".
+    unfiltered = await harness.result("sessions.remote", {})
+    assert [item["id"] for item in unfiltered["items"]] == [
+        "ses_own_3",
+        "ses_own_2",
+        "ses_own_1",
+        "ses_own_4",
+    ]
+
+
+async def test_history_remote_passes_cwd_to_a_hook_that_accepts_it() -> None:
+    agent = _CwdHistoryAgent()
+    harness = Harness(agent)
+    scoped = await harness.result("sessions.remote", {"cwd": "/tmp/agent-history", "limit": 10})
+    assert agent.cwd_calls == ["/tmp/agent-history"]
+    # The hook ignored the scope on purpose (it returned every row); the base
+    # class still filters, so a sloppy agent cannot leak another project.
+    assert [item["id"] for item in scoped["items"]] == ["ses_own_3", "ses_own_2"]
+
+    await harness.result("sessions.remote", {"limit": 10})
+    assert agent.cwd_calls == ["/tmp/agent-history", None]
+
+
+async def test_history_remote_rejects_a_non_string_cwd() -> None:
+    harness = Harness(_CwdHistoryAgent())
+    assert (await harness.error("sessions.remote", {"cwd": 7}))["code"] == -32602
 
 
 async def test_history_adopt_requires_an_id() -> None:

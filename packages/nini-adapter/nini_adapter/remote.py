@@ -820,17 +820,23 @@ class RemoteRuntime:
         return dict(payload) if isinstance(payload, Mapping) else {}
 
     # ------------------------------------------------ agent history (optional)
-    async def _remote_sessions(self, limit: int = 50, before: str | None = None) -> dict[str, Any]:
+    async def _remote_sessions(
+        self, limit: int = 50, before: str | None = None, cwd: str | None = None
+    ) -> dict[str, Any]:
         """The agent's own sessions (``sessions.remote``), newest first, paged.
 
-        Rows are passed through as the agent reported them — they are *not*
-        Nini sessions yet (no binding, no transcript), so they must not enter
-        the session cache the way ``list_sessions`` rows do. ``adopt_session``
-        is what turns one into a Nini session.
+        ``cwd`` scopes the list to that directory (the daemon workspace by
+        default); ``None`` asks for everything (``scope=all``). Rows are passed
+        through as the agent reported them — they are *not* Nini sessions yet
+        (no binding, no transcript), so they must not enter the session cache
+        the way ``list_sessions`` rows do. ``adopt_session`` turns one into a
+        Nini session.
         """
         params: dict[str, Any] = {"limit": max(int(limit), 1)}
         if before:
             params["before"] = before
+        if cwd:
+            params["cwd"] = cwd
         payload = await self._rpc("sessions.remote", params)
         result = payload if isinstance(payload, Mapping) else {}
         items = [dict(item) for item in result.get("items") or () if isinstance(item, Mapping)]
