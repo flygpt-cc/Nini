@@ -500,6 +500,12 @@ class AgentRouter:
                 continue
             if runtime.capabilities.get("sessions.remote"):
                 return True
+        # An external profile that is merely cold-started cannot be probed, but
+        # the UI needs the entry before the first call. Advertising it for any
+        # non-core profile is honest enough: if that adapter turns out not to
+        # implement history, the endpoints answer 501 and the panel says so.
+        if any(spec.transport != "core" for spec in self.registry.specs):
+            return True
         return False
 
     async def _history_runtime(self, agent_id: str) -> RemoteRuntime:

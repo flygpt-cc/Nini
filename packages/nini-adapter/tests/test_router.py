@@ -550,8 +550,10 @@ def history_router(*, beta_supports: bool = False) -> tuple[AgentRouter, dict]:
 async def test_history_listing_and_adoption_bind_the_session_to_its_agent() -> None:
     router, agents = history_router()
     try:
-        # Nothing has handshaked yet: no agent can claim the capability.
-        assert router.history_supported() is False
+        # The capability is advertised for any cold external profile: the UI
+        # needs the entry before the first call, and an adapter that cannot
+        # serve history answers 501 instead of hiding the feature.
+        assert router.history_supported() is True
 
         page = await router.remote_sessions("alpha", limit=1, cwd="/tmp/own")
         assert [item["id"] for item in page["items"]] == ["ses_own_2"]
@@ -592,3 +594,11 @@ async def test_history_never_falls_back_to_the_default_agent() -> None:
             await router.adopt_session("beta", "ses_own_1")
     finally:
         await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_core_only_router_never_advertises_agent_history() -> None:
+    spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    registry = AgentRegistry([spec], factory=lambda s: _FakeCore())
+    router = AgentRouter(registry, bindings=SessionBindings())
+    assert router.history_supported() is False
