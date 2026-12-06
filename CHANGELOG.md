@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.4.8] - 2026-12-06
+
+### Added
+
+- `transport = "core"`: the built-in runtime is now one profile of the
+  multi-agent registry, so a daemon can offer Nini alongside external ACP /
+  adapter agents. Sessions created before the switch have no binding and are
+  attached to the core profile instead of answering 404; the clients' agent
+  selector finally has something to choose between
+
 ## [0.4.7] - 2026-12-06
 
 ### Added
