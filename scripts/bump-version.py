@@ -25,7 +25,8 @@ Deliberately *not* locked
   App Store version backwards). It is still *checked* here against `PINNED` so
   an accidental edit is caught.
 * The `__version__` literals inside `nini_cli/__init__.py` /
-  `nini_service/__init__.py` / `nini_computer_use/__init__.py` are owned by
+  `nini_service/__init__.py` / `nini_computer_use/__init__.py` /
+  `nini_acp_bridge/__init__.py` are owned by
   their packages; this script reports them when they drift, it does not edit
   them (that keeps `nini --version` an explicit, reviewable change).
 
@@ -61,6 +62,7 @@ PROJECTS = [
     "packages/nini-adapter/pyproject.toml",
     "apps/nini-service/pyproject.toml",
     "apps/nini-relay/pyproject.toml",
+    "packages/nini-acp-bridge/pyproject.toml",
     "apps/nini-computer-use/pyproject.toml",
     "apps/nini-cli/pyproject.toml",
     "apps/nini/pyproject.toml",
@@ -104,6 +106,7 @@ VERSION_LITERALS = [
     "packages/nini-adapter/nini_adapter/__init__.py",
     "packages/nini-client/nini_client/__init__.py",
     "packages/nini-protocol/nini_protocol/__init__.py",
+    "packages/nini-acp-bridge/nini_acp_bridge/__init__.py",
     "apps/nini-computer-use/nini_computer_use/__init__.py",
 ]
 

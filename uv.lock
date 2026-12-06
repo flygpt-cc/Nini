@@ -500,7 +500,7 @@ requires-dist = [
 
 [[package]]
 name = "nini-acp-bridge"
-version = "0.1.0"
+version = "0.4.6"
 source = { editable = "packages/nini-acp-bridge" }
 dependencies = [
     { name = "nini-adapter" },
@@ -541,6 +541,7 @@ version = "0.4.6"
 source = { editable = "apps/nini-cli" }
 dependencies = [
     { name = "httpx" },
+    { name = "nini-acp-bridge" },
     { name = "nini-client" },
     { name = "nini-core" },
     { name = "nini-protocol" },
@@ -553,6 +554,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", specifier = ">=0.28" },
+    { name = "nini-acp-bridge", editable = "packages/nini-acp-bridge" },
     { name = "nini-client", editable = "packages/nini-client" },
     { name = "nini-core", editable = "packages/nini-core" },
     { name = "nini-protocol", editable = "packages/nini-protocol" },

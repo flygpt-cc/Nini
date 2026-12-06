@@ -38,6 +38,16 @@ Nini 自己的协议是 §25 的 JSON-RPC 2.0（9 个方法）。`opencode acp` 
 装好 workspace 后（`uv sync`）桥接器有 console script `nini-acp-bridge`，也可以
 `uv run python -m nini_acp_bridge`。
 
+**用 CLI 装出来的机器**（`curl .../install.sh | bash`、`pipx install nini`、
+`uv tool install nini`）不需要额外操作：`nini-cli` 依赖 `nini-acp-bridge`，所以
+`~/.nini/cli/bin/nini-acp-bridge` 一定被装上，下文的 `[[runtime.agents]]` 可以直接
+写 `command = ["nini-acp-bridge", ...]`。PATH 里没有它时用绝对路径
+`~/.nini/cli/bin/nini-acp-bridge`（`install.sh` 只把 `nini` 链接进 `~/.local/bin`）：
+
+```bash
+~/.nini/cli/bin/nini-acp-bridge --help      # 装好即可执行
+```
+
 ```toml
 # ~/.nini/config.toml
 [runtime]

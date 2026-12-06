@@ -2,8 +2,8 @@
 
 - 状态：现行
 - 日期：2026-12-03
-- 依据：本地 `./scripts/publish-pypi.sh --dry-run` 全流程实测（9 个包、18 个分发件，
-  `twine check` 18/18 PASSED，临时 venv 里 `nini --version` 输出 `0.1.0`）
+- 依据：本地 `./scripts/publish-pypi.sh --build-only` 全流程实测（10 个包、20 个分发件，
+  `twine check` 20/20 PASSED，临时 venv 里 `nini --version` 输出 `0.4.6`）
 - 相关：[`RELEASE.md`](RELEASE.md)（自建静态下载站主渠道）、[`DEPLOYMENT.md`](DEPLOYMENT.md)
 
 ## 1. 渠道分工
@@ -20,17 +20,22 @@
 `release-cli.sh` 产出，内容是同一组包的 `uv build` 结果——两边版本号必须一致，靠
 `bump-version.py --check` 兜底。
 
-**上 PyPI 的 9 个名字**（前 8 个已由本项目占用，`nini-computer-use` 随本次发布占用）：
+**上 PyPI 的 10 个名字**（前 9 个已由本项目占用，`nini-acp-bridge` 随本次发布占用）：
 
 ```
 nini            nini-cli        nini-service    nini-core
 nini-client     nini-protocol   nini-adapter    nini-relay
-nini-computer-use
+nini-computer-use               nini-acp-bridge
 ```
 
 `examples/echo-agent` **不发布**：它是示例。`nini-computer-use` 是 macOS 专用 MCP server，
 作为 `nini` 的 macOS 条件依赖发布（wheel 内嵌 `native/main.swift`），因此必须在
 PyPI / 自建站上可解析；其版本号仍由 `bump-version.py` 一起 bump，保持 workspace 一致。
+
+`nini-acp-bridge` 是 §25 Runtime Adapter ↔ ACP 的翻译层（`docs/ACP-BRIDGE.md`）。
+它现在是 `nini-cli` 的依赖，只为把 `nini-acp-bridge` 这个 console script 装进
+`~/.nini/cli`——否则配了 `[[runtime.agents]]` 的机器启动就报 `command not found`。
+它依赖 `nini-adapter` + `nini-protocol`，上传顺序必须排在两者之后、`nini-cli` 之前。
 
 ## 1b. 发布矩阵：什么是对外产品，什么只是依赖
 
@@ -56,6 +61,7 @@ PyPI / 自建站上可解析；其版本号仍由 `bump-version.py` 一起 bump�
 | `nini-core` / `nini-client` / `nini-protocol` / `nini-adapter` | 内部库，依赖解析需要 | 不要，PyPI 页只需不空白 |
 | `nini-computer-use` | macOS 上 `nini` 的条件依赖；提供 MCP server + Swift helper | 间接（macOS 用户随 `nini` 自动获得） |
 | `nini-relay` | 自建中继的人才装 | **主推 Docker 镜像**，pip 包是附带 |
+| `nini-acp-bridge` | `nini-cli` 的依赖；提供 `nini-acp-bridge` console script，`[[runtime.agents]]` 指向它 | 间接（随 `nini` 自动安装） |
 
 ### 对外发布的前置条件
 
@@ -77,7 +83,7 @@ PyPI / 自建站上可解析；其版本号仍由 `bump-version.py` 一起 bump�
    没开 2FA 无法创建 API token、也无法用 OIDC 发布。
 2. **创建 API token（备用通道）**：Account settings → API tokens → Add API token。
    - scope 选 **Project-scoped**，但新项目还不存在 → 先建一个 **Account-scoped** token
-     并把它的用途限定为「首次上传这 9 个名字」，首次上传成功后立刻删除，再为每个项目建
+     并把它的用途限定为「首次上传这 10 个名字」，首次上传成功后立刻删除，再为每个项目建
      Project-scoped token。
    - 本地只放进环境变量，**不要提交**：`export UV_PUBLISH_TOKEN=pypi-...`
      （`~/.pypirc` 亦可，脚本两者都认）。
@@ -92,7 +98,7 @@ PyPI / 自建站上可解析；其版本号仍由 `bump-version.py` 一起 bump�
    | Workflow name | `release.yml` |
    | Environment name | `pypi` |
 
-   9 个项目都要建（`publish-pypi` job 一次上传 9 个包）。
+   10 个项目都要建（`publish-pypi` job 一次上传 10 个包）。
 4. **GitHub 仓库 Settings → Environments** 新建 `pypi`。
    建议加 Required reviewers（发布前二次确认），并限制 deployment branches 为 tag
    （`v*` 走 tag 触发）。
@@ -107,11 +113,11 @@ PyPI / 自建站上可解析；其版本号仍由 `bump-version.py` 一起 bump�
 ```bash
 # 0) 先本地验一遍（不联网上传）
 ./scripts/publish-pypi.sh --dry-run
-#    -> 打包 9 个包、twine check、装进全新 venv 跑 `nini --version` / `nini --help`
+#    -> 打包 10 个包、twine check、装进全新 venv 跑 `nini --version` / `nini --help`
 
-# 1) 改版本号（10 个 pyproject + 5 个 package.json + tauri.conf.json + Cargo + uv.lock）
+# 1) 改版本号（11 个 pyproject + 5 个 package.json + tauri.conf.json + Cargo + uv.lock）
 python3 scripts/bump-version.py 0.1.1
-python3 scripts/bump-version.py --check          # 必须 ok: 28 files agree on version 0.1.1
+python3 scripts/bump-version.py --check          # 必须 ok: 30 files agree on version 0.4.6
 
 # 1b) 手工同步包内 __version__（bump-version 只报告不改，见 §4 的说明）
 #     apps/nini-cli/nini_cli/__init__.py
@@ -125,7 +131,7 @@ git tag v0.1.1 && git push origin main --tags
 # 3) CI（.github/workflows/release.yml）自动做：
 #    version-check  -> tag 与全部 manifest 不一致就停
 #    python-dist    -> publish-pypi.sh --build-only --smoke（含 twine check 与安装冒烟）
-#    publish-pypi   -> 仅当 vars.PUBLISH_TO_PYPI == 'true'，OIDC 上传 9 个包
+#    publish-pypi   -> 仅当 vars.PUBLISH_TO_PYPI == 'true'，OIDC 上传 10 个包
 #    github-release -> 上传 wheel/sdist + install.sh + SHA256SUMS + latest.json
 ```
 
@@ -139,11 +145,13 @@ UV_PUBLISH_TOKEN=pypi-... ./scripts/publish-pypi.sh --upload
 
 ```
 nini-protocol -> nini-core -> nini-client -> nini-adapter
--> nini-service -> nini-relay -> nini-cli -> nini
+-> nini-service -> nini-relay -> nini-acp-bridge -> nini-cli -> nini
 ```
 
 `nini` 最后：它依赖 `nini-cli` + `nini-service`，先传它会让 `pip install nini`
 短暂解析失败。`nini-relay` 不属于依赖链（没有包依赖它），但顺序里也先于 CLI。
+`nini-acp-bridge` 依赖 `nini-adapter` + `nini-protocol`，被 `nini-cli` 依赖，
+所以必须在 `nini-cli` 之前上传——顺序错了 `pip install nini-cli` 会解析失败。
 
 ### 重发历史 tag
 
@@ -174,16 +182,16 @@ unzip -p dist/pypi/0.1.1/nini_cli-*.whl '*/METADATA' | grep Requires-Dist
 
 工作区文件一个字节都不动（`git status` 在 dry-run 后应仍是原来的改动）。
 
-`bump-version.py` 覆盖：10 个 `pyproject.toml`（含 workspace 根）、5 个
+`bump-version.py` 覆盖：11 个 `pyproject.toml`（含 workspace 根）、5 个
 `package.json`、`apps/desktop/src-tauri/tauri.conf.json`（决定
 `CFBundleShortVersionString`）、`Cargo.toml` + `Cargo.lock`（`cargo --locked`）、
 以及 `uv.lock` 里每个 workspace member 块（`uv sync --frozen`）。
 
-它仍然**不改** `nini_cli/__init__.py` / `nini_service/__init__.py` /
-`nini_computer_use/__init__.py` 里的 `__version__` 字面量（只报告漂移并返回非 0，
-见 §4）：`nini_cli` 决定 `nini --version`、`nini_service` 决定 `/health`、
-`nini_computer_use` 决定 `nini-computer-use --version` 的显示值，改它们属于
-代码改动，需要单独 review。
+`__version__` 字面量（`nini_cli/__init__.py`、`nini_service/__init__.py`、
+`nini_computer_use/__init__.py`、`nini_acp_bridge/__init__.py`）也纳入清单：
+`--check` 会对漂移报错并返回非 0，`bump-version.py <ver>` 会同步改写。
+`nini_cli` 决定 `nini --version`、`nini_service` 决定 `/health`、
+`nini_computer_use` 决定 `nini-computer-use --version` 的显示值。
 
 `apps/mobile/app.json` 的 `expo.version` 是 **商店展示版本**，固定为软著 V1.0
 filing 的 `1.0.0`，不跟 monorepo 发版号走；脚本把它当 `PINNED` 跑一致性校验
@@ -237,7 +245,7 @@ PyPI yank：
 | `403 Invalid or non-existent authentication information` | token 过期 / scope 不覆盖该包 / 用了 `__token__` 之外的用户名 | 重发 token；OIDC 需 PyPI 端 trusted publisher 配置一致 |
 | `invalid-publisher: Environment 'pypi' ...` | GitHub environment 名或 workflow 文件名与 PyPI 登记不一致 | 两边都写 `release.yml` + `pypi` |
 | `Ignoring version: requires-python` | `requires-python = ">=3.12"`，用户 Python 太低 | 提示升级；不要为本机降级元数据 |
-| `包名被占` | `nini` 等 9 个名字被别人抢注 | 只能改名字（会破坏依赖链），或发到私有 index |
+| `包名被占` | `nini` 等 10 个名字被别人抢注 | 只能改名字（会破坏依赖链），或发到私有 index |
 | twine `Too many top-level members in sdist archive` | 把 GitHub bundle `.tar.gz` 当 sdist 检查了 | 只 check wheel + 各包 sdist（脚本已按构建清单精确传入） |
 | CI `version-check` 红 | tag 与 `pyproject.toml` 不一致 | `bump-version.py <tag 版本>` 后重新打 tag |
 
@@ -266,6 +274,6 @@ curl -fsSL https://nini.flygpt.cc/latest.json | head -5
   需要一个稳定公共 index 的场景。
 - 两边是同一批 wheel：版本号由 `apps/nini-cli/pyproject.toml` 单一来源，`release-cli.sh`
   与 `publish-pypi.sh` 都从它取版本；`bump-version.py --check --expect v<tag>` 保证
-  10 个 pyproject 与 tag 三者一致。
+  11 个 pyproject 与 tag 三者一致。
 - 固定顺序：先本地 dry-run → 打 tag → CI 出 GitHub Release → 再允许 PyPI 上传。
   PyPI 一旦发出去不能覆盖，所以它排在最后一道闸。

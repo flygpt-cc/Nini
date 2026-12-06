@@ -37,9 +37,11 @@ PyPI 以后可选**。三个渠道里，只有主站是安装器自动解析的�
 
 1. `uv build --all-packages --out-dir <tmp>`。
 2. 只保留发布需要的包（wheel + sdist）：`nini`、`nini-cli`、`nini-service`、`nini-core`、
-   `nini-client`、`nini-protocol`、`nini-adapter`、`nini-relay`、`nini-computer-use`。
+   `nini-client`、`nini-protocol`、`nini-adapter`、`nini-relay`、`nini-acp-bridge`、
+   `nini-computer-use`。
    `echo-agent` 不随 CLI 发布；`nini-computer-use` 是 macOS 专用 MCP server，作为 `nini`
-   的 macOS 条件依赖随包发布。
+   的 macOS 条件依赖随包发布；`nini-acp-bridge` 是 `nini-cli` 的依赖，提供
+   `nini-acp-bridge` console script（`[[runtime.agents]]` 指向它）。
 3. 打离线包 `dl/nini-<version>-bundle.tar.gz`（**平铺**放全部 wheel，解包即得到 wheel 文件）。
 4. 生成 `latest.json`（见第 3 节）。
 5. 生成 `SHA256SUMS`（`sha256sum` 兼容格式；macOS 自动退回 `shasum -a 256`）。

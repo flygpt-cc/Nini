@@ -24,7 +24,7 @@
 #   └── dl/
 #       ├── nini-0.1.0-bundle.tar.gz    # offline bundle, all nini wheels, flat
 #       ├── nini-0.1.0-py3-none-any.whl
-#       └── ... (nini-cli / nini-service / nini-core / nini-client /
+#       └── ... (nini-cli / nini-service / nini-core / nini-client / nini-acp-bridge /
 #                nini-protocol / nini-adapter / nini-relay, wheels + sdists)
 #
 # --verify closes the loop that let 0.3.1 sit on the live channel while the repo
@@ -43,9 +43,13 @@ cd "$ROOT"
 
 # Packages that ship to users. `nini` is the one-click app (it pulls in
 # nini-cli + nini-service, and nini-computer-use on macOS); the rest are its
-# workspace dependencies, plus nini-relay for self-hosted relays. echo-agent
-# is NOT part of the CLI release.
-PACKAGES=(nini nini-cli nini-service nini-core nini-client nini-protocol nini-adapter nini-relay nini-computer-use)
+# workspace dependencies, plus nini-relay for self-hosted relays and
+# nini-acp-bridge for `[[runtime.agents]]` ACP entries *without* a source
+# checkout. echo-agent is NOT part of the CLI release.
+PACKAGES=(
+  nini nini-cli nini-service nini-core nini-client nini-protocol nini-adapter
+  nini-relay nini-acp-bridge nini-computer-use
+)
 
 BASE_URL="https://nini.flygpt.cc"
 VERSION=""

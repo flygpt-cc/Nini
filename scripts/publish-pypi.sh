@@ -27,7 +27,8 @@
 #
 # Upload order is the dependency order:
 #   nini-protocol -> nini-core -> nini-client -> nini-adapter
-#   -> nini-service -> nini-relay -> nini-cli -> nini-computer-use -> nini
+#   -> nini-service -> nini-relay -> nini-acp-bridge -> nini-cli
+#   -> nini-computer-use -> nini
 # A failure stops the run and prints exactly which distributions already went up
 # (never a silent half-publish).
 #
@@ -47,6 +48,7 @@ PACKAGES=(
   nini-adapter
   nini-service
   nini-relay
+  nini-acp-bridge
   nini-cli
   nini-computer-use
   nini
@@ -74,6 +76,7 @@ pkg_dir() {
     nini-adapter) echo "packages/nini-adapter" ;;
     nini-service) echo "apps/nini-service" ;;
     nini-relay) echo "apps/nini-relay" ;;
+    nini-acp-bridge) echo "packages/nini-acp-bridge" ;;
     nini-cli) echo "apps/nini-cli" ;;
     nini-computer-use) echo "apps/nini-computer-use" ;;
     nini) echo "apps/nini" ;;
@@ -352,16 +355,16 @@ if [[ "$SMOKE" == "1" ]]; then
   "$VENV/bin/nini" --version | sed 's/^/    /'
   note "\$ nini --help (first lines)"
   "$VENV/bin/nini" --help 2>&1 | head -12 | sed 's/^/    /'
-  note "\$ python -c 'import nini_core, nini_protocol, nini_client, nini_adapter, nini_service, nini_relay, nini_computer_use'"
+  note "\$ python -c 'import nini_core, nini_protocol, nini_client, nini_adapter, nini_service, nini_relay, nini_computer_use, nini_acp_bridge'"
   "$VENV/bin/python" - <<'PY' | sed 's/^/    /'
-import nini_adapter, nini_client, nini_computer_use, nini_core, nini_protocol, nini_relay, nini_service
+import nini_acp_bridge, nini_adapter, nini_client, nini_computer_use, nini_core, nini_protocol, nini_relay, nini_service
 
 print("imports ok:", ", ".join(
     f"{m.__name__}={getattr(m, '__version__', 'n/a')}"
-    for m in (nini_protocol, nini_core, nini_client, nini_adapter, nini_service, nini_relay, nini_computer_use)
+    for m in (nini_protocol, nini_core, nini_client, nini_adapter, nini_service, nini_relay, nini_computer_use, nini_acp_bridge)
 ))
 PY
-  for script in nini-service nini-relay nini-computer-use; do
+  for script in nini-service nini-relay nini-computer-use nini-acp-bridge; do
     [[ -x "$VENV/bin/$script" ]] && note "console script present: $script"
   done
 fi
