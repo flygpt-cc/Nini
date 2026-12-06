@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.6] - 2026-12-06
+
+### Added
+
+- one daemon, several agents: with more than one `[[runtime.agents]]` profile
+  the service runs an `AgentRegistry` + `AgentRouter`, `POST /api/sessions`
+  accepts `agent`, every session row records the agent that answered
+  (`sessions.agent`, schema v8), event envelopes carry `agent`, and
+  `GET /api/agents` lists the configured profiles. A single profile keeps the
+  old `RemoteRuntime` path byte for byte
+- `agents.list` as an optional §25 method: an adapter that implements it
+  advertises `agents.multi`; old adapters see no change
+- MCP connectors can now speak Streamable HTTP (`url` + `headers`) as well as
+  stdio, including SSE responses and `Mcp-Session-Id` re-initialisation on
+  404/410
+
 ## [0.4.5] - 2026-12-06
 
 ### Fixed
