@@ -2679,6 +2679,83 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '发送消息会由后端报错，仍可继续编辑会话。',
     en: 'Sending still goes through the daemon, which will report the error.',
   },
+  /* Phase 4 — an agent's own historical sessions (`agents.history`). */
+  'agents.history.title': {
+    zh: '历史会话',
+    en: 'Session history',
+  },
+  'agents.history.open': {
+    zh: '历史',
+    en: 'History',
+  },
+  'agents.history.openAria': {
+    zh: '浏览该 agent 的历史会话',
+    en: "Browse this agent's saved sessions",
+  },
+  'agents.history.agentLabel': {
+    zh: 'Agent',
+    en: 'Agent',
+  },
+  'agents.history.loading': {
+    zh: '正在加载历史会话…',
+    en: 'Loading session history…',
+  },
+  'agents.history.empty.title': {
+    zh: '没有历史会话',
+    en: 'No saved sessions',
+  },
+  'agents.history.empty.body': {
+    zh: '这个 agent 还没有在磁盘上留下可导入的会话。',
+    en: 'This agent has no sessions on disk to import yet.',
+  },
+  'agents.history.unsupported.title': {
+    zh: '不支持历史会话',
+    en: 'Session history is unavailable',
+  },
+  'agents.history.unsupported.body': {
+    zh: '当前后端没有提供 agent 历史会话接口（501）。',
+    en: 'This daemon does not expose the agent history API (501).',
+  },
+  'agents.history.error.title': {
+    zh: '加载失败',
+    en: "Couldn't load history",
+  },
+  'agents.history.error.body': {
+    zh: '无法读取历史会话，请重试。',
+    en: 'The history list could not be read. Try again.',
+  },
+  'agents.history.loadingMore': {
+    zh: '正在加载更多…',
+    en: 'Loading more…',
+  },
+  'agents.history.loadMore': {
+    zh: '加载更多',
+    en: 'Load more',
+  },
+  'agents.history.loadMoreFailed': {
+    zh: '加载更多失败',
+    en: "Couldn't load more",
+  },
+  'agents.history.importing': {
+    zh: '正在导入…',
+    en: 'Importing…',
+  },
+  'agents.history.importFailed': {
+    zh: '导入失败',
+    en: 'Import failed',
+  },
+  'agents.history.imported': {
+    zh: '已导入',
+    en: 'Imported',
+  },
+  'agents.history.messages': {
+    zh: '{n} 条消息',
+    en: '{n} messages',
+  },
+  'agents.history.back': {
+    zh: '返回',
+    en: 'Back',
+  },
 };
 
 /**

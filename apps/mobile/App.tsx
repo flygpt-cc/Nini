@@ -31,6 +31,7 @@ import { resolveLayout } from './src/layout/breakpoints';
 import type { ChatTool } from './src/layout/chat-tools';
 import { EntryOverlay } from './src/launch/EntryOverlay';
 import { ChatScreen } from './src/screens/ChatScreen';
+import { AgentHistoryScreen } from './src/screens/AgentHistoryScreen';
 import { ConnectScreen } from './src/screens/ConnectScreen';
 import { FilesScreen } from './src/screens/FilesScreen';
 import { SessionsScreen } from './src/screens/SessionsScreen';
@@ -81,7 +82,8 @@ type Screen =
   | { name: 'sessions' }
   | { name: 'chat'; sessionId: string; readOnly?: ReadOnlyCrumb }
   | { name: 'files'; backTo: ScreenBack }
-  | { name: 'terminal'; backTo: ScreenBack };
+  | { name: 'terminal'; backTo: ScreenBack }
+  | { name: 'agentHistory' };
 
 /**
  * Shell layout.
@@ -315,12 +317,17 @@ function Shell() {
   const goBack = useCallback(() => {
     setScreen((current) => {
       if (current.name === 'chat') return { name: 'sessions' };
+      if (current.name === 'agentHistory') return { name: 'sessions' };
       if (current.name === 'files' || current.name === 'terminal') return current.backTo;
       return current;
     });
   }, []);
 
-  const canGoBack = screen.name === 'chat' || screen.name === 'files' || screen.name === 'terminal';
+  const canGoBack =
+    screen.name === 'chat' ||
+    screen.name === 'files' ||
+    screen.name === 'terminal' ||
+    screen.name === 'agentHistory';
 
   // Android hardware back: pop the same screens the swipe pops; on the session
   // list return `false` so the OS closes the app normally.
@@ -485,6 +492,14 @@ function Shell() {
     if (screen.name === 'terminal') {
       return <TerminalScreen onBack={() => setScreen(screen.backTo)} />;
     }
+    if (screen.name === 'agentHistory') {
+      return (
+        <AgentHistoryScreen
+          onBack={() => setScreen({ name: 'sessions' })}
+          onOpenSession={(sessionId) => openSession(sessionId)}
+        />
+      );
+    }
     if (screen.name === 'chat') {
       return (
         <ChatScreen
@@ -506,6 +521,7 @@ function Shell() {
         onOpenSession={openSession}
         onOpenSubagent={openSubagent}
         onViewAllSubagents={viewAllSubagents}
+        onOpenHistory={() => setScreen({ name: 'agentHistory' })}
       />
     );
   };

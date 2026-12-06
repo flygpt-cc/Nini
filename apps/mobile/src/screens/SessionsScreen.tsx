@@ -5,6 +5,7 @@ import { ErrorBanner } from '../components/ErrorBanner';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
 import { AgentSheet } from '../components/AgentSheet';
 import { agentById, agentLabel, agentState, isMultiAgent } from '../agents/agents';
+import { hasAgentHistory } from '../agents/history';
 import { RenameSessionSheet } from '../components/RenameSessionSheet';
 import { Toast } from '../components/Toast';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
@@ -24,6 +25,8 @@ export interface SessionsScreenProps {
   /** iPad `⌘K` chip; the phone toolbar only carries the new-session action. */
   onOpenPalette?(): void;
   paletteLabel?: string;
+  /** Phase 4: browse the agent's own sessions (`agents.history`). */
+  onOpenHistory?(): void;
 }
 
 /**
@@ -42,6 +45,7 @@ export function SessionsScreen({
   onViewAllSubagents,
   onOpenPalette,
   paletteLabel,
+  onOpenHistory,
 }: SessionsScreenProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -103,12 +107,29 @@ export function SessionsScreen({
   const multi = isMultiAgent(capabilities) && (agents?.items.length ?? 0) > 0;
   const picked = agentById(agents, selectedAgent ?? agents?.default ?? null);
   const pickedWarn = multi && agentState(picked) !== 'running';
+  // Phase 4: the history entry is gated by `agents.history` alone, so a
+  // single-agent daemon still gets it when the endpoint exists.
+  const history = hasAgentHistory(capabilities) && onOpenHistory !== undefined;
 
   return (
     <View style={styles.flex}>
       <View style={styles.toolbar}>
         <Text style={styles.toolbarTitle}>{t('session.title')}</Text>
         <View style={styles.toolbarActions}>
+          {history ? (
+            <Pressable
+              onPress={onOpenHistory}
+              accessibilityRole="button"
+              accessibilityLabel={t('agents.history.openAria')}
+              testID="agent-history-chip"
+              style={({ pressed }) => [
+                styles.toolButton,
+                pressed ? styles.toolButtonPressed : null,
+              ]}
+            >
+              <Text style={styles.toolButtonText}>{t('agents.history.open')}</Text>
+            </Pressable>
+          ) : null}
           {multi ? (
             <Pressable
               onPress={() => setAgentSheet(true)}
