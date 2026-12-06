@@ -14,6 +14,7 @@ import {
   clearClientToken,
   createClient,
   createSessionForAgent,
+  importAgentHistorySession,
   isAbortError,
   listAgents,
   requestStats,
@@ -25,6 +26,7 @@ import {
   type SessionsPage,
 } from '../lib/api';
 import { t } from '../lib/i18n';
+import { importDecision, hasAgentHistoryCapability } from '../lib/agentHistory';
 import { defaultAgentId, isMultiAgent, type AgentCatalogue } from '../lib/agents';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
@@ -110,6 +112,17 @@ export interface DeleteSessionOutcome {
 /** Contract §35 rename result: the dialog keeps the readable line in place. */
 export interface SessionRenameOutcome {
   ok: boolean;
+  code?: string;
+  message?: string;
+}
+
+/** `POST /api/agents/{id}/sessions/import` result (phase 4 history panel). */
+export interface ImportAgentHistoryOutcome {
+  ok: boolean;
+  /** The Nini session id the console should open. */
+  sessionId?: string;
+  /** `true` when the agent had already imported this session. */
+  already?: boolean;
   code?: string;
   message?: string;
 }
@@ -221,6 +234,15 @@ export interface WebStore extends DataState {
   agentSelection: string | null;
   loadAgents(): Promise<void>;
   selectAgent(id: string): void;
+  /**
+   * Phase 4: import one of an agent's own sessions (`POST …/sessions/import`)
+   * and open it. Merged into the session list/order, then `selectSession`
+   * hydrates it like any other row so the chat view needs no special case.
+   */
+  importAgentHistory(
+    agentId: string,
+    item: { id: string; title?: string },
+  ): Promise<ImportAgentHistoryOutcome>;
 
   selectSession(id: string): Promise<void>;
   /** `cache:false` forces a fresh page (foreground resume). */
@@ -970,7 +992,9 @@ export const useStore = create<WebStore>()((set, get) => {
       // ADR-0006: only a daemon that advertises `agents.multi` has a catalogue;
       // asking a single-agent service would only earn a 404 (and a toast-less
       // error), so the request stays behind the capability bit.
-      if (isMultiAgent(info.capabilities)) void get().loadAgents();
+      if (isMultiAgent(info.capabilities) || hasAgentHistoryCapability(info.capabilities)) {
+        void get().loadAgents();
+      }
 
       // Cold start: snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
@@ -1092,7 +1116,15 @@ export const useStore = create<WebStore>()((set, get) => {
       const single =
         typeof window !== 'undefined' &&
         new URLSearchParams(window.location.search).get('agents') === 'single';
-      const client = NiniClient.fromTransport(new MockTransport({ agents: !single }), 'web');
+      // `?mock=1&agentHistory=off` keeps the two-agent demo but hides the
+      // history entry (the capability bit is simply not advertised).
+      const agentHistory =
+        !(typeof window !== 'undefined') ||
+        new URLSearchParams(window.location.search).get('agentHistory') !== 'off';
+      const client = NiniClient.fromTransport(
+        new MockTransport({ agents: !single, agentHistory }),
+        'web',
+      );
       await bootstrap(client, 'mock', null, {});
     },
 
@@ -1246,6 +1278,35 @@ export const useStore = create<WebStore>()((set, get) => {
       const catalogue = get().agents;
       if (!catalogue || !catalogue.items.some((item) => item.id === id)) return;
       set({ agentSelection: id });
+    },
+
+    importAgentHistory: async (agentId, item) => {
+      const transport = get().transport;
+      if (!transport) return { ok: false, code: 'offline', message: '未连接' };
+      try {
+        const raw = await requests.run((signal) =>
+          importAgentHistorySession(transport, agentId, item, signal),
+        );
+        const decision = importDecision(raw);
+        const session = parseSession(rec(rec(raw).session));
+        if (decision.kind !== 'navigate' || !session) {
+          return { ok: false, code: 'invalid_response', message: '导入响应缺少会话' };
+        }
+        set((state) => ({
+          sessions: { ...state.sessions, [session.id]: session },
+          sessionOrder: [
+            session.id,
+            ...state.sessionOrder.filter((existing) => existing !== session.id),
+          ],
+        }));
+        // Hydrate like any other row (snapshot + page); `selectSession` also
+        // sets `activeSessionId`, which is what the chat view reads.
+        await get().selectSession(session.id);
+        return { ok: true, sessionId: session.id, already: decision.already };
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false, code: 'aborted', message: '' };
+        return { ok: false, code: errorCodeOf(error), message: errorMessage(error) };
+      }
     },
 
     loadProviderPresets: async () => {

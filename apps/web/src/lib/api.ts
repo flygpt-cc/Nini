@@ -12,6 +12,12 @@ import type {
   RequestOptions,
 } from '@nini/sdk-ts';
 
+import {
+  agentHistoryImportPath,
+  agentHistoryPath,
+  parseAgentHistoryPage,
+  type AgentHistoryPage,
+} from './agentHistory';
 import { parseAgents, type AgentCatalogue } from './agents';
 import { parseChildrenResponse, type SubagentChild } from './sessions';
 
@@ -86,6 +92,62 @@ export {
   type Transport,
   type TransportKind,
 } from '@nini/sdk-ts';
+
+/* ------------------------------------------------- agent history (phase 4) */
+
+export interface AgentHistoryQuery {
+  /** Page size; the service clamps it again. Defaults to {@link AGENT_HISTORY_PAGE}. */
+  limit?: number;
+  /** Opaque `next_before` from the previous page (absent on the first read). */
+  before?: string | null;
+  signal?: AbortSignal;
+}
+
+/** First page size from the contract (`?limit=50`). */
+export const AGENT_HISTORY_PAGE = 50;
+
+/**
+ * `GET /api/agents/{id}/sessions` — one agent's own session log.
+ *
+ * Only called when `/api/info.capabilities` carries `agents.history`; a daemon
+ * that does not implement it answers `501 agent_history_unsupported`, which the
+ * panel maps to its non-retry "unsupported" state. Parsing is tolerant.
+ */
+export async function listAgentHistory(
+  client: NiniClientType,
+  agentId: string,
+  options: AgentHistoryQuery = {},
+): Promise<AgentHistoryPage> {
+  const limit = Math.max(1, Math.min(200, Math.round(options.limit ?? AGENT_HISTORY_PAGE)));
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (options.before) query.set('before', options.before);
+  const raw = await client.transport.request<unknown>(
+    'GET',
+    `${agentHistoryPath(agentId)}?${query.toString()}`,
+    undefined,
+    options.signal ? { signal: options.signal } : undefined,
+  );
+  return parseAgentHistoryPage(raw);
+}
+
+/**
+ * `POST /api/agents/{id}/sessions/import` — copy one agent session into this
+ * console's session list. Resolves the raw body; `importDecision` owns the
+ * navigation rule so the store and the node test agree.
+ */
+export async function importAgentHistorySession(
+  client: NiniClientType,
+  agentId: string,
+  input: { id: string; title?: string },
+  signal?: AbortSignal,
+): Promise<unknown> {
+  return client.transport.request<unknown>(
+    'POST',
+    agentHistoryImportPath(agentId),
+    { id: input.id, ...(input.title ? { title: input.title } : {}) },
+    signal ? { signal } : undefined,
+  );
+}
 
 export {
   DEFAULT_BASE_URL,

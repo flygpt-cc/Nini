@@ -132,6 +132,14 @@ const REPLAY_ANSWER = [
   '客户端侧必须按 `seq` 去重，否则重连补发会把同一段增量渲染两遍。',
 ].join('');
 
+interface MockAgentHistorySeed {
+  id: string;
+  title: string;
+  cwd: string;
+  updated_at: string;
+  messages: number;
+}
+
 interface MockPtyState {
   cwd: string;
   buffer: string;
@@ -167,9 +175,16 @@ export class MockTransport implements Transport {
   private closed = false;
   /** ADR-0006 demo: two agents by default; `?mock=1&agents=single` hides them. */
   private readonly multiAgents: boolean;
+  /** Phase 4 demo: `agents.history` + two pages of agent-owned sessions. */
+  private readonly withAgentHistory: boolean;
+  /** agentId → its own session log (60 rows, served in two pages). */
+  private readonly agentHistorySeeds = new Map<string, MockAgentHistorySeed[]>();
+  /** `agentId:historySessionId` → imported Nini session id. */
+  private readonly importedHistory = new Map<string, string>();
 
-  constructor(options: { agents?: boolean } = {}) {
+  constructor(options: { agents?: boolean; agentHistory?: boolean } = {}) {
     this.multiAgents = options.agents !== false;
+    this.withAgentHistory = options.agentHistory !== false;
     const sessionA: Session = {
       id: 'ses_demo_auth',
       title: '重构 app 路由分发',
@@ -733,6 +748,7 @@ export class MockTransport implements Transport {
           'insights.context',
           'mock',
           ...(this.multiAgents ? ['agents.multi'] : []),
+          ...(this.multiAgents && this.withAgentHistory ? ['agents.history'] : []),
         ],
         model: 'echo',
         model_source: 'echo',
@@ -745,6 +761,37 @@ export class MockTransport implements Transport {
         throw new NiniApiError(404, 'agents_unsupported', 'this daemon runs a single agent');
       }
       return ok(this.agentsPayload());
+    }
+    /* phase 4: one agent's own session log + import */
+    const historyMatch = /^\/api\/agents\/([^/]+)\/sessions(?:\/import)?$/.exec(pathname);
+    if (historyMatch) {
+      if (!this.multiAgents || !this.withAgentHistory) {
+        throw new NiniApiError(
+          501,
+          'agent_history_unsupported',
+          'this agent does not expose its session history',
+        );
+      }
+      const agentId = decodeURIComponent(historyMatch[1] ?? '');
+      if (!this.agentsPayload().items.some((agent) => agent.id === agentId)) {
+        throw new NiniApiError(404, 'agent_not_found', `unknown agent ${agentId}`);
+      }
+      const seeds = this.historySeeds(agentId);
+      if (method === 'POST' && pathname.endsWith('/import')) {
+        return ok(this.importHistorySession(agentId, seeds, payload));
+      }
+      if (method === 'GET') {
+        const limit = Math.max(1, Math.min(200, Number(query.get('limit') ?? '50') || 50));
+        const start = Math.max(0, Number(query.get('before') ?? '0') || 0);
+        const slice = seeds.slice(start, start + limit);
+        const next = start + slice.length;
+        const more = next < seeds.length;
+        return ok({
+          items: slice,
+          has_more: more,
+          next_before: more ? String(next) : null,
+        });
+      }
     }
     if (method === 'GET' && pathname === '/api/providers') {
       // Mock is the zero-backend demo: no real catalogue, so the model panel
@@ -973,6 +1020,87 @@ export class MockTransport implements Transport {
         },
       ],
     };
+  }
+
+  /**
+   * 60 deterministic agent-owned rows. The first page (`limit=50`) leaves 10
+   * for 「加载更多」, so `?mock=1` exercises the real cursor path.
+   */
+  private historySeeds(agentId: string): MockAgentHistorySeed[] {
+    const cached = this.agentHistorySeeds.get(agentId);
+    if (cached) return cached;
+    const topics = [
+      '重构路由分发',
+      '解释事件重放',
+      '整理发布检查单',
+      '梳理快照分页',
+      '排查 401 认证',
+      '统一终端配色',
+      '给插件补回归',
+      '清理 CSS 变量',
+      '拆分子代理面板',
+      '复盘一次超时',
+      '补齐 i18n 缺失键',
+      '审查上下文裁剪',
+      '对齐协议字段',
+      '整理 ADR 索引',
+      '复现移动端抽屉',
+    ];
+    const cwds = [
+      WORKSPACE,
+      `${WORKSPACE}/apps/web`,
+      '/Users/example/demo/agent-lab',
+      '/Users/example/demo/nini-app/packages/nini-sdk-ts',
+    ];
+    const base = Date.now() - 30 * 60_000;
+    const seeds: MockAgentHistorySeed[] = Array.from({ length: 60 }, (_, index) => ({
+      id: `ses_hist_${agentId}_${String(index + 1).padStart(2, '0')}`,
+      title: `${topics[index % topics.length]} · ${agentId} #${index + 1}`,
+      cwd: cwds[index % cwds.length] ?? WORKSPACE,
+      updated_at: new Date(base - index * 2_600_000).toISOString(),
+      messages: 4 + ((index * 7) % 130),
+    }));
+    this.agentHistorySeeds.set(agentId, seeds);
+    return seeds;
+  }
+
+  /**
+   * Import one agent row. The first call creates a real Nini session (with one
+   * seeded exchange so the chat is not blank); a repeat call answers the same
+   * session with `already:true`, which is what the panel uses to jump directly.
+   */
+  private importHistorySession(
+    agentId: string,
+    seeds: MockAgentHistorySeed[],
+    payload: Record<string, unknown>,
+  ): { session: Session; already: boolean } {
+    const historyId = typeof payload.id === 'string' ? payload.id : '';
+    const seed = seeds.find((row) => row.id === historyId);
+    if (!seed) throw new NiniApiError(404, 'not_found', '未知的 agent 历史会话');
+    const key = `${agentId}:${historyId}`;
+    const existingId = this.importedHistory.get(key);
+    const existing = existingId ? this.sessions.get(existingId) : undefined;
+    if (existing) return { session: existing, already: true };
+
+    const title =
+      typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : seed.title;
+    const session: Session = {
+      id: uid('ses'),
+      title,
+      cwd: seed.cwd,
+      model: 'claude-sonnet-4-6',
+      status: 'idle',
+      created_at: now(),
+      updated_at: now(),
+      ...(this.multiAgents ? { agent: agentId } : {}),
+    };
+    this.sessions.set(session.id, session);
+    this.importedHistory.set(key, session.id);
+    this.seedExchange(session.id, seed.title, [
+      { type: 'text', text: `这是从 ${agentId} 导入的历史会话（mock 数据）。` },
+    ]);
+    this.emit('session.created', session.id, { session });
+    return { session, already: false };
   }
 
   private createSession(input: {

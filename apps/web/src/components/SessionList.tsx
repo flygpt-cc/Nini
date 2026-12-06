@@ -27,6 +27,7 @@ import type { Session } from '../lib/types';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { AgentSelect } from './AgentPicker';
+import { AgentHistoryDialog, AgentHistoryLink } from './AgentHistory';
 import { PinIcon } from './PinIcon';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 import { SessionRenameDialog } from './SessionRenameDialog';
@@ -110,6 +111,8 @@ export function SessionList({
   const [renaming, setRenaming] = useState<Session | null>(null);
   const [renameSaving, setRenameSaving] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  /** Phase 4: the 「Agent 历史」 panel (entry is capability-gated inside). */
+  const [historyOpen, setHistoryOpen] = useState(false);
   /** Element that opened the dialog; focus goes back there on cancel. */
   const triggerRef = useRef<HTMLElement | null>(null);
 
@@ -644,6 +647,8 @@ export function SessionList({
         <div className="session-scroll-tail" aria-hidden="true" />
       </div>
 
+      <AgentHistoryLink onOpen={() => setHistoryOpen(true)} />
+
       <footer className="session-footer" title={t('session.footer')}>
         <span className="session-footer-project">{project}</span>
         <span className="session-footer-sep" aria-hidden="true">
@@ -685,6 +690,8 @@ export function SessionList({
           onClose={() => setSheet(null)}
         />
       )}
+
+      {historyOpen && <AgentHistoryDialog onClose={() => setHistoryOpen(false)} />}
     </div>
   );
 }

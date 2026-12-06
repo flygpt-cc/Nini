@@ -3097,6 +3097,79 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '发送消息会由后端报错，仍可继续编辑会话。',
     en: 'Sending still goes through the daemon, which will report the error.',
   },
+  /* Phase 4 — browse an agent's own session log (`agents.history`). */
+  'agentHistory.entry': {
+    zh: 'Agent 历史',
+    en: 'Agent history',
+  },
+  'agentHistory.entryHint': {
+    zh: '浏览这个 agent 自己保存的会话',
+    en: 'Browse the sessions this agent kept for itself',
+  },
+  'agentHistory.eyebrow': {
+    zh: 'Agent 历史',
+    en: 'Agent history',
+  },
+  'agentHistory.title': {
+    zh: '浏览 agent 自己的会话',
+    en: "Browse an agent's own sessions",
+  },
+  'agentHistory.hint': {
+    zh: '选中一条会话即可导入并打开；导入只会复制到本机，不会改动 agent 记录。',
+    en: 'Open a row to import and open it here. Importing only copies; the agent log is untouched.',
+  },
+  'agentHistory.agent': {
+    zh: 'Agent',
+    en: 'Agent',
+  },
+  'agentHistory.chooseAgent': {
+    zh: '选择 agent',
+    en: 'Choose an agent',
+  },
+  'agentHistory.state.loading': {
+    zh: '正在加载历史会话…',
+    en: 'Loading history…',
+  },
+  'agentHistory.state.unsupported': {
+    zh: '当前 agent 不支持浏览历史',
+    en: 'This agent does not support history browsing',
+  },
+  'agentHistory.state.unsupportedBody': {
+    zh: '升级 service 或换一个支持 agents.history 的 agent 后再试。',
+    en: 'Upgrade the service or pick an agent that advertises agents.history.',
+  },
+  'agentHistory.state.error': {
+    zh: '历史会话加载失败',
+    en: 'Could not load history',
+  },
+  'agentHistory.empty': {
+    zh: '这个 agent 没有历史会话',
+    en: 'This agent has no history sessions',
+  },
+  'agentHistory.emptyBody': {
+    zh: '换一个 agent，或先让它跑几轮对话再回来。',
+    en: 'Pick another agent, or run a few turns with this one first.',
+  },
+  'agentHistory.loadMore': {
+    zh: '加载更多',
+    en: 'Load more',
+  },
+  'agentHistory.loadFailed': {
+    zh: '加载下一页失败：{message}',
+    en: 'Could not load the next page: {message}',
+  },
+  'agentHistory.messages': {
+    zh: '{n} 条消息',
+    en: '{n} messages',
+  },
+  'agentHistory.importing': {
+    zh: '导入中…',
+    en: 'Importing…',
+  },
+  'agentHistory.importFailed': {
+    zh: '导入失败：{message}',
+    en: 'Import failed: {message}',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */
