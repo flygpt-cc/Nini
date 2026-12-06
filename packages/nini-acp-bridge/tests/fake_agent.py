@@ -1,0 +1,349 @@
+#!/usr/bin/env python3
+"""A fake ACP agent used by the bridge tests.
+
+It speaks the same stdio NDJSON JSON-RPC 2.0 as ``opencode acp`` but has no model:
+every frame is deterministic, which is what lets the tests assert exact event
+order instead of "something happened".
+
+Modes
+-----
+``normal``      prompt → thought + two text chunks + usage, then ``end_turn``
+``cancel``      prompt waits for ``session/cancel``, then answers ``cancelled``
+``permission``  prompt asks the client for permission, then answers ``end_turn``
+``fail``        prompt answers ``-32000 Authentication required``
+``silent``      prompt (and unknown methods) never answer — for timeout tests
+``exit``        the process exits immediately after spawn
+
+Flags
+-----
+``--log PATH``        append one JSON line per received frame (tests read it)
+``--no-list``         do not advertise/implement ``session/list``
+``--fail-new``        answer ``session/new`` with ``-32000`` (create must 502)
+``--die-once FILE``   exit(3) on the first launch, create FILE, succeed on retry
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from collections.abc import Mapping
+from typing import Any
+
+
+class FakeAcpAgent:
+    def __init__(self, args: argparse.Namespace) -> None:
+        self.args = args
+        self.next_session = 1
+        self.sessions: dict[str, dict[str, Any]] = {}
+        self.config: dict[str, list[dict[str, Any]]] = {}
+        self.pending_prompt: dict[str, Any] | None = None
+        self.permission_for: dict[int | str, str] = {}
+
+    # ------------------------------------------------------------------ output
+    def send(self, frame: Mapping[str, Any]) -> None:
+        sys.stdout.write(json.dumps(frame, ensure_ascii=False, separators=(",", ":")) + "\n")
+        sys.stdout.flush()
+
+    def log(self, kind: str, frame: Mapping[str, Any]) -> None:
+        if not self.args.log:
+            return
+        row = {"kind": kind, **dict(frame)}
+        with open(self.args.log, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+    def result(self, request_id: Any, value: Any) -> None:
+        self.send({"jsonrpc": "2.0", "id": request_id, "result": value})
+
+    def error(self, request_id: Any, code: int, message: str) -> None:
+        self.send(
+            {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {"code": code, "message": message},
+            }
+        )
+
+    def notify(self, method: str, params: Mapping[str, Any]) -> None:
+        self.send({"jsonrpc": "2.0", "method": method, "params": dict(params)})
+
+    def update(self, session_id: str, update: Mapping[str, Any]) -> None:
+        self.notify("session/update", {"sessionId": session_id, "update": dict(update)})
+
+    def request(self, request_id: int, method: str, params: Mapping[str, Any]) -> None:
+        self.send({"jsonrpc": "2.0", "id": request_id, "method": method, "params": dict(params)})
+
+    # ------------------------------------------------------------------- model
+    def model_options(self, current: str = "default/model") -> list[dict[str, Any]]:
+        return [
+            {
+                "id": "model",
+                "type": "select",
+                "currentValue": current,
+                "options": [
+                    {"value": current, "name": current},
+                    {"value": "deepseek-mainland/deepseek-flash", "name": "deepseek-flash"},
+                ],
+            }
+        ]
+
+    def capabilities(self) -> dict[str, Any]:
+        session_caps: dict[str, Any] = {"close": {}, "delete": {}, "fork": {}, "resume": {}}
+        if not self.args.no_list:
+            session_caps["list"] = {}
+        return {
+            "loadSession": True,
+            "promptCapabilities": {"embeddedContext": True, "image": True},
+            "sessionCapabilities": session_caps,
+        }
+
+    # ------------------------------------------------------------------ frames
+    def handle(self, frame: dict[str, Any]) -> None:
+        method = frame.get("method")
+        request_id = frame.get("id")
+        params = frame.get("params") or {}
+        if not isinstance(params, dict):
+            params = {}
+        if not isinstance(method, str):
+            self.handle_response(request_id, frame)
+            return
+        if request_id is not None:
+            self.log("request", frame)
+        else:
+            self.log("notification", frame)
+        handlers = {
+            "initialize": self.on_initialize,
+            "session/new": self.on_new,
+            "session/prompt": self.on_prompt,
+            "session/set_config_option": self.on_set_config,
+            "session/list": self.on_list,
+            "session/delete": self.on_delete,
+            "session/cancel": self.on_cancel,
+        }
+        handler = handlers.get(method)
+        if handler is None:
+            if self.args.mode == "silent":
+                return
+            if request_id is not None:
+                self.error(request_id, -32601, f"method not found: {method}")
+            return
+        handler(request_id, params)
+
+    def initialize(self, request_id: Any, params: dict[str, Any]) -> None:
+        self.result(
+            request_id,
+            {
+                "protocolVersion": 1,
+                "agentCapabilities": self.capabilities(),
+                "authMethods": [
+                    {
+                        "id": "fake-login",
+                        "name": "Login with fake",
+                        "description": "none needed",
+                    }
+                ],
+                "agentInfo": {"name": "Fake ACP", "version": "0.0.1"},
+            },
+        )
+
+    def on_initialize(self, request_id: Any, params: dict[str, Any]) -> None:
+        self.initialize(request_id, params)
+
+    def on_new(self, request_id: Any, params: dict[str, Any]) -> None:
+        if self.args.fail_new:
+            self.error(
+                request_id, -32000, "Authentication required: provider authentication required"
+            )
+            return
+        session_id = f"ses_acp_{self.next_session}"
+        self.next_session += 1
+        self.sessions[session_id] = {
+            "sessionId": session_id,
+            "title": "fake session",
+            "cwd": params.get("cwd") or "/tmp",
+            "updatedAt": "2026-12-06T00:00:00.000Z",
+        }
+        self.config[session_id] = self.model_options()
+        self.result(request_id, {"sessionId": session_id, "configOptions": self.config[session_id]})
+
+    def on_set_config(self, request_id: Any, params: dict[str, Any]) -> None:
+        session_id = params.get("sessionId")
+        value = params.get("value")
+        options = self.model_options(value if isinstance(value, str) else "default/model")
+        if isinstance(session_id, str):
+            self.config[session_id] = options
+        self.result(request_id, {"configOptions": options})
+
+    def on_list(self, request_id: Any, params: dict[str, Any]) -> None:
+        if self.args.no_list:
+            self.error(request_id, -32601, "method not found: session/list")
+            return
+        self.result(request_id, {"sessions": list(self.sessions.values())})
+
+    def on_delete(self, request_id: Any, params: dict[str, Any]) -> None:
+        session_id = params.get("sessionId")
+        if isinstance(session_id, str):
+            self.sessions.pop(session_id, None)
+        self.result(request_id, {})
+
+    # ------------------------------------------------------------------ prompt
+    def on_prompt(self, request_id: Any, params: dict[str, Any]) -> None:
+        session_id = params.get("sessionId") or "ses_unknown"
+        mode = self.args.mode
+        if mode == "silent":
+            return
+        if mode == "fail":
+            self.error(
+                request_id, -32000, "Authentication required: provider authentication required"
+            )
+            return
+        if mode == "cancel":
+            self.pending_prompt = {
+                "request_id": request_id,
+                "session_id": session_id,
+                "mode": "cancel",
+            }
+            return
+        if mode == "permission":
+            self.pending_prompt = {
+                "request_id": request_id,
+                "session_id": session_id,
+                "mode": "permission",
+            }
+            self.permission_for[9001] = session_id
+            self.request(
+                9001,
+                "session/request_permission",
+                {
+                    "sessionId": session_id,
+                    "toolCall": {
+                        "toolCallId": "tc1",
+                        "title": "bash",
+                        "kind": "execute",
+                        "status": "pending",
+                        "rawInput": {"command": "ls"},
+                    },
+                    "options": [
+                        {"optionId": "allow_once", "name": "Allow once", "kind": "allow_once"},
+                        {"optionId": "allow_always", "name": "Always", "kind": "allow_always"},
+                        {"optionId": "reject_once", "name": "Reject", "kind": "reject_once"},
+                    ],
+                },
+            )
+            return
+        self.emit_prompt_updates(session_id)
+        self.result(
+            request_id,
+            {
+                "stopReason": "end_turn",
+                "usage": {
+                    "inputTokens": 11,
+                    "outputTokens": 2,
+                    "totalTokens": 13,
+                    "thoughtTokens": 3,
+                    "cachedReadTokens": 4,
+                },
+            },
+        )
+
+    def emit_prompt_updates(self, session_id: str, text: str = "ok") -> None:
+        self.update(
+            session_id,
+            {
+                "sessionUpdate": "agent_thought_chunk",
+                "messageId": "msg_acp_1",
+                "content": {"type": "text", "text": "think"},
+            },
+        )
+        for index, chunk in enumerate(text):
+            self.update(
+                session_id,
+                {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "msg_acp_1",
+                    "content": {"type": "text", "text": chunk},
+                },
+            )
+            _ = index
+        self.update(
+            session_id,
+            {
+                "sessionUpdate": "usage_update",
+                "used": 100,
+                "size": 1000,
+                "cost": {"amount": 0.0, "currency": "USD"},
+            },
+        )
+
+    def on_cancel(self, request_id: Any, params: dict[str, Any]) -> None:
+        if self.pending_prompt is None:
+            return
+        session_id = self.pending_prompt["session_id"]
+        self.emit_prompt_updates(session_id, text="stopped")
+        self.result(self.pending_prompt["request_id"], {"stopReason": "cancelled"})
+        self.pending_prompt = None
+
+    # -------------------------------------------------------------- responses
+    def handle_response(self, request_id: Any, frame: dict[str, Any]) -> None:
+        self.log("response", frame)
+        if request_id != 9001 or self.pending_prompt is None:
+            return
+        pending = self.pending_prompt
+        self.pending_prompt = None
+        outcome = (frame.get("result") or {}).get("outcome") or {}
+        option = outcome.get("optionId") if isinstance(outcome, dict) else None
+        text = "ok" if isinstance(option, str) and option.startswith("allow") else "denied"
+        self.emit_prompt_updates(pending["session_id"], text=text)
+        self.result(
+            pending["request_id"],
+            {
+                "stopReason": "end_turn",
+                "usage": {"inputTokens": 1, "outputTokens": 1},
+            },
+        )
+
+    # -------------------------------------------------------------------- run
+    def run(self) -> int:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                frame = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(frame, dict):
+                self.handle(frame)
+        return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="fake-acp-agent")
+    parser.add_argument(
+        "--mode",
+        default="normal",
+        choices=["normal", "cancel", "permission", "fail", "silent", "exit"],
+    )
+    parser.add_argument("--log", default=None)
+    parser.add_argument("--no-list", action="store_true")
+    parser.add_argument("--fail-new", action="store_true")
+    parser.add_argument("--die-once", default=None)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    if args.die_once:
+        from pathlib import Path
+
+        marker = Path(args.die_once)
+        if not marker.exists():
+            marker.write_text("died once\n", encoding="utf-8")
+            return 3
+    if args.mode == "exit":
+        return 0
+    return FakeAcpAgent(args).run()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

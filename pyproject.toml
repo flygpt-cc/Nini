@@ -15,6 +15,7 @@ dependencies = [
     "nini-core",
     "nini-client",
     "nini-adapter",
+    "nini-acp-bridge",
     "echo-agent",
 ]
 
@@ -28,6 +29,7 @@ nini-protocol = { workspace = true }
 nini-core = { workspace = true }
 nini-client = { workspace = true }
 nini-adapter = { workspace = true }
+nini-acp-bridge = { workspace = true }
 echo-agent = { workspace = true }
 
 [dependency-groups]
@@ -55,6 +57,7 @@ members = [
     "packages/nini-core",
     "packages/nini-client",
     "packages/nini-adapter",
+    "packages/nini-acp-bridge",
     "examples/echo-agent",
 ]
 

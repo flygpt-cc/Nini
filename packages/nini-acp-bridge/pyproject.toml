@@ -1,0 +1,25 @@
+[project]
+name = "nini-acp-bridge"
+version = "0.1.0"
+description = "Bridge the Nini Runtime Adapter contract (§25) onto the Agent Client Protocol (ACP)"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.12"
+dependencies = [
+    "nini-adapter",
+    "nini-protocol",
+]
+
+[project.scripts]
+nini-acp-bridge = "nini_acp_bridge.__main__:main"
+
+[tool.uv.sources]
+nini-adapter = { workspace = true }
+nini-protocol = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["nini_acp_bridge"]

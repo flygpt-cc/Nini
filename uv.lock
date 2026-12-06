@@ -11,6 +11,7 @@ resolution-markers = [
 members = [
     "echo-agent",
     "nini",
+    "nini-acp-bridge",
     "nini-adapter",
     "nini-cli",
     "nini-client",
@@ -498,6 +499,21 @@ requires-dist = [
 ]
 
 [[package]]
+name = "nini-acp-bridge"
+version = "0.1.0"
+source = { editable = "packages/nini-acp-bridge" }
+dependencies = [
+    { name = "nini-adapter" },
+    { name = "nini-protocol" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "nini-adapter", editable = "packages/nini-adapter" },
+    { name = "nini-protocol", editable = "packages/nini-protocol" },
+]
+
+[[package]]
 name = "nini-adapter"
 version = "0.4.4"
 source = { editable = "packages/nini-adapter" }
@@ -661,6 +677,7 @@ source = { virtual = "." }
 dependencies = [
     { name = "echo-agent" },
     { name = "nini" },
+    { name = "nini-acp-bridge" },
     { name = "nini-adapter" },
     { name = "nini-cli" },
     { name = "nini-client" },
@@ -686,6 +703,7 @@ dev = [
 requires-dist = [
     { name = "echo-agent", editable = "examples/echo-agent" },
     { name = "nini", editable = "apps/nini" },
+    { name = "nini-acp-bridge", editable = "packages/nini-acp-bridge" },
     { name = "nini-adapter", editable = "packages/nini-adapter" },
     { name = "nini-cli", editable = "apps/nini-cli" },
     { name = "nini-client", editable = "packages/nini-client" },

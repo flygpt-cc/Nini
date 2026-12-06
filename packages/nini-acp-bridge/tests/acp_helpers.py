@@ -1,0 +1,140 @@
+"""Shared test doubles: a fake ACP command and a transport-free bridge harness."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any
+
+from nini_acp_bridge.bridge import AcpBridge
+from nini_adapter.protocol import encode, request
+
+FAKE_AGENT = Path(__file__).with_name("fake_agent.py")
+
+
+def fake_command(
+    log: Path,
+    *,
+    mode: str = "normal",
+    no_list: bool = False,
+    fail_new: bool = False,
+    die_once: Path | None = None,
+) -> list[str]:
+    command = [sys.executable, str(FAKE_AGENT), "--mode", mode, "--log", str(log)]
+    if no_list:
+        command.append("--no-list")
+    if fail_new:
+        command.append("--fail-new")
+    if die_once is not None:
+        command.extend(["--die-once", str(die_once)])
+    return command
+
+
+def read_log(path: Path) -> list[dict[str, Any]]:
+    if not path.exists():
+        return []
+    rows: list[dict[str, Any]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line:
+            rows.append(json.loads(line))
+    return rows
+
+
+class Harness:
+    """Drive a bridge without a transport: NDJSON in, frames out."""
+
+    def __init__(self, bridge: AcpBridge) -> None:
+        self.bridge = bridge
+        self.sent: list[dict[str, Any]] = []
+        bridge._attach(self._send)
+
+    async def _send(self, text: str) -> None:
+        self.sent.append(json.loads(text))
+
+    async def call(
+        self, method: str, params: dict[str, Any] | None = None, id_: int = 1
+    ) -> dict[str, Any]:
+        start = len(self.sent)
+        await self.bridge._on_line(encode(request(id_, method, params or {})))
+        return next(frame for frame in self.sent[start:] if frame.get("id") == id_)
+
+    async def result(self, method: str, params: dict[str, Any] | None = None) -> Any:
+        frame = await self.call(method, params)
+        assert "error" not in frame, frame
+        return frame["result"]
+
+    async def error(self, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        frame = await self.call(method, params)
+        assert "error" in frame, frame
+        return frame["error"]
+
+    def events(self, start: int = 0) -> list[dict[str, Any]]:
+        return [frame["params"] for frame in self.sent[start:] if frame.get("method") == "event"]
+
+    def event_types(self, start: int = 0) -> list[str]:
+        return [event["type"] for event in self.events(start)]
+
+    async def wait_events(
+        self,
+        predicate: Callable[[list[dict[str, Any]]], bool],
+        *,
+        start: int = 0,
+        timeout: float = 5.0,
+    ) -> list[dict[str, Any]]:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + timeout
+        while True:
+            events = self.events(start)
+            if predicate(events):
+                return events
+            if loop.time() > deadline:
+                raise AssertionError(
+                    f"timed out waiting for events; got {[event['type'] for event in events]}"
+                )
+            await asyncio.sleep(0.01)
+
+    async def wait_type(
+        self, type_: str, *, start: int = 0, timeout: float = 5.0
+    ) -> list[dict[str, Any]]:
+        return await self.wait_events(
+            lambda events: any(event["type"] == type_ for event in events),
+            start=start,
+            timeout=timeout,
+        )
+
+    def find(self, type_: str, start: int = 0) -> dict[str, Any] | None:
+        for event in self.events(start):
+            if event["type"] == type_:
+                return event
+        return None
+
+
+@asynccontextmanager
+async def running_bridge(
+    tmp_path: Path,
+    command: list[str],
+    **kwargs: Any,
+) -> AsyncIterator[tuple[AcpBridge, Harness]]:
+    kwargs.setdefault("request_timeout", 3.0)
+    kwargs.setdefault("permission_timeout", 1.0)
+    kwargs.setdefault("abort_timeout", 3.0)
+    kwargs.setdefault("backoff", (0.01, 0.02, 0.05))
+    kwargs.setdefault("restart_window", 60.0)
+    bridge = AcpBridge(
+        command=command,
+        state_dir=tmp_path / "state",
+        **kwargs,
+    )
+    harness = Harness(bridge)
+    try:
+        yield bridge, harness
+    finally:
+        await bridge.on_shutdown()
+
+
+__all__ = ["FAKE_AGENT", "Harness", "fake_command", "read_log", "running_bridge"]
