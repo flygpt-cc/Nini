@@ -274,8 +274,9 @@ macOS shell read the same layout. This is file-system isolation, not an account 
 ### Bring your own MCP servers and models
 
 MCP connectors are managed by the daemon (`/api/mcp/**`, `~/.nini/mcp.json`, mode 0600),
-with CLI and desktop management UIs. V1 speaks stdio MCP; remote MCP servers are skipped by
-the importer and must be configured another way.
+with CLI and desktop management UIs. A connector speaks either stdio (`command`) or MCP
+Streamable HTTP (`url` + optional `headers`); the two are mutually exclusive. OAuth, GET
+streams and resumability are not implemented — auth headers come from the config.
 
 Models are OpenAI-compatible. `~/.nini/providers.json` holds providers and a default model;
 the resolution order is environment variables, then `providers.json`, then the built-in

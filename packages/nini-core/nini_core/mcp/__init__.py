@@ -2,18 +2,19 @@
 
 Public surface::
 
-    from nini_core.mcp import load_mcp_config, McpManager, McpStdioClient
+    from nini_core.mcp import load_mcp_config, McpManager, McpStdioClient, HttpMcpClient
 
 * :mod:`nini_core.mcp.config`  — ``~/.nini/mcp.json`` loading / validation
-* :mod:`nini_core.mcp.client`  — stdio JSON-RPC client (handshake, tools, restarts)
+* :mod:`nini_core.mcp.client`  — stdio + Streamable HTTP JSON-RPC clients
 * :mod:`nini_core.mcp.tools`   — namespaced tools + schema/argument bridge
-* :mod:`nini_core.mcp.manager` — process lifecycle bound to the runtime
+* :mod:`nini_core.mcp.manager` — connector lifecycle bound to the runtime
 """
 
 from __future__ import annotations
 
 from .client import (
     PROTOCOL_VERSION,
+    HttpMcpClient,
     McpError,
     McpProtocolError,
     McpRemoteError,
@@ -47,6 +48,7 @@ __all__ = [
     "STATE_RUNNING",
     "STATE_STARTING",
     "STATE_STOPPED",
+    "HttpMcpClient",
     "McpConfig",
     "McpConfigError",
     "McpError",

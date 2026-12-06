@@ -331,6 +331,41 @@ daemon 的 home 是 `~/.nini/workspaces/<name>`。常见文件：
 relay 不需要备份：它无库、无 volume、无 payload。备份与迁移见
 [`OPERATIONS.md`](OPERATIONS.md) §4.8。
 
+### 7.1 MCP 连接器：stdio 与 Streamable HTTP
+
+`~/.nini/mcp.json` 的每个条目按字段选择传输，两种互斥：
+
+| 条目 | 传输 | 实现 |
+| --- | --- | --- |
+| `command`（+ `args` / `env` / `cwd`） | stdio，逐行 NDJSON | `McpStdioClient` |
+| `url`（`http://` / `https://`，可选 `headers`） | MCP Streamable HTTP | `HttpMcpClient` |
+| `url` 为 `ws://` / `wss://`，或同时给 `command` 和 `url` | — | 配置错误，跳过该条目并告警 |
+
+```json
+{
+  "mcpServers": {
+    "remote": {
+      "url": "https://mcp.example.com/mcp",
+      "headers": {"Authorization": "Bearer ${MCP_TOKEN}"},
+      "autoApprove": ["search"]
+    }
+  }
+}
+```
+
+HTTP 客户端语义：
+
+- 每个 JSON-RPC 请求是 `POST`，请求头固定带
+  `Content-Type: application/json` 与 `Accept: application/json, text/event-stream`；
+  配置里的 `headers` 原样附加（`${VAR}` 展开），`ws://` 不实现。
+- 响应可以是普通 JSON，也可以是 `text/event-stream`：从 `data:` 行（可跨多行、跨传输块）
+  拼出 JSON-RPC 消息，`[DONE]` 视为流结束。
+- `initialize` 响应里的 `Mcp-Session-Id` 在后续请求回传；服务端返回 `404` / `410`
+  （会话被回收）时客户端重新 `initialize` 一次并重放当前请求，仍失败才报错。
+- `initialize` / `notifications/initialized` / `tools/list` / `tools/call` 与 stdio
+  共用同一套 `McpError` 映射和工具注册表；超时默认 30s。
+- 未实现：OAuth（授权头由配置提供）、GET 长连接流、`Last-Event-ID` 断点续传。
+
 ---
 
 ## 8. ADR 索引

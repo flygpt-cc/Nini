@@ -89,7 +89,6 @@ def test_invalid_server_entry_is_skipped_unless_strict(tmp_path):
         {
             "good": {"command": "ok-server"},
             "no-command": {"args": ["x"]},
-            "http": {"url": "https://example.test/mcp"},
             "bad-args": {"command": "srv", "args": "not-a-list"},
             "bad name!": {"command": "srv"},
             "double__underscore": {"command": "srv"},
@@ -99,7 +98,6 @@ def test_invalid_server_entry_is_skipped_unless_strict(tmp_path):
     assert list(config.servers) == ["good"]
     joined = "\n".join(config.warnings)
     assert "no-command" in joined
-    assert "HTTP/SSE" in joined
     assert "bad-args" in joined
     assert "bad name!" in joined
     assert "__" in joined

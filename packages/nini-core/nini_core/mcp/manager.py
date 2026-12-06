@@ -1,4 +1,8 @@
-"""Owns the MCP server processes and keeps the tool registry in sync.
+"""Owns the MCP connector clients and keeps the tool registry in sync.
+
+Each server is a :class:`~nini_core.mcp.client.McpStdioClient` (``command``) or
+:class:`~nini_core.mcp.client.HttpMcpClient` (``url``); the registry bridge,
+name sanitisation and ``autoApprove`` rules are identical for both.
 
 ``McpManager`` is deliberately defensive: one connector that fails to start (or
 crashes later) must never take down the runtime. Failures are recorded per
@@ -18,6 +22,7 @@ from ..permission import PermissionManager
 from ..tools.base import ToolContext, ToolRegistry
 from .client import (
     REQUEST_TIMEOUT,
+    HttpMcpClient,
     McpError,
     McpStdioClient,
     McpToolInfo,
@@ -51,7 +56,7 @@ class McpManager:
         self.timeout = float(timeout)
         self.env = dict(env) if env is not None else None
         self._client_factory = client_factory
-        self._clients: dict[str, McpStdioClient] = {}
+        self._clients: dict[str, McpStdioClient | HttpMcpClient] = {}
         self._tool_names: dict[str, list[str]] = {}
         self._remote_tools: dict[str, dict[str, str]] = {}
         self._states: dict[str, dict[str, Any]] = {}
@@ -108,7 +113,7 @@ class McpManager:
                 results[name] = STATE_RUNNING
         return results
 
-    async def _start_server(self, name: str) -> McpStdioClient:
+    async def _start_server(self, name: str) -> McpStdioClient | HttpMcpClient:
         cfg = self.config.get(name)
         if cfg is None:
             raise McpError(f"unknown MCP server: {name}")
@@ -119,6 +124,8 @@ class McpManager:
 
         if self._client_factory is not None:
             client = self._client_factory(cfg, timeout=self.timeout, env=self.env)
+        elif cfg.transport == "http":
+            client = HttpMcpClient(cfg, timeout=self.timeout)
         else:
             client = McpStdioClient(cfg, timeout=self.timeout, env=self.env)
         try:
@@ -170,7 +177,7 @@ class McpManager:
         self._states.clear()
         return await self.start_all()
 
-    async def restart(self, name: str) -> McpStdioClient:
+    async def restart(self, name: str) -> McpStdioClient | HttpMcpClient:
         if self.config.get(name) is None:
             raise McpError(f"unknown MCP server: {name}")
         return await self._start_server(name)
@@ -179,7 +186,7 @@ class McpManager:
         await self._stop_server(name)
         self._states[name] = self._state(name, STATE_STOPPED)
 
-    async def start(self, name: str) -> McpStdioClient:
+    async def start(self, name: str) -> McpStdioClient | HttpMcpClient:
         return await self._start_server(name)
 
     async def __aenter__(self) -> McpManager:
@@ -258,6 +265,8 @@ class McpManager:
                 **state,
                 "name": name,
                 "command": cfg.command,
+                "transport": cfg.transport,
+                "url": cfg.url,
                 "autoApprove": cfg.auto_approve,
                 "autoApproveTools": list(cfg.auto_approve_tools),
                 "restarts": client.restarts if client is not None else 0,

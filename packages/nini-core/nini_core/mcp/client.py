@@ -1,23 +1,31 @@
-"""Minimal stdio JSON-RPC 2.0 client for MCP servers.
+"""JSON-RPC 2.0 clients for MCP servers (stdio and Streamable HTTP).
 
 No third-party SDK: the protocol is small and every byte we accept from a
-child process is untrusted, so the framing, id correlation, timeouts and
-restart policy live here where they can be tested.
+child process or remote server is untrusted, so the framing, id correlation,
+timeouts and restart/session policy live here where they can be tested.
 
-Wire format
------------
-One JSON object per line on stdin/stdout (MCP stdio transport). ``stderr`` is
-*not* protocol traffic: it is drained into a bounded ring buffer for
-diagnostics and never parsed.
+Transports
+----------
+* :class:`McpStdioClient` — one JSON object per line on stdin/stdout (MCP
+  stdio transport). ``stderr`` is *not* protocol traffic: it is drained into a
+  bounded ring buffer for diagnostics and never parsed.
+* :class:`HttpMcpClient` — JSON-RPC over HTTP ``POST`` (MCP Streamable HTTP).
+  Responses may be a plain JSON body or a ``text/event-stream``; SSE ``data:``
+  lines are reassembled into a JSON-RPC message. ``Mcp-Session-Id`` returned by
+  ``initialize`` is echoed on later requests; a ``404``/``410`` means the server
+  forgot the session, so the client re-initializes once and retries.
 
 Lifecycle
 ---------
-``start()`` spawns the child, sends ``initialize``, then
+stdio: ``start()`` spawns the child, sends ``initialize``, then
 ``notifications/initialized``. ``close()`` sends ``notifications/exit``, waits
 2s, terminates, waits 2s, kills. A child that died is restarted lazily on the
 next request, at most ``max_restarts`` times per ``restart_window`` seconds —
 in-flight requests are failed instead of being replayed, because replaying a
 ``tools/call`` could duplicate a side effect.
+
+HTTP: ``start()`` creates the httpx client and runs the handshake. ``close()``
+closes the connection pool. There is no process to restart.
 """
 
 from __future__ import annotations
@@ -32,6 +40,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+import httpx
 
 from .._version import __version__
 from .config import McpServerConfig
@@ -556,6 +566,358 @@ class McpStdioClient:
         await self.close()
 
 
+class HttpMcpClient:
+    """One MCP server spoken to over MCP Streamable HTTP.
+
+    Every JSON-RPC request is an HTTP ``POST``; the response is either a JSON
+    body or an SSE stream whose ``data:`` payloads carry the JSON-RPC message.
+    The client is intentionally small: no OAuth, no GET stream, no resumability
+    (``Last-Event-ID``). Headers such as ``Authorization`` come from the config.
+    """
+
+    def __init__(
+        self,
+        config: McpServerConfig,
+        *,
+        timeout: float = REQUEST_TIMEOUT,
+        protocol_version: str = PROTOCOL_VERSION,
+        transport: httpx.AsyncBaseTransport | None = None,
+    ) -> None:
+        self.config = config
+        self.timeout = float(timeout)
+        self.protocol_version = protocol_version
+        # Test seam: ``httpx.MockTransport`` exercises HTTP/SSE without a socket.
+        self._transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._session_id: str | None = None
+        self._initialized = False
+        self._closed = False
+        self._start_lock = asyncio.Lock()
+        self._next_id = 0
+        self.restarts = 0
+
+        self.server_info: dict[str, Any] = {}
+        self.capabilities: dict[str, Any] = {}
+        self.negotiated_protocol: str | None = None
+
+    # -- state -------------------------------------------------------------
+    @property
+    def name(self) -> str:
+        return self.config.name
+
+    @property
+    def is_running(self) -> bool:
+        return self._initialized and not self._closed and self._client is not None
+
+    @property
+    def pid(self) -> int | None:
+        return None
+
+    @property
+    def returncode(self) -> int | None:
+        return None
+
+    @property
+    def session_id(self) -> str | None:
+        return self._session_id
+
+    def stderr_tail(self, limit: int = STDERR_LINES) -> list[str]:
+        return []
+
+    def stderr_text(self, limit: int = STDERR_LINES) -> str:
+        return ""
+
+    # -- connection / handshake --------------------------------------------
+    async def start(self) -> None:
+        await self._ensure_started()
+
+    async def _ensure_started(self) -> None:
+        if self._closed:
+            raise McpError(f"MCP client '{self.name}' is closed")
+        if self._initialized and self._client is not None:
+            return
+        async with self._start_lock:
+            if self._closed:
+                raise McpError(f"MCP client '{self.name}' is closed")
+            if self._initialized and self._client is not None:
+                return
+            if self._client is None:
+                self._client = self._make_client()
+            await self._handshake()
+
+    def _make_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            timeout=httpx.Timeout(self.timeout),
+            transport=self._transport,
+        )
+
+    async def _handshake(self) -> None:
+        # A fresh handshake means a fresh session; never echo a stale id.
+        self._session_id = None
+        self._next_id += 1
+        payload = {
+            "jsonrpc": "2.0",
+            "id": self._next_id,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": self.protocol_version,
+                "capabilities": {},
+                "clientInfo": {"name": CLIENT_NAME, "version": CLIENT_VERSION},
+            },
+        }
+        result = await self._request_payload(payload, timeout=self.timeout, allow_reinit=False)
+        if not isinstance(result, dict):
+            raise McpProtocolError(f"MCP server '{self.name}' returned a non-object initialize")
+        self.server_info = dict(result.get("serverInfo") or {})
+        self.capabilities = dict(result.get("capabilities") or {})
+        self.negotiated_protocol = result.get("protocolVersion") or self.protocol_version
+        await self._send_notification("notifications/initialized", None)
+        self._initialized = True
+
+    # -- request / notify ---------------------------------------------------
+    async def request(
+        self, method: str, params: Any = None, *, timeout: float | None = None
+    ) -> Any:
+        await self._ensure_started()
+        effective = self.timeout if timeout is None else float(timeout)
+        self._next_id += 1
+        payload = {
+            "jsonrpc": "2.0",
+            "id": self._next_id,
+            "method": method,
+            "params": {} if params is None else params,
+        }
+        return await self._request_payload(payload, timeout=effective, allow_reinit=True)
+
+    async def notify(self, method: str, params: Any = None) -> None:
+        await self._ensure_started()
+        await self._send_notification(method, params)
+
+    async def _send_notification(self, method: str, params: Any) -> None:
+        payload: dict[str, Any] = {"jsonrpc": "2.0", "method": method}
+        if params is not None:
+            payload["params"] = params
+        response = await self._post(payload)
+        if response.status_code >= 400:
+            raise McpError(
+                f"MCP server '{self.name}' rejected {method}: HTTP {response.status_code}"
+            )
+
+    async def _request_payload(
+        self, payload: dict[str, Any], *, timeout: float, allow_reinit: bool
+    ) -> Any:
+        request_id = payload.get("id")
+        method = payload.get("method")
+        try:
+            return await asyncio.wait_for(
+                self._exchange(payload, request_id=request_id, allow_reinit=allow_reinit),
+                timeout=timeout,
+            )
+        except TimeoutError:
+            raise McpTimeout(
+                f"MCP server '{self.name}' did not answer {method} within {timeout:g}s"
+            ) from None
+
+    async def _exchange(
+        self, payload: dict[str, Any], *, request_id: Any, allow_reinit: bool
+    ) -> Any:
+        response = await self._post(payload)
+        if response.status_code in (404, 410) and allow_reinit:
+            log.info(
+                "MCP HTTP session for %s expired (HTTP %s); re-initializing",
+                self.name,
+                response.status_code,
+            )
+            self._initialized = False
+            self._session_id = None
+            await self._handshake()
+            response = await self._post(payload)
+        if response.status_code >= 400:
+            raise McpError(
+                f"MCP server '{self.name}' returned HTTP {response.status_code} "
+                f"for {payload.get('method')}"
+            )
+        return await self._decode(response, request_id=request_id)
+
+    async def _post(self, payload: dict[str, Any]) -> httpx.Response:
+        client = self._client
+        if client is None or self._closed:
+            raise McpError(f"MCP client '{self.name}' is not connected")
+        headers: dict[str, str] = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        headers.update(self.config.headers)
+        if self._session_id:
+            headers["Mcp-Session-Id"] = self._session_id
+        if self.negotiated_protocol:
+            headers["MCP-Protocol-Version"] = self.negotiated_protocol
+        try:
+            response = await client.post(self.config.url or "", json=payload, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise McpTimeout(
+                f"MCP server '{self.name}' did not answer {payload.get('method')} "
+                f"within {self.timeout:g}s"
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise McpError(f"MCP server '{self.name}' request failed: {exc}") from exc
+        session = response.headers.get("mcp-session-id")
+        if session:
+            self._session_id = session
+        return response
+
+    # -- response decoding --------------------------------------------------
+    async def _decode(self, response: httpx.Response, *, request_id: Any) -> Any:
+        if request_id is None:
+            return {}
+        content_type = response.headers.get("content-type", "").lower()
+        if "text/event-stream" in content_type:
+            return await self._decode_sse(response, request_id=request_id)
+        text = response.text
+        if not text.strip():
+            raise McpProtocolError(
+                f"MCP server '{self.name}' returned an empty response for id {request_id}"
+            )
+        try:
+            message = json.loads(text)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise McpProtocolError(
+                f"MCP server '{self.name}' returned non-JSON: {text[:120]}"
+            ) from exc
+        result = self._consume_message(message, request_id=request_id)
+        if result is None:
+            raise McpProtocolError(
+                f"MCP server '{self.name}' replied with an unrelated message (id {request_id})"
+            )
+        return result
+
+    async def _decode_sse(self, response: httpx.Response, *, request_id: Any) -> Any:
+        data_lines: list[str] = []
+        async for line in response.aiter_lines():
+            if line == "":
+                if data_lines:
+                    result = self._consume_sse_event("\n".join(data_lines), request_id=request_id)
+                    data_lines = []
+                    if result is not None:
+                        return result
+                continue
+            if line.startswith(":"):
+                # SSE comment / keep-alive.
+                continue
+            if line.startswith("data:"):
+                data_lines.append(line[5:].lstrip())
+            # ``event:`` / ``id:`` / ``retry:`` are not needed for one-shot calls.
+        if data_lines:
+            result = self._consume_sse_event("\n".join(data_lines), request_id=request_id)
+            if result is not None:
+                return result
+        raise McpProtocolError(
+            f"MCP server '{self.name}' stream ended without a response for id {request_id}"
+        )
+
+    def _consume_sse_event(self, data: str, *, request_id: Any) -> Any:
+        if data.strip() == "[DONE]":
+            # Some servers terminate the stream with a sentinel; the result must
+            # have been delivered in an earlier event.
+            return None
+        try:
+            message = json.loads(data)
+        except (json.JSONDecodeError, ValueError) as exc:
+            raise McpProtocolError(
+                f"MCP server '{self.name}' sent non-JSON SSE data: {data[:120]}"
+            ) from exc
+        return self._consume_message(message, request_id=request_id)
+
+    def _consume_message(self, message: Any, *, request_id: Any) -> Any:
+        if not isinstance(message, dict):
+            raise McpProtocolError(f"MCP server '{self.name}' sent a non-object message")
+        if "method" in message or message.get("id") != request_id:
+            # A server notification, an unrelated response, or a server->client
+            # request. HTTP has no long-lived channel to answer it on, so ignore.
+            return None
+        error = message.get("error")
+        if error is not None:
+            if isinstance(error, dict):
+                raise McpRemoteError(
+                    str(error.get("message") or "MCP error"),
+                    remote_code=(error.get("code") if isinstance(error.get("code"), int) else None),
+                    data=error.get("data"),
+                )
+            raise McpRemoteError(str(error))
+        result = message.get("result")
+        return result if result is not None else {}
+
+    # -- MCP operations -----------------------------------------------------
+    async def list_tools(self, *, timeout: float | None = None) -> list[McpToolInfo]:
+        tools: list[McpToolInfo] = []
+        seen: set[str] = set()
+        cursor: str | None = None
+        for _ in range(MAX_TOOL_PAGES):
+            params: dict[str, Any] = {} if cursor is None else {"cursor": cursor}
+            result = await self.request("tools/list", params, timeout=timeout)
+            if not isinstance(result, dict):
+                raise McpProtocolError(f"MCP server '{self.name}' returned a non-object tools/list")
+            page = result.get("tools")
+            if page is None:
+                page = []
+            if not isinstance(page, list):
+                raise McpProtocolError(
+                    f"MCP server '{self.name}' returned a non-list tools payload"
+                )
+            for item in page:
+                if not isinstance(item, dict):
+                    continue
+                tool = McpToolInfo.from_payload(item)
+                if not tool.name or tool.name in seen:
+                    continue
+                seen.add(tool.name)
+                tools.append(tool)
+            next_cursor = result.get("nextCursor")
+            if not isinstance(next_cursor, str) or not next_cursor:
+                return tools
+            cursor = next_cursor
+        log.warning("MCP server %s exceeded %s tool pages; stopping", self.name, MAX_TOOL_PAGES)
+        return tools
+
+    async def call_tool(
+        self,
+        tool: str,
+        arguments: dict[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> dict[str, Any]:
+        result = await self.request(
+            "tools/call",
+            {"name": tool, "arguments": dict(arguments or {})},
+            timeout=timeout,
+        )
+        if not isinstance(result, dict):
+            raise McpProtocolError(f"MCP server '{self.name}' returned a non-object tools/call")
+        return result
+
+    # -- shutdown -----------------------------------------------------------
+    async def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._initialized = False
+        client, self._client = self._client, None
+        self._session_id = None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001 - shutdown must never raise
+                pass
+        log.debug("closed MCP HTTP client %s", self.name)
+
+    async def __aenter__(self) -> HttpMcpClient:
+        await self.start()
+        return self
+
+    async def __aexit__(self, *exc_info: object) -> None:
+        await self.close()
+
+
 __all__ = [
     "CLIENT_NAME",
     "CLIENT_VERSION",
@@ -564,6 +926,7 @@ __all__ = [
     "REQUEST_TIMEOUT",
     "RESTART_WINDOW",
     "STDERR_LINES",
+    "HttpMcpClient",
     "McpError",
     "McpProtocolError",
     "McpRemoteError",
