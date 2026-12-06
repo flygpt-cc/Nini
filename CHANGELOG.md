@@ -1,5 +1,25 @@
 # Changelog
 
+## [0.4.11] - 2026-12-06
+
+### Added
+
+- browse an external agent's own sessions and import one into Nini: the web
+  console and the phone get an "agent history" panel (paged, 50 per page),
+  backed by `GET /api/agents/{id}/sessions` and
+  `POST /api/agents/{id}/sessions/import`, plus the optional §25 methods
+  `sessions.remote` / `sessions.adopt`. The list defaults to the daemon
+  workspace (`?scope=all` for everything) and an imported session loads its
+  history on first open, paged from `transcripts.db`
+- the ACP bridge can speak ACP over streamable HTTP (`--acp-http`,
+  `--acp-connect`, repeatable `--acp-header`), which is how WorkBuddy's
+  `codebuddy --acp --serve` is reached; the CLI still needs one `/login`
+
+### Fixed
+
+- deleting a Nini session never calls the agent's `session/delete`: an adopted
+  session can be removed from Nini and still be re-imported from the agent
+
 ## [0.4.10] - 2026-12-06
 
 ### Fixed
