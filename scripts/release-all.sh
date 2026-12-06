@@ -36,6 +36,14 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The release steps must run on the repo venv (3.12). The system `python3` on
+# macOS is 3.9, which cannot import the workspace (no tomllib / no fastapi).
+VENV_PY="$ROOT/.venv/bin/python"
+if [[ -x "$VENV_PY" ]]; then
+  PY="$VENV_PY"
+else
+  PY="$(command -v python3 || true)"
+fi
 cd "$ROOT"
 
 VERSION=""
@@ -49,7 +57,7 @@ DEPLOY_HOST="${NINI_DEPLOY_HOST:-root@120.27.195.16}"
 DEPLOY_ROOT="${NINI_DEPLOY_ROOT:-/opt/nini/web}"
 SERVICE_PORT="${NINI_SERVICE_PORT:-4096}"
 STATIC_BASE="${NINI_STATIC_BASE:-https://nini.flygpt.cc}"
-TEST_CMD="${NINI_TEST_CMD:-python3 -m pytest -q}"
+TEST_CMD="${NINI_TEST_CMD:-$PY -m pytest -q}"
 REPO_SLUG="${NINI_REPO_SLUG:-xusai2014/Nini}"
 
 TOTAL_STEPS=7
@@ -127,7 +135,7 @@ pypi_token() {
     printf '%s' "$UV_PUBLISH_TOKEN"
     return
   fi
-  python3 - <<'PY' 2>/dev/null || true
+  "$PY" - <<'PY' 2>/dev/null || true
 import configparser, pathlib
 p = configparser.ConfigParser()
 p.read(pathlib.Path.home() / ".pypirc")
@@ -136,7 +144,7 @@ PY
 }
 
 version_gt() { # 0 when $1 > $2 (both X.Y.Z)
-  python3 - "$1" "$2" <<'PY'
+  "$PY" - "$1" "$2" <<'PY'
 import sys
 try:
     a = tuple(int(x) for x in sys.argv[1].split("."))
@@ -201,7 +209,7 @@ fi
 
 printf '[preflight 2/7] target version > current version\n'
 set +e
-check_out="$(python3 scripts/bump-version.py --check 2>&1)"
+check_out="$("$PY" scripts/bump-version.py --check 2>&1)"
 check_rc=$?
 set -e
 if [[ "$check_rc" -ne 0 ]]; then
@@ -321,7 +329,7 @@ skip_step() {
 # 1. bump + uv sync
 # ---------------------------------------------------------------------------
 begin_step 1 "bump version + uv sync"
-run_shell "python3 scripts/bump-version.py $VERSION"
+run_shell "\"$PY\" scripts/bump-version.py $VERSION"
 run_shell "uv sync"
 finish_step
 
@@ -480,7 +488,7 @@ else
   for _ in $(seq 1 60); do
     info_json="$(curl -fsS -m 5 "http://127.0.0.1:$SERVICE_PORT/api/info" 2>/dev/null || true)"
     if [[ -n "$info_json" ]]; then
-      seen="$(printf '%s' "$info_json" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
+      seen="$(printf '%s' "$info_json" | "$PY" -c 'import json,sys; print(json.load(sys.stdin).get("version",""))' 2>/dev/null || true)"
       if [[ "$seen" == "$VERSION" ]]; then
         ok "/api/info version == $VERSION"
         info_ok=1
