@@ -63,6 +63,15 @@ import {
   type Trigger,
 } from '../composer/trigger';
 import { t } from '../i18n';
+import {
+  agentById,
+  agentLabel,
+  agentState,
+  agentStateKey,
+  agentTooltip,
+  isMultiAgent,
+  sessionAgentId,
+} from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useLang } from '../lang/useLang';
 import { queueLayout } from '../queue/layout';
@@ -157,6 +166,8 @@ export function ChatScreen({
     createSession,
     api,
     config,
+    capabilities,
+    agents: agentCatalogue,
   } = useStore();
   const session = getSession(state, sessionId);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
@@ -202,7 +213,10 @@ export function ChatScreen({
   const { width: windowWidth } = useWindowDimensions();
   // One-row geometry for the current window: the 390pt phone drops the hint
   // to a bare `⏎`; 430pt and iPad keep `⏎ 发送` (`docs/brand/COMPOSER.md`).
-  const rowLayout = composerRowLayout(windowWidth);  /** OS "reduce motion": skip the 120ms rail grow and freeze the pulse at 70%. */
+  const rowLayout =
+    composerRowLayout(
+      windowWidth,
+    ); /** OS "reduce motion": skip the 120ms rail grow and freeze the pulse at 70%. */
   const [reduceMotion, setReduceMotion] = useState(false);
   const railScale = useRef(new Animated.Value(0)).current;
   const railOpacity = useRef(new Animated.Value(1)).current;
@@ -403,8 +417,7 @@ export function ChatScreen({
   const ready = canUseRest && phase === 'online';
   const hasDraft = text.trim().length > 0;
   const canSend = ready && hasDraft && !uploads.busy;
-  const canPick =
-    ready && !uploads.busy && uploads.count < uploads.maxImages;
+  const canPick = ready && !uploads.busy && uploads.count < uploads.maxImages;
   // One weight ladder for every client (`docs/brand/COMPOSER.md` §States).
   const composerInput = {
     offline: !ready,
@@ -737,6 +750,12 @@ export function ChatScreen({
   // for them to act on, so the header renders no tools at all. A read-only
   // sub-session also exposes no tools (terminal is writable).
   const toolTabs = readOnly ? [] : chatToolTabs(session !== null);
+  // ADR-0006: badge only when the daemon is multi-agent and the row names an
+  // agent; a single-agent daemon renders exactly the old subtitle line.
+  const boundAgent = isMultiAgent(capabilities)
+    ? agentById(agentCatalogue, sessionAgentId(session))
+    : null;
+  const boundState = boundAgent ? agentState(boundAgent) : 'running';
 
   return (
     <View style={[styles.flex, { paddingBottom: keyboard.inset }]} onLayout={onPaneLayout}>
@@ -774,6 +793,34 @@ export function ChatScreen({
                     }`
                   : t('mobile.chat.syncing')}
               </Text>
+              {boundAgent ? (
+                <View
+                  testID="agent-badge"
+                  accessibilityLabel={t('agents.badgeAria', { name: agentLabel(boundAgent) })}
+                  style={[
+                    styles.agentBadge,
+                    boundState !== 'running' ? styles.agentBadgeWarn : null,
+                  ]}
+                >
+                  <Text
+                    style={[
+                      styles.agentBadgeText,
+                      boundState !== 'running' ? styles.agentBadgeTextWarn : null,
+                    ]}
+                    numberOfLines={1}
+                  >
+                    {agentLabel(boundAgent)}
+                  </Text>
+                  {boundState !== 'running' ? (
+                    <Text
+                      style={styles.agentBadgeWarnMark}
+                      accessibilityLabel={agentTooltip(boundAgent, t(agentStateKey(boundAgent)))}
+                    >
+                      !
+                    </Text>
+                  ) : null}
+                </View>
+              ) : null}
               {toolTabs.length > 0 ? (
                 <View style={styles.tools} testID="chat-tools">
                   {toolTabs.map((tab) => (
@@ -784,10 +831,7 @@ export function ChatScreen({
                       accessibilityRole="button"
                       accessibilityLabel={t(tab.labelKey)}
                       testID={tab.testID}
-                      style={({ pressed }) => [
-                        styles.toolButton,
-                        pressed ? styles.pressed : null,
-                      ]}
+                      style={({ pressed }) => [styles.toolButton, pressed ? styles.pressed : null]}
                     >
                       <Text style={styles.toolGlyph}>{tab.glyph}</Text>
                       <Text style={styles.toolText}>{t(tab.labelKey)}</Text>
@@ -925,218 +969,218 @@ export function ChatScreen({
           sized from what this band and the header leave over. A read-only child
           view has no composer at all: no send, no stop, no approvals. */}
       {readOnly ? null : (
-      <View onLayout={onBottomLayout}>
-        <ScrollView
-          // Approval cards / relay notice can be tall; they scroll instead of
-          // pushing the composer off screen (SE + keyboard is the tight case).
-          style={chromeMax === null ? undefined : { maxHeight: chromeMax }}
-          keyboardShouldPersistTaps="always"
-          bounces={false}
-        >
-          <PermissionBar
-            requests={permissions}
-            onResolve={resolvePermission}
-            flash={permissionFlash}
+        <View onLayout={onBottomLayout}>
+          <ScrollView
+            // Approval cards / relay notice can be tall; they scroll instead of
+            // pushing the composer off screen (SE + keyboard is the tight case).
+            style={chromeMax === null ? undefined : { maxHeight: chromeMax }}
+            keyboardShouldPersistTaps="always"
+            bounces={false}
+          >
+            <PermissionBar
+              requests={permissions}
+              onResolve={resolvePermission}
+              flash={permissionFlash}
+            />
+
+            {transport === 'relay' ? (
+              <Pressable
+                onPress={() => setRelayExpanded((value) => !value)}
+                hitSlop={8}
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.chat.relayHint')}
+                style={styles.relayRow}
+              >
+                {/* One line by default so the relay notice never eats the input
+                  area; tap to read the full sentence. */}
+                <Text style={styles.relayHint} numberOfLines={relayExpanded ? undefined : 1}>
+                  {relayExpanded ? t('mobile.chat.relayHint') : t('mobile.chat.relayHintShort')}
+                </Text>
+              </Pressable>
+            ) : null}
+
+            {composerNotice ? (
+              <Pressable onPress={() => setComposerNotice(null)} style={styles.composerNotice}>
+                <Text style={styles.composerNoticeText}>{composerNotice}</Text>
+                <Text style={styles.composerNoticeClose}>✕</Text>
+              </Pressable>
+            ) : null}
+          </ScrollView>
+
+          {/* §34: the turn stopped at the continuation cap — offer `继续`, never
+            send it. Hidden again the moment the user sends anything. */}
+          <CheckpointBar
+            exhausted={checkpointStopped}
+            onContinue={() => void continueStoppedTurn()}
+            disabled={!ready || running || sending}
           />
 
-          {transport === 'relay' ? (
-            <Pressable
-              onPress={() => setRelayExpanded((value) => !value)}
-              hitSlop={8}
-              accessibilityRole="button"
-              accessibilityLabel={t('mobile.chat.relayHint')}
-              style={styles.relayRow}
-            >
-              {/* One line by default so the relay notice never eats the input
-                  area; tap to read the full sentence. */}
-              <Text style={styles.relayHint} numberOfLines={relayExpanded ? undefined : 1}>
-                {relayExpanded ? t('mobile.chat.relayHint') : t('mobile.chat.relayHintShort')}
-              </Text>
-            </Pressable>
-          ) : null}
+          {/* §28: one compact line per waiting prompt, above the composer. */}
+          <QueueBar
+            items={queued}
+            maxHeight={queue.queueHeight}
+            rowsHeight={queue.rowsMaxHeight}
+            width={frame.cardWidth}
+            onPromote={(queueId) => void promoteQueued(sessionId, queueId)}
+            onRemove={(queueId) => void removeQueued(sessionId, queueId)}
+          />
 
-          {composerNotice ? (
-            <Pressable onPress={() => setComposerNotice(null)} style={styles.composerNotice}>
-              <Text style={styles.composerNoticeText}>{composerNotice}</Text>
-              <Text style={styles.composerNoticeClose}>✕</Text>
-            </Pressable>
-          ) : null}
-        </ScrollView>
-
-        {/* §34: the turn stopped at the continuation cap — offer `继续`, never
-            send it. Hidden again the moment the user sends anything. */}
-        <CheckpointBar
-          exhausted={checkpointStopped}
-          onContinue={() => void continueStoppedTurn()}
-          disabled={!ready || running || sending}
-        />
-
-        {/* §28: one compact line per waiting prompt, above the composer. */}
-        <QueueBar
-          items={queued}
-          maxHeight={queue.queueHeight}
-          rowsHeight={queue.rowsMaxHeight}
-          width={frame.cardWidth}
-          onPromote={(queueId) => void promoteQueued(sessionId, queueId)}
-          onRemove={(queueId) => void removeQueued(sessionId, queueId)}
-        />
-
-        <View
-          onLayout={onComposerLayout}
-          accessibilityLabel={t('mobile.composer.aria')}
-          style={[
-            styles.composer,
-            {
-              // Outer margins never stack with the keyboard: the pane itself is
-              // lifted by `keyboard.inset`, and the card keeps its 12/16pt floor
-              // so the input sits just above the keyboard instead of under it.
-              width: frame.cardWidth,
-              marginBottom: frame.bottom,
-              // The one hairline is `colors.line`; focus lights the bottom edge.
-              borderBottomColor: visual.bottomBrand ? colors.indigo : colors.line,
-            },
-          ]}
-        >
-          {/* 3px left rail: hidden at idle, grows in 120ms on focus, pulses
-              while a turn runs, faint when offline. */}
-          <Animated.View
-            pointerEvents="none"
-            testID="composer-rail"
+          <View
+            onLayout={onComposerLayout}
+            accessibilityLabel={t('mobile.composer.aria')}
             style={[
-              styles.rail,
+              styles.composer,
               {
-                backgroundColor: visual.railFaint ? colors.line : colors.indigo,
-                opacity: railOpacity,
-                transform: [{ scaleY: railScale }],
+                // Outer margins never stack with the keyboard: the pane itself is
+                // lifted by `keyboard.inset`, and the card keeps its 12/16pt floor
+                // so the input sits just above the keyboard instead of under it.
+                width: frame.cardWidth,
+                marginBottom: frame.bottom,
+                // The one hairline is `colors.line`; focus lights the bottom edge.
+                borderBottomColor: visual.bottomBrand ? colors.indigo : colors.line,
               },
             ]}
-          />
-          {/* docs/UPLOADS.md: picked images sit as chips above the input, with
-              the transport's limit (`4 × 10 MiB` / `2 × 1.5 MiB`) visible. */}
-          <AttachmentChips api={uploads} />
-
-          {/* Label row frames the editable line from above: `+ 图片` + `输入` /
-              `输入中` on the left, `↑` priority send + the key hint on the right. */}
-          <View style={styles.labelRow} testID="composer-label-row">
-            <Pressable
-              onPress={() => void uploads.pick()}
-              disabled={!canPick}
-              accessibilityRole="button"
-              accessibilityLabel={t('mobile.upload.add')}
-              accessibilityHint={t('mobile.upload.addHint', { limit: uploads.limitLabel })}
-              testID="composer-attach"
-              hitSlop={COMPOSER_ATTACH_HIT_SLOP}
-              style={({ pressed }) => [
-                styles.attach,
-                !canPick ? styles.attachDisabled : null,
-                pressed ? styles.pressed : null,
+          >
+            {/* 3px left rail: hidden at idle, grows in 120ms on focus, pulses
+              while a turn runs, faint when offline. */}
+            <Animated.View
+              pointerEvents="none"
+              testID="composer-rail"
+              style={[
+                styles.rail,
+                {
+                  backgroundColor: visual.railFaint ? colors.line : colors.indigo,
+                  opacity: railOpacity,
+                  transform: [{ scaleY: railScale }],
+                },
               ]}
-            >
-              <Text style={[styles.attachGlyph, !canPick ? styles.attachGlyphDisabled : null]}>
-                ＋
-              </Text>
-              <Text style={[styles.attachLabel, !canPick ? styles.attachGlyphDisabled : null]}>
-                {t('mobile.upload.addShort')}
-              </Text>
-            </Pressable>
-            <Text
-              style={[styles.label, visual.railActive ? styles.labelActive : null]}
-              numberOfLines={1}
-              testID="composer-label"
-            >
-              {t(composerLabel)}
-            </Text>
-            <View style={styles.labelRight}>
-              {visual.state === 'offline' ? null : (
-                <Pressable
-                  onPress={() => void send(true)}
-                  disabled={!canSend || sending}
-                  accessibilityRole="button"
-                  accessibilityLabel={t('mobile.queue.prioritySend')}
-                  accessibilityHint={t('mobile.queue.prioritySendHint')}
-                  testID="composer-priority-send"
-                  hitSlop={12}
-                  style={({ pressed }) => [
-                    styles.priority,
-                    !canSend ? styles.priorityDisabled : null,
-                    pressed ? styles.pressed : null,
-                  ]}
-                >
-                  <Text style={styles.priorityIcon}>↑</Text>
-                </Pressable>
-              )}
-              {composerHint ? (
-                <Text style={styles.hint} numberOfLines={1} testID="composer-hint">
-                  {t(composerHint)}
+            />
+            {/* docs/UPLOADS.md: picked images sit as chips above the input, with
+              the transport's limit (`4 × 10 MiB` / `2 × 1.5 MiB`) visible. */}
+            <AttachmentChips api={uploads} />
+
+            {/* Label row frames the editable line from above: `+ 图片` + `输入` /
+              `输入中` on the left, `↑` priority send + the key hint on the right. */}
+            <View style={styles.labelRow} testID="composer-label-row">
+              <Pressable
+                onPress={() => void uploads.pick()}
+                disabled={!canPick}
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.upload.add')}
+                accessibilityHint={t('mobile.upload.addHint', { limit: uploads.limitLabel })}
+                testID="composer-attach"
+                hitSlop={COMPOSER_ATTACH_HIT_SLOP}
+                style={({ pressed }) => [
+                  styles.attach,
+                  !canPick ? styles.attachDisabled : null,
+                  pressed ? styles.pressed : null,
+                ]}
+              >
+                <Text style={[styles.attachGlyph, !canPick ? styles.attachGlyphDisabled : null]}>
+                  ＋
                 </Text>
-              ) : null}
+                <Text style={[styles.attachLabel, !canPick ? styles.attachGlyphDisabled : null]}>
+                  {t('mobile.upload.addShort')}
+                </Text>
+              </Pressable>
+              <Text
+                style={[styles.label, visual.railActive ? styles.labelActive : null]}
+                numberOfLines={1}
+                testID="composer-label"
+              >
+                {t(composerLabel)}
+              </Text>
+              <View style={styles.labelRight}>
+                {visual.state === 'offline' ? null : (
+                  <Pressable
+                    onPress={() => void send(true)}
+                    disabled={!canSend || sending}
+                    accessibilityRole="button"
+                    accessibilityLabel={t('mobile.queue.prioritySend')}
+                    accessibilityHint={t('mobile.queue.prioritySendHint')}
+                    testID="composer-priority-send"
+                    hitSlop={12}
+                    style={({ pressed }) => [
+                      styles.priority,
+                      !canSend ? styles.priorityDisabled : null,
+                      pressed ? styles.pressed : null,
+                    ]}
+                  >
+                    <Text style={styles.priorityIcon}>↑</Text>
+                  </Pressable>
+                )}
+                {composerHint ? (
+                  <Text style={styles.hint} numberOfLines={1} testID="composer-hint">
+                    {t(composerHint)}
+                  </Text>
+                ) : null}
+              </View>
+            </View>
+            <View style={styles.inputRow}>
+              <Text
+                style={styles.prompt}
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+              >
+                ›
+              </Text>
+              <TextInput
+                value={text}
+                onChangeText={changeText}
+                placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
+                placeholderTextColor={colors.muted}
+                editable={ready}
+                multiline
+                testID="composer-input"
+                accessibilityLabel={t('mobile.composer.input.label')}
+                onFocus={() => {
+                  // Coming back to the input re-opens the sheet for a live trigger.
+                  menuDismissed.current = false;
+                  setInputFocused(true);
+                }}
+                onBlur={() => setInputFocused(false)}
+                onSelectionChange={(event) => {
+                  const caret = event.nativeEvent.selection.end;
+                  caretRef.current = caret;
+                  syncTrigger(textRef.current, caret);
+                }}
+                style={styles.input}
+              />
+              {/* One 44×44 slot: empty = dim outline, draft = brand fill with an
+                ink `↵`, running = filled `■` that keeps the old Stop path. */}
+              <Pressable
+                onPress={() => (running ? void stop() : void send(false))}
+                // Long-press is the same gesture for people who never find the ↑.
+                onLongPress={running ? undefined : () => void send(true)}
+                disabled={running ? aborting : !canSend || sending}
+                accessibilityRole="button"
+                accessibilityLabel={t(running ? 'action.stop' : 'action.send')}
+                testID="composer-send"
+                hitSlop={COMPOSER_SEND_HIT_SLOP}
+                style={({ pressed }) => [
+                  styles.send,
+                  visual.tone === 'filled' ? styles.sendFilled : null,
+                  visual.tone === 'stop' ? styles.sendStop : null,
+                  visual.tone === 'dim' && !canSend ? styles.sendDisabled : null,
+                  pressed ? styles.pressed : null,
+                ]}
+              >
+                {sending && !running ? (
+                  <ActivityIndicator size="small" color={SEND_INK} />
+                ) : (
+                  <Text
+                    style={[
+                      styles.sendGlyph,
+                      visual.tone === 'dim' ? styles.sendGlyphDim : styles.sendGlyphInk,
+                    ]}
+                  >
+                    {visual.tone === 'stop' ? '■' : '↵'}
+                  </Text>
+                )}
+              </Pressable>
             </View>
           </View>
-          <View style={styles.inputRow}>
-            <Text
-              style={styles.prompt}
-              accessibilityElementsHidden
-              importantForAccessibility="no-hide-descendants"
-            >
-              ›
-            </Text>
-            <TextInput
-              value={text}
-              onChangeText={changeText}
-              placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
-              placeholderTextColor={colors.muted}
-              editable={ready}
-              multiline
-              testID="composer-input"
-              accessibilityLabel={t('mobile.composer.input.label')}
-              onFocus={() => {
-                // Coming back to the input re-opens the sheet for a live trigger.
-                menuDismissed.current = false;
-                setInputFocused(true);
-              }}
-              onBlur={() => setInputFocused(false)}
-              onSelectionChange={(event) => {
-                const caret = event.nativeEvent.selection.end;
-                caretRef.current = caret;
-                syncTrigger(textRef.current, caret);
-              }}
-              style={styles.input}
-            />
-            {/* One 44×44 slot: empty = dim outline, draft = brand fill with an
-                ink `↵`, running = filled `■` that keeps the old Stop path. */}
-            <Pressable
-              onPress={() => (running ? void stop() : void send(false))}
-              // Long-press is the same gesture for people who never find the ↑.
-              onLongPress={running ? undefined : () => void send(true)}
-              disabled={running ? aborting : !canSend || sending}
-              accessibilityRole="button"
-              accessibilityLabel={t(running ? 'action.stop' : 'action.send')}
-              testID="composer-send"
-              hitSlop={COMPOSER_SEND_HIT_SLOP}
-              style={({ pressed }) => [
-                styles.send,
-                visual.tone === 'filled' ? styles.sendFilled : null,
-                visual.tone === 'stop' ? styles.sendStop : null,
-                visual.tone === 'dim' && !canSend ? styles.sendDisabled : null,
-                pressed ? styles.pressed : null,
-              ]}
-            >
-              {sending && !running ? (
-                <ActivityIndicator size="small" color={SEND_INK} />
-              ) : (
-                <Text
-                  style={[
-                    styles.sendGlyph,
-                    visual.tone === 'dim' ? styles.sendGlyphDim : styles.sendGlyphInk,
-                  ]}
-                >
-                  {visual.tone === 'stop' ? '■' : '↵'}
-                </Text>
-              )}
-            </Pressable>
-          </View>
         </View>
-      </View>
       )}
 
       {/* §28 toast: "cleared N queued prompts" / "queue action failed". Sits
@@ -1219,6 +1263,34 @@ const makeStyles = (colors: Palette) =>
       flexShrink: 1,
       fontSize: 11,
       color: colors.faint,
+    },
+    /* ADR-0006 session badge (multi-agent only). */
+    agentBadge: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      maxWidth: 120,
+      paddingHorizontal: 6,
+      borderRadius: radius.pill,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+    },
+    agentBadgeWarn: {
+      borderColor: colors.warn,
+    },
+    agentBadgeText: {
+      flexShrink: 1,
+      fontFamily: mono,
+      fontSize: 10,
+      color: colors.muted,
+    },
+    agentBadgeTextWarn: {
+      color: colors.warn,
+    },
+    agentBadgeWarnMark: {
+      fontSize: 10,
+      fontWeight: '700',
+      color: colors.warn,
     },
     tools: {
       flexDirection: 'row',

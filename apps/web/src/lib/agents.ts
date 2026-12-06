@@ -1,0 +1,151 @@
+/**
+ * Multi-agent catalogue (ADR-0006) — pure parsing + display helpers.
+ *
+ * `GET /api/agents` answers `{"items": [...], "default": "<id>"}` only on a
+ * daemon that advertises `agents.multi`; a single-agent service answers 404.
+ * Everything here is tolerant the same way `parse.ts` is: a missing field, a
+ * duplicate id or an older service must never throw, and "no catalogue" has to
+ * look exactly like the single-agent console (nothing rendered).
+ */
+
+/** One row of `GET /api/agents` / `/api/info.agents`. */
+export interface AgentInfo {
+  id: string;
+  name: string;
+  /** `stdio` / `ws` …; `null` on a service that does not say. */
+  transport: string | null;
+  /** The agent new sessions bind to when the client sends no `agent`. */
+  default: boolean;
+  /** Live connection state; `true` when the service omitted the field. */
+  running: boolean;
+  capabilities: string[];
+  /** Why the agent cannot serve a turn (spawn/handshake failure), else `null`. */
+  error: string | null;
+}
+
+export interface AgentCatalogue {
+  items: AgentInfo[];
+  /** Resolved default id (`''` when the service sent no usable catalogue). */
+  default: string;
+}
+
+/** The one capability bit that makes the selector meaningful. */
+export const AGENTS_MULTI = 'agents.multi';
+
+function rec(value: unknown): Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function str(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback;
+}
+
+/**
+ * `true` only when the daemon literally advertises the multi-agent bit.
+ *
+ * A missing/non-array `capabilities` (pre-capability daemon) and a daemon that
+ * lists one agent without the bit both mean "single agent" — no selector, no
+ * badge, byte-identical to the console before this feature.
+ */
+export function isMultiAgent(capabilities: unknown): boolean {
+  return Array.isArray(capabilities) && capabilities.includes(AGENTS_MULTI);
+}
+
+/** One catalogue row; `null` when it has no usable id. */
+export function parseAgent(raw: unknown): AgentInfo | null {
+  const r = rec(raw);
+  const id = str(r.id).trim();
+  if (!id) return null;
+  const name = str(r.name).trim() || id;
+  const capabilities = Array.isArray(r.capabilities)
+    ? r.capabilities.filter((item): item is string => typeof item === 'string')
+    : [];
+  const transport = str(r.transport).trim();
+  const error = str(r.error).trim();
+  return {
+    id,
+    name,
+    transport: transport || null,
+    default: r.default === true,
+    // Unknown running state must not paint a warning: only an explicit `false`
+    // (or an error string) marks the agent as unavailable.
+    running: typeof r.running === 'boolean' ? r.running : true,
+    capabilities,
+    error: error || null,
+  };
+}
+
+/**
+ * Parse `/api/agents` (or `/api/info.agents`).
+ *
+ * Accepts the documented `{items, default}` envelope, a bare array (an older
+ * agent bridge) and `{}`; duplicate ids keep the first row. The returned
+ * `default` is always one of the items so a caller can select it blindly.
+ */
+export function parseAgents(raw: unknown): AgentCatalogue {
+  const r = rec(raw);
+  const source = Array.isArray(raw) ? raw : Array.isArray(r.items) ? r.items : [];
+  const items: AgentInfo[] = [];
+  const seen = new Set<string>();
+  for (const entry of source) {
+    const agent = parseAgent(entry);
+    if (!agent || seen.has(agent.id)) continue;
+    seen.add(agent.id);
+    items.push(agent);
+  }
+  const declared = str(r.default).trim();
+  const declaredOk = declared && seen.has(declared) ? declared : '';
+  return { items, default: declaredOk || defaultAgentId({ items, default: '' }) || '' };
+}
+
+/** The id a fresh selection binds to; `null` when there is no catalogue. */
+export function defaultAgentId(catalogue: AgentCatalogue | null): string | null {
+  if (!catalogue || catalogue.items.length === 0) return null;
+  if (catalogue.default && catalogue.items.some((item) => item.id === catalogue.default)) {
+    return catalogue.default;
+  }
+  const flagged = catalogue.items.find((item) => item.default);
+  return (flagged ?? catalogue.items[0]).id;
+}
+
+/** Lookup that never throws; `null` when the id left the catalogue. */
+export function agentById(catalogue: AgentCatalogue | null, id: unknown): AgentInfo | null {
+  if (!catalogue || typeof id !== 'string' || !id) return null;
+  return catalogue.items.find((item) => item.id === id) ?? null;
+}
+
+/** Display name: `name` when the daemon sent one, else the id. */
+export function agentLabel(agent: AgentInfo | null | undefined): string {
+  return agent?.name || agent?.id || '';
+}
+
+/** `error` beats `running:false`: the user needs the reason, not "stopped". */
+export function agentState(agent: AgentInfo | null | undefined): 'error' | 'stopped' | 'running' {
+  if (!agent) return 'stopped';
+  if (agent.error) return 'error';
+  return agent.running ? 'running' : 'stopped';
+}
+
+/** i18n key for {@link agentState}; the caller renders `t(key)`. */
+export function agentStateKey(agent: AgentInfo | null | undefined): string {
+  return `agents.state.${agentState(agent)}`;
+}
+
+/**
+ * One-line tooltip: `name · transport · status`, dropping unknown parts.
+ *
+ * `state` is already localised by the caller, so this stays a pure formatter
+ * (the node test can assert it without installing a language).
+ */
+export function agentTooltip(agent: AgentInfo | null | undefined, state: string): string {
+  if (!agent) return '';
+  return [agentLabel(agent), agent.transport, state, agent.error].filter(Boolean).join(' · ');
+}
+
+/** `session.agent` is stored opaquely (older rows have no such field). */
+export function sessionAgentId(session: unknown): string | null {
+  const value = rec(session).agent;
+  return typeof value === 'string' && value ? value : null;
+}

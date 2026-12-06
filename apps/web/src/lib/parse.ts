@@ -70,6 +70,10 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
     parent_id: typeof r.parent_id === 'string' && r.parent_id ? r.parent_id : null,
     kind: typeof r.kind === 'string' ? r.kind : undefined,
     label: typeof r.label === 'string' ? r.label : null,
+    // ADR-0006: the agent this session is bound to. Kept verbatim (`undefined`
+    // when an older service omits it) so the header can badge it without the
+    // store needing a second request.
+    agent: typeof r.agent === 'string' && r.agent ? r.agent : undefined,
     subagent_summary:
       r.subagent_summary && typeof r.subagent_summary === 'object'
         ? (r.subagent_summary as Record<string, unknown>)

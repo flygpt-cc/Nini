@@ -10,6 +10,7 @@ import {
   isAbortError,
   requestStats,
   type ConnState,
+  type CreateSessionInput,
 } from '@nini/sdk-ts';
 import { AppState } from 'react-native';
 import {
@@ -42,6 +43,8 @@ import type {
   Session,
   SessionSnapshot,
 } from '../api/types';
+import type { AgentCatalogue } from '../agents/agents';
+import { defaultAgentId, isMultiAgent, parseAgents } from '../agents/agents';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
 import { t } from '../i18n';
@@ -49,10 +52,7 @@ import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runt
 import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
-import {
-  hasPinCapability,
-  pinSessionOnServer,
-} from '../sessions/pin';
+import { hasPinCapability, pinSessionOnServer } from '../sessions/pin';
 import { mergeSessionPage, resetFromPage } from '../sessions/paging';
 import {
   hasRenameCapability,
@@ -159,6 +159,14 @@ export interface StoreValue {
   providersError?: string;
   loadProviders(): Promise<boolean>;
   setDefaultModel(ref: string): Promise<boolean>;
+  /** ADR-0006 catalogue; only filled when `/api/info` advertises `agents.multi`. */
+  agents: AgentCatalogue | null;
+  /** Why `/api/agents` failed; `undefined` after a good read. */
+  agentsError?: string;
+  /** Agent the next `createSession()` binds to (defaults to the catalogue default). */
+  selectedAgent: string | null;
+  loadAgents(): Promise<boolean>;
+  selectAgent(id: string): void;
   connect(config: ConnectionConfig, options?: ConnectOptions): Promise<void>;
   disconnect(): Promise<void>;
   /** `fresh` bypasses the SDK's 3 s GET cache (foreground resume). */
@@ -176,7 +184,7 @@ export interface StoreValue {
   sessionLoadMoreError: string | null;
   /** Bumped when the app comes back to the foreground with a pending permission. */
   permissionFlash: number;
-  createSession(): Promise<string | null>;
+  createSession(agent?: string): Promise<string | null>;
   /**
    * `DELETE /api/sessions/{id}`, then remove the session and its messages /
    * queue / approvals locally. A 404 counts as success (the row is gone either
@@ -256,6 +264,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [capabilities, setCapabilities] = useState<string[] | null>(null);
   const [providers, setProviders] = useState<ProviderInfo[] | null>(null);
   const [providersError, setProvidersError] = useState<string | undefined>(undefined);
+  // ADR-0006: `null` until a multi-agent daemon answers `/api/agents`.
+  const [agents, setAgents] = useState<AgentCatalogue | null>(null);
+  const [agentsError, setAgentsError] = useState<string | undefined>(undefined);
+  const [selectedAgent, setSelectedAgent] = useState<string | null>(null);
   // Bumped after a resync snapshot so open screens re-pull history.
   const [epoch, setEpoch] = useState(0);
   const [sessionHasMore, setSessionHasMore] = useState(false);
@@ -295,11 +307,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     // max seq: advancing from one while a replay is still in flight would make
     // the next resume skip the gap (`bus.py`, `SEQ_SHARED_FRAMES`). The reducer
     // applies the same exclusion.
-    if (
-      typeof event.seq === 'number' &&
-      event.seq > 0 &&
-      !SEQ_SHARED_FRAMES.has(event.type)
-    ) {
+    if (typeof event.seq === 'number' && event.seq > 0 && !SEQ_SHARED_FRAMES.has(event.type)) {
       seqRef.current = Math.max(seqRef.current, event.seq);
     }
     dispatch({ type: 'event', event });
@@ -376,6 +384,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setCapabilities(null);
     setProviders(null);
     setProvidersError(undefined);
+    setAgents(null);
+    setAgentsError(undefined);
+    setSelectedAgent(null);
     seqRef.current = 0;
     openSessionRef.current = null;
     sessionCursorRef.current = null;
@@ -387,26 +398,62 @@ export function StoreProvider({ children }: PropsWithChildren) {
     pausedRef.current = false;
   }, []);
 
-  /** Read the model from `/api/info`; older services just leave echo in place. */
-  const loadModelInfo = useCallback(async (client: NiniClient) => {
+  /**
+   * ADR-0006: fetch the agent catalogue. Only called after `/api/info` has
+   * advertised `agents.multi`, so a single-agent daemon never sees the 404.
+   */
+  const loadAgents = useCallback(async () => {
+    const http = apiRef.current;
+    if (!http) return false;
     try {
-      const info = (await client.info()) as Record<string, unknown>;
-      const nextModel = typeof info.model === 'string' && info.model ? info.model : null;
-      setModel(nextModel);
-      setModelSource(typeof info.model_source === 'string' ? info.model_source : 'echo');
-      setProviderId(typeof info.provider_id === 'string' ? info.provider_id : null);
-      // Contract §32: `sessions.pin` only exists when the service advertises it;
-      // an older service answers without the field, which hides the entry.
-      setCapabilities(
-        Array.isArray(info.capabilities)
-          ? info.capabilities.filter((item): item is string => typeof item === 'string')
-          : [],
+      const raw = await http.transport.request<unknown>('GET', '/api/agents');
+      const catalogue = parseAgents(raw);
+      setAgents(catalogue);
+      setAgentsError(undefined);
+      // Keep the user's pick when it still exists; otherwise start on default.
+      setSelectedAgent((current) =>
+        current && catalogue.items.some((item) => item.id === current)
+          ? current
+          : defaultAgentId(catalogue),
       );
-    } catch {
-      // Keep echo (the connection bar still explains the state).
-      setCapabilities(null);
+      return true;
+    } catch (error) {
+      // Not fatal: no chip/badge, i.e. exactly the single-agent layout.
+      setAgents(null);
+      setAgentsError(errorMessage(error));
+      setSelectedAgent(null);
+      return false;
     }
   }, []);
+
+  const selectAgent = useCallback((id: string) => {
+    if (id) setSelectedAgent(id);
+  }, []);
+
+  /** Read the model from `/api/info`; older services just leave echo in place. */
+  const loadModelInfo = useCallback(
+    async (client: NiniClient) => {
+      try {
+        const info = (await client.info()) as Record<string, unknown>;
+        const nextModel = typeof info.model === 'string' && info.model ? info.model : null;
+        setModel(nextModel);
+        setModelSource(typeof info.model_source === 'string' ? info.model_source : 'echo');
+        setProviderId(typeof info.provider_id === 'string' ? info.provider_id : null);
+        // Contract §32: `sessions.pin` only exists when the service advertises it;
+        // an older service answers without the field, which hides the entry.
+        const capabilities = Array.isArray(info.capabilities)
+          ? info.capabilities.filter((item): item is string => typeof item === 'string')
+          : [];
+        setCapabilities(capabilities);
+        // ADR-0006: only a daemon with the bit has a catalogue to render.
+        if (isMultiAgent(capabilities)) void loadAgents();
+      } catch {
+        // Keep echo (the connection bar still explains the state).
+        setCapabilities(null);
+      }
+    },
+    [loadAgents],
+  );
 
   const loadProviders = useCallback(async () => {
     const http = apiRef.current;
@@ -627,21 +674,33 @@ export function StoreProvider({ children }: PropsWithChildren) {
     }
   }, []);
 
-  const createSession = useCallback(async () => {
-    const http = apiRef.current;
-    if (!http) {
-      reportError('sessions', new Error(t('mobile.error.notConnected.newSession')));
-      return null;
-    }
-    try {
-      const session: Session = await http.createSession({});
-      dispatch({ type: 'session', session });
-      return session.id;
-    } catch (error) {
-      reportError('sessions', error);
-      return null;
-    }
-  }, [reportError]);
+  const createSession = useCallback(
+    async (agent?: string) => {
+      const http = apiRef.current;
+      if (!http) {
+        reportError('sessions', new Error(t('mobile.error.notConnected.newSession')));
+        return null;
+      }
+      try {
+        // ADR-0006: a single-agent daemon never receives `agent` (the request
+        // body stays `{}`); a multi-aggregate one binds the pick, falling back
+        // to the catalogue default.
+        const multi = isMultiAgent(capabilities);
+        const bound = multi
+          ? (agent ?? selectedAgent ?? defaultAgentId(agents) ?? undefined)
+          : undefined;
+        const session: Session = await http.createSession({
+          ...(bound ? { agent: bound } : {}),
+        } as unknown as CreateSessionInput);
+        dispatch({ type: 'session', session });
+        return session.id;
+      } catch (error) {
+        reportError('sessions', error);
+        return null;
+      }
+    },
+    [agents, capabilities, reportError, selectedAgent],
+  );
 
   /**
    * Permanent delete (contract: `DELETE /api/sessions/{id}`).
@@ -680,45 +739,42 @@ export function StoreProvider({ children }: PropsWithChildren) {
    * unpin ⇒ back to the day its *unchanged* `updated_at` earns. A failure
    * dispatches the previous value, which is why the rollback is byte-exact.
    */
-  const setPinned = useCallback(
-    async (sessionId: string, pinned: boolean) => {
-      const http = apiRef.current;
-      if (!http) {
-        const message = t('mobile.error.notConnected.pin');
-        return { ok: false, error: message };
-      }
-      const current = stateRef.current.sessions[sessionId];
-      if (!current) {
+  const setPinned = useCallback(async (sessionId: string, pinned: boolean) => {
+    const http = apiRef.current;
+    if (!http) {
+      const message = t('mobile.error.notConnected.pin');
+      return { ok: false, error: message };
+    }
+    const current = stateRef.current.sessions[sessionId];
+    if (!current) {
+      return { ok: false, error: t('session.pinFailed') };
+    }
+    const previous = current.pinned_at ?? null;
+    dispatch({
+      type: 'session-pinned',
+      sessionId,
+      pinnedAt: pinned ? new Date().toISOString() : null,
+    });
+    try {
+      const confirmed = await pinSessionOnServer(http, sessionId, pinned);
+      if (apiRef.current !== http) {
+        dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
         return { ok: false, error: t('session.pinFailed') };
       }
-      const previous = current.pinned_at ?? null;
-      dispatch({
-        type: 'session-pinned',
-        sessionId,
-        pinnedAt: pinned ? new Date().toISOString() : null,
-      });
-      try {
-        const confirmed = await pinSessionOnServer(http, sessionId, pinned);
-        if (apiRef.current !== http) {
-          dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
-          return { ok: false, error: t('session.pinFailed') };
-        }
-        // The service answers with the authoritative row: merge it onto what we
-        // hold so a re-pin keeps the first instant and no field is dropped.
-        if (confirmed && confirmed.id === sessionId) {
-          dispatch({ type: 'session', session: { ...current, ...confirmed } as Session });
-        }
-        return { ok: true };
-      } catch {
-        dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
-        // The copy says it failed *and* that the change was reverted — the row
-        // has already moved back, so the toast only explains why.
-        const message = pinned ? t('session.pinFailed') : t('session.unpinFailed');
-        return { ok: false, error: message };
+      // The service answers with the authoritative row: merge it onto what we
+      // hold so a re-pin keeps the first instant and no field is dropped.
+      if (confirmed && confirmed.id === sessionId) {
+        dispatch({ type: 'session', session: { ...current, ...confirmed } as Session });
       }
-    },
-    [],
-  );
+      return { ok: true };
+    } catch {
+      dispatch({ type: 'session-pinned', sessionId, pinnedAt: previous });
+      // The copy says it failed *and* that the change was reverted — the row
+      // has already moved back, so the toast only explains why.
+      const message = pinned ? t('session.pinFailed') : t('session.unpinFailed');
+      return { ok: false, error: message };
+    }
+  }, []);
 
   /**
    * Contract §35: rename with an optimistic title and a rollback.
@@ -758,7 +814,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
   }, []);
 
   /** Re-read the waiting prompts (open / reconnect / after a queue action). */
-  const refreshQueue = useCallback(async (sessionId: string) => {    const http = apiRef.current;
+  const refreshQueue = useCallback(async (sessionId: string) => {
+    const http = apiRef.current;
     if (!http || !canRequest()) return false;
     try {
       const items = await fetchQueue(http, sessionId);
@@ -1153,6 +1210,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
       providersError,
       loadProviders,
       setDefaultModel,
+      agents,
+      agentsError,
+      selectedAgent,
+      loadAgents,
+      selectAgent,
       connect,
       disconnect,
       refreshSessions,
@@ -1194,6 +1256,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
       providersError,
       loadProviders,
       setDefaultModel,
+      agents,
+      agentsError,
+      selectedAgent,
+      loadAgents,
+      selectAgent,
       connect,
       disconnect,
       refreshSessions,

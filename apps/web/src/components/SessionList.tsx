@@ -26,6 +26,7 @@ import {
 import type { Session } from '../lib/types';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
+import { AgentSelect } from './AgentPicker';
 import { PinIcon } from './PinIcon';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 import { SessionRenameDialog } from './SessionRenameDialog';
@@ -380,6 +381,8 @@ export function SessionList({
 
       {creating && (
         <div className="session-create">
+          {/* ADR-0006: only a multi-agent daemon renders this row. */}
+          <AgentSelect id="session-create-agent" />
           <input
             autoFocus
             value={title}
@@ -413,6 +416,7 @@ export function SessionList({
                 n
               </span>
               <p>{t('session.empty')}</p>
+              <AgentSelect id="session-empty-agent" />
               <button
                 type="button"
                 className="btn small primary"

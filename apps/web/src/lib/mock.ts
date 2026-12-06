@@ -165,8 +165,11 @@ export class MockTransport implements Transport {
   private startedAt = Date.now();
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
+  /** ADR-0006 demo: two agents by default; `?mock=1&agents=single` hides them. */
+  private readonly multiAgents: boolean;
 
-  constructor() {
+  constructor(options: { agents?: boolean } = {}) {
+    this.multiAgents = options.agents !== false;
     const sessionA: Session = {
       id: 'ses_demo_auth',
       title: '重构 app 路由分发',
@@ -175,6 +178,7 @@ export class MockTransport implements Transport {
       status: 'idle',
       created_at: new Date(Date.now() - 3600_000).toISOString(),
       updated_at: new Date(Date.now() - 600_000).toISOString(),
+      ...(this.multiAgents ? { agent: 'alpha' } : {}),
     };
     const sessionB: Session = {
       id: 'ses_demo_replay',
@@ -184,6 +188,7 @@ export class MockTransport implements Transport {
       status: 'idle',
       created_at: new Date(Date.now() - 86_400_000).toISOString(),
       updated_at: new Date(Date.now() - 86_000_000).toISOString(),
+      ...(this.multiAgents ? { agent: 'beta' } : {}),
     };
     this.sessions.set(sessionA.id, sessionA);
     this.sessions.set(sessionB.id, sessionB);
@@ -721,11 +726,25 @@ export class MockTransport implements Transport {
         version: '0.1.0-mock',
         protocol: 1,
         workspace: WORKSPACE,
-        capabilities: ['files', 'pty', 'permissions', 'insights.context', 'mock'],
+        capabilities: [
+          'files',
+          'pty',
+          'permissions',
+          'insights.context',
+          'mock',
+          ...(this.multiAgents ? ['agents.multi'] : []),
+        ],
         model: 'echo',
         model_source: 'echo',
         provider_id: null,
+        ...(this.multiAgents ? { agents: this.agentsPayload() } : {}),
       });
+    }
+    if (method === 'GET' && pathname === '/api/agents') {
+      if (!this.multiAgents) {
+        throw new NiniApiError(404, 'agents_unsupported', 'this daemon runs a single agent');
+      }
+      return ok(this.agentsPayload());
     }
     if (method === 'GET' && pathname === '/api/providers') {
       // Mock is the zero-backend demo: no real catalogue, so the model panel
@@ -753,6 +772,7 @@ export class MockTransport implements Transport {
           title: typeof payload.title === 'string' ? payload.title : undefined,
           cwd: typeof payload.cwd === 'string' ? payload.cwd : undefined,
           model: typeof payload.model === 'string' ? payload.model : undefined,
+          agent: typeof payload.agent === 'string' ? payload.agent : undefined,
         }),
       );
     }
@@ -914,7 +934,53 @@ export class MockTransport implements Transport {
 
   /* -------------------------------------------------------------- sessions */
 
-  private createSession(input: { title?: string; cwd?: string; model?: string }): Session {
+  /**
+   * ADR-0006 demo catalogue. `beta` is deliberately stopped with an error so
+   * `?mock=1` shows the warning badge and its tooltip without a real daemon.
+   */
+  private agentsPayload(): {
+    items: Array<{
+      id: string;
+      name: string;
+      transport: string;
+      default: boolean;
+      running: boolean;
+      capabilities: Record<string, unknown>;
+      error: string | null;
+    }>;
+    default: string;
+  } {
+    return {
+      default: 'alpha',
+      items: [
+        {
+          id: 'alpha',
+          name: 'Claude Code',
+          transport: 'stdio',
+          default: true,
+          running: true,
+          capabilities: {},
+          error: null,
+        },
+        {
+          id: 'beta',
+          name: 'Codex',
+          transport: 'ws',
+          default: false,
+          running: false,
+          capabilities: {},
+          error: 'handshake failed: ws://127.0.0.1:4100 refused',
+        },
+      ],
+    };
+  }
+
+  private createSession(input: {
+    title?: string;
+    cwd?: string;
+    model?: string;
+    agent?: string;
+  }): Session {
     const session: Session = {
       id: uid('ses'),
       title: input.title?.trim() || '新会话',
@@ -923,6 +989,7 @@ export class MockTransport implements Transport {
       status: 'idle',
       created_at: now(),
       updated_at: now(),
+      ...(this.multiAgents ? { agent: input.agent ?? this.agentsPayload().default } : {}),
     };
     this.sessions.set(session.id, session);
     this.emit('session.created', session.id, { session });

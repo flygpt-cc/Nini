@@ -13,7 +13,9 @@ import {
   NiniClient,
   clearClientToken,
   createClient,
+  createSessionForAgent,
   isAbortError,
+  listAgents,
   requestStats,
   saveConnection,
   type ConnectionConfig,
@@ -23,6 +25,7 @@ import {
   type SessionsPage,
 } from '../lib/api';
 import { t } from '../lib/i18n';
+import { defaultAgentId, isMultiAgent, type AgentCatalogue } from '../lib/agents';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
@@ -206,12 +209,26 @@ export interface WebStore extends DataState {
    */
   probeProvider(input: ProviderCreatePayload): Promise<ProviderTestResult>;
 
+  /**
+   * ADR-0006: the agent catalogue. `null` means "not loaded / single agent";
+   * only filled when `/api/info` advertises `agents.multi`. A single-agent
+   * daemon therefore renders exactly the pre-selector UI.
+   */
+  agents: AgentCatalogue | null;
+  /** Why `/api/agents` failed (shown as tooltip text); cleared on success. */
+  agentsError?: string;
+  /** Agent the next `newSession()` binds to (falls back to the catalogue default). */
+  agentSelection: string | null;
+  loadAgents(): Promise<void>;
+  selectAgent(id: string): void;
+
   selectSession(id: string): Promise<void>;
   /** `cache:false` forces a fresh page (foreground resume). */
   refreshSessions(options?: { cache?: boolean }): Promise<void>;
   /** Next page of the session list (30 at a time, cursor = oldest `updated_at`). */
   loadMoreSessions(): Promise<void>;
-  newSession(title?: string): Promise<void>;
+  /** `agent` is the ADR-0006 binding; omitted on a single-agent daemon. */
+  newSession(title?: string, agent?: string): Promise<void>;
   /**
    * `DELETE /api/sessions/{id}`. A `404` means the row is already gone and is
    * treated as success. Resolves with a readable failure otherwise so the
@@ -915,6 +932,9 @@ export const useStore = create<WebStore>()((set, get) => {
       providersError: undefined,
       providerPresets: null,
       providerPresetsError: undefined,
+      agents: null,
+      agentsError: undefined,
+      agentSelection: null,
       sessionHasMore: false,
       sessionCursor: null,
       loadingMoreSessions: false,
@@ -947,6 +967,10 @@ export const useStore = create<WebStore>()((set, get) => {
       if (activeSessionId && queueLenOf(index[activeSessionId]) > 0) {
         void get().loadQueue(activeSessionId);
       }
+      // ADR-0006: only a daemon that advertises `agents.multi` has a catalogue;
+      // asking a single-agent service would only earn a 404 (and a toast-less
+      // error), so the request stays behind the capability bit.
+      if (isMultiAgent(info.capabilities)) void get().loadAgents();
 
       // Cold start: snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
@@ -1013,6 +1037,8 @@ export const useStore = create<WebStore>()((set, get) => {
     providers: null,
     providersDefault: null,
     providerPresets: null,
+    agents: null,
+    agentSelection: null,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -1061,7 +1087,12 @@ export const useStore = create<WebStore>()((set, get) => {
 
     connectMock: async () => {
       if (get().status === 'connecting') return;
-      const client = NiniClient.fromTransport(new MockTransport(), 'web');
+      // `?agents=single` renders the pre-ADR-0006 console (no selector, no
+      // badge) so both UI states can be inspected from the same demo build.
+      const single =
+        typeof window !== 'undefined' &&
+        new URLSearchParams(window.location.search).get('agents') === 'single';
+      const client = NiniClient.fromTransport(new MockTransport({ agents: !single }), 'web');
       await bootstrap(client, 'mock', null, {});
     },
 
@@ -1087,6 +1118,9 @@ export const useStore = create<WebStore>()((set, get) => {
         providersError: undefined,
         providerPresets: null,
         providerPresetsError: undefined,
+        agents: null,
+        agentsError: undefined,
+        agentSelection: null,
         sessionHasMore: false,
         sessionCursor: null,
         loadingMoreSessions: false,
@@ -1184,6 +1218,34 @@ export const useStore = create<WebStore>()((set, get) => {
         // An old service (404) is not fatal: the panel explains it instead.
         set({ providers: [], providersError: errorMessage(error) });
       }
+    },
+
+    loadAgents: async () => {
+      const transport = get().transport;
+      if (!transport) return;
+      try {
+        const catalogue = await requests.run((signal) => listAgents(transport, { signal }));
+        if (get().transport !== transport) return;
+        // Keep the user's pick if it still exists; otherwise start on the
+        // daemon's default (never an empty selection while a catalogue exists).
+        const current = get().agentSelection;
+        const keep = current && catalogue.items.some((item) => item.id === current);
+        set({
+          agents: catalogue,
+          agentsError: undefined,
+          agentSelection: keep ? current : defaultAgentId(catalogue),
+        });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        // A 404/old bridge is not fatal: no selector, same UI as single-agent.
+        set({ agents: null, agentsError: errorMessage(error) });
+      }
+    },
+
+    selectAgent: (id) => {
+      const catalogue = get().agents;
+      if (!catalogue || !catalogue.items.some((item) => item.id === id)) return;
+      set({ agentSelection: id });
     },
 
     loadProviderPresets: async () => {
@@ -1491,11 +1553,20 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
-    newSession: async (title) => {
+    newSession: async (title, agent) => {
       const transport = get().transport;
       if (!transport) return;
+      // ADR-0006: the selector's current pick wins; a single-agent daemon never
+      // receives an `agent` field (its request stays byte-identical).
+      const multi = isMultiAgent(get().server?.capabilities);
+      const bound = multi
+        ? (agent ?? get().agentSelection ?? defaultAgentId(get().agents) ?? undefined)
+        : undefined;
       try {
-        const session = await transport.createSession({ title: title?.trim() || undefined });
+        const session = await createSessionForAgent(transport, {
+          title: title?.trim() || undefined,
+          ...(bound ? { agent: bound } : {}),
+        });
         set((state) => ({
           sessions: { ...state.sessions, [session.id]: session },
           sessionOrder: [session.id, ...state.sessionOrder.filter((item) => item !== session.id)],
@@ -1693,10 +1764,7 @@ export const useStore = create<WebStore>()((set, get) => {
         }
       } catch (error) {
         if (isAbortError(error)) return;
-        get().notify(
-          t('queue.promoteFailed', { message: errorMessage(error) }),
-          'error',
-        );
+        get().notify(t('queue.promoteFailed', { message: errorMessage(error) }), 'error');
       }
     },
 
@@ -1719,10 +1787,7 @@ export const useStore = create<WebStore>()((set, get) => {
         }));
       } catch (error) {
         if (isAbortError(error)) return;
-        get().notify(
-          t('queue.removeFailed', { message: errorMessage(error) }),
-          'error',
-        );
+        get().notify(t('queue.removeFailed', { message: errorMessage(error) }), 'error');
       }
     },
 

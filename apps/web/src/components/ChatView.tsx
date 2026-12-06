@@ -39,6 +39,7 @@ import type { FilePart, Message, Part, PolicyNotice } from '../lib/types';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
+import { AgentBadge, AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
@@ -313,11 +314,7 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
  * disturb message headers (R1/R2) or the tool-run fold, so it renders as a
  * sibling *between* blocks, never inside one.
  */
-const CheckpointMark = memo(function CheckpointMark({
-  marker,
-}: {
-  marker: CheckpointMarker;
-}) {
+const CheckpointMark = memo(function CheckpointMark({ marker }: { marker: CheckpointMarker }) {
   // Copy: resubscribe so a language flip re-renders the line.
   useLang();
   return (
@@ -694,6 +691,8 @@ export function ChatView({
         <div className="empty">
           <h2>{t('empty.chat.title')}</h2>
           <p className="muted">{t('empty.chat.body')}</p>
+          {/* ADR-0006: no session yet, so the agent pick belongs here too. */}
+          <AgentLaunch />
         </div>
         <Composer />
       </section>
@@ -727,6 +726,7 @@ export function ChatView({
             {t(`status.session.${session.status}`)}
             {session.model ? ` · ${session.model}` : ''}
             {session.cwd ? ` · ${session.cwd}` : ''}
+            <AgentBadge session={session} />
           </div>
         </div>
         {status === 'reconnecting' && (

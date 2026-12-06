@@ -3059,6 +3059,44 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '在最近的时间窗口里完成几轮对话，再回来看缓存表现。',
     en: 'Finish a few turns in this window, then come back to see cache behaviour.',
   },
+  /* ADR-0006 multi-agent selector. Only rendered when `/api/info` advertises
+   * `agents.multi`; a single-agent daemon never sees these strings. */
+  'agents.label': {
+    zh: 'Agent',
+    en: 'Agent',
+  },
+  'agents.choose': {
+    zh: '选择 agent',
+    en: 'Choose an agent',
+  },
+  'agents.newSession': {
+    zh: '新会话使用',
+    en: 'New sessions use',
+  },
+  'agents.defaultTag': {
+    zh: '默认',
+    en: 'Default',
+  },
+  'agents.badgeAria': {
+    zh: '会话 agent：{name}',
+    en: 'Session agent: {name}',
+  },
+  'agents.state.running': {
+    zh: '运行中',
+    en: 'Running',
+  },
+  'agents.state.stopped': {
+    zh: '未运行',
+    en: 'Not running',
+  },
+  'agents.state.error': {
+    zh: '启动失败',
+    en: 'Failed to start',
+  },
+  'agents.errorHint': {
+    zh: '发送消息会由后端报错，仍可继续编辑会话。',
+    en: 'Sending still goes through the daemon, which will report the error.',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */

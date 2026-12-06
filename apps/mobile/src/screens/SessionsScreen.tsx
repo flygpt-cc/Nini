@@ -3,12 +3,14 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 
 import { ErrorBanner } from '../components/ErrorBanner';
 import { SessionList, sessionEmptyCopy } from '../components/SessionList';
+import { AgentSheet } from '../components/AgentSheet';
+import { agentById, agentLabel, agentState, isMultiAgent } from '../agents/agents';
 import { RenameSessionSheet } from '../components/RenameSessionSheet';
 import { Toast } from '../components/Toast';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
-import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 import type { Session } from '../api/types';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useSessionActions } from '../sessions/useSessionActions';
@@ -55,6 +57,10 @@ export function SessionsScreen({
     sessionLoadMoreError,
     createSession,
     clearError,
+    capabilities,
+    agents,
+    selectedAgent,
+    selectAgent,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const pinned = useMemo(() => pinnedSessions(state), [state]);
@@ -71,6 +77,7 @@ export function SessionsScreen({
   } = useSessionActions();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [agentSheet, setAgentSheet] = useState(false);
   // v1.2 §15: relay writes go through the WS, so "online" now gates them too.
   const writable = canUseRest && phase === 'online';
 
@@ -92,12 +99,39 @@ export function SessionsScreen({
   }, [createSession, onOpenSession]);
 
   const empty = sessionEmptyCopy(writable);
+  // ADR-0006: the chip (and the sheet) exist only on a multi-agent daemon.
+  const multi = isMultiAgent(capabilities) && (agents?.items.length ?? 0) > 0;
+  const picked = agentById(agents, selectedAgent ?? agents?.default ?? null);
+  const pickedWarn = multi && agentState(picked) !== 'running';
 
   return (
     <View style={styles.flex}>
       <View style={styles.toolbar}>
         <Text style={styles.toolbarTitle}>{t('session.title')}</Text>
         <View style={styles.toolbarActions}>
+          {multi ? (
+            <Pressable
+              onPress={() => setAgentSheet(true)}
+              accessibilityRole="button"
+              accessibilityLabel={t('agents.choose')}
+              testID="agent-chip"
+              style={({ pressed }) => [
+                styles.agentChip,
+                pickedWarn ? styles.agentChipWarn : null,
+                pressed ? styles.toolButtonPressed : null,
+              ]}
+            >
+              <Text
+                style={[styles.agentChipText, pickedWarn ? styles.agentChipTextWarn : null]}
+                numberOfLines={1}
+              >
+                {agentLabel(picked) || t('agents.choose')}
+              </Text>
+              <Text style={styles.agentChipCaret} aria-hidden>
+                ▾
+              </Text>
+            </Pressable>
+          ) : null}
           {onOpenPalette ? (
             <Pressable
               onPress={onOpenPalette}
@@ -174,68 +208,104 @@ export function SessionsScreen({
       />
 
       <Toast message={toast} onHide={dismissToast} />
+      {multi ? (
+        <AgentSheet
+          visible={agentSheet}
+          onClose={() => setAgentSheet(false)}
+          catalogue={agents}
+          selected={selectedAgent}
+          onSelect={selectAgent}
+        />
+      ) : null}
     </View>
   );
 }
 
 const makeStyles = (colors: Palette) =>
   StyleSheet.create({
-  flex: {
-    flex: 1,
-  },
-  toolbar: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: spacing.lg,
-    paddingVertical: spacing.md,
-    gap: spacing.sm,
-  },
-  toolbarTitle: {
-    fontSize: 20,
-    fontWeight: '700',
-    color: colors.text,
-  },
-  toolbarActions: {
-    marginLeft: 'auto',
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing.sm,
-  },
-  toolButtonPressed: {
-    opacity: 0.65,
-  },
-  toolButton: {
-    paddingHorizontal: spacing.md,
-    paddingVertical: 7,
-    borderRadius: radius.md,
-    borderWidth: StyleSheet.hairlineWidth,
-    borderColor: colors.line,
-  },
-  toolButtonText: {
-    fontSize: 12,
-    fontWeight: '600',
-    color: colors.muted,
-  },
-  newButton: {
-    minWidth: 72,
-    alignItems: 'center',
-    paddingHorizontal: spacing.md,
-    paddingVertical: 7,
-    borderRadius: radius.md,
-    backgroundColor: colors.primary,
-  },
-  newButtonText: {
-    fontSize: 12,
-    fontWeight: '700',
-    color: colors.onPrimary,
-  },
-  disabled: {
-    opacity: 0.4,
-  },
-  relayHint: {
-    marginBottom: spacing.sm,
-    fontSize: 11,
-    lineHeight: 16,
-    color: colors.faint,
-  },
+    flex: {
+      flex: 1,
+    },
+    toolbar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      paddingHorizontal: spacing.lg,
+      paddingVertical: spacing.md,
+      gap: spacing.sm,
+    },
+    toolbarTitle: {
+      fontSize: 20,
+      fontWeight: '700',
+      color: colors.text,
+    },
+    toolbarActions: {
+      marginLeft: 'auto',
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.sm,
+    },
+    toolButtonPressed: {
+      opacity: 0.65,
+    },
+    toolButton: {
+      paddingHorizontal: spacing.md,
+      paddingVertical: 7,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+    },
+    toolButtonText: {
+      fontSize: 12,
+      fontWeight: '600',
+      color: colors.muted,
+    },
+    newButton: {
+      minWidth: 72,
+      alignItems: 'center',
+      paddingHorizontal: spacing.md,
+      paddingVertical: 7,
+      borderRadius: radius.md,
+      backgroundColor: colors.primary,
+    },
+    newButtonText: {
+      fontSize: 12,
+      fontWeight: '700',
+      color: colors.onPrimary,
+    },
+    disabled: {
+      opacity: 0.4,
+    },
+    relayHint: {
+      marginBottom: spacing.sm,
+      fontSize: 11,
+      lineHeight: 16,
+      color: colors.faint,
+    },
+    agentChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      maxWidth: 120,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 6,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+    },
+    agentChipWarn: {
+      borderColor: colors.warn,
+    },
+    agentChipText: {
+      flexShrink: 1,
+      fontFamily: mono,
+      fontSize: 11,
+      color: colors.muted,
+    },
+    agentChipTextWarn: {
+      color: colors.warn,
+    },
+    agentChipCaret: {
+      fontSize: 9,
+      color: colors.faint,
+    },
   });

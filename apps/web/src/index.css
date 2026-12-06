@@ -1686,6 +1686,16 @@ textarea {
   padding: 0 12px 8px;
 }
 
+/* ADR-0006: the agent row exists only on a multi-agent daemon; `:has` keeps the
+ * single-agent create row (input + button, one line) untouched. */
+.session-create:has(.agent-select) {
+  flex-wrap: wrap;
+}
+
+.session-create .agent-select {
+  flex: 1 1 100%;
+}
+
 .session-create input {
   flex: 1;
   min-width: 0;
@@ -6842,4 +6852,87 @@ html.nini-bg *::after {
   .insights-session-title {
     max-width: 180px;
   }
+}
+
+/* ------------------------------------------------- ADR-0006 agent selector */
+/* Every rule below only applies to a daemon that advertises `agents.multi`:
+ * the components render `null` otherwise, so a single-agent console has no
+ * element to style and its layout is unchanged. */
+
+.agent-select {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: none;
+}
+
+.agent-select-label {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.agent-select-input {
+  min-width: 0;
+  max-width: 150px;
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.agent-select-input:hover {
+  color: var(--text);
+}
+
+/* Session-head badge (chat-sub row). */
+.agent-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 180px;
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+
+.agent-badge-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.agent-badge-glyph {
+  flex: none;
+  font-size: 9px;
+  color: var(--text-faint);
+}
+
+/* Stopped / failed agent: warning tint, the tooltip carries the reason. */
+.agent-badge.is-warn {
+  border-color: var(--warn-line);
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+/* Empty-chat launch row (no session open). */
+.agent-launch {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.session-empty .agent-select {
+  margin-bottom: 2px;
 }

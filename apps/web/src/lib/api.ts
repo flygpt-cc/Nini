@@ -6,9 +6,45 @@
  * barrel exists so views import one stable module.
  */
 
-import type { NiniClient as NiniClientType, RequestOptions } from '@nini/sdk-ts';
+import type {
+  CreateSessionInput,
+  NiniClient as NiniClientType,
+  RequestOptions,
+} from '@nini/sdk-ts';
 
+import { parseAgents, type AgentCatalogue } from './agents';
 import { parseChildrenResponse, type SubagentChild } from './sessions';
+
+/**
+ * `GET /api/agents` (ADR-0006) — the agents behind a multi-agent daemon.
+ *
+ * Only meaningful when `/api/info.capabilities` carries `agents.multi`; the
+ * single-agent daemon answers 404, which the caller treats as "no catalogue".
+ * Parsing is tolerant (`agents.ts#parseAgents`), so an odd payload degrades to
+ * an empty list instead of breaking the console.
+ */
+export async function listAgents(
+  client: NiniClientType,
+  options?: RequestOptions,
+): Promise<AgentCatalogue> {
+  const raw = await client.transport.request<unknown>('GET', '/api/agents', undefined, options);
+  return parseAgents(raw);
+}
+
+/**
+ * `POST /api/sessions` with the optional `agent` binding.
+ *
+ * The SDK's `CreateSessionInput` predates ADR-0006, so the extra field travels
+ * through a widening cast: `NiniClient.createSession` already posts its input
+ * verbatim, and widening here keeps the wire contract untouched for a
+ * single-agent daemon (which never receives `agent` — see `newSession`).
+ */
+export function createSessionForAgent(
+  client: NiniClientType,
+  input: { title?: string; agent?: string },
+): ReturnType<NiniClientType['createSession']> {
+  return client.createSession(input as unknown as CreateSessionInput);
+}
 
 /**
  * `GET /api/sessions/{id}/children` (N140) — every subagent of one parent, in
