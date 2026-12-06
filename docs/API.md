@@ -1125,21 +1125,23 @@ nini workspace remove <path> [--force] [--yes]
 ```jsonc
 {
   "runtime": "adapter",
-  "capabilities": ["...", "agents.multi"],
+  "capabilities": ["...", "agents.multi", "agents.items"],
   "agents": {
     "items": [
+      {"id": "nini", "name": "Nini", "transport": "core",
+       "default": true, "running": true, "pid": null, "capabilities": {}, "error": null},
       {"id": "opencode", "name": "OpenCode", "transport": "stdio",
-       "default": true, "running": true, "pid": 4123, "capabilities": {}, "error": null},
-      {"id": "doubao", "name": "doubao", "transport": "stdio",
        "default": false, "running": false, "pid": null, "capabilities": {}, "error": null}
     ],
-    "default": "opencode"
+    "default": "nini"
   }
 }
 ```
 
 - 单 profile（旧行为）→ **没有** `agents` 字段，`capabilities` 也**不含** `agents.multi`，
   客户端据能力位决定是否展示 agent 选择。
+- `agents.items` 表示 `items[].id` 可以直接作为 `POST /api/sessions` 的 `agent`。
+  `transport = "core"` 的一行是 daemon 内置 runtime（`pid` 为 `null`）。
 - `running`/`pid` 反映 agent 进程现状；懒启动，第一次用到才拉起。
 
 ### 16.2 `GET /api/agents`

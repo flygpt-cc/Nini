@@ -97,6 +97,18 @@ class AgentRegistry:
                 return spec
         return next(iter(self._specs.values()))
 
+    def core_spec(self) -> AgentSpec | None:
+        """The in-process profile (``transport = "core"``), if one is configured.
+
+        The router uses it as the fallback owner for sessions that predate the
+        multi-agent switch: they have no binding, and their history lives in the
+        built-in runtime, so guessing any other agent would corrupt it.
+        """
+        for spec in self._specs.values():
+            if spec.transport == "core":
+                return spec
+        return None
+
     def describe(self) -> dict[str, Any]:
         """`agents.list` / `/api/info` payload — no secrets, no commands."""
         items = []

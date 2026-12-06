@@ -208,3 +208,101 @@ id = "opencode"
     )
     with pytest.raises(AdapterConfigError, match="needs either"):
         resolve_agents(home=home, environ={})
+
+
+CORE_PLUS_EXTERNAL = """
+[runtime]
+kind = "adapter"
+default = "nini"
+
+[[runtime.agents]]
+id = "nini"
+name = "Nini"
+transport = "core"
+
+[[runtime.agents]]
+id = "opencode"
+name = "OpenCode"
+command = ["opencode", "acp"]
+"""
+
+
+def test_core_profile_needs_no_command_and_is_the_default(tmp_path: Path) -> None:
+    """`transport = "core"` is the built-in runtime: no process, no socket."""
+    home = write_config(tmp_path, CORE_PLUS_EXTERNAL)
+    specs = resolve_agents(home=home, environ={})
+
+    assert [spec.id for spec in specs] == ["nini", "opencode"]
+    assert [spec.transport for spec in specs] == ["core", "stdio"]
+    assert specs[0].command is None and specs[0].url is None
+    assert specs[0].label == "Nini"
+    assert [spec.default for spec in specs] == [True, False]
+    assert default_agent(home=home, environ={}).id == "nini"
+
+
+def test_core_profile_ignores_the_adapter_env_overrides(tmp_path: Path) -> None:
+    """`NINI_ADAPTER_CMD` points at an external build; it must not break core."""
+    home = write_config(tmp_path, CORE_PLUS_EXTERNAL)
+    specs = resolve_agents(home=home, environ={"NINI_ADAPTER_CMD": "other --flag"})
+
+    core = specs[0]
+    assert core.transport == "core"
+    assert core.command is None
+    # The external profile still sees the shell override.
+    assert specs[1].command == ["other", "--flag"]
+
+
+def test_two_core_profiles_are_rejected(tmp_path: Path) -> None:
+    home = write_config(
+        tmp_path,
+        """
+[runtime]
+kind = "adapter"
+
+[[runtime.agents]]
+id = "nini"
+name = "Nini"
+transport = "core"
+
+[[runtime.agents]]
+id = "nini2"
+name = "Nini again"
+transport = "core"
+""",
+    )
+    with pytest.raises(AdapterConfigError, match='at most one profile may use transport = "core"'):
+        resolve_agents(home=home, environ={})
+
+
+def test_core_with_a_command_is_rejected(tmp_path: Path) -> None:
+    home = write_config(
+        tmp_path,
+        """
+[runtime]
+kind = "adapter"
+
+[[runtime.agents]]
+id = "nini"
+name = "Nini"
+transport = "core"
+command = ["nini", "--adapter"]
+""",
+    )
+    with pytest.raises(AdapterConfigError, match="in-process runtime"):
+        resolve_agents(home=home, environ={})
+
+
+def test_core_profile_without_a_name_is_rejected(tmp_path: Path) -> None:
+    home = write_config(
+        tmp_path,
+        """
+[runtime]
+kind = "adapter"
+
+[[runtime.agents]]
+id = "nini"
+transport = "core"
+""",
+    )
+    with pytest.raises(AdapterConfigError, match='transport = "core" needs a `name`'):
+        resolve_agents(home=home, environ={})

@@ -27,7 +27,18 @@ command = ["opencode", "acp"]
 [[runtime.agents]]
 id = "doubao"
 command = ["nini-agent-doubao"]
+
+[[runtime.agents]]
+id = "nini"
+name = "Nini"
+transport = "core"                # the daemon's own runtime, no process
 ```
+
+A profile is reached over ``transport = "stdio"`` (``command``), ``"ws"``
+(``url``) or ``"core"`` (the daemon's built-in runtime). ``core`` is default
+material plus a display name: it takes no command/url, at most one profile may
+declare it, and it is what an unbonded session (history from before the
+multi-agent switch) is reattached to.
 
 Profiles live under `[runtime]` so one read of the file still describes every
 agent. Each entry takes the same keys as `[runtime]` itself (`command` or `url`,
@@ -66,9 +77,19 @@ DEFAULT_HANDSHAKE_TIMEOUT = 10.0
 DEFAULT_REQUEST_TIMEOUT = 60.0
 
 
+#: How the host reaches the profile. ``stdio``/``ws`` speak the adapter protocol;
+#: ``core`` is the daemon's own in-process runtime (no process, no socket).
+TRANSPORTS = ("stdio", "ws", "core")
+
+
 @dataclass(slots=True)
 class AdapterSpec:
-    """Everything needed to reach one agent through the adapter protocol."""
+    """Everything needed to reach one agent through the adapter protocol.
+
+    ``transport`` may be declared explicitly (``transport = "core"`` is how the
+    built-in runtime joins the multi-agent registry); when omitted it is inferred
+    from ``url``/``command`` exactly as before, so existing configs are unchanged.
+    """
 
     command: list[str] | None = None
     url: str | None = None
@@ -78,17 +99,33 @@ class AdapterSpec:
     request_timeout: float = DEFAULT_REQUEST_TIMEOUT
     restart: bool = True
     restart_backoff: tuple[float, ...] = (0.25, 0.5, 1.0, 2.0, 5.0)
-
-    @property
-    def transport(self) -> str:
-        return "ws" if self.url else "stdio"
+    transport: str | None = None
 
     def describe(self) -> str:
+        if self.transport == "core":
+            return "core (in-process)"
         if self.url:
             return f"ws {self.url}"
         return " ".join(self.command or ())
 
     def __post_init__(self) -> None:
+        declared = _clean(self.transport)
+        declared = declared.lower() if declared is not None else None
+        if declared is not None and declared not in TRANSPORTS:
+            raise AdapterConfigError(
+                f"runtime transport must be one of {', '.join(TRANSPORTS)}, got {declared!r}"
+            )
+        if declared == "core":
+            # The built-in runtime lives in this daemon: there is no command or
+            # socket to launch, and configuring one would be silently ignored.
+            if self.command or self.url:
+                raise AdapterConfigError(
+                    'transport = "core" is the in-process runtime; it takes no `command` or `url`'
+                )
+            self.transport = "core"
+            self.handshake_timeout = _positive(self.handshake_timeout, DEFAULT_HANDSHAKE_TIMEOUT)
+            self.request_timeout = _positive(self.request_timeout, DEFAULT_REQUEST_TIMEOUT)
+            return
         if not self.command and not self.url:
             raise AdapterConfigError(
                 'adapter runtime needs either `command = [...]` or `url = "ws://..."` '
@@ -96,8 +133,13 @@ class AdapterSpec:
             )
         if self.command and self.url:
             raise AdapterConfigError("adapter runtime accepts `command` or `url`, not both")
+        if declared == "ws" and not self.url:
+            raise AdapterConfigError('transport = "ws" needs a `url = "ws://..."`')
+        if declared == "stdio" and not self.command:
+            raise AdapterConfigError('transport = "stdio" needs a `command = [...]`')
         if self.url and not self.url.startswith(("ws://", "wss://")):
             raise AdapterConfigError(f"adapter url must be ws:// or wss://, got {self.url!r}")
+        self.transport = declared or ("ws" if self.url else "stdio")
         self.handshake_timeout = _positive(self.handshake_timeout, DEFAULT_HANDSHAKE_TIMEOUT)
         self.request_timeout = _positive(self.request_timeout, DEFAULT_REQUEST_TIMEOUT)
 
@@ -130,6 +172,13 @@ class AgentSpec(AdapterSpec):
                 "(letters, digits, `-`, `_`, `.`; no spaces)"
             )
         self.name = _clean(self.name)
+        if self.transport == "core" and self.name is None:
+            # "Nini" is the whole point of the core profile: without a display
+            # name a client would show the bare id next to the real agents.
+            raise AdapterConfigError(
+                f'agent {self.id!r}: transport = "core" needs a `name` '
+                "(the built-in runtime is shown in the agent picker)"
+            )
 
 
 _IDENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -175,10 +224,15 @@ def _transport_fields(table: Mapping[str, Any], env: Mapping[str, str]) -> dict[
     """The keys one profile (or ``[runtime]`` itself) shares with `AdapterSpec`.
 
     Env wins over the file so a shell can point the *default* agent at a local
-    build without editing `config.toml`.
+    build without editing `config.toml`. A ``transport = "core"`` profile is
+    exempt: ``NINI_ADAPTER_CMD``/``URL`` describe an external agent and must not
+    turn the built-in runtime into a contradictory profile.
     """
+    declared = _clean(table.get("transport"))
+    declared = declared.lower() if declared is not None else None
+    core = declared == "core"
     command: list[str] | None = None
-    raw_command = env.get("NINI_ADAPTER_CMD")
+    raw_command = None if core else env.get("NINI_ADAPTER_CMD")
     if raw_command:
         command = shlex.split(raw_command)
     elif isinstance(table.get("command"), Sequence) and not isinstance(table.get("command"), str):
@@ -188,7 +242,7 @@ def _transport_fields(table: Mapping[str, Any], env: Mapping[str, str]) -> dict[
 
     return {
         "command": command,
-        "url": _clean(env.get("NINI_ADAPTER_URL")) or _clean(table.get("url")),
+        "url": (None if core else _clean(env.get("NINI_ADAPTER_URL"))) or _clean(table.get("url")),
         "cwd": _clean(table.get("cwd")),
         "env": {
             str(key): str(value)
@@ -204,6 +258,7 @@ def _transport_fields(table: Mapping[str, Any], env: Mapping[str, str]) -> dict[
             DEFAULT_REQUEST_TIMEOUT,
         ),
         "restart": bool(table.get("restart", True)),
+        "transport": declared,
     }
 
 
@@ -230,7 +285,14 @@ def resolve_agents(
     entries = [item for item in raw if isinstance(item, Mapping)] if isinstance(raw, list) else []
     if not entries:
         fields = _transport_fields(section, env)
-        return [AgentSpec(**fields, id="default", default=True)]
+        return [
+            AgentSpec(
+                **fields,
+                id="default",
+                name=_clean(section.get("name")),
+                default=True,
+            )
+        ]
 
     specs: list[AgentSpec] = []
     seen: set[str] = set()
@@ -251,6 +313,13 @@ def resolve_agents(
             raise AdapterConfigError(f"duplicate agent id {spec.id!r} in [[runtime.agents]]")
         seen.add(spec.id)
         specs.append(spec)
+
+    core = [spec for spec in specs if spec.transport == "core"]
+    if len(core) > 1:
+        raise AdapterConfigError(
+            'at most one profile may use transport = "core" (the built-in runtime); '
+            f"got {', '.join(spec.id for spec in core)}"
+        )
 
     chosen = _clean(section.get("default"))
     marked = [spec for spec in specs if spec.default]

@@ -130,7 +130,7 @@ class AgentRouter:
         self.registry = registry
         self.bindings = bindings if bindings is not None else SessionBindings()
         self.workspace = workspace or registry.workspace
-        self.capabilities: dict[str, Any] = {"agents.multi": True}
+        self.capabilities: dict[str, Any] = {"agents.multi": True, "agents.items": True}
         self.runtime_error: str | None = None
         self._events: deque[dict[str, Any]] = deque(maxlen=event_buffer)
         self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -215,6 +215,16 @@ class AgentRouter:
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
         self._pumps.clear()
+        # A runtime that owns a longer-lived resource (the in-process core bus,
+        # its MCP connectors, its store) exposes `shutdown`; closing it here —
+        # not in the per-agent `stop()` — keeps idle reaping from tearing it down
+        # while still guaranteeing a clean daemon exit.
+        for agent_id in list(self.registry.running()):
+            runtime = self.registry.runtime(agent_id)
+            shutdown = getattr(runtime, "shutdown", None)
+            if callable(shutdown):
+                with contextlib.suppress(Exception):
+                    await shutdown()
         await self.registry.aclose()
         self._started = False
 
@@ -347,14 +357,36 @@ class AgentRouter:
         A bound-but-reaped agent is started again here: the binding is the
         promise that this session belongs to it, so a cold start is correct and
         a fallback to some other agent is not.
+
+        An **unbound** session is the one exception, and only when a core profile
+        is configured: sessions that predate the multi-agent switch (or were
+        created outside the router) have no binding, but their history lives in
+        the built-in runtime, so binding them to *that* profile is a fact
+        recovery, not a guess. Without a core profile the old rule stands and an
+        unknown session is a miss (→ 404).
         """
         agent_id = self.bindings.get(session_id)
+        adopted = False
         if agent_id is None:
-            raise KeyError(session_id)
+            core = self.registry.core_spec()
+            if core is None:
+                raise KeyError(session_id)
+            agent_id = core.id
+            adopted = True
+            # Persist before the call so a crash mid-call still routes this
+            # session here; a miss drops it again (see the except branch).
+            self.bindings.set(session_id, agent_id)
         runtime = await self.registry.acquire(agent_id)
         self._ensure_pump(agent_id, runtime)
         try:
             yield runtime
+        except LookupError:
+            if adopted:
+                # The core runtime says "no such session": the id was never a
+                # core session, so do not leave a binding that would 404 there
+                # forever instead of surfacing the miss.
+                self.bindings.drop(session_id)
+            raise
         finally:
             self.registry.release(agent_id)
 

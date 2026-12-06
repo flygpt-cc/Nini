@@ -482,6 +482,10 @@ async def info(request: Request) -> dict[str, Any]:
     agents_info = runtime_info.get("agents")
     if isinstance(agents_info, dict):
         capabilities.append("agents.multi")
+        # The catalogue itself is `agents.items` (ADR-0006 §"selector"): a client
+        # may fetch `/api/agents` and offer "built-in + external" choices.
+        if "agents.items" in (runtime_info.get("capabilities") or []):
+            capabilities.append("agents.items")
     payload = {
         "server_id": settings.server_id(),
         "name": settings.name,

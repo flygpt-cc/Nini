@@ -31,16 +31,21 @@ def create_runtime(settings: Settings) -> tuple[object, str]:
     adapter = _adapter(settings, forced=mode == ADAPTER_MODE)
     if adapter is not None:
         return adapter
-    try:
-        from nini_core.api import SqliteRuntime as CoreRuntime  # type: ignore[attr-defined]
-    except Exception as exc:  # ImportError, but also a half-written module
-        log.info("nini_core.api unavailable (%s); using in-process runtime stub", exc)
-        return _stub(settings), "stub"
-    runtime = _instantiate(CoreRuntime, settings)
+    runtime = _core_runtime(settings)
     if runtime is None:
         return _stub(settings), "stub"
     log.info("using %s from nini_core", type(runtime).__name__)
     return runtime, "nini_core"
+
+
+def _core_runtime(settings: Settings) -> object | None:
+    """Build the in-process `SqliteRuntime`, or `None` when nini-core is absent."""
+    try:
+        from nini_core.api import SqliteRuntime as CoreRuntime  # type: ignore[attr-defined]
+    except Exception as exc:  # ImportError, but also a half-written module
+        log.info("nini_core.api unavailable (%s); using in-process runtime stub", exc)
+        return None
+    return _instantiate(CoreRuntime, settings)
 
 
 def _stub(settings: Settings) -> MemoryRuntime:
@@ -166,10 +171,21 @@ def _adapter(settings: Settings, *, forced: bool) -> tuple[object, str] | None:
     except Exception as exc:  # pragma: no cover - unreadable config file
         return _degraded(settings, f"adapter config could not be read: {exc}")
     # ADR-0006: more than one profile means the daemon routes by session binding.
-    # One profile keeps the pre-multi-agent `RemoteRuntime` path byte for byte.
+    # One profile keeps the pre-multi-agent `RemoteRuntime` path byte for byte —
+    # except a lone `transport = "core"` profile, which is the built-in runtime
+    # with no adapter to probe.
     if len(specs) > 1:
         return _multi_adapter(settings, specs)
     spec = specs[0] if specs else None
+    if spec is not None and spec.transport == "core":
+        runtime = _core_runtime(settings)
+        if runtime is None:
+            return _degraded(
+                settings,
+                'transport = "core" is configured but nini_core.api is unavailable',
+            )
+        log.info("using the built-in runtime for core profile %s", spec.label)
+        return runtime, "nini_core"
     if spec is None:
         if not forced:
             return None
@@ -204,17 +220,45 @@ def _multi_adapter(settings: Settings, specs: list[Any]) -> tuple[object, str]:
     startup error (the same rule as the single-agent path). Session → agent
     bindings persist to ``<home>/agents.json``; the agents' own stores remain the
     source of truth for session rows, and the router stamps ``Session.agent``.
+
+    ``transport = "core"`` profiles are served by the daemon's own
+    `SqliteRuntime`, wrapped in `CoreAgentRuntime`. It is built once here (not
+    per acquire) so the core bus, provider and store survive idle reaping; the
+    factory hands every acquire the same wrapper target.
     """
     from nini_adapter.registry import AgentRegistry
-    from nini_adapter.remote import probe_sync
+    from nini_adapter.remote import RemoteRuntime, probe_sync
     from nini_adapter.router import AgentRouter, SessionBindings
 
+    from nini_service.core_agent import CoreAgentRuntime
+
     default = next((spec for spec in specs if spec.default), specs[0])
-    try:
-        probe_sync(default, workspace=str(settings.workspace))
-    except Exception as exc:
-        return _degraded(settings, f"adapter handshake failed for {default.describe()!r}: {exc}")
-    registry = AgentRegistry(specs, workspace=str(settings.workspace))
+    core_spec = next((spec for spec in specs if spec.transport == "core"), None)
+    core_runtime = None
+    if core_spec is not None:
+        core_runtime = _core_runtime(settings)
+        if core_runtime is None:
+            return _degraded(
+                settings,
+                f'adapter profile {core_spec.id!r} uses transport = "core" '
+                "but nini_core.api is unavailable",
+            )
+    # Warm-check the default only when it is an external adapter; the built-in
+    # runtime has no handshake to fail.
+    if default.transport != "core":
+        try:
+            probe_sync(default, workspace=str(settings.workspace))
+        except Exception as exc:
+            return _degraded(
+                settings, f"adapter handshake failed for {default.describe()!r}: {exc}"
+            )
+
+    def factory(spec: Any) -> Any:
+        if spec.transport == "core":
+            return CoreAgentRuntime(core_runtime, spec)
+        return RemoteRuntime(spec, workspace=str(settings.workspace))
+
+    registry = AgentRegistry(specs, workspace=str(settings.workspace), factory=factory)
     router = AgentRouter(
         registry,
         bindings=SessionBindings(settings.home / "agents.json"),

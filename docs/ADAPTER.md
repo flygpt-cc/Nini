@@ -291,7 +291,12 @@ uv run pytest apps/nini-service/tests/test_adapter_runtime.py -q
 ```toml
 [runtime]
 kind = "adapter"
-default = "opencode"          # 新会话默认绑到谁；必须出现在下面的 profile 里
+default = "nini"              # 新会话默认绑到谁；必须出现在下面的 profile 里
+
+[[runtime.agents]]
+id = "nini"                   # 稳定 id，会话行记住它
+name = "Nini"                 # 展示名（core profile 必填，用于选择器）
+transport = "core"            # 内置 runtime：不启动进程、不开 socket
 
 [[runtime.agents]]
 id = "opencode"               # 稳定 id，会话行记住它
@@ -303,10 +308,20 @@ id = "doubao"
 command = ["nini-agent-doubao"]
 ```
 
+- **`transport = "core"`** 把 daemon 自己的 `SqliteRuntime` 作为一个 profile 接进
+  registry（`apps/nini-service/nini_service/core_agent.py`）：没有 `command`/`url`，
+  必须有 `id` 与 `name`，最多一个；与 `command`/`url` 互斥，且不受
+  `NINI_ADAPTER_CMD`/`NINI_ADAPTER_URL` 覆盖影响。选择器因此能同时列出「Nini」与外部
+  agent。`nini-adapter` 不反向依赖 `nini-core`，包一层鸭子类型即可。
+- **旧会话自动归位**：切到多 agent 后，没有 `agent` 绑定的历史会话在第一次读/写时
+  绑定到 core profile 并写入 `agents.json`（`session.agent` 随之盖成 core 的 id）；
+  只有配置了 core profile 才这样做，否则未知会话仍是 404。
 - **一个 profile** → 仍是原来的单 `RemoteRuntime` 路径，行为逐字节不变，`/api/info`
-  不出现 `agents`、不声明 `agents.multi`。
+  不出现 `agents`、不声明 `agents.multi`。单独的 `[runtime] transport = "core"`
+  直接使用内置 runtime，等价于未配置 `[[agents]]` 的 core 模式。
 - **多个 profile** → `AgentRouter`；`GET /api/info` 增加 `agents` 块
-  （`{items, default}`），`capabilities` 含 `agents.multi`。
+  （`{items, default}`），`capabilities` 含 `agents.multi` 与 `agents.items`
+  （后者表示条目可直接作为新会话的 `agent` 选择）。
 - 绑定落在两处：`sessions.agent`（core store schema v8，adapter 的会话行由 router
   盖上）与 `<home>/agents.json`（router 的路由表）。重启后按绑定重新拉起，不会
   悄悄回落到 default。

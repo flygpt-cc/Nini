@@ -1,0 +1,225 @@
+"""The daemon's own runtime as one profile of the multi-agent router (ADR-0006).
+
+`AgentRouter` routes sessions to `RemoteRuntime`s — adapter processes and sockets.
+When an operator declares ``transport = "core"``, the built-in
+``nini_core.api.SqliteRuntime`` joins that registry through this thin wrapper,
+without making `nini-adapter` (the SDK) depend on `nini-core`: the dependency
+stays one-way, host → core.
+
+The wrapper is deliberately a duck type of :class:`nini_adapter.remote.RemoteRuntime`:
+the same ``agent_id``/``connected``/``info``/``subscribe`` surface, the same
+Runtime contract methods, and events normalised to ``{type, session, data, ts}``
+so the router can re-number and tag them exactly like an adapter's.
+
+Lifetime differs on purpose. An adapter is a child process the registry may reap
+when idle; the in-process runtime is owned by the daemon for its whole life, and
+``nini_core``'s ``stop()`` is terminal (it closes the bus and sets ``_stopping``,
+after which queued turns can never run). ``stop()`` is therefore a no-op: idle
+reaping must never tear the built-in agent down.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Mapping
+from typing import Any
+
+from nini_adapter.config import AgentSpec
+
+
+def _wire(event: Any) -> dict[str, Any]:
+    """One core event as the plain dict shape `AgentRouter._publish` expects."""
+    if isinstance(event, Mapping):
+        data = dict(event)
+    else:
+        dump = getattr(event, "model_dump", None)
+        data = dump(mode="json") if callable(dump) else dict(event)
+    payload = data.get("data")
+    return {
+        "v": int(data.get("v") or 1),
+        "seq": int(data.get("seq") or 0),
+        "ts": data.get("ts"),
+        "type": data.get("type"),
+        "session": data.get("session"),
+        "data": dict(payload) if isinstance(payload, Mapping) else {},
+    }
+
+
+def _capability_map(info: Mapping[str, Any]) -> dict[str, Any]:
+    """Core reports capabilities as a list; the registry renders a mapping."""
+    capabilities = info.get("capabilities")
+    if isinstance(capabilities, Mapping):
+        return dict(capabilities)
+    return {str(name): True for name in capabilities or ()}
+
+
+class CoreAgentRuntime:
+    """One configured profile backed by the daemon's in-process runtime."""
+
+    kind = "core"
+
+    def __init__(self, runtime: Any, spec: AgentSpec) -> None:
+        self.runtime = runtime
+        self.spec = spec
+        # Filled on `start()` from the core `info()` payload, so `/api/agents`
+        # can show the built-in agent's capabilities like any adapter's.
+        self.capabilities: dict[str, Any] = _capability_map(_safe_info(runtime))
+
+    # ------------------------------------------------------------ properties
+    @property
+    def agent_id(self) -> str:
+        return self.spec.id
+
+    @property
+    def pid(self) -> int | None:
+        # No child process: the daemon itself is the agent.
+        return None
+
+    @property
+    def connected(self) -> bool:
+        # True by construction: the runtime is in this process and cannot lose a
+        # handshake. `AgentRegistry` therefore never treats it as reaped.
+        return True
+
+    @property
+    def supports_pty(self) -> bool:
+        # The daemon owns the PTY in core mode (same as the single-core path).
+        return False
+
+    @property
+    def restarts(self) -> int:
+        return 0
+
+    @property
+    def runtime_error(self) -> str | None:
+        return getattr(self.runtime, "runtime_error", None)
+
+    def info(self) -> dict[str, Any]:
+        return dict(_safe_info(self.runtime))
+
+    # -------------------------------------------------------------- lifecycle
+    async def start(self) -> None:
+        """Start the core runtime once; further calls are the runtime's own no-op."""
+        await self.runtime.start()
+        self.capabilities = _capability_map(_safe_info(self.runtime))
+
+    async def stop(self) -> None:
+        """No-op on purpose: see the module docstring.
+
+        The registry reaps idle agents and, on shutdown, closes every agent. The
+        built-in runtime is the daemon's, not the registry's, so neither path may
+        stop it (core's ``stop()`` is terminal and would kill queued turns).
+        Daemon exit goes through :meth:`shutdown` instead.
+        """
+
+    async def shutdown(self) -> None:
+        """Stop the in-process runtime for real (daemon exit only).
+
+        `AgentRouter.stop` calls this once, before it drops every runtime; it is
+        what closes the core bus/store and MCP connectors that `start()` opened.
+        """
+        await self.runtime.stop()
+
+    # ----------------------------------------------------------------- events
+    async def subscribe(self) -> AsyncIterator[dict[str, Any]]:
+        """Tail the core bus from its current tip, yielding router-shaped events.
+
+        ``open_stream(latest_seq)`` is one bus critical section: the replay is
+        empty (nothing newer than the tip) and the subscription is registered
+        before any event can land in between. Closing the iterator unregisters
+        the subscriber, so a cancelled router pump leaks nothing.
+        """
+        latest = int(getattr(self.runtime, "latest_seq", 0) or 0)
+        bus = getattr(self.runtime, "bus", None)
+        opener = getattr(bus, "open_stream", None)
+        if callable(opener):
+            events, subscription = await opener(latest)
+        else:  # pragma: no cover - duck safety for an older core runtime
+            events, subscription = [], self.runtime.subscribe()
+        try:
+            for event in events:
+                yield _wire(event)
+            async for event in subscription:
+                yield _wire(event)
+        finally:
+            close = getattr(subscription, "aclose", None)
+            if callable(close):
+                await close()
+
+    # -------------------------------------------------------------- sessions
+    async def list_sessions(self, limit: int = 50) -> list[Any]:
+        return await self.runtime.list_sessions(limit)
+
+    async def create_session(
+        self,
+        title: str | None = None,
+        cwd: str | None = None,
+        model: str | None = None,
+    ) -> Any:
+        return await self.runtime.create_session(title=title, cwd=cwd, model=model)
+
+    async def get_session(self, session_id: str) -> Any:
+        return await self.runtime.get_session(session_id)
+
+    async def rename_session(self, session_id: str, title: str) -> Any:
+        return await self.runtime.rename_session(session_id, title)
+
+    async def delete_session(self, session_id: str) -> None:
+        await self.runtime.delete_session(session_id)
+
+    async def list_messages(self, session_id: str, limit: int = 200) -> list[Any]:
+        return await self.runtime.list_messages(session_id, limit)
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        return await self.runtime.snapshot(session_id)
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None = None,
+        *,
+        client_request_id: str | None = None,
+    ) -> Any:
+        # No `queue` kwarg: the router promises adapter-v1 semantics, so a busy
+        # session raises `SessionBusy` (→ 409) instead of queueing invisibly.
+        return await self.runtime.prompt(
+            session_id,
+            text,
+            attachments=attachments,
+            client_request_id=client_request_id,
+        )
+
+    async def abort(self, session_id: str) -> bool:
+        return bool(await self.runtime.abort(session_id))
+
+    async def resolve_permission(
+        self,
+        request_id: str,
+        decision: str,
+        by: str = "cli",
+        scope: str = "once",
+        tool: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Same call path the single-core service uses (`RuntimeBase.resolve_permission`).
+
+        A missing request is a ``LookupError`` in core and ``KeyError`` in
+        `RemoteRuntime`; translate so the router can move on to the next agent
+        (and the service still answers 404) instead of aborting the search.
+        """
+        try:
+            return await self.runtime.resolve_permission(
+                request_id, decision, by=by, scope=scope, tool=tool
+            )
+        except LookupError:
+            raise KeyError(request_id) from None
+
+
+def _safe_info(runtime: Any) -> dict[str, Any]:
+    try:
+        info = runtime.info()
+    except Exception:  # a half-started runtime must not break the catalogue
+        return {}
+    return dict(info) if isinstance(info, Mapping) else {}
+
+
+__all__ = ["CoreAgentRuntime"]

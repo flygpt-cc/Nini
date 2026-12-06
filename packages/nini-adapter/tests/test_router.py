@@ -246,3 +246,60 @@ async def test_info_reports_one_daemon_with_several_agents() -> None:
         assert agents["alpha"]["default"] is True
     finally:
         await router.stop()
+
+
+class _FakeCore:
+    """Duck-typed in-process runtime: just enough for the adoption rule."""
+
+    agent_id = "nini"
+    connected = True
+    pid = None
+    capabilities: dict = {}
+    runtime_error = None
+
+    def __init__(self) -> None:
+        self.prompts: list[tuple[str, str]] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def prompt(self, session_id, text, *, attachments=None, client_request_id=None):
+        self.prompts.append((session_id, text))
+        return "m_1"
+
+
+@pytest.mark.asyncio
+async def test_unbound_session_is_adopted_by_the_core_profile(tmp_path) -> None:
+    """History from before the switch belongs to core: bind it, do not 404 it."""
+    spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    cores: list[_FakeCore] = []
+
+    def factory(_spec: AgentSpec) -> _FakeCore:
+        core = _FakeCore()
+        cores.append(core)
+        return core
+
+    registry = AgentRegistry([spec], factory=factory)
+    path = tmp_path / "agents.json"
+    router = AgentRouter(registry, bindings=SessionBindings(path))
+    try:
+        await router.prompt("ses_from_before", "still here")
+        assert cores and cores[-1].prompts == [("ses_from_before", "still here")]
+        assert router.bindings.get("ses_from_before") == "nini"
+        assert json.loads(path.read_text(encoding="utf-8")) == {"ses_from_before": "nini"}
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_without_a_core_profile_an_unbound_session_is_still_a_miss() -> None:
+    router = router_for("alpha", "beta")
+    try:
+        with pytest.raises(KeyError):
+            await router.prompt("ses_from_before", "hi")
+        assert router.bindings.get("ses_from_before") is None
+    finally:
+        await router.stop()
