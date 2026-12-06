@@ -20,6 +20,9 @@ Flags
 ``--no-list``         do not advertise/implement ``session/list``
 ``--own-sessions N``  pre-seed N sessions that belong to the agent's own history
                       (what ``session/list`` returns before Nini creates any)
+``--history N``       keep one archived session (``ses_hist_1``) with N messages;
+                      ``session/load`` replays them as ``session/update`` frames
+``--no-load``         do not advertise ``loadSession`` / answer ``session/load``
 ``--fail-new``        answer ``session/new`` with ``-32000`` (create must 502)
 ``--die-once FILE``   exit(3) on the first launch, create FILE, succeed on retry
 """
@@ -31,6 +34,8 @@ import json
 import sys
 from collections.abc import Mapping
 from typing import Any
+
+HISTORY_SESSION = "ses_hist_1"
 
 
 class FakeAcpAgent:
@@ -50,6 +55,13 @@ class FakeAcpAgent:
                 "title": f"agent own history {index + 1}",
                 "cwd": "/tmp/agent-history",
                 "updatedAt": f"2026-12-0{index + 1}T00:00:00.000Z",
+            }
+        if args.history:
+            self.sessions[HISTORY_SESSION] = {
+                "sessionId": HISTORY_SESSION,
+                "title": "archived history",
+                "cwd": "/tmp/agent-archive",
+                "updatedAt": "2026-12-05T00:00:00.000Z",
             }
 
     # ------------------------------------------------------------------ output
@@ -104,7 +116,7 @@ class FakeAcpAgent:
         if not self.args.no_list:
             session_caps["list"] = {}
         return {
-            "loadSession": True,
+            "loadSession": not self.args.no_load,
             "promptCapabilities": {"embeddedContext": True, "image": True},
             "sessionCapabilities": session_caps,
         }
@@ -129,6 +141,7 @@ class FakeAcpAgent:
             "session/prompt": self.on_prompt,
             "session/set_config_option": self.on_set_config,
             "session/list": self.on_list,
+            "session/load": self.on_load,
             "session/delete": self.on_delete,
             "session/cancel": self.on_cancel,
         }
@@ -191,6 +204,41 @@ class FakeAcpAgent:
             self.error(request_id, -32601, "method not found: session/list")
             return
         self.result(request_id, {"sessions": list(self.sessions.values())})
+
+    def on_load(self, request_id: Any, params: dict[str, Any]) -> None:
+        """Replay an archived session, like `opencode acp` does.
+
+        Real behaviour (opencode v2.2.5): the whole transcript is emitted as
+        ``session/update`` notifications **before** the result frame, and only
+        the last ``available_commands_update`` trails it.
+        """
+        session_id = params.get("sessionId")
+        if self.args.no_load:
+            self.error(request_id, -32601, "method not found: session/load")
+            return
+        if session_id != HISTORY_SESSION or not self.args.history:
+            self.error(request_id, -32602, f"unknown session {session_id!r}")
+            return
+        for update in self.history_updates():
+            self.update(HISTORY_SESSION, update)
+        self.result(request_id, {"configOptions": self.model_options("default/model")})
+
+    def history_updates(self) -> list[dict[str, Any]]:
+        """``--history N`` messages: user/assistant alternating, chunk-per-message."""
+        updates: list[dict[str, Any]] = []
+        for index in range(max(0, int(self.args.history))):
+            role = "user" if index % 2 == 0 else "assistant"
+            message_id = f"msg_hist_{index}"
+            updates.append(
+                {
+                    "sessionUpdate": "user_message_chunk"
+                    if role == "user"
+                    else "agent_message_chunk",
+                    "messageId": message_id,
+                    "content": {"type": "text", "text": f"{role} message {index}"},
+                }
+            )
+        return updates
 
     def on_delete(self, request_id: Any, params: dict[str, Any]) -> None:
         session_id = params.get("sessionId")
@@ -393,6 +441,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--log", default=None)
     parser.add_argument("--no-list", action="store_true")
     parser.add_argument("--own-sessions", type=int, default=0)
+    parser.add_argument("--history", type=int, default=0)
+    parser.add_argument("--no-load", action="store_true")
     parser.add_argument("--fail-new", action="store_true")
     parser.add_argument("--die-once", default=None)
     return parser

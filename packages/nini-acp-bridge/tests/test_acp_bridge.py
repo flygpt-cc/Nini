@@ -177,7 +177,13 @@ async def test_unknown_session_reads_are_empty_not_errors(tmp_path: Path, fake) 
     command, _log = fake()
     async with running_bridge(tmp_path, command) as (_bridge, harness):
         listed = await harness.result("messages.list", {"session": "ses_missing"})
-        assert listed == {"items": [], "has_more": False, "oldest_seq": None}
+        # `history` is the additive marker: the agent has no such session.
+        assert listed == {
+            "items": [],
+            "has_more": False,
+            "oldest_seq": None,
+            "history": "unknown",
+        }
         snap = await harness.result("snapshot", {"session": "ses_missing"})
         assert snap["messages"] == []
         assert snap["session"]["id"] == "ses_missing"

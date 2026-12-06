@@ -12,11 +12,11 @@ Nine methods map onto ACP (see ``docs/ACP-BRIDGE.md`` for the full table)::
 
     initialize            → ACP initialize
     sessions.create       → session/new (+ session/set_config_option for model)
-    sessions.list         → the bridge's own persisted index (Nini-created only)
+    sessions.list         → the bridge's own persisted index (Nini-created only, paged)
     sessions.get          → local index / session/list
     sessions.delete       → session/delete, then local index
-    messages.list         → local transcript (empty for unknown sessions)
-    snapshot              → local transcript (synthetic empty for unknown)
+    messages.list         → sqlite transcript, paged (session/load on first read)
+    snapshot              → sqlite transcript, latest page (session/load on first read)
     prompt                → session/prompt; returns the user message id at once
     abort                 → session/cancel notification
     permissions.resolve   → answer to session/request_permission
@@ -26,6 +26,14 @@ returns the agent's *global* history (every ``opencode`` session on the machine,
 including ones Nini never created), and mixing it in produces list entries that
 open onto "no messages". Only sessions created through this bridge are listed;
 ``--list-remote`` opts back into the merge for debugging.
+
+``messages.list`` / ``snapshot`` answer from ``transcripts.db`` (sqlite under
+``--state-dir``). The first read of a session this bridge has no messages for
+replays ACP ``session/load`` **once** — persisting frame by frame, so a 5 000
+message history never sits in Python memory — and every later read pages that
+store (≤1000 rows per response). ``session/load`` makes the agent replay its
+whole transcript synchronously before answering, which is the only end-of-replay
+marker ACP gives us.
 
 Deliberate non-goals: pin/rename (§32/§35), image parts, fork/resume, and any
 Nini business rule (queueing, budgets, approvals) — those stay in the host.
@@ -38,16 +46,27 @@ import contextlib
 import logging
 import os
 import time
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from nini_adapter import AdapterError, AdapterServer
-from nini_adapter.protocol import ADAPTER_FAILED, SessionBusy, session_to_wire
+from nini_adapter.protocol import (
+    ADAPTER_FAILED,
+    INVALID_PARAMS,
+    SessionBusy,
+    messages_to_wire,
+    optional_int,
+    require_str,
+    session_to_wire,
+)
+from nini_adapter.server import _scope_items, _session_scope
 from nini_protocol import Message, Part, Session, SessionStatus, TurnReason, utcnow
 
-from . import mapping
+from . import mapping, paging
+from .history import ReplayRecorder, TranscriptDB, clamp_page
 from .session_index import SESSION_INDEX_CAPACITY, SessionIndex
 from .supervisor import AcpSupervisor
 from .transcript import SessionState, TranscriptStore
@@ -65,6 +84,15 @@ DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_PERMISSION_TIMEOUT = 120.0
 """With no answer from any client, deny after this (same budget as host approvals)."""
 DEFAULT_ABORT_TIMEOUT = 10.0
+DEFAULT_SESSION_PAGE = 50
+MAX_SESSION_PAGE = SESSION_INDEX_CAPACITY
+"""``sessions.list`` walks at most the persisted index; one page never exceeds it."""
+
+LOAD_UNSUPPORTED = "unsupported"
+"""The agent does not advertise ACP ``loadSession``: history reads are empty."""
+
+LOAD_UNKNOWN = "unknown"
+"""The id is neither in Nini's index nor in the agent's ``session/list``."""
 
 
 @dataclass
@@ -144,6 +172,11 @@ class AcpBridge(AdapterServer):
         for restored in self.index.sessions():
             # Metadata only: the transcript is rebuilt as turns stream in.
             self.store.put(SessionState(session=restored))
+        self.history = TranscriptDB(state / "transcripts.db")
+        self._loading: dict[str, ReplayRecorder] = {}
+        self._load_locks: dict[str, asyncio.Lock] = {}
+        self._created: OrderedDict[str, None] = OrderedDict()
+        """Sessions this process created: they have no cold ACP history to load."""
 
         self.supervisor = AcpSupervisor(
             command,
@@ -263,6 +296,11 @@ class AcpBridge(AdapterServer):
         )
         self.store.put(SessionState(session=session))
         self.index.upsert(session)
+        self.history.upsert_session(session)
+        self._created[session.id] = None
+        self._created.move_to_end(session.id)
+        while len(self._created) > SESSION_INDEX_CAPACITY:
+            self._created.popitem(last=False)
         await self._event("session.created", session_id, {"session": session_to_wire(session)})
         return session
 
@@ -281,10 +319,18 @@ class AcpBridge(AdapterServer):
         self,
         limit: int = 50,
         *,
+        before: str | None = None,
         include_all: bool = False,
         parent_id: str | None = None,
     ) -> Sequence[Session]:
         # ACP has no subagents here; §33 scoping does not apply.
+        page, _has_more, _next_before = await self._page_sessions(limit, before=before)
+        return page
+
+    async def _page_sessions(
+        self, limit: int, *, before: str | None = None
+    ) -> tuple[list[Session], bool, str | None]:
+        """One keyset page of Nini-created sessions (``updated_at DESC, id DESC``)."""
         await self._ensure_agent()
         # The persisted index is authoritative: it only holds sessions created
         # through Nini. The in-memory store overlays fresher metadata (status /
@@ -295,16 +341,71 @@ class AcpBridge(AdapterServer):
         if self.list_remote:
             # Debug only (``--list-remote``): ACP `session/list` is the agent's
             # global history. Never persisted to sessions.json.
-            for session in await self._acp_list_sessions():
+            for session in await self._acp_list_sessions(cache=True):
                 rows[session.id] = session
         ordered = sorted(
             rows.values(),
-            key=lambda session: (session.updated_at, session.id),
+            key=lambda session: paging.sort_key(session.updated_at, session.id),
             reverse=True,
         )
-        return ordered[: max(1, limit)]
+        cursor = (before or "").strip() or None
+        if cursor:
+            boundary = self._session_cursor(cursor, ordered)
+            if boundary is not None:
+                ordered = [
+                    session
+                    for session in ordered
+                    if paging.sort_key(session.updated_at, session.id) < boundary
+                ]
+            else:
+                log.warning("sessions.list: ignoring unknown cursor %r", cursor)
+        size = max(1, min(int(limit), MAX_SESSION_PAGE))
+        page = ordered[:size]
+        has_more = len(ordered) > size
+        next_before = (
+            paging.encode_cursor(page[-1].updated_at, page[-1].id) if has_more and page else None
+        )
+        return page, has_more, next_before
 
-    async def _acp_list_sessions(self) -> list[Session]:
+    def _session_cursor(self, token: str, ordered: Sequence[Session]) -> tuple[str, str] | None:
+        """Resolve ``before``: opaque cursor, bare session id, or legacy timestamp."""
+        decoded = paging.decode_cursor(token)
+        if decoded is not None:
+            return decoded
+        for session in ordered:
+            if session.id == token:
+                return paging.sort_key(session.updated_at, session.id)
+        stamp = paging.decode_timestamp(token)
+        if stamp is not None:
+            # Legacy `?before=<updated_at>`: an exclusive instant (no id to break
+            # same-millisecond ties, so those rows are skipped rather than repeated).
+            return stamp, ""
+        return None
+
+    async def _rpc_sessions_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``sessions.list`` with the §27 page envelope (``has_more``/``next_before``)."""
+        limit = optional_int(params, "limit", DEFAULT_SESSION_PAGE) or DEFAULT_SESSION_PAGE
+        include_all, parent_id = _session_scope(params)
+        before = params.get("before")
+        if before is not None and not isinstance(before, (str, int)):
+            raise AdapterError("before must be a string cursor", code=INVALID_PARAMS)
+        page, has_more, next_before = await self._page_sessions(
+            limit, before=str(before) if before is not None else None
+        )
+        items = _scope_items(
+            [session_to_wire(item) for item in page],
+            include_all=include_all,
+            parent_id=parent_id,
+        )
+        await self._attach_summaries(items)
+        return {
+            "items": items,
+            "pinned": await self._pinned_payload(),
+            "has_more": has_more,
+            "next_before": next_before,
+        }
+
+    async def _acp_list_sessions(self, *, cache: bool = False) -> list[Session]:
         caps = self.acp_capabilities.get("sessionCapabilities")
         if not isinstance(caps, Mapping) or "list" not in caps:
             return []
@@ -327,8 +428,10 @@ class AcpBridge(AdapterServer):
             known = self.store.peek(session.id)
             if known is not None:
                 session.model = session.model or known.session.model
-                self.store.put(SessionState(session=session))
-            else:
+            if cache:
+                # Only `--list-remote` (and an explicit get) puts agent history
+                # into the in-memory store; otherwise it must not leak into the
+                # Nini list through the store overlay.
                 self.store.put(SessionState(session=session))
             sessions.append(session)
         return sessions
@@ -357,9 +460,127 @@ class AcpBridge(AdapterServer):
         self._turns.pop(session_id, None)
         self.store.pop(session_id)
         self.index.remove(session_id)
+        self.history.delete_session(session_id)
         await self._event("session.deleted", session_id, {"session_id": session_id})
 
     # ---------------------------------------------------------------- messages
+    async def _ensure_history(self, session_id: str) -> str:
+        """Make the transcript readable, loading it from ACP exactly once.
+
+        Returns ``loaded`` (replayed from ``session/load``), ``local`` (this
+        bridge already has messages), ``unsupported`` (agent cannot replay),
+        ``unknown`` (id is not a session anyone knows) or ``failed`` (ACP error).
+        """
+        if self.history.is_loaded(session_id):
+            return "loaded"
+        if self.history.has_messages(session_id):
+            # Local rows are authoritative; replaying again would duplicate the
+            # user messages we minted ourselves.
+            return "local"
+        if session_id in self._created:
+            # Created by this process: there is no earlier transcript to fetch.
+            return "local"
+        try:
+            await self._ensure_agent()
+        except AdapterError as exc:
+            log.warning("history unavailable for %s: %s", session_id, exc)
+            return "failed"
+        meta = self._known_session(session_id)
+        if meta is None:
+            meta = await self._remote_session_meta(session_id)
+        if meta is None:
+            return LOAD_UNSUPPORTED if not self._load_supported() else LOAD_UNKNOWN
+        if not self._load_supported():
+            return LOAD_UNSUPPORTED
+        lock = self._load_locks.setdefault(session_id, asyncio.Lock())
+        async with lock:
+            if self.history.is_loaded(session_id):
+                return "loaded"
+            return await self._load_history(session_id, meta)
+
+    def _load_supported(self) -> bool:
+        return bool(self.acp_capabilities.get("loadSession", False))
+
+    def _known_session(self, session_id: str) -> Session | None:
+        state = self.store.peek(session_id)
+        if state is not None:
+            return state.session
+        return self.history.session(session_id)
+
+    async def _remote_session_meta(self, session_id: str) -> Session | None:
+        """Look one id up in ``session/list`` (for its ``cwd``), never list it."""
+        for session in await self._acp_list_sessions():
+            if session.id == session_id:
+                return session
+        return None
+
+    async def _load_history(self, session_id: str, meta: Session) -> str:
+        """Replay a cold ACP session into sqlite, one frame at a time."""
+        cwd = meta.cwd or self.workspace or os.getcwd()
+        writer = self.history.writer()
+        recorder = ReplayRecorder(writer, session_id)
+        self._loading[session_id] = recorder
+        writer.begin()
+        try:
+            try:
+                result = await self.supervisor.call(
+                    "session/load",
+                    {"sessionId": session_id, "cwd": cwd, "mcpServers": []},
+                )
+            except AcpError as exc:
+                writer.rollback()
+                if exc.code == -32601:
+                    log.info("ACP cannot load %s (%s); no history", session_id, exc)
+                    return LOAD_UNSUPPORTED
+                if exc.code == -32602:
+                    # Unknown session on the agent side (deleted / never existed).
+                    log.info("ACP has no session %s to load (%s)", session_id, exc)
+                    return LOAD_UNKNOWN
+                log.warning("ACP session/load %s failed: %s", session_id, exc)
+                return "failed"
+            except (AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
+                writer.rollback()
+                log.warning("ACP session/load %s unavailable: %s", session_id, exc)
+                return "failed"
+            options = _list_of_mappings(
+                result.get("configOptions") if isinstance(result, Mapping) else None
+            )
+            session = Session(
+                id=session_id,
+                title=meta.title,
+                cwd=cwd,
+                model=mapping.current_model(options) or meta.model,
+                created_at=meta.created_at,
+                updated_at=meta.updated_at,
+            )
+            writer.upsert_session(session)
+            writer.mark_loaded(session_id)
+            writer.commit()
+        finally:
+            self._loading.pop(session_id, None)
+            if writer is not self.history:
+                writer.close()
+        known = self.store.peek(session_id)
+        if known is not None:
+            known.session.title = session.title or known.session.title
+            known.session.model = session.model or known.session.model
+        # Otherwise the metadata stays in transcripts.db only: a loaded agent
+        # history session must not leak into sessions.list (Nini-created only).
+        return "loaded"
+
+    def _session_view(self, session_id: str) -> Session:
+        meta = self._known_session(session_id)
+        if meta is not None:
+            return meta
+        now = utcnow()
+        return Session(
+            id=session_id,
+            title="Unknown session",
+            cwd=self.workspace,
+            created_at=now,
+            updated_at=now,
+        )
+
     async def list_messages(
         self,
         session_id: str,
@@ -367,42 +588,38 @@ class AcpBridge(AdapterServer):
         limit: int = 200,
         before: str | int | None = None,
     ) -> Mapping[str, Any]:
-        state = self.store.get(session_id)
-        if state is None:
-            return {"items": [], "has_more": False, "oldest_seq": None}
-        items = state.messages
-        end = len(items)
-        token = str(before).strip() if before is not None else ""
-        if token:
-            if token.isdigit():
-                end = max(0, min(int(token) - 1, len(items)))
-            else:
-                for index, message in enumerate(items):
-                    if message.id == token:
-                        end = index
-                        break
-        start = max(0, end - max(1, limit))
-        page = items[start:end]
+        status = await self._ensure_history(session_id)
+        items, has_more, oldest_seq = self.history.page_messages(session_id, limit, before)
         return {
-            "items": page,
-            "has_more": start > 0,
-            "oldest_seq": start + 1 if page else None,
+            "items": items,
+            "has_more": has_more,
+            "oldest_seq": oldest_seq,
+            "history": status,
+        }
+
+    async def _rpc_messages_list(self, params: dict[str, Any]) -> dict[str, Any]:
+        """``messages.list`` with the ``history`` marker kept (additive key)."""
+        session_id = require_str(params, "session")
+        limit = clamp_page(optional_int(params, "limit", 200) or 200)
+        before = params.get("before")
+        if before is not None and not isinstance(before, (str, int)):
+            raise AdapterError("before must be a string or an integer", code=INVALID_PARAMS)
+        raw = await self.list_messages(session_id, limit=limit, before=before)
+        return {
+            "items": messages_to_wire(raw["items"]),
+            "has_more": bool(raw.get("has_more", False)),
+            "oldest_seq": raw.get("oldest_seq"),
+            "history": raw.get("history"),
         }
 
     async def snapshot(self, session_id: str, *, limit: int | None = None) -> Mapping[str, Any]:
-        state = self.store.get(session_id)
-        if state is None:
-            now = utcnow()
-            session = Session(
-                id=session_id,
-                title="Unknown session",
-                cwd=self.workspace,
-                created_at=now,
-                updated_at=now,
-            )
-            return {"session": session, "messages": []}
-        messages = state.messages[-(limit or 200) :] if limit else list(state.messages)
-        return {"session": state.session, "messages": list(messages)}
+        status = await self._ensure_history(session_id)
+        messages = self.history.latest(session_id, limit if limit is not None else 200)
+        return {
+            "session": self._session_view(session_id),
+            "messages": messages,
+            "history": status,
+        }
 
     # ------------------------------------------------------------------ prompt
     async def prompt(
@@ -434,6 +651,9 @@ class AcpBridge(AdapterServer):
                 )
             )
         state.add_message(user)
+        self.history.insert_message(user)
+        for part in user.parts:
+            self.history.upsert_part(part)
         if client_request_id:
             self._prompt_keys[key] = user.id
         await self._event(
@@ -531,6 +751,7 @@ class AcpBridge(AdapterServer):
         state.running = False
         state.set_status(SessionStatus.IDLE)
         self.index.upsert(state.session)  # keep updated_at durable across restarts
+        self.history.upsert_session(state.session)
         await self._event(
             "session.updated", turn.session_id, {"session": session_to_wire(state.session)}
         )
@@ -708,6 +929,12 @@ class AcpBridge(AdapterServer):
         session_id, update = mapping.split_update(params)
         if not session_id:
             return
+        recorder = self._loading.get(session_id)
+        if recorder is not None:
+            # `session/load` is replaying a cold history: persist each frame and
+            # do not emit events (the host reads the page via messages.list).
+            recorder.feed(update)
+            return
         state = self.store.get(session_id)
         turn = self._turns.get(session_id)
         if state is None or turn is None:
@@ -754,6 +981,7 @@ class AcpBridge(AdapterServer):
             parts=[],
         )
         state.add_message(message)
+        self.history.insert_message(message)
         turn.assistants.append(message)
         await self._event(
             "message.created",
@@ -783,6 +1011,7 @@ class AcpBridge(AdapterServer):
                 {"message_id": message.id, "part": _dump(part)},
             )
         part.text = (part.text or "") + text
+        self.history.upsert_part(part)
         await self._event(
             "part.delta",
             message.session,
@@ -844,10 +1073,16 @@ class AcpBridge(AdapterServer):
                 {"message_id": message.id, "part": _dump(part)},
             )
         if new and status in ("pending", "in_progress"):
+            self.history.upsert_part(part)
             return
         if status in ("completed", "failed") and tool_call_id not in turn.tool_done:
             turn.tool_done.add(tool_call_id)
             started = turn.tool_started.get(tool_call_id)
+            output = mapping.tool_output_of(update)
+            if output is not None:
+                state_data = dict(part.state or {})
+                state_data["output"] = output
+                part.state = state_data
             await self._event(
                 "tool.result",
                 message.session,
@@ -855,12 +1090,13 @@ class AcpBridge(AdapterServer):
                     "message_id": message.id,
                     "part_id": part.id,
                     "status": status,
-                    "output": mapping.tool_output_of(update),
+                    "output": output,
                     "duration_ms": (
                         max(0, int((time.monotonic() - started) * 1000)) if started else None
                     ),
                 },
             )
+        self.history.upsert_part(part)
 
     async def _plan(self, state: SessionState, turn: _Turn, update: Mapping[str, Any]) -> None:
         message = await self._assistant_message(state, turn, mapping.message_id_of(update))
@@ -873,6 +1109,7 @@ class AcpBridge(AdapterServer):
             turn.plan_part = part
             state.append_part(message, part)
         part.text = text
+        self.history.upsert_part(part)
         await self._event(
             "part.updated", message.session, {"message_id": message.id, "part": _dump(part)}
         )
@@ -897,6 +1134,7 @@ class AcpBridge(AdapterServer):
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await asyncio.gather(*self._tasks.values(), return_exceptions=True)
         self._tasks.clear()
+        self.history.close()
         await self.supervisor.close()
 
     # ---------------------------------------------------------------- failure
@@ -935,4 +1173,8 @@ def _stop_error(stop_reason: Any) -> str | None:
     return f"ACP stopReason={stop_reason}"
 
 
-__all__ = ["DEFAULT_PERMISSION_TIMEOUT", "AcpBridge"]
+__all__ = [
+    "DEFAULT_PERMISSION_TIMEOUT",
+    "DEFAULT_SESSION_PAGE",
+    "AcpBridge",
+]

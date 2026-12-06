@@ -22,6 +22,8 @@ def fake_command(
     mode: str = "normal",
     no_list: bool = False,
     own_sessions: int = 0,
+    history: int = 0,
+    no_load: bool = False,
     fail_new: bool = False,
     die_once: Path | None = None,
 ) -> list[str]:
@@ -30,6 +32,10 @@ def fake_command(
         command.append("--no-list")
     if own_sessions:
         command.extend(["--own-sessions", str(own_sessions)])
+    if history:
+        command.extend(["--history", str(history)])
+    if no_load:
+        command.append("--no-load")
     if fail_new:
         command.append("--fail-new")
     if die_once is not None:
