@@ -233,6 +233,53 @@ async def _prompt_both(live: LiveServer) -> None:
     assert any(event["type"] == "part.delta" for event in core_events)
 
 
+def test_pinned_sessions_survive_the_multi_agent_switch(
+    tmp_path: Path, offline_provider: None
+) -> None:
+    """The P0 regression: switching to the router must not hide existing pins."""
+    app = _app(tmp_path, _multi_config())
+    with _client(app) as client:
+        assert "sessions.pin" in client.get("/api/info").json()["capabilities"]
+
+        session = client.post("/api/sessions", json={"title": "pin me"}).json()
+        assert session["agent"] == "nini"
+        assert session["pinned_at"] is None
+
+        response = client.post(f"/api/sessions/{session['id']}/pin")
+        assert response.status_code == 200, response.text
+        assert response.json()["ok"] is True
+        pinned_at = response.json()["session"]["pinned_at"]
+        assert pinned_at is not None and pinned_at.endswith("Z")
+
+        # The list's `pinned` block is no longer empty, and the row is not
+        # repeated in `items` (contract §32 lifts it out).
+        listing = client.get("/api/sessions").json()
+        assert [item["id"] for item in listing["pinned"]] == [session["id"]]
+        assert session["id"] not in [item["id"] for item in listing["items"]]
+
+        detail = client.get(f"/api/sessions/{session['id']}").json()
+        assert detail["pinned_at"] == pinned_at
+        assert detail["agent"] == "nini"
+
+        assert (
+            client.delete(f"/api/sessions/{session['id']}/pin").json()["session"]["pinned_at"]
+            is None
+        )
+        assert client.get("/api/sessions").json()["pinned"] == []
+
+
+def test_external_agent_pin_is_501_in_multi_agent_mode(
+    tmp_path: Path, offline_provider: None
+) -> None:
+    """A core profile unlocks the capability; an echo agent still answers 501."""
+    app = _app(tmp_path, _multi_config())
+    with _client(app) as client:
+        session = client.post("/api/sessions", json={"agent": "echo", "title": "echo"}).json()
+        response = client.post(f"/api/sessions/{session['id']}/pin")
+        assert response.status_code == 501, response.text
+        assert response.json()["code"] == "pin_unsupported"
+
+
 def test_a_session_from_before_the_switch_is_adopted_by_core(
     tmp_path: Path, offline_provider: None
 ) -> None:
@@ -318,5 +365,31 @@ async def test_resolve_permission_translates_a_miss_to_keyerror(
     try:
         with pytest.raises(KeyError):
             await wrapper.resolve_permission("req_missing", "allow")
+    finally:
+        await core.stop()
+
+
+@pytest.mark.asyncio
+async def test_core_wrapper_delegates_pinning(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("NINI_HOME", str(tmp_path / "home"))
+    core = SqliteRuntime(db_path=tmp_path / "core.db", workspace=tmp_path / "workspace")
+    wrapper = CoreAgentRuntime(core, AgentSpec(id="nini", name="Nini", transport="core"))
+    await wrapper.start()
+    try:
+        session = await wrapper.create_session(title="pin me")
+        assert await wrapper.list_pinned_sessions() == []
+
+        pinned = await wrapper.pin_session(session.id, pinned=True)
+        assert pinned.id == session.id
+        assert pinned.pinned_at is not None
+
+        block = await wrapper.list_pinned_sessions()
+        assert [item.id for item in block] == [session.id]
+
+        unpinned = await wrapper.pin_session(session.id, pinned=False)
+        assert unpinned.pinned_at is None
+        assert await wrapper.list_pinned_sessions() == []
     finally:
         await core.stop()

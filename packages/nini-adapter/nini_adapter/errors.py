@@ -66,6 +66,21 @@ class AdapterConfigError(ValueError):
     """``~/.nini/config.toml`` ``[runtime]`` is unusable (missing command/url)."""
 
 
+class PinUnsupported(_HostError):
+    """The agent a session was routed to cannot pin it (contract §32).
+
+    `AgentRouter` exposes ``pin_session`` once a core profile can serve the
+    `pinned` block; a session that belongs to an external agent which never
+    declared ``sessions.pin`` is refused here. `nini-service`'s error handler
+    sees a ``NiniError`` and maps this to ``501 {"code": "pin_unsupported"}``,
+    the same code the single-adapter path uses when the runtime has no
+    ``pin_session`` at all.
+    """
+
+    code = "pin_unsupported"
+    http_status = 501
+
+
 __all__ = [
     "AdapterConfigError",
     "AdapterFailed",
@@ -73,4 +88,5 @@ __all__ = [
     "AdapterSessionBusy",
     "AdapterTimeout",
     "AdapterUnavailable",
+    "PinUnsupported",
 ]

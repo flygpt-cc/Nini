@@ -39,6 +39,7 @@ from typing import Any
 from nini_protocol import Message as WireMessage
 from nini_protocol import Session as WireSession
 
+from .errors import PinUnsupported
 from .protocol import session_from_wire
 from .registry import AgentRegistry
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
@@ -46,6 +47,10 @@ from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
 log = logging.getLogger("nini_adapter.router")
 
 ROUTER_VERSION = "0.1.0"
+
+#: Contract §32: at most this many pins form the `pinned` block; the rest stay
+#: in `items`. Same value as `nini_adapter.server.PINNED_LIMIT`.
+_PINNED_LIMIT = 50
 
 
 def _iso() -> str:
@@ -131,6 +136,16 @@ class AgentRouter:
         self.bindings = bindings if bindings is not None else SessionBindings()
         self.workspace = workspace or registry.workspace
         self.capabilities: dict[str, Any] = {"agents.multi": True, "agents.items": True}
+        if registry.core_spec() is not None:
+            # Contract §32: the built-in runtime owns the only pin store in the
+            # daemon, so a router with a core profile can serve both the
+            # `pinned` block and pin/unpin. External agents are checked per
+            # session (`pin_unsupported` when they cannot pin).
+            self.capabilities["sessions.pin"] = True
+            # Bind the writer only when a core profile can serve it: the route
+            # feature-detects with `getattr(runtime, "pin_session")`, so exposing
+            # a method that could only ever answer 501 would be a lie.
+            self.pin_session = self._pin_session
         self.runtime_error: str | None = None
         self._events: deque[dict[str, Any]] = deque(maxlen=event_buffer)
         self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -411,8 +426,63 @@ class AgentRouter:
                     rows[claimed.id] = claimed
         for session_id, cached in self._sessions.items():
             rows.setdefault(session_id, cached)
+        # Contract §32: the first PINNED_LIMIT pins belong to the `pinned`
+        # block, never to `items`. The cache above can hold a pinned row (a
+        # detail/pin call remembered it), and core's own list already lifts its
+        # pins, so only the cache needs filtering here. Rows pinned beyond the
+        # window stay in `items` (their `pinned_at` is intact), exactly like
+        # the single-runtime list.
+        pinned_ids = {row.id for row in await self.list_pinned_sessions(_PINNED_LIMIT)}
         ordered = sorted(rows.values(), key=lambda row: str(row.updated_at), reverse=True)
-        return ordered[: max(int(limit), 1)]
+        return [row for row in ordered if row.id not in pinned_ids][: max(int(limit), 1)]
+
+    async def list_pinned_sessions(self, limit: int = 50) -> list[WireSession]:
+        """Contract §32: the union of every live agent's `pinned` block.
+
+        Pinning is per-agent state (`pinned_at` lives in the agent's own store),
+        so the router asks each running agent that can serve the block and
+        merges. The core profile is woken when it is configured but not running:
+        it is in-process (cheap, `start()` is idempotent) and it holds the pins
+        of every session that predates the multi-agent switch, which must not
+        disappear from the list just because its wrapper was never warmed.
+
+        Order is `pinned_at` descending, exactly what core returns (pins are
+        newest-first); a duplicate id from two agents keeps the first binding,
+        the same rule `list_sessions` enforces.
+        """
+        size = max(int(limit), 1)
+        rows: dict[str, WireSession] = {}
+        candidates = list(self.registry.running())
+        core = self.registry.core_spec()
+        started_core = False
+        if core is not None and core.id not in candidates:
+            try:
+                await self.registry.acquire(core.id)
+            except Exception as exc:  # a broken core must not 500 the list
+                log.warning("could not start core profile %s for pins: %s", core.id, exc)
+            else:
+                started_core = True
+                candidates.append(core.id)
+        try:
+            for agent_id in candidates:
+                runtime = self.registry.runtime(agent_id)
+                hook = getattr(runtime, "list_pinned_sessions", None)
+                if not callable(hook):
+                    continue
+                try:
+                    live = await hook(size)
+                except Exception as exc:  # one broken agent must not blind the block
+                    log.warning("agent %s did not list pinned sessions: %s", agent_id, exc)
+                    continue
+                for session in live:
+                    claimed = self._claim(session, agent_id=agent_id)
+                    if claimed is not None and claimed.pinned_at is not None:
+                        rows.setdefault(claimed.id, claimed)
+        finally:
+            if started_core:
+                self.registry.release(core.id)
+        ordered = sorted(rows.values(), key=lambda row: str(row.pinned_at), reverse=True)
+        return ordered[:size]
 
     async def create_session(
         self,
@@ -443,6 +513,24 @@ class AgentRouter:
         async with self._use(session_id) as runtime:
             renamed = await runtime.rename_session(session_id, title)
             return self._remember(renamed, agent_id=runtime.agent_id)
+
+    async def _pin_session(self, session_id: str, pinned: bool = True) -> WireSession:
+        """Pin/unpin the session on the agent that owns it (contract §32).
+
+        Bound to the public name only when a core profile is configured (see
+        ``__init__``). ``_use`` finds the owner — an unbound session is adopted
+        by the core profile, so history from before the switch can be pinned
+        directly. Agents that never declared ``sessions.pin`` have no
+        ``pin_session`` and are refused with :class:`PinUnsupported` → 501.
+        """
+        async with self._use(session_id) as runtime:
+            hook = getattr(runtime, "pin_session", None)
+            if not callable(hook):
+                raise PinUnsupported(
+                    f"agent {runtime.agent_id!r} cannot pin sessions (no `sessions.pin`)"
+                )
+            session = await hook(session_id, pinned=pinned)
+            return self._remember(session, agent_id=runtime.agent_id)
 
     async def delete_session(self, session_id: str) -> None:
         try:

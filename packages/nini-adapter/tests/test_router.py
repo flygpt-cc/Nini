@@ -13,7 +13,9 @@ import sys
 
 import pytest
 from nini_adapter.config import AgentSpec
+from nini_adapter.errors import PinUnsupported
 from nini_adapter.registry import AgentRegistry
+from nini_adapter.remote import RemoteRuntime
 from nini_adapter.router import AgentRouter, SessionBindings
 
 # Two tiny agents that echo their own label, so "who answered" is visible in the
@@ -301,5 +303,155 @@ async def test_without_a_core_profile_an_unbound_session_is_still_a_miss() -> No
         with pytest.raises(KeyError):
             await router.prompt("ses_from_before", "hi")
         assert router.bindings.get("ses_from_before") is None
+    finally:
+        await router.stop()
+
+
+class _FakePinCore:
+    """Duck-typed core: owns `pinned_at` and remembers pin calls.
+
+    The core wrapper's own delegation is covered in nini-service's tests; here
+    the router only needs a runtime that *has* the two contract-§32 hooks.
+    """
+
+    agent_id = "nini"
+    connected = True
+    pid = None
+    capabilities: dict = {"sessions.pin": True}
+    runtime_error = None
+
+    def __init__(self, pinned: list[dict]) -> None:
+        self.pinned = pinned
+        self.pin_calls: list[tuple[str, bool]] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def list_pinned_sessions(self, limit: int = 50) -> list[dict]:
+        return self.pinned[:limit]
+
+    async def pin_session(self, session_id: str, pinned: bool = True) -> dict:
+        self.pin_calls.append((session_id, pinned))
+        return {
+            "id": session_id,
+            "title": session_id,
+            "status": "idle",
+            "pinned_at": "2026-05-03T09:30:00.000Z" if pinned else None,
+            "created_at": "2026-05-01T08:00:00.000Z",
+            "updated_at": "2026-05-01T08:00:00.000Z",
+        }
+
+
+def core_pin_router(pinned: list[dict]) -> tuple[AgentRouter, list[_FakePinCore]]:
+    spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    cores: list[_FakePinCore] = []
+
+    def factory(_spec: AgentSpec) -> _FakePinCore:
+        core = _FakePinCore(pinned)
+        cores.append(core)
+        return core
+
+    return AgentRouter(AgentRegistry([spec], factory=factory), bindings=SessionBindings()), cores
+
+
+def mixed_pin_router() -> tuple[AgentRouter, list[_FakePinCore]]:
+    """Core profile (pin-capable) plus one external agent (not pin-capable)."""
+    core_spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    cores: list[_FakePinCore] = []
+
+    def factory(chosen: AgentSpec) -> _FakePinCore | RemoteRuntime:
+        if chosen.transport == "core":
+            core = _FakePinCore([])
+            cores.append(core)
+            return core
+        return RemoteRuntime(chosen)
+
+    registry = AgentRegistry([core_spec, spec("alpha")], factory=factory)
+    return AgentRouter(registry, bindings=SessionBindings()), cores
+
+
+def row(session_id: str, pinned_at: str) -> dict:
+    return {
+        "id": session_id,
+        "title": session_id,
+        "status": "idle",
+        "pinned_at": pinned_at,
+        "created_at": "2026-05-01T08:00:00.000Z",
+        "updated_at": "2026-05-01T08:00:00.000Z",
+    }
+
+
+@pytest.mark.asyncio
+async def test_pinned_block_comes_from_the_core_profile() -> None:
+    """The regression: a router with no pin store of its own must not drop pins."""
+    router, cores = core_pin_router(
+        [
+            row("ses_new", "2026-05-03T09:00:00.000Z"),
+            row("ses_old", "2026-05-03T08:00:00.000Z"),
+        ]
+    )
+    try:
+        await router.start()
+        pinned = await router.list_pinned_sessions()
+        # Merged from the core profile, newest pin first (core's own order).
+        assert [session.id for session in pinned] == ["ses_new", "ses_old"]
+        assert all(session.pinned_at is not None for session in pinned)
+        assert cores and len(cores) == 1
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_pin_session_routes_to_the_owner_and_returns_pinned_at() -> None:
+    router, cores = core_pin_router([])
+    try:
+        pinned = await router.pin_session("ses_from_before", pinned=True)
+        assert pinned.id == "ses_from_before"
+        assert pinned.pinned_at is not None
+        # An unbound (pre-switch) session was adopted by the core profile.
+        assert cores[-1].pin_calls == [("ses_from_before", True)]
+        assert router.bindings.get("ses_from_before") == "nini"
+
+        unpinned = await router.pin_session("ses_from_before", pinned=False)
+        assert unpinned.pinned_at is None
+        assert cores[-1].pin_calls[-1] == ("ses_from_before", False)
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_pin_on_an_agent_without_pin_support_is_refused() -> None:
+    """An external agent that never declared `sessions.pin` answers a typed 501."""
+    router, _ = mixed_pin_router()
+    try:
+        session = await router.create_session(agent="alpha")
+        with pytest.raises(PinUnsupported) as excinfo:
+            await router.pin_session(session.id)
+        assert excinfo.value.code == "pin_unsupported"
+        assert excinfo.value.http_status == 501
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_info_advertises_pin_when_a_core_profile_exists() -> None:
+    router, _ = core_pin_router([])
+    try:
+        assert "sessions.pin" in router.info()["capabilities"]
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_pin_capability_stays_off_without_a_core_profile() -> None:
+    router = router_for("alpha")
+    try:
+        # No core profile means no pin store: the route must see no writer at
+        # all (→ 501 at the callable check), not a method that always refuses.
+        assert "sessions.pin" not in router.info()["capabilities"]
+        assert getattr(router, "pin_session", None) is None
     finally:
         await router.stop()

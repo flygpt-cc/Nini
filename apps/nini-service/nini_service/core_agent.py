@@ -160,6 +160,22 @@ class CoreAgentRuntime:
     async def get_session(self, session_id: str) -> Any:
         return await self.runtime.get_session(session_id)
 
+    async def list_pinned_sessions(self, limit: int = 50) -> list[Any]:
+        """Contract §32: the built-in store owns `pinned_at`, so it answers here.
+
+        Without this delegate the router's pin block stays empty after the
+        multi-agent switch (the router has no pin store of its own).
+        """
+        return await self.runtime.list_pinned_sessions(limit)
+
+    async def pin_session(self, session_id: str, pinned: bool = True) -> Any:
+        """Pin/unpin through the core runtime (contract §32).
+
+        `SessionNotFound` is core's own `LookupError`, which `AgentRouter._use`
+        already treats as a miss (it drops a binding it adopted for the call).
+        """
+        return await self.runtime.pin_session(session_id, pinned=pinned)
+
     async def rename_session(self, session_id: str, title: str) -> Any:
         return await self.runtime.rename_session(session_id, title)
 
