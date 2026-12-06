@@ -12,7 +12,7 @@ Nine methods map onto ACP (see ``docs/ACP-BRIDGE.md`` for the full table)::
 
     initialize            → ACP initialize
     sessions.create       → session/new (+ session/set_config_option for model)
-    sessions.list         → session/list, else the bridge's own LRU index
+    sessions.list         → the bridge's own persisted index (Nini-created only)
     sessions.get          → local index / session/list
     sessions.delete       → session/delete, then local index
     messages.list         → local transcript (empty for unknown sessions)
@@ -20,6 +20,12 @@ Nine methods map onto ACP (see ``docs/ACP-BRIDGE.md`` for the full table)::
     prompt                → session/prompt; returns the user message id at once
     abort                 → session/cancel notification
     permissions.resolve   → answer to session/request_permission
+
+``sessions.list`` deliberately does **not** proxy ACP ``session/list``: that call
+returns the agent's *global* history (every ``opencode`` session on the machine,
+including ones Nini never created), and mixing it in produces list entries that
+open onto "no messages". Only sessions created through this bridge are listed;
+``--list-remote`` opts back into the merge for debugging.
 
 Deliberate non-goals: pin/rename (§32/§35), image parts, fork/resume, and any
 Nini business rule (queueing, budgets, approvals) — those stay in the host.
@@ -42,6 +48,7 @@ from nini_adapter.protocol import ADAPTER_FAILED, SessionBusy, session_to_wire
 from nini_protocol import Message, Part, Session, SessionStatus, TurnReason, utcnow
 
 from . import mapping
+from .session_index import SESSION_INDEX_CAPACITY, SessionIndex
 from .supervisor import AcpSupervisor
 from .transcript import SessionState, TranscriptStore
 from .transport import (
@@ -58,7 +65,6 @@ DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_PERMISSION_TIMEOUT = 120.0
 """With no answer from any client, deny after this (same budget as host approvals)."""
 DEFAULT_ABORT_TIMEOUT = 10.0
-SESSION_INDEX_CAPACITY = 500
 
 
 @dataclass
@@ -111,6 +117,7 @@ class AcpBridge(AdapterServer):
         abort_timeout: float = DEFAULT_ABORT_TIMEOUT,
         default_model: str | None = None,
         allow_fs: bool = False,
+        list_remote: bool = False,
         max_restarts: int = 3,
         restart_window: float = 300.0,
         backoff: Sequence[float] = (0.25, 0.5, 1.0),
@@ -131,7 +138,12 @@ class AcpBridge(AdapterServer):
         self.abort_timeout = float(abort_timeout)
         self.default_model = default_model
         self.allow_fs = bool(allow_fs)
+        self.list_remote = bool(list_remote)
         self.store = TranscriptStore(capacity=SESSION_INDEX_CAPACITY)
+        self.index = SessionIndex(state / "sessions.json", capacity=SESSION_INDEX_CAPACITY)
+        for restored in self.index.sessions():
+            # Metadata only: the transcript is rebuilt as turns stream in.
+            self.store.put(SessionState(session=restored))
 
         self.supervisor = AcpSupervisor(
             command,
@@ -250,6 +262,7 @@ class AcpBridge(AdapterServer):
             updated_at=utcnow(),
         )
         self.store.put(SessionState(session=session))
+        self.index.upsert(session)
         await self._event("session.created", session_id, {"session": session_to_wire(session)})
         return session
 
@@ -273,11 +286,17 @@ class AcpBridge(AdapterServer):
     ) -> Sequence[Session]:
         # ACP has no subagents here; §33 scoping does not apply.
         await self._ensure_agent()
-        rows: dict[str, Session] = {
-            state.session.id: state.session for state in self.store.values()
-        }
-        for session in await self._acp_list_sessions():
-            rows[session.id] = session
+        # The persisted index is authoritative: it only holds sessions created
+        # through Nini. The in-memory store overlays fresher metadata (status /
+        # updated_at) for rows restored from disk.
+        rows: dict[str, Session] = {session.id: session for session in self.index.sessions()}
+        for state in self.store.values():
+            rows[state.session.id] = state.session
+        if self.list_remote:
+            # Debug only (``--list-remote``): ACP `session/list` is the agent's
+            # global history. Never persisted to sessions.json.
+            for session in await self._acp_list_sessions():
+                rows[session.id] = session
         ordered = sorted(
             rows.values(),
             key=lambda session: (session.updated_at, session.id),
@@ -337,6 +356,7 @@ class AcpBridge(AdapterServer):
             task.cancel()
         self._turns.pop(session_id, None)
         self.store.pop(session_id)
+        self.index.remove(session_id)
         await self._event("session.deleted", session_id, {"session_id": session_id})
 
     # ---------------------------------------------------------------- messages
@@ -510,6 +530,7 @@ class AcpBridge(AdapterServer):
             )
         state.running = False
         state.set_status(SessionStatus.IDLE)
+        self.index.upsert(state.session)  # keep updated_at durable across restarts
         await self._event(
             "session.updated", turn.session_id, {"session": session_to_wire(state.session)}
         )

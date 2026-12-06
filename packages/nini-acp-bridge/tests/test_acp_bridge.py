@@ -83,13 +83,82 @@ async def test_list_sessions_falls_back_to_the_local_index(tmp_path: Path, fake)
         assert first["id"] in ids and second["id"] in ids
 
 
-async def test_list_sessions_uses_the_acp_list_capability(tmp_path: Path, fake) -> None:
-    command, log = fake()
+async def test_list_sessions_ignores_the_agents_own_history(tmp_path: Path, fake) -> None:
+    # opencode's global history: sessions Nini never created. They used to leak
+    # into GET /api/sessions and open onto "no messages".
+    command, log = fake(own_sessions=3)
     async with running_bridge(tmp_path, command) as (_bridge, harness):
-        session = await _create(harness, tmp_path, title="listed")
-        listed = await harness.result("sessions.list", {"limit": 10})
-        assert session["id"] in [item["id"] for item in listed["items"]]
-        assert any(row.get("method") == "session/list" for row in read_log(log))
+        listed = await harness.result("sessions.list", {"limit": 50})
+        assert listed["items"] == []
+        # no --list-remote ⇒ ACP `session/list` is not even called
+        assert not any(row.get("method") == "session/list" for row in read_log(log))
+
+
+async def test_list_sessions_only_returns_nini_created(tmp_path: Path, fake) -> None:
+    command, log = fake(own_sessions=3)
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        first = await _create(harness, tmp_path, title="first")
+        second = await _create(harness, tmp_path, title="second")
+        listed = await harness.result("sessions.list", {"limit": 50})
+        ids = [item["id"] for item in listed["items"]]
+        assert set(ids) == {first["id"], second["id"]}
+        assert len(ids) == 2
+        assert not any(item_id.startswith("ses_own_") for item_id in ids)
+        assert not any(row.get("method") == "session/list" for row in read_log(log))
+
+
+async def test_list_sessions_survives_a_bridge_restart(tmp_path: Path, fake) -> None:
+    command, _log = fake(own_sessions=3)
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        first = await _create(harness, tmp_path, title="keep-one")
+        second = await _create(harness, tmp_path, title="keep-two")
+
+    index_file = tmp_path / "state" / "sessions.json"
+    assert index_file.exists()
+
+    # Same --state-dir, fresh process: the list must come back from sessions.json.
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        listed = await harness.result("sessions.list", {"limit": 50})
+        rows = {item["id"]: item for item in listed["items"]}
+        assert set(rows) == {first["id"], second["id"]}
+        assert rows[first["id"]]["title"] == "keep-one"
+        assert rows[first["id"]]["cwd"] == str(tmp_path)
+
+        got = await harness.result("sessions.get", {"id": first["id"]})
+        assert got["id"] == first["id"]
+        snap = await harness.result("snapshot", {"session": second["id"]})
+        assert snap["session"]["id"] == second["id"]
+        assert snap["messages"] == []
+
+
+async def test_list_remote_opts_back_into_the_agents_history(tmp_path: Path, fake) -> None:
+    command, _log = fake(own_sessions=3)
+    async with running_bridge(tmp_path, command, list_remote=True) as (_bridge, harness):
+        created = await _create(harness, tmp_path, title="mine")
+        listed = await harness.result("sessions.list", {"limit": 50})
+        ids = {item["id"] for item in listed["items"]}
+        assert {"ses_own_1", "ses_own_2", "ses_own_3"} <= ids
+        assert created["id"] in ids
+
+    # The debug merge is never written back: a later run without the flag is clean.
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        listed = await harness.result("sessions.list", {"limit": 50})
+        assert [item["id"] for item in listed["items"]] == [created["id"]]
+
+
+async def test_corrupt_index_starts_empty_and_heals(tmp_path: Path, fake) -> None:
+    state = tmp_path / "state"
+    state.mkdir(parents=True)
+    (state / "sessions.json").write_text("{not json at all", encoding="utf-8")
+    command, _log = fake(own_sessions=3)
+    async with running_bridge(tmp_path, command) as (_bridge, harness):
+        listed = await harness.result("sessions.list", {"limit": 50})
+        assert listed["items"] == []
+        # and the index heals on the next create
+        created = await _create(harness, tmp_path, title="after-corruption")
+        listed = await harness.result("sessions.list", {"limit": 50})
+        assert [item["id"] for item in listed["items"]] == [created["id"]]
+        assert created["id"] in (state / "sessions.json").read_text(encoding="utf-8")
 
 
 async def test_delete_removes_the_local_session(tmp_path: Path, fake) -> None:

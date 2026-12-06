@@ -75,6 +75,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="advertise and serve ACP fs/read_text_file + fs/write_text_file (default: off)",
     )
+    parser.add_argument(
+        "--list-remote",
+        action="store_true",
+        help=(
+            "debug only: merge ACP session/list (the agent's own global history) into "
+            "sessions.list (default: off; those sessions have no Nini transcript)"
+        ),
+    )
     parser.add_argument("--name", default="OpenCode (ACP)", help="adapter name reported to Nini")
     parser.add_argument("--version", dest="adapter_version", default=__version__)
     parser.add_argument("--verbose", "-v", action="store_true", help="debug logging on stderr")
@@ -100,6 +108,7 @@ def main(argv: list[str] | None = None) -> int:
         abort_timeout=args.abort_timeout,
         default_model=args.model,
         allow_fs=args.allow_fs,
+        list_remote=args.list_remote,
         max_restarts=args.max_restarts,
         restart_window=args.restart_window,
     )

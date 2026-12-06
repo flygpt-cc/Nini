@@ -18,6 +18,8 @@ Flags
 -----
 ``--log PATH``        append one JSON line per received frame (tests read it)
 ``--no-list``         do not advertise/implement ``session/list``
+``--own-sessions N``  pre-seed N sessions that belong to the agent's own history
+                      (what ``session/list`` returns before Nini creates any)
 ``--fail-new``        answer ``session/new`` with ``-32000`` (create must 502)
 ``--die-once FILE``   exit(3) on the first launch, create FILE, succeed on retry
 """
@@ -39,6 +41,16 @@ class FakeAcpAgent:
         self.config: dict[str, list[dict[str, Any]]] = {}
         self.pending_prompt: dict[str, Any] | None = None
         self.permission_for: dict[int | str, str] = {}
+        # The agent's own history (``opencode`` CLI sessions): present in
+        # ``session/list`` but never created through the bridge.
+        for index in range(max(0, int(args.own_sessions))):
+            session_id = f"ses_own_{index + 1}"
+            self.sessions[session_id] = {
+                "sessionId": session_id,
+                "title": f"agent own history {index + 1}",
+                "cwd": "/tmp/agent-history",
+                "updatedAt": f"2026-12-0{index + 1}T00:00:00.000Z",
+            }
 
     # ------------------------------------------------------------------ output
     def send(self, frame: Mapping[str, Any]) -> None:
@@ -380,6 +392,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--log", default=None)
     parser.add_argument("--no-list", action="store_true")
+    parser.add_argument("--own-sessions", type=int, default=0)
     parser.add_argument("--fail-new", action="store_true")
     parser.add_argument("--die-once", default=None)
     return parser

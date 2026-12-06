@@ -66,10 +66,14 @@ cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
 
 - `--acp-command`：启动 ACP agent 的命令（默认 `opencode acp`，字符串会按 shell 规则切分）。
 - `--model`：新会话默认模型，透传到 `session/set_config_option`。
-- `--state-dir`：`seq.json` 落盘目录（默认 `~/.nini/acp-bridge`）。
+- `--state-dir`：`seq.json` 与 `sessions.json`（本地会话索引）落盘目录（默认 `~/.nini/acp-bridge`）。
 - `--request-timeout` / `--permission-timeout` / `--abort-timeout`：默认 30s / 120s / 10s。
 - `--allow-fs`：是否向 agent 声明并服务 `fs/read_text_file` + `fs/write_text_file`
   （默认关闭；ACP agent 通常用自己的工具读写文件）。
+- `--list-remote`：**调试开关，默认关闭**。打开后 `sessions.list` 会额外合并 ACP
+  `session/list` 的结果 —— 那是 agent 的**全局历史**（例如本机所有 `opencode` CLI 会话，
+  包括 Nini 从未创建过的），这些会话在 Nini 里没有 transcript，点开会是「还没有消息」。
+  只在排查「Nini 列表 vs agent 历史」差异时临时使用。
 - `--max-restarts` / `--restart-window`：默认 3 次 / 300s，超出后桥接器拒绝重启并报错。
 
 不写 `[[runtime.agents]]` 时也可以临时用环境变量：
@@ -85,7 +89,7 @@ export NINI_ADAPTER_CMD='nini-acp-bridge --acp-command "opencode acp" --model de
 |---|---|---|
 | `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true,pty:false,resume:<loadSession>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）。 |
 | `sessions.create` | `session/new {cwd, mcpServers:[]}`；再 `session/set_config_option {configId:"model", value}` | 会话 id **复用 ACP `sessionId`**；`title` 用参数或 cwd basename；`model` 缺省时读 `configOptions.currentValue`。 |
-| `sessions.list` | `session/list`（ACP `sessionCapabilities.list` 存在时）| 与桥接器本地 LRU 索引合并，按 `updated_at` 倒序；ACP 不具备 list 时只用本地索引。 |
+| `sessions.list` | 桥接器本地索引（`sessions.json`） | **只列通过 Nini 创建的会话**，按 `updated_at` 倒序；不合并 ACP `session/list`（那是 agent 的全局历史，会用「空消息」会话污染列表），仅 `--list-remote` 调试时合并。索引持久化在 `--state-dir`，重启后列表不丢（上限 500，按 `updated_at` 淘汰）。 |
 | `sessions.get` | 本地索引，必要时刷新 `session/list` | 未知 → `-32010 session_not_found`。 |
 | `sessions.delete` | `session/delete`（能力位存在时） | 删除后清本地索引并推 `session.deleted`；ACP 拒绝删除时仍删本地（幂等）。 |
 | `messages.list` | 本地 transcript | 未知会话返回**空页**，不报 500；`before` 接受 1-based 序号或 message id。 |
@@ -163,6 +167,9 @@ agent 不应调用；打开 `--allow-fs` 后才声明并实现，仍可被 ACP a
 - **transcript 在桥接器进程内**：`messages.list` / `snapshot` 只覆盖桥接器本进程见过的消息
   （LRU 500 会话，每会话最多 500 条）。桥接器重启后历史以 Nini host 已落库的事件为准；
   桥接器只补空快照，不向 ACP 回放。
+- **会话索引持久化、transcript 不持久化**：`sessions.json` 只记元数据
+  （`id/title/cwd/created_at/updated_at`），所以重启后 `sessions.list` 仍能列出 Nini 建过的会话，
+  但 `messages.list` / `snapshot` 仍是空，直到该会话产生新消息。
 - **URL / HTTP transport**：只有 stdio；ACP 的 HTTP/SSE 形式未实现。
 - **不主动登录**：`authMethods` 非空也不会触发 OAuth；需要事先 `opencode auth login` 或
   选一个已配置好的模型。

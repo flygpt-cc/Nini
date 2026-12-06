@@ -21,12 +21,15 @@ def fake_command(
     *,
     mode: str = "normal",
     no_list: bool = False,
+    own_sessions: int = 0,
     fail_new: bool = False,
     die_once: Path | None = None,
 ) -> list[str]:
     command = [sys.executable, str(FAKE_AGENT), "--mode", mode, "--log", str(log)]
     if no_list:
         command.append("--no-list")
+    if own_sessions:
+        command.extend(["--own-sessions", str(own_sessions)])
     if fail_new:
         command.append("--fail-new")
     if die_once is not None:
