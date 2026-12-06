@@ -24,6 +24,7 @@ These tests capture what ``provider.stream`` actually receives, step by step.
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 from core_helpers import wait_until
@@ -252,4 +253,110 @@ async def test_char_budget_still_bounds_a_long_turn(tmp_path):
     stats = runtime.info()["context"]
     assert stats["dropped_messages"] > 0, "the oldest messages had to go"
     assert stats["chars"] <= DEFAULT_CONTEXT_CHARS
+    await runtime.stop()
+
+
+# ------------------------------------------------- floor loss in a long turn
+def _completed_contexts(events, session_id):
+    return [
+        event["data"]["context"]
+        for event in events
+        if event["type"] == "message.completed"
+        and event.get("session") == session_id
+        and (event.get("data") or {}).get("context") is not None
+        and (event.get("data") or {}).get("usage_scope") != "turn"
+    ]
+
+
+async def test_a_long_turn_keeps_its_floor_outside_the_default_fetch_window(tmp_path, monkeypatch):
+    """A >240-row turn must refetch once, not slide the window on every step.
+
+    Before the fix, `_transcript` paged `max(300, window+130)` rows; once the
+    turn appended enough rows the floor left that page and the code fell back to
+    the sliding window, changing the request prefix (and missing the prompt
+    cache) on every remaining step.
+    """
+    runtime, provider = await make_runtime(
+        tmp_path,
+        tool_steps(260),
+        max_iterations=10_000,
+        max_auto_continues=0,
+        turn_budget_tokens=10_000_000,
+        turn_budget_seconds=10_000.0,
+    )
+    session = await runtime.create_session("long-floor")
+    for index in range(180):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(runtime.store, session.id, role, f"history {index}", index=index)
+
+    refetches: list[str] = []
+    original = runtime.store.list_all_messages
+
+    async def counting_all(session_id):
+        refetches.append(session_id)
+        return await original(session_id)
+
+    monkeypatch.setattr(runtime.store, "list_all_messages", counting_all)
+
+    await runtime.prompt(session.id, "keep going")
+    await wait_idle(runtime, session.id, timeout=120.0)
+
+    assert len(provider.calls) == 261, "260 tool steps plus the closing text step"
+    # 180 history + the prompt = 181 rows at pin time; the floor is rows[-60],
+    # i.e. `history 121`. It must lead every request of the turn.
+    expected_lead = {"role": "assistant", "content": "history 121"}
+    assert all(sent[1] == expected_lead for sent in provider.calls), (
+        "the floor moved mid-turn: the request prefix changed"
+    )
+
+    # It left the 300-row page around step ~240 and was refetched exactly once;
+    # the raised page then held it for the rest of the turn.
+    assert len(refetches) == 1, f"expected one full refetch, got {len(refetches)}"
+
+    contexts = _completed_contexts(await runtime.store.events_since(0, 10000), session.id)
+    assert len(contexts) == 261
+    chars_hits = [context["dropped_by_chars"] > 0 for context in contexts]
+    assert not any(left and right for left, right in zip(chars_hits, chars_hits[1:], strict=False))
+    assert not any(context["trigger"] in {"both", "char_count"} for context in contexts)
+    assert contexts[-1]["dropped_by_window"] > 0
+    await runtime.stop()
+
+
+async def test_floor_loss_falls_back_once_not_every_step(tmp_path, monkeypatch, caplog):
+    """A deleted floor may fall back to the sliding window — but only once logged."""
+    runtime, provider = await make_runtime(
+        tmp_path,
+        tool_steps(40),
+        max_iterations=10_000,
+        max_auto_continues=0,
+    )
+    session = await runtime.create_session("lost-floor")
+    for index in range(80):
+        role = "user" if index % 2 == 0 else "assistant"
+        await store_message(runtime.store, session.id, role, f"history {index}", index=index)
+
+    async def deleted_floor(session_id, turn):
+        turn["history_floor"] = "msg_deleted_floor"
+        turn["history_floor_lost"] = False
+        turn["history_floor_refetched"] = False
+        turn["history_fetch_limit"] = None
+
+    monkeypatch.setattr(runtime.agent, "_pin_history_floor", deleted_floor)
+    caplog.set_level(logging.WARNING, logger="nini_core.agent")
+
+    await runtime.prompt(session.id, "keep going")
+    await wait_idle(runtime, session.id, timeout=60.0)
+
+    warnings = [
+        record for record in caplog.records if "not found after refetch" in record.getMessage()
+    ]
+    assert len(warnings) == 1, "the missing-floor warning must fire once per turn"
+
+    contexts = _completed_contexts(await runtime.store.events_since(0, 10000), session.id)
+    assert len(contexts) == 41
+    # The fallback is the *sliding* window, but it stays the configured size and
+    # never claims the char budget trimmed (short messages here).
+    assert all(context["limit_messages"] == DEFAULT_CONTEXT_MESSAGES for context in contexts)
+    assert all(context["dropped_by_chars"] == 0 for context in contexts)
+    assert not any(context["trigger"] in {"both", "char_count"} for context in contexts)
     await runtime.stop()

@@ -882,6 +882,8 @@ class Agent:
         """
         turn["history_floor"] = None
         turn["history_floor_lost"] = False
+        turn["history_floor_refetched"] = False
+        turn["history_fetch_limit"] = None
         try:
             rows = await self.store.list_messages(
                 session_id, limit=max(200, self.budget.messages + 20)
@@ -1928,14 +1930,20 @@ class Agent:
         valve that keeps a runaway turn bounded. When it trips, it drops the
         oldest units in one chunk down to ``TRIM_TARGET_RATIO`` of the budget, so
         the prefix changes on that step only (see :mod:`nini_core.context`).
+
+        If the floor leaves the paged fetch window, the whole session is read
+        once and the page size is raised for the rest of the turn, so a long
+        turn keeps a byte-identical prefix instead of sliding every step.
         """
         turn = self._turn_ctx.get(session_id)
         floor = turn.get("history_floor") if turn is not None else None
         # Fetch enough headroom for the messages this turn keeps adding after the
-        # floor: a step appends an assistant row plus one row per tool result, so
-        # a long turn needs room beyond the window itself or the floor would be
-        # pushed out of the fetch window.
+        # floor. The page is bounded on purpose (we never send the whole history),
+        # but if the floor falls out of it we upgrade `history_fetch_limit` once
+        # instead of letting the window slide on every step.
         limit = max(300, self.budget.messages + 130)
+        if turn is not None and turn.get("history_fetch_limit"):
+            limit = max(limit, int(turn["history_fetch_limit"]))
         rows = await self.store.list_messages(session_id, limit=limit)
         # The count window is expressed as "how many newest rows to keep", which
         # is what `assemble_context` already implements (and reports as
@@ -1944,6 +1952,7 @@ class Agent:
         # the window start stays at the floor row no matter how many new rows the
         # turn appends, because both sides grow by the same amount.
         messages_budget = self.budget.messages
+        floor_index: int | None = None
         if turn is not None:
             if floor is None:
                 # Short history at turn start: keep everything that accumulates.
@@ -1956,18 +1965,47 @@ class Agent:
                     None,
                 )
                 if floor_index is None:
-                    # The turn grew past the fetch window: fall back to the old
-                    # dynamic window rather than send an unbounded request.
+                    # The floor slid out of the paged window. Do NOT fall back to
+                    # the sliding window yet: a long turn appends a row per step,
+                    # and sliding now changes the request prefix on every
+                    # remaining step (the 2026-12-06 report: a long turn lost the
+                    # floor, then missed the cache on every step and burned
+                    # hundreds of thousands of tokens). Refetch the whole session
+                    # once, keep the floor, and raise the page size for later
+                    # steps. If the floor is already known to be gone, stay on the
+                    # sliding fallback without retrying the full read every step.
                     if not turn.get("history_floor_lost"):
-                        turn["history_floor_lost"] = True
-                        log.warning(
-                            "history floor %s fell out of the %d-row window for %s;"
-                            " reverting to the sliding window",
-                            floor,
-                            limit,
-                            session_id,
+                        all_rows = await self.store.list_all_messages(session_id)
+                        all_index = next(
+                            (index for index, row in enumerate(all_rows) if row.get("id") == floor),
+                            None,
                         )
-                else:
+                        if all_index is not None:
+                            rows = all_rows[all_index:]
+                            floor_index = 0
+                            turn["history_fetch_limit"] = max(limit, 1000, len(all_rows) + 400)
+                            if not turn.get("history_floor_refetched"):
+                                turn["history_floor_refetched"] = True
+                                log.info(
+                                    "history floor %s fell out of the %d-row page for %s;"
+                                    " refetched %d rows and raised the page to %d",
+                                    floor,
+                                    limit,
+                                    session_id,
+                                    len(all_rows),
+                                    turn["history_fetch_limit"],
+                                )
+                        else:
+                            # Genuinely gone (the message was deleted): only now is
+                            # the old sliding window the right fallback. Warn once.
+                            turn["history_floor_lost"] = True
+                            log.warning(
+                                "history floor %s not found after refetch for %s;"
+                                " reverting to the sliding window",
+                                floor,
+                                session_id,
+                            )
+                if floor_index is not None:
                     messages_budget = len(rows) - floor_index
         budget = replace(self.budget, messages=max(messages_budget, 1))
         # Vision is billable: only the newest user message carries its images.
