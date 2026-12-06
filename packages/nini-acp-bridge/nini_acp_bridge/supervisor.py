@@ -1,15 +1,24 @@
-"""Own the ACP agent process: start it, initialize it, restart it, report health.
+"""Own the ACP agent: start it, initialize it, restart it, report health.
 
 The bridge never spawns a process directly. Every call goes through
 :class:`AcpSupervisor`, which:
 
 * starts the agent once and performs the ACP ``initialize`` handshake;
-* detects a dead child and restarts it with exponential backoff, but gives up
-  after ``max_restarts`` within ``restart_window`` seconds (3 / 300s by default);
+* detects a dead child (or an unreachable HTTP endpoint) and restarts it with
+  exponential backoff, but gives up after ``max_restarts`` within
+  ``restart_window`` seconds (3 / 300s by default);
 * retries one call after a process exit so a transient crash does not surface as
   a user-visible failure;
 * exposes ``phase`` / ``restarts`` / ``last_error`` (and the transport's stderr
   tail) for ``/api/info`` and logs.
+
+Two transports are supported:
+
+* **stdio** (default): ``command`` is spawned as a child and spoken to over
+  newline-delimited JSON-RPC 2.0;
+* **streamable HTTP** (``http_url``): nothing is spawned; ``start()`` only opens
+  the HTTP client, runs the optional connection handshake and sends
+  ``initialize``. ``close()`` only closes the httpx client.
 
 Restarting a stdio ACP agent loses its in-process sessions; the bridge keeps its
 local index and lets the host reattach, which is why the supervisor only owns the
@@ -28,6 +37,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from .http_transport import DEFAULT_HTTP_PATH, AcpHttpTransport
 from .transport import (
     PROTOCOL_VERSION,
     AcpProcessExited,
@@ -44,6 +54,7 @@ DEFAULT_RESTART_WINDOW = 300.0
 DEFAULT_BACKOFF = (0.25, 0.5, 1.0)
 
 TransportFactory = Callable[..., AcpTransport]
+Transport = AcpTransport | AcpHttpTransport
 
 
 @dataclass
@@ -65,14 +76,18 @@ class SupervisorState:
 
 
 class AcpSupervisor:
-    """Own one ACP child process (spawn, handshake, bounded restart)."""
+    """Own one ACP agent (stdio child process or streamable-HTTP endpoint)."""
 
     def __init__(
         self,
-        command: str | Sequence[str],
+        command: str | Sequence[str] | None = None,
         *,
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
+        http_url: str | None = None,
+        http_path: str = DEFAULT_HTTP_PATH,
+        http_connect: str | None = None,
+        http_headers: Mapping[str, str] | None = None,
         request_timeout: float = 30.0,
         client_capabilities: Mapping[str, Any] | None = None,
         max_restarts: int = DEFAULT_MAX_RESTARTS,
@@ -83,9 +98,17 @@ class AcpSupervisor:
         on_request: RequestHandler | None = None,
         on_exit: Callable[[str], Awaitable[None] | None] | None = None,
     ) -> None:
+        if command is None and not http_url:
+            raise ValueError("AcpSupervisor needs command= (stdio) or http_url= (HTTP)")
+        if command is not None and http_url:
+            raise ValueError("command= and http_url= are mutually exclusive")
         self.command = command
         self.cwd = cwd
         self.env = dict(env or {})
+        self.http_url = http_url
+        self.http_path = http_path
+        self.http_connect = http_connect
+        self.http_headers = dict(http_headers or {})
         self.request_timeout = float(request_timeout)
         self.client_capabilities = dict(client_capabilities or {})
         self.max_restarts = max(0, int(max_restarts))
@@ -97,7 +120,7 @@ class AcpSupervisor:
         self.on_request = on_request
         self.on_exit = on_exit
 
-        self.transport: AcpTransport | None = None
+        self.transport: Transport | None = None
         self.init_result: dict[str, Any] | None = None
         self.state = SupervisorState()
         self._lock = asyncio.Lock()
@@ -109,6 +132,10 @@ class AcpSupervisor:
     def ready(self) -> bool:
         return self.transport is not None and self.transport.alive and self.state.phase == "ready"
 
+    @property
+    def mode(self) -> str:
+        return "http" if self.http_url else "stdio"
+
     def health(self) -> dict[str, Any]:
         transport = self.transport
         return {
@@ -118,6 +145,8 @@ class AcpSupervisor:
             "last_error": self.state.last_error,
             "pid": transport.pid if transport is not None else None,
             "stderr_tail": transport.stderr_text(10) if transport is not None else "",
+            "transport": self.mode,
+            "url": self.http_url,
         }
 
     def stderr_tail(self, limit: int = 10) -> str:
@@ -194,12 +223,23 @@ class AcpSupervisor:
     # --------------------------------------------------------------- internal
     async def _spawn_locked(self) -> None:
         self.state.move("starting")
-        transport = self._factory(
-            self.command,
-            cwd=self.cwd,
-            env=self.env,
-            request_timeout=self.request_timeout,
-        )
+        transport: Transport
+        if self.http_url is not None:
+            transport = AcpHttpTransport(
+                self.http_url,
+                path=self.http_path,
+                connect_path=self.http_connect,
+                headers=self.http_headers,
+                timeout=self.request_timeout,
+            )
+        else:
+            assert self.command is not None
+            transport = self._factory(
+                self.command,
+                cwd=self.cwd,
+                env=self.env,
+                request_timeout=self.request_timeout,
+            )
         transport.on_notification = self.on_notification
         transport.on_request = self.on_request
         transport.on_exit = self._handle_exit
@@ -276,12 +316,15 @@ class AcpSupervisor:
                 await handler(reason)
 
     def _agent_label(self) -> str:
-        command = self.command if isinstance(self.command, str) else " ".join(self.command)
+        if self.http_url:
+            return self.http_url
+        command = self.command if isinstance(self.command, str) else " ".join(self.command or [])
         return os.path.basename(command.split()[0]) if command else "acp-agent"
 
 
 __all__ = [
     "DEFAULT_BACKOFF",
+    "DEFAULT_HTTP_PATH",
     "DEFAULT_MAX_RESTARTS",
     "DEFAULT_RESTART_WINDOW",
     "AcpSupervisor",

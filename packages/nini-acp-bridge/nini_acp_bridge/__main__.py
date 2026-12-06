@@ -1,8 +1,10 @@
-"""``python -m nini_acp_bridge --acp-command "opencode acp"``.
+"""``python -m nini_acp_bridge --acp-command "opencode acp"`` (stdio) or
+``python -m nini_acp_bridge --acp-http http://127.0.0.1:7789`` (streamable HTTP).
 
 stdout carries the Nini adapter frames (contract §25); the ACP agent's own stdout
-is a private pipe. Logs go to stderr only, so one stray ``print`` can never poison
-the host connection.
+is a private pipe (stdio mode), and HTTP mode never writes to process stdout.
+Logs go to stderr only, so one stray ``print`` can never poison the host
+connection.
 """
 
 from __future__ import annotations
@@ -24,12 +26,34 @@ from .bridge import (
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="nini-acp-bridge",
-        description="Drive an ACP agent (e.g. `opencode acp`) as a Nini Personal Agent",
+        description=(
+            "Drive an ACP agent (stdio command or streamable HTTP) as a Nini Personal Agent"
+        ),
+    )
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--acp-command",
+        default=None,
+        help="command that starts the ACP agent on stdio (e.g. 'opencode acp')",
+    )
+    source.add_argument(
+        "--acp-http",
+        default=None,
+        metavar="URL",
+        help="base URL of an ACP agent served over streamable HTTP (e.g. http://127.0.0.1:7789)",
     )
     parser.add_argument(
-        "--acp-command",
-        default="opencode acp",
-        help="command that starts the ACP agent on stdio (default: 'opencode acp')",
+        "--acp-connect",
+        default=None,
+        metavar="PATH",
+        help="HTTP only: connection endpoint, POSTed once before the first request",
+    )
+    parser.add_argument(
+        "--acp-header",
+        action="append",
+        default=None,
+        metavar="K: V",
+        help="HTTP only: extra request header (repeatable), e.g. 'x-codebuddy-request: 1'",
     )
     parser.add_argument("--cwd", default=None, help="default workspace for new sessions")
     parser.add_argument(
@@ -89,8 +113,29 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _parse_headers(values: list[str] | None) -> dict[str, str]:
+    headers: dict[str, str] = {}
+    for raw in values or []:
+        name, sep, value = raw.partition(":")
+        if not sep or not name.strip():
+            raise ValueError(f"--acp-header expects 'K: V', got {raw!r}")
+        headers[name.strip()] = value.strip()
+    return headers
+
+
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if not args.acp_command and not args.acp_http:
+        parser.error("one of --acp-command or --acp-http is required")
+    if args.acp_connect and not args.acp_http:
+        parser.error("--acp-connect requires --acp-http")
+    if args.acp_header and not args.acp_http:
+        parser.error("--acp-header requires --acp-http")
+    try:
+        headers = _parse_headers(args.acp_header)
+    except ValueError as exc:
+        parser.error(str(exc))
     logging.basicConfig(
         level=logging.DEBUG if args.verbose else logging.INFO,
         stream=sys.stderr,
@@ -98,6 +143,9 @@ def main(argv: list[str] | None = None) -> int:
     )
     bridge = AcpBridge(
         command=args.acp_command,
+        http_url=args.acp_http,
+        http_connect=args.acp_connect,
+        http_headers=headers,
         cwd=args.cwd,
         state_dir=args.state_dir,
         seq_path=args.seq_path,

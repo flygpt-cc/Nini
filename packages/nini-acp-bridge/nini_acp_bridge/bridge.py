@@ -142,9 +142,12 @@ class AcpBridge(AdapterServer):
     def __init__(
         self,
         *,
-        command: str | Sequence[str] = "opencode acp",
+        command: str | Sequence[str] | None = None,
         cwd: str | None = None,
         env: Mapping[str, str] | None = None,
+        http_url: str | None = None,
+        http_connect: str | None = None,
+        http_headers: Mapping[str, str] | None = None,
         state_dir: str | Path | None = None,
         seq_path: str | None = None,
         name: str = "OpenCode (ACP)",
@@ -160,6 +163,10 @@ class AcpBridge(AdapterServer):
         backoff: Sequence[float] = (0.25, 0.5, 1.0),
         transport_factory: Any = None,
     ) -> None:
+        # Programmatic default is still a stdio `opencode acp`; the CLI requires
+        # an explicit `--acp-command` or `--acp-http` (see `__main__`).
+        if command is None and http_url is None:
+            command = "opencode acp"
         state = Path(state_dir or "~/.nini/acp-bridge").expanduser()
         state.mkdir(parents=True, exist_ok=True)
         super().__init__(
@@ -191,6 +198,9 @@ class AcpBridge(AdapterServer):
             command,
             cwd=cwd,
             env=env,
+            http_url=http_url,
+            http_connect=http_connect,
+            http_headers=http_headers,
             request_timeout=request_timeout,
             client_capabilities=self._client_capabilities(),
             max_restarts=max_restarts,

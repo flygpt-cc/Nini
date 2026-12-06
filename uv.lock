@@ -503,12 +503,14 @@ name = "nini-acp-bridge"
 version = "0.4.10"
 source = { editable = "packages/nini-acp-bridge" }
 dependencies = [
+    { name = "httpx" },
     { name = "nini-adapter" },
     { name = "nini-protocol" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.28" },
     { name = "nini-adapter", editable = "packages/nini-adapter" },
     { name = "nini-protocol", editable = "packages/nini-protocol" },
 ]

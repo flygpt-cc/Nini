@@ -1,7 +1,7 @@
 # ACP bridge：把 `opencode acp` 这类 agent 当内置 agent 驱动
 
 > 契约：`docs/protocol/contract-v1.md` §25（Runtime Adapter）。
-> 实现：`packages/nini-acp-bridge`（Python，stdlib only）。
+> 实现：`packages/nini-acp-bridge`（Python；stdio 用 stdlib，HTTP 用 `httpx`）。
 > 上游：[Agent Client Protocol](https://agentclientprotocol.com)（ACP，`initialize` /
 > `session/new` / `session/prompt` / `session/update` / `session/request_permission`）。
 
@@ -9,7 +9,7 @@ Nini 自己的协议是 §25 的 JSON-RPC 2.0（9 个方法）。`opencode acp` 
 本桥接器是一个 **纯翻译层**：
 
 ```
-五端 ──REST/WS──▶ nini-service ──§25 JSON-RPC──▶ nini-acp-bridge ──ACP stdio──▶ opencode acp
+五端 ──REST/WS──▶ nini-service ──§25 JSON-RPC──▶ nini-acp-bridge ──ACP stdio / HTTP──▶ opencode acp / WorkBuddy
                      │ 事件总线（wire seq）              │
                      │                                   └ SeqStore：adapter seq 先落盘再发
                      └ 文件 / PTY / relay / 鉴权 / 审批策略
@@ -64,7 +64,9 @@ command = [
 cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
 ```
 
-- `--acp-command`：启动 ACP agent 的命令（默认 `opencode acp`，字符串会按 shell 规则切分）。
+- `--acp-command`：启动 ACP agent 的命令（字符串会按 shell 规则切分）。**必填**，与
+  `--acp-http` 二选一；不再有隐式默认值（两个都没给时 `argparse` 报用法错误）。
+- `--acp-http URL` / `--acp-connect PATH` / `--acp-header 'K: V'`：走 HTTP/SSE，见 §2.1。
 - `--model`：新会话默认模型，透传到 `session/set_config_option`。
 - `--state-dir`：`seq.json`、`sessions.json`（本地会话索引）与 `transcripts.db`（sqlite 历史）
   落盘目录（默认 `~/.nini/acp-bridge`）。
@@ -83,6 +85,88 @@ cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
 export NINI_RUNTIME=adapter
 export NINI_ADAPTER_CMD='nini-acp-bridge --acp-command "opencode acp" --model deepseek-mainland/deepseek-flash'
 ```
+
+### 2.1 HTTP 传输（streamable HTTP / WorkBuddy）
+
+有些 ACP agent 不是子进程，而是把同一套 JSON-RPC 跑在 HTTP 上。典型是 **WorkBuddy
+（CodeBuddy CLI）**：CLI 以 `--acp --serve --acp-transport streamable-http` 启动后，
+每个 JSON-RPC 消息都是一次 POST，响应是一条 SSE 流：
+
+```text
+POST /api/v1/acp/connect                    （一次性握手）
+  → 200 {"connectionId":"...","sessionToken":"..."}
+
+POST /api/v1/acp                            （每个 request / notification 一次）
+  headers: content-type: application/json
+           accept: application/json, text/event-stream   ← 缺了会 406
+           x-codebuddy-request: 1
+           acp-connection-id: <connectionId>
+           authorization: Bearer <sessionToken>
+  → 200 text/event-stream
+     :ok
+     event: message
+     data: {"jsonrpc":"2.0","id":1,"result":{...}}
+```
+
+桥接器用 `--acp-http` 而不是 `--acp-command`（两者互斥）：
+
+```toml
+# ~/.nini/config.toml
+[runtime]
+kind = "adapter"
+
+[[runtime.agents]]
+id = "workbuddy"
+name = "WorkBuddy"
+command = [
+  "nini-acp-bridge",
+  "--acp-http", "http://127.0.0.1:7789",
+  "--acp-connect", "/api/v1/acp/connect",
+  "--acp-header", "x-codebuddy-request: 1",
+  "--name", "WorkBuddy",
+  # WorkBuddy 通常自带模型；需要指定时照常透传
+  # "--model", "<provider/model>",
+]
+cwd = "/path/to/project"
+```
+
+先按 WorkBuddy 的方式把它的 ACP 服务拉起来（路径以本机安装为准）：
+
+```bash
+node "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs" \
+  --acp --serve --acp-transport streamable-http \
+  --port 7789 --host 127.0.0.1 --auth none
+```
+
+参数语义：
+
+- `--acp-http URL`：ACP 服务基地址；桥接器向 `URL + /api/v1/acp`（固定路径）发 POST。
+- `--acp-connect PATH`：**可选**。给定时先 POST `URL + PATH` 一次，读 `connectionId` /
+  `sessionToken`，之后每个请求自动带 `acp-connection-id` 与 `authorization: Bearer …`。
+  服务端不要求握手时省略即可（只发 `--acp-header`）。
+- `--acp-header 'K: V'`：**可重复**，按第一个 `:` 切分，名字大小写不敏感；用于
+  `x-codebuddy-request: 1` 这类固定头。`accept` 默认就是
+  `application/json, text/event-stream`，不要覆盖掉 `text/event-stream`（否则服务端 406）。
+- `--request-timeout`：单次 POST 的总预算（连接 + 读完 SSE），默认 30s。长回合建议放大。
+
+行为对照 stdio：
+
+| 方面 | stdio | HTTP |
+|---|---|---|
+| 启动 | spawn 子进程 | 只建 `httpx.AsyncClient`；`start()` = 可选 connect + `initialize` |
+| 关闭 | close stdin → terminate → kill | 只 `aclose()` 客户端，不杀任何进程 |
+| 响应 | NDJSON 一行一个帧 | JSON body 或 SSE `event: message` + 多行 `data:`（忽略 `:ok`、支持 `[DONE]`） |
+| 通知 | reader 循环分发 | 当前 POST 的 SSE 流里边读边分发，同样交给 `on_notification` |
+| 错误 | JSON-RPC error / 进程退出 / 超时 | JSON-RPC error / **非 2xx 带响应体原文** / `AcpTimeout` |
+
+**安全警告：`--auth none` 等于「本机任何进程都能驱动这个 agent 并执行工具」**。只在
+`127.0.0.1` 上监听，不要把 `--port` 暴露到局域网/公网；多用户机器上建议改用 WorkBuddy
+自己的鉴权方式，或至少用防火墙限制来源。桥接器不做额外认证。
+
+**登录一次**：CodeBuddy CLI 需要先在终端完成一次 `/login`（或等价的登录流程），否则
+`session/new` / 第一个 `session/prompt` 会返回认证错误（`-32000 Authentication
+required: provider authentication required`），桥接器原样映射成 `adapter_failed` 502 +
+原文。桥接器与 stdio 路径一样**不主动登录**。
 
 ## 3. 方法映射（§25 → ACP）
 
@@ -251,9 +335,12 @@ agent 不应调用；打开 `--allow-fs` 后才声明并实现，仍可被 ACP a
 
 ## 6. 可靠性与序号
 
-- **进程管理**：`AcpSupervisor` 拉起 `acp-command` 并完成 ACP `initialize`；子进程退出后
-  指数退避重启（默认 0.25/0.5/1s，最多 3 次/300s），超预算则 `AcpUnavailable` 并停止重试。
-  一次请求遇到进程退出会自动重启并重试一次。
+- **进程管理（stdio）**：`AcpSupervisor` 拉起 `acp-command` 并完成 ACP `initialize`；
+  子进程退出后指数退避重启（默认 0.25/0.5/1s，最多 3 次/300s），超预算则 `AcpUnavailable`
+  并停止重试。一次请求遇到进程退出会自动重启并重试一次。
+- **HTTP 传输**：没有子进程；`start()` 只做（可选）connect + `initialize`，`close()` 只关
+  httpx 客户端。连接失败映射成 `AcpProcessExited`，仍走上面的有界重启（重连 + 重新
+  `initialize`）；HTTP 非 2xx / JSON-RPC error 不触发重启。
 - **序号**：桥接器事件 `seq` 由 `SeqStore` 持久化（原子写 JSON），**先落盘再发**；重启续号，
   崩溃最多重复一个号（host 按 seq 去重），绝不跳号。host 的 wire seq 由 service 总线另分配。
 - **关闭**：`close stdin → 2s → terminate → 2s → kill`；stderr 保留最近 100 行，用于错误归因。
@@ -271,7 +358,10 @@ agent 不应调用；打开 `--allow-fs` 后才声明并实现，仍可被 ACP a
   （5 000 条约 1–2 秒，磁盘约数 MB），期间该会话的读取会被串行化。
 - **会话索引持久化、transcript 不持久化**：这句话已过时，见上一条 —— `sessions.json`
   记元数据（`id/title/cwd/created_at/updated_at`），`transcripts.db` 记消息与 part。
-- **URL / HTTP transport**：只有 stdio；ACP 的 HTTP/SSE 形式未实现。
+- **URL / HTTP transport**：已支持 streamable HTTP（`--acp-http`，JSON/SSE）。限制：每个
+  JSON-RPC 消息独占一次 POST，**没有长连接多路复用**；SSE 流断开后不自动续传（下一次
+  调用重新建流）；agent→client 请求（权限/fs）通过向同一端点再 POST 一个响应帧来回答，
+  只有服务端允许「流未结束时接受第二个 POST」时才生效；WorkBuddy 的权限流尚未实测。
 - **不主动登录**：`authMethods` 非空也不会触发 OAuth；需要事先 `opencode auth login` 或
   选一个已配置好的模型。
 - **单 host**：与 §25 适配器一致，一条 stdio 管道同一时间服务一个 host。
@@ -340,6 +430,45 @@ session.updated           # idle
 turn.finished             # reason=completed, steps=1
 ```
 
+### 8.1 HTTP 冒烟（WorkBuddy，2026-12-06 实测）
+
+WorkBuddy CLI 未登录时（`--auth none` 只关 HTTP 鉴权，不代表 CodeBuddy 账号已登录）：
+
+```text
+initialize.agentCapabilities = {"promptCapabilities":{"image":true,"embeddedContext":true},
+  "mcpCapabilities":{"http":true,"sse":true},"loadSession":true,...}
+initialize.authMethods       = iOA / external / internal / selfhosted
+session/new.sessionId        = 01a24b77-6fee-7a7f-a072-1c077631f2ef
+session/new.configOptions    = mode=default（另有模式选择）
+session/prompt.stopReason    = refusal
+session/prompt._meta["codebuddy.ai/errorMessage"] =
+  {"code":-32000,"message":"Authentication required",
+   "data":{"details":"Authentication required. Please use /login command to sign in to your account"}}
+```
+
+经桥接器（`--acp-http`）跑同一路径，§25 事件：
+
+```text
+message.created           # user
+part.updated              # user text
+session.updated           # running
+turn.started
+session.updated           # idle
+turn.finished             # reason=error, error="ACP stopReason=refusal"
+```
+
+说明：
+
+- `--auth none` 只关掉 **WorkBuddy HTTP 服务自身**的鉴权；CodeBuddy 账号仍需在 CLI 里
+  `/login` 一次。未登录时 `session/new` 仍可能成功，但第一个 `session/prompt` 会以
+  `stopReason:"refusal"` 结束，详细原因在结果的 `_meta["codebuddy.ai/errorMessage"]` 里
+  （桥接器的 `turn.finished.error` 只带 `ACP stopReason=refusal`，完整原文见这里）。
+- 同一个 WorkBuddy 进程在出现一次 refusal 后，后续 `session/new` 也可能直接返回
+  `-32000 Authentication required`，重启 WorkBuddy 服务可恢复 —— 这是 WorkBuddy 侧状态，
+  不是桥接器缓存。
+- `initialize` 结果里没有 `agentInfo`（桥接器的 `initialize.agent` 因此是 `{}`），
+  Nini 侧显示的 agent 名称用 `--name` 指定。
+
 ## 9. 测试
 
 ```bash
@@ -357,7 +486,15 @@ supervisor 崩溃重启与重启预算；以及：
 `sessions.list` 只含 Nini 创建的会话 / 游标分页、损坏 `sessions.json` 回退空索引；
 500 条历史只 `session/load` 一次、`limit`/`before` 翻页、`snapshot` 最新一页、
 重启后不重载、`--no-load` 返回空页 + `history:"unsupported"`。
-测试不启动真实 `opencode`（CI 无登录态）。
+
+HTTP 传输用 `tests/test_http_transport.py` 里 stdlib `http.server` + 线程起的假 ACP
+服务（`/api/v1/acp/connect` + `/api/v1/acp`，SSE 按 chunk 分片写），断言：
+connect 只调用一次、后续每个请求都带 `acp-connection-id` + Bearer、`initialize` /
+`session/new` / `session/prompt` 走通、`session/update` 通知进到 bridge、
+406/500/超时错误映射、并发请求 id 不串、以及 bridge 端到端
+（`initialize → sessions.create → prompt → turn.finished`）。`tests/test_http_cli.py`
+覆盖 `--acp-command` / `--acp-http` 互斥、缺省用法错误、`--acp-header` 解析。
+测试不启动真实 `opencode` / WorkBuddy（CI 无登录态）。
 
 ## 10. 真实 `session/load` 的行为（2026-12-06 实测 `opencode v2.2.5`）
 

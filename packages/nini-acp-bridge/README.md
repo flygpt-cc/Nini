@@ -11,6 +11,10 @@ back in Nini, so all five clients drive the ACP agent like any other runtime.
 ```bash
 # from the repo root (workspace member)
 uv run python -m nini_acp_bridge --acp-command "opencode acp"
+
+# or drive an agent that serves ACP over streamable HTTP (WorkBuddy)
+uv run python -m nini_acp_bridge --acp-http http://127.0.0.1:7789 \
+  --acp-connect /api/v1/acp/connect --acp-header "x-codebuddy-request: 1" --name WorkBuddy
 ```
 
 Point `~/.nini/config.toml` at it:
