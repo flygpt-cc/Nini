@@ -12,7 +12,9 @@
  *   3. the chart geometry is finite for 0 points, one point and a flat line
  *      (no divide-by-zero, fixed 0–100% domain);
  *   4. `formatRatio` reads `0.044` as `4.4%` and `1` as `100%`;
- *   5. capability gating and the request path stay in one place.
+ *   5. capability gating and the request path stay in one place;
+ *   6. `context_health` parses tolerantly (missing → `null` → hidden section,
+ *      stringly/negative counters fold) and any lost floor is a `warn`.
  */
 
 import assert from 'node:assert/strict';
@@ -25,16 +27,26 @@ const libDir = path.resolve(here, '..', 'src', 'lib');
 
 const {
   TRIGGER_KEYS,
+  formatAvgRows,
   formatCompactCount,
   formatRatio,
   hasInsightsCapability,
+  healthLevel,
   insightsPath,
   isInsightsEmpty,
+  parseContextHealth,
   parseInsights,
   seriesToPoints,
   sortSessionsByNonCached,
   summarizeTriggers,
 } = await import(pathToFileURL(path.join(libDir, 'insights.ts')).href);
+
+const CONTEXT_HEALTH = {
+  window_moved_steps: 12,
+  floor_lost_steps: 8,
+  refetched_steps: 8,
+  avg_rows_fetched: 312.5,
+};
 
 const RESPONSE = {
   window_days: 7,
@@ -52,6 +64,7 @@ const RESPONSE = {
       triggers: { none: 120, message_count: 60, char_count: 10, both: 5, unknown: 5 },
     },
   ],
+  context_health: CONTEXT_HEALTH,
   sessions: [
     {
       id: 'ses_one',
@@ -81,6 +94,7 @@ test('an absent response parses to a zeroed, empty dashboard', () => {
     });
     assert.deepEqual(data.series, []);
     assert.deepEqual(data.sessions, []);
+    assert.equal(data.context_health, null, 'an old daemon sends no context_health block');
     assert.equal(isInsightsEmpty(data), true);
   }
 });
@@ -100,6 +114,7 @@ test('the contract response parses field for field', () => {
   assert.equal(data.sessions[0].id, 'ses_one');
   assert.equal(data.sessions[0].triggers.char_count, 18);
   assert.equal(isInsightsEmpty(data), false);
+  assert.deepEqual(data.context_health, CONTEXT_HEALTH);
 });
 
 test('partial and stringly payloads degrade instead of throwing', () => {
@@ -120,6 +135,68 @@ test('partial and stringly payloads degrade instead of throwing', () => {
     'a session without an id cannot be opened and is dropped',
   );
   assert.equal(isInsightsEmpty(data), true);
+});
+
+test('context health: the contract block parses counter for counter', () => {
+  const health = parseContextHealth(CONTEXT_HEALTH);
+  assert.deepEqual(health, CONTEXT_HEALTH);
+  assert.equal(health.window_moved_steps, 12);
+  assert.equal(health.floor_lost_steps, 8);
+  assert.equal(health.refetched_steps, 8);
+  assert.equal(health.avg_rows_fetched, 312.5);
+});
+
+test('context health: an absent block stays null so the section can hide', () => {
+  for (const raw of [undefined, null, [], 'context_health']) {
+    assert.equal(parseContextHealth(raw), null);
+  }
+  assert.deepEqual(
+    parseContextHealth({}),
+    { window_moved_steps: 0, floor_lost_steps: 0, refetched_steps: 0, avg_rows_fetched: 0 },
+    'an empty block renders as four zeros, not hidden',
+  );
+  assert.equal(parseInsights({ ...RESPONSE, context_health: undefined }).context_health, null);
+  assert.equal(parseInsights({ ...RESPONSE, context_health: null }).context_health, null);
+});
+
+test('context health: stringly numbers parse and negatives fold to zero', () => {
+  const health = parseContextHealth({
+    window_moved_steps: '12',
+    floor_lost_steps: -3,
+    refetched_steps: '8.5',
+    avg_rows_fetched: '-312.5',
+  });
+  assert.deepEqual(health, {
+    window_moved_steps: 12,
+    floor_lost_steps: 0,
+    refetched_steps: 8.5,
+    avg_rows_fetched: 0,
+  });
+  // A half-filled block still renders; missing counters read as zero.
+  const partial = parseContextHealth({ floor_lost_steps: 2 });
+  assert.deepEqual(partial, {
+    window_moved_steps: 0,
+    floor_lost_steps: 2,
+    refetched_steps: 0,
+    avg_rows_fetched: 0,
+  });
+});
+
+test('healthLevel: any lost floor is a warn, zero is ok', () => {
+  assert.equal(healthLevel(CONTEXT_HEALTH), 'warn');
+  assert.equal(healthLevel({ ...CONTEXT_HEALTH, floor_lost_steps: 1 }), 'warn');
+  assert.equal(healthLevel({ ...CONTEXT_HEALTH, floor_lost_steps: 0 }), 'ok');
+  assert.equal(healthLevel(null), 'ok');
+  assert.equal(healthLevel(undefined), 'ok');
+});
+
+test('formatAvgRows keeps the decimal only when there is one', () => {
+  assert.equal(formatAvgRows(312.5), '312.5');
+  assert.equal(formatAvgRows(312), '312');
+  assert.equal(formatAvgRows(0), '0');
+  assert.equal(formatAvgRows(-4), '0');
+  assert.equal(formatAvgRows(Number.NaN), '0');
+  assert.equal(formatAvgRows(undefined), '0');
 });
 
 test('trigger shares normalise over all five buckets, unknown included', () => {

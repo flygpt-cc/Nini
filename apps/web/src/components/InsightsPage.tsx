@@ -6,9 +6,11 @@ import { isAbortError } from '../lib/api';
 import { timeAgo } from '../lib/format';
 import { t } from '../lib/i18n';
 import {
+  formatAvgRows,
   formatCompactCount,
   formatRatio,
   hasInsightsCapability,
+  healthLevel,
   INSIGHT_RANGES,
   insightsPath,
   isInsightsEmpty,
@@ -17,6 +19,7 @@ import {
   sortSessionsByNonCached,
   summarizeTriggers,
   TRIGGER_KEYS,
+  type ContextHealth,
   type InsightRange,
   type InsightsData,
   type InsightsSession,
@@ -68,6 +71,85 @@ function TriggerBars({ data }: { data: InsightsData }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+/**
+ * Context-health counters (contract: top-level `context_health`).
+ *
+ * Rendered only when the service sends the block; an older daemon yields
+ * `null` and the section is hidden rather than shown as four zeros. A lost
+ * history floor is the only warn: it means the prefix keeps invalidating.
+ */
+function ContextHealthBlock({ health }: { health: ContextHealth }) {
+  const level = healthLevel(health);
+  const warn = level === 'warn';
+  const metrics: Array<{ key: string; label: string; hint: string; value: string }> = [
+    {
+      key: 'window-moved',
+      label: t('insights.health.windowMoved'),
+      hint: t('insights.health.windowMovedHint'),
+      value: String(health.window_moved_steps),
+    },
+    {
+      key: 'floor-lost',
+      label: t('insights.health.floorLost'),
+      hint: t('insights.health.floorLostHint'),
+      value: String(health.floor_lost_steps),
+    },
+    {
+      key: 'refetched',
+      label: t('insights.health.refetched'),
+      hint: t('insights.health.refetchedHint'),
+      value: String(health.refetched_steps),
+    },
+    {
+      key: 'avg-rows',
+      label: t('insights.health.avgRows'),
+      hint: t('insights.health.avgRowsHint'),
+      value: formatAvgRows(health.avg_rows_fetched),
+    },
+  ];
+  return (
+    <section className="insights-health" data-testid="insights-health" data-level={level}>
+      <div className="insights-card-head">
+        <div>
+          <h2 className="insights-card-label">{t('insights.health.title')}</h2>
+          <p className="insights-hint">{t('insights.health.hint')}</p>
+        </div>
+        <p
+          className={clsx('insights-health-pill', warn ? 'is-warn' : 'is-ok')}
+          data-testid={warn ? 'insights-health-warn' : 'insights-health-ok'}
+        >
+          {t(warn ? 'insights.health.warn.title' : 'insights.health.ok.title')}
+        </p>
+      </div>
+      <div className="insights-health-metrics">
+        {metrics.map((metric) => (
+          <div
+            className={clsx(
+              'insights-health-metric',
+              metric.key === 'floor-lost' && warn && 'is-warn',
+            )}
+            key={metric.key}
+            data-testid={`insights-health-${metric.key}`}
+          >
+            <span className="insights-card-label">{metric.label}</span>
+            <span className="insights-value">{metric.value}</span>
+            <span className="insights-hint">{metric.hint}</span>
+          </div>
+        ))}
+      </div>
+      <p
+        className={clsx('insights-health-note', warn ? 'is-warn' : 'is-ok')}
+        role={warn ? 'status' : undefined}
+        data-testid="insights-health-note"
+      >
+        {warn
+          ? t('insights.health.warn.body', { n: health.floor_lost_steps })
+          : t('insights.health.ok.body')}
+      </p>
+    </section>
   );
 }
 
@@ -375,6 +457,8 @@ export function InsightsPage() {
               <TriggerBars data={data} />
             </section>
           </div>
+
+          {data.context_health && <ContextHealthBlock health={data.context_health} />}
 
           <DailyChart data={data} />
 

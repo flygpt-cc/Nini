@@ -2907,6 +2907,62 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{measured} / {total} 个回合参与统计',
     en: '{measured} of {total} turns measured',
   },
+  'insights.health.title': {
+    zh: '上下文健康',
+    en: 'Context health',
+  },
+  'insights.health.hint': {
+    zh: '前缀窗口与历史地板的取数行为，是缓存失效的根因。',
+    en: 'How the prompt window and history floor were loaded — the root cause of cache misses.',
+  },
+  'insights.health.windowMoved': {
+    zh: '窗口移动步数',
+    en: 'Window moved',
+  },
+  'insights.health.windowMovedHint': {
+    zh: '前缀窗口起点真正移动过的步数',
+    en: 'Steps where the prefix-window origin actually moved',
+  },
+  'insights.health.floorLost': {
+    zh: '地板丢失步数',
+    en: 'Floor lost',
+  },
+  'insights.health.floorLostHint': {
+    zh: '历史地板被挤出取数窗口的步数',
+    en: 'Steps where the history floor fell out of the fetch window',
+  },
+  'insights.health.refetched': {
+    zh: '回退重取步数',
+    en: 'Refetched',
+  },
+  'insights.health.refetchedHint': {
+    zh: '因地板丢失而扩大取数的步数',
+    en: 'Steps that widened the fetch to recover the floor',
+  },
+  'insights.health.avgRows': {
+    zh: '平均取数条数',
+    en: 'Avg rows fetched',
+  },
+  'insights.health.avgRowsHint': {
+    zh: '每步从库里取回的消息条数',
+    en: 'Messages fetched from storage per step',
+  },
+  'insights.health.warn.title': {
+    zh: '前缀反复失效',
+    en: 'Prefix keeps invalidating',
+  },
+  'insights.health.warn.body': {
+    zh: '有 {n} 个回合的历史地板被挤出取数窗口，前缀反复失效、缓存难以命中。',
+    en: 'The history floor fell out of the fetch window on {n} turns, so the prefix kept invalidating and the cache could not hit.',
+  },
+  'insights.health.ok.title': {
+    zh: '正常',
+    en: 'Healthy',
+  },
+  'insights.health.ok.body': {
+    zh: '窗口与地板稳定，前缀没有被反复重取。',
+    en: 'Window and floor stayed stable; the prefix was not refetched.',
+  },
   'insights.chart.title': {
     zh: '每日缓存命中率',
     en: 'Daily cache hit rate',

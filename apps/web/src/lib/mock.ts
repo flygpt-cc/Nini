@@ -673,6 +673,15 @@ export class MockTransport implements Transport {
       triggers: totals,
       series,
       sessions,
+      // Deterministic context health: a 7-day window is healthy, while 30/90
+      // days reproduce the "floor pushed out of the fetch window" signal so
+      // `?mock=1` can show both states. Matches the contract example numbers.
+      context_health: {
+        window_moved_steps: Math.round(days * 1.7),
+        floor_lost_steps: days >= 30 ? Math.round(days * 0.27) : 0,
+        refetched_steps: days >= 30 ? Math.round(days * 0.27) : 0,
+        avg_rows_fetched: 312.5,
+      },
     };
   }
 

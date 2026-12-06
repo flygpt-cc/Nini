@@ -16,7 +16,10 @@
  *   D. `500` → error state with retry, no blank screen;
  *   E. no capability → 「当前 daemon 版本不支持」 **and zero insight requests**;
  *   F. back link + sidebar entry keep `?mock`-less direct routing working;
- *   G. dark and light screenshots of the ready board.
+ *   G. dark and light screenshots of the ready board;
+ *   H. `context_health` counters render and `floor_lost > 0` is a warn;
+ *   I. an old daemon without `context_health` hides the whole section;
+ *   J. `?mock=1` (no backend) shows the same block in the healthy state.
  *
  * Exit code 0 only when every check passes.
  */
@@ -100,6 +103,12 @@ function payload(days) {
     non_cached_tokens: { total: 35_230_000, per_turn_p50: 60_000 },
     triggers: { none: 900, message_count: 500, char_count: 200, both: 94, unknown: 100 },
     series: daySeries(days),
+    context_health: {
+      window_moved_steps: 12,
+      floor_lost_steps: 8,
+      refetched_steps: 8,
+      avg_rows_fetched: 312.5,
+    },
     sessions: [
       {
         id: 'ses_insights_big',
@@ -212,7 +221,12 @@ class FakeService {
         return true;
       }
       const days = Number(url.searchParams.get('days') || '7');
-      this.json(res, 200, payload(days));
+      const body = payload(days);
+      if (this.state === 'nohealth') {
+        // Old daemon: the whole `context_health` block is absent.
+        delete body.context_health;
+      }
+      this.json(res, 200, body);
       return true;
     }
     this.json(res, 404, { code: 'not_found', message: `${req.method} ${pathname}` });
@@ -335,6 +349,34 @@ try {
       `document.querySelectorAll('[data-testid="insights-trigger-bars"] > li').length`,
     );
     runner.check('五条触发占比条（含 unknown）', bars === 5, String(bars));
+    const health = await page.evaluate(`(() => {
+      const read = (id) => document.querySelector('[data-testid="insights-health-' + id + '"] .insights-value')?.textContent;
+      return {
+        present: document.querySelector('[data-testid="insights-health"]') !== null,
+        windowMoved: read('window-moved'),
+        floorLost: read('floor-lost'),
+        refetched: read('refetched'),
+        avgRows: read('avg-rows'),
+        warn: document.querySelector('[data-testid="insights-health-warn"]') !== null,
+        ok: document.querySelector('[data-testid="insights-health-ok"]') !== null,
+        note: document.querySelector('[data-testid="insights-health-note"]')?.textContent || '',
+      };
+    })()`);
+    runner.check('上下文健康块出现', health.present === true);
+    runner.check(
+      '上下文健康四个数字（12 / 8 / 8 / 312.5）',
+      health.windowMoved === '12' &&
+        health.floorLost === '8' &&
+        health.refetched === '8' &&
+        health.avgRows === '312.5',
+      `${health.windowMoved} / ${health.floorLost} / ${health.refetched} / ${health.avgRows}`,
+    );
+    runner.check(
+      '地板丢失 > 0 → 醒目前缀失效警告',
+      health.warn === true && health.ok === false && /地板被挤出取数窗口/.test(health.note),
+      health.note,
+    );
+    await screenshot(page, 'insights-health-warn-dark.png');
     const points = await page.evaluate(`document.querySelectorAll('.insights-point').length`);
     runner.check('7 天折线 7 个点', points === 7, String(points));
     const rows = await page.evaluate(
@@ -411,6 +453,22 @@ try {
   );
   await screenshot(page, 'insights-error.png');
 
+  // H. old daemon: the whole `context_health` block is absent → hidden, not 0.
+  service.reset('nohealth');
+  await page.evaluate(`window.location.reload(); true`);
+  const noHealthReady = await page.waitFor(
+    `document.querySelector('[data-testid="insights-card-hit"]') !== null`,
+    15000,
+  );
+  const healthAbsent = await page.evaluate(
+    `document.querySelector('[data-testid="insights-health"]') === null`,
+  );
+  runner.check(
+    '缺 context_health → 健康块整体隐藏（不显示 0）',
+    noHealthReady === true && healthAbsent === true,
+  );
+  await screenshot(page, 'insights-health-hidden.png');
+
   // E. capability missing: no request at all.
   service.reset('unsupported');
   await page.evaluate(`window.location.reload(); true`);
@@ -455,6 +513,39 @@ try {
     10000,
   );
   runner.check('侧栏入口重新进入看板', backToBoard === true);
+
+  // I. `?mock=1` (no backend at all) renders the same block: 7 days is the
+  // healthy state (floor 0), 30 days shows the warn counters.
+  await page.evaluate(`window.location.assign(${JSON.stringify(`${webBase}/?mock=1`)}); true`);
+  const mockChat = await page.waitFor(
+    `document.querySelector('[data-testid="session-insights-link"]') !== null`,
+    15000,
+  );
+  await page.evaluate(`document.querySelector('[data-testid="session-insights-link"]').click()`);
+  const mockReady = await page.waitFor(
+    `document.querySelector('[data-testid="insights-health"]') !== null`,
+    15000,
+  );
+  const mockHealth = await page.evaluate(`(() => {
+    const read = (id) => document.querySelector('[data-testid="insights-health-' + id + '"] .insights-value')?.textContent;
+    return {
+      windowMoved: read('window-moved'),
+      floorLost: read('floor-lost'),
+      avgRows: read('avg-rows'),
+      ok: document.querySelector('[data-testid="insights-health-ok"]') !== null,
+    };
+  })()`);
+  runner.check(
+    'mock 7 天：健康块四个数字正确且为正常态',
+    mockChat === true &&
+      mockReady === true &&
+      mockHealth.windowMoved === '12' &&
+      mockHealth.floorLost === '0' &&
+      mockHealth.avgRows === '312.5' &&
+      mockHealth.ok === true,
+    `${mockHealth.windowMoved} / ${mockHealth.floorLost} / ${mockHealth.avgRows} ok=${mockHealth.ok}`,
+  );
+  await screenshot(page, 'insights-health-mock-ok.png');
 
   const failed = runner.summary('E2E insights');
   if (failed > 0) await captureFailure(cdp, page.sessionId);

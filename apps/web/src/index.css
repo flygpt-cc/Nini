@@ -6484,6 +6484,81 @@ html.nini-bg *::after {
   grid-column: span 1;
 }
 
+/* Context health: counters for window moves / floor loss / refetch. Only the
+ * lost-floor state is a warn — border and text come from existing semantic
+ * tokens, no new colour. */
+.insights-health {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.insights-health-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.insights-health-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.insights-health-metric .insights-value {
+  margin: 2px 0 0;
+  font-size: 20px;
+}
+
+.insights-health-metric.is-warn {
+  border-color: var(--warn-line);
+}
+
+.insights-health-metric.is-warn .insights-value {
+  color: var(--warn);
+}
+
+.insights-health-pill {
+  flex: none;
+  padding: 2px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+}
+
+.insights-health-pill.is-warn {
+  border-color: var(--warn-line);
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.insights-health-note {
+  margin: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.insights-health-note.is-warn {
+  border-color: var(--warn-line);
+  color: var(--warn);
+  font-weight: 600;
+}
+
 .insights-bars {
   list-style: none;
   margin: 9px 0 0;
@@ -6732,6 +6807,10 @@ html.nini-bg *::after {
   .insights-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+
+  .insights-health-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 720px) {
@@ -6749,6 +6828,10 @@ html.nini-bg *::after {
   }
 
   .insights-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .insights-health-metrics {
     grid-template-columns: minmax(0, 1fr);
   }
 

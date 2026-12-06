@@ -49,6 +49,27 @@ export interface InsightsSession {
   triggers: Partial<TriggerCounts>;
 }
 
+/**
+ * Context-health counters (contract: a top-level `context_health` block).
+ *
+ * These explain *why* the cache misses: a prefix window whose origin moved,
+ * a history floor pushed out of the fetch window, and the extra rows fetched
+ * to recover it. The whole block is optional — an older service does not send
+ * it and the dashboard simply hides the section.
+ */
+export interface ContextHealth {
+  /** Steps where the prefix-window origin actually moved (cache invalidation). */
+  window_moved_steps: number;
+  /** Steps where the history floor fell out of the fetch window (anomaly). */
+  floor_lost_steps: number;
+  /** Steps that widened the fetch because the floor was lost. */
+  refetched_steps: number;
+  /** Mean messages fetched from storage per step. */
+  avg_rows_fetched: number;
+}
+
+export type HealthLevel = 'ok' | 'warn';
+
 export interface InsightsData {
   window_days: number;
   generated_at: string;
@@ -58,6 +79,8 @@ export interface InsightsData {
   triggers: TriggerCounts;
   series: InsightsSeriesPoint[];
   sessions: InsightsSession[];
+  /** `null` when the service predates the block; the section is then hidden. */
+  context_health: ContextHealth | null;
 }
 
 export interface TriggerRow {
@@ -142,6 +165,32 @@ function parseSeriesPoint(raw: unknown): InsightsSeriesPoint | null {
   };
 }
 
+/**
+ * `null` means "this service does not report context health" — missing block,
+ * `null`, or any non-object. Anything else degrades to zeros so a half-filled
+ * block still renders. Stringly and negative counters fold like the rest of
+ * the payload (`"12"` → `12`, `-3` → `0`).
+ */
+export function parseContextHealth(raw: unknown): ContextHealth | null {
+  if (!isRecord(raw)) return null;
+  return {
+    window_moved_steps: nonNegative(raw.window_moved_steps),
+    floor_lost_steps: nonNegative(raw.floor_lost_steps),
+    refetched_steps: nonNegative(raw.refetched_steps),
+    avg_rows_fetched: nonNegative(raw.avg_rows_fetched),
+  };
+}
+
+/**
+ * `floor_lost_steps > 0` means the history floor was pushed out of the fetch
+ * window at least once: the prefix then invalidates repeatedly and the cache
+ * cannot stay warm. Any loss is worth surfacing, so it is a warn at `1`.
+ */
+export function healthLevel(health: ContextHealth | null | undefined): HealthLevel {
+  if (!health) return 'ok';
+  return nonNegative(health.floor_lost_steps) > 0 ? 'warn' : 'ok';
+}
+
 function parseSession(raw: unknown): InsightsSession | null {
   const record = isRecord(raw) ? raw : {};
   const id = typeof record.id === 'string' ? record.id : '';
@@ -195,6 +244,7 @@ export function parseInsights(raw: unknown): InsightsData {
     triggers: parseTriggerCounts(record.triggers),
     series,
     sessions,
+    context_health: parseContextHealth(record.context_health),
   };
 }
 
@@ -240,6 +290,16 @@ export function formatRatio(value: number | null | undefined, digits = 1): strin
   const percent = clamp01(value) * 100;
   const rounded = Number(percent.toFixed(digits));
   return `${rounded}%`;
+}
+
+/**
+ * Average rows fetched per step, one decimal, trailing `.0` dropped:
+ * `312.5` → `312.5`, `312` → `312`, `0` → `0`. Non-finite → `0`.
+ */
+export function formatAvgRows(value: number | null | undefined): string {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '0';
+  const rounded = Number(Math.max(0, value).toFixed(1));
+  return String(rounded);
 }
 
 /** Compact token/step counts for cards: `35230000` → `35.2M`, `60000` → `60K`. */
