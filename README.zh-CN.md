@@ -30,7 +30,7 @@ Nini 不是 opencode 的 fork：它导入 opencode 的会话与部分配置（MC
 agent 本身留在原处。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 ```
 
 然后在项目里起守护进程，从任意客户端接管：
@@ -78,10 +78,10 @@ Nini 是 MIT 许可。它不自带模型，也不托管你的代码。
 
 ```bash
 # 从仓库安装（当前没有包管理器发行版，推荐这种方式）
-curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 
 # 或者在 clone 之后装
-git clone https://github.com/xusai2014/Nini.git && cd Nini
+git clone https://github.com/flygpt-cc/Nini.git && cd Nini
 ./scripts/install-cli.sh
 ```
 
@@ -120,7 +120,7 @@ nini pair
 从源码跑 Web 控制台：
 
 ```bash
-git clone https://github.com/xusai2014/Nini.git && cd nini
+git clone https://github.com/flygpt-cc/Nini.git && cd nini
 uv sync && pnpm install
 make dev            # nini-service :4096 + web :5173
 cat ~/.nini/token   # 填到连接页

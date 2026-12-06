@@ -347,7 +347,7 @@ work, now built on the single DB instead of per-project daemons.
     "port": 4096,
     "last_used": "2026-12-03T07:22:41Z",
     "git_common_dir": "/Users/example/nini/.git",
-    "remote": "git@github.com:xusai2014/Nini.git",
+    "remote": "git@github.com:flygpt-cc/Nini.git",
     "state_dir": "/Users/example/.nini/workspaces/default"
   }
 }

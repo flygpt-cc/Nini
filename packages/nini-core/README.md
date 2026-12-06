@@ -13,4 +13,4 @@ pip install nini-core
 
 Part of Nini — remote control for the coding agent you already run.
 
-Docs: <https://github.com/xusai2014/Nini> · License: MIT
+Docs: <https://github.com/flygpt-cc/Nini> · License: MIT

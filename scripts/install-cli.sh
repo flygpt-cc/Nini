@@ -21,7 +21,7 @@
 # exit: 0 ok, 1 install/verify failure, 2 usage error
 set -euo pipefail
 
-REPO_URL="${NINI_REPO_URL:-https://github.com/xusai2014/Nini.git}"
+REPO_URL="${NINI_REPO_URL:-https://github.com/flygpt-cc/Nini.git}"
 SRC_DIR="${NINI_SRC:-$HOME/.nini/src/Nini}"
 VENV_DIR="${NINI_CLI_VENV:-$HOME/.nini/cli}"
 PREFIX="${PREFIX:-$HOME/.local/bin}"

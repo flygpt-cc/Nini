@@ -13,4 +13,4 @@ takes care of framing, capability negotiation and reconnects. The adapter never
 owns session state — the daemon does, which is what lets approval policy live in
 one place.
 
-Docs: <https://github.com/xusai2014/Nini> · License: MIT
+Docs: <https://github.com/flygpt-cc/Nini> · License: MIT

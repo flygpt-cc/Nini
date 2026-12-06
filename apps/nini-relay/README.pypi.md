@@ -17,4 +17,4 @@ nini-relay --port 8787            # see the repo docs for the Redis/URL setup
 
 Deployment notes (Docker image, nginx front, health checks) live in the repository.
 
-Docs: <https://github.com/xusai2014/Nini> · License: MIT
+Docs: <https://github.com/flygpt-cc/Nini> · License: MIT

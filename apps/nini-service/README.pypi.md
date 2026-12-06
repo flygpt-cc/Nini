@@ -17,4 +17,4 @@ nini-service --port 4096          # loopback only; prints the token URL
 
 Most users install the meta package instead: `pipx install nini` (CLI + daemon).
 
-Docs: <https://github.com/xusai2014/Nini> · License: MIT
+Docs: <https://github.com/flygpt-cc/Nini> · License: MIT

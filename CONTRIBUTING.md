@@ -23,7 +23,7 @@
 一次性准备：
 
 ```bash
-git clone https://github.com/xusai2014/Nini.git && cd Nini
+git clone https://github.com/flygpt-cc/Nini.git && cd Nini
 uv sync          # Python workspace：service / cli / relay / core / protocol / client / computer-use
 pnpm install     # web / mobile / desktop / TS SDK
 ```

@@ -58,7 +58,7 @@ DEPLOY_ROOT="${NINI_DEPLOY_ROOT:-/opt/nini/web}"
 SERVICE_PORT="${NINI_SERVICE_PORT:-4096}"
 STATIC_BASE="${NINI_STATIC_BASE:-https://nini.flygpt.cc}"
 TEST_CMD="${NINI_TEST_CMD:-$PY -m pytest -q}"
-REPO_SLUG="${NINI_REPO_SLUG:-xusai2014/Nini}"
+REPO_SLUG="${NINI_REPO_SLUG:-flygpt-cc/Nini}"
 
 TOTAL_STEPS=7
 STEP_NO=0

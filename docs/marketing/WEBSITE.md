@@ -39,7 +39,7 @@ MIT 许可 · 默认只绑 127.0.0.1 · 中继端到端加密 · 模型 key 自�
 **首屏代码块**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 nini serve --detach --workspace ~/code/your-project
 nini status
 ```
@@ -273,7 +273,7 @@ relay，拿配对码从手机连回来；想保留 opencode 历史，就先跑�
 **代码块**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 nini serve --detach --workspace ~/code/your-project
 nini run "读一下 README，告诉我这个项目是做什么的"
 nini pair

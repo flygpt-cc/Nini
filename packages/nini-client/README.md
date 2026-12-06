@@ -19,4 +19,4 @@ Speaks `nini-protocol` v1, so anything built on it stays compatible with every
 released daemon. The official CLI, web console and mobile apps are clients of the
 same surface.
 
-Docs: <https://github.com/xusai2014/Nini> · License: MIT
+Docs: <https://github.com/flygpt-cc/Nini> · License: MIT

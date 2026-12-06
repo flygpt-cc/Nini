@@ -19,4 +19,4 @@ nini-computer-use --doctor # same probe, human-readable; exit 1 if a permission 
 - Every tool call passes validate → permission → safety → helper, then writes an
   append-only `~/.nini/computer-use/audit.jsonl` (0600).
 
-Docs: <https://github.com/xusai2014/Nini> · License: MIT
+Docs: <https://github.com/flygpt-cc/Nini> · License: MIT

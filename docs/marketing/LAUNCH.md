@@ -59,7 +59,7 @@ Nini 的架构里只有一个地方存状态：跑在你机器上的 `nini-servi
 前提：Python 3.12（用 uv 管理）、Node 24+、pnpm 10。
 
 ```bash
-git clone https://github.com/xusai2014/Nini.git && cd nini
+git clone https://github.com/flygpt-cc/Nini.git && cd nini
 uv sync && pnpm install
 
 uv run nini serve --detach   # 起 service，默认只绑 127.0.0.1
@@ -117,7 +117,7 @@ Three things that mattered to me:
 
 Status: early. 1115 Python tests, 8/8 three-client E2E steps, 49/49 web real-chain checks, 13/13 relay-crypto checks, 11 PTY-over-relay checks. Known gaps: no app-store build or push for mobile yet, relay needs Redis for multi-instance, Windows is unsupported.
 
-Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol design and on what would make this usable for your setup.
+Repo: https://github.com/flygpt-cc/Nini. I'd love feedback on the protocol design and on what would make this usable for your setup.
 
 ---
 
@@ -137,7 +137,7 @@ Repo: https://github.com/xusai2014/Nini. I'd love feedback on the protocol desig
 
 7/ Current state: 1115 Python tests, 8/8 three-client E2E, 49/49 web real-chain, 13/13 crypto checks, 11 PTY-over-relay checks. Five client shapes. Early, and honest about gaps: no mobile store build or push, relay needs Redis to scale out, Windows is unsupported.
 
-8/ If you have an always-on workstation and an agent that keeps waiting for a `y`, I'd love for you to try it and tell me where the protocol breaks. Repo + docs: https://github.com/xusai2014/Nini
+8/ If you have an always-on workstation and an agent that keeps waiting for a `y`, I'd love for you to try it and tell me where the protocol breaks. Repo + docs: https://github.com/flygpt-cc/Nini
 
 ---
 

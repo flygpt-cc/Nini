@@ -20,4 +20,4 @@ Parts: `typer` + `rich` for the commands, `textual` for the TUI, `httpx` and
 `websockets` to talk to the daemon over REST + WS. The CLI speaks the same frozen
 protocol (v1) as every other client; nothing about the session lives in the CLI.
 
-Docs: <https://github.com/xusai2014/Nini> · License: MIT
+Docs: <https://github.com/flygpt-cc/Nini> · License: MIT

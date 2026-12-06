@@ -16,7 +16,7 @@ dependencies = []
 
 [project.urls]
 Homepage = "https://nini.flygpt.cc"
-Repository = "https://github.com/xusai2014/Nini"
+Repository = "https://github.com/flygpt-cc/Nini"
 
 [project.scripts]
 nini-computer-use = "nini_computer_use.__main__:main"

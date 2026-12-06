@@ -15,4 +15,4 @@ Everything else in the stack depends on this package and nothing here depends on
 the rest, which is what keeps the protocol fenced off from implementation churn.
 A breaking change means a new contract version, not an edit in place.
 
-Docs: <https://github.com/xusai2014/Nini> · License: MIT
+Docs: <https://github.com/flygpt-cc/Nini> · License: MIT

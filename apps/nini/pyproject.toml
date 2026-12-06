@@ -20,7 +20,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://nini.flygpt.cc"
-Repository = "https://github.com/xusai2014/Nini"
+Repository = "https://github.com/flygpt-cc/Nini"
 
 [tool.uv.sources]
 nini-cli = { workspace = true }

@@ -18,4 +18,4 @@ nini status
 - Machines behind NAT are reachable through a relay that only sees ciphertext.
 - MIT licensed. No model is bundled and no code is hosted.
 
-Docs: <https://github.com/xusai2014/Nini> · Downloads: <https://nini.flygpt.cc>
+Docs: <https://github.com/flygpt-cc/Nini> · Downloads: <https://nini.flygpt.cc>

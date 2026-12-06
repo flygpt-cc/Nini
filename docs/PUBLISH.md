@@ -263,7 +263,7 @@ pipx install nini && nini --version
 pip download --no-deps -d /tmp/x nini==0.1.1 && ls /tmp/x
 
 # GitHub 镜像完整性
-curl -fsSL https://github.com/xusai2014/Nini/releases/download/v0.1.1/SHA256SUMS
+curl -fsSL https://github.com/flygpt-cc/Nini/releases/download/v0.1.1/SHA256SUMS
 
 # 自建站（国内主渠道）
 curl -fsSL https://nini.flygpt.cc/latest.json | head -5

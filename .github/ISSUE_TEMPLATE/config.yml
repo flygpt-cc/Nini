@@ -1,14 +1,14 @@
 blank_issues_enabled: false
 contact_links:
   - name: Read the FAQ first
-    url: https://github.com/xusai2014/Nini/blob/main/docs/FAQ.md
+    url: https://github.com/flygpt-cc/Nini/blob/main/docs/FAQ.md
     about: Installation, relay, models, data location, backup, uninstall, Windows support.
   - name: Troubleshooting and operations
-    url: https://github.com/xusai2014/Nini/blob/main/docs/OPERATIONS.md
+    url: https://github.com/flygpt-cc/Nini/blob/main/docs/OPERATIONS.md
     about: Relay deployment, service supervision, logs, and common failures.
   - name: Security vulnerability
-    url: https://github.com/xusai2014/Nini/blob/main/SECURITY.md
+    url: https://github.com/flygpt-cc/Nini/blob/main/SECURITY.md
     about: Do not open a public issue. Report privately to security@flygpt.cc.
   - name: Contributing
-    url: https://github.com/xusai2014/Nini/blob/main/CONTRIBUTING.md
+    url: https://github.com/flygpt-cc/Nini/blob/main/CONTRIBUTING.md
     about: Environment, branch model, protocol-change flow, tests, and PR rules.

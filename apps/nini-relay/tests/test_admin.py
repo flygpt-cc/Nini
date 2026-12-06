@@ -224,7 +224,7 @@ def test_install_guide_is_visible_before_login(make_client) -> None:
     assert "pipx install nini" in page
     assert "Nini_0.1.0_aarch64.dmg" in page
     assert "Nini_0.1.0_x64-setup.exe" in page
-    assert "ghcr.io/xusai2014/nini-relay:0.1.0" in page
+    assert "ghcr.io/flygpt-cc/nini-relay:0.1.0" in page
     # Pending stores are named but carry no invented URL.
     assert "App Store" in page and "Google Play" in page
 

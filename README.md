@@ -31,7 +31,7 @@ Nini is not a fork of opencode: it imports opencode sessions and local configura
 servers and a default-model suggestion), and leaves the agent itself in place.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 ```
 
 Then start the daemon in your project and take over from any client:
@@ -83,10 +83,10 @@ needs `git` and `curl` for the `--from-git` path.
 
 ```bash
 # Install from the repository (recommended while there is no package registry release)
-curl -fsSL https://raw.githubusercontent.com/xusai2014/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
+curl -fsSL https://raw.githubusercontent.com/flygpt-cc/Nini/main/scripts/install-cli.sh | bash -s -- --from-git
 
 # Or from a clone
-git clone https://github.com/xusai2014/Nini.git && cd Nini
+git clone https://github.com/flygpt-cc/Nini.git && cd Nini
 ./scripts/install-cli.sh
 ```
 
@@ -125,7 +125,7 @@ nini pair
 For the web console from source:
 
 ```bash
-git clone https://github.com/xusai2014/Nini.git && cd nini
+git clone https://github.com/flygpt-cc/Nini.git && cd nini
 uv sync && pnpm install
 make dev            # nini-service :4096 + web :5173
 cat ~/.nini/token   # paste this into the connect page

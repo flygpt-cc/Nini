@@ -97,6 +97,6 @@ Nini 把「控制层」从 agent 里拆出来：
 
 ## 联系
 
-仓库与文档：https://github.com/xusai2014/Nini
+仓库与文档：https://github.com/flygpt-cc/Nini
 演示：`docs/marketing/DEMO.md`
 定位与竞品：`docs/marketing/POSITIONING.md`

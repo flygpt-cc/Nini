@@ -21,7 +21,7 @@ dependencies = [
 
 [project.urls]
 Homepage = "https://nini.flygpt.cc"
-Repository = "https://github.com/xusai2014/Nini"
+Repository = "https://github.com/flygpt-cc/Nini"
 
 [project.scripts]
 nini-relay = "nini_relay.__main__:main"
