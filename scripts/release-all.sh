@@ -525,7 +525,24 @@ else
   # shellcheck disable=SC2064
   trap "rm -rf '$VERIFY_TMP'" EXIT
   run_shell "uv venv --python 3.12 $VERIFY_TMP/venv"
-  run_shell "VIRTUAL_ENV=$VERIFY_TMP/venv uv pip install --quiet \"nini==$VERSION\""
+  # PyPI's JSON endpoint and the package index do not become consistent at the
+  # same instant: right after an upload `pip install nini==X` can still answer
+  # "no version" for a minute or two. Retry with --no-cache before failing.
+  install_ok=0
+  install_err="$VERIFY_TMP/install.err"
+  for attempt in 1 2 3 4 5; do
+    if VIRTUAL_ENV="$VERIFY_TMP/venv" uv pip install --no-cache \
+        --index-url https://pypi.org/simple --quiet "nini==$VERSION" 2>"$install_err"; then
+      install_ok=1
+      break
+    fi
+    printf '  pypi index is not serving %s yet (attempt %s/5); retrying in 15s\n' "$VERSION" "$attempt"
+    sleep 15
+  done
+  if [[ "$install_ok" != 1 ]]; then
+    cat "$install_err" >&2
+    die "clean venv could not install nini==$VERSION (index propagation?)"
+  fi
   cmd "$VERIFY_TMP/venv/bin/nini --version"
   LOCAL_VERSION="$("$VERIFY_TMP/venv/bin/nini" --version 2>&1 | head -n 1)"
   printf '  %s\n' "$LOCAL_VERSION"
