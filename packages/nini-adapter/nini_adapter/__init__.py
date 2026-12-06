@@ -12,7 +12,15 @@ Two halves, one protocol:
 
 from __future__ import annotations
 
-from .config import AdapterSpec, config_path, read_runtime_section, resolve_spec
+from .config import (
+    AdapterSpec,
+    AgentSpec,
+    config_path,
+    default_agent,
+    read_runtime_section,
+    resolve_agents,
+    resolve_spec,
+)
 from .errors import (
     AdapterConfigError,
     AdapterFailed,
@@ -36,7 +44,9 @@ from .protocol import (
     decode,
     encode,
 )
+from .registry import AgentRegistry, UnknownAgent, registry_from_config
 from .remote import RemoteRuntime, probe, probe_sync
+from .router import AgentRouter, SessionBindings
 from .server import AdapterServer
 
 __version__ = "0.4.4"
@@ -44,6 +54,9 @@ __version__ = "0.4.4"
 __all__ = [
     "ADAPTER_FAILED",
     "ADAPTER_PROTOCOL",
+    "AgentRegistry",
+    "AgentRouter",
+    "AgentSpec",
     "INVALID_PARAMS",
     "METHOD_NOT_FOUND",
     "METHODS",
@@ -60,14 +73,19 @@ __all__ = [
     "AdapterUnavailable",
     "InvalidParams",
     "RemoteRuntime",
+    "SessionBindings",
     "SessionBusy",
     "SessionNotFound",
+    "UnknownAgent",
     "__version__",
     "config_path",
+    "default_agent",
     "decode",
     "encode",
     "probe",
     "probe_sync",
     "read_runtime_section",
+    "registry_from_config",
+    "resolve_agents",
     "resolve_spec",
 ]

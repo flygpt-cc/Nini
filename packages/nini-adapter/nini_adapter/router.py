@@ -1,0 +1,487 @@
+"""One daemon, several agents: route each session to the agent that owns it (ADR-0006).
+
+`AgentRegistry` keeps N agents alive; `AgentRouter` is the `nini_core.api.Runtime`
+the service actually binds to. It adds the one thing the protocol leaves to the
+host: **a session id belongs to exactly one agent**, and that binding is stored,
+not guessed from `[runtime] default`.
+
+```python
+registry = registry_from_config()
+router = AgentRouter(registry, bindings=SessionBindings(Path("~/.nini/agents.json")))
+await router.start()
+session = await router.create_session(agent="doubao")   # binds ses_… → doubao
+await router.prompt(session.id, "hi")                   # starts doubao if it was reaped
+```
+
+Three rules keep the seam honest:
+
+* routing is by binding — an unknown session is a `KeyError` (→ 404), never a
+  silent fallback to the default agent, which would corrupt someone's history;
+* the router owns its own event numbering and backlog. Each agent keeps its own
+  adapter seq (ADR-0005), so two agents can never hand the bus colliding seqs;
+* events are tagged with ``agent`` on the way through, so a client can render
+  "this answer came from Doubao" without a second lookup.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import logging
+import os
+from collections import deque
+from collections.abc import AsyncIterator, Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from nini_protocol import Message as WireMessage
+from nini_protocol import Session as WireSession
+
+from .protocol import session_from_wire
+from .registry import AgentRegistry
+from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
+
+log = logging.getLogger("nini_adapter.router")
+
+ROUTER_VERSION = "0.1.0"
+
+
+def _iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+class SessionBindings:
+    """``session id → agent id``, optionally persisted as one small JSON file.
+
+    The daemon's real session facts live with the agents; this map is only the
+    routing key. Keeping it in its own file means a binding survives a daemon
+    restart without touching nini-core's schema, and losing the file degrades to
+    "sessions are still listed, but must be re-bound by hand".
+    """
+
+    def __init__(self, path: str | Path | None = None) -> None:
+        self.path = Path(path).expanduser() if path is not None else None
+        self._map: dict[str, str] = {}
+        if self.path is not None:
+            self._load()
+
+    # ------------------------------------------------------------- protocol
+    def get(self, session_id: str) -> str | None:
+        return self._map.get(session_id)
+
+    def set(self, session_id: str, agent_id: str) -> None:
+        if self._map.get(session_id) != agent_id:
+            self._map[session_id] = agent_id
+            self._flush()
+
+    def drop(self, session_id: str) -> None:
+        if self._map.pop(session_id, None) is not None:
+            self._flush()
+
+    def items(self) -> Mapping[str, str]:
+        return dict(self._map)
+
+    def agents_of(self) -> set[str]:
+        return set(self._map.values())
+
+    def __len__(self) -> int:
+        return len(self._map)
+
+    # ------------------------------------------------------------ internals
+    def _load(self) -> None:
+        assert self.path is not None
+        try:
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return
+        except Exception as exc:  # a corrupt map must not stop the daemon booting
+            log.warning("ignoring unreadable agent bindings %s: %s", self.path, exc)
+            return
+        if isinstance(raw, Mapping):
+            self._map = {str(k): str(v) for k, v in raw.items() if isinstance(v, str)}
+
+    def _flush(self) -> None:
+        if self.path is None:
+            return
+        tmp = self.path.with_suffix(self.path.suffix + ".tmp")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            tmp.write_text(json.dumps(self._map, indent=2, sort_keys=True), encoding="utf-8")
+            os.replace(tmp, self.path)  # atomic: a crash never leaves half a map
+        except Exception as exc:  # pragma: no cover - disk full / read-only home
+            log.warning("could not persist agent bindings to %s: %s", self.path, exc)
+
+
+class AgentRouter:
+    """A `Runtime` over `AgentRegistry`: every call is routed by session binding."""
+
+    kind = "adapter"
+
+    def __init__(
+        self,
+        registry: AgentRegistry,
+        *,
+        bindings: SessionBindings | None = None,
+        workspace: str | None = None,
+        event_buffer: int = EVENT_BUFFER,
+    ) -> None:
+        self.registry = registry
+        self.bindings = bindings if bindings is not None else SessionBindings()
+        self.workspace = workspace or registry.workspace
+        self.capabilities: dict[str, Any] = {"agents.multi": True}
+        self.runtime_error: str | None = None
+        self._events: deque[dict[str, Any]] = deque(maxlen=event_buffer)
+        self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._seq = 0
+        self._pumps: dict[str, asyncio.Task[None]] = {}
+        #: Last known session rows, so a session does not vanish from the list
+        #: when its agent is reaped for being idle.
+        self._sessions: dict[str, WireSession] = {}
+        #: ``request_id → agent id``, learned from `permission.requested`.
+        self._perm_agent: dict[str, str] = {}
+        self._started = False
+
+    # ------------------------------------------------------------ properties
+    @property
+    def pid(self) -> int | None:
+        for agent_id in self.registry.running():
+            with contextlib.suppress(Exception):
+                return self.registry.runtime(agent_id).pid
+        return None
+
+    @property
+    def connected(self) -> bool:
+        return bool(self.registry.running())
+
+    def info(self) -> dict[str, Any]:
+        """`/api/info` payload: one daemon, N agents, no single model."""
+        return {
+            "name": "nini-agent-router",
+            "version": ROUTER_VERSION,
+            "model": None,
+            "model_source": "adapter",
+            "provider_id": None,
+            "agents": self.agents(),
+            # Same shape as `RemoteRuntime.info()["capabilities"]` (a list the
+            # service tests with `in`), plus the one bit that is ours.
+            "capabilities": [*self.capabilities],
+        }
+
+    def agents(self) -> dict[str, Any]:
+        """`registry.describe()` — safe to hand straight to a client."""
+        return self.registry.describe()
+
+    # -------------------------------------------------------------- lifecycle
+    async def start(self) -> None:
+        """Warm the default agent, but never block boot on one that is broken."""
+        self._started = True
+        runtime: RemoteRuntime | None = None
+        try:
+            runtime = await self.registry.acquire(None)
+            self._ensure_pump(runtime.agent_id, runtime)
+        except Exception as exc:
+            self.runtime_error = f"default agent did not start: {exc}"
+            log.error("%s", self.runtime_error)
+        finally:
+            if runtime is not None:
+                # Released at once: the default agent is warmed, not held, so idle
+                # reaping applies to it like to any other.
+                self.registry.release(runtime.agent_id)
+
+    def _ensure_pump(self, agent_id: str | None, runtime: RemoteRuntime) -> None:
+        """Keep exactly one reader per agent, feeding the router's merged stream."""
+        if agent_id is None or agent_id in self._pumps:
+            return
+        self._pumps[agent_id] = asyncio.create_task(
+            self._pump(agent_id, runtime), name=f"agent-pump:{agent_id}"
+        )
+
+    async def _pump(self, agent_id: str, runtime: RemoteRuntime) -> None:
+        with contextlib.suppress(asyncio.CancelledError):
+            try:
+                async for event in runtime.subscribe():
+                    self._publish(agent_id, event)
+            except Exception as exc:  # the agent died; its sessions stay bound
+                log.warning("agent %s stopped streaming: %s", agent_id, exc)
+            finally:
+                self._pumps.pop(agent_id, None)
+
+    async def stop(self) -> None:
+        for task in list(self._pumps.values()):
+            task.cancel()
+        for task in list(self._pumps.values()):
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
+        self._pumps.clear()
+        await self.registry.aclose()
+        self._started = False
+
+    # ----------------------------------------------------------------- events
+    def _reserve(self) -> int:
+        self._seq += 1
+        return self._seq
+
+    def _publish(self, agent_id: str, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Re-number one agent event into the router's stream and tag its agent."""
+        data = event.get("data")
+        payload = {
+            "v": 1,
+            "seq": self._reserve(),
+            "ts": event.get("ts") or _iso(),
+            "type": event.get("type"),
+            "session": event.get("session"),
+            "agent": agent_id,
+            "data": dict(data) if isinstance(data, Mapping) else {},
+        }
+        self._track(payload)
+        self._events.append(payload)
+        for queue in list(self._subs):
+            try:
+                queue.put_nowait(payload)
+            except asyncio.QueueFull:
+                with contextlib.suppress(asyncio.QueueEmpty):
+                    queue.get_nowait()
+                with contextlib.suppress(asyncio.QueueFull):
+                    queue.put_nowait(payload)
+        return payload
+
+    def _track(self, event: Mapping[str, Any]) -> None:
+        type_ = event.get("type")
+        data = event.get("data") or {}
+        session = event.get("session")
+        if not isinstance(data, Mapping):
+            return
+        if type_ in {"session.created", "session.updated"}:
+            raw = data.get("session")
+            if isinstance(raw, Mapping):
+                with contextlib.suppress(Exception):
+                    # Same guard as listing: a pushed row can never steal an id.
+                    self._claim(raw, agent_id=event.get("agent"))
+        elif type_ == "session.deleted":
+            key = data.get("session_id") or session
+            if isinstance(key, str):
+                self._sessions.pop(key, None)
+                self.bindings.drop(key)
+        elif type_ == "permission.requested":
+            request = data.get("request")
+            if isinstance(request, Mapping):
+                request_id = request.get("id")
+                if isinstance(request_id, str) and event.get("agent"):
+                    self._perm_agent[request_id] = str(event["agent"])
+        elif type_ == "permission.resolved":
+            request_id = data.get("request_id")
+            if isinstance(request_id, str):
+                self._perm_agent.pop(request_id, None)
+
+    async def replay(self, since: int, limit: int = 5000) -> list[dict[str, Any]]:
+        since = max(int(since or 0), 0)
+        return [event for event in self._events if event["seq"] > since][:limit]
+
+    def subscribe(self) -> AsyncIterator[dict[str, Any]]:
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE)
+        self._subs.add(queue)
+
+        async def _gen() -> AsyncIterator[dict[str, Any]]:
+            try:
+                while True:
+                    yield await queue.get()
+            finally:
+                self._subs.discard(queue)
+
+        return _gen()
+
+    async def open_stream(
+        self, since: int, limit: int = 5000
+    ) -> tuple[list[dict[str, Any]], AsyncIterator[dict[str, Any]]]:
+        """Replay + subscribe in one step, so no event falls between them."""
+        queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=SUBSCRIBER_QUEUE)
+        self._subs.add(queue)  # subscribed *before* the replay snapshot is taken
+        backlog = await self.replay(since, limit)
+
+        async def _gen() -> AsyncIterator[dict[str, Any]]:
+            try:
+                while True:
+                    yield await queue.get()
+            finally:
+                self._subs.discard(queue)
+
+        return backlog, _gen()
+
+    # -------------------------------------------------------------- sessions
+    def _remember(self, raw: Any, *, agent_id: str | None = None) -> WireSession:
+        """Cache a session row and make sure its binding is right."""
+        session = raw if isinstance(raw, WireSession) else session_from_wire(raw)
+        agent = agent_id or self.bindings.get(session.id)
+        if agent:
+            session.agent = agent
+            self.bindings.set(session.id, agent)
+        self._sessions[session.id] = session
+        return session
+
+    def _claim(self, raw: Any, *, agent_id: str | None) -> WireSession | None:
+        """Remember a row only if its id is not already another agent's session.
+
+        Session ids are the agents' own (`ses_…`); two agents *could* mint the
+        same one (a fixture, a resumed snapshot, a careless implementation).
+        Mis-routing a prompt is worse than hiding a row, so the first binding
+        wins and the collision is logged instead of silently rebinding.
+        """
+        session = raw if isinstance(raw, WireSession) else session_from_wire(raw)
+        owner = self.bindings.get(session.id)
+        if agent_id and owner and owner != agent_id:
+            log.warning(
+                "agent %s offered session %s, already bound to %s: keeping the first",
+                agent_id,
+                session.id,
+                owner,
+            )
+            return None
+        return self._remember(session, agent_id=agent_id)
+
+    @contextlib.asynccontextmanager
+    async def _use(self, session_id: str) -> AsyncIterator[RemoteRuntime]:
+        """The runtime that owns *session_id*, acquired for the duration of a call.
+
+        A bound-but-reaped agent is started again here: the binding is the
+        promise that this session belongs to it, so a cold start is correct and
+        a fallback to some other agent is not.
+        """
+        agent_id = self.bindings.get(session_id)
+        if agent_id is None:
+            raise KeyError(session_id)
+        runtime = await self.registry.acquire(agent_id)
+        self._ensure_pump(agent_id, runtime)
+        try:
+            yield runtime
+        finally:
+            self.registry.release(agent_id)
+
+    async def list_sessions(self, limit: int = 50) -> list[WireSession]:
+        """Union over the agents that are up, plus last-known rows of those that are not.
+
+        Listing never cold-starts an agent: a session of a sleeping agent keeps
+        its last known row (title, status) and is refreshed on the first call
+        that actually needs that agent.
+        """
+        rows: dict[str, WireSession] = {}
+        for agent_id in self.registry.running():
+            runtime = self.registry.runtime(agent_id)
+            try:
+                live = await runtime.list_sessions(limit)
+            except Exception as exc:  # one broken agent must not blind the list
+                log.warning("agent %s did not list sessions: %s", agent_id, exc)
+                continue
+            for session in live:
+                claimed = self._claim(session, agent_id=agent_id)
+                if claimed is not None:
+                    rows[claimed.id] = claimed
+        for session_id, cached in self._sessions.items():
+            rows.setdefault(session_id, cached)
+        ordered = sorted(rows.values(), key=lambda row: str(row.updated_at), reverse=True)
+        return ordered[: max(int(limit), 1)]
+
+    async def create_session(
+        self,
+        title: str | None = None,
+        cwd: str | None = None,
+        model: str | None = None,
+        *,
+        agent: str | None = None,
+    ) -> WireSession:
+        """New session on *agent* (default when omitted), bound before it is returned."""
+        runtime = await self.registry.acquire(agent)
+        agent_id = runtime.agent_id
+        try:
+            session = await runtime.create_session(title=title, cwd=cwd, model=model)
+        finally:
+            if agent_id is not None:
+                self.registry.release(agent_id)
+        self._ensure_pump(agent_id, runtime)
+        claimed = self._claim(session, agent_id=agent_id)
+        return claimed if claimed is not None else session
+
+    async def get_session(self, session_id: str) -> WireSession:
+        async with self._use(session_id) as runtime:
+            fresh = await runtime.get_session(session_id)
+            return self._remember(fresh, agent_id=runtime.agent_id)
+
+    async def rename_session(self, session_id: str, title: str) -> WireSession:
+        async with self._use(session_id) as runtime:
+            renamed = await runtime.rename_session(session_id, title)
+            return self._remember(renamed, agent_id=runtime.agent_id)
+
+    async def delete_session(self, session_id: str) -> None:
+        try:
+            async with self._use(session_id) as runtime:
+                await runtime.delete_session(session_id)
+        finally:
+            # Gone either way: an agent that says "no such session" is right too.
+            self._sessions.pop(session_id, None)
+            self.bindings.drop(session_id)
+
+    async def list_messages(self, session_id: str, limit: int = 200) -> list[WireMessage]:
+        """Mirror `RemoteRuntime.list_messages`: adapter v1 has no `before` cursor."""
+        async with self._use(session_id) as runtime:
+            return await runtime.list_messages(session_id, limit)
+
+    async def snapshot(self, session_id: str) -> dict[str, Any]:
+        async with self._use(session_id) as runtime:
+            snap = await runtime.snapshot(session_id)
+            session = snap.get("session")
+            if isinstance(session, Mapping):
+                snap = {**snap, "session": self._remember(session, agent_id=runtime.agent_id)}
+            return snap
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict] | None = None,
+        *,
+        client_request_id: str | None = None,
+    ) -> Any:
+        """No ``queue`` kwarg on purpose: adapter protocol v1 has no queue (§28).
+
+        The service feature-detects this argument, so leaving it out makes a
+        busy agent answer `session_busy` (→ 409) instead of pretending the
+        prompt was queued somewhere that cannot hold it.
+        """
+        async with self._use(session_id) as runtime:
+            return await runtime.prompt(
+                session_id,
+                text,
+                attachments=attachments,
+                client_request_id=client_request_id,
+            )
+
+    async def abort(self, session_id: str) -> bool | None:
+        async with self._use(session_id) as runtime:
+            return await runtime.abort(session_id)
+
+    async def resolve_permission(
+        self,
+        request_id: str,
+        decision: str,
+        by: str = "cli",
+        scope: str = "once",
+        tool: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Deliver an approval to the agent that asked for it.
+
+        The owner is learned from `permission.requested`; if the router missed
+        that event (it was not subscribed yet), each live agent is asked in turn
+        — a wrong agent answers "no such request", which is free.
+        """
+        owner = self._perm_agent.get(request_id)
+        candidates = [owner] if owner else list(self.registry.running())
+        for agent_id in candidates:
+            runtime = self.registry.runtime(agent_id)
+            try:
+                return await runtime.resolve_permission(
+                    request_id, decision, by=by, scope=scope, tool=tool
+                )
+            except KeyError:
+                continue
+        raise KeyError(request_id)

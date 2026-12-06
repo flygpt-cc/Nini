@@ -288,6 +288,15 @@ class RemoteRuntime:
 
     # ------------------------------------------------------------- properties
     @property
+    def agent_id(self) -> str | None:
+        """`AgentSpec.id`, or `None` for a bare `AdapterSpec`.
+
+        Sessions answered by this runtime get it stamped on ``Session.agent`` so
+        the daemon can route a stored session back here (ADR-0006).
+        """
+        return getattr(self.spec, "id", None)
+
+    @property
     def pid(self) -> int | None:
         return self._transport.pid if self._transport is not None else None
 
@@ -682,6 +691,8 @@ class RemoteRuntime:
         aggregate from surviving a child being deleted.
         """
         session = session_from_wire(raw)
+        # Host-owned provenance: the agent does not need to know its own id.
+        session.agent = self.agent_id
         self._sessions[session.id] = session
         summary = raw.get("subagent_summary") if isinstance(raw, Mapping) else None
         if isinstance(summary, Mapping) and summary.get("total"):

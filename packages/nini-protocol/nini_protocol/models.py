@@ -267,6 +267,14 @@ class Session(NiniModel):
         exclude_if=lambda value: value in (SessionKind.ROOT, "root"),
     )
     label: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    agent: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    """Which configured agent owns this session (ADR-0006), or absent.
+
+    Host-owned: the daemon stamps the id of the runtime that answered, so a
+    session can be reattached after a restart instead of re-guessing from
+    ``[runtime] default``. Single-agent installs never see the key, so the wire
+    shape is unchanged for them (and for every pre-ADR-0006 adapter).
+    """
     subagent_summary: SubagentSummary | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
