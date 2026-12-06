@@ -52,8 +52,17 @@ def _completed(
     with_context: bool = True,
     usage: bool = True,
     usage_scope: str | None = None,
+    window_moved: bool | None = None,
+    floor_lost: bool | None = None,
+    refetched: bool | None = None,
+    rows_fetched: int | None = None,
+    window_start: str | None = None,
 ) -> dict:
-    """One `message.completed` payload as the agent now publishes it."""
+    """One `message.completed` payload as the agent now publishes it.
+
+    The health kwargs are omitted unless given, so the helper can still build
+    "old (pre-telemetry)" rows for the denominators test.
+    """
     data: dict = {}
     if usage:
         data["usage"] = _usage_input(input_tokens, cached_tokens)
@@ -72,6 +81,15 @@ def _completed(
             context["trigger"] = trigger
             # New key: the prefix signal the trigger was derived from.
             context["window_moved"] = trigger in ("message_count", "both")
+        for key, value in (
+            ("window_moved", window_moved),
+            ("floor_lost", floor_lost),
+            ("refetched", refetched),
+            ("rows_fetched", rows_fetched),
+            ("window_start", window_start),
+        ):
+            if value is not None:
+                context[key] = value
         data["context"] = context
     if usage_scope is not None:
         data["usage_scope"] = usage_scope
@@ -529,4 +547,114 @@ def test_unknown_trigger_bucket_absorbs_unexpected_values():
         "char_count": 0,
         "both": 0,
         "unknown": 2,
+    }
+
+
+# ------------------------------------------------------------ context health
+def test_insights_context_health_counts(app):
+    """Health fields count only the steps that carry them (old data is skipped)."""
+    db = app.state.settings.local_db_path
+    old_row = _completed(input_tokens=1000, cached_tokens=0, trigger="char_count")
+    old_row["context"].pop("window_moved", None)
+
+    events = [
+        # New telemetry: two moved, two floor-lost, one refetch.
+        (
+            1,
+            _ts(1),
+            "message.completed",
+            "ses_H",
+            _completed(
+                input_tokens=1000,
+                cached_tokens=900,
+                trigger="message_count",
+                window_moved=True,
+                floor_lost=False,
+                refetched=False,
+                rows_fetched=312,
+                window_start="msg_a",
+            ),
+        ),
+        (
+            2,
+            _ts(1),
+            "message.completed",
+            "ses_H",
+            _completed(
+                input_tokens=1000,
+                cached_tokens=900,
+                trigger="both",
+                window_moved=True,
+                floor_lost=True,
+                refetched=True,
+                rows_fetched=300,
+                window_start="msg_b",
+            ),
+        ),
+        (
+            3,
+            _ts(1),
+            "message.completed",
+            "ses_H",
+            _completed(
+                input_tokens=1000,
+                cached_tokens=900,
+                trigger="none",
+                window_moved=False,
+                floor_lost=True,
+                refetched=False,
+                rows_fetched=100,
+                window_start="msg_c",
+            ),
+        ),
+        # Pre-telemetry row: has a trigger but none of the health fields.
+        (4, _ts(1), "message.completed", "ses_H", old_row),
+        (
+            5,
+            _ts(1),
+            "message.completed",
+            "ses_H",
+            _completed(
+                input_tokens=1000,
+                cached_tokens=900,
+                trigger="none",
+                window_moved=False,
+                floor_lost=False,
+                refetched=False,
+                rows_fetched=200,
+                window_start="msg_e",
+            ),
+        ),
+    ]
+    with TestClient(app) as client:
+        _write_events(db, events)
+        body = client.get("/api/insights/context?days=7", headers=_auth(app)).json()
+
+    # Denominators are the four rows that carry each field; the old row is out.
+    assert body["context_health"] == {
+        "window_moved_steps": 2,
+        "floor_lost_steps": 2,
+        "refetched_steps": 1,
+        "avg_rows_fetched": 228.0,
+    }
+    # The trigger buckets are untouched by the new block.
+    assert body["steps"] == {"total": 5, "measured": 5}
+    assert sum(body["triggers"].values()) == body["steps"]["total"]
+
+
+def test_context_health_is_zero_when_there_are_no_steps():
+    body = _aggregate(
+        steps=[],
+        boundaries={},
+        titles={},
+        excluded_imported=0,
+        window_days=7,
+        limit=50,
+        generated_at="2026-12-06T00:00:00Z",
+    )
+    assert body["context_health"] == {
+        "window_moved_steps": 0,
+        "floor_lost_steps": 0,
+        "refetched_steps": 0,
+        "avg_rows_fetched": 0.0,
     }

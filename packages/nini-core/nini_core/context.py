@@ -301,6 +301,10 @@ def empty_stats(*, budget: ContextBudget, system_prompt: str = "") -> dict[str, 
         "dropped_by_window": 0,
         "dropped_by_chars": 0,
         "window_moved": False,
+        "floor_lost": False,
+        "refetched": False,
+        "rows_fetched": 0,
+        "window_start": None,
         "trigger": "none",
         "truncated_messages": 0,
         "truncated_chars": 0,
@@ -368,8 +372,11 @@ def resolve_trigger(*, window_moved: bool, by_chars: int) -> str:
 #: Keys of the per-step ``message.completed`` payload the Web insights board
 #: reads. ``trigger`` says whether the prefix moved, the two counters say how
 #: much each budget excluded, the limits let the board render
-#: "60/60 messages, 149k/200k", and ``window_moved`` is the prefix signal the
-#: trigger is derived from.
+#: "60/60 messages, 149k/200k". ``window_moved`` is the prefix signal the
+#: trigger is derived from; ``floor_lost`` / ``refetched`` / ``rows_fetched`` /
+#: ``window_start`` are the context-health telemetry (was the pinned history
+#: floor still in the fetch page, did we widen the fetch, how many rows did the
+#: first page return, and which message led the request).
 CONTEXT_PAYLOAD_KEYS = (
     "messages",
     "chars",
@@ -379,6 +386,10 @@ CONTEXT_PAYLOAD_KEYS = (
     "dropped_by_window",
     "dropped_by_chars",
     "window_moved",
+    "floor_lost",
+    "refetched",
+    "rows_fetched",
+    "window_start",
     "trigger",
     "truncated_messages",
 )
@@ -391,11 +402,18 @@ def context_payload(stats: dict[str, Any], *, window_moved: bool | None = None) 
     ``stats["dropped_by_chars"]`` (see :func:`resolve_trigger`), so a caller can
     pass the prefix signal explicitly or rely on the value the agent already
     stored on ``stats["window_moved"]``. ``dropped_by_window`` is carried as
-    volume only and never decides the bucket.
+    volume only and never decides the bucket. The health fields
+    (``floor_lost`` / ``refetched`` / ``rows_fetched`` / ``window_start``)
+    default to ``False`` / ``False`` / ``0`` / ``None`` when a caller hands in
+    stats that predate them.
     """
     moved = bool(stats.get("window_moved", False)) if window_moved is None else window_moved
     payload = {key: stats.get(key) for key in CONTEXT_PAYLOAD_KEYS}
     payload["window_moved"] = moved
+    payload["floor_lost"] = bool(stats.get("floor_lost", False))
+    payload["refetched"] = bool(stats.get("refetched", False))
+    payload["rows_fetched"] = int(stats.get("rows_fetched", 0) or 0)
+    payload["window_start"] = stats.get("window_start")
     payload["trigger"] = resolve_trigger(
         window_moved=moved, by_chars=int(stats.get("dropped_by_chars") or 0)
     )

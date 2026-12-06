@@ -1945,6 +1945,12 @@ class Agent:
         if turn is not None and turn.get("history_fetch_limit"):
             limit = max(limit, int(turn["history_fetch_limit"]))
         rows = await self.store.list_messages(session_id, limit=limit)
+        # Health telemetry: how many rows the *first* page returned (before any
+        # refetch), whether the floor was missing from it, and whether we widened
+        # the fetch on this step.
+        rows_fetched = len(rows)
+        floor_lost = False
+        refetched = False
         # The count window is expressed as "how many newest rows to keep", which
         # is what `assemble_context` already implements (and reports as
         # `dropped_messages`); the floor only tells it where the left edge is.
@@ -1974,7 +1980,9 @@ class Agent:
                     # once, keep the floor, and raise the page size for later
                     # steps. If the floor is already known to be gone, stay on the
                     # sliding fallback without retrying the full read every step.
+                    floor_lost = True
                     if not turn.get("history_floor_lost"):
+                        refetched = True
                         all_rows = await self.store.list_all_messages(session_id)
                         all_index = next(
                             (index for index, row in enumerate(all_rows) if row.get("id") == floor),
@@ -2091,6 +2099,12 @@ class Agent:
         if first_unit_id is not None:
             self._last_window_start[session_id] = first_unit_id
         stats["window_moved"] = window_moved
+        # Context-health telemetry (see docs/API.md §6.1). All four come from
+        # this call's real execution path, never from a post-hoc guess.
+        stats["floor_lost"] = floor_lost
+        stats["refetched"] = refetched
+        stats["rows_fetched"] = rows_fetched
+        stats["window_start"] = first_unit_id
         # Override the trim-only bucket `assemble_context` produced: a pinned
         # window that excludes the same 207 old messages on every step is
         # `none`, not `message_count`.

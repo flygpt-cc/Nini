@@ -267,6 +267,8 @@ node packages/nini-sdk-ts/scripts/test.mjs
       "limit_messages": 60, "limit_chars": 200000,
       "dropped_messages": 9, "dropped_by_window": 0, "dropped_by_chars": 9,
       "window_moved": false,
+      "floor_lost": false, "refetched": false,
+      "rows_fetched": 312, "window_start": "msg_01j…",
       "trigger": "char_count", "truncated_messages": 3
     }
   }
@@ -281,6 +283,19 @@ node packages/nini-sdk-ts/scripts/test.mjs
 * `window_moved` 是**前缀信号**——这一步实际发出的第一条消息 id 与上一步是否不同。
   每个会话记住上一步的第一条消息 id（跨回合保留：窗口只允许在回合边界滑一次）；第一次
   请求没有上一步，记 `false`。只有它为 `true` 才可能打断 provider 的前缀缓存。
+
+上下文健康埋点（都来自 `_transcript` 的真实执行路径）：
+
+| 字段 | 含义 |
+| --- | --- |
+| `floor_lost` | 这一步「历史地板」在**第一轮取数**里找不到（触发过重取或滑动回退） |
+| `refetched` | 这一步因为地板找不到而扩大了取数（`list_all_messages` / 全量重取）；每回合最多 `true` 一次，之后按已知丢失处理 |
+| `rows_fetched` | 第一轮 `list_messages` 实际取回的行数（不含重取）；`floor_lost` 的判据就是它是否覆盖到了地板 |
+| `window_start` | 这一步实际发出的第一条消息 id（客户端只做等值比较；老数据为 `null`） |
+
+`floor_lost=true` 只表示「这一步的取数页没罩住地板」，不代表一定发生了缓存失效：
+重取成功时前缀仍然不变（`window_moved` 仍为 `false`）；只有 `floor_lost` 并且走了滑动
+回退时，后续步才会出现 `window_moved=true`。
 
 `trigger` 判定（`nini_core/context.py::resolve_trigger`，由 `window_moved` +
 `dropped_by_chars` 决定）：
@@ -334,6 +349,12 @@ Authorization: Bearer <token>
   "cached_ratio": {"weighted": 0.278, "p50": 0.044, "p90": 0.985},
   "non_cached_tokens": {"total": 35230000, "per_turn_p50": 60000},
   "triggers": {"none": 900, "message_count": 500, "char_count": 200, "both": 94, "unknown": 453},
+  "context_health": {
+    "window_moved_steps": 12,
+    "floor_lost_steps": 8,
+    "refetched_steps": 8,
+    "avg_rows_fetched": 312.5
+  },
   "series": [
     {"date": "2026-12-01", "steps": 200, "cached_ratio": 0.31, "non_cached": 120000,
      "triggers": {"none": 120, "message_count": 60, "char_count": 10, "both": 5, "unknown": 5}}
@@ -350,7 +371,8 @@ Authorization: Bearer <token>
 * `steps.total` — 窗口内带 `usage` 的步数（`message.completed` 一行 = 一次模型轮次），
   只含原生会话；`steps.measured` — 其中 `input_tokens > 0`、能算出缓存比的步数；
 * `excluded_imported` — 同一窗口里因属于导入会话而被排除的步数（不参与
-  `steps` / `cached_ratio` / `non_cached_tokens` / `triggers` / `series` / `sessions`）；
+  `steps` / `cached_ratio` / `non_cached_tokens` / `triggers` / `context_health` /
+  `series` / `sessions`）；
 * `cached_ratio.weighted` — `sum(cached_tokens) / sum(input_tokens)`；
   `p50` / `p90` — 每步 `cached_tokens / input_tokens` 的分位数（Python `statistics`，
   插值法），40% 命中与 100% 命中的分布是双峰的，均值会骗人；
@@ -359,6 +381,12 @@ Authorization: Bearer <token>
   可含多步）汇总后再取中位数；
 * `triggers` — 五个桶之和 = `steps.total`（排除导入会话之后）；`unknown` 是老数据
   （没有 `context`、没有 `trigger`，或未来新增的取值）；
+* `context_health` — 上下文健康度。`window_moved_steps` / `floor_lost_steps` /
+  `refetched_steps` 是窗口内对应布尔字段为 `true` 的**原生会话**步数；
+  `avg_rows_fetched` 是 `rows_fetched` 的算术平均。**每个字段各用「带该字段的步数」
+  作分母**：没有这些字段的老事件直接从分子和分母里排除，不会被当成 `false` / `0`
+  稀释掉信号；一个字段都没有时四项全 `0`（`avg_rows_fetched` 为 `0.0`）。`triggers`
+  口径不变，新块是附加字段；
 * `series` — 按 UTC 日期聚合，只含窗口内有数据的天；`sessions` — 按 `non_cached` 降序，
   只含实际出现的 trigger 键（`{"char_count": 18}`，不打印 `none: 0`）；
 * 无数据（事件表为空 / 表还没建）→ `200` + 全 0 + `series: []`，不报错。

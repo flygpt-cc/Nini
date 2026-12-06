@@ -229,7 +229,7 @@ def test_empty_stats_declare_none_and_carry_the_limits():
     assert stats["limit_chars"] == 1234
 
 
-def test_context_payload_carries_window_moved():
+def test_context_payload_carries_the_health_fields():
     _, stats = assemble_context(
         [user("x" * 100) for _ in range(6)],
         budget=ContextBudget(messages=50, chars=320, tool_output_chars=10_000),
@@ -247,16 +247,37 @@ def test_context_payload_carries_window_moved():
         "dropped_by_window": 0,
         "dropped_by_chars": 4,
         "window_moved": False,
+        "floor_lost": False,
+        "refetched": False,
+        "rows_fetched": 0,
+        "window_start": None,
         "trigger": "char_count",
         "truncated_messages": 0,
     }
-    assert len(payload) == 10
+    assert len(payload) == 14
 
     # A caller that knows the prefix moved overrides the bucket: chars trimmed
     # *and* the window moved is `both`.
     moved = context_payload(stats, window_moved=True)
     assert moved["window_moved"] is True
     assert moved["trigger"] == "both"
+
+    # Health telemetry passes through untouched.
+    health = context_payload(
+        {
+            **stats,
+            "floor_lost": True,
+            "refetched": True,
+            "rows_fetched": 312,
+            "window_start": "msg_abc",
+        }
+    )
+    assert (health["floor_lost"], health["refetched"], health["rows_fetched"]) == (
+        True,
+        True,
+        312,
+    )
+    assert health["window_start"] == "msg_abc"
 
 
 # --------------------------------------------------------------- orphan tool pairs
@@ -659,6 +680,78 @@ async def test_window_moved_is_false_when_the_window_is_pinned(tmp_path):
         assert context["dropped_by_window"] > 0, (
             "excluded volume must stay visible even though the trigger is none"
         )
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_healthy_steps_report_floor_lost_false(tmp_path):
+    """Normal pinned steps carry the health defaults and one stable window_start."""
+    runtime, _ = await _make_turn_runtime(
+        tmp_path, _read_tool_steps(3), context_messages=60, context_chars=200_000
+    )
+    session = await runtime.create_session("healthy")
+    for index in range(120):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "user" if index % 2 == 0 else "assistant",
+            f"history {index}",
+            tag=str(index),
+        )
+
+    await runtime.prompt(session.id, "keep going")
+    await _wait_idle(runtime, session.id)
+
+    contexts = await _context_events(runtime, session.id)
+    assert len(contexts) == 4, "three tool steps plus the closing text step"
+    for context in contexts:
+        assert context["floor_lost"] is False
+        assert context["refetched"] is False
+        assert context["rows_fetched"] > 0
+    starts = [context["window_start"] for context in contexts]
+    assert None not in starts
+    assert len(set(starts)) == 1, "the floor must lead every step of the turn"
+    await runtime.stop()
+
+
+@pytest.mark.asyncio
+async def test_floor_lost_is_reported_when_the_floor_is_missing(tmp_path, monkeypatch):
+    """A missing floor is reported on the step that detects it, and refetched once."""
+    runtime, _ = await _make_turn_runtime(
+        tmp_path, _read_tool_steps(2), context_messages=60, context_chars=200_000
+    )
+    session = await runtime.create_session("lost")
+    for index in range(80):
+        await _store_message(
+            runtime.store,
+            session.id,
+            "user" if index % 2 == 0 else "assistant",
+            f"history {index}",
+            tag=str(index),
+        )
+
+    async def deleted_floor(session_id, turn):
+        turn["history_floor"] = "msg_deleted_floor"
+        turn["history_floor_lost"] = False
+        turn["history_floor_refetched"] = False
+        turn["history_fetch_limit"] = None
+
+    monkeypatch.setattr(runtime.agent, "_pin_history_floor", deleted_floor)
+
+    await runtime.prompt(session.id, "keep going")
+    await _wait_idle(runtime, session.id)
+
+    contexts = await _context_events(runtime, session.id)
+    assert len(contexts) == 3, "two tool steps plus the closing text step"
+    first = contexts[0]
+    assert first["floor_lost"] is True
+    assert first["refetched"] is True
+    assert first["rows_fetched"] > 0
+    assert first["window_start"] is not None
+    # Once the floor is known to be gone, later steps do not retry the full read.
+    for context in contexts[1:]:
+        assert context["floor_lost"] is True
+        assert context["refetched"] is False
     await runtime.stop()
 
 

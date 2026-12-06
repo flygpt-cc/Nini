@@ -16,6 +16,10 @@ module answers it from the persisted event log in one read-only pass:
   per turn;
 * ``triggers`` — how many steps were trimmed by the window, the char budget,
   both, neither, or carry no ``context`` at all (pre-instrumentation rows);
+* ``context_health`` — how often the pinned history floor left the fetch page,
+  how often the fetch was widened, how many rows the first page held, and how
+  many steps moved the request prefix. Pre-telemetry rows are excluded from the
+  denominators; the ``triggers`` buckets are unchanged;
 * ``series`` / ``sessions`` — the same numbers per UTC day and per session, so
   the board can plot a trend and point at the worst offenders.
 
@@ -70,7 +74,11 @@ _STEPS_SQL = """
 SELECT session, seq, ts,
        json_extract(data, '$.usage.input_tokens')  AS input_tokens,
        json_extract(data, '$.usage.cached_tokens') AS cached_tokens,
-       json_extract(data, '$.context.trigger')     AS trigger
+       json_extract(data, '$.context.trigger')     AS trigger,
+       json_extract(data, '$.context.window_moved') AS window_moved,
+       json_extract(data, '$.context.floor_lost')   AS floor_lost,
+       json_extract(data, '$.context.refetched')    AS refetched,
+       json_extract(data, '$.context.rows_fetched') AS rows_fetched
   FROM events
  WHERE type = 'message.completed'
    AND ts >= ?
@@ -245,7 +253,18 @@ def _round(value: float) -> float:
 class _Step:
     """One measured ``message.completed`` row (already normalised)."""
 
-    __slots__ = ("session", "seq", "date", "input_tokens", "cached_tokens", "trigger")
+    __slots__ = (
+        "session",
+        "seq",
+        "date",
+        "input_tokens",
+        "cached_tokens",
+        "trigger",
+        "window_moved",
+        "floor_lost",
+        "refetched",
+        "rows_fetched",
+    )
 
     def __init__(self, row: Any) -> None:
         self.session = str(row[0] or "")
@@ -257,6 +276,14 @@ class _Step:
         # clamping keeps a single row from pushing a ratio above 100 %.
         self.cached_tokens = min(cached, self.input_tokens)
         self.trigger = _bucket(row[5])
+        # Health fields are `None` for events written before they existed; the
+        # aggregator excludes those from the denominators instead of counting
+        # them as `False` / `0` (which would bend the ratios). Rows handed in by
+        # tests may predate the extra SELECT columns, so length is checked.
+        self.window_moved = row[6] if len(row) > 6 else None
+        self.floor_lost = row[7] if len(row) > 7 else None
+        self.refetched = row[8] if len(row) > 8 else None
+        self.rows_fetched = row[9] if len(row) > 9 else None
 
     @property
     def measured(self) -> bool:
@@ -284,6 +311,23 @@ def _aggregate(
     triggers = _zero_triggers()
     for step in steps:
         triggers[step.trigger] += 1
+
+    # -- context health ----------------------------------------------------
+    # Only steps that actually carry the field feed each denominator: events
+    # written before the telemetry existed have `None` here and must not be
+    # counted as "healthy" (that would dilute the signal to zero).
+    moved_values = [step.window_moved for step in steps if step.window_moved is not None]
+    floor_values = [step.floor_lost for step in steps if step.floor_lost is not None]
+    refetched_values = [step.refetched for step in steps if step.refetched is not None]
+    fetched_values = [int(step.rows_fetched) for step in steps if step.rows_fetched is not None]
+    context_health = {
+        "window_moved_steps": sum(1 for value in moved_values if int(value) != 0),
+        "floor_lost_steps": sum(1 for value in floor_values if int(value) != 0),
+        "refetched_steps": sum(1 for value in refetched_values if int(value) != 0),
+        "avg_rows_fetched": _round(sum(fetched_values) / len(fetched_values))
+        if fetched_values
+        else 0.0,
+    }
 
     # -- overall ratios ----------------------------------------------------
     total_input = sum(step.input_tokens for step in measured)
@@ -380,6 +424,7 @@ def _aggregate(
             "per_turn_p50": int(_percentile([float(value) for value in turn_totals], 0.50)),
         },
         "triggers": triggers,
+        "context_health": context_health,
         "series": series,
         "sessions": sessions,
     }
