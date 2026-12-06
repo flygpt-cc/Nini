@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.4.7] - 2026-12-06
+
+### Added
+
+- pick the agent a new session runs on: when the daemon advertises
+  `agents.multi` the web console and the phone show a selector next to "new
+  session", send `agent` on create, and show the session's agent as a badge
+  (warning colour + tooltip when that agent is stopped or failed). A single
+  agent install renders none of it and sends exactly the same request as before
+- ship `nini-acp-bridge` with the CLI: it is now a dependency of `nini-cli` and
+  the tenth published package, so `[[runtime.agents]]` can point at
+  `nini-acp-bridge --acp-command "opencode acp"` on an installed machine
+
+### Internal
+
+- `scripts/e2e_acp_agent.py`: two real opencode agents behind one daemon,
+  isolated in a temp `NINI_HOME` (sessions bind to alpha/beta, events carry
+  `agent`, both turns complete)
+
 ## [0.4.6] - 2026-12-06
 
 ### Added
