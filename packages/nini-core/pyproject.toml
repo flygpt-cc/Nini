@@ -1,6 +1,6 @@
 [project]
 name = "nini-core"
-version = "0.4.10"
+version = "0.4.11"
 description = "Nini session engine, event bus, tools and permissions (skeleton)"
 readme = "README.md"
 license = { text = "MIT" }
