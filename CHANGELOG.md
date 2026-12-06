@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.4.10] - 2026-12-06
+
+### Fixed
+
+- the ACP bridge no longer lists the agent's own history as if it were Nini's:
+  `sessions.list` returns only sessions Nini created (persisted in
+  `sessions.json`); OpenCode's unrelated sessions stop appearing in the
+  sidebar and stop opening as empty conversations
+- opening an agent history session now loads it on demand: the first read calls
+  ACP `session/load`, streams the replay into `transcripts.db`, and every later
+  read is a keyset page (limit 200, cap 1000) instead of an empty transcript
+
+### Internal
+
+- `scripts/release-all.sh`: bump → uv sync → tests → tag/push → static site →
+  PyPI (staged, new projects first) → install/restart → verify, with a dry-run
+  mode and fail-fast preflight
+
 ## [0.4.9] - 2026-12-06
 
 ### Fixed
