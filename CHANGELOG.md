@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.4.5] - 2026-12-06
+
+### Fixed
+
+- advance the turn's history floor after a character-budget trim: the trim used
+  to drop ~30 messages but keep the old floor, so the next step rebuilt them,
+  exceeded the budget again and trimmed again — every step invalidated the
+  prefix cache and a 59-step turn burned 440k tokens against a 400k budget
+- keep the history floor when it falls outside the default 300-row fetch page
+  (fetch from the floor instead of sliding the window every step)
+- `context.trigger` now describes whether the prefix actually moved
+  (`window_moved`) instead of counting every excluded historical message, so a
+  healthy 99%-cached step reports `none` rather than `message_count`
+
+### Added
+
+- per-step context-health counters (`floor_lost`, `refetched`, `rows_fetched`,
+  `window_start`) and a `context_health` block on `/api/insights/context`; the
+  insights dashboard shows a warning when a floor was lost
+- `packages/nini-acp-bridge`: the §25 adapter contract translated onto Agent
+  Client Protocol (stdio transport, supervisor, mapping, permission relay),
+  verified against `opencode` 2.2.5 — not yet wired into the daemon
+- ADR-0006 groundwork: multiple `[[runtime.agents]]` profiles, a lazily started
+  `AgentRegistry` and a per-session `AgentRouter` in `nini-adapter`, with
+  `Session.agent` as an additive protocol field
+
 ## [0.4.4] - 2026-12-06
 
 ### Added
