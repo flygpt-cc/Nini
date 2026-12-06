@@ -141,6 +141,11 @@ git tag v0.1.1 && git push origin main --tags
 UV_PUBLISH_TOKEN=pypi-... ./scripts/publish-pypi.sh --upload
 ```
 
+新包（PyPI 上还不存在的项目名）首次发布交给 `./scripts/release-all.sh X.Y.Z`：它会先
+`publish-pypi.sh --build-only` 生成 staged 产物，用**同一份**文件先 `uv publish` 新项目，再跑
+`publish-pypi.sh --upload`。这样不会重演 0.4.7 那次「先单传了 release-cli 的 wheel，随后
+publish-pypi 传 staged 版本时 sha 不一致」。只补发某个已有包时仍用上面的命令。
+
 上传顺序固定为依赖顺序，失败立刻停并打印「已上传哪些 / 还剩哪些」：
 
 ```

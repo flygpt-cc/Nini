@@ -11,6 +11,50 @@ PyPI 以后可选**。三个渠道里，只有主站是安装器自动解析的�
 
 ---
 
+## 0. 一条命令发布（`release-all.sh`）
+
+先把 CHANGELOG 写好人再跑；脚本不会替你生成条目。然后确认当前在 `main`、工作区干净：
+
+```bash
+./scripts/release-all.sh 0.5.0            # 真发：commit/tag/push/上传/重启都会做
+./scripts/release-all.sh 0.5.0 --dry-run  # 只打印命令 + 只读预检，不写任何东西
+```
+
+默认流程（每一步都打印 `[n/7]` 和命令原文，任一步失败立即停）：
+
+| 步 | 做什么 |
+| --- | --- |
+| 1 | `bump-version.py X.Y.Z` + `uv sync`（不 sync 的话 `.venv` 里的包元数据还是旧版本，`test_version_matches_packaging_metadata` 会红） |
+| 2 | `python3 -m pytest -q` |
+| 3 | `git add -A` → `git commit -m "chore(release): X.Y.Z"` → `git tag -a vX.Y.Z` → `git push origin main` + `git push origin vX.Y.Z` |
+| 4 | `release-cli.sh` 构建 → `rsync` 版本目录 / `latest.json` / `install.sh` 到 `NINI_DEPLOY_ROOT` → `release-cli.sh --verify` |
+| 5 | `publish-pypi.sh --build-only` → 检查 10 个包在 PyPI 上是否存在 → 新项目先从同一份 staged 产物 `uv publish` → `publish-pypi.sh --upload` |
+| 6 | `install-cli.sh` → 若 `NINI_SERVICE_PORT` 有监听进程则优雅 `kill`（等 30s，再 `-9`）→ `nini serve --detach` |
+| 7 | `/api/info` 版本 == `X.Y.Z`；干净 venv `pip install nini==X.Y.Z`，核对 `nini --version` 与 `nini-acp-bridge --help` |
+
+常用参数：
+
+| 参数 / 环境变量 | 作用 |
+| --- | --- |
+| `--dry-run` | 只打印将执行的命令；仍做只读预检（git 状态、远端 tag、PyPI 版本、ssh 可达），不写文件 / 不推送 / 不上传 / 不重启 |
+| `--skip-tests` | 跳过第 2 步测试 |
+| `--skip-push` | 第 3 步仍本地 commit + tag，但不 push |
+| `--skip-publish` | 跳过第 5 步 PyPI（第 7 步的干净 venv 校验也一并跳过） |
+| `--skip-install` | 跳过第 6 步安装与重启（第 7 步的 `/api/info` 校验也一并跳过） |
+| `--yes` / `-y` | 跳过真发前的交互确认（非交互 shell 必须带） |
+| `NINI_DEPLOY_HOST` | 静态站 ssh 目标，默认 `root@120.27.195.16` |
+| `NINI_DEPLOY_ROOT` | 静态站根目录，默认 `/opt/nini/web` |
+| `NINI_SERVICE_PORT` | 本机 daemon 端口，默认 `4096` |
+
+真发前的预检会拦住这些情况：工作区不干净、不在 `main`、目标版本不大于当前版本、远端已有同名 tag、
+CHANGELOG 顶部没有 `## [X.Y.Z]`、PyPI 上已有 `nini==X.Y.Z`、ssh 不可达、没有 PyPI token。
+`--dry-run` 仍执行这些只读检查（`main` 与 CHANGELOG 两项只警告，因为 dry-run 不发布）。
+
+失败时脚本打印「停在哪一步、已完成哪些步骤、回滚提示」后以非 0 退出。**脚本不做**
+这些事：写 CHANGELOG（必须人写，预检只检查）、yank 旧版本、签名 / 公证。
+
+---
+
 ## 1. 版本号只有一个来源
 
 `apps/nini-cli/pyproject.toml` 的 `[project].version` 是唯一来源：
