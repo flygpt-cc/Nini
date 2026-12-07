@@ -73,6 +73,19 @@ MAX_COMMAND_TOKEN = 4096
 #: charset, this only bounds the length.
 MAX_AGENT_ID = 128
 
+#: `AgentConfigError` codes where the **request** is what has to change: a
+#: reserved or malformed id, an unknown preset, a binary that is not installed,
+#: or a configured entry that is not a standard block a client can delete.
+#: Resending a corrected request works, so these are 4xx. Every other writer code
+#: is disk/IO or a corrupt local ``config.toml`` — retrying cannot help — so it
+#: stays 500 ``config_write_failed``.
+CLIENT_FIXABLE_CODES = frozenset(
+    {"invalid_id", "unknown_preset", "missing_binary", "workbuddy_not_found", "core_agent_reserved"}
+)
+#: `core_agent_reserved` gets a route-authored sentence: the shared writer's own
+#: message is fine, but this is the one code whose "why" a desktop user reads.
+CORE_RESERVED_MESSAGE = "nini 是内置 core 引擎（保留 id），不能通过该接口添加"
+
 #: Runtime sources that read their agents from ``$NINI_HOME/config.toml``. The
 #: in-repo stub and a remote proxy (agent reached over the network, no local
 #: config to edit) are excluded; ``injected`` is what a test daemon reports when
@@ -316,12 +329,17 @@ def _validate_id(raw: str) -> str:
 
 
 def _map_config_error(exc: AgentConfigError, *, removing: bool = False) -> ApiError:
-    """`AgentConfigError.code` → the documented HTTP status."""
+    """`AgentConfigError.code` → the documented HTTP status.
+
+    Only :data:`CLIENT_FIXABLE_CODES` are 4xx (the body/id is wrong and resending
+    a corrected one works); a disk/IO failure or a corrupt local config is 5xx,
+    because no client change can fix it.
+    """
     if exc.code == "agent_exists":
         return ApiError(409, "agent_exists", exc.message)
-    if exc.code in {"unknown_preset", "invalid_id", "missing_binary", "workbuddy_not_found"}:
-        # Everything a client can fix by installing something or fixing the body.
-        return ApiError(422, "bad_request", exc.message)
+    if exc.code in CLIENT_FIXABLE_CODES:
+        message = CORE_RESERVED_MESSAGE if exc.code == "core_agent_reserved" else exc.message
+        return ApiError(422, "bad_request", message)
     if removing and exc.code == "agent_not_removable":
         return ApiError(422, "bad_request", exc.message)
     log.warning("agent config write failed (%s): %s", exc.code, exc.message)
