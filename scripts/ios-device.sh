@@ -73,7 +73,8 @@ device $DEVICE is not available right now:
   - unlock the iPhone and keep the screen on;
   - plug it in (or join the same Wi-Fi) and tap "Trust" if asked;
   - then run this script again.
-(\`xcrun devicectl list devices\` does not list it; xcodebuild would fall back to "My Mac".)
+(\`xcrun devicectl list devices\` reports it as unavailable or omits it; without this check
+ xcodebuild falls back to "My Mac" and fails with a destination mismatch.)
 EOF
   exit 1
 fi
