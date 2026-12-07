@@ -34,6 +34,7 @@ import {
   writeShowSystem,
   type BackgroundBlock,
   type RunBlock,
+  type ShellJobLike,
   type SubagentBlock,
   type TranscriptMessage,
 } from '../lib/transcript';
@@ -53,6 +54,8 @@ import { BreakMark, EvictedMark, SteerChipLine } from './SteerChip';
 import { ToolCard } from './ToolCard';
 
 const EMPTY_IDS: string[] = [];
+/** A stable empty list when the open session has no background jobs. */
+const EMPTY_JOBS: ShellJobLike[] = [];
 
 /** Under this distance from the tail the view follows new messages. */
 const BOTTOM_EPS = 32;
@@ -548,6 +551,13 @@ export function ChatView({
   const subagents = useMemo(() => subagentSummaryOf(session), [session]);
   /** True while earlier messages exist outside the loaded window (§8-7 keying). */
   const hasOlder = Boolean(history?.hasMore);
+  /**
+   * §5.1: background shell jobs of the open session (`loadJobs` fills them per
+   * session, gated by `shell.background`). A stable empty list when none exist.
+   */
+  const jobs = useStore((state) =>
+    state.activeSessionId ? (state.jobs[state.activeSessionId] ?? EMPTY_JOBS) : EMPTY_JOBS,
+  );
 
   /**
    * The visible transcript: rows, tool runs, hidden system events.
@@ -577,12 +587,12 @@ export function ChatView({
           .filter((part): part is Part => Boolean(part)),
       });
     }
-    // §5.1: background jobs have no Web client yet; `jobs` stays undefined so
-    // the block (and its contract fixture) is ready without a new fetch here.
-    return group(entries, { showSystem, subagents, hasOlder });
+    // §5.1: the tail `background` row appears only when the open session has
+    // jobs; `loadJobs` (store) owns the fetch and the capability gate.
+    return group(entries, { showSystem, subagents, jobs, hasOlder });
     // `partById` is intentionally not a dependency: deltas rewrite it on every
     // token, and only the *structure* (`parts`) can change a block's kind.
-  }, [messageIds, messageById, partsById, showSystem, steerRetracted, subagents, hasOlder]);
+  }, [messageIds, messageById, partsById, showSystem, steerRetracted, subagents, hasOlder, jobs]);
 
   /**
    * The notice keeps the raw fields, so the banner reads in whatever language

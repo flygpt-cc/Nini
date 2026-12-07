@@ -38,6 +38,7 @@ import {
   type SessionsPage,
 } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
+import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
 import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
@@ -311,6 +312,16 @@ export interface WebStore extends DataState {
   /** Pull the page of messages just before what is loaded (scroll-up paging). */
   loadOlder(sessionId: string): Promise<number>;
   /**
+   * §5.1: pull a session's background shell jobs (`GET /api/shell/jobs`).
+   *
+   * Pull-only — the stream carries no shell-job frame, so the only triggers are
+   * opening/switching a conversation, `turn.finished` (job status moved) and
+   * foreground resume. Gated by `shell.background`: without it no request is
+   * sent at all. `force` re-reads a session already loaded (a finished turn may
+   * have changed a status); a failure is silent because the row is auxiliary.
+   */
+  loadJobs(sessionId: string, options?: { force?: boolean }): Promise<void>;
+  /**
    * Send a prompt. `text` may be empty when `attachments` is non-empty — an
    * image-only message is a valid turn (the store must not trim-drop it).
    *
@@ -473,6 +484,8 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   breakLines: {},
   evicted: {},
   turnPhase: {},
+  jobs: {},
+  jobsLoaded: {},
 };
 
 /**
@@ -642,6 +655,8 @@ function dataStateOf(state: WebStore): DataState {
     breakLines: state.breakLines,
     evicted: state.evicted,
     turnPhase: state.turnPhase,
+    jobs: state.jobs,
+    jobsLoaded: state.jobsLoaded,
   };
 }
 
@@ -658,6 +673,10 @@ export const useStore = create<WebStore>()((set, get) => {
   /** Hooks from the active connection, reused when the stream is re-attached. */
   let streamHooks: StreamHooks = {};
   let visibilityWatching = false;
+  /** One `GET /api/shell/jobs` per session at a time (three triggers overlap). */
+  const jobsInFlight = new Set<string>();
+  /** Last `turn.finished` seq that refreshed jobs, so a replay cannot refetch. */
+  const jobTurnSeen = new Map<string, number>();
 
   /** The 409 classifier for a caught send failure (`null` for other errors). */
   const busyOf = (error: unknown) =>
@@ -1124,6 +1143,8 @@ export const useStore = create<WebStore>()((set, get) => {
       if (activeSessionId && queueLenOf(index[activeSessionId]) > 0) {
         void get().loadQueue(activeSessionId);
       }
+      // §5.1: same for the background row of the session a cold start opened.
+      if (activeSessionId) void get().loadJobs(activeSessionId);
       // ADR-0006: only a daemon that advertises `agents.multi` has a catalogue;
       // asking a single-agent service would only earn a 404 (and a toast-less
       // error), so the request stays behind the capability bit.
@@ -1360,10 +1381,14 @@ export const useStore = create<WebStore>()((set, get) => {
         activeId && queueLenOf(get().sessions[activeId]) > 0
           ? get().loadQueue(activeId)
           : Promise.resolve();
+      // §5.1: a job may have started/finished while the page was hidden; the
+      // pull is part of the same foreground refresh set (capability-gated).
+      const jobsRestore = activeId ? get().loadJobs(activeId, { force: true }) : Promise.resolve();
       await Promise.allSettled([
         get().refreshSessions({ cache: false }),
         refreshActiveTail(),
         queueRestore,
+        jobsRestore,
       ]);
     },
 
@@ -1660,6 +1685,18 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!get().sessions[id]) return;
       const previous = get().activeSessionId;
       set({ activeSessionId: id });
+      // §5.1: the background row belongs to one conversation. Drop the previous
+      // session's jobs on a real switch so they cannot leak onto the new page
+      // (a switch back re-reads them: the turn may have moved a job since).
+      if (previous && previous !== id) {
+        set((state) => {
+          const jobs = { ...state.jobs };
+          const jobsLoaded = { ...state.jobsLoaded };
+          delete jobs[previous];
+          delete jobsLoaded[previous];
+          return { jobs, jobsLoaded };
+        });
+      }
       // Contract §28: the queue bar follows the open session. Only a real switch
       // with a non-zero `queue_len` needs a fetch (an idle session stays at one
       // snapshot request, as request hygiene expects).
@@ -1667,9 +1704,15 @@ export const useStore = create<WebStore>()((set, get) => {
         void get().loadQueue(id);
       }
       const { transport, historyLoaded, visible } = get();
-      if (!transport || historyLoaded[id]) return;
-      // Switching sessions cancels the read that belonged to the old one.
-      if (previous && previous !== id) requests.abortAll();
+      if (!transport) return;
+      // Switching sessions cancels the read that belonged to the old one. Only a
+      // hydrate needs that cancellation, which keeps request hygiene unchanged
+      // for a switch back to an already loaded conversation.
+      if (!historyLoaded[id] && previous && previous !== id) requests.abortAll();
+      // §5.1: opening a conversation pulls its jobs once; the capability gate
+      // and the hidden-page gate live inside `loadJobs`.
+      void get().loadJobs(id);
+      if (historyLoaded[id]) return;
       set({ historyLoaded: { ...get().historyLoaded, [id]: true } });
       // Hidden page: remember the intent, fetch when the user can see it.
       if (!visible) return;
@@ -1978,6 +2021,41 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
+    loadJobs: async (sessionId, options) => {
+      const transport = get().transport;
+      if (!transport || !sessionId) return;
+      const state = get();
+      // Hidden page: a background row nobody can read is not worth a request.
+      if (!state.visible) return;
+      // Old daemon / adapter: no `shell.background`, so no request at all.
+      if (!hasShellBackground(state.server?.capabilities)) return;
+      if (!options?.force && state.jobsLoaded[sessionId]) return;
+      // One request per session in flight: the three triggers can overlap.
+      if (jobsInFlight.has(sessionId)) return;
+      jobsInFlight.add(sessionId);
+      try {
+        const raw = await requests.run((signal) =>
+          transport.transport.request<unknown>(
+            'GET',
+            `/api/shell/jobs?session=${encodeURIComponent(sessionId)}`,
+            undefined,
+            { cache: false, signal },
+          ),
+        );
+        if (get().transport !== transport) return;
+        set((current) => ({
+          jobs: { ...current.jobs, [sessionId]: parseShellJobs(raw) },
+          jobsLoaded: { ...current.jobsLoaded, [sessionId]: true },
+        }));
+      } catch (error) {
+        // Auxiliary row: a failure leaves the transcript exactly as it was and
+        // never toasts. Not marking `jobsLoaded` lets the next trigger retry.
+        if (isAbortError(error)) return;
+      } finally {
+        jobsInFlight.delete(sessionId);
+      }
+    },
+
     promoteQueueItem: async (sessionId, queueId) => {
       const transport = get().transport;
       if (!transport) return;
@@ -2192,6 +2270,17 @@ export const useStore = create<WebStore>()((set, get) => {
     },
 
     handleEvent: (event) => {
+      // §5.1: `turn.finished` is when a background job's status most likely
+      // moved (a command started or exited inside the turn). There is no shell
+      // job frame on the stream, so this is one forced pull — gated by the
+      // capability and deduped against a replayed frame by its `seq`.
+      if (event.type === 'turn.finished' && typeof event.session === 'string' && event.session) {
+        const seen = jobTurnSeen.get(event.session) ?? 0;
+        if (event.seq > seen) {
+          jobTurnSeen.set(event.session, event.seq);
+          void get().loadJobs(event.session, { force: true });
+        }
+      }
       // Never write the store once per event: a hot stream would interleave
       // store writes with React's commit/passive phases and trip React #185.
       // Buffer and fold into a single `set` (see `EVENT_FLUSH_MS` above).
@@ -2233,6 +2322,8 @@ export const useStore = create<WebStore>()((set, get) => {
         breakLines: {},
         evicted: {},
         turnPhase: {},
+        jobs: {},
+        jobsLoaded: {},
       });
       try {
         const listVersion = get().pinVersion;
