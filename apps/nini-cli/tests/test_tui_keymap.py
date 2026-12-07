@@ -310,7 +310,7 @@ async def test_default_keymap_matches_opencode() -> None:
         "prompt.history.next": {"down"},
         "terminal.toggle": {"<leader>t"},
         "diff.open": {"<leader>d"},
-        "messages.copy": {"<leader>y"},
+        "messages.copy": {"<leader>y", "ctrl+y"},
         "shell.kill": {"<leader>k"},
         "messages.page_up": {"pageup"},
         "messages.page_down": {"pagedown"},

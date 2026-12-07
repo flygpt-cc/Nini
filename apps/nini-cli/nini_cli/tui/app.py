@@ -1257,7 +1257,7 @@ class NiniTUIApp(App[None]):
             return ""
         return text if text.strip() else ""
 
-    def _copy_payload(self, text: str) -> bool:
+    def _copy_payload(self, text: str, *, done_key: str = "tui.copied") -> bool:
         """Copy text and toast the count; False when no clipboard channel worked."""
 
         if not text:
@@ -1267,7 +1267,7 @@ class NiniTUIApp(App[None]):
         if method is None:
             self._toast(t("tui.copyFailed", detail="clipboard"), severity="error")
             return False
-        self._toast(t("tui.copied", count=len(text)))
+        self._toast(t(done_key, count=len(text)))
         return True
 
     def _act_copy(self, action_id: str = "") -> None:
@@ -2041,18 +2041,36 @@ class NiniTUIApp(App[None]):
         self._toast_no_action(t("tui.stub.diff"))
 
     def _act_messages_copy(self, action_id: str = "") -> None:
-        # A drag selection (a tool card's output, a paragraph) wins: copying the
-        # last reply while text is selected would be surprising.  With nothing
-        # selected this keeps its old meaning.
+        """`<leader>y` / `ctrl+y`: copy this message, one keypress.
+
+        Priority: a drag selection (a tool card's output, a paragraph) wins —
+        copying the last reply while text is selected would be surprising — then
+        the block under the pointer (the message the reader is looking at),
+        then the last assistant reply, exactly like before.  The block copy is
+        raw markdown: prose parts only, never the tool summary / status chips.
+        """
+
         selection = self._selection_text()
         if selection:
             self._copy_payload(selection)
             return
+        block_text = self._pointed_block_text()
+        if block_text:
+            self._copy_payload(block_text, done_key="tui.copyDone")
+            return
         text = self._last_assistant_text()
         if not text:
-            self._toast(t("tui.nothingToCopy"), severity="warning")
+            self._toast(t("tui.copyNothing"), severity="warning")
             return
-        self._copy_payload(text)
+        self._copy_payload(text, done_key="tui.copyDone")
+
+    def _pointed_block_text(self) -> str:
+        """Raw markdown of the transcript block under the pointer ("" when none)."""
+
+        try:
+            return self.transcript.pointed_block_text() or ""
+        except Exception:  # noqa: BLE001 — no transcript yet / cold layout
+            return ""
 
     def _act_prompt_editor(self, action_id: str = "") -> None:
         editor = (os.environ.get("EDITOR") or os.environ.get("VISUAL") or "").strip()
