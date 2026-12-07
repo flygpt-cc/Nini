@@ -1,0 +1,642 @@
+/**
+ * Projects → sessions on the phone (`GET /api/projects`, `GET /api/sessions?project=`).
+ *
+ * The daemon groups conversations by *project* (a workspace directory); the
+ * phone used to show one flat list. This module owns everything about scoping
+ * that list that is worth pinning down:
+ *
+ *   1. the capability gate — without `projects.list` in
+ *      `/api/info.capabilities` there is no filter UI and **no `project=`**
+ *      in any request, i.e. exactly today's behaviour against an older daemon;
+ *   2. the request shape — `?project=<id>` is appended *after* `limit`/`before`,
+ *      and a `null` scope produces the very same query string the SDK builds
+ *      (`/api/sessions?limit=30` — byte for byte);
+ *   3. the picked project is persisted, restored on the next launch, and a
+ *      switch clears the loaded rows + cursor before the first page is asked
+ *      for again (one request, not two);
+ *   4. `404 project_not_found` (the project was deleted elsewhere) drops the
+ *      pick, falls back to 全部项目, asks once more and tells the user **once**.
+ *
+ * Dependency-free on purpose: it only has `import type`s (erased by node's type
+ * stripping), so `scripts/projects.test.mjs` imports this file directly — the
+ * same premise as `sessions/jobs.ts`.
+ */
+
+/** `/api/info.capabilities` bit that makes the filter meaningful. */
+export const PROJECTS_CAPABILITY = 'projects.list';
+
+/** Stable error code the service answers for an unknown `?project=`. */
+export const PROJECT_NOT_FOUND = 'project_not_found';
+
+/** AsyncStorage key of the persisted pick (one JSON object, like `nini.connection.v1`). */
+export const PROJECT_SCOPE_STORAGE_KEY = 'nini.projects.v1';
+
+/** One row of `GET /api/projects` (normalised; the wire shape is looser). */
+export interface ProjectInfo {
+  id: string;
+  /** Absolute path of the workspace — the fallback display name and prefix. */
+  path: string;
+  /** `name` from the service, or the basename of `path`, or the id. */
+  name: string;
+  remote: string | null;
+  lastUsed: string | null;
+  /** `sessions` on the wire: an array, a count, or absent (`0`). */
+  sessionCount: number;
+}
+
+/** True when the daemon advertises project listing. */
+export function hasProjectsCapability(capabilities: unknown): boolean {
+  return Array.isArray(capabilities) && capabilities.includes(PROJECTS_CAPABILITY);
+}
+
+/** Last non-empty path segment (`/Users/me/nini/` → `nini`). */
+function basename(value: string): string {
+  const trimmed = value.replace(/\/+$/, '');
+  const index = trimmed.lastIndexOf('/');
+  return index >= 0 ? trimmed.slice(index + 1) : trimmed;
+}
+
+/** Display name: the service's `name`, else the path's basename, else the id. */
+export function projectDisplayName(project: {
+  id?: unknown;
+  name?: unknown;
+  path?: unknown;
+}): string {
+  const name = typeof project.name === 'string' ? project.name.trim() : '';
+  if (name) return name;
+  const path = typeof project.path === 'string' ? project.path : '';
+  const base = basename(path);
+  if (base) return base;
+  return typeof project.id === 'string' ? project.id : '';
+}
+
+/** Session count of one row: `sessions` as array, number, or absent. */
+function sessionCountOf(value: unknown): number {
+  if (Array.isArray(value)) return value.length;
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 0) return Math.floor(value);
+  return 0;
+}
+
+/**
+ * `GET /api/projects` → rows, or `[]` for anything unreadable.
+ *
+ * The service already sorts by `last_used DESC`; this keeps that order (and
+ * drops duplicates by id, first copy wins) so a malformed row can never make
+ * the picker jump around.
+ */
+export function parseProjects(body: unknown): ProjectInfo[] {
+  const rows = Array.isArray(body)
+    ? body
+    : body && typeof body === 'object' && Array.isArray((body as { items?: unknown }).items)
+      ? ((body as { items: unknown[] }).items ?? [])
+      : [];
+  const seen = new Set<string>();
+  const projects: ProjectInfo[] = [];
+  for (const row of rows) {
+    if (!row || typeof row !== 'object') continue;
+    const record = row as Record<string, unknown>;
+    const id = typeof record.id === 'string' ? record.id.trim() : '';
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    const path = typeof record.path === 'string' ? record.path : '';
+    projects.push({
+      id,
+      path,
+      name: projectDisplayName({ id, name: record.name, path }),
+      remote: typeof record.remote === 'string' && record.remote ? record.remote : null,
+      lastUsed: typeof record.last_used === 'string' && record.last_used ? record.last_used : null,
+      sessionCount: sessionCountOf(record.sessions),
+    });
+  }
+  return projects;
+}
+
+/** One row of the filter sheet (`id: null` = 全部项目). */
+export interface ProjectFilterOption {
+  id: string | null;
+  /** `null` for the 全部项目 row — the UI owns that copy (`t()`). */
+  name: string | null;
+  count: number;
+}
+
+/**
+ * The picker's rows: 全部项目 first (count = every listed session), then one
+ * row per project in the service's `last_used DESC` order.
+ */
+export function projectFilterOptions(projects: readonly ProjectInfo[]): ProjectFilterOption[] {
+  const total = projects.reduce((sum, project) => sum + project.sessionCount, 0);
+  return [
+    { id: null, name: null, count: total },
+    ...projects.map((project) => ({
+      id: project.id,
+      name: project.name,
+      count: project.sessionCount,
+    })),
+  ];
+}
+
+/* ------------------------------------------------- session row ↔ project */
+
+/**
+ * A session row as this module reads it. The SDK's `Session` carries an index
+ * signature, so it is assignable; a bare widener keeps the check honest without
+ * naming `Session` (which would import the SDK — the module stays import-free).
+ */
+export type SessionRowLike = { [key: string]: unknown } | null | undefined;
+
+/**
+ * The session row's project id, when the daemon ships one.
+ *
+ * `docs/API.md` §14.3/§15.4 name it `sessions.project_id`; a service that ships
+ * the shorter `project` is read too, so the header does not depend on which of
+ * the two names the (still unmerged) projects branch settles on.
+ */
+export function sessionProjectId(session: SessionRowLike): string | null {
+  if (!session) return null;
+  for (const key of ['project_id', 'project']) {
+    const value = session[key];
+    if (typeof value === 'string' && value.length > 0) return value;
+  }
+  return null;
+}
+
+/** `sessions.path`: the path of the session inside its project (may be empty). */
+export function sessionRelativePath(session: SessionRowLike): string | null {
+  const value = session?.path;
+  return typeof value === 'string' && value.length > 0 ? value : null;
+}
+
+/**
+ * `sessions.path` is already project-relative; an absolute one is normalised
+ * against the project root, and "the project root itself" becomes `''` so the
+ * header shows the project name alone.
+ */
+export function relativeToProject(projectPath: string, sessionPath: string): string {
+  const value = sessionPath.trim();
+  // `''` and `'.'` both mean "the root itself" (`docs/API.md` §15.4 writes the
+  // latter for the file API); the header then shows the project name alone.
+  if (!value || value === '.') return '';
+  if (!value.startsWith('/')) return value.replace(/^\.\//, '');
+  const root = projectPath.replace(/\/+$/, '');
+  if (!root) return value;
+  if (value === root) return '';
+  if (value.startsWith(`${root}/`)) return value.slice(root.length + 1);
+  return value;
+}
+
+export function projectById(
+  projects: readonly ProjectInfo[],
+  id: string | null | undefined,
+): ProjectInfo | null {
+  if (!id) return null;
+  return projects.find((project) => project.id === id) ?? null;
+}
+
+/**
+ * The header line of an open conversation: `项目名 · 相对路径`, or just the
+ * project name when `sessions.path` is empty (or points at the project root).
+ *
+ * Resolution order: the row's own `project` id, then the scope the list was
+ * loaded with (a session that came back from `?project=` belongs to it even
+ * when an older row omits the field). `null` = nothing to show (a daemon
+ * without projects, or a row whose project is unknown) — the header then keeps
+ * exactly today's layout.
+ */
+export function sessionProjectLabel(input: {
+  session: SessionRowLike;
+  projects: readonly ProjectInfo[];
+  /** The currently scoped project (`null` = 全部项目). */
+  selectedProjectId?: string | null;
+}): string | null {
+  const own = projectById(input.projects, sessionProjectId(input.session));
+  const scoped = projectById(input.projects, input.selectedProjectId ?? null);
+  const project = own ?? scoped;
+  if (!project) return null;
+  const relative = relativeToProject(project.path, sessionRelativePath(input.session) ?? '');
+  return relative ? `${project.name} · ${relative}` : project.name;
+}
+
+/* ------------------------------------------------------------ wire shape */
+
+/** One page of `GET /api/sessions` after normalisation. */
+export interface SessionPage<T extends { id: string } = { id: string }> {
+  items: T[];
+  /** Contract §32 pin block; omitted by a service without pinning. */
+  pinned?: T[];
+  hasMore: boolean;
+  nextBefore: string | null;
+}
+
+/** The subset of `NiniClient` the scoped list needs (structurally compatible). */
+export interface SessionsHttp {
+  listSessions(limit: number, before: string | null, options?: object): Promise<unknown>;
+  transport: {
+    request(method: 'GET', path: string, body?: unknown, options?: object): Promise<unknown>;
+  };
+}
+
+export interface SessionPageQuery {
+  limit: number;
+  /** Opaque `next_before` cursor; `null` for the first page. */
+  before: string | null;
+  /** `null` = 全部项目 (no `project=` in the URL). */
+  project: string | null;
+  /** Bypass the SDK's short GET cache (foreground resume). */
+  fresh?: boolean;
+}
+
+/**
+ * `GET /api/sessions` path with the optional project scope.
+ *
+ * Order and encoding are the SDK's (`limit` first, then `before`), so with
+ * `project === null` this is the exact string the SDK has always requested.
+ */
+export function sessionsPath(limit: number, before: string | null, project: string | null): string {
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (before) query.set('before', before);
+  if (project) query.set('project', project);
+  return `/api/sessions?${query.toString()}`;
+}
+
+/** Narrow a `GET /api/sessions` body (object or bare array) to a page. */
+export function parseSessionsPage<T extends { id: string }>(body: unknown): SessionPage<T> {
+  if (Array.isArray(body)) {
+    return { items: body as T[], hasMore: false, nextBefore: null };
+  }
+  const record =
+    body && typeof body === 'object'
+      ? (body as Record<string, unknown>)
+      : ({} as Record<string, unknown>);
+  const items = Array.isArray(record.items)
+    ? (record.items as T[])
+    : Array.isArray(record.sessions)
+      ? (record.sessions as T[])
+      : [];
+  const page: SessionPage<T> = {
+    items,
+    hasMore: record.has_more === true && items.length > 0,
+    nextBefore:
+      typeof record.next_before === 'string' && record.next_before ? record.next_before : null,
+  };
+  if (page.hasMore && page.nextBefore === null) page.hasMore = false;
+  if (Array.isArray(record.pinned)) page.pinned = record.pinned as T[];
+  return page;
+}
+
+/** Normalise the SDK's decorated array page onto {@link SessionPage}. */
+function fromSdkPage<T extends { id: string }>(raw: unknown): SessionPage<T> {
+  const page = raw as
+    | { items?: T[]; pinned?: T[]; hasMore?: boolean; nextBefore?: string | null }
+    | T[]
+    | null
+    | undefined;
+  const items = Array.isArray(page) ? page : Array.isArray(page?.items) ? page.items : [];
+  const record = (page ?? {}) as { pinned?: T[]; hasMore?: boolean; nextBefore?: string | null };
+  const cursor =
+    typeof record.nextBefore === 'string' && record.nextBefore ? record.nextBefore : null;
+  const result: SessionPage<T> = {
+    items,
+    hasMore: record.hasMore === true && cursor !== null && items.length > 0,
+    nextBefore: cursor,
+  };
+  if (Array.isArray(record.pinned)) result.pinned = record.pinned;
+  return result;
+}
+
+/**
+ * One session page.
+ *
+ * **No scope** keeps the SDK call (and therefore the identical request URL and
+ * its 3 s cache); with a scope the same path is requested through the transport
+ * because the SDK's `listSessions` does not know `project=` yet. Normalising both
+ * into {@link SessionPage} means the store has a single page shape.
+ */
+export async function fetchSessionsPage<T extends { id: string }>(
+  http: SessionsHttp,
+  query: SessionPageQuery,
+): Promise<SessionPage<T>> {
+  if (!query.project) {
+    const options = query.fresh ? { cache: false } : undefined;
+    return fromSdkPage<T>(await http.listSessions(query.limit, query.before, options));
+  }
+  const body = await http.transport.request(
+    'GET',
+    sessionsPath(query.limit, query.before, query.project),
+    undefined,
+    query.fresh ? { cache: false } : undefined,
+  );
+  return parseSessionsPage<T>(body);
+}
+
+/**
+ * True for the service's "that project is gone" answer.
+ *
+ * The code (not the bare 404) is required: a 404 from any other route must not
+ * silently drop the user's pick.
+ */
+export function isProjectNotFound(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; body?: unknown };
+  if (record.code === PROJECT_NOT_FOUND) return true;
+  const body = record.body;
+  return (
+    !!body && typeof body === 'object' && (body as { code?: unknown }).code === PROJECT_NOT_FOUND
+  );
+}
+
+/** A cancelled request (background pause / unmount) — never shown to the user. */
+function isAbortLike(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; name?: unknown };
+  return record.code === 'aborted' || record.name === 'AbortError';
+}
+
+/* --------------------------------------------------------------- the scope */
+
+/** The two AsyncStorage calls the pick needs (injected so tests stay offline). */
+export interface ProjectScopeStorage {
+  getItem(key: string): Promise<string | null>;
+  setItem(key: string, value: string): Promise<void>;
+}
+
+export interface ProjectScopeDeps {
+  /** Read `/api/info.capabilities` now — never cached, a reconnect may differ. */
+  isCapable(): boolean;
+  /** `GET /api/projects` (raw body). */
+  loadProjects(): Promise<unknown>;
+  /** One session page; `query.project === null` must be today's request. */
+  loadPage(query: SessionPageQuery): Promise<SessionPage<{ id: string }>>;
+  /** Rows per page (the store's `SESSION_PAGE`). */
+  limit: number;
+  storage?: ProjectScopeStorage | null;
+  /** The (re)loaded project rows — the filter sheet's data. */
+  onProjects?(projects: ProjectInfo[]): void;
+  /** The effective scope changed (`null` = 全部项目). */
+  onSelection?(projectId: string | null): void;
+  /** Clear every loaded row + cursor (a project switch). */
+  onReset?(): void;
+  onPage?(
+    page: SessionPage<{ id: string }>,
+    info: { first: boolean; project: string | null; hasMore: boolean },
+  ): void;
+  onHasMore?(hasMore: boolean): void;
+  onLoadingMore?(loading: boolean): void;
+  /** A `loadMore` failure → the list's inline retry row. */
+  onMoreError?(error: unknown): void;
+  /** `404 project_not_found`: told once per project id (the pick is already dropped). */
+  onProjectGone?(project: { id: string; name: string }): void;
+  /** First-page failure (already filtered for aborts). */
+  onError?(error: unknown): void;
+}
+
+export interface ProjectScope {
+  /** Project rows; empty until `start()` answered and with no capability. */
+  readonly projects: ProjectInfo[];
+  /** The persisted pick (`null` = 全部项目); may be non-null while unable to use it. */
+  readonly selectedId: string | null;
+  /** The scope the next request carries — `null` without `projects.list`. */
+  readonly projectId: string | null;
+  /** Render the filter bar/sheet? (capability only.) */
+  readonly visible: boolean;
+  /** Restore the pick + load the project rows, then the first page. */
+  start(): Promise<boolean>;
+  /** Pick 全部项目 (`null`) or one project: reset + exactly one new first page. */
+  select(projectId: string | null): Promise<boolean>;
+  /** Re-read the first page in the current scope (pull-to-refresh / resync). */
+  refresh(options?: { fresh?: boolean }): Promise<boolean>;
+  /** The next page in the current scope; returns the rows received. */
+  more(): Promise<number>;
+  /** Drop the in-memory state (disconnect) — the persisted pick survives. */
+  reset(): void;
+}
+
+/**
+ * The scoped session list.
+ *
+ * Every request goes through `deps.loadPage`, so the store keeps the pin fold
+ * and the reducer, while *when* a page is asked for — and with which project —
+ * lives here where the tests can see it.
+ */
+export function createProjectScope(deps: ProjectScopeDeps): ProjectScope {
+  let projects: ProjectInfo[] = [];
+  let picked: string | null = null;
+  let cursor: string | null = null;
+  let hasMore = false;
+  let loadingMore = false;
+  /** First-page request in flight (connect + the screen's mount overlap). */
+  let firstPage: Promise<boolean> | null = null;
+  let firstPageKey: string | null = null;
+  /** Identity of that request, so a superseded one cannot clear the new one. */
+  let firstPageToken: object | null = null;
+  let started: Promise<void> | null = null;
+  /** Projects already announced as gone (`404`) — the user hears it once. */
+  const goneNotified = new Set<string>();
+  /** Scope the loaded rows belong to (`''` = 全部项目, `null` = nothing loaded). */
+  let listsScope: string | null = null;
+
+  const capable = (): boolean => deps.isCapable() === true;
+  /** What a request may carry: nothing at all on a daemon without the bit. */
+  const scopeId = (): string | null => (capable() ? picked : null);
+
+  async function readPicked(): Promise<string | null> {
+    const storage = deps.storage;
+    if (!storage) return null;
+    try {
+      const raw = await storage.getItem(PROJECT_SCOPE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      const value =
+        parsed && typeof parsed === 'object' ? (parsed as { project?: unknown }).project : null;
+      return typeof value === 'string' && value ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function writePicked(value: string | null): Promise<void> {
+    try {
+      await deps.storage?.setItem(PROJECT_SCOPE_STORAGE_KEY, JSON.stringify({ project: value }));
+    } catch {
+      // Persistence is best-effort; the in-memory pick still applies.
+    }
+  }
+
+  async function loadProjectList(): Promise<void> {
+    if (!capable()) {
+      projects = [];
+      deps.onProjects?.(projects);
+      return;
+    }
+    try {
+      projects = parseProjects(await deps.loadProjects());
+    } catch {
+      // No list ⇒ the bar offers 全部项目 only; never a banner for this.
+      projects = [];
+    }
+    deps.onProjects?.(projects);
+  }
+
+  function ensureStarted(): Promise<void> {
+    if (!started) {
+      started = (async () => {
+        picked = await readPicked();
+        deps.onSelection?.(scopeId());
+        await loadProjectList();
+      })();
+    }
+    return started;
+  }
+
+  /** `404 project_not_found`: drop the pick, tell once, ask again unscoped. */
+  async function dropProject(projectId: string): Promise<boolean> {
+    const gone = projects.find((project) => project.id === projectId) ?? null;
+    picked = null;
+    deps.onSelection?.(null);
+    await writePicked(null);
+    // `requestFirstPage` below resets on the scope change (p1 → 全部项目).
+    if (!goneNotified.has(projectId)) {
+      goneNotified.add(projectId);
+      deps.onProjectGone?.({ id: projectId, name: gone?.name ?? projectId });
+    }
+    if (scopeId() !== null) return false; // capability vanished meanwhile
+    return requestFirstPage(false);
+  }
+
+  async function requestFirstPage(fresh: boolean): Promise<boolean> {
+    const project = scopeId();
+    const key = project ?? '';
+    if (firstPage && firstPageKey === key) return firstPage;
+    if (listsScope !== null && listsScope !== key) {
+      // The rows on screen belong to another scope (a first launch restoring
+      // the pick, a switch, or a 404 fallback): drop them *before* asking, so
+      // one project's conversations never paint under another.
+      cursor = null;
+      hasMore = false;
+      deps.onHasMore?.(false);
+      deps.onReset?.();
+    }
+    listsScope = key;
+    const token = {};
+    const promise = (async () => {
+      try {
+        const page = await deps.loadPage({
+          limit: deps.limit,
+          before: null,
+          project,
+          fresh,
+        });
+        cursor = page.nextBefore;
+        hasMore = page.hasMore;
+        deps.onHasMore?.(hasMore);
+        deps.onPage?.(page, { first: true, project, hasMore });
+        return true;
+      } catch (error) {
+        if (isAbortLike(error)) return false;
+        if (project && isProjectNotFound(error)) {
+          // Let the unscoped retry below take over the in-flight slot.
+          if (firstPageToken === token) {
+            firstPage = null;
+            firstPageKey = null;
+            firstPageToken = null;
+          }
+          return dropProject(project);
+        }
+        deps.onError?.(error);
+        return false;
+      } finally {
+        if (firstPageToken === token) {
+          firstPage = null;
+          firstPageKey = null;
+          firstPageToken = null;
+        }
+      }
+    })();
+    firstPage = promise;
+    firstPageKey = key;
+    firstPageToken = token;
+    return promise;
+  }
+
+  return {
+    get projects() {
+      return projects;
+    },
+    get selectedId() {
+      return picked;
+    },
+    get projectId() {
+      return scopeId();
+    },
+    get visible() {
+      return capable();
+    },
+
+    async start() {
+      await ensureStarted();
+      return requestFirstPage(false);
+    },
+
+    async select(projectId) {
+      await ensureStarted();
+      const next = projectId && projectId.length > 0 ? projectId : null;
+      if (next === picked) return true;
+      picked = next;
+      deps.onSelection?.(scopeId());
+      await writePicked(next);
+      // `requestFirstPage` clears the previous project's rows first.
+      return requestFirstPage(false);
+    },
+
+    async refresh(options) {
+      await ensureStarted();
+      return requestFirstPage(options?.fresh === true);
+    },
+
+    async more() {
+      if (loadingMore || !hasMore || !cursor) return 0;
+      const project = scopeId();
+      loadingMore = true;
+      deps.onLoadingMore?.(true);
+      try {
+        const page = await deps.loadPage({
+          limit: deps.limit,
+          before: cursor,
+          project,
+        });
+        // A switch landed while this page was in flight: drop the answer (the
+        // rows belong to the project the user just left).
+        if (scopeId() !== project) return 0;
+        cursor = page.nextBefore;
+        hasMore = page.hasMore;
+        deps.onHasMore?.(hasMore);
+        deps.onPage?.(page, { first: false, project, hasMore });
+        return page.items.length;
+      } catch (error) {
+        if (isAbortLike(error)) return 0;
+        if (project && isProjectNotFound(error)) {
+          await dropProject(project);
+          return 0;
+        }
+        deps.onMoreError?.(error);
+        return 0;
+      } finally {
+        loadingMore = false;
+        deps.onLoadingMore?.(false);
+      }
+    },
+
+    reset() {
+      projects = [];
+      picked = null;
+      cursor = null;
+      hasMore = false;
+      loadingMore = false;
+      firstPage = null;
+      firstPageKey = null;
+      firstPageToken = null;
+      started = null;
+      listsScope = null;
+      goneNotified.clear();
+    },
+  };
+}

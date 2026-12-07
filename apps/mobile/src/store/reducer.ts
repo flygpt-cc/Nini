@@ -151,6 +151,11 @@ export interface ChatState {
 export type ChatAction =
   | { type: 'event'; event: EventEnvelope }
   | { type: 'sessions'; sessions: Session[]; requestPinVersion?: number }
+  /**
+   * Drop every loaded session row (project switch). Messages / queues stay
+   * keyed by id; only the list is cleared before the new scope's first page.
+   */
+  | { type: 'sessions-reset' }
   | { type: 'session'; session: Session }
   | { type: 'messages'; sessionId: string; messages: Message[] }
   | { type: 'snapshot'; snapshot: SessionSnapshot }
@@ -768,6 +773,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       for (const session of rows) sessions[session.id] = session;
       return { ...state, sessions };
     }
+    case 'sessions-reset':
+      return Object.keys(state.sessions).length === 0 ? state : { ...state, sessions: {} };
     case 'session':
       return upsertSession(state, action.session);
     case 'messages':

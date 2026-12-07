@@ -124,6 +124,7 @@ function Shell() {
     connect,
     disconnect,
     api,
+    selectedProjectId,
   } = useStore();
   const pairingState = usePairings();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
@@ -165,8 +166,15 @@ function Shell() {
   // dialog or by a `session.deleted` event from another client) — not "the list
   // has not loaded yet". Leave the conversation: the newest remaining session on
   // the iPad pane, otherwise the session list (empty state on the phone).
+  // A project switch also clears the rows (the list only holds the picked
+  // scope), but that is *not* a deletion: land on the session list instead of
+  // silently jumping into another project's conversation.
   const seenSessions = useRef(false);
+  const scopeKey = selectedProjectId ?? '';
+  const scopeKeyRef = useRef(scopeKey);
   useEffect(() => {
+    const switchedScope = scopeKeyRef.current !== scopeKey;
+    scopeKeyRef.current = scopeKey;
     if (Object.keys(state.sessions).length > 0) seenSessions.current = true;
     if (!seenSessions.current) return;
     setScreen((current) => {
@@ -175,10 +183,11 @@ function Shell() {
       // from the snapshot, so "not in state" must not bounce the user out.
       if (current.readOnly) return current;
       if (state.sessions[current.sessionId]) return current;
+      if (switchedScope) return { name: 'sessions' };
       const next = sortedSessions(state)[0];
       return next ? { name: 'chat', sessionId: next.id } : { name: 'sessions' };
     });
-  }, [state.sessions]);
+  }, [state.sessions, scopeKey]);
 
   const headerLabel = useMemo(() => (config ? describeConfig(config) : undefined), [config]);
   const openModelSheet = useCallback(() => {

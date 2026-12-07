@@ -1655,6 +1655,35 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '+ 新建',
     en: '+ New',
   },
+  /* Design: 项目 → 会话. The filter only exists when `projects.list` is on. */
+  'mobile.projects.filter.all': {
+    zh: '全部项目',
+    en: 'All projects',
+  },
+  'mobile.projects.sheetTitle': {
+    zh: '按项目筛选',
+    en: 'Filter by project',
+  },
+  'mobile.projects.sheetClose': {
+    zh: '关闭项目筛选',
+    en: 'Close the project filter',
+  },
+  'mobile.projects.rowAria': {
+    zh: '{name}，{count} 个会话',
+    en: '{name}, {count} sessions',
+  },
+  'mobile.projects.count': {
+    zh: '{count} 个会话',
+    en: '{count} sessions',
+  },
+  'mobile.projects.chipAria': {
+    zh: '项目筛选：{name}',
+    en: 'Project filter: {name}',
+  },
+  'mobile.projects.gone': {
+    zh: '项目「{name}」已不存在，已回到全部项目',
+    en: '“{name}” no longer exists — showing all projects',
+  },
   'sessions.group.pinned': {
     zh: '置顶',
     en: 'Pinned',

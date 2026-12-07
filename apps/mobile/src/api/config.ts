@@ -14,6 +14,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { normalizePairingCode } from '@nini/sdk-ts';
 
 import { t } from '../i18n';
+import type { ProjectScopeStorage } from '../sessions/projects';
 
 export type ConnectionConfig =
   | { mode: 'direct'; baseUrl: string; token: string }
@@ -92,6 +93,29 @@ export async function clearConnection(): Promise<void> {
     // ignore
   }
 }
+
+/**
+ * The project picker's persistence, handed to `sessions/projects.ts` (which
+ * owns the key and the JSON shape so it can be tested without AsyncStorage).
+ * Best-effort like the connection record: a storage failure only means the
+ * pick does not survive a restart.
+ */
+export const projectScopeStorage: ProjectScopeStorage = {
+  async getItem(key) {
+    try {
+      return await AsyncStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  },
+  async setItem(key, value) {
+    try {
+      await AsyncStorage.setItem(key, value);
+    } catch {
+      // ignore
+    }
+  },
+};
 
 /** Human readable summary for the connection header. */
 export function describeConfig(config: ConnectionConfig): string {
