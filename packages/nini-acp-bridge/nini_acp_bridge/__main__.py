@@ -17,6 +17,7 @@ import sys
 from . import __version__
 from .bridge import (
     DEFAULT_ABORT_TIMEOUT,
+    DEFAULT_AUTH_TIMEOUT,
     DEFAULT_PERMISSION_TIMEOUT,
     DEFAULT_REQUEST_TIMEOUT,
     AcpBridge,
@@ -84,6 +85,25 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=DEFAULT_ABORT_TIMEOUT,
         help="seconds to wait for ACP to honour session/cancel (default: 10)",
+    )
+    parser.add_argument(
+        "--acp-auth",
+        default=None,
+        metavar="METHOD_ID",
+        help=(
+            "ACP authMethods[].id to authenticate with right after initialize "
+            "(e.g. 'internal' for WorkBuddy). Default: never call authenticate "
+            "(opencode acp behaviour)."
+        ),
+    )
+    parser.add_argument(
+        "--acp-auth-timeout",
+        type=float,
+        default=DEFAULT_AUTH_TIMEOUT,
+        help=(
+            "seconds to wait for ACP authenticate (default: 1800) — a browser "
+            "login can take a long time, so this is separate from the request timeout"
+        ),
     )
     parser.add_argument(
         "--max-restarts", type=int, default=3, help="restarts allowed per window (default: 3)"
@@ -157,6 +177,8 @@ def main(argv: list[str] | None = None) -> int:
         default_model=args.model,
         allow_fs=args.allow_fs,
         list_remote=args.list_remote,
+        auth_method=args.acp_auth,
+        auth_timeout=args.acp_auth_timeout,
         max_restarts=args.max_restarts,
         restart_window=args.restart_window,
     )

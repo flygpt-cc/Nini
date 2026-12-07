@@ -93,6 +93,8 @@ DEFAULT_REQUEST_TIMEOUT = 30.0
 DEFAULT_PERMISSION_TIMEOUT = 120.0
 """With no answer from any client, deny after this (same budget as host approvals)."""
 DEFAULT_ABORT_TIMEOUT = 10.0
+DEFAULT_AUTH_TIMEOUT = 1800.0
+"""``authenticate`` may block while a human finishes a browser login (30 min)."""
 DEFAULT_SESSION_PAGE = 50
 MAX_SESSION_PAGE = SESSION_INDEX_CAPACITY
 """``sessions.list`` walks at most the persisted index; one page never exceeds it."""
@@ -102,6 +104,50 @@ LOAD_UNSUPPORTED = "unsupported"
 
 LOAD_UNKNOWN = "unknown"
 """The id is neither in Nini's index nor in the agent's ``session/list``."""
+
+AUTH_REQUIRED = "auth_required"
+"""``error.data.code`` for "this agent wants ``authenticate`` first".
+
+The numeric code stays ``adapter_failed`` (-32012): the adapter contract's error
+table is frozen, so the extra detail rides in ``data`` (``code`` is overridden by
+:class:`AcpAuthRequired`) together with ``method`` / ``available`` / ``auth_url``.
+"""
+
+
+class AcpAuthRequired(AdapterError):
+    """The agent refuses to work until ACP ``authenticate`` succeeds.
+
+    Raised for the three ways a configured ``--acp-auth`` can fail: the method is
+    not advertised, ``authenticate`` errors out, or the agent keeps answering
+    ``Authentication required`` after an authenticate + retry. The login URL (when
+    the agent published one via an ``authUrl`` notification) travels in the error
+    so the host can show it instead of a bare "failed".
+    """
+
+    code = ADAPTER_FAILED
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        method: str | None = None,
+        available: Sequence[str] | None = None,
+        auth_url: str | None = None,
+        acp_code: int | None = None,
+        acp_message: str | None = None,
+    ) -> None:
+        data: dict[str, Any] = {"code": AUTH_REQUIRED}
+        if method is not None:
+            data["method"] = method
+        if available is not None:
+            data["available"] = list(available)
+        if auth_url:
+            data["auth_url"] = auth_url
+        if acp_code is not None:
+            data["acp_code"] = acp_code
+        if acp_message:
+            data["acp_message"] = acp_message
+        super().__init__(message, data=data)
 
 
 @dataclass
@@ -158,6 +204,8 @@ class AcpBridge(AdapterServer):
         default_model: str | None = None,
         allow_fs: bool = False,
         list_remote: bool = False,
+        auth_method: str | None = None,
+        auth_timeout: float = DEFAULT_AUTH_TIMEOUT,
         max_restarts: int = 3,
         restart_window: float = 300.0,
         backoff: Sequence[float] = (0.25, 0.5, 1.0),
@@ -183,6 +231,23 @@ class AcpBridge(AdapterServer):
         self.default_model = default_model
         self.allow_fs = bool(allow_fs)
         self.list_remote = bool(list_remote)
+        self.auth_method = (auth_method or "").strip() or None
+        """``--acp-auth``: the ACP ``authMethods[].id`` to authenticate with (or None)."""
+        self.auth_timeout = float(auth_timeout)
+        self._auth_generation: int | None = None
+        """``supervisor.generation`` of the agent process we authenticated against.
+
+        ACP credentials are **per process** (no durable file): a restarted agent
+        starts logged out. Comparing the spawn generation is therefore the signal
+        that ``authenticate`` must run again — see :meth:`_ensure_agent`. Keeping
+        a generation (not a bool) is what makes "authenticated" follow the process
+        instead of the bridge instance.
+        """
+        self._auth_lock = asyncio.Lock()
+        self._last_auth_url: str | None = None
+        self._seen_notifications: set[str] = set()
+        self._seen_requests: set[str] = set()
+
         self.store = TranscriptStore(capacity=SESSION_INDEX_CAPACITY)
         self.index = SessionIndex(state / "sessions.json", capacity=SESSION_INDEX_CAPACITY)
         for restored in self.index.sessions():
@@ -250,6 +315,87 @@ class AcpBridge(AdapterServer):
         except (AcpUnavailable, AcpTimeout, AcpProcessExited, AcpError) as exc:
             raise self._failure("initialize", exc) from None
         self._capture_identity()
+        if self.auth_method:
+            await self._authenticate()
+
+    # ------------------------------------------------------------------- auth
+    async def _authenticate(self, *, force: bool = False) -> None:
+        """Run ACP ``authenticate`` for ``--acp-auth`` (once per agent process).
+
+        WorkBuddy / CodeBuddy Code answer ``session/prompt`` with ``-32000
+        Authentication required`` until ``authenticate`` succeeds, and its two
+        outcomes are both normal: an immediate ``result`` (the machine already has
+        a session) or an ``authUrl`` notification followed by a long block while
+        the user finishes the browser login. So the budget is
+        :data:`DEFAULT_AUTH_TIMEOUT` (30 min), not ``request_timeout``.
+        """
+        method = self.auth_method
+        assert method is not None
+        available = self._auth_method_ids()
+        if method not in available:
+            # Never silently skip: an unsupported method would turn into a
+            # puzzling "-32000 Authentication required" on the first prompt.
+            raise AcpAuthRequired(
+                f"ACP agent does not advertise auth method {method!r}; "
+                f"available: {', '.join(available) if available else '(none)'}",
+                method=method,
+                available=available,
+            )
+        async with self._auth_lock:
+            if not force and self.supervisor.generation == self._auth_generation:
+                return  # already authenticated against this very agent process
+            log.info("ACP authenticate (methodId=%s)", method)
+            try:
+                result = await self.supervisor.call(
+                    "authenticate", {"methodId": method}, timeout=self.auth_timeout
+                )
+            except AcpError as exc:
+                raise AcpAuthRequired(
+                    f"ACP authenticate {method!r} failed: {exc.code}: {exc.message}",
+                    method=method,
+                    available=available,
+                    auth_url=self._last_auth_url,
+                    acp_code=exc.code,
+                    acp_message=exc.message,
+                ) from None
+            except (AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
+                raise AcpAuthRequired(
+                    f"ACP authenticate {method!r} did not complete: {type(exc).__name__}: {exc}",
+                    method=method,
+                    available=available,
+                    auth_url=self._last_auth_url,
+                ) from None
+            self._auth_generation = self.supervisor.generation
+            user = _authenticated_user(result)
+            if user:
+                log.info("ACP authenticated as %s", user)
+
+    def _auth_method_ids(self) -> list[str]:
+        ids: list[str] = []
+        for item in self.auth_methods:
+            value = item.get("id")
+            if isinstance(value, str) and value.strip():
+                ids.append(value)
+        return ids
+
+    async def _call(
+        self,
+        method: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        timeout: float | None = None,
+    ) -> Any:
+        """``supervisor.call`` + one ``authenticate`` retry on an auth rejection."""
+        try:
+            return await self.supervisor.call(method, params, timeout=timeout)
+        except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
+            if not self.auth_method or not _is_auth_error(exc):
+                raise
+            log.info(
+                "ACP %s was rejected as unauthenticated; authenticating and retrying once", method
+            )
+            await self._authenticate(force=True)
+            return await self.supervisor.call(method, params, timeout=timeout)
 
     def _capture_identity(self) -> None:
         result = self.supervisor.init_result or {}
@@ -294,7 +440,7 @@ class AcpBridge(AdapterServer):
         await self._ensure_agent()
         target = cwd or self.workspace or os.getcwd()
         try:
-            result = await self.supervisor.call("session/new", {"cwd": target, "mcpServers": []})
+            result = await self._call("session/new", {"cwd": target, "mcpServers": []})
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
             raise self._failure("session/new", exc) from None
         session_id = mapping.session_id_of(result)
@@ -331,7 +477,7 @@ class AcpBridge(AdapterServer):
 
     async def _set_model(self, session_id: str, model: str) -> list[dict[str, Any]]:
         try:
-            result = await self.supervisor.call(
+            result = await self._call(
                 "session/set_config_option",
                 {"sessionId": session_id, "configId": "model", "value": model},
             )
@@ -697,7 +843,7 @@ class AcpBridge(AdapterServer):
         writer.begin()
         try:
             try:
-                result = await self.supervisor.call(
+                result = await self._call(
                     "session/load",
                     {"sessionId": session_id, "cwd": cwd, "mcpServers": []},
                 )
@@ -856,7 +1002,7 @@ class AcpBridge(AdapterServer):
 
     async def _run_turn(self, state: SessionState, turn: _Turn, text: str) -> None:
         try:
-            result = await self.supervisor.call(
+            result = await self._call(
                 "session/prompt",
                 {
                     "sessionId": turn.session_id,
@@ -866,6 +1012,21 @@ class AcpBridge(AdapterServer):
         except asyncio.CancelledError:
             await self._finish_turn(state, turn, reason=TurnReason.ABORTED, usage=None, error=None)
             raise
+        except AcpAuthRequired as exc:
+            # Configured `--acp-auth` could not get us in: surface the login URL
+            # (when the agent published one) instead of a generic bridge error.
+            await self._event(
+                "error",
+                turn.session_id,
+                {
+                    "code": AUTH_REQUIRED,
+                    "message": str(exc),
+                    **{key: value for key, value in exc.data.items() if key != "code"},
+                },
+            )
+            await self._finish_turn(
+                state, turn, reason=TurnReason.ERROR, usage=None, error=str(exc)
+            )
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
             await self._event("error", turn.session_id, {"code": "acp_error", "message": str(exc)})
             await self._finish_turn(
@@ -1064,6 +1225,12 @@ class AcpBridge(AdapterServer):
             return await self._fs_read(params)
         if method == "fs/write_text_file":
             return await self._fs_write(params)
+        if method not in self._seen_requests:
+            # WorkBuddy hangs on its first tool call; this line is the evidence
+            # trail for whichever client method it wanted (terminal? fs?) before
+            # anyone changes the protocol. Logged once per method: no spam.
+            self._seen_requests.add(method)
+            log.debug("unhandled ACP client request %r (logged once)", method)
         raise AcpRpcError(-32601, f"unsupported ACP client method {method!r}")
 
     async def _fs_read(self, params: Mapping[str, Any]) -> dict[str, Any]:
@@ -1096,9 +1263,53 @@ class AcpBridge(AdapterServer):
         log.warning("ACP agent exited: %s", reason)
 
     # ---------------------------------------------------------------- updates
+    async def _forward_auth_url(self, method: str, params: Mapping[str, Any]) -> bool:
+        """Turn an agent's "log in here" notification into an ``adapter.auth_required`` event.
+
+        WorkBuddy / CodeBuddy Code emits ``_codebuddy.ai/authUrl`` with
+        ``{authUrl, provider}`` and then blocks the ``authenticate`` request until a
+        browser finishes. Other agents may namespace it (``auth/*``); the shape is
+        "some notification whose params carry ``authUrl``", which is what we match.
+        """
+        payload = params
+        nested = params.get("params")
+        if isinstance(nested, Mapping) and not _string(payload.get("authUrl")):
+            payload = nested
+        url = _string(payload.get("authUrl"))
+        if not url:
+            return False
+        provider = _string(payload.get("provider"))
+        self._last_auth_url = url
+        # stderr line: the bridge usually runs headless, and this is the only way
+        # a login prompt found in a log can be explained after the fact.
+        log.info(
+            "ACP agent requires a browser login: %s (notification %s, provider=%s)",
+            url,
+            method,
+            provider or "-",
+        )
+        await self._event(
+            "adapter.auth_required",
+            None,
+            {
+                "method": method,
+                "url": url,
+                "provider": provider,
+                "auth_method": self.auth_method,
+            },
+        )
+        return True
+
     async def _on_session_update(self, method: str, params: Mapping[str, Any]) -> None:
         if method != "session/update":
-            log.debug("ignoring ACP notification %s", method)
+            if await self._forward_auth_url(method, params):
+                return
+            if method not in self._seen_notifications:
+                # Same diagnostic rule as `_on_agent_request`: one line per method,
+                # so "why did no tool_call show up" has a trail without flooding
+                # stderr on every keepalive-ish notification.
+                self._seen_notifications.add(method)
+                log.debug("unhandled ACP notification %r (logged once)", method)
             return
         session_id, update = mapping.split_update(params)
         if not session_id:
@@ -1331,6 +1542,38 @@ def _dump(part: Part) -> dict[str, Any]:
     return part.model_dump(mode="json")
 
 
+def _is_auth_error(exc: BaseException) -> bool:
+    """True for an ACP rejection that means "authenticate first".
+
+    WorkBuddy answers ``{"code":-32000,"message":"Authentication required",
+    "data":{"category":"auth"}}``; opencode's provider login says
+    ``"Authentication required: provider authentication required"``. Match both
+    the category and the phrase, since agents disagree on which one they send.
+    """
+    if isinstance(exc, AcpError):
+        data = exc.data
+        if isinstance(data, Mapping) and str(data.get("category") or "").lower() == "auth":
+            return True
+        return "authentication required" in (exc.message or "").lower()
+    return "authentication required" in str(exc).lower()
+
+
+def _authenticated_user(result: Any) -> str | None:
+    """``_meta["codebuddy.ai/userinfo"]`` → ``userId (userName)``, for one log line."""
+    if not isinstance(result, Mapping):
+        return None
+    meta = result.get("_meta")
+    if not isinstance(meta, Mapping):
+        return None
+    for key in ("codebuddy.ai/userinfo", "userinfo"):
+        info = meta.get(key)
+        if isinstance(info, Mapping):
+            user = _string(info.get("userName")) or _string(info.get("userId"))
+            if user:
+                return str(user)
+    return None
+
+
 def _list_of_mappings(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return [dict(item) for item in value if isinstance(item, Mapping)]
@@ -1370,7 +1613,10 @@ def _stop_error(stop_reason: Any) -> str | None:
 
 
 __all__ = [
+    "AUTH_REQUIRED",
+    "DEFAULT_AUTH_TIMEOUT",
     "DEFAULT_PERMISSION_TIMEOUT",
     "DEFAULT_SESSION_PAGE",
+    "AcpAuthRequired",
     "AcpBridge",
 ]

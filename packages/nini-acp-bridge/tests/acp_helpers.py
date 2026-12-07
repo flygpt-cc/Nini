@@ -29,6 +29,13 @@ def fake_command(
     no_load: bool = False,
     fail_new: bool = False,
     die_once: Path | None = None,
+    advertise_auth: str | None = None,
+    require_auth: bool = False,
+    auth_url: bool = False,
+    auth_block: bool = False,
+    auth_fail: bool = False,
+    reject_prompts: int = 0,
+    record_calls: Path | None = None,
 ) -> list[str]:
     command = [sys.executable, str(FAKE_AGENT), "--mode", mode, "--log", str(log)]
     if no_list:
@@ -49,7 +56,28 @@ def fake_command(
         command.append("--fail-new")
     if die_once is not None:
         command.extend(["--die-once", str(die_once)])
+    if advertise_auth:
+        command.extend(["--advertise-auth", advertise_auth])
+    if require_auth:
+        command.append("--require-auth")
+    if auth_url:
+        command.append("--auth-url")
+    if auth_block:
+        command.append("--auth-block")
+    if auth_fail:
+        command.append("--auth-fail")
+    if reject_prompts:
+        command.extend(["--reject-prompts", str(reject_prompts)])
+    if record_calls is not None:
+        command.extend(["--record-calls", str(record_calls)])
     return command
+
+
+def read_calls(path: Path) -> list[str]:
+    """The ``--record-calls`` file: one received method name per line, in order."""
+    if not path.exists():
+        return []
+    return [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
 
 
 def read_log(path: Path) -> list[dict[str, Any]]:
@@ -155,4 +183,4 @@ async def running_bridge(
         await bridge.on_shutdown()
 
 
-__all__ = ["FAKE_AGENT", "Harness", "fake_command", "read_log", "running_bridge"]
+__all__ = ["FAKE_AGENT", "Harness", "fake_command", "read_calls", "read_log", "running_bridge"]

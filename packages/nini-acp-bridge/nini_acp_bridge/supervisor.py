@@ -122,6 +122,13 @@ class AcpSupervisor:
 
         self.transport: Transport | None = None
         self.init_result: dict[str, Any] | None = None
+        self.generation = 0
+        """Bumped on every successful spawn: identity of the agent *process*.
+
+        ACP credentials live inside the process (there is no durable token file),
+        so a caller that must re-authenticate after a crash/restart compares this
+        number instead of guessing from timeouts.
+        """
         self.state = SupervisorState()
         self._lock = asyncio.Lock()
         self._restart_stamps: deque[float] = deque()
@@ -263,6 +270,7 @@ class AcpSupervisor:
             ) from None
         self.transport = transport
         self.init_result = dict(result) if isinstance(result, Mapping) else {}
+        self.generation += 1
         self.state.restarts = max(0, self.state.restarts)
         self.state.last_started_at = time.time()
         self.state.last_error = None
