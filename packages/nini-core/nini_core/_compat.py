@@ -141,6 +141,36 @@ def to_iso(value: Any) -> str:
     return str(value)
 
 
+def wire_timestamp(value: Any) -> str | None:
+    """A stored timestamp in the contract §1 wire form (``…123Z``), else ``None``.
+
+    The store keeps whatever the producer wrote (``iso_now()`` is microsecond
+    precision with a ``+00:00`` offset), while every *wire* timestamp is
+    millisecond precision with a ``Z`` (``nini_protocol.models.Timestamp``). A
+    read model that returns a stored string verbatim would make a client parse
+    two dialects for the same field, so the project list normalises through this
+    helper. An unparseable value is returned untouched (never crash a read for a
+    diagnostics-only field) and an empty/``None`` value stays ``None``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        stamp = value
+    else:
+        text = str(value).strip()
+        if not text:
+            return None
+        try:
+            stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return text
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=UTC)
+    stamp = stamp.astimezone(UTC)
+    stamp = stamp.replace(microsecond=stamp.microsecond - stamp.microsecond % 1000)
+    return stamp.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
 def new_id(prefix: str) -> str:
     """Sortable-ish identifier: ``<prefix>_<hex time><random>``."""
     stamp = f"{int(now().timestamp() * 1000):013x}"

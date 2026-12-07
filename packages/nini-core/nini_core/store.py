@@ -551,9 +551,12 @@ class Store(Protocol):
         *,
         include_all: bool = False,
         parent_id: str | None = None,
+        project_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]: ...
 
-    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[dict[str, Any]]: ...
+    async def list_pinned_sessions(
+        self, limit: int = PINNED_LIMIT, *, project_id: str | None = None
+    ) -> list[dict[str, Any]]: ...
 
     async def set_session_pinned(self, session_id: str, pinned_at: str | None) -> bool: ...
 
@@ -578,6 +581,12 @@ class Store(Protocol):
 
     # projects (v5): one row per writable root, the daemon's RootSet allow-list
     async def list_projects(self) -> list[dict[str, Any]]: ...
+
+    async def get_project(self, project_id: str) -> dict[str, Any] | None: ...
+
+    async def find_project(self, path: str) -> dict[str, Any] | None: ...
+
+    async def count_root_sessions(self, project_ids: Sequence[str]) -> dict[str, int]: ...
 
     async def upsert_project(self, row: dict[str, Any]) -> None: ...
 
@@ -833,6 +842,7 @@ class SqliteStore:
         *,
         include_all: bool = False,
         parent_id: str | None = None,
+        project_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """One page of sessions, newest first, resuming strictly after `before`.
 
@@ -841,6 +851,15 @@ class SqliteStore:
         subagents. Both filters ride the `idx_sessions_parent` /
         `idx_sessions_root_updated` indexes — no "select everything then filter
         in Python".
+
+        `project_id` narrows the page to one project (`WHERE project_id = ?`,
+        `idx_sessions_project_updated`). It is orthogonal to the three filters
+        above: a subagent list and an `include=all` list stay inside the same
+        project. The pinned window follows the filter too, so "the first N pins"
+        means the first N pins *of this project* — that is what keeps the
+        `items`/`pinned` split consistent in a project view (a row can never be
+        lifted out of `items` and then be missing from the project's `pinned`
+        block because it belonged to another project).
 
         `LIMIT ?` asks for `limit + 1` rows: the extra row is only there to
         answer `has_more` exactly (a page that happens to end on the last row
@@ -862,13 +881,19 @@ class SqliteStore:
         # pages through items can still reach them.
         sql = "SELECT * FROM sessions WHERE id NOT IN ("
         sql += "SELECT id FROM sessions WHERE pinned_at IS NOT NULL"
-        sql += f" ORDER BY {PINNED_ORDER_BY} LIMIT {PINNED_LIMIT})"
         args: list[Any] = []
+        if project_id is not None:
+            sql += " AND project_id = ?"
+            args.append(project_id)
+        sql += f" ORDER BY {PINNED_ORDER_BY} LIMIT {PINNED_LIMIT})"
         if parent_id is not None:
             sql += " AND parent_id = ?"
             args.append(parent_id)
         elif not include_all:
             sql += " AND parent_id IS NULL"
+        if project_id is not None:
+            sql += " AND project_id = ?"
+            args.append(project_id)
         if isinstance(before, datetime):
             sql += " AND updated_at < ?"
             args.append(to_iso(before))
@@ -882,16 +907,26 @@ class SqliteStore:
         rows = [dict(row) for row in await cursor.fetchall()]
         return rows[:size], len(rows) > size
 
-    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[dict[str, Any]]:
-        """Contract §32: pinned sessions, most recently pinned first."""
+    async def list_pinned_sessions(
+        self, limit: int = PINNED_LIMIT, *, project_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Contract §32: pinned sessions, most recently pinned first.
+
+        `project_id` restricts the block to one project, exactly like
+        :meth:`list_sessions_page` does for `items` — a client looking at project
+        A must not see project B's pins.
+        """
         size = max(int(limit), 0)
         if size == 0:
             return []
-        cursor = await self.db.execute(
-            f"SELECT * FROM sessions WHERE pinned_at IS NOT NULL"
-            f" ORDER BY {PINNED_ORDER_BY} LIMIT ?",
-            (size,),
-        )
+        sql = "SELECT * FROM sessions WHERE pinned_at IS NOT NULL"
+        args: list[Any] = []
+        if project_id is not None:
+            sql += " AND project_id = ?"
+            args.append(project_id)
+        sql += f" ORDER BY {PINNED_ORDER_BY} LIMIT ?"
+        args.append(size)
+        cursor = await self.db.execute(sql, args)
         return [dict(row) for row in await cursor.fetchall()]
 
     async def set_session_pinned(self, session_id: str, pinned_at: str | None) -> bool:
@@ -1182,6 +1217,44 @@ class SqliteStore:
             "  last_used=COALESCE(excluded.last_used, projects.last_used)",
             tuple(row.get(column) for column in self._PROJECT_COLUMNS),
         )
+
+    async def get_project(self, project_id: str) -> dict[str, Any] | None:
+        """One project by id (``sha256(realpath)[:12]``), or ``None``."""
+        cursor = await self.db.execute(
+            "SELECT id, path, name, git_common_dir, remote, created_at, last_used"
+            " FROM projects WHERE id=?",
+            (project_id,),
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def find_project(self, path: str) -> dict[str, Any] | None:
+        """One project by its normalised root ``path`` (UNIQUE), or ``None``."""
+        cursor = await self.db.execute(
+            "SELECT id, path, name, git_common_dir, remote, created_at, last_used"
+            " FROM projects WHERE path=?",
+            (path,),
+        )
+        row = await cursor.fetchone()
+        return dict(row) if row else None
+
+    async def count_root_sessions(self, project_ids: Sequence[str]) -> dict[str, int]:
+        """``{project_id: root-session count}``; subagents are not counted.
+
+        One aggregate query for the whole list — the projects endpoint must not
+        run a COUNT per project (an N+1 on the sidebar's cold start).
+        """
+        ids = [str(item) for item in project_ids if item]
+        if not ids:
+            return {}
+        placeholders = ",".join("?" * len(ids))
+        cursor = await self.db.execute(
+            "SELECT project_id, COUNT(*) FROM sessions"
+            f" WHERE parent_id IS NULL AND project_id IN ({placeholders})"
+            " GROUP BY project_id",
+            tuple(ids),
+        )
+        return {str(row[0]): int(row[1]) for row in await cursor.fetchall()}
 
     async def delete_project(self, path: str) -> bool:
         """Remove one root from the allow-list; ``False`` if it was not there.
@@ -1800,6 +1873,7 @@ class MemoryStore:
         *,
         include_all: bool = False,
         parent_id: str | None = None,
+        project_id: str | None = None,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Same keyset contract as :meth:`SqliteStore.list_sessions_page`."""
         size = max(int(limit), 0)
@@ -1807,11 +1881,17 @@ class MemoryStore:
             return [], False
         # Contract §32: lift only the top PINNED_LIMIT pinned rows out of the
         # page; pinned rows beyond that window stay in `items` like sqlite does.
-        pinned_ids = {row["id"] for row in await self.list_pinned_sessions(PINNED_LIMIT)}
+        # With a project filter the window is the project's own, exactly like
+        # the sqlite subselect.
+        pinned_ids = {
+            row["id"]
+            for row in await self.list_pinned_sessions(PINNED_LIMIT, project_id=project_id)
+        }
         rows = [
             row
             for row in self.sessions.values()
             if row["id"] not in pinned_ids
+            and (project_id is None or row.get("project_id") == project_id)
             and (
                 row.get("parent_id") == parent_id
                 if parent_id is not None
@@ -1836,12 +1916,18 @@ class MemoryStore:
         page = [dict(row) for row in rows[: size + 1]]
         return page[:size], len(page) > size
 
-    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> list[dict[str, Any]]:
+    async def list_pinned_sessions(
+        self, limit: int = PINNED_LIMIT, *, project_id: str | None = None
+    ) -> list[dict[str, Any]]:
         """Contract §32: pinned sessions, most recently pinned first."""
         size = max(int(limit), 0)
         if size == 0:
             return []
-        rows = [row for row in self.sessions.values() if row.get("pinned_at")]
+        rows = [
+            row
+            for row in self.sessions.values()
+            if row.get("pinned_at") and (project_id is None or row.get("project_id") == project_id)
+        ]
         rows.sort(
             key=lambda row: (
                 row.get("pinned_at") or "",
@@ -2071,6 +2157,27 @@ class MemoryStore:
 
     async def delete_project(self, path: str) -> bool:
         return self.projects.pop(str(path), None) is not None
+
+    async def get_project(self, project_id: str) -> dict[str, Any] | None:
+        for row in self.projects.values():
+            if str(row.get("id")) == project_id:
+                return dict(row)
+        return None
+
+    async def find_project(self, path: str) -> dict[str, Any] | None:
+        row = self.projects.get(str(path))
+        return dict(row) if row else None
+
+    async def count_root_sessions(self, project_ids: Sequence[str]) -> dict[str, int]:
+        wanted = {str(item) for item in project_ids if item}
+        counts: dict[str, int] = {}
+        for row in self.sessions.values():
+            if row.get("parent_id"):
+                continue
+            pid = str(row.get("project_id") or "")
+            if pid in wanted:
+                counts[pid] = counts.get(pid, 0) + 1
+        return counts
 
     async def list_sessions_under(
         self, root: str, limit: int = 5
