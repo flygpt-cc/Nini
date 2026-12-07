@@ -16,6 +16,7 @@ from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
 
 from nini_service import __version__
+from nini_service.agents_api import AGENTS_MANAGE_CAPABILITY, agents_manage_supported
 from nini_service.errors import ApiError, bad_request, not_found, unprocessable
 from nini_service.files import FileService
 from nini_service.insights_api import INSIGHTS_CONTEXT, insights_available
@@ -871,6 +872,13 @@ async def info(request: Request) -> dict[str, Any]:
     # affordance never meets a silent downgrade. Absent for an adapter proxy.
     if runtime is not None and _accepts_delivery(runtime):
         capabilities.append("prompt.steer")
+    # 「添加 Agent」 (`agents.manage`): presets / POST / DELETE. Declared only when
+    # the daemon reads its agents from a local config.toml it can actually write
+    # (core / adapter, never the stub or a remote proxy), so the entry is never
+    # rendered against a 501. `agents_manage_supported` is the same predicate the
+    # routes enforce.
+    if agents_manage_supported(request):
+        capabilities.append(AGENTS_MANAGE_CAPABILITY)
     payload = {
         "server_id": settings.server_id(),
         "name": settings.name,

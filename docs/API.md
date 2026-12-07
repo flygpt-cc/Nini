@@ -1762,3 +1762,147 @@ loop.auto_approved {"tool": "bash", "argv_digest": "cbd58faf921eae91", "message_
 - 展示状态用 `GET .../loop` 轮询 + 订阅 `loop.*` 事件（两者不冲突：事件只是实时推送）。
 - `status` 是 `paused` 的会话在重启后出现，界面上应是「已暂停，是否继续」而不是「正在运行」。
 - 停止永远是 `DELETE .../loop`（用户随时可以按），并且可以重复按。
+
+---
+
+## 22. 添加 / 移除 agent（`agents.manage`）
+
+桌面端的「＋ 添加 Agent」把 `config.toml` 里的 `[[runtime.agents]]` 变成可点的卡片。
+三个端点都**只写共享模块允许的字段**（`nini_adapter.agents_config` 是 CLI 与 daemon 唯一的
+写入者：备份、原子写、`tomllib` 校验、注释保留都在那里），这里只负责校验与状态码映射。
+
+### 22.0 能力位与门禁
+
+`GET /api/info.capabilities` 出现 `agents.manage` **当且仅当**这个 daemon 读的是本机
+`config.toml` 而且那个位置可写：
+
+- `nini_core`（内置 runtime）/ `adapter`（单 profile 或路由）→ 位在；
+- `stub`（无配置可写）/ 远程代理（`transport = "ws"`，agent 不在本机）→ 位不在；
+- 配置目录只读（或文件本身只读）→ 位不在。
+
+客户端**只按能力位决定是否渲染入口**，不靠 501 探测。位不在时三个端点一律
+`501 {"code": "agents_manage_unsupported"}`。老 daemon 没有这个路由，`GET .../presets`
+是 `404`——同样不要渲染入口。
+
+### 22.1 `GET /api/agents/presets`
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/agents/presets" | jq
+```
+
+```jsonc
+{
+  "items": [
+    {
+      "id": "workbuddy",
+      "name": "WorkBuddy",
+      "preset": true,
+      "available": true,
+      "detail": "product.json: /Applications/WorkBuddy.app/…/product.json · 通过 /usr/local/bin/nini-acp-bridge",
+      "how_to_fix": null,
+      "auth": {"required": true, "url": "https://www.workbuddy.cn/login?…",
+               "method": "internal", "provider": "workbuddy"}
+    },
+    {
+      "id": "opencode",
+      "name": "OpenCode",
+      "preset": true,
+      "available": false,
+      "detail": "未找到 opencode 可执行文件",
+      "how_to_fix": "安装 opencode：https://opencode.ai/docs",
+      "auth": null
+    }
+  ]
+}
+```
+
+- `available` / `detail` / `how_to_fix` 原样来自共享模块（`list_presets`），这里只加
+  `preset: true` 与 `auth`。
+- `auth` 只在**该 id 已经出现在 `GET /api/agents`** 且它还有未完成的登录时给出
+  （即 `/api/agents` 行的 `auth`，来自 `adapter.auth_required` 事件）；其余一律 `null`。
+- `available: false` 的卡片是灰的，`how_to_fix` 说明装什么。
+
+### 22.2 `POST /api/agents`
+
+预设（`cwd` 省略 = daemon workspace）：
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"preset":"workbuddy","restart":true}' "$BASE/api/agents" | jq
+# → {"agent":{"id":"workbuddy","name":"WorkBuddy","command":["…/nini-acp-bridge","--acp-command","…","--acp-auth","internal",…]},
+#    "restarting":true}
+```
+
+完全自定义（`command` 可以是字符串或数组；**它是 agent 自己的命令行**，服务端负责套上
+`nini-acp-bridge`，与 `nini agent add --id --command` 一致）：
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"id":"codebuddy","name":"CodeBuddy","command":"codebuddy --acp","cwd":"/Users/me/proj"}' \
+  "$BASE/api/agents" | jq
+# → 201 {"agent":{"id":"codebuddy","name":"CodeBuddy","command":["…/nini-acp-bridge","--acp-command","codebuddy --acp"]},
+#        "restarting":false}
+```
+
+字段：
+
+| 字段 | 说明 |
+|---|---|
+| `preset` | `"workbuddy"` 或 `"opencode"`；给了就忽略自定义字段（`id`/`name`/`command`） |
+| `id` | 自定义时必填；`[A-Za-z0-9][A-Za-z0-9._-]*`，≤128 字符 |
+| `name` | 可选，缺省同 `id` |
+| `command` | 自定义时必填；字符串（按 shell 规则拆）或数组，每个元素必须是字符串、非空、≤4096 字符 |
+| `cwd` | 可选，缺省 daemon workspace；给了必须是绝对路径 |
+| `handshake_timeout` / `request_timeout` | 可选，正数秒 |
+| `restart` | 可选，默认 `false`；见 22.4 |
+| `force` | 可选，默认 `false`；同 id 已存在时替换该块（保留文件其余内容与注释） |
+
+同一份 `config.toml` 的写入由共享模块保证：写前备份 `config.toml.bak-<ts>`、临时文件 +
+`os.replace` 原子替换、写入前用 `tomllib` 校验（绝不拿坏文件覆盖好文件）。
+
+### 22.3 `DELETE /api/agents/{id}`
+
+```bash
+curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/agents/codebuddy" | jq
+# → {"removed":true,"restarting":false}
+```
+
+- 删的是 `[[runtime.agents]]` 块本身，文件其余内容逐字节保留。
+- 不存在 → `404 {"code":"agent_not_found"}`。
+- 可选的 `?restart=true` 与 `POST` 的 `restart` 同义。
+
+### 22.4 `restart: true` 的语义
+
+- 重启是**异步**的：接口把参数写进 `service.json`、拉起一个 detached helper，然后**立即**
+  返回 `restarting: true`；本进程约 0.4 秒后才优雅退出，helper 重新 `nini serve --detach`。
+  所以**响应一定先到**，客户端不要等连接断开。
+- 客户端拿到 `restarting: true` 等于「配置已写入、daemon 马上重启」，应显示「正在重启，
+  稍后自动重连…」并走既有的重连路径（重新 `GET /api/info` / 刷新 agent 目录），**不要**
+  立刻重试同一个 POST（重启期间那次请求会失败）。
+- 已经有一次重启在进行中 → 本次 `restart` 被跳过（响应仍是 `201`，`restarting: false`）：
+  配置已经落盘，等那一轮重启把两份改动一起带起来即可。
+- `restart: false`（默认）只是写文件；客户端可提示用户「下次重启生效」。
+
+### 22.5 错误码
+
+| 端点 | 条件 | `code` | HTTP |
+|---|---|---|---|
+| 全部 | daemon 不能写配置（stub / 远程代理 / 只读目录） | `agents_manage_unsupported` | 501 |
+| `GET presets` | 老 daemon 无此路由 | — | 404 |
+| `POST` | 未知 preset；自定义缺 `id`/`command`；`command` 解析为空；id 非法；`cwd` 非绝对路径；超时非正数 | `bad_request` | 422 |
+| `POST` | 同 id 已存在且没有 `force` | `agent_exists` | 409 |
+| `POST` | 写配置失败（磁盘/权限/TOML 等） | `config_write_failed` | 500 |
+| `DELETE` | id 不存在 | `agent_not_found` | 404 |
+| `DELETE` | 该 id 不是标准 `[[runtime.agents]]` 块（改不动） | `bad_request` | 422 |
+| `DELETE` | 写配置失败 | `config_write_failed` | 500 |
+
+### 22.6 安全边界
+
+- **只能写 `[[runtime.agents]]` 的字段**：`id` / `name` / `command` / `cwd` /
+  `handshake_timeout` / `request_timeout`。没有任何「写我指定的文件」入口——不接受
+  `config_path`，路径永远由 `resolve_config_path(settings.home)` 算出。
+- `id` 必须匹配 `[A-Za-z0-9][A-Za-z0-9._-]*`；`command` 的每个元素必须是字符串且 ≤4096
+  字符；`cwd` 必须是绝对路径。任何越界都是 422，文件不被动。
+- 写失败时原文件**保持不变**（共享模块先渲染 → `tomllib` 校验 → 备份 → 原子替换）。
+- 每次成功写入记录一条事件：`agent.added` / `agent.removed`，`data` 只有 `{"id": "<id>"}`，
+  **不带命令行全文**（命令可能含密钥或令牌）。

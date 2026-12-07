@@ -208,6 +208,23 @@ def _prepare_record(settings: Any) -> dict[str, Any]:
 async def request_restart(request: Request, body: RestartIn | None = None) -> JSONResponse:
     """Stop this daemon after answering, and let a detached helper start it again."""
     settings = request.app.state.settings
+    wait = bool(body.wait) if body is not None else False
+    return JSONResponse(status_code=202, content=schedule_restart(settings, wait=wait))
+
+
+def schedule_restart(settings: Any, *, wait: bool = False) -> dict[str, Any]:
+    """The reusable half of the restart contract (used by ``agents.manage`` too).
+
+    Takes the short-lived lock, records what a fresh daemon needs in
+    ``service.json``, spawns the detached helper and schedules this process's
+    graceful stop (``SELF_STOP_DELAY_S`` later, so the caller's response is
+    flushed first). Returns the 202 body; raises :class:`ApiError` 409
+    ``restart_in_progress`` (one restart per window) or 500
+    ``restart_helper_failed``.
+
+    Must be called from a coroutine (it uses the running loop for the delayed
+    stop) and never awaits the restart itself.
+    """
     home = Path(settings.home)
     record = read_state(home)
 
@@ -225,7 +242,6 @@ async def request_restart(request: Request, body: RestartIn | None = None) -> JS
         )
 
     pid = os.getpid()
-    wait = bool(body.wait) if body is not None else False
     record = _prepare_record(settings)
     record["restart_requested_at"] = time.time()
     record.pop("last_restart_error", None)
@@ -256,10 +272,7 @@ async def request_restart(request: Request, body: RestartIn | None = None) -> JS
     # The response has to reach the client before this process goes away; the
     # helper waits for our pid to disappear, so the order is: 202 → stop → start.
     asyncio.get_running_loop().call_later(SELF_STOP_DELAY_S, _stop_soon)
-    return JSONResponse(
-        status_code=202,
-        content={"restarting": True, "pid": pid, "version": __version__, "wait": wait},
-    )
+    return {"restarting": True, "pid": pid, "version": __version__, "wait": wait}
 
 
 def _stop_soon() -> None:
@@ -276,5 +289,6 @@ __all__ = [
     "request_restart",
     "restart_info",
     "router",
+    "schedule_restart",
     "write_state",
 ]
