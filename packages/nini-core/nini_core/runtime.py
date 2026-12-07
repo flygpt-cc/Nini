@@ -1774,6 +1774,10 @@ class RuntimeBase:
         ``queue`` is the §28 path above. The returned shape follows §5:
         ``delivered:"steer"`` + ``delivery_state``, ``delivered:"turn"`` for the
         degrade, and ``aborted``/``queued_next`` for break.
+
+        Idempotency covers **every** mode: ``steer`` claims the same prompt key
+        as §28 and break (§6.1 — ``delivery`` may not bypass §3's dedupe), so a
+        replayed steer answers with the first ``message_id`` and writes nothing.
         """
         # docs/IDENTITY-FILES.md: a MEMORY.md edit must apply to the *next* turn.
         # Four stats when nothing changed; a reload only when one did.
@@ -1820,12 +1824,20 @@ class RuntimeBase:
         # an explicit `steer`/`break` never silently becomes a queued prompt.
         # `delivery=None` is "no §36 opinion" and falls through unchanged.
         mode = self._resolve_delivery(session_id, delivery) if delivery is not None else None
+        # One id for the whole call: a fresh steer claim must name the *same* row
+        # the agent writes, and a replay answers with the stored one.
+        message_id = new_id("msg")
         if mode == "steer":
             return await self._steer_prompt(
-                session_id, text, normalized_attachments, skill_append, skill_roots
+                session_id,
+                text,
+                normalized_attachments,
+                skill_append,
+                skill_roots,
+                key=key,
+                message_id=message_id,
             )
         if mode == "break":
-            message_id = new_id("msg")
             if key is not None:
                 claimed_at = now()
                 message_id, created = await self.store.claim_prompt_key(
@@ -1858,7 +1870,6 @@ class RuntimeBase:
                 skill_roots,
                 priority=priority,
             )
-        message_id = new_id("msg")
         if key is not None:
             claimed_at = now()
             message_id, created = await self.store.claim_prompt_key(
@@ -2265,6 +2276,9 @@ class RuntimeBase:
         normalized_attachments: list[dict[str, Any]],
         skill_append: str | None,
         skill_roots: tuple[Path, ...],
+        *,
+        key: str | None,
+        message_id: str,
     ) -> dict[str, Any]:
         """Accept a steer, or run an ordinary turn when there is nothing to join.
 
@@ -2278,17 +2292,46 @@ class RuntimeBase:
         row whose turn retired mid-write. The response is normalized to §5's
         ``delivery_state:"accepted"`` (the agent reports the raw state, which
         phase 2 must not leak: only `accepted` is a legal value there).
+
+        **Idempotent on ``key``, like every other path** (design §6.1): the
+        store's prompt key is claimed *before* anything is written, so a replay
+        neither inserts a second user row nor registers a second steer in the
+        box. ``delivery`` is not allowed to bypass §3's dedupe, and the claim
+        has to live here rather than in the agent — :meth:`Agent.submit_steer`
+        only takes ``client_request_id`` for signature parity and never claims
+        it, so one key cannot collide with itself.
         """
 
-        task = self.agent.current_turn_task(session_id)
-        if task is None or task.done():
-            message_id = new_id("msg")
-            await self._insert_user_message(
-                session_id, text, normalized_attachments, message_id, skill_append, skill_roots
+        if key is not None:
+            claimed_at = now()
+            message_id, created = await self.store.claim_prompt_key(
+                session=session_id,
+                key=key,
+                message_id=message_id,
+                body_hash=_prompt_body_hash(text, normalized_attachments),
+                created_at=claimed_at.isoformat(),
+                expires_at=(claimed_at + timedelta(seconds=PROMPT_KEY_TTL_SECONDS)).isoformat(),
             )
-            self.agent.start(session_id, message_id=message_id)
-            return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
-        result = await self.agent.submit_steer(session_id, text, attachments=normalized_attachments)
+            if not created:
+                log.debug("steer %s/%s replayed as %s", session_id, key, message_id)
+                return await self._replayed_steer(session_id, message_id)
+        try:
+            task = self.agent.current_turn_task(session_id)
+            if task is None or task.done():
+                await self._insert_user_message(
+                    session_id, text, normalized_attachments, message_id, skill_append, skill_roots
+                )
+                self.agent.start(session_id, message_id=message_id)
+                return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
+            result = await self.agent.submit_steer(
+                session_id, text, attachments=normalized_attachments, message_id=message_id
+            )
+        except BaseException:
+            # Nothing landed (busy without a turn id, a store failure …): give
+            # the key back so an honest retry can create the row, never a phantom.
+            if key is not None:
+                await self.store.release_prompt_key(session_id, key, message_id)
+            raise
         if result.get("delivered") == "steer":
             # A steer never rewrites the running turn's system append (§6.1).
             return {**result, "delivery_state": "accepted"}
@@ -2303,6 +2346,28 @@ class RuntimeBase:
             if skill_roots:
                 self.agent.set_turn_readable_roots(session_id, skill_roots)
         return result
+
+    async def _replayed_steer(self, session_id: str, message_id: str) -> dict[str, Any]:
+        """Answer a replayed steer with the *first* acceptance, read from the row.
+
+        The receipt shape has to stay in §5's vocabulary, so it is rebuilt from
+        what was actually persisted instead of a second guess at the live phase:
+        a row that still carries ``steer_of`` was accepted mid-turn
+        (``delivered:"steer"``, normalized to ``accepted``); a row that became a
+        real turn (or was never a steer) answers ``delivered:"turn"``. Nothing is
+        written, published, or registered in the steer box.
+        """
+
+        row = await self.store.get_message(message_id)
+        steer_of = ((row or {}).get("data") or {}).get("steer_of")
+        if steer_of:
+            return {
+                "message_id": message_id,
+                "delivered": "steer",
+                "turn_id": steer_of,
+                "delivery_state": "accepted",
+            }
+        return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
 
     # -- the priority segment (§4.3 rule 5) ---------------------------------
     @staticmethod

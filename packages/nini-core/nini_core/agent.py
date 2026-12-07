@@ -864,6 +864,7 @@ class Agent:
         *,
         client_request_id: str | None = None,
         attachments: list[dict[str, Any]] | None = None,
+        message_id: str | None = None,
     ) -> dict[str, Any]:
         """Accept a mid-turn user message, or run an ordinary turn when idle.
 
@@ -885,6 +886,10 @@ class Agent:
         (service phase 2), not to this method. Attachments are persisted as
         given — the runtime normalizes them (§6.1) before calling this in
         phase 2, exactly as it does for a regular prompt.
+
+        ``message_id`` lets the caller name the row: ``runtime.prompt`` claims
+        the prompt key *first* (so a replay never reaches this method) and the
+        key must point at the same id the steer row gets. Omitted → a fresh id.
         """
 
         del client_request_id  # reserved: runtime.prompt owns the prompt key
@@ -893,9 +898,9 @@ class Agent:
         if await self.store.get_session(session_id) is None:
             raise SessionNotFound(session_id)
         normalized_attachments = list(attachments or [])
+        message_id = message_id or new_id("msg")
         task = self.current_turn_task(session_id)
         if task is None or task.done():
-            message_id = new_id("msg")
             await self._insert_user_message(session_id, text, normalized_attachments, message_id)
             self.start(session_id, message_id=message_id)
             return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
@@ -909,7 +914,6 @@ class Agent:
             info = self.running_info(session_id)
             raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
 
-        message_id = new_id("msg")
         submitted_step = self.current_step(session_id)
         await self._insert_user_message(
             session_id,
