@@ -14,7 +14,7 @@ from typing import Any
 
 import pytest
 from nini_adapter.config import AgentSpec
-from nini_adapter.errors import DeliveryUnsupported, PinUnsupported
+from nini_adapter.errors import DeliveryUnsupported, ModelSwitchUnsupported, PinUnsupported
 from nini_adapter.registry import AgentRegistry
 from nini_adapter.remote import RemoteRuntime
 from nini_adapter.router import AgentRouter, SessionBindings
@@ -1097,5 +1097,135 @@ async def test_delivery_supported_answers_from_the_agents_that_are_up() -> None:
         await router.start()
         assert "nini" in router.registry.running()
         assert router.delivery_supported() is True
+    finally:
+        await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# Session model switch (contract §35.5): route it to the agent that owns the row
+# ---------------------------------------------------------------------------
+
+
+class _ModelAgent(_PlainAgent):
+    """A runtime that can rewrite ``sessions.model`` (like the core profile)."""
+
+    def __init__(self, agent_id: str) -> None:
+        super().__init__(agent_id)
+        self.model_calls: list[tuple[str, str]] = []
+
+    async def create_session(
+        self, *, title: str | None = None, cwd: str | None = None, model: str | None = None
+    ) -> Session:
+        row = Session(
+            id=f"ses_{self.agent_id}_{len(self.rows)}",
+            title=title or self.agent_id,
+            model=model,
+        )
+        self.rows[row.id] = row
+        return row
+
+    async def set_session_model(self, session_id: str, ref: str) -> Session:
+        self.model_calls.append((session_id, ref))
+        switched = self.rows[session_id].model_copy(update={"model": ref})
+        self.rows[session_id] = switched
+        return switched
+
+
+class _ModelCore(_FakeCore):
+    """Duck-typed core that owns rows *and* can rewrite `sessions.model`."""
+
+    def __init__(self, sessions: dict[str, dict] | None = None) -> None:
+        super().__init__(sessions)
+        self.model_calls: list[tuple[str, str]] = []
+
+    async def set_session_model(self, session_id: str, ref: str) -> Session:
+        self.model_calls.append((session_id, ref))
+        return Session(id=session_id, model=ref)
+
+
+def model_router(
+    profiles: list[tuple[str, str, Any]],
+) -> tuple[AgentRouter, dict[str, Any]]:
+    """``(id, transport, instance)`` → router whose factory hands out the fakes."""
+    agents = {agent_id: instance for agent_id, _transport, instance in profiles}
+    specs = [
+        AgentSpec(
+            id=agent_id,
+            transport=transport,
+            name=agent_id.upper(),
+            command=None if transport == "core" else ["true"],
+            default=index == 0,
+            restart=False,
+        )
+        for index, (agent_id, transport, _instance) in enumerate(profiles)
+    ]
+    registry = AgentRegistry(specs, factory=lambda spec: agents[spec.id])
+    return AgentRouter(registry, bindings=SessionBindings()), agents
+
+
+@pytest.mark.asyncio
+async def test_set_session_model_routes_to_the_owning_agent_only() -> None:
+    """The switch follows the binding: beta's row, never alpha's."""
+    router, agents = model_router(
+        [("alpha", "stdio", _ModelAgent("alpha")), ("beta", "stdio", _ModelAgent("beta"))]
+    )
+    try:
+        session = await router.create_session(agent="beta", title="switch me")
+        assert router.model_supported() is True
+
+        switched = await router.set_session_model(session.id, "beta/beta-large")
+        assert switched.model == "beta/beta-large"
+        assert switched.agent == "beta"
+        # Exactly one call, on the owner; the other agent never heard of it.
+        assert agents["beta"].model_calls == [(session.id, "beta/beta-large")]
+        assert agents["alpha"].model_calls == []
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_set_session_model_on_an_agent_without_the_hook_is_a_501() -> None:
+    """No silent rewrite of the default model: the owner cannot switch, so 501."""
+    router, agents = model_router([("acp", "stdio", _PlainAgent("acp"))])
+    try:
+        session = await router.create_session(title="plain")
+        with pytest.raises(ModelSwitchUnsupported) as excinfo:
+            await router.set_session_model(session.id, "a/b")
+        assert excinfo.value.code == "model_switch_unsupported"
+        assert excinfo.value.http_status == 501
+        # Nothing was written, and the agent was not even asked to lie about it.
+        assert agents["acp"].rows[session.id].model != "a/b"
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_set_session_model_unbound_and_not_owned_by_core_is_a_miss(tmp_path) -> None:
+    """The adoption guard still applies: an id core cannot produce stays a 404."""
+    core = _ModelCore()  # holds nothing
+    spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    registry = AgentRegistry([spec], factory=lambda _spec: core)
+    router = AgentRouter(registry, bindings=SessionBindings(tmp_path / "agents.json"))
+    try:
+        with pytest.raises(KeyError):
+            await router.set_session_model("ses_elsewhere", "a/b")
+        assert core.model_calls == []
+        assert router.bindings.get("ses_elsewhere") is None
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_set_session_model_on_an_owned_core_session_forwards_to_core(tmp_path) -> None:
+    """Pre-switch history is core's: adopt it and forward, binding included."""
+    core = _ModelCore({"ses_from_before": {"id": "ses_from_before"}})
+    spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    registry = AgentRegistry([spec], factory=lambda _spec: core)
+    router = AgentRouter(registry, bindings=SessionBindings(tmp_path / "agents.json"))
+    try:
+        switched = await router.set_session_model("ses_from_before", "a/a-large")
+        assert switched.model == "a/a-large"
+        assert core.model_calls == [("ses_from_before", "a/a-large")]
+        assert router.bindings.get("ses_from_before") == "nini"
     finally:
         await router.stop()

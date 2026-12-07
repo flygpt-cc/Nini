@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 from nini_adapter.config import AgentSpec
-from nini_adapter.errors import DeliveryUnsupported
+from nini_adapter.errors import DeliveryUnsupported, ModelSwitchUnsupported
 
 
 def _params(func: Any) -> frozenset[str]:
@@ -224,6 +224,25 @@ class CoreAgentRuntime:
 
     async def rename_session(self, session_id: str, title: str) -> Any:
         return await self.runtime.rename_session(session_id, title)
+
+    async def set_session_model(self, session_id: str, ref: str) -> Any:
+        """Forward §35.5 to the built-in runtime (contract §35.5).
+
+        The engine owns the routing catalogue and validates the ref before it
+        writes, exactly like the single-core path: a malformed / unroutable ref
+        raises ``invalid_model_ref`` / ``model_not_found`` (mapped to ``422`` by
+        the route), and a miss is ``SessionNotFound`` (a ``LookupError`` that
+        `AgentRouter._use` already treats as a 404). An older core without the
+        hook answers :class:`ModelSwitchUnsupported` (→ 501) instead of an
+        ``AttributeError`` 500, so the capability bit and the per-session refusal
+        never disagree.
+        """
+        hook = getattr(self.runtime, "set_session_model", None)
+        if not callable(hook):
+            raise ModelSwitchUnsupported(
+                "the built-in runtime cannot switch a session's model (no `sessions.model`)"
+            )
+        return await hook(session_id, ref)
 
     async def delete_session(self, session_id: str) -> None:
         await self.runtime.delete_session(session_id)
