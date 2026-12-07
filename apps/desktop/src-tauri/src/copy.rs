@@ -33,7 +33,7 @@ pub const STRINGS: &[Entry] = &[
     Entry { key: "tray.newWindow", zh: "新建本机窗口", en: "New host window" },
     Entry { key: "tray.hostService", zh: "本机服务", en: "Host service" },
     Entry { key: "tray.startService", zh: "启动服务", en: "Start service" },
-    Entry { key: "tray.stopService", zh: "停止服务", en: "Stop service" },
+    Entry { key: "tray.stopService", zh: "停止 nini-service", en: "Stop nini-service" },
     Entry { key: "tray.restartService", zh: "重启服务", en: "Restart service" },
     Entry { key: "tray.openLogs", zh: "打开日志", en: "Open logs" },
     Entry { key: "tray.connectors", zh: "连接器…", en: "Connectors…" },
@@ -74,9 +74,6 @@ pub const STRINGS: &[Entry] = &[
     // Native dialogs.
     Entry { key: "dialog.chooseProject", zh: "选择项目目录", en: "Choose a project folder" },
     Entry { key: "dialog.chooseHostProject", zh: "选择本机项目", en: "Choose a local project" },
-    Entry { key: "dialog.closeHost", zh: "关闭本机窗口？nini-service 可能正在处理会话。", en: "Close the host window? nini-service may be handling a session." },
-    Entry { key: "dialog.closeKeep", zh: "保持后台运行", en: "Keep in background" },
-    Entry { key: "dialog.closeStop", zh: "停止服务", en: "Stop service" },
     Entry { key: "dialog.cancel", zh: "取消", en: "Cancel" },
     Entry { key: "dialog.pairingRemoveTitle", zh: "删除配对", en: "Remove pairing" },
     Entry {
@@ -117,6 +114,13 @@ pub const STRINGS: &[Entry] = &[
     Entry { key: "notify.approval.body", zh: "工具：{tool}", en: "Tool: {tool}" },
     Entry { key: "notify.turn.title", zh: "回合完成", en: "Turn finished" },
     Entry { key: "notify.turn.body", zh: "Nini 已完成一个回合，点击回到控制台。", en: "Nini finished a turn. Click to return to the console." },
+    // Shown once, the first time the last window is hidden to the tray.
+    Entry { key: "notify.hiddenToTray.title", zh: "Nini 仍在后台运行", en: "Nini is still running" },
+    Entry {
+        key: "notify.hiddenToTray.body",
+        zh: "Nini 仍在后台运行，nini-service 未停止。要停服务请用托盘菜单「本机服务 → 停止 nini-service」。",
+        en: "Nini keeps running in the background; nini-service was not stopped. To stop it, use the tray: Host service → Stop nini-service.",
+    },
 
     // About panel (tray → 关于 / About).
     Entry { key: "about.title", zh: "关于 Nini", en: "About Nini" },
@@ -235,9 +239,23 @@ mod tests {
             "dialog.cancel",
             "status.noProject",
             "about.title",
+            "notify.hiddenToTray.title",
+            "notify.hiddenToTray.body",
         ] {
             let zh = tr(Lang::Zh, key);
             assert!(is_cjk(zh), "{key} Chinese copy lost its Chinese: {zh:?}");
+        }
+    }
+
+    #[test]
+    fn closing_the_window_no_longer_asks_about_the_service() {
+        // The last host window is hidden to the tray now: there is no three-way
+        // "close / keep / stop" prompt left to translate. A missing key returns
+        // the key itself, so these resolving to anything else means the dialog
+        // copy crept back in.
+        for key in ["dialog.closeHost", "dialog.closeKeep", "dialog.closeStop"] {
+            assert_eq!(tr(Lang::Zh, key), key, "{key} should be gone from the table");
+            assert_eq!(tr(Lang::En, key), key, "{key} should be gone from the table");
         }
     }
 

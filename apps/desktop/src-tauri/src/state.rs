@@ -290,4 +290,20 @@ impl AppState {
         settings.last_client_open = open;
         self.update_settings(settings);
     }
+
+    /// `true` the first time it is called (and only then): the caller shows the
+    /// one-off "Nini keeps running in the background" hint and this records that
+    /// it happened, so later launches stay quiet.
+    pub fn claim_tray_hint(&self) -> bool {
+        if self.client_process() {
+            return false;
+        }
+        let mut settings = self.settings_snapshot();
+        if settings.tray_hint_shown {
+            return false;
+        }
+        settings.tray_hint_shown = true;
+        self.update_settings(settings);
+        true
+    }
 }
