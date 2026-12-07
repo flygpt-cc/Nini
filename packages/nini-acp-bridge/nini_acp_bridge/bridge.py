@@ -154,6 +154,7 @@ class AcpAuthRequired(AdapterError):
             data["acp_message"] = acp_message
         super().__init__(message, data=data)
 
+
 MODEL_PROBE_SESSION = "__nini_model_probe__"
 """Sentinel session id for the one-shot `set_config_option` probe.
 
