@@ -213,7 +213,7 @@ async def test_assistant_markdown_reaches_the_transcript() -> None:
 
 
 @pytest.mark.asyncio
-async def test_reasoning_starts_collapsed_with_a_line_count() -> None:
+async def test_reasoning_starts_collapsed_with_one_count_free_row() -> None:
     fake = FakeClient(
         messages=[
             {
@@ -234,13 +234,14 @@ async def test_reasoning_starts_collapsed_with_a_line_count() -> None:
     )
     async with tui(fake) as (app, pilot):
         text = app.transcript.visible_text(20)
-        assert "▸ thinking (2 lines)" in text
+        assert "▸ thinking" in text
+        assert "lines" not in text
         assert "先读 render.py" not in text
 
         await pilot.press("ctrl+t")
         await settle(pilot, 0.08)
         expanded = app.transcript.visible_text(20)
-        assert "▾ thinking (2 lines)" in expanded
+        assert "▾ thinking" in expanded
         assert "先读 render.py" in expanded
 
 
