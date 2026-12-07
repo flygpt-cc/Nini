@@ -8,11 +8,12 @@
  * chip itself never changes state on its own (§4.3: no local timeout).
  */
 
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { steerChipDetail, steerChipLabel, steerChipTone } from '../composer/steer-chip';
 import { chipActionable, chipPendingVisible, type SteerChip } from '../store/steers';
 import { spacing, useTheme, useThemedStyles } from '../theme';
+import { RunningMark } from './RunningMark';
 
 export interface SteerChipRowProps {
   chip: SteerChip;
@@ -54,7 +55,7 @@ export function SteerChipRow({ chip, now, onLongPress }: SteerChipRowProps) {
       style={({ pressed }) => [styles.wrap, pressed && actionable ? styles.pressed : null]}
     >
       <View style={styles.row}>
-        {waiting ? <ActivityIndicator size="small" color={colors.indigo} /> : null}
+        {waiting ? <RunningMark /> : null}
         <Text style={[styles.label, { color }]} numberOfLines={1}>
           {waiting ? label.replace(/^▸ /, '') : label}
         </Text>

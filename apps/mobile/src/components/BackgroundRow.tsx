@@ -14,6 +14,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { t } from '../i18n';
 import type { BackgroundBlock } from '../transcript/blocks';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { RunningMark, runningTextColor } from './RunningMark';
 
 export interface BackgroundRowProps {
   block: BackgroundBlock;
@@ -38,7 +39,11 @@ export function BackgroundRow({ block }: BackgroundRowProps) {
         style={({ pressed }) => [styles.head, pressed ? styles.pressed : null]}
       >
         <Text style={[styles.glyph, { color: colors.indigo }]}>▣</Text>
-        <Text style={styles.label} numberOfLines={1}>
+        {block.running > 0 ? <RunningMark /> : null}
+        <Text
+          style={[styles.label, block.running > 0 ? { color: runningTextColor(colors) } : null]}
+          numberOfLines={1}
+        >
           {label}
         </Text>
         <Text style={styles.caret}>{open ? '⌄' : '›'}</Text>
