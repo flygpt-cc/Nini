@@ -58,6 +58,12 @@ export interface RunningPanelProps {
   client: NiniClient | null;
   /** `/api/info.capabilities`；没有 `sessions.subagents` / `shell.background` 的那段不请求。 */
   capabilities: readonly string[] | null;
+  /**
+   * ADR-0006: this session's agent declares `sessions.subagents`. `false`
+   * hides the 子代理段 (and stops `/children`); `undefined` keeps the daemon
+   * union's decision (unknown agent ⇒ unchanged).
+   */
+  subagentsSupported?: boolean;
   /** 后台任务行来自 store（`state.jobs`），与尾部 `background` 行同一份数据。 */
   jobs: readonly ShellJobLike[];
   /** 触发 store 的 `loadJobs`（它自己按能力位与在飞去重）。 */
@@ -72,6 +78,7 @@ export function RunningPanel({
   sessionId,
   client,
   capabilities,
+  subagentsSupported,
   jobs,
   onRefreshJobs,
   onClose,
@@ -82,7 +89,7 @@ export function RunningPanel({
   // `t()` is a plain function: subscribe so a language flip repaints the sheet.
   useLang();
 
-  const canSubagents = hasSubagentsCapability(capabilities);
+  const canSubagents = subagentsSupported !== false && hasSubagentsCapability(capabilities);
   const canJobs = hasShellJobsCapability(capabilities);
   const canAbort = canSubagents;
 
@@ -177,7 +184,8 @@ export function RunningPanel({
     [client, finish],
   );
 
-  const empty = data.subagents.length === 0 && data.jobs.length === 0;
+  const empty =
+    (canSubagents ? data.subagents.length === 0 : true) && data.jobs.length === 0;
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -230,11 +238,13 @@ export function RunningPanel({
             </Text>
           ) : null}
 
-          {/* 第一段：子代理 (N) */}
-          <Text style={styles.sectionTitle} testID="running-section-subagents">
-            {t('running.panel.subagents', { count: data.subagents.length })}
-          </Text>
-          {data.subagents.map((child) => {
+          {/* 第一段：子代理 (N) — 该 agent 没有 `sessions.subagents` 时整段不渲染 */}
+          {canSubagents ? (
+            <Text style={styles.sectionTitle} testID="running-section-subagents">
+              {t('running.panel.subagents', { count: data.subagents.length })}
+            </Text>
+          ) : null}
+          {(canSubagents ? data.subagents : []).map((child) => {
             const elapsed = childElapsedMs(child, now);
             return (
               <Pressable

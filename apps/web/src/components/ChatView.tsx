@@ -21,6 +21,7 @@ import {
   type CheckpointMarker,
 } from '../lib/checkpoint';
 import { errorCopyText, messageCopyAction } from '../lib/copySource';
+import { hasSessionAgentCap } from '../lib/agentCaps';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
@@ -583,10 +584,13 @@ export function ChatView({
   );
   const sendPrompt = useStore((state) => state.sendPrompt);
   const renameSession = useStore((state) => state.renameSession);
-  /** Contract §35: `sessions.rename` gates the header entry (old daemon → hidden). */
+  const agents = useStore((state) => state.agents);
+  /** Contract §35: `sessions.rename` gates the header entry (old daemon → hidden).
+   *  ADR-0006: also per this session's agent (unknown agent ⇒ unchanged). */
   const canRename = useStore((state) =>
     Boolean(state.server?.capabilities?.includes('sessions.rename')),
   );
+  const sessionCanRename = canRename && hasSessionAgentCap(agents, session, 'sessions.rename');
   /** Part order per message (structural: changes only when parts are added). */
   const partsById = useStore((state) => state.parts);
   /**
@@ -611,8 +615,16 @@ export function ChatView({
   /**
    * §33/§5.2: the tail `subagent` block's input. Recomputed only when the
    * session row changes (`subagent_summary` is patched onto it in place).
+   * ADR-0006: an agent without `sessions.subagents` never renders the row
+   * (opencode has no subagents at all) — `null` is "no tail block".
    */
-  const subagents = useMemo(() => subagentSummaryOf(session), [session]);
+  const subagents = useMemo(
+    () =>
+      hasSessionAgentCap(agents, session, 'sessions.subagents')
+        ? subagentSummaryOf(session)
+        : null,
+    [agents, session],
+  );
   /** True while earlier messages exist outside the loaded window (§8-7 keying). */
   const hasOlder = Boolean(history?.hasMore);
   /**
@@ -999,7 +1011,7 @@ export function ChatView({
         <div className="chat-title">
           <div className="chat-title-row">
             <h2>{session.title}</h2>
-            {canRename && (
+            {sessionCanRename && (
               <button
                 type="button"
                 className="chat-rename"

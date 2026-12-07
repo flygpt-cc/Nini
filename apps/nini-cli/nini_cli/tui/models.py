@@ -212,6 +212,9 @@ class SessionData:
     kind: str = ""
     label: str | None = None
     subagent_summary: SubagentSummary | None = None
+    #: ADR-0006: the agent this session is bound to (`nini` / `opencode` / …);
+    #: older rows omit it, which reads as "unknown ⇒ every entry stays on".
+    agent: str | None = None
 
     @property
     def short_title(self) -> str:
@@ -273,6 +276,7 @@ class SessionData:
             kind=text("kind"),
             label=optional("label"),
             subagent_summary=SubagentSummary.from_wire(raw.get("subagent_summary")),
+            agent=optional("agent"),
         )
 
 

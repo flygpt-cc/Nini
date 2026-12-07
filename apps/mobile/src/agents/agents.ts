@@ -14,6 +14,8 @@ export interface AgentInfo {
   default: boolean;
   running: boolean;
   capabilities: string[];
+  /** Per-agent bit map (`{"tools": true, ...}`) — the feature gate in `sessions/agentCaps.ts`. */
+  caps: Record<string, boolean>;
   error: string | null;
 }
 
@@ -34,6 +36,23 @@ function str(value: unknown, fallback = ''): string {
   return typeof value === 'string' ? value : fallback;
 }
 
+/** `items[].capabilities` → bit map (object on the wire, list on old bridges). */
+export function capabilityMap(value: unknown): Record<string, boolean> {
+  if (Array.isArray(value)) {
+    const map: Record<string, boolean> = {};
+    for (const item of value) if (typeof item === 'string' && item) map[item] = true;
+    return map;
+  }
+  if (value !== null && typeof value === 'object') {
+    const map: Record<string, boolean> = {};
+    for (const [key, bit] of Object.entries(value as Record<string, unknown>)) {
+      if (key && typeof bit === 'boolean') map[key] = bit;
+    }
+    return map;
+  }
+  return {};
+}
+
 /** Literal `agents.multi` only: a missing/odd capability list means one agent. */
 export function isMultiAgent(capabilities: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(AGENTS_MULTI);
@@ -45,6 +64,12 @@ export function parseAgent(raw: unknown): AgentInfo | null {
   if (!id) return null;
   const transport = str(r.transport).trim();
   const error = str(r.error).trim();
+  const caps = capabilityMap(r.capabilities);
+  const capabilities = Array.isArray(r.capabilities)
+    ? r.capabilities.filter((item): item is string => typeof item === 'string')
+    : Object.entries(caps)
+        .filter(([, on]) => on)
+        .map(([bit]) => bit);
   return {
     id,
     name: str(r.name).trim() || id,
@@ -53,9 +78,8 @@ export function parseAgent(raw: unknown): AgentInfo | null {
     // Only an explicit `false` marks an agent unusable; an old bridge that
     // omits the field must not paint a warning.
     running: typeof r.running === 'boolean' ? r.running : true,
-    capabilities: Array.isArray(r.capabilities)
-      ? r.capabilities.filter((item): item is string => typeof item === 'string')
-      : [],
+    capabilities,
+    caps,
     error: error || null,
   };
 }

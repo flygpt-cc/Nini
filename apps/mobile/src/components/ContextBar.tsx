@@ -55,6 +55,7 @@ export function ContextBar({
   projects,
   selectedProjectId,
   agentLabel,
+  agentSupportsModel,
   onOpenProjects,
   onOpenModel,
   onAgentHint,
@@ -67,6 +68,7 @@ export function ContextBar({
     projects,
     selectedProjectId,
     agentLabel,
+    agentSupportsModel,
   });
 
   const press = (chip: ContextChip) => {

@@ -23,6 +23,7 @@ import { ActionSheetIOS, Alert, Platform } from 'react-native';
 import type { Session } from '../api/types';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
+import { hasAgentCap, sessionAgent } from './agentCaps';
 import { deleteSessionCopy } from './delete';
 import { pinActionFor } from './pin';
 
@@ -47,7 +48,7 @@ type AlertButton = {
 };
 
 export function useSessionActions(): SessionActionsController {
-  const { deleteSession, setPinned, renameSession, canPin, canRename } = useStore();
+  const { deleteSession, setPinned, renameSession, canPin, canRename, agents } = useStore();
   const [toast, setToast] = useState<string | null>(null);
   const dismissToast = useCallback(() => setToast(null), []);
   const [renameTarget, setRenameTarget] = useState<Session | null>(null);
@@ -80,9 +81,14 @@ export function useSessionActions(): SessionActionsController {
   const requestActions = useCallback(
     (session: Session) => {
       const title = session.title || session.id;
-      const pinAction = pinActionFor(session, canPin);
+      // ADR-0006: the daemon bit is a union; hide the entry when *this row's*
+      // agent does not declare it (unknown agent ⇒ unchanged).
+      const agent = sessionAgent(session);
+      const canPinRow = canPin && hasAgentCap(agents, agent, 'sessions.pin');
+      const canRenameRow = canRename && hasAgentCap(agents, agent, 'sessions.rename');
+      const pinAction = pinActionFor(session, canPinRow);
       // Contract §35: hidden entirely on a service without the capability.
-      const renameAction = canRename;
+      const renameAction = canRenameRow;
 
       const runPin = () => {
         void (async () => {
@@ -174,7 +180,7 @@ export function useSessionActions(): SessionActionsController {
       buttons.push({ text: t('session.delete'), style: 'destructive', onPress: confirmDelete });
       Alert.alert(title, undefined, buttons);
     },
-    [canPin, canRename, deleteSession, setPinned],
+    [agents, canPin, canRename, deleteSession, setPinned],
   );
 
   return {

@@ -55,6 +55,12 @@ export interface ContextBarInput {
   selectedProjectId?: string | null;
   /** Display label of the session's agent; empty falls back to “agent”. */
   agentLabel?: string | null;
+  /**
+   * `sessions.model` for **this session's agent** (`sessions/agentCaps.ts`).
+   * `null`/`undefined` = unknown (no catalogue / agent not listed) ⇒ keep the
+   * daemon decision; `false` ⇒ the model chip is inert even if the union has it.
+   */
+  agentSupportsModel?: boolean | null;
 }
 
 /** `项目名 · 相对路径`, or the project name alone when `sessions.path` is empty. */
@@ -104,7 +110,8 @@ export function contextBarChips(input: ContextBarInput): ContextChip[] {
 
   const sessionModel = typeof input.session?.model === 'string' ? input.session.model : '';
   const model = shortModelLabel(sessionModel) || t('mobile.context.model.none');
-  const modelInteractive = hasModelCapability(input.capabilities);
+  const modelInteractive =
+    hasModelCapability(input.capabilities) && input.agentSupportsModel !== false;
   chips.push({
     kind: 'model',
     glyph: '◇',

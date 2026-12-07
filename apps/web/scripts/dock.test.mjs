@@ -438,7 +438,7 @@ test('14. 只有「运行中 && 有草稿 && 支持 steer」才在上下文行�
 
   // 组件接线：Composer 计算 boolean → ContextBar 只在 true 时渲染。
   assert.match(COMPOSER, /const steerHint = showSteerHint\(\{ running, hasDraft, steer: steerOn \}\)/);
-  assert.match(COMPOSER, /<ContextBar steerHint=\{steerHint\} \/>/);
+  assert.match(COMPOSER, /<ContextBar steerHint=\{steerHint\} steerQueue=\{queueOn\} \/>/);
   assert.match(CONTEXT_BAR, /\{steerHint && \(/);
   assert.match(CONTEXT_BAR, /data-composer-steer-hint="1"/);
   // 行尾一句 11px 弱化文案。

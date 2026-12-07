@@ -112,6 +112,7 @@ import {
 import { checkpointContinuePrompt } from '../store/checkpoints';
 import { subagentSummaryOf } from '../sessions/subagents';
 import type { SubagentChild } from '../sessions/subagents';
+import { capsForAgent, hasCap, sessionAgent as agentOfSession } from '../sessions/agentCaps';
 import { countsForSummary } from '../sessions/running';
 import { sessionProjectId } from '../sessions/projects';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
@@ -207,7 +208,7 @@ export function ChatScreen({
     createSession,
     api,
     config,
-    canSteer,
+    canSteer: canSteerDaemon,
     capabilities,
     agents: agentCatalogue,
     projects,
@@ -215,6 +216,16 @@ export function ChatScreen({
     moveSessionToProject,
   } = useStore();
   const session = getSession(state, sessionId);
+  // ADR-0006: the daemon union is not this conversation's agent. Every feature
+  // below reads the per-agent map (`sessions/agentCaps.ts`); unknown ⇒ true.
+  const agentCaps = useMemo(
+    () => capsForAgent(agentCatalogue, agentOfSession(session)),
+    [agentCatalogue, session],
+  );
+  const canSteer = canSteerDaemon && hasCap(agentCaps, 'prompt.steer');
+  const canQueue = hasCap(agentCaps, 'prompt.queue');
+  const agentSupportsSubagents = hasCap(agentCaps, 'sessions.subagents');
+  const agentSupportsModel = hasCap(agentCaps, 'sessions.model');
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
   /**
    * Design §6.3 (third pass): reasoning lives inside its own message again
@@ -271,8 +282,12 @@ export function ChatScreen({
    * 无额外请求），任务数取 store 拉回的 `state.jobs`。
    */
   const runningCounts = useMemo(
-    () => countsForSummary(subagentSummaryOf(session), jobs),
-    [session, jobs],
+    () => {
+      const counts = countsForSummary(subagentSummaryOf(session), jobs);
+      // ADR-0006: an agent without `sessions.subagents` has no ⇉ segment.
+      return agentSupportsSubagents ? counts : { ...counts, subagents: 0 };
+    },
+    [agentSupportsSubagents, session, jobs],
   );
   /**
    * 390 pt 的头部装不下四段（状态字 + 收纳 + 两个工具标签 + Stop）：
@@ -290,8 +305,9 @@ export function ChatScreen({
           // §8-5 markers are not emitted on Web yet either; the model accepts
           // them, the merged reference (and this port) leave them out.
           events: [],
-          // §33: the parent aggregate the session row already carries.
-          subagents: subagentSummaryOf(session),
+          // §33: the parent aggregate the session row already carries. An agent
+          // without `sessions.subagents` renders no tail row (ADR-0006).
+          subagents: agentSupportsSubagents ? subagentSummaryOf(session) : null,
           // §7 / §25: the tail `background` row (second tail block, after
           // `subagent`). Empty ⇒ no row at all.
           jobs,
@@ -302,7 +318,7 @@ export function ChatScreen({
           hasOlder: history?.hasMore === true,
         },
       ),
-    [history, jobs, messages, session],
+    [agentSupportsSubagents, history, jobs, messages, session],
   );
   /**
    * The list is inverted: index 0 renders at the bottom, so `data[0]` is the
@@ -801,10 +817,18 @@ export function ChatScreen({
         if (readOnly) return;
         // The keyboard shortcut runs the same ADR-0007 action as the slot.
         if (command === 'send') {
-          runAction(composerAction({ capable: canSteer, running, hasDraft, longPress: false }));
+          runAction(
+            composerAction({
+              capable: canSteer,
+              queueCapable: canQueue,
+              running,
+              hasDraft,
+              longPress: false,
+            }),
+          );
         } else void stop();
       }),
-    [canSteer, hasDraft, readOnly, runAction, running, stop],
+    [canQueue, canSteer, hasDraft, readOnly, runAction, running, stop],
   );
 
   // ---------------------------------------------------- completion behaviour
@@ -1577,7 +1601,7 @@ export function ChatScreen({
                       onPress={() =>
                         void send({
                           priority: true,
-                          delivery: canSteer && running ? 'queue' : undefined,
+                          delivery: canQueue && running ? 'queue' : undefined,
                         })
                       }
                       disabled={!canSend || sending}
@@ -1603,13 +1627,20 @@ export function ChatScreen({
                   <Pressable
                     onPress={() =>
                       runAction(
-                        composerAction({ capable: canSteer, running, hasDraft, longPress: false }),
+                        composerAction({
+                          capable: canSteer,
+                          queueCapable: canQueue,
+                          running,
+                          hasDraft,
+                          longPress: false,
+                        }),
                       )
                     }
                     // Long-press: ↑ on idle, `delivery:"queue"` while a turn runs.
                     onLongPress={() => {
                       const action = composerAction({
                         capable: canSteer,
+                        queueCapable: canQueue,
                         running,
                         hasDraft,
                         longPress: true,
@@ -1663,6 +1694,7 @@ export function ChatScreen({
                 projects={projects}
                 selectedProjectId={selectedProjectId}
                 agentLabel={agentName}
+                agentSupportsModel={agentSupportsModel}
                 onOpenProjects={() => setProjectSheetOpen(true)}
                 onOpenModel={onOpenModel}
                 onAgentHint={showAgentHint}
@@ -1710,6 +1742,7 @@ export function ChatScreen({
         sessionId={sessionId}
         client={api}
         capabilities={capabilities}
+        subagentsSupported={agentSupportsSubagents}
         jobs={jobs}
         onRefreshJobs={() => void loadJobs(sessionId)}
         onClose={() => setRunningPanelOpen(false)}
