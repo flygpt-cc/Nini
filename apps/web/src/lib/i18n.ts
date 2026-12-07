@@ -3498,6 +3498,68 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已取回排队消息：按 Enter 改为插话，或 ctrl+Enter 重新排队',
     en: 'Took the queued message back: press Enter to steer, or ctrl+Enter to queue again',
   },
+
+  /* -------------------------------------------------- remote restart (daemon) */
+  'restart.card.title': {
+    zh: '守护进程',
+    en: 'Daemon',
+  },
+  'restart.card.hint': {
+    zh: '重启这台机器上的 nini 服务。正在运行的回合会被中断。',
+    en: 'Restart the nini service on this machine. Running turns are interrupted.',
+  },
+  'restart.action': {
+    zh: '重启服务',
+    en: 'Restart service',
+  },
+  'restart.confirm.title': {
+    zh: '重启服务？',
+    en: 'Restart the service?',
+  },
+  'restart.confirm.body': {
+    zh: '会断开所有客户端的连接，服务重启约需 2–5 秒。',
+    en: 'Every client will disconnect. The restart takes about 2–5 seconds.',
+  },
+  'restart.confirm.action': {
+    zh: '确认重启',
+    en: 'Restart now',
+  },
+  'restart.state.restarting': {
+    zh: '正在重启…',
+    en: 'Restarting…',
+  },
+  'restart.state.restartingHint': {
+    zh: '最多等待 30 秒；超时会给出可通过 SSH 执行的恢复命令。',
+    en: 'Waiting up to 30 seconds; a timeout prints the recovery command to run over SSH.',
+  },
+  'restart.state.busy': {
+    zh: '另一个重启正在进行中，正在等待服务恢复…',
+    en: 'Another restart is already in progress — waiting for the service to come back…',
+  },
+  'restart.state.recovered': {
+    zh: '已重启 · 版本 {version}',
+    en: 'Restarted · version {version}',
+  },
+  'restart.state.timeout': {
+    zh: '服务没有在 30 秒内恢复。',
+    en: 'The service did not come back within 30 seconds.',
+  },
+  'restart.state.timeoutHint': {
+    zh: '在这台机器上通过 SSH 执行下面这条命令手动恢复：',
+    en: 'Recover it by running this on the machine over SSH:',
+  },
+  'restart.state.failed': {
+    zh: '重启请求失败：{message}',
+    en: 'The restart request failed: {message}',
+  },
+  'restart.lastError': {
+    zh: '上次重启失败：{error}',
+    en: 'The last restart failed: {error}',
+  },
+  'restart.lastErrorHint': {
+    zh: '如果服务当前没有响应，请在机器上通过 SSH 执行：',
+    en: 'If the service is not answering, run this on the machine over SSH:',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */
