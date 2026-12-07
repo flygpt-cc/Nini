@@ -57,6 +57,28 @@
   自动启动的 `--workspace` 是当前目录（与手动 `nini serve --detach` 相同）；工作区模式下
   `NINI_HOME` 指向当前工作区目录（与 `nini workspace use --restart` 一致），不会写到根目录。
 
+### 重启与升级（restart / upgrade）
+
+- `nini serve --detach` 成功后额外写 `<NINI_HOME>/service.json`（0600，临时文件 + `os.replace` 原子写）：
+  `pid` / `host` / `port` / `workspace` / `argv` / `started_at` / `version`。`nini restart` 靠它复现参数。
+- `nini restart [--port N] [--workspace PATH] [--timeout 10] [--json]`：读 `service.pid` +
+  `service.json` → 记录旧版本（`/api/info.version`）→ `SIGTERM`，超过 `--timeout` 再 `SIGKILL` →
+  确认端口释放 → 用同一 host/port/workspace 与当前 `NINI_HOME` 跑 `nini serve --detach` →
+  健康检查 → 打印「旧版本 → 新版本」、pid、URL。
+  - 老安装没有 `service.json`：从 `ps -o command= -p <pid>` 解析 `--host/--port/--workspace`；
+    解析失败则回退 `127.0.0.1:4096` + 当前目录，并明确提示这是一次回退。
+  - 进程原本没在跑：清理残留记录后直接启动，并说明「原本没在跑」。
+  - 端口被别的进程占用 / 新进程启动失败 / 健康检查超时：非零退出 + 明确文案，并给出**恢复命令**
+    （此时旧进程已停止，服务不可用）。
+  - `--json`：stdout 一行 JSON（`ok` / `pid` / `host` / `port` / `workspace` / `url` / `old_version` /
+    `new_version`），诊断行走 stderr。
+- `nini upgrade [--check] [--source PATH] [--no-restart] [--json]`：
+  - 安装方式探测：`--source` > `NINI_SOURCE` > 源码布局（`~/.nini/cli` venv 配 `~/.nini/src/Nini`
+    检出，跑其 `scripts/install-cli.sh`）> 打包安装（`<运行 nini 的解释器> -m pip install --upgrade
+    nini-cli`）。**始终使用运行 `nini` 的那个解释器**（`sys.executable`）。
+  - `--check` 只读：PyPI JSON 的版本 vs 本地；任何网络错误都非零退出，且不安装、不重启。
+  - 升级后默认 `restart`（服务没在跑则跳过并提示）；`--no-restart` 只升级。
+
 ### 会话 / 流式
 
 - CLI：`nini run "<prompt>"` 单轮流式；`nini attach [session]` 进入交互式会话。`--json` 把事件流按
@@ -391,7 +413,7 @@ language        en (--lang)          # 或 zh (NINI_LANG) / zh (config) / en (LC
 - 两种语言都没有 → 直接把 key 打出来并告警（便于在 UI 里一眼看到缺口，而不是空白）；
 - 占位符缺失 / 拼错 → 原样返回模板并告警，不会抛异常打断命令。
 
-**覆盖范围**（`apps/nini-cli/nini_cli/i18n.py`，`CATALOG` 共 401 key，其中 37 条直接沿用 `COPY.md`）：
+**覆盖范围**（`apps/nini-cli/nini_cli/i18n.py`，`CATALOG` 共 554 key，其中 37 条直接沿用 `COPY.md`）：
 
 | 位置 | key 前缀 / 举例 |
 | --- | --- |
@@ -404,6 +426,7 @@ language        en (--lang)          # 或 zh (NINI_LANG) / zh (config) / en (LC
 | 上下文截断 | `error.contextTruncated.*`（`nini status` 的 `context` 行，来自 `/api/info` 的 `context`） |
 | 自动启动 | `cli.service.*`（已启动 / 不认 token / 端口被占 / 只能本机 / 锁超时 / 启动失败）、`cli.hint.*` |
 | `nini serve` | `cli.serve.*`（端口占用 / 公网绑定告警 / 启动中 / 未就绪 / 已启动） |
+| `nini restart` / `nini upgrade` | `cli.restart.*`（旧参数恢复 / 停止 / SIGKILL / 端口占用 / 启动失败 / 恢复命令）、`cli.upgrade.*`（版本对比 / 网络错误 / 安装 / 跳过重启） |
 | `nini doctor` | `cli.doctor.*`（各检查项 detail 与汇总）、`cli.table.check` / `cli.table.detail` |
 | `nini import opencode` | `import.progress`、`import.done.title`、`cli.import.*`（表头、行标签、跳过、MCP、模型 key 提示、`--opt*` 选项说明） |
 | 审批提示 | `cli.permission.*`（`[y]允许 [a]本会话… [t]本轮… [A]本轮全部 [N]拒绝`、超时、中断、无法识别的回答） |

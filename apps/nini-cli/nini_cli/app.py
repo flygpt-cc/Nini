@@ -24,11 +24,13 @@ from nini_cli.commands import config_cmd, import_cmd, provider_cmd  # noqa: E402
 from nini_cli.commands import doctor as doctor_cmd  # noqa: E402
 from nini_cli.commands import mcp as mcp_cmd  # noqa: E402
 from nini_cli.commands import pair as pair_cmd  # noqa: E402
+from nini_cli.commands import restart as restart_cmd  # noqa: E402
 from nini_cli.commands import run as run_cmd  # noqa: E402
 from nini_cli.commands import serve as serve_cmd  # noqa: E402
 from nini_cli.commands import sessions as sessions_cmd  # noqa: E402
 from nini_cli.commands import status as status_cmd  # noqa: E402
 from nini_cli.commands import token as token_cmd  # noqa: E402
+from nini_cli.commands import upgrade as upgrade_cmd  # noqa: E402
 from nini_cli.commands import workspace as workspace_cmd  # noqa: E402
 from nini_cli.i18n import SOURCE_FLAG, clear_language, set_language, t  # noqa: E402
 
@@ -143,6 +145,8 @@ def main(
 
 
 app.command("serve", help=t("cli.help.serve"))(serve_cmd.serve)
+app.command("restart", help=t("cli.help.restart"))(restart_cmd.restart)
+app.command("upgrade", help=t("cli.help.upgrade"))(upgrade_cmd.upgrade)
 app.command("status", help=t("cli.help.status"))(status_cmd.status)
 app.command("ls", help=t("cli.help.ls"))(sessions_cmd.ls)
 app.command("new", help=t("cli.help.new"))(sessions_cmd.new)

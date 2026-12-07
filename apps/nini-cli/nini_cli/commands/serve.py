@@ -14,19 +14,22 @@ Two modes, same command:
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import sqlite3
 import subprocess
 import sys
+import tempfile
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
 import httpx
 import typer
 
-from nini_cli import ui
+from nini_cli import __version__, ui
 from nini_cli.i18n import t
 
 
@@ -184,6 +187,20 @@ def serve(
             env=env,
         )
     _write_pid(pid_path, process.pid)
+    # `nini restart` replays these exact parameters; `service.pid` alone says
+    # "something runs" but never *what* to start again.
+    write_service_state(
+        home,
+        {
+            "pid": process.pid,
+            "host": host,
+            "port": port,
+            "workspace": str(workspace_path),
+            "argv": argv[1:],
+            "started_at": datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
+            "version": __version__,
+        },
+    )
 
     if not _wait_healthy(probe_host, port):
         ui.error(
@@ -196,6 +213,7 @@ def serve(
         for line in _log_tail(log_path):
             ui.line(f"  {line}", style="dim")
         _write_pid(pid_path, None)
+        write_service_state(home, None)
         raise typer.Exit(1)
 
     _report_database(home)
@@ -239,6 +257,70 @@ def _port_in_use(host: str, port: int, timeout: float = 0.5) -> bool:
 
 def _pid_path(home: Path) -> Path:
     return home / "service.pid"
+
+
+def service_state_path(home: Path) -> Path:
+    """``service.json`` — the parameters `nini restart` replays."""
+    return home / "service.json"
+
+
+def write_service_state(home: Path, payload: dict[str, object] | None) -> None:
+    """Atomically write (or remove) ``service.json`` with mode 0600.
+
+    ``payload=None`` deletes the file: a start that never became healthy must
+    not leave a record that a later restart would replay.
+    """
+    path = service_state_path(home)
+    if payload is None:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    body = json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        descriptor, temp = tempfile.mkstemp(dir=path.parent, prefix=".service.", suffix=".tmp")
+        temp_path = Path(temp)
+        try:
+            os.fchmod(descriptor, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+                handle.write(body)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(temp_path, path)
+            os.chmod(path, 0o600)
+        finally:
+            temp_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def read_service_state(home: Path) -> dict[str, object]:
+    """The recorded start parameters, or ``{}`` on a pre-restart install."""
+    try:
+        payload = json.loads(service_state_path(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return payload if isinstance(payload, dict) else {}
+
+
+def live_pid(home: Path) -> int | None:
+    """The pid from ``service.pid`` when it is alive; a stale file is removed."""
+    return _live_pid(home)
+
+
+def clear_pid(home: Path) -> None:
+    _write_pid(_pid_path(home), None)
+
+
+def probe_host(host: str) -> str:
+    """The address a client dials for a bind address (``0.0.0.0`` becomes loopback)."""
+    return _probe_host(host)
+
+
+def port_in_use(host: str, port: int) -> bool:
+    return _port_in_use(_probe_host(host), port)
 
 
 def _read_pid(home: Path) -> int | None:
@@ -296,4 +378,15 @@ def _log_tail(path: Path, lines: int = 12) -> list[str]:
     return content[-lines:]
 
 
-__all__ = ["serve"]
+__all__ = [
+    "DEFAULT_PORT",
+    "START_TIMEOUT_S",
+    "clear_pid",
+    "live_pid",
+    "port_in_use",
+    "probe_host",
+    "read_service_state",
+    "serve",
+    "service_state_path",
+    "write_service_state",
+]

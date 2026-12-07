@@ -669,6 +669,14 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "查看配置，或设置中继地址（relay.url）。",
         "Show config, or set the relay URL (relay.url).",
     ),
+    "cli.help.restart": (
+        "停止并重启 nini-service（沿用记录的端口与工作区）。",
+        "Stop and restart nini-service (reusing its port and workspace).",
+    ),
+    "cli.help.upgrade": (
+        "升级 nini-cli 并重启 service；--check 只看有没有新版。",
+        "Upgrade nini-cli and restart the service; --check only looks.",
+    ),
     # ------------------------------------------------------------ CLI: config
     "cli.config.file": ("machine.json：{path}", "machine.json: {path}"),
     "cli.config.serviceDown": (
@@ -796,6 +804,106 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     ),
     "cli.serve.logLine": ("  日志：{path}", "  log:   {path}"),
     "cli.serve.pidLine": ("  pid：{path}", "  pid:   {path}"),
+    # ----------------------------------------------------------- CLI: restart
+    "cli.restart.notRunning": (
+        "nini-service 原本没在运行（残留记录已清理），直接启动。",
+        "nini-service was not running (stale record cleared); starting it now.",
+    ),
+    "cli.restart.stateFromPs": (
+        "旧安装没有 service.json，已从进程命令行恢复端口与工作区。",
+        "no service.json on this install; port and workspace came from the process command line.",
+    ),
+    "cli.restart.stateDefault": (
+        "无法确定旧参数，回退默认：端口 4096、工作区 {workspace}"
+        "（如需更改请加 --port / --workspace）。",
+        "could not read the old parameters; falling back to port 4096 and workspace "
+        "{workspace} (pass --port / --workspace to change that).",
+    ),
+    "cli.restart.stopping": ("停止旧进程 pid {pid}…", "stopping the old process (pid {pid})…"),
+    "cli.restart.killed": (
+        "pid {pid} 未在 {seconds}s 内退出，已发送 SIGKILL。",
+        "pid {pid} did not exit within {seconds}s; sent SIGKILL.",
+    ),
+    "cli.restart.spawnTimeout": (
+        "等待 `nini serve --detach` 超时（{seconds}s）。",
+        "waiting for `nini serve --detach` timed out ({seconds}s).",
+    ),
+    "cli.restart.portBusy": (
+        "{host}:{port} 仍被占用 —— 占用者不是刚停掉的 service。",
+        "port {port} on {host} is still in use — something other than the old service holds it.",
+    ),
+    "cli.restart.portBusyHint": (
+        "用 `lsof -i :{port}` 找到占用进程，或加 `--port <其他>` 重启。",
+        "find the holder with `lsof -i :{port}`, or restart with `--port <other>`.",
+    ),
+    "cli.restart.startFailed": (
+        "新 service 启动失败（退出码 {code}，工作区 {workspace}）。旧进程已停止，服务当前不可用。",
+        "the new service failed to start (exit code {code}, workspace {workspace}). "
+        "The old process is gone, so nothing is serving right now.",
+    ),
+    "cli.restart.unhealthy": (
+        "新 service 在 {seconds}s 内没有通过健康检查（端口 {port}）。",
+        "the new service did not answer its health check within {seconds}s (port {port}).",
+    ),
+    "cli.restart.recover": (
+        "恢复：修好上面的问题后运行 `nini serve --detach --host {host} "
+        "--port {port} --workspace {workspace}`。",
+        "to recover, fix the error above and run `nini serve --detach --host {host} "
+        "--port {port} --workspace {workspace}`.",
+    ),
+    "cli.restart.ok": (
+        "nini-service 已重启 — pid {pid}，{url}（{old} → {new}）",
+        "nini-service restarted — pid {pid}, {url} ({old} → {new})",
+    ),
+    "cli.restart.versionUnknown": ("版本未知", "version unknown"),
+    # ----------------------------------------------------------- CLI: upgrade
+    "cli.upgrade.available": (
+        "有新版本：{local} → {latest}（运行 `nini upgrade` 安装）",
+        "update available: {local} → {latest} (run `nini upgrade`)",
+    ),
+    "cli.upgrade.latest": ("已是最新：{version}", "already up to date: {version}"),
+    "cli.upgrade.network": (
+        "检查更新失败：{detail}（网络不可用，未改动任何东西）",
+        "update check failed: {detail} (network is down; nothing was changed)",
+    ),
+    "cli.upgrade.index": (
+        "包索引返回 HTTP {status}：{url}",
+        "the package index answered HTTP {status}: {url}",
+    ),
+    "cli.upgrade.indexShape": (
+        "包索引响应无法解析：{detail}",
+        "cannot parse the package index response: {detail}",
+    ),
+    "cli.upgrade.sourceMissing": (
+        "{path} 下没有 scripts/install-cli.sh，无法从源码升级",
+        "no scripts/install-cli.sh under {path}; cannot upgrade from source",
+    ),
+    "cli.upgrade.installing": (
+        "用 {kind} 安装 {package}…",
+        "installing {package} via {kind}…",
+    ),
+    "cli.upgrade.failed": (
+        "升级失败（退出码 {code}）",
+        "upgrade failed (exit code {code})",
+    ),
+    "cli.upgrade.done": ("nini-cli 已升级：{old} → {new}", "nini-cli upgraded: {old} → {new}"),
+    "cli.upgrade.doneUnknown": (
+        "nini-cli 已升级（新版本号未知，重开终端后生效）。",
+        "nini-cli upgraded (new version unknown; reopen the terminal to use it).",
+    ),
+    "cli.upgrade.restartSkipped": (
+        "已按要求不重启（--no-restart）；新版本在下次 `nini serve --detach` 后生效。",
+        "restart skipped as requested (--no-restart); the new version applies on the "
+        "next `nini serve --detach`.",
+    ),
+    "cli.upgrade.serviceDown": (
+        "nini-service 没在运行，跳过重启。",
+        "nini-service is not running; skipping the restart.",
+    ),
+    "cli.upgrade.restartFailed": (
+        "nini-cli 已升级，但重启失败：{detail}（运行 `nini restart` 可重试）",
+        "nini-cli was upgraded, but the restart failed: {detail} (retry with `nini restart`)",
+    ),
     "cli.hint.startService": (
         "先启动一个：`nini serve`，或设置 NINI_SERVICE_URL",
         "start one with `nini serve`, or set NINI_SERVICE_URL",
