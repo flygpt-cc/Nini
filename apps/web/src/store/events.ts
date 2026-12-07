@@ -99,6 +99,16 @@ export interface DataState {
    * makes a pinned session visible before its page was ever loaded.
    */
   pinnedIds: string[];
+  /**
+   * Contract §32: monotonic local pin intent counter.
+   *
+   * `setSessionPinned` bumps it on the optimistic step and again on the
+   * authoritative acknowledgement. A list request records the value when it is
+   * sent and compares it when the response lands: a mismatch means the user
+   * changed a pin while the page was in flight, so that page is *stale for
+   * pinning* and must not replace the local block (`applyPinPage`, R2/R3).
+   */
+  pinVersion: number;
   activeSessionId?: string;
   messages: Record<string, string[]>;
   messageById: Record<string, Message>;
@@ -639,7 +649,8 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
             // to the 「达到上限」 sentence instead of claiming a budget.
             budgetHit,
             tokensUsed: Math.max(0, num(data.tokens_used)),
-            budget: typeof data.budget === 'number' && Number.isFinite(data.budget) ? data.budget : null,
+            budget:
+              typeof data.budget === 'number' && Number.isFinite(data.budget) ? data.budget : null,
             at: eventAt(event),
           },
         };

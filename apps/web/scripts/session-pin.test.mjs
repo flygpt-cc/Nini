@@ -27,18 +27,24 @@ const build = await compileForNode(
     path.join(webDir, 'src/lib/sessionPin.ts'),
     path.join(webDir, 'src/lib/sessionGroups.ts'),
     path.join(webDir, 'src/lib/i18n.ts'),
+    path.join(webDir, 'src/store/events.ts'),
   ],
   'nini-session-pin-',
 );
-const { groupSessionList, groupSessions, isPinnedSession } = await build.load(
-  'sessionGroups.js',
-);
-const { applyPinIntent, insertByUpdatedAt, pinListAfterUpdate, pinIdsOf, sortPinned } =
-  await build.load('sessionPin.js');
+const { groupSessionList, groupSessions, isPinnedSession } =
+  await build.load('lib/sessionGroups.js');
+const {
+  applyPinIntent,
+  applyPinPage,
+  insertByUpdatedAt,
+  pinListAfterUpdate,
+  pinIdsOf,
+  sortPinned,
+} = await build.load('lib/sessionPin.js');
+const { applyEvent } = await build.load('store/events.js');
 
 const NOW = new Date(2026, 11, 3, 12, 0, 0);
-const at = (day, hours, minutes = 0) =>
-  new Date(2026, 11, day, hours, minutes, 0).toISOString();
+const at = (day, hours, minutes = 0) => new Date(2026, 11, day, hours, minutes, 0).toISOString();
 
 const row = (id, updated_at, extra = {}) => ({
   id,
@@ -170,7 +176,10 @@ test('a session.updated with pinned_at:null drops the row from the block', () =>
 
 test('pinned_at is authoritative over the legacy `pinned` flag', () => {
   assert.equal(isPinnedSession({ updated_at: at(3, 9, 0), pinned_at: null, pinned: true }), false);
-  assert.equal(isPinnedSession({ updated_at: at(3, 9, 0), pinned_at: '2026-12-03T09:00:00.000Z' }), true);
+  assert.equal(
+    isPinnedSession({ updated_at: at(3, 9, 0), pinned_at: '2026-12-03T09:00:00.000Z' }),
+    true,
+  );
   // Rows that only carry the legacy flag (pre-§32 wire) are still honoured.
   assert.equal(isPinnedSession({ updated_at: at(3, 9, 0), pinned: true }), true);
   assert.equal(isPinnedSession({ updated_at: at(3, 9, 0) }), false);
@@ -209,4 +218,96 @@ test('insertByUpdatedAt puts a revived row mid-list and is idempotent', () => {
   assert.deepEqual(insertByUpdatedAt(['a', 'c'], sessions, 'b'), ['a', 'b', 'c']);
   assert.deepEqual(insertByUpdatedAt(['a', 'b', 'c'], sessions, 'b'), ['a', 'b', 'c']);
   assert.deepEqual(insertByUpdatedAt(['a', 'b'], sessions, 'c'), ['a', 'b', 'c']);
+});
+
+/* ------------------- stale list response vs local pin intent (R1/R2/R3) ---- */
+
+const LOCAL_PIN = '2026-12-03T12:00:05.000Z';
+
+/**
+ * Local state after the user pinned `b`: `pinnedIds` has it and its row carries
+ * the instant. A list request sent *before* that intent is `requestVersion` 4;
+ * the pin bumped the store to 5, so the response that lands now is stale.
+ */
+const pinnedCurrent = () => ({
+  sessions: {
+    a: row('a', at(3, 9, 0)),
+    b: row('b', at(3, 8, 0), { pinned_at: LOCAL_PIN }),
+  },
+  pinnedIds: ['b'],
+});
+
+test('a stale page keeps the pin block and the locally pinned row (R2/R3)', () => {
+  const current = pinnedCurrent();
+  // The response is exactly what the old bug was fed: built before the pin, so
+  // `b` is still in `items` with `pinned_at: null` and `pinned[]` is empty.
+  const page = {
+    items: [row('a', at(3, 9, 0)), row('b', at(3, 8, 0))],
+    pinned: [],
+  };
+  assert.equal(page.items[1].pinned_at, null, 'the response really would clear it');
+
+  const result = applyPinPage(current, page, 4, 5);
+
+  // R2: the block is untouched — asserted exactly, so a later refresh cannot be
+  // what "restores" it.
+  assert.deepEqual(result.pinnedIds, ['b']);
+  assert.equal(result.appliedPins, false);
+  // R3: the row's pin instant survives the stale response.
+  assert.equal(result.sessions.b.pinned_at, LOCAL_PIN);
+  // The stale block's rows are not smuggled back in either.
+  assert.deepEqual(Object.keys(result.sessions).sort(), ['a', 'b']);
+});
+
+test('a stale page with other pinned rows cannot graft them onto the block', () => {
+  const current = pinnedCurrent();
+  const stray = row('stray', at(2, 9, 0), { pinned_at: '2026-12-02T10:00:00.000Z' });
+  const result = applyPinPage(current, { items: [], pinned: [stray] }, 4, 5);
+  assert.deepEqual(result.pinnedIds, ['b']);
+  assert.equal(result.sessions.stray, undefined);
+});
+
+test('a missing pinned key keeps the block instead of inventing [] (R1)', () => {
+  const current = pinnedCurrent();
+  const page = { items: [row('a', at(3, 9, 0))] };
+  assert.equal('pinned' in page, false);
+
+  const result = applyPinPage(current, page, 5, 5);
+  assert.deepEqual(result.pinnedIds, ['b'], 'absent is not empty');
+  assert.equal(result.sessions.b.pinned_at, LOCAL_PIN);
+  assert.equal(result.appliedPins, false);
+});
+
+test('a version-equal response applies a real unpin (cross-device)', () => {
+  const current = pinnedCurrent();
+  // This response was built *after* the unpin: `b` is back in `items` with
+  // `pinned_at: null` and the block no longer lists it.
+  const page = {
+    items: [row('a', at(3, 9, 0)), row('b', at(3, 8, 0))],
+    pinned: [],
+  };
+  const result = applyPinPage(current, page, 5, 5);
+  assert.deepEqual(result.pinnedIds, []);
+  assert.equal(result.appliedPins, true);
+  assert.equal(result.sessions.b.pinned_at, null);
+});
+
+test('a session.updated event with pinned_at:null still drops the pin', () => {
+  const current = pinnedCurrent();
+  const state = {
+    ...current,
+    lastSeq: 8,
+    sessionOrder: ['a', 'b'],
+    pinVersion: 5,
+  };
+  const patch = applyEvent(state, {
+    v: 1,
+    seq: 9,
+    ts: '2026-12-03T12:00:06.000Z',
+    type: 'session.updated',
+    // The authoritative event is not a list response: it always applies.
+    data: { session: { ...row('b', at(3, 8, 0)), pinned_at: null } },
+  });
+  assert.deepEqual(patch.pinnedIds, []);
+  assert.equal(patch.sessions.b.pinned_at, null);
 });

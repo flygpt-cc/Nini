@@ -426,6 +426,96 @@ test('the pin block is capped at 50 and overflow pins still show in their day', 
 
 /* --------------------------------------------------------------- optimistic pure */
 
+/* ------------------- stale list response vs local pin intent (R1/R3) -------- */
+
+const LOCAL_PIN = at(2026, 12, 3, 9, 30);
+
+/** Local state after the user pinned `b`; the store's intent counter is 2. */
+const staleBase = () => ({
+  ...stateWith([
+    session('a', at(2026, 12, 3, 9, 0)),
+    session('b', at(2026, 12, 3, 8, 0), { pinned_at: LOCAL_PIN }),
+  ]),
+  pinVersion: 2,
+});
+
+test('a stale page cannot clear a pin the user just made (R3)', () => {
+  const state = staleBase();
+  // Built before the pin: `b` is still in `items` with `pinned_at: null` and the
+  // block is empty. This is exactly the payload that made 置顶 disappear.
+  const page = {
+    items: [session('a', at(2026, 12, 3, 9, 0)), session('b', at(2026, 12, 3, 8, 0))],
+    pinned: [],
+  };
+  assert.equal(page.items[1].pinned_at, null, 'the response really would clear it');
+
+  const rows = pin.applyPinPage(state.sessions, page, 1, state.pinVersion);
+  assert.equal(rows.find((row) => row.id === 'b').pinned_at, LOCAL_PIN);
+
+  // The reducer is the second belt (React may not have flushed the optimistic
+  // dispatch yet): it compares the request version against its own state.
+  const next = chatReducer(state, { type: 'sessions', sessions: rows, requestPinVersion: 1 });
+  assert.deepEqual(
+    pinnedSessions(next).map((item) => item.id),
+    ['b'],
+  );
+  assert.equal(next.sessions.b.pinned_at, LOCAL_PIN);
+  // A list response is not a pin intent: the counter does not move.
+  assert.equal(next.pinVersion, 2);
+});
+
+test('a missing pinned key keeps the derived block (R1)', () => {
+  const state = staleBase();
+  const page = { items: [session('a', at(2026, 12, 3, 9, 0))] };
+  assert.equal('pinned' in page, false);
+
+  const rows = pin.applyPinPage(state.sessions, page, state.pinVersion, state.pinVersion);
+  const next = chatReducer(state, {
+    type: 'sessions',
+    sessions: rows,
+    requestPinVersion: state.pinVersion,
+  });
+  assert.deepEqual(
+    pinnedSessions(next).map((item) => item.id),
+    ['b'],
+  );
+  assert.equal(next.sessions.b.pinned_at, LOCAL_PIN);
+});
+
+test('a version-equal response applies a real unpin (cross-device)', () => {
+  const state = staleBase();
+  // Built after the unpin: `b` is back in `items` with `pinned_at: null`.
+  const page = {
+    items: [session('a', at(2026, 12, 3, 9, 0)), session('b', at(2026, 12, 3, 8, 0))],
+    pinned: [],
+  };
+  const rows = pin.applyPinPage(state.sessions, page, state.pinVersion, state.pinVersion);
+  assert.equal(rows.find((row) => row.id === 'b').pinned_at, null);
+
+  const next = chatReducer(state, {
+    type: 'sessions',
+    sessions: rows,
+    requestPinVersion: state.pinVersion,
+  });
+  assert.deepEqual(pinnedSessions(next), []);
+});
+
+test('a session.updated event with pinned_at:null still drops the pin', () => {
+  const state = staleBase();
+  const next = chatReducer(state, {
+    type: 'event',
+    event: {
+      v: 1,
+      seq: 7,
+      ts: at(2026, 12, 3, 9, 31),
+      type: 'session.updated',
+      data: { session: { ...session('b', at(2026, 12, 3, 8, 0)), pinned_at: null } },
+    },
+  });
+  assert.deepEqual(pinnedSessions(next), []);
+  assert.equal(next.sessions.b.pinned_at, null);
+});
+
 test('withPinnedAt copies the row and never rewrites updated_at', () => {
   const row = session('a', at(2026, 12, 3, 9, 0));
   const pinned = pin.withPinnedAt(row, at(2026, 12, 3, 9, 30));

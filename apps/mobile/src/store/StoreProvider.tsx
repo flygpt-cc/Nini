@@ -52,7 +52,7 @@ import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runt
 import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
-import { hasPinCapability, pinSessionOnServer } from '../sessions/pin';
+import { applyPinPage, hasPinCapability, pinSessionOnServer } from '../sessions/pin';
 import { mergeSessionPage, resetFromPage } from '../sessions/paging';
 import {
   hasRenameCapability,
@@ -615,6 +615,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (options?: { fresh?: boolean }) => {
       const http = apiRef.current;
       if (!http || !canRequest()) return false;
+      const requestPinVersion = stateRef.current.pinVersion;
       try {
         const page = await http.listSessions(SESSION_PAGE, null, {
           cache: options?.fresh ? false : undefined,
@@ -622,8 +623,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
         if (apiRef.current !== http) return false;
         const merged = resetFromPage(page);
         // Pinned rows are not part of the paged `items`; upsert them so the
-        // timeline can render the 置顶 section from `state.sessions`.
-        dispatch({ type: 'sessions', sessions: [...merged.fresh, ...page.pinned] });
+        // timeline can render the 置顶 section from `state.sessions`. The fold
+        // keeps a `pinned_at` the user changed while this page was in flight
+        // (R3) and never invents an empty block from a missing key (R1).
+        const rows = applyPinPage(
+          stateRef.current.sessions,
+          page,
+          requestPinVersion,
+          stateRef.current.pinVersion,
+        );
+        dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
         sessionCursorRef.current = merged.cursor;
         sessionHasMoreRef.current = merged.hasMore;
         setSessionHasMore(merged.hasMore);
@@ -651,12 +660,25 @@ export function StoreProvider({ children }: PropsWithChildren) {
     if (!sessionHasMoreRef.current || loadingMoreRef.current) return 0;
     loadingMoreRef.current = true;
     setSessionLoadingMore(true);
+    const requestPinVersion = stateRef.current.pinVersion;
     try {
       const page = await http.listSessions(SESSION_PAGE, sessionCursorRef.current);
       if (apiRef.current !== http) return 0;
       const merged = mergeSessionPage(page, Object.keys(stateRef.current.sessions));
-      if (merged.fresh.length > 0) dispatch({ type: 'sessions', sessions: merged.fresh });
-      if (page.pinned.length > 0) dispatch({ type: 'sessions', sessions: page.pinned });
+      // One fold for the new rows *and* the pin block: a page that started
+      // before a local pin/unpin cannot roll that intent back (R3). Filter to
+      // the rows this page actually contributes, so already-loaded rows are not
+      // re-upserted from an older page.
+      const foldIds = new Set([...merged.fresh, ...(page.pinned ?? [])].map((row) => row.id));
+      const rows = applyPinPage(
+        stateRef.current.sessions,
+        page,
+        requestPinVersion,
+        stateRef.current.pinVersion,
+      ).filter((row) => foldIds.has(row.id));
+      if (rows.length > 0) {
+        dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
+      }
       sessionCursorRef.current = merged.cursor;
       sessionHasMoreRef.current = merged.hasMore;
       setSessionHasMore(merged.hasMore);
@@ -1172,10 +1194,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
       return;
     }
     void (async () => {
+      const requestPinVersion = stateRef.current.pinVersion;
       try {
         const page = await http.listSessions(SESSION_PAGE);
         const merged = resetFromPage(page);
-        dispatch({ type: 'sessions', sessions: [...merged.fresh, ...page.pinned] });
+        const rows = applyPinPage(
+          stateRef.current.sessions,
+          page,
+          requestPinVersion,
+          stateRef.current.pinVersion,
+        );
+        dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
         sessionCursorRef.current = merged.cursor;
         sessionHasMoreRef.current = merged.hasMore;
         setSessionHasMore(merged.hasMore);

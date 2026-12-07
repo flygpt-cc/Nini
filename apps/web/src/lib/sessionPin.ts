@@ -11,6 +11,9 @@
  *     id to the head); rolling back is the same call with the previous value;
  *   - `pinListAfterUpdate` re-derives the order after an authoritative session
  *     (`POST/DELETE /pin` response or a `session.updated` event);
+ *   - `applyPinPage` folds one `GET /api/sessions` response into the local
+ *     lists, but a response that started *before* a local pin intent can no
+ *     longer overwrite that intent (see `pinVersion` below);
  *   - `insertByUpdatedAt` puts an unpinned session back into the timeline at the
  *     position its `updated_at` earns (never blindly at the head).
  *
@@ -27,6 +30,24 @@ export interface PinRow {
 export interface PinLists<S extends PinRow> {
   sessions: Record<string, S>;
   pinnedIds: string[];
+}
+
+/**
+ * One `GET /api/sessions` page, narrowed to what the pin fold reads.
+ *
+ * `pinned` is **optional on purpose** (contract §32): a pre-§32 service omits
+ * the key, and a degraded response may too. Absent means "no news", never
+ * "nothing is pinned" — see `applyPinPage` (R1).
+ */
+export interface PinPageLike<S extends PinRow> {
+  items?: readonly S[] | null;
+  pinned?: readonly S[] | null;
+}
+
+/** Result of folding one page: the next lists + whether the block was applied. */
+export interface PinPageResult<S extends PinRow> extends PinLists<S> {
+  /** `true` only when the response's pin block replaced the local one. */
+  appliedPins: boolean;
 }
 
 /** `pinned_at` as a non-empty ISO string, or `null` when not pinned. */
@@ -53,7 +74,7 @@ export function sortPinned<T extends PinRow>(rows: T[]): T[] {
 }
 
 /** The ids the service sent in `pinned[]`, in the order it sent them. */
-export function pinIdsOf(rows: Array<{ id: string }>): string[] {
+export function pinIdsOf(rows: readonly { id: string }[]): string[] {
   const seen = new Set<string>();
   const ids: string[] = [];
   for (const row of rows) {
@@ -86,6 +107,78 @@ export function pinListAfterUpdate<S extends PinRow>(
       return Boolean(session && pinnedAtOf(session));
     })
     .sort((a, b) => comparePinned(sessions[a] as S, sessions[b] as S));
+}
+
+/**
+ * Fold one list response into the local session/pin lists.
+ *
+ * `requestVersion` is the store's `pinVersion` when the request was *sent*;
+ * `currentVersion` is the same counter when the response lands. Every local
+ * pin/unpin intent bumps it, so `currentVersion !== requestVersion` means "the
+ * user changed a pin while this page was in flight" and the response is stale
+ * with respect to pinning.
+ *
+ * Three rules (the bug this fixes: a stale page dropping the pin block):
+ *
+ *   R1 missing `pinned` never clears the block — an absent key is not `[]`;
+ *   R2 a stale response merges the session rows but keeps the local block, so
+ *      ids the user pinned after the request stay pinned;
+ *   R3 in that same stale case the row's `pinned_at` is local, so the response
+ *      cannot null out a pin the user just made.
+ *
+ * A version-equal response is authoritative: it applies the service block, so
+ * an unpin made on another device still lands (the `session.updated` event is a
+ * separate, always-authoritative path).
+ */
+export function applyPinPage<S extends PinRow>(
+  current: PinLists<S>,
+  page: PinPageLike<S>,
+  requestVersion: number,
+  currentVersion: number,
+): PinPageResult<S> {
+  const stalePins = currentVersion !== requestVersion;
+  const hasBlock = Array.isArray(page.pinned);
+  const sessions: Record<string, S> = { ...current.sessions };
+
+  // The paged rows always merge. The block rows are extra (the service keeps
+  // pinned sessions out of `items`), so they only join when the block itself is
+  // authoritative — a stale response must not smuggle a pre-intent pin back in.
+  const incoming: S[] = [];
+  for (const row of Array.isArray(page.items) ? page.items : []) {
+    if (row && typeof row.id === 'string') incoming.push(row);
+  }
+  if (hasBlock && !stalePins) {
+    for (const row of page.pinned as readonly S[]) {
+      if (row && typeof row.id === 'string') incoming.push(row);
+    }
+  }
+
+  const seen = new Set<string>();
+  for (const row of incoming) {
+    if (seen.has(row.id)) continue;
+    seen.add(row.id);
+    const local = sessions[row.id];
+    // A newer local row (an event edited the title while this page was in
+    // flight) wins; otherwise the response is the fresher copy.
+    let next: S = local && local.updated_at > row.updated_at ? local : row;
+    if (stalePins && local) {
+      // R3: pin fields belong to the local intent, not the stale page.
+      next = { ...next, pinned_at: local.pinned_at ?? null } as S;
+    }
+    sessions[row.id] = next;
+  }
+
+  let pinnedIds: string[];
+  let appliedPins = false;
+  if (!hasBlock) {
+    pinnedIds = current.pinnedIds; // R1: no key ⇒ keep the local block
+  } else if (stalePins) {
+    pinnedIds = current.pinnedIds; // R2: a pre-intent block cannot roll it back
+  } else {
+    pinnedIds = pinIdsOf(page.pinned as readonly S[]);
+    appliedPins = true;
+  }
+  return { sessions, pinnedIds, appliedPins };
 }
 
 /**

@@ -23,7 +23,6 @@ import {
   type ConnectionMode,
   type EventOptions,
   type RelayHooks,
-  type SessionsPage,
 } from '../lib/api';
 import { t } from '../lib/i18n';
 import { importDecision, hasAgentHistoryCapability } from '../lib/agentHistory';
@@ -31,11 +30,17 @@ import { defaultAgentId, isMultiAgent, type AgentCatalogue } from '../lib/agents
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
-import { parseMessagePage, parseSession, parseSnapshot, rec } from '../lib/parse';
+import {
+  parseMessagePage,
+  parseSession,
+  parseSnapshot,
+  rec,
+  type SessionsPage,
+} from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
 import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
-import { applyPinIntent, pinIdsOf, insertByUpdatedAt } from '../lib/sessionPin';
+import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
 import {
   normalizeSessionTitle,
   renameFailureMessage,
@@ -370,20 +375,6 @@ function indexSessions(sessions: Session[]): {
 }
 
 /**
- * Merge a session-list response's `pinned[]` block (contract §32) into a session
- * index and return the ordered pin ids.
- *
- * Pinned sessions are *not* in the paged `items`, so without this a session
- * pinned on another client (or before this tab loaded its page) would be
- * invisible. The service order (`pinned_at DESC`) is kept as-is.
- */
-function mergePinnedBlock(index: Record<string, Session>, page: SessionsPage): string[] {
-  const pinned = page.pinned ?? [];
-  for (const session of pinned) index[session.id] = session;
-  return pinIdsOf(pinned);
-}
-
-/**
  * `window.__niniStats` — the verification hook (`e2e-request-hygiene.mjs` reads
  * it, and so can the devtools console). Read-only getters over the SDK counters,
  * so it can never drift from what the transports actually did.
@@ -415,6 +406,10 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   sessions: {},
   sessionOrder: [],
   pinnedIds: [],
+  // Monotonic pin intent counter (contract §32): every local pin/unpin bumps it,
+  // so a session-list response that started earlier can tell it is stale and
+  // must not replace the block (see `applyPinPage`).
+  pinVersion: 0,
   activeSessionId: undefined,
   messages: {},
   messageById: {},
@@ -578,6 +573,7 @@ function dataStateOf(state: WebStore): DataState {
     sessions: state.sessions,
     sessionOrder: state.sessionOrder,
     pinnedIds: state.pinnedIds,
+    pinVersion: state.pinVersion,
     activeSessionId: state.activeSessionId,
     messages: state.messages,
     messageById: state.messageById,
@@ -969,10 +965,19 @@ export const useStore = create<WebStore>()((set, get) => {
       // to info anyway). One info, one session page, one snapshot, one WS.
       const info = await requests.run(() => transport.info());
       if (get().transport !== transport) return;
+      const listVersion = get().pinVersion;
       const sessions = await requests.run(() => transport.listSessions(SESSION_PAGE));
       if (get().transport !== transport) return;
-      const { sessions: index, sessionOrder } = indexSessions(sessions);
-      const pinnedIds = mergePinnedBlock(index, sessions);
+      const { sessionOrder } = indexSessions(sessions);
+      // Cold start has no local pin intent to protect (`pinVersion` is 0), but
+      // the same fold keeps the rules in one place: an older service omitting
+      // `pinned` leaves the (empty) block alone instead of inventing one.
+      const { sessions: index, pinnedIds } = applyPinPage(
+        { sessions: {}, pinnedIds: [] },
+        sessions,
+        listVersion,
+        get().pinVersion,
+      );
       const activeSessionId = sessionOrder[0];
       const paging = sessionPageState(sessions);
       set({
@@ -1516,33 +1521,29 @@ export const useStore = create<WebStore>()((set, get) => {
     refreshSessions: async (options) => {
       const transport = get().transport;
       if (!transport) return;
+      const listVersion = get().pinVersion;
       try {
         const sessions = await requests.run((signal) =>
           transport.listSessions(SESSION_PAGE, null, { signal, cache: options?.cache }),
         );
         if (get().transport !== transport) return;
-        const { sessions: index, sessionOrder } = indexSessions(sessions);
-        const pinnedRows = sessions.pinned ?? [];
+        const { sessionOrder } = indexSessions(sessions);
         const paging = sessionPageState(sessions);
         // A refresh is a *merge*, not a reset: a session created by an event
         // while the read was in flight (or a newer title from the event stream)
         // must not be rolled back by a response that started earlier.
         set((current) => {
+          // Contract §32: `applyPinPage` owns the pin rules. A response that
+          // started before a local pin/unpin keeps the local block and that
+          // row's `pinned_at` (R2/R3); an absent `pinned` never clears it (R1);
+          // a version-equal response still applies an unpin made elsewhere.
+          const { sessions: merged, pinnedIds } = applyPinPage(
+            { sessions: current.sessions, pinnedIds: current.pinnedIds },
+            sessions,
+            listVersion,
+            current.pinVersion,
+          );
           const pageIds = new Set(sessionOrder);
-          const merged: Record<string, Session> = {};
-          for (const [id, session] of Object.entries(index)) {
-            const local = current.sessions[id];
-            merged[id] = local && local.updated_at > session.updated_at ? local : session;
-          }
-          for (const [id, session] of Object.entries(current.sessions)) {
-            if (!merged[id]) merged[id] = session;
-          }
-          // Contract §32: the pin block is not paged, so the newest response
-          // replaces it wholesale (a pin made on another client shows up here).
-          for (const session of pinnedRows) {
-            const local = current.sessions[session.id];
-            merged[session.id] = local && local.updated_at > session.updated_at ? local : session;
-          }
           const head = sessionOrder[0];
           const headAt = head ? (merged[head]?.updated_at ?? '') : '';
           const locals = current.sessionOrder.filter((id) => !pageIds.has(id) && merged[id]);
@@ -1553,7 +1554,7 @@ export const useStore = create<WebStore>()((set, get) => {
           return {
             sessions: merged,
             sessionOrder: order,
-            pinnedIds: pinIdsOf(pinnedRows),
+            pinnedIds,
             activeSessionId: active && merged[active] ? active : order[0],
             sessionHasMore: paging.hasMore,
             sessionCursor: paging.cursor,
@@ -1571,35 +1572,42 @@ export const useStore = create<WebStore>()((set, get) => {
       if (!transport || !state.sessionHasMore || state.loadingMoreSessions || !state.visible)
         return;
       const cursor = state.sessionCursor;
+      const listVersion = state.pinVersion;
       set({ loadingMoreSessions: true, sessionLoadError: null });
       try {
         const page = await requests.run((signal) =>
           transport.listSessions(SESSION_PAGE, cursor, { signal }),
         );
         if (get().transport !== transport) return;
-        const { sessions: index, sessionOrder: incoming } = indexSessions(page);
-        // Contract §32: every page carries the (unpaged) pin block; the newest
-        // response wins, and its rows join `sessions` even if their page was
-        // never loaded.
-        const pinnedRows = page.pinned ?? [];
-        mergePinnedBlock(index, page);
+        const { sessionOrder: incoming } = indexSessions(page);
         const known = new Set(get().sessionOrder);
         // De-duplicate by id: an event may have inserted a row between pages,
         // and a service that ignores `before` answers with a page we already
         // have. Either way the list must never show a row twice.
         const fresh = incoming.filter((id) => !known.has(id));
         const paging = sessionPageState(page);
-        set((current) => ({
-          sessions: { ...current.sessions, ...index },
-          sessionOrder: [...current.sessionOrder, ...fresh],
-          pinnedIds: pinIdsOf(pinnedRows),
-          loadingMoreSessions: false,
-          sessionLoadError: null,
-          // Nothing new ⇒ the end, even when the page looked full (older
-          // service looping on the first page). Otherwise follow the cursor.
-          sessionHasMore: fresh.length > 0 && paging.hasMore,
-          sessionCursor: fresh.length ? paging.cursor : null,
-        }));
+        set((current) => {
+          // Contract §32: same fold as `refreshSessions`. An older page that
+          // started before a local pin/unpin cannot replace the block or clear
+          // the row's `pinned_at`; an absent `pinned` leaves the block alone.
+          const { sessions, pinnedIds } = applyPinPage(
+            { sessions: current.sessions, pinnedIds: current.pinnedIds },
+            page,
+            listVersion,
+            current.pinVersion,
+          );
+          return {
+            sessions,
+            sessionOrder: [...current.sessionOrder, ...fresh],
+            pinnedIds,
+            loadingMoreSessions: false,
+            sessionLoadError: null,
+            // Nothing new ⇒ the end, even when the page looked full (older
+            // service looping on the first page). Otherwise follow the cursor.
+            sessionHasMore: fresh.length > 0 && paging.hasMore,
+            sessionCursor: fresh.length ? paging.cursor : null,
+          };
+        });
       } catch (error) {
         if (isAbortError(error)) {
           set({ loadingMoreSessions: false });
@@ -1685,6 +1693,9 @@ export const useStore = create<WebStore>()((set, get) => {
       set({
         sessions: optimistic.sessions,
         pinnedIds: optimistic.pinnedIds,
+        // A local intent now; any list response already in flight is stale for
+        // pinning and must not overwrite this (R2/R3).
+        pinVersion: before.pinVersion + 1,
         sessionOrder: pinned
           ? before.sessionOrder
           : insertByUpdatedAt(before.sessionOrder, optimistic.sessions, id),
@@ -1709,6 +1720,9 @@ export const useStore = create<WebStore>()((set, get) => {
             return {
               sessions: lists.sessions,
               pinnedIds: lists.pinnedIds,
+              // The acknowledgement is another authoritative pin change: bump
+              // again so a page that started between the two stays stale.
+              pinVersion: state.pinVersion + 1,
               sessionOrder: lists.pinnedIds.includes(id)
                 ? state.sessionOrder
                 : insertByUpdatedAt(state.sessionOrder, lists.sessions, id),
@@ -2026,17 +2040,26 @@ export const useStore = create<WebStore>()((set, get) => {
         imageNotice: null,
       });
       try {
+        const listVersion = get().pinVersion;
         const sessions = await requests.run((signal) =>
           transport.listSessions(SESSION_PAGE, null, { signal }),
         );
         if (get().transport !== transport) return;
-        const { sessions: index, sessionOrder } = indexSessions(sessions);
+        const { sessionOrder } = indexSessions(sessions);
+        const folded = applyPinPage(
+          { sessions: get().sessions, pinnedIds: get().pinnedIds },
+          sessions,
+          listVersion,
+          get().pinVersion,
+        );
+        const index = folded.sessions;
         const current = get().activeSessionId;
         const active = current && index[current] ? current : sessionOrder[0];
         const paging = sessionPageState(sessions);
         set({
           sessions: index,
           sessionOrder,
+          pinnedIds: folded.pinnedIds,
           activeSessionId: active,
           sessionHasMore: paging.hasMore,
           sessionCursor: paging.cursor,

@@ -302,7 +302,7 @@ const sessionRow = (id) => ({
   updated_at: '',
 });
 
-async function startFakeHttp() {
+async function startFakeHttp(options = {}) {
   const requests = [];
   const wsRequests = [];
   let sockets = new Set();
@@ -352,15 +352,18 @@ async function startFakeHttp() {
     }
     if (url.pathname === '/api/sessions') {
       // Contract §27 paging: `before` resumes, `next_before` is null on the last page.
-      if (url.searchParams.get('before')) {
-        return json(200, { items: [sessionRow('ses_0')], has_more: false, next_before: null });
-      }
-      return json(200, {
-        items: [sessionRow('ses_1')],
-        has_more: true,
-        next_before: 'CURSOR1',
-        limit: url.searchParams.get('limit'),
-      });
+      // Contract §32 is additive: `sessionsPinned` lets a test model a degraded
+      // service that omits the key, versus one that explicitly reports `[]`.
+      const page = url.searchParams.get('before')
+        ? { items: [sessionRow('ses_0')], has_more: false, next_before: null }
+        : {
+            items: [sessionRow('ses_1')],
+            has_more: true,
+            next_before: 'CURSOR1',
+            limit: url.searchParams.get('limit'),
+          };
+      if ('sessionsPinned' in options) page.pinned = options.sessionsPinned;
+      return json(200, page);
     }
     return json(404, { code: 'not_found', message: 'nope' });
   };
@@ -463,6 +466,35 @@ test('listSessions returns items + hasMore + opaque nextBefore (contract §27)',
   } finally {
     client.close();
     http.close();
+  }
+});
+
+test('a page without a pinned key reports undefined, an explicit [] stays [] (§32 additive)', async () => {
+  // A service whose pin lookup failed omits `pinned`; absence is "unknown", so
+  // the client must not turn it into an empty block (that is what made a stale
+  // page clear the console's pin list).
+  const missing = await startFakeHttp();
+  const missingClient = NiniClient.direct({ baseUrl: missing.baseUrl, token: 'secret' });
+  try {
+    const page = await missingClient.listSessions({ limit: 30 });
+    assert.equal('pinned' in page, false, 'the key stays absent');
+    assert.equal(page.pinned, undefined);
+    assert.deepEqual([...page], page.items, 'the array part is unchanged');
+  } finally {
+    missingClient.close();
+    missing.close();
+  }
+
+  // An explicit empty block is real information and is preserved verbatim.
+  const empty = await startFakeHttp({ sessionsPinned: [] });
+  const emptyClient = NiniClient.direct({ baseUrl: empty.baseUrl, token: 'secret' });
+  try {
+    const page = await emptyClient.listSessions({ limit: 30 });
+    assert.equal('pinned' in page, true);
+    assert.deepEqual(page.pinned, []);
+  } finally {
+    emptyClient.close();
+    empty.close();
   }
 });
 

@@ -251,8 +251,15 @@ export interface Items<T> {
  */
 export interface SessionsPage extends Array<Session> {
   items: Session[];
-  /** Pinned sessions, newest pin first; not part of the paged `items` list. */
-  pinned: Session[];
+  /**
+   * Pinned sessions, newest pin first; not part of the paged `items` list.
+   *
+   * **Optional** (contract §32 is additive): a service whose pin lookup failed
+   * omits the key entirely. Absence means *unknown*, never "nothing is pinned"
+   * — a client must keep its local pin block rather than clear it. Only an
+   * explicit `[]` says the block is empty.
+   */
+  pinned?: Session[];
   hasMore: boolean;
   nextBefore: string | null;
 }
