@@ -43,6 +43,7 @@ import type {
   ToolState,
 } from '../lib/types';
 import type { SteerState, TurnPhase } from '../lib/steer';
+import type { ShellJobLike } from '../lib/transcript';
 
 export type ToastKind = 'info' | 'success' | 'error';
 
@@ -192,6 +193,15 @@ export interface DataState {
   evicted: Record<string, number>;
   /** Coarse turn phase, only used to pick the `tools` pending suffix (§4.3). */
   turnPhase: Record<string, TurnPhase>;
+  /**
+   * §5.1: the open session's background shell jobs (`GET /api/shell/jobs`),
+   * keyed by session so switching conversations cannot show the previous one's
+   * jobs on the new page. Filled by `loadJobs`, never by a reducer event —
+   * there is no shell-job frame on the stream, so this is a pull-only slice.
+   */
+  jobs: Record<string, ShellJobLike[]>;
+  /** Sessions whose jobs request already finished (dedupes repeat triggers). */
+  jobsLoaded: Record<string, boolean>;
 }
 
 /**
