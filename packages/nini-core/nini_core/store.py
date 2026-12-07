@@ -1248,9 +1248,13 @@ class SqliteStore:
         if not ids:
             return {}
         placeholders = ",".join("?" * len(ids))
+        # Only *core-owned* rows count: an imported mirror (`source` set, e.g. an
+        # adopted opencode session) is not addressable from a project view (the
+        # router hands a project read to the core profile only), so counting it
+        # here would promise sessions the list then refuses to show.
         cursor = await self.db.execute(
             "SELECT project_id, COUNT(*) FROM sessions"
-            f" WHERE parent_id IS NULL AND project_id IN ({placeholders})"
+            f" WHERE parent_id IS NULL AND source IS NULL AND project_id IN ({placeholders})"
             " GROUP BY project_id",
             tuple(ids),
         )
