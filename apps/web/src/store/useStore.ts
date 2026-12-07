@@ -329,8 +329,14 @@ export interface WebStore extends DataState {
   ): Promise<ImportAgentHistoryOutcome>;
 
   selectSession(id: string): Promise<void>;
-  /** `cache:false` forces a fresh page (foreground resume). */
-  refreshSessions(options?: { cache?: boolean }): Promise<void>;
+  /**
+   * `cache:false` forces a fresh page (foreground resume).
+   *
+   * `silent:true` drops the failure toast — for the *background* calibration
+   * reads (e.g. right after a filed create), where a failed refresh must not
+   * interrupt the user or touch the row they can already see.
+   */
+  refreshSessions(options?: { cache?: boolean; silent?: boolean }): Promise<void>;
   /** Next page of the session list (30 at a time, cursor = oldest `updated_at`). */
   loadMoreSessions(): Promise<void>;
   /** `agent` is the ADR-0006 binding; omitted on a single-agent daemon. */
@@ -2025,7 +2031,10 @@ export const useStore = create<WebStore>()((set, get) => {
         });
       } catch (error) {
         if (isAbortError(error)) return;
-        get().notify(`刷新会话失败：${errorMessage(error)}`, 'error');
+        // Background calibration reads (`silent`) fail quietly: the row the user
+        // is looking at was already inserted, so a toast would report a problem
+        // they cannot see.
+        if (!options?.silent) get().notify(`刷新会话失败：${errorMessage(error)}`, 'error');
       }
     },
 
@@ -2145,12 +2154,14 @@ export const useStore = create<WebStore>()((set, get) => {
         activeSessionId: session.id,
         historyLoaded: { ...state.historyLoaded, [session.id]: true },
       }));
-      // A filter is active and the session was filed under it: re-read the
-      // scoped first page. The created row is already visible (inserted above),
-      // but the response carries no `project_id`; the scoped page is the only
-      // authoritative answer that the row belongs to the list the user is
-      // reading (and it keeps the switcher's counts/order honest).
-      if (filed) await get().refreshSessions({ cache: false });
+      // Same flow on every surface: **insert the response row, then calibrate in
+      // the background.** The row above is visible immediately (no flash, no
+      // scroll jump); a filed create under an active filter then re-reads the
+      // scoped first page *without blocking* and *silently* — the refresh is a
+      // merge (it never drops or reorders the row we just inserted), and a
+      // failure is not worth a toast because the user already has a working new
+      // session. 全部项目 / the 501 fallback (`filed === false`) send nothing.
+      if (filed) void get().refreshSessions({ cache: false, silent: true });
     },
 
     deleteSession: async (id) => {

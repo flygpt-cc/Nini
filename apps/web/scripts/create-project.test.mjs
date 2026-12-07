@@ -24,9 +24,11 @@
  *      readable notice, and no `project` for the rest of the connection;
  *   5. `422 cwd_outside_project` / `404 project_not_found` ⇒ readable copy and
  *      no session in the list (nothing was created);
- *   6. after a filed create the new session is visible in the active filter —
- *      the store re-reads the scoped first page (`?project=`) and the row is the
- *      service's answer, not a client-side guess.
+ *   6. after a filed create the response row is **inserted first** and the row is
+ *      visible before anything else happens; the scoped first page (`?project=`)
+ *      is then re-read **in the background**, silently, as a merge — a refresh
+ *      that fails or answers stale never drops or reorders the inserted row.
+ *      No project filter (or the 501 fallback) sends no such request.
  *
  * The store + reducer are compiled to a temp dir with the workspace `tsc` (same
  * harness as `projects.test.mjs`); `fetch`, `WebSocket` and `localStorage` are
@@ -141,6 +143,15 @@ const CAPS = ['files', 'pty', 'projects.list'];
 /** Per-test daemon behaviour. */
 let capabilities = CAPS;
 let createMode = 'ok';
+/** How the scoped list read (`GET /api/sessions?project=`) answers. */
+let listMode = 'ok'; // 'ok' | 'fail' | 'hang' | 'stale'
+/** Only the read *after* a create is calibrated by `listMode`; the bootstrap
+ *  read (`connect()`) must stay healthy or nothing else can run. */
+let listArmed = false;
+/** The visible order at the moment the list read left the client. */
+let orderAtListRead = null;
+/** Resolvers for a `hang` list read, so a test can end it deliberately. */
+let hangResolvers = [];
 /** Rows `POST /api/sessions` created during a test (newest first). */
 let createdRows = [];
 
@@ -240,6 +251,30 @@ async function fakeFetch(url, init) {
     const items = project
       ? allRows().filter((session) => session.project_id === project)
       : allRows();
+    if (project && listArmed) {
+      // The scoped read is the *background calibration* after a filed create:
+      // remember what the user could already see when it left the client, then
+      // behave per `listMode` (ok / 500 / never resolves / stale page).
+      orderAtListRead = useStore.getState().sessionOrder.slice();
+      if (listMode === 'fail') return jsonResponse({ code: 'boom', message: 'list down' }, 500);
+      if (listMode === 'stale') {
+        // A response that started before the row was written: the created row is
+        // simply not in it.
+        return jsonResponse({
+          items: items.filter((session) => !createdRows.some((row) => row.id === session.id)),
+          has_more: false,
+          next_before: null,
+          pinned: [],
+        });
+      }
+      if (listMode === 'hang') {
+        return new Promise((resolve) => {
+          hangResolvers.push(() =>
+            resolve(jsonResponse({ items, has_more: false, next_before: null, pinned: [] })),
+          );
+        });
+      }
+    }
     return jsonResponse({ items, has_more: false, next_before: null, pinned: [] });
   }
   const match = /^\/api\/sessions\/([^/]+)\/(snapshot|queue)$/.exec(pathname);
@@ -284,8 +319,13 @@ const { createProjectFailureCopy, createProjectValue, isProjectsUnsupported } = 
 
 const flush = () => new Promise((resolve) => setTimeout(resolve, 30));
 
-function reset({ caps = CAPS, stored = {}, mode = 'ok' } = {}) {
+function reset({ caps = CAPS, stored = {}, mode = 'ok', list = 'ok' } = {}) {
   useStore.getState().disconnect();
+  for (const resume of hangResolvers) resume();
+  hangResolvers = [];
+  orderAtListRead = null;
+  listMode = list;
+  listArmed = false;
   capabilities = caps;
   createMode = mode;
   createdRows = [];
@@ -383,6 +423,7 @@ test('501 projects_unsupported retries without `project` and says so, this conne
   await connect();
   await flush();
   const toastIndex = useStore.getState().toasts.length;
+  calls.length = 0;
 
   await useStore.getState().newSession('降级');
   await flush();
@@ -393,6 +434,12 @@ test('501 projects_unsupported retries without `project` and says so, this conne
   assert.deepEqual(toastsSince(toastIndex), ['该服务不支持项目归档，已按默认目录创建']);
   assert.equal(useStore.getState().sessionOrder[0], 'ses_new_1', 'the retry still created');
   assert.equal(useStore.getState().toasts.at(-1).kind, 'info');
+  // The fallback is *unfiled*: no project filter, so no background calibration.
+  assert.equal(
+    calls.filter((call) => call.path === '/api/sessions' && call.method === 'GET').length,
+    0,
+    '501 fallback sends no `?project=` read',
+  );
 
   // Remembered: the next create on this connection goes out without `project`.
   await useStore.getState().newSession('再建一个');
@@ -448,35 +495,76 @@ test('422 cwd_outside_project and 404 project_not_found say why and create nothi
 });
 
 /* -------------------------------------------------------------------------- */
-/* 6. a filed create shows up in the active filter                            */
+/* 6. a filed create: insert first, calibrate in the background                */
 /* -------------------------------------------------------------------------- */
 
-test('after a filed create the session is visible in the project filter', async () => {
-  reset({ stored: { 'nini.web.project': 'prj_nini' } });
+test('the filed create inserts the row first, then re-reads the scope in the background', async () => {
+  // Both surfaces now behave the same (phone inserts the response row, web used
+  // to block on a `?project=` refresh): the row is visible before the refresh
+  // even leaves the client, and an unresponsive list does not delay `newSession`.
+  reset({ stored: { 'nini.web.project': 'prj_nini' }, list: 'hang' });
   await connect();
   await flush();
   assert.deepEqual(useStore.getState().sessionOrder, ['ses_a', 'ses_b']);
   calls.length = 0;
+  listArmed = true;
 
   await useStore.getState().newSession('筛选里可见');
+
+  // 1. Inserted first: the row (and the focus) are already there while the
+  //    scoped read is still hanging.
+  let state = useStore.getState();
+  assert.equal(state.sessionOrder[0], 'ses_new_1', 'inserted before any refresh');
+  assert.equal(state.activeSessionId, 'ses_new_1', 'the chat stays on the new session');
+  assert.equal(state.sessions.ses_new_1.project_id, 'prj_nini');
+
+  // 2. Refresh second: the POST went out first, the GET left *after* the insert —
+  //    the order it saw already contains the new row.
+  const postAt = calls.findIndex((call) => call.path === '/api/sessions' && call.method === 'POST');
+  const getAt = calls.findIndex((call) => call.path === '/api/sessions' && call.method === 'GET');
+  assert.equal(postAt, 0, `POST first, got ${JSON.stringify(calls)}`);
+  assert.equal(getAt, 1, `exactly one background read, got ${JSON.stringify(calls)}`);
+  assert.equal(calls[getAt].search, '?limit=30&project=prj_nini');
+  assert.deepEqual(orderAtListRead, ['ses_new_1', 'ses_a', 'ses_b'], 'refresh sees the inserted row');
+
+  // 3. The calibration lands as a merge: same order, no duplicate, still open.
+  for (const resume of hangResolvers) resume();
+  hangResolvers = [];
   await flush();
-
-  // The scoped first page is re-read **after** the create, and it is the page
-  // the filter renders.
-  const lists = calls.filter((call) => call.path === '/api/sessions' && call.method === 'GET');
-  assert.equal(lists.length, 1, `one refresh, got ${JSON.stringify(calls)}`);
-  assert.equal(lists[0].search, '?limit=30&project=prj_nini');
-  assert.equal(
-    calls.indexOf(calls.find((call) => call.path === '/api/sessions' && call.method === 'POST')),
-    0,
-    'POST first, refresh second',
-  );
-
-  const state = useStore.getState();
+  state = useStore.getState();
   assert.equal(state.sessionOrder[0], 'ses_new_1');
   assert.ok(state.sessionOrder.includes('ses_new_1'), 'listed in the filter');
-  assert.equal(state.sessions.ses_new_1.project_id, 'prj_nini');
-  assert.equal(state.activeSessionId, 'ses_new_1', 'the chat stays on the new session');
+  assert.equal(new Set(state.sessionOrder).size, state.sessionOrder.length, 'no duplicate row');
+  assert.equal(state.activeSessionId, 'ses_new_1');
+});
+
+test('a failed or stale background refresh never costs the user the inserted row', async () => {
+  // (a) 500: silent — the user is looking at a working new session, a toast about
+  // a list they cannot see would be noise.
+  reset({ stored: { 'nini.web.project': 'prj_nini' }, list: 'fail' });
+  await connect();
+  await flush();
+  const toastIndex = useStore.getState().toasts.length;
+  listArmed = true;
+  await useStore.getState().newSession('刷新失败');
+  await flush();
+  let state = useStore.getState();
+  assert.equal(state.sessionOrder[0], 'ses_new_1', 'the inserted row survives a failed refresh');
+  assert.ok(state.sessions.ses_new_1, 'the row itself is untouched');
+  assert.deepEqual(toastsSince(toastIndex), [], 'a background failure is silent');
+
+  // (b) stale page (the read started before the row was written): merge keeps the
+  // local row instead of rolling the list back to the service's older answer.
+  reset({ stored: { 'nini.web.project': 'prj_nini' }, list: 'stale' });
+  await connect();
+  await flush();
+  listArmed = true;
+  await useStore.getState().newSession('校准落后');
+  await flush();
+  state = useStore.getState();
+  assert.deepEqual(state.sessionOrder, ['ses_new_1', 'ses_a', 'ses_b'], 'order not rolled back');
+  assert.ok(state.sessions.ses_new_1, 'the row is not dropped by a stale page');
+  assert.equal(state.sessionOrder.length, 3, 'the list was not cleared');
 });
 
 /* -------------------------------------------------------------------------- */

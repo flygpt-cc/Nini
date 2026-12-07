@@ -228,18 +228,43 @@ test('spec table carries the same geometry as the CSS', () => {
   assert.match(gap, /12px/);
 
   const radius = docRow('Card radius / border');
-  assert.match(radius, /10px/);
+  assert.match(radius, /22px/, '实现已是 22px 四边圆角');
 
   const padding = docRow('Card padding');
-  assert.match(padding, /8px 12px/);
+  assert.match(padding, /14px 14px 10px/, '实现是 上14 / 左右14 / 下10');
 
   const send = docRow('Send button');
-  assert.match(send, /36×36/, '发送按钮与 e2e 钉住的 36px 保持一致');
+  assert.match(send, /32×32/, '发送键是 32px 圆形（见 composer-state.test.mjs）');
+  assert.match(send, /circle|50%/, '发送键要写清楚是圆形');
   assert.match(send, /44×44/);
+
+  const context = docRow('Context row (项目 · agent · 模型)');
+  assert.match(context, /inside the card/, '上下文行已搬进卡片');
 
   const chip = docRow('Attachment chip');
   assert.match(chip, /56px/);
   assert.match(chip, /8px/);
+});
+
+test('spec describes the shipped card: four edges, in-card context row, two shadows, focus ring', () => {
+  // 2026-12-07 收口：文档必须和实现同一步更新，否则「一处更改，所有对齐」
+  // 这句就是空话。这些是 Web 卡片的四个结构事实。
+  const border = docRow('Card radius / border');
+  assert.match(border, /all four sides|four sides/i, '四边 1px 描边');
+
+  const surface = docRow('Surface & elevation');
+  assert.match(surface, /two-layer|two layers/i, '不是单层大阴影');
+  assert.match(surface, /sheen/, '表面高光');
+
+  const focus = docRow('Focus');
+  assert.match(focus, /ring/, '焦点有外环，不只是改颜色');
+
+  // 三种角色的规则必须写在文档里（user 气泡 / assistant 纯文本 / 上下文行）。
+  const anatomy = DOC.slice(DOC.indexOf('## Anatomy'), DOC.indexOf('## States'));
+  assert.match(anatomy, /roles are three|三种角色/, '缺「三种角色」的规则');
+  assert.match(anatomy, /user\s*\nmessage|\*user\s+message\*|user message/, 'user 气泡');
+  assert.match(anatomy, /assistant message/, 'assistant 纯文本');
+  assert.match(anatomy, /context row/i, '上下文行');
 });
 
 test('spec lists all nine parity items (missing one = not done)', () => {
