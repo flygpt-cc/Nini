@@ -35,6 +35,8 @@ DEFAULT_WORKBUDDY_APP = "/Applications/WorkBuddy.app"
 WORKBUDDY_PRODUCT_RELATIVE = "Contents/Resources/app.asar.unpacked/cli/product.json"
 
 AGENT_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+CORE_AGENT_ID = "nini"
+"""The built-in runtime's reserved id; it stays the default on a fresh config."""
 _AGENT_HEADER = re.compile(r"^\s*\[\[\s*runtime\s*\.\s*agents\s*\]\]\s*(?:#.*)?$")
 _AGENT_SUBHEADER = re.compile(r"^\s*\[\[?\s*runtime\s*\.\s*agents\s*\.")
 _ANY_HEADER = re.compile(r"^\s*\[")
@@ -96,7 +98,11 @@ def resolve_config_path(nini_home: Path, override: str | None = None) -> Path:
 
 
 def read_agents(config_path: Path) -> list[dict[str, Any]]:
-    """Configured ``[[runtime.agents]]`` as normalised dicts (``[]`` if absent)."""
+    """Configured ``[[runtime.agents]]`` as normalised dicts (``[]`` if absent).
+
+    The core profile is always first: it is the primary engine, and a picker
+    must never present an ACP side-car above it.
+    """
     data = _parse(_read_text(Path(config_path)), Path(config_path))
     runtime = data.get("runtime")
     entries = runtime.get("agents") if isinstance(runtime, dict) else None
@@ -125,8 +131,10 @@ def read_agents(config_path: Path) -> list[dict[str, Any]]:
                 "cwd": cwd if isinstance(cwd, str) else None,
                 "handshake_timeout": _number_or_none(entry.get("handshake_timeout")),
                 "request_timeout": _number_or_none(entry.get("request_timeout")),
+                "core": entry.get("transport") == "core",
             }
         )
+    rows.sort(key=lambda row: not row["core"])
     return rows
 
 
@@ -160,17 +168,30 @@ def _parse(text: str, path: Path) -> dict[str, Any]:
 
 
 def add_agent(config_path: Path, preset: AgentPreset, *, force: bool = False) -> None:
-    """Append (or with *force*, replace) one ``[[runtime.agents]]`` block."""
+    """Append (or with *force*, replace) one ACP ``[[runtime.agents]]`` block.
+
+    The core profile is the product's primary engine: a fresh config gets it
+    automatically with ``default = "nini"``, and an existing ``default`` is
+    never moved just because an ACP agent was added. The only exception is a
+    config that has no core *and* a ``default`` naming an id that does not
+    exist — leaving that alone would make the file unusable.
+    """
     path = Path(config_path)
+    if preset.id == CORE_AGENT_ID:
+        raise AgentConfigError(
+            "core_agent_reserved",
+            f"id {CORE_AGENT_ID!r} 是 core 主引擎的保留 id；core 不能通过 add 添加。",
+        )
     if not AGENT_ID_RE.match(preset.id):
         raise AgentConfigError(
             "invalid_id",
             f"agent id {preset.id!r} 不合法（只允许字母、数字、'.'、'_'、'-'）",
         )
     text = _read_text(path)
-    _parse(text, path)
+    data = _parse(text, path)
     lines = text.splitlines(keepends=True)
     blocks = _blocks(lines)
+    fresh = not _runtime_present(lines)
     exists = any(block.id == preset.id for block in blocks) or any(
         row["id"] == preset.id for row in read_agents(path)
     )
@@ -179,7 +200,9 @@ def add_agent(config_path: Path, preset: AgentPreset, *, force: bool = False) ->
             "agent_exists",
             f"agent {preset.id!r} 已存在（{path}）；用 --force 替换该块。",
         )
-    candidate = _compose(text, preset, lines=lines, blocks=blocks)
+    candidate = _compose(text, preset, lines=lines, blocks=blocks, fresh=fresh)
+    if not fresh and _needs_default_fallback(data):
+        candidate = _rewrite_default(candidate, preset.id)
     _parse(candidate, path)  # never replace a good file with a broken one
     _write(path, candidate)
 
@@ -306,13 +329,78 @@ def _render_runtime(default: str) -> list[str]:
     return ["[runtime]", 'kind = "adapter"', f"default = {_toml_str(default)}"]
 
 
-def _compose(text: str, preset: AgentPreset, *, lines: list[str], blocks: list[_Block]) -> str:
+def _render_core() -> list[str]:
+    return [
+        "[[runtime.agents]]",
+        f"id = {_toml_str(CORE_AGENT_ID)}",
+        'name = "Nini"',
+        'transport = "core"',
+    ]
+
+
+def _needs_default_fallback(data: dict[str, Any]) -> bool:
+    """True when ``default`` names nothing and there is no core to fall back on."""
+    runtime = data.get("runtime")
+    if not isinstance(runtime, dict):
+        return False
+    entries = runtime.get("agents")
+    entries = (
+        [entry for entry in entries if isinstance(entry, dict)] if isinstance(entries, list) else []
+    )
+    if any(entry.get("transport") == "core" for entry in entries):
+        return False
+    default = runtime.get("default")
+    if not isinstance(default, str) or not default.strip():
+        return False
+    configured = {entry.get("id") for entry in entries if isinstance(entry.get("id"), str)}
+    return default not in configured
+
+
+def _rewrite_default(text: str, value: str) -> str:
+    """Rewrite only the ``default`` line inside the ``[runtime]`` table."""
+    lines = text.splitlines(keepends=True)
+    nl = _newline(text)
+    in_runtime = False
+    header_index: int | None = None
+    for index, raw in enumerate(lines):
+        line = raw.rstrip("\r\n")
+        if _RUNTIME_HEADER.match(line):
+            in_runtime = True
+            header_index = index
+            continue
+        if in_runtime and _ANY_HEADER.match(line):
+            break
+        if in_runtime and re.match(r"^\s*default\s*=", line):
+            indent = raw[: len(raw) - len(raw.lstrip())]
+            ending = raw[len(line) :] or nl
+            lines[index] = f"{indent}default = {_toml_str(value)}{ending}"
+            return "".join(lines)
+    if header_index is not None:
+        if not lines[header_index].endswith(("\n", "\r")):
+            lines[header_index] += nl
+        lines.insert(header_index + 1, f"default = {_toml_str(value)}{nl}")
+    return "".join(lines)
+
+
+def _compose(
+    text: str,
+    preset: AgentPreset,
+    *,
+    lines: list[str],
+    blocks: list[_Block],
+    fresh: bool,
+) -> str:
     nl = _newline(text)
     block = _render_block(preset)
     target = next((item for item in blocks if item.id == preset.id), None)
     if target is not None:
         replacement = [line + nl for line in block]
-        return "".join(lines[: target.start] + replacement + lines[target.end :])
+        if not fresh:
+            return "".join(lines[: target.start] + replacement + lines[target.end :])
+        # No `[runtime]` yet: drop the old block and re-append it after the
+        # core profile so the fresh-config shape stays "runtime, core, agent".
+        text = "".join(lines[: target.start] + lines[target.end :])
+        lines = text.splitlines(keepends=True)
 
     parts: list[str] = []
     if text:
@@ -320,7 +408,14 @@ def _compose(text: str, preset: AgentPreset, *, lines: list[str], blocks: list[_
             parts.append(nl)
         if not text.endswith(nl + nl):
             parts.append(nl)
-    if not _runtime_present(lines):
+    if fresh:
+        # A fresh config starts with the built-in engine (ADR-0006): adding an
+        # ACP agent must never make the side-car the product's default.
+        parts.extend(line + nl for line in _render_runtime(CORE_AGENT_ID))
+        parts.append(nl)
+        parts.extend(line + nl for line in _render_core())
+        parts.append(nl)
+    elif not _runtime_present(lines):
         parts.extend(line + nl for line in _render_runtime(preset.id))
         parts.append(nl)
     parts.extend(line + nl for line in block)

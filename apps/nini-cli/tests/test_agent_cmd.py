@@ -78,7 +78,9 @@ def test_add_workbuddy_writes_a_parsable_block(tmp_path: Path, monkeypatch) -> N
 
     config = load_config(tmp_path)
     assert config["runtime"]["kind"] == "adapter"
-    assert config["runtime"]["default"] == "workbuddy"
+    assert config["runtime"]["default"] == "nini"
+    core = next(row for row in config["runtime"]["agents"] if row["id"] == "nini")
+    assert core["transport"] == "core"
     block = agent_block(tmp_path, "workbuddy")
     assert block["name"] == "WorkBuddy"
     assert block["cwd"] == str(tmp_path)
@@ -239,9 +241,11 @@ def test_list_prints_and_serialises_agents(tmp_path: Path, monkeypatch) -> None:
     assert result.exit_code == 0, output(result)
     payload = json.loads(result.output)
     assert payload["config"] == str(tmp_path / "config.toml")
-    assert [row["id"] for row in payload["agents"]] == ["workbuddy"]
-    assert payload["agents"][0]["name"] == "WorkBuddy"
-    assert Path(payload["agents"][0]["command"][0]).name == "nini-acp-bridge"
+    assert [row["id"] for row in payload["agents"]] == ["nini", "workbuddy"]
+    assert payload["agents"][0]["core"] is True
+    assert payload["agents"][1]["core"] is False
+    assert payload["agents"][1]["name"] == "WorkBuddy"
+    assert Path(payload["agents"][1]["command"][0]).name == "nini-acp-bridge"
 
 
 def test_remove_keeps_runtime_and_other_agents(tmp_path: Path) -> None:
@@ -412,3 +416,38 @@ def test_presets_report_missing_workbuddy_with_a_fix(tmp_path: Path, monkeypatch
     assert workbuddy["how_to_fix"]
     assert "workbuddy.cn" in workbuddy["how_to_fix"]
     assert "Nowhere.app" in workbuddy["detail"]
+
+
+def test_core_is_listed_first_and_marked(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["agent", "add", "--id", "acp", "--command", "/bin/echo --acp"],
+        env=env_for(tmp_path),
+    )
+    assert result.exit_code == 0, output(result)
+
+    listing = runner.invoke(app, ["agent", "list"], env=env_for(tmp_path))
+    assert listing.exit_code == 0, output(listing)
+    lines = [line for line in listing.output.splitlines() if line.strip()]
+    core_row = next(line for line in lines if line.startswith("nini"))
+    acp_row = next(line for line in lines if line.startswith("acp"))
+    assert lines.index(core_row) < lines.index(acp_row)
+    assert "主引擎" in core_row
+
+    data = runner.invoke(app, ["agent", "list", "--json"], env=env_for(tmp_path))
+    payload = json.loads(data.output)
+    assert payload["agents"][0]["id"] == "nini"
+    assert payload["agents"][0]["core"] is True
+    assert payload["agents"][1]["id"] == "acp"
+    assert payload["agents"][1]["core"] is False
+
+
+def test_adding_core_is_refused(tmp_path: Path) -> None:
+    result = runner.invoke(
+        app,
+        ["agent", "add", "--id", "nini", "--command", "x"],
+        env=env_for(tmp_path),
+    )
+    assert result.exit_code == 1
+    assert "core_agent_reserved" in output(result)
+    assert not (tmp_path / "config.toml").exists()

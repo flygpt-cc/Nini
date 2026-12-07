@@ -111,11 +111,16 @@ def list_agents(
         ui.line(f"（没有配置 agent；文件：{path}）", style="dim")
         ui.hint("nini agent add workbuddy|opencode")
         return
-    rows = [
-        [row["id"], row.get("name") or "-", " ".join(row.get("command") or [])] for row in agents
-    ]
+    rows = []
+    for row in agents:
+        name = row.get("name") or "-"
+        if row.get("core"):
+            name = f"{name}（主引擎）"
+        rows.append([row["id"], name, " ".join(row.get("command") or []) or "-"])
     ui.table(["id", "name", "command"], rows)
     ui.line(f"file: {path}", style="dim")
+    if not any(row.get("core") for row in agents):
+        ui.warn('未配置 core 引擎（[[runtime.agents]] 里没有 transport = "core" 的 nini）')
 
 
 @app.command("add")

@@ -429,6 +429,11 @@ python scripts/migrate_v5.py --apply --yes --target /tmp/merged/nini.db
 - `opencode` 预设：要求 `opencode` 在 `PATH` 上（否则 `missing_binary`，附安装链接）；`--model` 可选项透传为 `--model <M>`。
 - 两个预设的 `command[0]` 都是 `nini-acp-bridge`（`shutil.which` 优先，其次 `sys.executable` 同目录），
   agent 本体放在 `--acp-command "<...>"` 里。
+- **core 是主引擎**：全新配置（文件不存在或没有 `[runtime]`）会自动写入
+  `[[runtime.agents]] id = "nini" transport = "core"` 并令 `default = "nini"`；
+  已有配置的 `default` 一律不动。只有「没有 core 且 `default` 指向不存在的 id」时，
+  才把 `default` 落到新加的 ACP agent 上。`nini agent list` 把 core 行排在第一位并标注「主引擎」，
+  `--json` 的 core 行带 `"core": true`；`nini agent add --id nini` 会被拒绝（`core_agent_reserved`）。
 - `add` 默认不重启，只打印「下一步：`nini restart`」；`--restart` 直接调用现有 `restart_service`。
   id 已存在时默认 `agent_exists`（exit 1），`--force` 只替换该块。退出码：`0` 成功、`1` 运行期失败
   （`workbuddy_not_found` / `missing_binary` / `agent_exists` / `config_read_only`…）、`2` 用法错误。
