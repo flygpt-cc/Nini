@@ -177,3 +177,17 @@ queue.reordered {"items":["q_...","q_..."], "reason":"steer_promoted"}
 合入约束：1b 可独立合入（不依赖 steer 开关，普通会话回归必须不变）；
 1c 可与 1a 并行，但**必须与 1a 的 `current_turn_task` 一起合入**，否则 break 拿不到退场信号；
 1a+2 完成后服务端语义即可用一条 curl 验证，客户端随后跟进。
+
+## 勘误（2026-12-07，实现完成后回填）
+
+四处在实现时落定、与本 ADR 原文不同的细节。**以本节为准**；原文不改，保留决策当时的表述。
+
+| # | ADR 原文 | 实现（以此为准） | 出处 |
+| --- | --- | --- | --- |
+| 1 | `turn.finished` 带 `kept_partial` | **不带**。`kept_partial` 只出现在 break 响应体与 `turn.broken` 上，`turn.finished` 明确 `del kept_partial` | `packages/nini-core/nini_core/agent.py` 的 `_publish_turn_finished` |
+| 2 | `turn.finished` 的 `steers` / `steers_evicted` 缺失即旧字段集 | **恒存在**（无插话时为 `0`），客户端按可选读仍然安全 | 同上 |
+| 3 | `turn.steer_dropped.reason` 含 `provider_rejected` | **没有该取值**。实现只会发 `no_boundary` / `timeout` / `aborted` / `failed` / `user` | `agent.py` 的 `_settle_steers` 及其调用点 |
+| 4 | `delivery` 非空时 `queue` 与 `priority` 都被忽略 | **`queue` 布尔被忽略，`priority` 在 `delivery:"queue"` 时仍生效**（排队到队头） | `packages/nini-core/nini_core/runtime.py` 的 `prompt()` 分派段 |
+
+对外影响：#1/#3 是客户端不能依赖的字段与取值，#2/#4 是行为细节。
+公开协议已按实现写入 `docs/protocol/contract-v1.md` §36。
