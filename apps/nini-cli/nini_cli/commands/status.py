@@ -1,10 +1,19 @@
-"""``nini status`` — health, info, token state and the local pid file in one view."""
+"""``nini status`` — health, info, token state and the local pid file in one view.
+
+The three probes (``/health``, ``/api/info`` + the newest ``last_seq``, and
+``/api/relay/status``) are independent, so they run **concurrently** with a
+:data:`PROBE_TIMEOUT` cap each: a local daemon answers all three in one round
+trip, and an unreachable one costs the cap once instead of the sum of three
+30 s timeouts. Probe order in the output is unchanged — only the waiting is
+parallel.
+"""
 
 from __future__ import annotations
 
 import asyncio
 import os
 import stat
+from typing import Any
 
 import typer
 from nini_client import NiniClientError, NiniConnectionError, NiniHTTPError
@@ -15,6 +24,23 @@ from nini_cli.cli_util import client_for
 from nini_cli.cli_util import config as load_cli_config
 from nini_cli.config import Config
 from nini_cli.i18n import describe_active, t
+
+#: Wall-clock ceiling for one probe. A daemon on loopback answers in single-digit
+#: milliseconds; anything this slow is down, hung, or across a dead link.
+PROBE_TIMEOUT = 1.5
+
+
+class ProbeTimeout(NiniConnectionError):
+    """One probe missed :data:`PROBE_TIMEOUT` (so ``status`` never hangs)."""
+
+
+async def _probe(awaitable: Any, timeout: float = PROBE_TIMEOUT) -> Any:
+    """Await one probe, turning a missed deadline into :class:`ProbeTimeout`."""
+
+    try:
+        return await asyncio.wait_for(awaitable, timeout)
+    except TimeoutError as exc:
+        raise ProbeTimeout(t("cli.status.probeTimeout", seconds=f"{timeout:g}")) from exc
 
 
 def status() -> None:
@@ -30,35 +56,31 @@ def status() -> None:
 
 
 async def _status(cfg: Config) -> int:
-    async with client_for(cfg) as client:
-        try:
-            health = await client.health()
-        except NiniConnectionError as exc:
-            ui.unreachable(cfg.service_url, exc)
+    async with client_for(cfg, timeout=PROBE_TIMEOUT) as client:
+        health, info_result, relay_status = await asyncio.gather(
+            _probe(client.health()),
+            _probe(_info_and_seq(client)),
+            _probe(relay_api.get_status(cfg)),
+            return_exceptions=True,
+        )
+
+    if isinstance(health, BaseException):
+        if isinstance(health, NiniConnectionError):
+            ui.unreachable(cfg.service_url, health)
             ui.hint(t("cli.hint.startService"))
             return 1
+        raise health
 
-        info: dict = {}
-        info_error: Exception | None = None
-        try:
-            info = await client.info()
-        except NiniHTTPError as exc:
-            info_error = exc
-        except NiniClientError as exc:
-            info_error = exc
+    if isinstance(info_result, BaseException):
+        # A timeout / transport failure on `/api/info` is displayed like any
+        # other auth failure: one `✗` row, exit code 1, no traceback.
+        info, info_error, last_seq = {}, info_result, None
+    else:
+        info, info_error, last_seq = info_result
 
-        last_seq: int | None = None
-        if info:
-            try:
-                sessions = await client.list_sessions(limit=1)
-                if sessions and sessions[0].get("id"):
-                    snapshot = await client.snapshot(sessions[0]["id"])
-                    if isinstance(snapshot.get("last_seq"), int):
-                        last_seq = int(snapshot["last_seq"])
-            except (NiniClientError, KeyError, TypeError):
-                last_seq = None
-
-    relay_status = await relay_api.get_status(cfg)
+    if isinstance(relay_status, BaseException):
+        # The relay line never affects the exit code (v1.2 §14).
+        relay_status = None
 
     pairs: list[tuple[str, str]] = [
         ("service", f"{health.get('name') or 'nini-service'} {health.get('version') or '?'}"),
@@ -106,6 +128,35 @@ async def _status(cfg: Config) -> int:
     if isinstance(info_error, NiniHTTPError) and info_error.status_code == 401:
         ui.hint(t("error.unauthorized.body"))
     return exit_code
+
+
+async def _info_and_seq(client: Any) -> tuple[dict, Exception | None, int | None]:
+    """``/api/info`` plus the newest session's ``last_seq``, chained.
+
+    Kept as one probe: ``last_seq`` is display-only and only meaningful once
+    ``/api/info`` answered (the previous serial code also skipped it when auth
+    failed), so it shares this probe's deadline instead of costing another.
+    """
+
+    try:
+        info = await client.info()
+    except NiniClientError as exc:
+        return {}, exc, None
+    return info, None, await _last_seq(client, info)
+
+
+async def _last_seq(client: Any, info: dict) -> int | None:
+    if not info:
+        return None
+    try:
+        sessions = await client.list_sessions(limit=1)
+        if sessions and sessions[0].get("id"):
+            snapshot = await client.snapshot(sessions[0]["id"])
+            if isinstance(snapshot.get("last_seq"), int):
+                return int(snapshot["last_seq"])
+    except Exception:  # noqa: BLE001 - display-only cell: any failure renders "—"
+        return None
+    return None
 
 
 def _describe_error(exc: Exception) -> str:

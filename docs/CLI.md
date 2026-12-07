@@ -525,7 +525,107 @@ language        en (--lang)          # 或 zh (NINI_LANG) / zh (config) / en (LC
 测试里断言文案时用 `t(...)` 而不是字面量：`apps/nini-cli/tests/conftest.py` 把整套用例的语言钉成
 `NINI_LANG=zh`（既有断言都是中文），切换语言的行为由 `tests/test_i18n.py` 单独覆盖。
 
+## 启动与延迟导入
+
+`nini` 的每次调用都从 `nini_cli.app:run` 开始。这个入口只导入 `nini_cli`（版本号）和 `sys`，
+因此 `nini --version` 在**导入 Typer、`nini_core`、`nini_client` 之前**就回答完并退出。
+
+### 谁在什么时候被导入
+
+| 路径 | 导入的东西 | 实测（本机，中位数） |
+| --- | --- | --- |
+| `nini --version` | 解释器 + `nini_cli/__init__` | **≈12.6 ms**（解释器本身 11.8 ms） |
+| `nini --help` | 再加 `typer` + `rich` + `i18n` 目录 | ≈41 ms |
+| `nini status` | 再加该命令模块（`nini_client` / `httpx` / `nini_protocol`） | ≈0.31 s（服务在线） |
+| `nini <任一命令>` | 只导入**这一个**命令的模块 | 其它命令不导入 |
+| `nini`（无子命令，TTY） | `service_boot` → `tui_main` → `textual` | 只有 TUI 这条路付 TUI 的钱 |
+
+命令表在 `nini_cli/cli.py::_COMMANDS`：每一行是
+`(名字, 模块, 属性, help 的 i18n key, 是否子命令组)`，**顺序就是 `nini --help` 的顺序**。
+`nini_cli/lazy.py` 给每个命令装一个 `LazyCommand` 占位符（带名字与已本地化的一行说明），
+click 在 `resolve_command()` —— 「用户点了这个名字」和「为它建 Context」之间唯一的钩子 —— 里
+调 `LazyCommand.resolve()`，真正 `import` 该模块并换成真命令。由此有两条不变量：
+
+- `nini --help` 的名字、顺序、说明都来自占位符，**不导入任何命令模块**；
+- 解析过的命令会替换占位符（同一次调用里不重复导入）。
+
+占位符是 `TyperGroup` 的子类，通过 `typer.Typer(cls=...)` 挂上去 —— `typer.testing.CliRunner`
+和 `Typer.__call__` 都会自己调 `typer.main.get_command(app)`，所以占位符必须在 Typer 构建出的
+group 里，而不是事后再改一个 group 实例。
+
+`nini_cli.app` 还提供 `_is_tty()`（TUI 分支用）和模块级 `__getattr__`：`from nini_cli.app import app`
+（测试与嵌入方）取到的是真正的 Typer 应用，但**只有真的用到 `app` 时**才导入它。
+
+### `status` 的等待时间
+
+`nini status` 的三个探测互相独立，用 `asyncio.gather` **并行**跑：
+
+| 探测 | 端点 |
+| --- | --- |
+| 服务健康 | `GET /health` |
+| 服务信息 + `last seq` | `GET /api/info`（成功后接着 `GET /api/sessions?limit=1` + `GET /api/sessions/<id>/snapshot`） |
+| 中继 | `GET /api/relay/status`（走 `relay_api`，自带连接） |
+
+每个探测有 `PROBE_TIMEOUT = 1.5 s` 的硬上限（`nini_cli/commands/status.py`），超时按「连不上」
+渲染（`auth ✗ 1.5 秒内没有响应`），不再累积 30 s 的默认超时。离线时总耗时上限因此是
+**一个探测上限 + 令牌解析**，实测：端口拒绝 ≈0.24 s，黑洞地址 ≈2.7 s（含下面那条令牌解析的
+≈1.0 s），都 < 5 s。输出内容与顺序不变（`service` / `endpoint` / … / `语言`）。
+
+**已知残余成本**：`client_for()` 里的令牌解析（`projects.host_token()`）在存在两个候选 token 且
+给了 URL 时会做一次 TCP 探测（`_host_answers`，0.2 s）加一次带 token 的 `/api/info`（0.5 s）；
+主机黑洞时这一步自成 ≈1.0 s。这条不在 `status` 的探测里、对所有命令都生效，改它会动 token 选择
+语义，故本次不碰。
+
+### 慢调用的一行反馈
+
+某个子命令开始执行 0.4 s 后仍未结束时，`nini_cli/progress.py` 往 **stderr** 写一行
+`正在连接…`（`cli.progress.connecting`）：
+
+- 只写 stderr，stdout 一个字节都不动 —— `--json` 与管道不受影响；
+- `--json` 调用、stderr 不是终端（重定向 / CI）、`NINI_NO_PROGRESS=1` 时不打；
+- 定时器是 daemon 线程，命令结束时由 `ctx.call_on_close` 取消，所以快命令永远看不到它。
+
+### 排查慢启动
+
+```bash
+# 1) 谁被导入了、各花多少
+PYTHONPROFILEIMPORTTIME=1 nini --version
+python -X importtime -m nini_cli --version
+
+# 2) --version 的健康判据：输出里不应出现 typer / nini_core / nini_client
+python -X importtime -m nini_cli --version 2>&1 | grep -E "nini_core|nini_client|typer"
+
+# 3) 冷启动（模拟刚装完、还没有 __pycache__）
+PYTHONPYCACHEPREFIX=$(mktemp -d) nini --version
+```
+
+`apps/nini-cli/tests/test_lazy_startup.py` 把这条钉住：`--version` 的 `sys.modules` 里没有
+`typer` / `nini_core` / `nini_client` / `textual`，`--help` 仍按顺序列出全部命令，`status`
+的三个探测并行、离线受上限约束。
+
+### 实测（本机，7 次中位数；冷启动 = 每次全新的 `PYTHONPYCACHEPREFIX`）
+
+| 命令 | 优化前（热） | 优化后（热） | 优化前（冷） | 优化后（冷） |
+| --- | --- | --- | --- | --- |
+| `nini --version` | 185.3 ms | **12.6 ms** | 816.8 ms | **17.3 ms** |
+| `nini --help` | 174.8 ms | **41.3 ms** | 885.2 ms | **217.3 ms** |
+| `nini status`（在线） | 308.9 ms | 307.6 ms | 1028.6 ms | 989.2 ms |
+
+### 不能再优化的部分
+
+- **解释器本身 ≈11.8 ms**（`python -c pass`，同一台机器同一时刻）。`--version` 已经贴在这个地板上。
+- **`--help` 的 41 ms** 里几乎全是 `typer`（≈30 ms）+ `rich.console` 的导入。要让 `--help` 也
+  到 12 ms，就得自己写一遍 click 的帮助渲染，不值得。
+- **`status` 的 ~0.30 s**：导入 `nini_client`/`httpx`/`rich` ≈100 ms、配置与项目解析 ≈19 ms、
+  首条 HTTP 连接 ≈23 ms、relay 探针另开连接 ≈20 ms、`/api/info` 与快照 ≈4 ms、渲染 ≈60 ms。
+  探测已并行，串行化收益为零；剩下的都是「要连服务」的固有成本。
+- **冷启动的 `status` ≈0.99 s** 主要是 typer / httpx / pydantic 从源码编译字节码，与 `nini` 自己的
+  代码无关；装完之后这份成本只付一次（`__pycache__` 落地）。
+
 ## 维护约定
 
 - 新增 CLI 子命令或桌面入口时，必须先更新本矩阵对应单元格，再进评审（ADR-0003 的验收项）。
+- 新增（或改名）子命令时，同一个 PR 里要在 `nini_cli/cli.py::_COMMANDS` 加/改一行：`--help`
+  的顺序、说明与懒加载都从这张表来，漏了它就既不出现在帮助里也调不到（`test_lazy_startup.py`
+  按 `EXPECTED_COMMANDS` 把顺序钉住）。
 - 只有实际能跑通的路径才标 ✅；部分可用标 ⚠️ 并写清缺口；未实现一律 `TODO(...)`，不写「即将支持」。
