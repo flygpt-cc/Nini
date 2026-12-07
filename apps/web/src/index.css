@@ -1647,22 +1647,138 @@ textarea {
   color: var(--text-faint);
 }
 
-.session-project-select {
+.session-project-switcher {
+  position: relative;
   flex: 1;
   min-width: 0;
+}
+
+.session-project-trigger {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
   height: 30px;
-  padding: 0 6px;
+  padding: 0 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--bg-raised);
   color: var(--text);
   font-size: 12.5px;
+  text-align: left;
 }
 
-.session-project-select:focus {
+.session-project-trigger:hover,
+.session-project-trigger[aria-expanded='true'] {
+  border-color: var(--line-strong);
+}
+
+.session-project-trigger:focus-visible {
   outline: none;
   border-color: var(--indigo);
   box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
+.session-project-value {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-project-caret {
+  flex: none;
+  font-size: 9px;
+  color: var(--text-faint);
+}
+
+.session-project-pop {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  max-height: min(60vh, 420px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-menu);
+}
+
+.session-project-option {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  text-align: left;
+}
+
+.session-project-option:hover,
+.session-project-option:focus-visible {
+  outline: none;
+  background: var(--bg-raised);
+  color: var(--text);
+}
+
+.session-project-option.is-current {
+  color: var(--text);
+}
+
+.session-project-option-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-project-option-check {
+  flex: none;
+  font-size: 11px;
+  color: var(--indigo);
+}
+
+.session-project-group-head {
+  flex: none;
+  padding: 6px 8px 2px;
+  color: var(--text-faint);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+
+.session-project-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  width: 100%;
+  margin-top: 2px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 11.5px;
+  text-align: left;
+}
+
+.session-project-disclosure:hover,
+.session-project-disclosure:focus-visible {
+  outline: none;
+  background: var(--bg-raised);
+  color: var(--text-muted);
 }
 
 .session-search {

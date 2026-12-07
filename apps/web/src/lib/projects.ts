@@ -287,7 +287,7 @@ export function writeSelectedProject(id: string | null): void {
 /* ------------------------------------------------------------ switcher model */
 
 export interface ProjectSwitcherOption {
-  /** `<option value>` — `''` means 全部项目. */
+  /** Row value — `''` means 全部项目. */
   value: string;
   /** Visible text: `全部项目（73）` / `nini（37）`. */
   label: string;
@@ -300,10 +300,34 @@ export interface ProjectSwitcherOption {
 export interface ProjectSwitcher {
   /** Accessible name of the control. */
   label: string;
+  /** The 全部项目 aggregate row (its `count` is the sum of every project). */
+  all: ProjectSwitcherOption;
+  /**
+   * Everything rendered **above** the disclosure: 全部项目 first, then every
+   * project that has sessions, then the picked project when it has none.
+   * Empty projects are not deleted — they only move into `empty`.
+   */
   options: ProjectSwitcherOption[];
+  /** The projects that own at least one session, `sessions` DESC then name. */
+  active: ProjectSwitcherOption[];
+  /** Zero-session projects behind the disclosure (the picked one is lifted out). */
+  empty: ProjectSwitcherOption[];
+  /** `有会话`; `''` when only one of the two blocks has rows (no stray header). */
+  activeLabel: string;
+  /** `无会话（17）`; `''` when `empty` has no rows — the group does not exist. */
+  emptyLabel: string;
   /** `''` for 全部项目 — also when the stored id is no longer in the list. */
   selected: string;
 }
+
+const projectOption = (project: ProjectEntry): ProjectSwitcherOption => ({
+  value: project.id,
+  label: t('project.option', { name: project.name, count: project.sessions }),
+  name: project.name,
+  count: project.sessions,
+});
+
+const byName = (a: ProjectEntry, b: ProjectEntry): number => a.name.localeCompare(b.name);
 
 /**
  * The switcher's view model, or `null` when the daemon has no `projects.list`.
@@ -312,6 +336,16 @@ export interface ProjectSwitcher {
  * all and every request stays unscoped. The 全部项目 option always comes first;
  * a stored id that is not in the list selects 全部项目 instead of inventing an
  * entry (the project request itself is what notices the 404).
+ *
+ * The list itself is grouped, not filtered: `GET /api/projects` answers every
+ * registered root (the service must not guess what the UI wants to show), and
+ * `last_used` is NULL across the existing registry, so the wire order is the
+ * path order. Here the projects that own sessions come first (`sessions` DESC,
+ * then name), and the rest fold into `empty` — still selectable, because a new
+ * session has to bind to a project. The picked project never folds: a switch
+ * that made the current scope disappear would read as a failed switch. When
+ * every visible project is empty there is no `active` block, hence no header;
+ * when there is nothing to fold the disclosure label is `''`.
  */
 export function projectSwitcherModel(input: {
   capabilities: unknown;
@@ -323,24 +357,46 @@ export function projectSwitcherModel(input: {
   const picked = projectQueryValue(input.selected);
   const selected = picked && projects.some((project) => project.id === picked) ? picked : '';
   const total = projects.reduce((sum, project) => sum + project.sessions, 0);
+  const active = projects
+    .filter((project) => project.sessions > 0)
+    .sort((a, b) => b.sessions - a.sessions || byName(a, b));
+  const lifted = projects.filter((project) => project.id === selected && project.sessions === 0);
+  const empty = projects
+    .filter((project) => project.sessions === 0 && project.id !== selected)
+    .sort(byName);
+  const activeOptions = active.map(projectOption);
+  const emptyOptions = empty.map(projectOption);
+  const allOption: ProjectSwitcherOption = {
+    value: '',
+    label: t('project.option', { name: t('project.all'), count: total }),
+    name: '',
+    count: total,
+  };
   return {
     label: t('project.switcher'),
     selected,
-    options: [
-      {
-        value: '',
-        label: t('project.option', { name: t('project.all'), count: total }),
-        name: '',
-        count: total,
-      },
-      ...projects.map((project) => ({
-        value: project.id,
-        label: t('project.option', { name: project.name, count: project.sessions }),
-        name: project.name,
-        count: project.sessions,
-      })),
-    ],
+    all: allOption,
+    options: [allOption, ...activeOptions, ...lifted.map(projectOption)],
+    active: activeOptions,
+    empty: emptyOptions,
+    // Both headers only exist when both blocks do: a lone block needs no title.
+    activeLabel:
+      activeOptions.length > 0 && emptyOptions.length > 0 ? t('project.group.withSessions') : '',
+    emptyLabel:
+      emptyOptions.length > 0 ? t('project.group.empty', { count: emptyOptions.length }) : '',
   };
+}
+
+/**
+ * The rows a dropdown renders for one disclosure state: the visible block, or
+ * the visible block followed by the unfolded group. Pure so the row count is
+ * testable without a DOM.
+ */
+export function switcherOptions(
+  model: ProjectSwitcher,
+  emptyOpen: boolean,
+): ProjectSwitcherOption[] {
+  return emptyOpen ? [...model.options, ...model.empty] : [...model.options];
 }
 
 /* ------------------------------------------------------------ session header */

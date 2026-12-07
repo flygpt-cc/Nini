@@ -30,6 +30,7 @@ import { useStore } from '../store/useStore';
 import { AgentSelect } from './AgentPicker';
 import { AgentHistoryDialog, AgentHistoryLink } from './AgentHistory';
 import { PinIcon } from './PinIcon';
+import { ProjectSwitcher } from './ProjectSwitcher';
 import { SessionDeleteDialog } from './SessionDeleteDialog';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { SubagentSheet, useSubagentIndex } from './SubagentSheet';
@@ -359,27 +360,10 @@ export function SessionList({
 
       {/* Projects: one daemon, many projects. Absent (`null`) on a daemon
           without `projects.list`, which is every pre-project service — the
-          sidebar then renders exactly what it always did. */}
-      {switcher && (
-        <div className="session-project-bar">
-          <label className="session-project-label" htmlFor="nini-project-switcher">
-            {switcher.label}
-          </label>
-          <select
-            id="nini-project-switcher"
-            className="session-project-select"
-            data-testid="project-switcher"
-            value={switcher.selected}
-            onChange={(event) => void selectProject(event.target.value || null)}
-          >
-            {switcher.options.map((option) => (
-              <option key={option.value || 'all'} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </select>
-        </div>
-      )}
+          sidebar then renders exactly what it always did. The switcher groups
+          the roots that own no sessions behind a collapsed disclosure so the
+          two useful rows are not drowned by seventeen `(0)` lines. */}
+      {switcher && <ProjectSwitcher model={switcher} onSelect={(id) => void selectProject(id)} />}
 
       <div className="session-search">
         <input
