@@ -1,0 +1,342 @@
+# Deploy the Nini web console (apps/web/dist) to the static host behind
+# https://nini.flygpt.cc — nothing else. Relay, service, macOS and mobile are
+# released by `.github/workflows/release.yml`; this workflow must never touch
+# them, and it has no repo-write permission to do so.
+#
+# Triggers
+#   push tags v*            a release tag deploys the console automatically
+#   workflow_dispatch       ref (default main) + rollback (boolean false)
+#
+# Jobs
+#   preflight  are the deploy secrets configured?  -> output `enabled`
+#   build      pnpm install --frozen-lockfile, vite build -> nini-web-<sha>.tar.gz
+#   deploy     scp tarball + scripts/deploy-web.sh, run the script over ssh,
+#              then smoke test the public URL from the runner
+#
+# Why a separate `preflight` job
+# ------------------------------
+# `secrets` is not available in a job-level `if:` (only github / needs / vars /
+# inputs are), so the "are the 5 secrets set?" decision has to happen in a step
+# and travel through job outputs. That is what keeps a fork without the secrets
+# green: deploy is *skipped* with a notice, not failed.
+#
+# Same script as a human at a shell
+# ---------------------------------
+# The runner does not re-implement the install. It copies
+# `scripts/deploy-web.sh` to the server and calls it, so CI and a manual
+# `tar`-based deploy share one code path (backup, permissions, verify,
+# rollback). See docs/DEPLOYMENT.md §2.1.
+#
+# Failure behaviour
+# -----------------
+# The deploy script snapshots the previous root to `<root>.bak-<UTC-ish ts>`
+# *before* extracting and keeps the 5 newest, so a failed deploy never loses the
+# live version. On failure the job fails (no green run over a broken site) and
+# the summary names the staging dir, the backup convention and the rollback
+# command; the rollback path is `workflow_dispatch` with `rollback: true`.
+#
+# Secrets (all repository secrets, see docs/DEPLOYMENT.md §2.1)
+#   WEB_DEPLOY_HOST          server hostname/IP that runs nginx
+#   WEB_DEPLOY_USER          ssh user (a dedicated deploy user is recommended)
+#   WEB_DEPLOY_SSH_KEY       private key, PEM, newline-safe
+#   WEB_DEPLOY_PATH          static root, default /var/www/nini
+#   WEB_DEPLOY_PORT          optional, default 22
+# Optional repo variable (not a secret):
+#   WEB_DEPLOY_URL           public URL to smoke test, default https://nini.flygpt.cc
+
+name: deploy-web
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Branch, tag or SHA to deploy (default: main)'
+        required: false
+        default: main
+        type: string
+      rollback:
+        description: 'Restore the newest backup instead of building and deploying'
+        required: false
+        default: false
+        type: boolean
+
+# Minimal: checkout + read this run's own artifact. No writes to the repo.
+permissions:
+  contents: read
+  # download-artifact@v4 goes through the Actions API; without this the job
+  # cannot fetch its own artifact when a permissions block is present.
+  actions: read
+
+# A deploy must not be cancelled by the next one: two runs racing on the same
+# root would interleave backups. Queue them instead.
+concurrency:
+  group: deploy-web
+  cancel-in-progress: false
+
+env:
+  NPM_REGISTRY: ${{ vars.NPM_REGISTRY }}
+  # Ref to build from: the dispatch input, or the tag/branch that triggered us.
+  DEPLOY_REF: ${{ inputs.ref || github.ref }}
+
+jobs:
+  preflight:
+    name: preflight (deploy secrets present?)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      enabled: ${{ steps.check.outputs.enabled }}
+    steps:
+      - name: Check the deploy secrets
+        id: check
+        # Secrets are only exposed to steps, never to `if:`. Print names, never
+        # values — a missing secret must be obvious without leaking a present one.
+        env:
+          HOST: ${{ secrets.WEB_DEPLOY_HOST }}
+          SSH_USER: ${{ secrets.WEB_DEPLOY_USER }}
+          SSH_KEY: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          missing=()
+          [ -n "${HOST:-}" ] || missing+=("WEB_DEPLOY_HOST")
+          [ -n "${SSH_USER:-}" ] || missing+=("WEB_DEPLOY_USER")
+          [ -n "${SSH_KEY:-}" ] || missing+=("WEB_DEPLOY_SSH_KEY")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice title=deploy-web skipped::Missing secret(s): ${missing[*]}. Add them per docs/DEPLOYMENT.md §2.1 to enable automatic deployment. This run stays green."
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+            echo "Deploy secrets are present: ${HOST} as ${SSH_USER}"
+          fi
+
+  build:
+    name: build (web bundle)
+    # A rollback restores what is already on disk; no build needed.
+    if: inputs.rollback != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_REF }}
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10.34.5
+          run_install: false
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
+      - name: Install dependencies (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+
+      - name: Build web console
+        run: pnpm -C apps/web build
+
+      - name: Package static site
+        # `-C apps/web/dist .` so index.html sits at the archive root; deploy-web.sh
+        # refuses a tarball whose index.html is nested.
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse --short=12 HEAD)"
+          tar -czf "nini-web-${sha}.tar.gz" -C apps/web/dist .
+          echo "packaged nini-web-${sha}.tar.gz"
+          ls -lh "nini-web-${sha}.tar.gz"
+
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: nini-web-*.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
+  deploy:
+    name: deploy (scp + script + smoke test)
+    needs: [preflight, build]
+    # Run when: the run was not cancelled, secrets exist, and either this is a
+    # rollback or the build actually succeeded. `always()` is avoided so a
+    # cancelled run does not deploy.
+    if: >-
+      !cancelled()
+      && needs.preflight.outputs.enabled == 'true'
+      && (inputs.rollback == true || needs.build.result == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.DEPLOY_REF }}
+
+      - name: Download the web bundle
+        if: inputs.rollback != true
+        uses: actions/download-artifact@v4
+        with:
+          name: web-dist
+          path: dist
+
+      - name: Resolve staging paths
+        id: stage
+        run: |
+          set -euo pipefail
+          if [ "${{ inputs.rollback }}" = "true" ]; then
+            mode=rollback
+          else
+            mode=deploy
+          fi
+          tarball="$(ls -1 dist/nini-web-*.tar.gz 2>/dev/null | head -n 1 || true)"
+          if [ "$mode" = deploy ] && [ -z "$tarball" ]; then
+            echo "no bundle in dist/ — did the build job upload it?" >&2
+            exit 1
+          fi
+          {
+            echo "mode=$mode"
+            echo "tarball=$(basename "${tarball:-none}")"
+            echo "target=/tmp/nini-web-${{ github.run_id }}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Copy the deploy script to the server
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.WEB_DEPLOY_HOST }}
+          username: ${{ secrets.WEB_DEPLOY_USER }}
+          key: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+          port: ${{ secrets.WEB_DEPLOY_PORT || 22 }}
+          source: scripts/deploy-web.sh
+          target: ${{ steps.stage.outputs.target }}
+          strip_components: 1
+          overwrite: true
+          timeout: 120s
+
+      - name: Copy the bundle to the server
+        if: steps.stage.outputs.mode == 'deploy'
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.WEB_DEPLOY_HOST }}
+          username: ${{ secrets.WEB_DEPLOY_USER }}
+          key: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+          port: ${{ secrets.WEB_DEPLOY_PORT || 22 }}
+          source: dist/${{ steps.stage.outputs.tarball }}
+          target: ${{ steps.stage.outputs.target }}
+          strip_components: 1
+          overwrite: true
+          timeout: 300s
+
+      - name: Deploy on the server
+        # The script is the single implementation: CI only stages files and
+        # calls it. If the deploy user cannot write the root, fall back to
+        # passwordless sudo; otherwise fail with an actionable message.
+        uses: appleboy/ssh-action@v1.2.0
+        env:
+          DEPLOY_ROOT: ${{ secrets.WEB_DEPLOY_PATH || '/var/www/nini' }}
+          DEPLOY_DIR: ${{ steps.stage.outputs.target }}
+          DEPLOY_MODE: ${{ steps.stage.outputs.mode }}
+          TARBALL_NAME: ${{ steps.stage.outputs.tarball }}
+        with:
+          host: ${{ secrets.WEB_DEPLOY_HOST }}
+          username: ${{ secrets.WEB_DEPLOY_USER }}
+          key: ${{ secrets.WEB_DEPLOY_SSH_KEY }}
+          port: ${{ secrets.WEB_DEPLOY_PORT || 22 }}
+          command_timeout: 10m
+          envs: DEPLOY_ROOT,DEPLOY_DIR,DEPLOY_MODE,TARBALL_NAME
+          script: |
+            set -euo pipefail
+            SCRIPT="$DEPLOY_DIR/deploy-web.sh"
+            TARGET="$DEPLOY_DIR/$TARBALL_NAME"
+            [ -f "$SCRIPT" ] || { echo "ERROR: deploy script missing at $SCRIPT"; exit 1; }
+            echo "deploy: mode=$DEPLOY_MODE root=$DEPLOY_ROOT staging=$DEPLOY_DIR"
+
+            run_as_owner() {
+              # Writable when the root (or the nearest existing ancestor when it
+              # does not exist yet) lets us create/replace files.
+              local d writable=0
+              if [ -e "$DEPLOY_ROOT" ]; then
+                if [ -w "$DEPLOY_ROOT" ]; then writable=1; fi
+              else
+                d="$(dirname "$DEPLOY_ROOT")"
+                while [ ! -e "$d" ] && [ "$d" != "/" ]; do d="$(dirname "$d")"; done
+                if [ -w "$d" ]; then writable=1; fi
+              fi
+
+              if [ "$writable" -eq 1 ]; then
+                "$@"
+              elif command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+                echo "deploy: $DEPLOY_ROOT is not writable by $(id -un), using passwordless sudo"
+                sudo -n "$@"
+              else
+                echo "ERROR: $DEPLOY_ROOT is not writable by $(id -un) and passwordless sudo is unavailable."
+                echo "ERROR: run as a deploy user that owns the root, or grant NOPASSWD for this script."
+                exit 1
+              fi
+            }
+
+            if [ "$DEPLOY_MODE" = rollback ]; then
+              run_as_owner bash "$SCRIPT" --rollback "$DEPLOY_ROOT"
+            else
+              [ -f "$TARGET" ] || { echo "ERROR: bundle missing at $TARGET"; exit 1; }
+              run_as_owner bash "$SCRIPT" "$TARGET" "$DEPLOY_ROOT"
+            fi
+
+            echo "deploy: state written to $DEPLOY_ROOT.deploy-last:"
+            cat "$DEPLOY_ROOT.deploy-last" || true
+
+      - name: Smoke test the live site
+        # Runs on the runner against the public URL: a green deploy step only
+        # proves the files landed, this proves nginx is serving them.
+        env:
+          BASE_URL: ${{ vars.WEB_DEPLOY_URL || 'https://nini.flygpt.cc' }}
+        run: |
+          set -euo pipefail
+          base="${BASE_URL%/}"
+          idx="$(mktemp)"
+          echo "smoke: GET $base/"
+          curl -fsS --retry 3 --retry-delay 3 -H 'Cache-Control: no-cache' "$base/" -o "$idx"
+          if ! grep -q '/assets/' "$idx"; then
+            echo "smoke: index.html does not reference /assets/ — here is what was served:"
+            head -n 20 "$idx"
+            exit 1
+          fi
+          entry="$(grep -oE '/assets/[A-Za-z0-9._~-]+\.js' "$idx" | head -n 1)"
+          [ -n "$entry" ] || { echo "smoke: no /assets/*.js entry found in index.html"; exit 1; }
+          code="$(curl -fsS --retry 3 --retry-delay 3 -o /dev/null -w '%{http_code}' "$base$entry")"
+          [ "$code" = "200" ] || { echo "smoke: $entry returned HTTP $code"; exit 1; }
+          echo "smoke: $base/ serves the new index.html"
+          echo "smoke: $entry -> HTTP 200"
+
+      - name: Failure summary (backup + rollback command)
+        if: failure()
+        run: |
+          {
+            echo "## Web deploy failed"
+            echo
+            echo "- ref: \`${{ github.ref_name }}\`"
+            echo "- mode: **${{ steps.stage.outputs.mode }}**"
+            echo "- staging dir: \`${{ steps.stage.outputs.target }}\` (on the server)"
+            echo
+            echo "The previous site was snapshotted **before** extracting, so it is"
+            echo "still on disk: backups are \`<WEB_DEPLOY_PATH>.bak-YYYYmmdd-HHMMSS\`"
+            echo "(5 newest kept), and \`<WEB_DEPLOY_PATH>.deploy-last\` records the"
+            echo "backup used by the last successful deploy."
+            echo
+            echo "**Roll back from the GitHub UI:** Run workflow →"
+            echo "\`ref: ${{ github.ref_name }}\` → \`rollback: true\`. No build is needed."
+            echo
+            echo '**Roll back on the server:**'
+            echo
+            echo '```bash'
+            echo "bash ${{ steps.stage.outputs.target }}/deploy-web.sh --rollback <WEB_DEPLOY_PATH>"
+            echo '```'
+            echo
+            echo "The \"Deploy on the server\" step log names the exact backup directory"
+            echo "when the deploy step itself succeeded and only the smoke test failed."
+          } >> "$GITHUB_STEP_SUMMARY"
