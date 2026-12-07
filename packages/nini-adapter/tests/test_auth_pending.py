@@ -14,11 +14,13 @@ These tests pin the state machine on a stream we control (no subprocess):
 from __future__ import annotations
 
 import asyncio
+import inspect
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 from nini_adapter.config import AgentSpec
+from nini_adapter.errors import AdapterAuthRequired
 from nini_adapter.registry import AgentRegistry
 from nini_adapter.router import AgentRouter
 from nini_protocol import Session
@@ -37,6 +39,9 @@ class StreamRuntime:
         self.name = spec.name
         self._queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._session = Session(id=f"ses_{spec.id}", title=spec.id, agent=spec.id)
+        #: When set, `create_session` emits the login URL and then refuses —
+        #: exactly what the bridge does for an unauthenticated `session/new`.
+        self.fail_create = False
 
     async def start(self) -> None:
         return None
@@ -52,6 +57,15 @@ class StreamRuntime:
         await self._queue.put(event)
 
     async def create_session(self, *, title=None, cwd=None, model=None) -> Session:
+        if self.fail_create:
+            # Emitted while the RPC is in flight, before the failure surfaces.
+            await self._queue.put(dict(AUTH_EVENT))
+            raise AdapterAuthRequired(
+                "login still pending",
+                auth_url="https://www.workbuddy.cn/login?state=abc",
+                method="internal",
+                available=["internal"],
+            )
         return self._session
 
     async def get_session(self, session_id: str) -> Session:
@@ -200,3 +214,68 @@ def test_remote_translation_keeps_the_login_url() -> None:
     # Every other adapter error keeps the pre-existing translation.
     plain = RemoteRuntime._translate(_RemoteError(-32012, "boom", {"code": "adapter_failed"}))
     assert isinstance(plain, AdapterFailed) and not isinstance(plain, AdapterAuthRequired)
+
+
+@pytest.mark.asyncio
+async def test_failed_create_still_records_the_pending_login() -> None:
+    """A refused `session/new` must still surface the URL it announced.
+
+    The bridge emits `adapter.auth_required` while `initialize` is in flight and
+    then fails `session/new`. If the pump is only started *after* the RPC, the
+    failure path never reaches it and `/api/agents` keeps answering `auth:null`.
+    """
+    registry, runtimes = registry_for("alpha")
+    router = AgentRouter(registry)
+    # Warm the runtime without a router pump, then arm the failure: the pump
+    # `create_session` is expected to start must be the one that sees the event.
+    await registry.acquire("alpha")
+    runtimes["alpha"].fail_create = True
+    registry.release("alpha")
+    try:
+        with pytest.raises(AdapterAuthRequired):
+            await router.create_session(agent="alpha")
+        await wait_until(lambda: router.auth_pending("alpha") is not None)
+
+        pending = router.auth_pending("alpha")
+        assert pending is not None
+        assert pending["url"] == "https://www.workbuddy.cn/login?state=abc"
+        assert pending["method"] == "internal"
+        assert pending["provider"] == "external"
+        rows = {item["id"]: item for item in router.agents()["items"]}
+        assert rows["alpha"]["auth"]["url"] == "https://www.workbuddy.cn/login?state=abc"
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_successful_create_clears_pending_auth() -> None:
+    """The success branch still clears what a login URL set (no stale badge)."""
+    registry, runtimes = registry_for("alpha")
+    router = AgentRouter(registry)
+    try:
+        await router.create_session(agent="alpha")  # establishes the pump
+        await runtimes["alpha"].emit(dict(AUTH_EVENT))
+        await wait_until(lambda: router.auth_pending("alpha") is not None)
+
+        await router.create_session(agent="alpha")  # same agent answers a real RPC
+        assert router.auth_pending("alpha") is None
+    finally:
+        await router.stop()
+
+
+def test_every_acquire_path_starts_the_pump_before_its_first_rpc() -> None:
+    """Source-order guard: subscribe before the first call that can emit."""
+    create = inspect.getsource(AgentRouter.create_session)
+    assert create.index("_ensure_pump") < create.index("runtime.create_session")
+
+    use = inspect.getsource(AgentRouter._use)
+    assert use.index("_ensure_pump") < use.index("yield runtime")
+
+    core_owns = inspect.getsource(AgentRouter._core_owns_session)
+    assert core_owns.index("_ensure_pump") < core_owns.index("_owned_ids")
+
+    summaries = inspect.getsource(AgentRouter.subagent_summaries)
+    assert summaries.index("_ensure_pump") < summaries.index("await hook(ids)")
+
+    pins = inspect.getsource(AgentRouter.list_pinned_sessions)
+    assert pins.index("_ensure_pump") < pins.index("hook(size)")
