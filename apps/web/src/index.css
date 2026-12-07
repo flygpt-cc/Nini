@@ -6857,6 +6857,94 @@ html.nini-bg *::after {
   line-height: 1.6;
 }
 
+/* Remote restart (守护进程): one raised card on the diagnostics page. The
+ * confirm box and the recovery command reuse the same border/inset tokens as
+ * the file preview, so no new colour enters the system. */
+.restart-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.restart-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.restart-confirm {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised-2);
+}
+
+.restart-confirm-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.restart-confirm-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.restart-status {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+.restart-status.is-ok {
+  color: var(--ok);
+}
+
+.restart-status.is-warn {
+  color: var(--warn);
+}
+
+.restart-status.is-error {
+  color: var(--err);
+}
+
+.restart-command {
+  display: block;
+  overflow-x: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg-raised-2);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+  white-space: pre;
+}
+
+.restart-last-error {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.restart-last-error-title {
+  margin: 0;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
 .insights-card-triggers {
   grid-column: span 1;
 }

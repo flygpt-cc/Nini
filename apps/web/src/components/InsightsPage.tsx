@@ -38,6 +38,7 @@ import {
 } from '../lib/insights';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
+import { RestartPanel } from './RestartPanel';
 
 /** Fixed chart box; the SVG scales, the coordinate system does not. */
 const CHART_WIDTH = 720;
@@ -503,6 +504,11 @@ export function InsightsPage() {
           </button>
         </div>
       </header>
+
+      {/* The daemon control sits outside the insights data states on purpose:
+          restarting does not depend on the board having numbers, and an older
+          daemon without `service.restart` renders nothing here at all. */}
+      <RestartPanel />
 
       {phase === 'loading' && (
         <div className="insights-state" role="status" data-testid="insights-loading">
