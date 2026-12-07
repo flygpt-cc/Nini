@@ -61,6 +61,23 @@ PY
 fi
 [ -n "$DEVICE" ] || { echo "no connected iPhone found (plug it in, unlock, trust this Mac)" >&2; exit 1; }
 
+# --- the device has to be reachable *now* -------------------------------------
+# `devicectl` drops a device that is locked or unplugged, and xcodebuild then
+# fails with a confusing "no destination matching ... name:My Mac" (it falls
+# back to the Mac). Say what is actually wrong instead.
+# Listed is not enough: a locked/unplugged phone shows up as `unavailable`, and
+# that is exactly the state where xcodebuild falls back to "My Mac".
+if ! xcrun devicectl list devices 2>/dev/null | grep "$DEVICE" | grep -qw "available"; then
+  cat >&2 <<EOF
+device $DEVICE is not available right now:
+  - unlock the iPhone and keep the screen on;
+  - plug it in (or join the same Wi-Fi) and tap "Trust" if asked;
+  - then run this script again.
+(\`xcrun devicectl list devices\` does not list it; xcodebuild would fall back to "My Mac".)
+EOF
+  exit 1
+fi
+
 # --- bundle id --------------------------------------------------------------
 BUNDLE_ID=$(python3 -c "import json;print(json.load(open('$APP_DIR/app.json'))['expo'].get('ios',{}).get('bundleIdentifier',''))")
 [ -n "$BUNDLE_ID" ] || { echo "ios.bundleIdentifier missing in app.json" >&2; exit 1; }
@@ -72,8 +89,15 @@ if [ "$PREBUILD" = "1" ] || [ ! -d ios ]; then
   pnpm exec expo prebuild -p ios --clean
 fi
 
-echo "→ pod install"
-(cd ios && pod install >/dev/null)
+# `pod install` needs the network (it clones source pods); when Pods/Manifest.lock
+# already matches Podfile.lock there is nothing to resolve, so skip it. That makes
+# this script work offline and after a failed pod run.
+if [ -f ios/Pods/Manifest.lock ] && cmp -s ios/Pods/Manifest.lock ios/Podfile.lock; then
+  echo "→ pod install (skipped: Pods already match Podfile.lock)"
+else
+  echo "→ pod install"
+  (cd ios && pod install >/dev/null)
+fi
 
 echo "→ xcodebuild ($CONFIG, team $TEAM, device $DEVICE)"
 xcodebuild \
