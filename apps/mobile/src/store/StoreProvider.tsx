@@ -54,6 +54,14 @@ import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runt
 import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
 import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
+import {
+  applyModelSwitch,
+  hasModelCapability,
+  planModelSwitch,
+  sessionFromUpdateResponse,
+  switchModelFailureMessage,
+} from '../sessions/model';
+import type { ModelSwitchOutcome } from '../sessions/model';
 import { applyPinPage, hasPinCapability, pinSessionOnServer } from '../sessions/pin';
 import { mergeSessionPage, resetFromPage } from '../sessions/paging';
 import {
@@ -157,6 +165,8 @@ export interface StoreValue {
   canPin: boolean;
   /** `sessions.rename` is advertised: the action sheet offers 重命名. */
   canRename: boolean;
+  /** `sessions.model` is advertised: a pick rewrites the open session's row. */
+  canSwitchModel: boolean;
   /** `prompt.steer` is advertised: the composer offers steer / queue / break. */
   canSteer: boolean;
   /** Provider catalogue for the picker; `null` until first loaded. */
@@ -164,6 +174,20 @@ export interface StoreValue {
   providersError?: string;
   loadProviders(): Promise<boolean>;
   setDefaultModel(ref: string): Promise<boolean>;
+  /**
+   * Contract §35.5: one pick in the model sheet.
+   *
+   * With an open session **and** `sessions.model` advertised, this
+   * `PATCH /api/sessions/{id}` `{model}` and replaces that row with the
+   * authoritative one the service answers (a turn routes from this row, so
+   * changing only the default would not reach an existing conversation).
+   * Otherwise it keeps the old behaviour — `PUT /api/providers/default` for
+   * **new** sessions — and the sheet says so.
+   *
+   * `ok: false` carries a readable line; nothing local has changed, so the
+   * sheet's current pick (read back from the session row) stays as it was.
+   */
+  selectModel(ref: string, sessionId?: string | null): Promise<ModelSwitchOutcome>;
   /** ADR-0006 catalogue; only filled when `/api/info` advertises `agents.multi`. */
   agents: AgentCatalogue | null;
   /** Why `/api/agents` failed; `undefined` after a good read. */
@@ -487,26 +511,74 @@ export function StoreProvider({ children }: PropsWithChildren) {
     }
   }, []);
 
+  /**
+   * `PUT /api/providers/default`: aim **new** sessions at `provider/model`.
+   * Contract §26 says this never rewrites an existing session row — that is
+   * exactly why `selectModel` below has a second branch.
+   */
+  const putDefaultModel = useCallback(async (ref: string): Promise<ModelSwitchOutcome> => {
+    const http = apiRef.current;
+    if (!http) return { ok: false, error: t('mobile.error.notConnected.model') };
+    try {
+      const result = await http.transport.request<SelectModelResult>(
+        'PUT',
+        '/api/providers/default',
+        { model: ref },
+      );
+      setModel(result.model ?? ref);
+      setModelSource(result.model_source ?? 'file');
+      setProviderId(result.provider_id ?? null);
+      return { ok: true, scope: 'default' };
+    } catch (error) {
+      return { ok: false, scope: 'default', error: switchModelFailureMessage(error) };
+    }
+  }, []);
+
   const setDefaultModel = useCallback(
-    async (ref: string) => {
+    async (ref: string) => (await putDefaultModel(ref)).ok,
+    [putDefaultModel],
+  );
+
+  /**
+   * Contract §35.5: one pick in the model sheet.
+   *
+   * `planModelSwitch` owns the decision (open session + capability ⇒ PATCH that
+   * row; otherwise PUT the default), so this only executes it. The success path
+   * replaces the **whole** session row with the service's `Session` dump — a
+   * turn routes from `sessions.model`, and mirroring one field would leave the
+   * rest of the row stale. A failure dispatches nothing: the row (and therefore
+   * the sheet's ✓) keeps its old value.
+   */
+  const selectModel = useCallback(
+    async (ref: string, sessionId?: string | null): Promise<ModelSwitchOutcome> => {
       const http = apiRef.current;
-      if (!http) return false;
+      if (!http) return { ok: false, error: t('mobile.error.notConnected.model') };
+      const plan = planModelSwitch({ ref, sessionId, capabilities });
+      if (plan === null) {
+        return { ok: false, error: t('mobile.modelSheet.switchInvalid') };
+      }
+      if (plan.scope === 'default') return putDefaultModel(plan.body.model);
       try {
-        const result = await http.transport.request<SelectModelResult>(
-          'PUT',
-          '/api/providers/default',
-          { model: ref },
-        );
-        setModel(result.model ?? ref);
-        setModelSource(result.model_source ?? 'file');
-        setProviderId(result.provider_id ?? null);
-        return true;
+        const raw = await applyModelSwitch(http, plan);
+        if (apiRef.current !== http) {
+          return { ok: false, scope: 'session', error: t('mobile.modelSheet.switchFailed') };
+        }
+        const confirmed = sessionFromUpdateResponse(raw);
+        if (confirmed === null) {
+          return { ok: false, scope: 'session', error: t('mobile.modelSheet.switchFailed') };
+        }
+        dispatch({ type: 'session', session: confirmed as unknown as Session });
+        dispatch({
+          type: 'notice',
+          text: t('mobile.modelSheet.switched', { model: plan.body.model }),
+          reason: 'model_switched',
+        });
+        return { ok: true, scope: 'session' };
       } catch (error) {
-        reportError('model', error);
-        return false;
+        return { ok: false, scope: 'session', error: switchModelFailureMessage(error) };
       }
     },
-    [reportError],
+    [capabilities, putDefaultModel],
   );
 
   const connect = useCallback(
@@ -1332,11 +1404,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
       capabilities,
       canPin: hasPinCapability(capabilities),
       canRename: hasRenameCapability(capabilities),
+      canSwitchModel: hasModelCapability(capabilities),
       canSteer: steerCapable(capabilities),
       providers,
       providersError,
       loadProviders,
       setDefaultModel,
+      selectModel,
       agents,
       agentsError,
       selectedAgent,
@@ -1385,6 +1459,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       providersError,
       loadProviders,
       setDefaultModel,
+      selectModel,
       agents,
       agentsError,
       selectedAgent,

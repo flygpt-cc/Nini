@@ -118,7 +118,8 @@ function Shell() {
     providers,
     providersError,
     loadProviders,
-    setDefaultModel,
+    selectModel,
+    canSwitchModel,
     createSession,
     connect,
     disconnect,
@@ -180,8 +181,6 @@ function Shell() {
   }, [state.sessions]);
 
   const headerLabel = useMemo(() => (config ? describeConfig(config) : undefined), [config]);
-  const currentRef =
-    providerId && model && modelSource === 'file' ? `${providerId}/${model}` : null;
   const openModelSheet = useCallback(() => {
     setModelSheet(true);
     void loadProviders();
@@ -471,6 +470,16 @@ function Shell() {
   const connected = screen.name !== 'connect';
   const showSidebar = layout.showSidebar && connected;
   const activeSessionId = screen.name === 'chat' ? screen.sessionId : null;
+  // A turn routes from the **session row's** `model` (contract §35.5), so the
+  // sheet's ✓ and its PATCH target come from that row, not the global default.
+  const activeSession = activeSessionId ? state.sessions[activeSessionId] : undefined;
+  const sessionModelRef =
+    typeof activeSession?.model === 'string' && activeSession.model.includes('/')
+      ? activeSession.model
+      : null;
+  const currentRef =
+    sessionModelRef ??
+    (providerId && model && modelSource === 'file' ? `${providerId}/${model}` : null);
 
   const renderPane = () => {
     if (screen.name === 'connect') {
@@ -645,10 +654,12 @@ function Shell() {
         providers={providers}
         providersError={providersError}
         currentRef={currentRef}
-        model={model}
+        model={sessionModelRef ?? model}
         modelSource={modelSource}
+        hasSession={activeSessionId !== null}
+        canSwitchSession={canSwitchModel}
         onReload={() => void loadProviders()}
-        onSelect={setDefaultModel}
+        onSelect={(ref) => selectModel(ref, activeSessionId)}
       />
     </View>
   );

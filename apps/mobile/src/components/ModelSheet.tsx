@@ -1,10 +1,13 @@
 /**
  * Bottom sheet model picker (mobile).
  *
- * Same contract as the web panel: `GET /api/providers` for the catalogue and
- * `PUT /api/providers/default` to switch. The response carries the new model,
- * so the connection bar updates without reconnecting. Credentials never leave
- * the daemon — a provider only tells us `has_key`.
+ * Same contract as the web panel: `GET /api/providers` for the catalogue and a
+ * pick that writes `provider/model` somewhere useful. With an open session the
+ * store `PATCH`es that session's row (contract §35.5) so the **next turn** of
+ * the conversation uses the new model; without one — or on a daemon that does
+ * not advertise `sessions.model` — it falls back to `PUT /api/providers/default`
+ * (new sessions only) and the sheet marks that limit.
+ * Credentials never leave the daemon — a provider only tells us `has_key`.
  */
 
 import { useEffect, useMemo, useState } from 'react';
@@ -21,6 +24,7 @@ import {
 
 import type { ProviderInfo, ProviderModelInfo } from '../api/types';
 import { t } from '../i18n';
+import type { ModelSwitchOutcome } from '../sessions/model';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 
 export interface ModelSheetProps {
@@ -32,8 +36,13 @@ export interface ModelSheetProps {
   currentRef: string | null;
   model: string | null;
   modelSource: string;
+  /** A conversation is open: a pick can rewrite its row. */
+  hasSession: boolean;
+  /** `/api/info` advertises `sessions.model`. */
+  canSwitchSession: boolean;
   onReload: () => void;
-  onSelect: (ref: string) => Promise<boolean>;
+  /** `{ok:false, error}` keeps the sheet open and the old ✓ untouched. */
+  onSelect: (ref: string) => Promise<ModelSwitchOutcome>;
 }
 
 function formatTokens(value?: number | null): string {
@@ -60,6 +69,8 @@ export function ModelSheet({
   currentRef,
   model,
   modelSource,
+  hasSession,
+  canSwitchSession,
   onReload,
   onSelect,
 }: ModelSheetProps) {
@@ -67,9 +78,13 @@ export function ModelSheet({
   const styles = useThemedStyles(makeStyles);
   const [query, setQuery] = useState('');
   const [saving, setSaving] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (visible) setQuery('');
+    if (visible) {
+      setQuery('');
+      setError(null);
+    }
   }, [visible]);
 
   const groups = useMemo(() => {
@@ -84,13 +99,25 @@ export function ModelSheet({
 
   const hasAnyModel = (providers ?? []).some((provider) => provider.models.length > 0);
   const isEcho = modelSource === 'echo';
+  /** An older daemon: the pick can only aim new sessions (contract §35.5). */
+  const onlyNewSessions = hasSession && !canSwitchSession;
 
+  /**
+   * The ✓ is `currentRef`, which the parent reads back from the session row.
+   * Nothing here mirrors "selected" locally: a refused switch leaves the row
+   * untouched, so the old ✓ stays — only the sentence under the search changes.
+   */
   const pick = async (ref: string) => {
     if (saving) return;
     setSaving(ref);
-    const ok = await onSelect(ref);
+    setError(null);
+    const outcome = await onSelect(ref);
     setSaving(null);
-    if (ok) onClose();
+    if (outcome.ok) {
+      onClose();
+      return;
+    }
+    setError(outcome.error ?? t('mobile.modelSheet.switchFailed'));
   };
 
   return (
@@ -136,6 +163,18 @@ export function ModelSheet({
           <View style={styles.note}>
             <Text style={styles.noteText}>{t('mobile.modelSheet.noteEcho')}</Text>
             <Text style={styles.noteHint}>{t('mobile.modelSheet.noteImport')}</Text>
+          </View>
+        )}
+
+        {onlyNewSessions && (
+          <View style={styles.note} testID="model-sheet-only-new">
+            <Text style={styles.noteText}>{t('mobile.modelSheet.onlyNew')}</Text>
+          </View>
+        )}
+
+        {error !== null && (
+          <View style={styles.error} testID="model-sheet-error">
+            <Text style={styles.errorText}>{error}</Text>
           </View>
         )}
 
@@ -292,6 +331,16 @@ const makeStyles = (colors: Palette) =>
   },
   noteText: { fontSize: 11, color: colors.muted },
   noteHint: { fontSize: 10, color: colors.faint, lineHeight: 15 },
+  error: {
+    marginHorizontal: spacing.lg,
+    marginTop: spacing.sm,
+    padding: spacing.sm,
+    borderRadius: radius.sm,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.error,
+    backgroundColor: colors.surface,
+  },
+  errorText: { fontSize: 11, color: colors.error, lineHeight: 16 },
   body: { marginTop: spacing.sm, paddingHorizontal: spacing.sm },
   empty: { padding: spacing.lg, alignItems: 'center', gap: spacing.sm },
   emptyText: { fontSize: 12, color: colors.muted, textAlign: 'center', lineHeight: 18 },
