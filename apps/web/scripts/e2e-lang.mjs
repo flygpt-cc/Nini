@@ -104,7 +104,12 @@ async function copySnapshot(page) {
     htmlLang: await page.evaluate(htmlLang),
     stored: await page.evaluate(storedLang),
     sessions: await page.evaluate(textOf('.session-head-title')),
-    composerLabel: await page.evaluate(textOf('.composer-label')),
+    composerLabel: await page.evaluate(
+      `document.querySelector('.composer')?.getAttribute('aria-label')`,
+    ),
+    sendLabel: await page.evaluate(
+      `document.querySelector('[data-composer-send]')?.getAttribute('aria-label')`,
+    ),
     placeholder: await page.evaluate(
       `document.querySelector('.composer textarea')?.getAttribute('placeholder')`,
     ),
@@ -156,9 +161,10 @@ const main = async () => {
       JSON.stringify(zh),
     );
     runner.check(
-      '默认中文：侧栏「会话」/ 输入区「输入」/ 占位符中文 / 顶栏「断开」',
+      '默认中文：侧栏「会话」/ 输入区 aria「输入区」/ 占位符中文 / 顶栏「断开」',
       zh.sessions === '会话' &&
-        zh.composerLabel === '输入' &&
+        zh.composerLabel === '输入区' &&
+        zh.sendLabel === '发送' &&
         (zh.placeholder ?? '').includes('问点什么') &&
         zh.disconnect === '断开',
       JSON.stringify(zh),
@@ -208,9 +214,10 @@ const main = async () => {
       JSON.stringify(en),
     );
     runner.check(
-      '整树重渲染：侧栏 / 输入区 / 占位符 / 顶栏 / 主题按钮都变英文',
+      '整树重渲染：侧栏 / 输入区 aria / 占位符 / 顶栏 / 主题按钮都变英文',
       en.sessions === 'Sessions' &&
-        en.composerLabel === 'Input' &&
+        en.composerLabel === 'Composer' &&
+        en.sendLabel === 'Send' &&
         (en.placeholder ?? '').startsWith('Ask anything') &&
         en.disconnect === 'Disconnect' &&
         en.themeLabel === 'Follow system',
@@ -237,7 +244,7 @@ const main = async () => {
       backZh.htmlLang === 'zh-CN' &&
         backZh.stored === 'zh' &&
         backZh.sessions === '会话' &&
-        backZh.composerLabel === '输入',
+        backZh.composerLabel === '输入区',
       JSON.stringify(backZh),
     );
 

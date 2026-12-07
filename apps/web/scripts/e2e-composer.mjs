@@ -55,7 +55,6 @@ const SHOOT_HEIGHT = 900;
 
 const SEND = `[data-composer-send]`;
 const STOP = `[data-composer-stop]`;
-const LABEL = `document.querySelector('.composer-label')`;
 
 async function shoot(page, name) {
   const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
@@ -144,7 +143,14 @@ async function runStates({ runner, page }) {
     '空态：rail 收起（scaleY 0）',
     Math.abs(Number(await evaluate(scaleYOf('.composer-rail')))) < 0.01,
   );
-  runner.check('空态：标签是「输入」', (await evaluate(`${LABEL}?.textContent`)) === '输入');
+  runner.check(
+    '空态：卡片顶部没有空行占位（输入区距上沿 ≤ 22px）',
+    (await evaluate(`(() => {
+      const card = document.querySelector('.composer').getBoundingClientRect();
+      const box = document.querySelector('.composer textarea').getBoundingClientRect();
+      return box.top - card.top <= 22;
+    })()`)) === true,
+  );
   runner.check(
     '空态：Send 是 dim 轮廓 + ↵ 且禁用',
     (await evaluate(`(() => {
@@ -153,10 +159,12 @@ async function runStates({ runner, page }) {
     })()`)) === true,
   );
   runner.check(
-    '空态：Send 是 36px 方形',
+    '空态：Send 是 32px 圆形',
     (await evaluate(`(() => {
-      const r = document.querySelector(${JSON.stringify(SEND)}).getBoundingClientRect();
-      return Math.round(r.width) === 36 && Math.round(r.height) === 36;
+      const el = document.querySelector(${JSON.stringify(SEND)});
+      const r = el.getBoundingClientRect();
+      return Math.round(r.width) === 32 && Math.round(r.height) === 32 &&
+        getComputedStyle(el).borderRadius === '50%';
     })()`)) === true,
   );
   runner.check(
@@ -170,18 +178,18 @@ async function runStates({ runner, page }) {
       '输入消息',
   );
   runner.check(
-    '空态：提示行是 Enter 发送 · Shift+Enter 换行',
-    (await evaluate(`document.querySelector('.composer-hint')?.innerText || ''`)).includes(
-      'Enter 发送 · Shift+Enter 换行',
-    ),
+    '空态：常驻提示行已删除（不留空行）',
+    (await evaluate(`!document.querySelector('.composer-hint') &&
+      !document.querySelector('.composer-label') &&
+      !document.querySelector('[data-composer-hint]')`)) === true,
   );
   runner.check(
-    '空态：placeholder 已换成设计稿文案',
+    '空态：placeholder 缩短为「问点什么…」',
     (await evaluate(`document.querySelector('.composer textarea')?.placeholder`)) ===
-      '问点什么…（ / 命令 · @ 上下文 ）',
+      '问点什么…',
   );
   runner.check(
-    '空态：表面是 raised-2 / 上下 hairline / 10px 圆角',
+    '空态：表面是 raised-2 / 四边 1px 描边 / 22px 圆角',
     (await evaluate(`(() => {
       const el = document.querySelector('.composer');
       const s = getComputedStyle(el);
@@ -198,8 +206,8 @@ async function runStates({ runner, page }) {
         const s = getComputedStyle(document.querySelector('.composer'));
         return s.backgroundColor === 'rgb(16, 16, 16)' &&
           s.borderTopWidth === '1px' && s.borderBottomWidth === '1px' &&
-          s.borderLeftWidth === '0px' && s.borderRightWidth === '0px' &&
-          s.borderTopLeftRadius === '10px';
+          s.borderLeftWidth === '1px' && s.borderRightWidth === '1px' &&
+          s.borderTopLeftRadius === '22px';
       })()`)) === true,
   );
   await shootComposer(page, 'composer-empty.png');
@@ -220,8 +228,10 @@ async function runStates({ runner, page }) {
     (await evaluate(styleOf('.composer', 'border-bottom-color'))) === 'rgb(91, 91, 245)',
   );
   runner.check(
-    '聚焦：标签变「输入中」（不只靠颜色）',
-    (await evaluate(`${LABEL}?.textContent`)) === '输入中',
+    '聚焦：外环出现（不只靠颜色 —— 标签行已删）',
+    (await evaluate(`getComputedStyle(document.querySelector('.composer')).boxShadow`)).includes(
+      '91, 91, 245',
+    ),
   );
   runner.check(
     '聚焦：输入框没有 glow / 描边',
@@ -287,8 +297,10 @@ async function runStates({ runner, page }) {
     (await evaluate(`document.querySelector(${JSON.stringify(SEND)})?.dataset.tone`)) === 'dim',
   );
   runner.check(
-    '运行中：提示改成 esc 中断',
-    (await evaluate(`document.querySelector('.composer-hint')?.innerText || ''`)) === 'esc 中断',
+    '运行中：esc 中断 贴在 Stop 旁',
+    (await evaluate(
+      `document.querySelector('[data-composer-stop-hint]')?.innerText.trim()`,
+    )) === 'esc 中断',
   );
   runner.check(
     '运行中：rail 在脉动（animation-name）',
@@ -374,17 +386,14 @@ async function runNarrow({ runner, cdp, base }) {
     const doc = document.documentElement;
     const composer = document.querySelector('.composer');
     const send = document.querySelector(${JSON.stringify(SEND)});
-    const compact = document.querySelector('.composer-hint-compact');
-    const full = document.querySelector('.composer-hint-full');
     const r = send.getBoundingClientRect();
     return {
       docOverflow: doc.scrollWidth - doc.clientWidth,
       composerOverflow: composer.scrollWidth - composer.clientWidth,
       sendW: Math.round(r.width),
       sendH: Math.round(r.height),
-      compactVisible: !!compact && getComputedStyle(compact).display !== 'none',
-      fullVisible: !!full && getComputedStyle(full).display !== 'none',
-      hint: (document.querySelector('.composer-hint')?.innerText || '').trim(),
+      hint: Boolean(document.querySelector('.composer-hint')),
+      steerHint: Boolean(document.querySelector('[data-composer-steer-hint]')),
     };
   })()`);
   runner.check(
@@ -398,14 +407,14 @@ async function runNarrow({ runner, cdp, base }) {
     JSON.stringify(metrics),
   );
   runner.check(
-    '390：提示只留短版「Enter 发送」',
-    metrics.compactVisible && !metrics.fullVisible && metrics.hint === 'Enter 发送',
+    '390：不再有常驻提示行，未运行时也没有插话提示',
+    metrics.hint === false && metrics.steerHint === false,
     JSON.stringify(metrics),
   );
   runner.check(
-    '390：有文字时标签提亮（第二信号，不只靠 rail）',
-    (await page.evaluate(styleOf('.composer-label', 'color'))) === 'rgb(224, 224, 224)',
-    await page.evaluate(styleOf('.composer-label', 'color')),
+    '390：有文字时底边线变 brand（不只靠 rail）',
+    (await page.evaluate(styleOf('.composer', 'border-bottom-color'))) === 'rgb(91, 91, 245)',
+    await page.evaluate(styleOf('.composer', 'border-bottom-color')),
   );
   await shoot(page, 'composer-390.png');
 }
@@ -420,17 +429,17 @@ async function runEnglish({ runner, cdp, base }) {
   });
   await loadThemed(page, base, '?mock=1&lang=en', 'dark');
   const copy = await page.evaluate(`(() => ({
-    label: document.querySelector('.composer-label')?.textContent,
-    hint: (document.querySelector('.composer-hint')?.innerText || '').trim(),
+    hint: Boolean(document.querySelector('.composer-hint')),
+    label: Boolean(document.querySelector('.composer-label')),
     placeholder: document.querySelector('.composer textarea')?.placeholder,
     aria: document.querySelector('.composer')?.getAttribute('aria-label'),
     send: document.querySelector(${JSON.stringify(SEND)})?.getAttribute('aria-label'),
   }))()`);
   runner.check(
-    '英文：标签 / 提示 / placeholder / aria 全部切换',
-    copy.label === 'Input' &&
-      copy.hint === 'Enter to send · Shift+Enter newline' &&
-      copy.placeholder === 'Ask anything… ( / commands · @ context )' &&
+    '英文：placeholder / aria 全部切换，常驻提示行仍然不存在',
+    copy.hint === false &&
+      copy.label === false &&
+      copy.placeholder === 'Ask anything…' &&
       copy.aria === 'Composer' &&
       copy.send === 'Send',
     JSON.stringify(copy),

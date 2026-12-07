@@ -716,29 +716,9 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '输入区',
     en: 'Composer',
   },
-  'composer.label': {
-    zh: '输入',
-    en: 'Input',
-  },
-  'composer.label.typing': {
-    zh: '输入中',
-    en: 'Typing',
-  },
-  'composer.label.offline': {
-    zh: '离线',
-    en: 'Offline',
-  },
   'composer.input.label': {
     zh: '输入消息',
     en: 'Message input',
-  },
-  'composer.hint': {
-    zh: 'Enter 发送 · Shift+Enter 换行',
-    en: 'Enter to send · Shift+Enter newline',
-  },
-  'composer.hint.compact': {
-    zh: 'Enter 发送',
-    en: 'Enter to send',
   },
   'composer.hint.interrupt': {
     zh: 'esc 中断',
@@ -749,8 +729,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Queue the prompt',
   },
   'composer.placeholder': {
-    zh: '问点什么…（ / 命令 · @ 上下文 ）',
-    en: 'Ask anything… ( / commands · @ context )',
+    zh: '问点什么…',
+    en: 'Ask anything…',
   },
   'composer.placeholder.noSession': {
     zh: '先选择或新建一个会话',
@@ -1320,6 +1300,10 @@ export const MESSAGES: Record<string, Entry> = {
   'context.model.choose': {
     zh: '切换模型',
     en: 'Switch model',
+  },
+  'context.steerHint': {
+    zh: '⏎ 插话 · ⌘/Ctrl+Enter 排队',
+    en: '⏎ steer · ⌘/Ctrl+Enter queue',
   },
   'session.search.placeholder': {
     zh: '搜索会话',

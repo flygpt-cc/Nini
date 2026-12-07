@@ -58,3 +58,25 @@ export function composerVisual(input: ComposerInput): ComposerVisual {
     primary: state === 'running' ? 'stop' : 'send',
   };
 }
+
+export interface SteerHintInput {
+  /** A turn is running on this session. */
+  running: boolean;
+  /** There is a draft to send into the running turn. */
+  hasDraft: boolean;
+  /** The daemon advertises `prompt.steer` (otherwise Enter queues, it does not steer). */
+  steer: boolean;
+}
+
+/**
+ * Should the context row carry the one keyboard hint we still show?
+ *
+ * 2026-12-07: the always-on `Enter 发送 · Shift+Enter 换行` line was removed — it
+ * was noise after the first five minutes. The only shortcut that is not
+ * discoverable from the buttons is "a draft + a running turn": Enter steers the
+ * running turn, ⌘/Ctrl+Enter queues. It appears **only** in that state, and only
+ * on a daemon that actually supports steering (else the copy would be a lie).
+ */
+export function showSteerHint(input: SteerHintInput): boolean {
+  return input.running && input.hasDraft && input.steer;
+}

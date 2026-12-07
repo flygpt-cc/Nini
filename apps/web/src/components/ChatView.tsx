@@ -47,7 +47,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
-import { ContextBar } from './ContextBar';
+import { ComposerDock } from './ComposerDock';
 import { CopyButton } from './CopyButton';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
@@ -971,10 +971,11 @@ export function ChatView({
           {/* ADR-0006: no session yet, so the agent pick belongs here too. */}
           <AgentLaunch />
         </div>
-        <Composer />
-        {/* No session: the bar keeps only the model chip (the new-session
-            default), so `/model`, `/` and Cmd+P stay reachable here. */}
-        <ContextBar />
+        <ComposerDock>
+          {/* No session: the card still carries the model chip (the
+              new-session default), so `/model`, `/` and Cmd+P stay reachable. */}
+          <Composer />
+        </ComposerDock>
       </section>
     );
   }
@@ -1151,7 +1152,11 @@ export function ChatView({
           </button>
         )}
       </div>
-      {imageNotice && imageNotice.sessionId === session.id && imageCopy && (
+      {/* One floating band over the transcript: 审批/暂停/队列 banners and the
+          composer card. `ComposerDock` publishes the band's height so the
+          scroll padding and the floating buttons can clear it. */}
+      <ComposerDock>
+        {imageNotice && imageNotice.sessionId === session.id && imageCopy && (
         <div className="image-turn" role="alert">
           <div className="image-turn-text">
             <strong>{imageCopy.title}</strong>
@@ -1202,8 +1207,7 @@ export function ChatView({
       )}
       <QueueBar />
       <Composer />
-      {/* 项目 · 路径 / agent / 模型 —— composer 的一部分，在输入框下方。 */}
-      <ContextBar />
+      </ComposerDock>
 
       {/* Contract §35: the header entry reuses the one dialog the list uses. */}
       {renaming && (

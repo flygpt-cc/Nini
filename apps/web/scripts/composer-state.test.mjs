@@ -68,14 +68,15 @@ test('running hands the filled slot to stop and steps send back to dim', () => {
   assert.equal(composerVisual({ hasText: true }).primary, 'send');
 });
 
-test('surface: raised-2, top+bottom hairline, 10px radius, 20px sides', () => {
+test('surface: raised-2 + sheen, one 1px closed border, 22px dock radius', () => {
   const composer = rule('.composer');
-  assert.match(composer, /background:\s*var\(--bg-raised-2\)/);
-  assert.match(composer, /border-top:\s*1px solid var\(--border\)/);
-  assert.match(composer, /border-bottom:\s*1px solid var\(--border\)/);
-  assert.match(composer, /border-radius:\s*10px/);
-  // Four closed borders are the cardinal sin of this design.
-  assert.doesNotMatch(composer, /border-left|border-right|border:\s*1px/);
+  // 2026-12-07（第二轮设计）：输入区是一张悬浮卡 —— 底色之上叠一层 2–3% 的
+  // 纵向高光，四边一条 1px 描边，圆角走 --dock-radius（22px）。
+  assert.match(composer, /background:\s*var\(--dock-sheen\), var\(--bg-raised-2\)/);
+  assert.match(composer, /border:\s*1px solid var\(--border\)/);
+  assert.match(composer, /border-radius:\s*var\(--dock-radius\)/);
+  // 阴影同样走变量（两层的定义在 :root，由 dock.test.mjs 钉住）。
+  assert.match(composer, /box-shadow:\s*var\(--dock-shadow\)/);
 });
 
 test('rail: 2px, scaleY(0) → 1 in 120ms on focus, brand when lit', () => {
@@ -102,10 +103,11 @@ test('running rail pulses once per 1.2s and freezes under reduced motion', () =>
   assert.match(reduced, /opacity:\s*0\.7/);
 });
 
-test('send is a 36px square with a dim / filled / stop ladder, no glow', () => {
+test('send is a 32px circle with a dim / filled / stop ladder, no glow', () => {
   const send = rule('.composer .composer-send');
-  assert.match(send, /width:\s*36px/);
-  assert.match(send, /height:\s*36px/);
+  assert.match(send, /width:\s*32px/);
+  assert.match(send, /height:\s*32px/);
+  assert.match(send, /border-radius:\s*50%/);
   assert.match(rule(".composer .composer-send[data-tone='dim']"), /background:\s*transparent/);
   assert.match(rule(".composer .composer-send[data-tone='filled']"), /background:\s*var\(--indigo\)/);
   assert.match(rule(".composer .composer-send[data-tone='stop']"), /background:\s*var\(--err\)/);
@@ -114,24 +116,20 @@ test('send is a 36px square with a dim / filled / stop ladder, no glow', () => {
   assert.match(rule('.composer textarea'), /border:\s*0/);
 });
 
-test('badge fades in 80ms; compact hint exists for phones', () => {
+test('badge fades in 80ms; the always-on hint line is gone', () => {
   assert.match(rule('@keyframes composer-badge-in'), /opacity:\s*0/);
   assert.match(css, /animation:\s*composer-badge-in 80ms/);
-  assert.match(rule('.composer-hint-compact'), /display:\s*none/);
+  // 2026-12-07：常驻键盘提示整行删除，CSS 里不再有这些选择器。
+  assert.doesNotMatch(css, /\.composer-hint-compact/);
+  assert.doesNotMatch(css, /\.composer-hint\b/);
+  assert.doesNotMatch(css, /\.composer-label/);
 });
 
-test('label row: 11px uppercase with letter-spacing, hint uses a readable muted', () => {
-  const label = rule('.composer-label');
-  assert.match(label, /font-size:\s*11px/);
-  assert.match(label, /letter-spacing:\s*0\.14em/);
-  assert.match(label, /text-transform:\s*uppercase/);
-  // Muted (not faint) — the label/hint copy still needs ≥4.5:1 on the surface.
-  assert.match(rule('.composer-hint'), /color:\s*var\(--text-muted\)/);
+test('placeholder copy is short and readable; no label row', () => {
+  // 输入框只剩一个短 placeholder（中英），禁用态那句仍由 Composer 拼。
   assert.match(css, /\.composer textarea::placeholder \{[^}]*color:\s*var\(--text-muted\)/);
-  // Active label brightens to the text token (brand indigo-soft is 4.45:1 on
-  // the raised surface, below the doc's ≥4.5 gate for label copy).
-  assert.match(
-    css,
-    /\.composer\[data-state='running'\] \.composer-label \{\s*color: var\(--text\)/,
-  );
+  // 运行中的唯一键盘提示贴在 Stop 旁，11px 弱化。
+  const stopHint = rule('.composer-stop-hint');
+  assert.match(stopHint, /font-size:\s*11px/);
+  assert.match(stopHint, /color:\s*var\(--text-muted\)/);
 });

@@ -318,9 +318,16 @@ test('1. 头部不再渲染项目/路径行、agent 徽章、模型按钮', () =
   assert.doesNotMatch(chat, /AgentBadge/, 'agent 徽章已从头部移除');
   assert.doesNotMatch(chat, /session\.model \?/, '头部不再拼 ` · model`');
   // …and the three moved under the composer instead of disappearing.
-  const composer = chat.indexOf('<Composer />');
-  const barAt = chat.indexOf('<ContextBar />', composer);
-  assert.ok(composer > 0 && barAt > composer, '上下文条在 Composer 之后');
+  // 2026-12-07（第二轮）：上下文行进一步搬进 **输入卡内部**，所以 ChatView 只
+  // 渲染悬浮坞 + 卡片；卡片自己渲染 `<ContextBar />`（同一个圆角、同一条内分隔）。
+  const dockAt = chat.lastIndexOf('<ComposerDock>');
+  const composerAt = chat.indexOf('<Composer />', dockAt);
+  assert.ok(dockAt > 0 && composerAt > dockAt, '输入卡在底栏坞里');
+  assert.doesNotMatch(chat, /<ContextBar \/>/, 'ChatView 不再单独渲染上下文条');
+  const composerCard = read('components/Composer.tsx');
+  const bodyAt = composerCard.indexOf('<div className="composer-body">');
+  const barAt = composerCard.indexOf('<ContextBar');
+  assert.ok(bodyAt > 0 && barAt > bodyAt, '上下文行在卡片内部、输入区之后');
 
   const layout = read('components/AppLayout.tsx');
   assert.doesNotMatch(layout, /ModelPicker/, '顶栏与 ⋯ 菜单不再持有模型按钮');
