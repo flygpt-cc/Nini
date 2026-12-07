@@ -122,6 +122,10 @@ export interface ProjectFilterOption {
 /**
  * The picker's rows: 全部项目 first (count = every listed session), then one
  * row per project in the service's `last_used DESC` order.
+ *
+ * The sheet itself draws {@link ProjectFilterGrouping} (sessions first, empty
+ * projects behind a disclosure); this flat list is kept because it is the
+ * plain "one row per project" shape callers and tests already pin.
  */
 export function projectFilterOptions(projects: readonly ProjectInfo[]): ProjectFilterOption[] {
   const total = projects.reduce((sum, project) => sum + project.sessionCount, 0);
@@ -133,6 +137,70 @@ export function projectFilterOptions(projects: readonly ProjectInfo[]): ProjectF
       count: project.sessionCount,
     })),
   ];
+}
+
+/** One project row of the grouped picker. */
+export interface ProjectFilterGrouping {
+  /** 全部项目 — count = every session the list knows about. */
+  all: ProjectFilterOption;
+  /**
+   * The picked project when it has **no** sessions: kept above the disclosure
+   * (the current scope must stay visible and ticked), and never repeated inside
+   * `empty`.
+   */
+  picked: ProjectFilterOption | null;
+  /** Projects with at least one session: count DESC, then name. */
+  shown: ProjectFilterOption[];
+  /** 0-session projects behind the disclosure: name order; never `picked`. */
+  empty: ProjectFilterOption[];
+  /**
+   * Fold `empty` behind `无会话 (N)`? Only when it actually hides rows *and*
+   * something above it has sessions: with no sessions anywhere the whole list
+   * is empty projects, so a header over every row would be pure noise.
+   */
+  foldable: boolean;
+}
+
+/**
+ * count DESC, then name. The service's own order is `last_used DESC`, which is
+ * all-NULL on an existing install — without this the list is path order and the
+ * empty projects bury the ones that matter.
+ */
+function compareFilterOptions(a: ProjectFilterOption, b: ProjectFilterOption): number {
+  if (a.count !== b.count) return b.count - a.count;
+  return (a.name ?? '').localeCompare(b.name ?? '');
+}
+
+/**
+ * The grouped picker (design: 全部项目 → 有会话 → 无会话 (N)).
+ *
+ * Pure: the sheet passes the current pick, the fold itself lives in the
+ * component's memory. 0-session projects are **folded, never dropped** — a new
+ * session has to bind to a project, so they must stay reachable.
+ */
+export function groupProjectFilterOptions(
+  projects: readonly ProjectInfo[],
+  selectedId: string | null | undefined = null,
+): ProjectFilterGrouping {
+  const total = projects.reduce((sum, project) => sum + project.sessionCount, 0);
+  const rows: ProjectFilterOption[] = projects.map((project) => ({
+    id: project.id,
+    name: project.name,
+    count: project.sessionCount,
+  }));
+  const pickedId = selectedId ?? null;
+  const picked = rows.find((row) => row.id === pickedId && row.count === 0) ?? null;
+  const shown = rows.filter((row) => row.count > 0).sort(compareFilterOptions);
+  const empty = rows
+    .filter((row) => row.count === 0 && row.id !== pickedId)
+    .sort(compareFilterOptions);
+  return {
+    all: { id: null, name: null, count: total },
+    picked,
+    shown,
+    empty,
+    foldable: empty.length > 0 && shown.length > 0,
+  };
 }
 
 /* ------------------------------------------------- session row ↔ project */

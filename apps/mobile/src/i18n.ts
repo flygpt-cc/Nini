@@ -1714,6 +1714,23 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '项目筛选：{name}',
     en: 'Project filter: {name}',
   },
+  /* The picker groups 有会话 first; empty projects fold behind 无会话 (N). */
+  'mobile.projects.group.withSessions': {
+    zh: '有会话',
+    en: 'With sessions',
+  },
+  'mobile.projects.group.empty': {
+    zh: '无会话 ({count})',
+    en: 'No sessions ({count})',
+  },
+  'mobile.projects.group.expandAria': {
+    zh: '展开无会话项目（{count} 个）',
+    en: 'Show projects without sessions ({count})',
+  },
+  'mobile.projects.group.collapseAria': {
+    zh: '收起无会话项目',
+    en: 'Hide projects without sessions',
+  },
   'mobile.projects.gone': {
     zh: '项目「{name}」已不存在，已回到全部项目',
     en: '“{name}” no longer exists — showing all projects',
