@@ -43,8 +43,11 @@ store (≤1000 rows per response). ``session/load`` makes the agent replay its
 whole transcript synchronously before answering, which is the only end-of-replay
 marker ACP gives us.
 
-Deliberate non-goals: pin/rename (§32/§35), image parts, fork/resume, and any
-Nini business rule (queueing, budgets, approvals) — those stay in the host.
+Deliberate non-goals: image parts, fork/resume, and any Nini business rule
+(queueing, budgets, approvals) — those stay in the host. Rename/pin (§32/§35)
+are supported as **bridge-local metadata** in ``sessions.json`` (the agent is
+not told); the model switch (§35.5) is ACP ``session/set_config_option`` and is
+declared only when the agent really offers a ``model`` config option.
 """
 
 from __future__ import annotations
@@ -71,7 +74,7 @@ from nini_adapter.protocol import (
     require_str,
     session_to_wire,
 )
-from nini_adapter.server import _scope_items, _session_scope
+from nini_adapter.server import PINNED_LIMIT, SESSION_TITLE_MAX, _scope_items, _session_scope
 from nini_protocol import Message, Part, Session, SessionStatus, TurnReason, utcnow
 
 from . import mapping, paging
@@ -148,6 +151,14 @@ class AcpAuthRequired(AdapterError):
         if acp_message:
             data["acp_message"] = acp_message
         super().__init__(message, data=data)
+
+MODEL_PROBE_SESSION = "__nini_model_probe__"
+"""Sentinel session id for the one-shot `set_config_option` probe.
+
+It is never created, so the call can only answer the *method-exists* question:
+opencode replies ``-32602 session not found`` (method there), an agent without
+model support replies ``-32601`` (method missing). No session is mutated.
+"""
 
 
 @dataclass
@@ -287,6 +298,10 @@ class AcpBridge(AdapterServer):
         self.agent_info: dict[str, Any] = {}
         self.auth_methods: list[dict[str, Any]] = []
         self.acp_capabilities: dict[str, Any] = {}
+        #: ``sessions.model`` (§35.5): decided once per process from what the
+        #: agent itself advertises. ``None`` = not probed yet, ``True`` = the
+        #: agent has a ``model`` config option, ``False`` = it does not.
+        self._model_support: bool | None = None
 
     # ------------------------------------------------------------- handshake
     def _client_capabilities(self) -> dict[str, Any]:
@@ -297,6 +312,12 @@ class AcpBridge(AdapterServer):
 
     async def on_initialize(self, params: Mapping[str, Any]) -> Mapping[str, Any]:
         await self._ensure_agent()
+        # `sessions.model` must be honest in the handshake: an agent that has no
+        # model config option cannot switch a session's model, and advertising it
+        # anyway would turn a click into a 501. `_ensure_agent` cannot know this
+        # (ACP's initialize carries no model catalogue for opencode), so probe the
+        # `session/set_config_option` method once before answering.
+        await self._probe_model_support()
         return {
             "capabilities": dict(self.capabilities),
             "agent": self.agent_info,
@@ -413,6 +434,17 @@ class AcpBridge(AdapterServer):
             "pty": False,
             # ACP `loadSession`/`resume` only exist when the agent advertises them.
             "resume": bool(self.acp_capabilities.get("loadSession", True)),
+            # §29: the bridge emits `turn.started` / `turn.finished` itself (see
+            # `_finish_turn`), so the bit is ours to declare regardless of agent.
+            "turn.events": True,
+            # §35 / §32: ACP has no rename or pin. Both are **bridge-local
+            # metadata** in `sessions.json`; the agent is never told, and a turn
+            # does not carry them. They are therefore always available.
+            "sessions.rename": True,
+            "sessions.pin": True,
+            # §35.5: only when the agent really offers a `model` config option —
+            # never optimistically (see `_probe_model_support` / `_set_model`).
+            "sessions.model": self._model_supported(),
             # Agent history (§25 extension): browsing needs `session/list` and
             # importing needs `loadSession` for the transcript, so both bits
             # require both ACP capabilities. False keeps `capabilities_for_wire`
@@ -420,6 +452,59 @@ class AcpBridge(AdapterServer):
             "sessions.remote": self._remote_supported(),
             "sessions.adopt": self._remote_supported(),
         }
+
+    # ------------------------------------------------------ §35.5 model config
+    def _model_supported(self) -> bool:
+        """True when the agent offers a `model` config option (§35.5).
+
+        Decided from evidence only: the probe in :meth:`_probe_model_support`, a
+        config option ACP already returned, or an initialize result that lists
+        models. An agent that never said any of that gets ``False`` — the bit is
+        not set optimistically, so a client never sees a switch that would 501.
+        """
+        if self._model_support is not None:
+            return self._model_support
+        return _advertises_model(self.supervisor.init_result)
+
+    def _note_model_options(self, options: Any) -> None:
+        """Remember that this agent really has a `model` config option."""
+        if mapping.current_model(options) is not None or _has_model_option(options):
+            self._model_support = True
+            if "sessions.model" in self.capabilities:
+                self.capabilities["sessions.model"] = True
+
+    async def _probe_model_support(self) -> None:
+        """One-shot probe for "does this agent implement `set_config_option`?".
+
+        ACP has no model-catalogue call: opencode's ``initialize`` says nothing
+        about models and only ``session/set_config_option`` reveals them. When
+        initialize advertises no model, ask that method with a sentinel (never
+        created) session id: ``-32601`` is "method not implemented" → no model
+        switch; any other answer means the method exists (opencode answers
+        ``-32602 session not found``) → switching is possible per session.
+        Timeouts/transport failures mean "unknown" and are answered with ``False``
+        so the handshake never claims more than it can serve.
+        """
+        if self._model_support is not None:
+            return
+        if _advertises_model(self.supervisor.init_result):
+            self._model_support = True
+            return
+        try:
+            await self.supervisor.call(
+                "session/set_config_option",
+                {"sessionId": MODEL_PROBE_SESSION, "configId": "model", "value": ""},
+            )
+        except AcpError as exc:
+            # -32601 = the agent does not implement the method at all.
+            self._model_support = exc.code != -32601
+        except (AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
+            log.debug("model capability probe failed: %s", exc)
+            self._model_support = False
+        else:
+            self._model_support = True
+        if self._model_support:
+            self.capabilities["sessions.model"] = True
 
     # ------------------------------------------------------------------ events
     async def _event(
@@ -453,6 +538,7 @@ class AcpBridge(AdapterServer):
         options = _list_of_mappings(
             result.get("configOptions") if isinstance(result, Mapping) else None
         )
+        self._note_model_options(options)
         selected = model or self.default_model
         if selected:
             options = await self._set_model(session_id, selected)
@@ -484,7 +570,9 @@ class AcpBridge(AdapterServer):
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
             raise self._failure("session/set_config_option", exc) from None
         options = result.get("configOptions") if isinstance(result, Mapping) else None
-        return _list_of_mappings(options)
+        options = _list_of_mappings(options)
+        self._note_model_options(options)
+        return options
 
     async def list_sessions(
         self,
@@ -514,6 +602,11 @@ class AcpBridge(AdapterServer):
             # global history. Never persisted to sessions.json.
             for session in await self._acp_list_sessions(cache=True):
                 rows[session.id] = session
+        # Contract §32: the pinned block is *not* part of `items` (only the first
+        # 50 pins are lifted out, exactly like core's `PINNED_LIMIT` window), so
+        # a row never shows up twice in a client that renders both.
+        for pinned_session in self._pinned_rows(PINNED_LIMIT):
+            rows.pop(pinned_session.id, None)
         ordered = sorted(
             rows.values(),
             key=lambda session: paging.sort_key(session.updated_at, session.id),
@@ -639,6 +732,125 @@ class AcpBridge(AdapterServer):
         self.index.remove(session_id)
         self.history.delete_session(session_id)
         await self._event("session.deleted", session_id, {"session_id": session_id})
+
+    # ------------------------------------- §35 rename / §35.5 model (local meta)
+    def _owned(self, session_id: str) -> Session:
+        """The Nini row for *session_id*, or ``-32010``.
+
+        Only sessions in ``sessions.json`` may be renamed/pinned/re-pointed: a
+        row that exists solely in the in-memory store is a `--list-remote` debug
+        view of the agent's own history, and there is no durable place to write
+        the edit. `store` metadata is fresher than the index, so it wins.
+        """
+        if session_id not in self.index:
+            raise self.not_found(session_id)
+        state = self.store.peek(session_id)
+        if state is not None:
+            return state.session
+        session = self.index.get(session_id)
+        assert session is not None  # membership was checked above
+        return session
+
+    def _sync_session(self, session: Session) -> None:
+        """Write an edited row to the store, the index (durable) and sqlite."""
+        state = self.store.peek(session.id)
+        if state is not None and state.session is not session:
+            state.session = session
+        self.index.upsert(session, adopted=self.index.is_adopted(session.id))
+        self.history.upsert_session(session)
+
+    async def rename_session(self, session_id: str, title: str) -> Session:
+        """Rename a session (contract §35). **ACP has no title**, so this is local.
+
+        The new title lives in ``sessions.json`` (and the sqlite metadata row);
+        the agent is never told, and its own ``session/list`` title stays as it
+        was. Only ``title`` changes: ``updated_at`` / ``pinned_at`` / ``status``
+        are left byte-identical so a rename never reorders the list, moves a pin
+        or invalidates a paging cursor. One ``session.updated`` is emitted when
+        the title actually changed.
+        """
+        session = self._owned(session_id)
+        clean = (title or "").strip()
+        if not 1 <= len(clean) <= SESSION_TITLE_MAX:
+            raise AdapterError(
+                f"title must be 1..{SESSION_TITLE_MAX} characters after trimming",
+                code=INVALID_PARAMS,
+            )
+        changed = session.title != clean
+        if changed:
+            session.title = clean
+            self._sync_session(session)
+            await self._event("session.updated", session_id, {"session": session_to_wire(session)})
+        return session
+
+    async def set_session_model(self, session_id: str, ref: str) -> Session:
+        """Point this session's future turns at ``ref`` (contract §35.5).
+
+        Delegates to ACP ``session/set_config_option {configId:"model"}`` and
+        records the **effective** model the agent reports back
+        (``configOptions[*].currentValue``) on the local row — never the ref we
+        asked for, and never a fabricated success: an agent without a model
+        config option is refused with ``-32601`` (and the handshake does not
+        advertise ``sessions.model``). Only ``model`` changes; timestamps, pin and
+        status stay as they were.
+        """
+        session = self._owned(session_id)
+        clean = (ref or "").strip()
+        if not clean:
+            raise AdapterError("model must be a non-empty provider/model", code=INVALID_PARAMS)
+        if not self._model_supported():
+            raise AdapterError(
+                "this agent offers no model config option (no `sessions.model`)",
+                code=METHOD_NOT_FOUND,
+            )
+        options = await self._set_model(session_id, clean)
+        chosen = mapping.current_model(options) or clean
+        changed = session.model != chosen
+        if changed:
+            session.model = chosen
+            self._sync_session(session)
+            await self._event("session.updated", session_id, {"session": session_to_wire(session)})
+        return session
+
+    # ----------------------------------------------------- §32 pinning (local)
+    def _pinned_rows(self, limit: int = PINNED_LIMIT) -> list[Session]:
+        """Bridge-side pinned rows: index metadata overlaid by the live store."""
+        rows: dict[str, Session] = {session.id: session for session in self.index.sessions()}
+        for state in self.store.values():
+            rows[state.session.id] = state.session
+        pinned = [session for session in rows.values() if session.pinned_at is not None]
+        pinned.sort(
+            key=lambda session: (session.pinned_at, session.updated_at, session.id),
+            reverse=True,
+        )
+        return pinned[: max(1, int(limit))]
+
+    async def list_pinned_sessions(self, limit: int = PINNED_LIMIT) -> Sequence[Session]:
+        """The `pinned` block (contract §32): newest pin first, at most 50.
+
+        Pins are **bridge-local metadata in ``sessions.json``**; ACP has no pin
+        concept, so the agent neither knows nor is told. Order is
+        ``pinned_at DESC, updated_at DESC, id DESC`` (same as core).
+        """
+        return self._pinned_rows(limit)
+
+    async def set_pin(self, session_id: str, *, pinned: bool = True) -> Session:
+        """Pin/unpin one session (contract §32), idempotently.
+
+        The first pin wins (re-pinning keeps its instant), and unpinning clears
+        it; the change is persisted to ``sessions.json`` and broadcast as one
+        ``session.updated`` **only when the stored state actually changed**.
+        ``updated_at`` is deliberately untouched, so pinning never reorders the
+        list. Deleting the session drops the pin with its row.
+        """
+        session = self._owned(session_id)
+        was_pinned = session.pinned_at is not None
+        changed = was_pinned != bool(pinned)
+        if changed:
+            session.pinned_at = utcnow() if pinned else None
+            self._sync_session(session)
+            await self._event("session.updated", session_id, {"session": session_to_wire(session)})
+        return session
 
     # -------------------------------------------------- the agent's own history
     async def remote_sessions(
@@ -1578,6 +1790,35 @@ def _list_of_mappings(value: Any) -> list[dict[str, Any]]:
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
         return [dict(item) for item in value if isinstance(item, Mapping)]
     return []
+
+
+def _has_model_option(options: Any) -> bool:
+    """True when a `configOptions` list carries an option with ``id == "model"``."""
+    return any(
+        isinstance(option, Mapping) and option.get("id") == "model"
+        for option in _list_of_mappings(options)
+    )
+
+
+def _advertises_model(init_result: Any) -> bool:
+    """True when an ACP ``initialize`` result already names models/config options.
+
+    ACP has no standard model catalogue call, but some agents put one in
+    ``initialize`` (``availableModels`` or a ``configOptions``/``models`` list).
+    Absence is not evidence of *no* support (opencode reveals models only on
+    ``session/set_config_option``), which is what the probe covers.
+    """
+    if not isinstance(init_result, Mapping):
+        return False
+    if _has_model_option(init_result.get("configOptions")):
+        return True
+    for key in ("availableModels", "models"):
+        value = init_result.get(key)
+        if isinstance(value, Mapping) and value:
+            return True
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)) and value:
+            return True
+    return False
 
 
 def _string(value: Any) -> str | None:

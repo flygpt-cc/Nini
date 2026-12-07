@@ -12,8 +12,9 @@ Frame shapes (newline-delimited JSON over stdio, or one WS text frame):
 * error         ``{"jsonrpc":"2.0","id":1,"error":{"code":-32010,"message":"..."}}``
 
 The 9 required methods (contract §25) are declared in :data:`METHODS`; optional
-extensions such as ``sessions.pin`` (§32) and ``sessions.rename`` (§35) are
-dispatched from ``server._HANDLERS`` and gated by a capability bit instead.
+extensions such as ``sessions.pin`` (§32), ``sessions.rename`` (§35) and
+``sessions.model`` (§35.5) are dispatched from ``server._HANDLERS`` and gated by a
+capability bit instead.
 Payload objects
 reuse :mod:`nini_protocol` (``Session`` / ``Message`` / ``Part``) so the adapter
 can never drift from the frozen wire contract.
@@ -82,11 +83,16 @@ OPTIONAL_METHODS: tuple[str, ...] = (
     "sessions.pinned",
     "sessions.pin",
     "sessions.rename",
+    "sessions.model",
     "sessions.remote",
     "sessions.adopt",
     "agents.list",
 )
 """Additive extensions dispatched from ``server._HANDLERS``, never ``METHODS``.
+
+``sessions.model`` (§35.5) is the in-conversation model switch: ``{id, model}``
+→ ``{session}``, advertised by the ``sessions.model`` bit only when the adapter
+overrides :meth:`~nini_adapter.server.AdapterServer.set_session_model`.
 
 ``agents.list`` (ADR-0006) is advertised by the ``agents.multi`` capability bit
 only when the adapter overrides :meth:`~nini_adapter.server.AdapterServer.agents_list`.

@@ -37,6 +37,9 @@ from .errors import (
     AdapterSessionBusy,
     AdapterTimeout,
     AdapterUnavailable,
+    ModelSwitchUnsupported,
+    PinUnsupported,
+    RenameUnsupported,
 )
 from .protocol import (
     ADAPTER_PROTOCOL,
@@ -221,6 +224,71 @@ def _make_transport(spec: AdapterSpec) -> _StdioTransport | _WsTransport:
     return _WsTransport(spec) if spec.transport == "ws" else _StdioTransport(spec)
 
 
+#: Optional adapter RPCs the proxy can serve, keyed by the **public** method a
+#: caller may probe with ``getattr``: ``public → (capability bit, private impl)``.
+#:
+#: Every entry names an impl that exists on :class:`RemoteRuntime` and a public
+#: method with the same name (minus the leading underscore). All of them are
+#: :class:`_CapabilityHook` descriptors, so ``getattr`` follows the live
+#: handshake. ``test_remote_caps`` reflects over this map: a capability without a
+#: public entry point is exactly the bug that made ``PATCH /api/sessions/{id}``
+#: answer 500 (``AttributeError``), so the test adds the next one as a failure
+#: instead of a production incident.
+OPTIONAL_CAPABILITIES: dict[str, tuple[str, str]] = {
+    "subagent_summaries": ("sessions.subagents", "_subagent_summaries"),
+    "subagent_summary": ("sessions.subagents", "_subagent_summary"),
+    "pin_session": ("sessions.pin", "_pin_session"),
+    "rename_session": ("sessions.rename", "_rename_session"),
+    "set_session_model": ("sessions.model", "_set_session_model"),
+    # ADR-0006: only a multi-agent adapter answers `agents.list`, so the proxy
+    # exposes `agents()` exactly when the capability is declared.
+    "agents": ("agents.multi", "_agents"),
+    # Agent history: browse the agent's own sessions and import one. A stock
+    # adapter declares neither bit, so neither method exists — the daemon can
+    # tell "cannot do it" apart from "not asked yet".
+    "remote_sessions": ("sessions.remote", "_remote_sessions"),
+    "adopt_session": ("sessions.adopt", "_adopt_session"),
+}
+
+
+class _CapabilityHook:
+    """A public hook that only materialises when its capability is declared.
+
+    `/api/info` decides whether a client may offer pin / rename / model-switch by
+    probing ``getattr(runtime, name)`` (``nini_service.routes.info``). Binding
+    these hooks unconditionally would advertise an operation the agent can only
+    answer 501 to; *not* binding them at all is what let `AgentRouter` reach
+    ``runtime.rename_session`` on an old proxy and turn an ``AttributeError`` into
+    an HTTP 500.
+
+    This descriptor keeps both promises: the public method is a real attribute of
+    the class (reflection sees it, and :data:`OPTIONAL_CAPABILITIES` can be checked
+    exhaustively), while attribute access answers ``AttributeError`` unless the
+    live handshake declared the bit — so every ``getattr(..., None)`` probe stays
+    honest and the caller's typed 501 path is the only way to ask.
+    """
+
+    def __init__(self, capability: str, impl: str) -> None:
+        self.capability = capability
+        self.impl = impl
+        self.name = impl.lstrip("_")
+        self.__doc__ = f"Public hook for {capability!r} (delegates to ``{impl}``)."
+
+    def __set_name__(self, owner: type[Any], name: str) -> None:
+        self.name = name
+
+    def __get__(self, instance: Any, owner: type[Any] | None = None) -> Any:
+        if instance is None:
+            return self
+        if not instance.capabilities.get(self.capability):
+            # Hidden on purpose: the daemon must not offer it, and a caller that
+            # forgot `getattr` gets "no such method" here — the router guards that
+            # and raises a typed `*_unsupported` (501) instead of letting the
+            # AttributeError escape as a 500.
+            raise AttributeError(self.name)
+        return getattr(instance, self.impl)
+
+
 # ---------------------------------------------------------------------------
 # RemoteRuntime
 # ---------------------------------------------------------------------------
@@ -230,6 +298,21 @@ class RemoteRuntime:
     """A `nini_core.api.Runtime` backed by one adapter (§9 + §25)."""
 
     kind = "adapter"
+
+    #: Optional hooks (contract §32/§33/§35/§35.5/ADR-0006). They are
+    #: capability-guarded descriptors, not plain methods: the daemon's
+    #: `/api/info` (and `AgentRouter`) decides what it may offer with
+    #: ``getattr(runtime, name)``, so a hook an agent can only answer 501 to must
+    #: not exist *at all*. Every entry of :data:`OPTIONAL_CAPABILITIES` has one —
+    #: see ``test_remote_caps``' reflection test.
+    subagent_summaries = _CapabilityHook("sessions.subagents", "_subagent_summaries")
+    subagent_summary = _CapabilityHook("sessions.subagents", "_subagent_summary")
+    pin_session = _CapabilityHook("sessions.pin", "_pin_session")
+    rename_session = _CapabilityHook("sessions.rename", "_rename_session")
+    set_session_model = _CapabilityHook("sessions.model", "_set_session_model")
+    agents = _CapabilityHook("agents.multi", "_agents")
+    remote_sessions = _CapabilityHook("sessions.remote", "_remote_sessions")
+    adopt_session = _CapabilityHook("sessions.adopt", "_adopt_session")
 
     def __init__(
         self,
@@ -326,6 +409,11 @@ class RemoteRuntime:
             "model_source": "adapter",
             "provider_id": None,
             "adapter": self.spec.describe(),
+            # The handshake's capability bits as a list the service tests with
+            # ``in`` (same shape as ``AgentRouter.info()``). It is what makes
+            # ``/api/info``'s runtime-level bits (`turn.events`, …) truthful in
+            # the single-adapter path, where the runtime *is* this proxy.
+            "capabilities": [*self.capabilities],
         }
 
     # -------------------------------------------------------------- lifecycle
@@ -663,33 +751,38 @@ class RemoteRuntime:
 
     # -------------------------------------------------------------- Runtime API
     def _apply_capabilities(self) -> None:
-        """Bind the optional §32/§33 reads only when the agent declared them.
+        """Drop any legacy instance override after a handshake.
 
-        ``/api/info`` decides what a client may call by probing
-        ``getattr(runtime, name)`` (the daemon's ``routes.info``), so a method
-        that exists but cannot be served would be a lie. ``list_pinned_sessions``
-        is the exception: every agent answers the `pinned` block inside
-        ``sessions.list``, so binding it always is honest.
+        Every optional hook is now a :class:`_CapabilityHook` descriptor on the
+        class, so an *un*declared capability simply makes the attribute vanish
+        (``getattr(runtime, name)`` → ``None``), which is exactly what the
+        daemon's capability probes and ``AgentRouter`` expect. Nothing is bound
+        per instance; this only clears a stale override an older code path (or a
+        subclass) may have written, so a re-handshake that drops a bit is
+        honoured instead of leaving the method visible.
         """
-        optional = {
-            "subagent_summaries": ("sessions.subagents", self._subagent_summaries),
-            "subagent_summary": ("sessions.subagents", self._subagent_summary),
-            "pin_session": ("sessions.pin", self._pin_session),
-            "rename_session": ("sessions.rename", self._rename_session),
-            # ADR-0006: only a multi-agent adapter answers `agents.list`, so the
-            # proxy exposes `agents()` exactly when the capability is declared.
-            "agents": ("agents.multi", self._agents),
-            # Agent history: browse the agent's own sessions and import one.
-            # A stock adapter declares neither bit, so neither method exists —
-            # the daemon can tell "cannot do it" apart from "not asked yet".
-            "remote_sessions": ("sessions.remote", self._remote_sessions),
-            "adopt_session": ("sessions.adopt", self._adopt_session),
+        for name in OPTIONAL_CAPABILITIES:
+            self.__dict__.pop(name, None)
+
+    def _require(self, capability: str) -> None:
+        """Raise the typed 501 for a bit the live handshake did not declare.
+
+        The descriptors already hide the public name, so this is the defence for
+        a direct private call (tests, a subclass, a stale instance binding): an
+        unsupported capability must always surface as ``*_unsupported`` with
+        ``501``, never as ``AttributeError`` → 500.
+        """
+        if self.capabilities.get(capability):
+            return
+        errors: dict[str, type[Exception]] = {
+            "sessions.pin": PinUnsupported,
+            "sessions.rename": RenameUnsupported,
+            "sessions.model": ModelSwitchUnsupported,
         }
-        for name, (capability, impl) in optional.items():
-            if self.capabilities.get(capability):
-                self.__dict__[name] = impl
-            else:
-                self.__dict__.pop(name, None)
+        error = errors.get(capability)
+        if error is None:  # pragma: no cover - only the three writers use this
+            raise AdapterFailed(f"agent did not declare {capability!r}")
+        raise error(f"agent {self.agent_id!r} does not support {capability!r}")
 
     def _adopt(self, raw: Any) -> WireSession:
         """Parse a session reply, cache it and record its §33 aggregate.
@@ -793,6 +886,7 @@ class RemoteRuntime:
 
     async def _pin_session(self, session_id: str, pinned: bool = True) -> WireSession:
         """Pin/unpin (contract §32); bound only when the agent declares it."""
+        self._require("sessions.pin")
         payload = await self._rpc("sessions.pin", {"id": session_id, "pinned": bool(pinned)})
         raw = payload.get("session") if isinstance(payload, Mapping) else payload
         session = self._adopt(raw)
@@ -810,7 +904,23 @@ class RemoteRuntime:
         adopts the returned session (which may carry a §33 summary). Untouched
         fields — `updated_at` in particular — come straight from the agent.
         """
+        self._require("sessions.rename")
         payload = await self._rpc("sessions.rename", {"id": session_id, "title": title})
+        raw = payload.get("session") if isinstance(payload, Mapping) else payload
+        return self._adopt(raw)
+
+    async def _set_session_model(self, session_id: str, ref: str) -> WireSession:
+        """Switch an existing session's future turns to ``ref`` (contract §35.5).
+
+        Only an agent that declared ``sessions.model`` can serve this; the
+        descriptor hides the name otherwise and :meth:`_require` raises
+        :class:`ModelSwitchUnsupported` (``501 model_switch_unsupported``) for a
+        direct call. The agent owns the session row, so the reply is adopted like
+        a rename: `updated_at` / `pinned_at` / `status` stay exactly as the agent
+        reported them.
+        """
+        self._require("sessions.model")
+        payload = await self._rpc("sessions.model", {"id": session_id, "model": ref})
         raw = payload.get("session") if isinstance(payload, Mapping) else payload
         return self._adopt(raw)
 
@@ -1016,4 +1126,4 @@ def probe_sync(
     return _asyncio.run(probe(spec, workspace=workspace, timeout=timeout))
 
 
-__all__ = ["RemoteRuntime", "probe", "probe_sync"]
+__all__ = ["OPTIONAL_CAPABILITIES", "RemoteRuntime", "probe", "probe_sync"]

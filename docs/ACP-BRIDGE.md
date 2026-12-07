@@ -16,7 +16,8 @@ Nini 自己的协议是 §25 的 JSON-RPC 2.0（9 个方法）。`opencode acp` 
 ```
 
 - 会话、消息、事件、审批全部回到 Nini；ACP agent 只负责推理和工具。
-- 桥接器不实现 Nini 业务规则（队列、预算、置顶、改名），也不改协议事件枚举。
+- 桥接器不实现 Nini 业务规则（队列、预算、权限策略）；置顶/改名是**桥接器本地元数据**
+  （`sessions.json`，agent 不感知），换模型是 ACP 的 `session/set_config_option`。
 - 两个方向都是换行分隔的 JSON-RPC 2.0；桥接器的 stdout 只放 §25 帧，ACP 子进程的
   stdout 是私有管道，日志一律走 stderr。
 
@@ -259,11 +260,14 @@ session/prompt → 正常返回文本（已 authenticate）
 
 | §25 方法 | ACP 调用 | 说明 |
 |---|---|---|
-| `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true,pty:false,resume:<loadSession>,sessions.remote:<list∧load>,sessions.adopt:<list∧load>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）；只有显式给了 `--acp-auth` 才会紧接着调 ACP `authenticate`（§2.2）。 |
+| `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true, pty:false, resume:<loadSession>, turn.events:true, sessions.rename:true, sessions.pin:true, sessions.model:<agent 有 model 配置项>, sessions.remote:<list∧load>, sessions.adopt:<list∧load>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）；只有显式给了 `--acp-auth` 才会调 ACP `authenticate`（§2.2）。 |
 | `sessions.create` | `session/new {cwd, mcpServers:[]}`；再 `session/set_config_option {configId:"model", value}` | 会话 id **复用 ACP `sessionId`**；`title` 用参数或 cwd basename；`model` 缺省时读 `configOptions.currentValue`。 |
 | `sessions.list` | 桥接器本地索引（`sessions.json`） | **只列通过 Nini 创建的会话**，按 `updated_at desc, id desc` 分页：`limit`（默认 50，上限 = 索引容量 500）+ `before` 游标，返回 `items` / `pinned` / `has_more` / `next_before`。不合并 ACP `session/list`（那是 agent 的全局历史，会用「空消息」会话污染列表），仅 `--list-remote` 调试时合并。索引持久化在 `--state-dir`，重启后列表不丢（上限 500，按 `updated_at` 淘汰）。 |
 | `sessions.get` | 本地索引，必要时刷新 `session/list` | 未知 → `-32010 session_not_found`。 |
-| `sessions.delete` | **无 ACP 调用** | 只删 Nini 侧记录：本地索引 + sqlite 历史，并推 `session.deleted`。**绝不调用 ACP `session/delete`**（即使 agent 声明了该能力）——adopt 的会话是 agent 自己的历史，Nini 侧删除不能把它销毁（ADR-0005「删除仅删 Nini 侧记录」）。 |
+| `sessions.delete` | **无 ACP 调用** | 只删 Nini 侧记录：本地索引 + sqlite 历史，并推 `session.deleted`。**绝不调用 ACP `session/delete`**（即使 agent 声明了该能力）——adopt 的会话是 agent 自己的历史，Nini 侧删除不能把它销毁（ADR-0005「删除仅删 Nini 侧记录」）。置顶随行一起删除（pin 是本地元数据）。 |
+| `sessions.rename` | **无 ACP 调用**（§35） | 改标题。**标题是桥接器本地元数据**（`sessions.json` 的 `title`），agent 侧不感知；只改 `title`，`updated_at`/`pinned_at`/`status` 逐字节不变，真正变化时才推一条 `session.updated`。 |
+| `sessions.pin` / `sessions.pinned` | **无 ACP 调用**（§32） | 置顶/取消置顶 + `pinned` 块。**pin 存在 bridge 的 `sessions.json`（`pinned_at`），agent 本身不知道**；首次 pin 的时间胜出（幂等），`pinned_at DESC, updated_at DESC, id DESC`，最多 50 条；`sessions.list` 的 `items` 不含这 50 条。 |
+| `sessions.model` | `session/set_config_option {sessionId, configId:"model", value}`（§35.5） | 换已有会话的模型。返回的 `configOptions` 经 `mapping.current_model()` 得到**实际生效**的 model 写回本地行；agent 没有 model 配置项时**不声明**该能力位、调用回 `-32601`（host 侧 `501 model_switch_unsupported`），绝不伪造成功。 |
 | `sessions.remote` | `session/list` | **可选扩展**。列 agent 自己的会话（`session/list` 去掉 `sessions.json` 里的 id），按 `updated_at desc, id desc` 用与 `sessions.list` 相同的游标分页。`cwd` 参数按 workspace 过滤（`realpath` 前缀，无 `cwd` 字段的行不返回）。仅当 agent 同时声明 `session/list` 与 `loadSession` 时才在握手能力里出现；行形状 `{id,title,cwd,created_at,updated_at,messages?}`。 |
 | `sessions.adopt` | `session/list`（校验 id） | **可选扩展**。把 agent 的一个 id 写进 `sessions.json`（`adopted:true`）成为 Nini 会话，id 原样复用；已在索引里 → `already:true` 幂等返回，不重建。见 §3.3。 |
 | `messages.list` | 本地 sqlite（首次读时 `session/load`） | 分页：`limit` 默认 200、上限 1000，`before` 接受 1-based 序号或 message id；返回 `items` / `has_more` / `oldest_seq` + 附加的 `history` 标记。未知会话返回**空页**，不报 500。 |
@@ -272,8 +276,41 @@ session/prompt → 正常返回文本（已 authenticate）
 | `abort` | `session/cancel`（通知，不是请求） | 空闲时 `aborted:false` 且不发事件；运行中等待 ACP 回 `stopReason:"cancelled"`，超时则本地取消。 |
 | `permissions.resolve` | 应答 `session/request_permission` | `allow/deny` + `scope` → `optionId`：`allow_once` / `allow_always`（`scope=session` 时优先）/ `reject_once`；超时 120s 自动拒绝并回 `{"outcome":{"outcome":"cancelled"}}`。 |
 
-不实现的可选 §32/§35 扩展：`sessions.pin` / `sessions.rename` —— 桥接器不覆盖对应
-hook，所以能力位不出现，调用返回 `-32601`，host 侧 UI 不会显示这些操作。
+不实现的可选能力仍保持诚实：`sessions.subagents`（ACP 没有子代理）、`prompt.steer` / `delivery`
+（桥接器不支持回合中插话）与 `turn.checkpoint` —— 能力位不出现，调用回对应的 501/409
+（`subagents_unsupported` / `delivery_unsupported`），不会把它们假装成已支持。
+
+### 3.4 本地会话能力：rename / pin（agent 不感知）
+
+ACP 规范里没有「改标题」和「置顶」，这两件事完全落在桥接器的 `sessions.json`：
+
+- `sessions.rename {id,title}` → 写 `title`（1..200，去首尾空白），返回新 `Session`；
+  agent 侧 `session/list` 里的标题保持不变。
+- `sessions.pin {id,pinned}` → 写/清 `pinned_at`；`sessions.pinned {limit?}` 与
+  `sessions.list.pinned` 返回置顶块（新的在前，最多 50）。
+- 两者都**幂等**且**只动自己的字段**：`updated_at` 不变（不会重排列表/让游标失效），
+  删除会话时 pin 随行消失。
+- 重启后仍在：`sessions.json` 原子落盘（见 §1 的 `--state-dir`）。
+- 换模型（`sessions.model`）是唯一真的打到 ACP 的写操作（`session/set_config_option`）；
+  opencode 的 `initialize` 不报模型目录，所以桥接器在握手时用一次哨兵
+  `session/set_config_option` 探测该方法是否存在：`-32601` = 不支持 → 不声明；
+  其它回答（opencode 回 `-32602 session not found`）= 支持 → 声明 `sessions.model`。
+  探测不创建、不修改任何会话。
+
+`initialize` 返回的能力位（`capabilities`）因此是：
+
+| 位 | 取值 | 说明 |
+|---|---|---|
+| `tools` / `pty:false` / `resume` | 固定 / 固定 / `loadSession` | 同前 |
+| `turn.events` | `true` | 桥接器自己发 `turn.started` / `turn.finished`（§29），与 agent 无关 |
+| `sessions.rename` / `sessions.pin` | `true` | 本地元数据（见上），无条件可用 |
+| `sessions.model` | 探测结果 | 只有 agent 真的有 `model` 配置项才 `true` |
+| `sessions.remote` / `sessions.adopt` | `session/list ∧ loadSession` | 同前 |
+| `sessions.subagents` / `turn.checkpoint` | 不出现 | ACP 无子代理；桥接器不发 checkpoint |
+
+`events.replay` 不是 adapter 能力位：桥接器的每条事件都带持久化的 adapter `seq`，
+host 的事件总线据此提供 `?since=` 重放（§9 completeness），所以 `/api/info` 的
+`events.replay` 与 agent 无关、始终保持。
 
 ### 3.1 会话列表分页
 
@@ -283,6 +320,8 @@ hook，所以能力位不出现，调用返回 `-32601`，host 侧 UI 不会显�
 {"items": [...], "pinned": [], "has_more": true, "next_before": "<opaque>"}
 ```
 
+- `pinned` 是最多 50 条置顶会话（`pinned_at DESC, updated_at DESC, id DESC`），**不参与
+  分页**：`items` 已排除这 50 条（与 core 的 §32 行为一致），因此同一条不会在两端各出现一次。
 - 排序是 `updated_at desc, id desc`，所以游标必须同时携带**时间戳和 id**（同一毫秒
   的两条否则会漏或重）。`next_before` 是 `base64url("<updated_at>|<id>")`，与
   `GET /api/sessions` 的编码一致，**客户端必须当成不透明字符串**回传。
@@ -435,6 +474,10 @@ agent 不应调用；打开 `--allow-fs` 后才声明并实现，仍可被 ACP a
 ## 7. 已知限制（v1）
 
 - **只做模型选择**：`configOptions` 里除 `model` 外的选项（effort、mode 等）不映射。
+  `sessions.model` 是否声明由握手时的探测结果决定（见 §3.4）；agent 没有 model 配置项时
+  换模型是 `-32601` → host `501 model_switch_unsupported`，不会静默改默认模型。
+- **rename / pin 是桥接器本地元数据**：存在 `sessions.json`，agent 本身不知道、也读不到；
+  换一个桥接器实例/换一台机器就没有这些元数据（会话本身仍在 agent 那边）。
 - **附件只透传**：`attachments` 在 Nini `Message` 里以 `file` part 展示，但不会作为 ACP
   `image/resource` 送给 agent；图片输入 v1 不支持。
 - **ACP 未暴露的能力不做**：`fork` / `resume` / `close` 未接线（`resume` 能力位按
@@ -644,6 +687,13 @@ supervisor 崩溃重启与重启预算；以及：
 `auth_required` 且列出可用 id / authenticate 报错 / `authUrl` 通知转成
 `adapter.auth_required` 事件 + stderr 行 / `Authentication required` 只自动补登录并重试一次 /
 未知通知只记一行日志 / 进程重启后重新 authenticate）。
+
+`tests/test_session_caps.py` 覆盖 §32/§35/§35.5 的本地能力：换模型真的发
+`session/set_config_option{configId:"model"}` 并回写实际生效值；agent 没有 model 配置项时
+不声明 `sessions.model` 且调用回 `-32601`；pin 新的在前、上限 50、重启仍在、删除会话后消失；
+rename 持久化且不动 `updated_at`；以及逐条断言握手能力位矩阵（含 `turn.events`、
+不出现的 `sessions.subagents` / `turn.checkpoint`）。`--no-model-config` 是给假 agent 的新开关。
+
 
 HTTP 传输用 `tests/test_http_transport.py` 里 stdlib `http.server` + 线程起的假 ACP
 服务（`/api/v1/acp/connect` + `/api/v1/acp`，SSE 按 chunk 分片写），断言：

@@ -45,6 +45,7 @@ from .errors import (
     ModelSwitchUnsupported,
     PagingUnsupported,
     PinUnsupported,
+    RenameUnsupported,
     SubagentsUnsupported,
 )
 from .protocol import session_from_wire
@@ -183,10 +184,34 @@ class SessionBindings:
             log.warning("could not persist agent bindings to %s: %s", self.path, exc)
 
 
+class _PinHook:
+    """``pin_session`` on the router: present only when some agent can pin.
+
+    The route feature-detects with ``getattr(runtime, "pin_session")``, so a
+    router whose every agent lacks the hook must not expose the writer — that
+    would show the pin entry and answer ``501 pin_unsupported`` on click. A core
+    profile always counts (it owns a pin store); an external agent counts once
+    its handshake declared ``sessions.pin`` (which is why the check is dynamic:
+    capabilities only exist after a handshake, and `start()` warms the default
+    agent before the first ``/api/info``). The per-session call still checks the
+    owner and raises :class:`PinUnsupported` for an agent that cannot pin.
+    """
+
+    def __get__(self, instance: Any, owner: type[Any] | None = None) -> Any:
+        if instance is None:
+            return self
+        if instance._pin_capable():
+            return instance._pin_session
+        raise AttributeError("pin_session")
+
+
 class AgentRouter:
     """A `Runtime` over `AgentRegistry`: every call is routed by session binding."""
 
     kind = "adapter"
+
+    #: Contract §32 writer, capability-gated (see :class:`_PinHook`).
+    pin_session = _PinHook()
 
     def __init__(
         self,
@@ -201,15 +226,11 @@ class AgentRouter:
         self.workspace = workspace or registry.workspace
         self.capabilities: dict[str, Any] = {"agents.multi": True, "agents.items": True}
         if registry.core_spec() is not None:
-            # Contract §32: the built-in runtime owns the only pin store in the
-            # daemon, so a router with a core profile can serve both the
-            # `pinned` block and pin/unpin. External agents are checked per
-            # session (`pin_unsupported` when they cannot pin).
+            # Contract §32: the built-in runtime owns a pin store in the daemon,
+            # so a router with a core profile always serves both the `pinned`
+            # block and pin/unpin. External agents are checked per session
+            # (`pin_unsupported` when they cannot pin).
             self.capabilities["sessions.pin"] = True
-            # Bind the writer only when a core profile can serve it: the route
-            # feature-detects with `getattr(runtime, "pin_session")`, so exposing
-            # a method that could only ever answer 501 would be a lie.
-            self.pin_session = self._pin_session
         self.runtime_error: str | None = None
         self._events: deque[dict[str, Any]] = deque(maxlen=event_buffer)
         self._subs: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -1138,8 +1159,22 @@ class AgentRouter:
             return self._remember(fresh, agent_id=runtime.agent_id)
 
     async def rename_session(self, session_id: str, title: str) -> WireSession:
+        """Rename the session on the agent that owns it (contract §35).
+
+        The hook is probed exactly like :meth:`set_session_model` /
+        :meth:`_pin_session`: an agent that never declared ``sessions.rename``
+        (a stock adapter proxy) has no ``rename_session``, and calling the
+        attribute blindly is what made ``PATCH /api/sessions/{id}`` answer HTTP
+        **500** (``AttributeError``). The typed answer is
+        :class:`RenameUnsupported` → ``501 rename_unsupported``.
+        """
         async with self._use(session_id) as runtime:
-            renamed = await runtime.rename_session(session_id, title)
+            hook = getattr(runtime, "rename_session", None)
+            if not callable(hook):
+                raise RenameUnsupported(
+                    f"agent {runtime.agent_id!r} cannot rename sessions (no `sessions.rename`)"
+                )
+            renamed = await hook(session_id, title)
             return self._remember(renamed, agent_id=runtime.agent_id)
 
     async def set_session_model(self, session_id: str, ref: str) -> WireSession:
@@ -1168,6 +1203,28 @@ class AgentRouter:
                 )
             session = await hook(session_id, ref)
             return self._remember(session, agent_id=runtime.agent_id)
+
+    def _pin_capable(self) -> bool:
+        """True when at least one agent behind the router can pin (§32).
+
+        Core owns a pin store; an external agent must have declared
+        ``sessions.pin`` in its handshake (or expose the hook). Answered from the
+        agents that are **up** — no cold-start guess — exactly like
+        :meth:`model_supported`; ``start()`` warms the default profile, so a
+        normally configured daemon reports the bit from the first ``/api/info``.
+        """
+        if self.registry.core_spec() is not None:
+            return True
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - a capability probe must not raise
+                continue
+            if _declares(runtime, "sessions.pin"):
+                return True
+            if callable(getattr(runtime, "pin_session", None)):
+                return True
+        return False
 
     async def _pin_session(self, session_id: str, pinned: bool = True) -> WireSession:
         """Pin/unpin the session on the agent that owns it (contract §32).

@@ -105,6 +105,26 @@ class ModelSwitchUnsupported(AdapterFailed):
     http_status = 501
 
 
+class RenameUnsupported(AdapterFailed):
+    """The agent a session was routed to cannot rename it (contract §35).
+
+    `AgentRouter.rename_session` routes to the agent that owns the session and
+    must probe it for ``rename_session`` before forwarding: an agent that never
+    declared ``sessions.rename`` (a stock adapter proxy) has no such hook. This
+    class is the typed answer — before it existed the router called the hook
+    unconditionally and a proxy without it raised ``AttributeError``, which
+    `nini-service` could only render as an HTTP **500**.
+
+    It subclasses :class:`AdapterFailed` (so callers catching adapter errors still
+    see it) but carries ``501`` / ``rename_unsupported``, the code the service
+    documents for a runtime without the hook. An unsupported optional capability
+    is always ``501 + <name>_unsupported``, never a 500.
+    """
+
+    code = "rename_unsupported"
+    http_status = 501
+
+
 class PagingUnsupported(_HostError):
     """The routed runtime cannot page the *merged* session list.
 
@@ -158,5 +178,6 @@ __all__ = [
     "ModelSwitchUnsupported",
     "PagingUnsupported",
     "PinUnsupported",
+    "RenameUnsupported",
     "SubagentsUnsupported",
 ]

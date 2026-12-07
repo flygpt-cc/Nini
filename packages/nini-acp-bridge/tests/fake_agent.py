@@ -257,10 +257,14 @@ class FakeAcpAgent:
             "cwd": params.get("cwd") or "/tmp",
             "updatedAt": "2026-12-06T00:00:00.000Z",
         }
-        self.config[session_id] = self.model_options()
+        self.config[session_id] = [] if self.args.no_model_config else self.model_options()
         self.result(request_id, {"sessionId": session_id, "configOptions": self.config[session_id]})
 
     def on_set_config(self, request_id: Any, params: dict[str, Any]) -> None:
+        if self.args.no_model_config:
+            # An agent with no model option: the whole method is missing.
+            self.error(request_id, -32601, "method not found: session/set_config_option")
+            return
         session_id = params.get("sessionId")
         value = params.get("value")
         options = self.model_options(value if isinstance(value, str) else "default/model")
@@ -527,6 +531,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-cwd", type=int, default=0)
     parser.add_argument("--history", type=int, default=0)
     parser.add_argument("--no-load", action="store_true")
+    parser.add_argument("--no-model-config", action="store_true")
     parser.add_argument("--fail-new", action="store_true")
     parser.add_argument("--die-once", default=None)
     parser.add_argument("--advertise-auth", default=None)

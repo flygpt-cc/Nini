@@ -27,6 +27,7 @@ def fake_command(
     no_cwd: int = 0,
     history: int = 0,
     no_load: bool = False,
+    no_model_config: bool = False,
     fail_new: bool = False,
     die_once: Path | None = None,
     advertise_auth: str | None = None,
@@ -52,6 +53,8 @@ def fake_command(
         command.extend(["--history", str(history)])
     if no_load:
         command.append("--no-load")
+    if no_model_config:
+        command.append("--no-model-config")
     if fail_new:
         command.append("--fail-new")
     if die_once is not None:

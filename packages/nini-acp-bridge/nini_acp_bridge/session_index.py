@@ -13,13 +13,18 @@ restart instead of emptying out.
 Shape (``<state-dir>/sessions.json``)::
 
     {"version": 1, "sessions": [
-      {"id": "ses_…", "title": "…", "cwd": "…", "created_at": "…", "updated_at": "…",
-       "adopted": true}
+      {"id": "ses_…", "title": "…", "cwd": "…", "model": "…",
+       "pinned_at": "…", "created_at": "…", "updated_at": "…", "adopted": true}
     ]}
 
 ``adopted`` is present only for a session that came from the agent's *own* store
 (``sessions.adopt``) instead of ``sessions.create``: it is the bridge's record of
-provenance, and a plain create row keeps the pre-adopt shape byte-for-byte.
+provenance, and a plain create row simply omits that key.
+
+``title`` / ``pinned_at`` / ``model`` are **bridge-local metadata**: ACP has no
+rename, pin or per-session model on the agent side, so the row here is the only
+place they live. ``pinned_at`` is ``null`` when the session is not pinned;
+``model`` is whatever ACP last reported as the effective model.
 
 A missing or corrupt file is *not* fatal: the bridge starts with an empty index
 and refills it on the next ``sessions.create``. Capacity matches the in-memory
@@ -36,7 +41,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from nini_protocol import Session, utcnow
+from nini_protocol import Session, SessionStatus, utcnow
 
 from .mapping import parse_time
 
@@ -66,10 +71,15 @@ def _session_of(raw: Any) -> Session | None:
     updated = parse_time(raw.get("updated_at"))
     title = raw.get("title")
     cwd = raw.get("cwd")
+    model = raw.get("model")
+    pinned_at = parse_time(raw.get("pinned_at"))
     return Session(
         id=session_id,
         title=title if isinstance(title, str) and title else "New session",
         cwd=cwd if isinstance(cwd, str) and cwd else None,
+        model=model if isinstance(model, str) and model else None,
+        status=SessionStatus.IDLE,
+        pinned_at=pinned_at,
         created_at=created or updated or utcnow(),
         updated_at=updated or created or utcnow(),
     )
@@ -80,6 +90,9 @@ def _row(session: Session, *, adopted: bool = False) -> dict[str, Any]:
         "id": session.id,
         "title": session.title,
         "cwd": session.cwd,
+        "model": session.model,
+        # Bridge-local (§32): ACP has no pin concept, so the row is the store.
+        "pinned_at": _iso(session.pinned_at) if session.pinned_at is not None else None,
         "created_at": _iso(session.created_at),
         "updated_at": _iso(session.updated_at),
     }
@@ -123,6 +136,20 @@ class SessionIndex:
             key=lambda session: (session.updated_at, session.id),
             reverse=True,
         )
+
+    def pinned(self, limit: int = 50) -> list[Session]:
+        """The `pinned` block (contract §32): newest pin first, at most *limit*.
+
+        Order is ``pinned_at DESC, updated_at DESC, id DESC`` — exactly core's
+        ``PINNED_ORDER_BY``. A row is pinned iff ``pinned_at`` is set; pinning is
+        bridge-local state (§32 over ACP has no agent-side equivalent).
+        """
+        rows = [session for session in self._rows.values() if session.pinned_at is not None]
+        rows.sort(
+            key=lambda session: (session.pinned_at, session.updated_at, session.id),
+            reverse=True,
+        )
+        return rows[: max(1, int(limit))]
 
     def _load(self) -> None:
         assert self.path is not None
