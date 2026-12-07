@@ -1930,7 +1930,7 @@ class TuiStore:
         for message in reversed(self.active_messages()):
             for part in reversed(self.parts_of(message)):
                 if part.collapsible:
-                    part.expanded = not part.expanded
+                    self._cycle_part(part)
                     return Change(touched_messages={message.id})
         return Change()
 
@@ -1938,8 +1938,30 @@ class TuiStore:
         part = self.parts.get(part_id)
         if part is None or not part.collapsible:
             return Change()
-        part.expanded = not part.expanded
+        self._cycle_part(part)
         return Change(touched_messages={part.message_id})
+
+    @staticmethod
+    def _cycle_part(part: PartData) -> None:
+        """Collapsed → open, and for reasoning open → full → collapsed.
+
+        A tool card is binary.  A reasoning card is three-state so the open
+        state can stay bounded (``MAX_REASONING_PREVIEW`` rows) without taking
+        the full text away: the second toggle shows everything, the third folds
+        the card again.
+        """
+
+        if part.type != "reasoning":
+            part.expanded = not part.expanded
+            return
+        if not part.expanded:
+            part.expanded = True
+            part.expanded_all = False
+        elif not part.expanded_all:
+            part.expanded_all = True
+        else:
+            part.expanded = False
+            part.expanded_all = False
 
 
 __all__ = ["TuiStore"]

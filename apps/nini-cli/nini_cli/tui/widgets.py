@@ -1239,9 +1239,20 @@ class TranscriptView(ScrollView):
         self._anchor_abs = 0
         """Absolute line the reader was on when a cold layout started."""
         self._from_bottom = 0
-        """Lines between the reader and the end (used when the wrap changes)."""
+        """Lines between the reader and the end, refreshed whenever they move:
+        the fallback when a line number no longer means the same text."""
         self._anchor_width = 0
         """Render width at capture time: a different width means a re-wrap."""
+        self._anchor_abs_valid = True
+        """False once the reader scrolled: the captured line is stale then."""
+        self._layout_shift = False
+        """True while *we* resize ``virtual_size``: Textual clamps the offset to
+        the temporary size, which says nothing about where the reader wants to
+        be — the scroll watcher must ignore those events."""
+        self._live_render_key: str | None = None
+        """Block key last painted with live-only labels (no reasoning count);
+        when it stops being live the block is re-rendered once (see
+        ``_settle_live_label``)."""
         #: ``idle`` / ``loading`` / ``error`` / ``capped`` — the row above the
         #: oldest loaded message (see ``render_earlier``).
         self.earlier_state = "idle"
@@ -1359,9 +1370,13 @@ class TranscriptView(ScrollView):
 
         if self.store is None:
             return
+        # A block that stopped being live must be re-rendered once: no event
+        # touches it again, so its "still streaming" label would stay stale.
+        self._settle_live_label()
         cold = force
         if preserve_anchor:
             self._anchor_block = self._top_block_anchor()
+            self._from_bottom = int(max(0, self.max_scroll_y - self.scroll_offset.y))
         if force or structural or policy:
             # Only a structural change can move blocks around, so the O(n)
             # layout walk is skipped for the (much more common) plain delta.
@@ -1388,6 +1403,52 @@ class TranscriptView(ScrollView):
         else:
             self._reflow(cold=cold)
         self.refresh()
+
+    def _live_message_id(self) -> str | None:
+        """The assistant message still being written (``None`` once idle).
+
+        Only this message may grow, so only its cards carry live-only labels:
+        a finished step's reasoning keeps its stable ``(N lines)`` even while
+        the rest of the turn runs.
+        """
+
+        store = self.store
+        if store is None or store.active_session is None or not store.turn_is_running():
+            return None
+        for mid in reversed(store.messages.get(store.active_session, [])):
+            message = store.message_by_id.get(mid)
+            if message is None or message.role == "system":
+                continue  # chrome rows never own a step
+            if message.role == "user":
+                return None  # the prompt is in flight: no assistant step yet
+            return message.id
+        return None
+
+    def _live_block_key(self) -> str | None:
+        """Block key painted with live labels right now."""
+
+        mid = self._live_message_id()
+        if mid is None:
+            return None
+        return self._member_to_key.get(mid, mid)
+
+    def _settle_live_label(self) -> None:
+        """Re-render the block that just stopped streaming.
+
+        The reasoning header hides its line count while the part can still
+        grow; ``turn.finished`` touches no message, so without this one
+        invalidation the row would keep the streaming label forever.
+        """
+
+        current = self._live_block_key()
+        previous = self._live_render_key
+        self._live_render_key = current
+        if previous is None or previous == current:
+            return
+        block = self._by_id.get(previous)
+        if block is not None:
+            block.lines = None
+            block.height = None
 
     @staticmethod
     def _key_of(kind: str, ident: str, turn: str) -> str:
@@ -1896,6 +1957,7 @@ class TranscriptView(ScrollView):
                 approved=[pid for pid in model.part_ids if pid in self._approvals_by_part],
                 times=self._part_times(model),
                 marker=motion.marker_at(),
+                streaming=self._live_message_id() in model.ids,
             )
             block.cards = cards
             # §3.2: only a run with calls has a foldable header; a reasoning-only
@@ -1941,6 +2003,7 @@ class TranscriptView(ScrollView):
             console,
             now=time.monotonic(),
             notice=notice,
+            streaming=message.id == self._live_message_id(),
         )
         # Contract §34: the marker belongs to the message, above the block's
         # trailing blank line — same indent as the body, muted, one row.
@@ -2052,12 +2115,14 @@ class TranscriptView(ScrollView):
             self.set_class(True, "has-overflow")
         if cold and len(self._blocks) > self.COLD_LAYOUT_THRESHOLD:
             if not self._partial:
-                # Remember where the reader was: measuring only the tail shrinks
-                # ``virtual_size`` for a moment, and Textual clamps the offset —
-                # without an anchor a resize would silently jump to the bottom.
+                # Remember where the reader was *before* the tail-only measure:
+                # shrinking ``virtual_size`` makes Textual clamp the offset, so
+                # both the line number and the distance from the bottom have to
+                # be captured now.
                 self._anchor_abs = int(self.scroll_offset.y)
-                self._from_bottom = int(self.max_scroll_y - self.scroll_offset.y)
                 self._anchor_width = self._width()
+                self._anchor_abs_valid = True
+                self._from_bottom = int(max(0, self.max_scroll_y - self.scroll_offset.y))
             self._measure_tail()
             if self.first_frame_blocks == 0:
                 self.first_frame_blocks = self.blocks_measured
@@ -2078,8 +2143,7 @@ class TranscriptView(ScrollView):
 
         width = self._width()
         height = max(0, self._total)
-        if self.virtual_size != Size(width, height):
-            self.virtual_size = Size(width, height)
+        self._set_virtual_size(width, height)
         if self._sync_scrollbar() and not self._scrollbar_settling:
             # The 1-column gutter appeared / disappeared: every cached wrap is
             # now one cell off.  Re-measure once; the condition is monotonic in
@@ -2093,6 +2157,23 @@ class TranscriptView(ScrollView):
             return
         if self._follow and self._total > 0:
             self.scroll_end(animate=False)
+
+    def _set_virtual_size(self, width: int, height: int) -> None:
+        """Assign ``virtual_size`` as *our* change, not a reader scroll.
+
+        A shrink (the tail-only measure) makes Textual clamp ``scroll_y``; the
+        watcher would otherwise read that clamp as "the reader is at the
+        bottom" and re-pin the next streamed delta.
+        """
+
+        size = Size(width, height)
+        if self.virtual_size == size:
+            return
+        self._layout_shift = True
+        try:
+            self.virtual_size = size
+        finally:
+            self._layout_shift = False
 
     def _measure_tail(self) -> None:
         """Measure the bottom of the transcript — the part the view starts on."""
@@ -2183,8 +2264,7 @@ class TranscriptView(ScrollView):
         self._reindex_from(0)
         width = self._width()
         total = max(0, self._total)
-        if self.virtual_size != Size(width, total):
-            self.virtual_size = Size(width, total)
+        self._set_virtual_size(width, total)
         anchor = self._anchor_block
         self._anchor_block = None
         if anchor is not None:
@@ -2196,6 +2276,10 @@ class TranscriptView(ScrollView):
                 return
         if self._follow:
             self.scroll_end(animate=False)
+        else:
+            # The anchor did not resolve to a block: keep the distance from the
+            # newest line instead of the raw offset, which the prepend moved.
+            self.scroll_to(y=max(0, self.max_scroll_y - self._from_bottom), animate=False)
 
     def _maybe_request_earlier(self) -> None:
         """At the top of the loaded window: ask the app for one older page."""
@@ -2244,23 +2328,25 @@ class TranscriptView(ScrollView):
     def _finish_measure(self) -> None:
         """Full layout known: widen ``virtual_size`` and keep the view anchored."""
 
+        # ``_anchor_abs`` is only trustworthy while the reader has not moved
+        # since the cold layout started and the wrap is unchanged; a scroll
+        # during the background walk invalidates it, and the distance from the
+        # newest line (refreshed by every real scroll) is what is left.
+        use_line = self._anchor_abs_valid and self._width() == self._anchor_width
         self._partial = False
         self._tail_from = 0
         self._reindex_from(0)
         width = self._width()
         total = max(0, self._total)
-        if self.virtual_size != Size(width, total):
-            self.virtual_size = Size(width, total)
+        self._set_virtual_size(width, total)
         if self._follow:
             self.scroll_end(animate=False)
-        elif width != self._anchor_width:
-            # The wrap changed (a resize): the same line number now holds other
-            # text, so keep the distance from the newest message instead.
-            self.scroll_to(y=max(0, self.max_scroll_y - self._from_bottom), animate=False)
-        else:
-            # Same wrap: only content below the reader moved (an append), so the
-            # line number still points at what they were reading.
+        elif use_line:
+            # Same wrap, no scroll: the line number still holds the same text
+            # (only the unmeasured prefix grew above it in the meanwhile).
             self.scroll_to(y=min(self._anchor_abs, self.max_scroll_y), animate=False)
+        else:
+            self.scroll_to(y=max(0, self.max_scroll_y - self._from_bottom), animate=False)
         self.refresh()
 
     # -- rendering -------------------------------------------------------
@@ -2472,6 +2558,17 @@ class TranscriptView(ScrollView):
 
     def watch_scroll_y(self, old_value: float, new_value: float) -> None:
         super().watch_scroll_y(old_value, new_value)
+        if self._layout_shift:
+            # Our own ``virtual_size`` write: Textual clamped the offset to the
+            # temporary height.  Reading that clamp as a reader move is what
+            # used to re-pin the view to the end after a cold measure.
+            return
+        if new_value == self.max_scroll_y and new_value < old_value:
+            # The same clamp, applied on a later layout pass (the compositor
+            # reads ``virtual_size`` after ``_reflow`` returns).  The offset
+            # shrank because our tail-only height is smaller — not because the
+            # reader scrolled — so it says nothing about intent or position.
+            return
         # The only source of truth for "stick to the bottom": the offset itself.
         # (Textual does not emit a ``Scroll`` message, so a handler could never
         # have noticed a wheel tick — the view snapped back on the next delta.)
@@ -2488,8 +2585,21 @@ class TranscriptView(ScrollView):
             # not read as "the reader is at the bottom": that would make the
             # next reflow snap an explicit `go_top()` back to the end.
             self._follow = new_value >= self.max_scroll_y
+        if not self._follow:
+            self._remember_position()
         if new_value < LOAD_EARLIER_THRESHOLD:
             self._maybe_request_earlier()
+
+    def _remember_position(self) -> None:
+        """Capture the reader's distance from the newest line.
+
+        A later measure may grow the prefix above them, or a resize may re-wrap;
+        the absolute line number is only usable while neither happened *and* the
+        reader did not move, so this distance is the fallback.
+        """
+
+        self._from_bottom = int(max(0, self.max_scroll_y - self.scroll_offset.y))
+        self._anchor_abs_valid = False
 
     def _line_offset(self, event: Any) -> int:
         """Mouse event → transcript line (widget y includes padding, + scroll)."""
@@ -2624,6 +2734,7 @@ class TranscriptView(ScrollView):
     def page_up(self) -> None:
         self.scroll_page_up(animate=False)
         self._follow = False
+        self._remember_position()
 
     def page_down(self) -> None:
         self.scroll_page_down(animate=False)
@@ -2631,6 +2742,7 @@ class TranscriptView(ScrollView):
     def half_page_up(self) -> None:
         self.scroll_relative(y=-(max(1, self.size.height) // 2), animate=False)
         self._follow = False
+        self._remember_position()
 
     def half_page_down(self) -> None:
         self.scroll_relative(y=max(1, self.size.height) // 2, animate=False)
@@ -2638,6 +2750,7 @@ class TranscriptView(ScrollView):
     def go_top(self) -> None:
         self.scroll_home(animate=False)
         self._follow = False
+        self._remember_position()
         # An explicit "jump to the top" is a request even when the offset was
         # already 0 (a reflow may have snapped us there): don't rely on
         # ``watch_scroll_y`` firing, it only fires on an actual change.
