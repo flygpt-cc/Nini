@@ -72,6 +72,7 @@ from nini_cli.tui.widgets import (
     PromptNotice,
     QueuePanel,
     QueueScreen,
+    ReasoningPane,
     RenameScreen,
     SessionChoice,
     SessionList,
@@ -430,6 +431,7 @@ class NiniTUIApp(App[None]):
                 yield ApprovalBar()
                 yield QueuePanel()
                 yield PromptNotice()
+                yield ReasoningPane()
                 yield CompletionPanel()
                 yield PromptArea()
                 yield TurnStatus()
@@ -483,6 +485,10 @@ class NiniTUIApp(App[None]):
     @property
     def prompt(self) -> PromptArea:
         return self.query_one(PromptArea)
+
+    @property
+    def reasoning_pane(self) -> ReasoningPane:
+        return self.query_one(ReasoningPane)
 
     # ------------------------------------------------------------ lifecycle
     def on_mount(self) -> None:
@@ -628,6 +634,13 @@ class NiniTUIApp(App[None]):
             self.transcript.tick_motion(time.monotonic() * 1000.0)
         except Exception:  # noqa: BLE001 — the rows are cosmetic
             self._stop_motion_timer()
+            return
+        try:
+            # Same 10 fps clock as the loading rows: a step-switch crossfade
+            # needs no timer of its own.
+            self.reasoning_pane.tick(time.monotonic() * 1000.0)
+        except Exception:  # noqa: BLE001 — pane not mounted / teardown race
+            pass
 
     async def _bootstrap(self) -> None:
         if self._bootstrapping:
@@ -1043,6 +1056,7 @@ class NiniTUIApp(App[None]):
         self._refresh_hint()
         self._refresh_approval()
         self._sync_motion()
+        self._sync_reasoning_pane()
 
     def _refresh_all(self, *, force: bool = False) -> None:
         self._refresh_status()
@@ -1054,6 +1068,47 @@ class NiniTUIApp(App[None]):
         self._refresh_hint()
         self._refresh_approval()
         self._sync_motion()
+        self._sync_reasoning_pane()
+
+    # -- the fixed reasoning pane -----------------------------------------
+    def _current_reasoning(self) -> tuple[str, int, str | None]:
+        """``(text, step, part id)`` of this turn's newest reasoning part.
+
+        Only the live turn qualifies: the pane is a window onto what the model
+        is thinking *now*, not a history.  The step number counts the turn's
+        reasoning parts (one per model step), so a second step after a tool
+        call reads ``第 2 步``.
+        """
+
+        store = self.store
+        if store is None or store.active_session is None or not store.turn_is_running():
+            return "", 0, None
+        step = 0
+        newest = None
+        for message in reversed(store.active_messages()):
+            if message.role == "user":
+                break  # the prompt that started this turn
+            if message.role != "assistant":
+                continue
+            for part in store.parts_of(message):
+                if part.type != "reasoning":
+                    continue
+                step += 1
+                if newest is None:
+                    newest = part
+        if newest is None:
+            return "", 0, None
+        return newest.text or "", step, newest.id
+
+    def _sync_reasoning_pane(self) -> None:
+        """Feed the pane from the store; idle clears it to blank rows."""
+
+        try:
+            pane = self.reasoning_pane
+        except Exception:  # noqa: BLE001 — before compose / during teardown
+            return
+        text, step, key = self._current_reasoning()
+        pane.set_reasoning(text, step, key=key, running=bool(text))
 
     def _refresh_status(self) -> None:
         workspace = self.workspace_root or self.store.workspace
@@ -1525,6 +1580,12 @@ class NiniTUIApp(App[None]):
         try:
             self.transcript.tick_running()
         except Exception:  # noqa: BLE001 — cosmetic; can race the app teardown
+            pass
+        try:
+            # Step-switch crossfade (200 ms): the same 10 fps tick that animates
+            # the status row, so the pane needs no timer of its own.
+            self.reasoning_pane.tick(time.monotonic() * 1000.0)
+        except Exception:  # noqa: BLE001 — pane not mounted / teardown race
             pass
         elapsed = (self.store.turn_elapsed_ms() or 0) // 1000
         if elapsed != self._turn_second:

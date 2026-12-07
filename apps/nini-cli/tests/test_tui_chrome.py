@@ -241,8 +241,14 @@ async def test_composer_keeps_two_columns_of_paper_on_each_side() -> None:
             # touches the terminal edge on either side.
             assert prompt.region.x - chat.region.x == 2, size
             assert chat.region.right - prompt.region.right == 2, size
-            # One blank row between the transcript and the composer frame.
-            assert prompt.region.y - app.transcript.region.bottom == 1, size
+            # One blank row between the transcript and the composer frame, with
+            # the fixed five-row reasoning pane in that gap: it always occupies
+            # the same height, so the transcript never reflows for a thought.
+            pane = app.reasoning_pane
+            assert pane.region.y == app.transcript.region.bottom, size
+            assert pane.region.height == 5, size
+            assert prompt.region.y - pane.region.bottom == 1, size
+            assert prompt.region.y - app.transcript.region.bottom == 6, size
             # The frame spans the chat column minus the two margins, and the
             # text column left inside it still takes a full prompt line on 80
             # columns: 80 → 46 chat → 42 frame → 40 cells of editable text.
@@ -251,9 +257,9 @@ async def test_composer_keeps_two_columns_of_paper_on_each_side() -> None:
             # Still one editable row + one hairline: nothing wrapped.
             assert prompt.region.height == 3, size
             assert "› " in prompt.render_line(0).text, size
-            # The composer block below the transcript is blank + prompt + turn
-            # status + hint: six rows, one more than before the margin.
-            assert app.screen.size.height - app.transcript.region.bottom == 6, size
+            # The composer block below the transcript is the 5-row reasoning
+            # pane + blank + prompt + turn status + hint: eleven rows.
+            assert app.screen.size.height - app.transcript.region.bottom == 11, size
 
 
 async def test_queue_rows_sit_inside_the_composer_indent() -> None:
@@ -270,8 +276,10 @@ async def test_queue_rows_sit_inside_the_composer_indent() -> None:
         # Same left edge, same right edge: the row can never outgrow the input.
         assert queue.region.x == app.prompt.region.x
         assert queue.region.right == app.prompt.region.right
-        # Directly above the composer's blank row (transcript | queue | blank | input).
-        assert app.prompt.region.y - queue.region.bottom == 1
+        # Above the fixed reasoning pane, which is itself one blank row above
+        # the composer: queue | 5-row pane | blank | input.
+        assert queue.region.bottom == app.reasoning_pane.region.y
+        assert app.prompt.region.y - app.reasoning_pane.region.bottom == 1
 
 
 # ------------------------------------------------------------------ config

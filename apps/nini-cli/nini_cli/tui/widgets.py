@@ -39,6 +39,13 @@ from nini_cli.tui import motion, splash
 from nini_cli.tui import palette as pal
 from nini_cli.tui.keymap import ACTIONS, Keymap
 from nini_cli.tui.models import MessageData, PermissionEntry, SessionData, SubagentChild
+from nini_cli.tui.reasoning_pane import (
+    CROSSFADE_MS,
+    PANE_LINES,
+    crossfade,
+    pane_lines,
+    pane_title,
+)
 from nini_cli.tui.render import (
     arg_summary,
     compact,
@@ -2888,6 +2895,134 @@ class ApprovalBar(Static):
         self.app.approve_permission("allow", scope="turn")
 
 
+# ------------------------------------------------------------ reasoning pane
+class ReasoningPane(Static):
+    """Five fixed rows of the live step's reasoning, above the prompt.
+
+    The window is **always** :data:`PANE_LINES` rows tall — idle paints blank
+    rows — so the transcript's height (and therefore the reading position)
+    never depends on how long a thought is.  Deltas only rewrite this pane;
+    the transcript keeps a single collapsed marker row per reasoning part.
+
+    A step switch is crossfaded over :data:`CROSSFADE_MS` on the app's existing
+    motion tick.  The transition only changes *which* rows are painted, never
+    how many, so it cannot reflow the composer.
+    """
+
+    DEFAULT_CSS = """
+    ReasoningPane {
+        height: 5;
+        background: $nini-ink;
+        color: $nini-faint;
+        /* Same two-column indent as the composer it annotates. */
+        padding: 0 2;
+        display: block;
+    }
+    """
+
+    def __init__(self) -> None:
+        super().__init__("", id="reasoning-pane")
+        self._text = ""
+        self._previous = ""
+        self._step = 0
+        self._key: str | None = None
+        self._running = False
+        self._transition_started: float | None = None
+        self._now_ms = 0.0
+        self._rendered: list[str] = [""] * PANE_LINES
+
+    # -- input -----------------------------------------------------------
+    def set_reasoning(
+        self,
+        text: str,
+        step: int = 0,
+        *,
+        key: str | None = None,
+        running: bool = True,
+        now_ms: float | None = None,
+    ) -> None:
+        """Paint the current step; ``key`` changing starts the crossfade."""
+
+        now = self._clock_ms(now_ms)
+        if not running or not text:
+            self._clear(now)
+            return
+        if self._key is not None and key != self._key and self._text:
+            self._previous = self._text
+            self._transition_started = now
+        self._text = text
+        self._step = max(1, int(step or 1))
+        self._key = key
+        self._running = True
+        self._now_ms = now
+        self._paint(now)
+
+    def tick(self, now_ms: float) -> bool:
+        """Advance the transition; returns True while a frame was painted."""
+
+        if self._transition_started is None:
+            return False
+        self._now_ms = max(0.0, float(now_ms))
+        if self._now_ms - self._transition_started >= CROSSFADE_MS:
+            self._transition_started = None
+        self._paint(self._now_ms)
+        return True
+
+    # -- pure view (tests read this without a terminal) --------------------
+    def visible_lines(self, now_ms: float | None = None) -> list[str]:
+        """The rows this pane would paint right now — always ``PANE_LINES``."""
+
+        if not self._running or not self._text:
+            return [""] * PANE_LINES
+        now = self._clock_ms(now_ms)
+        body = pane_lines(self._text, PANE_LINES)
+        if self._transition_started is not None:
+            progress = (now - self._transition_started) / CROSSFADE_MS
+            if progress < 1.0:
+                body = crossfade(self._previous, self._text, progress)
+            else:
+                self._transition_started = None
+        title = pane_title(self._step, True) or ""
+        # The title owns the first of the five rows; the newest four thoughts
+        # follow.  The tail itself is five rows, so dropping its oldest row
+        # under the title never changes the pane's height.
+        return [title, *body[1:]]
+
+    @property
+    def rendered_lines(self) -> list[str]:
+        """The last rows handed to the compositor (test/debug aid)."""
+
+        return list(self._rendered)
+
+    # -- painting ---------------------------------------------------------
+    def _clear(self, now_ms: float) -> None:
+        self._text = ""
+        self._previous = ""
+        self._step = 0
+        self._key = None
+        self._running = False
+        self._transition_started = None
+        self._now_ms = now_ms
+        self._paint(now_ms)
+
+    def _paint(self, now_ms: float | None = None) -> None:
+        lines = self.visible_lines(now_ms)
+        self._rendered = lines
+        if not self.is_mounted:
+            return
+        text = Text()
+        for index, line in enumerate(lines):
+            if index:
+                text.append("\n")
+            style = f"bold {pal.DIM}" if index == 0 and self._running else f"italic {pal.FAINT}"
+            text.append(line, style=style)
+        self.update(text)
+
+    @staticmethod
+    def _clock_ms(now_ms: float | None) -> float:
+        return time.monotonic() * 1000.0 if now_ms is None else max(0.0, float(now_ms))
+
+
 # ---------------------------------------------------------------- prompt area
 class PromptArea(TextArea):
     """Multi-line prompt; every key decision comes from :class:`Keymap`.
@@ -4841,6 +4976,7 @@ __all__ = [
     "PaletteItem",
     "PromptArea",
     "PromptNotice",
+    "ReasoningPane",
     "RenameScreen",
     "SessionChoice",
     "SessionPanel",
