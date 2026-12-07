@@ -25,6 +25,17 @@ import {
   type RelayHooks,
 } from '../lib/api';
 import { t } from '../lib/i18n';
+import {
+  buildAgentCreateBody,
+  canManageAgents,
+  fetchAgentPresets,
+  performAgentCreate,
+  performAgentRemove,
+  type AgentAddOutcome,
+  type AgentCreateInput,
+  type AgentPresetCatalogue,
+  type AgentRemoveOutcome,
+} from '../lib/agentAdd';
 import { importDecision, hasAgentHistoryCapability } from '../lib/agentHistory';
 import {
   authUrlFromError,
@@ -321,7 +332,35 @@ export interface WebStore extends DataState {
   agentsError?: string;
   /** Agent the next `newSession()` binds to (falls back to the catalogue default). */
   agentSelection: string | null;
+  /**
+   * 「添加 Agent」 catalogue (`GET /api/agents/presets`).
+   *
+   * `null` means "no entry at all": the daemon does not advertise
+   * `agents.manage`, or the preset probe answered 404 (old daemon). The picker
+   * therefore never renders a button that would 404 at click time.
+   */
+  agentPresets: AgentPresetCatalogue | null;
+  /** Why the preset probe failed (tooltip only; the entry stays hidden). */
+  agentPresetsError?: string;
   loadAgents(): Promise<void>;
+  /** Read `/api/agents/presets` (capability-gated; 404 ⇒ `null`). */
+  loadAgentPresets(): Promise<void>;
+  /**
+   * `POST /api/agents` for a preset or a custom command. A success with
+   * `restarting:true` hands the socket to {@link reconnectAfterAgentAdd}; a
+   * failure keeps the dialog open and returns the daemon's code/message.
+   */
+  createAgent(input: AgentCreateInput): Promise<AgentAddOutcome>;
+  /** `DELETE /api/agents/{id}`, then refresh the catalogue. */
+  removeAgent(id: string): Promise<AgentRemoveOutcome>;
+  /**
+   * Reconnect after the daemon restarted to pick up a new agent.
+   *
+   * Mock rebuilds the fake service (`connectMock`); live reuses the transport's
+   * own backoff reconnect and refreshes the catalogue + session list. No new
+   * polling loop is introduced.
+   */
+  reconnectAfterAgentAdd(): Promise<void>;
   selectAgent(id: string): void;
   /**
    * Phase 4: import one of an agent's own sessions (`POST …/sessions/import`)
@@ -1238,6 +1277,8 @@ export const useStore = create<WebStore>()((set, get) => {
       agents: null,
       agentsError: undefined,
       agentSelection: null,
+      agentPresets: null,
+      agentPresetsError: undefined,
       sessionHasMore: false,
       sessionCursor: null,
       loadingMoreSessions: false,
@@ -1298,6 +1339,10 @@ export const useStore = create<WebStore>()((set, get) => {
       if (isMultiAgent(info.capabilities) || hasAgentHistoryCapability(info.capabilities)) {
         void get().loadAgents();
       }
+      // 「添加 Agent」: the bit gates the *attempt*; a 404 from the probe keeps
+      // the entry hidden (`agentPresets` stays `null`), so an old daemon that
+      // advertises nothing never gets a dead button.
+      if (canManageAgents(info.capabilities)) void get().loadAgentPresets();
       // Projects: only a daemon that advertises `projects.list` has the list;
       // without it the sidebar stays exactly as it was (`projects: null`).
       if (hasProjectsCapability(info.capabilities)) void get().loadProjects();
@@ -1373,6 +1418,8 @@ export const useStore = create<WebStore>()((set, get) => {
     providerPresets: null,
     agents: null,
     agentSelection: null,
+    agentPresets: null,
+    agentPresetsError: undefined,
 
     connectLive: async (config) => {
       // Re-entrancy guard: React StrictMode double-invokes effects, and a second
@@ -1464,6 +1511,8 @@ export const useStore = create<WebStore>()((set, get) => {
         agents: null,
         agentsError: undefined,
         agentSelection: null,
+        agentPresets: null,
+        agentPresetsError: undefined,
         projects: null,
         projectsError: undefined,
         sessionHasMore: false,
@@ -1602,6 +1651,77 @@ export const useStore = create<WebStore>()((set, get) => {
       const catalogue = get().agents;
       if (!catalogue || !catalogue.items.some((item) => item.id === id)) return;
       set({ agentSelection: id });
+    },
+
+    loadAgentPresets: async () => {
+      const transport = get().transport;
+      if (!transport) return;
+      try {
+        const catalogue = await requests.run((signal) => fetchAgentPresets(transport, { signal }));
+        if (get().transport !== transport) return;
+        // `null` is the documented 404 answer: hide the entry, never an error.
+        set({
+          agentPresets: catalogue,
+          agentPresetsError: catalogue ? undefined : 'unsupported',
+        });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        set({ agentPresets: null, agentPresetsError: errorMessage(error) });
+      }
+    },
+
+    createAgent: async (input) => {
+      const transport = get().transport;
+      if (!transport) return { ok: false, code: 'offline', message: '未连接' };
+      const outcome = await performAgentCreate(
+        {
+          request: (method, path, body) =>
+            requests.run((signal) =>
+              transport.transport.request<unknown>(method, path, body, { signal }),
+            ),
+          reconnect: () => get().reconnectAfterAgentAdd(),
+        },
+        buildAgentCreateBody(input),
+      );
+      if (outcome.ok) {
+        if (outcome.agentId) set({ agentSelection: outcome.agentId });
+        await get().loadAgents();
+      }
+      return outcome;
+    },
+
+    removeAgent: async (id) => {
+      const transport = get().transport;
+      if (!transport) return { ok: false, code: 'offline', message: '未连接' };
+      const result = await performAgentRemove(
+        {
+          request: (method, path) =>
+            requests.run((signal) =>
+              transport.transport.request<unknown>(method, path, undefined, { signal }),
+            ),
+        },
+        id,
+        () => true,
+      );
+      const outcome = result.outcome ?? { ok: false, code: 'unknown', message: '' };
+      if (outcome.ok) await get().loadAgents();
+      return outcome;
+    },
+
+    reconnectAfterAgentAdd: async () => {
+      // Mock has no socket behind it: a fresh fake service is the honest
+      // equivalent of "the daemon restarted".
+      if (get().mode === 'mock') {
+        await get().connectMock();
+        return;
+      }
+      // Live: the SDK transport already reconnects the event stream with
+      // exponential backoff (`packages/nini-sdk-ts/src/http-transport.ts`), so
+      // the console reuses that path and only re-reads what the new daemon owns.
+      await Promise.allSettled([
+        get().loadAgents(),
+        get().refreshSessions({ cache: false, silent: true }),
+      ]);
     },
 
     importAgentHistory: async (agentId, item) => {

@@ -13,8 +13,9 @@
  */
 
 import clsx from 'clsx';
-import { useCallback } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { agentAddEntryVisible } from '../lib/agentAdd';
 import {
   agentById,
   agentLabel,
@@ -23,11 +24,13 @@ import {
   agentTooltip,
   isMultiAgent,
   sessionAgentId,
+  type AgentInfo,
 } from '../lib/agents';
 import { t } from '../lib/i18n';
 import type { Session } from '../lib/types';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
+import { AgentAddDialog, AgentRemoveDialog } from './AgentAddDialog';
 
 /**
  * Inline "this agent needs a login" row: badge + a real link to the URL the
@@ -43,19 +46,23 @@ export function AgentAuthHint({ agentId }: { agentId?: string | null }) {
   return (
     <span className="agent-auth-hint" data-testid="agent-auth-hint" data-agent={agent.id}>
       <span className="agent-auth-badge">{t('agents.auth.required')}</span>
-      <a
-        className="agent-auth-link"
-        href={auth.url}
-        target="_blank"
-        rel="noopener"
-      >
+      <a className="agent-auth-link" href={auth.url} target="_blank" rel="noopener">
         {t('agents.auth.open')}
       </a>
     </span>
   );
 }
 
-/** One `<select>` for 「新会话使用哪个 agent」; `null` when single-agent. */
+/**
+ * 「新会话使用哪个 agent」 — a custom dropdown (not a native `<select>`) so the
+ * list can carry per-row hover actions and a 「＋ 添加 Agent」 footer.
+ *
+ * It renders **nothing** unless `/api/info` advertises `agents.multi` and a
+ * catalogue exists, exactly like the native selector it replaces. The add
+ * footer and per-row 「移除」 appear only when `agents.manage` is advertised
+ * **and** `GET /api/agents/presets` answered 200 (`agentPresets !== null`);
+ * a 404 from an older daemon leaves the list pixel-identical to before.
+ */
 export function AgentSelect({ id = 'agent-select' }: { id?: string }) {
   // Labels and the state suffix are copy: re-render on a language flip.
   useLang();
@@ -63,35 +70,147 @@ export function AgentSelect({ id = 'agent-select' }: { id?: string }) {
   const selection = useStore((state) => state.agentSelection);
   const selectAgent = useStore((state) => state.selectAgent);
   const multi = useStore((state) => isMultiAgent(state.server?.capabilities));
+  const canManage = useStore((state) =>
+    agentAddEntryVisible(state.server?.capabilities, state.agentPresets),
+  );
+  const presetsError = useStore((state) => state.agentPresetsError);
+  const [open, setOpen] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<AgentInfo | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  // Pointer-down outside closes the menu; the dialogs keep their own trap.
+  useEffect(() => {
+    if (!open) return undefined;
+    const onDown = (event: MouseEvent): void => {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [open]);
+
   if (!multi || !catalogue || catalogue.items.length === 0) return null;
   const current = selection ?? catalogue.default;
+  const currentAgent = agentById(catalogue, current) ?? catalogue.items[0] ?? null;
+  const currentState = agentState(currentAgent);
+  const currentSuffix = currentState === 'running' ? '' : ` · ${t(agentStateKey(currentAgent))}`;
 
   return (
-    <>
-      <label className="agent-select" htmlFor={id} title={t('agents.newSession')}>
-        <span className="agent-select-label">{t('agents.label')}</span>
-        <select
+    <div
+      className="agent-select"
+      ref={rootRef}
+      title={t('agents.newSession')}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape' && open) {
+          event.stopPropagation();
+          setOpen(false);
+        }
+      }}
+    >
+      <span className="agent-select-label">{t('agents.label')}</span>
+      <div className="agent-select-control">
+        <button
           id={id}
-          className="agent-select-input"
-          value={current}
+          type="button"
+          className="agent-select-trigger"
+          aria-haspopup="listbox"
+          aria-expanded={open}
           aria-label={t('agents.choose')}
-          onChange={(event) => selectAgent(event.target.value)}
+          data-testid="agent-select-trigger"
+          onClick={() => setOpen((value) => !value)}
         >
-          {catalogue.items.map((agent) => {
-            const state = agentState(agent);
-            const suffix = state === 'running' ? '' : ` · ${t(agentStateKey(agent))}`;
-            return (
-              <option key={agent.id} value={agent.id}>
-                {agentLabel(agent)}
-                {agent.default ? ` (${t('agents.defaultTag')})` : ''}
-                {suffix}
-              </option>
-            );
-          })}
-        </select>
-      </label>
-      <AgentAuthHint agentId={current} />
-    </>
+          <span className="agent-select-value">
+            {agentLabel(currentAgent)}
+            {currentAgent?.default ? ` (${t('agents.defaultTag')})` : ''}
+            {currentSuffix}
+          </span>
+          <span className="agent-select-caret" aria-hidden="true">
+            ▾
+          </span>
+        </button>
+        {open && (
+          <div
+            className="agent-menu"
+            role="listbox"
+            aria-label={t('agents.choose')}
+            data-testid="agent-menu"
+          >
+            {catalogue.items.map((agent) => {
+              const state = agentState(agent);
+              const selected = agent.id === current;
+              return (
+                <div
+                  key={agent.id}
+                  className={clsx('agent-menu-row', selected && 'is-current')}
+                  data-agent={agent.id}
+                  data-agent-state={state}
+                >
+                  <button
+                    type="button"
+                    role="option"
+                    aria-selected={selected}
+                    className="agent-menu-pick"
+                    title={agentTooltip(agent, t(agentStateKey(agent)))}
+                    onClick={() => {
+                      selectAgent(agent.id);
+                      setOpen(false);
+                    }}
+                  >
+                    <span className="agent-menu-name">
+                      {agentLabel(agent)}
+                      {agent.default ? ` (${t('agents.defaultTag')})` : ''}
+                    </span>
+                    {state !== 'running' && (
+                      <span className={clsx('agent-menu-state', `is-${state}`)}>
+                        {t(agentStateKey(agent))}
+                      </span>
+                    )}
+                  </button>
+                  {canManage && (
+                    <button
+                      type="button"
+                      className="agent-menu-remove"
+                      aria-label={`${t('agentAdd.action.remove')} ${agentLabel(agent)}`}
+                      title={t('agentAdd.action.remove')}
+                      data-testid="agent-menu-remove"
+                      onClick={() => {
+                        setOpen(false);
+                        setRemoving(agent);
+                      }}
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+            {canManage && (
+              <button
+                type="button"
+                className="agent-menu-add"
+                data-testid="agent-menu-add"
+                title={presetsError ? t('agentAdd.error.unsupported') : t('agentAdd.entry')}
+                onClick={() => {
+                  setOpen(false);
+                  setAdding(true);
+                }}
+              >
+                <span aria-hidden="true">＋</span> {t('agentAdd.entry')}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      <AgentAuthHint agentId={currentAgent?.id} />
+      {adding && <AgentAddDialog onClose={() => setAdding(false)} />}
+      {removing && (
+        <AgentRemoveDialog
+          agent={removing}
+          onCancel={() => setRemoving(null)}
+          onRemoved={() => setRemoving(null)}
+        />
+      )}
+    </div>
   );
 }
 

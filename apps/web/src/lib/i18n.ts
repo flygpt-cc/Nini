@@ -3502,6 +3502,152 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '该 agent 需要登录后才能新建会话，请打开登录链接完成登录后重试。',
     en: 'This agent needs a login before a new session can start. Open the login link, then retry.',
   },
+  /* 「添加 Agent」 (`agents.manage`). Only a daemon that advertises the bit and
+   * answers `GET /api/agents/presets` 200 ever renders these strings. */
+  'agentAdd.entry': {
+    zh: '添加 Agent',
+    en: 'Add agent',
+  },
+  'agentAdd.title': {
+    zh: '添加 Agent',
+    en: 'Add an agent',
+  },
+  'agentAdd.hint': {
+    zh: '选一个预设，或自定义一条 command。',
+    en: 'Pick a preset, or define a command of your own.',
+  },
+  'agentAdd.aria': {
+    zh: '添加 agent 弹窗',
+    en: 'Add agent dialog',
+  },
+  'agentAdd.presets': {
+    zh: '预设',
+    en: 'Presets',
+  },
+  'agentAdd.custom': {
+    zh: '自定义',
+    en: 'Custom',
+  },
+  'agentAdd.customHint': {
+    zh: '自己给一条启动命令；id 就是之后写进会话的 agent 名。',
+    en: 'Give a start command; the id is what sessions will bind to.',
+  },
+  'agentAdd.field.id': {
+    zh: 'ID',
+    en: 'ID',
+  },
+  'agentAdd.field.name': {
+    zh: '名称',
+    en: 'Name',
+  },
+  'agentAdd.field.command': {
+    zh: '命令',
+    en: 'Command',
+  },
+  'agentAdd.field.cwd': {
+    zh: '工作目录',
+    en: 'Working directory',
+  },
+  'agentAdd.commandHint': {
+    zh: '空格分隔；含空格的参数用引号包起来，例如 `"code buddy" --acp`。',
+    en: 'Space separated; quote arguments that contain spaces, e.g. `"code buddy" --acp`.',
+  },
+  'agentAdd.unavailable': {
+    zh: '未安装',
+    en: 'Not installed',
+  },
+  'agentAdd.howToFix': {
+    zh: '修复方式',
+    en: 'How to fix',
+  },
+  'agentAdd.login': {
+    zh: '打开登录链接',
+    en: 'Open login link',
+  },
+  'agentAdd.authBadge': {
+    zh: '未登录',
+    en: 'Not signed in',
+  },
+  'agentAdd.action.add': {
+    zh: '添加',
+    en: 'Add',
+  },
+  'agentAdd.action.adding': {
+    zh: '正在添加…',
+    en: 'Adding…',
+  },
+  'agentAdd.action.remove': {
+    zh: '移除',
+    en: 'Remove',
+  },
+  'agentAdd.restarting': {
+    zh: '正在重启，稍后自动重连…',
+    en: 'Restarting — the console will reconnect automatically…',
+  },
+  'agentAdd.added': {
+    zh: '已添加 {name}',
+    en: 'Added {name}',
+  },
+  'agentAdd.error.exists': {
+    zh: '该 agent 已存在',
+    en: 'That agent already exists',
+  },
+  'agentAdd.error.unsupported': {
+    zh: '当前 service 版本不支持管理 agent，请升级 daemon 后重试。',
+    en: 'This service does not support managing agents yet. Upgrade the daemon and retry.',
+  },
+  'agentAdd.error.failed': {
+    zh: '添加失败：{message}',
+    en: 'Could not add the agent: {message}',
+  },
+  'agentAdd.error.idRequired': {
+    zh: '请填写 ID',
+    en: 'ID is required',
+  },
+  'agentAdd.error.idInvalid': {
+    zh: 'ID 只能包含字母、数字、`_`、`.`、`-`',
+    en: 'ID may only use letters, digits, `_`, `.` and `-`',
+  },
+  'agentAdd.error.nameRequired': {
+    zh: '请填写名称',
+    en: 'Name is required',
+  },
+  'agentAdd.error.commandRequired': {
+    zh: '请填写启动命令',
+    en: 'Command is required',
+  },
+  'agentAdd.error.cwdRequired': {
+    zh: '请填写工作目录',
+    en: 'Working directory is required',
+  },
+  'agentAdd.error.cwdAbsolute': {
+    zh: '工作目录必须是绝对路径',
+    en: 'Working directory must be an absolute path',
+  },
+  'agentAdd.remove.title': {
+    zh: '移除 agent',
+    en: 'Remove agent',
+  },
+  'agentAdd.remove.body': {
+    zh: '移除「{name}」后，新会话将不能再选它；已开的会话不受影响。',
+    en: 'After removing “{name}” new sessions can no longer pick it. Open sessions are untouched.',
+  },
+  'agentAdd.remove.confirm': {
+    zh: '确认移除',
+    en: 'Remove it',
+  },
+  'agentAdd.remove.removing': {
+    zh: '正在移除…',
+    en: 'Removing…',
+  },
+  'agentAdd.remove.failed': {
+    zh: '移除失败：{message}',
+    en: 'Could not remove the agent: {message}',
+  },
+  'agentAdd.remove.aria': {
+    zh: '移除 agent 确认',
+    en: 'Remove agent confirmation',
+  },
   /* Phase 4 — browse an agent's own session log (`agents.history`). */
   'agentHistory.entry': {
     zh: 'Agent 历史',

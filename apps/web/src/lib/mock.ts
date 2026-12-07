@@ -148,6 +148,17 @@ interface MockPtyState {
   lastStatus: 'connected' | 'disconnected' | null;
 }
 
+/** One `GET /api/agents/presets` demo row. */
+interface MockAgentPreset {
+  id: string;
+  name: string;
+  preset: true;
+  available: boolean;
+  detail: string;
+  how_to_fix: string | null;
+  auth: Record<string, unknown> | null;
+}
+
 /** One background shell job (`/api/shell/jobs`) the running panel can end. */
 interface MockShellJob {
   job_id: string;
@@ -186,6 +197,10 @@ export class MockTransport implements Transport {
   private closed = false;
   /** ADR-0006 demo: two agents by default; `?mock=1&agents=single` hides them. */
   private readonly multiAgents: boolean;
+  /** `agents.manage` demo: agents added through 「添加 Agent」 (id → row). */
+  private readonly addedAgents = new Map<string, { id: string; name: string; auth: unknown }>();
+  /** Agents removed through the picker; filtered out of `agentsPayload()`. */
+  private readonly removedAgents = new Set<string>();
   /** Phase 4 demo: `agents.history` + two pages of agent-owned sessions. */
   private readonly withAgentHistory: boolean;
   /** agentId → its own session log (60 rows, served in two pages). */
@@ -936,6 +951,7 @@ export class MockTransport implements Transport {
           'mock',
           ...(this.multiAgents ? ['agents.multi'] : []),
           ...(this.multiAgents && this.withAgentHistory ? ['agents.history'] : []),
+          ...(this.multiAgents ? ['agents.manage'] : []),
         ],
         model: 'echo',
         model_source: 'echo',
@@ -948,6 +964,26 @@ export class MockTransport implements Transport {
         throw new NiniApiError(404, 'agents_unsupported', 'this daemon runs a single agent');
       }
       return ok(this.agentsPayload());
+    }
+    /* 「添加 Agent」: presets, create one, remove one (`agents.manage`). */
+    if (method === 'GET' && pathname === '/api/agents/presets') {
+      if (!this.multiAgents) {
+        throw new NiniApiError(404, 'agents_unsupported', 'this daemon runs a single agent');
+      }
+      return ok(this.agentPresetsPayload());
+    }
+    if (method === 'POST' && pathname === '/api/agents') {
+      if (!this.multiAgents) {
+        throw new NiniApiError(404, 'agents_unsupported', 'this daemon runs a single agent');
+      }
+      return ok(this.addAgent(payload));
+    }
+    const agentDeleteMatch = /^\/api\/agents\/([^/]+)$/.exec(pathname);
+    if (method === 'DELETE' && agentDeleteMatch) {
+      if (!this.multiAgents) {
+        throw new NiniApiError(404, 'agents_unsupported', 'this daemon runs a single agent');
+      }
+      return ok(this.removeAgentRow(decodeURIComponent(agentDeleteMatch[1] ?? '')));
     }
     /* phase 4: one agent's own session log + import */
     const historyMatch = /^\/api\/agents\/([^/]+)\/sessions(?:\/import)?$/.exec(pathname);
@@ -1206,32 +1242,124 @@ export class MockTransport implements Transport {
       running: boolean;
       capabilities: Record<string, unknown>;
       error: string | null;
+      auth?: unknown;
     }>;
     default: string;
   } {
+    const base = [
+      {
+        id: 'alpha',
+        name: 'Claude Code',
+        transport: 'stdio',
+        default: true,
+        running: true,
+        capabilities: {},
+        error: null,
+      },
+      {
+        id: 'beta',
+        name: 'Codex',
+        transport: 'ws',
+        default: false,
+        running: false,
+        capabilities: {},
+        error: 'handshake failed: ws://127.0.0.1:4100 refused',
+      },
+    ];
+    const added = [...this.addedAgents.values()].map((row) => ({
+      id: row.id,
+      name: row.name,
+      transport: 'stdio',
+      default: false,
+      running: true,
+      capabilities: {},
+      error: null,
+      auth: row.auth,
+    }));
+    const items = [...base, ...added].filter((row) => !this.removedAgents.has(row.id));
+    if (items.length === 0) return { default: '', items };
+    const stillThere = items.some((row) => row.default);
+    return { default: stillThere ? 'alpha' : (items[0]?.id ?? ''), items };
+  }
+
+  /**
+   * `GET /api/agents/presets` demo rows. `workbuddy` needs a login (so the
+   * screenshot shows the 「未登录」 badge), `opencode` is ready to add.
+   */
+  private agentPresetsPayload(): { items: MockAgentPreset[] } {
     return {
-      default: 'alpha',
       items: [
         {
-          id: 'alpha',
-          name: 'Claude Code',
-          transport: 'stdio',
-          default: true,
-          running: true,
-          capabilities: {},
-          error: null,
+          id: 'workbuddy',
+          name: 'WorkBuddy',
+          preset: true,
+          available: true,
+          detail: '检测到 WorkBuddy.app',
+          how_to_fix: null,
+          auth: {
+            required: true,
+            url: 'https://www.workbuddy.cn/login?mock=1',
+            method: 'internal',
+          },
         },
         {
-          id: 'beta',
-          name: 'Codex',
-          transport: 'ws',
-          default: false,
-          running: false,
-          capabilities: {},
-          error: 'handshake failed: ws://127.0.0.1:4100 refused',
+          id: 'opencode',
+          name: 'OpenCode',
+          preset: true,
+          available: true,
+          detail: '在 PATH 上',
+          how_to_fix: null,
+          auth: null,
         },
       ],
     };
+  }
+
+  /**
+   * `POST /api/agents`: a preset name or a full custom row. Mirrors the daemon
+   * contract exactly — 409 `agent_exists`, 422 `bad_request` — and always
+   * answers `restarting:true` so the UI exercises the reconnect path.
+   */
+  private addAgent(payload: Record<string, unknown>): {
+    agent: { id: string; name: string };
+    restarting: boolean;
+  } {
+    const presetId = typeof payload.preset === 'string' ? payload.preset.trim() : '';
+    const presets = this.agentPresetsPayload().items;
+    const preset = presetId ? presets.find((row) => row.id === presetId) : undefined;
+    if (presetId && !preset) throw new NiniApiError(422, 'bad_request', `未知预设 ${presetId}`);
+
+    const id = (preset ? preset.id : String(payload.id ?? '')).trim();
+    const name = preset ? preset.name : String(payload.name ?? '').trim() || id;
+    const command = Array.isArray(payload.command)
+      ? payload.command.filter((item): item is string => typeof item === 'string' && item !== '')
+      : [];
+    const cwd = typeof payload.cwd === 'string' ? payload.cwd.trim() : '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(id)) {
+      throw new NiniApiError(422, 'bad_request', 'agent id 不合法');
+    }
+    if (!presetId) {
+      if (command.length === 0) throw new NiniApiError(422, 'bad_request', 'command 不能为空');
+      if (!cwd.startsWith('/')) {
+        throw new NiniApiError(422, 'bad_request', 'cwd 必须是绝对路径');
+      }
+    }
+    if (this.agentsPayload().items.some((row) => row.id === id)) {
+      throw new NiniApiError(409, 'agent_exists', `agent ${id} 已存在`);
+    }
+    this.removedAgents.delete(id);
+    this.addedAgents.set(id, { id, name, auth: preset?.auth ?? null });
+    return { agent: { id, name }, restarting: true };
+  }
+
+  /** `DELETE /api/agents/{id}`: removes a built-in or an added row. */
+  private removeAgentRow(id: string): { removed: boolean; restarting: boolean } {
+    if (!id || !this.agentsPayload().items.some((row) => row.id === id)) {
+      throw new NiniApiError(404, 'agent_not_found', `未知 agent ${id}`);
+    }
+    this.removedAgents.add(id);
+    this.addedAgents.delete(id);
+    return { removed: true, restarting: true };
   }
 
   /**
