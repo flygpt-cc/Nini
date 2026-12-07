@@ -19,6 +19,15 @@
  * dot stops dead at 70% opacity (`docs/brand/MOTION.md` reduced-motion rule) and
  * the *colour* still carries the state. Nothing loops under reduced motion.
  *
+ * Two shapes, one owner (2026-12-07, the header's turn-level states):
+ *
+ *   - `variant="dot"`  (default) the breathing `●` above — every existing
+ *                      surface keeps it unchanged;
+ *   - `variant="ring"` the `回合进行中` mark — the same 8 pt box drawn as a
+ *                      border that turns once per second, linear. It is a
+ *                      branch of this component, not a second animation file,
+ *                      so reduce-motion and the palette are handled once.
+ *
  * Pure RN `Animated` — no third-party animation dependency.
  */
 
@@ -34,6 +43,7 @@ import {
 
 import { REDUCED_MOTION_RAIL_OPACITY } from '../composer/state';
 import { useTheme, type Palette } from '../theme';
+import { RUNNING_RING_SPIN_MS } from '../transcript/turn-status';
 
 /** One half of the breath; two halves make the 1.2 s loop (`MOTION.md`). */
 export const RUNNING_BREATH_MS = 600;
@@ -70,19 +80,39 @@ export function useReduceMotion(): boolean {
 /** The glyph itself; also what the tests look for. */
 export const RUNNING_GLYPH = '●';
 
+/** Default dot box; the header's turn status asks for 8 pt explicitly. */
+export const RUNNING_DOT_SIZE = 9;
+
+/** `dot` breathes (every pre-2026 surface); `ring` turns once per second. */
+export type RunningVariant = 'dot' | 'ring';
+
 export interface RunningMarkProps {
-  /** Per-surface nudges (e.g. a smaller dot inside the 12 pt summary line). */
+  /** Default `dot`; `ring` is the header's `回合进行中` mark. */
+  variant?: RunningVariant;
+  /** Per-surface nudges for the dot glyph (e.g. a smaller dot in a summary line). */
   style?: StyleProp<TextStyle>;
   /** Palette override. Defaults to `indigo`; text emphasis uses `indigoText`. */
   color?: string;
   /** Hidden from screen readers (the label next to it already says 运行中). */
   decorative?: boolean;
+  /** Dot only: start the breath this many ms late (streaming pair: 300). */
+  delayMs?: number;
+  /** Box size in points (glyph for the dot, outer box for the ring). */
+  size?: number;
 }
 
-export function RunningMark({ style, color, decorative = true }: RunningMarkProps) {
+export function RunningMark({
+  variant = 'dot',
+  style,
+  color,
+  decorative = true,
+  delayMs = 0,
+  size = RUNNING_DOT_SIZE,
+}: RunningMarkProps) {
   const { colors } = useTheme();
   const reduceMotion = useReduceMotion();
   const opacity = useRef(new Animated.Value(1)).current;
+  const spin = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
     opacity.stopAnimation();
@@ -107,15 +137,67 @@ export function RunningMark({ style, color, decorative = true }: RunningMarkProp
         }),
       ]),
     );
+    if (delayMs > 0) {
+      const timer = setTimeout(() => loop.start(), delayMs);
+      return () => {
+        clearTimeout(timer);
+        loop.stop();
+      };
+    }
     loop.start();
     return () => loop.stop();
-  }, [reduceMotion, opacity]);
+  }, [reduceMotion, opacity, delayMs]);
+
+  // Ring: one linear turn per second. Under reduce motion it parks at 0° — a
+  // static hollow ring, which still reads differently from the solid dot.
+  useEffect(() => {
+    if (variant !== 'ring') return;
+    spin.stopAnimation();
+    if (reduceMotion) {
+      spin.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.timing(spin, {
+        toValue: 1,
+        duration: RUNNING_RING_SPIN_MS,
+        easing: Easing.linear,
+        useNativeDriver: true,
+      }),
+    );
+    loop.start();
+    return () => loop.stop();
+  }, [variant, reduceMotion, spin]);
+
+  if (variant === 'ring') {
+    const rotate = spin.interpolate({ inputRange: [0, 1], outputRange: ['0deg', '360deg'] });
+    return (
+      <Animated.View
+        accessibilityElementsHidden={decorative}
+        importantForAccessibility={decorative ? 'no-hide-descendants' : 'auto'}
+        style={[
+          styles.ring,
+          {
+            width: size,
+            height: size,
+            borderRadius: size / 2,
+            borderColor: color ?? colors.indigo,
+            transform: [{ rotate }],
+          },
+        ]}
+      />
+    );
+  }
 
   return (
     <Animated.Text
       accessibilityElementsHidden={decorative}
       importantForAccessibility={decorative ? 'no-hide-descendants' : 'auto'}
-      style={[styles.dot, { color: color ?? colors.indigo, opacity }, style]}
+      style={[
+        styles.dot,
+        { color: color ?? colors.indigo, opacity, fontSize: size, lineHeight: size + 3 },
+        style,
+      ]}
     >
       {RUNNING_GLYPH}
     </Animated.Text>
@@ -133,8 +215,13 @@ export function runningTextColor(colors: Palette): string {
 
 const styles = StyleSheet.create({
   dot: {
-    fontSize: 9,
+    fontSize: RUNNING_DOT_SIZE,
     lineHeight: 12,
     fontWeight: '700',
+  },
+  // Hollow circle: one border segment is transparent, so the rotation reads.
+  ring: {
+    borderWidth: 2,
+    borderTopColor: 'transparent',
   },
 });

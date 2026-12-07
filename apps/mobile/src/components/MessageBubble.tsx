@@ -67,7 +67,7 @@ export interface MessageBubbleProps {
   /** One-second ticker for `pending` seconds (never a local timeout). */
   steerNow?: number;
   onSteerLongPress?(chip: SteerChip): void;
-  /** `partId → 1-based reasoning step` (the marker's `第 N 步`). */
+  /** `partId → 1-based reasoning step` (kept as data; the marker shows only 推理). */
   reasoningSteps?: Map<string, number>;
 }
 

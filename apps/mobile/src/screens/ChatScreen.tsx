@@ -34,6 +34,7 @@ import { RunningMark } from '../components/RunningMark';
 import { SubagentRow } from '../components/SubagentRow';
 import { SteerChipRow } from '../components/SteerChip';
 import { ToolRunRow, type RunPartEntry } from '../components/ToolRunRow';
+import { TurnStatus } from '../components/TurnStatus';
 import {
   composerAction,
   deliveryForAction,
@@ -116,6 +117,7 @@ import {
   shouldFollow,
 } from '../transcript/view-stability';
 import { reasoningStepMap } from '../transcript/reasoning';
+import { turnPhase } from '../transcript/turn-status';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 import { useImageAttachments } from '../uploads/useImageAttachments';
@@ -210,8 +212,8 @@ export function ChatScreen({
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
   /**
    * Design §6.3 (third pass): reasoning lives inside its own message again
-   * (`PartRow`'s two-state block) — the screen only needs the step map so each
-   * marker can print `第 N 步`.
+   * (`PartRow`'s two-state block). The step map stays as data for the chips,
+   * but the marker itself no longer prints a step (2026-12-07).
    */
   const turnMessages = useMemo(
     () => messages.filter((message) => !isSteerRow(message)),
@@ -496,6 +498,12 @@ export function ChatScreen({
   }, [loadOlder, sessionId]);
 
   const running = session?.status === 'running';
+  /**
+   * Header turn-level state (2026-12-07): a streaming message is 模型输出中,
+   * otherwise a running session is 回合进行中; idle keeps the session label.
+   * The transcript no longer prints per-step progress at all.
+   */
+  const liveTurn = useMemo(() => turnPhase(messages, session?.status), [messages, session?.status]);
   const ready = canUseRest && phase === 'online';
   const hasDraft = text.trim().length > 0;
   const canSend = ready && hasDraft && !uploads.busy;
@@ -1120,9 +1128,13 @@ export function ChatScreen({
               {session?.title || sessionId}
             </Text>
             <View style={styles.subtitleRow}>
-              <Text style={styles.subtitle} numberOfLines={1}>
-                {session ? sessionStatusLabel(session.status) : t('mobile.chat.syncing')}
-              </Text>
+              {liveTurn === 'idle' ? (
+                <Text style={styles.subtitle} numberOfLines={1}>
+                  {session ? sessionStatusLabel(session.status) : t('mobile.chat.syncing')}
+                </Text>
+              ) : (
+                <TurnStatus phase={liveTurn} />
+              )}
               {toolTabs.length > 0 ? (
                 <View style={styles.tools} testID="chat-tools">
                   {toolTabs.map((tab) => (

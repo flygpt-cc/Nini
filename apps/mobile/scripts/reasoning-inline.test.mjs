@@ -11,7 +11,7 @@
  * 推理不再是输入框上方的常驻面板，而是每条消息自己的两态块：
  *
  *   [消息正文]
- *   [▸ 推理 · 第 3 步]            ← 收起 16pt / 展开 16 + 114 = 130pt
+ *   [▸ 推理]                     ← 收起 16pt / 展开 16 + 114 = 130pt
  *   [  114pt 正文视口，内部滚动  ] ← 只在展开时存在
  *
  * 七条验收（纯函数直接 import，JSX 走源码断言，与 `stable-view.test.mjs` 同一
@@ -98,10 +98,7 @@ test('collapsed: height is the marker height, whatever the reasoning text', () =
   // Same label for 1 / 10 / 100 lines of text.
   for (const n of [1, 10, 100]) {
     assert.ok(lines(n).split('\n').length === n);
-    assert.equal(
-      reasoningMarkerLabel({ word: '推理', step: 2, template: '第 {n} 步' }),
-      '推理 · 第 2 步',
-    );
+    assert.equal(reasoningMarkerLabel({ word: '推理', step: 2 }), '推理');
   }
 });
 

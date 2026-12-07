@@ -10,7 +10,7 @@
  * `turn.steered` / `turn.steer_dropped` / `turn.broken` events:
  *
  *   pending  / inflight  → 已受理 · 等待投递点            (one visual state)
- *   consumed             → 已插话 · 第 N 步读到
+ *   consumed             → 已插话
  *   queued               → 已转排队 · 第 N 位
  *   discarded            → 未送达 · 已撤回
  *   broken               → 已打断 · 保留已完成的工作      (break, 200)
