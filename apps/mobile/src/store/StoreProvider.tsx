@@ -84,6 +84,7 @@ import {
 } from '../sessions/model';
 import type { ModelSwitchOutcome } from '../sessions/model';
 import { applyPinPage, hasPinCapability, pinSessionOnServer } from '../sessions/pin';
+import { createSessionForProject } from '../sessions/create';
 import { createJobsController, hasJobsCapability, type JobsController } from '../sessions/jobs';
 import { mergeSessionPage } from '../sessions/paging';
 import {
@@ -273,6 +274,13 @@ export interface StoreValue {
   sessionLoadMoreError: string | null;
   /** Bumped when the app comes back to the foreground with a pending permission. */
   permissionFlash: number;
+  /**
+   * `POST /api/sessions` (contract §3.1). With a picked project and
+   * `projects.list` advertised the body carries `project` and no `cwd`, so the
+   * new row is filed under the filter the user is in; without a pick the body
+   * is exactly what the phone has always sent. `null` means nothing was
+   * created (a readable line is already on screen).
+   */
   createSession(agent?: string): Promise<string | null>;
   /**
    * `DELETE /api/sessions/{id}`, then remove the session and its messages /
@@ -416,6 +424,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const openSessionRef = useRef<string | null>(null);
   /** `pinVersion` when the session page was requested (see `applySessionsPage`). */
   const requestPinVersionRef = useRef(0);
+  /**
+   * `501 projects_unsupported` seen on this connection: the capability bit is
+   * then a lie for creates, so every later body goes back to `{}` (contract
+   * §3.1 degradation). Reset on teardown, like the project scope.
+   */
+  const projectCreateUnsupportedRef = useRef(false);
   /** Backgrounded: no new request may start until the app is active again. */
   const pausedRef = useRef(false);
   /** Requests started by the background guard (for diagnostics/tests). */
@@ -581,6 +595,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     // the project pick is re-read from storage by the next `start()`.
     jobsRef.current?.reset();
     projectScopeRef.current?.reset();
+    projectCreateUnsupportedRef.current = false;
     setProjects([]);
     setSelectedProjectId(null);
     setProjectNotice(null);
@@ -1027,6 +1042,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
     return projectScopeRef.current?.more() ?? 0;
   }, []);
 
+  /**
+   * Contract §3.1: a create issued inside a project's filter is filed under
+   * that project (`{project}` — never a client-guessed `cwd`), so the row the
+   * service answers with belongs to the list on screen and is inserted as is.
+   *
+   * A `501 projects_unsupported` is remembered for the rest of the connection:
+   * the create is retried once without `project` and the user is told once;
+   * `422` / `404` create nothing and surface a readable sentence.
+   */
   const createSession = useCallback(
     async (agent?: string) => {
       const http = apiRef.current;
@@ -1034,25 +1058,53 @@ export function StoreProvider({ children }: PropsWithChildren) {
         reportError('sessions', new Error(t('mobile.error.notConnected.newSession')));
         return null;
       }
-      try {
-        // ADR-0006: a single-agent daemon never receives `agent` (the request
-        // body stays `{}`); a multi-aggregate one binds the pick, falling back
-        // to the catalogue default.
-        const multi = isMultiAgent(capabilities);
-        const bound = multi
-          ? (agent ?? selectedAgent ?? defaultAgentId(agents) ?? undefined)
-          : undefined;
-        const session: Session = await http.createSession({
-          ...(bound ? { agent: bound } : {}),
-        } as unknown as CreateSessionInput);
-        dispatch({ type: 'session', session });
-        return session.id;
-      } catch (error) {
-        reportError('sessions', error);
-        return null;
-      }
+      // ADR-0006: a single-agent daemon never receives `agent` (the request
+      // body stays `{}`); a multi-aggregate one binds the pick, falling back
+      // to the catalogue default.
+      const multi = isMultiAgent(capabilities);
+      const bound = multi
+        ? (agent ?? selectedAgent ?? defaultAgentId(agents) ?? undefined)
+        : undefined;
+
+      const outcome = await createSessionForProject({
+        capabilities,
+        selectedProjectId,
+        agent: bound ?? null,
+        projectsUnsupported: projectCreateUnsupportedRef.current,
+        rememberUnsupported: () => {
+          projectCreateUnsupportedRef.current = true;
+        },
+        create: (body) => http.createSession(body as unknown as CreateSessionInput),
+        onCreated: (session, info) => {
+          if (info.fellBack) {
+            // The fallback row landed in the daemon's workspace, i.e. it is
+            // *not* in the picked project: re-read that project's first page
+            // instead of inserting a row this filter must not show.
+            void projectScopeRef.current?.refresh();
+            return;
+          }
+          dispatch({ type: 'session', session });
+        },
+        onNotice: (message) => {
+          // The list shows a toast from `projectNotice`; the chat screen's bar
+          // reads `lastNotice` — one line reaches whichever screen asked.
+          setProjectNotice(message);
+          dispatch({ type: 'notice', text: message, reason: 'create_project_fallback' });
+        },
+        onError: (error, message) => {
+          // Readable sentence with the original code kept for the banner.
+          reportError(
+            'create',
+            Object.assign(new Error(message), {
+              code: errorCode(error) ?? 'create_failed',
+              retryable: false,
+            }),
+          );
+        },
+      });
+      return outcome.ok ? outcome.id : null;
     },
-    [agents, capabilities, reportError, selectedAgent],
+    [agents, capabilities, reportError, selectedAgent, selectedProjectId],
   );
 
   /**

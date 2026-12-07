@@ -1735,6 +1735,23 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '项目「{name}」已不存在，已回到全部项目',
     en: '“{name}” no longer exists — showing all projects',
   },
+  /* New session filed under the picked project (contract §3.1). */
+  'mobile.projects.create.outsideProject': {
+    zh: '新会话的目录不在该项目内，未创建会话',
+    en: "The new session's directory is outside that project — nothing was created",
+  },
+  'mobile.projects.create.projectGone': {
+    zh: '项目不存在（可能已被删除），未创建会话',
+    en: 'That project no longer exists — no session was created',
+  },
+  'mobile.projects.create.fallback': {
+    zh: '该服务不支持把会话归档到项目，已在默认项目下新建',
+    en: "This service can't file sessions under a project — created it in the default project",
+  },
+  'mobile.projects.create.failed': {
+    zh: '新建会话失败',
+    en: 'Could not create a session',
+  },
   /* Composer context strip: 项目 · 路径 | agent | 模型. */
   'mobile.context.barAria': {
     zh: '会话上下文：项目、agent、模型',
