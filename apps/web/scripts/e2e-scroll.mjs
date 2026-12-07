@@ -281,6 +281,7 @@ const METRICS = `(() => {
     renderedAt: el.dataset.renderedAt ? Number(el.dataset.renderedAt) : null,
     jump: Boolean(document.querySelector('.scroll-jump')),
     unread: Boolean(document.querySelector('.scroll-jump-dot')),
+    overflowAnchor: getComputedStyle(el).overflowAnchor,
   };
 })()`;
 
@@ -347,6 +348,12 @@ async function runFakeScenario({ runner, page, service }) {
     `distance=${initial.distance}`,
   );
   runner.check('初始不显示浮动按钮', initial.jump === false);
+  // 浏览器自带的 scroll anchoring 会自己改 scrollTop，必须显式关掉。
+  runner.check(
+    '滚动容器 overflow-anchor: none',
+    initial.overflowAnchor === 'none',
+    `overflow-anchor=${initial.overflowAnchor}`,
+  );
   const shotBottom = await shot(page, 'scroll-initial-bottom.png');
   runner.check('截图：进入即在最新消息', Boolean(shotBottom), shotBottom ?? 'capture failed');
 

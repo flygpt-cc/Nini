@@ -956,6 +956,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '思考 · {tokens} tokens',
     en: 'Reasoning · {tokens} tokens',
   },
+  'chat.reasoning.expand': {
+    zh: '展开全部',
+    en: 'Show all',
+  },
+  'chat.reasoning.collapse': {
+    zh: '收起',
+    en: 'Collapse',
+  },
   'chat.tools.summary': {
     zh: '{n} 次工具调用',
     en: '{n} tool calls',
