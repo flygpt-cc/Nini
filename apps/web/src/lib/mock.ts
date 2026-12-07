@@ -35,7 +35,6 @@ const FILE_PREVIEW_LIMIT = 8 * 1024 * 1024;
 
 let counter = 0;
 const uid = (prefix: string) => `${prefix}_${(counter += 1).toString(36)}`;
-
 const now = () => new Date().toISOString();
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -149,6 +148,16 @@ interface MockPtyState {
   lastStatus: 'connected' | 'disconnected' | null;
 }
 
+/** One background shell job (`/api/shell/jobs`) the running panel can end. */
+interface MockShellJob {
+  job_id: string;
+  session: string;
+  command: string;
+  status: 'running' | 'exited';
+  started_at: string;
+  exit_code: number | null;
+}
+
 export class MockTransport implements Transport {
   readonly kind = 'mock' as const;
   readonly workspace = WORKSPACE;
@@ -163,6 +172,8 @@ export class MockTransport implements Transport {
   private permissionWaiters = new Map<string, (decision: 'allow' | 'deny') => void>();
   /** parent session id → its subagents (`/api/sessions/{id}/children`, N140). */
   private childSummaries = new Map<string, SubagentChild[]>();
+  /** `?mock=1` demo: background jobs of `ses_demo_fanout` (running panel + tail). */
+  private shellJobs: MockShellJob[] = [];
   private listeners = new Set<MockQueue>();
   private aborted = new Set<string>();
   private runs = new Map<string, { assistantId: string; textPartId: string }>();
@@ -231,6 +242,43 @@ export class MockTransport implements Transport {
     this.seedFailedTurn();
 
     this.seedSubagents();
+    this.seedShellJobs();
+  }
+
+  /**
+   * Background jobs demo (running panel + the transcript's `background` tail):
+   * two still running (so the badge shows `▣ 2`), one already exited (never
+   * counted as unfinished, still listed by the jobs API).
+   */
+  private seedShellJobs(): void {
+    const base = Date.now();
+    const ago = (ms: number) => new Date(base - ms).toISOString();
+    this.shellJobs = [
+      {
+        job_id: 'job_demo_build',
+        session: 'ses_demo_fanout',
+        command: 'pnpm -C apps/web build',
+        status: 'running',
+        started_at: ago(95_000),
+        exit_code: null,
+      },
+      {
+        job_id: 'job_demo_watch',
+        session: 'ses_demo_fanout',
+        command: 'vite build --watch',
+        status: 'running',
+        started_at: ago(210_000),
+        exit_code: null,
+      },
+      {
+        job_id: 'job_demo_lint',
+        session: 'ses_demo_fanout',
+        command: 'node scripts/e2e-scroll.mjs',
+        status: 'exited',
+        started_at: ago(600_000),
+        exit_code: 0,
+      },
+    ];
   }
 
   /* ------------------------------------------------------------ subagents */
@@ -883,6 +931,8 @@ export class MockTransport implements Transport {
           'pty',
           'permissions',
           'insights.context',
+          'sessions.subagents',
+          'shell.background',
           'mock',
           ...(this.multiAgents ? ['agents.multi'] : []),
           ...(this.multiAgents && this.withAgentHistory ? ['agents.history'] : []),
@@ -1003,6 +1053,27 @@ export class MockTransport implements Transport {
         // older row cannot make the drawer spin.
         return ok({ items: this.childSummaries.get(sessionId) ?? [] });
       }
+    }
+
+    /* background shell jobs (`shell.background`): list by session + end one */
+    if (pathname === '/api/shell/jobs' && method === 'GET') {
+      const session = query.get('session') ?? '';
+      const items = this.shellJobs
+        .filter((job) => !session || job.session === session)
+        .map(({ job_id, command, status, started_at, exit_code }) => ({
+          job_id,
+          command,
+          status,
+          started_at,
+          exit_code,
+        }));
+      return ok({ items });
+    }
+    const jobMatch = /^\/api\/shell\/jobs\/([^/]+)$/.exec(pathname);
+    if (jobMatch && method === 'DELETE') {
+      const jobId = decodeURIComponent(jobMatch[1] ?? '');
+      this.shellJobs = this.shellJobs.filter((job) => job.job_id !== jobId);
+      return ok(undefined);
     }
 
     const permissionMatch = /^\/api\/permissions\/([^/]+)$/.exec(pathname);
@@ -1419,6 +1490,37 @@ export class MockTransport implements Transport {
     return request;
   }
 
+  /**
+   * Mark a running child as finished in its parent's `subagent_summary`, so the
+   * running panel (and the timeline badge) reflect the abort right away.
+   */
+  private finishChild(id: string): void {
+    for (const [parentId, children] of this.childSummaries) {
+      const index = children.findIndex((child) => child.id === id);
+      if (index < 0) continue;
+      const current = children[index];
+      if (!current) return;
+      if (current.status !== 'running' && current.status !== 'streaming') return;
+      const updated = [...children];
+      updated[index] = { ...current, status: 'done', finished_at: now() };
+      this.childSummaries.set(parentId, updated);
+      const parent = this.sessions.get(parentId);
+      if (parent) {
+        this.sessions.set(parentId, {
+          ...parent,
+          subagent_summary:
+            summaryFromChildren(updated) ?? {
+              total: 0,
+              running: 0,
+              descendants: 0,
+              children: [],
+            },
+        });
+      }
+      return;
+    }
+  }
+
   private waitPermission(id: string): Promise<'allow' | 'deny'> {
     return new Promise((resolve) => {
       this.permissionWaiters.set(id, resolve);
@@ -1426,6 +1528,8 @@ export class MockTransport implements Transport {
   }
 
   private abort(id: string): void {
+    // A subagent's abort ends its row in the running panel immediately.
+    this.finishChild(id);
     if (!this.runs.has(id)) {
       this.setSessionStatus(id, 'idle');
       return;

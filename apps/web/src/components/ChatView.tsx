@@ -54,6 +54,7 @@ import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
 import { QueueBar } from './QueueBar';
 import { ReasoningMark } from './ReasoningBlock';
+import { RunningTasks } from './RunningTasks';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { BreakMark, EvictedMark, SteerChipLine } from './SteerChip';
 import { ToolCard } from './ToolCard';
@@ -1039,6 +1040,8 @@ export function ChatView({
               <span aria-hidden="true">■</span> {t('action.stop')}
             </button>
           )}
+          {/* 进行中的子代理 + 后台任务：紧挨回合状态，两半都为 0 时整体不渲染。 */}
+          <RunningTasks />
           <div className="chat-panel-tabs" role="group" aria-label={t('app.filesTerminal')}>
             {tabs.map((tab) => (
               <button

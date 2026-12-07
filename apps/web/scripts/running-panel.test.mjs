@@ -1,0 +1,492 @@
+#!/usr/bin/env node
+/**
+ * 「进行中的子代理 + 后台任务」收纳入口（2026-12-07 用户需求）。
+ *
+ *   node apps/web/scripts/running-panel.test.mjs
+ *
+ * 用户原话：「增加当前会话子代理 + 后台任务 进行中未结束的收纳图标，用来手动
+ * 结束。子代理点开以模态框进行内容展示」
+ *
+ * 逻辑全部在 `src/lib/runningPanel.ts`（只依赖 i18n / sessions / parse，node 可以
+ * 直接编译后 import），组件只做渲染。这里钉住 8 件事：
+ *
+ *   1. 计数：2 子代理 + 1 任务 → `⇉ 2` `▣ 1`；两半都为 0 时入口不渲染；
+ *   2. 只数未结束：子代理 `status ∈ (running, streaming)`，任务 `status === running`；
+ *   3. 打开面板：两段标题带数量（`子代理 (2)` / `后台任务 (1)`），能力位缺失的一半不读；
+ *   4. 结束子代理：先弹确认，取消不发请求；确认只发一次 `POST …/abort`，行消失；
+ *   5. 结束后台任务：一次 `DELETE /api/shell/jobs/{id}`，行消失；
+ *   6. 面板可见时每 2s 刷新，关闭后停（假时钟断言，且旧回调不会再读）；
+ *   7. 点子代理 → 拉 `snapshot?limit=50`，更早一页走 `messages?before=`；Esc 关闭；
+ *   8. 空态文案是「当前没有未结束的任务」（中英各一份）。
+ *
+ * 「Esc 关闭 / 没有发送框」这类 JSX 接线用源码守卫断言（同 `running-motion.test`），
+ * 真实渲染的截图由 `scripts/capture-running-panel.mjs` 在浏览器里担保。
+ */
+
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import test from 'node:test';
+
+import { compileForNode, webDir } from './lib/compile-ts.mjs';
+
+const build = await compileForNode(
+  [path.join(webDir, 'src/lib/runningPanel.ts'), path.join(webDir, 'src/lib/i18n.ts')],
+  'nini-running-panel-',
+);
+const {
+  RunningPanelController,
+  abortSubagent,
+  badgeSegments,
+  badgeText,
+  countRunning,
+  emptyRunningPanelState,
+  endShellJob,
+  fetchRunningChildren,
+  fetchRunningJobs,
+  fetchTranscriptPage,
+  hasRunning,
+  isRunningChild,
+  isRunningJob,
+  runningPanelCopy,
+  selectRunningChildren,
+  selectRunningJobs,
+} = await build.load('runningPanel.js');
+const { setLang } = await build.load('i18n.js');
+
+test.after(() => build.cleanup());
+
+/* ------------------------------------------------------------------ fakes */
+
+/** One `/children` row with overridable fields. */
+const child = (id, status, extra = {}) => ({
+  id,
+  label: id,
+  status,
+  started_at: '2026-12-07T10:00:00.000Z',
+  finished_at: null,
+  tool_calls: 0,
+  tokens: 0,
+  ...extra,
+});
+
+/** One `/shell/jobs` row with overridable fields. */
+const job = (id, status, extra = {}) => ({
+  id,
+  command: `cmd ${id}`,
+  status,
+  started_at: '2026-12-07T10:00:00.000Z',
+  exit_code: null,
+  ...extra,
+});
+
+/** Sources that record every call; abort/end actually mutate the fixtures. */
+function fakeSources({ children = [], jobs = [] } = {}) {
+  const calls = { children: 0, jobs: 0, abort: [], end: [] };
+  let childRows = children;
+  let jobRows = jobs;
+  return {
+    calls,
+    sources: {
+      listChildren: async () => {
+        calls.children += 1;
+        return childRows;
+      },
+      listJobs: async () => {
+        calls.jobs += 1;
+        return jobRows;
+      },
+      abortChild: async (id) => {
+        calls.abort.push(id);
+        childRows = childRows.filter((row) => row.id !== id);
+      },
+      endJob: async (id) => {
+        calls.end.push(id);
+        jobRows = jobRows.filter((row) => row.id !== id);
+      },
+    },
+  };
+}
+
+/** `setInterval` double: `tick()` runs every registered callback once. */
+function fakeClock() {
+  let nextId = 0;
+  const timers = new Map();
+  return {
+    timers,
+    setTimer: (fn, ms) => {
+      const id = `timer-${(nextId += 1)}`;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimer: (id) => timers.delete(id),
+    intervals: () => [...timers.values()].map((timer) => timer.ms),
+    tick() {
+      for (const timer of [...timers.values()]) timer.fn();
+    },
+  };
+}
+
+const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+/** Minimal transport that records the wire and answers canned routes. */
+function recordingTransport(routes = {}) {
+  const calls = [];
+  return {
+    calls,
+    transport: {
+      request: async (method, pathName, body, options) => {
+        calls.push({ method, path: pathName, body, options });
+        if (Object.hasOwn(routes, pathName)) return routes[pathName];
+        if (pathName.startsWith('/api/sessions/') && pathName.endsWith('/children')) {
+          return { items: [] };
+        }
+        if (pathName.startsWith('/api/shell/jobs')) return { items: [] };
+        return undefined;
+      },
+    },
+  };
+}
+
+const componentSource = await readFile(
+  path.join(webDir, 'src/components/RunningTasks.tsx'),
+  'utf8',
+);
+
+/* --------------------------------------------------------------- 1. counts */
+
+test('2 running subagents + 1 running job render `⇉ 2` `▣ 1`; all zero renders nothing', async () => {
+  const counts = countRunning(
+    [child('a', 'running'), child('b', 'streaming')],
+    [job('j1', 'running')],
+  );
+  assert.deepEqual(counts, { subagents: 2, jobs: 1 });
+  assert.equal(hasRunning(counts), true);
+
+  const segments = badgeSegments(counts);
+  assert.deepEqual(segments, [
+    { glyph: '⇉', count: 2 },
+    { glyph: '▣', count: 1 },
+  ]);
+  assert.equal(badgeText(segments[0]), '⇉ 2');
+  assert.equal(badgeText(segments[1]), '▣ 1');
+
+  const zero = countRunning([child('done', 'done')], [job('exited', 'exited')]);
+  assert.deepEqual(zero, { subagents: 0, jobs: 0 });
+  assert.equal(hasRunning(zero), false, 'both halves zero → nothing to render');
+  assert.deepEqual(badgeSegments(zero), [], 'no `⇉ 0` / `▣ 0` placeholder');
+
+  // The wire paths the two halves read (capability gated by the caller).
+  const transport = recordingTransport();
+  await fetchRunningChildren(transport, 'ses_a');
+  await fetchRunningJobs(transport, 'ses_a');
+  assert.equal(transport.calls[0].path, '/api/sessions/ses_a/children');
+  assert.equal(transport.calls[1].path, '/api/shell/jobs?session=ses_a');
+  assert.equal(transport.calls[0].options?.cache, false, 'a live count is never a cached read');
+
+  // The component gates the whole button on `hasRunning`.
+  assert.match(componentSource, /usePresence\(hasRunning\(counts\)\)/);
+  assert.match(componentSource, /data-testid="running-badge"/);
+});
+
+/* ------------------------------------------------- 2. unfinished items only */
+
+test('only unfinished items count (completed / error / queued / exited are excluded)', () => {
+  // The contract says subagents are unfinished when status ∈ (running, streaming).
+  assert.equal(isRunningChild(child('a', 'running')), true);
+  assert.equal(isRunningChild(child('b', 'streaming')), true);
+  for (const status of ['done', 'completed', 'error', 'failed', 'queued', 'pending']) {
+    assert.equal(isRunningChild(child('x', status)), false, `${status} is not running`);
+  }
+  // Jobs are unfinished only while literally `running`; exited/failed can re-run.
+  assert.equal(isRunningJob(job('j', 'running')), true);
+  for (const status of ['exited', 'failed', 'done', 'queued']) {
+    assert.equal(isRunningJob(job('j', status)), false, `${status} is not running`);
+  }
+
+  const children = ['running', 'streaming', 'done', 'completed', 'error', 'queued'].map((status, i) =>
+    child(`c${i}`, status),
+  );
+  const jobs = ['running', 'exited', 'failed', 'done'].map((status, i) => job(`j${i}`, status));
+  assert.deepEqual(
+    selectRunningChildren(children).map((row) => row.id),
+    ['c0', 'c1'],
+  );
+  assert.deepEqual(
+    selectRunningJobs(jobs).map((row) => row.id),
+    ['j0'],
+  );
+  assert.deepEqual(countRunning(children, jobs), { subagents: 2, jobs: 1 });
+});
+
+/* -------------------------------------------------------- 3. panel sections */
+
+test('opening the panel shows both sections with counts; a missing capability halves it', async () => {
+  const both = fakeSources({
+    children: [child('c1', 'running'), child('c2', 'running')],
+    jobs: [job('j1', 'running')],
+  });
+  const controller = new RunningPanelController({
+    sources: both.sources,
+    subagents: true,
+    jobs: true,
+  });
+  await controller.refresh();
+  const snapshot = controller.getSnapshot();
+  assert.equal(snapshot.children.length, 2);
+  assert.equal(snapshot.jobs.length, 1);
+
+  const copy = runningPanelCopy();
+  assert.equal(copy.sectionSubagents(snapshot.counts.subagents), '子代理 (2)');
+  assert.equal(copy.sectionJobs(snapshot.counts.jobs), '后台任务 (1)');
+
+  // Without `shell.background` the jobs half is never read and stays empty.
+  both.calls.jobs = 0;
+  const jobsOff = new RunningPanelController({
+    sources: both.sources,
+    subagents: true,
+    jobs: false,
+  });
+  await jobsOff.refresh();
+  assert.equal(both.calls.jobs, 0, 'jobs disabled → zero requests');
+  assert.equal(jobsOff.getSnapshot().jobs.length, 0);
+  assert.equal(jobsOff.getSnapshot().counts.subagents, 2);
+
+  // The panel is rendered by the badge click, both headings come from the copy.
+  assert.match(componentSource, /onClick=\{\(\) => setOpen\(true\)\}/);
+  assert.match(componentSource, /\{open && \(/);
+  assert.match(componentSource, /data-testid="running-section-subagents"/);
+  assert.match(componentSource, /data-testid="running-section-jobs"/);
+  assert.match(componentSource, /copy\.sectionSubagents\(state\.runningChildren\.length\)/);
+  assert.match(componentSource, /copy\.sectionJobs\(state\.runningJobs\.length\)/);
+});
+
+/* --------------------------------------------------------- 4. abort confirm */
+
+test('ending a subagent asks first: cancel sends nothing, confirm sends exactly one POST', async () => {
+  const fake = fakeSources({
+    children: [child('c1', 'running'), child('c2', 'running')],
+    jobs: [],
+  });
+  const controller = new RunningPanelController({
+    sources: fake.sources,
+    subagents: true,
+    jobs: true,
+  });
+  await controller.refresh();
+
+  // Step 1: the confirmation opens, nothing is sent yet.
+  controller.requestAbort('c1');
+  assert.equal(controller.getSnapshot().pendingAbort?.id, 'c1');
+  assert.deepEqual(fake.calls.abort, []);
+
+  // Cancel: the row is untouched and no request went out.
+  controller.cancelAbort();
+  assert.equal(controller.getSnapshot().pendingAbort, null);
+  assert.deepEqual(fake.calls.abort, []);
+  assert.equal(controller.getSnapshot().children.length, 2);
+
+  // Confirm: exactly one abort, the row disappears (optimistic + refresh).
+  controller.requestAbort('c1');
+  await controller.confirmAbort();
+  await controller.confirmAbort(); // a double click must not send a second one
+  assert.deepEqual(fake.calls.abort, ['c1']);
+  assert.deepEqual(
+    controller.getSnapshot().children.map((row) => row.id),
+    ['c2'],
+  );
+  assert.equal(controller.getSnapshot().pendingAbort, null);
+
+  // And the wire call is `POST /api/sessions/{child}/abort` with an empty body.
+  const transport = recordingTransport();
+  await abortSubagent(transport, 'c1');
+  assert.deepEqual(transport.calls, [
+    { method: 'POST', path: '/api/sessions/c1/abort', body: {}, options: undefined },
+  ]);
+
+  // The confirmation copy says what is lost, so the dialog is not a blind click.
+  assert.match(runningPanelCopy().confirmBody('explore'), /explore/);
+  assert.match(runningPanelCopy().confirmBody('explore'), /丢失/);
+  assert.match(componentSource, /role="alertdialog"/);
+  assert.match(componentSource, /data-testid="running-abort-confirm"/);
+});
+
+/* ------------------------------------------------------------ 5. end a job */
+
+test('ending a background job is one click and exactly one DELETE', async () => {
+  const fake = fakeSources({
+    children: [],
+    jobs: [job('j1', 'running'), job('j2', 'running')],
+  });
+  const controller = new RunningPanelController({
+    sources: fake.sources,
+    subagents: true,
+    jobs: true,
+  });
+  await controller.refresh();
+  assert.equal(controller.getSnapshot().jobs.length, 2);
+
+  await controller.endJob('j1');
+  assert.deepEqual(fake.calls.end, ['j1']);
+  assert.deepEqual(
+    controller.getSnapshot().jobs.map((row) => row.id),
+    ['j2'],
+  );
+  assert.equal(controller.getSnapshot().pendingAbort, null, 'jobs never open a confirmation');
+
+  const transport = recordingTransport();
+  await endShellJob(transport, 'j1');
+  assert.deepEqual(transport.calls, [
+    { method: 'DELETE', path: '/api/shell/jobs/j1', body: undefined, options: undefined },
+  ]);
+});
+
+/* --------------------------------------------------------------- 6. polling */
+
+test('the panel polls every 2s while open and stops once closed', async () => {
+  const clock = fakeClock();
+  const fake = fakeSources({
+    children: [child('c1', 'running')],
+    jobs: [job('j1', 'running')],
+  });
+  const controller = new RunningPanelController({
+    sources: fake.sources,
+    subagents: true,
+    jobs: true,
+    setTimer: clock.setTimer,
+    clearTimer: clock.clearTimer,
+  });
+
+  await controller.startPolling();
+  assert.deepEqual(clock.intervals(), [2000], 'one 2s interval while the panel is open');
+  assert.equal(fake.calls.children, 1, 'opening reads once immediately');
+  assert.equal(fake.calls.jobs, 1);
+  assert.equal(controller.getSnapshot().polling, true);
+
+  clock.tick();
+  await flush();
+  assert.equal(fake.calls.children, 2, 'each tick refreshes both halves');
+  assert.equal(fake.calls.jobs, 2);
+
+  // Capture the tick before closing: a stale callback must not read anything.
+  const stale = [...clock.timers.values()][0]?.fn;
+  assert.equal(typeof stale, 'function');
+
+  controller.stopPolling();
+  assert.deepEqual(clock.intervals(), [], 'closing clears the interval');
+  assert.equal(controller.getSnapshot().polling, false);
+  controller.stopPolling();
+  assert.equal(controller.getSnapshot().polling, false, 'stop is idempotent');
+
+  stale();
+  await flush();
+  assert.equal(fake.calls.children, 2, 'a stale tick after close does nothing');
+  assert.equal(fake.calls.jobs, 2);
+
+  // `startPolling` is idempotent too: a re-render cannot stack intervals.
+  await controller.startPolling();
+  await controller.startPolling();
+  assert.equal(clock.intervals().length, 1);
+  controller.stopPolling();
+});
+
+/* ----------------------------------------------------------- 7. transcript */
+
+test('clicking a subagent loads the read-only transcript (snapshot, then older); Esc closes', async () => {
+  const transport = recordingTransport({
+    '/api/sessions/c1/snapshot?limit=50': {
+      session: { id: 'c1', title: 'review', cwd: '/tmp', status: 'running' },
+      messages: [
+        {
+          id: 'm2',
+          session: 'c1',
+          role: 'assistant',
+          created_at: '2026-12-07T10:01:00.000Z',
+          parts: [
+            { id: 'p2', message_id: 'm2', type: 'text', text: '正在读 import 图…' },
+            {
+              id: 'p3',
+              message_id: 'm2',
+              type: 'tool',
+              tool: 'grep',
+              state: { status: 'running', input: { pattern: 'createApp' } },
+            },
+          ],
+        },
+      ],
+      last_seq: 9,
+      has_more: true,
+      oldest_seq: 5,
+    },
+    '/api/sessions/c1/messages?limit=50&before=5': {
+      items: [
+        {
+          id: 'm1',
+          session: 'c1',
+          role: 'user',
+          created_at: '2026-12-07T10:00:00.000Z',
+          parts: [{ id: 'p1', message_id: 'm1', type: 'text', text: '检查依赖方向。' }],
+        },
+      ],
+      has_more: false,
+      oldest_seq: 1,
+    },
+  });
+
+  const first = await fetchTranscriptPage(transport, 'c1', null);
+  assert.equal(transport.calls[0].method, 'GET');
+  assert.equal(transport.calls[0].path, '/api/sessions/c1/snapshot?limit=50');
+  assert.equal(first.messages.length, 1);
+  assert.equal(first.messages[0].parts.length, 2, 'parts arrive with the message');
+  assert.equal(first.messages[0].parts[1].type, 'tool');
+  assert.equal(first.hasMore, true);
+  assert.equal(first.cursor, '5');
+
+  const older = await fetchTranscriptPage(transport, 'c1', first.cursor);
+  assert.equal(transport.calls[1].path, '/api/sessions/c1/messages?limit=50&before=5');
+  assert.equal(older.messages[0].id, 'm1');
+  assert.equal(older.hasMore, false);
+
+  // Esc closes the transcript first, and the modal is read-only (no composer).
+  assert.match(componentSource, /if \(event\.key !== 'Escape'\) return;/);
+  assert.match(componentSource, /if \(transcript\) setTranscript\(null\);/);
+  assert.match(componentSource, /data-testid="running-transcript"/);
+  assert.match(componentSource, /<details key=\{part\.id\} className="running-tool">/);
+  assert.doesNotMatch(componentSource, /<Composer/);
+  assert.doesNotMatch(componentSource, /<textarea/);
+  assert.doesNotMatch(componentSource, /sendPrompt/);
+});
+
+/* ------------------------------------------------------------- 8. empty state */
+
+test('the empty state says nothing is running (zh + en)', async () => {
+  assert.equal(runningPanelCopy().empty, '当前没有未结束的任务');
+
+  const fake = fakeSources();
+  const controller = new RunningPanelController({
+    sources: fake.sources,
+    subagents: true,
+    jobs: true,
+  });
+  await controller.refresh();
+  const snapshot = controller.getSnapshot();
+  assert.deepEqual(snapshot.counts, { subagents: 0, jobs: 0 });
+  assert.equal(hasRunning(snapshot.counts), false);
+  assert.deepEqual(emptyRunningPanelState().counts, { subagents: 0, jobs: 0 });
+
+  assert.match(componentSource, /data-testid="running-empty"/);
+
+  try {
+    setLang('en');
+    assert.equal(runningPanelCopy().empty, 'Nothing is running right now');
+    assert.equal(runningPanelCopy().sectionSubagents(2), 'Subagents (2)');
+    assert.match(runningPanelCopy().badgeAria({ subagents: 2, jobs: 1 }), /2 subagents/);
+  } finally {
+    setLang('zh');
+  }
+  // The zh aria label names both halves so a screen reader hears the counts.
+  const aria = runningPanelCopy().badgeAria({ subagents: 2, jobs: 1 });
+  assert.match(aria, /2 个子代理/);
+  assert.match(aria, /1 个后台任务/);
+  assert.match(aria, /打开列表/);
+});
