@@ -508,6 +508,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.nothingToCopy": ("没有可复制的助手回复", "no assistant reply to copy"),
     "tui.copyFailed": ("复制失败：{detail}", "Copy failed: {detail}"),
     "tui.copied": ("已复制 {count} 字", "Copied {count} characters"),
+    "tui.copyDone": ("已复制 · {count} 字", "Copied · {count} chars"),
+    "tui.copyNothing": ("没有可复制的文本", "Nothing to copy"),
     "tui.editorMissing": (
         "未设置 $EDITOR（或 $VISUAL）",
         "$EDITOR (or $VISUAL) is not set",
@@ -1225,7 +1227,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.action.terminal.toggle": ("切换终端面板", "Toggle the terminal panel"),
     "tui.action.import.open": ("导入 opencode 历史", "Import opencode history"),
     "tui.action.diff.open": ("查看改动 diff", "Show the diff"),
-    "tui.action.messages.copy": ("复制最后一条回复", "Copy the last reply"),
+    "tui.action.messages.copy": (
+        "复制光标所在消息（无光标时复制最后一条回复）",
+        "Copy the message under the cursor (else the last reply)",
+    ),
     "tui.action.messages.toggle_card": ("展开 / 折叠最近一张卡片", "Toggle the latest card"),
     "tui.action.messages.page_up": ("上翻一页", "Page up"),
     "tui.action.messages.page_down": ("下翻一页", "Page down"),

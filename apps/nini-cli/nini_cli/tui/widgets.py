@@ -1226,6 +1226,13 @@ class TranscriptView(ScrollView):
         """Index of the first block whose height is known (0 = whole layout)."""
         self._hover: tuple[str, str] | None = None
         """``(block key, part id)`` of the card under the pointer, if any."""
+        self._pointed: str | None = None
+        """Block key under the pointer — the target of one-key copy.
+
+        Tracked on every mouse move (unlike ``_hover``, which only repaints when
+        a *card* changes): the cursor block must be current the instant the copy
+        key is pressed, and moving from prose to prose costs no repaint.
+        """
         self.hover_repaints = 0
         """Repaints requested by pointer changes (tests assert plain text = 0)."""
         self._measure_worker: Any = None
@@ -2414,6 +2421,45 @@ class TranscriptView(ScrollView):
             return ""
         return text if text.strip() else ""
 
+    # -- one-key copy (the block under the cursor) ------------------------
+    def block_raw_text(self, block: _Block) -> str:
+        """Raw markdown source of one block — prose parts only.
+
+        The copy must be paste-able *content*, so the block's ``text`` parts are
+        joined verbatim (a blank line between them) and every other part is
+        dropped: a tool card contributes neither its command, its output nor its
+        duration, and timestamps / status stamps / delivery chips are rendering,
+        never content.  A folded ``run`` block holds tool-only messages by
+        construction, so its raw text is empty and the caller falls back.
+        """
+
+        store = self.store
+        if store is None:
+            return ""
+        ids = block.member_ids or (block.message_id,)
+        chunks: list[str] = []
+        for message_id in ids:
+            message = store.message_by_id.get(message_id)
+            if message is None:
+                continue
+            for part in store.parts_of(message):
+                if part.type != "text":
+                    continue
+                text = part.text.strip()
+                if text:
+                    chunks.append(text)
+        return "\n\n".join(chunks)
+
+    def pointed_block_text(self) -> str:
+        """Raw text of the block under the pointer ("" when there is none)."""
+
+        if self._pointed is None:
+            return ""
+        block = self._by_id.get(self._pointed)
+        if block is None:
+            return ""
+        return self.block_raw_text(block)
+
     def selection_updated(self, selection: Any) -> None:
         super().selection_updated(selection)
         self.refresh()
@@ -2524,15 +2570,20 @@ class TranscriptView(ScrollView):
         """
 
         hovered = None
+        pointed = None
         if self._blocks and self.store is not None:
             found = self._block_at(self._line_offset(event))
             if found is not None:
                 block, local = found
                 if block.kind in FOLDABLE_KINDS or block.kind == "message":
                     self._block_lines(block)
+                    pointed = block.message_id
                     part_id = self._card_at(block, local)
                     if part_id is not None:
                         hovered = (block.message_id, part_id)
+        # One-key copy follows the cursor, so the pointed block is recorded on
+        # *every* move — prose included — and before the repaint early-return.
+        self._pointed = pointed
         if hovered == self._hover:
             return
         self._hover = hovered
@@ -2543,6 +2594,8 @@ class TranscriptView(ScrollView):
         # Visual only: the app restores the default pointer on the next move
         # (or when a modal opens / the app loses focus).  Resetting OSC 22 here
         # raced with the *next* widget's mouse-move and left a hand behind.
+        if self._pointed is not None:
+            self._pointed = None
         if self._hover is None:
             return
         self._hover = None

@@ -376,7 +376,7 @@ ACTIONS: tuple[ActionSpec, ...] = (
     ),
     ActionSpec(
         "messages.copy",
-        "<leader>y",
+        "<leader>y,ctrl+y",
         "tui.action.messages.copy",
         "_act_messages_copy",
         group_key="tui.group.view",
