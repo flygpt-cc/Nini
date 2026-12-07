@@ -1133,3 +1133,79 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 - 老客户端不调用 `PATCH` 时行为完全不变；老 service 收到 `PATCH` 会回 `405`，新客户端应先
   看 `/api/info.capabilities` 是否含 `sessions.rename`。
 - `Session` 模型不变（§2 已有 `title`）；存储不变（`sessions.title` 早已存在），无迁移。
+
+## 36. 中途投递（`delivery`：steer / break，增量，向后兼容）
+
+§28 解决的是"忙的时候先排队，轮到我再跑"。§36 补上另一端：**让当前回合在下一个边界就能读到
+新消息**（`steer`），或**打断当前回合、立刻改做新任务**（`break`）。实现与事件细节见
+ADR-0007，本节只固定客户端可见的部分。
+
+### 36.1 请求
+
+`POST /api/sessions/{id}/prompt` 的 body 增加可选字段：
+
+```json
+{"text": "actually, use the SQLite plan", "delivery": "steer"}
+```
+
+`delivery` 取值 `"auto" | "queue" | "steer" | "break"`：
+
+| 值 | 含义 |
+|---|---|
+| `auto` | 按回合当前阶段决定（工具执行中 → steer；流式中 → 延迟判定；空闲 → 普通回合） |
+| `queue` | §28 排队的同义写法，等价于 `queue: true` |
+| `steer` | 在下一个边界注入当前回合；**空闲时不是插话**，按普通回合处理（`delivered:"turn"`） |
+| `break` | 结束当前回合并执行这条新消息 |
+
+不带 `delivery`（`null`/缺省）时，请求与 §28 **逐字节一致**：`queue` / `priority` 照旧生效，
+老客户端不受影响。带了 `delivery` 时以它为准，`queue` / `priority` 不再参与判定。
+
+### 36.2 响应（由运行时决定，服务端只分类，不改写字段）
+
+| 运行时返回 | 状态 | body |
+|---|---|---|
+| `{"delivered":"steer","delivery_state":"accepted","message_id":"msg_…","turn_id":"turn_…"}` | 200 | 原样 |
+| `{"delivered":"turn","turn_id":"msg_…"}`（idle 上的 steer，不悬空） | 200 | 原样 |
+| `{"aborted":…,"queued_next":false,…}`（break：旧回合已退，本条就是下一回合） | 200 | 原样 |
+| `{"aborted":…,"queued_next":true,…}`（break：旧回合未退，本条排到队头） | 202 | 原样 |
+| §28 排队回执 / 纯消息 id | 202 / 200 | 与 §28 相同 |
+
+`delivery_state` **只**出现在 `delivered:"steer"`，且只有 `accepted`——受理不等于已注入，
+注入与否看 `turn.steered` / `turn.steer_dropped` 事件。
+
+### 36.3 能力位 `prompt.steer` 表示"至少有一个 agent 支持"
+
+`GET /api/info` → `capabilities` 含 `"prompt.steer"` 时，**表示当前已连接的 agent 里至少有一个
+支持 §36**，不代表每个会话都支持：
+
+- 单 agent 守护进程：就是这一个 runtime 的能力（core 支持；`NINI_STEER=off` 时能力位消失）。
+- 多 agent 守护进程（`[[runtime.agents]]`，例如内建 core + 一个 ACP agent）：只要**已连上的**
+  core（或任一外部 agent 自己声明并真的能接收 `delivery`）支持，能力位就是 true。
+- 一个都不支持（或干脆还没有 agent 连上）→ 能力位为 false。**不做冷启动猜测**：不能拿
+  "某个还没握手的 profile 也许支持" 去覆盖已连接 agent 的明确否定，否则前端会渲染一个
+  点下去必然报错的插话按钮。
+
+### 36.4 按会话的诚实性：`409 delivery_unsupported`
+
+能力位是全局的，会话是具体的。对**不支持 §36 的那个 agent** 的会话发
+`delivery:"steer"`（或 `"break"`）时：
+
+```
+409 {"code": "delivery_unsupported", "message": "agent 'acp' cannot be steered (delivery='steer' needs contract §36)"}
+```
+
+服务端**不会**把它悄悄降级成排队——"你以为插话了、其实排到了队尾"是比报错更糟的谎。
+客户端处理方式：
+
+1. 收到 `409 delivery_unsupported` 时，由**客户端**决定下一步（服务端不改写请求）：
+   提示"该 agent 不支持插话"，或改用 `delivery:"queue"` 重发、告诉用户"已改为排队"。
+2. 若该 agent 只支持 §28：`delivery:"queue"` 直接按 `queue: true` 送达，不会 409。
+
+### 36.5 兼容性
+
+- 纯增量：一个可选 body 字段 + 一个能力位 + 若干可选事件字段；`Session` / `Message` 模型不变。
+- 老客户端不发 `delivery`：行为与 §28 完全一致；老 service 会把未知字段忽略（Pydantic 默认），
+  新客户端应先看 `prompt.steer` 再渲染插话入口。
+- 运行时**本身不认识** `delivery`（老的 core、纯 adapter 代理）：服务端按 §28 队列送达
+  （既有的降级），且不声明 `prompt.steer`；多 agent 路由则由目标 agent 逐个判定，
+  不支持时回上面的 409。

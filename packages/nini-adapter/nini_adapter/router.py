@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import json
 import logging
 import os
@@ -39,7 +40,7 @@ from typing import Any
 from nini_protocol import Message as WireMessage
 from nini_protocol import Session as WireSession
 
-from .errors import PinUnsupported
+from .errors import DeliveryUnsupported, PinUnsupported
 from .protocol import session_from_wire
 from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
@@ -55,6 +56,52 @@ _PINNED_LIMIT = 50
 
 def _iso() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _prompt_params(runtime: Any) -> frozenset[str]:
+    """The keyword names a runtime's ``prompt`` really accepts.
+
+    Read from the signature — the same probe `nini-service` uses — so an agent
+    that never declared §36 answers a plain "no" instead of a `hasattr` guess.
+    """
+    fn = getattr(runtime, "prompt", None)
+    if fn is None:
+        return frozenset()
+    inner = getattr(fn, "__func__", fn)
+    try:
+        return frozenset(inspect.signature(inner).parameters)
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return frozenset()
+
+
+def _accepts_delivery(runtime: Any) -> bool:
+    """True when *runtime* can take a contract §36 ``delivery`` value.
+
+    Three explicit facts, never a guess:
+
+    * an explicit ``delivery_supported`` answer (property or method) wins — that
+      is how a runtime with its own switch or its own fleet states the truth;
+    * otherwise ``prompt`` must name the kwarg, because the host can only honour
+      what it can actually pass;
+    * a runtime that owns the kill switch must report it on (core's
+      ``NINI_STEER=off`` makes every delivery a queue, so advertising the bit
+      would be a lie), and an agent that declared ``prompt.delivery = false`` in
+      its handshake has answered "no" even if it could take the kwarg.
+    """
+    probe = getattr(runtime, "delivery_supported", None)
+    if probe is not None:
+        try:
+            value = probe() if callable(probe) else probe
+            return bool(value)
+        except Exception:  # noqa: BLE001 - a capability probe must never raise
+            return False
+    if "delivery" not in _prompt_params(runtime):
+        return False
+    capabilities = getattr(runtime, "capabilities", None)
+    if isinstance(capabilities, Mapping) and capabilities.get("prompt.delivery") is False:
+        return False
+    enabled = getattr(runtime, "steer_enabled", None)
+    return True if enabled is None else bool(enabled)
 
 
 class SessionBindings:
@@ -204,6 +251,32 @@ class AgentRouter:
                 # Released at once: the default agent is warmed, not held, so idle
                 # reaping applies to it like to any other.
                 self.registry.release(runtime.agent_id)
+        await self._warm_core()
+
+    async def _warm_core(self) -> None:
+        """Make sure a configured core profile is up, whichever agent is default.
+
+        Core is in-process (``start()`` is idempotent, there is no handshake to
+        wait for), and several facts are only knowable from the live runtime:
+        ``sessions.pin``, the pinned block, and §36's ``prompt.steer``. When the
+        default profile is an external agent, ``start()`` would otherwise leave
+        core cold and `/api/info` would advertise "no steer" for a daemon whose
+        core can steer perfectly well — the exact inversion
+        :meth:`history_supported` documents. Best effort: a broken core must not
+        block boot (the default warm already reported its own failure).
+        """
+        core = self.registry.core_spec()
+        if core is None or core.id in self.registry.running():
+            return
+        try:
+            runtime = await self.registry.acquire(core.id)
+        except Exception as exc:  # noqa: BLE001 - a cold core is not a boot failure
+            log.warning("could not warm core profile %s: %s", core.id, exc)
+            return
+        try:
+            self._ensure_pump(runtime.agent_id, runtime)
+        finally:
+            self.registry.release(core.id)
 
     def _ensure_pump(self, agent_id: str | None, runtime: RemoteRuntime) -> None:
         """Keep exactly one reader per agent, feeding the router's merged stream."""
@@ -530,6 +603,36 @@ class AgentRouter:
         # core is): advertise for any configured external profile.
         return any(spec.transport != "core" for spec in self.registry.specs)
 
+    def delivery_supported(self) -> bool:
+        """True when at least one agent behind the router can take §36 ``delivery``.
+
+        Answered from the agents that are **up**, exactly like
+        :meth:`history_supported` answers about history — and with the same
+        inversion rule: a connected agent that says "no" is a **known negative**
+        and must never be overruled by a cold profile that has not answered yet.
+
+        A running core that supports steer is the usual "yes" (it is the daemon's
+        default profile, warmed by ``start()``). An external agent counts by its
+        own declaration: the handshake bit when it sent one, otherwise its
+        ``prompt`` signature and its own switch. With nothing up, or nothing
+        supporting it, the answer is ``False`` — no cold-start guess, because a
+        bit that turns on for an agent nobody has probed is the same lie as
+        advertising a history tab that 501s.
+
+        The bit means "**at least one** agent can be steered", not "every
+        session can": a session routed to an agent without §36 answers
+        ``409 delivery_unsupported`` (contract §36), which is why the client
+        must handle that code per session instead of trusting the global bit.
+        """
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            if _accepts_delivery(runtime):
+                return True
+        return False
+
     async def _history_runtime(self, agent_id: str) -> RemoteRuntime:
         """The runtime for *agent_id*, acquired for one history call.
 
@@ -671,20 +774,54 @@ class AgentRouter:
         attachments: list[dict] | None = None,
         *,
         client_request_id: str | None = None,
+        delivery: str | None = None,
+        queue: bool = False,
+        priority: bool = False,
     ) -> Any:
-        """No ``queue`` kwarg on purpose: adapter protocol v1 has no queue (§28).
+        """Deliver a prompt to the agent that owns the session (contract §25/§28/§36).
 
-        The service feature-detects this argument, so leaving it out makes a
-        busy agent answer `session_busy` (→ 409) instead of pretending the
-        prompt was queued somewhere that cannot hold it.
+        The router is one `Runtime` in front of N agents, so the optional kwargs
+        must be decided **per target**, not once for the daemon:
+
+        * no ``delivery`` and no ``queue``/``priority`` → the call is exactly what
+          it was before §36 existed (same kwargs, same order);
+        * the owning agent accepts ``delivery`` → forwarded verbatim, so a steer
+          reaches the core agent that can actually cut in;
+        * an explicit ``delivery`` on an agent that cannot take it is refused
+          with :class:`DeliveryUnsupported` (→ 409) — **never** silently turned
+          into a queued prompt, which would tell the user "you cut in" while the
+          message sits at the back of a queue;
+        * ``delivery:"queue"`` on an agent that only speaks §28 is the same
+          request in its old spelling, so it is forwarded as ``queue=True``.
+
+        ``queue``/``priority`` are forwarded only when the target's signature
+        names them; an agent with neither keeps today's behaviour (busy →
+        ``session_busy`` → 409) instead of pretending it queued something.
         """
         async with self._use(session_id) as runtime:
-            return await runtime.prompt(
-                session_id,
-                text,
-                attachments=attachments,
-                client_request_id=client_request_id,
-            )
+            params = _prompt_params(runtime)
+            kwargs: dict[str, Any] = {
+                "attachments": attachments,
+                "client_request_id": client_request_id,
+            }
+            if delivery is not None:
+                if "delivery" in params and _accepts_delivery(runtime):
+                    kwargs["delivery"] = delivery
+                elif delivery == "queue" and "queue" in params:
+                    # §36's `queue` spelling is §28 verbatim: an agent that only
+                    # speaks §28 still gets the message.
+                    kwargs["queue"] = True
+                else:
+                    raise DeliveryUnsupported(
+                        f"agent {runtime.agent_id!r} cannot be steered "
+                        f"(delivery={delivery!r} needs contract §36)"
+                    )
+            else:
+                if queue and "queue" in params:
+                    kwargs["queue"] = True
+                if priority and "priority" in params:
+                    kwargs["priority"] = True
+            return await runtime.prompt(session_id, text, **kwargs)
 
     async def abort(self, session_id: str) -> bool | None:
         async with self._use(session_id) as runtime:

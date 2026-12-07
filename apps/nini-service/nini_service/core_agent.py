@@ -20,10 +20,20 @@ reaping must never tear the built-in agent down.
 
 from __future__ import annotations
 
+import inspect
 from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 from nini_adapter.config import AgentSpec
+from nini_adapter.errors import DeliveryUnsupported
+
+
+def _params(func: Any) -> frozenset[str]:
+    """Keyword names *func* accepts (empty when it cannot be inspected)."""
+    try:
+        return frozenset(inspect.signature(func).parameters)
+    except (TypeError, ValueError):  # pragma: no cover - exotic callables
+        return frozenset()
 
 
 def _wire(event: Any) -> dict[str, Any]:
@@ -92,6 +102,15 @@ class CoreAgentRuntime:
     @property
     def runtime_error(self) -> str | None:
         return getattr(self.runtime, "runtime_error", None)
+
+    @property
+    def steer_enabled(self) -> bool:
+        """Core owns the §36 kill switch (``NINI_STEER=off`` → every steer queues).
+
+        The router probes this when it decides whether the core profile can be
+        steered; hiding it would advertise a bit the engine has switched off.
+        """
+        return bool(getattr(self.runtime, "steer_enabled", True))
 
     def info(self) -> dict[str, Any]:
         return dict(_safe_info(self.runtime))
@@ -195,14 +214,42 @@ class CoreAgentRuntime:
         attachments: list[dict[str, Any]] | None = None,
         *,
         client_request_id: str | None = None,
+        delivery: str | None = None,
+        queue: bool = False,
+        priority: bool = False,
     ) -> Any:
-        # No `queue` kwarg: the router promises adapter-v1 semantics, so a busy
-        # session raises `SessionBusy` (→ 409) instead of queueing invisibly.
+        """Forward to the built-in runtime, §36 ``delivery`` included.
+
+        The wrapper used to hide ``queue`` (adapter-v1 semantics). It now states
+        what the *core behind it* really accepts: a session bound to the core
+        profile must be steerable exactly as it was in single-agent mode, which
+        is what makes ``prompt.steer`` true for the default configuration
+        (``nini`` core + one ACP agent). Each kwarg is still forwarded only when
+        the inner runtime's signature names it, so an older core degrades to a
+        ``TypeError``-free plain prompt instead of a false promise.
+        """
+        accepted = _params(self.runtime.prompt)
+        kwargs: dict[str, Any] = {}
+        if delivery is not None:
+            if "delivery" in accepted:
+                kwargs["delivery"] = delivery
+            elif delivery == "queue" and "queue" in accepted:
+                kwargs["queue"] = True
+            else:
+                raise DeliveryUnsupported(
+                    f"core runtime cannot take delivery={delivery!r} (contract §36)"
+                )
+        else:
+            if queue and "queue" in accepted:
+                kwargs["queue"] = True
+            if priority and "priority" in accepted:
+                kwargs["priority"] = True
         return await self.runtime.prompt(
             session_id,
             text,
             attachments=attachments,
             client_request_id=client_request_id,
+            **kwargs,
         )
 
     async def abort(self, session_id: str) -> bool:

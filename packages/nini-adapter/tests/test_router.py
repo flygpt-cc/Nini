@@ -10,10 +10,11 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from typing import Any
 
 import pytest
 from nini_adapter.config import AgentSpec
-from nini_adapter.errors import PinUnsupported
+from nini_adapter.errors import DeliveryUnsupported, PinUnsupported
 from nini_adapter.registry import AgentRegistry
 from nini_adapter.remote import RemoteRuntime
 from nini_adapter.router import AgentRouter, SessionBindings
@@ -622,3 +623,331 @@ async def test_a_running_core_does_not_veto_a_cold_external_profile() -> None:
         assert router.history_supported() is True
     finally:
         registry.release("nini")
+
+
+# ---------------------------------------------------------------------------
+# Mid-turn delivery (contract §36): route the bit to the agent that serves it
+# ---------------------------------------------------------------------------
+
+#: Sentinel default: "the caller did not pass this kwarg" (vs "passed None").
+_UNSET: Any = object()
+
+
+class _PlainAgent:
+    """Adapter-protocol-v1 agent: `prompt` takes neither `delivery` nor `queue`."""
+
+    pid = None
+    runtime_error = None
+    connected = True
+    capabilities: dict[str, Any] = {}
+
+    def __init__(self, agent_id: str) -> None:
+        self.agent_id = agent_id
+        self.calls: list[dict[str, Any]] = []
+        self.rows: dict[str, Session] = {}
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    def subscribe(self):
+        queue: asyncio.Queue = asyncio.Queue()
+
+        async def _gen():
+            while True:
+                yield await queue.get()
+
+        return _gen()
+
+    async def list_sessions(self, limit: int = 50, **_: object) -> list[Session]:
+        return list(self.rows.values())[:limit]
+
+    async def create_session(
+        self, *, title: str | None = None, cwd: str | None = None, model: str | None = None
+    ) -> Session:
+        row = Session(id=f"ses_{self.agent_id}_{len(self.rows)}", title=title or self.agent_id)
+        self.rows[row.id] = row
+        return row
+
+    async def get_session(self, session_id: str) -> Session:
+        return self.rows[session_id]
+
+    async def prompt(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict] | None = None,
+        *,
+        client_request_id: str | None = None,
+    ) -> Any:
+        # Exactly the positional shape `AgentRouter.prompt` used before §36: the
+        # byte-identical test asserts this dict has no extra keys.
+        self.calls.append(
+            {
+                "session": session_id,
+                "text": text,
+                "attachments": attachments,
+                "client_request_id": client_request_id,
+            }
+        )
+        return {"message_id": "m_plain"}
+
+
+class _SteerableAgent(_PlainAgent):
+    """The core profile: `prompt` names `delivery`/`queue`/`priority` (§36/§28).
+
+    Only the kwargs that were *actually passed* are recorded (`_UNSET` is the
+    sentinel default), so exact-dict assertions can prove that a plain prompt
+    carries no extra key at all.
+    """
+
+    async def prompt(  # type: ignore[override]
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict] | None = None,
+        *,
+        client_request_id: str | None = None,
+        delivery: Any = _UNSET,
+        queue: Any = _UNSET,
+        priority: Any = _UNSET,
+    ) -> Any:
+        call: dict[str, Any] = {
+            "session": session_id,
+            "text": text,
+            "attachments": attachments,
+            "client_request_id": client_request_id,
+        }
+        if delivery is not _UNSET:
+            call["delivery"] = delivery
+        if queue is not _UNSET:
+            call["queue"] = queue
+        if priority is not _UNSET:
+            call["priority"] = priority
+        self.calls.append(call)
+        return {
+            "message_id": "m_steer",
+            "delivered": delivery if delivery is not _UNSET else "turn",
+        }
+
+
+class _SteerOffAgent(_SteerableAgent):
+    """Accepts the kwarg but its own kill switch is off (`NINI_STEER=off`)."""
+
+    steer_enabled = False
+
+
+def delivery_router(
+    profiles: list[tuple[str, str, type]],
+) -> tuple[AgentRouter, dict[str, Any]]:
+    """``(id, transport, fake class)`` → router whose factory hands out the fake."""
+    agents = {agent_id: cls(agent_id) for agent_id, _transport, cls in profiles}
+    specs = [
+        AgentSpec(
+            id=agent_id,
+            transport=transport,
+            name=agent_id.upper(),
+            command=None if transport == "core" else ["true"],
+            default=index == 0,
+            restart=False,
+        )
+        for index, (agent_id, transport, _cls) in enumerate(profiles)
+    ]
+    registry = AgentRegistry(specs, factory=lambda spec: agents[spec.id])
+    return AgentRouter(registry, bindings=SessionBindings()), agents
+
+
+@pytest.mark.asyncio
+async def test_delivery_is_forwarded_verbatim_to_the_agent_that_owns_the_session() -> None:
+    """A steer on a core session reaches core as `delivery="steer"`, unchanged."""
+    router, agents = delivery_router(
+        [("nini", "core", _SteerableAgent), ("acp", "stdio", _PlainAgent)]
+    )
+    try:
+        session = await router.create_session(agent="nini", title="steerable")
+        assert router.delivery_supported() is True
+
+        result = await router.prompt(session.id, "actually, use the other plan", delivery="steer")
+
+        assert result == {"message_id": "m_steer", "delivered": "steer"}
+        call = agents["nini"].calls[-1]
+        assert call["delivery"] == "steer"
+        # A steer request never carries the §28 flags alongside it.
+        assert "queue" not in call and "priority" not in call
+        # …and it never leaked to the other agent.
+        assert agents["acp"].calls == []
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_steer_on_an_agent_without_delivery_is_refused_not_queued() -> None:
+    """No silent downgrade: the user is told, and nothing was delivered."""
+    router, agents = delivery_router(
+        [("nini", "core", _SteerableAgent), ("acp", "stdio", _PlainAgent)]
+    )
+    try:
+        session = await router.create_session(agent="acp", title="not steerable")
+
+        with pytest.raises(DeliveryUnsupported) as excinfo:
+            await router.prompt(session.id, "stop, do this instead", delivery="steer")
+
+        assert excinfo.value.code == "delivery_unsupported"
+        assert excinfo.value.http_status == 409
+        # The whole point: no prompt reached the agent (not even as a queue).
+        assert agents["acp"].calls == []
+        # `break` is refused the same way — both need §36, not a queue.
+        with pytest.raises(DeliveryUnsupported):
+            await router.prompt(session.id, "take over", delivery="break")
+        assert agents["acp"].calls == []
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_queue_delivery_on_a_plain_agent_uses_the_old_spelling() -> None:
+    """`delivery:"queue"` is §28 verbatim — but this double speaks neither."""
+    router, agents = delivery_router([("acp", "stdio", _PlainAgent)])
+    try:
+        session = await router.create_session()
+        # A plain adapter v1 agent accepts neither `delivery` nor `queue`, so the
+        # honest answer is still a refusal, never a fabricated queue receipt.
+        with pytest.raises(DeliveryUnsupported):
+            await router.prompt(session.id, "afterwards", delivery="queue")
+        assert agents["acp"].calls == []
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_queue_delivery_maps_to_queue_true_on_a_section28_only_agent() -> None:
+    """A runtime that names `queue` but not `delivery` gets the old spelling."""
+
+    class _Section28Agent(_PlainAgent):
+        async def prompt(  # type: ignore[override]
+            self,
+            session_id: str,
+            text: str,
+            attachments: list[dict] | None = None,
+            *,
+            client_request_id: str | None = None,
+            queue: bool = False,
+        ) -> Any:
+            self.calls.append({"session": session_id, "text": text, "queue": queue})
+            return {"queued": queue, "queue_id": "q_1", "position": 1, "message_id": None}
+
+    router, agents = delivery_router([("acp", "stdio", _Section28Agent)])
+    try:
+        session = await router.create_session()
+        await router.prompt(session.id, "afterwards", delivery="queue")
+        assert agents["acp"].calls[-1] == {
+            "session": session.id,
+            "text": "afterwards",
+            "queue": True,
+        }
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_prompt_without_delivery_is_byte_identical_to_the_old_call() -> None:
+    """`delivery=None, queue=False` ⇒ the exact same kwargs as before §36."""
+    router, agents = delivery_router([("nini", "core", _SteerableAgent)])
+    try:
+        session = await router.create_session()
+        await router.prompt(session.id, "hello")
+        # Exact dict equality: an extra `delivery=None` / `queue=False` key
+        # would fail here, which is what "byte-identical" means for the seam.
+        assert agents["nini"].calls[-1] == {
+            "session": session.id,
+            "text": "hello",
+            "attachments": None,
+            "client_request_id": None,
+        }
+        # Attachments and the idempotency key still travel by keyword, as before.
+        blob = [{"type": "image", "name": "a.png"}]
+        await router.prompt(session.id, "with file", blob, client_request_id="req-1")
+        assert agents["nini"].calls[-1] == {
+            "session": session.id,
+            "text": "with file",
+            "attachments": blob,
+            "client_request_id": "req-1",
+        }
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_queue_and_priority_are_forwarded_only_when_the_target_names_them() -> None:
+    """The plain adapter v1 agent has no §28 kwargs: they are not invented."""
+    router, agents = delivery_router([("acp", "stdio", _PlainAgent)])
+    try:
+        session = await router.create_session()
+        await router.prompt(session.id, "busy later", queue=True, priority=True)
+        # No `queue`/`priority` keys at all: the call is what it was before §28.
+        assert agents["acp"].calls[-1] == {
+            "session": session.id,
+            "text": "busy later",
+            "attachments": None,
+            "client_request_id": None,
+        }
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_delivery_supported_answers_from_the_agents_that_are_up() -> None:
+    """Three answers, and no cold-start guess (the `history_supported` trap)."""
+
+    # a) core is up and steers: the daemon's default multi-agent configuration.
+    router, _ = delivery_router([("nini", "core", _SteerableAgent), ("acp", "stdio", _PlainAgent)])
+    try:
+        await router.create_session(agent="nini")
+        assert router.delivery_supported() is True
+    finally:
+        await router.stop()
+
+    # b) only an ACP agent that cannot steer: a connected "no" is final.
+    router, _ = delivery_router([("acp", "stdio", _PlainAgent)])
+    try:
+        await router.create_session()
+        assert router.delivery_supported() is False
+    finally:
+        await router.stop()
+
+    # c) only an ACP agent that declares §36 (accepts the kwarg): its own yes.
+    router, _ = delivery_router([("acp", "stdio", _SteerableAgent)])
+    try:
+        await router.create_session()
+        assert router.delivery_supported() is True
+    finally:
+        await router.stop()
+
+    # d) nothing up yet: no guess — an unprobed agent is not advertised.
+    router, _ = delivery_router([("acp", "stdio", _SteerableAgent)])
+    try:
+        assert router.delivery_supported() is False
+    finally:
+        await router.stop()
+
+    # e) a core with its kill switch off must not advertise the bit either.
+    router, _ = delivery_router([("nini", "core", _SteerOffAgent)])
+    try:
+        await router.create_session()
+        assert router.delivery_supported() is False
+    finally:
+        await router.stop()
+
+    # f) `start()` warms a configured core even when the default agent is the
+    #    external one — otherwise a daemon whose default is ACP would answer
+    #    "no steer" before anyone touched a core session.
+    router, _ = delivery_router([("acp", "stdio", _PlainAgent), ("nini", "core", _SteerableAgent)])
+    try:
+        assert router.registry.default_spec().id == "acp"
+        await router.start()
+        assert "nini" in router.registry.running()
+        assert router.delivery_supported() is True
+    finally:
+        await router.stop()
