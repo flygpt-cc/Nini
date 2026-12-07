@@ -118,15 +118,6 @@ function narrowBlock() {
   return block;
 }
 
-/** 任意窄屏 `@media` 块里第一条 `selector { … }`（各块分散，别只查 composer 那块）。 */
-function narrowRule(selector) {
-  for (const body of mediaBodies(CSS, NARROW_QUERY)) {
-    const rule = ruleBody(body, selector);
-    if (rule) return rule;
-  }
-  assert.fail(`找不到 ${NARROW_QUERY} 里的 ${selector}`);
-}
-
 /* -------------------------------------------------------------------------- */
 /* A. 结构：一张卡，不是两块拼一起                                            */
 /* -------------------------------------------------------------------------- */

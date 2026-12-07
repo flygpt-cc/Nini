@@ -77,7 +77,7 @@ async function openSession(page, id) {
 }
 
 /** Crop the session header at 2× and save one PNG. */
-async function captureHead(page, name, file) {
+async function captureHead(page, name) {
   const rect = await page.evaluate(`(() => {
     const head = document.querySelector('.chat-head');
     if (!head) return null;
