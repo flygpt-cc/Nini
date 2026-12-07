@@ -231,4 +231,3 @@ async def test_subagent_tail_block_is_not_rendered_on_opencode() -> None:
         await settle(pilot, 0.2)
         assert app.subagents_supported(app.store.active) is True
         assert "⇉" in transcript_text(app)
-

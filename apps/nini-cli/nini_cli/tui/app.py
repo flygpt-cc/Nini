@@ -1370,9 +1370,7 @@ class NiniTUIApp(App[None]):
 
         return feature_supported(self.agent_catalogue(), self.active_agent(session), feature)
 
-    def agent_unavailable(
-        self, feature: str, session: SessionData | None = None
-    ) -> str | None:
+    def agent_unavailable(self, feature: str, session: SessionData | None = None) -> str | None:
         """The one line a disabled entry shows, or `None` when it is available."""
 
         if self.agent_supports(feature, session):
