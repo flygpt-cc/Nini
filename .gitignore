@@ -57,3 +57,6 @@ apps/mobile/android/
 
 # Local scratch work (never committed, never linted)
 .scratch/
+
+# 架构评审临时产物（文档落 ~/skill-workstation/docs/arch-design）
+.arch-review-tmp/
