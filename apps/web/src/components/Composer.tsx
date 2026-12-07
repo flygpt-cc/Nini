@@ -44,6 +44,12 @@ import {
 } from '../lib/desktop';
 import { t } from '../lib/i18n';
 import {
+  resolveComposerEnter,
+  resolveComposerStop,
+  supportsSteer,
+  type Delivery,
+} from '../lib/steer';
+import {
   matchSkills,
   normalizeSkills,
   skillDetail,
@@ -182,6 +188,9 @@ export function Composer() {
   const newSession = useStore((state) => state.newSession);
   const notify = useStore((state) => state.notify);
   const abort = useStore((state) => state.abort);
+  /** `prompt.steer` gates every new key/Stop/break behaviour (§5). */
+  const capabilities = useStore((state) => state.server?.capabilities);
+  const steerOn = supportsSteer(capabilities);
   /** Menu copy (group titles, hints) is `t()`-built inside a memo: re-render
    *  and re-compute when the language flips. */
   const lang = useLang();
@@ -793,6 +802,19 @@ export function Composer() {
     clearAttachments();
   }, [sessionId, clearAttachments]);
 
+  // ADR-0007 stage 3: a chip withdrawal hands its body back through the store
+  // (the store cannot reach this textarea). `nonce` re-applies a repeat take.
+  const draftRefill = useStore((state) => state.draftRefill);
+  const lastRefillNonce = useRef(0);
+  useEffect(() => {
+    if (!draftRefill || draftRefill.sessionId !== sessionId) return;
+    if (draftRefill.nonce <= lastRefillNonce.current) return;
+    lastRefillNonce.current = draftRefill.nonce;
+    setText(draftRefill.text);
+    setTrigger(null);
+    focusEnd(draftRefill.text.length);
+  }, [draftRefill, sessionId]);
+
   // Object URLs outlive a state update; revoke them when the composer unmounts.
   useEffect(
     () => () => {
@@ -801,7 +823,7 @@ export function Composer() {
     [],
   );
 
-  const submit = async (options?: { priority?: boolean }) => {
+  const submit = async (options?: { priority?: boolean; delivery?: Delivery }) => {
     if (!canSend) return;
     const value = text;
     const images = readyAttachments;
@@ -814,14 +836,29 @@ export function Composer() {
     setTrigger(null);
     commitAttachments([]);
     const outcome = await sendPrompt(value, images, options);
-    if (outcome === 'queue-full') {
-      // 「队列已满」 is not a send: restore the text and the uploaded chips.
+    if (outcome === 'queue-full' || (outcome === 'failed' && options?.delivery === 'break')) {
+      // 「队列已满」 / a refused break is not a send: restore the draft + chips.
       setText(value);
       commitAttachments(staged);
     } else {
       for (const item of staged) URL.revokeObjectURL(item.preview);
     }
     focusEnd();
+  };
+
+  /**
+   * The filled slot while a turn runs: `break` on a steer-capable runtime
+   * (interrupts and sends the draft, without clearing the FIFO), the legacy
+   * `abort` otherwise (§8). `break` needs a body — the service rejects an empty
+   * prompt — so an empty draft falls back to `abort`.
+   */
+  const onStop = () => {
+    const action = resolveComposerStop(steerOn);
+    if (action === 'break' && canSend) {
+      void submit({ delivery: 'break' });
+      return;
+    }
+    void abort();
   };
 
   // ------------------------------------------------------------- desktop glue
@@ -968,9 +1005,20 @@ export function Composer() {
     }
     if (event.key === 'Enter' && !event.shiftKey) {
       event.preventDefault();
-      // Alt+Enter (and ⌘+Enter on macOS) = priority send: jump the queue when
-      // the turn is busy, behave exactly like a normal send when it is idle.
-      void submit({ priority: event.altKey || event.metaKey });
+      // §8 mapping: busy + `prompt.steer` → Enter steers, ctrl+Enter queues.
+      // Idle / no capability → today's send, with no `delivery` on the wire.
+      const decision = resolveComposerEnter({
+        key: event.key,
+        shiftKey: event.shiftKey,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        busy: running,
+        supportsSteer: steerOn,
+      });
+      if (decision.action === 'submit') {
+        void submit({ priority: decision.priority, delivery: decision.delivery });
+      }
     }
   };
 
@@ -1258,9 +1306,10 @@ export function Composer() {
               className="btn danger composer-send is-stop"
               data-composer-stop="1"
               data-tone="stop"
+              data-composer-stop-mode={steerOn ? 'break' : 'abort'}
               aria-label={t('action.stop')}
               title={t('action.stop')}
-              onClick={() => void abort()}
+              onClick={onStop}
             >
               <span className="composer-send-glyph" aria-hidden="true">
                 ■

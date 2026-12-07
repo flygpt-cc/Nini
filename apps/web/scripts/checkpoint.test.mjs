@@ -56,9 +56,7 @@ const {
   markerTitle,
   pauseText,
 } = await build.load('lib/checkpoint.js');
-const { setLang } = await import(
-  new URL(`file://${path.join(build.outDir, 'lib/i18n.js')}`).href
-);
+const { setLang } = await import(new URL(`file://${path.join(build.outDir, 'lib/i18n.js')}`).href);
 
 test.after(() => build.cleanup());
 
@@ -116,9 +114,7 @@ const checkpoint = (messageId, attempt, extra = {}) => ({
 
 test('turn.checkpoint 只写 checkpoints（不新增请求、不新增消息/part）', () => {
   const base = emptyState();
-  const { state, patch } = apply(base, [
-    envelope(1, 'turn.checkpoint', checkpoint('msg_a1', 1)),
-  ]);
+  const { state, patch } = apply(base, [envelope(1, 'turn.checkpoint', checkpoint('msg_a1', 1))]);
 
   const list = state.checkpoints[SESSION];
   assert.ok(Array.isArray(list), '会话下必须有 checkpoints 数组');
@@ -133,11 +129,7 @@ test('turn.checkpoint 只写 checkpoints（不新增请求、不新增消息/par
   assert.equal(entry.tokensUsed, 82_000);
   assert.equal(entry.elapsedMs, 540_000);
   assert.equal(entry.turnId, undefined, '没有 turn_id 时不编造');
-  assert.equal(
-    entry.at,
-    Date.parse('2026-12-04T10:00:01.000Z'),
-    'at 取事件 ts（重放落在同一行）',
-  );
+  assert.equal(entry.at, Date.parse('2026-12-04T10:00:01.000Z'), 'at 取事件 ts（重放落在同一行）');
 
   // The whole patch is the trace + the seq cursor. Anything else would mean the
   // event grew a side effect (a message, a part, a toast …).
@@ -152,9 +144,7 @@ test('turn.checkpoint 带上回合键（turnKey = 打开本回合的用户消息
     ...emptyState(),
     turnKey: { [SESSION]: 'msg_user1' },
   };
-  const { state } = apply(base, [
-    envelope(1, 'turn.checkpoint', checkpoint('msg_a1', 2)),
-  ]);
+  const { state } = apply(base, [envelope(1, 'turn.checkpoint', checkpoint('msg_a1', 2))]);
   assert.equal(state.checkpoints[SESSION][0].turnId, 'msg_user1');
 });
 
@@ -202,7 +192,11 @@ test('标记按 message_id 分组：同一消息多次只画一行，n 取最大
   const { state } = apply(
     emptyState(),
     Array.from({ length: 4 }, (_, index) =>
-      envelope(index + 1, 'turn.checkpoint', checkpoint(index < 2 ? 'msg_a1' : 'msg_a2', index + 1)),
+      envelope(
+        index + 1,
+        'turn.checkpoint',
+        checkpoint(index < 2 ? 'msg_a1' : 'msg_a2', index + 1),
+      ),
     ),
   );
   const marks = checkpointMarkers(state.checkpoints[SESSION]);
@@ -395,7 +389,10 @@ test('新回合开始（turn.started）清掉上一条暂停提示', () => {
   assert.ok(state.checkpointExhausted[SESSION]);
 
   ({ state } = apply(state, [
-    envelope(2, 'turn.started', { message_id: 'msg_user2', started_at: '2026-12-04T10:05:00.000Z' }),
+    envelope(2, 'turn.started', {
+      message_id: 'msg_user2',
+      started_at: '2026-12-04T10:05:00.000Z',
+    }),
   ]));
   assert.equal(state.checkpointExhausted[SESSION], undefined);
   assert.equal(state.sessions[SESSION].status, 'running');
@@ -436,6 +433,7 @@ test('老服务（没有 §34 事件）不产生任何可渲染的东西', () =>
 
 const chatView = readFileSync(path.join(SRC, 'components/ChatView.tsx'), 'utf8');
 const useStoreSrc = readFileSync(path.join(SRC, 'store/useStore.ts'), 'utf8');
+const steerSrc = readFileSync(path.join(SRC, 'lib/steer.ts'), 'utf8');
 const css = readFileSync(path.join(SRC, 'index.css'), 'utf8');
 
 /** Body of one CSS rule, matched literally (no CSS parser in the repo). */
@@ -476,23 +474,35 @@ test('点击「继续」走 sendPrompt(继续) 且带 continuation 标记', () =
   );
   assert.match(handler, /continuationSend\(\)/, '文案+标记来自同一个纯函数');
   assert.match(handler, /sendPrompt\(text, undefined, options\)/, '复用现有 sendPrompt');
-  assert.match(handler, /if \(outcome === 'failed'\) setDismissedPauseAt\(null\)/, '失败要把提示条放回');
+  assert.match(
+    handler,
+    /if \(outcome === 'failed'\) setDismissedPauseAt\(null\)/,
+    '失败要把提示条放回',
+  );
   // No automatic send: nothing may call continuePaused outside the button.
   const calls = chatView.match(/continuePaused\(\)/g) ?? [];
   assert.equal(calls.length, 1, '只由按钮触发，不自动发送');
 });
 
 test('continuation 只是 UI 标记，prompt 体不变（不改协议）', () => {
-  const body = useStoreSrc.slice(
-    useStoreSrc.indexOf('const promptBody = ('),
-    useStoreSrc.indexOf('const postPrompt = async'),
+  // Since §36 the body builder lives in `lib/steer.ts` and is shared by every
+  // delivery; the prompt body must still carry `queue:true` and the request id,
+  // and `continuation` must stay a UI-only tag.
+  const body = steerSrc.slice(
+    steerSrc.indexOf('export function buildPromptBody'),
+    steerSrc.indexOf('return body;'),
   );
   assert.ok(body.length > 0);
   assert.doesNotMatch(body, /continuation/, 'continuation 不上线路');
   assert.match(body, /queue: true/);
   assert.match(body, /client_request_id/);
+  // The store delegates to that builder (one source for every delivery).
+  assert.match(useStoreSrc, /buildPromptBody\(/);
   // The option is accepted (and ignored) by sendPrompt, not by the wire body.
-  assert.match(useStoreSrc, /options\?: \{ priority\?: boolean; continuation\?: boolean \}/);
+  assert.match(
+    useStoreSrc,
+    /options\?: \{ priority\?: boolean; continuation\?: boolean; delivery\?: Delivery \}/,
+  );
   assert.deepEqual(continuationSend(), {
     text: CONTINUATION_PROMPT,
     options: { continuation: true },

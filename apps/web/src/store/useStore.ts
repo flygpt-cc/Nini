@@ -57,6 +57,7 @@ import {
   QUEUE_MAX,
 } from '../lib/queue';
 import type { PromptAttachment } from '../lib/upload';
+import { buildPromptBody, type Delivery } from '../lib/steer';
 import type {
   ConnState,
   Decision,
@@ -179,6 +180,12 @@ export interface WebStore extends DataState {
   loadingMoreSessions: boolean;
   /** Why the last "load more" failed; renders an inline retry row (no toast). */
   sessionLoadError: string | null;
+  /**
+   * ADR-0007 stage 3: a withdrawn steer's body, waiting to be loaded into the
+   * composer. The store cannot reach the textarea directly, so a versioned
+   * one-shot handoff bridges them (`nonce` makes a repeat withdrawal re-apply).
+   */
+  draftRefill: { sessionId: string; text: string; nonce: number } | null;
 
   connectLive(config: ConnectionConfig): Promise<void>;
   connectMock(): Promise<void>;
@@ -299,7 +306,7 @@ export interface WebStore extends DataState {
   sendPrompt(
     text: string,
     attachments?: PromptAttachment[],
-    options?: { priority?: boolean; continuation?: boolean },
+    options?: { priority?: boolean; continuation?: boolean; delivery?: Delivery },
   ): Promise<SendOutcome>;
 
   /** Contract §28: refresh a session's queue (`GET /queue`, failures silent). */
@@ -315,6 +322,15 @@ export interface WebStore extends DataState {
   /** Hide the "model cannot read images" banner (after switching model / dropping it). */
   dismissImageNotice(): void;
   abort(): Promise<void>;
+  /**
+   * ADR-0007 stage 3: take a steer chip back into the composer.
+   *
+   * **Local semantics only**: ADR-0007 defines no client retract verb for this
+   * stage, so the service still owns the row; we hide the chip, refill the
+   * draft and mark the id so a later `message.updated` cannot resurrect it.
+   * `mode` only picks the post-action hint (withdraw vs. re-deliver).
+   */
+  retractSteer(messageId: string, mode?: 'withdraw' | 'switch'): string;
   /**
    * `POST /api/permissions/{id}`. `scope` / `tool` (contract §23) are applied
    * only to an allow: `turn` covers the rest of this turn, `session` the whole
@@ -430,6 +446,11 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   ptyVersion: 0,
   checkpoints: {},
   checkpointExhausted: {},
+  steerMeta: {},
+  steerRetracted: {},
+  breakLines: {},
+  evicted: {},
+  turnPhase: {},
 };
 
 /**
@@ -594,6 +615,11 @@ function dataStateOf(state: WebStore): DataState {
     ptyVersion: state.ptyVersion,
     checkpoints: state.checkpoints,
     checkpointExhausted: state.checkpointExhausted,
+    steerMeta: state.steerMeta,
+    steerRetracted: state.steerRetracted,
+    breakLines: state.breakLines,
+    evicted: state.evicted,
+    turnPhase: state.turnPhase,
   };
 }
 
@@ -651,18 +677,24 @@ export const useStore = create<WebStore>()((set, get) => {
    * The exact body sent to `POST …/prompt`. It **always** declares `queue:true`:
    * an idle session runs it immediately (`200`), a busy one queues it (`202`) —
    * so a send racing a just-started turn is never refused with a `409`.
+   *
+   * `delivery` is pure additive (§36): `buildPromptBody` appends it **last** and
+   * only when set, so a runtime without `prompt.steer` sends a body byte-for-byte
+   * identical to the pre-§36 shape.
    */
   const promptBody = (
     text: string,
     attachments: PromptAttachment[] | undefined,
     priority: boolean,
-  ): Record<string, unknown> => ({
-    text,
-    ...(attachments && attachments.length > 0 ? { attachments } : {}),
-    client_request_id: newClientRequestId(),
-    queue: true,
-    ...(priority ? { priority: true } : {}),
-  });
+    delivery?: Delivery,
+  ): Record<string, unknown> =>
+    buildPromptBody({
+      text,
+      attachments,
+      priority,
+      delivery,
+      clientRequestId: newClientRequestId(),
+    });
 
   const postPrompt = async (
     transport: NiniClient,
@@ -708,13 +740,53 @@ export const useStore = create<WebStore>()((set, get) => {
     }
   };
 
-  /** Optimistic status + one send + the queued / busy / image / 429 paths. */
+  /**
+   * Insert the user row a delivery response already named, before its
+   * `message.created` frame lands. The event merge is authoritative: when the
+   * row is already present we never overwrite it (it may carry parts we lack).
+   */
+  const insertOptimisticUser = (
+    sessionId: string,
+    messageId: string,
+    text: string,
+    data?: Message['data'],
+  ): void => {
+    const state = get();
+    if (state.messageById[messageId]) return;
+    const partId = `${messageId}:p0`;
+    const order = state.messages[sessionId] ?? [];
+    set({
+      messages: order.includes(messageId)
+        ? state.messages
+        : { ...state.messages, [sessionId]: [...order, messageId] },
+      messageById: {
+        ...state.messageById,
+        [messageId]: {
+          id: messageId,
+          session: sessionId,
+          role: 'user',
+          created_at: new Date().toISOString(),
+          status: 'completed',
+          parts: null,
+          ...(data ? { data } : {}),
+        },
+      },
+      parts: { ...state.parts, [messageId]: [partId] },
+      partById: {
+        ...state.partById,
+        [partId]: { id: partId, message_id: messageId, type: 'text', text },
+      },
+    });
+  };
+
+  /** Optimistic status + one send + the queued / steer / break / busy paths. */
   const sendTo = async (
     sessionId: string,
     text: string,
     transport: NiniClient,
     attachments?: PromptAttachment[],
     priority = false,
+    delivery?: Delivery,
   ): Promise<SendOutcome> => {
     const previous = get().sessions[sessionId];
     const previousStatus = previous?.status;
@@ -723,11 +795,14 @@ export const useStore = create<WebStore>()((set, get) => {
       busyNotice: null,
       imageNotice: null,
     });
-    if (previous) {
+    // A break must not claim a new turn locally: on the 202 exit the old turn is
+    // still running and the daemon starts the queued message after it retires.
+    // So only ordinary sends optimistically flip the status to `running`.
+    if (previous && delivery !== 'break') {
       set({ sessions: { ...get().sessions, [sessionId]: { ...previous, status: 'running' } } });
     }
-    // A queued / failed send never started a turn: put the status back so the
-    // composer does not show a phantom 「停止」.
+    // A queued / failed / break send that started nothing restores the status so
+    // the composer does not show a phantom 「停止」 (break 202 keeps the old one).
     const restoreStatus = (): void => {
       const current = get().sessions[sessionId];
       if (current && previousStatus && previousStatus !== 'running') {
@@ -740,7 +815,7 @@ export const useStore = create<WebStore>()((set, get) => {
       const result = await deliverPrompt(
         transport,
         sessionId,
-        promptBody(text, attachments, priority),
+        promptBody(text, attachments, priority, delivery),
       );
       if (result.queued) {
         // 202: the prompt is in the FIFO — no turn started, so release 「发送」.
@@ -762,6 +837,38 @@ export const useStore = create<WebStore>()((set, get) => {
         }));
         return 'queued';
       }
+      if (result.aborted) {
+        // break (§6.5): the message is persisted on both exits; 202 waits at the
+        // queue head (position 1). Never fabricate a `turn.started`.
+        set({ sending: { ...get().sending, [sessionId]: false } });
+        restoreStatus();
+        if (result.message_id) {
+          insertOptimisticUser(sessionId, result.message_id, text);
+          set((state) => ({
+            breakLines: {
+              ...(state.breakLines ?? {}),
+              [result.message_id as string]: {
+                queuedNext: result.queued_next === true,
+                position: result.position ?? 1,
+                keptPartial: result.kept_partial !== false,
+              },
+            },
+          }));
+        }
+        return 'sent';
+      }
+      if (result.delivered === 'steer' && result.message_id) {
+        // §4.3: the service accepted it; the chip starts at `pending`. The
+        // 90 s timeout is the service's, never inferred here.
+        set({ sending: { ...get().sending, [sessionId]: false } });
+        insertOptimisticUser(sessionId, result.message_id, text, {
+          ...(result.turn_id ? { steer_of: result.turn_id } : {}),
+          steer_state: 'pending',
+        });
+        return 'sent';
+      }
+      // `delivered:"turn"` (idle-race degradation) or a legacy 200: a normal
+      // turn; its `message.created` frames render it.
       return 'sent';
     } catch (error) {
       set({ sending: { ...get().sending, [sessionId]: false } });
@@ -957,6 +1064,7 @@ export const useStore = create<WebStore>()((set, get) => {
       sessionCursor: null,
       loadingMoreSessions: false,
       sessionLoadError: null,
+      draftRefill: null,
       ...emptyData,
     });
     try {
@@ -1063,6 +1171,7 @@ export const useStore = create<WebStore>()((set, get) => {
     sessionCursor: null,
     loadingMoreSessions: false,
     sessionLoadError: null,
+    draftRefill: null,
     providers: null,
     providersDefault: null,
     providerPresets: null,
@@ -1926,14 +2035,40 @@ export const useStore = create<WebStore>()((set, get) => {
       // still has to reach the service.
       if (!id || !transport || (!trimmed && images.length === 0)) return 'failed';
       // §34: `options.continuation` is deliberately *not* forwarded — it only
-      // tells the UI this send answers a checkpoint pause.
+      // tells the UI this send answers a checkpoint pause. `options.delivery`
+      // is the §36 dimension; it stays `undefined` when the runtime lacks the
+      // capability, which keeps the request body byte-identical to today's.
       return sendTo(
         id,
         trimmed,
         transport,
         images.length > 0 ? images : undefined,
         options?.priority === true,
+        options?.delivery,
       );
+    },
+
+    retractSteer: (messageId, mode = 'withdraw') => {
+      const state = get();
+      const message = state.messageById[messageId];
+      if (!message) return '';
+      const text = (state.parts[messageId] ?? [])
+        .map((partId) => state.partById[partId])
+        .filter((part): part is Part => Boolean(part) && part.type === 'text')
+        .map((part) => (part.type === 'text' ? part.text : ''))
+        .join('');
+      // Local-only semantic (ADR-0007 stage 3 defines no client retract verb):
+      // hide the chip, refill the draft, and remember the id so a late
+      // `message.updated` cannot resurrect it. The server still owns the row.
+      set({
+        steerRetracted: { ...(state.steerRetracted ?? {}), [messageId]: true },
+        draftRefill: { sessionId: message.session, text, nonce: Date.now() },
+      });
+      if (mode === 'switch') {
+        const queued = message.data?.steer_state === 'queued';
+        get().notify(t(queued ? 'steer.hint.switchSteered' : 'steer.hint.switchQueued'), 'info');
+      }
+      return text;
     },
 
     retryBlockedSend: async () => {
@@ -2038,6 +2173,11 @@ export const useStore = create<WebStore>()((set, get) => {
         queues: {},
         busyNotice: null,
         imageNotice: null,
+        steerMeta: {},
+        steerRetracted: {},
+        breakLines: {},
+        evicted: {},
+        turnPhase: {},
       });
       try {
         const listVersion = get().pinVersion;

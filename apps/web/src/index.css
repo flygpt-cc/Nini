@@ -7225,3 +7225,96 @@ html.nini-bg *::after {
   font-size: 11.5px;
   line-height: 1.5;
 }
+
+/* ------------------------------------------------- ADR-0007 delivery chips
+   One status line per steer message (§8). Colour carries the five-state
+   reading without adding a second visual state (`inflight` reuses `pending`):
+   brand = waiting, dim = delivered, warn = queued/break, faint = dead. */
+.steer-chip {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 3px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--bg-raised-2);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--text-muted);
+  width: fit-content;
+  max-width: 100%;
+}
+
+.steer-chip[data-steer-state='pending'],
+.steer-chip[data-steer-state='inflight'] {
+  border-color: var(--brand-line, var(--line-strong));
+  color: var(--brand, var(--text));
+}
+
+.steer-chip[data-steer-state='consumed'] {
+  color: var(--muted);
+}
+
+.steer-chip[data-steer-state='queued'] {
+  border-color: var(--warn-line, var(--line-strong));
+  color: var(--warn, var(--text-muted));
+}
+
+.steer-chip[data-steer-state='discarded'] {
+  color: var(--text-faint);
+  text-decoration: line-through;
+}
+
+.steer-chip-text {
+  white-space: pre-wrap;
+}
+
+.steer-chip-actions {
+  display: inline-flex;
+  gap: 6px;
+}
+
+.steer-chip-action {
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 18px;
+  cursor: pointer;
+}
+
+.steer-chip-action:hover {
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+
+/* Break / evicted tail lines mirror the checkpoint trace: no header, no card. */
+.break-mark,
+.evicted-mark {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  max-width: 880px;
+  margin: -8px auto 12px;
+  padding: 0 2px;
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+
+.break-mark[data-break-queued='1'] {
+  color: var(--warn, var(--muted));
+}
+
+.evicted-mark {
+  color: var(--text-faint);
+}

@@ -23,6 +23,7 @@ import type {
   ToolStatus,
 } from './types';
 import type { AttachmentState } from './upload';
+import type { SteerState } from './steer';
 
 export function rec(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -107,6 +108,7 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
   const status = str(r.status);
   const usage = rec(r.usage);
   const rawParts = Array.isArray(r.parts) ? r.parts : null;
+  const data = parseMessageData(r.data);
   return {
     id,
     session,
@@ -129,31 +131,45 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
         : undefined,
     // 失败的一轮是「没有 part 的消息」：错误只写在 `data.error` 上。这里过去白名单
     // 式重建对象，`data` 被整个丢掉，于是 provider 报错的那一轮在页面上彻底消失
-    // （只剩上一段的 `⚙ 20 次工具调用`）。保留它，并只取三个已知字段。
-    data: parseMessageData(r.data),
+    // （只剩上一段的 `⚙ 20 次工具调用`）。保留它，并只取已知字段。
     parts: rawParts
       ? rawParts.map((item) => parsePart(item, id)).filter((part): part is Part => part !== null)
       : null,
+    ...(data ? { data } : {}),
   };
 }
 
+const STEER_STATES: SteerState[] = ['pending', 'inflight', 'consumed', 'queued', 'discarded'];
+
 /**
- * `message.data` — the only carrier of a failed turn.
+ * `messages.data` — the only carrier of two things the console needs.
  *
- * `error` is a short machine code (`http_error`, `rate_limit`, …); `provider_id`
- * and `model` say *who* failed. Anything else in the blob is ignored: the console
- * has no use for the rest and a wide cast would let it leak into the DOM.
+ * 1. A **failed turn**: it has no parts at all, so `error` (a short machine code
+ *    such as `http_error` / `rate_limit`) plus `provider_id` / `model` are the
+ *    only sign that the turn died; without them the page shows a tool tally
+ *    with no outcome.
+ * 2. A **steer row** (ADR-0007 §5.2): `steer_of` / `step` / `steer_state`.
+ *
+ * Tolerant on purpose: only known keys survive, and an unknown `steer_state` is
+ * dropped rather than rendered as a bogus chip.
  */
 function parseMessageData(raw: unknown): MessageData | undefined {
-  if (!raw || typeof raw !== 'object') return undefined;
-  const r = rec(raw);
-  const error = str(r.error);
-  if (!error) return undefined;
-  return {
-    error,
-    provider_id: str(r.provider_id) || undefined,
-    model: str(r.model) || undefined,
-  };
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const data: MessageData = {};
+  const error = str(value.error);
+  if (error) {
+    data.error = error;
+    data.provider_id = str(value.provider_id) || undefined;
+    data.model = str(value.model) || undefined;
+  }
+  const steerOf = str(value.steer_of);
+  if (steerOf) data.steer_of = steerOf;
+  const step = num(value.step, NaN);
+  if (Number.isFinite(step)) data.step = step;
+  const state = str(value.steer_state) as SteerState;
+  if (STEER_STATES.includes(state)) data.steer_state = state;
+  return Object.keys(data).length > 0 ? data : undefined;
 }
 
 function parseToolStatus(value: unknown): ToolStatus {

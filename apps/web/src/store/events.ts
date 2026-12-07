@@ -26,6 +26,7 @@ import { applyQueueOrder, insertQueueItem, parseQueueItem } from '../lib/queue';
 import { insertByUpdatedAt, pinListAfterUpdate } from '../lib/sessionPin';
 import type { PromptAttachment } from '../lib/upload';
 import type {
+  BreakLine,
   Decision,
   Message,
   NiniEvent,
@@ -37,9 +38,11 @@ import type {
   QueueItem,
   Session,
   ServerInfo,
+  SteerMeta,
   TextPart,
   ToolState,
 } from '../lib/types';
+import type { SteerState, TurnPhase } from '../lib/steer';
 
 export type ToastKind = 'info' | 'success' | 'error';
 
@@ -171,6 +174,24 @@ export interface DataState {
    * 继续 action; cleared as soon as the next turn starts.
    */
   checkpointExhausted: Record<string, CheckpointPause | undefined>;
+  /**
+   * ADR-0007: event-sourced fields of one steer row that `messages.data` does
+   * not repeat (confirmed step, queue position, drop reason), keyed by message
+   * id so a `message.updated` cannot overwrite them.
+   */
+  steerMeta: Record<string, SteerMeta>;
+  /**
+   * ADR-0007 stage 3: a locally withdrawn steer. ADR-0007 defines **no** client
+   * retract verb, so withdrawal is local-only; this marker stops a later
+   * `message.updated` from resurrecting the chip in this tab.
+   */
+  steerRetracted: Record<string, true>;
+  /** `turn.broken` / the break response, one line under the break message. */
+  breakLines: Record<string, BreakLine>;
+  /** `turn.finished.steers_evicted` per session (>0 closes the turn). */
+  evicted: Record<string, number>;
+  /** Coarse turn phase, only used to pick the `tools` pending suffix (§4.3). */
+  turnPhase: Record<string, TurnPhase>;
 }
 
 /**
@@ -254,6 +275,46 @@ function upsertPart(state: DataState, part: Part): Partial<DataState> {
       ? state.parts
       : { ...state.parts, [part.message_id]: [...order, part.id] },
   };
+}
+
+/**
+ * Record the coarse turn phase. Only `tools` matters for the pending chip
+ * (`§4.3`: the "第 N 步完成后读到" suffix is promised in the tools phase only),
+ * but the full ladder keeps the debug surface honest.
+ */
+function withPhase(
+  state: DataState,
+  sessionId: string | undefined,
+  phase: TurnPhase,
+  patch: Partial<DataState>,
+): Partial<DataState> {
+  if (!sessionId) return patch;
+  return { ...patch, turnPhase: { ...(state.turnPhase ?? {}), [sessionId]: phase } };
+}
+
+/**
+ * Move one steer row to a service-reported state and fold the event-only fields
+ * into `steerMeta` (§4.3). `consumed` / `queued` / `discarded` are terminal, so
+ * a late duplicate simply rewrites the same values.
+ */
+function withSteerState(
+  state: DataState,
+  messageId: string,
+  steerState: SteerState,
+  extra: SteerMeta = {},
+): Partial<DataState> {
+  const message = state.messageById[messageId];
+  const meta: SteerMeta = { ...state.steerMeta?.[messageId], ...extra };
+  const patch: Partial<DataState> = {
+    steerMeta: { ...(state.steerMeta ?? {}), [messageId]: meta },
+  };
+  if (message) {
+    patch.messageById = {
+      ...state.messageById,
+      [messageId]: { ...message, data: { ...(message.data ?? {}), steer_state: steerState } },
+    };
+  }
+  return patch;
 }
 
 function patchSession(
@@ -455,6 +516,20 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
   delete checkpoints[id];
   const checkpointExhausted = { ...(state.checkpointExhausted ?? {}) };
   delete checkpointExhausted[id];
+  // ADR-0007: drop this session's delivery bookkeeping too, or a reused id could
+  // resurrect a chip/break line from the previous conversation.
+  const steerMeta = { ...(state.steerMeta ?? {}) };
+  const steerRetracted = { ...(state.steerRetracted ?? {}) };
+  const breakLines = { ...(state.breakLines ?? {}) };
+  for (const messageId of removedMessages) {
+    delete steerMeta[messageId];
+    delete steerRetracted[messageId];
+    delete breakLines[messageId];
+  }
+  const evicted = { ...(state.evicted ?? {}) };
+  delete evicted[id];
+  const turnPhase = { ...(state.turnPhase ?? {}) };
+  delete turnPhase[id];
 
   // Deleting the open session opens the row that followed it, then the one
   // before it, then whatever is left — never a dangling `undefined` while the
@@ -488,6 +563,11 @@ export function forgetSession(state: DataState, id: string): Partial<DataState> 
     turnKey,
     checkpoints,
     checkpointExhausted,
+    steerMeta,
+    steerRetracted,
+    breakLines,
+    evicted,
+    turnPhase,
     permissions: state.permissions.filter((entry) => entry.request.session !== id),
     policyNotices: (state.policyNotices ?? []).filter((notice) => notice.session !== id),
     busyNotice: state.busyNotice?.sessionId === id ? null : state.busyNotice,
@@ -587,6 +667,9 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       return {
         ...patchSession(state, sessionId, { status: 'running' }),
         ...(withoutExhausted(state, sessionId) ?? {}),
+        turnPhase: { ...(state.turnPhase ?? {}), [sessionId]: 'thinking' },
+        // A new turn resets the previous turn's eviction line.
+        evicted: { ...(state.evicted ?? {}), [sessionId]: 0 },
       };
     }
 
@@ -655,17 +738,83 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
           },
         };
       }
+      patch.turnPhase = { ...(state.turnPhase ?? {}), [sessionId]: 'idle' };
+      // §7.6: steers pushed out of the window are counted, never silently lost.
+      patch.evicted = {
+        ...(state.evicted ?? {}),
+        [sessionId]: Math.max(0, num(data.steers_evicted)),
+      };
       return patch;
+    }
+
+    /* ------------------------------------------------- mid-turn delivery */
+    case 'turn.steered': {
+      // §4.3: `consumed` is the terminal, service-confirmed state. The event
+      // carries the *confirmed* step, which `messages.data.step` does not.
+      const messageId = str(data.message_id);
+      if (!messageId) return null;
+      const confirmed = num(data.step, NaN);
+      return withSteerState(state, messageId, 'consumed', {
+        ...(Number.isFinite(confirmed) ? { step: confirmed } : {}),
+      });
+    }
+
+    case 'turn.steer_dropped': {
+      // §4.3: `outcome` is `queued` (delivered next turn) or `discarded`
+      // (withdrawn / deleted). Never both, never a reversal afterwards.
+      const messageId = str(data.message_id);
+      if (!messageId) return null;
+      const outcome = str(data.outcome, 'queued') === 'discarded' ? 'discarded' : 'queued';
+      const position = num(data.position, NaN);
+      const reason = str(data.reason);
+      return withSteerState(state, messageId, outcome, {
+        ...(Number.isFinite(position) ? { position } : {}),
+        ...(reason ? { reason } : {}),
+      });
+    }
+
+    case 'turn.broken': {
+      // The single break receipt (both exits). Rendered under its message.
+      const messageId = str(data.message_id);
+      if (!messageId) return null;
+      const position = num(data.position, NaN);
+      return {
+        breakLines: {
+          ...(state.breakLines ?? {}),
+          [messageId]: {
+            queuedNext: data.queued_next === true,
+            ...(Number.isFinite(position) ? { position } : {}),
+            keptPartial: data.kept_partial !== false,
+          },
+        },
+      };
+    }
+
+    case 'turn.break_failed': {
+      // The turn refused to retire. The message is still persisted; the line
+      // must tell the user to restart rather than promise a late send (§6.5.5).
+      const messageId = str(data.message_id);
+      if (!messageId) return null;
+      return {
+        breakLines: {
+          ...(state.breakLines ?? {}),
+          [messageId]: { queuedNext: false, keptPartial: true },
+        },
+      };
     }
 
     case 'message.created':
     case 'message.updated': {
       const message = parseMessage(data.message, sessionId ?? '');
       if (!message) return null;
+      // ADR-0007 stage 3: withdrawal is local (no server verb), so a later
+      // `message.updated` must never resurrect a chip this tab already dropped.
+      if (state.steerRetracted?.[message.id]) return null;
       const patch = upsertMessage(state, message);
       // A new user message opens a turn: the approval counter starts at 1 and
-      // policy approvals are bucketed under this message id from now on.
-      if (message.role === 'user') {
+      // policy approvals are bucketed under this message id from now on. A
+      // steer row is *not* a turn opener (§4.3), so it must not steal the key.
+      if (message.role === 'user' && !message.data?.steer_of) {
         return {
           ...patch,
           turnPermissionCount: { ...state.turnPermissionCount, [message.session]: 0 },
@@ -766,16 +915,17 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const existing = state.partById[partId];
       if (!existing) {
         const part: TextPart = { id: partId, message_id: messageId, type: 'text', text: delta };
-        return upsertPart(state, part);
+        return withPhase(state, sessionId, 'generating', upsertPart(state, part));
       }
       if (existing.type !== 'text' && existing.type !== 'reasoning') return null;
       // Deltas accumulate per (message_id, part_id). A part id reused by another
       // message must never absorb this message's text (that would interleave two
       // transcripts); the duplicate-seq guard in the store already drops replays.
       if (messageId && existing.message_id && existing.message_id !== messageId) return null;
-      return {
+      const patch: Partial<DataState> = {
         partById: { ...state.partById, [partId]: { ...existing, text: existing.text + delta } },
       };
+      return existing.type === 'text' ? withPhase(state, sessionId, 'generating', patch) : patch;
     }
 
     case 'tool.call': {
@@ -801,7 +951,7 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         tool,
         state: nextState,
       };
-      return upsertPart(state, part);
+      return withPhase(state, sessionId, 'tools', upsertPart(state, part));
     }
 
     case 'tool.result': {

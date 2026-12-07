@@ -18,6 +18,7 @@ import type {
 } from '@nini/sdk-ts';
 
 import type { AttachmentState } from './upload';
+import type { SteerState } from './steer';
 
 export type { ConnState, EventEnvelope, FileContent, FileNode } from '@nini/sdk-ts';
 export type { PtyHandle, PtyStatus, PermissionDecision } from '@nini/sdk-ts';
@@ -246,10 +247,18 @@ export type Part = TextPart | ReasoningPart | ToolPart | FilePart;
  * bare `⚙ 20 次工具调用` line with no sign of the failure.
  */
 export interface MessageData {
+  /** Short machine code (`http_error`, `rate_limit`, …) of the turn that died. */
   error?: string;
+  /** Who failed the turn (absent on a turn that completed). */
   provider_id?: string;
   model?: string;
   usage?: Usage;
+  /** ADR-0007: the turn's opening user message id; present only on a steer row. */
+  steer_of?: string;
+  /** Step the steer was submitted at (used by the pending/tools suffix). */
+  step?: number;
+  /** The five-state delivery status (§4.3). */
+  steer_state?: SteerState;
 }
 
 /** Message + console-only status/usage extracted from events or history. */
@@ -260,8 +269,33 @@ export interface Message {
   created_at: string;
   status?: MessageStatus;
   usage?: Usage;
+  /**
+   * The only carrier of both a failed turn (`error`) and a steer row
+   * (`steer_of`/`step`/`steer_state`); absent when neither applies.
+   */
   data?: MessageData;
   parts?: Part[] | null;
+}
+
+/**
+ * Event-sourced fields the service does *not* repeat on `messages.data`:
+ * the confirmed read step (`turn.steered.step`), the queue position
+ * (`turn.steer_dropped.position`) and the drop reason. Keyed by message id.
+ */
+export interface SteerMeta {
+  /** `turn.steered.step` — the step the model actually read it at. */
+  step?: number;
+  /** `turn.steer_dropped.position` — 1-based FIFO position. */
+  position?: number;
+  /** `turn.steer_dropped.reason` (diagnostics only). */
+  reason?: string;
+}
+
+/** `turn.broken` / the break response, rendered as one transcript line. */
+export interface BreakLine {
+  queuedNext: boolean;
+  position?: number;
+  keptPartial?: boolean;
 }
 
 /** Attachment metadata exposed by the queue API/events (never base64, §28.1). */

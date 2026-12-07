@@ -118,6 +118,15 @@ export interface PromptWireResult {
   message_id?: string;
   queue_id?: string;
   position?: number;
+  /** §36: `steer` (accepted mid-turn) or `turn` (idle-race degradation). */
+  delivered?: 'steer' | 'turn';
+  /** §36: always `accepted` on a steer response (never a fake "injected"). */
+  delivery_state?: string;
+  turn_id?: string;
+  /** break: `true` on either exit; `queued_next` separates 200 from 202. */
+  aborted?: boolean;
+  queued_next?: boolean;
+  kept_partial?: boolean;
 }
 
 /** Normalise the prompt response; a missing `queued` means a normal turn (200). */
@@ -130,6 +139,15 @@ export function parsePromptResponse(raw: unknown): PromptWireResult {
   if (messageId) result.message_id = messageId;
   if (queueId) result.queue_id = queueId;
   if (Number.isFinite(position)) result.position = position;
+  const delivered = str(value.delivered);
+  if (delivered === 'steer' || delivered === 'turn') result.delivered = delivered;
+  const deliveryState = str(value.delivery_state);
+  if (deliveryState) result.delivery_state = deliveryState;
+  const turnId = str(value.turn_id);
+  if (turnId) result.turn_id = turnId;
+  if (typeof value.aborted === 'boolean') result.aborted = value.aborted;
+  if (typeof value.queued_next === 'boolean') result.queued_next = value.queued_next;
+  if (typeof value.kept_partial === 'boolean') result.kept_partial = value.kept_partial;
   return result;
 }
 
