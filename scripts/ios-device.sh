@@ -67,7 +67,7 @@ fi
 # back to the Mac). Say what is actually wrong instead.
 # Listed is not enough: a locked/unplugged phone shows up as `unavailable`, and
 # that is exactly the state where xcodebuild falls back to "My Mac".
-if ! xcrun devicectl list devices 2>/dev/null | grep "$DEVICE" | grep -qw "available"; then
+if ! xcrun devicectl list devices 2>/dev/null | grep "$DEVICE" | grep -qwE "available|connected"; then
   cat >&2 <<EOF
 device $DEVICE is not available right now:
   - unlock the iPhone and keep the screen on;
