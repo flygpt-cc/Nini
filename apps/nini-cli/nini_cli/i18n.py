@@ -908,6 +908,9 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "先启动一个：`nini serve`，或设置 NINI_SERVICE_URL",
         "start one with `nini serve`, or set NINI_SERVICE_URL",
     ),
+    # Delayed stderr line (`nini_cli.progress`) while a command waits on the
+    # daemon; stdout is never touched, so `--json` stays parseable.
+    "cli.progress.connecting": ("正在连接…", "Connecting…"),
     "cli.hint.startDetached": (
         "先启动它：`nini serve --detach`；否则命令会替你启动，"
         "除非 `--no-auto-start` / {env}=1 / `auto_start = false` 关掉了自动启动",
@@ -993,6 +996,12 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.status.tokenMode": ("权限 {mode} —— 应为 600", "mode {mode} — should be 600"),
     "cli.status.pidStale": ("{pid}（过期 pid 文件 {path}）", "{pid} (stale pid file {path})"),
     "cli.status.pidDetached": ("{pid}（后台运行，{path}）", "{pid} (detached, {path})"),
+    # `nini status` runs its probes in parallel with a 1.5 s cap each; a probe
+    # that misses the cap is reported in the `auth` row instead of hanging.
+    "cli.status.probeTimeout": (
+        "{seconds} 秒内没有响应",
+        "no answer within {seconds}s",
+    ),
     "cli.status.context": (
         "{title}：丢弃 {dropped} 条消息 · 截断 {truncated} 条",
         "{title}: {dropped} messages dropped · {truncated} truncated",
