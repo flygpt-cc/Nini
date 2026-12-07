@@ -465,19 +465,24 @@ class AgentRouter:
                 candidates.append(core.id)
         try:
             for agent_id in candidates:
-                runtime = self.registry.runtime(agent_id)
-                hook = getattr(runtime, "list_pinned_sessions", None)
-                if not callable(hook):
-                    continue
+                # Everything below can fail because this agent is *right now*
+                # being reaped or restarted: `runtime()` raises `AdapterFailed`
+                # once the entry is gone, and the hook itself may die mid-call.
+                # One vanishing agent must cost only its own pins — an exception
+                # escaping here would make the whole block look like "no pins".
                 try:
+                    runtime = self.registry.runtime(agent_id)
+                    hook = getattr(runtime, "list_pinned_sessions", None)
+                    if not callable(hook):
+                        continue
                     live = await hook(size)
+                    for session in live:
+                        claimed = self._claim(session, agent_id=agent_id)
+                        if claimed is not None and claimed.pinned_at is not None:
+                            rows.setdefault(claimed.id, claimed)
                 except Exception as exc:  # one broken agent must not blind the block
                     log.warning("agent %s did not list pinned sessions: %s", agent_id, exc)
                     continue
-                for session in live:
-                    claimed = self._claim(session, agent_id=agent_id)
-                    if claimed is not None and claimed.pinned_at is not None:
-                        rows.setdefault(claimed.id, claimed)
         finally:
             if started_core:
                 self.registry.release(core.id)
@@ -486,27 +491,44 @@ class AgentRouter:
 
     # ------------------------------------------------- agent history (optional)
     def history_supported(self) -> bool:
-        """True when at least one *running* agent can browse its own sessions.
+        """True when at least one agent behind the router can browse its own sessions.
 
         Capabilities only exist after a handshake, and listing must never
         cold-start every configured agent, so this answers from the agents that
         are up. ``start()`` warms the default profile, which is enough for
         ``/api/info`` to tell the truth on a normally configured daemon.
+
+        ADR-0006 (`7a376c6`): an external profile that is merely cold-started
+        cannot be probed, but the UI needs the entry before the first call, so it
+        gets the benefit of the doubt. That guess is the *last* word, not the
+        first: a connected external agent that answered "no ``sessions.remote``"
+        is a **known negative** and must not be overruled by "some profile that
+        never answered might". That inversion is how ``/api/info`` used to
+        advertise a history tab that answered 501 the moment it was clicked.
+
+        A core profile never counts as that negative: it cannot serve
+        ``sessions.remote`` by construction, so its "no" says nothing about the
+        external agents, and letting it veto the guess would hide the entry until
+        someone happens to use the external agent once.
         """
+        known_negative = False
         for agent_id in self.registry.running():
             try:
                 runtime = self.registry.runtime(agent_id)
+                capabilities = getattr(runtime, "capabilities", None) or {}
+                transport = self.registry.spec(agent_id).transport
             except Exception:  # noqa: BLE001 - a capability probe must not raise
                 continue
-            if runtime.capabilities.get("sessions.remote"):
+            if capabilities.get("sessions.remote"):
                 return True
-        # An external profile that is merely cold-started cannot be probed, but
-        # the UI needs the entry before the first call. Advertising it for any
-        # non-core profile is honest enough: if that adapter turns out not to
-        # implement history, the endpoints answer 501 and the panel says so.
-        if any(spec.transport != "core" for spec in self.registry.specs):
-            return True
-        return False
+            if transport != "core":
+                # Connected, external, and it did not declare the bit: a real answer.
+                known_negative = True
+        if known_negative:
+            return False
+        # Nothing external has answered yet (nothing is up, or only the in-process
+        # core is): advertise for any configured external profile.
+        return any(spec.transport != "core" for spec in self.registry.specs)
 
     async def _history_runtime(self, agent_id: str) -> RemoteRuntime:
         """The runtime for *agent_id*, acquired for one history call.

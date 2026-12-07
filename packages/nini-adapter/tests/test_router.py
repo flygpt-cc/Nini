@@ -602,3 +602,23 @@ async def test_a_core_only_router_never_advertises_agent_history() -> None:
     registry = AgentRegistry([spec], factory=lambda s: _FakeCore())
     router = AgentRouter(registry, bindings=SessionBindings())
     assert router.history_supported() is False
+
+
+@pytest.mark.asyncio
+async def test_a_running_core_does_not_veto_a_cold_external_profile() -> None:
+    """ADR-0006 `7a376c6`: the in-process core's "no" says nothing about an adapter.
+
+    Core cannot serve `sessions.remote` by construction, so a warmed core must not
+    hide the history entry of an external agent that has simply not been used yet.
+    Only a *connected external* agent that answers "no" is a known negative.
+    """
+    core = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    external = AgentSpec(id="ext", command=["true"], restart=False)
+    registry = AgentRegistry([core, external], factory=lambda s: _FakeCore())
+    router = AgentRouter(registry, bindings=SessionBindings())
+    await registry.acquire("nini")  # core is up, `ext` stays cold
+    try:
+        assert registry.running() == ["nini"]
+        assert router.history_supported() is True
+    finally:
+        registry.release("nini")
