@@ -43,6 +43,10 @@ export interface Palette {
 
   error: string;
   warn: string;
+  /** §4 `denied`: a refusal is not a failure — softer ink than `error`. */
+  errorMuted: string;
+  /** §4 `approved`: a live-only trace, never alarm-coloured. */
+  successMuted: string;
 
   /** solid primary action ground */
   primary: string;
@@ -77,6 +81,8 @@ export const darkColors: Palette = {
 
   error: '#C25B5B',
   warn: '#C9A227',
+  errorMuted: '#8E6363',
+  successMuted: '#4C8A6F',
 
   primary: '#E0E0E0',
   onPrimary: '#000000',
@@ -109,6 +115,8 @@ export const lightColors: Palette = {
 
   error: '#A33B3B',
   warn: '#8A6D00',
+  errorMuted: '#8C6666',
+  successMuted: '#2E7A57',
 
   primary: '#141414',
   onPrimary: '#FFFFFF',
@@ -150,10 +158,7 @@ export function paletteFor(resolved: ResolvedTheme): Palette {
  * as an explicit choice (leaving `system` is intentional — otherwise the button
  * would look broken to a user on a system that keeps returning the same value).
  */
-export function togglePref(
-  pref: ThemePref,
-  system: ResolvedTheme | null | undefined,
-): ThemePref {
+export function togglePref(pref: ThemePref, system: ResolvedTheme | null | undefined): ThemePref {
   return resolveTheme(pref, system) === 'dark' ? 'light' : 'dark';
 }
 

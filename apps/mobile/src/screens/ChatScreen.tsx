@@ -19,13 +19,18 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AttachmentChips } from '../components/AttachmentChips';
+import { BackgroundRow } from '../components/BackgroundRow';
 import { CheckpointBar } from '../components/CheckpointBar';
 import { CheckpointMarker } from '../components/CheckpointMarker';
 import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
 import { ErrorBanner } from '../components/ErrorBanner';
+import { ErrorRow } from '../components/ErrorRow';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
 import { QueueBar } from '../components/QueueBar';
+import { SubagentRow } from '../components/SubagentRow';
+import { SteerChipRow } from '../components/SteerChip';
+import { ToolRunRow, type RunPartEntry } from '../components/ToolRunRow';
 import {
   composerAction,
   deliveryForAction,
@@ -105,6 +110,9 @@ import {
   sessionStatusLabel,
 } from '../store/selectors';
 import { checkpointContinuePrompt } from '../store/checkpoints';
+import { subagentSummaryOf } from '../sessions/subagents';
+import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
+import { toTranscriptMessage } from '../transcript/entries';
 import { shortModelLabel } from '../layout/details';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
@@ -219,18 +227,62 @@ export function ChatScreen({
     [steers],
   );
   /**
-   * The list is inverted: index 0 renders at the bottom, so `data[0]` is the
-   * newest message and the FlatList opens *on* the latest turn (offset 0) with
-   * no `scrollToEnd` guesswork. `onEndReached` then means "scrolled to the top".
+   * 统一对话流（design `20261207-nini-transcript-alignment.md`）：消息先折成**块**，
+   * 列表再拿块 —— 一串「只有工具/推理、没有正文」的 assistant 消息只占**一行**
+   * `run`，而不是每条一个气泡、每个 part 一张卡。
    *
    * ADR-0007: a steer row (`data.steer_of`) is *not* a turn — its chip under the
-   * opening message is the only representation, so the row itself is skipped.
+   * opening message is the only representation, so the row never reaches `group()`.
    */
-  const newestFirst = useMemo(
-    () => [...messages].reverse().filter((item) => !isSteerRow(item)),
-    [messages],
-  );
   const history = state.history[sessionId];
+  const blocks = useMemo(
+    () =>
+      group(
+        messages
+          .filter((message) => !isSteerRow(message))
+          .map((message) => toTranscriptMessage(message)),
+        {
+          // §8-5 markers are not emitted on Web yet either; the model accepts
+          // them, the merged reference (and this port) leave them out.
+          events: [],
+          // §33: the parent aggregate the session row already carries.
+          subagents: subagentSummaryOf(session),
+          // `GET /api/shell/jobs` has no phone client yet — the tail
+          // `background` row stays absent, exactly like the Web console.
+          jobs: [],
+          // No phone switch for system events; Web's default is off (§2.4).
+          showSystem: false,
+          // §2.4: the pure function cannot see the page boundary — the caller
+          // owns it (`has_more` from the history pager).
+          hasOlder: history?.hasMore === true,
+        },
+      ),
+    [messages, session, history],
+  );
+  /**
+   * The list is inverted: index 0 renders at the bottom, so `data[0]` is the
+   * newest block and the FlatList opens *on* the latest turn (offset 0) with no
+   * `scrollToEnd` guesswork. `onEndReached` then means "scrolled to the top".
+   * `reverseBlocks` returns a copy — the memoised block keys stay untouched.
+   */
+  const newestFirst = useMemo(() => reverseBlocks(blocks), [blocks]);
+  /** `id → message` for the rows that own a bubble (message/system blocks). */
+  const messageById = useMemo(() => {
+    const map = new Map<string, MessageView>();
+    for (const message of messages) map.set(message.id, message);
+    return map;
+  }, [messages]);
+  /**
+   * `partId → part + its message stamp`: an expanded run row renders the same
+   * `ToolCard`s prose does, each keeping its own wall clock (§3.3).
+   */
+  const runParts = useMemo(() => {
+    const map = new Map<string, RunPartEntry>();
+    for (const message of messages) {
+      for (const part of message.parts) map.set(part.id, { part, time: message.created_at });
+    }
+    return map;
+  }, [messages]);
   const permissions = useMemo(() => permissionsFor(state, sessionId), [state, sessionId]);
   // §28: the waiting prompts for this session, painted above the composer.
   const queued = useMemo(() => state.queues[sessionId] ?? [], [state.queues, sessionId]);
@@ -256,7 +308,7 @@ export function ChatScreen({
     for (const [messageId, count] of checkpointCounts) signature += `${messageId}:${count};`;
     return `${signature}|${checkpointStopped?.checkpoints ?? 0}`;
   }, [checkpointCounts, checkpointStopped]);
-  const listRef = useRef<FlatList<MessageView>>(null);
+  const listRef = useRef<FlatList<TranscriptBlock>>(null);
   const atBottomRef = useRef(true);
   const buttonShownRef = useRef(false);
   const jumpOpacity = useRef(new Animated.Value(0)).current;
@@ -1050,26 +1102,75 @@ export function ChatScreen({
           data={newestFirst}
           extraData={`${lang}|${checkpointSignature}|${steerSignature}|${steerTick}`}
           inverted
-          keyExtractor={(item) => item.id}
+          keyExtractor={(item) => item.key}
           renderItem={({ item }) => {
-            // ADR-0007: chips for the steers this turn read (`data.steer_of`
-            // points here) plus a break takeover's own chip.
-            const own = chipForMessage(steers, item.id);
-            const chips = [
-              ...chipsForParent(steers, item.id),
-              ...(own && own.origin === 'break' ? [own] : []),
-            ];
-            return (
-              <View>
-                <MessageBubble
-                  message={item}
-                  chips={chips}
-                  steerNow={steerNow}
-                  onSteerLongPress={openChipMenu}
-                />
-                <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
-              </View>
-            );
+            // §2.2 `message` / `system`: one bubble each. ADR-0007: chips for the
+            // steers this turn read (`data.steer_of` points here) plus a break
+            // takeover's own chip.
+            if (item.kind === 'message' || item.kind === 'system') {
+              const message = messageById.get(item.id);
+              if (!message) return null;
+              const own = chipForMessage(steers, item.id);
+              const chips = [
+                ...chipsForParent(steers, item.id),
+                ...(own && own.origin === 'break' ? [own] : []),
+              ];
+              return (
+                <View>
+                  <MessageBubble
+                    message={message}
+                    notice={item.kind === 'message' ? item.notice : undefined}
+                    chips={chips}
+                    steerNow={steerNow}
+                    onSteerLongPress={openChipMenu}
+                  />
+                  <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
+                </View>
+              );
+            }
+            // §3.2 the fold: one line, expanding into the same ToolCards.
+            if (item.kind === 'run') {
+              const entries = item.partIds
+                .map((partId) => runParts.get(partId))
+                .filter((entry): entry is RunPartEntry => entry !== undefined);
+              // ADR-0007: a break chip anchors on the message the break happened
+              // at; that message can be tool-only and therefore folded in here —
+              // the chip must not disappear with the bubble it used to sit on.
+              const runChips = item.ids
+                .map((id) => chipForMessage(steers, id))
+                .filter((chip): chip is SteerChip => chip !== null && chip.origin === 'break');
+              // §34: a checkpoint fired inside a folded turn stays visible — it
+              // anchors to one of the messages, the row is the whole run.
+              let checkpointCount = 0;
+              for (const id of item.ids) {
+                checkpointCount = Math.max(checkpointCount, checkpointCounts.get(id) ?? 0);
+              }
+              return (
+                <View>
+                  <ToolRunRow parts={entries} durationMs={item.durationMs} />
+                  {runChips.length > 0 ? (
+                    <View style={styles.runChips} testID={`run-chips-${item.key}`}>
+                      {runChips.map((chip) => (
+                        <SteerChipRow
+                          key={chip.messageId}
+                          chip={chip}
+                          now={steerNow}
+                          onLongPress={openChipMenu}
+                        />
+                      ))}
+                    </View>
+                  ) : null}
+                  <CheckpointMarker count={checkpointCount} />
+                </View>
+              );
+            }
+            if (item.kind === 'error') return <ErrorRow block={item} />;
+            // §5.1 tail blocks, fixed order `[subagent → background]`.
+            if (item.kind === 'subagent') {
+              return <SubagentRow block={item} onOpenChild={onOpenSession} />;
+            }
+            if (item.kind === 'background') return <BackgroundRow block={item} />;
+            return null;
           }}
           // Tap-to-close the sheet must not also drop the keyboard.
           keyboardShouldPersistTaps="handled"
@@ -1542,6 +1643,14 @@ const makeStyles = (colors: Palette) =>
     listContainer: {
       paddingTop: spacing.md,
       paddingBottom: spacing.md,
+    },
+    // ADR-0007 break chip under a folded run: same right-aligned rail as the
+    // chip stack inside a bubble, pulled up to hug the run row above it.
+    runChips: {
+      gap: 2,
+      paddingHorizontal: spacing.lg,
+      marginTop: -spacing.sm,
+      marginBottom: spacing.sm,
     },
     pagingHint: {
       flexDirection: 'row',

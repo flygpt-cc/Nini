@@ -1,3 +1,14 @@
+/**
+ * One `message` block (design §2.2): a user turn, an assistant turn with prose,
+ * a streaming turn, a system event — never a tool-only turn (those are folded
+ * into a `run` row by `transcript/blocks.ts`).
+ *
+ * 旧实现逐个 part 画 `ToolCard`，于是一条「12 次工具」的消息自己就是 12 张卡。
+ * 现在气泡里只管：正文（markdown / 用户原文）、折叠的 reasoning、附件、以及
+ * **就地折叠**的工具段（同一消息内的 tool part 合成一行 `⚙ N 次工具调用`，展开
+ * 才出卡；设计 §2.3 第 3 条：跨消息的折叠由 `run` 块负责，消息内不跨边界）。
+ */
+
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 
@@ -6,26 +17,11 @@ import { t } from '../i18n';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
 import type { SteerChip } from '../store/steers';
-import { radius, spacing, useThemedStyles, type Palette } from '../theme';
-import { isImageAttachment } from '../uploads/attachment';
-import { AttachmentImage } from './AttachmentImage';
-import { Markdown } from './Markdown';
+import type { TurnNotice } from '../transcript/blocks';
+import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { PartRow } from './PartRow';
 import { SteerChipRow } from './SteerChip';
-import { ToolCard } from './ToolCard';
-
-function TextPart({ part }: { part: Part }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <Text style={styles.text} selectable>
-      {part.text ?? ''}
-    </Text>
-  );
-}
-
-/** Assistant copy is markdown; user copy stays literal (what you typed is what you see). */
-function AssistantTextPart({ part, frameWidth }: { part: Part; frameWidth?: number }) {
-  return <Markdown text={part.text ?? ''} frameWidth={frameWidth} />;
-}
+import { ToolRunRow } from './ToolRunRow';
 
 /**
  * Readable width for a bubble's markdown, in points.
@@ -44,20 +40,17 @@ export function bubbleFrameWidth(rowWidth: number): number {
 /** Mirrors `bubble.maxWidth`; a ratio, so it holds on any screen size. */
 const BUBBLE_MAX_WIDTH = 0.92;
 
-function ReasoningPart({ part }: { part: Part }) {
-  const styles = useThemedStyles(makeStyles);
-  return (
-    <View style={styles.reasoning}>
-      <Text style={styles.reasoningLabel}>{t('model.reasoning')}</Text>
-      <Text style={styles.reasoningText} selectable>
-        {part.text ?? ''}
-      </Text>
-    </View>
-  );
+/** §29.2 `data.notice` → one hint line inside the bubble (token `empty_response`). */
+function noticeCopy(notice: TurnNotice): { icon: string; key: string } {
+  if (notice === 'tools_only') return { icon: '⚙', key: 'mobile.notice.toolsOnly' };
+  if (notice === 'max_iterations') return { icon: '↻', key: 'mobile.notice.maxIterations' };
+  return { icon: '∅', key: 'mobile.notice.empty' };
 }
 
 export interface MessageBubbleProps {
   message: MessageView;
+  /** `message.data.notice` as the block carries it (empty / tools_only / max_iterations). */
+  notice?: TurnNotice;
   /**
    * ADR-0007: delivery chips drawn inside the user bubble — the steers the turn
    * read (`data.steer_of` points here) and, for a break takeover, its own chip.
@@ -70,11 +63,13 @@ export interface MessageBubbleProps {
 
 export function MessageBubble({
   message,
+  notice,
   chips = [],
   steerNow = 0,
   onSteerLongPress,
 }: MessageBubbleProps) {
   const styles = useThemedStyles(makeStyles);
+  const { colors } = useTheme();
   const [rowWidth, setRowWidth] = useState(0);
   const frameWidth = bubbleFrameWidth(rowWidth);
   if (message.role === 'system') {
@@ -89,6 +84,11 @@ export function MessageBubble({
 
   const isUser = message.role === 'user';
   const hasContent = message.parts.length > 0;
+  // Tool parts of a prose message fold **inside** the bubble (§2.3 point 3):
+  // one row per message, never crossing a message boundary.
+  const tools: Part[] = isUser ? [] : message.parts.filter((part) => part.type === 'tool');
+  const rest = message.parts.filter((part) => part.type !== 'tool');
+  const hint = notice ? noticeCopy(notice) : null;
 
   return (
     <View
@@ -105,30 +105,29 @@ export function MessageBubble({
           </Text>
           <Text style={styles.time}>{formatStamp(message.created_at)}</Text>
         </View>
-        {message.parts.map((part) => {
-          if (part.type === 'tool') return <ToolCard key={part.id} part={part} />;
-          if (part.type === 'reasoning') return <ReasoningPart key={part.id} part={part} />;
-          if (part.type === 'file') {
-            // docs/UPLOADS.md: image attachments render as a thumbnail that
-            // opens full screen; anything else keeps the filename chip.
-            if (isImageAttachment(part.state ?? null)) {
-              return <AttachmentImage key={part.id} state={part.state ?? null} />;
-            }
-            return (
-              <View key={part.id} style={styles.fileChip}>
-                <Text style={styles.fileText} numberOfLines={1}>
-                  {part.text || t('files.title')}
-                </Text>
-              </View>
-            );
-          }
-          return isUser ? (
-            <TextPart key={part.id} part={part} />
-          ) : (
-            <AssistantTextPart key={part.id} part={part} frameWidth={frameWidth} />
-          );
-        })}
-        {!hasContent && !isUser ? <Text style={styles.dots}>…</Text> : null}
+        {rest.map((part) => (
+          <PartRow
+            key={part.id}
+            part={part}
+            literal={isUser}
+            frameWidth={frameWidth}
+            time={message.created_at}
+          />
+        ))}
+        {tools.length > 0 ? (
+          <ToolRunRow
+            inline
+            parts={tools.map((part) => ({ part, time: message.created_at }))}
+            durationMs={null}
+          />
+        ) : null}
+        {hint ? (
+          <View style={styles.noticeRow} testID={`message-notice-${notice}`}>
+            <Text style={[styles.noticeIcon, { color: colors.warn }]}>{hint.icon}</Text>
+            <Text style={styles.noticeText}>{t(hint.key)}</Text>
+          </View>
+        ) : null}
+        {!hasContent && !isUser && !hint ? <Text style={styles.dots}>…</Text> : null}
         {chips.length > 0 ? (
           <View style={styles.chipStack} testID={`message-chips-${message.id}`}>
             {chips.map((chip) => (
@@ -192,43 +191,21 @@ const makeStyles = (colors: Palette) =>
       fontSize: 10,
       color: colors.faint,
     },
-    text: {
-      fontSize: 15,
-      lineHeight: 22,
-      color: colors.text,
-    },
     dots: {
       fontSize: 15,
       color: colors.faint,
     },
-    reasoning: {
-      borderLeftWidth: 2,
-      borderLeftColor: colors.lineStrong,
-      paddingLeft: spacing.sm,
-      gap: 2,
+    noticeRow: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
     },
-    reasoningLabel: {
-      fontSize: 10,
-      textTransform: 'uppercase',
-      letterSpacing: 0.5,
+    noticeIcon: {
+      fontSize: 11,
+    },
+    noticeText: {
+      fontSize: 11,
       color: colors.faint,
-    },
-    reasoningText: {
-      fontSize: 13,
-      lineHeight: 19,
-      color: colors.muted,
-      fontStyle: 'italic',
-    },
-    fileChip: {
-      alignSelf: 'flex-start',
-      paddingHorizontal: spacing.sm,
-      paddingVertical: spacing.xs,
-      borderRadius: radius.sm,
-      backgroundColor: colors.inlineCodeBg,
-    },
-    fileText: {
-      fontSize: 12,
-      color: colors.muted,
     },
     chipStack: {
       gap: 2,

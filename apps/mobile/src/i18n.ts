@@ -2222,6 +2222,67 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '拒绝',
     en: 'Denied',
   },
+  'mobile.tool.approved': {
+    zh: '已批准',
+    en: 'Approved',
+  },
+  // 统一对话流（design 20261207 §3.2 / §5）：折叠行与尾行。旧文案保留，只做增量。
+  'chat.tools.summary': {
+    zh: '{n} 次工具调用',
+    en: '{n} tool calls',
+  },
+  'chat.tools.failed': {
+    zh: '{n} 失败',
+    en: '{n} failed',
+  },
+  'chat.tools.denied': {
+    zh: '{n} 拒绝',
+    en: '{n} denied',
+  },
+  'chat.tools.active': {
+    zh: '{n} 进行中',
+    en: '{n} running',
+  },
+  'chat.tools.approved': {
+    zh: '{n} 次批准',
+    en: '{n} approved',
+  },
+  'mobile.notice.empty': {
+    zh: '空响应',
+    en: 'Empty response',
+  },
+  'mobile.notice.toolsOnly': {
+    zh: '只调用了工具，没有正文',
+    en: 'Tools only — no reply text',
+  },
+  'mobile.notice.maxIterations': {
+    zh: '达到迭代上限',
+    en: 'Iteration limit reached',
+  },
+  'mobile.error.turnFailed': {
+    zh: '本轮失败',
+    en: 'This turn failed',
+  },
+  'mobile.subagents.tail': {
+    zh: '⇉ {count} 个子代理 · {running} 运行中',
+    en: '⇉ {count} subagents · {running} running',
+  },
+  'mobile.subagents.tailIdle': {
+    zh: '⇉ {count} 个子代理',
+    en: '⇉ {count} subagents',
+  },
+  'mobile.background.tail': {
+    zh: '▣ {count} 个后台任务 · {running} 运行中',
+    en: '▣ {count} background jobs · {running} running',
+  },
+  'mobile.background.tailIdle': {
+    zh: '▣ {count} 个后台任务',
+    en: '▣ {count} background jobs',
+  },
+  'mobile.background.done': {
+    zh: '已结束',
+    en: 'Exited',
+  },
   'mobile.retryable': {
     zh: '可重试',
     en: 'Retryable',
