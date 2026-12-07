@@ -25,6 +25,19 @@ Flags
 ``--no-load``         do not advertise ``loadSession`` / answer ``session/load``
 ``--fail-new``        answer ``session/new`` with ``-32000`` (create must 502)
 ``--die-once FILE``   exit(3) on the first launch, create FILE, succeed on retry
+
+Auth flags (WorkBuddy / CodeBuddy Code shape)
+---------------------------------------------
+``--advertise-auth LIST``  comma-separated ``authMethods[].id`` (default: fake-login)
+``--require-auth``         ``session/prompt`` answers ``-32000 Authentication required``
+                           (``data.category == "auth"``) until ``authenticate`` succeeded
+``--auth-url``             ``authenticate`` first notifies ``_codebuddy.ai/authUrl``
+                           with a login URL, then succeeds
+``--auth-block``           with ``--auth-url``: never answer ``authenticate`` (login hung)
+``--auth-fail``            ``authenticate`` answers ``-32000`` (login rejected)
+``--reject-prompts N``     reject the first N prompts with the auth error even when
+                           authenticated (a credential that expired mid-flight)
+``--record-calls PATH``    append one received method name per line, in order
 """
 
 from __future__ import annotations
@@ -81,6 +94,10 @@ class FakeAcpAgent:
                 "cwd": "/tmp/agent-archive",
                 "updatedAt": "2026-12-05T00:00:00.000Z",
             }
+        self.authenticated = False
+        self.authenticate_calls = 0
+        self.prompt_calls = 0
+        self.prompts_rejected = 0
 
     # ------------------------------------------------------------------ output
     def send(self, frame: Mapping[str, Any]) -> None:
@@ -97,14 +114,11 @@ class FakeAcpAgent:
     def result(self, request_id: Any, value: Any) -> None:
         self.send({"jsonrpc": "2.0", "id": request_id, "result": value})
 
-    def error(self, request_id: Any, code: int, message: str) -> None:
-        self.send(
-            {
-                "jsonrpc": "2.0",
-                "id": request_id,
-                "error": {"code": code, "message": message},
-            }
-        )
+    def error(self, request_id: Any, code: int, message: str, data: Any = None) -> None:
+        error: dict[str, Any] = {"code": code, "message": message}
+        if data is not None:
+            error["data"] = data
+        self.send({"jsonrpc": "2.0", "id": request_id, "error": error})
 
     def notify(self, method: str, params: Mapping[str, Any]) -> None:
         self.send({"jsonrpc": "2.0", "method": method, "params": dict(params)})
@@ -153,8 +167,12 @@ class FakeAcpAgent:
             self.log("request", frame)
         else:
             self.log("notification", frame)
+        if self.args.record_calls:
+            with open(self.args.record_calls, "a", encoding="utf-8") as handle:
+                handle.write(method + "\n")
         handlers = {
             "initialize": self.on_initialize,
+            "authenticate": self.on_authenticate,
             "session/new": self.on_new,
             "session/prompt": self.on_prompt,
             "session/set_config_option": self.on_set_config,
@@ -173,24 +191,57 @@ class FakeAcpAgent:
         handler(request_id, params)
 
     def initialize(self, request_id: Any, params: dict[str, Any]) -> None:
+        method_ids = [item for item in (self.args.advertise_auth or "").split(",") if item.strip()]
         self.result(
             request_id,
             {
                 "protocolVersion": 1,
                 "agentCapabilities": self.capabilities(),
                 "authMethods": [
-                    {
-                        "id": "fake-login",
-                        "name": "Login with fake",
-                        "description": "none needed",
-                    }
-                ],
+                    {"id": method_id.strip(), "name": f"Login with {method_id.strip()}"}
+                    for method_id in method_ids
+                ]
+                or [{"id": "fake-login", "name": "Login with fake", "description": "none needed"}],
                 "agentInfo": {"name": "Fake ACP", "version": "0.0.1"},
             },
         )
 
     def on_initialize(self, request_id: Any, params: dict[str, Any]) -> None:
         self.initialize(request_id, params)
+
+    def on_authenticate(self, request_id: Any, params: dict[str, Any]) -> None:
+        """WorkBuddy shape: (a) immediate userinfo, or (b) authUrl + long block."""
+        self.authenticate_calls += 1
+        if self.args.auth_fail:
+            self.error(request_id, -32000, "Authentication failed", {"category": "auth"})
+            return
+        if self.args.auth_url:
+            self.notify(
+                "_codebuddy.ai/authUrl",
+                {
+                    "authUrl": self.auth_url(),
+                    "provider": "external",
+                },
+            )
+            if self.args.auth_block:
+                return  # a human is still in the browser: never answer
+        self.authenticated = True
+        self.result(
+            request_id,
+            {
+                "_meta": {
+                    "codebuddy.ai/userinfo": {
+                        "userId": "u_fake_1",
+                        "userName": "fake-user",
+                        "authType": "personal",
+                    }
+                },
+                "methodId": params.get("methodId"),
+            },
+        )
+
+    def auth_url(self) -> str:
+        return "https://www.workbuddy.cn/login?platform=workbuddy&state=state_fake&version=2.190.0"
 
     def on_new(self, request_id: Any, params: dict[str, Any]) -> None:
         if self.args.fail_new:
@@ -265,10 +316,22 @@ class FakeAcpAgent:
         self.result(request_id, {})
 
     # ------------------------------------------------------------------ prompt
+    def reject_auth(self, request_id: Any) -> None:
+        """The exact WorkBuddy frame: -32000 + ``data.category == "auth"``."""
+        self.error(request_id, -32000, "Authentication required", {"category": "auth"})
+
     def on_prompt(self, request_id: Any, params: dict[str, Any]) -> None:
         session_id = params.get("sessionId") or "ses_unknown"
         mode = self.args.mode
         if mode == "silent":
+            return
+        self.prompt_calls += 1
+        if self.args.require_auth and not self.authenticated:
+            self.reject_auth(request_id)
+            return
+        if self.prompts_rejected < max(0, int(self.args.reject_prompts)):
+            self.prompts_rejected += 1
+            self.reject_auth(request_id)
             return
         if mode == "fail":
             self.error(
@@ -466,6 +529,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--no-load", action="store_true")
     parser.add_argument("--fail-new", action="store_true")
     parser.add_argument("--die-once", default=None)
+    parser.add_argument("--advertise-auth", default=None)
+    parser.add_argument("--require-auth", action="store_true")
+    parser.add_argument("--auth-url", action="store_true")
+    parser.add_argument("--auth-block", action="store_true")
+    parser.add_argument("--auth-fail", action="store_true")
+    parser.add_argument("--reject-prompts", type=int, default=0)
+    parser.add_argument("--record-calls", default=None)
     return parser
 
 

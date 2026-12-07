@@ -71,6 +71,11 @@ cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
 - `--state-dir`：`seq.json`、`sessions.json`（本地会话索引）与 `transcripts.db`（sqlite 历史）
   落盘目录（默认 `~/.nini/acp-bridge`）。
 - `--request-timeout` / `--permission-timeout` / `--abort-timeout`：默认 30s / 120s / 10s。
+- `--acp-auth <methodId>`：`initialize` 之后立刻用这个 `authMethods[].id` 调 ACP
+  `authenticate`（WorkBuddy 用 `internal`）。**默认不调用** —— 不传时行为与老版本
+  （`opencode acp`）逐字节一致。
+- `--acp-auth-timeout`：等待 `authenticate` 的秒数，默认 **1800**。浏览器登录可能要
+  几十分钟，所以它和 `--request-timeout` 分开；见 §2.2。
 - `--allow-fs`：是否向 agent 声明并服务 `fs/read_text_file` + `fs/write_text_file`
   （默认关闭；ACP agent 通常用自己的工具读写文件）。
 - `--list-remote`：**调试开关，默认关闭**。打开后 `sessions.list` 会额外合并 ACP
@@ -166,13 +171,95 @@ node "/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/dist/
 **登录一次**：CodeBuddy CLI 需要先在终端完成一次 `/login`（或等价的登录流程），否则
 `session/new` / 第一个 `session/prompt` 会返回认证错误（`-32000 Authentication
 required: provider authentication required`），桥接器原样映射成 `adapter_failed` 502 +
-原文。桥接器与 stdio 路径一样**不主动登录**。
+原文。桥接器与 stdio 路径一样**不主动登录**（要主动登录用 §2.2 的 `--acp-auth`）。
+
+### 2.2 WorkBuddy / CodeBuddy Code
+
+WorkBuddy 是 CodeBuddy Code 的一种**产品配置**：同一份二进制，只要进程环境里带上 WorkBuddy
+的 `product.json`，它就指向 `www.workbuddy.cn`、只认 WorkBuddy 的 authMethods。用本仓库的
+wrapper 拉起它（脚本只读文件 + export + `exec`，**不做登录、不发网络请求**）：
+
+```bash
+scripts/workbuddy-cli.sh --acp      # == ACC_PRODUCT_CONFIG_V3="$(cat .../cli/product.json)" codebuddy --acp
+```
+
+`scripts/workbuddy-cli.sh` 的查找顺序（可用环境变量覆盖）：
+
+| 项 | 顺序 |
+|---|---|
+| `product.json` | `$WORKBUDDY_PRODUCT_JSON` → `/Applications/WorkBuddy.app/Contents/Resources/app.asar.unpacked/cli/product.json` |
+| `codebuddy` | `$WORKBUDDY_CLI` → `PATH` 里的 `codebuddy` → `WorkBuddy.app/.../cli/bin/codebuddy` |
+| `WorkBuddy.app` | `$WORKBUDDY_APP`（默认 `/Applications/WorkBuddy.app`） |
+
+找不到 `product.json`（或文件里没有 `productName`）时脚本打印原因并 `exit 1`，**不会**退化成
+「悄悄按普通 CodeBuddy 启动」——那种失败看起来才像 WorkBuddy 的登录 bug。
+
+完整配置：
+
+```toml
+[[runtime.agents]]
+id = "workbuddy"
+name = "WorkBuddy"
+command = ["/Users/<you>/.nini/cli/bin/nini-acp-bridge",
+           "--acp-command", "/path/to/scripts/workbuddy-cli.sh --acp",
+           "--acp-auth", "internal",
+           "--acp-auth-timeout", "1800"]
+cwd = "/Users/<you>/nini"
+handshake_timeout = 60
+request_timeout = 180
+```
+
+握手与登录的真实时序（2026-12-07 实测 `codebuddy` 2.190.0 native + WorkBuddy 产品配置，
+见 §8.2）：
+
+```text
+initialize   → {"protocolVersion":1, "agentCapabilities":{...},
+                "authMethods":[{"id":"iOA"},{"id":"external"},
+                               {"id":"internal"},{"id":"selfhosted"}]}
+authenticate {methodId:"internal"} →
+   (a) 直接 result {"_meta":{"codebuddy.ai/userinfo":{...}}}      # 本机已有可用会话
+   (b) 先 notification "_codebuddy.ai/authUrl"
+       {"authUrl":"https://www.workbuddy.cn/login?...","provider":"external"}
+       然后阻塞到浏览器登录完成（可能几十分钟）
+session/new  → sessionId + configOptions（未 authenticate 时实测这里就会 -32000）
+session/prompt → 正常返回文本（已 authenticate）
+```
+
+桥接器的三件事：
+
+- **`--acp-auth` 必须在 `authMethods` 里**。不在就抛 `auth_required`（错误里带
+  `method` 与 `available` 列表），不会静默跳过 —— 静默跳过只会在第一个 prompt 变成一句
+  莫名其妙的 `Authentication required`。
+- **登录 URL 会转给宿主**：任何 notification 的 params 里出现 `authUrl`（WorkBuddy 用
+  `_codebuddy.ai/authUrl`，别的 agent 可能用 `auth/*`）→ 推一个事件，并同时把同一行打到
+  stderr（headless 部署只能从日志里看到它）：
+
+  ```json
+  {"type":"adapter.auth_required","session":null,
+   "data":{"method":"_codebuddy.ai/authUrl","url":"https://www.workbuddy.cn/login?...",
+           "provider":"external","auth_method":"internal"}}
+  ```
+
+  之后桥接器**继续等** `authenticate` 的响应（预算 = `--acp-auth-timeout`），不重启 agent：
+  重启就丢登录态。
+- **登录态是进程级的**：ACP 没有持久令牌文件，凭据活在那一个进程里。所以桥接器把
+  「已认证」记成 `(supervisor.generation, methodId)` —— `generation` 每成功 spawn 一次
+  `+1`（`AcpSupervisor._spawn_locked`）。**agent 崩溃/重启后 generation 变了 → 自动重新
+  `authenticate`**；同一次 `_ensure_agent` 里不会重复调。因此 daemon 重启后的第一个回合
+  可能需要重新登录一次，UI 会收到 `adapter.auth_required`（带 URL）。
+- **`Authentication required` 自动补登录一次**：任何 ACP 调用失败且 message 含
+  `Authentication required`（或 `data.category=="auth"`）且配了 `--acp-auth`，桥接器先
+  `authenticate` 再一次重试原请求；仍失败才抛 `auth_required`（带 methodId + 最后收到的
+  authUrl）。
+
+**限制：工具调用目前不可用（未定位）**。见 §7 最后一条与 §8.2。
+
 
 ## 3. 方法映射（§25 → ACP）
 
 | §25 方法 | ACP 调用 | 说明 |
 |---|---|---|
-| `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true,pty:false,resume:<loadSession>,sessions.remote:<list∧load>,sessions.adopt:<list∧load>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）。 |
+| `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true,pty:false,resume:<loadSession>,sessions.remote:<list∧load>,sessions.adopt:<list∧load>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）；只有显式给了 `--acp-auth` 才会紧接着调 ACP `authenticate`（§2.2）。 |
 | `sessions.create` | `session/new {cwd, mcpServers:[]}`；再 `session/set_config_option {configId:"model", value}` | 会话 id **复用 ACP `sessionId`**；`title` 用参数或 cwd basename；`model` 缺省时读 `configOptions.currentValue`。 |
 | `sessions.list` | 桥接器本地索引（`sessions.json`） | **只列通过 Nini 创建的会话**，按 `updated_at desc, id desc` 分页：`limit`（默认 50，上限 = 索引容量 500）+ `before` 游标，返回 `items` / `pinned` / `has_more` / `next_before`。不合并 ACP `session/list`（那是 agent 的全局历史，会用「空消息」会话污染列表），仅 `--list-remote` 调试时合并。索引持久化在 `--state-dir`，重启后列表不丢（上限 500，按 `updated_at` 淘汰）。 |
 | `sessions.get` | 本地索引，必要时刷新 `session/list` | 未知 → `-32010 session_not_found`。 |
@@ -362,8 +449,16 @@ agent 不应调用；打开 `--allow-fs` 后才声明并实现，仍可被 ACP a
   JSON-RPC 消息独占一次 POST，**没有长连接多路复用**；SSE 流断开后不自动续传（下一次
   调用重新建流）；agent→client 请求（权限/fs）通过向同一端点再 POST 一个响应帧来回答，
   只有服务端允许「流未结束时接受第二个 POST」时才生效；WorkBuddy 的权限流尚未实测。
-- **不主动登录**：`authMethods` 非空也不会触发 OAuth；需要事先 `opencode auth login` 或
-  选一个已配置好的模型。
+- **不主动登录（除非显式要求）**：`authMethods` 非空本身不触发任何登录；需要主动登录时
+  才加 `--acp-auth <methodId>`（§2.2），否则按老行为要求事先 `opencode auth login` 或选一个
+  已配置好的模型。
+- **WorkBuddy 的工具调用会挂住（未定位，2026-12-07）**：对 WorkBuddy 发「跑 `echo
+  NINI-WB-OK`」这类会用工具的 prompt，能看到若干 `session_info_update`，然后**既没有
+  `tool_call` 也没有权限请求**，prompt 一直不返回（§8.2 是能复现/不能复现的分界）。
+  桥接器**没有**为此改协议：不知道它到底在等什么之前，猜着补 `clientCapabilities` 只会把
+  真实原因埋掉。排障入口已经留好：未知 notification / 未知 client request 会以
+  `log.debug` 各记一次（`--verbose` 打开），用来回答「它到底发了什么我们没认」。
+
 - **单 host**：与 §25 适配器一致，一条 stdio 管道同一时间服务一个 host。
 - **不缓存无界**：本地 transcript / 会话索引都有上限；超出后丢最旧的消息/会话。
 
@@ -469,6 +564,61 @@ turn.finished             # reason=error, error="ACP stopReason=refusal"
 - `initialize` 结果里没有 `agentInfo`（桥接器的 `initialize.agent` 因此是 `{}`），
   Nini 侧显示的 agent 名称用 `--name` 指定。
 
+### 8.2 stdio 冒烟 + 登录 + 工具调用排查（2026-12-07，`codebuddy` 2.190.0 native）
+
+环境：macOS，`/Applications/WorkBuddy.app` 带 `cli/product.json`
+（`productName=WorkBuddy`、`endpoint=https://www.workbuddy.cn`），
+`~/.local/bin/codebuddy` → native 2.190.0；**本机未完成 WorkBuddy 登录**。
+探针：`AcpTransport` 直接说 ACP（不经过桥接器），`clientCapabilities.terminal=false`、
+`fs=false`，每步 40–90s 预算。
+
+```text
+initialize  → authMethods = ["iOA","external","internal","selfhosted"]
+              agentCapabilities = {"promptCapabilities":{"image":true,"embeddedContext":true},
+                "mcpCapabilities":{"http":true,"sse":true},"loadSession":true,
+                "delegateToolsSupport":true,"multitaskSupport":true,
+                "mainAgentSupport":false,"toolModeSupport":false,"codeModeSupport":false,
+                "metaPromptSupport":true}
+authenticate {methodId:"internal"}
+   → 0.9s 后 notification "_codebuddy.ai/authUrl"
+     {"authUrl":"https://www.workbuddy.cn/login?platform=workbuddy&state=<uuid>&version=2.190.0",
+      "provider":"external"}          ← 注意 provider 是 external，不是请求里的 internal
+   → 之后一直阻塞（40s 内没有 result）：等人在浏览器里登录
+session/new（同一进程、authenticate 还在等）→ -32000 "Authentication required"
+session/new（全新进程、不做 authenticate）  → -32000 {"category":"auth"}
+```
+
+能确定的：
+
+- authUrl 通知就在 `params.authUrl` 顶层（不是嵌套层），`provider` 字段**不等于**请求的
+  `methodId`（请求 internal，回 external），所以两个都要透出。
+- 这个版本/状态下 **`session/new` 也需要登录**（用户报告里 session/new 能成功、只有 prompt
+  报错；两种都见过 —— 所以桥接器在 `session/new` 上也走「auth 错误 → 补登录 → 重试一次」）。
+- 登录 URL 是**一次性 state**（每进程新 UUID），重启后旧的 URL 无效。
+
+**没看到的（所以「工具调用挂住」仍未定位）**：本机没有登录态，`authenticate` 只能停在
+「等浏览器」，prompt 根本跑不到模型回合，因此**无法**复现工具调用那一段；探针里
+`tool_call` 0 条、`session/request_permission` 0 条（因为连 prompt 都没发出去）。
+能拿到的旁证只有 CLI 自己的声明：
+
+```text
+--permission-mode <mode>   choices: acceptEdits, bypassPermissions, default, plan, dontAsk, auto
+--agent                    "Headless tool use must be pre-authorized (for example with -y)"
+agentCapabilities.toolModeSupport = false
+```
+
+也就是说 WorkBuddy 很可能要求「工具使用提前授权」（`--permission-mode` / `-y`），而我们
+不知道它在 ACP 模式下是**改走 `session/request_permission`（该冒出来却没冒）**，还是**干脆
+在客户端能力不足（`terminal:false`/`fs:false`）时卡在内部等待**。两者对应的修法完全不同，
+所以在协议上**不做猜测性修改**；下一步应当先在一台**已登录**的机器上带 `--verbose` 跑同一
+条 prompt，看 stderr 的 `unhandled ACP notification/request` 诊断行里有没有东西。
+
+复现命令（只读，不登录）：
+
+```bash
+scripts/workbuddy-cli.sh --acp        # 然后按 §8 的探针脚本 initialize → session/new
+```
+
 ## 9. 测试
 
 ```bash
@@ -479,13 +629,21 @@ turn.finished             # reason=error, error="ACP stopReason=refusal"
 
 `tests/fake_agent.py` 是一个确定性的假 ACP agent（normal / cancel / permission / fail /
 silent / exit 六种模式，另加 `--own-sessions N` 伪造 agent 自有历史、`--history N`
-伪造一个 N 条消息的历史会话、`--no-load` 模拟不支持 `loadSession`），覆盖：
+伪造一个 N 条消息的历史会话、`--no-load` 模拟不支持 `loadSession`、`--advertise-auth` /
+`--require-auth` / `--auth-url` / `--auth-block` / `--auth-fail` / `--reject-prompts N` /
+`--record-calls` 复刻 WorkBuddy 的登录行为），覆盖：
 握手、`set_config_option` 断言、流式事件顺序与收尾、abort、权限允许/拒绝/超时、
 ACP 错误映射（-32000 → `adapter_failed` 带原文）、transport 超时/进程退出、
 supervisor 崩溃重启与重启预算；以及：
 `sessions.list` 只含 Nini 创建的会话 / 游标分页、损坏 `sessions.json` 回退空索引；
 500 条历史只 `session/load` 一次、`limit`/`before` 翻页、`snapshot` 最新一页、
 重启后不重载、`--no-load` 返回空页 + `history:"unsupported"`。
+
+`tests/test_acp_auth.py` 专门钉 WorkBuddy 的登录契约（`--acp-auth` 默认不调用 / 顺序
+`initialize → authenticate → session/new` / 方法不存在时不发 authenticate 而是
+`auth_required` 且列出可用 id / authenticate 报错 / `authUrl` 通知转成
+`adapter.auth_required` 事件 + stderr 行 / `Authentication required` 只自动补登录并重试一次 /
+未知通知只记一行日志 / 进程重启后重新 authenticate）。
 
 HTTP 传输用 `tests/test_http_transport.py` 里 stdlib `http.server` + 线程起的假 ACP
 服务（`/api/v1/acp/connect` + `/api/v1/acp`，SSE 按 chunk 分片写），断言：
