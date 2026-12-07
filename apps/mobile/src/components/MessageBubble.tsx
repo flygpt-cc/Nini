@@ -12,6 +12,17 @@
  * text — user literal, assistant markdown source — and a code block copies its
  * body (`Markdown.tsx#CodeView`).
  *
+ * Role distinction (all three clients, see `layout/bubble.ts`): the **container**
+ * tells the roles apart, not a corner. A user turn is a filled bubble
+ * (`surface` + 1px `lineStrong`, `radius.lg` with a `radius.sm` top-right
+ * corner — the mobile scale of the desktop's 12/4) pushed right and capped at
+ * 78% (88% on a phone); Nini's answer has no background, no border and no
+ * radius — it is laid directly on the page, left-aligned over 92% of the
+ * column, under a small `Nini` label. Only the user bubble spends a padding
+ * inset; Nini's prose, reasoning marker and inline tool rows all start on the
+ * row gutter, so the answer reads as one column of text plus the boxes of
+ * things it did.
+ *
  * Why a corner button instead of a long-press menu: long-press inside this
  * bubble is already spoken for. The body is `selectable` (native selection needs
  * the long-press), and the steers drawn at the bottom of a user bubble are
@@ -25,6 +36,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Part } from '../api/types';
 import { t } from '../i18n';
+import { bubbleFrameWidth, bubbleMaxWidth } from '../layout/bubble';
 import { copyWithToast } from '../lib/copy-actions';
 import { messageCopyText } from '../lib/copy';
 import { formatStamp } from '../store/selectors';
@@ -35,23 +47,6 @@ import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../the
 import { PartRow } from './PartRow';
 import { SteerChipRow } from './SteerChip';
 import { ToolRunRow } from './ToolRunRow';
-
-/**
- * Readable width for a bubble's markdown, in points.
- *
- * The row is a plain flex child of the message list, so its width is the pane
- * width — definite, unlike the bubble's own (content-sized) width. From it:
- * page gutters, the bubble's `maxWidth` ratio and its horizontal padding.
- * `0` until the first layout pass; tables then fall back to the screen width.
- */
-export function bubbleFrameWidth(rowWidth: number): number {
-  if (rowWidth <= 0) return 0;
-  const content = rowWidth - spacing.lg * 2;
-  return Math.max(0, content * BUBBLE_MAX_WIDTH - spacing.md * 2);
-}
-
-/** Mirrors `bubble.maxWidth`; a ratio, so it holds on any screen size. */
-const BUBBLE_MAX_WIDTH = 0.92;
 
 /** §29.2 `data.notice` → one hint line inside the bubble (token `empty_response`). */
 function noticeCopy(notice: TurnNotice): { icon: string; key: string } {
@@ -87,7 +82,6 @@ export function MessageBubble({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const [rowWidth, setRowWidth] = useState(0);
-  const frameWidth = bubbleFrameWidth(rowWidth);
   if (message.role === 'system') {
     return (
       <View style={styles.systemRow}>
@@ -99,6 +93,9 @@ export function MessageBubble({
   }
 
   const isUser = message.role === 'user';
+  const role = isUser ? 'user' : 'assistant';
+  const frameWidth = bubbleFrameWidth(rowWidth, role);
+  const maxWidth = `${Math.round(bubbleMaxWidth(role, rowWidth) * 100)}%`;
   const hasContent = message.parts.length > 0;
   // Tool parts of a prose message fold **inside** the bubble (§2.3 point 3):
   // one row per message, never crossing a message boundary.
@@ -117,11 +114,9 @@ export function MessageBubble({
         if (width !== rowWidth) setRowWidth(width);
       }}
     >
-      <View style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble]}>
+      <View style={[styles.bubble, isUser ? styles.userBubble : null, { maxWidth }]}>
         <View style={styles.metaRow}>
-          <Text style={styles.role}>
-            {isUser ? t('chat.role.user') : t('mobile.chat.assistant')}
-          </Text>
+          {isUser ? null : <Text style={styles.role}>{t('mobile.chat.assistant')}</Text>}
           <Text style={styles.time}>{formatStamp(message.created_at)}</Text>
           {copyable ? <View style={styles.metaSpacer} /> : null}
           {copyable ? (
@@ -198,24 +193,21 @@ const makeStyles = (colors: Palette) =>
     rowAssistant: {
       justifyContent: 'flex-start',
     },
+    // Shared rhythm only. The **container is the role distinction** (see
+    // `layout/bubble.ts`): the user's turn is a filled bubble you wrote into,
+    // Nini's answer is plain text on the page — its tool cards and reasoning
+    // marker are the only boxes inside it.
     bubble: {
-      maxWidth: '92%',
-      borderRadius: radius.lg,
-      paddingHorizontal: spacing.md,
-      paddingVertical: spacing.sm,
       gap: spacing.sm,
     },
     userBubble: {
       backgroundColor: colors.surface,
       borderWidth: StyleSheet.hairlineWidth,
       borderColor: colors.lineStrong,
+      borderRadius: radius.lg,
       borderTopRightRadius: radius.sm,
-    },
-    assistantBubble: {
-      backgroundColor: colors.surface,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.line,
-      borderTopLeftRadius: radius.sm,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
     },
     metaRow: {
       flexDirection: 'row',

@@ -2164,8 +2164,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Waiting for the connection…',
   },
   'mobile.chat.assistant': {
-    zh: 'assistant',
-    en: 'assistant',
+    zh: 'Nini',
+    en: 'Nini',
   },
   // ---- turn checkpoints (contract §34) ---------------------------------
   // The marker is one muted line under the message the checkpoint fired in;

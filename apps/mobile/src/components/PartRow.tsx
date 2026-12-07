@@ -42,7 +42,7 @@ export interface PartRowProps {
   part: Part;
   /** User copy is literal; assistant copy is markdown. */
   literal?: boolean;
-  /** Readable width for markdown tables (see `bubbleFrameWidth`). */
+  /** Readable width for markdown tables (see `bubbleFrameWidth` in `layout/bubble.ts`). */
   frameWidth?: number;
   /** ISO `created_at` of the owning message (§3.3: the card's own wall clock). */
   time?: string;
