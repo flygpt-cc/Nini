@@ -257,14 +257,9 @@ test('user and assistant bodies stay selectable; the bubble adds no long-press',
   const part = source('src/components/PartRow.tsx');
   // Literal (user) branch is selectable …
   assert.match(part, /<Text style=\{styles\.text\} selectable>/);
-  // … and the reasoning body is selectable too, but no longer inside the row:
-  // design §6.3 (second pass) moved it to the fixed pane / full-text sheet so
-  // the transcript can never re-flow. The sheet keeps `selectable`.
-  assert.doesNotMatch(part, /reasoningText/);
-  assert.match(
-    source('src/components/ReasoningSheet.tsx'),
-    /<Text style=\{styles\.text\} selectable>/,
-  );
+  // … and so is the reasoning body, now inline under its own message (design
+  // §6.3 third pass): expanding the block keeps the text selectable.
+  assert.match(part, /<Text style=\{styles\.reasoningText\} selectable>/);
 
   const md = source('src/components/Markdown.tsx');
   // Every prose block reachable from a reply: paragraph, heading, list, quote,

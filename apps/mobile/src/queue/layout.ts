@@ -74,8 +74,9 @@ export interface QueueLayoutInput {
   /** Measured composer only (the fixed anchor at the bottom). */
   composerHeight: number;
   /**
-   * Fixed chrome outside the measured bands that still eats the same budget —
-   * the live reasoning pane (`REASONING_PANE_HEIGHT`, 0 when hidden).
+   * Fixed chrome outside the measured bands that still eats the same budget.
+   * The chat screen passes 0 (reasoning lives inside the transcript since the
+   * third pass); kept for callers that stack their own fixed chrome.
    */
   reserved?: number;
   /** Waiting prompts for the open session. */
