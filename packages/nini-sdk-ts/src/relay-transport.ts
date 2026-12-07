@@ -72,23 +72,38 @@ const RELAY_ERROR_MESSAGES: Record<string, string> = {
   frame_too_big: '中继单帧超过 8 MiB 上限',
 };
 
-const FATAL_CODES = new Set([
-  'invalid_code',
-  'machine_offline',
-  'machine_replaced',
-  'invalid_token',
-  'rate_limited',
-]);
+/**
+ * Only "a human must re-pair" is fatal. `machine_offline` / `machine_replaced` /
+ * `rate_limited` arrive as an `error` frame *immediately before* the relay closes
+ * with 4403/4411/4429 — treating them as fatal here is what left the client
+ * frozen on cached messages after a daemon restart (no reconnect, ever). They
+ * now fall through and the `close` handler schedules the backoff reconnect.
+ */
+const FATAL_CODES = new Set(['invalid_code', 'invalid_token']);
+
+/** Error frames the relay sends right before a retryable close; reconnect, don't fail. */
+const RECONNECT_ERROR_CODES = new Set(['machine_offline', 'machine_replaced', 'rate_limited']);
 
 const CLOSE_MESSAGES: Record<number, string> = {
   4403: '机器离线（relay 4403）',
   4404: '配对码无效或已过期（relay 4404）',
+  4405: '配对凭据已失效，请重新配对（relay 4405）',
   4409: '机器 key 已轮换，旧连接被顶替（relay 4409）',
   4411: '机器已离线（relay 4411）',
   4429: 'relay 限流（relay 4429）',
 };
 
-const FATAL_CLOSE_CODES = new Set([4403, 4404, 4429]);
+/**
+ * The only close codes that need a human: a bad/expired pairing code, or a
+ * reconnect token that was revoked. Everything else (machine offline 4403,
+ * replaced 4409, machine gone 4411, rate limited 4429) heals on its own, so it
+ * reconnects with backoff instead of freezing the UI on stale messages.
+ */
+const FATAL_CLOSE_CODES = new Set([4404, 4405]);
+
+/** A daemon restart speaks 4403/4411 and heals in seconds — cap the wait at 30s. */
+const OFFLINE_CLOSE_CODES = new Set([4403, 4411]);
+const OFFLINE_MAX_RECONNECT_DELAY_MS = 30_000;
 
 /** Contract §17: a handshake not finished in 10s fails; no plaintext fallback. */
 const E2E_TIMEOUT_MS = 10_000;
@@ -649,10 +664,11 @@ export class RelayTransport implements Transport {
     };
   }
 
-  private scheduleReconnect(detail: string): void {
+  private scheduleReconnect(detail: string, maxDelayMs?: number): void {
     if (this.closed || this.fatal) return;
     this.options.onStatus?.('reconnecting', detail);
-    const delay = Math.min(1000 * 2 ** Math.min(this.attempt, 5), this.maxReconnectDelayMs);
+    const ceiling = Math.min(this.maxReconnectDelayMs, maxDelayMs ?? this.maxReconnectDelayMs);
+    const delay = Math.min(1000 * 2 ** Math.min(this.attempt, 5), ceiling);
     this.attempt += 1;
     this.clearReconnect();
     this.reconnectTimer = setTimeout(() => this.connect(), delay);
@@ -667,13 +683,22 @@ export class RelayTransport implements Transport {
     this.dropPtys('中继连接已断开，终端已释放');
     if (this.closed) return;
     const mapped = CLOSE_MESSAGES[event.code];
+    // 4405 is a revoked/expired reconnect token: the caller must drop it and
+    // re-pair, so it is fatal — but tell the app which token died (§22).
+    if (event.code === 4405) this.onInvalidToken?.();
     if (FATAL_CLOSE_CODES.has(event.code)) {
       this.fail(mapped ?? `中继断开（${event.code}）`);
       return;
     }
     const reason = event.reason ? ` ${event.reason}` : '';
+    // A daemon restart (4403/4411) must not wait out a slow backoff; cap it so a
+    // recovered machine is picked up within 30s even if the caller allowed more.
+    const offlineCap = OFFLINE_CLOSE_CODES.has(event.code)
+      ? OFFLINE_MAX_RECONNECT_DELAY_MS
+      : undefined;
     this.scheduleReconnect(
       mapped ? `${mapped}，正在重连…` : `中继断开（${event.code}${reason}），正在重连…`,
+      offlineCap,
     );
   }
 
@@ -1050,6 +1075,16 @@ export class RelayTransport implements Transport {
     if (code === 'invalid_token') this.onInvalidToken?.();
     if (FATAL_CODES.has(code)) {
       this.fail(RELAY_ERROR_MESSAGES[code] ?? `中继错误 ${code}${detail ? `：${detail}` : ''}`);
+      return;
+    }
+    if (RECONNECT_ERROR_CODES.has(code)) {
+      // The relay sends this right before closing with a retryable code
+      // (4403/4411/4429). Surface it as "reconnecting", never as fatal; the
+      // following `close` event drives the actual backoff reconnect.
+      this.options.onStatus?.(
+        'reconnecting',
+        `${RELAY_ERROR_MESSAGES[code] ?? `中继错误 ${code}`}，正在重连…`,
+      );
       return;
     }
     if (code === 'bad_channel') {

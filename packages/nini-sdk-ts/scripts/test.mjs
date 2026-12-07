@@ -93,7 +93,7 @@ const {
   retryOnTimeout,
 } = require(path.join(outDir, 'index.js'));
 const { utf8ToBase64, base64ToUtf8 } = require(path.join(outDir, 'util.js'));
-const { relayClientUrl } = require(path.join(outDir, 'relay-transport.js'));
+const { relayClientUrl, RelayTransport } = require(path.join(outDir, 'relay-transport.js'));
 const { normalizePairingCode } = require(path.join(outDir, 'e2e.js'));
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -863,6 +863,226 @@ test('fatal pairing codes are not retried', async () => {
     client.close();
     server.close();
   }
+});
+
+/* --------------------------------------------- relay close codes (reconnect) */
+
+/**
+ * A fake `WebSocket` that never touches the network. Tests drive `open` /
+ * `message` / `close` by hand, so a close *code* can be replayed exactly and the
+ * scheduled backoff inspected with node:test's mock timers.
+ */
+function fakeWebSocketClass() {
+  const instances = [];
+  class FakeWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0; // CONNECTING
+      this.sent = [];
+      this.onopen = null;
+      this.onmessage = null;
+      this.onclose = null;
+      this.onerror = null;
+      this._closeDelivered = false;
+      instances.push(this);
+    }
+    send(data) {
+      this.sent.push(data);
+    }
+    close(code = 1000, reason = '') {
+      if (this.readyState === 3) return;
+      this.readyState = 3;
+      // A real socket fires `close` asynchronously; the transport nulls its own
+      // reference first, so a `close()` it initiates is correctly ignored.
+      queueMicrotask(() => {
+        if (this._closeDelivered) return;
+        this._closeDelivered = true;
+        this.onclose?.({ code, reason, wasClean: code === 1000 });
+      });
+    }
+    fireOpen() {
+      this.readyState = 1;
+      this.onopen?.({});
+    }
+    fireClose(code, reason = '') {
+      if (this._closeDelivered) return;
+      this.readyState = 3;
+      this._closeDelivered = true;
+      this.onclose?.({ code, reason, wasClean: code === 1000 });
+    }
+    fireMessage(obj) {
+      this.onmessage?.({ data: typeof obj === 'string' ? obj : JSON.stringify(obj) });
+    }
+  }
+  return { FakeWebSocket, instances };
+}
+
+/** Build a `RelayTransport` wired to the fake socket and capture its callbacks. */
+function relayHarness(options = {}) {
+  const { FakeWebSocket, instances } = fakeWebSocketClass();
+  const statuses = [];
+  const fatals = [];
+  const errors = [];
+  const transport = new RelayTransport({
+    relayUrl: 'ws://127.0.0.1:1',
+    code: '123456',
+    WebSocket: FakeWebSocket,
+    ...options,
+  });
+  transport.events(0, {
+    onStatus: (status, detail) => statuses.push({ status, detail }),
+    onFatal: (message) => fatals.push(message),
+    onError: (error) => errors.push(error),
+  });
+  return { transport, instances, statuses, fatals, errors };
+}
+
+test('4403 schedules a reconnect instead of failing', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness();
+  // A daemon restart closes the bridge with "machine offline"; that heals.
+  instances[0].fireClose(4403, 'machine offline');
+  assert.equal(fatals.length, 0, 'onFatal must not fire for 4403');
+  assert.ok(
+    statuses.some((entry) => entry.status === 'reconnecting'),
+    'the UI is told it is reconnecting',
+  );
+  assert.equal(instances.length, 1, 'no immediate redial — it waits out the backoff');
+  t.mock.timers.tick(1000); // first backoff: 1s
+  assert.equal(instances.length, 2, 'a new socket is dialled after the first backoff');
+  transport.close();
+});
+
+for (const code of [4409, 4411]) {
+  test(`${code} also reconnects instead of failing`, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+    const { transport, instances, statuses, fatals } = relayHarness();
+    instances[0].fireClose(code, 'machine gone');
+    assert.equal(fatals.length, 0, `${code} must not be fatal`);
+    assert.ok(statuses.some((entry) => entry.status === 'reconnecting'));
+    t.mock.timers.tick(1000);
+    assert.equal(instances.length, 2, `${code} redialled`);
+    transport.close();
+  });
+}
+
+test('4429 backs off and retries (not fatal)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness();
+  instances[0].fireClose(4429, 'rate limited');
+  assert.equal(fatals.length, 0, 'rate limiting is retried, not fatal');
+  assert.ok(statuses.some((entry) => entry.status === 'reconnecting'));
+  t.mock.timers.tick(1000);
+  assert.equal(instances.length, 2, 'retried after the backoff');
+  transport.close();
+});
+
+test('4404 is fatal (bad pairing code) and never reconnects', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness();
+  instances[0].fireClose(4404, 'invalid code');
+  assert.equal(fatals.length, 1, 'onFatal fires exactly once');
+  assert.match(fatals[0], /4404/);
+  assert.ok(statuses.some((entry) => entry.status === 'error'));
+  t.mock.timers.tick(120_000);
+  assert.equal(instances.length, 1, 'a fatal close never schedules a reconnect');
+  transport.close();
+});
+
+test('4405 is fatal (revoked reconnect token) and never reconnects', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  let tokenCleared = 0;
+  // Before this fix 4405 was missing from the fatal set: the client retried a
+  // dead token forever. Now it is fatal *and* asks the app to drop the token.
+  const { transport, instances, statuses, fatals } = relayHarness({
+    onInvalidToken: () => {
+      tokenCleared += 1;
+    },
+  });
+  instances[0].fireClose(4405, 'invalid token');
+  assert.equal(fatals.length, 1, 'a dead token is fatal');
+  assert.match(fatals[0], /4405|配对凭据/);
+  assert.equal(tokenCleared, 1, 'the app is told to drop the dead token');
+  assert.ok(statuses.some((entry) => entry.status === 'error'));
+  t.mock.timers.tick(120_000);
+  assert.equal(instances.length, 1, 'no reconnect with a revoked token');
+  transport.close();
+});
+
+test("the relay's machine_offline error frame (then 4403 close) reconnects", async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness();
+  // The real relay sends this error frame *then* closes 4403 — the frame alone
+  // used to call fail() and freeze the client. It must not anymore.
+  instances[0].fireMessage({
+    t: 'error',
+    code: 'machine_offline',
+    message: 'machine is not connected',
+  });
+  assert.equal(fatals.length, 0, 'a machine_offline error frame is not fatal');
+  instances[0].fireClose(4403, 'machine offline');
+  assert.ok(statuses.some((entry) => entry.status === 'reconnecting'));
+  t.mock.timers.tick(1000);
+  assert.equal(instances.length, 2, 'the client redials after the restart');
+  transport.close();
+});
+
+test('a restart-shaped sequence (two 4403s then a route) recovers and resets attempt', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses } = relayHarness({ e2e: 'off' });
+  // Restart #1: the daemon goes away…
+  instances[0].fireClose(4403, 'machine restart');
+  t.mock.timers.tick(1000);
+  assert.equal(instances.length, 2);
+  // …and comes back but drops us again before routing completes.
+  instances[1].fireClose(4403, 'machine restart');
+  t.mock.timers.tick(2000); // attempt is now 1 → 2s backoff
+  assert.equal(instances.length, 3);
+  // Third try sticks: route arrives, the bridge is up.
+  instances[2].fireOpen();
+  instances[2].fireMessage({ t: 'route', machine: 'mac-1', ch: 'ch_1' });
+  assert.equal(transport.attempt, 0, 'a successful route resets the backoff counter');
+  assert.equal(statuses.at(-1).status, 'connected');
+  transport.close();
+});
+
+test('the offline backoff is capped at 30s even when a larger max is configured', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  // Record the delay `scheduleReconnect` asks for, then hand off to the mock.
+  const delays = [];
+  const mockSetTimeout = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    delays.push(ms);
+    return mockSetTimeout(fn, ms, ...args);
+  };
+  try {
+    // The caller allowed a slow 120s reconnect elsewhere; 4403 must still cap at 30s.
+    const { transport, instances } = relayHarness({ maxReconnectDelayMs: 120_000 });
+    for (let i = 0; i < 7; i += 1) {
+      instances.at(-1).fireClose(4403, 'machine offline');
+      t.mock.timers.tick(delays.at(-1));
+    }
+    assert.equal(delays.length, 7);
+    assert.ok(
+      delays.every((ms) => ms <= 30_000),
+      `every offline delay must be ≤ 30000ms, got [${delays.join(', ')}]`,
+    );
+    assert.equal(Math.max(...delays), 30_000, 'the 120s max is clamped to the 30s offline cap');
+    transport.close();
+  } finally {
+    globalThis.setTimeout = mockSetTimeout;
+  }
+});
+
+test('a normal abnormal close (1006) still reconnects (regression)', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const { transport, instances, statuses, fatals } = relayHarness();
+  instances[0].fireClose(1006, 'abnormal closure');
+  assert.equal(fatals.length, 0);
+  assert.ok(statuses.some((entry) => entry.status === 'reconnecting'));
+  t.mock.timers.tick(1000);
+  assert.equal(instances.length, 2, 'a plain dropped link still reconnects');
+  transport.close();
 });
 
 /* ------------------------------------------------------------- §17 E2E tests */
