@@ -21,7 +21,7 @@ reaping must never tear the built-in agent down.
 from __future__ import annotations
 
 import inspect
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 from nini_adapter.config import AgentSpec
@@ -178,6 +178,33 @@ class CoreAgentRuntime:
 
     async def get_session(self, session_id: str) -> Any:
         return await self.runtime.get_session(session_id)
+
+    async def owns_sessions(self, session_ids: Sequence[str]) -> set[str]:
+        """Which of *session_ids* the built-in store **originated** (not mirrors).
+
+        `AgentRouter` adopts an unbound session into this profile so that history
+        from before the multi-agent switch keeps working, and it lists the core
+        profile's own rows as core's. Both are only a fact recovery if core really
+        is the owner: the OpenCode importer also writes into this store, under
+        ``oc_<agent session id>`` with ``source='opencode'`` — a **copy** of
+        another agent's conversation. Routing a prompt to such a row would append
+        core turns to a transcript that belongs to that agent (ADR-0006: a session
+        id belongs to exactly one agent), so a row with ``source``/``source_id``
+        is not ours to adopt or to list as core's.
+
+        A store that cannot answer (older core, a test double) reports every id as
+        owned, which is the pre-guard rule.
+        """
+        store = getattr(self.runtime, "store", None)
+        get = getattr(store, "get_session", None)
+        if not callable(get):
+            return {str(session_id) for session_id in session_ids}
+        owned: set[str] = set()
+        for session_id in session_ids:
+            row = await get(str(session_id))
+            if row is not None and not (row.get("source") or row.get("source_id")):
+                owned.add(str(session_id))
+        return owned
 
     async def list_pinned_sessions(self, limit: int = 50) -> list[Any]:
         """Contract §32: the built-in store owns `pinned_at`, so it answers here.

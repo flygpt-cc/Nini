@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -310,6 +311,46 @@ def test_a_session_from_before_the_switch_is_adopted_by_core(
             for part in message.get("parts") or []
         ]
         assert any("still here" in text for text in texts)
+
+
+def test_an_imported_mirror_is_not_listed_or_prompted_as_a_core_session(
+    tmp_path: Path, offline_provider: None
+) -> None:
+    """The P0: a core row the OpenCode importer wrote is a *copy*, not a session.
+
+    Before the guard, an unbound ``oc_ses_*`` row was adopted by the core profile
+    (and re-claimed on every listing), so a prompt wrote core turns into a copy
+    of an opencode conversation that belongs to another agent.
+    """
+    with _client(_app(tmp_path, _single_core_config())) as client:
+        session_id = client.post("/api/sessions", json={"title": "imported"}).json()["id"]
+
+    # Simulate the importer: same row, but its provenance now says opencode.
+    with sqlite3.connect(tmp_path / "home" / "nini.db") as conn:
+        conn.execute(
+            "UPDATE sessions SET source = 'opencode', source_id = 'ses_original' WHERE id = ?",
+            (session_id,),
+        )
+        conn.commit()
+
+    with _client(_app(tmp_path, _multi_config())) as client:
+        listing = client.get("/api/sessions").json()
+        assert session_id not in [row["id"] for row in listing["items"] + listing["pinned"]]
+        assert client.get(f"/api/sessions/{session_id}").status_code == 404
+        prompt = client.post(f"/api/sessions/{session_id}/prompt", json={"text": "hi"})
+        assert prompt.status_code == 404
+
+    bindings_path = tmp_path / "home" / "agents.json"
+    bindings = (
+        json.loads(bindings_path.read_text(encoding="utf-8")) if bindings_path.exists() else {}
+    )
+    assert session_id not in bindings
+    # And nothing was written: no user turn, no answer.
+    with sqlite3.connect(tmp_path / "home" / "nini.db") as conn:
+        count = conn.execute(
+            "SELECT count(*) FROM messages WHERE session = ?", (session_id,)
+        ).fetchone()[0]
+    assert count == 0
 
 
 @pytest.mark.asyncio
