@@ -146,3 +146,20 @@ class ProviderFailure(NiniError):
 class AgentFailure(NiniError):
     code = "agent_failure"
     http_status = 500
+
+    def __init__(
+        self,
+        message: str = "",
+        *,
+        code: str | None = None,
+        detail: str = "",
+        partial: bool = False,
+    ) -> None:
+        super().__init__(message, code=code)
+        #: Raw provider/transport summary, kept for the ``error`` event and the
+        #: daemon log. The human ``message`` is what clients show.
+        self.detail = detail
+        #: ``True`` when the turn died *after* part of the answer had already
+        #: streamed: the already-emitted parts stay, and the request is safe to
+        #: retry as a new message.
+        self.partial = partial

@@ -66,6 +66,7 @@ from .provider.base import (
     ErrorEvent,
     Provider,
     ReasoningDelta,
+    Retried,
     TextDelta,
     ToolCall,
     ToolCallDelta,
@@ -1607,6 +1608,11 @@ class Agent:
             # A one-line summary, never a stack trace: the client renders it next
             # to "回合失败"; the full traceback stays in the daemon log.
             data["error"] = str(error)
+            code = turn.get("error_code")
+            if code:
+                # The machine code on its own (`stream_interrupted`, …), so a
+                # consumer never has to split "code: sentence".
+                data["error_code"] = str(code)
         try:
             await self.bus.publish("turn.finished", session_id, data)
         except Exception:  # noqa: BLE001 - the turn already ended; stay honest in logs
@@ -2088,8 +2094,23 @@ class Agent:
                     slot["name"] = event.name
                 if event.arguments_delta:
                     slot["arguments"] += event.arguments_delta
+            elif isinstance(event, Retried):
+                # The provider restarted a stream that died before the first
+                # delta. Nothing was emitted yet, so this is pure observability:
+                # it tells a later reader why the same request appears twice in
+                # the gateway log (2026-12-07 proxy-chain incident).
+                await self.bus.publish(
+                    "provider.retried",
+                    session_id,
+                    {"attempt": int(event.attempt), "reason": str(event.reason)},
+                )
             elif isinstance(event, ErrorEvent):
-                raise AgentFailure(event.message or "provider error", code=event.code)
+                raise AgentFailure(
+                    event.message or "provider error",
+                    code=event.code,
+                    detail=event.detail,
+                    partial=event.partial,
+                )
             elif isinstance(event, Done):
                 usage = event.usage
                 tool_calls = list(event.tool_calls)
@@ -3075,6 +3096,11 @@ class Agent:
         ``error``, which clients render as a stuck, un-sendable conversation.
         """
         code = getattr(exc, "code", "agent_error")
+        # A transport failure keeps its raw summary (truncated by the provider)
+        # next to the human sentence: the row shows the code + sentence, the
+        # `error` event carries `detail` for whoever debugs the gateway.
+        detail = str(getattr(exc, "detail", "") or "")
+        partial = bool(getattr(exc, "partial", False))
         provider_model = self._failure_context(session_id)
         turn = self._turn_ctx.get(session_id)
         if turn is not None:
@@ -3082,6 +3108,9 @@ class Agent:
             # message, one line), never the traceback that stays in the log.
             turn["reason"] = "error"
             turn["error"] = _error_summary(exc)
+            # The machine code on its own, so a client can branch on it without
+            # parsing the sentence (and `turn.finished.error` stays §29-readable).
+            turn["error_code"] = str(code)
         # Design §4.3 rule 4: `inflight -> queued{reason:"failed"}` is the only
         # rollback of a steer that already entered the failed request, and it is
         # invisible to the client (no `turn.steered` was ever sent).
@@ -3090,21 +3119,33 @@ class Agent:
         message_id = state.get("message_id")
         text = "".join(state.get("text") or [])
         if message_id:
+            if text and state.get("text_part_id"):
+                # A stream that died after some tokens: persist what the user
+                # actually saw, exactly like an abort does. Without this the
+                # part row stays empty and a reload would erase the partial
+                # answer, contradicting `partial=True`.
+                await self._flush_text(session_id, {"id": message_id}, text)
             message = await self.store.get_message(message_id)
             if message is not None:
+                extra: dict[str, Any] = dict(provider_model)
+                if detail:
+                    extra["detail"] = detail
+                if partial:
+                    extra["partial"] = True
                 await self._complete_message(
                     session_id,
                     message,
                     text,
                     Usage(),
                     error=code,
-                    extra=provider_model,
+                    extra=extra,
                 )
-        await self.bus.publish(
-            "error",
-            session_id,
-            {"code": code, "message": str(exc), **provider_model},
-        )
+        payload: dict[str, Any] = {"code": code, "message": str(exc), **provider_model}
+        if detail:
+            payload["detail"] = detail
+        if partial:
+            payload["partial"] = True
+        await self.bus.publish("error", session_id, payload)
         await self._settle_pending_permissions(session_id, reason="failed")
         # ADR-0024 §3: a failed turn still owns its detached children.
         await self._cancel_detached(session_id)
