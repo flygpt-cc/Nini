@@ -28,8 +28,6 @@ import { ErrorRow } from '../components/ErrorRow';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
 import { QueueBar } from '../components/QueueBar';
-import { ReasoningPane } from '../components/ReasoningPane';
-import { ReasoningSheet } from '../components/ReasoningSheet';
 import { RunningMark } from '../components/RunningMark';
 import { SubagentRow } from '../components/SubagentRow';
 import { SteerChipRow } from '../components/SteerChip';
@@ -124,7 +122,7 @@ import {
   createFollowScheduler,
   shouldFollow,
 } from '../transcript/view-stability';
-import { currentReasoning, paneHeight, reasoningStepMap } from '../transcript/reasoning-pane';
+import { reasoningStepMap } from '../transcript/reasoning';
 import { shortModelLabel } from '../layout/details';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
@@ -221,21 +219,15 @@ export function ChatScreen({
   const projectLine = sessionProjectLabel({ session, projects, selectedProjectId });
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
   /**
-   * Design §6.3 (second pass): reasoning never enters the transcript's layout.
-   * The list paints one constant-height marker per part (`PartRow`); the live
-   * text of the current step streams in a fixed pane above the composer, and a
-   * tap on a marker opens the full text in one screen-level sheet.
+   * Design §6.3 (third pass): reasoning lives inside its own message again
+   * (`PartRow`'s two-state block) — the screen only needs the step map so each
+   * marker can print `第 N 步`.
    */
   const turnMessages = useMemo(
     () => messages.filter((message) => !isSteerRow(message)),
     [messages],
   );
   const reasoningSteps = useMemo(() => reasoningStepMap(turnMessages), [turnMessages]);
-  const liveReasoning = useMemo(() => currentReasoning(turnMessages), [turnMessages]);
-  const [reasoningSheet, setReasoningSheet] = useState<{ text: string; step: number } | null>(null);
-  const openReasoning = useCallback((text: string, step: number) => {
-    setReasoningSheet({ text, step });
-  }, []);
   // ADR-0007: delivery chips of this session. Without `prompt.steer` there are
   // none to paint (the service never writes `steer_of`), so the list and the
   // composer stay exactly as they are today.
@@ -514,10 +506,6 @@ export function ChatScreen({
   }, [loadOlder, sessionId]);
 
   const running = session?.status === 'running';
-  // One of two values (0 / 104): the pane's height never tracks a token — see
-  // `transcript/reasoning-pane.ts`. Used here only to reserve space in the
-  // keyboard budgets below.
-  const reasoningPaneHeight = paneHeight(running, (liveReasoning?.text ?? '').trim().length > 0);
   const ready = canUseRest && phase === 'online';
   const hasDraft = text.trim().length > 0;
   const canSend = ready && hasDraft && !uploads.busy;
@@ -963,20 +951,9 @@ export function ChatScreen({
         keyboardInset: keyboard.inset,
         topHeight,
         bottomHeight,
-        // The reasoning pane is fixed chrome above this band: the `/` sheet's
-        // budget must not pretend that space is free.
-        safeArea: reasoningPaneHeight,
         rows: menuOpen ? menuRows.length : 0,
       }),
-    [
-      pane.height,
-      keyboard.inset,
-      topHeight,
-      bottomHeight,
-      reasoningPaneHeight,
-      menuOpen,
-      menuRows.length,
-    ],
+    [pane.height, keyboard.inset, topHeight, bottomHeight, menuOpen, menuRows.length],
   );
   const sheetVisible = menuOpen && stack.showSheet;
   const sheetWidth = menuWidth(pane.width);
@@ -991,12 +968,9 @@ export function ChatScreen({
         keyboardInset: keyboard.inset,
         topHeight,
         composerHeight,
-        // The reasoning pane sits above the strip and is not part of the
-        // measured composer band, so it has to be reserved here too.
-        reserved: reasoningPaneHeight,
         items: queued.length,
       }),
-    [pane.height, keyboard.inset, topHeight, composerHeight, reasoningPaneHeight, queued.length],
+    [pane.height, keyboard.inset, topHeight, composerHeight, queued.length],
   );
 
   // A tall approval card must not push the composer under the keyboard: the
@@ -1006,7 +980,7 @@ export function ChatScreen({
     keyboardInset: keyboard.inset,
     topHeight,
     composerHeight,
-    reserved: queue.queueHeight + reasoningPaneHeight,
+    reserved: queue.queueHeight,
   });
 
   // `cleared` / `failed` notices render as a toast (contract §28): one line
@@ -1232,7 +1206,6 @@ export function ChatScreen({
                     steerNow={steerNow}
                     onSteerLongPress={openChipMenu}
                     reasoningSteps={reasoningSteps}
-                    onOpenReasoning={openReasoning}
                   />
                   <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
                 </View>
@@ -1261,7 +1234,6 @@ export function ChatScreen({
                     parts={entries}
                     durationMs={item.durationMs}
                     reasoningSteps={reasoningSteps}
-                    onOpenReasoning={openReasoning}
                   />
                   {runChips.length > 0 ? (
                     <View style={styles.runChips} testID={`run-chips-${item.key}`}>
@@ -1358,17 +1330,9 @@ export function ChatScreen({
         />
       ) : null}
 
-      {/* Design §6.3 (second pass): the live reasoning text streams in this
-          fixed-height pane — *outside* the transcript. The list's rows never
-          change size with a token, so nothing re-flows while a turn runs. */}
-      {readOnly ? null : (
-        <ReasoningPane
-          text={liveReasoning?.text ?? ''}
-          step={liveReasoning?.step ?? 0}
-          running={running}
-          reduceMotion={reduceMotion}
-        />
-      )}
+      {/* Design §6.3 (third pass): reasoning is back inside its own message
+          (`PartRow`), so there is no screen-level pane between the list and the
+          composer — the composer band starts directly under the transcript. */}
 
       {/* Everything below the transcript, measured as one band: the sheet is
           sized from what this band and the header leave over. A read-only child
@@ -1645,14 +1609,6 @@ export function ChatScreen({
           </Text>
         </Pressable>
       ) : null}
-
-      {/* One screen-level modal, not one per virtualised row. */}
-      <ReasoningSheet
-        visible={reasoningSheet !== null}
-        text={reasoningSheet?.text ?? ''}
-        step={reasoningSheet?.step ?? 0}
-        onClose={() => setReasoningSheet(null)}
-      />
     </View>
   );
 }

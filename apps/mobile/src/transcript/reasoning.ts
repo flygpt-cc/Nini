@@ -1,19 +1,16 @@
 /**
- * Reasoning block geometry (design §6.3, second pass).
+ * Reasoning marker geometry (design §6.3, third pass).
  *
- * 用户反馈（2026-12-07）：「还是上下闪动，不如固定距离输入框的保留安全距离，
- * 这个区域高度内展示推理内容，平滑的切换每步推理内容」。
+ * 用户最终要求（2026-12-07）：
+ *   「消息下方，点击可收起 可展开；推理区内容还是挂在消息下连成一体，
+ *    只是内容是自适应，高度是固定」。
  *
- * 上一版把折叠块限高 6 行，但块仍在会话流里，内容一变列表就重排。这一版会话流里
- * 只留**一行常量高度的标记**（`▸ 推理 · 第 3 步`），正文整体移到输入框上方的固定
- * 高度区域（`transcript/reasoning-pane.ts` + `components/ReasoningPane.tsx`）。
+ * 推理正文回到了它所属的那条消息里（`PartRow` 的两态块，几何常量在
+ * `transcript/reasoning-inline.ts`）。本模块只剩两件事：
  *
- * 因此这里只剩两件事：
- *
- *   1. 标记的固定行高 —— 无论推理文本有多少 token，行高都不变；
- *   2. 标记文案 —— 只带**步骤号**（步骤边界才变），不带逐 token 变化的行数。
- *
- * 正文的完整行数只在点击后的大块视图（`ReasoningSheet`）里显示一次。
+ *   1. 收起态标记的固定行高 —— 无论推理文本有多少 token，行高都不变；
+ *   2. 标记文案 —— 只带**步骤号**（步骤边界才变），不带逐 token 变化的行数；
+ *   3. 步骤扫描 —— `partId → 第 N 步`，供每条消息的标记使用。
  *
  * No React / RN imports: the node test suite imports this file directly.
  */
@@ -50,4 +47,43 @@ export interface ReasoningMarkerArgs {
 export function reasoningMarkerLabel({ word, step, template }: ReasoningMarkerArgs): string {
   if (!Number.isFinite(step) || step < 1) return word;
   return `${word} · ${template.replace('{n}', String(Math.floor(step)))}`;
+}
+
+/** The part/message fields the step scan reads; a wire `Part` is assignable. */
+export interface ReasoningPartLike {
+  id: string;
+  type: string;
+  text?: string | null;
+}
+
+/** The slice of a message the step scan needs (a `MessageView` fits). */
+export interface ReasoningMessageLike {
+  role: string;
+  parts: ReasoningPartLike[];
+}
+
+/**
+ * `partId → step` for the whole transcript, 1-based per turn.
+ *
+ * A step is one **non-empty reasoning part**, and the counter resets at every
+ * user message — so `第 3 步` means the third reasoning block of this turn, not
+ * the third one on the page. Steer rows are filtered by the caller (they do not
+ * open a turn).
+ */
+export function reasoningStepMap(messages: ReasoningMessageLike[]): Map<string, number> {
+  const steps = new Map<string, number>();
+  let step = 0;
+  for (const message of messages) {
+    if (message.role === 'user') {
+      step = 0;
+      continue;
+    }
+    for (const part of message.parts) {
+      if (part.type !== 'reasoning') continue;
+      if (!part.text || !part.text.trim()) continue;
+      step += 1;
+      steps.set(part.id, step);
+    }
+  }
+  return steps;
 }

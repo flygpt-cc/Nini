@@ -18,6 +18,10 @@
  * 正文。这不是放宽标准 —— 反过来是收紧：旧断言只保证「内联块 ≤ 6 行」，新断言
  * 保证「列表里推理相关内容的高度与文本完全无关」，并且由固定高度面板承担正文。
  *
+ * 第四轮（2026-12-07 用户最终要求）把正文放回消息里：标记可点开一块固定 114pt
+ * 的正文视口（`transcript/reasoning-inline.ts`），高度仍是常量。本文件第 5/6 节
+ * 跟着改为断言内联块的两态常量高度。
+ *
  * The pure modules are imported directly (node strips the types); the JSX files
  * are asserted at the source level, the same way `motion.test.mjs` does — the
  * phone has no RN renderer in node, and a shallow render could not prove the
@@ -40,10 +44,9 @@ const { FOLLOW_THRESHOLD, FOLLOW_THROTTLE_MS, shouldFollow, createFollowSchedule
 const { REASONING_MARKER_HEIGHT, reasoningLineCount, reasoningMarkerLabel } = await import(
   pathToFileURL(path.join(appRoot, 'src/transcript/reasoning.ts')).href
 );
-const { REASONING_PANE_HEIGHT, paneHeight, tailLines } = await import(
-  pathToFileURL(path.join(appRoot, 'src/transcript/reasoning-pane.ts')).href
+const { REASONING_BODY_HEIGHT, blockHeight, tailLines } = await import(
+  pathToFileURL(path.join(appRoot, 'src/transcript/reasoning-inline.ts')).href
 );
-
 /* ------------------------------------------- 1. native content pin is wired */
 
 test('ChatScreen: FlatList asks the native side to keep the visible cell pinned', () => {
@@ -141,32 +144,30 @@ test('reasoning marker: one fixed-height line, the 6-line inline block is gone',
   assert.doesNotMatch(part, /REASONING_MAX_HEIGHT|reasoningCap|reasoningFade/);
   assert.doesNotMatch(part, /reasoning\.expandAll|reasoning\.collapse/);
   assert.doesNotMatch(part, /onTextLayout/);
-  // The pane is the only place that owns `REASONING_PANE_HEIGHT`.
-  const pane = source('src/components/ReasoningPane.tsx');
-  assert.match(pane, /paneHeight\(running, text\.trim\(\)\.length > 0\)/);
-  assert.match(pane, /style=\{\[styles\.pane, \{ height \}\]\}/);
+  // The expanded body is a fixed 114pt viewport, never a text-derived height.
+  assert.match(part, /height:\s*REASONING_BODY_HEIGHT/);
+  assert.match(part, /blockHeight\(open\)/);
 });
 
 /* ------------- 6. no transcript row can grow with streamed reasoning */
 
-test('paneHeight / tailLines: geometry is blind to the text, only the tail is painted', () => {
-  // The outer height is a pure function of two booleans — the text is not even
-  // an argument, so 1 / 10 / 100 lines necessarily yield the same box.
-  assert.equal(REASONING_PANE_HEIGHT, 104);
-  assert.equal(paneHeight(true, true), REASONING_PANE_HEIGHT);
-  assert.equal(paneHeight(true, false), 0);
-  assert.equal(paneHeight(false, true), 0);
-  assert.equal(paneHeight(false, false), 0);
+test('blockHeight / tailLines: geometry is blind to the text, only the tail is painted', () => {
+  // Both states are pure constants — the text is not even an argument, so
+  // 1 / 10 / 100 lines necessarily yield the same block.
+  assert.equal(REASONING_BODY_HEIGHT, 114);
+  assert.equal(blockHeight(false, REASONING_MARKER_HEIGHT), REASONING_MARKER_HEIGHT);
+  assert.equal(
+    blockHeight(true, REASONING_MARKER_HEIGHT),
+    REASONING_MARKER_HEIGHT + REASONING_BODY_HEIGHT,
+  );
 
-  // The pane paints the last N lines; the transcript renders none of them.
+  // The body paints the last N lines; the transcript renders none of them.
   const text = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`).join('\n');
   assert.equal(tailLines(text, 4), ['line 97', 'line 98', 'line 99', 'line 100'].join('\n'));
   assert.equal(reasoningLineCount(text), 100);
 
   const part = source('src/components/PartRow.tsx');
   assert.doesNotMatch(part, /reasoningLineCount|measuredLines/);
-  // The full body only renders inside the sheet, from the tap payload.
-  const sheet = source('src/components/ReasoningSheet.tsx');
-  assert.match(sheet, /reasoningLineCount\(text\)/);
-  assert.match(sheet, /\{text\}/);
+  // The body lives inside the message and paints the bounded tail.
+  assert.match(part, /tailLines\(text, REASONING_KEEP_LINES\)/);
 });
