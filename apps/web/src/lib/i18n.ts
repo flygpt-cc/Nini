@@ -604,9 +604,21 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已保存',
     en: 'Saved',
   },
+  'files.up': {
+    zh: '上一级',
+    en: 'Parent folder',
+  },
+  'files.location': {
+    zh: '当前目录',
+    en: 'Current folder',
+  },
   'terminal.title': {
     zh: '终端',
     en: 'Terminal',
+  },
+  'terminal.cwd': {
+    zh: '工作目录',
+    en: 'Working dir',
   },
   'terminal.closed': {
     zh: '终端已关闭（退出码 {code}）',

@@ -1,11 +1,20 @@
 import clsx from 'clsx';
 import { parsePatch } from 'diff';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { MAX_FILE_BYTES, NiniApiError, fileTooLargeHint, isAbortError } from '../lib/api';
 import { errorText } from '../lib/format';
 import { t } from '../lib/i18n';
-import { parseTree } from '../lib/parse';
+import {
+  breadcrumb,
+  fetchFileContent,
+  fetchFileDiff,
+  fetchFileTree,
+  fileRootFor,
+  parentDir,
+  reconcileDirectory,
+  writeFileContent,
+} from '../lib/sessionPath';
 import type { FileNode } from '../lib/types';
 import { useStore } from '../store/useStore';
 
@@ -51,7 +60,20 @@ function DiffView({ patch }: { patch: string }) {
   );
 }
 
-function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
+/**
+ * `root` is the absolute directory the panel is showing (`?root=`); `path` is
+ * relative to it. Both travel with every read/write so the editor can never
+ * drift back to the daemon workspace while the tree is on the session's cwd.
+ */
+function FileEditor({
+  root,
+  path,
+  onClose,
+}: {
+  root: string | null;
+  path: string;
+  onClose: () => void;
+}) {
   const transport = useStore((state) => state.transport);
   const [mode, setMode] = useState<Mode>('preview');
   const [content, setContent] = useState<string | null>(null);
@@ -67,7 +89,7 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
       setLoading(true);
       setNotice(null);
       try {
-        const file = await transport.fileContent(path, { signal });
+        const file = await fetchFileContent(transport, { root, path, signal });
         const bytes = new TextEncoder().encode(file.content).length;
         if (bytes > MAX_FILE_BYTES) {
           throw new NiniApiError(
@@ -89,7 +111,7 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
         setLoading(false);
       }
     },
-    [transport, path],
+    [transport, root, path],
   );
 
   // Leaving the file (or switching to another one) cancels its read.
@@ -102,8 +124,8 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
   const openDiff = async () => {
     if (!transport) return;
     try {
-      const diff = await transport.fileDiff(path);
-      setDiff(diff.diff);
+      const patch = await fetchFileDiff(transport, { root, path });
+      setDiff(patch);
       setMode('diff');
     } catch (error) {
       setNotice({ kind: 'err', text: t('file.diffFailed', { message: errorText(error) }) });
@@ -113,7 +135,8 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
   const save = async () => {
     if (!transport) return;
     try {
-      const result = await transport.writeFile({
+      const result = await writeFileContent(transport, {
+        root,
         path,
         content: draft,
         expected_hash: hash || undefined,
@@ -205,10 +228,13 @@ function FileEditor({ path, onClose }: { path: string; onClose: () => void }) {
 function TreeEntry({
   node,
   depth,
+  root,
   onOpen,
 }: {
   node: FileNode;
   depth: number;
+  /** Absolute `?root=` the panel opened; `null` = the daemon workspace. */
+  root: string | null;
   onOpen: (path: string) => void;
 }) {
   const transport = useStore((state) => state.transport);
@@ -229,7 +255,7 @@ function TreeEntry({
     if (next && children === null && transport) {
       setLoading(true);
       try {
-        setChildren(parseTree(await transport.fileTree({ path: node.path, depth: 1 })));
+        setChildren(await fetchFileTree(transport, { root, path: node.path, depth: 1 }));
       } catch {
         setChildren([]);
       } finally {
@@ -256,7 +282,7 @@ function TreeEntry({
       {expanded && children && children.length > 0 && (
         <ul className="tree">
           {children.map((child) => (
-            <TreeEntry key={child.path} node={child} depth={depth + 1} onOpen={onOpen} />
+            <TreeEntry key={child.path} node={child} depth={depth + 1} root={root} onOpen={onOpen} />
           ))}
         </ul>
       )}
@@ -267,10 +293,40 @@ function TreeEntry({
 export function FilePanel() {
   const transport = useStore((state) => state.transport);
   const fileVersion = useStore((state) => state.fileVersion);
+  // The panel is 文件面板 of **the open session**, so its tree root is that
+  // session's `cwd` (the project path), not the daemon workspace. Read as three
+  // primitives so a session switch / a PATCH-cwd move re-renders, but a watcher
+  // tick that only bumps `fileVersion` does not.
+  const sessionCwd = useStore((state) =>
+    state.activeSessionId ? (state.sessions[state.activeSessionId]?.cwd ?? null) : null,
+  );
+  const workspace = useStore((state) => state.server?.workspace ?? null);
+  const projects = useStore((state) => state.projects);
+  const capabilities = useStore((state) => state.server?.capabilities);
+
+  const location = fileRootFor({ cwd: sessionCwd }, { workspace, projects, capabilities });
+
   const [nodes, setNodes] = useState<FileNode[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
+  // The absolute directory currently requested as `?root=`. Navigation (the
+  // breadcrumb / 上一级) above the session cwd moves it, but never past
+  // `location.ceiling` (the project root) — the service would 403 anyway.
+  const [dir, setDir] = useState<string | null>(location.root);
+  const rootRef = useRef<string | null>(location.root);
+
+  // Session switched, or the open session was moved to another project: re-open
+  // at the new session's cwd. A watcher refresh (same root) keeps the user's
+  // navigation where it was.
+  useEffect(() => {
+    const next = reconcileDirectory(dir, rootRef.current, location.root);
+    rootRef.current = location.root;
+    if (next === dir) return;
+    setDir(next);
+    setNodes(null);
+    setSelected(null);
+  }, [location.root, dir]);
 
   useEffect(() => {
     if (!transport) return;
@@ -282,12 +338,16 @@ export function FilePanel() {
     // window instead of one recursive tree walk per event.
     const timer = setTimeout(
       () => {
-        transport
+        fetchFileTree(transport, {
           // Depth 1: no prefetch. A directory's children load when the user
           // expands it, and only the paths they actually open cost a request.
-          .fileTree({ path: '.', depth: 1 }, { signal: controller.signal })
+          root: dir,
+          path: '.',
+          depth: 1,
+          signal: controller.signal,
+        })
           .then((result) => {
-            if (!cancelled) setNodes(parseTree(result));
+            if (!cancelled) setNodes(result);
           })
           .catch((cause: unknown) => {
             if (!cancelled && !isAbortError(cause)) setError(errorText(cause));
@@ -300,9 +360,18 @@ export function FilePanel() {
       clearTimeout(timer);
       controller.abort();
     };
-  }, [transport, fileVersion, reload]);
+  }, [transport, fileVersion, reload, dir]);
 
-  if (selected) return <FileEditor path={selected} onClose={() => setSelected(null)} />;
+  if (selected) {
+    return <FileEditor root={dir} path={selected} onClose={() => setSelected(null)} />;
+  }
+
+  const up = parentDir(dir, location.ceiling);
+  const crumbs = dir && location.ceiling ? breadcrumb(dir, location.ceiling) : [];
+  const go = (next: string) => {
+    setDir(next);
+    setSelected(null);
+  };
 
   return (
     <div className="file-panel">
@@ -317,6 +386,39 @@ export function FilePanel() {
           ⟳
         </button>
       </div>
+      {crumbs.length > 0 && (
+        <div className="file-nav" title={dir ?? undefined}>
+          <button
+            type="button"
+            className="icon-btn file-up"
+            title={t('files.up')}
+            aria-label={t('files.up')}
+            disabled={up === null}
+            onClick={() => up && go(up)}
+          >
+            ↑
+          </button>
+          <nav className="file-crumbs" aria-label={t('files.location')}>
+            {crumbs.map((crumb, index) => (
+              <span key={crumb.path} className="file-crumb-item">
+                {index > 0 && (
+                  <span className="file-crumb-sep" aria-hidden="true">
+                    /
+                  </span>
+                )}
+                <button
+                  type="button"
+                  className={clsx('file-crumb', index === crumbs.length - 1 && 'is-current')}
+                  disabled={index === crumbs.length - 1}
+                  onClick={() => go(crumb.path)}
+                >
+                  {crumb.name}
+                </button>
+              </span>
+            ))}
+          </nav>
+        </div>
+      )}
       {error && <div className="banner is-error">{t('file.treeError', { message: error })}</div>}
       {nodes === null && !error && <p className="muted small">{t('file.loading')}</p>}
       {nodes !== null && nodes.length === 0 && !error && (
@@ -325,7 +427,7 @@ export function FilePanel() {
       {nodes !== null && nodes.length > 0 && (
         <ul className="tree root">
           {nodes.map((node) => (
-            <TreeEntry key={node.path} node={node} depth={0} onOpen={setSelected} />
+            <TreeEntry key={node.path} node={node} depth={0} root={dir} onOpen={setSelected} />
           ))}
         </ul>
       )}

@@ -7,6 +7,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PtyHandle } from '../lib/api';
 import { errorText } from '../lib/format';
 import { t } from '../lib/i18n';
+import { ptyCwdOf, ptyOptions } from '../lib/sessionPath';
 import { onThemeChange } from '../lib/theme';
 import { useStore } from '../store/useStore';
 
@@ -39,12 +40,26 @@ const STATUS_KEY: Record<PtyStatus, string> = {
 
 export function TerminalPanel() {
   const transport = useStore((state) => state.transport);
+  // New PTYs start in the open session's `cwd` (the project path). Read as a
+  // primitive so a session switch re-renders, but note it is *not* an effect
+  // dependency below: see the "新建 vs 已在跑" note on the start effect.
+  const sessionCwd = useStore((state) =>
+    ptyCwdOf(state.activeSessionId ? state.sessions[state.activeSessionId] : null),
+  );
   const hostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const ptyRef = useRef<PtyHandle | null>(null);
+  // Latest session cwd, read at PTY-creation time. A ref (not a dependency) is
+  // what keeps a running shell where the user left it.
+  const cwdRef = useRef<string | null>(null);
+  const [startCwd, setStartCwd] = useState<string | null>(null);
   const [status, setStatus] = useState<PtyStatus>('connecting');
   const [message, setMessage] = useState('');
   const [epoch, setEpoch] = useState(0);
+
+  useEffect(() => {
+    cwdRef.current = sessionCwd;
+  }, [sessionCwd]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -77,15 +92,22 @@ export function TerminalPanel() {
     setStatus('connecting');
     setMessage('');
 
+    // 取舍（用户要求）：**新建**的终端用当前会话 cwd；**已在跑**的终端不强行
+    // 换目录 —— 那是用户的工作现场（可能正在跑 dev server 或已经 cd 过）。所以
+    // 会话 cwd 只通过 `cwdRef` 读取、不进本 effect 的依赖：切会话不会重开 PTY；
+    // 点 ⟳「重连」或面板重新挂载才会新建一个 PTY，那时读到的就是新会话的 cwd。
     const start = async () => {
       try {
         const cols = Math.max(2, term.cols);
         const rows = Math.max(2, term.rows);
-        const handle = await transport.openPty({ cols, rows });
+        // `cwd` 缺省时 daemon 用自己的 workspace（空态，与改动前一致）。
+        const startAt = cwdRef.current;
+        const handle = await transport.openPty(ptyOptions(startAt, cols, rows));
         if (disposed) {
           handle.close();
           return;
         }
+        setStartCwd(startAt);
         handle.onData((data) => {
           if (!disposed) term.write(data);
         });
@@ -133,6 +155,9 @@ export function TerminalPanel() {
       term.dispose();
       termRef.current = null;
     };
+    // Deliberately NOT depending on the session / its cwd: a running terminal is
+    // the user's working directory, not a view of the session. ⟳ (epoch) and a
+    // remount are the only ways to get a new PTY, and those read `cwdRef`.
   }, [transport, epoch]);
 
   // Repaint the terminal when the theme flips — xterm cannot read CSS variables.
@@ -169,6 +194,12 @@ export function TerminalPanel() {
           ⟳
         </button>
       </div>
+      {startCwd && (
+        <div className="term-cwd" title={startCwd}>
+          <span className="muted">{t('terminal.cwd')}</span>
+          <code className="term-cwd-path">{startCwd}</code>
+        </div>
+      )}
       <div className="term-host-wrap">
         <div className="term-host" ref={hostRef} />
         {status !== 'ready' && (
