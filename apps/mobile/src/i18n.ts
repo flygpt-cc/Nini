@@ -81,6 +81,28 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '复制',
     en: 'Copy',
   },
+  // --- copy: one message body, or one code block (all three clients agree on
+  // the semantics; these are the phone's strings). `{count}` is code points. --
+  'copy.message': {
+    zh: '复制整条消息',
+    en: 'Copy whole message',
+  },
+  'copy.code': {
+    zh: '复制代码',
+    en: 'Copy code',
+  },
+  'copy.codeLang': {
+    zh: '代码',
+    en: 'Code',
+  },
+  'copy.done': {
+    zh: '已复制 · {count} 字',
+    en: 'Copied · {count} chars',
+  },
+  'copy.failed': {
+    zh: '复制失败，请再试一次',
+    en: 'Copy failed — please try again',
+  },
   'action.import': {
     zh: '导入',
     en: 'Import',

@@ -91,6 +91,7 @@ import {
 } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useLang } from '../lang/useLang';
+import { setToastSink } from '../lib/toast';
 import { queueLayout } from '../queue/layout';
 import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
@@ -147,6 +148,9 @@ export interface ChatScreenProps {
 
 /** Ink for a filled send/stop square: white clears both indigo and error. */
 const SEND_INK = '#FFFFFF';
+
+/** How far the copy toast lifts when the §28 queue toast already owns the slot. */
+const COPY_TOAST_LIFT = 44;
 
 interface FileHit {
   path: string;
@@ -978,6 +982,21 @@ export function ChatScreen({
     return () => clearTimeout(timer);
   }, [queueNotice, clearNotice]);
 
+  // Copy feedback (`已复制 · N 字` / `复制失败`). The copy buttons live deep in the
+  // transcript, so they reach this screen through `lib/toast`'s sink instead of a
+  // prop chain through bubble → part → markdown. Same one-line, self-hiding slot
+  // as the queue toast (§28); it lifts a row when both are on screen at once.
+  const [copyNotice, setCopyNotice] = useState<string | null>(null);
+  useEffect(() => {
+    setToastSink(setCopyNotice);
+    return () => setToastSink(null);
+  }, []);
+  useEffect(() => {
+    if (!copyNotice) return;
+    const timer = setTimeout(() => setCopyNotice(null), 2600);
+    return () => clearTimeout(timer);
+  }, [copyNotice]);
+
   const onPaneLayout = useCallback((event: LayoutChangeEvent) => {
     const { width, height } = event.nativeEvent.layout;
     setPane((previous) =>
@@ -1549,6 +1568,24 @@ export function ChatScreen({
         >
           <Text style={styles.toastText} numberOfLines={2}>
             {queueNotice.text}
+          </Text>
+        </Pressable>
+      ) : null}
+
+      {/* Copy feedback: same slot as the queue toast, lifted one row when the
+          queue toast is showing so neither hides the other. */}
+      {copyNotice ? (
+        <Pressable
+          onPress={() => setCopyNotice(null)}
+          accessibilityRole="alert"
+          testID="copy-toast"
+          style={[
+            styles.toast,
+            { bottom: bottomHeight + spacing.sm + (queueNotice ? COPY_TOAST_LIFT : 0) },
+          ]}
+        >
+          <Text style={styles.toastText} numberOfLines={2}>
+            {copyNotice}
           </Text>
         </Pressable>
       ) : null}

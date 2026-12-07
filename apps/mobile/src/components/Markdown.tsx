@@ -1,7 +1,18 @@
 import { memo, useMemo } from 'react';
 import type { StyleProp, TextStyle } from 'react-native';
-import { Linking, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+} from 'react-native';
 
+import { t } from '../i18n';
+import { copyWithToast } from '../lib/copy-actions';
+import { codeCopyText } from '../lib/copy';
 import {
   parseInline,
   parseMarkdown,
@@ -86,6 +97,8 @@ function CodeView({ block }: { block: CodeBlock }) {
   const styles = useThemedStyles(makeStyles);
   // Streaming: the closing fence has not arrived, so the model is still inside
   // the block. Show the raw fence + body as plain text; colour it once closed.
+  // No copy button yet: the body is still moving, so there is nothing stable to
+  // copy (the message-level entry covers what is already there).
   if (!block.closed) {
     return (
       <Text style={styles.text} selectable>
@@ -95,6 +108,23 @@ function CodeView({ block }: { block: CodeBlock }) {
   }
   return (
     <View style={styles.codeWrap}>
+      <View style={styles.codeBar}>
+        <Text style={styles.codeLang} numberOfLines={1}>
+          {block.lang || t('copy.codeLang')}
+        </Text>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={t('copy.code')}
+          hitSlop={8}
+          testID="code-copy"
+          onPress={() => {
+            void copyWithToast(codeCopyText(block));
+          }}
+          style={({ pressed }) => (pressed ? styles.codeCopyPressed : null)}
+        >
+          <Text style={styles.codeCopy}>{t('action.copy')}</Text>
+        </Pressable>
+      </View>
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
@@ -122,7 +152,7 @@ function ListView({ block }: { block: ListBlock }) {
             ) : (
               <Text style={styles.marker}>{marker}</Text>
             )}
-            <Text style={styles.itemText}>
+            <Text style={styles.itemText} selectable>
               <InlineTokens text={item.text} />
             </Text>
           </View>
@@ -136,7 +166,7 @@ function QuoteView({ block }: { block: QuoteBlock }) {
   const styles = useThemedStyles(makeStyles);
   return (
     <View style={styles.quote}>
-      <Text style={styles.quoteText}>
+      <Text style={styles.quoteText} selectable>
         <InlineTokens text={block.text} />
       </Text>
     </View>
@@ -325,7 +355,7 @@ function BlockView({ block, frameWidth }: { block: Block; frameWidth?: number })
     case 'heading': {
       const style = block.level === 1 ? styles.h1 : block.level === 2 ? styles.h2 : styles.h3;
       return (
-        <Text style={[style, styles.headingText]}>
+        <Text style={[style, styles.headingText]} selectable>
           <InlineTokens text={block.text} />
         </Text>
       );
@@ -425,6 +455,33 @@ const makeStyles = (colors: Palette) =>
       borderLeftColor: colors.lineStrong,
       borderRadius: radius.sm,
       overflow: 'hidden',
+    },
+    // Language label on the left, the block's own copy button on the right. The
+    // label is part of the chrome, so `codeCopyText` copies the body only.
+    codeBar: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      justifyContent: 'space-between',
+      gap: spacing.sm,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.xs,
+      borderBottomWidth: StyleSheet.hairlineWidth,
+      borderBottomColor: colors.line,
+    },
+    codeLang: {
+      flexShrink: 1,
+      fontFamily: mono,
+      fontSize: 10,
+      letterSpacing: 0.5,
+      color: colors.faint,
+    },
+    codeCopy: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.muted,
+    },
+    codeCopyPressed: {
+      opacity: 0.6,
     },
     codeScroll: {
       alignSelf: 'stretch',
