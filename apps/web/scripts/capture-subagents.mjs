@@ -7,7 +7,7 @@
  *
  * What is asserted (exit code 0 only when every check passes):
  *
- *   A. 1360 — the timeline folds the demo fixture: 5 root rows, the 4 child rows
+ *   A. 1360 — the timeline folds the demo fixture: 6 root rows, the 4 child rows
  *      hidden, `ses_demo_fanout` shows 「↳ 3 个子代理 · 1 运行中」, the honest
  *      `total: 0` parent shows nothing, the fold is collapsed by default.
  *   B. 1360 — expanding renders 3 inline rows (dot + label + elapsed/tools/tokens),
@@ -104,7 +104,7 @@ const main = async () => {
     });
 
     const rows = await desk.evaluate(`document.querySelectorAll('.session-row').length`);
-    runner.check('1360 时间线只剩 5 个根会话（4 个子代理行被隐藏）', rows === 5, `rows=${rows}`);
+    runner.check('1360 时间线只剩 6 个根会话（4 个子代理行被隐藏）', rows === 6, `rows=${rows}`);
 
     const hidden = await desk.evaluate(`({
       child: !!document.querySelector('[data-session-id="ses_demo_fanout_explore"]'),
