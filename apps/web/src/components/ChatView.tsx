@@ -53,7 +53,7 @@ import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
 import { QueueBar } from './QueueBar';
-import { ReasoningMark, ReasoningPane, ReasoningStepContext } from './ReasoningPane';
+import { ReasoningMark } from './ReasoningBlock';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { BreakMark, EvictedMark, SteerChipLine } from './SteerChip';
 import { ToolCard } from './ToolCard';
@@ -134,7 +134,13 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
  * Empty parts render nothing: the store creates a text part before its first
  * delta, and a `reasoning` part can arrive blank — neither is worth a line.
  */
-const PartView = memo(function PartView({ id }: { id: string }) {
+const PartView = memo(function PartView({
+  id,
+  steps,
+}: {
+  id: string;
+  steps: ReadonlyMap<string, number>;
+}) {
   // See ImageAttachment: memoised rows still need the language subscription.
   useLang();
   const part = useStore((state) => state.partById[id]);
@@ -143,11 +149,11 @@ const PartView = memo(function PartView({ id }: { id: string }) {
     case 'tool':
       return <ToolCard part={part} />;
     case 'reasoning':
-      // 2026-12-07: the body lives in the pane above the composer — the
-      // transcript only gets a one-line mark, so the list height never depends
-      // on how much the model reasoned.
+      // 2026-12-07: the reasoning block lives **under its message** (正文后面),
+      // collapsed to a one-line mark; expanding it is a fixed-height body, so
+      // the transcript height still never depends on how much the model reasoned.
       if (!part.text || !part.text.trim()) return null;
-      return <ReasoningMark partId={id} />;
+      return <ReasoningMark partId={id} step={steps.get(id) ?? 0} />;
     case 'file':
       return <ImageAttachment part={part} />;
     default:
@@ -160,13 +166,19 @@ const PartView = memo(function PartView({ id }: { id: string }) {
  * card is handed the message's timestamp — the expanded row still answers
  * "when did this call happen?" (the run header only carries the span).
  */
-const RunPart = memo(function RunPart({ id }: { id: string }) {
+const RunPart = memo(function RunPart({
+  id,
+  steps,
+}: {
+  id: string;
+  steps: ReadonlyMap<string, number>;
+}) {
   const part = useStore((state) => state.partById[id]);
   const time = useStore((state) =>
     part ? state.messageById[part.message_id]?.created_at : undefined,
   );
   if (part?.type === 'tool') return <ToolCard part={part} time={time} />;
-  return <PartView id={id} />;
+  return <PartView id={id} steps={steps} />;
 });
 
 /**
@@ -179,7 +191,13 @@ const RunPart = memo(function RunPart({ id }: { id: string }) {
  * The tally is a *string* selector so the header only re-renders when a count
  * actually changes — a token delta elsewhere in the session does not touch it.
  */
-const ToolRunRow = memo(function ToolRunRow({ block }: { block: RunBlock }) {
+const ToolRunRow = memo(function ToolRunRow({
+  block,
+  steps,
+}: {
+  block: RunBlock;
+  steps: ReadonlyMap<string, number>;
+}) {
   useLang();
   const [open, setOpen] = useState(false);
   const { partIds } = block;
@@ -192,7 +210,7 @@ const ToolRunRow = memo(function ToolRunRow({ block }: { block: RunBlock }) {
   const body = (
     <div className="tool-run-body">
       {partIds.map((partId) => (
-        <RunPart key={partId} id={partId} />
+        <RunPart key={partId} id={partId} steps={steps} />
       ))}
     </div>
   );
@@ -323,7 +341,13 @@ const TurnErrorRow = memo(function TurnErrorRow({ id }: { id: string }) {
   );
 });
 
-const MessageRow = memo(function MessageRow({ id }: { id: string }) {
+const MessageRow = memo(function MessageRow({
+  id,
+  steps,
+}: {
+  id: string;
+  steps: ReadonlyMap<string, number>;
+}) {
   // Role labels + relative time are copy: resubscribe so a switch updates them.
   useLang();
   const message = useStore((state) => state.messageById[id]);
@@ -362,7 +386,7 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
           <SteerChipLine messageId={message.id} />
         )}
         {partIds.map((partId) => (
-          <PartView key={partId} id={partId} />
+          <PartView key={partId} id={partId} steps={steps} />
         ))}
         {message.data?.notice && (
           <div className="msg-notice" data-notice={message.data.notice}>
@@ -629,9 +653,10 @@ export function ChatView({
   }, [messageIds, messageById, partsById, showSystem, steerRetracted, subagents, hasOlder, jobs]);
 
   /**
-   * Part id → 推理步序（`▸ 推理 · 第 3 步`）。跟 `blocks` 一样只依赖**结构**：
-   * delta 不重建这张表，标记因此是一行不会跳的常量文本。`partById` 只用来读
-   * `type`（part 创建时确定、永不变化），所以从 `getState()` 取当前值就够。
+   * Part id → 推理步序（`▸ 推理 · 第 3 步`），以 prop 传给每条消息里的推理块。
+   * 跟 `blocks` 一样只依赖**结构**：delta 不重建这张表，收起态的标记因此是一行
+   * 不会跳的常量文本。`partById` 只用来读 `type`（part 创建时确定、永不变化），
+   * 所以从 `getState()` 取当前值就够。
    */
   const reasoningSteps = useMemo(() => {
     const partByIdNow = useStore.getState().partById;
@@ -643,11 +668,7 @@ export function ChatView({
       for (const partId of partsById[id] ?? EMPTY_IDS) {
         const part = partByIdNow[partId];
         if (part) {
-          parts.push({
-            id: part.id,
-            type: part.type,
-            text: part.type === 'reasoning' || part.type === 'text' ? part.text : undefined,
-          });
+          parts.push({ id: part.id, type: part.type });
         }
       }
       sources.push({
@@ -1067,61 +1088,59 @@ export function ChatView({
             <p className="muted">{t('empty.messages')}</p>
           </div>
         ) : (
-          <ReasoningStepContext.Provider value={reasoningSteps}>
-            {blocks.map((block) => {
-              // The policy summary follows the row that *ends* the turn; a run
-              // owns several messages, so it is looked up by its last id. Tail
-              // blocks (subagent/background) have no message id.
-              const tailId =
-                block.kind === 'run'
-                  ? block.ids[block.ids.length - 1]!
-                  : block.kind === 'message' || block.kind === 'system' || block.kind === 'error'
-                    ? block.id
-                    : null;
-              const turn = tailId ? noticeAt.get(tailId) : undefined;
-              // §34: a checkpoint marks the message it happened on. Inside a folded
-              // tool run that message has no row of its own, so its mark follows
-              // the run (still "after the message", without breaking the fold).
-              const marks: CheckpointMarker[] = [];
-              if (block.kind === 'run') {
-                for (const id of block.ids) {
-                  const mark = checkpointAt.get(id);
-                  if (mark) marks.push(mark);
-                }
-              } else if (
-                block.kind === 'message' ||
-                block.kind === 'system' ||
-                block.kind === 'error'
-              ) {
-                const mark = checkpointAt.get(block.id);
+          blocks.map((block) => {
+            // The policy summary follows the row that *ends* the turn; a run
+            // owns several messages, so it is looked up by its last id. Tail
+            // blocks (subagent/background) have no message id.
+            const tailId =
+              block.kind === 'run'
+                ? block.ids[block.ids.length - 1]!
+                : block.kind === 'message' || block.kind === 'system' || block.kind === 'error'
+                  ? block.id
+                  : null;
+            const turn = tailId ? noticeAt.get(tailId) : undefined;
+            // §34: a checkpoint marks the message it happened on. Inside a folded
+            // tool run that message has no row of its own, so its mark follows
+            // the run (still "after the message", without breaking the fold).
+            const marks: CheckpointMarker[] = [];
+            if (block.kind === 'run') {
+              for (const id of block.ids) {
+                const mark = checkpointAt.get(id);
                 if (mark) marks.push(mark);
               }
-              return (
-                <Fragment key={block.key}>
-                  {block.kind === 'message' ? (
-                    <MessageRow id={block.id} />
-                  ) : block.kind === 'system' ? (
-                    <SystemRow id={block.id} />
-                  ) : block.kind === 'error' ? (
-                    <TurnErrorRow id={block.id} />
-                  ) : block.kind === 'subagent' ? (
-                    <SubagentRow block={block} />
-                  ) : block.kind === 'background' ? (
-                    <BackgroundRow block={block} />
-                  ) : (
-                    <ToolRunRow block={block} />
-                  )}
-                  {marks.map((mark, index) => (
-                    <CheckpointMark key={`${block.key}-cp-${index}`} marker={mark} />
-                  ))}
-                  {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
-                  {tailId && breakAt.get(tailId) && (
-                    <BreakMark key={`${block.key}-break`} info={breakAt.get(tailId) as BreakLine} />
-                  )}
-                </Fragment>
-              );
-            })}
-          </ReasoningStepContext.Provider>
+            } else if (
+              block.kind === 'message' ||
+              block.kind === 'system' ||
+              block.kind === 'error'
+            ) {
+              const mark = checkpointAt.get(block.id);
+              if (mark) marks.push(mark);
+            }
+            return (
+              <Fragment key={block.key}>
+                {block.kind === 'message' ? (
+                  <MessageRow id={block.id} steps={reasoningSteps} />
+                ) : block.kind === 'system' ? (
+                  <SystemRow id={block.id} />
+                ) : block.kind === 'error' ? (
+                  <TurnErrorRow id={block.id} />
+                ) : block.kind === 'subagent' ? (
+                  <SubagentRow block={block} />
+                ) : block.kind === 'background' ? (
+                  <BackgroundRow block={block} />
+                ) : (
+                  <ToolRunRow block={block} steps={reasoningSteps} />
+                )}
+                {marks.map((mark, index) => (
+                  <CheckpointMark key={`${block.key}-cp-${index}`} marker={mark} />
+                ))}
+                {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
+                {tailId && breakAt.get(tailId) && (
+                  <BreakMark key={`${block.key}-break`} info={breakAt.get(tailId) as BreakLine} />
+                )}
+              </Fragment>
+            );
+          })
         )}
         {unplaced.map((notices) => (
           <PolicySummary key={notices[0]?.turn ?? 'unplaced'} notices={notices} />
@@ -1198,8 +1217,6 @@ export function ChatView({
           </button>
         </div>
       )}
-      {/* 2026-12-07: 推理正文只在输入框上方的固定高度区里，会话流只留一行标记。 */}
-      <ReasoningPane />
       <QueueBar />
       <Composer />
 

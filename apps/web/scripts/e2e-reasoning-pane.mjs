@@ -1,28 +1,23 @@
 #!/usr/bin/env node
 /**
- * 推理区（固定高度，输入框上方）—— 真浏览器复核（CDP，同一来源的 fake service）。
+ * 推理块（在消息里，可收起 / 展开）—— 真浏览器复核（CDP，同一来源的 fake service）。
  *
  *   node apps/web/scripts/e2e-reasoning-pane.mjs
  *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-reasoning-pane.mjs   # reuse dist/
  *
- * 用户原话（2026-12-07）：
- *   「还是上下闪动，不如固定距离输入框的保留安全距离，这个区域高度内展示推理
- *     内容，平滑的切换每步推理内容」
+ * 用户原话（2026-12-07 第三版）：
+ *   「消息下方，点击可收起 可展开。推理区内容还是挂在消息下连成一体，只是内容
+ *     是自适应，高度是固定」
  *
- * 源码层规格由 `scripts/reasoning-pane.test.mjs` 钉住；这里证明**渲染结果**满足
- * 同一组约束，且会话流真的不随推理增长而重排：
+ * 源码层规格由 `scripts/reasoning-inline.test.mjs` 钉住；这里证明**渲染结果**：
  *
- *   A. 回合运行中 + 有推理 → `.reasoning-pane` 高 96px，标记 `▸ 推理 · 第 1 步`
- *      只有一行 22px；
- *   B. 推理再流 5 段（共 ~1200 字符）→ `.chat-scroll` 的 scrollHeight **不变**，
- *      pane 里文本变长；这正是「列表高度与推理 token 无关」；
- *   C. 新步骤（新的 reasoning part）→ pane 出现 `is-out` / `is-in` 两层，
- *      200ms 交叉淡入，高度仍 96；
- *   D. 点击标记 → 详情浮层脱离文档流：列表 scrollHeight 不变、浮层有
- *      固定上限 + 内部滚动；
- *   E. 回合结束（status → idle）→ pane 收起为 0 且不占位；
- *   F. `prefers-reduced-motion: reduce` → 无过渡、无淡入（内容照常更新）；
- *   G. 暗色截图 `screenshots/reasoning-pane.png`。
+ *   A. 消息里出现推理块：收起时只有一行 22px 标记，正文高度 0；
+ *   B. 收起态继续流式 5 段 → `.chat-scroll` 的 scrollHeight **不变**；
+ *   C. 点击标记 → 展开：块高 = 22px + 固定 9.6em，正文内部可滚动；
+ *   D. 展开态继续流式 → 块高与列表高度都不变，正文自动贴底；
+ *   E. 再点收起 → 块高回到 22px，列表高度减少一个固定 body；
+ *   F. `prefers-reduced-motion: reduce` → 高度过渡为 0s；
+ *   G. 截图 `screenshots/reasoning-inline.png`。
  *
  * Exit code 0 only when every check passes.
  */
@@ -46,7 +41,6 @@ import {
   sleep,
   startChrome,
   startStaticServer,
-  stopChrome,
 } from './lib/e2e-harness.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -55,13 +49,13 @@ const REPO_ROOT = path.resolve(WEB_DIR, '../..');
 const DIST = path.join(WEB_DIR, 'dist');
 const OUT = path.join(WEB_DIR, 'screenshots');
 
-const TOKEN = 'e2e-reasoning-pane-token';
-const SESSION_ID = 'ses_reasoning_pane';
+const TOKEN = 'e2e-reasoning-inline-token';
+const SESSION_ID = 'ses_reasoning_inline';
 
 const SESSION = {
   id: SESSION_ID,
-  title: '推理区（固定高度）',
-  cwd: '/tmp/nini-reasoning-pane',
+  title: '推理块（消息下方）',
+  cwd: '/tmp/nini-reasoning-inline',
   model: 'nini-reasoning',
   status: 'running',
   created_at: '2026-12-07T00:00:00.000Z',
@@ -73,34 +67,30 @@ const REASONING_1 = Array.from(
   (_, index) => `第 ${index + 1} 步推理：先看 lint 的耗时分布，再决定要不要拆规则。`,
 ).join('\n');
 
-/** Console-visible heights — the whole contract lives in these numbers. */
+/** The whole contract lives in these numbers. */
 const BOX = `(() => {
-  const pane = document.querySelector('.reasoning-pane');
   const scroll = document.querySelector('.chat-scroll');
-  const mark = document.querySelector('.reasoning-mark');
-  const layer = document.querySelector('.reasoning-layer.is-in');
-  const detail = document.querySelector('.reasoning-detail');
+  const blocks = [...document.querySelectorAll('.reasoning-block')];
+  const last = blocks[blocks.length - 1];
+  const mark = last ? last.querySelector('.reasoning-mark') : null;
+  const shell = last ? last.querySelector('.reasoning-block-body') : null;
+  const body = last ? last.querySelector('.reasoning-body') : null;
   const px = (el) => (el ? Math.round(el.getBoundingClientRect().height) : null);
-  const text = layer ? layer.textContent || '' : '';
   return {
-    paneHeight: px(pane),
-    paneRadius: scroll ? scroll.scrollHeight : null,
-    scrollTop: scroll ? Math.round(scroll.scrollTop) : null,
-    scrollHeight: scroll ? scroll.scrollHeight : null,
+    blocks: blocks.length,
+    blockHeight: px(last),
     markHeight: px(mark),
     markText: mark ? (mark.textContent || '').trim() : null,
-    markBoxes: document.querySelectorAll('.reasoning-mark').length,
-    paneLabel: document.querySelector('.reasoning-pane-label')?.textContent ?? null,
-    paneActive: pane?.dataset.active ?? null,
-    paneStep: pane?.dataset.step ?? null,
-    textLength: text.length,
-    hasOutLayer: Boolean(document.querySelector('.reasoning-layer.is-out')),
-    layerAnimation: layer ? getComputedStyle(layer).animationName : null,
-    paneTransition: pane ? getComputedStyle(pane).transitionDuration : null,
-    detailHeight: px(detail),
-    detailMaxHeight: detail ? getComputedStyle(detail).maxHeight : null,
-    detailScroll: detail ? detail.scrollHeight - detail.clientHeight : null,
-    detailPosition: detail ? getComputedStyle(detail).position : null,
+    ariaExpanded: mark ? mark.getAttribute('aria-expanded') : null,
+    shellHeight: px(shell),
+    bodyHeight: px(body),
+    bodyClient: body ? body.clientHeight : null,
+    bodyScrollHeight: body ? body.scrollHeight : null,
+    bodyScrollTop: body ? Math.round(body.scrollTop) : null,
+    bodyDistance: body ? Math.round(body.scrollHeight - body.scrollTop - body.clientHeight) : null,
+    bodyOverflow: body ? getComputedStyle(body).overflowY : null,
+    transition: shell ? getComputedStyle(shell).transitionDuration : null,
+    scrollHeight: scroll ? scroll.scrollHeight : null,
   };
 })()`;
 
@@ -140,7 +130,7 @@ class FakeReasoningService {
           name: 'nini-reasoning-e2e',
           version: '0.1.0',
           protocol: 1,
-          workspace: '/tmp/nini-reasoning-pane',
+          workspace: '/tmp/nini-reasoning-inline',
           capabilities: ['messages.page', 'snapshot'],
           model: 'nini-reasoning',
           model_source: 'file',
@@ -215,7 +205,7 @@ class FakeReasoningService {
           name: 'nini-reasoning-e2e',
           version: '0.1.0',
           protocol: 1,
-          workspace: '/tmp/nini-reasoning-pane',
+          workspace: '/tmp/nini-reasoning-inline',
           model: 'nini-reasoning',
           model_source: 'file',
         },
@@ -269,12 +259,6 @@ class FakeReasoningService {
     this.emit('part.updated', { message_id: messageId, part: this.parts[partId] });
     return { messageId, partId };
   }
-
-  finish() {
-    this.emit('session.updated', {
-      session: { ...SESSION, status: 'idle', updated_at: new Date().toISOString() },
-    });
-  }
 }
 
 async function shot(page, name) {
@@ -326,35 +310,32 @@ try {
     if (!ok) throw new Error(`step failed: ${label}`);
   };
 
-  // Connect through the real form, so the console is in its normal state.
   await must('连接页渲染', `!!document.querySelector('input[name="token"]')`, 20000);
   await page.evaluate(setterExpression('input[name="baseUrl"]', ''));
   await page.evaluate(setterExpression('input[name="token"]', TOKEN));
   await page.evaluate(clickExpression('button[type="submit"]'));
   await must('进入控制台', `!!document.querySelector('.chat-scroll')`, 25000);
-  await must('会话标题渲染', `!!document.querySelector('.chat-title-row h2')`, 10000);
-  await must(
-    '推理区出现',
-    `document.querySelector('.reasoning-pane')?.dataset.active === '1'`,
-    10000,
-  );
+  await must('推理块出现', `!!document.querySelector('.reasoning-block')`, 10000);
   await sleep(400);
 
-  /* A. 运行中的推理区：96px，标记一行 */
+  /* A. 收起态：一行 22px，正文 0 */
   const a = await page.evaluate(BOX);
-  runner.check('A1 推理区高度 = 96px', a.paneHeight === 96, `paneHeight=${a.paneHeight}`);
-  runner.check('A2 标记是一行 22px', a.markHeight === 22, `markHeight=${a.markHeight}`);
+  runner.check('A1 消息里出现推理块', a.blocks >= 1, `blocks=${a.blocks}`);
+  runner.check('A2 收起时标记是一行 22px', a.markHeight === 22, `markHeight=${a.markHeight}`);
   runner.check(
     'A3 标记文案是「推理 · 第 1 步」',
     a.markText === '▸推理 · 第 1 步' || a.markText === '▸ 推理 · 第 1 步',
     JSON.stringify(a.markText),
   );
-  runner.check('A4 列表里只有一处推理标记', a.markBoxes === 1, `n=${a.markBoxes}`);
-  runner.check('A5 pane 里是推理末尾若干行', a.textLength > 0, `len=${a.textLength}`);
-  const shotPane = await shot(page, 'reasoning-pane.png');
-  runner.check('A6 截图：固定高度推理区', Boolean(shotPane), shotPane ?? 'capture failed');
+  runner.check('A4 默认收起 aria-expanded=false', a.ariaExpanded === 'false', a.ariaExpanded);
+  runner.check(
+    'A5 收起时外层高度 0（正文被裁剪、不占位）',
+    a.shellHeight === 0 && a.blockHeight === 22,
+    JSON.stringify({ shell: a.shellHeight, block: a.blockHeight }),
+  );
+  runner.check('A6 收起时块高 = 22', a.blockHeight === 22, `blockHeight=${a.blockHeight}`);
 
-  /* B. 同一步骤继续流式：列表高度不变 */
+  /* B. 收起态继续流式：列表高度不变 */
   const before = await page.evaluate(BOX);
   for (let index = 0; index < 5; index += 1) {
     service.reason(`\n追加推理段 ${index + 1}：${'推理内容'.repeat(40)}`);
@@ -363,101 +344,105 @@ try {
   await sleep(400);
   const after = await page.evaluate(BOX);
   runner.check(
-    'B1 推理变长但列表 scrollHeight 不变',
+    'B1 收起态推理变长但列表 scrollHeight 不变',
     before.scrollHeight === after.scrollHeight,
     `${before.scrollHeight} → ${after.scrollHeight}`,
   );
   runner.check(
-    'B2 pane 文本确实变长了（证明渲染的是 pane，不是列表）',
-    after.textLength > before.textLength,
-    `${before.textLength} → ${after.textLength}`,
+    'B2 正文确实变长了（内容在 DOM 里，只是被裁掉）',
+    after.bodyScrollHeight > before.bodyScrollHeight,
+    `${before.bodyScrollHeight} → ${after.bodyScrollHeight}`,
   );
-  runner.check('B3 pane 高度仍是 96', after.paneHeight === 96, `paneHeight=${after.paneHeight}`);
-  runner.check('B4 标记高度仍是 22', after.markHeight === 22, `markHeight=${after.markHeight}`);
-
-  /* C. 新步骤：交叉淡入，高度恒定 */
-  const step2 = service.nextStep('第 2 步：先确认规则集，再跑一次 lint。');
-  await sleep(360);
-  const c = await page.evaluate(BOX);
-  runner.check('C1 新步骤后 pane 仍是 96px', c.paneHeight === 96, `paneHeight=${c.paneHeight}`);
-  runner.check('C2 标签更新为第 2 步', c.paneStep === '2', `step=${c.paneStep}`);
-  runner.check('C3 旧层仍在做淡出（is-out）', c.hasOutLayer === true, 'no is-out layer');
-  runner.check('C4 新层是 200ms 淡入', c.layerAnimation === 'reasoning-fade-in', c.layerAnimation);
   runner.check(
-    'C5 新步骤同样不改变列表高度',
-    c.scrollHeight === before.scrollHeight,
-    `${before.scrollHeight} → ${c.scrollHeight}`,
+    'B3 收起态块高仍是 22',
+    after.blockHeight === 22,
+    `blockHeight=${after.blockHeight}`,
   );
-  // 下一步再来一次，确认 after 层不会无限堆积。
-  service.nextStep('第 3 步：结论是 lint 插件重复扫描。');
-  await sleep(400);
-  const layers = await page.evaluate(`document.querySelectorAll('.reasoning-layer').length`);
-  runner.check('C6 叠放层最多两层（旧 + 新）', layers <= 2, `layers=${layers}`);
 
-  /* D. 详情浮层：脱离文档流 + 固定上限 + 内部滚动 */
-  const opened = await page.evaluate(`(() => {
-    const buttons = [...document.querySelectorAll('.reasoning-mark')];
-    const last = buttons[buttons.length - 1];
+  /* C. 点击展开：块高 = 22 + 固定 body */
+  const clicked = await page.evaluate(`(() => {
+    const marks = [...document.querySelectorAll('.reasoning-mark')];
+    const last = marks[marks.length - 1];
     last?.click();
     return Boolean(last);
   })()`);
-  runner.check('D1 可点击展开详情', Boolean(opened), 'no mark button');
-  await sleep(200);
-  const d = await page.evaluate(BOX);
-  runner.check('D2 详情是 absolute 浮层', d.detailPosition === 'absolute', d.detailPosition);
+  runner.check('C1 标记可点击', Boolean(clicked), 'no mark');
+  await sleep(300);
+  const c = await page.evaluate(BOX);
+  runner.check('C2 点击后 aria-expanded=true', c.ariaExpanded === 'true', c.ariaExpanded);
   runner.check(
-    'D3 详情有固定上限（6 行 ≈ 126px）',
-    d.detailHeight !== null && d.detailHeight <= 160,
-    `height=${d.detailHeight} max=${d.detailMaxHeight}`,
+    'C3 展开体是固定高度（≈6 行 130px）',
+    c.bodyHeight >= 120 && c.bodyHeight <= 150,
+    `bodyHeight=${c.bodyHeight}`,
   );
   runner.check(
-    'D4 列表高度不因展开而变（浮层不占位）',
-    d.scrollHeight === c.scrollHeight,
-    `${c.scrollHeight} → ${d.scrollHeight}`,
+    'C4 块高 = 22 + 展开体',
+    c.blockHeight === 22 + c.bodyHeight,
+    `block=${c.blockHeight} body=${c.bodyHeight}`,
   );
-  await page.evaluate(`document.querySelector('.reasoning-detail-close')?.click(); true`);
-  await sleep(150);
+  runner.check('C5 展开体内部可滚动', c.bodyOverflow === 'auto', c.bodyOverflow);
+  runner.check('C6 展开时正文贴底', c.bodyDistance <= 8, `distance=${c.bodyDistance}`);
+  const shotOpen = await shot(page, 'reasoning-inline.png');
+  runner.check('C7 截图：展开的推理块', Boolean(shotOpen), shotOpen ?? 'capture failed');
 
-  /* E. 回合结束：收起为 0，不占位 */
-  const idleBefore = await page.evaluate(BOX);
-  service.finish();
-  await page.waitFor(`document.querySelector('.reasoning-pane')?.dataset.active === '0'`, 5000);
+  /* D. 展开态继续流式：块高 / 列表高度不变，内部贴底 */
+  const openBefore = await page.evaluate(BOX);
+  for (let index = 0; index < 5; index += 1) {
+    service.reason(`\n展开态追加 ${index + 1}：${'更多推理'.repeat(30)}`);
+    await sleep(120);
+  }
   await sleep(400);
-  const idle = await page.evaluate(BOX);
+  const d = await page.evaluate(BOX);
   runner.check(
-    'E1 回合结束后推理区高度为 0',
-    idle.paneHeight === 0,
-    `paneHeight=${idle.paneHeight}`,
+    'D1 展开态推理变长但块高不变',
+    d.blockHeight === openBefore.blockHeight,
+    `${openBefore.blockHeight} → ${d.blockHeight}`,
   );
   runner.check(
-    'E2 收起不改变会话流（消息区高度恢复）',
-    idleBefore.scrollHeight > 0 && idle.scrollHeight > 0,
-    `${idleBefore.scrollHeight} → ${idle.scrollHeight}`,
+    'D2 展开态推理变长但列表 scrollHeight 不变',
+    d.scrollHeight === openBefore.scrollHeight,
+    `${openBefore.scrollHeight} → ${d.scrollHeight}`,
+  );
+  runner.check('D3 展开态继续贴底', d.bodyDistance <= 8, `distance=${d.bodyDistance}`);
+
+  /* E. 再点收起：块高回到 22 */
+  await page.evaluate(`(() => {
+    const marks = [...document.querySelectorAll('.reasoning-mark')];
+    marks[marks.length - 1]?.click();
+    return true;
+  })()`);
+  await sleep(300);
+  const e = await page.evaluate(BOX);
+  runner.check('E1 再次点击后 aria-expanded=false', e.ariaExpanded === 'false', e.ariaExpanded);
+  runner.check('E2 收起后块高回到 22', e.blockHeight === 22, `blockHeight=${e.blockHeight}`);
+  runner.check(
+    'E3 收起后展开体不再占位（外层回到 0）',
+    e.shellHeight === 0 && e.blockHeight === 22,
+    `shell=${e.shellHeight} block=${e.blockHeight}`,
   );
 
-  /* F. reduced motion：无过渡、无淡入 */
+  /* F. 新步骤：新消息里是新的收起块，步序递增 */
+  service.nextStep('第 2 步：先确认规则集，再跑一次 lint。');
+  await sleep(500);
+  const f = await page.evaluate(BOX);
+  runner.check('F1 新步骤产生第二个推理块', f.blocks >= 2, `blocks=${f.blocks}`);
+  runner.check('F2 新块默认收起', f.ariaExpanded === 'false', f.ariaExpanded);
+  runner.check(
+    'F3 新块标为第 2 步',
+    /(第 2 步|step 2)/.test(f.markText ?? ''),
+    JSON.stringify(f.markText),
+  );
+
+  /* G. reduced motion：没有高度过渡 */
   await page.send('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-reduced-motion', value: 'reduce' }],
   });
-  service.emit('session.updated', {
-    session: { ...SESSION, status: 'running', updated_at: new Date().toISOString() },
-  });
-  await page.waitFor(`document.querySelector('.reasoning-pane')?.dataset.active === '1'`, 5000);
-  await sleep(300);
-  const reduced = await page.evaluate(BOX);
-  runner.check(
-    'F1 reduced-motion 下 pane 没有高度过渡',
-    reduced.paneTransition === '0s',
-    reduced.paneTransition,
-  );
-  runner.check(
-    'F2 reduced-motion 下没有交叉淡入',
-    reduced.layerAnimation === 'none',
-    reduced.layerAnimation,
-  );
+  await sleep(150);
+  const g = await page.evaluate(BOX);
+  runner.check('G1 reduced-motion 下没有高度过渡', g.transition === '0s', g.transition);
   await page.send('Emulation.setEmulatedMedia', { features: [] });
 
-  process.exitCode = runner.summary('E2E reasoning pane') === 0 ? 0 : 1;
+  process.exitCode = runner.summary('E2E reasoning inline') === 0 ? 0 : 1;
 } catch (error) {
   log(`✖ ${error instanceof Error ? (error.stack ?? error.message) : String(error)}`);
   if (cdp && page) await captureFailure(cdp, page.sessionId).catch(() => {});

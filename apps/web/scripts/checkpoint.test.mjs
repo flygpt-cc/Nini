@@ -445,8 +445,8 @@ function rule(selector) {
 }
 
 test('标记渲染在消息行之后（同一 block 内，紧接 <MessageRow>）', () => {
-  const row = chatView.indexOf('<MessageRow id={block.id} />');
-  const run = chatView.indexOf('<ToolRunRow block={block} />');
+  const row = chatView.indexOf('<MessageRow id={block.id} steps={reasoningSteps} />');
+  const run = chatView.indexOf('<ToolRunRow block={block} steps={reasoningSteps} />');
   const marks = chatView.indexOf('{marks.map((mark, index) => (');
   const policy = chatView.indexOf('{turn && <PolicySummary');
 

@@ -269,9 +269,9 @@ const main = async () => {
       JSON.stringify(card),
     );
 
-    // Requirement 4 (2026-12-07 第二版): reasoning body moved into the fixed
-    // pane above the composer, so the transcript only carries a one-line mark
-    // `▸ 推理 · 第 N 步` — never a token count (a live count jitters).
+    // Requirement 4 (2026-12-07 第三版): the reasoning body lives under its
+    // message but stays collapsed to a one-line mark `▸ 推理 · 第 N 步` — never
+    // a token count (a live count jitters). Expanding is a fixed-height body.
     const reasoning = await page.evaluate(
       `[...document.querySelectorAll('.tool-run .reasoning-mark .reasoning-mark-label')].map((el) => el.textContent)`,
     );
@@ -283,22 +283,18 @@ const main = async () => {
         ),
       JSON.stringify(reasoning.slice(0, 3)),
     );
-    const markHeights = await page.evaluate(
-      `[...document.querySelectorAll('.tool-run .reasoning-mark-wrap')].map((el) => Math.round(el.getBoundingClientRect().height))`,
+    const blockHeights = await page.evaluate(
+      `[...document.querySelectorAll('.tool-run .reasoning-block')].map((el) => Math.round(el.getBoundingClientRect().height))`,
     );
     runner.check(
-      '推理标记在列表里是常量高度（不随正文变高）',
-      markHeights.length > 0 && markHeights.every((height) => height <= 30),
-      JSON.stringify(markHeights.slice(0, 6)),
+      '推理块收起时是常量高度（不随正文变高）',
+      blockHeights.length > 0 && blockHeights.every((height) => height <= 30),
+      JSON.stringify(blockHeights.slice(0, 6)),
     );
-    const inlineBodies = await page.evaluate(
-      `[...document.querySelectorAll('.chat-scroll .reasoning-body, .chat-scroll .reasoning-detail-body')].length`,
+    const openBodies = await page.evaluate(
+      `[...document.querySelectorAll('.chat-scroll .reasoning-block[data-open="1"]')].length`,
     );
-    runner.check(
-      '列表里没有推理正文节点（正文只在输入框上方的 pane 里）',
-      inlineBodies === 0,
-      `n=${inlineBodies}`,
-    );
+    runner.check('默认全部收起：列表里没有展开的推理正文', openBodies === 0, `n=${openBodies}`);
     const recentered = await page.evaluate(`(() => {
       const scroll = document.querySelector('.chat-scroll');
       const run = [...document.querySelectorAll('[data-tool-run]')]
