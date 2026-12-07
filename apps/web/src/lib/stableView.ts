@@ -7,7 +7,7 @@
  *      其余情况只加未读徽标。判定抽成 `growthAction()` / `shouldStick()`，
  *      ChatView 与单测共用同一份规则。
  *   2. 回合内每一步的推理块展开后高度无上限，summary 里的 token 数又在流式中
- *      不断跳字 → 标签抖动、正文上下闪。折叠态固定 6 行（`REASONING_MAX_LINES`），
+ *      不断跳字 → 标签抖动、正文上下闪。现在展开体固定 6 行（`REASONING_MAX_LINES`），
  *      流式时不显示 token 数，完成后才显示。
  *
  * 纯函数、无 React / DOM 依赖，`scripts/stable-view.test.mjs` 直接编译后断言。
@@ -16,12 +16,12 @@
 /** Under this distance from the tail the view follows new messages. */
 export const BOTTOM_EPS = 32;
 
-/** Reasoning body: text size / line height mirrored from `.md` + body copy. */
+/** Reasoning body: text size / line height mirrored from `.reasoning-body`. */
 export const REASONING_FONT_PX = 13.5;
-export const REASONING_LINE_HEIGHT = 1.55;
-/** Folded reasoning body shows at most this many visual lines. */
+export const REASONING_LINE_HEIGHT = 1.6;
+/** Expanded reasoning body shows this many visual lines before it scrolls. */
 export const REASONING_MAX_LINES = 6;
-/** `max-height` of the folded body, in em (6 × 1.55 = 9.3em, ≈ 126px). */
+/** Fixed body height, in em (6 × 1.6 = 9.6em, ≈ 130px). */
 export const REASONING_MAX_EM = REASONING_MAX_LINES * REASONING_LINE_HEIGHT;
 
 /** True when the viewport sits close enough to the tail to keep following. */

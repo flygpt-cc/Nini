@@ -100,12 +100,11 @@
 
   --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  /* 推理区（2026-12-07 反馈）：钉在输入框上方的固定高度，高度与推理 token 数
-   * 无关。组件只消费这个 token，`lib/reasoningPane.ts` 的 REASONING_PANE_HEIGHT
-   * 是同一个数字（单测两边对钉）。 */
-  --reasoning-pane-h: 96px;
-  /* 推理详情浮层的上限：6 行 × 1.55 行高（与 `.reasoning-detail` 的 9.3em 一致）。 */
-  --reasoning-detail-h: 9.3em;
+  /* 推理块（2026-12-07 第三版）：回到消息里、跟在正文后面，可收起 / 展开。
+   * 展开体高度固定 6 行 ≈ 9.6em（line-height 1.6），与文本行数无关、内部滚动。
+   * 组件只消费这个 token，`lib/reasoningPane.ts` 的 REASONING_BODY_EM 是同一个
+   * 数字（单测两边对钉）。 */
+  --reasoning-body-h: 9.6em;
 
   --sans:
     system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
@@ -2926,16 +2925,14 @@ textarea {
   color: var(--err);
 }
 
-/* 推理（2026-12-07 用户反馈）：「还是上下闪动，不如固定距离输入框的保留安全
- * 距离，这个区域高度内展示推理内容，平滑的切换每步推理内容」。
+/* 推理块（2026-12-07 第三版）：「消息下方，点击可收起 可展开。推理区内容还是
+ * 挂在消息下连成一体，只是内容是自适应，高度是固定」。
  *
- * 会话流里不再有推理正文，只有下面 `.reasoning-mark` 这一行常量高度标记；
- * 正文只出现在输入框上方的 `.reasoning-pane`（固定 96px，内部滚动）。
- * 于是列表高度与推理 token 数完全无关 —— 每段 delta 只改 pane 里的文本。 */
+ * 结构：`.reasoning-block` = 一行标记（22px）+ 高度过渡盒。展开时过渡盒变成
+ * 固定 `--reasoning-body-h`，里面的 `.reasoning-body` 也是固定高度 + 内部滚动。
+ * 于是块高度只有两个值：收起 22px / 展开 22px + 9.6em —— 与文本长短无关。 */
 
-.reasoning-mark-wrap {
-  /* 详情浮层的定位上下文；自身高度 = 标记的一行（22px），与正文无关。 */
-  position: relative;
+.reasoning-block {
   margin: 0 0 6px;
 }
 
@@ -2956,7 +2953,6 @@ textarea {
   line-height: 22px;
   white-space: nowrap;
   overflow: hidden;
-  text-overflow: ellipsis;
   text-align: left;
   cursor: pointer;
 }
@@ -2970,6 +2966,11 @@ textarea {
   flex: none;
   font-size: 10px;
   color: var(--text-faint);
+  transition: transform 150ms ease;
+}
+
+.reasoning-mark[data-open='1'] .reasoning-mark-caret {
+  transform: rotate(90deg);
 }
 
 .reasoning-mark-label {
@@ -2978,127 +2979,37 @@ textarea {
   text-overflow: ellipsis;
 }
 
-/* 展开的推理详情：脱离文档流（absolute）的浮层，固定 max-height + 内部滚动。
- * 因为它不占布局，打开 / 关闭都不会撑高列表。 */
-.reasoning-detail {
-  position: absolute;
-  left: 0;
-  right: 0;
-  top: calc(100% + 2px);
-  z-index: 20;
-  max-height: var(--reasoning-detail-h);
-  overflow-y: auto;
-  padding: 8px 10px;
-  background: var(--bg-raised-2);
-  border: 1px solid var(--line-strong);
-  border-radius: 8px;
-  box-shadow: var(--shadow-pop);
-  color: var(--text-muted);
-  font-size: 13.5px;
-  line-height: 1.55;
-}
-
-.reasoning-detail-head {
-  position: sticky;
-  top: -8px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin: -2px 0 4px;
-  padding: 2px 0;
-  background: var(--bg-raised-2);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
-.reasoning-detail-close {
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--text-muted);
-  font: inherit;
-  font-size: 12px;
-  text-decoration: underline;
-  cursor: pointer;
-}
-
-.reasoning-detail-close:hover,
-.reasoning-detail-close:focus-visible {
-  color: var(--text);
-}
-
-.reasoning-detail-body {
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-/* 输入框上方的固定高度推理区。空闲时 height: 0（且不占位），回合运行中且当前
- * 步骤有推理时才展开；高度只在回合开始 / 结束时变一次。 */
-.reasoning-pane {
+.reasoning-mark-tokens {
   flex: none;
-  position: relative;
-  height: 0;
-  overflow: hidden;
-  background: var(--bg);
-  transition: height 150ms ease;
-}
-
-.reasoning-pane[data-active='1'] {
-  height: var(--reasoning-pane-h);
-  border-top: 1px solid var(--line);
-}
-
-.reasoning-pane-inner {
-  /* 与 Composer 同宽同边距，推理区与输入框左缘对齐。 */
-  width: calc(100% - 32px);
-  max-width: 940px;
-  height: 100%;
-  margin: 0 auto;
-  padding: 6px 12px 8px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-height: 0;
-}
-
-.reasoning-pane-head {
-  flex: none;
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  height: 16px;
-  font-size: 11.5px;
-  line-height: 16px;
-  white-space: nowrap;
-  overflow: hidden;
-}
-
-.reasoning-pane-label {
-  color: var(--text-muted);
-  font-weight: 600;
-}
-
-.reasoning-pane-tokens {
   color: var(--text-faint);
   font-family: var(--mono);
   font-size: 11px;
 }
 
-.reasoning-pane-viewport {
-  position: relative;
-  flex: 1;
-  min-height: 0;
+/* 高度过渡盒：收起 0，展开 = 固定 9.6em。它只裁剪，不参与内容测量。
+ * font-size 与正文一致，好让 `em` 在两层解析成同一个像素值。 */
+.reasoning-block-body {
+  height: 0;
+  overflow: hidden;
+  font-size: 13.5px;
+  transition: height 150ms ease;
 }
 
-/* 一层推理文本。两层叠放（旧 out / 新 in）做交叉淡入，容器高度恒定。 */
-.reasoning-layer {
-  position: absolute;
-  inset: 0;
+.reasoning-block[data-open='1'] .reasoning-block-body {
+  height: var(--reasoning-body-h);
+}
+
+/* 固定高度的正文：完整文本都渲染在这里，长度只变成内部滚动条。 */
+.reasoning-body {
+  height: var(--reasoning-body-h);
   overflow-y: auto;
-  font-size: 12.5px;
-  line-height: 1.55;
+  padding: 6px 10px;
+  background: var(--bg-raised-2);
+  border-left: 2px solid var(--line-strong);
+  border-radius: 6px;
   color: var(--text-muted);
+  font-size: inherit;
+  line-height: 1.6;
   white-space: pre-wrap;
   word-break: break-word;
   /* 底部渐隐：最后一行不会硬切在边线上。 */
@@ -3106,48 +3017,11 @@ textarea {
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
 }
 
-.reasoning-layer.is-in {
-  animation: reasoning-fade-in 200ms ease both;
-}
-
-.reasoning-layer.is-out {
-  pointer-events: none;
-  animation: reasoning-fade-out 200ms ease both;
-}
-
-@keyframes reasoning-fade-in {
-  from {
-    opacity: 0;
-  }
-
-  to {
-    opacity: 1;
-  }
-}
-
-@keyframes reasoning-fade-out {
-  from {
-    opacity: 1;
-  }
-
-  to {
-    opacity: 0;
-  }
-}
-
-/* 降低动态效果：高度一次性变化 + 交叉淡入都关掉，内容照常更新。 */
+/* 降低动态效果：高度过渡与箭头旋转都关掉，内容照常更新。 */
 @media (prefers-reduced-motion: reduce) {
-  .reasoning-pane {
+  .reasoning-block-body,
+  .reasoning-mark-caret {
     transition: none;
-  }
-
-  .reasoning-layer.is-in,
-  .reasoning-layer.is-out {
-    animation: none;
-  }
-
-  .reasoning-layer.is-out {
-    opacity: 0;
   }
 }
 
@@ -3337,7 +3211,8 @@ textarea {
 }
 
 /* reasoning-only run: no `⚙` header, just the one-line reasoning marks (each
- * opens a floating detail, so the run body never grows with the reasoning). */
+ * expands a fixed-height body under its own message, so the run body never
+ * grows with the reasoning). */
 .tool-run.is-quiet .tool-run-body {
   margin-left: 0;
   padding-left: 0;
@@ -5308,8 +5183,8 @@ kbd {
     font-size: 15px;
   }
 
-  /* 推理详情浮层在窄屏仍是 6 行上限；只把字号跟上正文，行高不变。 */
-  .reasoning-detail {
+  /* 推理正文在窄屏仍是 6 行固定高度；只把字号跟上正文，`em` 高度随字号一起长。 */
+  .reasoning-block-body {
     font-size: 15px;
   }
 

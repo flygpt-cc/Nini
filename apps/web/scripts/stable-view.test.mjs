@@ -13,9 +13,9 @@
  *
  *   1. 滚动容器 `overflow-anchor: none`，且我们自己的锚点恢复还在；
  *   2. 上滑后增长只走 `badge`（只 setUnread，不碰 scrollTop），贴底才 follow；
- *   3. 推理高度上限（2026-12-07 第二版）：正文已移出会话流，上限落在
- *      「详情浮层的 max-height + 内部滚动」与 `ReasoningPane` 的固定高度上，
- *      列表里只剩一行常量高度的标记；流式的 token 数仍只在完成后出现。
+ *   3. 推理高度上限（2026-12-07 第三版）：正文回到消息里，但收起只有 22px
+ *      标记、展开是固定 `--reasoning-body-h`（6 行 ≈ 9.6em）+ 内部滚动，
+ *      与文本行数无关；流式的 token 数仍只在完成后出现。
  */
 
 import assert from 'node:assert/strict';
@@ -28,7 +28,7 @@ import { compileForNode, webDir } from './lib/compile-ts.mjs';
 const read = (...segments) => readFileSync(path.join(webDir, 'src', ...segments), 'utf8');
 
 const chatView = read('components', 'ChatView.tsx');
-const reasoningPane = read('components', 'ReasoningPane.tsx');
+const reasoningBlock = read('components', 'ReasoningBlock.tsx');
 const css = read('index.css');
 
 const build = await compileForNode(
@@ -125,13 +125,9 @@ test('推理的 token 数字在 streaming 时不出现，完成后才显示', ()
   assert.equal(stable.reasoningShowsTokens(false, 0), false);
   assert.equal(stable.reasoningShowsTokens(false, null), false);
 
-  // 2026-12-07 第二版：会话流里的标记只有「推理 · 第 N 步」，一个会变的 token
-  // 数字都不出现（比旧版更严：连完成态的计数都不进列表）；pane 头部的计数仍然
-  // 由 `reasoningShowsTokens` 把关，流式中不显示。
-  const mark = reasoningPane.slice(
-    reasoningPane.indexOf('export const ReasoningMark'),
-    reasoningPane.indexOf('interface Layer'),
-  );
+  // 2026-12-07 第三版：消息里的标记只有「推理 · 第 N 步」（完成态才带 token 数），
+  // 会变的数字由 `reasoningShowsTokens` 把关，流式中不显示。
+  const mark = reasoningBlock.slice(reasoningBlock.indexOf('export const ReasoningMark'));
   assert.match(mark, /reasoningShowsTokens\(streaming, tokens\)/);
   assert.match(mark, /compactTokens\(tokens\)/);
   assert.doesNotMatch(
@@ -140,31 +136,41 @@ test('推理的 token 数字在 streaming 时不出现，完成后才显示', ()
   );
 
   // streaming 来自消息状态，不是 part 自己。
-  assert.match(reasoningPane, /status === 'streaming'/);
+  assert.match(reasoningBlock, /status === 'streaming'/);
 });
 
-/* --------------------- 5. 展开体有 max-height + 渐隐 + 展开全部/收起 */
+/* ---------------- 5. 推理块在消息里：收起 0 / 展开固定高度 + 内部滚动 */
 
-test('推理详情是固定上限 + 内部滚动的浮层（不再内联撑高列表）', () => {
-  // 旧版是会话流里的 `<details>` + `max-height: 9.3em` 正文；现在同样的行数
-  // 上限落在**脱离文档流**的浮层上 —— 上限没有放宽，而是移到了不影响布局的层。
-  const detail = rule('.reasoning-detail');
-  assert.match(detail, /position:\s*absolute/);
-  assert.match(detail, /max-height:\s*var\(--reasoning-detail-h\)/);
-  assert.match(detail, /overflow-y:\s*auto/);
-  assert.match(css, /--reasoning-detail-h:\s*9\.3em/);
+test('推理块跟在消息里，展开是固定高度 + 内部滚动（不是脱离文档流的浮层）', () => {
+  // 第三版：正文回到消息下方（与正文连成一体），但高度照样与文本无关 ——
+  // 收起态外层 0，展开态外层固定 `--reasoning-body-h`，内层是滚动体。
+  const shell = rule('.reasoning-block-body');
+  assert.match(shell, /height:\s*0/);
+  assert.match(shell, /overflow:\s*hidden/);
+  assert.match(shell, /transition:\s*height 150ms/);
+  assert.match(
+    rule(".reasoning-block[data-open='1'] .reasoning-block-body"),
+    /height:\s*var\(--reasoning-body-h\)/,
+  );
+  assert.match(rule('.reasoning-body'), /height:\s*var\(--reasoning-body-h\)/);
+  assert.match(rule('.reasoning-body'), /overflow-y:\s*auto/);
+  assert.match(css, /--reasoning-body-h:\s*9\.6em/);
+  // 上一版的浮层（absolute + max-height）已彻底消失。
+  assert.doesNotMatch(css, /\.reasoning-detail/);
+  assert.doesNotMatch(css, /position:\s*absolute[^}]*--reasoning-body-h/);
 
-  assert.match(reasoningPane, /className="reasoning-detail"/);
-  assert.match(reasoningPane, /data-reasoning-detail="1"/);
-  assert.match(reasoningPane, /aria-expanded=\{open\}/);
-  assert.match(reasoningPane, /t\('chat\.reasoning\.collapse'\)/);
-  // 展开 / 收起换成同一行标记的切换：不再有 `<details>` 与 `data-expanded`。
+  assert.match(reasoningBlock, /className="reasoning-block"/);
+  assert.match(reasoningBlock, /className="reasoning-block-body"/);
+  assert.match(reasoningBlock, /className="reasoning-body"/);
+  assert.match(reasoningBlock, /aria-expanded=\{open\}/);
+  assert.match(reasoningBlock, /t\('chat\.reasoning\.collapse'\)/);
+  // 不再有 `<details>` 与 `data-expanded`。
   assert.doesNotMatch(chatView, /className="reasoning"/);
 });
 
 /* --------------------------- 6. 超 6 行的推理文本渲染高度有界 */
 
-test('推理文本超过 6 行时可见高度有界（纯函数 + 浮层 token）', () => {
+test('推理文本超过 6 行时可见高度有界（纯函数 + 固定 body token）', () => {
   const line = 'x'.repeat(52); // perLine 52 → exactly one visual line
   const seven = Array.from({ length: 7 }, () => line).join('\n');
   const huge = Array.from({ length: 500 }, () => line).join('\n');
@@ -179,8 +185,8 @@ test('推理文本超过 6 行时可见高度有界（纯函数 + 浮层 token�
   assert.equal(stable.reasoningClampedPx(seven), cap);
   assert.equal(stable.reasoningClampedPx(huge), cap);
   assert.ok(stable.reasoningClampedPx(huge) <= cap);
-  assert.ok(Math.abs(stable.REASONING_MAX_EM - 9.3) < 1e-9);
-  // 6 行 = 9.3em 仍是详情浮层的上限（`--reasoning-detail-h`）。
-  assert.match(rule('.reasoning-detail'), /max-height:\s*var\(--reasoning-detail-h\)/);
-  assert.match(css, /--reasoning-detail-h:\s*9\.3em/);
+  assert.ok(Math.abs(stable.REASONING_MAX_EM - 9.6) < 1e-9);
+  // 6 行 = 9.6em 就是展开体的固定高度（`--reasoning-body-h`）。
+  assert.match(rule('.reasoning-body'), /height:\s*var\(--reasoning-body-h\)/);
+  assert.match(css, /--reasoning-body-h:\s*9\.6em/);
 });
