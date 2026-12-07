@@ -42,6 +42,11 @@ import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
 import {
+  modelSwitchFailureMessage,
+  normalizeModelRef,
+  switchSessionModelOnServer,
+} from '../lib/sessionModel';
+import {
   normalizeSessionTitle,
   renameFailureMessage,
   renameSessionOnServer,
@@ -117,6 +122,13 @@ export interface DeleteSessionOutcome {
 
 /** Contract §35 rename result: the dialog keeps the readable line in place. */
 export interface SessionRenameOutcome {
+  ok: boolean;
+  code?: string;
+  message?: string;
+}
+
+/** Contract §35.5 model switch: the picker closes only on `ok`. */
+export interface SessionModelOutcome {
   ok: boolean;
   code?: string;
   message?: string;
@@ -214,6 +226,16 @@ export interface WebStore extends DataState {
   loadProviderPresets(): Promise<void>;
   /** `PUT /api/providers/default`; updates `server.model` on success. */
   setDefaultModel(ref: string): Promise<boolean>;
+  /**
+   * Contract §35.5: `PATCH /api/sessions/{id}` with `{model: "provider/model"}`.
+   *
+   * Switches the model of the **open** conversation's future turns (the default
+   * only ever aimed new sessions). The acknowledgement is the `GET /api/sessions/{id}`
+   * dump, so the row is replaced wholesale — `updated_at` / `pinned_at` / `status`
+   * come from the service and do not move. A failure (422 / 501 / 404 / network)
+   * leaves the cached row untouched and toasts one readable line.
+   */
+  setSessionModel(sessionId: string, ref: string): Promise<SessionModelOutcome>;
   /** `POST /api/providers`; refreshes the catalogue before resolving. */
   createProvider(input: ProviderCreatePayload): Promise<ProviderActionResult>;
   /**
@@ -1598,6 +1620,39 @@ export const useStore = create<WebStore>()((set, get) => {
       } catch (error) {
         get().notify(`切换模型失败：${errorMessage(error)}`, 'error');
         return false;
+      }
+    },
+
+    setSessionModel: async (id, ref) => {
+      const transport = get().transport;
+      const clean = normalizeModelRef(ref);
+      // A bare model id (or garbage) never reaches the wire: the service would
+      // answer `422 invalid_model_ref`, and the row must not change.
+      if (clean === null) {
+        const message = modelSwitchFailureMessage({ code: 'invalid_model_ref' });
+        get().notify(message, 'error');
+        return { ok: false, code: 'invalid_model_ref', message };
+      }
+      const previous = get().sessions[id];
+      if (!transport || !previous) return { ok: false, code: 'offline' };
+      try {
+        const confirmed = await switchSessionModelOnServer(transport, id, clean);
+        if (get().transport !== transport) return { ok: false, code: 'stale' };
+        const session = confirmed ? parseSession(confirmed, id) : null;
+        // The acknowledgement is the authoritative row (same dump as
+        // `GET /api/sessions/{id}`): replace it wholesale instead of patching
+        // `model` by hand. `session.updated` also arrives; the reducer folds that
+        // row in idempotently, so no counts or merges are needed here.
+        if (session) set((state) => ({ sessions: { ...state.sessions, [id]: session } }));
+        get().notify(t('model.switchDone', { model: session?.model ?? clean }), 'success');
+        return { ok: true };
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false, code: 'aborted' };
+        // No optimistic write happened, so there is nothing to roll back: the
+        // cached row (old model, old updated_at) simply stands.
+        const message = modelSwitchFailureMessage(error);
+        get().notify(message, 'error');
+        return { ok: false, code: errorCodeOf(error), message };
       }
     },
 
