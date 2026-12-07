@@ -428,7 +428,7 @@ widget 自己的 `on_mouse_move` 只更新**视觉**（行/卡底色与 `hover_r
 | --- | --- | --- |
 | `ctrl+c` | 只复制，**不**清草稿 / 不中断 / 不退出 | 保持旧行为（清草稿 → 中断 → 退出） |
 | `ctrl+shift+c` | 复制选区 | 复制最后一条回复 |
-| `<leader>y`（`messages.copy`） | 复制选区（工具卡输出也行） | 复制最后一条回复 |
+| `ctrl+y` / `<leader>y`（`messages.copy`） | 复制选区；无选区则复制指针所在块的正文（工具卡输出也行） | 无指针时复制最后一条回复 |
 | `/copy` | 复制选区 | 复制最后一条回复 |
 
 复制成功 toast `已复制 N 字`；两个通道都失败 → `复制失败：…`（error）。
@@ -997,7 +997,7 @@ hold / 溶解中）。
 | `shell.kill` | `ctrl+x k` | 终止最近启动的后台 `!cmd`（见 §4.1.4） | `_act_shell_kill` | app |
 | `terminal.toggle` | `ctrl+x t` | 切换终端面板（见差异清单：stub） | `_act_terminal_toggle` | app |
 | `diff.open` | `ctrl+x d` | 查看改动 diff（见差异清单：stub） | `_act_diff_open` | app |
-| `messages.copy` | `ctrl+x y` | 复制选区；无选区则复制最后一条 assistant 文本 | `_act_messages_copy` | app |
+| `messages.copy` | `ctrl+x y` / `ctrl+y` | 复制选区；无选区则复制指针所在块正文，再退回最后一条 assistant 文本 | `_act_messages_copy` | app |
 | `messages.toggle_card` | `ctrl+t` | 展开 / 折叠最近一张卡片（nini 额外键） | `_act_toggle_card` | app |
 | `messages.page_up` | `pageup` | 上翻一页 | `_act_page_up` | messages |
 | `messages.page_down` | `pagedown` | 下翻一页 | `_act_page_down` | messages |
