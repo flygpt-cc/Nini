@@ -8,18 +8,18 @@
  * `queueLayout` keyboard avoidance) already accounts for it — this module pins
  * the numbers that guarantee it.
  *
- * Width budget at 390pt (iPhone 18 Pro, phone gutter 12):
+ * Width budget at 390pt (iPhone 18 Pro, phone gutter 14):
  *
  *   390
- *   − 12 × 2   outer gutter
- *   − 12 × 2   card padding
+ *   − 14 × 2   outer gutter
+ *   − 14 × 2   card padding
  *   − 12 + 6   `›` prompt glyph + gap
- *   − 32       send square
- *   = 284pt for the input            (well above the 120pt floor)
+ *   − 32       send circle
+ *   = 272pt for the input            (well above the 120pt floor)
  *
  * At 1194pt landscape the card is capped at 720pt and centred inside the chat
- * pane (`composerFrame` in `./card-layout`), so the input gets 720 − 24 − 18 −
- * 32 = 646pt and the card never spans the whole iPad.
+ * pane (`composerFrame` in `./card-layout`), so the input gets 720 − 28 − 18 −
+ * 32 = 642pt and the card never spans the whole iPad.
  *
  * Below `COMPOSER_FULL_HINT_MIN_WIDTH` the label row's right hint collapses to
  * a bare `⏎`, so a 390pt phone never wraps or clips the row.
@@ -34,8 +34,8 @@ import {
 } from './card-layout';
 
 /**
- * Left padding clears the 3px rail. Same 12pt as the right side: the spec's
- * `8pt 12pt` card padding is measured from the border, and the rail sits in it.
+ * Left padding clears the 3px rail. Same 14pt as the right side: the spec's
+ * `14pt` inline padding is measured from the border, and the rail sits in it.
  */
 export const COMPOSER_PAD_LEFT = COMPOSER_CARD_PAD_H;
 

@@ -63,7 +63,9 @@ const makeStyles = (colors: Palette) =>
   StyleSheet.create({
     bar: {
       marginHorizontal: spacing.md,
-      marginBottom: spacing.xs,
+      // 8pt above the floating card: the chrome stack and the card stay one
+      // group, not two touching blocks.
+      marginBottom: spacing.sm,
       paddingHorizontal: spacing.md,
       paddingVertical: spacing.sm,
       borderRadius: radius.sm,

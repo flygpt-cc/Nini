@@ -192,7 +192,7 @@ test('the child view is read-only: no send / stop / start action', async () => {
 
   const chat = await readFile(path.join(srcDir, 'screens', 'ChatScreen.tsx'), 'utf8');
   // Composer band is not rendered at all when `readOnly`, and Stop is gated.
-  assert.match(chat, /\{readOnly \? null : \(\s*<View onLayout=\{onBottomLayout\}>/);
+  assert.match(chat, /\{readOnly \? null : \(\s*<View[\s\S]*?onLayout=\{onBottomLayout\}/);
   assert.match(chat, /running && !readOnly/);
   assert.match(chat, /if \(readOnly\) return;/);
 });

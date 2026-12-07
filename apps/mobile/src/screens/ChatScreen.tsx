@@ -51,8 +51,6 @@ import {
 } from '../composer/state';
 import {
   COMPOSER_LABEL_HEIGHT,
-  COMPOSER_PAD_LEFT,
-  COMPOSER_PAD_RIGHT,
   COMPOSER_PRIORITY_WIDTH,
   COMPOSER_PROMPT_WIDTH,
   COMPOSER_RAIL_INSET_Y,
@@ -65,14 +63,24 @@ import {
   COMPOSER_ATTACH_HEIGHT,
   COMPOSER_ATTACH_HIT_SLOP,
   COMPOSER_CARD_BORDER,
-  COMPOSER_CARD_PAD_V,
+  COMPOSER_CARD_PAD_H,
+  COMPOSER_CARD_PAD_TOP,
   COMPOSER_CARD_RADIUS,
+  COMPOSER_CONTEXT_GAP,
+  COMPOSER_FOCUS_MS,
+  COMPOSER_FOCUS_RING,
+  COMPOSER_INPUT_FONT_SIZE,
   COMPOSER_INPUT_LINE_HEIGHT,
   COMPOSER_INPUT_MAX_HEIGHT,
   COMPOSER_INPUT_PAD_V,
+  COMPOSER_INNER_RADIUS,
   COMPOSER_LABEL_SIZE,
   COMPOSER_SEND_HIT_SLOP,
+  COMPOSER_SEND_RADIUS,
   composerFrame,
+  composerShadow,
+  overlayBottomInset,
+  transcriptBottomInset,
 } from '../composer/card-layout';
 import {
   applyCompletion,
@@ -174,7 +182,7 @@ export function ChatScreen({
   onOpenTool,
   onOpenModel,
 }: ChatScreenProps) {
-  const { colors } = useTheme();
+  const { colors, resolved } = useTheme();
   const styles = useThemedStyles(makeStyles);
   // Subscribe + pass as `extraData`: the transcript is virtualised, so a
   // language switch must invalidate the recycled rows and the composer menu.
@@ -352,6 +360,9 @@ export function ChatScreen({
   const [reduceMotion, setReduceMotion] = useState(false);
   const railScale = useRef(new Animated.Value(0)).current;
   const railOpacity = useRef(new Animated.Value(1)).current;
+  // The card's focus halo: an absolute 2pt indigo ring whose opacity fades in
+  // over 150ms. Under `reduceMotion` it snaps (no frames, same signal).
+  const focusRing = useRef(new Animated.Value(0)).current;
   const insets = useSafeAreaInsets();
   // -- measured bands for the keyboard-avoiding stack ---------------------
   // The sheet height is derived from what is actually left over, so these are
@@ -702,6 +713,21 @@ export function ChatScreen({
     };
   }, []);
 
+  // Focus halo: 2pt indigo ring fades in over 150ms; reduceMotion is an instant
+  // swap. Opacity only, so it never triggers a layout pass on the card.
+  useEffect(() => {
+    const target = inputFocused ? 1 : 0;
+    if (reduceMotion) {
+      focusRing.setValue(target);
+      return;
+    }
+    Animated.timing(focusRing, {
+      toValue: target,
+      duration: COMPOSER_FOCUS_MS,
+      useNativeDriver: true,
+    }).start();
+  }, [inputFocused, reduceMotion, focusRing]);
+
   // Rail `scaleY` 0 → 1 in 120ms on focus; reduced motion snaps instead.
   const railOn = visual.railVisible;
   useEffect(() => {
@@ -934,6 +960,18 @@ export function ChatScreen({
     keyboardVisible,
   });
 
+  // The bottom band now floats over the transcript: the card and the chrome
+  // above it leave the flow and sit at `keyboard.inset` from the pane's bottom.
+  // `onBottomLayout` measures the whole band, `onComposerLayout` the card; the
+  // list reserves the measured height (+ keyboard) so the newest bubble and the
+  // `subagent` / `background` tail rows never hide behind the card.
+  const bandHeight = bottomHeight > 0 ? bottomHeight : composerHeight;
+  const listBottomInset = transcriptBottomInset({
+    bandHeight,
+    keyboardInset: keyboard.inset,
+  });
+  const overlayBottom = overlayBottomInset({ bandHeight, keyboardInset: keyboard.inset });
+
   // Keyboard avoidance for the *whole* bottom stack: the sheet takes whatever
   // the composer does not need (never a hard-coded 264), so the input and Send
   // stay above the keyboard even at 380pt (Chinese 9-key) on a 667pt phone.
@@ -1067,7 +1105,7 @@ export function ChatScreen({
   }, []);
 
   return (
-    <View style={[styles.flex, { paddingBottom: keyboard.inset }]} onLayout={onPaneLayout}>
+    <View style={styles.flex} onLayout={onPaneLayout}>
       {/* Everything above the transcript, measured as one band. */}
       <View onLayout={onTopLayout}>
         <View style={styles.header}>
@@ -1251,7 +1289,12 @@ export function ChatScreen({
           // Tap-to-close the sheet must not also drop the keyboard.
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={
-            newestFirst.length === 0 ? styles.emptyContainer : styles.listContainer
+            newestFirst.length === 0
+              ? [styles.emptyContainer, { paddingBottom: listBottomInset }]
+              : // `inverted`: the content container's *top* padding is the gap the
+                // reader sees under the newest message, so the floating card's
+                // height is reserved there (the `paddingBottom` end is history).
+                [styles.listContainer, { paddingTop: listBottomInset }]
           }
           onContentSizeChange={onContentSizeChange}
           onScroll={onScroll}
@@ -1279,7 +1322,7 @@ export function ChatScreen({
         />
         <Animated.View
           pointerEvents={jumpVisible ? 'auto' : 'none'}
-          style={[styles.jumpWrap, { opacity: jumpOpacity }]}
+          style={[styles.jumpWrap, { opacity: jumpOpacity, bottom: overlayBottom }]}
         >
           <Pressable
             accessibilityRole="button"
@@ -1306,28 +1349,38 @@ export function ChatScreen({
       </View>
 
       {sheetVisible ? (
-        <ComposerMenu
-          title={
-            trigger?.kind === 'slash'
-              ? t('mobile.composer.menu.commands')
-              : t('mobile.composer.menu.files')
-          }
-          rows={menuRows}
-          onPick={pickRow}
-          maxHeight={stack.menuMaxHeight}
-          width={sheetWidth}
-        />
+        // The band floats, so the sheet has to be lifted off the pane's bottom
+        // edge by the same reserve the transcript uses — otherwise the card
+        // would paint over the last visible row.
+        <View style={{ marginBottom: overlayBottom }}>
+          <ComposerMenu
+            title={
+              trigger?.kind === 'slash'
+                ? t('mobile.composer.menu.commands')
+                : t('mobile.composer.menu.files')
+            }
+            rows={menuRows}
+            onPick={pickRow}
+            maxHeight={stack.menuMaxHeight}
+            width={sheetWidth}
+          />
+        </View>
       ) : null}
 
-      {/* Design §6.3 (third pass): reasoning is back inside its own message
-          (`PartRow`), so there is no screen-level pane between the list and the
-          composer — the composer band starts directly under the transcript. */}
+      {/* Design §6.3 (third pass): reasoning lives inside its own message
+          (`PartRow`); the transcript runs behind the floating band from here. */}
 
       {/* Everything below the transcript, measured as one band: the sheet is
           sized from what this band and the header leave over. A read-only child
           view has no composer at all: no send, no stop, no approvals. */}
       {readOnly ? null : (
-        <View onLayout={onBottomLayout}>
+        <View
+          // Floats over the transcript: raised by the keyboard, the page
+          // background shows around the rounded card, and `listBottomInset`
+          // reserves the measured height so no row hides behind it.
+          style={[styles.bottomBand, { bottom: keyboard.inset }]}
+          onLayout={onBottomLayout}
+        >
           <ScrollView
             // Approval cards / relay notice can be tall; they scroll instead of
             // pushing the composer off screen (SE + keyboard is the tight case).
@@ -1383,212 +1436,241 @@ export function ChatScreen({
             onRemove={(queueId) => void removeQueued(sessionId, queueId)}
           />
 
-          <View
-            onLayout={onComposerLayout}
-            accessibilityLabel={t('mobile.composer.aria')}
-            style={[
-              styles.composer,
-              {
-                // Outer margins never stack with the keyboard: the pane itself is
-                // lifted by `keyboard.inset`, and the card keeps its 12/16pt floor
-                // so the input sits just above the keyboard instead of under it.
-                width: frame.cardWidth,
-                marginBottom: frame.bottom,
-                // The one hairline is `colors.line`; focus lights the bottom edge.
-                borderBottomColor: visual.bottomBrand ? colors.indigo : colors.line,
-              },
-            ]}
-          >
-            {/* 3px left rail: hidden at idle, grows in 120ms on focus, pulses
-              while a turn runs, faint when offline. */}
-            <Animated.View
+          <View style={[styles.dockWrap, { width: frame.cardWidth, marginBottom: frame.bottom }]}>
+            {/* Far/ambient shadow layer: a wider, fainter halo behind the key
+                light so the card reads as lifted off the page, not just tinted. */}
+            <View
               pointerEvents="none"
-              testID="composer-rail"
+              style={[styles.shadowLayer, composerShadow(resolved, 'far')]}
+            />
+            <View
+              onLayout={onComposerLayout}
+              accessibilityLabel={t('mobile.composer.aria')}
+              testID="composer-dock"
               style={[
-                styles.rail,
+                styles.dock,
+                composerShadow(resolved),
                 {
-                  backgroundColor: visual.railFaint ? colors.line : colors.indigo,
-                  opacity: railOpacity,
-                  transform: [{ scaleY: railScale }],
+                  // The one hairline is `colors.line`; focus lights the bottom edge.
+                  borderBottomColor: visual.bottomBrand ? colors.indigo : colors.line,
                 },
               ]}
-            />
-            {/* docs/UPLOADS.md: picked images sit as chips above the input, with
+            >
+              {/* Dark surfaces swallow a shadow, so depth comes from a 1px inner
+                  top highlight instead (rgba white 6%). */}
+              {resolved === 'dark' ? (
+                <View pointerEvents="none" testID="dock-highlight" style={styles.topHighlight} />
+              ) : null}
+              {/* 2pt indigo ring on focus, drawn outside the box so nothing
+                  shifts; opacity fades over 150ms (instant under reduceMotion). */}
+              <Animated.View
+                pointerEvents="none"
+                testID="composer-focus-ring"
+                style={[styles.focusRing, { borderColor: colors.indigo, opacity: focusRing }]}
+              />
+              {/* Padding belongs to the input block, not the card: the context
+                row below keeps its own 14pt insets so its divider lines up with
+                the input's text column. */}
+              <View style={styles.inputBlock} testID="composer-input-block">
+                {/* 3px left rail: hidden at idle, grows in 120ms on focus, pulses
+                while a turn runs, faint when offline. */}
+                <Animated.View
+                  pointerEvents="none"
+                  testID="composer-rail"
+                  style={[
+                    styles.rail,
+                    {
+                      backgroundColor: visual.railFaint ? colors.line : colors.indigo,
+                      opacity: railOpacity,
+                      transform: [{ scaleY: railScale }],
+                    },
+                  ]}
+                />
+                {/* docs/UPLOADS.md: picked images sit as chips above the input, with
               the transport's limit (`4 × 10 MiB` / `2 × 1.5 MiB`) visible. */}
-            <AttachmentChips api={uploads} />
+                <AttachmentChips api={uploads} />
 
-            {/* Label row frames the editable line from above: `+ 图片` + `输入` /
+                {/* Label row frames the editable line from above: `+ 图片` + `输入` /
               `输入中` on the left, `↑` priority send + the key hint on the right. */}
-            <View style={styles.labelRow} testID="composer-label-row">
-              <Pressable
-                onPress={() => void uploads.pick()}
-                disabled={!canPick}
-                accessibilityRole="button"
-                accessibilityLabel={t('mobile.upload.add')}
-                accessibilityHint={t('mobile.upload.addHint', { limit: uploads.limitLabel })}
-                testID="composer-attach"
-                hitSlop={COMPOSER_ATTACH_HIT_SLOP}
-                style={({ pressed }) => [
-                  styles.attach,
-                  !canPick ? styles.attachDisabled : null,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                <Text style={[styles.attachGlyph, !canPick ? styles.attachGlyphDisabled : null]}>
-                  ＋
-                </Text>
-                <Text style={[styles.attachLabel, !canPick ? styles.attachGlyphDisabled : null]}>
-                  {t('mobile.upload.addShort')}
-                </Text>
-              </Pressable>
-              <Text
-                style={[styles.label, visual.railActive ? styles.labelActive : null]}
-                numberOfLines={1}
-                testID="composer-label"
-              >
-                {t(composerLabel)}
-              </Text>
-              <View style={styles.labelRight}>
-                {visual.state === 'offline' ? null : (
+                <View style={styles.labelRow} testID="composer-label-row">
                   <Pressable
-                    onPress={() =>
-                      void send({
-                        priority: true,
-                        delivery: canSteer && running ? 'queue' : undefined,
-                      })
-                    }
-                    disabled={!canSend || sending}
+                    onPress={() => void uploads.pick()}
+                    disabled={!canPick}
                     accessibilityRole="button"
-                    accessibilityLabel={t('mobile.queue.prioritySend')}
-                    accessibilityHint={t('mobile.queue.prioritySendHint')}
-                    testID="composer-priority-send"
-                    hitSlop={12}
+                    accessibilityLabel={t('mobile.upload.add')}
+                    accessibilityHint={t('mobile.upload.addHint', { limit: uploads.limitLabel })}
+                    testID="composer-attach"
+                    hitSlop={COMPOSER_ATTACH_HIT_SLOP}
                     style={({ pressed }) => [
-                      styles.priority,
-                      !canSend ? styles.priorityDisabled : null,
+                      styles.attach,
+                      !canPick ? styles.attachDisabled : null,
                       pressed ? styles.pressed : null,
                     ]}
                   >
-                    <Text style={styles.priorityIcon}>↑</Text>
+                    <Text
+                      style={[styles.attachGlyph, !canPick ? styles.attachGlyphDisabled : null]}
+                    >
+                      ＋
+                    </Text>
+                    <Text
+                      style={[styles.attachLabel, !canPick ? styles.attachGlyphDisabled : null]}
+                    >
+                      {t('mobile.upload.addShort')}
+                    </Text>
                   </Pressable>
-                )}
-                {composerHint ? (
-                  <Text style={styles.hint} numberOfLines={1} testID="composer-hint">
-                    {t(composerHint)}
+                  <Text
+                    style={[styles.label, visual.railActive ? styles.labelActive : null]}
+                    numberOfLines={1}
+                    testID="composer-label"
+                  >
+                    {t(composerLabel)}
                   </Text>
-                ) : null}
-              </View>
-            </View>
-            <View style={styles.inputRow}>
-              <Text
-                style={styles.prompt}
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-              >
-                ›
-              </Text>
-              <TextInput
-                value={text}
-                onChangeText={changeText}
-                placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
-                placeholderTextColor={colors.muted}
-                editable={ready}
-                multiline
-                testID="composer-input"
-                accessibilityLabel={t('mobile.composer.input.label')}
-                onFocus={() => {
-                  // Coming back to the input re-opens the sheet for a live trigger.
-                  menuDismissed.current = false;
-                  setInputFocused(true);
-                }}
-                onBlur={() => setInputFocused(false)}
-                onSelectionChange={(event) => {
-                  const caret = event.nativeEvent.selection.end;
-                  caretRef.current = caret;
-                  syncTrigger(textRef.current, caret);
-                }}
-                style={styles.input}
-              />
-              {/* One 44×44 slot. Without `prompt.steer` this is today's ladder
+                  <View style={styles.labelRight}>
+                    {visual.state === 'offline' ? null : (
+                      <Pressable
+                        onPress={() =>
+                          void send({
+                            priority: true,
+                            delivery: canSteer && running ? 'queue' : undefined,
+                          })
+                        }
+                        disabled={!canSend || sending}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('mobile.queue.prioritySend')}
+                        accessibilityHint={t('mobile.queue.prioritySendHint')}
+                        testID="composer-priority-send"
+                        hitSlop={12}
+                        style={({ pressed }) => [
+                          styles.priority,
+                          !canSend ? styles.priorityDisabled : null,
+                          pressed ? styles.pressed : null,
+                        ]}
+                      >
+                        <Text style={styles.priorityIcon}>↑</Text>
+                      </Pressable>
+                    )}
+                    {composerHint ? (
+                      <Text style={styles.hint} numberOfLines={1} testID="composer-hint">
+                        {t(composerHint)}
+                      </Text>
+                    ) : null}
+                  </View>
+                </View>
+                <View style={styles.inputRow}>
+                  <Text
+                    style={styles.prompt}
+                    accessibilityElementsHidden
+                    importantForAccessibility="no-hide-descendants"
+                  >
+                    ›
+                  </Text>
+                  <TextInput
+                    value={text}
+                    onChangeText={changeText}
+                    placeholder={ready ? t('mobile.chat.input') : t('mobile.chat.inputOffline')}
+                    placeholderTextColor={colors.muted}
+                    editable={ready}
+                    multiline
+                    testID="composer-input"
+                    accessibilityLabel={t('mobile.composer.input.label')}
+                    onFocus={() => {
+                      // Coming back to the input re-opens the sheet for a live trigger.
+                      menuDismissed.current = false;
+                      setInputFocused(true);
+                    }}
+                    onBlur={() => setInputFocused(false)}
+                    onSelectionChange={(event) => {
+                      const caret = event.nativeEvent.selection.end;
+                      caretRef.current = caret;
+                      syncTrigger(textRef.current, caret);
+                    }}
+                    style={styles.input}
+                  />
+                  {/* One 44×44 slot. Without `prompt.steer` this is today's ladder
                 (empty = dim outline, draft = brand `↵`, running = `■` stop).
                 ADR-0007 §8: while a turn runs, a tap *steers* when there is a
                 draft (`↵`), a hold forces `delivery:"queue"`, and the `■`
                 (empty draft) / the header Stop break the turn. */}
-              <Pressable
-                onPress={() =>
-                  runAction(
-                    composerAction({ capable: canSteer, running, hasDraft, longPress: false }),
-                  )
-                }
-                // Long-press: ↑ on idle, `delivery:"queue"` while a turn runs.
-                onLongPress={() => {
-                  const action = composerAction({
-                    capable: canSteer,
-                    running,
-                    hasDraft,
-                    longPress: true,
-                  });
-                  if (action === 'abort') return;
-                  if (running) longPressBuzz();
-                  runAction(action);
-                }}
-                disabled={running ? aborting || sending : !canSend || sending}
-                accessibilityRole="button"
-                accessibilityLabel={t(sendActionLabelKey({ capable: canSteer, running, hasDraft }))}
-                accessibilityHint={
-                  running && canSteer && hasDraft ? t('mobile.steer.hint') : undefined
-                }
-                testID="composer-send"
-                hitSlop={COMPOSER_SEND_HIT_SLOP}
-                style={({ pressed }) => [
-                  styles.send,
-                  visual.tone === 'filled' ? styles.sendFilled : null,
-                  visual.tone === 'stop' ? styles.sendStop : null,
-                  visual.tone === 'dim' && !canSend ? styles.sendDisabled : null,
-                  pressed ? styles.pressed : null,
-                ]}
-              >
-                {sending ? (
-                  <ActivityIndicator size="small" color={SEND_INK} />
-                ) : (
-                  <Text
-                    style={[
-                      styles.sendGlyph,
-                      visual.tone === 'dim' ? styles.sendGlyphDim : styles.sendGlyphInk,
+                  <Pressable
+                    onPress={() =>
+                      runAction(
+                        composerAction({ capable: canSteer, running, hasDraft, longPress: false }),
+                      )
+                    }
+                    // Long-press: ↑ on idle, `delivery:"queue"` while a turn runs.
+                    onLongPress={() => {
+                      const action = composerAction({
+                        capable: canSteer,
+                        running,
+                        hasDraft,
+                        longPress: true,
+                      });
+                      if (action === 'abort') return;
+                      if (running) longPressBuzz();
+                      runAction(action);
+                    }}
+                    disabled={running ? aborting || sending : !canSend || sending}
+                    accessibilityRole="button"
+                    accessibilityLabel={t(
+                      sendActionLabelKey({ capable: canSteer, running, hasDraft }),
+                    )}
+                    accessibilityHint={
+                      running && canSteer && hasDraft ? t('mobile.steer.hint') : undefined
+                    }
+                    testID="composer-send"
+                    hitSlop={COMPOSER_SEND_HIT_SLOP}
+                    style={({ pressed }) => [
+                      styles.send,
+                      visual.tone === 'dim' ? styles.sendIdle : null,
+                      visual.tone === 'filled' ? styles.sendFilled : null,
+                      visual.tone === 'stop' ? styles.sendStop : null,
+                      visual.tone === 'dim' && !canSend ? styles.sendDisabled : null,
+                      pressed ? styles.pressed : null,
                     ]}
                   >
-                    {visual.tone === 'stop' ? '■' : '↵'}
-                  </Text>
-                )}
-              </Pressable>
+                    {sending ? (
+                      <ActivityIndicator size="small" color={SEND_INK} />
+                    ) : (
+                      <Text
+                        style={[
+                          styles.sendGlyph,
+                          visual.tone === 'dim' ? styles.sendGlyphDim : styles.sendGlyphInk,
+                        ]}
+                      >
+                        {visual.tone === 'stop' ? '■' : '↵'}
+                      </Text>
+                    )}
+                  </Pressable>
+                </View>
+              </View>
+
+              {/* Project · path · agent · model — same card, one 1px rule above,
+                horizontal scroll + one truncating line per chip so 390pt never
+                squeezes. The transcript sits behind this band and never
+                measures it. */}
+              <ContextBar
+                capabilities={capabilities}
+                session={session}
+                projects={projects}
+                selectedProjectId={selectedProjectId}
+                agentLabel={agentName}
+                onOpenProjects={() => setProjectSheetOpen(true)}
+                onOpenModel={onOpenModel}
+                onAgentHint={showAgentHint}
+              />
             </View>
           </View>
-
-          {/* Project · path | agent | model: context for this conversation,
-              directly under the input. Horizontal scroll + one truncating line
-              per chip so 390pt never squeezes; the transcript is above this
-              band and never measures it. */}
-          <ContextBar
-            capabilities={capabilities}
-            session={session}
-            projects={projects}
-            selectedProjectId={selectedProjectId}
-            agentLabel={agentName}
-            onOpenProjects={() => setProjectSheetOpen(true)}
-            onOpenModel={onOpenModel}
-            onAgentHint={showAgentHint}
-          />
         </View>
       )}
 
-      {/* §28 toast: "cleared N queued prompts" / "queue action failed". Sits
-          just above the bottom band, inside the keyboard-safe pane. */}
+      {/* §28 toast: "cleared N queued prompts" / "queue action failed". Docks
+          just above the floating band, keyboard lift included. */}
       {queueNotice ? (
         <Pressable
           onPress={clearNotice}
           accessibilityRole="alert"
           testID="queue-toast"
-          style={[styles.toast, { bottom: bottomHeight + spacing.sm }]}
+          style={[styles.toast, { bottom: overlayBottom }]}
         >
           <Text style={styles.toastText} numberOfLines={2}>
             {queueNotice.text}
@@ -1603,10 +1685,7 @@ export function ChatScreen({
           onPress={() => setCopyNotice(null)}
           accessibilityRole="alert"
           testID="copy-toast"
-          style={[
-            styles.toast,
-            { bottom: bottomHeight + spacing.sm + (queueNotice ? COPY_TOAST_LIFT : 0) },
-          ]}
+          style={[styles.toast, { bottom: overlayBottom + (queueNotice ? COPY_TOAST_LIFT : 0) }]}
         >
           <Text style={styles.toastText} numberOfLines={2}>
             {copyNotice}
@@ -1742,7 +1821,8 @@ const makeStyles = (colors: Palette) =>
       flex: 1,
     },
     listContainer: {
-      paddingTop: spacing.md,
+      // `paddingTop` (the visual bottom of an inverted list) is the measured
+      // card reserve, applied inline; this is the history end.
       paddingBottom: spacing.md,
     },
     // ADR-0007 break chip under a folded run: same right-aligned rail as the
@@ -1852,20 +1932,56 @@ const makeStyles = (colors: Palette) =>
       fontSize: 13,
       color: colors.muted,
     },
-    composer: {
-      // One surface card: 10pt radius, 1px hairline (`colors.line`), 8/12pt
-      // padding. It is centred by `alignSelf` and its own width, so the outer
-      // gutter never shrinks below 16 (tablet) / 12 (phone) and the card never
-      // touches a screen edge — including the keyboard-up frame.
+    dockWrap: {
+      // Holds the card plus its two shadow layers; margins live here so the
+      // measured card height stays free of the bottom gap.
       alignSelf: 'center',
-      paddingLeft: COMPOSER_PAD_LEFT,
-      paddingRight: COMPOSER_PAD_RIGHT,
-      paddingTop: COMPOSER_CARD_PAD_V,
-      paddingBottom: COMPOSER_CARD_PAD_V,
+    },
+    shadowLayer: {
+      position: 'absolute',
+      top: 0,
+      left: 0,
+      right: 0,
+      bottom: 0,
+      borderRadius: COMPOSER_CARD_RADIUS,
+      backgroundColor: colors.surface,
+    },
+    dock: {
+      // One floating card: 22pt radius, 1px hairline (`colors.line`), 14/14/10
+      // padding on the input block only (the context row keeps its own 14pt
+      // insets). Centred by the wrapper's width, never touching a screen edge.
       borderRadius: COMPOSER_CARD_RADIUS,
       borderWidth: COMPOSER_CARD_BORDER,
       borderColor: colors.line,
       backgroundColor: colors.surface,
+    },
+    topHighlight: {
+      position: 'absolute',
+      top: COMPOSER_CARD_BORDER,
+      left: COMPOSER_CARD_RADIUS,
+      right: COMPOSER_CARD_RADIUS,
+      height: 1,
+      borderRadius: 1,
+      backgroundColor: 'rgba(255,255,255,0.06)',
+    },
+    focusRing: {
+      position: 'absolute',
+      top: -COMPOSER_FOCUS_RING,
+      left: -COMPOSER_FOCUS_RING,
+      right: -COMPOSER_FOCUS_RING,
+      bottom: -COMPOSER_FOCUS_RING,
+      borderWidth: COMPOSER_FOCUS_RING,
+      borderRadius: COMPOSER_CARD_RADIUS + COMPOSER_FOCUS_RING,
+    },
+    inputBlock: {
+      paddingTop: COMPOSER_CARD_PAD_TOP,
+      paddingHorizontal: COMPOSER_CARD_PAD_H,
+      paddingBottom: COMPOSER_CONTEXT_GAP,
+    },
+    bottomBand: {
+      position: 'absolute',
+      left: 0,
+      right: 0,
     },
     rail: {
       position: 'absolute',
@@ -1932,25 +2048,25 @@ const makeStyles = (colors: Palette) =>
     },
     inputRow: {
       flexDirection: 'row',
-      alignItems: 'flex-end',
+      alignItems: 'center',
       gap: COMPOSER_ROW_GAP,
     },
     prompt: {
       width: COMPOSER_PROMPT_WIDTH,
-      paddingBottom: 12,
       fontFamily: mono,
       fontSize: 14,
       color: colors.faint,
     },
     input: {
       flex: 1,
-      // 1–8 lines: 8 × 20 + 22 padding, then the TextInput scrolls.
+      // 1–8 lines at 15.5 / 1.45, then the TextInput scrolls. The explicit
+      // lineHeight keeps a zh/en mix from jumping line heights.
       maxHeight: COMPOSER_INPUT_MAX_HEIGHT,
       minHeight: COMPOSER_SEND_SIZE,
       paddingHorizontal: 0,
       paddingTop: COMPOSER_INPUT_PAD_V,
       paddingBottom: COMPOSER_INPUT_PAD_V,
-      fontSize: 15,
+      fontSize: COMPOSER_INPUT_FONT_SIZE,
       lineHeight: COMPOSER_INPUT_LINE_HEIGHT,
       color: colors.text,
     },
@@ -1959,9 +2075,14 @@ const makeStyles = (colors: Palette) =>
       height: COMPOSER_SEND_SIZE,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: COMPOSER_CARD_RADIUS,
+      // A 32pt circle: filled indigo when sendable, a hairline ghost when not.
+      borderRadius: COMPOSER_SEND_RADIUS,
       borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.lineStrong,
+      borderColor: colors.line,
+      backgroundColor: 'transparent',
+    },
+    sendIdle: {
+      borderColor: colors.line,
       backgroundColor: 'transparent',
     },
     sendFilled: {
@@ -1977,8 +2098,10 @@ const makeStyles = (colors: Palette) =>
     },
     sendGlyph: {
       fontFamily: mono,
+      // 17pt `↵` centred in the 32pt circle; the `■` reads at the same size.
       fontSize: 17,
       lineHeight: 20,
+      textAlign: 'center',
     },
     sendGlyphDim: {
       color: colors.muted,
@@ -1993,7 +2116,7 @@ const makeStyles = (colors: Palette) =>
       height: 18,
       alignItems: 'center',
       justifyContent: 'center',
-      borderRadius: 6,
+      borderRadius: COMPOSER_INNER_RADIUS,
     },
     priorityDisabled: {
       opacity: 0.35,

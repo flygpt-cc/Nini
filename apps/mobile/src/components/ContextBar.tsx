@@ -1,20 +1,38 @@
 /**
- * One compact strip under the composer: `▤ 项目 · 路径 | ◆ agent | ◇ 模型`.
+ * The context row *inside* the docked composer card:
+ * `项目 · 路径 · agent · 模型 ▾`.
  *
- * It replaces the three context lines that used to crowd the chat header. The
- * strip is chrome of the composer band — the transcript never measures it, so
- * scrolling, the follow anchor and the reasoning block are untouched.
+ * It is not a strip of its own any more. The user's complaint (2026-12-07) was
+ * that the input and the three selectors read as two blocks bolted together;
+ * they now share one rounded, shadowed card, separated by a single 1px rule.
+ * The row is chrome of the composer band — the transcript never measures it —
+ * and it keeps every behaviour of the old strip:
  *
- * A 390pt phone cannot fit three full labels, so the row scrolls horizontally
- * and every chip is a single truncated line (`numberOfLines={1}`, middle
- * ellipsis for the project). Nothing wraps, nothing pushes the others away.
+ *   - project chip → the same project picker, confirm, then `PATCH … {cwd}`;
+ *   - agent chip   → explain only (the agent is fixed at creation);
+ *   - model chip   → the existing `ModelSheet`, inert without `sessions.model`.
+ *
+ * The chips no longer paint a pill: text + `·` separators at 12pt faint/muted
+ * ink, so three labels read as one sentence about the conversation instead of
+ * three buttons competing with the input. A 390pt phone cannot fit three full
+ * labels, so the row scrolls horizontally and every chip is one truncated line.
  */
 
+import { Fragment } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import {
+  COMPOSER_CARD_PAD_BOTTOM,
+  COMPOSER_CONTEXT_CHIP_GAP,
+  COMPOSER_CONTEXT_CHIP_HEIGHT,
+  COMPOSER_CONTEXT_CHIP_RADIUS,
+  COMPOSER_CONTEXT_DIVIDER_INSET,
+  COMPOSER_CONTEXT_FONT_SIZE,
+  COMPOSER_CONTEXT_HEIGHT,
+} from '../composer/card-layout';
 import { t } from '../i18n';
 import { contextBarChips, type ContextChip, type ContextBarInput } from '../sessions/context-bar';
-import { mono, radius, spacing, useThemedStyles, type Palette } from '../theme';
+import { mono, useThemedStyles, type Palette } from '../theme';
 
 export interface ContextBarProps extends Omit<ContextBarInput, 'session'> {
   session: ContextBarInput['session'];
@@ -60,43 +78,51 @@ export function ContextBar({
 
   return (
     <View style={styles.wrap} testID="context-bar" accessibilityLabel={t('mobile.context.barAria')}>
+      {/* The card's one internal rule. Only this row needs a divider, so it is
+          painted here instead of boxing the row in a second surface. */}
+      <View style={styles.divider} testID="context-divider" />
       <ScrollView
         horizontal
         showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.row}
       >
-        {chips.map((chip) => {
+        {chips.map((chip, index) => {
           const disabled = chip.kind === 'model' && !chip.interactive;
           return (
-            <Pressable
-              key={chip.kind}
-              testID={chip.testID}
-              accessibilityRole="button"
-              accessibilityLabel={chip.aria}
-              accessibilityState={{ disabled }}
-              disabled={disabled}
-              onPress={() => press(chip)}
-              hitSlop={6}
-              style={({ pressed }) => [
-                styles.chip,
-                chip.kind === 'project' ? styles.projectChip : null,
-                chip.kind === 'agent' ? styles.agentChip : null,
-                disabled ? styles.chipDisabled : null,
-                pressed && !disabled ? styles.chipPressed : null,
-              ]}
-            >
-              <Text style={[styles.glyph, disabled ? styles.textDisabled : null]}>
-                {chip.glyph}
-              </Text>
-              <Text
-                style={[styles.label, disabled ? styles.textDisabled : null]}
-                numberOfLines={1}
-                ellipsizeMode={chip.kind === 'project' ? 'middle' : 'tail'}
+            <Fragment key={chip.kind}>
+              {index > 0 ? (
+                <Text style={styles.separator} accessibilityElementsHidden>
+                  ·
+                </Text>
+              ) : null}
+              <Pressable
+                testID={chip.testID}
+                accessibilityRole="button"
+                accessibilityLabel={chip.aria}
+                accessibilityState={{ disabled }}
+                disabled={disabled}
+                onPress={() => press(chip)}
+                hitSlop={10}
+                style={({ pressed }) => [
+                  styles.chip,
+                  pressed && !disabled ? styles.chipPressed : null,
+                ]}
               >
-                {chip.label}
-              </Text>
-            </Pressable>
+                <Text
+                  style={[styles.label, disabled ? styles.labelDisabled : null]}
+                  numberOfLines={1}
+                  ellipsizeMode={chip.kind === 'project' ? 'middle' : 'tail'}
+                >
+                  {chip.label}
+                </Text>
+              </Pressable>
+              {chip.kind === 'model' && chip.interactive ? (
+                <Text style={styles.caret} accessibilityElementsHidden>
+                  ▾
+                </Text>
+              ) : null}
+            </Fragment>
           );
         })}
       </ScrollView>
@@ -107,26 +133,33 @@ export function ContextBar({
 const makeStyles = (colors: Palette) =>
   StyleSheet.create({
     wrap: {
-      paddingHorizontal: spacing.lg,
-      paddingBottom: spacing.xs,
+      flexShrink: 0,
+      paddingBottom: COMPOSER_CARD_PAD_BOTTOM,
+    },
+    divider: {
+      height: StyleSheet.hairlineWidth,
+      marginHorizontal: COMPOSER_CONTEXT_DIVIDER_INSET,
+      backgroundColor: colors.line,
     },
     row: {
+      height: COMPOSER_CONTEXT_HEIGHT,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: spacing.sm,
+      gap: COMPOSER_CONTEXT_CHIP_GAP,
+      // The card already pads inline; the divider repeats that 14pt inset.
+      paddingHorizontal: COMPOSER_CONTEXT_DIVIDER_INSET,
     },
     chip: {
       flexDirection: 'row',
       alignItems: 'center',
       flexShrink: 0,
       gap: 4,
-      height: 26,
+      height: COMPOSER_CONTEXT_CHIP_HEIGHT,
       maxWidth: 150,
-      paddingHorizontal: spacing.sm,
-      borderRadius: radius.pill,
-      backgroundColor: colors.elevated,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.line,
+      paddingHorizontal: 8,
+      borderRadius: COMPOSER_CONTEXT_CHIP_RADIUS,
+      // Highlight the press only: on a floating card, three filled pills would
+      // compete with the input (the Web chips are the same 24pt / 6pt gap).
     },
     projectChip: {
       maxWidth: 190,
@@ -135,23 +168,26 @@ const makeStyles = (colors: Palette) =>
       maxWidth: 120,
     },
     chipPressed: {
-      backgroundColor: colors.selected,
-    },
-    chipDisabled: {
-      opacity: 0.55,
-    },
-    glyph: {
-      fontSize: 10,
-      color: colors.faint,
+      backgroundColor: colors.elevated,
     },
     label: {
       flexShrink: 1,
       minWidth: 0,
       fontFamily: mono,
-      fontSize: 11,
-      color: colors.text,
-    },
-    textDisabled: {
+      fontSize: COMPOSER_CONTEXT_FONT_SIZE,
+      letterSpacing: 0.1,
       color: colors.muted,
+    },
+    labelDisabled: {
+      color: colors.faint,
+    },
+    separator: {
+      fontSize: COMPOSER_CONTEXT_FONT_SIZE,
+      color: colors.faint,
+    },
+    caret: {
+      fontSize: 9,
+      lineHeight: 11,
+      color: colors.faint,
     },
   });

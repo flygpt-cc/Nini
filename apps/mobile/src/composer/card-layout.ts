@@ -8,20 +8,24 @@
  *   |← 16 →|┌──────────── card ────────────┐|← 16 →|     (window ≥ 768)
  *          │ 输入            Enter 发送      │
  *          │ ›  问点什么…                  [↵]│
+ *          │ ──────────────────────────────  │
+ *          │ nini · src · nini · sonnet ▾   │
  *          └──────────────────────────────┘
- *                 ↑ max(16, safeBottom + 8)      (12 on a phone)
+ *                 ↑ max(10, safeBottom + 10)      (14pt gutters on a phone)
  *
- * Numbers (spec, 2026-12-04):
+ * Numbers (dock pass, 2026-12-07 — supersedes the 2026-12-04 box):
  *
- *   gutter        16pt, or 12pt when the window is narrower than 768pt
- *   bottom        max(12pt, safeAreaBottom + 8pt) on a phone;
- *                 max(16pt, safeAreaBottom + 8pt) on a tablet
+ *   gutter        16pt, or 14pt when the window is narrower than 768pt
+ *   bottom        max(10pt, safeAreaBottom + 10pt) on a phone;
+ *                 max(16pt, safeAreaBottom + 10pt) on a tablet
+ *   radius        22pt — one floating card for input + context
  *   card width    pane − 2 × gutter, capped at 720pt and centred (tablet)
  *   queue strip   same width as the card, 8pt above it
  *
- * Keyboard-up is *not* a second inset: `ChatScreen` lifts the whole pane by the
- * measured keyboard overlap and the card only keeps its plain 12/16pt floor, so
- * the two paddings never add up into a fat gap (and never collapse to zero).
+ * The whole bottom band (approval/queue chrome + the card) now *floats over*
+ * the transcript instead of taking flow space; `ChatScreen` raises it by the
+ * measured keyboard overlap and the list reserves the band's measured height
+ * (`transcriptBottomInset`), so the last bubble never hides behind the card.
  * A floating iPad keyboard reports a 0pt overlap on purpose — the card stays at
  * the bottom edge and the floating keyboard sits over the transcript.
  *
@@ -39,30 +43,126 @@ export const COMPOSER_WIDE_MIN_WIDTH = 768;
 export const COMPOSER_GUTTER_WIDE = 16;
 
 /** Outer margin on a phone (< 768pt). */
-export const COMPOSER_GUTTER_NARROW = 12;
+export const COMPOSER_GUTTER_NARROW = 14;
 
 /** Minimum bottom margin on a tablet. */
 export const COMPOSER_BOTTOM_MIN_WIDE = 16;
 
 /** Minimum bottom margin on a phone. */
-export const COMPOSER_BOTTOM_MIN_NARROW = 12;
+export const COMPOSER_BOTTOM_MIN_NARROW = 10;
 
 /** Breathing room added to the home-indicator inset. */
-export const COMPOSER_BOTTOM_SAFE_EXTRA = 8;
+export const COMPOSER_BOTTOM_SAFE_EXTRA = 10;
 
-/** Card surface: radius and the 1px hairline. */
-export const COMPOSER_CARD_RADIUS = 10;
+/** Card surface: 22pt radius and the 1px hairline; inner controls use 14pt. */
+export const COMPOSER_CARD_RADIUS = 22;
 export const COMPOSER_CARD_BORDER = 1;
+export const COMPOSER_INNER_RADIUS = 14;
 
-/** Card padding: 8pt vertical, 12pt horizontal. */
-export const COMPOSER_CARD_PAD_V = 8;
-export const COMPOSER_CARD_PAD_H = 12;
+/** Card padding: 14pt top, 14pt inline, 10pt bottom (14/14/10). */
+export const COMPOSER_CARD_PAD_TOP = 14;
+export const COMPOSER_CARD_PAD_H = 14;
+export const COMPOSER_CARD_PAD_BOTTOM = 10;
 
 /** Gap between the transcript and the bottom band (the card or queue strip). */
 export const COMPOSER_TRANSCRIPT_GAP = 12;
 
 /** Gap between the queue strip and the card below it. */
 export const COMPOSER_QUEUE_GAP = 8;
+
+/** Gap between the editable line and the context row below it. */
+export const COMPOSER_CONTEXT_GAP = 10;
+
+/**
+ * Context row inside the card (`项目 · 路径 · agent · 模型 ▾`).
+ *
+ * 30pt tall row, 24pt chips at 8pt radius, 12pt muted captions: chrome of the
+ * input, not a second toolbar. A 1px `line` divider sits above it, inset 14pt on
+ * both sides — the one hairline that separates the two rows without a second
+ * card. Chips are transparent; only a press paints `colors.elevated`.
+ */
+export const COMPOSER_CONTEXT_HEIGHT = 30;
+export const COMPOSER_CONTEXT_FONT_SIZE = 12;
+export const COMPOSER_CONTEXT_DIVIDER_INSET = 14;
+export const COMPOSER_CONTEXT_CHIP_HEIGHT = 24;
+export const COMPOSER_CONTEXT_CHIP_RADIUS = 8;
+export const COMPOSER_CONTEXT_CHIP_GAP = 6;
+
+/**
+ * Focus ring: a 2pt indigo halo drawn *outside* the card (absolute, so the card
+ * never shifts), faded over 150ms; `reduceMotion` swaps it instantly.
+ */
+export const COMPOSER_FOCUS_RING = 2;
+export const COMPOSER_FOCUS_MS = 150;
+
+/**
+ * Two-layer floating shadow (the web/desktop rule, ported).
+ *
+ *   near  key light:   `0 10px 18px rgba(0,0,0,.25)` in dark, `.08` in light
+ *   far   ambient:     a wider, fainter halo so the card sits on the page
+ *   elevation          Android's single cast (8dp)
+ *
+ * Pure black on purpose: a coloured shadow reads as a glow on both themes.
+ */
+export const COMPOSER_SHADOW = {
+  near: { offsetY: 10, blur: 18, opacityLight: 0.08, opacityDark: 0.25 },
+  far: { offsetY: 2, blur: 30, opacityLight: 0.04, opacityDark: 0.16 },
+  elevation: 8,
+} as const;
+
+/** Send button: a 32pt circle (radius 16), filled indigo when sendable. */
+export const COMPOSER_SEND_RADIUS = 16;
+
+/** The resolved theme + layer decide how strongly the floating card casts. */
+export function composerShadow(
+  resolved: 'light' | 'dark',
+  layer: 'near' | 'far' = 'near',
+): {
+  shadowColor: string;
+  shadowOffset: { width: number; height: number };
+  shadowOpacity: number;
+  shadowRadius: number;
+  elevation: number;
+} {
+  const spec = COMPOSER_SHADOW[layer];
+  return {
+    shadowColor: '#000000',
+    shadowOffset: { width: 0, height: spec.offsetY },
+    shadowOpacity: resolved === 'dark' ? spec.opacityDark : spec.opacityLight,
+    shadowRadius: spec.blur,
+    // One Android cast only: the near layer owns it.
+    elevation: layer === 'near' ? COMPOSER_SHADOW.elevation : 0,
+  };
+}
+
+/**
+ * Visual bottom inset the transcript must reserve now that the band floats.
+ *
+ * `bandHeight` is the *measured* height of the whole docked band (approval /
+ * queue chrome + card + the card's own bottom margin), so nothing is hard-coded:
+ * a taller approval card or a queued prompt grows this inset in the same frame.
+ * Keyboard-up adds the keyboard overlap, so the newest row never hides behind
+ * the keyboard either.
+ */
+export function transcriptBottomInset(input: {
+  bandHeight: number;
+  keyboardInset: number;
+}): number {
+  return (
+    Math.max(0, finite(input.bandHeight)) +
+    Math.max(0, finite(input.keyboardInset)) +
+    COMPOSER_TRANSCRIPT_GAP
+  );
+}
+
+/** Where floating chrome (jump button, toasts) docks: just above the band. */
+export function overlayBottomInset(input: { bandHeight: number; keyboardInset: number }): number {
+  return (
+    Math.max(0, finite(input.bandHeight)) +
+    Math.max(0, finite(input.keyboardInset)) +
+    COMPOSER_QUEUE_GAP
+  );
+}
 
 /** `输入` / hint line: 11pt muted, 18pt tall. */
 export const COMPOSER_LABEL_SIZE = 11;
@@ -83,8 +183,10 @@ export const COMPOSER_CHIP_SIZE = 56;
 export const COMPOSER_CHIP_RADIUS = 8;
 export const COMPOSER_CHIP_GAP = 8;
 
-/** The editable line grows from 1 to 8 lines before it scrolls. */
-export const COMPOSER_INPUT_LINE_HEIGHT = 20;
+/** The editable line: 15.5pt / 1.45 line height, 1–8 lines before it scrolls. */
+export const COMPOSER_INPUT_FONT_SIZE = 15.5;
+export const COMPOSER_INPUT_LINE_RATIO = 1.45;
+export const COMPOSER_INPUT_LINE_HEIGHT = COMPOSER_INPUT_FONT_SIZE * COMPOSER_INPUT_LINE_RATIO;
 export const COMPOSER_INPUT_MAX_LINES = 8;
 export const COMPOSER_INPUT_PAD_V = 11;
 
@@ -101,7 +203,7 @@ export function composerWide(windowWidth: number): boolean {
   return finite(windowWidth) >= COMPOSER_WIDE_MIN_WIDTH;
 }
 
-/** Outer horizontal margin: 16pt wide, 12pt narrow. NaN → phone. */
+/** Outer horizontal margin: 16pt wide, 14pt narrow. NaN → phone. */
 export function composerGutter(windowWidth: number): number {
   return composerWide(windowWidth) ? COMPOSER_GUTTER_WIDE : COMPOSER_GUTTER_NARROW;
 }
@@ -138,7 +240,7 @@ export function composerBottomMargin({
  * 0 until the pane has been measured (the caller falls back to the window).
  *
  * The cap is a *tablet* rule: on a phone the two gutters are the whole story,
- * so a 767pt pane is still exactly 12pt from each edge.
+ * so a 767pt pane is still exactly 14pt from each edge.
  */
 export function composerCardWidth(paneWidth: number, windowWidth: number): number {
   const pane = Math.max(0, finite(paneWidth));
