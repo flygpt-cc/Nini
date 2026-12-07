@@ -57,6 +57,7 @@ import { ReasoningMark } from './ReasoningBlock';
 import { SessionRenameDialog } from './SessionRenameDialog';
 import { BreakMark, EvictedMark, SteerChipLine } from './SteerChip';
 import { ToolCard } from './ToolCard';
+import { TurnStatus } from './TurnStatus';
 
 const EMPTY_IDS: string[] = [];
 /** A stable empty list when the open session has no background jobs. */
@@ -657,7 +658,7 @@ export function ChatView({
   }, [messageIds, messageById, partsById, showSystem, steerRetracted, subagents, hasOlder, jobs]);
 
   /**
-   * Part id → 推理步序（`▸ 推理 · 第 3 步`），以 prop 传给每条消息里的推理块。
+   * Part id → 推理步序（数据仍带步号，界面只显示 `▸ 推理`），以 prop 传给每条消息里的推理块。
    * 跟 `blocks` 一样只依赖**结构**：delta 不重建这张表，收起态的标记因此是一行
    * 不会跳的常量文本。`partById` 只用来读 `type`（part 创建时确定、永不变化），
    * 所以从 `getState()` 取当前值就够。
@@ -1010,9 +1011,10 @@ export function ChatView({
               </button>
             )}
           </div>
+          {/* 2026-12-07: the turn status is one of two coarse states — 模型输出中
+              (token stream) or 回合进行中 (tools / subagent wait). No step counters. */}
           <div className="chat-sub muted small">
-            <span className={clsx('dot', `dot-${session.status}`)} />{' '}
-            {t(`status.session.${session.status}`)}
+            <TurnStatus sessionId={session.id} status={session.status} />
           </div>
         </div>
         {status === 'reconnecting' && (

@@ -127,15 +127,18 @@ export function buildPromptBody(input: PromptBodyInput): Record<string, unknown>
 /** The inputs the chip copy needs; all optional beyond `state`. */
 export interface SteerChipInput {
   state: SteerState;
-  /** Submitted step (`data.step`) — used by the pending/tools suffix. */
+  /**
+   * Submitted step (`data.step`). Kept on the input (the wire still carries it)
+   * but no longer rendered: 2026-12-07 removed every 「第 N 步」 from the UI.
+   */
   step?: number | undefined;
-  /** Confirmed step (`turn.steered.step`) — used by `consumed`. */
+  /** Confirmed step (`turn.steered.step`) — data only, not shown. */
   confirmedStep?: number | undefined;
   /** 1-based queue position (`turn.steer_dropped.position`). */
   position?: number | undefined;
   /** Locally ticking seconds since acceptance (pending/inflight only). */
   elapsedSeconds?: number | undefined;
-  /** Turn phase; only `tools` appends 「第 N 步完成后读到」 (§4.3). */
+  /** Turn phase; only `tools` appends the read suffix (§4.3), never a step number. */
   phase?: TurnPhase | string | undefined;
 }
 
@@ -157,16 +160,15 @@ export function steerChipText(input: SteerChipInput): SteerChipText {
   if (isPendingVisible(state)) {
     const seconds = Math.max(0, Math.floor(input.elapsedSeconds ?? 0));
     const copy: SteerChipText = { key: 'steer.chip.pending', params: { seconds } };
-    // `tools` is the only phase where "第 N 步完成后读到" is promised (§4.3).
+    // `tools` is still the only phase where the read promise makes sense (§4.3)，
+    // but the copy no longer names a step number (2026-12-07).
     if (input.phase === 'tools' && input.step !== undefined && input.step > 0) {
       copy.suffixKey = 'steer.chip.pendingTools';
-      copy.suffixParams = { step: input.step };
     }
     return copy;
   }
   if (state === 'consumed') {
-    const step = input.confirmedStep ?? input.step ?? 0;
-    return { key: 'steer.chip.consumed', params: { step } };
+    return { key: 'steer.chip.consumed' };
   }
   if (state === 'queued') {
     return { key: 'steer.chip.queued', params: { position: input.position ?? 1 } };

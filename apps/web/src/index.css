@@ -2617,6 +2617,98 @@ textarea {
   margin-top: 2px;
 }
 
+/* ------------------------------------------- turn status: two coarse states
+ * 2026-12-07 第四版。用户原话：「不需要单步的进行状态、要有回合进行中的状态、
+ * 模型对话流进行中的状态，明确的状态标识动效且醒目」。
+ *
+ * 只有两态（判据在 `lib/turnStatus.ts`），互斥，位置沿用原来的回合状态区：
+ *
+ *   streaming → `模型输出中` + 呼吸双点（1.2s / 错开 0.3s，8px 圆点）
+ *   running   → `回合进行中` + 旋转环（1s linear，8px）
+ *
+ * 文字 12px / 600 / brand（`--accent-text`），指示器与文字间距 6px；两态之间
+ * 150ms 淡入淡出，不跳变。`prefers-reduced-motion` 只关动效，颜色与文案保持
+ * （不能退回 muted 灰）。 */
+.turn-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  /* 状态切换：淡入 150ms（新元素挂载）+ opacity 过渡兜底，避免硬跳。 */
+  transition: opacity 150ms ease;
+  animation: turn-status-fade 150ms ease-out;
+}
+
+.turn-status[data-animated='1'] .turn-status-text {
+  color: var(--accent-text);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+/* 呼吸的双点：8px，错开 0.3s。复用 opacity 呼吸的语义，但用独立 keyframes，
+ * 免得和 run 点复用同一组 keyframes 时把计数搅在一起。 */
+.turn-status-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.turn-status-dots i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: turn-status-breathe 1.2s ease-in-out infinite;
+}
+
+.turn-status-dots i + i {
+  animation-delay: 0.3s;
+}
+
+/* 单点旋转环：8px（border-box），底环弱、亮弧旋转，1s linear。 */
+.turn-status-ring {
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  /* 亮环 + 一个缺口：3/4 都是 brand，暗底上才看得见在转（8px 很小）。 */
+  border: 2px solid var(--accent);
+  border-right-color: transparent;
+  animation: spin 1s linear infinite;
+}
+
+@keyframes turn-status-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes turn-status-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 关掉动效，但**保留** brand 色与 600 字重 / 文案。 */
+  .turn-status,
+  .turn-status-dots i,
+  .turn-status-ring {
+    animation: none;
+    transition: none;
+  }
+  .turn-status-dots i {
+    opacity: 1;
+  }
+}
+
 .chat-warning {
   margin-left: auto;
   font-size: 12px;
@@ -3128,7 +3220,7 @@ textarea {
   margin: 0 0 6px;
 }
 
-/* 常量高度的一行：`▸ 推理 · 第 3 步`。固定 22px + nowrap + 省略号，
+/* 常量高度的一行：`▸ 推理`（步号只作 data-* 数据）。固定 22px + nowrap + 省略号，
  * 推理内容多长都不改变这一行的高度（列表不会因此重排）。 */
 .reasoning-mark {
   display: flex;

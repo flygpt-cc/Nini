@@ -211,18 +211,19 @@ test('标记按 message_id 分组：同一消息多次只画一行，n 取最大
   assert.equal(checkpointMarkers(undefined).size, 0);
 });
 
-test('marker 文案中英都齐（含 ×N）', () => {
+test('marker 文案中英都齐（含 ×N；步骤号不再进文案）', () => {
   setLang('zh');
   assert.equal(markerText(2), '已自动继续 ×2');
+  // 2026-12-07: tooltip 只保留第几次自动继续，「第 N 步」已从界面移除。
   assert.equal(
     markerTitle({ messageId: 'm', attempt: 2, step: 64, at: 0, auto: true }),
-    '第 2 次自动继续 · 第 64 步',
+    '第 2 次自动继续',
   );
   setLang('en');
   assert.equal(markerText(2), 'Auto-continued ×2');
   assert.equal(
     markerTitle({ messageId: 'm', attempt: 2, step: 64, at: 0, auto: true }),
-    'Auto-continue 2 · step 64',
+    'Auto-continue 2',
   );
   setLang('zh');
 });

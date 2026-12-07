@@ -1,0 +1,256 @@
+#!/usr/bin/env node
+/**
+ * Two coarse turn states, no step counters (2026-12-07 第四版) — source + pure
+ * functions + stylesheet, no browser.
+ *
+ *   node apps/web/scripts/turn-status.test.mjs
+ *
+ * 用户原话：「不需要单步的进行状态、要有回合进行中的状态、模型对话流进行中的
+ * 状态，明确的状态标识动效且醒目」。
+ *
+ * 这里钉住四件事：
+ *   1. 「第 N 步」从界面与 i18n 一起消失（数据里的 step 不动）；
+ *   2. 两态互斥：streaming（模型输出中 · 呼吸双点）/ running（回合进行中 · 旋转环）；
+ *   3. 视觉参数：12px/600/--accent-text，点与环 8px，间距 6px，150ms 过渡；
+ *   4. reduced-motion 只关动效、保留颜色；子代理 / 后台任务行不受影响。
+ *
+ * 渲染结果由 `scripts/e2e-scroll.mjs`（不回归）与 `screenshots/turn-status.png`
+ * 兜底，这里不启浏览器。
+ */
+
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { compileForNode } from './lib/compile-ts.mjs';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const webDir = path.resolve(here, '..');
+const read = (...segments) => readFileSync(path.join(webDir, 'src', ...segments), 'utf8');
+
+const SRC = path.join(webDir, 'src');
+// Same shared module instance for i18n / turnStatus / steer / checkpoint, so a
+// `setLang` flip is visible to the copy helpers under test.
+const build = await compileForNode(
+  [
+    path.join(SRC, 'lib/turnStatus.ts'),
+    path.join(SRC, 'lib/checkpoint.ts'),
+    path.join(SRC, 'lib/steer.ts'),
+  ],
+  'nini-turn-status-',
+);
+const { MESSAGES, setLang, t } = await build.load('lib/i18n.js');
+const turnStatus = await build.load('lib/turnStatus.js');
+const checkpoint = await build.load('lib/checkpoint.js');
+const steer = await build.load('lib/steer.js');
+
+const css = read('index.css');
+const chatView = read('components', 'ChatView.tsx');
+const reasoningBlock = read('components', 'ReasoningBlock.tsx');
+const component = read('components', 'TurnStatus.tsx');
+const i18n = read('lib', 'i18n.ts');
+
+const REDUCED = '@media (prefers-reduced-motion: reduce)';
+
+/** First (base) declaration block for a selector; the media query comes later. */
+function rule(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp(`(?:^|\\n)\\s*${escaped}\\s*\\{([^}]*)\\}`);
+  const match = re.exec(css);
+  assert.ok(match, `missing rule: ${selector}`);
+  return match[1];
+}
+
+/** Brace-balanced body of one CSS block (keyframes / media nest rules). */
+function block(selector, from = 0) {
+  const at = css.indexOf(selector, from);
+  assert.ok(at >= 0, `missing block: ${selector}`);
+  const open = css.indexOf('{', at);
+  let depth = 0;
+  for (let i = open; i < css.length; i += 1) {
+    if (css[i] === '{') depth += 1;
+    else if (css[i] === '}') {
+      depth -= 1;
+      if (depth === 0) return css.slice(open + 1, i);
+    }
+  }
+  throw new Error(`unbalanced block: ${selector}`);
+}
+
+/* ------------------------------------------- 1. 「第 N 步」彻底离场（反向） */
+
+test('1. 界面与 i18n 不再出现「第 N 步」（数据不动，只是不展示）', () => {
+  // i18n：没有任何一条会把 step 拼进用户可见文案。
+  const rendered = Object.entries(MESSAGES).flatMap(([key, entry]) => [
+    [key, entry.zh],
+    [key, entry.en],
+  ]);
+  const stepCopy = rendered.filter(
+    ([, text]) => /第 \{[a-z]+\} 步/.test(text) || /step \{\w+\}/.test(text),
+  );
+  assert.deepEqual(stepCopy, [], 'i18n 里不能再有「第 {n} 步 / step {n}」');
+  assert.equal(Object.hasOwn(MESSAGES, 'chat.reasoning.step'), false, '推理步号 key 已删');
+
+  // 渲染：推理只写「推理」；chip / checkpoint 的 step 只作数据。
+  assert.match(reasoningBlock, /const label = t\('chat\.reasoning'\);/);
+  assert.doesNotMatch(reasoningBlock, /chat\.reasoning\.step/);
+  assert.equal(checkpoint.markerTitle({ messageId: 'm', attempt: 2, step: 64, at: 0 }), '第 2 次自动继续');
+  const consumed = steer.steerChipLabel(
+    { state: 'consumed', step: 7, confirmedStep: 7 },
+    t,
+  );
+  assert.equal(consumed, '▸ 已插话');
+  const pendingTools = steer.steerChipLabel(
+    { state: 'pending', step: 3, elapsedSeconds: 4, phase: 'tools' },
+    t,
+  );
+  assert.match(pendingTools, /已受理 · 等待投递点/);
+  assert.match(pendingTools, /已读到/);
+  assert.doesNotMatch(pendingTools, /步/);
+
+  // 反向：源码里也没有把 step 拼进这两处文案的调用。
+  assert.doesNotMatch(i18n, /推理 · 第 \{n\} 步/);
+  assert.doesNotMatch(i18n, /第 \{step\} 步/);
+});
+
+/* --------------------------------- 2. streaming：模型输出中 + 呼吸双点 */
+
+test('2. 有 streaming 消息 → 模型输出中 + 双点（1.2s / 错开 0.3s）', () => {
+  const view = turnStatus.turnStatusView({ sessionStatus: 'running', streamingMessage: true });
+  assert.equal(view.state, 'streaming');
+  assert.equal(view.text, '模型输出中');
+  assert.equal(view.indicator, 'dots');
+  assert.equal(view.animated, true);
+
+  // 组件：双点由两个 <i/> 组成，只有 dots 分支渲染它们。
+  assert.match(component, /view\.indicator === 'dots' &&/);
+  assert.match(component, /className="turn-status-dots"/);
+  assert.equal((component.match(/<i \/>/g) ?? []).length, 2, '两个点');
+
+  const dot = rule('.turn-status-dots i');
+  assert.match(dot, /width:\s*8px/);
+  assert.match(dot, /height:\s*8px/);
+  assert.match(dot, /background:\s*var\(--accent\)/);
+  assert.match(dot, /animation:\s*turn-status-breathe 1\.2s ease-in-out infinite/);
+  assert.match(rule('.turn-status-dots i + i'), /animation-delay:\s*0\.3s/);
+  const keyframes = block('@keyframes turn-status-breathe');
+  assert.match(keyframes, /opacity:\s*1/);
+  assert.match(keyframes, /opacity:\s*0\.4/);
+});
+
+/* --------------------------------- 3. running：回合进行中 + 旋转环 */
+
+test('3. 会话在跑但没有 streaming 消息 → 回合进行中 + 旋转环（1s linear）', () => {
+  const view = turnStatus.turnStatusView({ sessionStatus: 'running', streamingMessage: false });
+  assert.equal(view.state, 'running');
+  assert.equal(view.text, '回合进行中');
+  assert.equal(view.indicator, 'ring');
+  assert.equal(view.animated, true);
+
+  assert.match(component, /view\.indicator === 'ring' && <span className="turn-status-ring"/);
+
+  const ring = rule('.turn-status-ring');
+  assert.match(ring, /width:\s*8px/);
+  assert.match(ring, /height:\s*8px/);
+  assert.match(ring, /border:\s*2px solid var\(--accent\)/);
+  assert.match(ring, /border-right-color:\s*transparent/);
+  assert.match(ring, /animation:\s*spin 1s linear infinite/);
+
+  // 醒目：12px / 600 / brand；指示器与文字 6px。
+  const textRule = rule(".turn-status[data-animated='1'] .turn-status-text");
+  assert.match(textRule, /color:\s*var\(--accent-text\)/);
+  assert.match(textRule, /font-size:\s*12px/);
+  assert.match(textRule, /font-weight:\s*600/);
+  assert.match(rule('.turn-status'), /gap:\s*6px/);
+});
+
+/* ------------------------------------------- 4. 两态互斥：只有一个状态 */
+
+test('4. 两态互斥：同一时刻只有一个状态、一种指示器', () => {
+  const both = turnStatus.resolveTurnState({ sessionStatus: 'running', streamingMessage: true });
+  assert.equal(both, 'streaming', 'streaming 优先，不会同时报两态');
+  assert.equal(turnStatus.resolveTurnState({ sessionStatus: 'running', streamingMessage: false }), 'running');
+  assert.equal(turnStatus.resolveTurnState({ sessionStatus: 'idle', streamingMessage: false }), 'idle');
+  assert.equal(turnStatus.resolveTurnState({ sessionStatus: 'error', streamingMessage: false }), 'idle');
+
+  // 指示器与状态的映射是函数：一个状态只对应一个指示器，永不并集。
+  const seen = new Set();
+  for (const sessionStatus of ['idle', 'running', 'error']) {
+    for (const streamingMessage of [false, true]) {
+      const view = turnStatus.turnStatusView({ sessionStatus, streamingMessage });
+      assert.ok(['dots', 'ring', 'dot'].includes(view.indicator));
+      seen.add(`${view.state}:${view.indicator}`);
+    }
+  }
+  assert.deepEqual([...seen].sort(), ['idle:dot', 'running:ring', 'streaming:dots']);
+
+  // 组件只有一个根 `data-turn-status`，三个分支各自互斥。
+  assert.equal((component.match(/data-turn-status=\{view\.state\}/g) ?? []).length, 1);
+  assert.equal((component.match(/view\.indicator === '/g) ?? []).length, 3, 'dots / ring / dot 三分支');
+  assert.match(component, /className="turn-status"/);
+});
+
+/* ------------------------------------------- 5. reduced-motion 只关动效 */
+
+test('5. reduced-motion：动画为 none，颜色与文案不变', () => {
+  const at = css.indexOf(REDUCED, css.indexOf('.turn-status {'));
+  assert.ok(at > 0, 'reduced-motion block 必须在 .turn-status 之后');
+  const reduced = block(REDUCED, at);
+  assert.match(reduced, /\.turn-status,[\s\S]*?animation:\s*none/);
+  assert.match(reduced, /transition:\s*none/);
+  assert.match(reduced, /\.turn-status-dots i,[\s\S]*?animation:\s*none/);
+  assert.match(reduced, /\.turn-status-ring\s*\{[\s\S]*?animation:\s*none/);
+  assert.match(reduced, /\.turn-status-dots i\s*\{[\s\S]*?opacity:\s*1/);
+  // 不能在 escape hatch 里把文字改回 muted 灰。
+  assert.doesNotMatch(reduced, /color:/);
+
+  // 颜色与文案的规则在 media query 之外，reduce 下照样生效。
+  assert.match(
+    rule(".turn-status[data-animated='1'] .turn-status-text"),
+    /color:\s*var\(--accent-text\)/,
+  );
+  setLang('zh');
+  assert.equal(t('chat.status.streaming'), '模型输出中');
+  assert.equal(t('chat.status.running'), '回合进行中');
+  setLang('en');
+  assert.equal(t('chat.status.streaming'), 'Model streaming');
+  assert.equal(t('chat.status.running'), 'Turn in progress');
+  setLang('zh');
+});
+
+/* ------------------------------------------- 6. 状态切换 150ms 过渡 */
+
+test('6. 状态切换是 150ms 淡入淡出，不跳变', () => {
+  assert.match(rule('.turn-status'), /transition:\s*opacity 150ms/);
+  assert.match(block('@keyframes turn-status-fade'), /opacity:\s*0/);
+  assert.match(css, /animation:\s*turn-status-fade 150ms/);
+  // 换态时重挂载，让 150ms fade 重新跑（否则文案会硬切）。
+  assert.match(component, /key=\{view\.state\}/);
+  assert.match(chatView, /<TurnStatus sessionId=\{session\.id\} status=\{session\.status\} \/>/);
+});
+
+/* ------------------------------ 7. 子代理 / 后台任务行不受影响（回归） */
+
+test('7. 子代理 / 后台任务行的「M 运行中」照旧工作', () => {
+  const around = (needle, after = 420) => {
+    const at = chatView.indexOf(needle);
+    assert.ok(at >= 0, `missing source text: ${needle}`);
+    return chatView.slice(Math.max(0, at - 220), at + after);
+  };
+  const subagent = around('data-state="subagent_running"');
+  assert.match(subagent, /data-running=\{block\.running > 0 \? '1' : '0'\}/);
+  assert.match(subagent, /className="run-dot"/);
+  const background = around('data-state="background_running"');
+  assert.match(background, /data-running=\{block\.running > 0 \? '1' : '0'\}/);
+  assert.match(background, /className="run-dot"/);
+
+  // 这两个 tail 行仍用「运行中」文案与 brand 色，和回合状态不是同一件事。
+  assert.match(t('chat.subagent.row', { total: 3, running: 1, done: 2 }), /运行中/);
+  assert.match(t('chat.background.row', { total: 2, running: 1 }), /运行中/);
+  assert.match(rule(".tail-label[data-running='1']"), /color:\s*var\(--accent-text\)/);
+  assert.equal(Object.hasOwn(MESSAGES, 'status.session.running'), true, '会话状态文案仍在');
+  // 回合状态区没有搬回项目 / agent / 模型那一行：仍挂在 .chat-sub。
+  assert.match(chatView, /<div className="chat-sub muted small">\s*\n\s*<TurnStatus/);
+});
