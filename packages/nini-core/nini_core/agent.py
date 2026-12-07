@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import inspect
 import json
 import logging
 import os
@@ -164,6 +165,71 @@ WRAPUP_DIRECTIVE = (
 TURN_REASONS = frozenset(
     {"completed", "aborted", "error", "max_iterations", "empty", "checkpoint_exhausted"}
 )
+
+
+# -- mid-turn delivery (contract §36, design v1.5, phase 1a) ----------------
+
+DEFAULT_STEER_BOUNDARY_TIMEOUT_S = 90.0
+"""How long a ``pending`` steer may wait for a step boundary before it is queued.
+
+Design §4.3 rule 3: 90 s = 3x the p95 of one streamed step and below the 120 s
+where a user starts to believe the turn is stuck. Only applies while the turn
+is ``streaming`` — during ``tools`` the wait is the tool's own business (a
+steer the user explicitly asked to inject must not be demoted to "next turn"
+just because a ``bash`` legitimately runs for three minutes).
+"""
+
+STEER_TIMEOUT_MIN_S = 10.0
+STEER_TIMEOUT_MAX_S = 600.0
+
+STEER_STATES = ("pending", "inflight", "consumed", "queued", "discarded")
+"""The five ``messages.data.steer_state`` values (design §4.3).
+
+``pending`` and ``inflight`` are *not* terminal; ``consumed`` / ``queued`` /
+``discarded`` are, and a terminal state is never migrated again.
+"""
+
+STEER_HIDDEN_STATES = frozenset({"pending", "queued", "discarded"})
+"""Steer states whose user row must not appear in the provider transcript.
+
+Design §5.2 / §6.4 rule 4. ``inflight`` is on the wire (this very request
+carries it) and ``consumed`` stays there (an earlier request carried it). An
+unknown value is treated as ``consumed`` — conservative: a replayed history
+must never silently hide an interjection the model did read.
+"""
+
+#: The single transition table of the steer state machine (design §6.4 rule 6).
+#: ``_settle_steers`` is the only writer; callers pass an *outcome*, never a state.
+_STEER_TRANSITIONS: dict[str, frozenset[str]] = {
+    # taken into this step's wire — no event, the client copy does not change
+    "inflight": frozenset({"pending"}),
+    # provider accepted the request (first delta or a normal Done) — the only
+    # place ``turn.steered`` is published
+    "delivered": frozenset({"inflight"}),
+    # no boundary / timeout / aborted / failed: the next turn will deliver it
+    "queued": frozenset({"pending", "inflight"}),
+    # withdrawn by the user / session deleted: never delivered, never retried
+    "discarded": frozenset({"pending", "inflight"}),
+}
+
+
+def resolve_steer_timeout(env: dict[str, str] | None = None) -> float:
+    """``NINI_STEER_BOUNDARY_TIMEOUT_S`` clamped to ``[10, 600]`` (design §4.3).
+
+    Read at construction (a typo cannot change it mid-run). A blank or invalid
+    value keeps :data:`DEFAULT_STEER_BOUNDARY_TIMEOUT_S`.
+    """
+
+    source = os.environ if env is None else env
+    raw = source.get("NINI_STEER_BOUNDARY_TIMEOUT_S")
+    if raw is None or not str(raw).strip():
+        return DEFAULT_STEER_BOUNDARY_TIMEOUT_S
+    try:
+        value = float(str(raw).strip())
+    except (TypeError, ValueError):
+        return DEFAULT_STEER_BOUNDARY_TIMEOUT_S
+    return min(max(value, STEER_TIMEOUT_MIN_S), STEER_TIMEOUT_MAX_S)
+
 
 #: Contract §34: how far the turn got, prepended to every checkpoint notice.
 #: ``attempt == 0`` means a hard budget (tokens / seconds) ended the turn before
@@ -429,6 +495,7 @@ class Agent:
         env: dict[str, str] | None = None,
         uploads_dir: str | Path | None = None,
         on_turn_end: Any = None,
+        steer_boundary_timeout_s: float | None = None,
     ) -> None:
         self.workspace = Path(workspace).resolve()
         # Where `POST /api/uploads` stores `<sha256>.<ext>`. The daemon passes
@@ -525,6 +592,26 @@ class Agent:
         # Last finished turn per session, for `GET /api/sessions/{id}.last_turn`
         # (cold start shows "完成 · N 步" without replaying the whole event log).
         self._last_turns: dict[str, dict[str, Any]] = {}
+        # -- mid-turn delivery (contract §36, design v1.5) ------------------
+        # The turn phase the `auto` delivery decision reads (design §4.2):
+        # ``idle`` is implicit (nothing in the map), the rest is written by the
+        # three write points documented in §4.2 and exposed via `running_info`.
+        self._phase: dict[str, str] = {}
+        # One dict per *accepted* steer: {id, steer_of, state, turn_task,
+        # submitted_step, requested_at, timer}. The in-memory state is the
+        # authority; ``messages.data.steer_state`` is its projection (§6.4).
+        self._steer_boxes: dict[str, list[dict[str, Any]]] = {}
+        # Live 90 s boundary timers, kept referenced so they are not GC'd.
+        self._steer_timers: set[asyncio.Task[None]] = set()
+        self.steer_timeout = (
+            resolve_steer_timeout()
+            if steer_boundary_timeout_s is None
+            else max(float(steer_boundary_timeout_s), 0.0)
+        )
+        # The runtime (phase 1c) fills this in: called when a steer is promoted
+        # to the next turn's queue, so it can lay the priority segment out and
+        # broadcast `turn.steer_dropped{position}`. Phase 1a only marks `queued`.
+        self.on_steer_promoted: Any = None
 
     def set_turn_budget(
         self, session_id: str, *, tokens: int | None = None, seconds: float | None = None
@@ -546,6 +633,43 @@ class Agent:
 
         task = self._tasks.get(session_id)
         return None if task is None or task.done() else task
+
+    def current_turn_task(self, session_id: str) -> asyncio.Task[None] | None:
+        """The task handle of the turn that is running *now*, or ``None``.
+
+        Design §6.5.4: this is a read accessor on ``_tasks``, and ``task.done()``
+        on the returned handle is the only race-free "has the turn retired?"
+        signal — ``_forget`` pops ``_tasks`` the moment the task finishes, so
+        polling :meth:`is_running` cannot tell "never started" from "just
+        ended". The handle stays valid after the pop, which is exactly why the
+        steer box (and phase 1c's break path) keep it.
+        """
+
+        return self._tasks.get(session_id)
+
+    def current_step(self, session_id: str) -> int:
+        """How many model rounds the running turn has started (0 outside a turn).
+
+        Design §6.1 (v1.5 / P2-c): the runtime records the *submitted* step on
+        the steer row at acceptance time, so ``turn.steered.submitted_step`` and
+        the row's ``data.step`` come from the same read instead of two.
+        """
+
+        turn = self._turn_ctx.get(session_id)
+        return int(turn.get("steps") or 0) if turn is not None else 0
+
+    def turn_phase(self, session_id: str) -> str:
+        """``idle / streaming / tools / awaiting-subagent`` (design §4.2).
+
+        The single judgement signal for ``auto`` delivery and for button
+        availability. ``idle`` is implicit (no entry in ``_phase``); a task that
+        is live but has not reached the loop top yet reports ``streaming`` — it
+        is about to send a model request and promises nothing beyond that.
+        """
+
+        if not self.is_running(session_id):
+            return "idle"
+        return self._phase.get(session_id) or "streaming"
 
     def set_session_system(self, session_id: str, text: str | None) -> None:
         """Attach a system append that *every* turn of this session can see.
@@ -639,6 +763,10 @@ class Agent:
             "running": running,
             "turn_id": self._turns.get(session_id),
             "running_ms": running_ms,
+            # Design §4.2: clients decide button availability from this field
+            # (`awaiting-subagent` → only break is actionable); the *copy* still
+            # comes from `steer_state`, never from here.
+            "phase": self.turn_phase(session_id),
         }
 
     def last_turn(self, session_id: str) -> dict[str, Any] | None:
@@ -674,6 +802,8 @@ class Agent:
         self._pending_enqueued_at.pop(session_id, None)
         self._turn_started.pop(session_id, None)
         self._turns.pop(session_id, None)
+        self._phase.pop(session_id, None)
+        self._drop_steers(session_id)
 
     def start(
         self,
@@ -711,13 +841,374 @@ class Agent:
     def _forget(self, session_id: str, task: asyncio.Task[None]) -> None:
         if self._tasks.get(session_id) is task:
             self._tasks.pop(session_id, None)
-        self._turn_started.pop(session_id, None)
+        # Design §6.5.4 item 2: an old done-callback must not wipe the
+        # bookkeeping of a *newer* turn that already took over the session
+        # (break's exit A starts the next turn before the old callback runs).
+        # `_turn_started` only clears when no live task owns the session any
+        # more; otherwise `running_ms` would report 0 for a running turn.
+        if self._tasks.get(session_id) is None:
+            self._turn_started.pop(session_id, None)
+            self._phase.pop(session_id, None)
         # `is_running` is now False, so the queue drain may start the next turn.
         if self.on_turn_end is not None:
             try:
                 self.on_turn_end(session_id)
             except Exception:  # noqa: BLE001 - a hook must never kill the loop
                 log.exception("turn-end hook failed for %s", session_id)
+
+    # -- mid-turn delivery: steer (contract §36, design v1.5 phase 1a) -------
+    async def submit_steer(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        client_request_id: str | None = None,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """Accept a mid-turn user message, or run an ordinary turn when idle.
+
+        The agent half of design §6.1 (the `delivery` parameter itself is the
+        service layer's job, phase 2):
+
+        * a live turn task → persist the user row with ``data.steer_of`` and
+          ``data.steer_state="pending"``, register it in the steer box and
+          answer ``{"delivered": "steer", ...}``;
+        * no live turn (``None`` *or* already ``done()``) → the message is an
+          ordinary prompt: persist it, ``start()`` a turn, ``delivered:"turn"``
+          and **no** ``steer_of`` / ``steer_state`` at all (§4.1 v1.4 / P1-3).
+          This is what makes ``steer_of=None`` structurally impossible;
+        * the turn retires while the row is being written (TOCTOU, §4.3 rule 6)
+          → the same batch promotes it to ``queued{reason:"no_boundary"}``.
+
+        ``client_request_id`` is accepted for signature parity with
+        ``runtime.prompt``; idempotency belongs to the store's prompt-key claim
+        (service phase 2), not to this method. Attachments are persisted as
+        given — the runtime normalizes them (§6.1) before calling this in
+        phase 2, exactly as it does for a regular prompt.
+        """
+
+        del client_request_id  # reserved: runtime.prompt owns the prompt key
+        if not isinstance(text, str) or (not text.strip() and not attachments):
+            raise AgentFailure("prompt text must not be empty", code="bad_request")
+        if await self.store.get_session(session_id) is None:
+            raise SessionNotFound(session_id)
+        normalized_attachments = list(attachments or [])
+        task = self.current_turn_task(session_id)
+        if task is None or task.done():
+            message_id = new_id("msg")
+            await self._insert_user_message(session_id, text, normalized_attachments, message_id)
+            self.start(session_id, message_id=message_id)
+            return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
+
+        turn_id = self._turns.get(session_id)
+        if turn_id is None:
+            # Live task, no turn id: the turn's `finally` has already popped
+            # `_turns` and is now publishing `turn.finished`. Writing a steer
+            # here would produce the forbidden `steer_of=None` shape (§6.4
+            # rule 7), so the honest answer is "busy, try again".
+            info = self.running_info(session_id)
+            raise SessionBusy(session_id, running_ms=int(info.get("running_ms") or 0))
+
+        message_id = new_id("msg")
+        submitted_step = self.current_step(session_id)
+        await self._insert_user_message(
+            session_id,
+            text,
+            normalized_attachments,
+            message_id,
+            extra_data={
+                "steer_of": turn_id,
+                "step": submitted_step,
+                "steer_state": "pending",
+            },
+        )
+        item: dict[str, Any] = {
+            "id": message_id,
+            "steer_of": turn_id,
+            "state": "pending",
+            # Design §6.5.4: the handle is the retire signal, and it stays valid
+            # after `_forget` pops `_tasks`.
+            "turn_task": task,
+            "submitted_step": submitted_step,
+            "requested_at": iso_now(),
+            "timer": None,
+        }
+        self._steer_boxes.setdefault(session_id, []).append(item)
+
+        if task.done():
+            # §4.3 rule 6: the turn retired while the row was being written.
+            # Never leave it `pending`; the promotion is this same call's job.
+            await self._settle_steers(session_id, "queued", "no_boundary", message_ids={message_id})
+        else:
+            self._arm_steer_timeout(session_id, item)
+        return {
+            "message_id": message_id,
+            "delivered": "steer",
+            "turn_id": turn_id,
+            "delivery_state": item["state"],
+        }
+
+    def steer_states(self, session_id: str) -> dict[str, str]:
+        """``{message_id: steer_state}`` of this process's accepted steers.
+
+        Observability/test read model only — the authoritative copy of a state
+        is the in-memory box, and its projection is ``messages.data.steer_state``.
+        """
+
+        return {item["id"]: item["state"] for item in self._steer_boxes.get(session_id) or []}
+
+    async def _take_steers(self, session_id: str, turn_id: str) -> list[dict[str, Any]]:
+        """Move this turn's pending steers to ``inflight`` before the transcript.
+
+        Design §6.2/§6.4: called at the loop top, *before* :meth:`_transcript`,
+        so the rebuilt wire carries them. Only ``steer_of == turn_id`` items are
+        taken — a leftover of an earlier turn can never enter this wire.
+        """
+
+        return await self._settle_steers(session_id, "inflight", turn_id=turn_id)
+
+    async def _settle_steers(
+        self,
+        session_id: str,
+        outcome: str,
+        reason: str | None = None,
+        *,
+        turn_id: str | None = None,
+        message_ids: set[str] | None = None,
+        step: int | None = None,
+        defer_layout: bool = False,
+    ) -> list[dict[str, Any]]:
+        """The **only** writer of ``steer_state`` (design §6.4 rule 6).
+
+        Callers pass an *outcome* (``inflight`` / ``delivered`` / ``queued`` /
+        ``discarded``); the legal source states and the target state are fixed
+        here. Idempotent by construction: the in-memory box is the authority and
+        a terminal item is skipped by the transition table, so a timer and a
+        stream-end racing on the same item produce exactly one write.
+
+        ``defer_layout=True`` (design §6.5.3 ④) migrates the state and returns
+        the settled items but publishes **nothing** and does not call
+        :attr:`on_steer_promoted`: ``runtime._break_turn`` is about to lay the
+        priority segment out itself, and one layout published twice is worse
+        than one published late.
+        """
+
+        legal = _STEER_TRANSITIONS.get(outcome)
+        if legal is None:  # pragma: no cover - programming error
+            raise ValueError(f"unknown steer outcome {outcome!r}")
+        new_state = "consumed" if outcome == "delivered" else outcome
+        settled: list[dict[str, Any]] = []
+        for item in list(self._steer_boxes.get(session_id) or []):
+            if message_ids is not None and item["id"] not in message_ids:
+                continue
+            if turn_id is not None and item.get("steer_of") != turn_id:
+                continue
+            if item["state"] not in legal:
+                continue
+            task = item.get("turn_task")
+            if new_state in {"inflight", "consumed"} and task is not None and task.done():
+                # §6.4 rule 6: an item whose turn retired may only be queued.
+                continue
+            self._cancel_steer_timer(item)
+            # Change memory first, then project to the store: the DB is never
+            # the lock (§6.4 rule 1), and a crash between the two leaves at
+            # worst a stale row that §11 reads back conservatively.
+            item["state"] = new_state
+            if new_state == "inflight":
+                # No event: the client copy does not change (`inflight` reuses
+                # the `pending` text, design §4.3).
+                await self._write_steer_state(session_id, item["id"], "inflight")
+            elif new_state == "consumed":
+                turn = self._turn_ctx.get(session_id) or {}
+                turn["steers"] = int(turn.get("steers") or 0) + 1
+                item["confirmed_step"] = step if step is not None else self.current_step(session_id)
+                await self._write_steer_state(session_id, item["id"], "consumed")
+                await self._publish_steer_event(
+                    "turn.steered",
+                    session_id,
+                    {
+                        "message_id": item["id"],
+                        "turn_id": item.get("steer_of"),
+                        "step": item["confirmed_step"],
+                        "submitted_step": item.get("submitted_step"),
+                        "requested_at": item.get("requested_at"),
+                        "at": iso_now(),
+                    },
+                )
+            else:  # queued | discarded
+                await self._write_steer_state(session_id, item["id"], new_state)
+                if defer_layout:
+                    # §6.5.3 ④: the caller owns the layout; only the state moved.
+                    settled.append(item)
+                    continue
+                if new_state == "queued" and self.on_steer_promoted is not None:
+                    # Phase 1c: the runtime puts the item into the priority
+                    # segment and publishes `turn.steer_dropped{position}` +
+                    # `queue.reordered` in one shot (§4.3 rule 5), so this class
+                    # stays the only *state* writer while the layout lives where
+                    # the queue lives. A failing hook must not swallow the event.
+                    try:
+                        hooked = self.on_steer_promoted(
+                            session_id, item["id"], reason or "no_boundary"
+                        )
+                        if inspect.isawaitable(hooked):
+                            await hooked
+                        settled.append(item)
+                        continue
+                    except Exception:  # noqa: BLE001 - a hook must not fail a turn
+                        log.exception("steer-promoted hook failed for %s", session_id)
+                await self._publish_steer_event(
+                    "turn.steer_dropped",
+                    session_id,
+                    {
+                        "message_id": item["id"],
+                        "turn_id": item.get("steer_of"),
+                        "reason": reason or ("no_boundary" if new_state == "queued" else "user"),
+                        "outcome": new_state,
+                        # Phase 1c owns the layout: the queue id and the 1-based
+                        # position are filled by `_publish_queue_layout`.
+                        "queue_id": None,
+                        "position": None,
+                    },
+                )
+            settled.append(item)
+        return settled
+
+    def _arm_steer_timeout(self, session_id: str, item: dict[str, Any]) -> None:
+        """Queue a ``pending`` steer into the next turn after the 90 s limit.
+
+        Design §4.3 rule 3: only while the turn is ``streaming`` (during
+        ``tools`` the wait is the tool's, and demoting a steer the user asked to
+        inject would be a regression). ``inflight`` never times out — the
+        request is out and the provider's own read timeout owns it.
+        """
+
+        if self.steer_timeout <= 0 or self.turn_phase(session_id) != "streaming":
+            return
+
+        async def _expire() -> None:
+            try:
+                await asyncio.sleep(self.steer_timeout)
+                await self._settle_steers(session_id, "queued", "timeout", message_ids={item["id"]})
+            except asyncio.CancelledError:  # the steer moved on before the limit
+                raise
+            except Exception:  # noqa: BLE001 - a timer must never crash the loop
+                log.exception("steer boundary timer failed for %s", session_id)
+
+        timer = asyncio.create_task(_expire(), name=f"nini-steer-timeout-{item['id']}")
+        item["timer"] = timer
+        self._steer_timers.add(timer)
+        timer.add_done_callback(self._steer_timers.discard)
+
+    @staticmethod
+    def _cancel_steer_timer(item: dict[str, Any]) -> None:
+        timer = item.pop("timer", None)
+        if timer is None:
+            return
+        if timer is not asyncio.current_task():
+            timer.cancel()
+
+    def _drop_steers(self, session_id: str) -> list[dict[str, Any]]:
+        """Forget this session's steer box (timers cancelled); returns the items."""
+
+        items = self._steer_boxes.pop(session_id, [])
+        for item in items:
+            self._cancel_steer_timer(item)
+        return items
+
+    async def _publish_steer_event(
+        self, event: str, session_id: str, payload: dict[str, Any]
+    ) -> None:
+        try:
+            await self.bus.publish(event, session_id, payload)
+        except Exception:  # noqa: BLE001 - the state is already settled
+            log.exception("could not publish %s for %s", event, session_id)
+
+    async def _write_steer_state(self, session_id: str, message_id: str, steer_state: str) -> None:
+        """Project the in-memory state onto ``messages.data.steer_state``.
+
+        ``message.updated`` is broadcast so the chip follows the state machine
+        without polling (design §4.3); ``_compat.build_message`` already carries
+        ``data``, so no protocol change is involved.
+        """
+
+        message = await self.store.get_message(message_id)
+        if message is None:  # pragma: no cover - defensive: row was deleted
+            return
+        data = dict(message.get("data") or {})
+        data["steer_state"] = steer_state
+        await self.store.update_message(message_id, data=data)
+        updated = dict(message, data=data)
+        try:
+            await self.bus.publish(
+                "message.updated",
+                session_id,
+                {"message": build_message(updated).model_dump(mode="json")},
+            )
+        except Exception:  # noqa: BLE001 - the DB write is the durable part
+            log.exception("could not publish message.updated for %s", message_id)
+
+    async def _insert_user_message(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]],
+        message_id: str,
+        *,
+        extra_data: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Persist one user message + its parts and publish ``message.created``.
+
+        Mirrors ``runtime._insert_user_message`` for the *agent-level* entry
+        point (``submit_steer``). It deliberately does **not** touch the turn's
+        skill append / readable roots: a steer joins a running turn and must not
+        rewrite that turn's system prompt.
+        """
+
+        message = {
+            "id": message_id,
+            "session": session_id,
+            "role": "user",
+            "content": text,
+            "data": {"attachments": attachments, **(extra_data or {})},
+            "created_at": iso_now(),
+        }
+        await self.store.insert_message(message)
+        await self.bus.publish(
+            "message.created",
+            session_id,
+            {"message": build_message(message).model_dump(mode="json")},
+        )
+        await self._append_user_part(message, 0, "text", text=text)
+        for index, attachment in enumerate(attachments, start=1):
+            await self._append_user_part(message, index, "file", state=attachment)
+        return message
+
+    async def _append_user_part(
+        self,
+        message: dict[str, Any],
+        idx: int,
+        part_type: str,
+        *,
+        text: str | None = None,
+        state: dict[str, Any] | None = None,
+    ) -> None:
+        part = {
+            "id": new_id("part"),
+            "message_id": message["id"],
+            "session": message["session"],
+            "idx": idx,
+            "type": part_type,
+            "text": text,
+            "state": state,
+            "created_at": iso_now(),
+        }
+        await self._upsert_part(part)
+        await self.bus.publish(
+            "part.updated",
+            message["session"],
+            {"message_id": message["id"], "part": build_part(part).model_dump(mode="json")},
+        )
 
     async def abort(self, session_id: str, *, wait: bool = True, timeout: float = 10.0) -> bool:
         scope = self._scopes.get(session_id)
@@ -760,6 +1251,18 @@ class Agent:
         self._turn_ctx.clear()
         self._pending_user_message.clear()
         self._pending_enqueued_at.clear()
+        self._phase.clear()
+        # Design §6.4 rule 2: a stopping daemon settles every still-pending
+        # steer as `discarded` (never delivered, never retried). The memory box
+        # is dropped either way; only the projection is best-effort here.
+        for session_id in list(self._steer_boxes):
+            for item in self._drop_steers(session_id):
+                if item["state"] in {"pending", "inflight"}:
+                    item["state"] = "discarded"
+                    try:
+                        await self._write_steer_state(session_id, item["id"], "discarded")
+                    except Exception:  # noqa: BLE001 - stopping must not raise
+                        log.debug("could not mark steer %s discarded", item["id"])
 
     # -- turn --------------------------------------------------------------
     async def _turn(self, session_id: str) -> None:
@@ -810,6 +1313,21 @@ class Agent:
                 except Exception:  # noqa: BLE001 - last resort
                     log.exception("could not reset %s to idle", session_id)
         finally:
+            # Design §6.4 rule 1 + §4.3 rule 4: whatever ended this turn, no
+            # steer is left `pending`/`inflight`. Idempotent — `_finish_aborted`
+            # and `_finish_failed` already settled their case; a normal wrap-up
+            # settles `no_boundary` here (the token spent is never refunded, and
+            # neither is the attempt: a steer does not reset the budget).
+            try:
+                end_reason = str(turn.get("reason") or "")
+                await self._settle_steers(
+                    session_id,
+                    "queued",
+                    {"aborted": "aborted", "error": "failed"}.get(end_reason, "no_boundary"),
+                )
+            except Exception:  # noqa: BLE001 - turn.finished must still publish
+                log.exception("could not settle steers for %s", session_id)
+            self._phase.pop(session_id, None)
             # Contract §23: `turn` grants die with the turn, whether it finished
             # normally, was aborted, or failed.
             self.permissions.end_turn(session_id, turn_id)
@@ -858,6 +1376,11 @@ class Agent:
             "error": None,
             "started": False,
             "finished": False,
+            # Contract §36 / design §5.1: how many steers the model actually
+            # read this turn (`consumed` count) and how many the context window
+            # evicted (phase 1b fills the second one; it is 0 here).
+            "steers": 0,
+            "steers_evicted": 0,
         }
         self._turn_ctx[session_id] = turn
         return turn
@@ -1026,6 +1549,12 @@ class Agent:
             "reason": reason,
             "duration_ms": duration_ms,
             "steps": steps,
+            # Contract §36 (design §5.1): how many steers the model actually read
+            # this turn and how many slid out of the context window. Both are
+            # additive; an older client ignores them. `inflight` is never counted
+            # (steer_used_rate's numerator is `turn.steered` alone).
+            "steers": int(turn.get("steers") or 0),
+            "steers_evicted": int(turn.get("steers_evicted") or 0),
             # Contract §29/§34: provenance of the turn, so a metrics reader can
             # segment by release without guessing from optional budget fields.
             # `agent_version` is always present; `model` is the wire model id the
@@ -1197,7 +1726,14 @@ class Agent:
         while True:
             turn["steps"] = int(turn.get("steps") or 0) + 1
             window_steps += 1
+            # Design §6.2: at the loop top the tools of the previous step have
+            # been collected and the next model request is not out yet — the one
+            # moment a steer may join the wire. `pending -> inflight` happens
+            # here (before `_transcript`, so the rebuilt wire carries it).
+            await self._take_steers(session_id, turn["id"])
             transcript, context_stats = await self._transcript(session_id)
+            # Design §4.2 write point 1: a model request is about to go out.
+            self._phase[session_id] = "streaming"
             assistant = await self._create_message(session_id, "assistant")
             self._state[session_id] = {
                 "message_id": assistant["id"],
@@ -1239,6 +1775,10 @@ class Agent:
                 )
                 break
             tool_calls_total += len(tool_calls)
+            # Design §4.2 write point 2: the stream asked for tools, so another
+            # model request is guaranteed once they are collected — this is what
+            # makes `auto` choose steer without guessing.
+            self._phase[session_id] = "tools"
             await self._complete_message(
                 session_id,
                 assistant,
@@ -1487,7 +2027,24 @@ class Agent:
         # Never writes back to `self.provider` (concurrent turns must not race).
         provider = turn.get("provider") or self.provider
 
+        # Design §5.1 (v1.3 / P1-3): the *first* delta, or a normal `Done` for an
+        # empty answer, is the provider's confirmation that this request was
+        # accepted. Only then is `turn.steered` published (`inflight -> consumed`);
+        # announcing before the call would be reversed by a 400 (T2 queue_only).
+        confirmed = False
+        turn_id = str(turn.get("id") or "")
+
         async for event in provider.stream(transcript, self.tools.specs(), model=model):
+            if not confirmed and isinstance(
+                event, (TextDelta, ReasoningDelta, ToolCallDelta, Done)
+            ):
+                confirmed = True
+                await self._settle_steers(
+                    session_id,
+                    "delivered",
+                    turn_id=turn_id or None,
+                    step=int(turn.get("steps") or 0),
+                )
             if isinstance(event, TextDelta):
                 if not event.text:
                     continue
@@ -1907,6 +2464,21 @@ class Agent:
         parts.extend({"type": "image_url", "image_url": {"url": url}} for url in urls)
         return parts
 
+    @staticmethod
+    def _steer_hidden(row: dict[str, Any]) -> bool:
+        """Whether this stored row is a steer the model must not see yet.
+
+        Design §5.2: ``pending`` / ``queued`` / ``discarded`` are invisible;
+        ``inflight`` / ``consumed`` are visible. A row without ``steer_of`` is a
+        normal message; an unknown ``steer_state`` on a steer row is treated as
+        ``consumed`` (§11: never hide an interjection the model did read).
+        """
+
+        data = row.get("data") or {}
+        if not isinstance(data, dict) or not data.get("steer_of"):
+            return False
+        return str(data.get("steer_state") or "consumed") in STEER_HIDDEN_STATES
+
     async def _transcript(self, session_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """Build the bounded provider transcript (window + budget + truncation).
 
@@ -1934,6 +2506,11 @@ class Agent:
         If the floor leaves the paged fetch window, the whole session is read
         once and the page size is raised for the rest of the turn, so a long
         turn keeps a byte-identical prefix instead of sliding every step.
+
+        Contract §36: a steer row whose ``data.steer_state`` is still
+        ``pending`` / ``queued`` / ``discarded`` is skipped entirely (design
+        §5.2) — the chip the client renders and the wire the model reads must
+        never disagree.
         """
         turn = self._turn_ctx.get(session_id)
         floor = turn.get("history_floor") if turn is not None else None
@@ -2016,73 +2593,147 @@ class Agent:
                 if floor_index is not None:
                     messages_budget = len(rows) - floor_index
         budget = replace(self.budget, messages=max(messages_budget, 1))
-        # Vision is billable: only the newest user message carries its images.
-        # Older attachments stay in the UI/history but are not re-sent.
-        latest_user_index = max(
-            (index for index, row in enumerate(rows) if (row.get("role") or "user") == "user"),
-            default=None,
-        )
+
+        # Design §7.6 ②: a steer row's `data.steer_of` names the *turn* it joined.
+        # 1a stamps it with the turn id (`turn_…`); the protected set groups on the
+        # opening *message* id (`msg_…`), so translate the current turn's id to the
+        # message that opened it before deriving `turn_key`. A steer of an older,
+        # unknown turn keeps its raw `steer_of` and therefore degrades to the
+        # single-index protection (it cannot borrow today's opening question).
+        turn_key_map: dict[str, str] = {}
+        if turn is not None:
+            if turn.get("id") and turn.get("message_id"):
+                turn_key_map[str(turn["id"])] = str(turn["message_id"])
+
+        def _row_turn_key(row: dict[str, Any]) -> tuple[str | None, str | None]:
+            data = row.get("data") if isinstance(row.get("data"), dict) else {}
+            raw = data.get("steer_of") if isinstance(data, dict) else None
+            steer_of = str(raw) if raw else None
+            opening = turn_key_map.get(str(raw), raw) if raw else None
+            turn_key = str(opening or row.get("id") or "") or None
+            return turn_key, steer_of
+
+        # Vision is billable: only the message that opened *this* turn re-sends its
+        # images. Older turns' attachments stay in the UI/history but are not
+        # re-sent; a later steer (which carries no attachments) becoming the newest
+        # user must not strip the opening question's screenshot for the rest of the
+        # turn. A steer that is not on the wire yet (or never will be) cannot be
+        # "the message with the images" either.
+        def _visible_user(index: int) -> bool:
+            row = rows[index]
+            return (row.get("role") or "user") == "user" and not self._steer_hidden(row)
+
+        visible_users = [index for index in range(len(rows)) if _visible_user(index)]
+        newest_visible = visible_users[-1] if visible_users else None
+        group_key = _row_turn_key(rows[newest_visible])[0] if newest_visible is not None else None
+        with_images = [
+            index
+            for index in visible_users
+            if _row_turn_key(rows[index])[0] == group_key
+            and (rows[index].get("data") or {}).get("attachments")
+        ]
+        latest_user_with_images_index = with_images[-1] if with_images else newest_visible
         units: list[TranscriptUnit] = []
         for index, row in enumerate(rows):
             role = row.get("role") or "user"
+            message_id = row.get("id")
             wire: list[dict[str, Any]]
             if role == "user":
+                if self._steer_hidden(row):
+                    # Design §5.2 / §6.4 rule 4: a `pending` / `queued` /
+                    # `discarded` steer is not visible to the model. Only
+                    # `inflight` (this request carries it) and `consumed` (an
+                    # earlier request did) reach the wire.
+                    continue
                 text = self._as_text(row.get("content"))
                 content = (
                     self._user_content_with_images(row, text)
-                    if index == latest_user_index
+                    if index == latest_user_with_images_index
                     else text
                 )
                 wire = [{"role": "user", "content": content}]
-            elif role != "assistant":
-                wire = [{"role": role, "content": self._as_text(row.get("content"))}]
+                unit_turn_key, unit_steer_of = _row_turn_key(row)
             else:
-                parts = await self.store.list_parts(row["id"])
-                # Only `text` parts go on the wire: reasoning parts are stored
-                # for the UI but must not be replayed to the provider.
-                text = "\n".join(
-                    self._as_text(part.get("text")) for part in parts if part.get("type") == "text"
-                )
-                entry: dict[str, Any] = {"role": "assistant", "content": text}
-                tool_parts = [part for part in parts if part.get("type") == "tool"]
-                if tool_parts:
-                    entry["tool_calls"] = [
-                        {
-                            "id": (part.get("tool") or {}).get("call_id") or part["id"],
-                            "type": "function",
-                            "function": {
-                                "name": (part.get("tool") or {}).get("name") or "unknown",
-                                "arguments": json.dumps(
-                                    (part.get("tool") or {}).get("input") or {},
-                                    ensure_ascii=False,
-                                ),
-                            },
-                        }
-                        for part in tool_parts
-                    ]
-                    wire = [entry]
-                    for part in tool_parts:
-                        state = part.get("state") or {}
-                        tool_meta = part.get("tool") or {}
-                        content = self._as_text(state.get("output"))
-                        if state.get("status") == "denied":
-                            content = _denied_message(state)
-                        elif state.get("status") == "error":
-                            content = self._as_text(state.get("error")) or "Tool failed."
-                        wire.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": tool_meta.get("call_id") or part["id"],
-                                "content": content,
-                            }
-                        )
+                unit_steer_of = None
+                unit_turn_key = None
+                if role != "assistant":
+                    wire = [{"role": role, "content": self._as_text(row.get("content"))}]
                 else:
-                    wire = [entry]
-            units.append(TranscriptUnit(role=role, messages=wire, source_id=row.get("id")))
+                    parts = await self.store.list_parts(row["id"])
+                    # Only `text` parts go on the wire: reasoning parts are stored
+                    # for the UI but must not be replayed to the provider.
+                    text = "\n".join(
+                        self._as_text(part.get("text"))
+                        for part in parts
+                        if part.get("type") == "text"
+                    )
+                    entry: dict[str, Any] = {"role": "assistant", "content": text}
+                    tool_parts = [part for part in parts if part.get("type") == "tool"]
+                    if tool_parts:
+                        entry["tool_calls"] = [
+                            {
+                                "id": (part.get("tool") or {}).get("call_id") or part["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": (part.get("tool") or {}).get("name") or "unknown",
+                                    "arguments": json.dumps(
+                                        (part.get("tool") or {}).get("input") or {},
+                                        ensure_ascii=False,
+                                    ),
+                                },
+                            }
+                            for part in tool_parts
+                        ]
+                        wire = [entry]
+                        for part in tool_parts:
+                            state = part.get("state") or {}
+                            tool_meta = part.get("tool") or {}
+                            content = self._as_text(state.get("output"))
+                            if state.get("status") == "denied":
+                                content = _denied_message(state)
+                            elif state.get("status") == "error":
+                                content = self._as_text(state.get("error")) or "Tool failed."
+                            wire.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tool_meta.get("call_id") or part["id"],
+                                    "content": content,
+                                }
+                            )
+                    else:
+                        wire = [entry]
+            units.append(
+                TranscriptUnit(
+                    role=role,
+                    messages=wire,
+                    source_id=message_id,
+                    message_id=message_id,
+                    turn_key=unit_turn_key,
+                    steer_of=unit_steer_of,
+                )
+            )
 
         messages, stats = assemble_context(
             units, budget=budget, system_prompt=self._effective_system(session_id)
         )
+        # Design §7.6 ⑤: each steer that slid out of the window is logged once (the
+        # context module has no session/step), and the count is accumulated so
+        # `turn.finished.steers_evicted` carries the truth. `steer_state` is never
+        # touched — the model *did* read those steers before they left the window.
+        evicted_ids = stats.pop("_steer_evicted_ids", [])
+        if evicted_ids:
+            step = self.current_step(session_id)
+            for message_id in evicted_ids:
+                log.info(
+                    "context.steer_evicted session=%s message=%s step=%s",
+                    session_id,
+                    message_id,
+                    step,
+                )
+            if turn is not None:
+                turn["steers_evicted"] = max(
+                    int(turn.get("steers_evicted") or 0), int(stats.get("steers_evicted") or 0)
+                )
         # Prefix-cache signal, computed from what this request *actually* sends:
         # the first stored message kept after the window/floor and char trims.
         # `dropped_by_window > 0` only means "history was excluded by volume";
@@ -2153,6 +2804,31 @@ class Agent:
         return describe_call(call)
 
     async def _execute_tool(
+        self,
+        session_id: str,
+        message_id: str,
+        call: ToolCall,
+        ctx: ToolContext,
+    ) -> None:
+        """Design §4.2 write point 3: ``task`` awaits subagents → `awaiting-subagent`.
+
+        The process can make no model call while the `task` tool is awaited (it
+        fans out several children but is a single await here), so `auto` must
+        choose queue — only break can answer immediately (§7.4). The flag is
+        restored in ``finally`` so the permission-denied early return cannot
+        leave the session stuck in that phase.
+        """
+
+        is_subagent = call.name == "task"
+        if is_subagent:
+            self._phase[session_id] = "awaiting-subagent"
+        try:
+            await self._execute_tool_inner(session_id, message_id, call, ctx)
+        finally:
+            if is_subagent:
+                self._phase[session_id] = "tools"
+
+    async def _execute_tool_inner(
         self,
         session_id: str,
         message_id: str,
@@ -2366,6 +3042,10 @@ class Agent:
         if turn is not None and not turn.get("reason"):
             # Contract §29: an abort is a terminal reason, not a missing one.
             turn["reason"] = "aborted"
+        # Design §6.4 rule 1: a turn never ends with a `pending`/`inflight`
+        # steer. An abort is "queued", not "discarded" — the message the user
+        # typed must still be delivered by the next turn.
+        await self._settle_steers(session_id, "queued", "aborted")
         state = self._state.get(session_id) or {}
         message_id = state.get("message_id")
         text = "".join(state.get("text") or [])
@@ -2398,6 +3078,10 @@ class Agent:
             # message, one line), never the traceback that stays in the log.
             turn["reason"] = "error"
             turn["error"] = _error_summary(exc)
+        # Design §4.3 rule 4: `inflight -> queued{reason:"failed"}` is the only
+        # rollback of a steer that already entered the failed request, and it is
+        # invisible to the client (no `turn.steered` was ever sent).
+        await self._settle_steers(session_id, "queued", "failed")
         state = self._state.get(session_id) or {}
         message_id = state.get("message_id")
         text = "".join(state.get("text") or [])
@@ -2490,11 +3174,44 @@ class Agent:
         if cancelled:
             task.cancel()
         self._tasks.pop(session_id, None)
+        self._phase.pop(session_id, None)
         try:
             await self._set_status(session_id, "idle")
         except Exception:  # noqa: BLE001 - bookkeeping must not raise mid-cascade
             log.debug("could not force %s idle", session_id)
         return cancelled
+
+    async def finish_stuck_turn(
+        self,
+        session_id: str,
+        *,
+        reason: str = "aborted",
+        kept_partial: bool = True,
+    ) -> None:
+        """Close a turn whose task swallowed cancellation (design §6.5.5).
+
+        ``_turn``'s ``finally`` is the only publisher of ``turn.finished`` — and
+        "stuck" is exactly the case where it never runs. The runtime's
+        ``_break_stuck`` therefore needs the two halves separately:
+        ``_finish_aborted`` (assistant message completed as aborted, permissions
+        settled, session back to idle) plus ``_publish_turn_finished`` through
+        the same ``turn["finished"]`` gate, so a task that eventually retires
+        cannot emit a second terminal event.
+
+        It deliberately **does not** pop ``_tasks`` (v1.4 / P1-2): the task is
+        still alive, ``is_running`` must keep answering ``True``, and
+        ``force_idle`` must keep refusing with ``SessionBusy`` — the only way
+        out of a truly hung turn is a restart, never "force idle then hope".
+        """
+
+        del kept_partial  # belongs to the break response / `turn.broken`, not here
+        turn = self._turn_ctx.get(session_id)
+        await self._finish_aborted(session_id)
+        if turn is None:  # pragma: no cover - the task never got a turn context
+            return
+        if reason and not turn.get("reason"):
+            turn["reason"] = reason
+        await self._publish_turn_finished(session_id, turn)
 
     async def force_idle(self, session_id: str) -> bool:
         """Reset a session whose status row is stuck, *without* touching a live turn.
@@ -2510,6 +3227,7 @@ class Agent:
         # drop the bookkeeping so the next prompt starts cleanly.
         self._tasks.pop(session_id, None)
         self._turn_started.pop(session_id, None)
+        self._phase.pop(session_id, None)
         self._scopes.pop(session_id, None)
         self._state.pop(session_id, None)
         self._turn_system.pop(session_id, None)
@@ -2528,13 +3246,16 @@ class Agent:
 
 
 __all__ = [
+    "DEFAULT_STEER_BOUNDARY_TIMEOUT_S",
     "DEFAULT_SYSTEM_PROMPT",
     "IMAGE_MIME_EXT",
     "MAX_IMAGE_BYTES",
     "MAX_IMAGES_PER_MESSAGE",
+    "STEER_STATES",
     "TURN_NOTICES",
     "TURN_REASONS",
     "Agent",
     "describe_call",
+    "resolve_steer_timeout",
     "turn_notice",
 ]
