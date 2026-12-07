@@ -1053,6 +1053,24 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '正在生成',
     en: 'Generating',
   },
+  // Copy affordances: one action per message block and per code block. The
+  // success toast carries the visible character count (`charCount`, code points).
+  'chat.copy.aria': {
+    zh: '复制这条消息',
+    en: 'Copy this message',
+  },
+  'chat.copy.codeAria': {
+    zh: '复制这段代码',
+    en: 'Copy this code',
+  },
+  'chat.copy.done': {
+    zh: '已复制 · {n} 字',
+    en: 'Copied · {n} chars',
+  },
+  'chat.copy.failed': {
+    zh: '复制失败，请手动选择文本',
+    en: 'Copy failed — select the text manually',
+  },
   'chat.attachment': {
     zh: '附件 {path}',
     en: 'Attachment {path}',

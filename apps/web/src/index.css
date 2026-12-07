@@ -2507,6 +2507,82 @@ textarea {
   margin-bottom: 5px;
 }
 
+/* Copy affordances (one per message block, one per code block). A message's
+   button sits at the end of its header; desktop reveals it on hover/focus,
+   touch (no hover) keeps it resident so the action is discoverable. */
+.copy-btn {
+  border: 1px solid var(--line);
+  background: var(--bg-raised);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: 6px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.copy-btn:hover {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.copy-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.msg-copy {
+  margin-left: auto;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.msg:hover .msg-copy,
+.msg:focus-within .msg-copy {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .msg-copy {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .msg-copy {
+    transition: none;
+  }
+}
+
+/* A fenced block wrapper: the button is a sibling of the scrolling <pre> so it
+   stays pinned to the block instead of scrolling with a long code line. */
+.code-block {
+  position: relative;
+}
+
+.code-block > pre {
+  padding-right: 64px;
+}
+
+.code-copy {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  opacity: 0.65;
+}
+
+.code-copy:hover,
+.code-copy:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .code-copy {
+    opacity: 1;
+  }
+}
+
 .msg-role {
   font-size: 12px;
   font-weight: 600;
