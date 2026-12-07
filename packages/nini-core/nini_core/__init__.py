@@ -33,6 +33,7 @@ from .identity import (
     os_username,
     platform_id,
 )
+from .loop import LoopController
 from .mcp import McpConfigError, McpManager, load_mcp_config
 from .memory import MemoryRuntime
 from .permission import (
@@ -85,6 +86,7 @@ __all__ = [
     "ErrorEvent",
     "EventBus",
     "Identity",
+    "LoopController",
     "MemoryRuntime",
     "MemoryStore",
     "McpConfigError",

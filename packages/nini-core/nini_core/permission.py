@@ -37,6 +37,15 @@ A hit is served *before* ``permission.requested`` is published: the caller gets 
 allow outcome immediately and the bus receives
 ``permission.resolved{decision:"allow", by:"policy", scope, tool}`` so the other
 clients can render "already allowed for this turn" instead of a dialog.
+
+Loop mode (``/loop``, user decision 2026-12-07)
+-----------------------------------------------
+A running loop puts its session (and every subagent below it, via
+:meth:`PermissionManager.register_child`) into an in-memory bypass set. While a
+session is bypassed **every** tool call is allowed with ``by="policy",
+scope="loop"``: no ``permission.requested``, no command screening, and no entry
+in the scope tables. The bypass is cleared by ``stop_loop``, by the process exit
+and by :meth:`clear_session`; nothing can turn it into a standing rule.
 """
 
 from __future__ import annotations
@@ -81,6 +90,14 @@ Distinct from ``path_escape`` on purpose: ``path_escape`` means no approval
 channel existed and the default was to refuse, while this means a decider was
 asked and said no. The tool part is recorded as ``denied`` (not ``error``) so a
 replayed transcript cannot make the model report a failed read for a refusal.
+"""
+
+LOOP_SCOPE = "loop"
+"""Scope echoed for an auto-approval caused by an active ``/loop`` run.
+
+Deliberately *not* one of :data:`SCOPES`: a loop bypass is never written to the
+``once``/``turn``/``session`` tables, so it cannot be replayed by a later
+approval and cannot outlive the run that granted it (see :mod:`nini_core.loop`).
 """
 
 UNATTENDED_REASON = "no_approval_channel"
@@ -172,6 +189,14 @@ class PermissionManager:
         # Contract §23 scope tables (memory only).
         self._session_scopes: dict[str, set[str]] = {}
         self._turn_scopes: dict[tuple[str, str], set[str]] = {}
+        # Loop-mode bypass (user decision 2026-12-07): while a session is in this
+        # set every tool call is auto-approved without a dialog and without a
+        # scope-table entry. Memory only, so a restart cannot resurrect it.
+        self._loop_bypass: set[str] = set()
+        # ``child -> parent`` for sessions created as subagents, so the bypass of
+        # a root session covers its whole tree (the child is *attended* by
+        # nobody, which would otherwise deny it immediately).
+        self._lineage: dict[str, str] = {}
 
     # -- attendance --------------------------------------------------------
     def mark_unattended(self, session: str) -> None:
@@ -185,8 +210,42 @@ class PermissionManager:
         return session in self._unattended
 
     # -- policy ------------------------------------------------------------
-    def needs_approval(self, tool: str) -> bool:
-        return tool not in self.auto_allow
+    def needs_approval(self, tool: str, session: str | None = None) -> bool:
+        """Whether *tool* needs a decision; a loop bypass answers for *session*."""
+        if tool in self.auto_allow:
+            return False
+        if session is not None and self.in_bypass(session):
+            return False
+        return True
+
+    # -- loop bypass -------------------------------------------------------
+    def begin_bypass(self, session: str) -> None:
+        """Auto-approve every tool call of *session* (and its subagent tree)."""
+        self._loop_bypass.add(session)
+
+    def end_bypass(self, session: str) -> None:
+        self._loop_bypass.discard(session)
+
+    def in_bypass(self, session: str) -> bool:
+        """True when *session* or one of its ancestors is bypassed."""
+        current: str | None = session
+        seen: set[str] = set()
+        while current and current not in seen:
+            if current in self._loop_bypass:
+                return True
+            seen.add(current)
+            current = self._lineage.get(current)
+        return False
+
+    def register_child(self, parent: str, child: str) -> None:
+        """Remember a subagent link so a parent's bypass reaches the child."""
+        if parent and child:
+            self._lineage[child] = parent
+
+    @property
+    def bypass_sessions(self) -> set[str]:
+        """Sessions with an active loop bypass (memory only, for tests/diagnostics)."""
+        return set(self._loop_bypass)
 
     def add_auto_allow(self, *tools: str) -> None:
         """Auto-approve additional tools (e.g. an MCP connector with ``autoApprove``)."""
@@ -267,6 +326,11 @@ class PermissionManager:
         self._session_scopes.pop(session, None)
         for key in [key for key in self._turn_scopes if key[0] == session]:
             self._turn_scopes.pop(key, None)
+        # A deleted session must not keep a bypass or a stale lineage link.
+        self._loop_bypass.discard(session)
+        self._lineage.pop(session, None)
+        for child in [child for child, parent in self._lineage.items() if parent == session]:
+            self._lineage.pop(child, None)
 
     # -- request / resolve -------------------------------------------------
     async def request(
@@ -282,6 +346,22 @@ class PermissionManager:
     ) -> PermissionOutcome:
         if not self.needs_approval(tool):
             return PermissionOutcome(request_id=None, decision="allow", by="policy", auto=True)
+
+        # Loop mode (user decision 2026-12-07): during a supervised run the whole
+        # session tree is auto-approved -- no dialog, no rule table, no command
+        # screening. The audit event is published by the agent, which is the only
+        # place that knows `message_id` and the tool arguments. Being before the
+        # standing-grant table is deliberate: the bypass is not a grant and must
+        # not be indistinguishable from one.
+        if self.in_bypass(session):
+            return PermissionOutcome(
+                request_id=None,
+                decision="allow",
+                by="policy",
+                auto=True,
+                scope=LOOP_SCOPE,
+                tool=tool,
+            )
 
         # Contract §23: a standing grant is served before anyone is asked. The
         # decision is announced on the bus so the UIs can explain *why* no dialog
@@ -488,6 +568,7 @@ __all__ = [
     "DEFAULT_AUTO_ALLOW",
     "DEFAULT_SCOPE",
     "DEFAULT_TIMEOUT",
+    "LOOP_SCOPE",
     "SCOPES",
     "PermissionManager",
     "PermissionOutcome",
