@@ -152,12 +152,20 @@ def test_add_workbuddy_preset_writes_a_parsable_block(api, tmp_path, monkeypatch
     assert config.is_file()
     with config.open("rb") as handle:
         parsed = tomllib.load(handle)
-    (block,) = parsed["runtime"]["agents"]
-    assert block["id"] == "workbuddy"
+    # The built-in core engine is the product default; adding an ACP side-car
+    # must not move it (ADR-0006: core is the primary engine).
+    assert parsed["runtime"]["default"] == "nini"
+    blocks = {row["id"]: row for row in parsed["runtime"]["agents"]}
+    assert set(blocks) == {"nini", "workbuddy"}
+    assert blocks["nini"]["transport"] == "core"
+    block = blocks["workbuddy"]
     assert block["command"][0].endswith("nini-acp-bridge")
     assert "--acp-command" in block["command"]
     assert block["cwd"] == str(home.parent / "workspace")
-    assert _agents(home)[0]["id"] == "workbuddy"
+    rows = {row["id"]: row for row in _agents(home)}
+    assert rows["nini"]["core"] is True
+    assert rows["nini"]["command"] == []
+    assert rows["workbuddy"]["core"] is False
 
 
 def test_duplicate_add_is_409_and_force_replaces_while_keeping_comments(api) -> None:
@@ -178,7 +186,7 @@ def test_duplicate_add_is_409_and_force_replaces_while_keeping_comments(api) -> 
     text = config.read_text(encoding="utf-8")
     assert "# keep this comment" in text
     assert text.count("[[runtime.agents]]") == 1
-    assert [row["id"] for row in _agents(home)] == ["codebuddy"]
+    assert {row["id"] for row in _agents(home)} == {"codebuddy"}
 
 
 def test_custom_agent_with_a_string_command_is_written_as_an_array(api) -> None:
@@ -197,8 +205,8 @@ def test_custom_agent_with_a_string_command_is_written_as_an_array(api) -> None:
     assert response.status_code == 201, response.text
     command = response.json()["agent"]["command"]
     assert command[1:] == ["--acp-command", "x --acp"]
-    row = _agents(home)[0]
-    assert row["id"] == "codebuddy"
+    # A fresh config also carries the core profile, so look the row up by id.
+    row = {agent["id"]: agent for agent in _agents(home)}["codebuddy"]
     assert isinstance(row["command"], list)
     assert row["command"][1:] == ["--acp-command", "x --acp"]
     assert row["command"][-1] == "x --acp"
@@ -238,8 +246,13 @@ def test_delete_removes_the_block_and_then_404s(api) -> None:
 
     assert removed.status_code == 200
     assert removed.json() == {"removed": True, "restarting": False}
-    assert _agents(home) == []
-    assert "[[runtime.agents]]" not in _config(home).read_text(encoding="utf-8")
+    # Only the ACP block goes: the core profile added with the fresh config stays.
+    rows = _agents(home)
+    assert [row["id"] for row in rows] == ["nini"]
+    assert {row["id"]: row for row in rows}["nini"]["core"] is True
+    text = _config(home).read_text(encoding="utf-8")
+    assert text.count("[[runtime.agents]]") == 1
+    assert 'id = "codebuddy"' not in text
 
     missing = client.delete("/api/agents/codebuddy")
     assert missing.status_code == 404
