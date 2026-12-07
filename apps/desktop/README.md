@@ -40,7 +40,7 @@ there is no in-place "switch this window to remote".
 | Console URL | `index.html?mode=host` | `index.html?mode=client` |
 | Daemon | start / adopt / control | **never** calls `service.start`, never reads `NINI_HOME` |
 | localStorage | `nini.web.connection` | `nini.web.connection.client` (kept apart so the local token never leaks) |
-| Close | last host window asks keep-in-tray / stop / cancel (default keep) | just closes the socket |
+| Close | last host window **hides to the tray** — no prompt, the daemon keeps running | just closes the socket |
 
 - **Launch** — no recent project → embedded **start screen** (`start.html`, served
   from `nini-shell://`): `打开本机项目…`, `连接远程…`, and the two recent lists.

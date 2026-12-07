@@ -21,6 +21,10 @@ pub struct Settings {
     /// True when the client console window was open the last time the app was
     /// running. Lets a restart / Dock click bring the remote window back.
     pub last_client_open: bool,
+    /// True once the "hidden to the tray, the service keeps running" hint has
+    /// been shown. Kept in the settings file so it is once *ever*, not once per
+    /// launch.
+    pub tray_hint_shown: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +33,7 @@ impl Default for Settings {
             global_shortcut: default_true(),
             autostart: false,
             last_client_open: false,
+            tray_hint_shown: false,
         }
     }
 }

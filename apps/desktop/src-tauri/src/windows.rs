@@ -13,7 +13,8 @@
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind, MessageDialogResult};
+use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 
 use crate::copy::{self, tr};
 use crate::lang::{self, Lang};
@@ -814,14 +815,19 @@ fn create_console_window(
                     .state::<AppState>()
                     .host_window_count()
                     .saturating_sub(1);
-                if others > 0 {
+                match host_close_action(others) {
                     // Another host window keeps the daemon alive; just close.
-                    handler_app.state::<AppState>().unregister_window(&window_label);
-                    return;
+                    HostClose::Close => {
+                        handler_app.state::<AppState>().unregister_window(&window_label);
+                    }
+                    // Last host window: hide the shell, keep the app (and the
+                    // detached daemon) running. Never prompt.
+                    HostClose::Hide => {
+                        api.prevent_close();
+                        let _ = handler_window.hide();
+                        hint_hidden_to_tray(&handler_app);
+                    }
                 }
-                // Last host window: ask keep-in-tray / stop / cancel.
-                api.prevent_close();
-                ask_last_host_close(&handler_app, &handler_window);
             }
         },
         WindowEvent::Destroyed => {
@@ -836,55 +842,43 @@ fn create_console_window(
     Ok(window)
 }
 
-/// Three-way prompt for the last host window. Default (close button / cancel)
-/// keeps the app in the tray so a running turn is never lost.
-///
-/// The button labels are also the result values, so they come from the copy
-/// table once and are compared against the same strings below.
-fn ask_last_host_close(app: &AppHandle, window: &WebviewWindow) {
+/// What closing a host window does. Closing the **last** host window must never
+/// touch the service: `nini serve --detach` owns its own lifetime, and the
+/// window is only the shell in front of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HostClose {
+    /// Other host windows remain: drop this window for real.
+    Close,
+    /// Last host window: hide it and stay in the tray.
+    Hide,
+}
+
+/// `remaining_host_windows` is how many other host windows are still open.
+fn host_close_action(remaining_host_windows: usize) -> HostClose {
+    if remaining_host_windows == 0 {
+        HostClose::Hide
+    } else {
+        HostClose::Close
+    }
+}
+
+/// Once (ever) tell the user the app is still there and the service is untouched.
+fn hint_hidden_to_tray(app: &AppHandle) {
+    if !app.state::<AppState>().claim_tray_hint() {
+        return;
+    }
     let lang = app.state::<AppState>().lang();
-    let keep = tr(lang, "dialog.closeKeep").to_string();
-    let stop = tr(lang, "dialog.closeStop").to_string();
-    let cancel = tr(lang, "dialog.cancel").to_string();
-    let dialog = app
-        .dialog()
-        .message(tr(lang, "dialog.closeHost"))
-        .title("Nini")
-        .kind(MessageDialogKind::Warning)
-        .buttons(MessageDialogButtons::YesNoCancelCustom(
-            keep.clone(),
-            stop.clone(),
-            cancel.clone(),
-        ));
-    let app_cb = app.clone();
-    let window_cb = window.clone();
-    dialog.show_with_result(move |result| {
-        let choice = match result {
-            MessageDialogResult::Custom(text) => text,
-            MessageDialogResult::Yes => keep.clone(),
-            MessageDialogResult::No => stop.clone(),
-            _ => cancel.clone(),
-        };
-        if choice == keep {
-            let _ = window_cb.hide();
-        } else if choice == stop {
-            let handle = app_cb.clone();
-            let target = window_cb.clone();
-            tauri::async_runtime::spawn(async move {
-                let service = handle.state::<AppState>().service();
-                match service.stop(&handle).await {
-                    Ok(message) => eprintln!("[nini-desktop] {message}"),
-                    Err(error) => {
-                        eprintln!("[nini-desktop] stop on close failed: {error}");
-                        let lang = handle.state::<AppState>().lang();
-                        crate::tray::notify_error(&handle, tr(lang, "error.stopService"), &error);
-                    }
-                }
-                let _ = target.destroy();
-            });
-        }
-        // cancel: window stays open, nothing changes.
-    });
+    let title = tr(lang, "notify.hiddenToTray.title");
+    let body = tr(lang, "notify.hiddenToTray.body");
+    // Also printed: the banner cannot be screenshotted headlessly and is silent
+    // when notifications are switched off, so QA reads the exact strings here.
+    eprintln!("[nini-desktop][hiddenToTray] title={title:?} body={body:?}");
+    let _ = app
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show();
 }
 
 /// Focus the first host window, or open one (project from recents/registry).
@@ -1149,6 +1143,19 @@ mod tests {
         let script = host_bootstrap_script(Some("   "), 4096, None, "default");
         assert!(script.contains("projectSelected: false"));
         assert!(script.contains("project: \"\""));
+    }
+
+    #[test]
+    fn closing_the_last_host_window_only_hides_it() {
+        // No dialog, no service.stop: the last window hides to the tray and the
+        // detached daemon keeps running.
+        assert_eq!(host_close_action(0), HostClose::Hide);
+    }
+
+    #[test]
+    fn closing_one_of_several_host_windows_really_closes_it() {
+        assert_eq!(host_close_action(1), HostClose::Close);
+        assert_eq!(host_close_action(5), HostClose::Close);
     }
 
     #[test]
