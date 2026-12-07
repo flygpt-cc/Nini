@@ -353,3 +353,44 @@ def test_write_failure_is_500_and_leaves_the_file_untouched(api, monkeypatch) ->
     assert response.status_code == 500
     assert response.json()["code"] == "config_write_failed"
     assert config.read_text(encoding="utf-8") == original
+
+
+# ------------------------------------------------------- error mapping (4xx/5xx)
+
+
+def test_adding_the_core_agent_is_422_not_500(api) -> None:
+    """`nini` is the built-in engine's reserved id — a request error, not a fault."""
+    client, _, home, _ = api
+
+    response = client.post("/api/agents", json={"id": "nini", "command": "x"})
+
+    assert response.status_code == 422, response.text
+    body = response.json()
+    assert body["code"] == "bad_request"
+    assert "nini" in body["message"]
+    assert "core" in body["message"]
+    # The shared writer rejects the id before it touches the file.
+    assert not _config(home).exists()
+
+
+@pytest.mark.parametrize("code", ["disk_full", "write_failed", "backup_failed", "config_read_only"])
+def test_only_io_failures_are_500(api, monkeypatch, code: str) -> None:
+    """Disk/IO failures stay 5xx: a corrected request cannot fix them."""
+    client, _, home, _ = api
+    config = _config(home)
+    original = "# untouched\n"
+    config.write_text(original, encoding="utf-8")
+
+    def explode(*args: Any, **kwargs: Any) -> None:
+        raise agents_api.AgentConfigError(code, f"{code}: boom")
+
+    monkeypatch.setattr(agents_api, "add_agent", explode)
+
+    response = client.post(
+        "/api/agents",
+        json={"id": "codebuddy", "name": "CodeBuddy", "command": "x --acp", "cwd": "/tmp"},
+    )
+
+    assert response.status_code == 500, response.text
+    assert response.json()["code"] == "config_write_failed"
+    assert config.read_text(encoding="utf-8") == original
