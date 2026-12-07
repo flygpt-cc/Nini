@@ -84,6 +84,27 @@ class DeliveryUnsupported(_HostError):
     http_status = 409
 
 
+class ModelSwitchUnsupported(AdapterFailed):
+    """The agent a session was routed to cannot switch its model (contract §35.5).
+
+    `AgentRouter.set_session_model` routes to the agent that owns the session and
+    probes it for ``set_session_model`` before forwarding. An agent that never
+    declared ``sessions.model`` (the ACP bridge, a stock adapter proxy) has no
+    such hook, so an in-conversation switch is refused here — **never** rewritten
+    as "change the default model": `PUT /api/providers/default` only aims *new*
+    sessions, which is the exact no-op this contract increment exists to remove.
+
+    It subclasses :class:`AdapterFailed` (so a caller catching adapter errors still
+    sees it), but carries ``501`` / ``model_switch_unsupported`` — the code
+    `nini-service` documents for a runtime without the hook. The service's
+    ``NiniError`` handler maps ``http_status`` verbatim, so the per-session
+    refusal reads the same as the single-runtime one.
+    """
+
+    code = "model_switch_unsupported"
+    http_status = 501
+
+
 class PinUnsupported(_HostError):
     """The agent a session was routed to cannot pin it (contract §32).
 
@@ -107,5 +128,6 @@ __all__ = [
     "AdapterTimeout",
     "AdapterUnavailable",
     "DeliveryUnsupported",
+    "ModelSwitchUnsupported",
     "PinUnsupported",
 ]

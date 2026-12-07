@@ -40,7 +40,7 @@ from typing import Any
 from nini_protocol import Message as WireMessage
 from nini_protocol import Session as WireSession
 
-from .errors import DeliveryUnsupported, PinUnsupported
+from .errors import DeliveryUnsupported, ModelSwitchUnsupported, PinUnsupported
 from .protocol import session_from_wire
 from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
@@ -689,6 +689,35 @@ class AgentRouter:
                 return True
         return False
 
+    def model_supported(self) -> bool:
+        """True when at least one agent behind the router can switch a session's model.
+
+        Contract §35.5 in a multi-agent daemon. Answered from the agents that are
+        **up**, exactly like :meth:`delivery_supported` — and with the same rule:
+        a connected agent that does not expose ``set_session_model`` is a known
+        negative for *its own* sessions, and a cold profile that has never
+        answered is not advertised (no cold-start guess; that bit would be the
+        same lie as a history tab that 501s when clicked).
+
+        The core profile is the usual "yes": `CoreAgentRuntime` delegates to the
+        engine's own ``set_session_model``, and ``start()`` warms a configured core
+        even when it is not the default (see :meth:`_warm_core`), so a daemon whose
+        default is the ACP agent still advertises the bit for its core sessions.
+
+        As with steer, the bit means "**at least one** agent can switch", not
+        "every session can": a session routed to an agent without the hook answers
+        ``501 model_switch_unsupported`` per session, which is why the client must
+        handle that code instead of trusting the global bit.
+        """
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            if callable(getattr(runtime, "set_session_model", None)):
+                return True
+        return False
+
     async def _history_runtime(self, agent_id: str) -> RemoteRuntime:
         """The runtime for *agent_id*, acquired for one history call.
 
@@ -780,6 +809,33 @@ class AgentRouter:
         async with self._use(session_id) as runtime:
             renamed = await runtime.rename_session(session_id, title)
             return self._remember(renamed, agent_id=runtime.agent_id)
+
+    async def set_session_model(self, session_id: str, ref: str) -> WireSession:
+        """Point an existing session's future turns at ``ref`` on its owning agent.
+
+        Contract §35.5 behind the router: the row lives with the agent that owns
+        the conversation, so the switch is routed through :meth:`_use` exactly
+        like :meth:`rename_session`. An unbound pre-switch session is adopted by
+        the core profile (the same 404 guard as every other call), and a
+        bound-but-reaped agent is cold-started rather than silently rewriting
+        another agent's row.
+
+        An agent that never declared ``sessions.model`` has no
+        ``set_session_model``; that is refused with
+        :class:`ModelSwitchUnsupported` (→ ``501 model_switch_unsupported``),
+        **never** rewritten as "change the default model" — ``PUT
+        /api/providers/default`` only aims *new* sessions, which is the no-op this
+        contract increment exists to remove.
+        """
+        async with self._use(session_id) as runtime:
+            hook = getattr(runtime, "set_session_model", None)
+            if not callable(hook):
+                raise ModelSwitchUnsupported(
+                    f"agent {runtime.agent_id!r} cannot switch a session's model "
+                    "(no `sessions.model`)"
+                )
+            session = await hook(session_id, ref)
+            return self._remember(session, agent_id=runtime.agent_id)
 
     async def _pin_session(self, session_id: str, pinned: bool = True) -> WireSession:
         """Pin/unpin the session on the agent that owns it (contract §32).

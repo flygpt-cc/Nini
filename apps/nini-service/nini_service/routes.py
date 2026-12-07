@@ -329,6 +329,27 @@ def _accepts_delivery(runtime: Any) -> bool:
     return True if enabled is None else bool(enabled)
 
 
+def _supports_session_model(runtime: Any) -> bool:
+    """True when *runtime* really serves contract §35.5's in-conversation switch.
+
+    Mirrors :func:`_accepts_delivery`: an explicit ``model_supported`` answer wins
+    (the multi-agent router reports "at least one connected agent can", which no
+    ``hasattr`` on the router itself can tell — the router always *has* the
+    method, because it must forward the per-session call). Only when there is no
+    such hook does a callable ``set_session_model`` count, which is how the
+    single-core runtime (the real engine) advertises the bit. The in-repo stub
+    and an adapter proxy without the hook answer "no", so a client keeps the old
+    "switch = new sessions only" behaviour instead of a 501 at click time.
+    """
+    probe = getattr(runtime, "model_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return callable(getattr(runtime, "set_session_model", None))
+
+
 @functools.cache
 def _accepts_agent(func: Any) -> bool:
     """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
@@ -562,11 +583,11 @@ async def info(request: Request) -> dict[str, Any]:
     if "sessions.rename" not in capabilities and callable(getattr(runtime, "rename_session", None)):
         capabilities.append("sessions.rename")
     # Model switching for an existing session (contract §35.5). Probed the same
-    # way: an adapter proxy that cannot rewrite `sessions.model` stays honest, so
-    # a client keeps the old "switch = new sessions only" behaviour.
-    if "sessions.model" not in capabilities and callable(
-        getattr(runtime, "set_session_model", None)
-    ):
+    # way as §32/§36: an adapter proxy that cannot rewrite `sessions.model` stays
+    # honest, and the multi-agent router answers from its connected agents — so a
+    # client keeps the old "switch = new sessions only" behaviour instead of
+    # discovering a 501 when it probes `set_session_model` on the router itself.
+    if "sessions.model" not in capabilities and _supports_session_model(runtime):
         capabilities.append("sessions.model")
     # Contract §33: read-only subagent listing (stub/core both implement it).
     if callable(getattr(runtime, "subagent_summaries", None)):
