@@ -131,7 +131,7 @@ const main = async () => {
     );
     runner.check(
       '桌面圆角卡片完整（radius 生效）',
-      desktop?.radius === '10px',
+      desktop?.radius === '22px',
       desktop?.radius,
     );
     runner.check(

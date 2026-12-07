@@ -25,7 +25,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import { COMMANDS, commandSearchText, type CommandId } from '../lib/composerCommands';
-import { composerVisual } from '../lib/composerState';
+import { composerVisual, showSteerHint } from '../lib/composerState';
 import {
   applyCompletion,
   fileInsertion,
@@ -80,6 +80,7 @@ import {
 } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
+import { ContextBar } from './ContextBar';
 
 /** One staged attachment chip: preview + upload state + the prompt object. */
 interface PendingAttachment {
@@ -238,6 +239,11 @@ export function Composer() {
   // instead of guessing a magic number. The **bottom margin** counts: it holds
   // the page's breathing room + `env(safe-area-inset-bottom)`, and a sheet that
   // ignored it would be pushed off-screen by exactly that much.
+  //
+  // 2026-12-07: the context row lives inside this card now, so its height is
+  // part of `--composer-h`; the whole bottom band (queue strip + banners + card)
+  // is measured by `ComposerDock` as `--composer-dock-h`, which is what the
+  // overlay-aware consumers use.
   useEffect(() => {
     const element = rootRef.current;
     if (!element) return;
@@ -1028,13 +1034,10 @@ export function Composer() {
       : t('status.offlineComposer')
     : t('composer.placeholder.noSession');
 
-  // Label + hint frame the editable line (never a second border). The label is
-  // a second focus signal next to the rail, so focus is not colour-only.
-  const label = offline
-    ? t('composer.label.offline')
-    : focused
-      ? t('composer.label.typing')
-      : t('composer.label');
+  // 2026-12-07：常驻的键盘提示/`输入`标签整行删掉（用户反馈「输入框无用的文案也
+  // 去掉」）。键盘只在**真的有用**时说一次：回合运行中且有草稿，会在上下文行尾部
+  // 出现 `⏎ 插话 · ⌘/Ctrl+Enter 排队`；`esc 中断` 只在运行中贴在 Stop 旁边。
+  const steerHint = showSteerHint({ running, hasDraft, steer: steerOn });
 
   return (
     <div
@@ -1140,24 +1143,6 @@ export function Composer() {
           })}
         </div>
       )}
-      <div className="composer-label-row">
-        <span className="composer-label" data-composer-label="1">
-          {label}
-        </span>
-        <span className="composer-hint" data-composer-hint="1">
-          {running ? (
-            t('composer.hint.interrupt')
-          ) : (
-            <>
-              <span className="composer-hint-full">{t('composer.hint')}</span>
-              <span className="composer-hint-compact">{t('composer.hint.compact')}</span>
-            </>
-          )}
-        </span>
-        {/* Demo mode keeps its "no uploads" note, but never in place of the
-         *  key hints (phone drops it, the attach button's title still says it). */}
-        {mock && <span className="composer-note">{t('composer.attach.mock')}</span>}
-      </div>
       {attachments.length > 0 && (
         <ul className="attach-chips" aria-label={t('composer.attach.list')}>
           {attachments.map((item) => (
@@ -1301,23 +1286,33 @@ export function Composer() {
             </span>
           </button>
           {showStop && (
-            <button
-              type="button"
-              className="btn danger composer-send is-stop"
-              data-composer-stop="1"
-              data-tone="stop"
-              data-composer-stop-mode={steerOn ? 'break' : 'abort'}
-              aria-label={t('action.stop')}
-              title={t('action.stop')}
-              onClick={onStop}
-            >
-              <span className="composer-send-glyph" aria-hidden="true">
-                ■
+            <>
+              {/* 运行中唯一保留的键盘提示：贴在 Stop 旁边，不再常驻。 */}
+              <span className="composer-stop-hint" data-composer-stop-hint="1">
+                {t('composer.hint.interrupt')}
               </span>
-            </button>
+              <button
+                type="button"
+                className="btn danger composer-send is-stop"
+                data-composer-stop="1"
+                data-tone="stop"
+                data-composer-stop-mode={steerOn ? 'break' : 'abort'}
+                aria-label={t('action.stop')}
+                title={t('action.stop')}
+                onClick={onStop}
+              >
+                <span className="composer-send-glyph" aria-hidden="true">
+                  ■
+                </span>
+              </button>
+            </>
           )}
         </div>
       </div>
+      {/* 项目 · 路径 / agent / 模型 —— 同一张悬浮卡的下沿（2026-12-07）：
+       * 一行弱化文字，用 1px 内分隔与输入区分开，不再是自己一块的兄弟条。
+       * `steerHint`：仅「运行中 && 有草稿」时在行尾补一句插话/排队快捷键。 */}
+      <ContextBar steerHint={steerHint} />
     </div>
   );
 }

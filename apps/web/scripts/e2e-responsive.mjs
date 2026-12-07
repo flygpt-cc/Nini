@@ -244,26 +244,22 @@ async function phoneScenario({ runner, page, viewport, base }) {
   runner.check(
     `${label} 输入框紧贴消息流（中间无控件）`,
     await page.evaluate(`(() => {
-      const prev = document.querySelector('.composer')?.previousElementSibling;
+      // 2026-12-07: the composer lives inside the floating dock overlay; the dock
+      // itself must follow the transcript (no extra chrome between them).
+      const dock = document.querySelector('.composer-dock');
+      const prev = dock?.previousElementSibling;
+      if (!dock) return false;
       if (!prev) return true;
       return prev.classList.contains('chat-scroll') || prev.classList.contains('empty');
     })()`),
   );
 
   // --- 输入框离底边留白（docs/brand/COMPOSER.md § Layout） -------------------
-  // 2026-12-07: the composer block now ends with the context bar (项目 · 路径 /
-  // agent / 模型), so the 16px / 12px floor is measured from that footer.
+  // 2026-12-07: the context row moved **inside** the card, so the 16px / 12px
+  // floor is measured from the card's own bottom edge.
   const composer = await page.evaluate(rectExpr('.composer'));
-  const footer = await page.evaluate(`(() => {
-    const bar = document.querySelector('.context-bar-wrap');
-    if (!bar) return null;
-    const rect = bar.getBoundingClientRect();
-    return { top: rect.top, bottom: rect.bottom, h: rect.height, w: rect.width };
-  })()`);
   const viewportHeight = await page.evaluate('window.innerHeight');
-  const bottomGap = composer
-    ? Math.round(viewportHeight - (footer?.bottom ?? composer.bottom))
-    : null;
+  const bottomGap = composer ? Math.round(viewportHeight - composer.bottom) : null;
   const expectedGap = width < 768 ? 12 : 16;
   runner.check(
     `${label} 输入框四边留白（底 ${expectedGap}px）`,

@@ -134,8 +134,11 @@ test('desktop: 16px inline gutter, 940px cap, bottom max(16px, safe-area + 8px)'
   assert.match(norm(body), /max-width: 940px/);
   // auto inline margins ⇒ centred; the gutter is the hard 16px floor.
   assert.match(norm(body), /margin: 0 auto max\(16px, env\(safe-area-inset-bottom, 0px\) \+ 8px\)/);
-  // Card padding is part of the frozen box.
-  assert.match(norm(body), /padding: 8px 12px/);
+  // Card padding is part of the frozen box — now tokenised (14 / 14 / 10).
+  assert.match(
+    norm(body),
+    /padding: var\(--dock-pad\) var\(--dock-pad\) var\(--dock-pad-bottom\)/,
+  );
 });
 
 test('narrow (<768px): 12px inline gutter and 12px bottom floor', () => {
@@ -160,29 +163,34 @@ test('the queue strip shares the card gutter (same width, 8px above the card)', 
   assert.match(norm(narrow), /margin: 0 auto 8px/);
 });
 
-test('transcript keeps a 12px gap to the card, on both layouts', () => {
+test('transcript reserves the dock height + a 12px gap, on both layouts', () => {
+  // 2026-12-07: 底栏是覆盖层，消息流要自己让出「卡片 + 12px」的高度。
   assert.match(
     norm(ruleBody(CSS, '.chat-scroll', 0, { topLevel: true })),
-    /padding: 18px 24px 12px/,
+    /padding: 18px 24px calc\(var\(--composer-dock-h, var\(--composer-h, 84px\)\) \+ 12px\)/,
   );
-  assert.match(norm(ruleBody(narrowBlock(), '.chat-scroll')), /padding: 14px 14px 12px/);
+  assert.match(
+    norm(ruleBody(narrowBlock(), '.chat-scroll')),
+    /padding: 14px 14px calc\(var\(--composer-dock-h, var\(--composer-h, 84px\)\) \+ 12px\)/,
+  );
 });
 
-test('card anatomy: 10px radius, 11px label row, 36px send, 56px chip', () => {
-  assert.match(norm(ruleBody(CSS, '.composer', 0, { topLevel: true })), /border-radius: 10px/);
-  assert.match(norm(ruleBody(CSS, '.composer-label', 0, { topLevel: true })), /font-size: 11px/);
-  assert.match(norm(ruleBody(CSS, '.composer-hint', 0, { topLevel: true })), /font-size: 11px/);
+test('card anatomy: 22px radius, 32px circle send, 56px chip', () => {
+  assert.match(
+    norm(ruleBody(CSS, '.composer', 0, { topLevel: true })),
+    /border-radius: var\(--dock-radius\)/,
+  );
 
   const send = norm(ruleBody(CSS, '.composer .composer-send', 0, { topLevel: true }));
-  assert.match(send, /width: 36px/);
-  assert.match(send, /height: 36px/);
-  assert.match(send, /border-radius: 8px/);
+  assert.match(send, /width: 32px/);
+  assert.match(send, /height: 32px/);
+  assert.match(send, /border-radius: 50%/);
 
   const chip = norm(ruleBody(CSS, '.attach-chip', 0, { topLevel: true }));
   assert.match(chip, /min-height: 56px/);
   assert.match(chip, /border-radius: 8px/);
 
-  // Phones: the same square grows to the 44px touch target.
+  // Phones: the same circle grows to the 44px touch target.
   assert.match(norm(ruleBody(narrowBlock(), '.composer .composer-send')), /width: 44px/);
 });
 
@@ -275,16 +283,17 @@ const CASES = [
 const MEASURE = `(() => {
   const card = document.querySelector('.composer');
   if (!card) return null;
-  const column = card.parentElement; // .chat — the column the card lives in
+  const column = card.parentElement?.parentElement ?? card.parentElement; // .composer-dock → .chat
   const cr = card.getBoundingClientRect();
   const kr = column.getBoundingClientRect();
   const cs = getComputedStyle(card);
   const bar = document.querySelector('.queue-bar');
-  // 2026-12-07: the composer block is the card **plus** the context bar under
-  // it (项目 · 路径 / agent / 模型). The 16px / 12px bottom floor belongs to the
-  // block, so it is measured from the lowest piece that is actually there.
-  const footer = document.querySelector('.context-bar-wrap');
-  const footerRect = footer ? footer.getBoundingClientRect() : null;
+  // 2026-12-07: 上下文行已经搬进卡片里（同一张悬浮卡），所以底部留白从卡片本身
+  // 量；滚动区的底部留白 = 底栏高度 + 12px，用发布的变量核对而不是写死 12px。
+  const scroll = document.querySelector('.chat-scroll');
+  const dock = Number.parseFloat(
+    getComputedStyle(document.documentElement).getPropertyValue('--composer-dock-h'),
+  );
   return {
     viewport: window.innerWidth,
     viewportLeft: Math.round(cr.left * 10) / 10,
@@ -292,8 +301,9 @@ const MEASURE = `(() => {
     left: Math.round((cr.left - kr.left) * 10) / 10,
     right: Math.round((kr.right - cr.right) * 10) / 10,
     width: Math.round(cr.width * 10) / 10,
-    bottomGap: Math.round((window.innerHeight - (footerRect ?? cr).bottom) * 10) / 10,
-    footerWidth: footerRect ? Math.round(footerRect.width * 10) / 10 : null,
+    bottomGap: Math.round((window.innerHeight - cr.bottom) * 10) / 10,
+    barInsideCard: Boolean(card.querySelector('.context-bar-wrap')),
+    radius: cs.borderTopLeftRadius,
     maxWidth: cs.maxWidth,
     marginBottom: cs.marginBottom,
     bar: bar
@@ -302,10 +312,8 @@ const MEASURE = `(() => {
           width: Math.round(bar.getBoundingClientRect().width * 10) / 10,
         }
       : null,
-    scrollBottom: (() => {
-      const scroll = document.querySelector('.chat-scroll');
-      return scroll ? getComputedStyle(scroll).paddingBottom : null;
-    })(),
+    scrollBottom: scroll ? getComputedStyle(scroll).paddingBottom : null,
+    dock: Number.isFinite(dock) ? dock : null,
   };
 })()`;
 
@@ -396,14 +404,14 @@ async function runDomE2E() {
         JSON.stringify({ left: metrics.left, right: metrics.right, want: want.gutter }),
       );
       runner.check(
-        `${label} 底部留白 ${want.bottomGap}px（含上下文条）`,
+        `${label} 底部留白 ${want.bottomGap}px（从卡片底边量）`,
         Math.abs(metrics.bottomGap - want.bottomGap) <= 1,
         JSON.stringify({ bottomGap: metrics.bottomGap, want: want.bottomGap }),
       );
       runner.check(
-        `${label} 上下文条与卡片同宽`,
-        Math.abs(metrics.footerWidth - metrics.width) <= 1,
-        JSON.stringify({ footerWidth: metrics.footerWidth, width: metrics.width }),
+        `${label} 上下文行在卡片内部（同一张悬浮卡）`,
+        metrics.barInsideCard === true,
+        JSON.stringify({ barInsideCard: metrics.barInsideCard }),
       );
       runner.check(
         `${label} 卡片不贴窗口左边缘`,
@@ -411,9 +419,11 @@ async function runDomE2E() {
         JSON.stringify({ viewportLeft: metrics.viewportLeft }),
       );
       runner.check(
-        `${label} 转录区底部 12px`,
-        metrics.scrollBottom === '12px',
-        String(metrics.scrollBottom),
+        `${label} 转录区底部留白 = 底栏高度 + 12px（不是写死的 12px）`,
+        Number.parseFloat(metrics.scrollBottom) >= 24 &&
+          metrics.dock !== null &&
+          Math.abs(Number.parseFloat(metrics.scrollBottom) - (metrics.dock + 12)) <= 1,
+        JSON.stringify({ scrollBottom: metrics.scrollBottom, dock: metrics.dock }),
       );
 
       // Light first, then (1280 only) the wide-column cap proof, then dark.

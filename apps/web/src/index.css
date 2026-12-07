@@ -106,6 +106,32 @@
    * 数字（单测两边对钉）。 */
   --reasoning-body-h: 9.6em;
 
+  /* 输入区悬浮坞（2026-12-07 用户反馈「输入框和选择器应该是整体悬浮在底部」，
+   * 第二轮「悬浮的输入框要有设计感」）。层次 = 表面渐变 + 1px 描边 + 两道阴影：
+   *   - 22px 是这张卡的最大圆角还能和内部 14px 按钮/输入区呼应、又不至于变成
+   *     药丸的临界值；再大，卡片的四角会吞掉输入行的视觉起点。
+   *   - 阴影两层而不是一层大黑影：贴地的 `0 1px 2px` 收边，远处的
+   *     `0 10px 28px` 提供「浮起来」的体量感；单层大 blur 只会糊成一团。
+   *   - 深色下纯黑底把黑投影吃掉了，于是补一条顶部内高光（inset）说明浮起。 */
+  --dock-radius: 22px;
+  --dock-radius-inner: 14px;
+  --dock-pad: 14px;
+  --dock-pad-bottom: 10px;
+  --dock-gap: 10px;
+  --dock-sheen: linear-gradient(180deg, rgb(255 255 255 / 3%), transparent 60%);
+  --dock-highlight: inset 0 1px 0 rgb(255 255 255 / 6%);
+  --dock-shadow:
+    var(--dock-highlight), 0 0 0 1px rgb(255 255 255 / 4%), 0 14px 34px rgb(0 0 0 / 55%);
+  /* 焦点外环用半透明 indigo：亮一圈但不压过卡片本身。 */
+  --indigo-dim: rgb(91 91 245 / 45%);
+  /* 上下文行顶边的 1px 分隔线 = `--border` 的 60%（两套主题各给一格）。 */
+  --dock-divider: rgb(26 26 26 / 60%);
+  /* hover 底色：-chip 只有指上来才有底，静息态是一行字。 */
+  --bg-hover: var(--bg-selected);
+  /* 输入区下沿的上下文行（项目 · agent · 模型）：行高 24 + 上下留白，
+   * `ContextBar` 会把自己的实际高度发布成 `--context-bar-h`（换行时更准）。 */
+  --context-row-h: 24px;
+
   --sans:
     system-ui, -apple-system, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
     sans-serif;
@@ -182,6 +208,13 @@
   --shadow-permission: 0 10px 30px rgb(60 56 46 / 12%);
   --shadow-drawer: 24px 0 60px rgb(60 56 46 / 14%);
   --drawer-bg: #f4f4f0;
+  /* 纸上的浮起靠投影：贴地的 1px/2px 收边 + 28px 的大范围软影，两层都极轻。 */
+  --dock-sheen: linear-gradient(180deg, rgb(0 0 0 / 1.5%), transparent 60%);
+  --dock-highlight: 0 0 0 0 transparent;
+  --dock-shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 10px 28px rgb(0 0 0 / 8%);
+  --indigo-dim: rgb(75 75 224 / 40%);
+  --dock-divider: rgb(220 220 214 / 60%);
+  --bg-hover: var(--bg-selected);
   --drawer-scrim: rgb(0 0 0 / 55%);
   --shadow-aside: -24px 0 60px rgb(60 56 46 / 12%);
   --shadow-sheet: 0 -18px 48px rgb(60 56 46 / 14%);
@@ -1053,9 +1086,11 @@ textarea {
   }
 }
 
-/* 触控宽度不足时收起模型按钮，手机端由原生 App 承担切换。 */
+/* 触控宽度不足时收起**顶栏**的模型按钮。
+ * 2026-12-07：模型选择已经搬到输入卡内的上下文行，那一行在窄屏必须仍然可见 ——
+ * 否则手机上就没有任何切换模型的入口（这里只兜住顶栏，别误伤卡片里的那一个）。 */
 @media (max-width: 1023.98px) {
-  .model-picker {
+  .topbar .model-picker {
     display: none;
   }
 }
@@ -1125,6 +1160,10 @@ textarea {
   min-height: 0;
   display: flex;
   flex-direction: column;
+  /* The bottom band (queue strip + banners + the floating card) is absolutely
+   * positioned inside this column, so the transcript can run the full height and
+   * hide under it — instead of the card being pushed into the flex flow. */
+  position: relative;
 }
 
 .right-panel {
@@ -2592,9 +2631,12 @@ textarea {
    * 与我们「贴底才跟随、上滑不动」的逻辑叠加 → 用户看历史时被微调。
    * 关掉它，锚点恢复只由 ChatView 的 anchorRef / visibleAnchor 负责。 */
   overflow-anchor: none;
-  /* 12px bottom = the frozen gap to the composer card (§ Layout); the card
-     itself clears the window edge, so the transcript is never pinched. */
-  padding: 18px 24px 12px;
+  /* 底部留白 = 整块悬浮底栏（队列条 + 审批条 + 卡片）+ 12px。
+   * 底栏是覆盖层（`.composer-dock`），所以消息流必须自己让出这段高度，
+   * 滚到底时最后一条消息 / subagent / background tail 行都停在卡片上方 12px。
+   * 数值来自 `--composer-dock-h`（`ComposerDock` 用 ResizeObserver 发布），
+   * 不再写死 12px——卡片高度随附件、上下文行换行而变。 */
+  padding: 18px 24px calc(var(--composer-dock-h, var(--composer-h, 84px)) + 12px);
 }
 
 .chat-paging {
@@ -2603,10 +2645,11 @@ textarea {
 }
 
 /* 回到底部：贴在消息区右下角的浮动圆钮，只在上滑时出现。
- * 用 sticky（而非 fixed）让它贴着滚动区底边，不会盖住输入框。 */
+ * 底栏是覆盖层，sticky 的 `bottom` 要跨过它才落到卡片上沿，所以用同一个
+ * `--composer-dock-h` 抬升 —— 否则按钮会被卡片压住。 */
 .scroll-jump {
   position: sticky;
-  bottom: 10px;
+  bottom: calc(var(--composer-dock-h, var(--composer-h, 84px)) + 10px);
   z-index: 5;
   display: flex;
   align-items: center;
@@ -3471,11 +3514,22 @@ textarea {
 
 /* composer — one anatomy across TUI / web / app (`docs/brand/COMPOSER.md`).
  *
- * Surface = `--bg-raised-2` with a top + bottom hairline and a 10px radius:
- * never four closed borders, never a shadow stack. The editable line has no
- * box of its own; the label row frames it from above, the 2px left rail and
- * the brand bottom line carry the focus signal (with the label, so focus is
- * not colour-only). */
+ * 2026-12-07: the input and its context row (项目 · agent · 模型) are **one**
+ * floating dock, and the dock has to read as a designed object rather than two
+ * blocks stapled together. Four layers do the work:
+ *
+ *   1. surface — `--bg-raised-2` + a 2–3% vertical sheen (`--dock-sheen`) so the
+ *      top of the card catches light and the bottom falls away;
+ *   2. edge — one 1px `--border` plus, in dark mode, an inset top highlight
+ *      (`--dock-highlight`): on #000 a shadow cannot lift anything, a hairline
+ *      of light can;
+ *   3. shadow — two layers (`--dock-shadow`): a tight contact shadow + a wide
+ *      ambient one. One big blur reads as a smudge, two read as elevation;
+ *   4. focus — the indigo bottom border *plus* a 2px indigo ring outside the
+ *      card, so focus reads as "active" without disturbing the shadow.
+ *
+ * The card never touches a window edge: the page background shows under the
+ * rounded corners and the bottom safe-area gap. */
 
 .composer {
   flex: none;
@@ -3487,28 +3541,45 @@ textarea {
   width: calc(100% - 32px);
   max-width: 940px;
   margin: 0 auto max(16px, env(safe-area-inset-bottom, 0px) + 8px);
-  padding: 8px 12px;
-  background: var(--bg-raised-2);
-  border-top: 1px solid var(--border);
-  border-bottom: 1px solid var(--border);
-  border-radius: 10px;
-  transition: border-bottom-color 120ms ease;
+  /* 内边距：上 14 / 左右 14 / 下 10。底部更窄，是为了让上下文行贴着下沿，
+   * 卡片看上去是一块整体而不是「上半截 + 下半截」。 */
+  padding: var(--dock-pad) var(--dock-pad) var(--dock-pad-bottom);
+  background: var(--dock-sheen), var(--bg-raised-2);
+  border: 1px solid var(--border);
+  border-radius: var(--dock-radius);
+  box-shadow: var(--dock-shadow);
+  transition:
+    border-bottom-color 120ms ease,
+    box-shadow 150ms ease;
 }
 
 .composer:focus-within,
 .composer[data-state='has-text'],
 .composer[data-state='running'] {
+  /* Brand line on the bottom edge; the card shadow is untouched. */
   border-bottom-color: var(--indigo);
 }
 
-/* Left rail: 2px. Sits in the card's 12px inline padding (4px in, 6px before
- * the text), hidden at idle (scaleY 0), grows to full height in 120ms on
- * focus, stays while there is a draft, pulses slowly (1.2s) while running. */
+/* Focus also lifts a 2px indigo ring *outside* the card. It is appended to the
+ * base shadow instead of replacing it (a ring that ate the elevation would make
+ * the card look flat exactly when the user is using it). */
+.composer:focus-within {
+  box-shadow:
+    0 0 0 2px var(--indigo-dim),
+    var(--dock-shadow);
+}
+
+/* Left rail: 2px. Sits in the card's 14px padding (4px in, aligned with the
+ * input row now that the label row is gone), hidden at idle (scaleY 0), grows to
+ * full height in 120ms on focus, stays while there is a draft, pulses slowly
+ * (1.2s) while running. It frames the editable line only: `bottom` stops at the
+ * context row (`--context-bar-h` + the row's 10px top margin + the card's 10px
+ * bottom padding), so the rail never runs through the chips. */
 .composer-rail {
   position: absolute;
   left: 4px;
-  top: 8px;
-  bottom: 8px;
+  top: var(--dock-pad);
+  bottom: calc(var(--context-bar-h, calc(var(--context-row-h) + 7px)) + 20px);
   width: 2px;
   border-radius: 2px;
   background: var(--border-strong);
@@ -3546,59 +3617,12 @@ textarea {
   }
 }
 
-/* Label row: `输入` left, key hint right. Sits outside the editable line so it
- * frames the composer without a second border. */
-.composer-label-row {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 15px;
-  margin-bottom: 1px;
-}
-
-.composer-label {
-  flex: none;
-  color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  transition: color 120ms ease;
-}
-
-/* Active label: brightened instead of brand-coloured on purpose.
- * `--indigo-soft` on `--bg-raised-2` measures 4.45:1 (below the doc's own
- * ≥4.5 label gate), so the brand lives on the rail + bottom rule and the
- * label carries the copy signal (`输入` → `输入中`) plus this brightness step. */
-.composer:focus-within .composer-label,
-.composer[data-state='has-text'] .composer-label,
-.composer[data-state='running'] .composer-label {
-  color: var(--text);
-}
-
-.composer-hint {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text-muted);
-  font-family: var(--mono);
-  font-size: 11px;
-  letter-spacing: 0.02em;
-}
-
-/* Phone shows the short form only (`Enter 发送`). */
-.composer-hint-compact {
-  display: none;
-}
-
-/* Demo-mode note (no uploads). Hidden on phones so the hint stays one line;
- * on desktop it rides to the right of the key hints. */
-.composer-note {
-  display: none;
+/* 2026-12-07：常驻的 `输入 / Enter 发送 · Shift+Enter 换行` 那一行整行删除
+ * （用户反馈「输入框无用的文案也去掉」）—— 卡片因此矮一行，输入区直接顶到
+ * 卡片上沿 14px 内边距。键盘只剩两处**有状态**的提示：
+ *   - `.composer-stop-hint`：运行中贴 Stop 左侧的 `esc 中断`；
+ *   - `.context-steer-hint`：运行中且有草稿时，上下文行尾的插话/排队一句。 */
+.composer-stop-hint {
   flex: none;
   color: var(--text-muted);
   font-family: var(--mono);
@@ -3607,14 +3631,9 @@ textarea {
   white-space: nowrap;
 }
 
-@media (min-width: 768px) {
-  .composer-note {
-    display: inline;
-  }
-}
-
-/* Editable line + actions share one row; the buttons sit right, the textarea
- * takes the rest and grows up to 8 rows. */
+/* Editable line + actions share one row; the buttons sit right and stay
+ * vertically centred on the line (a 32px circle against a 44px floor), the
+ * textarea takes the rest and grows up to 8 rows. */
 .composer-body {
   display: flex;
   align-items: flex-end;
@@ -3634,7 +3653,8 @@ textarea {
   padding-top: 6px;
   color: var(--text-faint);
   font-family: var(--mono);
-  line-height: 1.5;
+  /* 和输入行同一条行高：中英混排时 `›` 与正文基线不跳。 */
+  line-height: 1.45;
 }
 
 /* `/` command palette and `@` file completion.
@@ -3642,9 +3662,9 @@ textarea {
  * menu floats over the transcript, never over the input. */
 .composer-menu {
   position: absolute;
-  /* Aligned with the card's 12px inline padding. */
-  left: 12px;
-  right: 12px;
+  /* Aligned with the card's 14px inline padding. */
+  left: var(--dock-pad);
+  right: var(--dock-pad);
   bottom: calc(100% - 6px);
   z-index: 34;
   max-height: min(320px, 45dvh);
@@ -3801,7 +3821,9 @@ textarea {
   padding: 6px 0;
   min-height: 44px;
   max-height: 200px;
-  line-height: 1.5;
+  /* 15.5px / 1.45：中文与代码混排时行高不跳，按钮用 flex 对齐而不是靠 baseline。 */
+  font-size: 15.5px;
+  line-height: 1.45;
   outline: none;
 }
 
@@ -3821,21 +3843,25 @@ textarea {
   flex: none;
   align-items: center;
   gap: 8px;
-  padding-bottom: 4px;
+  /* Optical centre against the 44px input floor: the buttons sit 6px above the
+   * row's baseline instead of hanging off it. */
+  padding-bottom: 6px;
 }
 
-/* Send / stop: one 36px square slot. Empty draft = dim outline, draft = brand
- * fill with an ink `↵`, running = filled `■` that keeps the old abort path. */
+/* Send / stop: one 32px circle. Empty draft = ghost (1px border, faint glyph),
+ * draft = indigo fill with a white `↵`, running = filled `■` that keeps the old
+ * abort path. The row's flex-end alignment plus the circle's own margin-bottom
+ * keeps it optically centred on a one-line input. */
 .composer .composer-send {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
   flex: none;
   padding: 0;
-  border-radius: 8px;
+  border-radius: 50%;
   font-family: var(--mono);
   font-size: 15px;
   font-weight: 500;
@@ -3848,33 +3874,33 @@ textarea {
 
 .composer .composer-send[data-tone='dim'] {
   background: transparent;
-  border-color: var(--border-strong);
-  color: var(--text-muted);
+  border-color: var(--border);
+  color: var(--text-faint);
 }
 
 .composer .composer-send[data-tone='dim']:disabled {
-  opacity: 0.5;
+  background: transparent;
   cursor: not-allowed;
 }
 
 .composer .composer-send[data-tone='filled'] {
   background: var(--indigo);
   border-color: var(--indigo);
-  color: var(--on-text);
+  color: #ffffff;
 }
 
 .composer .composer-send[data-tone='filled']:hover:not(:disabled) {
-  filter: brightness(1.1);
+  filter: brightness(1.08);
 }
 
 .composer .composer-send[data-tone='stop'] {
   background: var(--err);
   border-color: var(--err);
-  color: var(--on-text);
+  color: #ffffff;
 }
 
 .composer .composer-send[data-tone='stop']:hover:not(:disabled) {
-  filter: brightness(1.1);
+  filter: brightness(1.08);
 }
 
 .composer-send-glyph {
@@ -4021,7 +4047,7 @@ textarea {
   height: 32px;
   padding: 0 8px;
   border: 1px solid var(--border-strong);
-  border-radius: 8px;
+  border-radius: var(--dock-radius-inner);
   background: transparent;
   color: var(--text-muted);
   font-size: 15px;
@@ -4061,6 +4087,29 @@ textarea {
   cursor: not-allowed;
   opacity: 0.45;
   background: transparent;
+}
+
+/* The bottom band: queue strip + banners (审批 / 暂停 / 队列) + the floating
+ * card, absolutely positioned inside `.chat`. It is opaque and owns the page
+ * background, so the transcript can scroll behind it without showing through
+ * the card's rounded corners or the safe-area gap. `ComposerDock` publishes its
+ * height as `--composer-dock-h`; the transcript's bottom padding and every
+ * floating element above the card read that same number. */
+.composer-dock {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+/* The empty state is the only in-flow child behind the dock: keep its content
+ * clear of the band instead of letting the card sit on top of it. */
+.chat > .empty {
+  padding-bottom: calc(var(--composer-dock-h, var(--composer-h, 84px)) + 40px);
 }
 
 .empty {
@@ -5312,7 +5361,7 @@ kbd {
   }
 
   .chat-scroll {
-    padding: 14px 14px 12px;
+    padding: 14px 14px calc(var(--composer-dock-h, var(--composer-h, 84px)) + 12px);
   }
 
   .msg {
@@ -5353,19 +5402,18 @@ kbd {
     padding: 28px 16px;
   }
 
-  /* 输入框是贴在底部的卡片，但四边都不贴边：左右 12px、底部吃掉 safe-area
+  /* 输入框是贴在底部的悬浮卡，但四边都不贴边：左右 12px、底部吃掉 safe-area
      + 8px（≥12px）。间距数值见 docs/brand/COMPOSER.md § Layout，改一处三端对齐。 */
   .composer {
     width: calc(100% - 24px);
     max-width: none;
     margin: 0 auto max(12px, env(safe-area-inset-bottom, 0px) + 8px);
-    padding: 8px 12px;
   }
 
   .composer-rail {
     left: 4px;
-    top: 6px;
-    bottom: 8px;
+    top: var(--dock-pad);
+    bottom: calc(var(--context-bar-h, calc(var(--context-row-h) + 7px)) + 20px);
   }
 
   .queue-bar {
@@ -5375,20 +5423,19 @@ kbd {
 
   .composer textarea {
     min-height: 44px;
-    font-size: 15px;
   }
 
   .composer-actions {
     gap: 8px;
-    padding-bottom: 0;
+    padding-bottom: 4px;
   }
 
-  /* 触控目标 ≥44px（手机），图标仍是同一个 36px 方块的放大版。 */
+  /* 触控目标 ≥44px（手机）：同一个圆形按钮的放大版。 */
   .composer .composer-send {
     width: 44px;
     height: 44px;
     min-width: 44px;
-    border-radius: 10px;
+    border-radius: 50%;
     font-size: 16px;
   }
 
@@ -5403,21 +5450,6 @@ kbd {
     display: none;
   }
 
-  /* 窄屏只留短提示：`Enter 发送`。 */
-  .composer-hint-full {
-    display: none;
-  }
-
-  .composer-hint-compact {
-    display: inline;
-  }
-
-  .composer-hint {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
   .attach-chip {
     max-width: 100%;
   }
@@ -5430,8 +5462,8 @@ kbd {
   /* Phone: the completion sheet sits directly above the keyboard/input, with a
    * 44px row (= the platform minimum touch target). */
   .composer-menu {
-    left: 12px;
-    right: 12px;
+    left: var(--dock-pad);
+    right: var(--dock-pad);
     bottom: calc(100% - 4px);
     max-height: min(280px, 40dvh);
     padding: 2px;
@@ -5567,24 +5599,30 @@ kbd {
     font-size: 12px;
   }
 
-  /* 权限审批：底部卡片，始终停在输入框上方，不遮挡输入。
-     2026-12-07：composer 区块现在以上下文条收尾（项目/agent/模型），所以要在
-     `--composer-h`（卡片 + 底边距）之上再加 `--context-bar-h`（条子 + 其底边距），
-     卡片才是真的停在整块之上。 */
+  /* 权限审批：底部卡片，始终停在悬浮输入卡上方，不遮挡输入。
+     卡片现在是覆盖层（`.composer-dock`），整块底栏的高度由 `ComposerDock`
+     发布成 `--composer-dock-h`（卡片 + 队列条 + 审批条 + 底部留白）；
+     `--composer-h + --context-bar-h` 只是旧发布顺序的兜底。 */
   .modal-backdrop {
     place-items: end stretch;
     padding: 0;
-    padding-bottom: calc(var(--composer-h, 0px) + var(--context-bar-h, 0px));
+    padding-bottom: var(
+      --composer-dock-h,
+      calc(var(--composer-h, 0px) + var(--context-bar-h, 0px))
+    );
   }
 
   .modal {
     width: 100%;
     max-width: none;
-    max-height: calc(100dvh - var(--composer-h, 0px) - var(--context-bar-h, 0px) - 12px);
+    max-height: calc(
+      100dvh - var(--composer-dock-h, calc(var(--composer-h, 0px) + var(--context-bar-h, 0px))) -
+        12px
+    );
     overflow: auto;
     border-radius: 16px 16px 0 0;
     border-bottom: 0;
-    /* 卡片停在输入框上沿（backdrop 已经减掉了 --composer-h，其中含
+    /* 卡片停在输入框上沿（backdrop 已经减掉了 --composer-dock-h，其中含
        safe-area），所以这里不再重复加 env(bottom)。 */
     padding: 16px max(16px, env(safe-area-inset-right, 0px)) 16px
       max(16px, env(safe-area-inset-left, 0px));
@@ -5607,7 +5645,7 @@ kbd {
     left: 12px;
     right: 12px;
     max-width: none;
-    bottom: calc(var(--composer-h, 84px) + var(--context-bar-h, 0px) + 12px);
+    bottom: calc(var(--composer-dock-h, var(--composer-h, 84px)) + 12px);
   }
 
   .connect {
@@ -7837,19 +7875,28 @@ html.nini-bg *::after {
 }
 
 /* --------------------------------------------------------------------------
- * Session context bar (2026-12-07) — 项目 · 路径 / agent / 模型，在输入框下方
+ * Session context row (2026-12-07) — 项目 · 路径 / agent / 模型，在输入框**内**下方
  *
- * 用户反馈：路径/项目映射、agent、模型前置在头部信息过载。三项搬到 composer
- * 下面的一条紧凑行；条子在 `.chat-scroll` 之外，所以不参与消息流高度，也不影响
- * 滚动锚定。窄屏换行而不撑破布局，chip 内文本一律 ellipsis。
+ * 用户反馈：路径/项目映射、agent、模型前置在头部信息过载；三项搬到 composer
+ * 下面。2026-12-07 第二轮：「输入框和选择器应该是整体悬浮在底部」—— 于是这一行
+ * 从卡片外的兄弟块搬进卡片里，只用一条 1px 内分隔和一点留白，不再自带胶囊底。
+ *
+ *   ① 容器：行就在卡片的 14px 内边距里，1px 顶边因此左右各内缩 14px（不再用
+ *      负外边距全宽横贯）；与输入行之间 10px（`--dock-gap`）。
+ *   ② 去胶囊：三项是「文字 + `·`」，静息态无底无边；hover / 展开才有浅底。
+ *      `·` 挂在每一项末尾（不是下一项开头），所以换行后行首永远是 chip。
+ *   ③ 条目仍在 `.chat-scroll` 之外（在覆盖层里），不参与消息流高度，不影响锚定。
+ * 窄屏换行而不撑破布局，chip 内文本一律 ellipsis；`·` 两端都保留。
  * -------------------------------------------------------------------------- */
 
 .context-bar-wrap {
-  flex: none;
   position: relative;
-  width: calc(100% - 32px);
-  max-width: 940px;
-  margin: 0 auto max(16px, env(safe-area-inset-bottom, 0px) + 8px);
+  /* 10px above the divider (输入行与上下文行之间), 6px below it before the chips.
+   * The divider is inset by the card's own 14px padding on both sides — no
+   * negative margin, the row simply lives inside the padding box. */
+  margin-top: var(--dock-gap);
+  padding-top: 6px;
+  border-top: 1px solid var(--dock-divider);
 }
 
 .context-bar {
@@ -7858,7 +7905,8 @@ html.nini-bg *::after {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  padding: 0 2px;
+  min-height: var(--context-row-h);
+  padding: 0;
 }
 
 .context-item {
@@ -7868,20 +7916,47 @@ html.nini-bg *::after {
   min-width: 0;
 }
 
-.context-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  max-width: 260px;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--line);
-  border-radius: 999px;
-  background: var(--bg-soft);
+/* 三项之间的分隔点：挂在每一项**末尾**（不在下一项开头），所以窄屏换行时行首
+ * 永远是一个 chip，不会出现孤零零的 `·`。最后一项（模型）不带。
+ * 用 `::after` 而不是单独的 span，也让它不参与点击。 */
+.context-item:not(.context-model)::after {
+  content: '·';
+  flex: none;
+  align-self: center;
+  margin-left: 6px;
+  color: var(--text-faint);
+  font-family: var(--mono);
+  font-size: 11px;
+  line-height: 1;
+  user-select: none;
+}
+
+/* 运行中 + 有草稿才出现：行尾一句插话/排队提示（11px、弱化、右对齐）。
+ * 常驻的键盘说明行已删除，这是唯一还会出现的键盘文案。 */
+.context-steer-hint {
+  flex: none;
+  margin-left: auto;
   color: var(--text-muted);
   font-family: var(--mono);
   font-size: 11px;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+.context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 260px;
+  height: 24px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
   white-space: nowrap;
 }
 
@@ -7889,12 +7964,12 @@ button.context-chip {
   cursor: pointer;
 }
 
+/* 只有 hover / 展开才有底色：静息态是一行文字，不抢输入框的戏。 */
 button.context-chip:hover,
 button.context-chip.is-open,
 button.context-chip[aria-expanded='true'] {
   color: var(--text);
-  border-color: var(--line-strong);
-  background: var(--bg-selected);
+  background: var(--bg-hover);
 }
 
 .context-chip:disabled {
@@ -7902,23 +7977,11 @@ button.context-chip[aria-expanded='true'] {
   cursor: default;
 }
 
-.context-chip-glyph {
-  flex: none;
-  font-size: 8px;
-  color: var(--text-faint);
-}
-
 .context-chip-text {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.context-chip-caret {
-  flex: none;
-  font-size: 9px;
-  color: var(--text-faint);
 }
 
 .context-agent {
@@ -7937,20 +8000,41 @@ button.context-chip[aria-expanded='true'] {
 .context-model .model-trigger {
   max-width: 240px;
   height: 24px;
-  padding: 0;
+  padding: 0 6px;
   border: 0;
+  border-radius: 8px;
   background: none;
   color: var(--text-muted);
-  font-size: 11px;
+  font-size: 12px;
+}
+
+/* 去胶囊：模型前面不再挂 ◆（这一行只留名字和 ▾）。 */
+.context-model .model-trigger-glyph {
+  display: none;
+}
+
+/* ▾ 在 12px 的行里要读成「可以下拉」，不是一个小点 —— 用两条边框画一个
+ * 5px 的 V（字符 ▾ 在等宽回退字体里只有 3px，缩成点）。 */
+.context-model .model-trigger-caret {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  margin: 0 3px 0 5px;
+  border-right: 1.5px solid var(--text-faint);
+  border-bottom: 1.5px solid var(--text-faint);
+  transform: rotate(45deg) translate(-1px, -1px);
+  font-size: 0;
+  line-height: 0;
+  color: transparent;
 }
 
 .context-model .model-trigger:hover,
 .context-model .model-trigger[aria-expanded='true'] {
-  background: none;
+  background: var(--bg-hover);
   color: var(--text);
 }
 
-/* The bar sits at the bottom of the window: both popovers open upward. */
+/* The row sits at the bottom of the card: both popovers open upward. */
 .context-model .model-pop {
   top: auto;
   bottom: calc(100% + 8px);
@@ -8002,15 +8086,12 @@ button.context-chip[aria-expanded='true'] {
 }
 
 @media (max-width: 767px) {
-  .context-bar-wrap {
-    width: calc(100% - 24px);
-    margin: 0 auto max(12px, env(safe-area-inset-bottom, 0px) + 8px);
+  .context-bar {
+    gap: 6px;
+    min-height: 44px;
   }
 
-  .context-bar {
-    gap: 4px;
-    padding: 0;
-  }
+  /* 分隔符两端一致：窄屏也保留 `·`；它挂在每一项末尾，所以换行后行首仍是 chip。 */
 
   /* Phones: every chip is a 44px touch target (the same rule the rest of the
      mobile layout follows); text still ellipsises instead of widening it. */
@@ -8019,5 +8100,6 @@ button.context-chip[aria-expanded='true'] {
     height: 44px;
     min-width: 44px;
     max-width: 46vw;
+    padding: 0 6px;
   }
 }

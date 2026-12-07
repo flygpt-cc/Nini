@@ -1,9 +1,11 @@
 /**
- * 会话上下文条 — 输入框下方那一行：`[项目 · 路径] [agent] [模型 ▾]`。
+ * 会话上下文行 — 悬浮输入卡**内部**的下沿：`[项目 · 路径] [agent] [模型 ▾]`。
  *
  * 用户反馈（2026-12-07）：路径/项目映射、agent、模型切换前置在头部会让会话顶部
  * 信息过载；它们其实都是「这一轮从哪跑、用谁跑、用哪个模型」的输入参数，放在
- * composer 下面更顺。规则与文案都在 `lib/contextBar.ts`，这里只负责渲染和交互：
+ * composer 下面更顺。第二轮反馈把这行搬进卡片：输入区 + 选择器是一张悬浮卡，
+ * 这行只用一条 1px 内分隔与输入区分开（同一个圆角、同一个背景）。
+ * 规则与文案都在 `lib/contextBar.ts`，这里只负责渲染和交互：
  *
  *   - 项目 chip：点击打开**同一个**项目选择器（`ProjectMenu`，与侧栏共用一个
  *     分组模型），选中别的项目后二次确认，确认才 `PATCH … {cwd}`；
@@ -11,8 +13,12 @@
  *   - 模型 chip：能力位在时就是 ModelPicker 本身（`PATCH … {model}`），不在时是
  *     一行只读文本 —— 绝不在“切不了”的 daemon 上假装能切。
  *
- * 条子在 `.chat-scroll` 之外，属于 composer 的一部分：它永远不参与消息流高度，
- * 所以滚动锚定（`stableView` / `e2e-scroll`）不受影响。
+ * 视觉：去胶囊 —— 静息态只有文字和 `·`，hover 才有浅底；模型前不再挂 ◆，
+ * 只保留 `▾`。行在 `.chat-scroll` 之外（属于底部覆盖层），永远不参与消息流
+ * 高度，所以滚动锚定（`stableView` / `e2e-scroll`）不受影响。
+ *
+ * `steerHint`：唯一还会出现的键盘提示 —— 运行中且有草稿时，行尾补一句
+ * `⏎ 插话 · ⌘/Ctrl+Enter 排队`。常驻的 `Enter 发送 · Shift+Enter 换行` 已删除。
  */
 
 import clsx from 'clsx';
@@ -35,7 +41,7 @@ import { useStore } from '../store/useStore';
 import { ModelPicker } from './ModelPicker';
 import { ProjectMenu } from './ProjectSwitcher';
 
-export function ContextBar() {
+export function ContextBar({ steerHint = false }: { steerHint?: boolean } = {}) {
   // Every label here is copy (`agent 在创建会话时确定…`), so a language flip
   // must re-render the whole bar.
   useLang();
@@ -109,11 +115,13 @@ export function ContextBar() {
   }, [dialog]);
 
   /**
-   * Publish the bar's height (bottom margin included) as `--context-bar-h`.
+   * Publish the context row's height as `--context-bar-h`.
    *
-   * The bar is part of the composer block: the phone permission sheet and the
-   * toasts are pinned above the input with `--composer-h`, and without this
-   * they would sit on top of the chips instead of above the whole block.
+   * 2026-12-07: the row lives **inside** the composer card (bottom of the same
+   * floating dock), so this is only the row's own height (no bottom margin any
+   * more). Two consumers use it: the card's left rail stops above the 1px
+   * divider, and the phone rules keep a degraded `--composer-h + --context-bar-h`
+   * fallback for the frame before `ComposerDock` publishes `--composer-dock-h`.
    */
   useEffect(() => {
     const element = rootRef.current;
@@ -217,14 +225,8 @@ export function ContextBar() {
               disabled={moving}
               onClick={() => setPicking((value) => !value)}
             >
-              <span className="context-chip-glyph" aria-hidden="true">
-                ▤
-              </span>
               <span className="context-chip-text" data-project-label="1">
                 {project.label}
-              </span>
-              <span className="context-chip-caret" aria-hidden="true">
-                ▾
               </span>
             </button>
             {picking && (
@@ -240,21 +242,20 @@ export function ContextBar() {
         )}
 
         {agent && (
-          <button
-            type="button"
-            className="context-chip context-agent"
-            data-context="agent"
-            data-testid="context-agent"
-            data-agent={agent.id || undefined}
-            title={agent.title}
-            aria-label={agent.title}
-            onClick={() => notify(agent.note, 'info')}
-          >
-            <span className="context-chip-glyph" aria-hidden="true">
-              ◇
-            </span>
-            <span className="context-chip-text">{agent.label}</span>
-          </button>
+          <div className="context-item">
+            <button
+              type="button"
+              className="context-chip context-agent"
+              data-context="agent"
+              data-testid="context-agent"
+              data-agent={agent.id || undefined}
+              title={agent.title}
+              aria-label={agent.title}
+              onClick={() => notify(agent.note, 'info')}
+            >
+              <span className="context-chip-text">{agent.label}</span>
+            </button>
+          </div>
         )}
 
         {mode === 'switch' ? (
@@ -263,16 +264,20 @@ export function ContextBar() {
           </span>
         ) : (
           <span
-            className="context-chip context-model is-readonly"
+            className="context-item context-chip context-model is-readonly"
             data-context="model"
             data-testid="context-model-readonly"
             title={t('context.model.readonly')}
             aria-label={t('context.model.chip', { model: readonlyModel })}
           >
-            <span className="context-chip-glyph" aria-hidden="true">
-              ◆
-            </span>
             <span className="context-chip-text">{readonlyModel}</span>
+          </span>
+        )}
+
+        {/* 唯一保留的键盘提示：运行中 + 有草稿才出现，行尾弱化一句。 */}
+        {steerHint && (
+          <span className="context-steer-hint" data-composer-steer-hint="1">
+            {t('context.steerHint')}
           </span>
         )}
       </div>
