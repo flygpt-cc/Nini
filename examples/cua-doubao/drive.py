@@ -198,8 +198,10 @@ def extract_windows(data: dict) -> list[dict]:
                         "bundle_id": str(w.get("bundle_id") or w.get("bundleId") or ""),
                         "pid": w.get("pid"),
                         "bounds": {
-                            "x": b.get("x"), "y": b.get("y"),
-                            "w": b.get("w", b.get("width")), "h": b.get("h", b.get("height")),
+                            "x": b.get("x"),
+                            "y": b.get("y"),
+                            "w": b.get("w", b.get("width")),
+                            "h": b.get("h", b.get("height")),
                         },
                         "raw": w,
                     }
@@ -286,8 +288,13 @@ class Source:
         out = self.tmpdir / f"frame-{self.n:03d}.png"
         t0 = time.perf_counter()
         if self.cmd:
-            subprocess.run(shlex.split(self.cmd.format(out=str(out))), check=True,
-                           capture_output=True, text=True, timeout=60)
+            subprocess.run(
+                shlex.split(self.cmd.format(out=str(out))),
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
         else:
             assert self.cu is not None
             self.cu.screenshot(out)
@@ -354,7 +361,7 @@ def screen_locked() -> bool:
         p = subprocess.run(
             ["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True, timeout=20
         )
-        return "CGSSessionScreenIsLocked\"=Yes" in p.stdout.replace(" ", "")
+        return 'CGSSessionScreenIsLocked"=Yes' in p.stdout.replace(" ", "")
     except Exception:  # noqa: BLE001
         return False
 
@@ -378,8 +385,9 @@ class Result:
     facts: dict = field(default_factory=dict)
 
 
-def wait_for_stable(src: Source, ocr: Ocr, timeout: float, interval: float,
-                    baseline: str, min_chars: int = 1) -> Result:
+def wait_for_stable(
+    src: Source, ocr: Ocr, timeout: float, interval: float, baseline: str, min_chars: int = 1
+) -> Result:
     """Poll every `interval`s until two consecutive OCR reads match, or timeout.
 
     Reports 'changed' so the caller can distinguish "stable because the reply landed"
@@ -432,14 +440,20 @@ def main() -> int:
     ap.add_argument("--config", default=str(HERE / "coords.json"))
     ap.add_argument("--new-chat-key", default="cmd+n")
     ap.add_argument("--send-key", default="return")
-    ap.add_argument("--allow-click-fallback", action="store_true",
-                    help="permit the coordinate-based new-chat fallback (blind clicking)")
+    ap.add_argument(
+        "--allow-click-fallback",
+        action="store_true",
+        help="permit the coordinate-based new-chat fallback (blind clicking)",
+    )
     ap.add_argument("--dry-run", action="store_true", help="preflight + window discovery only")
     ap.add_argument(
         "--allow-locked", action="store_true", help="continue even if the screen is locked"
     )
-    ap.add_argument("--screenshot-source", default=None,
-                    help="offline test seam: shell command producing a PNG at {out}")
+    ap.add_argument(
+        "--screenshot-source",
+        default=None,
+        help="offline test seam: shell command producing a PNG at {out}",
+    )
     ap.add_argument("--json-out", default=None)
     args = ap.parse_args()
 
@@ -463,16 +477,23 @@ def main() -> int:
         p = Phase("preflight")
         facts.update(preflight(cu, ocr, args.allow_locked, offline=bool(args.screenshot_source)))
         phases.append(p.end("Screen Recording + Accessibility + screen unlock + OCR probe"))
-        log(f"preflight ok: screen_recording={facts.get('screen_recording')} "
-            f"accessibility={facts.get('accessibility')} locked={facts.get('screen_locked')}")
+        log(
+            f"preflight ok: screen_recording={facts.get('screen_recording')} "
+            f"accessibility={facts.get('accessibility')} locked={facts.get('screen_locked')}"
+        )
 
         # ---- phase 2: activate --------------------------------------------------
         p = Phase("activate")
         offline = bool(args.screenshot_source)
         if offline:
             # logic-test path: no real desktop, so pretend the window is already up
-            target = {"app": "Doubao", "title": "(offline seam)", "bundle_id": "",
-                      "bounds": {"x": 0, "y": 0, "w": 1200, "h": 800}, "raw": {}}
+            target = {
+                "app": "Doubao",
+                "title": "(offline seam)",
+                "bundle_id": "",
+                "bounds": {"x": 0, "y": 0, "w": 1200, "h": 800},
+                "raw": {},
+            }
             wins = [target]
         else:
             subprocess.run(["open", "-a", args.app], check=False, capture_output=True, timeout=30)
@@ -538,9 +559,7 @@ def main() -> int:
                 how = "shortcut_failed"
                 if not args.allow_click_fallback or "new_chat" not in cfg:
                     msg = f"new-chat shortcut failed and no click fallback allowed: {e.msg}"
-                    raise SpikeError(
-                        15, msg, {"config_keys": sorted(cfg), **e.detail}
-                    ) from e
+                    raise SpikeError(15, msg, {"config_keys": sorted(cfg), **e.detail}) from e
                 x, y = resolve_point(cfg["new_chat"], target["bounds"])
                 how = "click"
                 cu.click(x, y)
@@ -553,7 +572,7 @@ def main() -> int:
         if args.screenshot_source is None:
             if "composer" in cfg:
                 x, y = resolve_point(cfg["composer"], target["bounds"])
-                cu.click(x, y)          # focus the composer before typing
+                cu.click(x, y)  # focus the composer before typing
             cu.type_text(args.prompt)
             time.sleep(0.2)
             cu.press(args.send_key)
@@ -583,8 +602,12 @@ def main() -> int:
         return emit(args, result, phases, facts, started)
 
     except SpikeError as e:
-        result.error = {"code": e.code, "message": e.msg, "detail": e.detail,
-                        "hint": BLOCKED_CODES.get(str(e.code), "")}
+        result.error = {
+            "code": e.code,
+            "message": e.msg,
+            "detail": e.detail,
+            "hint": BLOCKED_CODES.get(str(e.code), ""),
+        }
         result.facts = facts
         result.phase_ms = {ph.name: round(ph.ms, 1) for ph in phases}
         emit(args, result, phases, facts, started)
