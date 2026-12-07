@@ -2570,21 +2570,50 @@ class Agent:
                 if floor_index is not None:
                     messages_budget = len(rows) - floor_index
         budget = replace(self.budget, messages=max(messages_budget, 1))
-        # Vision is billable: only the newest user message carries its images.
-        # Older attachments stay in the UI/history but are not re-sent. A steer
-        # row that is not on the wire yet (or never will be) cannot be "the
-        # message with the images" — the opening question must keep them.
-        latest_user_index = max(
-            (
-                index
-                for index, row in enumerate(rows)
-                if (row.get("role") or "user") == "user" and not self._steer_hidden(row)
-            ),
-            default=None,
-        )
+
+        # Design §7.6 ②: a steer row's `data.steer_of` names the *turn* it joined.
+        # 1a stamps it with the turn id (`turn_…`); the protected set groups on the
+        # opening *message* id (`msg_…`), so translate the current turn's id to the
+        # message that opened it before deriving `turn_key`. A steer of an older,
+        # unknown turn keeps its raw `steer_of` and therefore degrades to the
+        # single-index protection (it cannot borrow today's opening question).
+        turn_key_map: dict[str, str] = {}
+        if turn is not None:
+            if turn.get("id") and turn.get("message_id"):
+                turn_key_map[str(turn["id"])] = str(turn["message_id"])
+
+        def _row_turn_key(row: dict[str, Any]) -> tuple[str | None, str | None]:
+            data = row.get("data") if isinstance(row.get("data"), dict) else {}
+            raw = data.get("steer_of") if isinstance(data, dict) else None
+            steer_of = str(raw) if raw else None
+            opening = turn_key_map.get(str(raw), raw) if raw else None
+            turn_key = str(opening or row.get("id") or "") or None
+            return turn_key, steer_of
+
+        # Vision is billable: only the message that opened *this* turn re-sends its
+        # images. Older turns' attachments stay in the UI/history but are not
+        # re-sent; a later steer (which carries no attachments) becoming the newest
+        # user must not strip the opening question's screenshot for the rest of the
+        # turn. A steer that is not on the wire yet (or never will be) cannot be
+        # "the message with the images" either.
+        def _visible_user(index: int) -> bool:
+            row = rows[index]
+            return (row.get("role") or "user") == "user" and not self._steer_hidden(row)
+
+        visible_users = [index for index in range(len(rows)) if _visible_user(index)]
+        newest_visible = visible_users[-1] if visible_users else None
+        group_key = _row_turn_key(rows[newest_visible])[0] if newest_visible is not None else None
+        with_images = [
+            index
+            for index in visible_users
+            if _row_turn_key(rows[index])[0] == group_key
+            and (rows[index].get("data") or {}).get("attachments")
+        ]
+        latest_user_with_images_index = with_images[-1] if with_images else newest_visible
         units: list[TranscriptUnit] = []
         for index, row in enumerate(rows):
             role = row.get("role") or "user"
+            message_id = row.get("id")
             wire: list[dict[str, Any]]
             if role == "user":
                 if self._steer_hidden(row):
@@ -2596,59 +2625,92 @@ class Agent:
                 text = self._as_text(row.get("content"))
                 content = (
                     self._user_content_with_images(row, text)
-                    if index == latest_user_index
+                    if index == latest_user_with_images_index
                     else text
                 )
                 wire = [{"role": "user", "content": content}]
-            elif role != "assistant":
-                wire = [{"role": role, "content": self._as_text(row.get("content"))}]
+                unit_turn_key, unit_steer_of = _row_turn_key(row)
             else:
-                parts = await self.store.list_parts(row["id"])
-                # Only `text` parts go on the wire: reasoning parts are stored
-                # for the UI but must not be replayed to the provider.
-                text = "\n".join(
-                    self._as_text(part.get("text")) for part in parts if part.get("type") == "text"
-                )
-                entry: dict[str, Any] = {"role": "assistant", "content": text}
-                tool_parts = [part for part in parts if part.get("type") == "tool"]
-                if tool_parts:
-                    entry["tool_calls"] = [
-                        {
-                            "id": (part.get("tool") or {}).get("call_id") or part["id"],
-                            "type": "function",
-                            "function": {
-                                "name": (part.get("tool") or {}).get("name") or "unknown",
-                                "arguments": json.dumps(
-                                    (part.get("tool") or {}).get("input") or {},
-                                    ensure_ascii=False,
-                                ),
-                            },
-                        }
-                        for part in tool_parts
-                    ]
-                    wire = [entry]
-                    for part in tool_parts:
-                        state = part.get("state") or {}
-                        tool_meta = part.get("tool") or {}
-                        content = self._as_text(state.get("output"))
-                        if state.get("status") == "denied":
-                            content = _denied_message(state)
-                        elif state.get("status") == "error":
-                            content = self._as_text(state.get("error")) or "Tool failed."
-                        wire.append(
-                            {
-                                "role": "tool",
-                                "tool_call_id": tool_meta.get("call_id") or part["id"],
-                                "content": content,
-                            }
-                        )
+                unit_steer_of = None
+                unit_turn_key = None
+                if role != "assistant":
+                    wire = [{"role": role, "content": self._as_text(row.get("content"))}]
                 else:
-                    wire = [entry]
-            units.append(TranscriptUnit(role=role, messages=wire, source_id=row.get("id")))
+                    parts = await self.store.list_parts(row["id"])
+                    # Only `text` parts go on the wire: reasoning parts are stored
+                    # for the UI but must not be replayed to the provider.
+                    text = "\n".join(
+                        self._as_text(part.get("text"))
+                        for part in parts
+                        if part.get("type") == "text"
+                    )
+                    entry: dict[str, Any] = {"role": "assistant", "content": text}
+                    tool_parts = [part for part in parts if part.get("type") == "tool"]
+                    if tool_parts:
+                        entry["tool_calls"] = [
+                            {
+                                "id": (part.get("tool") or {}).get("call_id") or part["id"],
+                                "type": "function",
+                                "function": {
+                                    "name": (part.get("tool") or {}).get("name") or "unknown",
+                                    "arguments": json.dumps(
+                                        (part.get("tool") or {}).get("input") or {},
+                                        ensure_ascii=False,
+                                    ),
+                                },
+                            }
+                            for part in tool_parts
+                        ]
+                        wire = [entry]
+                        for part in tool_parts:
+                            state = part.get("state") or {}
+                            tool_meta = part.get("tool") or {}
+                            content = self._as_text(state.get("output"))
+                            if state.get("status") == "denied":
+                                content = _denied_message(state)
+                            elif state.get("status") == "error":
+                                content = self._as_text(state.get("error")) or "Tool failed."
+                            wire.append(
+                                {
+                                    "role": "tool",
+                                    "tool_call_id": tool_meta.get("call_id") or part["id"],
+                                    "content": content,
+                                }
+                            )
+                    else:
+                        wire = [entry]
+            units.append(
+                TranscriptUnit(
+                    role=role,
+                    messages=wire,
+                    source_id=message_id,
+                    message_id=message_id,
+                    turn_key=unit_turn_key,
+                    steer_of=unit_steer_of,
+                )
+            )
 
         messages, stats = assemble_context(
             units, budget=budget, system_prompt=self._effective_system(session_id)
         )
+        # Design §7.6 ⑤: each steer that slid out of the window is logged once (the
+        # context module has no session/step), and the count is accumulated so
+        # `turn.finished.steers_evicted` carries the truth. `steer_state` is never
+        # touched — the model *did* read those steers before they left the window.
+        evicted_ids = stats.pop("_steer_evicted_ids", [])
+        if evicted_ids:
+            step = self.current_step(session_id)
+            for message_id in evicted_ids:
+                log.info(
+                    "context.steer_evicted session=%s message=%s step=%s",
+                    session_id,
+                    message_id,
+                    step,
+                )
+            if turn is not None:
+                turn["steers_evicted"] = max(
+                    int(turn.get("steers_evicted") or 0), int(stats.get("steers_evicted") or 0)
+                )
         # Prefix-cache signal, computed from what this request *actually* sends:
         # the first stored message kept after the window/floor and char trims.
         # `dropped_by_window > 0` only means "history was excluded by volume";

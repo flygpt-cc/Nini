@@ -187,11 +187,27 @@ class TranscriptUnit:
     for hand-built units in tests). :func:`assemble_context` reports the first
     kept unit's id in its stats so the agent can tell whether the *sent prefix*
     moved from one step to the next (see ``window_moved``).
+
+    Design §7.6 ① (v1.3): three ownership fields make the prose "the turn's
+    opening question and its steers" something the assembler can group *by
+    itself*, without a caller passing an external id list:
+
+    * ``message_id`` — the ``messages.id`` this unit came from;
+    * ``turn_key`` — the ``messages.id`` of the user row that opened the turn
+      (a plain user row is its own ``turn_key``);
+    * ``steer_of`` — set only on a steer row, pointing at the same ``turn_key``.
+
+    ``assemble_context`` derives the protected set from these fields alone
+    (:func:`_protected_indices`); a missing/foreign ``turn_key`` degrades to the
+    pre-v1.3 single-index protection instead of pulling unrelated rows in.
     """
 
     role: str
     messages: list[dict[str, Any]]
     source_id: str | None = None
+    message_id: str | None = None
+    turn_key: str | None = None
+    steer_of: str | None = None
 
 
 def content_chars(content: Any) -> int:
@@ -287,7 +303,17 @@ def _truncate_unit(unit: TranscriptUnit, budget: ContextBudget) -> tuple[Transcr
         messages.append(new_message)
     if not hits:
         return unit, 0
-    return TranscriptUnit(role=unit.role, messages=messages, source_id=unit.source_id), removed
+    return (
+        TranscriptUnit(
+            role=unit.role,
+            messages=messages,
+            source_id=unit.source_id,
+            message_id=unit.message_id,
+            turn_key=unit.turn_key,
+            steer_of=unit.steer_of,
+        ),
+        removed,
+    )
 
 
 def empty_stats(*, budget: ContextBudget, system_prompt: str = "") -> dict[str, Any]:
@@ -308,6 +334,13 @@ def empty_stats(*, budget: ContextBudget, system_prompt: str = "") -> dict[str, 
         "trigger": "none",
         "truncated_messages": 0,
         "truncated_chars": 0,
+        # Design §7.6 ⑤ (v1.3): the protected-set / eviction telemetry. All zero
+        # (or False) for a turn with no steer, which is the common case.
+        "protected_units": 0,
+        "protected_dropped": 0,
+        "steers_evicted": 0,
+        "opening_user_stubbed": False,
+        "budget_exceeded": False,
     }
 
 
@@ -448,55 +481,196 @@ def _drop_orphan_tools(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return kept
 
 
-def assemble_context(
-    units: list[TranscriptUnit],
+def _protected_indices(
+    units: list[TranscriptUnit], budget: ContextBudget
+) -> tuple[set[int], set[int]]:
+    """The v1.3 protected set: the turn's opening question plus its steers.
+
+    Returns ``(keep, evicted)`` — both are *positional indices into* ``units``.
+    The protected set is derived from the units themselves (their ``turn_key`` /
+    ``steer_of`` / ``message_id``), never from a caller-supplied id list
+    (design §7.6 ① / P2-2). Two shapes matter:
+
+    * **fits the count window** — every member is protected;
+    * **over ``budget.messages``** — the *opening user is always kept* and the
+      remaining ``cap - 1`` slots go to the newest steers (P1-1: never slice the
+      ascending protected set from the front, that cut the opening question);
+      the older steers become ``evicted`` and are downgraded to ordinary units.
+
+    Degenerate data (no ``turn_key``, or a ``turn_key`` that does not name a real
+    user unit) protects only the newest user — the pre-v1.3 behaviour — so a
+    foreign ``steer_of`` cannot pull unrelated rows into the set (§7.6 last row).
+    """
+
+    users = [index for index, unit in enumerate(units) if unit.role == "user"]
+    if not users:
+        return set(), set()
+    newest = users[-1]
+    user_ids = {units[index].message_id for index in users}
+    key = units[newest].turn_key or units[newest].steer_of
+    if not key or key not in user_ids:
+        return {newest}, set()
+    members = [
+        index for index, unit in enumerate(units) if unit.turn_key == key or unit.steer_of == key
+    ]
+    opening = next(
+        (
+            index
+            for index in members
+            if units[index].role == "user"
+            and units[index].turn_key == key
+            and units[index].steer_of is None
+        ),
+        None,
+    )
+    steers = [index for index in members if index != opening]
+    cap = budget.messages if budget.messages > 0 else len(members)
+    if len(members) <= cap:
+        return set(members), set()
+    # P1-1 ruling: the opening question is non-negotiable; the remaining
+    # ``cap - 1`` slots go to the newest steers.
+    if opening is None:
+        keep = set(steers[-cap:])
+    else:
+        keep = set(steers[-(cap - 1) :]) if cap > 1 else set()
+        keep.add(opening)
+    return keep, set(members) - keep
+
+
+def _stub_content(content: Any, chars: int) -> Any:
+    """Replace a user message's *text* with the opening-question stub (§7.6 2c).
+
+    An image part survives: the stub only rewrites the text parts (there is
+    normally exactly one), so a screenshot attached to the opening question is
+    never dropped just because its text became too long.
+    """
+    stub = f"[回合开头的问题已省略 {chars} 字]"
+    if isinstance(content, list):
+        kept_parts = [
+            part for part in content if not (isinstance(part, dict) and part.get("type") == "text")
+        ]
+        return [{"type": "text", "text": stub}, *kept_parts]
+    return stub
+
+
+def _fit_content(content: Any, room: int) -> tuple[Any, int, bool]:
+    """Cut a user ``content`` down to ``room`` characters.
+
+    Returns ``(content, removed, fits)``. ``fits`` is ``False`` only when even
+    the truncation marker cannot be placed (the "system prompt alone busts the
+    budget" degenerate path) — the caller then raises ``budget_exceeded``.
+    """
+    if isinstance(content, str):
+        if len(content) <= room:
+            return content, 0, True
+        if room <= 0:
+            return "", len(content), False
+        limit = room
+        for _ in range(6):
+            marker = truncation_marker(max(len(content) - limit, 0))
+            nxt = max(room - len(marker), 0)
+            if nxt == limit:
+                break
+            limit = nxt
+        if limit <= 0:
+            return "", len(content), False
+        new, removed = truncate_text(content, limit)
+        return new, removed, len(new) <= room
+    if isinstance(content, list):
+        non_text = sum(
+            content_chars(part)
+            for part in content
+            if not (isinstance(part, dict) and part.get("type") == "text")
+        )
+        text_room = room - non_text
+        if text_room < 0:
+            return content, 0, False
+        parts: list[Any] = []
+        removed_total = 0
+        fits = True
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                new_text, removed, part_fits = _fit_content(str(part.get("text") or ""), text_room)
+                removed_total += removed
+                fits = fits and part_fits
+                text_room -= len(new_text)
+                parts.append({**part, "text": new_text})
+            else:
+                parts.append(part)
+        return parts, removed_total, fits
+    return content, 0, True
+
+
+def _rewrite_user_unit(unit: TranscriptUnit, transform: Any) -> TranscriptUnit:
+    """Return a copy of a user unit with each user message's content rewritten."""
+    messages: list[dict[str, Any]] = []
+    for message in unit.messages:
+        if message.get("role") == "user":
+            messages.append({**message, "content": transform(message.get("content"))})
+        else:
+            messages.append(message)
+    return TranscriptUnit(
+        role=unit.role,
+        messages=messages,
+        source_id=unit.source_id,
+        message_id=unit.message_id,
+        turn_key=unit.turn_key,
+        steer_of=unit.steer_of,
+    )
+
+
+def _fit_user_unit(unit: TranscriptUnit, room: int) -> tuple[TranscriptUnit, int, bool]:
+    """Truncate a user unit's text so the unit fits ``room`` characters."""
+    removed_total = 0
+    fits = True
+    messages: list[dict[str, Any]] = []
+    for message in unit.messages:
+        if message.get("role") != "user":
+            messages.append(message)
+            continue
+        content, removed, message_fits = _fit_content(message.get("content"), room)
+        room = max(room - content_chars(content), 0)
+        removed_total += removed
+        fits = fits and message_fits
+        messages.append({**message, "content": content})
+    return (
+        TranscriptUnit(
+            role=unit.role,
+            messages=messages,
+            source_id=unit.source_id,
+            message_id=unit.message_id,
+            turn_key=unit.turn_key,
+            steer_of=unit.steer_of,
+        ),
+        removed_total,
+        fits,
+    )
+
+
+def _assemble_legacy(
+    prepared: list[TranscriptUnit],
     *,
     budget: ContextBudget,
     system_prompt: str,
+    truncated_messages: int,
+    truncated_chars: int,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Apply truncation, the count window and the char budget.
+    """The pre-v1.3 window/budget pass — byte-identical for a turn with no steer.
 
-    Returns ``(wire_messages, stats)`` where ``stats`` is::
-
-        {"messages": int,            # messages sent (including the system prompt)
-         "chars": int,               # characters sent (including the system prompt)
-         "limit_messages": int,      # the count-window budget used for this call
-         "limit_chars": int,         # the char budget used for this call
-         "dropped_messages": int,    # stored messages removed by window/budget
-         "dropped_chars": int,       # their characters
-         "dropped_by_window": int,   # units dropped by the count window alone
-         "dropped_by_chars": int,    # units dropped by the char budget alone
-         "trigger": str,             # "none" | "message_count" | "char_count" | "both"
-         "truncated_messages": int,  # stored messages whose payload was cut
-         "truncated_chars": int}     # characters removed by truncation
-
-    ``dropped_messages`` stays the sum of ``dropped_by_window`` and
-    ``dropped_by_chars`` (it predates the split; clients read it as "how many
-    stored messages went missing"). The private ``_first_unit_id`` key names
-    the first kept stored message; the agent pops it and turns it into
-    ``window_moved`` before anything is published.
+    Design §7.6: the protected *set* "may be empty (no steer → degenerate to
+    today's behaviour)", which is exactly this function: keep the newest
+    ``budget.messages`` units, re-insert the last user if the window slid past
+    it, then trim the oldest units in one chunk down to ``TRIM_TARGET_RATIO``.
     """
-    # 1. Truncate long tool output / arguments first, so the budget is measured
-    #    on what will actually be sent.
-    prepared: list[TranscriptUnit] = []
-    truncated_messages = 0
-    truncated_chars = 0
-    for unit in units:
-        new_unit, removed = _truncate_unit(unit, budget)
-        if removed:
-            truncated_messages += 1
-            truncated_chars += removed
-        prepared.append(new_unit)
-
     total_messages = len(prepared)
 
-    # 2. Count window: keep the newest `messages` stored messages.
+    # Count window: keep the newest `messages` stored messages.
     window_start = max(total_messages - budget.messages, 0) if budget.messages > 0 else 0
     kept = prepared[window_start:]
     window_dropped = prepared[:window_start]
 
-    # 3. The last user message survives the window: a turn whose question was
-    #    dropped is worse than a slightly larger request.
+    # The last user message survives the window: a turn whose question was
+    # dropped is worse than a slightly larger request.
     last_user = next(
         (index for index in range(total_messages - 1, -1, -1) if prepared[index].role == "user"),
         None,
@@ -505,11 +679,9 @@ def assemble_context(
         kept = [prepared[last_user], *kept]
         window_dropped = [unit for index, unit in enumerate(window_dropped) if index != last_user]
 
-    # 4. Char budget: drop from the oldest end, but never past the last user
-    #    message (and never drop the final unit either). Once we start dropping,
-    #    keep going until the request is under TRIM_TARGET_RATIO of the budget:
-    #    the freed 30 % is the headroom that lets the rest of the turn grow
-    #    without touching the prefix again (prompt cache).
+    # Char budget: drop from the oldest end, but never past the last user
+    # message (and never drop the final unit either). Once we start dropping,
+    # keep going until the request is under TRIM_TARGET_RATIO of the budget.
     protected_from = len(kept) - 1
     for index, unit in enumerate(kept):
         if unit.role == "user":
@@ -535,6 +707,222 @@ def assemble_context(
         wire.extend(unit.messages)
     wire = _drop_orphan_tools(wire)
 
+    chars = sum(message_chars(message) for message in wire)
+    stats = {
+        "messages": len(wire),
+        "chars": chars,
+        "limit_messages": budget.messages,
+        "limit_chars": budget.chars,
+        "dropped_messages": dropped_by_window + dropped_by_chars,
+        "dropped_chars": dropped_chars,
+        "dropped_by_window": dropped_by_window,
+        "dropped_by_chars": dropped_by_chars,
+        "trigger": trim_trigger(by_window=dropped_by_window, by_chars=dropped_by_chars),
+        "truncated_messages": truncated_messages,
+        "truncated_chars": truncated_chars,
+        "protected_units": 1 if last_user is not None else 0,
+        "protected_dropped": 0,
+        "steers_evicted": 0,
+        "opening_user_stubbed": False,
+        "budget_exceeded": chars > budget.chars,
+        "_first_unit_id": kept[0].source_id if kept else None,
+    }
+    return wire, stats
+
+
+def assemble_context(
+    units: list[TranscriptUnit],
+    *,
+    budget: ContextBudget,
+    system_prompt: str,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Apply truncation, the count window and the char budget.
+
+    Returns ``(wire_messages, stats)`` where ``stats`` is::
+
+        {"messages": int,            # messages sent (including the system prompt)
+         "chars": int,               # characters sent (including the system prompt)
+         "limit_messages": int,      # the count-window budget used for this call
+         "limit_chars": int,         # the char budget used for this call
+         "dropped_messages": int,    # stored messages removed by window/budget
+         "dropped_chars": int,       # their characters
+         "dropped_by_window": int,   # units dropped by the count window alone
+         "dropped_by_chars": int,    # units dropped by the char budget alone
+         "trigger": str,             # "none" | "message_count" | "char_count" | "both"
+         "truncated_messages": int,  # stored messages whose payload was cut
+         "truncated_chars": int,     # characters removed by truncation
+         "protected_units": int,     # size of the protected set (§7.6 ⑤)
+         "protected_dropped": int,   # protected units lost to the char pass
+         "steers_evicted": int,      # steers that slid out of the window
+         "opening_user_stubbed": bool,
+         "budget_exceeded": bool}
+
+    ``dropped_messages`` stays the sum of ``dropped_by_window`` and
+    ``dropped_by_chars`` (it predates the split; clients read it as "how many
+    stored messages went missing"). The private ``_first_unit_id`` key names
+    the first kept stored message; the agent pops it and turns it into
+    ``window_moved`` before anything is published. ``_steer_evicted_ids`` is
+    private too: the agent logs each id (it is the only side that knows the
+    session and step) and adds the count to ``turn.finished``.
+    """
+    # 1. Truncate long tool output / arguments first, so the budget is measured
+    #    on what will actually be sent.
+    prepared: list[TranscriptUnit] = []
+    truncated_messages = 0
+    truncated_chars = 0
+    for unit in units:
+        new_unit, removed = _truncate_unit(unit, budget)
+        if removed:
+            truncated_messages += 1
+            truncated_chars += removed
+        prepared.append(new_unit)
+
+    has_steers = any(unit.steer_of for unit in prepared)
+    if not has_steers:
+        # Design §7.6: with no steer the protected set is empty and the pass
+        # degenerates to the pre-v1.3 behaviour. Kept as a separate path so a
+        # normal turn stays byte-identical (the regression guard).
+        return _assemble_legacy(
+            prepared,
+            budget=budget,
+            system_prompt=system_prompt,
+            truncated_messages=truncated_messages,
+            truncated_chars=truncated_chars,
+        )
+
+    total = len(prepared)
+    keep, evicted = _protected_indices(prepared, budget)
+    protected = set(keep)
+    newest_user = max(
+        (index for index, unit in enumerate(prepared) if unit.role == "user"),
+        default=None,
+    )
+
+    # 2. Window: every protected unit is taken; the over-cap members that were
+    #    evicted are downgraded to ordinary units and may be re-added by the
+    #    fill; ordinary units fill the remaining slots newest-first.
+    selected = set(keep)
+    slots = max(0, budget.messages - len(keep)) if budget.messages > 0 else total
+    for index in range(total - 1, -1, -1):
+        if slots <= 0:
+            break
+        if index in selected:
+            continue
+        selected.add(index)
+        slots -= 1
+
+    kept_set = set(selected)
+    kept_chars = sum(unit_chars(prepared[index]) for index in kept_set)
+    system_len = len(system_prompt)
+    dropped_by_window = total - len(kept_set)
+    dropped_by_chars = 0
+    protected_dropped = 0
+    opening_user_stubbed = False
+    budget_exceeded = False
+    evicted_ids = [
+        prepared[index].message_id
+        for index in sorted(evicted)
+        if prepared[index].message_id and prepared[index].steer_of
+    ]
+
+    # 3a. Char budget, phase 2a: drop the oldest ordinary unit (never a
+    #     protected one) until the request is under TRIM_TARGET_RATIO of the
+    #     budget — or there is nothing ordinary left to drop.
+    trim_target = int(budget.chars * TRIM_TARGET_RATIO)
+    candidates = [
+        index
+        for index in sorted(kept_set)
+        if index not in protected and (newest_user is None or index < newest_user)
+    ]
+    for index in candidates:
+        if kept_chars + system_len <= trim_target:
+            break
+        kept_set.discard(index)
+        kept_chars -= unit_chars(prepared[index])
+        dropped_by_chars += 1
+
+    # 3b. Still over the hard budget and only anchors remain: drop the oldest
+    #     steer first (never the opening user, never the newest user).
+    if kept_chars + system_len > budget.chars:
+        steer_candidates = [
+            index
+            for index in sorted(kept_set)
+            if index in protected and prepared[index].steer_of and index != newest_user
+        ]
+        for index in steer_candidates:
+            if kept_chars + system_len <= budget.chars:
+                break
+            kept_set.discard(index)
+            kept_chars -= unit_chars(prepared[index])
+            dropped_by_chars += 1
+            protected_dropped += 1
+            if prepared[index].message_id:
+                evicted_ids.append(prepared[index].message_id)
+
+    # 3c. Bounded degeneration: stub the opening question, then truncate the
+    #     newest user. This is the only path that may leave the request over the
+    #     char budget, and only when the system prompt alone busts it.
+    if kept_chars + system_len > budget.chars:
+        opening = next(
+            (
+                index
+                for index in kept_set
+                if index in protected
+                and prepared[index].role == "user"
+                and prepared[index].steer_of is None
+                and index != newest_user
+            ),
+            None,
+        )
+        if opening is not None:
+            unit = prepared[opening]
+            chars = sum(content_chars(message.get("content")) for message in unit.messages)
+            old = unit_chars(unit)
+            prepared[opening] = _rewrite_user_unit(
+                unit, lambda content: _stub_content(content, chars)
+            )
+            kept_chars += unit_chars(prepared[opening]) - old
+            opening_user_stubbed = True
+
+    if kept_chars + system_len > budget.chars and newest_user is not None:
+        unit = prepared[newest_user]
+        other_chars = kept_chars - unit_chars(unit)
+        room = budget.chars - system_len - other_chars
+        had_text = any(
+            (isinstance(message.get("content"), str) and message.get("content"))
+            or (
+                isinstance(message.get("content"), list)
+                and any(
+                    isinstance(part, dict) and part.get("type") == "text"
+                    for part in message["content"]
+                )
+            )
+            for message in unit.messages
+        )
+        new_unit, _removed, fits = _fit_user_unit(unit, room)
+        prepared[newest_user] = new_unit
+        kept_chars = sum(unit_chars(prepared[index]) for index in kept_set)
+        if had_text and _removed:
+            truncated_messages += 1
+            truncated_chars += _removed
+        if not fits:
+            budget_exceeded = True
+        if kept_chars + system_len > budget.chars:
+            # Still over after the bounded truncation: only possible when a
+            # single non-text payload (an image) alone busts the budget.
+            budget_exceeded = True
+
+    kept_indices = sorted(kept_set)
+    dropped_chars = sum(
+        unit_chars(prepared[index]) for index in range(total) if index not in kept_set
+    )
+    wire: list[dict[str, Any]] = []
+    if system_prompt:
+        wire.append({"role": "system", "content": system_prompt})
+    for index in kept_indices:
+        wire.extend(prepared[index].messages)
+    wire = _drop_orphan_tools(wire)
+
     stats = {
         "messages": len(wire),
         "chars": sum(message_chars(message) for message in wire),
@@ -544,17 +932,16 @@ def assemble_context(
         "dropped_chars": dropped_chars,
         "dropped_by_window": dropped_by_window,
         "dropped_by_chars": dropped_by_chars,
-        # Trim-only bucket: a stable, pinned window still reports
-        # `message_count` here because it *excluded* history. The agent replaces
-        # it with `resolve_trigger(...)` once it knows whether the sent prefix
-        # moved (`window_moved`), which is the value the event carries.
         "trigger": trim_trigger(by_window=dropped_by_window, by_chars=dropped_by_chars),
         "truncated_messages": truncated_messages,
         "truncated_chars": truncated_chars,
-        # Internal: id of the first stored message actually kept (private; the
-        # agent pops it and uses it to compute `window_moved`). Not part of the
-        # event contract.
-        "_first_unit_id": kept[0].source_id if kept else None,
+        "protected_units": len(keep),
+        "protected_dropped": protected_dropped,
+        "steers_evicted": len(evicted_ids),
+        "opening_user_stubbed": opening_user_stubbed,
+        "budget_exceeded": budget_exceeded,
+        "_first_unit_id": prepared[kept_indices[0]].source_id if kept_indices else None,
+        "_steer_evicted_ids": evicted_ids,
     }
     return wire, stats
 
