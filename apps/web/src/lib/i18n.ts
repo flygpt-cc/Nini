@@ -3104,6 +3104,109 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '窗口内还没有按天的数据。',
     en: 'No daily data in this window.',
   },
+  /* Mid-turn delivery board (design §9): rates + counts from the same event
+   * log. A rate whose denominator is under 20 samples prints
+   * 「数据不足（样本 N）」; it never rounds to 0 %. */
+  'insights.delivery.title': {
+    zh: '中途投递',
+    en: 'Mid-turn delivery',
+  },
+  'insights.delivery.hint': {
+    zh: '插话有没有被用上、又因为什么丢掉：使用率、超时率、滑出率与打断率。',
+    en: 'Whether mid-turn steers were used or lost: usage, timeout, eviction and break rates.',
+  },
+  'insights.delivery.empty': {
+    zh: '还没有中途投递数据',
+    en: 'No mid-turn delivery yet',
+  },
+  'insights.delivery.emptyHint': {
+    zh: '在回合进行中插话或排队一次，这里就开始统计。',
+    en: 'Steer or queue a prompt while a turn is running and this board starts counting.',
+  },
+  'insights.delivery.insufficient': {
+    zh: '数据不足（样本 {n}）',
+    en: 'Not enough data (n={n})',
+  },
+  'insights.delivery.steerUsed': {
+    zh: '插话使用率',
+    en: 'Steer used',
+  },
+  'insights.delivery.steerUsedHint': {
+    zh: '插话 ÷（插话 + 忙时转排队）',
+    en: 'Steers ÷ (steers + prompts queued while busy)',
+  },
+  'insights.delivery.steerTimeout': {
+    zh: '插话超时率',
+    en: 'Steer timeout',
+  },
+  'insights.delivery.steerTimeoutHint': {
+    zh: '超时降级 ÷（插话 + 全部降级）',
+    en: 'Timed out ÷ (steers + every dropped steer)',
+  },
+  'insights.delivery.steerEvict': {
+    zh: '插话滑出率',
+    en: 'Steer evicted',
+  },
+  'insights.delivery.steerEvictHint': {
+    zh: '滑出上下文的插话 ÷ 插话次数',
+    en: 'Steers evicted from context ÷ steers',
+  },
+  'insights.delivery.breakRate': {
+    zh: '打断率',
+    en: 'Break rate',
+  },
+  'insights.delivery.breakRateHint': {
+    zh: '打断 ÷ 回合数',
+    en: 'Breaks ÷ turns',
+  },
+  'insights.delivery.stepLag': {
+    zh: '插话延迟',
+    en: 'Steer step lag',
+  },
+  'insights.delivery.stepLagHint': {
+    zh: '从提交到模型读到的步数（步，不是秒）',
+    en: 'Steps from submit to the model reading it (steps, not seconds)',
+  },
+  'insights.delivery.stepLagValue': {
+    zh: 'p50 {p50} · p95 {p95} 步',
+    en: 'p50 {p50} · p95 {p95} steps',
+  },
+  'insights.delivery.evictWarn': {
+    zh: '插话容量与预算不匹配',
+    en: 'Steer volume does not fit the context budget',
+  },
+  'insights.delivery.evictWarnBody': {
+    zh: '有 {n} 次插话被上下文窗口滑出（{rate}），超过 3% 预算。调大消息预算，或减少同时插话。',
+    en: '{n} steers slid out of the context window ({rate}), above the 3% budget. Raise the message budget or steer less.',
+  },
+  'insights.delivery.counts': {
+    zh: '计数明细',
+    en: 'Counts',
+  },
+  'insights.delivery.count.steered': {
+    zh: '已插话',
+    en: 'Steered',
+  },
+  'insights.delivery.count.queued': {
+    zh: '转排队',
+    en: 'Queued',
+  },
+  'insights.delivery.count.timeout': {
+    zh: '超时',
+    en: 'Timed out',
+  },
+  'insights.delivery.count.broken': {
+    zh: '打断',
+    en: 'Broken',
+  },
+  'insights.delivery.count.breakFailed': {
+    zh: '打断失败',
+    en: 'Break failed',
+  },
+  'insights.delivery.count.evicted': {
+    zh: '滑出上下文',
+    en: 'Evicted',
+  },
   'insights.table.title': {
     zh: '会话排行',
     en: 'Sessions ranked',

@@ -3,6 +3,18 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { isAbortError } from '../lib/api';
+import {
+  deliveryCountRows,
+  deliveryInsightsPath,
+  deliveryRateCards,
+  formatPercent,
+  formatSteps,
+  isDeliveryEmpty,
+  isEvictOverBudget,
+  parseDelivery,
+  rateText,
+  type DeliveryData,
+} from '../lib/deliveryInsights';
 import { timeAgo } from '../lib/format';
 import { t } from '../lib/i18n';
 import {
@@ -269,6 +281,118 @@ function DailyChart({ data }: { data: InsightsData }) {
   );
 }
 
+/**
+ * Mid-turn delivery (design §9): did the user steer, and was the steer lost?
+ *
+ * Four rate cards (`steer_used` / `steer_timeout` / `steer_evict` / `break`)
+ * plus the step-lag card and the six-count breakdown. A rate whose sample is
+ * under 20 prints 「数据不足（样本 N）」 — the three-state rule is the server's,
+ * this block must never turn "0 of 3" into `0.0%`. `steer_evict > 3 %` means
+ * `budget.messages` and the real steer volume disagree, so both the card and
+ * the section get the warn tone.
+ *
+ * Reuses the context-health CSS (`insights-health*`) on purpose: it is the
+ * same "counters + one warn" shape, and a second style sheet for it would be
+ * a second set of colours to keep in sync.
+ */
+function DeliveryBlock({ data }: { data: DeliveryData }) {
+  const insufficient = (sample: number) => t('insights.delivery.insufficient', { n: sample });
+
+  if (isDeliveryEmpty(data)) {
+    return (
+      <section className="insights-health" data-testid="insights-delivery" data-state="empty">
+        <div className="insights-card-head">
+          <div>
+            <h2 className="insights-card-label">{t('insights.delivery.title')}</h2>
+            <p className="insights-hint">{t('insights.delivery.hint')}</p>
+          </div>
+        </div>
+        <p className="insights-health-note" data-testid="insights-delivery-empty">
+          {t('insights.delivery.empty')}
+        </p>
+        <p className="insights-hint">{t('insights.delivery.emptyHint')}</p>
+      </section>
+    );
+  }
+
+  const warn = isEvictOverBudget(data);
+  const lagValue =
+    data.step_lag.samples > 0
+      ? t('insights.delivery.stepLagValue', {
+          p50: formatSteps(data.step_lag.p50),
+          p95: formatSteps(data.step_lag.p95),
+        })
+      : insufficient(0);
+
+  return (
+    <section
+      className="insights-health"
+      data-testid="insights-delivery"
+      data-level={warn ? 'warn' : 'ok'}
+    >
+      <div className="insights-card-head">
+        <div>
+          <h2 className="insights-card-label">{t('insights.delivery.title')}</h2>
+          <p className="insights-hint">{t('insights.delivery.hint')}</p>
+        </div>
+        {warn && (
+          <p className="insights-health-pill is-warn" data-testid="insights-delivery-warn">
+            {t('insights.delivery.evictWarn')}
+          </p>
+        )}
+      </div>
+
+      <div className="insights-health-metrics">
+        {deliveryRateCards(data).map((card) => (
+          <div
+            className={clsx(
+              'insights-health-metric',
+              card.key === 'steer_evict' && warn && 'is-warn',
+            )}
+            key={card.key}
+            data-testid={card.testId}
+            data-insufficient={card.rate.insufficient ? 'true' : 'false'}
+          >
+            <span className="insights-card-label">{t(card.labelKey)}</span>
+            <span className="insights-value">{rateText(card.rate, insufficient)}</span>
+            <span className="insights-hint">{t(card.hintKey)}</span>
+          </div>
+        ))}
+        <div className="insights-health-metric" data-testid="insights-delivery-lag">
+          <span className="insights-card-label">{t('insights.delivery.stepLag')}</span>
+          <span className="insights-value">{lagValue}</span>
+          <span className="insights-hint">{t('insights.delivery.stepLagHint')}</span>
+        </div>
+      </div>
+
+      {warn && (
+        <p
+          className="insights-health-note is-warn"
+          role="status"
+          data-testid="insights-delivery-warn-note"
+        >
+          {t('insights.delivery.evictWarnBody', {
+            n: data.counts.evicted_total,
+            rate: formatPercent(data.rates.steer_evict.value),
+          })}
+        </p>
+      )}
+
+      <div data-testid="insights-delivery-counts">
+        <p className="insights-card-label">{t('insights.delivery.counts')}</p>
+        <div className="insights-health-metrics">
+          {deliveryCountRows(data).map((row) => (
+            <div className="insights-health-metric" key={row.key} data-testid={row.testId}>
+              <span className="insights-card-label">{t(row.labelKey)}</span>
+              <span className="insights-value">{row.value}</span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function InsightsPage() {
   // Copy is read through `t()`, so a language switch must re-render the page.
   useLang();
@@ -286,12 +410,16 @@ export function InsightsPage() {
   const [reload, setReload] = useState(0);
   const [phase, setPhase] = useState<Phase>(supported ? 'loading' : 'unsupported');
   const [data, setData] = useState<InsightsData | null>(null);
+  // `null` means "this service cannot answer the delivery board" (an older
+  // daemon 404s the route): the whole column is hidden, never shown as zeros.
+  const [delivery, setDelivery] = useState<DeliveryData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!supported) {
       setPhase('unsupported');
       setData(null);
+      setDelivery(null);
       return;
     }
     if (!transport) {
@@ -303,14 +431,23 @@ export function InsightsPage() {
     setError(null);
     void (async () => {
       try {
-        const raw = await transport.transport.request<unknown>(
-          'GET',
-          insightsPath(range),
-          undefined,
-          { signal: controller.signal },
-        );
+        // Both boards read the same event log; the delivery one rides on the
+        // context request so one loading state covers the page. A daemon that
+        // predates `/insights/delivery` 404s — that hides the column instead of
+        // failing the whole page.
+        const [raw, deliveryRaw] = await Promise.all([
+          transport.transport.request<unknown>('GET', insightsPath(range), undefined, {
+            signal: controller.signal,
+          }),
+          transport.transport
+            .request<unknown>('GET', deliveryInsightsPath(range), undefined, {
+              signal: controller.signal,
+            })
+            .catch(() => null),
+        ]);
         if (controller.signal.aborted) return;
         setData(parseInsights(raw));
+        setDelivery(deliveryRaw === null ? null : parseDelivery(deliveryRaw));
         setPhase('ready');
       } catch (cause) {
         if (controller.signal.aborted || isAbortError(cause)) return;
@@ -397,10 +534,16 @@ export function InsightsPage() {
       )}
 
       {empty && data && (
-        <div className="insights-state" data-testid="insights-empty">
-          <p className="insights-state-title">{t('insights.empty.title')}</p>
-          <p className="insights-hint">{t('insights.empty.body')}</p>
-        </div>
+        <>
+          <div className="insights-state" data-testid="insights-empty">
+            <p className="insights-state-title">{t('insights.empty.title')}</p>
+            <p className="insights-hint">{t('insights.empty.body')}</p>
+          </div>
+          {/* The delivery board can still have its own (empty) answer here: a
+              new home has no turns *and* no steers, and the column must read
+              「还没有中途投递数据」 rather than a row of 0 %. */}
+          {delivery && <DeliveryBlock data={delivery} />}
+        </>
       )}
 
       {phase === 'ready' && data && !empty && (
@@ -457,6 +600,10 @@ export function InsightsPage() {
               <TriggerBars data={data} />
             </section>
           </div>
+
+          {/* Mid-turn delivery (§9) sits right under the context cards: both
+              boards answer "what did this window cost me?". */}
+          {delivery && <DeliveryBlock data={delivery} />}
 
           {data.context_health && <ContextHealthBlock health={data.context_health} />}
 

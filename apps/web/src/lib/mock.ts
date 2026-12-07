@@ -777,6 +777,52 @@ export class MockTransport implements Transport {
     };
   }
 
+  /**
+   * Deterministic demo payload for `GET /api/insights/delivery` (`?mock=1`).
+   *
+   * 7 days is a healthy window (evictions under the 3 % budget); 30/90 days
+   * cross it, so the switch demonstrates both the plain and the warn state of
+   * the delivery column.
+   */
+  private deliveryPayload(days: number): Record<string, unknown> {
+    const steered = 42;
+    const queuedBusy = 30;
+    const dropped = { timeout: 3, no_boundary: 1, aborted: 1, failed: 0, user: 1 };
+    const evicted = days >= 30 ? 6 : 1;
+    const turns = 397;
+    const broken = 4;
+    const evict = evicted / steered;
+    return {
+      generated_at: now(),
+      window_days: days,
+      counts: {
+        steered,
+        dropped,
+        broken,
+        break_failed: 1,
+        evicted_total: evicted,
+        queued_busy: queuedBusy,
+        turns,
+      },
+      rates: {
+        steer_used: {
+          value: steered / (steered + queuedBusy),
+          insufficient: false,
+          sample: steered + queuedBusy,
+        },
+        steer_timeout: {
+          value: dropped.timeout / (steered + Object.values(dropped).reduce((a, b) => a + b, 0)),
+          insufficient: false,
+          sample: steered + Object.values(dropped).reduce((a, b) => a + b, 0),
+        },
+        steer_evict: { value: evict, insufficient: false, sample: steered },
+        break: { value: broken / turns, insufficient: false, sample: turns },
+      },
+      step_lag: { p50: 1.5, p95: 4, samples: 40 },
+      flags: { steer_evict_over_budget: evict > 0.03, steer_evict_threshold: 0.03 },
+    };
+  }
+
   private emit(
     type: NiniEvent['type'],
     session: string | null,
@@ -881,6 +927,10 @@ export class MockTransport implements Transport {
       const days = Math.max(1, Math.min(365, Number(query.get('days') ?? '7') || 7));
       const limit = Math.max(1, Math.min(200, Number(query.get('limit') ?? '50') || 50));
       return ok(this.insightPayload(days, limit));
+    }
+    if (method === 'GET' && pathname === '/api/insights/delivery') {
+      const days = Math.max(1, Math.min(365, Number(query.get('days') ?? '7') || 7));
+      return ok(this.deliveryPayload(days));
     }
     if (pathname === '/api/sessions' && method === 'GET') {
       return ok({ items: [...this.sessions.values()] });

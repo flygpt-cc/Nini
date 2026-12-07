@@ -482,7 +482,205 @@ async def build_report(runtime: Any, settings: Any, *, days: int, limit: int) ->
     )
 
 
+# --------------------------------------------------------------- mid-turn delivery
+# Design §9 answers four questions about mid-turn delivery from the same event
+# log the context board reads: did the user actually steer instead of queueing
+# (``steer_used``), how often did the 90 s steer timeout give up
+# (``steer_timeout``), did the context window evict a steer the model had read
+# (``steer_evict``), and how often was a live turn broken (``break``). Counts
+# are reported next to the rates so a rate can always be re-derived by hand.
+#
+# Every rate carries ``insufficient`` instead of pretending "0 of 3" is a rate:
+# under :data:`DELIVERY_MIN_SAMPLE` denominator events the value is withheld and
+# the board prints 「数据不足（样本 n）」. That three-state rule is §9's, not an
+# invention here — a 1-steer week reading "100 %" is worse than no number.
+
+#: Below this many samples a rate is withheld (`insufficient: true`).
+DELIVERY_MIN_SAMPLE = 20
+#: `steers_evicted / turn.steered` above this means `budget.messages` and the
+#: real steer volume disagree (§7.6): the warning the board must show.
+EVICT_WARN_RATIO = 0.03
+
+#: The five reasons `turn.steer_dropped` can carry (`Agent._settle_steers`
+#: passes ``no_boundary`` / ``timeout`` / ``aborted`` / ``failed``, and a user
+#: withdrawal is ``user``). Anything else is a newer core: it still feeds the
+#: denominators, it just has no bucket of its own.
+DROP_REASONS = ("timeout", "no_boundary", "aborted", "failed", "user")
+
+#: Event types folded into `/api/insights/delivery`. A single pass, so the
+#: counts and the rates are guaranteed to describe the same rows.
+DELIVERY_EVENTS = (
+    "turn.steered",
+    "turn.steer_dropped",
+    "turn.finished",
+    "turn.broken",
+    "turn.break_failed",
+    "turn.started",
+    "prompt.queued",
+)
+
+_DELIVERY_SQL = f"""
+SELECT type,
+       json_extract(data, '$.reason')          AS reason,
+       json_extract(data, '$.steers_evicted')  AS steers_evicted,
+       json_extract(data, '$.step')            AS step,
+       json_extract(data, '$.submitted_step')  AS submitted_step
+  FROM events
+ WHERE ts >= ?
+   AND json_valid(data)
+   AND type IN ({", ".join("?" for _ in DELIVERY_EVENTS)})
+"""
+
+
+def _as_int(value: Any) -> int:
+    """A JSON number from ``json_extract``, tolerant of strings and ``null``.
+
+    A hand-edited row or a newer core writing ``"3"`` must not turn a metrics
+    read into a 500 — the counter is decoration for a rate that is already
+    guarded by the three-state rule.
+    """
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _three_state(numerator: int, denominator: int) -> dict[str, Any]:
+    """One rate plus the evidence needed to read it (design §9 three-state rule).
+
+    * ``denominator == 0``  → no events at all: ``value: null``, ``sample: 0``;
+    * ``denominator < 20``  → too few to read: ``value: null``, ``sample: n``;
+    * otherwise             → ``value`` in ``0..1`` and ``sample: n``.
+
+    ``insufficient: true`` always means "do not print a percentage", which is
+    why ``value`` is ``null`` rather than 0 — the two are different claims.
+    """
+    if denominator <= 0:
+        return {"value": None, "insufficient": True, "sample": 0}
+    if denominator < DELIVERY_MIN_SAMPLE:
+        return {"value": None, "insufficient": True, "sample": denominator}
+    return {
+        "value": _round(numerator / denominator),
+        "insufficient": False,
+        "sample": denominator,
+    }
+
+
+def _delivery_aggregate(rows: list[Any], *, window_days: int, generated_at: str) -> dict[str, Any]:
+    """Fold the delivery event rows into the response body (pure; no I/O)."""
+    dropped: dict[str, int] = dict.fromkeys(DROP_REASONS, 0)
+    dropped_total = 0
+    steered = queued_busy = broken = break_failed = turns = 0
+    evicted_total = 0
+    lags: list[float] = []
+
+    for row in rows:
+        kind = str(row[0] or "")
+        if kind == "turn.steered":
+            steered += 1
+            step, submitted = row[3], row[4]
+            if step is not None and submitted is not None:
+                # §9: `step - submitted_step` is a **step count**, never
+                # seconds. A negative value can only come from a future core
+                # (the two fields are stamped inside one turn); it is clamped
+                # so one bad row cannot drag p50 below zero, and it still
+                # counts as a sample.
+                lags.append(float(max(0, _as_int(step) - _as_int(submitted))))
+        elif kind == "turn.steer_dropped":
+            dropped_total += 1
+            reason = str(row[1] or "")
+            if reason in dropped:
+                dropped[reason] += 1
+        elif kind == "turn.finished":
+            evicted_total += _as_int(row[2])
+        elif kind == "turn.broken":
+            broken += 1
+        elif kind == "turn.break_failed":
+            break_failed += 1
+        elif kind == "turn.started":
+            turns += 1
+        elif kind == "prompt.queued":
+            # §9 / P1-3: a prompt that had to wait is the counterfactual to a
+            # steer — the user wanted in, but delivery had no boundary to use.
+            queued_busy += 1
+
+    # §9 denominators, verbatim:
+    #   steer_used    = steered / (steered + queued_busy)
+    #   steer_timeout = dropped(timeout) / (steered + all dropped)
+    #   steer_evict   = sum(steers_evicted) / steered
+    #   break         = broken / turn.started
+    steer_used = _three_state(steered, steered + queued_busy)
+    steer_timeout = _three_state(dropped["timeout"], steered + dropped_total)
+    steer_evict = _three_state(evicted_total, steered)
+    break_rate = _three_state(broken, turns)
+
+    return {
+        "generated_at": generated_at,
+        "window_days": window_days,
+        "counts": {
+            "steered": steered,
+            "dropped": dropped,
+            "broken": broken,
+            "break_failed": break_failed,
+            "evicted_total": evicted_total,
+            "queued_busy": queued_busy,
+            "turns": turns,
+        },
+        "rates": {
+            "steer_used": steer_used,
+            "steer_timeout": steer_timeout,
+            "steer_evict": steer_evict,
+            "break": break_rate,
+        },
+        "step_lag": {
+            "p50": _round(_percentile(lags, 0.50)) if lags else None,
+            "p95": _round(_percentile(lags, 0.95)) if lags else None,
+            "samples": len(lags),
+        },
+        "flags": {
+            # The warn is only meaningful once the rate itself is readable: a
+            # single evicted steer in a 1-steer week is 100 % and says nothing.
+            "steer_evict_over_budget": bool(
+                steer_evict["value"] is not None and steer_evict["value"] > EVICT_WARN_RATIO
+            ),
+            "steer_evict_threshold": EVICT_WARN_RATIO,
+        },
+    }
+
+
+async def build_delivery_report(runtime: Any, settings: Any, *, days: int) -> dict[str, Any]:
+    """Read the event log and fold it into the ``/api/insights/delivery`` body.
+
+    Imported opencode history needs no filter here: the importer writes
+    sessions/messages/parts, never ``turn.*`` or ``prompt.queued`` events, so
+    imported rows cannot reach these denominators.
+    """
+    at = now()
+    since = iso(at - timedelta(days=days))
+    async with _reader(runtime, settings) as connection:
+        rows = await _fetch(connection, _DELIVERY_SQL, (since, *DELIVERY_EVENTS))
+    return _delivery_aggregate(rows, window_days=days, generated_at=iso(at))
+
+
 # ----------------------------------------------------------------------- route
+@router.get("/insights/delivery")
+async def insights_delivery(request: Request, days: int = DAYS_DEFAULT):
+    """``GET /api/insights/delivery?days=7`` — read-only mid-turn delivery board.
+
+    * ``days`` — 1..90 (422 otherwise), the window over ``events.ts``.
+
+    A brand-new home (no ``events`` table, or no delivery events in the window)
+    is not an error: every counter is 0 and every rate is ``insufficient`` with
+    ``sample: 0``, which the board renders as 「还没有中途投递数据」.
+    """
+    if not DAYS_MIN <= days <= DAYS_MAX:
+        raise unprocessable(f"days must be between {DAYS_MIN} and {DAYS_MAX}")
+    runtime = getattr(request.app.state, "runtime", None)
+    if runtime is None:
+        raise unprocessable("no runtime is attached to this daemon")
+    return await build_delivery_report(runtime, request.app.state.settings, days=days)
+
+
 @router.get("/insights/context")
 async def insights_context(request: Request, days: int = DAYS_DEFAULT, limit: int = LIMIT_DEFAULT):
     """``GET /api/insights/context?days=7&limit=50`` — read-only aggregate.
@@ -504,7 +702,10 @@ async def insights_context(request: Request, days: int = DAYS_DEFAULT, limit: in
 
 
 __all__ = [
+    "DELIVERY_MIN_SAMPLE",
+    "EVICT_WARN_RATIO",
     "INSIGHTS_CONTEXT",
+    "build_delivery_report",
     "build_report",
     "event_db_path",
     "insights_available",
