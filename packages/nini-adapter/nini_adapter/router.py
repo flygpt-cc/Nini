@@ -32,7 +32,7 @@ import json
 import logging
 import os
 from collections import deque
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -78,6 +78,17 @@ def _prompt_params(runtime: Any) -> frozenset[str]:
         return frozenset(inspect.signature(inner).parameters)
     except (TypeError, ValueError):  # pragma: no cover - exotic callables
         return frozenset()
+
+
+def _declares(runtime: Any, bit: str) -> bool:
+    """True when *runtime*'s handshake explicitly declares capability *bit*.
+
+    A capability is a fact an agent states about itself (``turn.events`` in
+    core's ``info()``, an adapter's ``capabilities`` map), never a ``hasattr``
+    guess: a runtime that has a method it cannot serve must answer "no" here.
+    """
+    capabilities = getattr(runtime, "capabilities", None)
+    return isinstance(capabilities, Mapping) and bool(capabilities.get(bit))
 
 
 def _accepts_delivery(runtime: Any) -> bool:
@@ -933,6 +944,111 @@ class AgentRouter:
             if callable(getattr(runtime, "set_session_model", None)):
                 return True
         return False
+
+    # -------------------------------------------- runtime feature bits (§29/33/34)
+    def turn_events_supported(self) -> bool:
+        """True when a **connected** agent publishes contract §29 turn events.
+
+        ``turn.events`` is a runtime feature, not a daemon one: core lists it in
+        its handshake, and an adapter forwards it only once it implements §29.
+        The router used to drop these bits on the floor — ``/api/info`` looked at
+        the router's own ``info()`` payload, which is core's, so a multi-agent
+        daemon advertised no turn events at all even when its core published
+        them. Answered from the agents that are up, exactly like
+        :meth:`delivery_supported`: no cold-start guess, and ``start()`` warms a
+        configured core (see :meth:`_warm_core`), which is where the bit comes
+        from in the default configuration.
+        """
+        return self._any_agent_declares("turn.events")
+
+    def turn_checkpoint_supported(self) -> bool:
+        """True when a **connected** agent emits contract §34 ``turn.checkpoint``.
+
+        Same rule as :meth:`turn_events_supported`: the bit is read from the
+        live agents' own declarations, never guessed for a cold profile.
+        """
+        return self._any_agent_declares("turn.checkpoint")
+
+    def subagents_supported(self) -> bool:
+        """True when a **connected** agent can answer the read-only §33 reads.
+
+        core implements ``subagent_summary``/``subagent_summaries`` (its wrapper
+        exposes them), so the built-in profile is the usual "yes"; an adapter
+        proxy only binds those two methods after it declared
+        ``sessions.subagents``. No cold-start guess — with nothing up, the answer
+        is ``False`` so a client does not render a children panel that 501s.
+        """
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            if callable(getattr(runtime, "subagent_summaries", None)):
+                return True
+            if _declares(runtime, "sessions.subagents"):
+                return True
+        return False
+
+    def _any_agent_declares(self, bit: str) -> bool:
+        """True when at least one connected agent's handshake declares *bit*."""
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            if _declares(runtime, bit):
+                return True
+        return False
+
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Contract §33.1: each parent's aggregate from the agent that owns it.
+
+        Only **bound** parents are answered: the service asks right after the
+        list/detail read that bound every row, and guessing a cold agent for an
+        unbound id is exactly the mis-route :meth:`_use` refuses. A broken agent
+        is logged and skipped — a read model must not fail the whole page.
+        """
+        grouped: dict[str, list[str]] = {}
+        for parent_id in parent_ids:
+            key = str(parent_id)
+            agent_id = self.bindings.get(key)
+            if agent_id is not None:
+                grouped.setdefault(agent_id, []).append(key)
+        found: dict[str, dict[str, Any]] = {}
+        for agent_id, ids in grouped.items():
+            try:
+                runtime = await self.registry.acquire(agent_id)
+            except Exception as exc:  # noqa: BLE001 - one agent must not blind the page
+                log.warning("agent %s did not start for subagent summaries: %s", agent_id, exc)
+                continue
+            try:
+                hook = getattr(runtime, "subagent_summaries", None)
+                if callable(hook):
+                    found.update(await hook(ids))
+            except Exception as exc:  # noqa: BLE001 - a read model must not fail the page
+                log.warning("agent %s did not summarize subagents: %s", agent_id, exc)
+            finally:
+                self.registry.release(agent_id)
+        return found
+
+    async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
+        """One parent's §33 aggregate, asked from the agent that owns it.
+
+        Routed through :meth:`_use` (not a bare binding lookup): the children
+        route already 404'd through the router, so the id is known and an
+        unbound pre-switch row is adopted by core exactly like every other
+        per-session call. An owner without the hook is refused with
+        :class:`SubagentsUnsupported` (→ 501), never an empty aggregate that a
+        client would read as "this parent has no children".
+        """
+        async with self._use(parent_id) as runtime:
+            hook = getattr(runtime, "subagent_summary", None)
+            if not callable(hook):
+                raise SubagentsUnsupported(
+                    f"agent {runtime.agent_id!r} cannot list subagents (no `sessions.subagents`)"
+                )
+            summary = await hook(parent_id)
+            return dict(summary) if isinstance(summary, Mapping) else {}
 
     async def _history_runtime(self, agent_id: str) -> RemoteRuntime:
         """The runtime for *agent_id*, acquired for one history call.

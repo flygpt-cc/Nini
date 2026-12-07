@@ -215,3 +215,19 @@ def test_patch_model_on_an_acp_session_is_a_501_and_keeps_the_row(multi_agent) -
             assert after["title"] == before["title"]
 
     asyncio.run(scenario())
+
+
+def test_info_forwards_the_core_profiles_runtime_feature_bits(multi_agent) -> None:
+    """The router used to drop every agent capability bit except its own hooks.
+
+    `turn.events` / `turn.checkpoint` live in core's handshake and
+    `sessions.subagents` is core's read-only §33 API; a multi-agent daemon must
+    advertise all three from the core profile it warmed at boot, even though the
+    ACP agent in the catalogue cannot serve them.
+    """
+    with httpx.Client(base_url=multi_agent.http, headers=multi_agent.headers, timeout=30) as api:
+        capabilities = api.get("/api/info").json()["capabilities"]
+    for bit in ("turn.events", "turn.checkpoint", "sessions.subagents"):
+        assert bit in capabilities, bit
+    # The same payload must not repeat a bit (see `test_health` for the stub case).
+    assert len(capabilities) == len(set(capabilities))

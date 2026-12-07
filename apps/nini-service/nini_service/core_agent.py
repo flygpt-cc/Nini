@@ -305,6 +305,27 @@ class CoreAgentRuntime:
     async def delete_session(self, session_id: str) -> None:
         await self.runtime.delete_session(session_id)
 
+    async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
+        """Contract §33.1 aggregate, straight from the built-in store.
+
+        Without this delegate the wrapper hid a feature the core runtime has:
+        `AgentRouter.subagents_supported` (and `/api/info`) sees one agent that
+        cannot answer the read-only §33 reads, so a multi-agent daemon advertised
+        no `sessions.subagents` bit. An older core without the hook answers `{}`
+        — "no children" is the honest empty aggregate, not an error.
+        """
+        hook = getattr(self.runtime, "subagent_summaries", None)
+        if not callable(hook):
+            return {}
+        return dict(await hook(parent_ids))
+
+    async def subagent_summary(self, parent_id: str) -> dict[str, Any]:
+        """One parent's §33 aggregate from the built-in store."""
+        hook = getattr(self.runtime, "subagent_summary", None)
+        if not callable(hook):
+            return {"total": 0, "running": 0, "descendants": 0, "children": []}
+        return dict(await hook(parent_id))
+
     async def list_messages(self, session_id: str, limit: int = 200) -> list[Any]:
         return await self.runtime.list_messages(session_id, limit)
 
