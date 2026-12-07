@@ -20,6 +20,7 @@ import {
   pauseText,
   type CheckpointMarker,
 } from '../lib/checkpoint';
+import { errorCopyText, messageCopyAction } from '../lib/copySource';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
@@ -47,6 +48,7 @@ import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { AgentBadge, AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
+import { CopyButton } from './CopyButton';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
@@ -371,6 +373,8 @@ const SystemPart = memo(function SystemPart({ id }: { id: string }) {
 const TurnErrorRow = memo(function TurnErrorRow({ id }: { id: string }) {
   useLang();
   const message = useStore((state) => state.messageById[id]);
+  /** The error block's own content: machine code + provider/model (no chips). */
+  const copyText = useStore((state) => errorCopyText(state.messageById[id]?.data));
   if (!message) return null;
   const data = message.data ?? {};
   const code = data.error || 'error';
@@ -388,6 +392,7 @@ const TurnErrorRow = memo(function TurnErrorRow({ id }: { id: string }) {
             : t('chat.turn.error.detailPlain', { code })}
         </span>
       </span>
+      {copyText && <CopyButton text={copyText} className="turn-error-copy" />}
       <time className="turn-error-time" dateTime={message.created_at}>
         {timeAgo(message.created_at)}
       </time>
@@ -400,6 +405,15 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
   useLang();
   const message = useStore((state) => state.messageById[id]);
   const partIds = useStore((state) => state.parts[id] ?? EMPTY_IDS);
+  /**
+   * The block's copy payload: the raw `text` parts (markdown source, verbatim).
+   * A string selector, so a token delta elsewhere does not re-render the header;
+   * `null` for a tool-only / reasoning-only message, and then no button renders.
+   */
+  const copyText = useStore((state) => {
+    const ids = state.parts[id] ?? EMPTY_IDS;
+    return messageCopyAction(ids.map((partId) => state.partById[partId]));
+  });
   if (!message) return null;
   const streaming = message.status === 'streaming';
   // No usage means no label: an engine notice (checkpoint / empty / tool-only)
@@ -418,6 +432,7 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
             {message.usage?.reasoning_tokens ? ` (r ${message.usage.reasoning_tokens})` : ''} tokens
           </span>
         )}
+        {copyText && <CopyButton text={copyText} className="msg-copy" />}
       </header>
       <div className="msg-body">
         {message.role === 'user' && message.data?.steer_of && (

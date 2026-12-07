@@ -1,8 +1,33 @@
 import { memo } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
+import { codeCopyText } from '../lib/copySource';
+import { CopyButton } from './CopyButton';
+
 const REMARK_PLUGINS = [remarkGfm];
+
+/**
+ * Every fenced block gets its own copy button.
+ *
+ * The button is a **sibling** of `<pre>` inside a positioned wrapper, not a
+ * child: `.md pre` scrolls horizontally, so an absolutely positioned child would
+ * scroll away with the code. The payload comes from the rendered children
+ * (`codeCopyText`), which keeps only text — the `language-*` class is a hint,
+ * not part of the code.
+ */
+const COMPONENTS: Components = {
+  pre({ children }) {
+    const text = codeCopyText(children);
+    if (!text) return <pre>{children}</pre>;
+    return (
+      <div className="code-block">
+        <pre>{children}</pre>
+        <CopyButton text={text} code className="code-copy" />
+      </div>
+    );
+  },
+};
 
 /**
  * GFM markdown; code highlighting is intentionally left to CSS (no highlighter dep).
@@ -11,7 +36,9 @@ const REMARK_PLUGINS = [remarkGfm];
 export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return (
     <div className="md">
-      <ReactMarkdown remarkPlugins={REMARK_PLUGINS}>{text}</ReactMarkdown>
+      <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={COMPONENTS}>
+        {text}
+      </ReactMarkdown>
     </div>
   );
 });
