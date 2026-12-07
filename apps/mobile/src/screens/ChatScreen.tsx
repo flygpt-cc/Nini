@@ -28,6 +28,7 @@ import { ErrorRow } from '../components/ErrorRow';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
 import { QueueBar } from '../components/QueueBar';
+import { RunningMark } from '../components/RunningMark';
 import { SubagentRow } from '../components/SubagentRow';
 import { SteerChipRow } from '../components/SteerChip';
 import { ToolRunRow, type RunPartEntry } from '../components/ToolRunRow';
@@ -1070,7 +1071,11 @@ export function ChatScreen({
               {aborting || sending ? (
                 <ActivityIndicator size="small" color={colors.error} />
               ) : (
-                <Text style={styles.stopText}>{t('action.stop')}</Text>
+                <View style={styles.stopLabel}>
+                  {/* A turn is running: the Stop slot breathes (design §4 → brand). */}
+                  <RunningMark />
+                  <Text style={styles.stopText}>{t('action.stop')}</Text>
+                </View>
               )}
             </Pressable>
           ) : null}
@@ -1638,6 +1643,11 @@ const makeStyles = (colors: Palette) =>
       fontSize: 12,
       fontWeight: '700',
       color: colors.error,
+    },
+    stopLabel: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs,
     },
     pressed: {
       opacity: 0.65,

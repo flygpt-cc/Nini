@@ -29,6 +29,7 @@ import {
 } from '../transcript/blocks';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { PartRow } from './PartRow';
+import { RunningMark, runningTextColor } from './RunningMark';
 
 /** One part the caller resolved through its id, plus the owning message's stamp. */
 export interface RunPartEntry {
@@ -45,12 +46,16 @@ export interface ToolRunRowProps {
   inline?: boolean;
 }
 
-/** `chat.tools.*` key → tone: outcomes are error/warn, the tally is neutral. */
-const SEGMENT_TONE: Record<string, 'neutral' | 'error' | 'warn' | 'success'> = {
+/**
+ * `chat.tools.*` key → tone: outcomes are error, the tally is neutral, and
+ * `active` (a tool call still in flight) is *brand* — it means "happening now",
+ * not "something went wrong". Only `failed` / `denied` are alarm-coloured.
+ */
+const SEGMENT_TONE: Record<string, 'neutral' | 'error' | 'brand' | 'success'> = {
   'chat.tools.summary': 'neutral',
   'chat.tools.failed': 'error',
   'chat.tools.denied': 'error',
-  'chat.tools.active': 'warn',
+  'chat.tools.active': 'brand',
   'chat.tools.approved': 'success',
 };
 
@@ -96,15 +101,21 @@ export function ToolRunRow({ parts, durationMs, inline = false }: ToolRunRowProp
       >
         <Text style={styles.caret}>{open ? '▾' : '▸'}</Text>
         <Text style={styles.gear}>⚙</Text>
-        {segments.map((segment, index) => (
-          <Text
-            key={segment.key}
-            style={[styles.segment, { color: toneColor(SEGMENT_TONE[segment.key], colors) }]}
-          >
-            {index > 0 ? '· ' : ''}
-            {segmentText(segment)}
-          </Text>
-        ))}
+        {segments.map((segment, index) => {
+          // `N 进行中`: the one segment that breathes (design §4 → brand).
+          const running = segment.key === 'chat.tools.active';
+          return (
+            <View key={segment.key} style={styles.segmentGroup}>
+              {index > 0 ? <Text style={[styles.segment, { color: colors.faint }]}>·</Text> : null}
+              {running ? <RunningMark style={styles.segmentMark} /> : null}
+              <Text
+                style={[styles.segment, { color: toneColor(SEGMENT_TONE[segment.key], colors) }]}
+              >
+                {segmentText(segment)}
+              </Text>
+            </View>
+          );
+        })}
         {duration ? <Text style={styles.duration}>{duration}</Text> : null}
       </Pressable>
       {open ? body : null}
@@ -118,11 +129,11 @@ function segmentText(segment: SummarySegment): string {
 }
 
 function toneColor(
-  tone: 'neutral' | 'error' | 'warn' | 'success' | undefined,
+  tone: 'neutral' | 'error' | 'brand' | 'success' | undefined,
   colors: Palette,
 ): string {
   if (tone === 'error') return colors.error;
-  if (tone === 'warn') return colors.warn;
+  if (tone === 'brand') return runningTextColor(colors);
   if (tone === 'success') return colors.successMuted;
   return colors.muted;
 }
@@ -165,6 +176,14 @@ const makeStyles = (colors: Palette) =>
     segment: {
       fontSize: 12,
       fontWeight: '600',
+    },
+    segmentGroup: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: spacing.xs / 2,
+    },
+    segmentMark: {
+      fontSize: 8,
     },
     duration: {
       fontSize: 10,

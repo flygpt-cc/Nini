@@ -21,6 +21,7 @@ import { childMetaLine } from '../sessions/subagent-copy';
 import { parseSubagentChild, type SubagentChild } from '../sessions/subagents';
 import type { SubagentBlock } from '../transcript/blocks';
 import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { RunningMark, runningTextColor } from './RunningMark';
 
 export interface SubagentRowProps {
   block: SubagentBlock;
@@ -52,7 +53,11 @@ export function SubagentRow({ block, onOpenChild }: SubagentRowProps) {
         style={({ pressed }) => [styles.head, pressed && canExpand ? styles.pressed : null]}
       >
         <Text style={[styles.glyph, { color: colors.indigo }]}>⇉</Text>
-        <Text style={styles.label} numberOfLines={1}>
+        {block.running > 0 ? <RunningMark /> : null}
+        <Text
+          style={[styles.label, block.running > 0 ? { color: runningTextColor(colors) } : null]}
+          numberOfLines={1}
+        >
           {label}
         </Text>
         {canExpand ? <Text style={styles.caret}>{open ? '⌄' : '›'}</Text> : null}
