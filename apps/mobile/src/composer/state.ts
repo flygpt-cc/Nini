@@ -107,26 +107,17 @@ export function composerVisual(input: ComposerInput): ComposerVisual {
 }
 
 /**
- * Label copy key — the second, colour-independent focus signal (the doc's
- * accessibility requirement: `输入` → `输入中`, never brand colour alone).
+ * Key hint for a *running* turn — `null` the rest of the time.
+ *
+ * The phone has no `ctrl`, so the two mid-turn intents live on the send slot:
+ * tap steers (with a draft) and hold queues. That sentence is painted at the
+ * tail of the context row only while it is true; a standing hint line under
+ * the input was noise (2026-12-07). Without `prompt.steer` a tap aborts, so the
+ * copy must say stop, never promise a steer.
  */
-export function composerLabelKey(input: ComposerInput): string {
-  const state = composerState(input);
-  if (state === 'offline') return 'mobile.composer.label.offline';
-  if (input.focused) return 'mobile.composer.label.typing';
-  return 'mobile.composer.label';
-}
-
-/**
- * Right-hand key hint key. `null` = paint nothing (offline: no fake key).
- * Phones show the compact `⏎`; wide screens show `⏎ 发送`.
- */
-export function composerHintKey(input: ComposerInput, compact: boolean): string | null {
-  const state = composerState(input);
-  if (state === 'offline') return null;
-  if (state === 'running')
-    return input.steer && input.hasText ? 'mobile.steer.hint' : 'mobile.composer.hint.stop';
-  return compact ? 'mobile.composer.hint.sendCompact' : 'mobile.composer.hint.send';
+export function composerHintKey(input: ComposerInput): string | null {
+  if (composerState(input) !== 'running') return null;
+  return input.steer && input.hasText ? 'mobile.steer.hint' : 'mobile.composer.hint.stop';
 }
 
 /**

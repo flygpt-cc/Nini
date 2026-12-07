@@ -169,7 +169,7 @@ test('without prompt.steer: send / long-press / stop and the body are byte-ident
   assert.equal(visual.tone, 'stop');
   assert.equal(visual.primary, 'stop');
   assert.equal(
-    composerHintKey({ running: true, hasText: true, steer: false }, true),
+    composerHintKey({ running: true, hasText: true, steer: false }),
     'mobile.composer.hint.stop',
   );
 
@@ -194,7 +194,7 @@ test('a busy tap on send steers the running turn', async () => {
   assert.equal(visual.primary, 'steer');
   assert.equal(visual.tone, 'filled');
   assert.equal(
-    composerHintKey({ running: true, hasText: true, steer: true }, true),
+    composerHintKey({ running: true, hasText: true, steer: true }),
     'mobile.steer.hint',
   );
 

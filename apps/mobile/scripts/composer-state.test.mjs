@@ -60,20 +60,20 @@ execFileSync(
 const {
   composerState,
   composerVisual,
-  composerLabelKey,
   composerHintKey,
   railTarget,
   REDUCED_MOTION_RAIL_OPACITY,
 } = await import(pathToFileURL(path.join(outDir, 'composer', 'state.js')).href);
 
 const {
-  COMPOSER_LABEL_HEIGHT,
+  COMPOSER_ATTACH_WIDTH,
   COMPOSER_PAD_LEFT,
   COMPOSER_PAD_RIGHT,
+  COMPOSER_PRIORITY_WIDTH,
   COMPOSER_RAIL_WIDTH,
+  COMPOSER_ROW_GAP,
   COMPOSER_SEND_SIZE,
   COMPOSER_INPUT_MIN_WIDTH,
-  COMPOSER_FULL_HINT_MIN_WIDTH,
   composerRowLayout,
   composerGutter,
 } = await import(pathToFileURL(path.join(outDir, 'composer', 'row-layout.js')).href);
@@ -96,7 +96,6 @@ test('idle: rail hidden, edge bottom, dim send, label 输入', () => {
   assert.equal(visual.tone, 'dim');
   assert.equal(visual.primary, 'send');
   assert.equal(railTarget(input), 0);
-  assert.equal(composerLabelKey(input), 'mobile.composer.label');
 });
 
 test('focus: rail lit (but no pulse), brand bottom, label 输入中', () => {
@@ -109,7 +108,6 @@ test('focus: rail lit (but no pulse), brand bottom, label 输入中', () => {
   assert.equal(visual.bottomBrand, true);
   assert.equal(visual.tone, 'dim'); // empty draft keeps the outline
   assert.equal(railTarget(input), 1);
-  assert.equal(composerLabelKey(input), 'mobile.composer.label.typing');
 });
 
 test('has text: send becomes a filled brand badge, rail stays lit', () => {
@@ -148,14 +146,21 @@ test('offline: wins over everything, rail faint, no key hint', () => {
   assert.equal(visual.tone, 'dim');
   assert.equal(visual.disabled, true);
   assert.equal(railTarget(input), 1); // stays on screen, just quiet
-  assert.equal(composerLabelKey(input), 'mobile.composer.label.offline');
-  assert.equal(composerHintKey(input, false), null);
+  assert.equal(composerHintKey(input), null);
 });
 
-test('hint mirrors the phone: `⏎ 发送` wide, bare `⏎` at 390, `■ 停止` running', () => {
-  assert.equal(composerHintKey({}, false), 'mobile.composer.hint.send');
-  assert.equal(composerHintKey({}, true), 'mobile.composer.hint.sendCompact');
-  assert.equal(composerHintKey({ running: true }, false), 'mobile.composer.hint.stop');
+test('the only hint is a mid-turn one: nothing idle, stop/steer while running', () => {
+  // No standing hint line any more (2026-12-07): idle / focus / typing paint
+  // nothing at all, so the card is one line shorter.
+  assert.equal(composerHintKey({}), null);
+  assert.equal(composerHintKey({ hasText: true }), null);
+  assert.equal(composerHintKey({ focused: true }), null);
+  // Running keeps the truthful copy: steer when the wire supports it, else stop.
+  assert.equal(composerHintKey({ running: true }), 'mobile.composer.hint.stop');
+  assert.equal(
+    composerHintKey({ running: true, hasText: true, steer: true }),
+    'mobile.steer.hint',
+  );
 });
 
 test('reduced motion keeps the doc 70% freeze point', () => {
@@ -164,28 +169,34 @@ test('reduced motion keeps the doc 70% freeze point', () => {
 
 // ------------------------------------------------------------- row geometry
 
-test('390pt phone: label row + 3px rail + 32pt send all fit with room for input', () => {
+test('390pt phone: one row (attach + input + priority + send) fits the input floor', () => {
   const layout = composerRowLayout(390);
-  // 390 − 2×12 gutter − 12 − 12 padding − 12 prompt − 6 gap − 8 gap − 32 send.
+  // 390 − 2×14 gutter − 14 − 14 padding − (28 attach + 8 + 28 priority + 8 + 32 send).
   assert.equal(layout.cardWidth, 390 - composerGutter(390) * 2);
+  assert.equal(COMPOSER_ATTACH_WIDTH, 28);
+  assert.equal(COMPOSER_PRIORITY_WIDTH, 28);
+  assert.equal(COMPOSER_ROW_GAP, 8);
   assert.equal(
     layout.inputWidth,
-    390 - composerGutter(390) * 2 - COMPOSER_PAD_LEFT - COMPOSER_PAD_RIGHT - 12 - 6 - 8 - 32,
+    390 -
+      composerGutter(390) * 2 -
+      COMPOSER_PAD_LEFT -
+      COMPOSER_PAD_RIGHT -
+      COMPOSER_ATTACH_WIDTH -
+      COMPOSER_ROW_GAP -
+      COMPOSER_PRIORITY_WIDTH -
+      COMPOSER_ROW_GAP -
+      COMPOSER_SEND_SIZE,
   );
   assert.ok(layout.inputWidth >= COMPOSER_INPUT_MIN_WIDTH, `input ${layout.inputWidth}`);
   assert.equal(layout.fits, true);
-  // Phone keeps only `⏎` so the right cluster never wraps.
-  assert.equal(layout.compactHint, true);
-  // The label row is part of the measured composer band, not an overlay.
-  assert.equal(COMPOSER_LABEL_HEIGHT, 18);
+  // The row is one measured line: the old label/hint row is gone.
+  assert.equal('compactHint' in layout, false);
   assert.equal(COMPOSER_RAIL_WIDTH, 3);
   assert.equal(COMPOSER_SEND_SIZE, 32);
 });
 
-test('430 / 834 keep `⏎ 发送`; 320 still fits the 120pt input floor', () => {
-  assert.equal(composerRowLayout(430).compactHint, false);
-  assert.equal(composerRowLayout(834).compactHint, false);
-  assert.equal(COMPOSER_FULL_HINT_MIN_WIDTH, 420);
+test('320 still fits the 120pt input floor; wider panes hand the input more room', () => {
   for (const width of [320, 375, 390, 430, 834, 1024]) {
     const layout = composerRowLayout(width);
     assert.ok(layout.fits, `does not fit at ${width}: ${JSON.stringify(layout)}`);
@@ -212,14 +223,10 @@ test('garbage widths degrade to 0, never NaN geometry', () => {
 test('every composer key exists in Chinese and English', () => {
   const keys = [
     'mobile.composer.aria',
-    'mobile.composer.label',
-    'mobile.composer.label.typing',
-    'mobile.composer.label.offline',
-    'mobile.composer.hint.send',
-    'mobile.composer.hint.sendCompact',
     'mobile.composer.hint.stop',
     'mobile.composer.input.label',
     'mobile.chat.input',
+    'mobile.steer.hint',
   ];
   for (const key of keys) {
     assert.ok(MESSAGES[key], `missing key ${key}`);
@@ -228,13 +235,13 @@ test('every composer key exists in Chinese and English', () => {
   }
 
   setLang('zh');
-  assert.equal(t('mobile.composer.label'), '输入');
-  assert.equal(t('mobile.composer.label.typing'), '输入中');
-  assert.equal(t('mobile.composer.hint.sendCompact'), '⏎');
-  assert.equal(t('mobile.chat.input'), '问点什么…（ / 命令 · @ 上下文 ）');
+  assert.equal(t('mobile.composer.hint.stop'), '⏎ 停止');
+  assert.equal(t('mobile.steer.hint'), '⏎ 插话 · 长按 排队');
+  assert.equal(t('mobile.chat.input'), '问点什么…');
 
   setLang('en');
-  assert.equal(t('mobile.composer.label.typing'), 'Typing');
-  assert.equal(t('mobile.chat.input'), 'Ask anything… ( / commands · @ context )');
+  assert.equal(t('mobile.composer.hint.stop'), '⏎ stop');
+  assert.equal(t('mobile.steer.hint'), '⏎ steer · hold to queue');
+  assert.equal(t('mobile.chat.input'), 'Ask anything…');
   setLang('zh');
 });
