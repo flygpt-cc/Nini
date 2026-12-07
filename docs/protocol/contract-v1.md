@@ -80,7 +80,7 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 | GET | `/api/sessions?limit=30&before=<cursor>` | 列表（游标分页，§27；置顶块 §32）→ `{items, pinned, has_more, next_before}` |
 | POST | `/api/sessions` | `{title?, cwd?, model?}` → Session |
 | GET | `/api/sessions/{id}` | 详情（含 `pinned_at`） |
-| PATCH | `/api/sessions/{id}` | 重命名（§35，只改 title）→ `{session}` |
+| PATCH | `/api/sessions/{id}` | 改名/改目录/换模型（§35、R2.2、§35.5；均只影响后续回合）→ `{session}` |
 | DELETE | `/api/sessions/{id}` | 删除 |
 | POST | `/api/sessions/{id}/pin` | 置顶（§32，幂等）→ `{ok, session}` |
 | DELETE | `/api/sessions/{id}/pin` | 取消置顶（§32，幂等）→ `{ok, session}` |
@@ -1085,7 +1085,7 @@ opencode 真实库（`~/.local/share/opencode/opencode.db`，只读 `mode=ro`）
 
 | 方法 | 路径 | body | 响应 |
 |---|---|---|---|
-| PATCH | `/api/sessions/{id}` | `{"title": "..."}` | `200 {"session": Session}` |
+| PATCH | `/api/sessions/{id}` | `{"title"?, "cwd"?, "model"?}` | `200 {"session": Session}` |
 
 ```bash
 curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
@@ -1133,6 +1133,33 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 - 老客户端不调用 `PATCH` 时行为完全不变；老 service 收到 `PATCH` 会回 `405`，新客户端应先
   看 `/api/info.capabilities` 是否含 `sessions.rename`。
 - `Session` 模型不变（§2 已有 `title`）；存储不变（`sessions.title` 早已存在），无迁移。
+
+### 35.5 同一次 PATCH 换模型（§35 增量，只影响后续回合）
+
+「在已有会话里换模型」不是改默认模型：`PUT /api/providers/default` 只把**新会话**指向新的
+`provider/model`，从不改写已有会话行（它的 docstring 就是这么写的）。而每个回合是按**会话行
+自己的 `sessions.model`** 路由 provider 的，所以已有会话换模型必须写会话行——就是这里。
+
+- **body**：`{"model": "provider/model"}`。与 `title` / `cwd` 一样可选、可组合；**只给
+  `model`** 也是合法 PATCH（不触发 `invalid_patch`），三者都没有才是 `invalid_patch`。
+- **语义**：只影响**后续回合**。`sessions.model` 是回合开始时 `_route_provider` 的输入；
+  正在跑的回合在开始时已经绑定 provider（`turn["provider"]`），切模型不会换掉它，也不会
+  重写历史消息。
+- **不动时间戳/状态**：`updated_at`、`pinned_at`、`status` 逐字节不变——理由与 §35.1 相同
+  （列表排序、游标分页、置顶块都不能被一次编辑弄乱）。
+- **校验（写之前，只读）**：ref 必须是 `provider/model` 且能在 `providers.json` 的 catalogue
+  里路由到一个 provider；否则
+  `422 {"code":"invalid_model_ref"}`（格式不对）/
+  `422 {"code":"model_not_found"}`（catalogue 里没有，或该 provider 不列这个 model）。
+  这两个码与 `PUT /api/providers/default` 完全一致（§26）。**被拒时行不被修改**，也不会写入
+  一个永远路由不到的 model 字符串（那会让后续回合静默回落到默认网关或 503）。
+- **响应与事件**：与 §35.1 相同——`200 {"session": Session}`（`GET /api/sessions/{id}` 同一
+  dump）；模型**真正变化**时广播一条 `session.updated`（`data.session` 是完整 Session），
+  改成同一个 ref 返回 `200` 且不产生事件。
+- **能力位**：`GET /api/info.capabilities` 新增 `"sessions.model"`，与 `sessions.rename` 同样
+  按运行时探测（core 实现了 `set_session_model` 才宣告）。未宣告 = 老 daemon，客户端保持
+  「切换只影响新会话」的旧行为；运行时在但缺少该 hook → `501 {"code":"model_switch_unsupported"}`。
+- **存储**：`sessions.model` 从 v1 就有，无迁移；`Session` 模型不变。
 
 ## 36. 中途投递（`delivery`，增量，向后兼容）
 
@@ -1307,5 +1334,6 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 
 只支持 §28 的 agent 收到 `delivery:"queue"` 会按 `queue: true` 直接送达，不会 409。
 `delivery:"auto"` 打到不支持 §36 的 agent 同样 409——在不支持回合阶段的运行时上无法正确解释 `auto`。
+
 
 

@@ -917,10 +917,10 @@ uv run python scripts/e2e_subagent_task.py          # --verbose 看每步耗时�
 
 ---
 
-## 14. 会话改名与改目录（`PATCH /api/sessions/{id}`，契约 §35 / R2.2）
+## 14. 会话改名、改目录与换模型（`PATCH /api/sessions/{id}`，契约 §35 / R2.2 / §35.5）
 
-`title` 从「只能创建时给」变成「可以改」，R2.2 起同一个 PATCH 还能改 `cwd`；两个字段都
-**只动自己**：`updated_at`、`pinned_at`、`status` 一律不动。这条不是洁癖——`items` 按
+`title` 从「只能创建时给」变成「可以改」，R2.2 起同一个 PATCH 还能改 `cwd`，§35.5 起还能改
+`model`；三个字段都**只动自己**：`updated_at`、`pinned_at`、`status` 一律不动。这条不是洁癖——`items` 按
 `updated_at DESC, id DESC` 排序，`before` / `next_before` 游标也是它算出来的；一次编辑如果
 顺手更新 `updated_at`，会话会在列表里跳到顶部，正在翻页的客户端还会漏行。
 
@@ -994,6 +994,32 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
     `await client.update_session(sid, cwd="/Users/jerry/other-repo")`（两者可同时给）
     → Session dict；`await client.set_pin(sid, True)` / `set_pin(sid, False)` → Session dict。
   - TS：`await client.updateSession(id, { title })`、`await client.setPin(id, true)` → `Session`。
+
+### 14.5 换模型（§35.5，只影响后续回合）
+
+```bash
+curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"model":"mainland/deepseek-flash"}' "$BASE/api/sessions/$SID" \
+  | jq '{model:.session.model, updated_at:.session.updated_at}'
+# → {"model":"mainland/deepseek-flash","updated_at":"2026-12-04T10:37:38.189Z"}   # 时间戳没变
+```
+
+- **为什么需要它**：每个回合按**会话行自己的 `model`** 路由 provider。客户端的模型选择器
+  原来只调 `PUT /api/providers/default`，而那个端点明确「只影响新会话、从不改写已有行」
+  （§26）——所以老会话里换模型等于什么都没发生。想换已有会话，就写这一行。
+- 语义：**只影响后续回合**。正在跑的回合在开始时已经绑定 provider，切模型不会换掉它，历史
+  消息也不重写（与 `cwd` 同一类语义）。
+- 校验：ref 必须是 `provider/model` 且能在 `providers.json` 里路由到 provider；格式不对 →
+  `422 {"code":"invalid_model_ref"}`，catalogue 里没有（或该 provider 不列这个 model）→
+  `422 {"code":"model_not_found"}`，与 `PUT /api/providers/default` 同一套码。**被拒时行不被
+  修改**。
+- 只给 `model`（不带 title/cwd）是合法 PATCH；`{}` 仍是 `422 invalid_patch`。
+- 模型真正变化时发一条 `session.updated`；`title` + `cwd` + `model` 可同一次给（title/cwd 一条
+  事件、model 一条事件），`updated_at` 仍不变。
+- 能力位：`GET /api/info.capabilities` 含 `sessions.model` 才能用（core 有
+  `set_session_model` 即宣告）；老 daemon 不宣告 → 客户端按旧行为（只对新建会话生效）；
+  运行时缺 hook → `501 {"code":"model_switch_unsupported"}`。
+- SDK 未加新方法：继续用 `update_session` 的 dict 通道（`{"model": ref}`）或直接发 PATCH。
 
 ## 15. 多根工作区（`GET/POST/DELETE /api/workspaces`，R1 + R2/R4）
 

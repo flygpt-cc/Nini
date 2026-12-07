@@ -47,16 +47,21 @@ class CreateSessionIn(BaseModel):
 class PatchSessionIn(BaseModel):
     """Body of ``PATCH /api/sessions/{id}`` (contract §35 + R2.2).
 
-    ``title`` and ``cwd`` are both optional, but **at least one** must be
-    present (``422 invalid_patch`` otherwise). Unknown keys are ignored and the
-    values are validated (strip → 1..200; cwd → the writable root set) by the
-    route, not by pydantic, to keep the documented ``422 invalid_title`` /
-    ``403 root_not_allowed`` codes. Neither field may become a back door for
+    ``title``, ``cwd`` and ``model`` are all optional, but **at least one** must
+    be present (``422 invalid_patch`` otherwise). Unknown keys are ignored and the
+    values are validated (strip → 1..200; cwd → the writable root set; model →
+    the routing catalogue) by the route, not by pydantic, to keep the documented
+    ``422 invalid_title`` / ``403 root_not_allowed`` / ``422 invalid_model_ref`` /
+    ``422 model_not_found`` codes. None of them may become a back door for
     `updated_at` / `pinned_at` / `status`.
+
+    ``model`` points the session's **future** turns at another catalogue model —
+    the same "affects later turns only" semantics as ``cwd``.
     """
 
     title: str | None = None
     cwd: str | None = None
+    model: str | None = None
 
 
 class PromptIn(BaseModel):
@@ -556,6 +561,13 @@ async def info(request: Request) -> dict[str, Any]:
     # advertises what the live runtime can actually serve (`rename_unsupported`).
     if "sessions.rename" not in capabilities and callable(getattr(runtime, "rename_session", None)):
         capabilities.append("sessions.rename")
+    # Model switching for an existing session (contract §35.5). Probed the same
+    # way: an adapter proxy that cannot rewrite `sessions.model` stays honest, so
+    # a client keeps the old "switch = new sessions only" behaviour.
+    if "sessions.model" not in capabilities and callable(
+        getattr(runtime, "set_session_model", None)
+    ):
+        capabilities.append("sessions.model")
     # Contract §33: read-only subagent listing (stub/core both implement it).
     if callable(getattr(runtime, "subagent_summaries", None)):
         capabilities.append("sessions.subagents")
@@ -1075,7 +1087,9 @@ async def patch_session(
     session_id: str,
     body: PatchSessionIn | None = None,
 ) -> dict[str, Any]:
-    """Rename and/or move a session (contract §35 + R2.2). → ``{"session": Session}``.
+    """Rename, move and/or re-model a session (contract §35 + R2.2 + §35.5).
+
+    → ``{"session": Session}``.
 
     * `title` is `strip()`ed and must be 1..200 characters; otherwise
       ``422 invalid_title``. A blank/oversized value is the same error, so a
@@ -1085,23 +1099,27 @@ async def patch_session(
       (``403 root_not_allowed`` otherwise, ``422`` for a file). A move also
       refreshes `sessions.project_id` / `sessions.path` from the root that now
       holds it, so the session files under the right project.
-    * Neither field changes `updated_at` / `pinned_at` / `status` — an edit must
-      never reorder `items`, invalidate a paging cursor, or move a pinned row.
-    * A body without any field (or with both empty) is ``422 invalid_patch``.
-    * Unknown session → ``404 not_found``. One `session.updated` is published.
+    * `model` re-points the **future** turns at another catalogue model, exactly
+      like `cwd` (a running turn keeps the provider it bound when it started).
+      The ref must be `provider/model` and must route in `providers.json`;
+      otherwise ``422 invalid_model_ref`` (malformed) / ``422 model_not_found``
+      (not in the catalogue), with **nothing written** — the codes
+      `PUT /api/providers/default` already uses. A runtime without the hook
+      answers ``501 model_switch_unsupported``.
+    * None of the three changes `updated_at` / `pinned_at` / `status` — an edit
+      must never reorder `items`, invalidate a paging cursor, or move a pinned
+      row.
+    * A body without any field (or with all empty) is ``422 invalid_patch``.
+    * Unknown session → ``404 not_found``. One `session.updated` is published per
+      changed field group (a `title`+`cwd` pair still emits one; a `model`
+      switch emits its own).
     * The payload is the same dump as ``GET /api/sessions/{id}`` (including the
       optional `last_turn`), so a client can replace its cached row with it.
     """
     runtime = runtime_of(request)
-    renamer = getattr(runtime, "rename_session", None)
-    if not callable(renamer):
-        raise ApiError(
-            501,
-            "rename_unsupported",
-            "this runtime cannot rename sessions (no `rename_session` support)",
-        )
     raw_title = body.title if body is not None else None
     raw_cwd = body.cwd if body is not None else None
+    raw_model = body.model if body is not None else None
     title: str | None = None
     if raw_title is not None:
         title = raw_title.strip()
@@ -1112,11 +1130,12 @@ async def patch_session(
                 f"title must be 1..{SESSION_TITLE_MAX} characters after trimming",
             )
     clean_cwd = (raw_cwd or "").strip() or None
-    if title is None and clean_cwd is None:
+    model_ref = (raw_model or "").strip() or None
+    if title is None and clean_cwd is None and model_ref is None:
         raise ApiError(
             422,
             "invalid_patch",
-            'PATCH /api/sessions/{id} needs "title" and/or "cwd"',
+            'PATCH /api/sessions/{id} needs "title", "cwd" and/or "model"',
         )
     cwd: str | None = None
     if clean_cwd is not None:
@@ -1127,23 +1146,62 @@ async def patch_session(
             raise unprocessable(f"cwd {clean_cwd!r} is not a directory")
         cwd = str(resolved)
     await _session_or_404(runtime, session_id)
-    if cwd is not None and not callable(getattr(runtime, "update_session", None)):
+    if model_ref is not None and not callable(getattr(runtime, "set_session_model", None)):
+        raise ApiError(
+            501,
+            "model_switch_unsupported",
+            "this runtime cannot switch a session's model (no `set_session_model` support)",
+        )
+    renamer = getattr(runtime, "rename_session", None)
+    if (title is not None or cwd is not None) and not callable(renamer):
+        raise ApiError(
+            501,
+            "rename_unsupported",
+            "this runtime cannot rename sessions (no `rename_session` support)",
+        )
+    updater = getattr(runtime, "update_session", None)
+    if cwd is not None and not callable(updater):
         raise ApiError(
             501,
             "cwd_unsupported",
             "this runtime cannot move a session (no `update_session` support)",
         )
-    updater = getattr(runtime, "update_session", None)
-    if callable(updater):
-        session = await updater(session_id, title=title, cwd=cwd)
-    else:  # title-only on a §35 runtime: exactly the pre-R2 call
-        session = await renamer(session_id, title or "")
+    session: Any = None
+    if model_ref is not None:
+        # Model first: it is the only field that can still fail *after* the 404
+        # (catalogue validation), so a rejected ref leaves title/cwd unwritten.
+        session = await _switch_session_model(runtime, session_id, model_ref)
+    if title is not None or cwd is not None:
+        if callable(updater):
+            session = await updater(session_id, title=title, cwd=cwd)
+        else:  # title-only on a §35 runtime: exactly the pre-R2 call
+            session = await renamer(session_id, title or "")
+    assert session is not None  # pydantic guarantees at least one field
     payload = _dump_session(runtime, session)
     await _attach_summaries(runtime, [payload])
     last_turn = await _last_turn_of(runtime, session_id)
     if last_turn is not None:
         payload["last_turn"] = last_turn
     return {"session": payload}
+
+
+async def _switch_session_model(runtime: Any, session_id: str, ref: str) -> Any:
+    """``runtime.set_session_model`` with the catalogue codes mapped to 422.
+
+    Core raises typed errors with a machine ``code`` but a 500 status (it is not
+    an HTTP layer), and the in-repo stub does the same; the route is the one
+    place that turns them into the documented ``422`` body. An unknown session
+    (``SessionNotFound`` is a ``LookupError``) stays a 404.
+    """
+    try:
+        return await runtime.set_session_model(session_id, ref)
+    except (LookupError, KeyError):
+        raise not_found(f"unknown session {session_id}") from None
+    except Exception as exc:  # noqa: BLE001 - map known core codes, re-raise the rest
+        code = str(getattr(exc, "code", "") or "")
+        if code in {"invalid_model_ref", "model_not_found"}:
+            raise ApiError(422, code, str(exc)) from None
+        raise
 
 
 @router.delete("/sessions/{session_id}")
