@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Reading-position stability + reasoning-block geometry (design §6.2 / §6.3).
+ * Reading-position stability + reasoning geometry (design §6.2 / §6.3).
  *
  *   node apps/mobile/scripts/stable-view.test.mjs
  *
@@ -9,6 +9,14 @@
  *      导致视图不稳定，应该停在当前视图。」
  *   2. 「回合内每一步的推理内容不断闪现，应该是设置最大视觉高度保证内容不会上下闪动，
  *      可以省略文本。」
+ *   3. （第二次）「还是上下闪动，不如固定距离输入框的保留安全距离，这个区域高度内
+ *      展示推理内容，平滑的切换每步推理内容」。
+ *
+ * 第三轮后推理正文不再在内联块里限高（6 行），而是整体移出列表：会话流只剩一行
+ * 常量高度的标记，正文在输入框上方的固定高度面板（`ReasoningPane`）里流式展示。
+ * 本文件后半段因此改为断言**新结构**：标记一行 + 固定行高 + 不再测量/裁剪内联
+ * 正文。这不是放宽标准 —— 反过来是收紧：旧断言只保证「内联块 ≤ 6 行」，新断言
+ * 保证「列表里推理相关内容的高度与文本完全无关」，并且由固定高度面板承担正文。
  *
  * The pure modules are imported directly (node strips the types); the JSX files
  * are asserted at the source level, the same way `motion.test.mjs` does — the
@@ -29,13 +37,12 @@ const source = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
 const { FOLLOW_THRESHOLD, FOLLOW_THROTTLE_MS, shouldFollow, createFollowScheduler } = await import(
   pathToFileURL(path.join(appRoot, 'src/transcript/view-stability.ts')).href
 );
-const {
-  REASONING_MAX_LINES,
-  REASONING_LINE_HEIGHT,
-  REASONING_MAX_HEIGHT,
-  reasoningLines,
-  reasoningLabel,
-} = await import(pathToFileURL(path.join(appRoot, 'src/transcript/reasoning.ts')).href);
+const { REASONING_MARKER_HEIGHT, reasoningLineCount, reasoningMarkerLabel } = await import(
+  pathToFileURL(path.join(appRoot, 'src/transcript/reasoning.ts')).href
+);
+const { REASONING_PANE_HEIGHT, paneHeight, tailLines } = await import(
+  pathToFileURL(path.join(appRoot, 'src/transcript/reasoning-pane.ts')).href
+);
 
 /* ------------------------------------------- 1. native content pin is wired */
 
@@ -101,51 +108,65 @@ test('createFollowScheduler: 5 rapid content changes → exactly 1 scroll', () =
   assert.equal(scrolls, 2);
 });
 
-/* --------------------------- 4. the folded reasoning label is stable live */
+/* ------------------------------ 4. the marker carries a step, not a count */
 
-test('reasoningLabel: no count while streaming, counted once finished', () => {
-  const live = reasoningLabel({ word: '推理', unit: '行', lines: 12, streaming: true });
-  assert.equal(live, '推理');
-  assert.doesNotMatch(live, /\d/, 'a live label must not carry a changing number');
+test('reasoningMarkerLabel: the step (stable while it streams) and no line count', () => {
+  assert.equal(REASONING_MARKER_HEIGHT, 16);
+  const at = (step) => reasoningMarkerLabel({ word: '推理', step, template: '第 {n} 步' });
+  assert.equal(at(3), '推理 · 第 3 步');
+  // Unknown step (a part the map could not place) still paints a readable line.
+  assert.equal(at(0), '推理');
+  // Same step, arbitrary text length → byte-identical label: a delta can never
+  // change the marker's copy (the old rule was 「live 时不出行数」; the wider
+  // rule is 「不出逐 token 变化的量」).
+  assert.equal(at(1), at(1));
 
-  const done = reasoningLabel({ word: '推理', unit: '行', lines: 12, streaming: false });
-  assert.match(done, /12/);
-  // The label is painted from the part's own text, never a timer.
   const part = source('src/components/PartRow.tsx');
-  assert.match(part, /reasoningLabel\(\{/);
-  assert.match(part, /streaming,/);
+  assert.match(part, /reasoningMarkerLabel\(\{/);
+  assert.match(part, /step,/);
+  // The list side no longer talks about lines at all — the count lives in the
+  // full-text sheet only.
+  assert.doesNotMatch(part, /reasoning\.unit/);
 });
 
-/* ---------------------------- 5. expanded reasoning is capped at 6 lines */
+/* ------------- 5. transcript reasoning is a constant-height one-line marker */
 
-test('reasoning block: 6-line cap is a constant and the style maxHeight', () => {
-  assert.equal(REASONING_MAX_LINES, 6);
-  assert.equal(REASONING_MAX_HEIGHT, REASONING_MAX_LINES * REASONING_LINE_HEIGHT);
-  assert.equal(REASONING_MAX_HEIGHT, 114);
-
+test('reasoning marker: one fixed-height line, the 6-line inline block is gone', () => {
   const part = source('src/components/PartRow.tsx');
-  assert.match(part, /maxHeight:\s*REASONING_MAX_HEIGHT/);
+  // Exactly one line, fixed row height, clipped: no text can grow this row.
+  assert.match(part, /numberOfLines=\{1\}/);
+  assert.match(part, /height:\s*REASONING_MARKER_HEIGHT/);
   assert.match(part, /overflow:\s*'hidden'/);
-  // The fade and the 「展开全部 / 收起」 toggle exist, and the toggle is
-  // hidden while the turn still streams.
-  assert.match(part, /reasoningFade/);
-  assert.match(part, /mobile\.reasoning\.expandAll/);
-  assert.match(part, /mobile\.reasoning\.collapse/);
-  assert.match(part, /overflow && !streaming/);
-  assert.match(part, /showAll && !streaming/);
+  // The old inline body (cap / fade / 展开全部) must not come back.
+  assert.doesNotMatch(part, /REASONING_MAX_HEIGHT|reasoningCap|reasoningFade/);
+  assert.doesNotMatch(part, /reasoning\.expandAll|reasoning\.collapse/);
+  assert.doesNotMatch(part, /onTextLayout/);
+  // The pane is the only place that owns `REASONING_PANE_HEIGHT`.
+  const pane = source('src/components/ReasoningPane.tsx');
+  assert.match(pane, /paneHeight\(running, text\.trim\(\)\.length > 0\)/);
+  assert.match(pane, /style=\{\[styles\.pane, \{ height \}\]\}/);
 });
 
-/* ------------------- 6. streaming growth cannot change the block height */
+/* ------------- 6. no transcript row can grow with streamed reasoning */
 
-test('reasoningLines: capped at 6 lines while streaming, no matter the text', () => {
-  for (let n = 1; n <= 40; n += 1) {
-    const text = Array.from({ length: n }, (_, i) => `step ${i}`).join('\n');
-    assert.ok(reasoningLines(text, true) <= REASONING_MAX_LINES);
-    assert.equal(reasoningLines(text, true), Math.min(n, REASONING_MAX_LINES));
-    // Finished turns report their real length (the user can expand them).
-    assert.equal(reasoningLines(text, false), n);
-  }
-  // Empty / whitespace-only parts render nothing and count as zero.
-  assert.equal(reasoningLines('', true), 0);
-  assert.equal(reasoningLines('   \n  ', true), 0);
+test('paneHeight / tailLines: geometry is blind to the text, only the tail is painted', () => {
+  // The outer height is a pure function of two booleans — the text is not even
+  // an argument, so 1 / 10 / 100 lines necessarily yield the same box.
+  assert.equal(REASONING_PANE_HEIGHT, 104);
+  assert.equal(paneHeight(true, true), REASONING_PANE_HEIGHT);
+  assert.equal(paneHeight(true, false), 0);
+  assert.equal(paneHeight(false, true), 0);
+  assert.equal(paneHeight(false, false), 0);
+
+  // The pane paints the last N lines; the transcript renders none of them.
+  const text = Array.from({ length: 100 }, (_, i) => `line ${i + 1}`).join('\n');
+  assert.equal(tailLines(text, 4), ['line 97', 'line 98', 'line 99', 'line 100'].join('\n'));
+  assert.equal(reasoningLineCount(text), 100);
+
+  const part = source('src/components/PartRow.tsx');
+  assert.doesNotMatch(part, /reasoningLineCount|measuredLines/);
+  // The full body only renders inside the sheet, from the tap payload.
+  const sheet = source('src/components/ReasoningSheet.tsx');
+  assert.match(sheet, /reasoningLineCount\(text\)/);
+  assert.match(sheet, /\{text\}/);
 });

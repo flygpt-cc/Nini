@@ -73,6 +73,11 @@ export interface QueueLayoutInput {
   topHeight: number;
   /** Measured composer only (the fixed anchor at the bottom). */
   composerHeight: number;
+  /**
+   * Fixed chrome outside the measured bands that still eats the same budget —
+   * the live reasoning pane (`REASONING_PANE_HEIGHT`, 0 when hidden).
+   */
+  reserved?: number;
   /** Waiting prompts for the open session. */
   items: number;
   /** Rows the queue scrolls through (cap 3). */
@@ -110,6 +115,7 @@ export function queueLayout({
   keyboardInset,
   topHeight,
   composerHeight,
+  reserved = 0,
   items,
   minTranscript = QUEUE_MIN_TRANSCRIPT,
 }: QueueLayoutInput): QueueStack {
@@ -118,8 +124,9 @@ export function queueLayout({
   const top = Math.max(0, finite(topHeight));
   const composer = Math.max(0, finite(composerHeight));
   const keep = Math.max(0, finite(minTranscript));
+  const fixed = Math.max(0, finite(reserved));
 
-  const room = height - inset - top - composer - keep;
+  const room = height - inset - top - composer - keep - fixed;
   const queueHeight = queueBarHeight(items, room);
   const rowsMaxHeight = Math.max(0, queueHeight - QUEUE_TITLE_HEIGHT - QUEUE_PADDING);
   const rowsVisible =

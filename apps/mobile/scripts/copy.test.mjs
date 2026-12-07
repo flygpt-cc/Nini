@@ -255,12 +255,16 @@ test('a failure leaves a readable message instead of silence', () => {
 
 test('user and assistant bodies stay selectable; the bubble adds no long-press', () => {
   const part = source('src/components/PartRow.tsx');
-  // Literal (user) branch and the reasoning body are selectable.
+  // Literal (user) branch is selectable …
   assert.match(part, /<Text style=\{styles\.text\} selectable>/);
-  // The reasoning body keeps its own selectable Text (its props vary with the
-  // clipped/expanded state, so match the attribute rather than one exact shape).
-  assert.equal((part.match(/selectable/g) ?? []).length >= 2, true,
-    'both the prose body and the reasoning body must be selectable');
+  // … and the reasoning body is selectable too, but no longer inside the row:
+  // design §6.3 (second pass) moved it to the fixed pane / full-text sheet so
+  // the transcript can never re-flow. The sheet keeps `selectable`.
+  assert.doesNotMatch(part, /reasoningText/);
+  assert.match(
+    source('src/components/ReasoningSheet.tsx'),
+    /<Text style=\{styles\.text\} selectable>/,
+  );
 
   const md = source('src/components/Markdown.tsx');
   // Every prose block reachable from a reply: paragraph, heading, list, quote,
