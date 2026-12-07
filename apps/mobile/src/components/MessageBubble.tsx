@@ -5,10 +5,12 @@ import type { Part } from '../api/types';
 import { t } from '../i18n';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
+import type { SteerChip } from '../store/steers';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 import { isImageAttachment } from '../uploads/attachment';
 import { AttachmentImage } from './AttachmentImage';
 import { Markdown } from './Markdown';
+import { SteerChipRow } from './SteerChip';
 import { ToolCard } from './ToolCard';
 
 function TextPart({ part }: { part: Part }) {
@@ -54,7 +56,24 @@ function ReasoningPart({ part }: { part: Part }) {
   );
 }
 
-export function MessageBubble({ message }: { message: MessageView }) {
+export interface MessageBubbleProps {
+  message: MessageView;
+  /**
+   * ADR-0007: delivery chips drawn inside the user bubble — the steers the turn
+   * read (`data.steer_of` points here) and, for a break takeover, its own chip.
+   */
+  chips?: SteerChip[];
+  /** One-second ticker for `pending` seconds (never a local timeout). */
+  steerNow?: number;
+  onSteerLongPress?(chip: SteerChip): void;
+}
+
+export function MessageBubble({
+  message,
+  chips = [],
+  steerNow = 0,
+  onSteerLongPress,
+}: MessageBubbleProps) {
   const styles = useThemedStyles(makeStyles);
   const [rowWidth, setRowWidth] = useState(0);
   const frameWidth = bubbleFrameWidth(rowWidth);
@@ -110,6 +129,18 @@ export function MessageBubble({ message }: { message: MessageView }) {
           );
         })}
         {!hasContent && !isUser ? <Text style={styles.dots}>…</Text> : null}
+        {chips.length > 0 ? (
+          <View style={styles.chipStack} testID={`message-chips-${message.id}`}>
+            {chips.map((chip) => (
+              <SteerChipRow
+                key={chip.messageId}
+                chip={chip}
+                now={steerNow}
+                onLongPress={onSteerLongPress}
+              />
+            ))}
+          </View>
+        ) : null}
       </View>
     </View>
   );
@@ -198,6 +229,10 @@ const makeStyles = (colors: Palette) =>
     fileText: {
       fontSize: 12,
       color: colors.muted,
+    },
+    chipStack: {
+      gap: 2,
+      marginTop: spacing.xs,
     },
     systemRow: {
       alignItems: 'center',

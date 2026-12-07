@@ -33,6 +33,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { ComponentRef } from 'react';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { steerEvictedText } from '../composer/steer-chip';
 import { disconnectAlertButtons, disconnectCopy } from '../connection/disconnect';
 import { PairingList } from './PairingList';
 import type { Pairing } from '../pairings/store';
@@ -70,6 +71,11 @@ export interface DetailsSheetProps {
   onManagePairing?(pairing: Pairing): void;
   /** Open on a specific group (the top-bar machine tap lands on the address book). */
   focus?: 'addressbook' | null;
+  /**
+   * ADR-0007 §7.6 / §8: `turn.finished.steers_evicted` for the open chat. The
+   * phone shows「N 条插话已滑出上下文」here — never in the transcript.
+   */
+  steersEvicted?: number;
   /** Confirmed disconnect — the shell drops the connection and returns to connect. */
   onDisconnect(): void;
 }
@@ -92,6 +98,7 @@ export function DetailsSheet({
   onSelectPairing,
   onManagePairing,
   focus = null,
+  steersEvicted = 0,
   onDisconnect,
 }: DetailsSheetProps) {
   const { pref, resolved, setPref } = useTheme();
@@ -114,6 +121,8 @@ export function DetailsSheet({
     workspace,
   });
   const sheetWidth = Math.min(width, SHEET_MAX_WIDTH);
+  // ADR-0007 §7.6: the line only exists when the service counted evictions.
+  const steerEvictedLine = steerEvictedText(steersEvicted);
 
   const pick = (next: ThemePref) => {
     // Applies immediately — the provider re-renders every screen in place, and
@@ -306,6 +315,18 @@ export function DetailsSheet({
               </View>
               <Text style={[styles.copyHint, styles.divider]}>{t('mobile.details.copyHint')}</Text>
             </View>
+
+            {/* ADR-0007 §8: eviction is a details-sheet fact, not a toast. */}
+            {steerEvictedLine ? (
+              <View testID="details-steers-evicted" style={styles.card}>
+                <View style={styles.row}>
+                  <Text style={styles.rowLabel}>{t('mobile.steer.evictedLabel')}</Text>
+                  <Text style={styles.rowValue} numberOfLines={2}>
+                    {steerEvictedLine}
+                  </Text>
+                </View>
+              </View>
+            ) : null}
 
             {pairings ? (
               <View

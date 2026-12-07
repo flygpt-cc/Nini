@@ -372,7 +372,13 @@ test('继续 is offered by a button that calls sendPrompt — never auto-sent', 
   // A checkpoint event changes no message, so the virtualised list needs the
   // count signature in `extraData` or the cached row never repaints.
   assert.match(chat, /const checkpointSignature = useMemo/);
-  assert.match(chat, /extraData=\{`\$\{lang\}\|\$\{checkpointSignature\}`\}/);
+  // ADR-0007 appends the steer-chip signature (and its one-second tick) after
+  // the checkpoint one: a `turn.steered` touches no message either, so its chip
+  // needs the same repaint hook. The checkpoint part stays first and unchanged.
+  assert.match(
+    chat,
+    /extraData=\{`\$\{lang\}\|\$\{checkpointSignature\}\|\$\{steerSignature\}\|\$\{steerTick\}`\}/,
+  );
 
   const bar = readFileSync(path.join(srcDir, 'components', 'CheckpointBar.tsx'), 'utf8');
   assert.match(bar, /onPress=\{onContinue\}/);

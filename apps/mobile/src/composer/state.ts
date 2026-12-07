@@ -20,8 +20,8 @@
 
 export type ComposerState = 'idle' | 'focus' | 'has-text' | 'running' | 'offline';
 
-/** Which action owns the filled send slot. */
-export type ComposerPrimary = 'send' | 'stop';
+/** Which action owns the filled send slot (`steer` = tap steers the turn). */
+export type ComposerPrimary = 'send' | 'stop' | 'steer';
 
 /** `stop` is the filled error square; `dim` is the empty outline. */
 export type ComposerTone = 'dim' | 'filled' | 'stop';
@@ -41,6 +41,12 @@ export interface ComposerInput {
    * draft so the button never promises a press it would refuse.
    */
   sendable?: boolean;
+  /**
+   * ADR-0007 §8: the daemon advertises `prompt.steer`. A tap on the slot then
+   * steers a running turn (filled `↵`) instead of stopping it; an empty draft
+   * keeps the `■`. Absent/false = today's ladder, byte for byte.
+   */
+  steer?: boolean;
 }
 
 export interface ComposerVisual {
@@ -74,7 +80,10 @@ export function composerState(input: ComposerInput): ComposerState {
 export function composerVisual(input: ComposerInput): ComposerVisual {
   const state = composerState(input);
   const railActive = state === 'focus' || state === 'has-text' || state === 'running';
-  const primary: ComposerPrimary = state === 'running' ? 'stop' : 'send';
+  // ADR-0007 §8: with a draft and the capability, the running slot steers; the
+  // header Stop (and this slot with nothing typed) is what breaks the turn.
+  const steerSlot = state === 'running' && input.steer === true && input.hasText === true;
+  const primary: ComposerPrimary = state === 'running' ? (steerSlot ? 'steer' : 'stop') : 'send';
   return {
     state,
     railActive,
@@ -84,7 +93,14 @@ export function composerVisual(input: ComposerInput): ComposerVisual {
     bottomBrand: railActive,
     // While a turn runs the filled slot steps back to stop; only a real draft
     // with an allowed send turns the outline into a brand fill.
-    tone: state === 'running' ? 'stop' : state === 'has-text' && input.sendable !== false ? 'filled' : 'dim',
+    tone:
+      state === 'running'
+        ? steerSlot && input.sendable !== false
+          ? 'filled'
+          : 'stop'
+        : state === 'has-text' && input.sendable !== false
+          ? 'filled'
+          : 'dim',
     primary,
     disabled: state === 'offline',
   };
@@ -108,7 +124,8 @@ export function composerLabelKey(input: ComposerInput): string {
 export function composerHintKey(input: ComposerInput, compact: boolean): string | null {
   const state = composerState(input);
   if (state === 'offline') return null;
-  if (state === 'running') return 'mobile.composer.hint.stop';
+  if (state === 'running')
+    return input.steer && input.hasText ? 'mobile.steer.hint' : 'mobile.composer.hint.stop';
   return compact ? 'mobile.composer.hint.sendCompact' : 'mobile.composer.hint.send';
 }
 

@@ -45,6 +45,8 @@ import type {
 } from '../api/types';
 import type { AgentCatalogue } from '../agents/agents';
 import { defaultAgentId, isMultiAgent, parseAgents } from '../agents/agents';
+import type { DeliveryMode } from '../composer/delivery';
+import { steerCapable } from '../composer/delivery';
 import type { ProviderCatalogue, ProviderInfo, SelectModelResult } from '../api/types';
 import { DemoTransport } from '../demo/DemoTransport';
 import { t } from '../i18n';
@@ -64,6 +66,7 @@ import type { PromptAttachment } from '../uploads/attachment';
 import { createLifecycleBridge } from './lifecycle';
 import { chatReducer, initialChatState } from './reducer';
 import type { ChatState } from './reducer';
+import { chipAccepted, chipBroken } from './steers';
 
 /** Messages fetched per request: the newest page on open, one older page per pull. */
 const PAGE_SIZE = 50;
@@ -154,6 +157,8 @@ export interface StoreValue {
   canPin: boolean;
   /** `sessions.rename` is advertised: the action sheet offers 重命名. */
   canRename: boolean;
+  /** `prompt.steer` is advertised: the composer offers steer / queue / break. */
+  canSteer: boolean;
   /** Provider catalogue for the picker; `null` until first loaded. */
   providers: ProviderInfo[] | null;
   providersError?: string;
@@ -222,8 +227,20 @@ export interface StoreValue {
   sendPrompt(
     sessionId: string,
     text: string,
-    options?: { priority?: boolean; attachments?: PromptAttachment[] },
+    options?: { priority?: boolean; attachments?: PromptAttachment[]; delivery?: DeliveryMode },
   ): Promise<boolean>;
+  /**
+   * ADR-0007 撤回 (local, TUI parity): hide the chip, delete its queue row when
+   * it already left the turn (`queued`), and hand the text back for the composer.
+   * `''` when the chip is unknown.
+   */
+  withdrawSteer(sessionId: string, messageId: string): Promise<string>;
+  /**
+   * ADR-0007 改投: a `queued` steer is removed from the FIFO and re-sent with
+   * `delivery:"steer"`. Returns the text when it failed (so the screen can keep
+   * it in the composer), `''` on success.
+   */
+  switchQueuedSteer(sessionId: string, messageId: string): Promise<string>;
   abort(sessionId: string): Promise<boolean>;
   /** Re-read `GET /sessions/{id}/queue` (open / reconnect / fallback). */
   refreshQueue(sessionId: string): Promise<boolean>;
@@ -960,7 +977,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
     async (
       sessionId: string,
       text: string,
-      options?: { priority?: boolean; attachments?: PromptAttachment[] },
+      options?: { priority?: boolean; attachments?: PromptAttachment[]; delivery?: DeliveryMode },
     ) => {
       const http = apiRef.current;
       if (!http) {
@@ -969,15 +986,45 @@ export function StoreProvider({ children }: PropsWithChildren) {
       }
       // §28: always offer the queue. Idle → a normal turn; busy → 202 unless the
       // service predates the field, in which case the 409 fallback below runs.
+      // §36: an explicit `delivery` replaces the `queue` flag (and is only ever
+      // set when the daemon advertises `prompt.steer`), so a service without the
+      // capability receives the exact pre-§36 body.
       const outcome = await sendPromptWithQueue(http, sessionId, text, {
         queue: true,
         priority: options?.priority === true,
         attachments: options?.attachments,
+        delivery: options?.delivery,
       });
       switch (outcome.kind) {
         case 'sent':
           dispatch({ type: 'session-status', sessionId, status: 'running' });
           break;
+        case 'steer':
+          // §4.3: accepted is not "already read" — the chip starts pending and
+          // the service moves it (`turn.steered` / `turn.steer_dropped`).
+          dispatch({
+            type: 'steer-upsert',
+            sessionId,
+            chip: chipAccepted(outcome.messageId, outcome.turnId ?? '', text, Date.now()),
+          });
+          break;
+        case 'break': {
+          // §6.5.5: 200 = the old turn retired (`kept_partial`); 202 = the
+          // message waits at the head of the queue once it exits. Both draw the
+          // authoritative break chip; `turn.broken` may already have done it.
+          if (outcome.messageId) {
+            dispatch({
+              type: 'steer-upsert',
+              sessionId,
+              chip: chipBroken(outcome.messageId, text, outcome.queuedNext, Date.now()),
+            });
+          }
+          if (!outcome.queuedNext) {
+            // The old turn is gone and this message runs now.
+            dispatch({ type: 'session-status', sessionId, status: 'running' });
+          }
+          break;
+        }
         case 'queued': {
           // Paint the row immediately (the `prompt.queued` event may already
           // have done it — upsert by queue_id keeps both idempotent), then let
@@ -1113,6 +1160,56 @@ export function StoreProvider({ children }: PropsWithChildren) {
     [refreshQueue],
   );
 
+  /**
+   * ADR-0007 撤回. Local-only for a still-waiting steer (stage 3 has no retract
+   * verb — TUI does the same); a `queued` chip also drops its real FIFO row so
+   * the next turn does not run a message the user just withdrew.
+   */
+  const withdrawSteer = useCallback(
+    async (sessionId: string, messageId: string) => {
+      const chip = (stateRef.current.steers[sessionId] ?? []).find(
+        (item) => item.messageId === messageId,
+      );
+      if (!chip) return '';
+      const http = apiRef.current;
+      if (chip.state === 'queued' && chip.queueId && http) {
+        try {
+          await removeQueueItem(http, sessionId, chip.queueId);
+        } catch {
+          // A row the service already dropped is gone either way.
+        }
+        void refreshQueue(sessionId);
+      }
+      dispatch({ type: 'steer-retract', sessionId, messageId });
+      return chip.text;
+    },
+    [refreshQueue],
+  );
+
+  /**
+   * ADR-0007 改投: take a `queued` steer back out of the FIFO and steer the
+   * running turn now. Returns the text when it failed so the composer keeps it.
+   */
+  const switchQueuedSteer = useCallback(
+    async (sessionId: string, messageId: string) => {
+      const chip = (stateRef.current.steers[sessionId] ?? []).find(
+        (item) => item.messageId === messageId,
+      );
+      const http = apiRef.current;
+      if (!chip || chip.state !== 'queued' || !http) return chip?.text ?? '';
+      try {
+        if (chip.queueId) await removeQueueItem(http, sessionId, chip.queueId);
+      } catch {
+        // Already gone: the resend below is still the right move.
+      }
+      dispatch({ type: 'steer-retract', sessionId, messageId });
+      void refreshQueue(sessionId);
+      const ok = await sendPrompt(sessionId, chip.text, { delivery: 'steer' });
+      return ok ? '' : chip.text;
+    },
+    [refreshQueue, sendPrompt],
+  );
+
   const resolvePermission = useCallback(
     async (
       requestId: string,
@@ -1235,6 +1332,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       capabilities,
       canPin: hasPinCapability(capabilities),
       canRename: hasRenameCapability(capabilities),
+      canSteer: steerCapable(capabilities),
       providers,
       providersError,
       loadProviders,
@@ -1263,6 +1361,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       refreshQueue,
       promoteQueued,
       removeQueued,
+      withdrawSteer,
+      switchQueuedSteer,
       resolvePermission,
       clearError,
       clearNotice,
@@ -1309,6 +1409,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       refreshQueue,
       promoteQueued,
       removeQueued,
+      withdrawSteer,
+      switchQueuedSteer,
       resolvePermission,
       clearError,
       clearNotice,

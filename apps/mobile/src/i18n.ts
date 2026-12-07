@@ -2524,6 +2524,94 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '队列操作失败，请重试',
     en: 'Queue action failed — try again',
   },
+  // --- mid-turn delivery (ADR-0007 §4.3 / §8). Chip copy is verbatim. -------
+  'mobile.steer.pending': {
+    zh: '已受理 · 等待投递点',
+    en: 'Accepted · waiting for a delivery point',
+  },
+  /** `tools` phase only: the chip says which step finishes before the read. */
+  'mobile.steer.pendingTools': {
+    zh: ' · 第 {step} 步完成后读到',
+    en: ' · read after step {step}',
+  },
+  'mobile.steer.consumed': {
+    zh: '已插话 · 第 {step} 步读到',
+    en: 'Steered · read at step {step}',
+  },
+  'mobile.steer.queued': {
+    zh: '已转排队 · 第 {position} 位',
+    en: 'Queued · position {position}',
+  },
+  'mobile.steer.discarded': {
+    zh: '未送达 · 已撤回',
+    en: 'Not delivered · withdrawn',
+  },
+  'mobile.steer.brokenKept': {
+    zh: '已打断 · 保留已完成的工作',
+    en: 'Interrupted · kept the completed work',
+  },
+  'mobile.steer.brokenQueued': {
+    zh: '已打断 · 回合退场后立即发送（第 {position} 位）',
+    en: 'Interrupted · sends as soon as the turn exits (position {position})',
+  },
+  'mobile.steer.breakFailed': {
+    zh: '打断失败 · {reason}（消息没有发送，请重试）',
+    en: 'Break failed · {reason} (the message was not sent — try again)',
+  },
+  /** Details sheet only (§8: the phone never interrupts the transcript for it). */
+  'mobile.steer.evicted': {
+    zh: '{count} 条插话已滑出上下文',
+    en: '{count} steer(s) fell out of the context window',
+  },
+  'mobile.steer.evictedLabel': {
+    zh: '上下文',
+    en: 'Context',
+  },
+  /** Composer key hint while a turn runs (tap steer · hold to queue). */
+  'mobile.steer.hint': {
+    zh: '插话 · 长按排队',
+    en: 'Steer · hold to queue',
+  },
+  'mobile.steer.send': {
+    zh: '插话发送',
+    en: 'Send steer',
+  },
+  'mobile.steer.menu.title': {
+    zh: '这条插话',
+    en: 'This steer',
+  },
+  'mobile.steer.menu.withdraw': {
+    zh: '撤回',
+    en: 'Withdraw',
+  },
+  'mobile.steer.menu.withdrawHint': {
+    zh: '正文回到输入框；本机撤回，不会重发',
+    en: 'Put the text back in the composer (local only — nothing is resent)',
+  },
+  'mobile.steer.menu.switch': {
+    zh: '改投为插话',
+    en: 'Send as steer now',
+  },
+  'mobile.steer.menu.switchHint': {
+    zh: '从队列移除，立即插话',
+    en: 'Remove it from the queue and steer the running turn',
+  },
+  'mobile.steer.queuedNotice': {
+    zh: '已强制排队',
+    en: 'Forced to the queue',
+  },
+  'mobile.steer.withdrawn': {
+    zh: '已撤回这条插话',
+    en: 'Steer withdrawn',
+  },
+  'mobile.steer.switchFailed': {
+    zh: '改投失败，请重试',
+    en: 'Could not switch — try again',
+  },
+  'mobile.steer.chip.snippet': {
+    zh: '你插话：{text}',
+    en: 'You steered: {text}',
+  },
   // --- image attachments / uploads (docs/UPLOADS.md) ------------------------
   /** Composer button in the label row. */
   'mobile.upload.add': {
