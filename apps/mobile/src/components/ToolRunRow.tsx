@@ -35,6 +35,8 @@ import { RunningMark, runningTextColor } from './RunningMark';
 export interface RunPartEntry {
   part: Part;
   time?: string;
+  /** The owning message is still streaming (a reasoning label hides its count). */
+  streaming?: boolean;
 }
 
 export interface ToolRunRowProps {
@@ -76,6 +78,7 @@ export function ToolRunRow({ parts, durationMs, inline = false }: ToolRunRowProp
           key={entry.part.id ?? `${index}`}
           part={entry.part}
           time={entry.time}
+          streaming={entry.streaming === true}
           frameWidth={undefined}
         />
       ))}

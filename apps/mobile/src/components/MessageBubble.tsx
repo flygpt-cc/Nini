@@ -112,12 +112,17 @@ export function MessageBubble({
             literal={isUser}
             frameWidth={frameWidth}
             time={message.created_at}
+            streaming={message.status === 'streaming'}
           />
         ))}
         {tools.length > 0 ? (
           <ToolRunRow
             inline
-            parts={tools.map((part) => ({ part, time: message.created_at }))}
+            parts={tools.map((part) => ({
+              part,
+              time: message.created_at,
+              streaming: message.status === 'streaming',
+            }))}
             durationMs={null}
           />
         ) : null}

@@ -115,6 +115,11 @@ import { checkpointContinuePrompt } from '../store/checkpoints';
 import { subagentSummaryOf } from '../sessions/subagents';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
 import { toTranscriptMessage } from '../transcript/entries';
+import {
+  FOLLOW_THRESHOLD,
+  createFollowScheduler,
+  shouldFollow,
+} from '../transcript/view-stability';
 import { shortModelLabel } from '../layout/details';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
@@ -285,7 +290,9 @@ export function ChatScreen({
   const runParts = useMemo(() => {
     const map = new Map<string, RunPartEntry>();
     for (const message of messages) {
-      for (const part of message.parts) map.set(part.id, { part, time: message.created_at });
+      const streaming = message.status === 'streaming';
+      for (const part of message.parts)
+        map.set(part.id, { part, time: message.created_at, streaming });
     }
     return map;
   }, [messages]);
@@ -446,17 +453,31 @@ export function ChatScreen({
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
       const offset = event.nativeEvent.contentOffset.y;
-      // Inverted: 0 = at the newest message.
-      atBottomRef.current = offset < 48;
+      // Inverted: 0 = at the newest message. Anything further up freezes the
+      // viewport — content growth must not pull the reader back down.
+      atBottomRef.current = shouldFollow(offset, FOLLOW_THRESHOLD);
       setJumpVisible(offset > 320);
     },
     [setJumpVisible],
   );
 
+  /**
+   * Coalesced tail follow: `onContentSizeChange` fires on every streamed delta,
+   * and one native scroll per delta is the jitter this change removes. Only the
+   * first growth inside the window scrolls; the native
+   * `maintainVisibleContentPosition` keeps the offset pinned the rest of the
+   * time. A user who scrolled up is never moved (`atBottomRef` stays false).
+   */
+  const followScheduler = useMemo(
+    () => createFollowScheduler(() => scrollToLatest(false)),
+    [scrollToLatest],
+  );
+
   const onContentSizeChange = useCallback(() => {
     // A new message while the user is at the tail keeps the view on the tail.
-    if (atBottomRef.current) scrollToLatest(false);
-  }, [scrollToLatest]);
+    if (!atBottomRef.current) return;
+    followScheduler.notify();
+  }, [followScheduler]);
 
   const onEndReached = useCallback(() => {
     // Inverted list: the "end" is the visual top — fetch the previous page.
@@ -1112,6 +1133,11 @@ export function ChatScreen({
           data={newestFirst}
           extraData={`${lang}|${checkpointSignature}|${steerSignature}|${steerTick}`}
           inverted
+          // Design §6.2: the native side keeps the first visible cell pinned
+          // while content grows above/below it (inverted ⇒ minIndex 0 is the
+          // newest row). Without it iOS/Android re-derive the offset on every
+          // streamed delta and the reader is dragged along.
+          maintainVisibleContentPosition={{ minIndexForVisible: 0, autoscrollToTopThreshold: 0 }}
           keyExtractor={(item) => item.key}
           renderItem={({ item }) => {
             // §2.2 `message` / `system`: one bubble each. ADR-0007: chips for the
