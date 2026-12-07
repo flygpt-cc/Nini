@@ -73,6 +73,16 @@ class PromptIn(BaseModel):
     # §28: only meaningful with `queue=true` while busy — insert at the head so
     # it runs right after the current turn instead of at the tail.
     priority: bool = False
+    # Contract §36 / ADR-0007: mid-turn delivery. `None` (the default) keeps the
+    # pre-§36 behaviour byte for byte — `queue`/`priority` above stay the whole
+    # story and an old client cannot tell the difference.
+    #
+    # An explicit value switches to the new dimension, and then **`delivery`
+    # wins**: `queue`/`priority` in the same body are ignored rather than
+    # rejected (`delivery="queue"` is the same request as `queue=true`), so a
+    # client may keep sending both while it migrates. An unknown string is a
+    # pydantic 422 *before* the session is touched: no message row, no turn.
+    delivery: Literal["auto", "queue", "steer", "break"] | None = None
 
 
 class PermissionIn(BaseModel):
@@ -278,6 +288,32 @@ def _accepts_priority(func: Any) -> bool:
         return False
 
 
+def _accepts_delivery(runtime: Any) -> bool:
+    """True when *runtime* really serves contract §36's `delivery` dimension.
+
+    Two facts, both read from explicit API — never guessed by `hasattr` on an
+    optional attribute:
+
+    * `runtime.prompt` must name the kwarg (core does; the in-repo stub, an
+      adapter proxy and the multi-agent router do not), and
+    * a runtime that owns the kill switch must report it on. Core exposes
+      `steer_enabled` (`NINI_STEER=off` → False) and then resolves *every*
+      delivery to `queue`, so advertising the bit would be a lie.
+
+    The signature probe is what keeps `/api/info` honest for an adapter: it
+    forwards `delivery` only after an explicit feature check, so an old proxy
+    can never be told "steer is here" and then silently queue.
+    """
+    fn = getattr(runtime, "prompt", None)
+    if fn is None:  # pragma: no cover - every runtime has `prompt`
+        return False
+    inner = getattr(fn, "__func__", fn)
+    if "delivery" not in _runtime_params(inner):
+        return False
+    enabled = getattr(runtime, "steer_enabled", None)
+    return True if enabled is None else bool(enabled)
+
+
 @functools.cache
 def _accepts_agent(func: Any) -> bool:
     """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
@@ -332,19 +368,31 @@ async def call_prompt(
     *,
     queue: bool = False,
     priority: bool = False,
+    delivery: str | None = None,
 ) -> Any:
     """Call `runtime.prompt`, passing only the optional kwargs it supports.
 
     The REST route and the WS `{"type":"prompt"}` shortcut both go through here,
     so the two entry points cannot drift on retry / queue semantics. A runtime
     without the §28 extension ignores `queue` and keeps answering 409 when busy.
+
+    Contract §36 (`delivery`) takes precedence over `queue`/`priority`: when it
+    is given, the two §28 flags are not forwarded at all. A runtime that cannot
+    take `delivery` (adapter proxy, older core) degrades to the §28 queue instead
+    of dropping the message — "steer 不支持的运行时 → queue 送达", never a 409 the
+    client did not ask for and never a fabricated steer receipt.
     """
     fn = runtime.prompt
     inner = getattr(fn, "__func__", fn)
     kwargs: dict[str, Any] = {}
     if client_request_id and _accepts_client_request_id(inner):
         kwargs["client_request_id"] = client_request_id
-    if queue and _accepts_queue(inner):
+    if delivery is not None and _accepts_delivery(runtime):
+        kwargs["delivery"] = delivery
+    elif delivery is not None and _accepts_queue(inner):
+        # §36 degrade: no `delivery` on this runtime → run it as a queued prompt.
+        kwargs["queue"] = True
+    elif queue and _accepts_queue(inner):
         kwargs["queue"] = True
         if priority and _accepts_priority(inner):
             kwargs["priority"] = True
@@ -522,6 +570,12 @@ async def info(request: Request) -> dict[str, Any]:
     # that renders "from this agent" tabs must not discover a 501 at click time.
     if _agent_history_supported(runtime):
         capabilities.append("agents.history")
+    # Contract §36 / ADR-0007: mid-turn steer. Advertised only when the live
+    # runtime accepts `delivery` *and* the steer switch is on (`NINI_STEER=off`
+    # answers `queue` for every delivery), so a client that renders the steer
+    # affordance never meets a silent downgrade. Absent for an adapter proxy.
+    if runtime is not None and _accepts_delivery(runtime):
+        capabilities.append("prompt.steer")
     payload = {
         "server_id": settings.server_id(),
         "name": settings.name,
@@ -1201,13 +1255,45 @@ async def prompt(
         client_request_id,
         queue=body.queue,
         priority=body.priority,
+        delivery=body.delivery,
     )
-    if isinstance(result, dict):
-        # Contract §28: an accepted queue item answers 202 with the queue id and
-        # position; `message_id` stays null until the item is dequeued.
-        response.status_code = 202
-        return result
-    return {"session": session_id, "message_id": result}
+    status, payload = _prompt_receipt(session_id, result)
+    response.status_code = status
+    return payload
+
+
+def _prompt_receipt(session_id: str, result: Any) -> tuple[int, dict[str, Any]]:
+    """Map what `runtime.prompt` returned to (HTTP status, body) — §28 + §36.
+
+    The runtime owns the semantics; the route only *classifies* the answer, and
+    never rewrites or invents a field (`delivery_state`, `kept_partial`,
+    `position` … are all the runtime's, so a client cannot be told a state the
+    engine did not report).
+
+    | runtime result                                    | status | body                      |
+    | ------------------------------------------------- | ------ | ------------------------- |
+    | `{"delivered": "steer", ...}` (live turn)          | 200    | verbatim (§36 steer)      |
+    | `{"delivered": "turn", ...}` (steer on idle)       | 200    | verbatim (§36 degrade)    |
+    | `{"aborted": …, "queued_next": false}` (break A)   | 200    | verbatim (new turn runs)  |
+    | `{"aborted": …, "queued_next": true}` (break B)    | 202    | verbatim (sits at head)   |
+    | any other dict — §28 receipt, or an older runtime  | 202    | verbatim (§28 default)    |
+    | a plain message id (str)                           | 200    | `{session, message_id}`   |
+
+    The last two rows are the pre-§36 contract, which is why a request without
+    `delivery` behaves exactly as it did before: a queued prompt is a dict
+    (202 + `queue_id`/`position`), a started turn is an id (200).
+    """
+    if not isinstance(result, dict):
+        return 200, {"session": session_id, "message_id": result}
+    delivered = result.get("delivered")
+    if isinstance(delivered, str) and delivered in {"steer", "turn"}:
+        # §5: `delivered` only ever says steer/turn; break uses `aborted`.
+        return 200, result
+    if "aborted" in result:
+        # break: exit A retired the old turn (its message *is* the next turn),
+        # exit B did not, so the message is a 202 head-of-queue receipt.
+        return (202 if result.get("queued_next") else 200), result
+    return 202, result
 
 
 async def _maybe_await(value: Any) -> Any:
