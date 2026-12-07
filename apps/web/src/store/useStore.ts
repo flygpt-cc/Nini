@@ -1910,15 +1910,15 @@ export const useStore = create<WebStore>()((set, get) => {
       await get().refreshSessions({ cache: false });
       // The open conversation stays open only when the new page still lists it
       // (the row kept above must not fool the check: an out-of-scope session is
-      // in the map but not in `sessionOrder`). Otherwise the project's newest
-      // session is opened, so the chat never shows a row this list filtered
-      // out; an empty project leaves the chat on its empty state.
+      // in the map but not in `sessionOrder`). Otherwise the chat goes back to
+      // its empty state — the same rule as the phone: changing the *filter* must
+      // never silently switch the conversation the user is reading.
       const state = get();
       const listed = state.sessionOrder;
       const keep =
         state.activeSessionId && listed.includes(state.activeSessionId)
           ? state.activeSessionId
-          : (listed[0] ?? undefined);
+          : undefined;
       if (previous && previous !== keep) {
         set((current) => {
           const sessions = { ...current.sessions };

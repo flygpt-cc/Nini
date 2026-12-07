@@ -949,11 +949,11 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'System',
   },
   'chat.reasoning': {
-    zh: '思考',
+    zh: '推理',
     en: 'Reasoning',
   },
   'chat.reasoning.tokens': {
-    zh: '思考 · {tokens} tokens',
+    zh: '推理 · {tokens} tokens',
     en: 'Reasoning · {tokens} tokens',
   },
   'chat.reasoning.expand': {

@@ -270,14 +270,14 @@ const main = async () => {
     );
 
     // Requirement 4: reasoning stays folded, but the summary carries the count
-    // when the message reports one (`思考 · 1.2k tokens`), else just `思考`.
+    // when the message reports one (`推理 · 1.2k tokens`), else just `推理`.
     const reasoning = await page.evaluate(
       `[...document.querySelectorAll('.tool-run .reasoning > summary')].map((el) => el.textContent)`,
     );
     runner.check(
-      'reasoning 文案是「思考 · N tokens」或「思考」',
+      'reasoning 文案是「推理 · N tokens」或「推理」',
       reasoning.length > 0 &&
-        reasoning.every((text) => /^(思考|Reasoning)( · [\d.]+[kM]? tokens)?$/.test(String(text))),
+        reasoning.every((text) => /^(推理|Reasoning)( · [\d.]+[kM]? tokens)?$/.test(String(text))),
       JSON.stringify(reasoning.slice(0, 3)),
     );
     if (!SERVICE) {

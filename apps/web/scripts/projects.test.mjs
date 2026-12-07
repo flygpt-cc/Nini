@@ -440,14 +440,16 @@ test('switching projects clears the list and the cursor, then fetches once', asy
   assert.equal(state.sessions.ses_b, undefined, 'the previous project’s rows are dropped');
   assert.equal(state.sessionCursor, 'web_cur', 'the cursor restarted from the new page');
   assert.notEqual(state.sessionCursor, 'cur1');
-  // The open conversation moved to the new scope instead of staying on a row
-  // this list has filtered out.
-  assert.equal(state.activeSessionId, 'ses_web');
+  // The open conversation is dropped rather than silently replaced: switching
+  // the *filter* must not switch what the user is reading (same rule as the
+  // phone). It stays open only when the new scope still lists it.
+  assert.equal(state.activeSessionId, undefined);
 
-  // Switching back to 全部项目 keeps a conversation the listing still has.
+  // Switching back to 全部项目 opens the newest session again: nothing was
+  // open, so the list's first row is the honest default (bootstrap rule).
   await useStore.getState().selectProject(null);
   await flush();
-  assert.equal(useStore.getState().activeSessionId, 'ses_web');
+  assert.equal(useStore.getState().activeSessionId, 'ses_a');
   assert.equal(storage.has('nini.web.project'), false, '全部项目 clears the stored pick');
 });
 
