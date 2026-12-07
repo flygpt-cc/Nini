@@ -191,7 +191,10 @@ async def test_openai_http_error_becomes_error_event(respx_mock):
     events = [event async for event in provider.stream([{"role": "user", "content": "hi"}])]
     assert len(events) == 1
     assert isinstance(events[0], ErrorEvent)
-    assert events[0].code == "http_401"
+    # 401 is the documented `auth_error`, not the old raw `http_401`.
+    assert events[0].code == "auth_error"
+    assert events[0].detail == "invalid api key"
+    assert respx_mock.calls.call_count == 1, "an auth refusal is never retried"
     await provider.aclose()
 
 

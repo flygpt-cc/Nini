@@ -5,6 +5,8 @@
 * :class:`TextDelta` — incremental assistant text;
 * :class:`ToolCallDelta` — incremental tool-call fragments (observability only);
 * :class:`Done` — end of turn, carrying the *assembled* tool calls and usage;
+* :class:`Retried` — a transport attempt died before any content was emitted and
+  the provider is starting over (observability only; the agent may ignore it);
 * :class:`ErrorEvent` — the provider failed; the agent publishes ``error``.
 
 Messages are OpenAI-shaped dicts (``{"role", "content", "tool_calls",
@@ -84,12 +86,34 @@ class Done:
 
 
 @dataclass(slots=True)
+class Retried:
+    """The transport died before any content reached the caller; starting over.
+
+    Deliberately an *event* rather than a callback: only the provider knows the
+    boundary ("has the model produced anything yet?"), so the decision to retry
+    — and the proof that no duplicate text can appear — stays inside
+    :meth:`Provider.stream`. The agent just publishes it for observability
+    (``provider.retried{attempt, reason}``).
+    """
+
+    attempt: int = 1
+    reason: str = ""
+
+
+@dataclass(slots=True)
 class ErrorEvent:
     code: str = "provider_error"
     message: str = ""
+    #: Raw exception summary for diagnosis (truncated by the provider); the
+    #: client renders ``code`` and this never replaces the human ``message``.
+    detail: str = ""
+    #: ``True`` when the failure hit *after* some of the answer had already been
+    #: streamed, so the caller keeps what it got instead of pretending it is a
+    #: clean failure (and never retries — that would duplicate the text).
+    partial: bool = False
 
 
-ProviderEvent = TextDelta | ReasoningDelta | ToolCallDelta | Done | ErrorEvent
+ProviderEvent = TextDelta | ReasoningDelta | ToolCallDelta | Done | Retried | ErrorEvent
 
 
 @runtime_checkable
@@ -121,6 +145,7 @@ __all__ = [
     "ProviderConfig",
     "ProviderEvent",
     "ReasoningDelta",
+    "Retried",
     "TextDelta",
     "ToolCall",
     "ToolCallDelta",
