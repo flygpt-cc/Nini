@@ -669,7 +669,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       // before a local pin/unpin cannot roll that intent back (R3). Filter to
       // the rows this page actually contributes, so already-loaded rows are not
       // re-upserted from an older page.
-      const foldIds = new Set([...merged.fresh, ...page.pinned].map((row) => row.id));
+      const foldIds = new Set([...merged.fresh, ...(page.pinned ?? [])].map((row) => row.id));
       const rows = applyPinPage(
         stateRef.current.sessions,
         page,

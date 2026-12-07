@@ -223,7 +223,8 @@ export class NiniClient {
     before?: string | null,
     requestOptions?: RequestOptions,
   ): Promise<SessionsPage> {
-    const resolved: ListSessionsOptions = typeof options === 'number' ? { limit: options, before } : options ?? {};
+    const resolved: ListSessionsOptions =
+      typeof options === 'number' ? { limit: options, before } : (options ?? {});
     const limit = resolved.limit ?? 50;
     const query = new URLSearchParams({ limit: String(limit) });
     if (resolved.before) query.set('before', resolved.before);
@@ -233,25 +234,35 @@ export class NiniClient {
       undefined,
       requestOptions,
     );
-    const record = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
+    const record =
+      body && typeof body === 'object' && !Array.isArray(body)
+        ? (body as Record<string, unknown>)
+        : {};
     // Copy the array: the body may be a cached object shared with another caller.
     const page = unwrapItems<Session>(body).slice() as SessionsPage;
     // Non-enumerable so every pre-cursor array consumer (spread, JSON,
     // deep-equal, .map/.filter) sees exactly the old array.
-    Object.defineProperties(page, {
+    const descriptors: PropertyDescriptorMap = {
       items: { value: page, enumerable: false, configurable: true },
-      pinned: {
-        value: Array.isArray(record.pinned) ? (record.pinned as Session[]) : [],
-        enumerable: false,
-        configurable: true,
-      },
       hasMore: { value: record.has_more === true, enumerable: false, configurable: true },
       nextBefore: {
-        value: typeof record.next_before === 'string' && record.next_before ? record.next_before : null,
+        value:
+          typeof record.next_before === 'string' && record.next_before ? record.next_before : null,
         enumerable: false,
         configurable: true,
       },
-    });
+    };
+    // Contract §32 is additive: a service whose pin lookup failed omits
+    // `pinned` outright. Absence means *unknown* (keep the local pin block),
+    // so the key must stay off the page instead of being defaulted to `[]`.
+    if (Array.isArray(record.pinned)) {
+      descriptors.pinned = {
+        value: record.pinned as Session[],
+        enumerable: false,
+        configurable: true,
+      };
+    }
+    Object.defineProperties(page, descriptors);
     return page;
   }
 
