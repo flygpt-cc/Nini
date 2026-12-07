@@ -368,6 +368,10 @@ async def test_a_long_tool_run_refreshes_one_card_at_one_hertz_only() -> None:
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
         await settle(pilot, 0.15)
+        # The tool row folds by default (one `⚙ …` line): open it to read the
+        # live card, exactly what a click / `ctrl+t` does.
+        app.transcript.expand_all_runs()
+        await pilot.pause()
         # Fake clock: 12 s into the turn *and* into the card.
         app.store.turn_started_at = time.monotonic() - 12
         app.store.parts["t1"].started_at = time.monotonic() - 12
@@ -395,6 +399,8 @@ async def test_running_card_shows_a_spinner_and_the_last_output_line() -> None:
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
         await settle(pilot, 0.12)
+        app.transcript.expand_all_runs()
+        await pilot.pause()
         app.store.turn_started_at = time.monotonic() - 12
         app.store.parts["t1"].started_at = time.monotonic() - 12
         app.store.parts["t1"].output = "compiling…\n\x1b[32mok 42 tests\x1b[0m\r"
@@ -428,6 +434,8 @@ async def test_output_control_characters_are_cleaned_and_lines_are_clipped() -> 
             ),
         )
         await settle(pilot, 0.12)
+        app.transcript.expand_all_runs()
+        await pilot.pause()
         long_line = "x" * 400
         fake.push(
             fake.make(
@@ -481,6 +489,8 @@ async def test_a_command_is_capped_at_two_rows() -> None:
             ),
         )
         await settle(pilot, 0.15)
+        app.transcript.expand_all_runs()
+        await pilot.pause()
 
         text = app.transcript.visible_text(40)
         assert "cat <<'EOF' > notes.md" in text

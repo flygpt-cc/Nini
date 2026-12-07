@@ -304,6 +304,8 @@ async def test_tool_card_keeps_args_and_fold_hint_visible() -> None:
             ),
         )
         await settle(pilot)
+        app.transcript.expand_all_runs()
+        await pilot.pause()
         text = app.transcript.visible_text(30)
         # A running card carries a spinner instead of the static `▸` marker
         # (§1.6.1): `⠋ bash · running` until the first whole second elapses.

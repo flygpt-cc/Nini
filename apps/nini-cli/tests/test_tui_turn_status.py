@@ -82,6 +82,10 @@ async def test_tool_running_ticks_seconds_and_step_without_touching_prose() -> N
             )
         )
         await settle(pilot, 0.15)
+        # The card is inside a folded run: open it (the header row answers to a
+        # click / ctrl+t) before reading the live label.
+        app.transcript.expand_all_runs()
+        await pilot.pause()
 
         assert "调用 bash" in app.turn_status.plain_text
         assert "第 1 步" in app.turn_status.plain_text
@@ -214,9 +218,12 @@ async def test_completed_tool_card_shows_a_seconds_duration() -> None:
                 },
             )
         )
+        app.transcript.expand_all_runs()
         await settle(pilot, 0.12)
         transcript = app.transcript.visible_text(60)
-        assert "bash · completed · 1.2s" in transcript
+        # §4: the row prints the closed token word (`done`), never the raw wire
+        # status (`completed` is a 19th word the vocabulary does not have).
+        assert "bash · done · 1.2s" in transcript
 
 
 async def test_abort_marks_the_turn_stopped() -> None:

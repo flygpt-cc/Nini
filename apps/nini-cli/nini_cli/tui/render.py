@@ -26,6 +26,7 @@ from textual.strip import Strip
 
 from nini_cli.i18n import t
 from nini_cli.policy import policy_text
+from nini_cli.tui import blocks as tblocks
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash
 from nini_cli.tui.markdown import RENDERER
@@ -41,6 +42,31 @@ MAX_EXPANDED_OUTPUT = 12
 MAX_POLICY_ROWS = 3
 
 _MARKERS = ("#", "`", "*", ">", "[", "|", "~~", "\n- ", "\n1. ", "\n* ")
+
+#: §4's semantic ink names → palette fields. Resolved through ``getattr(pal, …)``
+#: on every call (never snapshotted at import), so `/theme` repaints tokens too.
+_TOKEN_INKS: dict[str, str] = {
+    "brand": "BRAND",
+    "error": "ERR",
+    "error-muted": "ERR",
+    "success-muted": "OK",
+    "warn": "WARN",
+    "faint": "FAINT",
+    "dim": "DIM",
+    "indigo": "BRAND",
+}
+
+#: `chat.tools.*` summary segment → copy key and ink (§3.2, order fixed).
+_SUMMARY_SEGMENTS: dict[str, tuple[str, str]] = {
+    "chat.tools.summary": ("tui.tools.summary", "dim"),
+    "chat.tools.failed": ("tui.tools.failed", "error"),
+    "chat.tools.denied": ("tui.tools.denied", "error-muted"),
+    "chat.tools.active": ("tui.tools.active", "warn"),
+    "chat.tools.approved": ("tui.tools.approved", "success-muted"),
+}
+
+#: The folded run's glyph (not a status token: it names the *kind* of row).
+RUN_GLYPH = "⚙"
 
 
 def time_label(iso: str) -> str:
@@ -258,14 +284,56 @@ def arg_summary(value: Any) -> str:
     return compact(value)
 
 
-def _status_style(status: str) -> str:
-    if status in {"error", "denied", "failed"}:
-        return pal.ERR
-    if status in {"running", "pending", "pending_approval"}:
-        return pal.WARN
+def _ink(name: str) -> str:
+    return str(getattr(pal, _TOKEN_INKS.get(name, "DIM")))
+
+
+def token_ink(token: str) -> str:
+    """Colour of one §4 status token (semantic name → this palette's ink).
+
+    The palette is deliberately **not** extended for the two indigo tokens: a
+    TUI theme has no indigo step, and a new colour would have to pass the
+    contrast gate on both themes. `subagent_running` / `background_running` use
+    the brand accent instead — the shape (`⇉` / `▣`) carries the meaning.
+    """
+
+    return _ink(tblocks.TOKEN_INKS.get(token, ""))
+
+
+def part_token(part: PartData) -> str:
+    """One tool part → its §4 token (`running` / `failed` / `denied` / `done`)."""
+
+    status = part.status
+    if part.running:
+        # `waiting` is "the tool has not produced a result yet" (§4); a running
+        # one still gets the live spinner + seconds on top.
+        return "waiting" if status in {"pending", "pending_approval"} else "running"
+    if status in {"error", "failed", "failure"}:
+        return "failed"
+    if status == "denied":
+        return "denied"
+    return "done"
+
+
+def status_label(part: PartData) -> str:
+    """The card's status word — **the token name**, not the raw wire status.
+
+    The ledger prints `bash · done · 12ms`, not `bash · completed · 12ms`:
+    `completed` is a 19th word the closed vocabulary does not have (§4). The
+    word is ASCII like the tool name next to it, so the row stays language
+    independent (a Chinese terminal also reads `done`/`⏹`… not a mixed sentence).
+    """
+
+    status = part.status
     if status in {"completed", "done"}:
-        return pal.DIM
-    return pal.FAINT
+        return "done"
+    if status in {"error", "failed", "failure"}:
+        return "failed"
+    if status == "denied":
+        return "denied"
+    if status in {"pending", "pending_approval"}:
+        return "waiting"
+    return status or "running"
 
 
 def duration_label(ms: int | None) -> str:
@@ -276,15 +344,6 @@ def duration_label(ms: int | None) -> str:
     if ms < 1000:
         return f"{max(0, int(ms))}ms"
     return f"{ms / 1000:.1f}s"
-
-
-def _status_label(part: PartData) -> str:
-    status = part.status or ("running" if part.running else "completed")
-    if status in {"completed", "done"}:
-        return "completed"
-    if status == "denied":
-        return "denied"
-    return status
 
 
 _INK_STYLES: dict[str, Style] = {}
@@ -488,10 +547,17 @@ def _add_clipped_line(lines: _Lines, indent: str, text: str, style: str = "") ->
     lines.add(row)
 
 
-def _append_tool(lines: _Lines, part: PartData, *, now: float | None = None) -> None:
+def _append_tool(
+    lines: _Lines,
+    part: PartData,
+    *,
+    now: float | None = None,
+    time: str = "",
+    approved: bool = False,
+) -> None:
     expanded = part.expanded
     start = len(lines.logical)
-    status = _status_label(part)
+    token = part_token(part)
     elapsed = ""
     seconds = 0
     if part.running and part.started_at is not None and now is not None:
@@ -502,6 +568,11 @@ def _append_tool(lines: _Lines, part: PartData, *, now: float | None = None) -> 
     header = Text()
     header.append(INDENT)
     header.append("│ ", style=pal.EDGE)
+    if approved:
+        # §4 `approved`: the marker sits *before* the tool name, in
+        # success-muted. It is live-only (a reload loses it) and never a
+        # separate row — the same `✓` as `done` is told apart by this slot.
+        header.append(f"{tblocks.TOKEN_ICONS['approved']} ", style=token_ink("approved"))
     if part.running:
         # `⠹ bash · 12s`: the card owns a spinner too, but it advances once per
         # second — the 1 Hz tick repaints this card, never the 10 fps one.
@@ -514,9 +585,15 @@ def _append_tool(lines: _Lines, part: PartData, *, now: float | None = None) -> 
         # word: `bash · 12s`, repainted once per second.
         header.append(f" · {elapsed}", style=pal.WARN)
     else:
-        header.append(f" · {status}", style=_status_style(part.status))
+        # §4: the word is the token name (`done` / `denied` / `failed`), the ink
+        # comes from the token — never a hard-coded colour.
+        header.append(f" · {status_label(part)}", style=token_ink(token))
         if part.duration_ms is not None:
             header.append(f" · {duration_label(part.duration_ms)}", style=pal.FAINT)
+    if time:
+        # §3.3: the single row carries its own `HH:MM` (from the owning
+        # message), because a folded run's header only shows the total span.
+        header.append(f" · {time}", style=pal.FAINT)
     lines.add(header)
 
     # The command itself: cleaned, at most two rows, cut with `…`.
@@ -589,11 +666,14 @@ def render_message(
     console: Console,
     *,
     now: float | None = None,
+    notice: str | None = None,
 ) -> tuple[list[Strip], list[tuple[str, int, int]]]:
     """Render one message block; returns wrapped lines and clickable card ranges.
 
     ``now`` (``time.monotonic``) drives the live `bash · 12s` label on running
     tool cards; when omitted, a running card keeps the static `running` word.
+    ``notice`` (§29.2) appends the turn's "why there is no prose" hint inside
+    the row: an empty response / tools-only tail / step-cap tail.
     """
 
     lines = _Lines(console, width)
@@ -622,6 +702,9 @@ def render_message(
         placeholder.append(INDENT)
         placeholder.append("…", style=pal.FAINT)
         lines.add(placeholder)
+    hint = notice_row(notice)
+    if hint is not None:
+        lines.add(hint)
     lines.blank()
     return lines.wrap(), lines.cards
 
@@ -644,9 +727,227 @@ def render_checkpoint_marker(count: int, console: Console, width: int) -> list[S
     return lines.wrap()
 
 
+def notice_row(notice: str | None) -> Text | None:
+    """§29.2 / §7: the hint a ``message`` block carries inside itself.
+
+    ``empty`` is the only one that claims the `empty_response` token (the
+    service answered an empty turn); ``tools_only`` / ``max_iterations`` are
+    explanatory tails of a turn that ended on its tool cap — they name the
+    reason but never invent a token of their own (§4 is a closed set).
+    """
+
+    if not notice:
+        return None
+    row = Text()
+    row.append(INDENT, style=pal.FAINT)
+    if notice == "empty":
+        row.append(f"{tblocks.TOKEN_ICONS['empty_response']} ", style=token_ink("empty_response"))
+        row.append(t("tui.notice.empty"), style=token_ink("empty_response"))
+    elif notice == "tools_only":
+        row.append(f"{tblocks.TOKEN_ICONS['empty_response']} ", style=pal.FAINT)
+        row.append(t("tui.notice.toolsOnly"), style=pal.FAINT)
+    elif notice == "max_iterations":
+        row.append(f"{tblocks.TOKEN_ICONS['empty_response']} ", style=pal.WARN)
+        row.append(t("tui.notice.maxIterations"), style=pal.WARN)
+    else:
+        return None
+    return row
+
+
+def render_error_block(code: str | None, console: Console, width: int) -> list[Strip]:
+    """A failed turn is one terminal row, never a bubble with an empty body.
+
+    The turn died before producing prose (no parts at all), so a role header
+    would only make the page look like the assistant said nothing; the row
+    names the outcome and the machine code (`http_error`, `rate_limit`, …).
+    """
+
+    lines = _Lines(console, max(1, width))
+    row = Text()
+    row.append(INDENT, style=pal.FAINT)
+    row.append(f"{tblocks.TOKEN_ICONS['failed']} ", style=token_ink("failed"))
+    row.append(t("tui.error.line", code=code or t("tui.unknownError")), style=token_ink("failed"))
+    lines.add(row)
+    lines.blank()
+    return lines.wrap()
+
+
+def render_run(
+    block: tblocks.RunBlock,
+    parts: Sequence[PartData],
+    width: int,
+    console: Console,
+    *,
+    expanded: bool,
+    now: float | None = None,
+    duration_ms: int | None = None,
+    approved: Iterable[str] = (),
+    times: dict[str, str] | None = None,
+) -> tuple[list[Strip], list[tuple[str, int, int]]]:
+    """One folded tool run: a header row (collapsed) or its cards (expanded).
+
+    The header is a single cell-wide row — ``⚙ 12 次工具调用 · 2 失败 · 41s`` —
+    because that is the whole point of folding: 87% of assistant messages carry
+    no prose, and one row each is the noise the transcript was drowning in.
+    ``calls == 0`` (a reasoning-only run, fixture D) has no foldable header: the
+    parts are rendered in order and no ``⚙ 0`` is ever shown (§3.2).
+
+    Failure and denial counts stay **on the header** (§3.2): folding hides the
+    detail, never the outcome. ``approved`` is appended as a secondary segment
+    after the span — a live-only trace, not part of ``summary``.
+    """
+
+    lines = _Lines(console, max(1, width))
+    summary = tblocks.summarize_run(parts)
+    segments = tblocks.summary_segments(summary)
+    # An approval is a live-only trace (§4): the caller maps live decisions to
+    # part ids; a wire `state.approved` (replayed) counts too. Never a summary
+    # segment and never a block of its own.
+    marked = set(approved) | {part.id for part in parts if tblocks.part_approved(part)}
+    folded = any(segment.key == "chat.tools.summary" for segment in segments)
+    if folded:
+        head = Text()
+        head.append(INDENT)
+        head.append("▾ " if expanded else "▸ ", style=pal.DIM)
+        head.append(f"{RUN_GLYPH} ", style=pal.DIM)
+        first = True
+        for segment in segments:
+            # Approvals are a trace, not an outcome: rendered after the span.
+            if segment.key == "chat.tools.approved":
+                continue
+            copy, ink = _SUMMARY_SEGMENTS[segment.key]
+            if not first:
+                head.append(" · ", style=pal.FAINT)
+            head.append(t(copy, n=segment.n), style=_ink(ink))
+            first = False
+        span = tblocks.format_tool_duration(
+            duration_ms if duration_ms is not None else block.duration_ms
+        )
+        if span:
+            head.append(" · ", style=pal.FAINT)
+            head.append(span, style=pal.FAINT)
+        if marked:
+            head.append(" · ", style=pal.FAINT)
+            head.append(t("tui.tools.approved", n=len(marked)), style=token_ink("approved"))
+        lines.add(head)
+
+    show_parts = expanded or not folded
+    seen = 0
+    for part in parts:
+        if not show_parts:
+            break
+        if seen:
+            lines.blank()
+        seen += 1
+        stamp = (times or {}).get(part.id, "")
+        if part.type == "tool":
+            _append_tool(lines, part, now=now, time=stamp, approved=part.id in marked)
+        elif part.type == "reasoning":
+            _append_reasoning(lines, part)
+        elif part.type == "file":
+            _append_file(lines, part)
+        else:
+            _append_text(lines, part.text or "", pal.DIM)
+    lines.blank()
+    return lines.wrap(), lines.cards
+
+
+def render_subagent_block(
+    block: tblocks.SubagentBlock,
+    width: int,
+    console: Console,
+    *,
+    expanded: bool = False,
+) -> list[Strip]:
+    """§5.2 tail row: ``⇉ 3 个子代理 · 1 运行中`` (+ children when expanded)."""
+
+    from nini_cli.tui.session_timeline import child_meta
+
+    lines = _Lines(console, max(1, width))
+    total = max(0, int(block.total))
+    running = max(0, min(int(block.running), total))
+    head = Text()
+    head.append(INDENT)
+    head.append("▾ " if expanded and block.children else "▸ ", style=pal.DIM)
+    head.append(f"{tblocks.TOKEN_ICONS['subagent_running']} ", style=token_ink("subagent_running"))
+    copy = "tui.subagent.row" if running > 0 else "tui.subagent.done"
+    head.append(t(copy, total=total, running=running), style=token_ink("subagent_running"))
+    lines.add(head)
+    if expanded:
+        for child in list(block.children)[:12]:
+            row = Text()
+            row.append(INDENT + INDENT, style=pal.FAINT)
+            row.append(f"{tblocks.TOKEN_ICONS['done']} ", style=pal.FAINT)
+            row.append(child_meta(child), style=pal.DIM)
+            lines.add(row)
+    lines.blank()
+    return lines.wrap()
+
+
+def render_background_block(
+    block: tblocks.BackgroundBlock,
+    width: int,
+    console: Console,
+    *,
+    expanded: bool = False,
+) -> list[Strip]:
+    """§5.2 tail row: ``▣ 2 个后台任务 · 2 运行中`` (+ one row per job)."""
+
+    lines = _Lines(console, max(1, width))
+    total = max(0, int(block.total))
+    running = max(0, min(int(block.running), total))
+    head = Text()
+    head.append(INDENT)
+    head.append("▾ " if expanded and block.jobs else "▸ ", style=pal.DIM)
+    head.append(
+        f"{tblocks.TOKEN_ICONS['background_running']} ",
+        style=token_ink("background_running"),
+    )
+    copy = "tui.background.row" if running > 0 else "tui.background.done"
+    head.append(t(copy, total=total, running=running), style=token_ink("background_running"))
+    lines.add(head)
+    if expanded:
+        for job in list(block.jobs)[:12]:
+            row = Text()
+            row.append(INDENT + INDENT, style=pal.FAINT)
+            row.append(f"{tblocks.TOKEN_ICONS['done']} ", style=pal.FAINT)
+            row.append(
+                t(
+                    "tui.background.job",
+                    id=_attr(job, "job_id") or _attr(job, "id"),
+                    command=_attr(job, "command"),
+                    status=_job_status_label(job),
+                ),
+                style=pal.DIM,
+            )
+            lines.add(row)
+    lines.blank()
+    return lines.wrap()
+
+
+def _job_status_label(job: Any) -> str:
+    """A background job's state in the closed vocabulary (no raw wire words)."""
+
+    if (_attr(job, "status") or "running") == "running":
+        return str(t("tui.status.running"))
+    timed_out = job.get("timed_out") if isinstance(job, dict) else getattr(job, "timed_out", False)
+    if timed_out:
+        return str(t("tui.shell.jobTimedOut"))
+    code = job.get("exit_code") if isinstance(job, dict) else getattr(job, "exit_code", None)
+    if isinstance(code, int) and not isinstance(code, bool):
+        return str(t("tui.shell.jobExit", code=code))
+    return str(t("tui.shell.jobExitUnknown"))
+
+
+def _attr(item: Any, name: str, default: str = "") -> str:
+    """A field of a dict-shaped *or* object-shaped job/child row."""
+
+    value = item.get(name) if isinstance(item, dict) else getattr(item, name, None)
+    return value if isinstance(value, str) else default
+
+
 def steer_chip_label(chip: SteerChip, *, now: float | None = None, phase: str = "") -> str:
     """The one status line for a chip (ADR-0007 §8; copy is verbatim)."""
-
     if chip.origin == "break":
         if chip.state == "break_failed":
             return "▸ " + t("tui.steer.breakFailed", reason=chip.reason or "turn_stuck")
@@ -928,6 +1229,7 @@ def render_earlier(
 
 __all__ = [
     "ANSI_RE",
+    "RUN_GLYPH",
     "arg_summary",
     "clean_line",
     "clean_lines",
@@ -937,18 +1239,26 @@ __all__ = [
     "empty_transcript",
     "flatten_tree",
     "last_output_line",
+    "notice_row",
     "output_lines",
+    "part_token",
     "relative_time",
+    "render_background_block",
     "render_earlier",
+    "render_error_block",
     "render_loading",
     "render_opening",
     "render_checkpoint_marker",
     "render_message",
     "render_policy_summary",
+    "render_run",
+    "render_subagent_block",
     "render_system_notice",
     "render_welcome",
+    "status_label",
     "strip_background",
     "time_label",
+    "token_ink",
     "emphasize_card",
     "tint_row",
     "truncate_cells",
