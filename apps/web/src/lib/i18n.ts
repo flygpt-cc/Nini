@@ -952,6 +952,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '推理',
     en: 'Reasoning',
   },
+  'chat.reasoning.step': {
+    zh: '推理 · 第 {n} 步',
+    en: 'Reasoning · step {n}',
+  },
+  'chat.reasoning.detail': {
+    zh: '推理内容（可滚动）',
+    en: 'Reasoning content (scrollable)',
+  },
   'chat.reasoning.tokens': {
     zh: '推理 · {tokens} tokens',
     en: 'Reasoning · {tokens} tokens',
