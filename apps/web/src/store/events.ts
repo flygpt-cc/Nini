@@ -327,7 +327,8 @@ function withApproval(
 
 /**
  * Record the coarse turn phase. Only `tools` matters for the pending chip
- * (`§4.3`: the "第 N 步完成后读到" suffix is promised in the tools phase only),
+ * (`§4.3`: the read suffix is promised in the tools phase only; since 2026-12-07 it
+ * no longer names a step number),
  * but the full ladder keeps the debug surface honest.
  */
 function withPhase(

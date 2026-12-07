@@ -134,12 +134,14 @@ export function markerText(n: number): string {
   return t('turn.checkpoint.auto', { n: Math.max(1, Math.trunc(n)) });
 }
 
-/** Tooltip on the marker row: which attempt, which step. */
+/**
+ * Tooltip on the marker row: which auto-continue this was.
+ *
+ * 2026-12-07: the step number is gone from the copy (the step counter is data,
+ * not a user-visible "第 N 步"). Only the attempt survives.
+ */
 export function markerTitle(entry: CheckpointEntry): string {
-  return t('turn.checkpoint.detail', {
-    attempt: Math.max(1, entry.attempt),
-    step: Math.max(0, entry.step),
-  });
+  return t('turn.checkpoint.detail', { attempt: Math.max(1, entry.attempt) });
 }
 
 /**

@@ -306,7 +306,7 @@ test('with prompt.steer a busy Enter sends delivery:steer and shows 已受理', 
 /* 3–5. reducer-driven chip states                                             */
 /* -------------------------------------------------------------------------- */
 
-test('turn.steered{step:7} renders 已插话 · 第 7 步读到', () => {
+test('turn.steered{step:7} renders 已插话 without a step counter', () => {
   resetStore({ capabilities: ['prompt.steer'] });
   applyToStore([
     messageEvent('msg_s1', { steer_of: 'turn_1', step: 1, steer_state: 'pending' }),
@@ -314,7 +314,9 @@ test('turn.steered{step:7} renders 已插话 · 第 7 步读到', () => {
   ]);
   assert.equal(useStore.getState().messageById.msg_s1.data.steer_state, 'consumed');
   const label = chipLabel('msg_s1');
-  assert.match(label, /已插话 · 第 7 步读到/);
+  assert.match(label, /已插话/);
+  // 2026-12-07: no 「第 N 步」 anywhere in the chip copy.
+  assert.doesNotMatch(label, /步/);
 });
 
 test('turn.steer_dropped{outcome:queued,position:2} renders 已转排队 · 第 2 位', () => {

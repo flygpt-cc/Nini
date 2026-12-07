@@ -222,9 +222,10 @@ test('6. 点击标记切换收起 / 展开（aria-expanded 跟随）', () => {
     /title=\{open \? t\('chat\.reasoning\.collapse'\) : t\('chat\.reasoning\.expand'\)\}/,
   );
   assert.match(component, /data-open=\{open \? '1' : '0'\}/);
-  // 文案走 i18n：`▸ 推理 · 第 3 步`。
-  assert.match(i18n, /'chat\.reasoning\.step':\s*\{\s*\n\s*zh:\s*'推理 · 第 \{n\} 步'/);
-  assert.match(component, /t\('chat\.reasoning\.step', \{ n: step \}\)/);
+  // 2026-12-07 第四版：标记只剩「推理」，步号不再进文案（也不再进 i18n）。
+  assert.doesNotMatch(i18n, /'chat\.reasoning\.step'/);
+  assert.match(component, /const label = t\('chat\.reasoning'\);/);
+  assert.doesNotMatch(component, /t\('chat\.reasoning\.step'/);
 });
 
 /* ------------------------------ 7. reverse assertion: no pane in ChatView */

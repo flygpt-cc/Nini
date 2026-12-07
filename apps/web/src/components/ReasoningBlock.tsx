@@ -32,7 +32,7 @@ const atTail = (body: HTMLDivElement) =>
   });
 
 /**
- * 会话流里的推理：常量高度的一行标记（`▸ 推理 · 第 N 步`），点击展开正文。
+ * 会话流里的推理：常量高度的一行标记（`▸ 推理`），点击展开正文。
  *
  * 步骤号由 `ChatView` 的结构化 map 以 prop 传入（delta 不重建它），所以收起态
  * 的文本不会因为 token 流而抖动；展开态只订阅自己那一条 part。
@@ -71,7 +71,9 @@ export const ReasoningMark = memo(function ReasoningMark({
 
   if (!text.trim()) return null;
 
-  const label = step > 0 ? t('chat.reasoning.step', { n: step }) : t('chat.reasoning');
+  // 2026-12-07 第四版：不再显示步号（「推理 · 第 N 步」），只留「推理」。`step`
+  // 仍作为 `data-step` 留在 DOM 上（数据不动），但不再进文案。
+  const label = t('chat.reasoning');
   const compact = reasoningShowsTokens(streaming, tokens) ? compactTokens(tokens) : '';
   const toggle = () => {
     // 展开总是从末尾开始（推理是尾部视图）；随后是否跟随由滚动位置决定。

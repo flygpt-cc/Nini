@@ -1,0 +1,67 @@
+/**
+ * The session header's turn-status mark (2026-12-07 第四版).
+ *
+ * 用户原话：「不需要单步的进行状态、要有回合进行中的状态、模型对话流进行中的
+ * 状态，明确的状态标识动效且醒目」。
+ *
+ * 位置沿用原来的回合状态区（`.chat-sub`），**不**回到项目 / agent / 模型那一行。
+ * 只有两态带动效（`streaming` 呼吸双点 / `running` 旋转环），idle/error 仍是
+ * 原来的静态 `dot-${status}`。判据与文案在 `lib/turnStatus.ts`，这里只负责把
+ * 它画出来；`prefers-reduced-motion` 由 `index.css` 关动效、保留颜色。
+ */
+
+import clsx from 'clsx';
+import { memo } from 'react';
+
+import { turnStatusView } from '../lib/turnStatus';
+import type { SessionStatus } from '../lib/types';
+import { useLang } from '../lib/useLang';
+import { useStore } from '../store/useStore';
+
+const EMPTY_IDS: string[] = [];
+
+/** A token stream anywhere in the open session means the model is talking. */
+function sessionHasStreamingMessage(sessionId: string, state: ReturnType<typeof useStore.getState>) {
+  const ids = state.messages[sessionId] ?? EMPTY_IDS;
+  for (const messageId of ids) {
+    if (state.messageById[messageId]?.status === 'streaming') return true;
+  }
+  return false;
+}
+
+export const TurnStatus = memo(function TurnStatus({
+  sessionId,
+  status,
+}: {
+  sessionId: string;
+  status: SessionStatus;
+}) {
+  // Copy: resubscribe so a language flip re-renders the label.
+  useLang();
+  const streamingMessage = useStore((state) => sessionHasStreamingMessage(sessionId, state));
+  const view = turnStatusView({ sessionStatus: status, streamingMessage });
+
+  return (
+    <span
+      // Remount on state change so the 150ms fade restarts instead of the label
+      // snapping from 模型输出中 to 回合进行中 (only one state is ever rendered).
+      key={view.state}
+      className="turn-status"
+      data-turn-status={view.state}
+      data-indicator={view.indicator}
+      data-animated={view.animated ? '1' : '0'}
+    >
+      {view.indicator === 'dots' && (
+        <span className="turn-status-dots" aria-hidden="true">
+          <i />
+          <i />
+        </span>
+      )}
+      {view.indicator === 'ring' && <span className="turn-status-ring" aria-hidden="true" />}
+      {view.indicator === 'dot' && (
+        <span className={clsx('dot', `dot-${status}`)} aria-hidden="true" />
+      )}
+      <span className="turn-status-text">{view.text}</span>
+    </span>
+  );
+});

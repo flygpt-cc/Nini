@@ -548,6 +548,17 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '连接失败',
     en: 'Connection failed',
   },
+  /* 2026-12-07 第四版：回合只有两个粗粒度「进行中」状态，互斥。
+     streaming = 本会话还有消息在吐 token；running = 会话在跑但没有 token 流
+     （工具 / 等子代理）。不要在这里再加「第 N 步 / 工具中 / 等待中」这类细分。 */
+  'chat.status.streaming': {
+    zh: '模型输出中',
+    en: 'Model streaming',
+  },
+  'chat.status.running': {
+    zh: '回合进行中',
+    en: 'Turn in progress',
+  },
   'status.session.idle': {
     zh: '空闲',
     en: 'Idle',
@@ -932,10 +943,6 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '推理',
     en: 'Reasoning',
   },
-  'chat.reasoning.step': {
-    zh: '推理 · 第 {n} 步',
-    en: 'Reasoning · step {n}',
-  },
   'chat.reasoning.detail': {
     zh: '推理内容（可滚动）',
     en: 'Reasoning content (scrollable)',
@@ -1086,8 +1093,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Auto-continued ×{n}',
   },
   'turn.checkpoint.detail': {
-    zh: '第 {attempt} 次自动继续 · 第 {step} 步',
-    en: 'Auto-continue {attempt} · step {step}',
+    zh: '第 {attempt} 次自动继续',
+    en: 'Auto-continue {attempt}',
   },
   'turn.checkpoint.exhausted': {
     zh: '{progress}，达到上限。发送「继续」可以接着做，或把任务拆小。',
@@ -3543,12 +3550,12 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Accepted · waiting for a delivery point ({seconds}s)',
   },
   'steer.chip.pendingTools': {
-    zh: ' · 第 {step} 步完成后读到',
-    en: ' · read after step {step}',
+    zh: ' · 已读到',
+    en: ' · read',
   },
   'steer.chip.consumed': {
-    zh: '已插话 · 第 {step} 步读到',
-    en: 'Steered · read at step {step}',
+    zh: '已插话',
+    en: 'Steered',
   },
   'steer.chip.queued': {
     zh: '已转排队 · 第 {position} 位',
