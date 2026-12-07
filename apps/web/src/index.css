@@ -2872,6 +2872,72 @@ textarea {
   color: var(--err);
 }
 
+/* --------------------------------------------------------- running marks §4
+ * 2026-12-07 用户反馈：「进行中」的标记各端要用动效 + 突出颜色，静态下它和
+ * 「已完成」几乎一样。设计 §4 的色已经就位（running = brand/indigo，waiting =
+ * faint，failed = error），缺的只是动效 —— 这里只补一件东西：`●` 1.2s
+ * ease-in-out infinite 呼吸（opacity 1 → 0.45），三端同义，没有第二种 keyframes。
+ *
+ * 覆盖五处、且只有这五处：run 摘要行的「N 进行中」、`⇉` 子代理 tail 行、
+ * `▣` 后台任务 tail 行、回合运行中的 Stop 按钮、steer 芯片 pending/inflight。
+ * `failed` / `denied` / `done` 一律不加动效（失败红已经在摘要行带数字，别抢戏）。
+ * 颜色只用 token：`--accent`（= --indigo）给点，`--accent-text` 给文字
+ * （浅色 5.49:1；深色是同一色相略亮一档，11px/600 也在阈值内）。
+ */
+.run-dot {
+  display: inline-block;
+  margin-right: 4px;
+  color: var(--accent);
+  font-size: 9px;
+  line-height: 1;
+  vertical-align: 0.1em;
+  animation: run-breathe 1.2s ease-in-out infinite;
+}
+
+@keyframes run-breathe {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* 1. run 摘要行：`⚙ 12 次工具调用 · 2 进行中` 的最后一段亮成 brand。 */
+.tool-run-active {
+  color: var(--accent-text);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* 2/3. tail 行（`⇉` 子代理 / `▣` 后台任务）：只有 running > 0 才亮；全完成时
+ * 保持 faint，和 done 同色，不再抢注意力。 */
+.tail-label[data-running='1'] {
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+/* 4. 回合运行中的 Stop：红框留给「停止」这个动作本身，运行感由 ● 的呼吸给出。 */
+.chat-stop-turn .run-dot {
+  margin-right: 0;
+  font-size: 8px;
+}
+
+/* 5. steer 芯片 pending/inflight：颜色已由 [data-steer-state] 给出，这里只让
+ * ● 呼吸（芯片本体是 flex + gap，不需要 dot 的外边距）。 */
+.steer-chip .run-dot {
+  margin-right: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  /* 关掉呼吸，但**保留** brand 色与 600 字重 —— reduce 不是「退回 done 的灰」。 */
+  .run-dot {
+    animation: none;
+    opacity: 1;
+  }
+}
+
 /* A turn that ended with no prose (provider error, empty response). It sits where
    the assistant row would have been: same column as the tool run it follows. */
 .turn-error {
