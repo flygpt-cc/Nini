@@ -1132,6 +1132,20 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '推理',
     en: 'reasoning',
   },
+  // Design §6.3: the folded reasoning block. The unit only appears once the
+  // turn finished — a live count would change on every delta.
+  'mobile.reasoning.unit': {
+    zh: '行',
+    en: 'lines',
+  },
+  'mobile.reasoning.expandAll': {
+    zh: '展开全部',
+    en: 'Show all',
+  },
+  'mobile.reasoning.collapse': {
+    zh: '收起',
+    en: 'Show less',
+  },
   'model.noKey': {
     zh: '未配置 key',
     en: 'No key configured',
