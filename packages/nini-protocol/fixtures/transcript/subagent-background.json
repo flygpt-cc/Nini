@@ -1,0 +1,128 @@
+{
+  "$schema": "nini/transcript-fixture@1",
+  "name": "subagent-background",
+  "options": { "showSystem": false },
+  "session": {
+    "subagent_summary": {
+      "total": 3,
+      "running": 1,
+      "descendants": 3,
+      "children": [
+        {
+          "id": "ses_child_1",
+          "label": "explore",
+          "status": "running",
+          "started_at": "2026-12-07T02:20:01.000Z",
+          "finished_at": null,
+          "tool_calls": 14,
+          "tokens": 8120,
+          "cost": null
+        },
+        {
+          "id": "ses_child_2",
+          "label": "plan",
+          "status": "idle",
+          "started_at": "2026-12-07T02:20:00.000Z",
+          "finished_at": "2026-12-07T02:20:10.000Z",
+          "tool_calls": 3,
+          "tokens": 2048,
+          "cost": null
+        },
+        {
+          "id": "ses_child_3",
+          "label": "explore",
+          "status": "idle",
+          "started_at": "2026-12-07T02:20:00.000Z",
+          "finished_at": "2026-12-07T02:20:05.000Z",
+          "tool_calls": 5,
+          "tokens": 1024,
+          "cost": null
+        }
+      ]
+    },
+    "capabilities": ["shell.background"]
+  },
+  "messages": [
+    {
+      "id": "m1",
+      "session": "ses_fixture_c",
+      "role": "user",
+      "created_at": "2026-12-07T02:20:00.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        { "id": "p1", "message_id": "m1", "type": "text", "text": "同时起子代理和开发服务器" }
+      ]
+    },
+    {
+      "id": "m2",
+      "session": "ses_fixture_c",
+      "role": "assistant",
+      "created_at": "2026-12-07T02:20:01.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        {
+          "id": "p2",
+          "message_id": "m2",
+          "type": "tool",
+          "tool": "shell",
+          "state": { "status": "running", "input": { "command": "pnpm dev" } }
+        }
+      ]
+    },
+    {
+      "id": "m3",
+      "session": "ses_fixture_c",
+      "role": "assistant",
+      "created_at": "2026-12-07T02:20:02.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [{ "id": "p3", "message_id": "m3", "type": "text", "text": "已经派了三个子代理。" }]
+    }
+  ],
+  "events": [
+    {
+      "type": "turn.finished",
+      "message_id": "m3",
+      "data": { "reason": "completed", "steps": 1 }
+    }
+  ],
+  "jobs": [
+    {
+      "id": "job_a",
+      "command": "pnpm dev",
+      "status": "running",
+      "started_at": "2026-12-07T02:20:01.000Z",
+      "exit_code": null
+    },
+    {
+      "id": "job_b",
+      "command": "pnpm dev:web",
+      "status": "running",
+      "started_at": "2026-12-07T02:20:02.000Z",
+      "exit_code": null
+    }
+  ],
+  "expect": {
+    "blocks": [
+      { "kind": "message", "id": "m1", "role": "user", "collapsed": false },
+      {
+        "kind": "run",
+        "ids": ["m2"],
+        "partIds": ["p2"],
+        "role": "assistant",
+        "summary": [
+          { "key": "chat.tools.summary", "n": 1 },
+          { "key": "chat.tools.active", "n": 1 }
+        ],
+        "durationMs": null,
+        "collapsed": true
+      },
+      { "kind": "message", "id": "m3", "role": "assistant", "collapsed": false },
+      { "kind": "subagent", "role": "system", "total": 3, "running": 1, "descendants": 3 },
+      { "kind": "background", "role": "system", "total": 2, "running": 2 }
+    ],
+    "states": ["running", "subagent_running", "background_running"]
+  }
+}

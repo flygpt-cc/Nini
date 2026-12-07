@@ -31,13 +31,14 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const SRC = path.resolve(here, '..', 'src');
 
 const build = await compileForNode(
-  [path.join(webDir, 'src/lib/transcript.ts')],
+  [path.join(webDir, 'src/lib/transcript.ts'), path.join(webDir, 'src/lib/approval.ts')],
   'nini-transcript-noise-',
 );
 const {
   SHOW_SYSTEM_KEY,
   compactTokens,
   formatToolDuration,
+  group,
   groupTranscript,
   hasBodyText,
   isRenderablePart,
@@ -45,8 +46,10 @@ const {
   readShowSystem,
   summarizeRun,
   summaryKey,
+  summarySegments,
   writeShowSystem,
 } = await build.load('transcript.js');
+const { approvalLabelKey, APPROVED_ICON } = await build.load('approval.js');
 
 test.after(() => build.cleanup());
 
@@ -112,9 +115,15 @@ test('连续 3 条 tool-only → 1 个工具段，计数 3、失败 1、耗时�
   const summary = summarizeRun(
     run.partIds.map((id) => messages.flatMap((m) => m.parts).find((p) => p.id === id)),
   );
-  assert.deepEqual(summary, { calls: 4, failed: 1 });
-  assert.equal(summaryKey(summary), '4:1');
-  assert.deepEqual(parseSummaryKey('4:1'), { calls: 4, failed: 1 });
+  assert.deepEqual(summary, { calls: 4, failed: 1, denied: 0, active: 1, approved: 0 });
+  assert.equal(summaryKey(summary), '4:1:0:1:0');
+  assert.deepEqual(parseSummaryKey('4:1:0:1:0'), {
+    calls: 4,
+    failed: 1,
+    denied: 0,
+    active: 1,
+    approved: 0,
+  });
 });
 
 test('单条 tool-only 也成段，但没有跨度就不显示耗时', () => {
@@ -299,9 +308,10 @@ test('零用量的消息不渲染 token 标签（`0 → 0 tokens` 是噪音）',
     '旧守卫会把全零 usage 渲染成 0 → 0 tokens',
   );
   // 标签本体仍打印 input → output，并有 reasoning 的括号（口径不变）。
-  assert.ok(chatView.includes('{message.usage?.input_tokens ?? 0} → {message.usage?.output_tokens}'));
+  assert.ok(
+    chatView.includes('{message.usage?.input_tokens ?? 0} → {message.usage?.output_tokens}'),
+  );
 });
-
 
 /* ------------------------------------------- 8. 失败的一轮必须自己成行 */
 
@@ -364,9 +374,92 @@ test('ChatView 把 data.error 交给分组，并把 error 块渲染成 TurnError
     '分组入参必须带上 data.error，否则后端已经返回的失败信息到不了分组',
   );
   assert.ok(
-    chatView.includes('block.kind === \'error\' ? (') && chatView.includes('<TurnErrorRow id={block.id} />'),
+    chatView.includes("block.kind === 'error' ? (") &&
+      chatView.includes('<TurnErrorRow id={block.id} />'),
     'error 块必须渲染成 TurnErrorRow',
   );
   // 文案要说出「哪个模型」「没有产出回答」——只写「失败」等于没说。
   assert.ok(!chatView.includes('data-turn-error={message.data?.error}'));
+});
+
+/* ------------------------------------------- 9. run key 稳定（含上翻前插） */
+
+test('hasOlder 控制顶部 run 的稳定 key：run:first vs run:before-window', () => {
+  const messages = [message('a1', 'assistant', [tool('done')])];
+  // 真·会话开头：顶部 run 用 run:first。
+  assert.equal(group(messages, { hasOlder: false })[0].key, 'run:first');
+  // 还有更早消息未加载：顶部 run 可能是被截断的同一段，给窗口稳定键。
+  assert.equal(group(messages, { hasOlder: true })[0].key, 'run:before-window');
+  // 老别名仍然等价。
+  assert.equal(groupTranscript(messages, { hasOlder: true })[0].key, 'run:before-window');
+});
+
+test('上翻前插一页（该页以非 run 消息结尾）后，原 run 的 key 不变', () => {
+  const page1 = [message('u1', 'user', [text('继续')]), message('a1', 'assistant', [tool('done')])];
+  const before = group(page1, { hasOlder: true });
+  const runBefore = before.find((block) => block.kind === 'run');
+  assert.equal(runBefore.key, 'run:after:u1');
+
+  const olderPage = [
+    message('u0', 'user', [text('开始')]),
+    message('p0', 'assistant', [text('先说明一下。')]),
+  ];
+  const after = group([...olderPage, ...page1], { hasOlder: true });
+  const runAfter = after.find((block) => block.kind === 'run');
+  assert.equal(runAfter.key, 'run:after:u1', '锚点是上一条非 run 消息，前插正文页不改变它');
+});
+
+test('工具段跨越分页边界、吸收更早的纯工具消息时，key 变一次（块身份确实变了）', () => {
+  const page1 = [
+    message('a1', 'assistant', [tool('done')]),
+    message('a2', 'assistant', [tool('done')]),
+  ];
+  const before = group(page1, { hasOlder: true });
+  assert.equal(before[0].key, 'run:before-window', '窗口顶部原本没有非 run 锚点');
+
+  const olderPage = [
+    message('u0', 'user', [text('开始')]),
+    message('a0', 'assistant', [tool('done')]),
+  ];
+  const after = group([...olderPage, ...page1], { hasOlder: true });
+  const run = after.find((block) => block.kind === 'run');
+  assert.deepEqual(run.ids, ['a0', 'a1', 'a2'], '更早的纯工具消息被吸进同一段');
+  assert.equal(run.key, 'run:after:u0', '吸收后锚点变成更早的非 run 消息');
+});
+
+/* ------------------------------------------- 10. approved token（人批准痕迹） */
+
+test('approved 计入摘要（N 次批准），不影响失败/拒绝计数', () => {
+  const withScope = (scope) => {
+    const part = tool('done');
+    return { ...part, state: { status: 'done', approved: scope } };
+  };
+  const summary = summarizeRun([withScope('once'), withScope('turn'), withScope('session')]);
+  assert.deepEqual(summary, { calls: 3, failed: 0, denied: 0, active: 0, approved: 3 });
+  assert.deepEqual(summarySegments(summary), [
+    { key: 'chat.tools.summary', n: 3 },
+    { key: 'chat.tools.approved', n: 3 },
+  ]);
+});
+
+test('approved 三种 scope 各有一条文案键；展开行渲染它', () => {
+  assert.equal(APPROVED_ICON, '✓');
+  assert.equal(approvalLabelKey('once'), 'chat.approved.once');
+  assert.equal(approvalLabelKey('turn'), 'chat.approved.turn');
+  assert.equal(approvalLabelKey('session'), 'chat.approved.session');
+  assert.equal(approvalLabelKey(undefined), null);
+
+  const toolCard = readFileSync(path.join(SRC, 'components/ToolCard.tsx'), 'utf8');
+  assert.match(toolCard, /approvalLabelKey\(part\.state\.approved\)/);
+  assert.match(toolCard, /data-approved=\{part\.state\.approved\}/);
+});
+
+test('PolicySummary 只渲染 policy，人批准由工具行的 approved 标记承载（不新增块）', () => {
+  const transcript = readFileSync(path.join(SRC, 'lib/transcript.ts'), 'utf8');
+  // approved 不是块类型：块枚举里没有它。
+  assert.doesNotMatch(transcript, /kind: 'approved'/);
+  // 注释里写明「冷启动降级」——只有当前会话可见。
+  const approval = readFileSync(path.join(SRC, 'lib/approval.ts'), 'utf8');
+  assert.match(approval, /no history read route|reload/i);
+  assert.match(approval, /in-memory|current session/i);
 });

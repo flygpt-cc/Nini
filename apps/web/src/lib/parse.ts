@@ -21,6 +21,7 @@ import type {
   SessionSnapshot,
   ToolState,
   ToolStatus,
+  TurnNotice,
 } from './types';
 import type { AttachmentState } from './upload';
 import type { SteerState } from './steer';
@@ -140,6 +141,7 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
 }
 
 const STEER_STATES: SteerState[] = ['pending', 'inflight', 'consumed', 'queued', 'discarded'];
+const NOTICES: TurnNotice[] = ['empty', 'tools_only', 'max_iterations'];
 
 /**
  * `messages.data` — the only carrier of two things the console needs.
@@ -169,6 +171,10 @@ function parseMessageData(raw: unknown): MessageData | undefined {
   if (Number.isFinite(step)) data.step = step;
   const state = str(value.steer_state) as SteerState;
   if (STEER_STATES.includes(state)) data.steer_state = state;
+  // Contract §29.2: the engine's own explanation for a turn with no prose.
+  // Whitelisted so an unknown future reason never renders as a bogus line.
+  const notice = str(value.notice) as TurnNotice;
+  if (NOTICES.includes(notice)) data.notice = notice;
   return Object.keys(data).length > 0 ? data : undefined;
 }
 
