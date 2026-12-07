@@ -19,6 +19,7 @@ from nini_core.identity import load_identity
 from nini_protocol import PROTOCOL_VERSION
 
 from nini_service import __version__
+from nini_service.agents_api import router as agents_router
 from nini_service.config import Settings, TokenStore
 from nini_service.errors import install_error_handlers
 from nini_service.files import FileService
@@ -123,6 +124,10 @@ def create_app(
         max_age=600,
     )
     app.include_router(api_router)
+    # `agents.manage`: GET /api/agents/presets, POST /api/agents,
+    # DELETE /api/agents/{id}. `GET /api/agents` (the catalogue) stays in
+    # `api_router`; none of these paths collide with it.
+    app.include_router(agents_router)
     app.include_router(insights_router)
     app.include_router(restart_router)
     app.include_router(workspaces_router)
