@@ -220,7 +220,20 @@ def test_version_matches_packaging_metadata() -> None:
 
 @pytest.mark.parametrize(
     "command",
-    ["serve", "status", "ls", "new", "run", "attach", "token", "pair", "doctor", "config"],
+    [
+        "serve",
+        "restart",
+        "upgrade",
+        "status",
+        "ls",
+        "new",
+        "run",
+        "attach",
+        "token",
+        "pair",
+        "doctor",
+        "config",
+    ],
 )
 def test_subcommand_help(command: str) -> None:
     result = runner.invoke(app, [command, "--help"])

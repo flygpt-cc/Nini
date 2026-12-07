@@ -19,6 +19,7 @@ from nini_service.insights_api import INSIGHTS_CONTEXT, insights_available
 from nini_service.models import Message, Session, dump
 from nini_service.paging import InvalidCursor, decode_before, encode_session_cursor
 from nini_service.relay import RelayError, RelayOffline
+from nini_service.restart_api import RESTART_CAPABILITY, restart_info
 from nini_service.runtime_stub import Runtime
 
 log = logging.getLogger("nini_service.routes")
@@ -583,6 +584,9 @@ async def info(request: Request) -> dict[str, Any]:
         "workspaces",
         # R2.1: `/api/files/*` accepts `?root=<abs path>` from the same set.
         "files.roots",
+        # Remote restart: `POST /api/service/restart` (any paired client may ask
+        # the daemon to replace itself; the helper does the actual start).
+        RESTART_CAPABILITY,
     ]
     # Background shell jobs: advertised only when the daemon really serves them
     # (`/api/shell/jobs` 404s otherwise — an adapter owns its own terminal, §25).
@@ -711,6 +715,11 @@ async def info(request: Request) -> dict[str, Any]:
     }
     if isinstance(agents_info, dict):
         payload["agents"] = agents_info
+    # Remote restart: "requested / failed" markers any client can render. Omitted
+    # entirely when nothing happened, so old clients see an unchanged payload.
+    restart = restart_info(settings.home)
+    if restart is not None:
+        payload["restart"] = restart
     return payload
 
 
