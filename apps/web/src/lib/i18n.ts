@@ -1213,6 +1213,26 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{name}（{count}）',
     en: '{name} ({count})',
   },
+  'project.group.withSessions': {
+    zh: '有会话',
+    en: 'With sessions',
+  },
+  'project.group.empty': {
+    zh: '无会话（{count}）',
+    en: 'No sessions ({count})',
+  },
+  'project.group.expand': {
+    zh: '展开 {count} 个无会话项目',
+    en: 'Show {count} projects without sessions',
+  },
+  'project.group.collapse': {
+    zh: '收起无会话项目',
+    en: 'Hide projects without sessions',
+  },
+  'project.menu': {
+    zh: '选择项目',
+    en: 'Choose a project',
+  },
   'project.gone': {
     zh: '项目「{name}」已不存在，已回到全部项目',
     en: 'The project “{name}” is gone — back to all projects',
