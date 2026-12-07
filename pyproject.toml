@@ -68,7 +68,7 @@ python_files = ["test_*.py"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
-extend-exclude = [".venv", "node_modules", "dist", "build", ".bootstrap_tasks.py"]
+extend-exclude = [".venv", "node_modules", "dist", "build", ".bootstrap_tasks.py", ".scratch"]
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]

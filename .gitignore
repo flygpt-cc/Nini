@@ -54,3 +54,6 @@ data/
 # Expo prebuild artifacts (generated)
 apps/mobile/ios/
 apps/mobile/android/
+
+# Local scratch work (never committed, never linted)
+.scratch/
