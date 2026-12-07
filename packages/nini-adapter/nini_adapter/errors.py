@@ -66,6 +66,24 @@ class AdapterConfigError(ValueError):
     """``~/.nini/config.toml`` ``[runtime]`` is unusable (missing command/url)."""
 
 
+class DeliveryUnsupported(_HostError):
+    """The agent a session was routed to cannot take a §36 ``delivery`` value.
+
+    `AgentRouter.prompt` probes the owning runtime before it forwards anything.
+    An explicit ``steer`` / ``break`` on an agent that never accepted the kwarg
+    (the adapter protocol v1 proxy, an ACP bridge) is refused here instead of
+    being silently downgraded to a queued prompt: the user asked to cut in, and
+    "your message is at the back of the queue" is a different promise.
+
+    `nini-service` maps this to ``409 {"code": "delivery_unsupported"}``. The
+    client decides what to offer next (retry as ``delivery:"queue"``, or say
+    "this agent cannot be steered") — the server never rewrites the request.
+    """
+
+    code = "delivery_unsupported"
+    http_status = 409
+
+
 class PinUnsupported(_HostError):
     """The agent a session was routed to cannot pin it (contract §32).
 
@@ -88,5 +106,6 @@ __all__ = [
     "AdapterSessionBusy",
     "AdapterTimeout",
     "AdapterUnavailable",
+    "DeliveryUnsupported",
     "PinUnsupported",
 ]

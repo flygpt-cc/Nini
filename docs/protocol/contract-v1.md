@@ -1282,3 +1282,30 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 - 一次请求不带 `delivery` 时，§28 的入队响应与事件完全不变；§29 的 `turn.finished` 只多出
   `steers` / `steers_evicted` 两个恒为 `0` 的统计字段，其余字段与语义不变。
 - 回退是单点的：客户端删掉 steer 入口，或服务端 `NINI_STEER=off`，都退回 §28 行为。
+
+### 36.9 多 agent：能力位含义与 `409 delivery_unsupported`
+
+能力位 `prompt.steer` 是**全局**的，会话是**具体**的，两者在守护进程里配了多个 agent 时必须分开读：
+
+- 只要**已连上**的 agent 里有一个支持 §36（例如内建 core），能力位就是 true；
+- 一个都不支持，或还没有 agent 连上 → false。**不做冷启动猜测**：不能拿"某个还没握手的
+  profile 也许支持"去覆盖已连接 agent 的明确否定，否则前端会渲染一个点下去必然报错的按钮；
+- core 即使不是 `default` 也会在守护进程启动时被预热（in-process，幂等），否则
+  `default = ACP` 的配置会永远看不到这个能力位。
+
+对**不支持 §36 的那个 agent 的会话**发 `delivery:"steer"` 或 `"break"`：
+
+```
+409 {"code": "delivery_unsupported", "message": "agent 'acp' cannot be steered (delivery='steer' needs contract §36)"}
+```
+
+服务端**不会**把它悄悄降级成排队——"你以为插话了、其实排到了队尾"是比报错更糟的谎，而且这条消息
+既没有落库也没有入队。客户端有两种合法处理：
+
+1. 提示"该 agent 不支持插话"；
+2. 改用 `delivery:"queue"` 重发，并告诉用户"已改为排队"。
+
+只支持 §28 的 agent 收到 `delivery:"queue"` 会按 `queue: true` 直接送达，不会 409。
+`delivery:"auto"` 打到不支持 §36 的 agent 同样 409——在不支持回合阶段的运行时上无法正确解释 `auto`。
+
+

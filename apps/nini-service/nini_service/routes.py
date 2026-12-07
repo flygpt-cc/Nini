@@ -291,11 +291,15 @@ def _accepts_priority(func: Any) -> bool:
 def _accepts_delivery(runtime: Any) -> bool:
     """True when *runtime* really serves contract §36's `delivery` dimension.
 
-    Two facts, both read from explicit API — never guessed by `hasattr` on an
+    Answers are read from explicit API — never guessed by `hasattr` on an
     optional attribute:
 
-    * `runtime.prompt` must name the kwarg (core does; the in-repo stub, an
-      adapter proxy and the multi-agent router do not), and
+    * a runtime that owns a switch or a fleet answers for itself through
+      ``delivery_supported`` (the multi-agent router does: "at least one agent
+      that is up can be steered" — a fact only it can know). Not cached, because
+      agents start and get reaped while the daemon runs;
+    * otherwise `runtime.prompt` must name the kwarg (core does; the in-repo
+      stub and a plain adapter proxy do not), and
     * a runtime that owns the kill switch must report it on. Core exposes
       `steer_enabled` (`NINI_STEER=off` → False) and then resolves *every*
       delivery to `queue`, so advertising the bit would be a lie.
@@ -304,6 +308,12 @@ def _accepts_delivery(runtime: Any) -> bool:
     forwards `delivery` only after an explicit feature check, so an old proxy
     can never be told "steer is here" and then silently queue.
     """
+    probe = getattr(runtime, "delivery_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
     fn = getattr(runtime, "prompt", None)
     if fn is None:  # pragma: no cover - every runtime has `prompt`
         return False
@@ -377,17 +387,22 @@ async def call_prompt(
     without the §28 extension ignores `queue` and keeps answering 409 when busy.
 
     Contract §36 (`delivery`) takes precedence over `queue`/`priority`: when it
-    is given, the two §28 flags are not forwarded at all. A runtime that cannot
-    take `delivery` (adapter proxy, older core) degrades to the §28 queue instead
-    of dropping the message — "steer 不支持的运行时 → queue 送达", never a 409 the
-    client did not ask for and never a fabricated steer receipt.
+    is given, the two §28 flags are not forwarded at all. Forwarding is decided
+    by the **signature**, not by the capability bit: the multi-agent router names
+    `delivery` and then decides per session (it answers `409 delivery_unsupported`
+    for an agent that cannot steer), so a router must still receive the value and
+    refuse the one session it cannot honour. A runtime that cannot take
+    `delivery` at all (an old core, a plain adapter proxy) degrades to the §28
+    queue instead of dropping the message — "steer 不支持的运行时 → queue 送达",
+    never a fabricated steer receipt.
     """
     fn = runtime.prompt
     inner = getattr(fn, "__func__", fn)
+    params = _runtime_params(inner)
     kwargs: dict[str, Any] = {}
     if client_request_id and _accepts_client_request_id(inner):
         kwargs["client_request_id"] = client_request_id
-    if delivery is not None and _accepts_delivery(runtime):
+    if delivery is not None and "delivery" in params:
         kwargs["delivery"] = delivery
     elif delivery is not None and _accepts_queue(inner):
         # §36 degrade: no `delivery` on this runtime → run it as a queued prompt.
