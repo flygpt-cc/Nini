@@ -27,7 +27,7 @@ import type {
 import { PROTOCOL_VERSION, SEQ_SHARED_FRAMES } from '../api/types';
 import { t } from '../i18n';
 import { applyQueueEventTo, normalizeQueueItems, type QueueItem } from '../queue/state';
-import { withPinnedAt } from '../sessions/pin';
+import { protectPinnedRows, withPinnedAt } from '../sessions/pin';
 import { parseSubagentSummary } from '../sessions/subagents';
 import { withSessionTitle } from '../sessions/rename';
 import {
@@ -81,6 +81,13 @@ export interface ChatState {
   lastSeq: number;
   hello: HelloInfo | null;
   sessions: Record<string, Session>;
+  /**
+   * Contract §32: monotonic local pin intent counter. The optimistic pin/unpin
+   * action bumps it; a list request records it when sent and the reducer
+   * compares it when the rows land, so a stale page cannot clear a pin the user
+   * just made (`protectPinnedRows`, R3).
+   */
+  pinVersion: number;
   messages: Record<string, MessageView[]>;
   permissions: PermissionRequest[];
   protocolTooNew: boolean;
@@ -111,7 +118,7 @@ export interface ChatState {
 
 export type ChatAction =
   | { type: 'event'; event: EventEnvelope }
-  | { type: 'sessions'; sessions: Session[] }
+  | { type: 'sessions'; sessions: Session[]; requestPinVersion?: number }
   | { type: 'session'; session: Session }
   | { type: 'messages'; sessionId: string; messages: Message[] }
   | { type: 'snapshot'; snapshot: SessionSnapshot }
@@ -145,6 +152,7 @@ export const initialChatState: ChatState = {
   lastSeq: 0,
   hello: null,
   sessions: {},
+  pinVersion: 0,
   messages: {},
   permissions: [],
   protocolTooNew: false,
@@ -589,8 +597,18 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       return applyEvent(state, action.event);
     case 'sessions': {
       if (action.sessions.length === 0) return state;
+      // A page that started before the latest local pin/unpin (its
+      // `requestPinVersion` is behind) keeps the local `pinned_at` (R3). The
+      // reducer is where the comparison happens, so it sees the newest state
+      // even when React has not flushed the optimistic dispatch yet.
+      const rows = protectPinnedRows(
+        state.sessions,
+        action.sessions,
+        action.requestPinVersion,
+        state.pinVersion,
+      );
       const sessions = { ...state.sessions };
-      for (const session of action.sessions) sessions[session.id] = session;
+      for (const session of rows) sessions[session.id] = session;
       return { ...state, sessions };
     }
     case 'session':
@@ -658,7 +676,12 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       const session = state.sessions[action.sessionId];
       if (!session) return state;
       // `withPinnedAt` copies the row and never rewrites `updated_at`.
-      return upsertSession(state, withPinnedAt(session, action.pinnedAt));
+      // Bump the intent counter: any list page already in flight is now stale
+      // for pinning and must not clear this row.
+      return {
+        ...upsertSession(state, withPinnedAt(session, action.pinnedAt)),
+        pinVersion: state.pinVersion + 1,
+      };
     }
     case 'session-renamed': {
       const session = state.sessions[action.sessionId];

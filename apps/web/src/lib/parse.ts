@@ -41,6 +41,21 @@ export function list(value: unknown): unknown[] {
   return Array.isArray(value) ? value : [];
 }
 
+/**
+ * One `GET /api/sessions` page as the store consumes it.
+ *
+ * `pinned` is **optional and nullable on purpose** (contract §32): a pre-§32
+ * service omits it and a degraded response may too. It must stay distinguishable
+ * from `[]` so `applyPinPage` can keep the local block instead of wiping it
+ * (R1); the fold never treats a missing key as "nothing is pinned".
+ */
+export interface SessionsPage extends Array<Session> {
+  items: Session[];
+  pinned?: Session[] | null;
+  hasMore: boolean;
+  nextBefore: string | null;
+}
+
 const SESSION_STATUS: SessionStatus[] = ['idle', 'running', 'error'];
 const ROLES: Role[] = ['user', 'assistant', 'system'];
 
