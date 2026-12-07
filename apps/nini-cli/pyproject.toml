@@ -21,6 +21,9 @@ dependencies = [
     "nini-protocol",
     "textual>=0.89",
     "nini-core",
+    # The shared `[[runtime.agents]]` writer (`nini agent add`), also used by
+    # the desktop API. Plain data + tomllib, no runtime import.
+    "nini-adapter",
     # Ships the `nini-acp-bridge` console script: `[[runtime.agents]]` entries
     # point at it, so it has to come with the CLI, not with the workspace.
     "nini-acp-bridge",
@@ -36,6 +39,7 @@ nini = "nini_cli.app:run"
 [tool.uv.sources]
 nini-client = { workspace = true }
 nini-core = { workspace = true }
+nini-adapter = { workspace = true }
 nini-acp-bridge = { workspace = true }
 
 [build-system]

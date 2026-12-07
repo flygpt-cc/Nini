@@ -684,6 +684,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "查看配置，或设置中继地址（relay.url）。",
         "Show config, or set the relay URL (relay.url).",
     ),
+    "cli.help.agent": (
+        "接入 ACP agent（workbuddy / opencode）：add/list/remove/doctor。",
+        "Add ACP agents (workbuddy / opencode): add / list / remove / doctor.",
+    ),
     "cli.help.restart": (
         "停止并重启 nini-service（沿用记录的端口与工作区）。",
         "Stop and restart nini-service (reusing its port and workspace).",
@@ -723,6 +727,20 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "修改在 nini-service 重启后生效（文件：{path}）",
         "takes effect after nini-service restarts (file: {path})",
     ),
+    # ------------------------------------------------------- CLI: agent
+    "cli.agent.added": (
+        "已{action} agent {id}（{path}）",
+        "{action} agent {id} ({path})",
+    ),
+    "cli.agent.nextRestart": (
+        "下一步：`nini restart`（或用 `nini agent add ... --restart`）。",
+        "Next: `nini restart` (or pass `--restart` to `nini agent add`).",
+    ),
+    "cli.agent.workbuddyLogin": (
+        "首次使用需登录：运行 `{wrapper}`，然后在提示符输入 `/login`。",
+        "First use needs a login: run `{wrapper}`, then type `/login` at its prompt.",
+    ),
+    "cli.agent.restarted": ("已重启 daemon（{url}）", "daemon restarted ({url})"),
     # -------------------------------------------------- CLI: service / boot
     "cli.service.started": (
         "· 已启动 nini-service（pid {pid}，{url}）",

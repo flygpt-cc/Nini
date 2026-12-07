@@ -26,6 +26,7 @@
 | 项目（`GET /api/projects`，契约 §37） | ⚠️ 无 `nini ls --project`；`nini --project <name\|id>` 是**全局选项**（改目标项目上下文：显示与 TUI 当前项目块，不是列表筛选）；TUI 侧边栏按 `cwd` 本地分组并显示项目标签，不读 `/api/projects` | ✅ 内嵌 web 的项目下拉（`data-testid="project-switcher"`，同 Web） | ✅ `SessionList` 的项目下拉（`projects.list` 缺位时整条不渲染） | ✅ `ProjectFilterSheet` + 会话列表按项目筛选 |
 | MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | ✅ 托盘「连接器…」= 连接器市场：列表 / 启停重启 / 工具与日志 / 模板 + JSON 校验 / 只读工具自动放行；`src-tauri/src/connectors.rs` + `connectors_ui.html`，同一份 `mcp.json` | `TODO(N24)` | `TODO(N24)` |
 | 模型 / Provider | ✅ `nini provider ls/import/add/rm/use`、`nini model ls/use`（本地 `$NINI_HOME/providers.json`，0600；导入只读 opencode / cc-switch） | ✅ 内嵌 Web 的 `ModelPicker`（`PUT /api/providers/default`，对新会话热切换） | ✅ `ModelPicker`（`PUT /api/providers/default`） | ✅ `ModelSheet`（同一接口） |
+| ACP agent 接入 | ✅ `nini agent list/add/remove/doctor`（写 `[[runtime.agents]]`；preset `workbuddy` / `opencode`，或 `--id/--command` 自定义；`doctor` 校验命令与 daemon 目录） | ⚠️ 托盘无独立入口，桌面端读同一份 `config.toml` 的多 agent 目录 | `TODO(N24)` | `TODO(N24)` |
 | 从 opencode 导入 | ✅ `nini import opencode [--dry-run\|--since\|--session\|--no-config\|--json]`（走 `/api/import/opencode`）；`nini doctor` 显示 opencode 库与上次导入时间 | ✅ 托盘「导入 opencode…」= 扫描 / 勾选 / 导入三步窗口；`src-tauri/src/import_window.rs` + `import_ui.html`，同一组 API | `TODO(N24)` | `TODO(N24)` |
 | computer-use | ✅ `nini mcp add computer-use` | 待做（屏幕预览窗口） | ✅ 经 MCP | ✅ 经 MCP |
 | 通知 | ⚠️ 无系统通知；脚本侧用退出码与 `--json` 判定结果 | ✅ `src-tauri/src/notify.rs`：`permission.requested` / `message.completed` 系统横幅 | ⚠️ 仅页面内 `Toasts`；`TODO(N24)` 浏览器通知 | `TODO(N24)` 无推送 |
@@ -402,6 +403,38 @@ python scripts/migrate_v5.py --apply --yes --target /tmp/merged/nini.db
 - Web / 移动端的模型选择器走 `PUT /api/providers/default`：写入 `providers.json` 并热切换 runtime，
   **对新会话生效**（`apps/web/src/components/ModelPicker.tsx`、`apps/mobile/src/components/ModelSheet.tsx`）；
   桌面端内嵌 Web，复用同一入口。CLI `nini model use` 只写文件，会提示重启 daemon。
+
+### ACP agent 接入（`nini agent`）
+
+- 配置落点与 daemon 的解析顺序一致：`--config <path>` > `$NINI_HOME/workspaces/$(cat $NINI_HOME/active)/config.toml`（存在时）> `$NINI_HOME/config.toml`。
+  读取/写入都走共享模块 `packages/nini-adapter/nini_adapter/agents_config.py`（桌面端 API 调同一组函数，CLI 只负责参数、展示与退出码）。
+  写入方式为「文本追加一个 `[[runtime.agents]]` 块 + `tomllib` 校验」，**不重排整个文件**，注释与顺序原样保留；
+  写前备份 `config.toml.bak-<ts>`，写入用 tmp + `os.replace` 原子替换。`[runtime]` 缺失时自动补 `kind = "adapter"` 与 `default`。
+- 命令：
+
+  ```bash
+  nini agent list [--config PATH] [--json]
+  nini agent add workbuddy [--cwd DIR] [--force] [--restart] [--json]
+  nini agent add opencode [--model provider/model] [--cwd DIR] [--force] [--restart] [--json]
+  nini agent add --id X --name Y --command "my-agent --acp" [--acp-auth METHOD] [--cwd DIR] [--model M]
+  nini agent remove <id> [--config PATH] [--json]
+  nini agent doctor [<id>] [--config PATH] [--json]
+  ```
+
+- `workbuddy` 预设：从 `WORKBUDDY_APP`（默认 `/Applications/WorkBuddy.app`）找
+  `Contents/Resources/app.asar.unpacked/cli/product.json`，把 `workbuddy-cli.sh` wrapper 复制到
+  **`$NINI_HOME/bin/workbuddy-cli.sh`**（`0755`，`WORKBUDDY_PRODUCT_JSON` 的默认值写成实际路径）。
+  不能放 `$NINI_HOME/cli/bin`：那是 `scripts/install-cli.sh` 每次升级都会重建/清空的目录。
+  写出的块固定带 `--acp-auth internal --acp-auth-timeout 1800`（WorkBuddy 的浏览器登录可能要等到 30 分钟）。
+- `opencode` 预设：要求 `opencode` 在 `PATH` 上（否则 `missing_binary`，附安装链接）；`--model` 可选项透传为 `--model <M>`。
+- 两个预设的 `command[0]` 都是 `nini-acp-bridge`（`shutil.which` 优先，其次 `sys.executable` 同目录），
+  agent 本体放在 `--acp-command "<...>"` 里。
+- `add` 默认不重启，只打印「下一步：`nini restart`」；`--restart` 直接调用现有 `restart_service`。
+  id 已存在时默认 `agent_exists`（exit 1），`--force` 只替换该块。退出码：`0` 成功、`1` 运行期失败
+  （`workbuddy_not_found` / `missing_binary` / `agent_exists` / `config_read_only`…）、`2` 用法错误。
+- `doctor`：逐 agent 检查 `command[0]`、`--acp-command` 第一段是否可执行，配置能否解析；
+  daemon 在跑时再查 `GET /api/agents` 是否列出该 id（不在就提示「未重启 / 启动失败」）。
+  全 OK = 0，有失败 = 1；daemon 未运行时只提示、不判失败。
 
 ### computer-use
 
