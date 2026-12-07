@@ -19,7 +19,10 @@
  *   G. dark and light screenshots of the ready board;
  *   H. `context_health` counters render and `floor_lost > 0` is a warn;
  *   I. an old daemon without `context_health` hides the whole section;
- *   J. `?mock=1` (no backend) shows the same block in the healthy state.
+ *   J. `?mock=1` (no backend) shows the same block in the healthy state;
+ *   K. mid-turn delivery (§9): five cards + six counts, `>3 %` evictions turn
+ *      the column into the warn state, a fresh home says 「还没有中途投递数据」,
+ *      and a daemon without the route hides the column without failing.
  *
  * Exit code 0 only when every check passes.
  */
@@ -130,6 +133,85 @@ function payload(days) {
   };
 }
 
+/**
+ * Mid-turn delivery board (§9). 7 days is healthy: evictions are 0, so the
+ * column shows plain values with no warn. 30/90 days pushes the same rate to
+ * 20 %, so the range switch demonstrates the warn copy. Kept deterministic.
+ */
+function deliveryPayload(days) {
+  const steered = 30;
+  const dropped = { timeout: 4, no_boundary: 1, aborted: 1, failed: 0, user: 1 };
+  const evicted = days >= 30 ? 6 : 0;
+  const evict = evicted / steered;
+  return {
+    generated_at: '2026-12-06T08:00:00.000Z',
+    window_days: days,
+    counts: {
+      steered,
+      dropped,
+      broken: 3,
+      break_failed: 1,
+      evicted_total: evicted,
+      queued_busy: 10,
+      turns: 40,
+    },
+    rates: {
+      steer_used: { value: 0.75, insufficient: false, sample: 40 },
+      steer_timeout: { value: 0.1081, insufficient: false, sample: 37 },
+      steer_evict: { value: evict, insufficient: false, sample: steered },
+      break: { value: 0.075, insufficient: false, sample: 40 },
+    },
+    step_lag: { p50: 2, p95: 3.75, samples: 12 },
+    flags: { steer_evict_over_budget: evict > 0.03, steer_evict_threshold: 0.03 },
+  };
+}
+
+/** The shape my real home produces today: one steer, 25 turns — three rates
+ *  are withheld (sample 1) and only the break rate is readable. */
+const SMALL_DELIVERY = {
+  generated_at: '2026-12-06T08:00:00.000Z',
+  window_days: 7,
+  counts: {
+    steered: 1,
+    dropped: { timeout: 0, no_boundary: 0, aborted: 0, failed: 0, user: 0 },
+    broken: 0,
+    break_failed: 0,
+    evicted_total: 0,
+    queued_busy: 0,
+    turns: 25,
+  },
+  rates: {
+    steer_used: { value: null, insufficient: true, sample: 1 },
+    steer_timeout: { value: null, insufficient: true, sample: 1 },
+    steer_evict: { value: null, insufficient: true, sample: 1 },
+    break: { value: 0, insufficient: false, sample: 25 },
+  },
+  step_lag: { p50: 1, p95: 1, samples: 1 },
+  flags: { steer_evict_over_budget: false, steer_evict_threshold: 0.03 },
+};
+
+const EMPTY_DELIVERY = {
+  generated_at: '2026-12-06T08:00:00.000Z',
+  window_days: 7,
+  counts: {
+    steered: 0,
+    dropped: { timeout: 0, no_boundary: 0, aborted: 0, failed: 0, user: 0 },
+    broken: 0,
+    break_failed: 0,
+    evicted_total: 0,
+    queued_busy: 0,
+    turns: 0,
+  },
+  rates: {
+    steer_used: { value: null, insufficient: true, sample: 0 },
+    steer_timeout: { value: null, insufficient: true, sample: 0 },
+    steer_evict: { value: null, insufficient: true, sample: 0 },
+    break: { value: null, insufficient: true, sample: 0 },
+  },
+  step_lag: { p50: null, p95: null, samples: 0 },
+  flags: { steer_evict_over_budget: false, steer_evict_threshold: 0.03 },
+};
+
 const EMPTY = {
   window_days: 7,
   generated_at: '2026-12-06T08:00:00.000Z',
@@ -227,6 +309,26 @@ class FakeService {
         delete body.context_health;
       }
       this.json(res, 200, body);
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/insights/delivery') {
+      if (this.state === 'error') {
+        this.json(res, 500, { code: 'insights_failed', message: 'insights exploded' });
+        return true;
+      }
+      if (this.state === 'nodelivery') {
+        this.json(res, 404, { code: 'not_found', message: 'no delivery board' });
+        return true;
+      }
+      if (this.state === 'empty') {
+        this.json(res, 200, EMPTY_DELIVERY);
+        return true;
+      }
+      if (this.state === 'small') {
+        this.json(res, 200, SMALL_DELIVERY);
+        return true;
+      }
+      this.json(res, 200, deliveryPayload(Number(url.searchParams.get('days') || '7')));
       return true;
     }
     this.json(res, 404, { code: 'not_found', message: `${req.method} ${pathname}` });
@@ -377,6 +479,48 @@ try {
       health.note,
     );
     await screenshot(page, 'insights-health-warn-dark.png');
+
+    // D-delivery. Mid-turn delivery column (§9): five cards + six counts.
+    const delivery = await page.evaluate(`(() => {
+      const read = (id) => document.querySelector('[data-testid="' + id + '"] .insights-value')?.textContent;
+      return {
+        present: document.querySelector('[data-testid="insights-delivery"]') !== null,
+        used: read('insights-delivery-used'),
+        timeout: read('insights-delivery-timeout'),
+        evict: read('insights-delivery-evict'),
+        brk: read('insights-delivery-break'),
+        lag: read('insights-delivery-lag'),
+        warn: document.querySelector('[data-testid="insights-delivery-warn"]') !== null,
+        insufficient: document.querySelector('[data-testid="insights-delivery-used"]')?.getAttribute('data-insufficient'),
+        counts: ['steered', 'queued', 'timeout', 'broken', 'break-failed', 'evicted']
+          .map((key) => read('insights-delivery-count-' + key)),
+      };
+    })()`);
+    runner.check('中途投递栏出现（五张指标卡）', delivery.present === true);
+    runner.check(
+      '四个率按一位小数渲染（75.0% / 10.8% / 0.0% / 7.5%）',
+      delivery.used === '75.0%' &&
+        delivery.timeout === '10.8%' &&
+        delivery.evict === '0.0%' &&
+        delivery.brk === '7.5%',
+      `${delivery.used} / ${delivery.timeout} / ${delivery.evict} / ${delivery.brk}`,
+    );
+    runner.check(
+      '插话延迟是步数（p50 2.0 · p95 3.8 步）',
+      /p50 2\.0 · p95 3\.8 步/.test(delivery.lag ?? ''),
+      String(delivery.lag),
+    );
+    runner.check(
+      '六个计数（30 / 10 / 4 / 3 / 1 / 0）',
+      delivery.counts.join('/') === '30/10/4/3/1/0',
+      delivery.counts.join('/'),
+    );
+    runner.check(
+      '滑出率 0% → 不报警',
+      delivery.warn === false && delivery.insufficient === 'false',
+    );
+    await screenshot(page, 'insights-delivery-dark.png');
+
     const points = await page.evaluate(`document.querySelectorAll('.insights-point').length`);
     runner.check('7 天折线 7 个点', points === 7, String(points));
     const rows = await page.evaluate(
@@ -409,6 +553,21 @@ try {
     );
     runner.check('30 天切换重取并重绘', switched === true && service.insightHits > before);
 
+    // B2. The same range switch pushes evictions past the 3 % budget.
+    const warn = await page.evaluate(`(() => ({
+      pill: document.querySelector('[data-testid="insights-delivery-warn"]')?.textContent || '',
+      note: document.querySelector('[data-testid="insights-delivery-warn-note"]')?.textContent || '',
+      evict: document.querySelector('[data-testid="insights-delivery-evict"] .insights-value')?.textContent,
+    }))()`);
+    runner.check(
+      '滑出率 > 3% → 警示色 + 插话容量与预算不匹配',
+      warn.evict === '20.0%' &&
+        warn.pill.includes('插话容量与预算不匹配') &&
+        /有 6 次插话被上下文窗口滑出/.test(warn.note),
+      `${warn.evict} · ${warn.pill} · ${warn.note}`,
+    );
+    await screenshot(page, 'insights-delivery-warn-dark.png');
+
     // G. light screenshot of the ready board.
     await setTheme(page, 'light');
     const lightReady = await page.waitFor(
@@ -434,7 +593,43 @@ try {
     emptyReady === true && emptyText.includes('还没有足够的回合'),
     emptyText,
   );
+  const deliveryEmpty = await page.evaluate(
+    `document.querySelector('[data-testid="insights-delivery-empty"]')?.textContent || ''`,
+  );
+  runner.check(
+    '新装 → 中途投递栏说还没有数据（不是一排 0%）',
+    deliveryEmpty.includes('还没有中途投递数据'),
+    deliveryEmpty,
+  );
   await screenshot(page, 'insights-empty.png');
+
+  // C2. Three-state rule in the UI: a sample of 1 prints 数据不足（样本 1）,
+  // never 0.0%, while the break rate (25 turns) still prints its number.
+  service.reset('small');
+  await page.evaluate(`window.location.reload(); true`);
+  const smallReady = await page.waitFor(
+    `document.querySelector('[data-testid="insights-delivery-used"]') !== null`,
+    15000,
+  );
+  const small = await page.evaluate(`(() => {
+    const read = (id) => document.querySelector('[data-testid="' + id + '"] .insights-value')?.textContent || '';
+    return {
+      used: read('insights-delivery-used'),
+      evict: read('insights-delivery-evict'),
+      brk: read('insights-delivery-break'),
+      flag: document.querySelector('[data-testid="insights-delivery-used"]')?.getAttribute('data-insufficient'),
+    };
+  })()`);
+  runner.check(
+    '样本 1 → 数据不足（样本 1），不是 0.0%',
+    smallReady === true &&
+      small.used === '数据不足（样本 1）' &&
+      small.evict === '数据不足（样本 1）' &&
+      small.flag === 'true',
+    `${small.used} / ${small.evict}`,
+  );
+  runner.check('打断率分母 25 ≥ 20 → 正常显示 0.0%', small.brk === '0.0%', String(small.brk));
+  await screenshot(page, 'insights-delivery-insufficient-dark.png');
 
   // D. endpoint failure.
   service.reset('error');
@@ -468,6 +663,22 @@ try {
     noHealthReady === true && healthAbsent === true,
   );
   await screenshot(page, 'insights-health-hidden.png');
+
+  // H2. A daemon that predates `/insights/delivery`: the column is hidden, the
+  // rest of the board is untouched (404 must not fail the page).
+  service.reset('nodelivery');
+  await page.evaluate(`window.location.reload(); true`);
+  const noDeliveryReady = await page.waitFor(
+    `document.querySelector('[data-testid="insights-card-hit"]') !== null`,
+    15000,
+  );
+  const deliveryAbsent = await page.evaluate(
+    `document.querySelector('[data-testid="insights-delivery"]') === null`,
+  );
+  runner.check(
+    '缺 /insights/delivery → 中途投递栏整体隐藏（页面不报错）',
+    noDeliveryReady === true && deliveryAbsent === true,
+  );
 
   // E. capability missing: no request at all.
   service.reset('unsupported');
