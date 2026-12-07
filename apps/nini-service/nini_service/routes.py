@@ -124,6 +124,29 @@ class PtyIn(BaseModel):
     rows: int = 24
 
 
+class StartLoopIn(BaseModel):
+    """Body of ``POST /api/sessions/{session_id}/loop`` (supervised loop mode).
+
+    The route validates the shapes it can name (non-empty ``goal``, ``budgets``
+    is an object of known numeric keys) and lets the core controller decide the
+    rest. ``acknowledged`` is deliberately ``None``-defaulted, not ``False``: the
+    engine refuses unless it is exactly ``True``, and this route must not help a
+    client that forgot the field.
+    """
+
+    goal: str | None = None
+    # `Any` on purpose: a list/string here is a 422 `bad_request` from
+    # `_loop_budgets`, not pydantic's generic `validation_error`.
+    budgets: Any = None
+    acknowledged: bool | None = None
+
+
+class StopLoopIn(BaseModel):
+    """Body of ``DELETE /api/sessions/{session_id}/loop`` (optional)."""
+
+    reason: str | None = Field(default=None, max_length=200)
+
+
 class ShellJobIn(BaseModel):
     """Body of ``POST /api/shell/jobs`` — a background command.
 
@@ -446,6 +469,103 @@ def _supports_subagents(runtime: Any) -> bool:
     return callable(getattr(runtime, "subagent_summaries", None))
 
 
+# ------------------------------------------------------------------ loop mode
+#: Budget keys the core controller understands (``nini_core.loop``). A key that
+#: is not listed here is rejected instead of silently dropped: the caller asked
+#: for a guard rail that would not exist.
+LOOP_BUDGET_KEYS = frozenset(
+    ("max_rounds", "max_wall_s", "no_progress_rounds", "explore_rounds", "force_converge_round")
+)
+
+#: Core's loop errors carry a `code` but a 500 `http_status` (they are engine
+#: errors, not HTTP ones). The route is what names the client-facing status, so
+#: a refused acknowledgement is a 409 the client can act on, not a 500.
+LOOP_ERROR_STATUS: dict[str, int] = {
+    "loop_not_acknowledged": 409,
+    "loop_already_running": 409,
+    "loop_not_paused": 409,
+    "loop_not_found": 404,
+    "loop_unsupported": 501,
+    "bad_request": 422,
+}
+
+
+def _supports_loop(runtime: Any) -> bool:
+    """True when the live runtime can really serve ``/loop``.
+
+    Probed like :func:`_supports_subagents`: the multi-agent router reports
+    ``loop_supported`` from its connected agents (its own ``hasattr`` proves
+    nothing), and only without such a hook does a callable ``start_loop`` decide —
+    which is how the single core runtime advertises the bit. A stub or a pure-ACP
+    daemon has no hook, so it must not advertise a bypass it cannot grant.
+    """
+    probe = getattr(runtime, "loop_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return callable(getattr(runtime, "start_loop", None)) and callable(
+        getattr(runtime, "loop_status", None)
+    )
+
+
+def _loop_budgets(raw: Any) -> dict[str, int | float] | None:
+    """Validate ``budgets``: a plain object of known numeric knobs, or ``422``.
+
+    Rejected loudly (never silently ignored) because these are the run's only
+    hard limits: a typo like ``max_round`` would otherwise leave the default 30
+    rounds in force while the client shows the value it sent.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ApiError(422, "bad_request", "budgets must be a JSON object")
+    unknown = sorted(set(raw) - LOOP_BUDGET_KEYS)
+    if unknown:
+        raise ApiError(
+            422,
+            "bad_request",
+            f"unknown loop budget key(s): {', '.join(unknown)} "
+            f"(allowed: {', '.join(sorted(LOOP_BUDGET_KEYS))})",
+        )
+    budgets: dict[str, int | float] = {}
+    for key, value in raw.items():
+        if isinstance(value, bool) or not isinstance(value, int | float):
+            raise ApiError(422, "bad_request", f"loop budget {key!r} must be a number")
+        budgets[key] = float(value) if key == "max_wall_s" else int(value)
+    return budgets
+
+
+async def _loop_call(call: Any, *args: Any, **kwargs: Any) -> Any:
+    """Run one loop operation and map its engine errors to the documented status.
+
+    Only the loop codes in :data:`LOOP_ERROR_STATUS` are rewritten; everything
+    else (`session_busy`, `session_not_found`, …) keeps the engine handler's
+    mapping, so this route never invents a status for a failure it does not own.
+    """
+    try:
+        return await call(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - re-raised unless it is a loop code
+        code = getattr(exc, "code", None)
+        status = LOOP_ERROR_STATUS.get(code) if isinstance(code, str) else None
+        if status is None:
+            raise
+        raise ApiError(status, str(code), str(exc)) from None
+
+
+def _loop_hook_of(runtime: Any, name: str) -> Any:
+    """The runtime's loop hook, or ``501 loop_unsupported`` when it has none."""
+    hook = getattr(runtime, name, None)
+    if not callable(hook):
+        raise ApiError(
+            501,
+            "loop_unsupported",
+            "this runtime cannot serve loop mode (no core loop support)",
+        )
+    return hook
+
+
 @functools.cache
 def _accepts_agent(func: Any) -> bool:
     """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
@@ -706,6 +826,12 @@ async def info(request: Request) -> dict[str, Any]:
     # agents, because it owns the delegate whether or not an agent can serve it.
     if _supports_subagents(runtime):
         capabilities.append("sessions.subagents")
+    # Supervised loop mode (``/loop``): a session-wide unconditional tool bypass.
+    # Advertised only when a connected agent can really serve it (core is in);
+    # a pure-ACP daemon must not offer an entry that answers 501 on click, and a
+    # per-session refusal stays possible even when the bit is on.
+    if _supports_loop(runtime):
+        capabilities.append("loop")
     # Insights board: `GET /api/insights/context` reads the persisted event log.
     # Declared only when the events are on this machine (never in adapter mode,
     # where the numbers would describe someone else's log).
@@ -1566,6 +1692,88 @@ async def _set_pin(request: Request, session_id: str, *, pinned: bool) -> dict[s
     await _session_or_404(runtime, session_id)
     session = await pinner(session_id, pinned=pinned)
     return {"ok": True, "session": _dump_session(runtime, session)}
+
+
+@router.post("/sessions/{session_id}/loop", status_code=201)
+async def start_loop(request: Request, session_id: str, body: StartLoopIn) -> dict[str, Any]:
+    """Start supervised loop mode on one session (``/loop``, core only).
+
+    → ``201 {"loop": <state>}``. While it runs, **every** tool call of this
+    session (and of its subagent tree) is auto-approved without a dialog; the
+    only retained behaviours are the acknowledgement, the ``loop.auto_approved``
+    audit and this DELETE. See ``docs/API.md`` §21 for the risk statement.
+
+    * an empty/blank ``goal`` → ``422 bad_request`` (nothing started);
+    * ``acknowledged`` missing or not literally ``true`` → the engine refuses
+      (**409 loop_not_acknowledged**) *before* any state or bypass exists;
+    * a run is already active → ``409 loop_already_running``;
+    * an agent that cannot serve ``/loop`` (opencode/ACP) → ``501
+      loop_unsupported`` — a core profile may not lend its bit to it.
+    """
+    goal = str(body.goal or "").strip()
+    if not goal:
+        raise ApiError(422, "bad_request", "loop goal must not be empty")
+    budgets = _loop_budgets(body.budgets)
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    hook = _loop_hook_of(runtime, "start_loop")
+    state = await _loop_call(
+        hook,
+        session_id,
+        goal,
+        budgets=budgets,
+        acknowledged=body.acknowledged is True,
+    )
+    return {"loop": state}
+
+
+@router.get("/sessions/{session_id}/loop")
+async def get_loop(request: Request, session_id: str) -> dict[str, Any]:
+    """Current loop state, or ``{"loop": null}`` when there is none (200).
+
+    No loop is the ordinary case, not an error: a client polls this to render
+    "no run" without treating 404 as a failure. A state read back from disk
+    after a daemon restart is reported as ``paused`` (it never resumes itself).
+    """
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    hook = _loop_hook_of(runtime, "loop_status")
+    return {"loop": await _loop_call(hook, session_id)}
+
+
+@router.delete("/sessions/{session_id}/loop")
+async def stop_loop(
+    request: Request, session_id: str, body: StopLoopIn | None = None
+) -> dict[str, Any]:
+    """Stop the run (idempotent), reporting the final state or ``null``.
+
+    Core clears the tool bypass **before** it aborts the turn, so a tool that is
+    about to run while the abort unwinds can never be auto-approved one last
+    time. Calling this again (or on a session that never looped) is a 200:
+    stopping something already stopped is not a client mistake.
+    """
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    status_hook = _loop_hook_of(runtime, "loop_status")
+    if await _loop_call(status_hook, session_id) is None:
+        return {"loop": None}
+    hook = _loop_hook_of(runtime, "stop_loop")
+    reason = (body.reason if body and body.reason else "stopped") or "stopped"
+    return {"loop": await _loop_call(hook, session_id, reason)}
+
+
+@router.post("/sessions/{session_id}/loop/resume")
+async def resume_loop(request: Request, session_id: str) -> dict[str, Any]:
+    """Continue a **paused** run (a restart always restores it as paused).
+
+    → ``200 {"loop": <state>}`` with ``status == "running"``. Resuming anything
+    that is not paused is ``409 loop_not_paused`` — including a run that already
+    finished, which must be started again (a new acknowledgement) instead.
+    """
+    runtime = runtime_of(request)
+    await _session_or_404(runtime, session_id)
+    hook = _loop_hook_of(runtime, "resume_loop")
+    return {"loop": await _loop_call(hook, session_id)}
 
 
 @router.get("/sessions/{session_id}/messages")
