@@ -13,10 +13,13 @@
  *      lines and pills were 28–40px tall);
  *   3. 1440 = everything, 1100 = seq/theme/lang folded away + ⋯,
  *      900 = identity + status dot + ⋯ only;
- *   4. the ⋯ menu contains the right rows at each step — 5 rows at 900
- *      (模型/主题/语言/切换机器/断开; 文件/终端 moved to the chat head);
+ *   4. the ⋯ menu contains the right rows at each step — 4 rows at 900
+ *      (主题/语言/切换机器/断开). 2026-12-07: 模型 moved out of the top bar and
+ *      the ⋯ menu; it now lives in the composer's context bar;
  *   5. 「文件 / 终端」 live in the **chat head**, open the same panel state as
- *      `/files` / `/terminal`, and disappear with the empty state (no session).
+ *      `/files` / `/terminal`, and disappear with the empty state (no session);
+ *   6. the model chip is under the composer (`.context-bar .model-trigger`), the
+ *      chat head carries no project/agent/model line any more.
  *
  * Exit code 0 only when every check passes.
  */
@@ -182,7 +185,6 @@ const main = async () => {
       JSON.stringify({ bad: full.bad, wrapped: full.wrapped }),
     );
     for (const selector of [
-      '.topbar-action-model',
       '.topbar-action-theme',
       '.topbar-action-lang',
       '.topbar-disconnect',
@@ -192,6 +194,35 @@ const main = async () => {
     }
     runner.check('1440：⋯ 不出现', (await page.evaluate(VISIBLE('.more-btn'))) === false);
     runner.check('1440：顶栏没有文件/终端入口', await page.evaluate(NO_TOPBAR_PANEL));
+
+    // 2026-12-07: 项目/路径、agent、模型都在 composer 下方；头部只有标题+状态。
+    const contextBar = await page.evaluate(`(() => {
+      const bar = document.querySelector('.context-bar');
+      const head = document.querySelector('.chat-head');
+      return {
+        bar: Boolean(bar),
+        modelInBar: Boolean(bar && bar.querySelector('[data-context="model"]')),
+        kinds: [...((bar && bar.querySelectorAll('[data-context]')) || [])].map(
+          (el) => el.getAttribute('data-context'),
+        ),
+        headHasModel: Boolean(head && head.querySelector('.model-trigger')),
+        headHasBadge: Boolean(head && head.querySelector('.agent-badge')),
+        headHasLocation: Boolean(head && head.querySelector('[data-testid="chat-location"]')),
+      };
+    })()`);
+    runner.check(
+      '1440：模型/agent chip 在输入框下方',
+      contextBar.bar &&
+        contextBar.modelInBar &&
+        contextBar.kinds.includes('agent') &&
+        contextBar.kinds.includes('model'),
+      JSON.stringify(contextBar),
+    );
+    runner.check(
+      '1440：头部没有模型按钮 / agent 徽章 / 项目行',
+      !contextBar.headHasModel && !contextBar.headHasBadge && !contextBar.headHasLocation,
+      JSON.stringify(contextBar),
+    );
 
     // 「文件 / 终端」在会话头部：两个分片，默认面板是文件 → 文件选中。
     const fullTabs = await page.evaluate(CHAT_TABS);
@@ -229,7 +260,7 @@ const main = async () => {
       mid.ok,
       JSON.stringify({ bad: mid.bad, wrapped: mid.wrapped }),
     );
-    for (const selector of ['.topbar-action-model', '.topbar-disconnect']) {
+    for (const selector of ['.topbar-disconnect']) {
       runner.check(`1100：${selector} 仍可见`, Boolean(await page.evaluate(VISIBLE(selector))));
     }
     runner.check('1100：顶栏没有文件/终端入口', await page.evaluate(NO_TOPBAR_PANEL));
@@ -274,7 +305,7 @@ const main = async () => {
         Boolean(await page.evaluate(VISIBLE('.pill'))) &&
         Boolean(await page.evaluate(VISIBLE('.more-btn'))) &&
         (await page.evaluate(VISIBLE('.pill-label'))) === false &&
-        (await page.evaluate(VISIBLE('.topbar-action-model'))) === false &&
+        (await page.evaluate(VISIBLE('.topbar .model-trigger'))) === false &&
         (await page.evaluate(VISIBLE('.topbar-disconnect'))) === false &&
         (await page.evaluate(NO_TOPBAR_PANEL)),
     );
@@ -283,12 +314,12 @@ const main = async () => {
     const narrowMenu = await page.evaluate(MENU_ROWS);
     await page.evaluate(`document.querySelector('.more-scrim')?.click()`);
     runner.check(
-      '900：⋯ 菜单只有 5 项（模型/主题/语言/切换机器/断开）',
-      narrowMenu.length === 5 &&
-        ['模型', '主题', '语言', '切换机器', '断开'].every((label) =>
+      '900：⋯ 菜单只有 4 项（主题/语言/切换机器/断开）',
+      narrowMenu.length === 4 &&
+        ['主题', '语言', '切换机器', '断开'].every((label) =>
           narrowMenu.some((row) => row.includes(label)),
         ) &&
-        !narrowMenu.some((row) => /文件|终端/.test(row)),
+        !narrowMenu.some((row) => /文件|终端|模型/.test(row)),
       JSON.stringify(narrowMenu),
     );
     runner.check(

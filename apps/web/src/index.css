@@ -5538,17 +5538,20 @@ kbd {
     font-size: 12px;
   }
 
-  /* 权限审批：底部卡片，始终停在输入框上方，不遮挡输入。 */
+  /* 权限审批：底部卡片，始终停在输入框上方，不遮挡输入。
+     2026-12-07：composer 区块现在以上下文条收尾（项目/agent/模型），所以要在
+     `--composer-h`（卡片 + 底边距）之上再加 `--context-bar-h`（条子 + 其底边距），
+     卡片才是真的停在整块之上。 */
   .modal-backdrop {
     place-items: end stretch;
     padding: 0;
-    padding-bottom: var(--composer-h, 0px);
+    padding-bottom: calc(var(--composer-h, 0px) + var(--context-bar-h, 0px));
   }
 
   .modal {
     width: 100%;
     max-width: none;
-    max-height: calc(100dvh - var(--composer-h, 0px) - 12px);
+    max-height: calc(100dvh - var(--composer-h, 0px) - var(--context-bar-h, 0px) - 12px);
     overflow: auto;
     border-radius: 16px 16px 0 0;
     border-bottom: 0;
@@ -5575,7 +5578,7 @@ kbd {
     left: 12px;
     right: 12px;
     max-width: none;
-    bottom: calc(var(--composer-h, 84px) + 12px);
+    bottom: calc(var(--composer-h, 84px) + var(--context-bar-h, 0px) + 12px);
   }
 
   .connect {
@@ -7802,4 +7805,190 @@ html.nini-bg *::after {
 
 .evicted-mark {
   color: var(--text-faint);
+}
+
+/* --------------------------------------------------------------------------
+ * Session context bar (2026-12-07) — 项目 · 路径 / agent / 模型，在输入框下方
+ *
+ * 用户反馈：路径/项目映射、agent、模型前置在头部信息过载。三项搬到 composer
+ * 下面的一条紧凑行；条子在 `.chat-scroll` 之外，所以不参与消息流高度，也不影响
+ * 滚动锚定。窄屏换行而不撑破布局，chip 内文本一律 ellipsis。
+ * -------------------------------------------------------------------------- */
+
+.context-bar-wrap {
+  flex: none;
+  position: relative;
+  width: calc(100% - 32px);
+  max-width: 940px;
+  margin: 0 auto max(16px, env(safe-area-inset-bottom, 0px) + 8px);
+}
+
+.context-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 2px;
+}
+
+.context-item {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  min-width: 0;
+}
+
+.context-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 260px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+button.context-chip {
+  cursor: pointer;
+}
+
+button.context-chip:hover,
+button.context-chip.is-open,
+button.context-chip[aria-expanded='true'] {
+  color: var(--text);
+  border-color: var(--line-strong);
+  background: var(--bg-selected);
+}
+
+.context-chip:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.context-chip-glyph {
+  flex: none;
+  font-size: 8px;
+  color: var(--text-faint);
+}
+
+.context-chip-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.context-chip-caret {
+  flex: none;
+  font-size: 9px;
+  color: var(--text-faint);
+}
+
+.context-agent {
+  max-width: 180px;
+}
+
+.context-model {
+  max-width: 240px;
+}
+
+/* The model chip *is* the top-bar picker; here it reads as the other chips. */
+.context-model .model-picker {
+  min-width: 0;
+}
+
+.context-model .model-trigger {
+  max-width: 240px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font-size: 11px;
+}
+
+.context-model .model-trigger:hover,
+.context-model .model-trigger[aria-expanded='true'] {
+  background: none;
+  color: var(--text);
+}
+
+/* The bar sits at the bottom of the window: both popovers open upward. */
+.context-model .model-pop {
+  top: auto;
+  bottom: calc(100% + 8px);
+  left: auto;
+  right: 0;
+}
+
+.context-model.is-readonly {
+  cursor: default;
+}
+
+.context-pop {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 40;
+  width: min(320px, 86vw);
+}
+
+.context-pop .session-project-pop {
+  position: static;
+  max-height: min(50vh, 380px);
+}
+
+.context-dialog {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 8px);
+  z-index: 45;
+  width: min(360px, 88vw);
+  padding: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-menu);
+}
+
+.context-dialog-text {
+  margin: 0 0 10px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.context-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 767px) {
+  .context-bar-wrap {
+    width: calc(100% - 24px);
+    margin: 0 auto max(12px, env(safe-area-inset-bottom, 0px) + 8px);
+  }
+
+  .context-bar {
+    gap: 4px;
+    padding: 0;
+  }
+
+  /* Phones: every chip is a 44px touch target (the same rule the rest of the
+     mobile layout follows); text still ellipsises instead of widening it. */
+  .context-chip,
+  .context-model .model-trigger {
+    height: 44px;
+    min-width: 44px;
+    max-width: 46vw;
+  }
 }

@@ -24,7 +24,6 @@ import { errorCopyText, messageCopyAction } from '../lib/copySource';
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
-import { sessionHeaderLocation } from '../lib/projects';
 import { growthAction, shouldStick } from '../lib/stableView';
 import { stepMapOf, type ReasoningPartLike, type ReasoningSource } from '../lib/reasoningPane';
 import {
@@ -46,8 +45,9 @@ import { subagentSummaryOf } from '../lib/sessions';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
-import { AgentBadge, AgentLaunch } from './AgentPicker';
+import { AgentLaunch } from './AgentPicker';
 import { Composer } from './Composer';
+import { ContextBar } from './ContextBar';
 import { CopyButton } from './CopyButton';
 import { ImageLightbox } from './ImageLightbox';
 import { Markdown } from './Markdown';
@@ -544,12 +544,8 @@ export function ChatView({
   );
   const lastSeq = useStore((state) => state.lastSeq);
   const status = useStore((state) => state.status);
-  // Projects: the header line is `项目名 · 相对路径` on a daemon with
-  // `projects.list`, and stays the pre-project `· <cwd>` text otherwise. It is
-  // derived from the *store row*, so a `PATCH /api/sessions/{id}` whose
-  // acknowledgement replaces the row (cwd / path) re-renders immediately.
-  const projects = useStore((state) => state.projects);
-  const server = useStore((state) => state.server);
+  // 2026-12-07: 项目/路径、agent、模型三项从头部搬到 composer 下方（`ContextBar`）。
+  // 头部只留标题、状态与操作按钮，避免会话顶部前置信息过多。
   const loadOlder = useStore((state) => state.loadOlder);
   const policyNotices = useStore((state) => state.policyNotices);
   const messageById = useStore((state) => state.messageById);
@@ -976,19 +972,15 @@ export function ChatView({
           <AgentLaunch />
         </div>
         <Composer />
+        {/* No session: the bar keeps only the model chip (the new-session
+            default), so `/model`, `/` and Cmd+P stay reachable here. */}
+        <ContextBar />
       </section>
     );
   }
 
   /** The banner stays up until the user acts on it (or another turn starts). */
   const pauseRecord = paused && dismissedPauseAt !== paused.at ? paused : null;
-
-  // `项目名 · 相对路径` on a project-aware daemon; `null` keeps the old cwd text.
-  const location = sessionHeaderLocation({
-    capabilities: server?.capabilities,
-    projects,
-    session,
-  });
 
   return (
     <section className="chat">
@@ -1012,15 +1004,6 @@ export function ChatView({
           <div className="chat-sub muted small">
             <span className={clsx('dot', `dot-${session.status}`)} />{' '}
             {t(`status.session.${session.status}`)}
-            {session.model ? ` · ${session.model}` : ''}
-            {location ? (
-              <span className="chat-location" data-testid="chat-location">
-                {` · ${location}`}
-              </span>
-            ) : session.cwd ? (
-              ` · ${session.cwd}`
-            ) : null}
-            <AgentBadge session={session} />
           </div>
         </div>
         {status === 'reconnecting' && (
@@ -1219,6 +1202,8 @@ export function ChatView({
       )}
       <QueueBar />
       <Composer />
+      {/* 项目 · 路径 / agent / 模型 —— composer 的一部分，在输入框下方。 */}
+      <ContextBar />
 
       {/* Contract §35: the header entry reuses the one dialog the list uses. */}
       {renaming && (

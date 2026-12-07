@@ -1,0 +1,541 @@
+#!/usr/bin/env node
+/**
+ * 会话上下文条 end-to-end（composer 下方：项目 · 路径 / agent / 模型）。
+ *
+ *   node apps/web/scripts/e2e-context-bar.mjs
+ *   E2E_SKIP_BUILD=1 node apps/web/scripts/e2e-context-bar.mjs   # reuse dist/
+ *
+ * 单元测试（`context-bar.test.mjs`）钉的是规则与 store；这里钉的是**真实组件**
+ * 在真浏览器里的一条完整路径：
+ *
+ *   A. 头部只剩标题 / 状态 / 操作：没有项目行、agent 徽章、模型按钮；
+ *   B. 输入框下方渲染三项：`nini · apps/web`、agent、模型；
+ *   C. 点项目 chip → 选另一个项目 → 二次确认弹窗（「后续回合将从该目录运行」），
+ *      取消 → 一个 PATCH 都不发；
+ *   D. 再选一次并确认 → 恰好一次 `PATCH /api/sessions/{id} {"cwd": 项目根}`，
+ *      会话行被响应整行替换 → chip 立刻变成新项目（`other`）；
+ *   E. 截图：桌面 chip 行 / 确认弹窗 / 移动之后 / 手机窄屏。
+ *
+ * Exit code 0 only when every check passes.
+ */
+
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import WS from 'ws';
+
+import {
+  buildWeb,
+  captureFailure,
+  clickExpression,
+  connectCdp,
+  createRunner,
+  freePort,
+  log,
+  openPage,
+  sleep,
+  startChrome,
+  startStaticServer,
+  stopChrome,
+} from './lib/e2e-harness.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const WEB_DIR = path.resolve(HERE, '..');
+const REPO_ROOT = path.resolve(WEB_DIR, '../..');
+const DIST = path.join(WEB_DIR, 'dist');
+const OUT = path.join(WEB_DIR, 'screenshots');
+
+const TOKEN = 'e2e-context-bar-token';
+const SESSION_ID = 'ses_bar_e2e';
+
+const SESSION = {
+  id: SESSION_ID,
+  title: '上下文条：项目 · agent · 模型',
+  cwd: '/w/nini/apps/web',
+  model: 'alpha/alpha-1',
+  status: 'idle',
+  created_at: '2026-12-07T00:00:00.000Z',
+  updated_at: '2026-12-07T00:00:00.000Z',
+  project_id: 'prj_nini',
+  path: 'apps/web',
+  agent: 'claude',
+};
+
+const PROJECTS = [
+  { id: 'prj_nini', name: 'nini', path: '/w/nini', remote: null, sessions: 1 },
+  { id: 'prj_other', name: 'other', path: '/w/other', remote: null, sessions: 0 },
+];
+
+class FakeService {
+  constructor() {
+    this.seq = 1;
+    this.sockets = new Set();
+    /** The stub's row; a PATCH rewrites it exactly like the real service. */
+    this.session = { ...SESSION };
+    /** Every `PATCH /api/sessions/{id}` body, in order. */
+    this.patches = [];
+    this.wss = null;
+  }
+
+  async handle(req, res, url) {
+    const pathname = url.pathname;
+    if (pathname !== '/health' && !pathname.startsWith('/api/')) return false;
+    if (pathname === '/health') {
+      this.json(res, 200, { ok: true, name: 'nini-context-bar-e2e', version: '0.1.0' });
+      return true;
+    }
+    if ((req.headers.authorization || '') !== `Bearer ${TOKEN}`) {
+      this.json(res, 401, { code: 'unauthorized', message: 'bad token' });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/info') {
+      this.json(res, 200, {
+        server_id: 'srv_context_bar',
+        name: 'nini-context-bar-e2e',
+        version: '0.1.0',
+        protocol: 1,
+        workspace: '/w/nini',
+        capabilities: ['files', 'providers', 'sessions.model', 'projects.list', 'agents.multi'],
+        model: 'alpha/alpha-1',
+        model_source: 'file',
+        provider_id: 'alpha',
+      });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/projects') {
+      this.json(res, 200, { items: PROJECTS });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/agents') {
+      this.json(res, 200, {
+        items: [
+          {
+            id: 'claude',
+            name: 'Claude Code',
+            transport: 'stdio',
+            default: true,
+            running: true,
+            capabilities: [],
+            error: null,
+          },
+        ],
+        default: 'claude',
+      });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/providers') {
+      this.json(res, 200, {
+        default: 'alpha/alpha-1',
+        providers: [
+          {
+            id: 'alpha',
+            name: 'Alpha',
+            base_url: 'https://example.invalid/v1',
+            models: [{ id: 'alpha-1', name: 'Alpha One' }],
+            has_key: true,
+            source: 'manual',
+          },
+        ],
+      });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/sessions') {
+      this.json(res, 200, { items: [this.session], has_more: false, next_before: null });
+      return true;
+    }
+    const patch = /^\/api\/sessions\/([^/]+)$/.exec(pathname);
+    if (patch && req.method === 'PATCH') {
+      const body = await readJson(req);
+      this.patches.push(body);
+      const cwd = typeof body?.cwd === 'string' ? body.cwd : this.session.cwd;
+      const project = PROJECTS.find((item) => item.path === cwd);
+      this.session = {
+        ...this.session,
+        cwd,
+        // The real service recomputes both: the project and the path inside it.
+        project_id: project?.id ?? this.session.project_id,
+        path: cwd === project?.path ? '' : this.session.path,
+        updated_at: '2026-12-07T00:00:09.000Z',
+      };
+      this.broadcast({
+        v: 1,
+        seq: this.nextSeq(),
+        ts: new Date().toISOString(),
+        type: 'session.updated',
+        session: SESSION_ID,
+        data: { session: this.session },
+      });
+      this.json(res, 200, { session: this.session });
+      return true;
+    }
+    const snapshot = /^\/api\/sessions\/([^/]+)\/snapshot$/.exec(pathname);
+    if (req.method === 'GET' && snapshot) {
+      this.json(res, 200, {
+        session: this.session,
+        messages: [],
+        parts: [],
+        last_seq: this.seq,
+        has_more: false,
+        oldest_seq: null,
+      });
+      return true;
+    }
+    if (/^\/api\/sessions\/[^/]+\/(messages|queue|children)$/.test(pathname)) {
+      this.json(res, 200, { items: [], has_more: false, oldest_seq: null });
+      return true;
+    }
+    if (req.method === 'GET' && pathname === '/api/files/tree') {
+      this.json(res, 200, { path: '.', children: [] });
+      return true;
+    }
+    this.json(res, 404, { code: 'not_found', message: `${req.method} ${pathname}` });
+    return true;
+  }
+
+  nextSeq() {
+    this.seq += 1;
+    return this.seq;
+  }
+
+  broadcast(message) {
+    for (const socket of this.sockets) this.send(socket, message);
+  }
+
+  attachWebSocket(server) {
+    const wss = new WS.Server({ server, path: '/ws' });
+    this.wss = wss;
+    wss.on('connection', (socket) => {
+      this.sockets.add(socket);
+      this.send(socket, {
+        v: 1,
+        seq: this.seq,
+        ts: new Date().toISOString(),
+        type: 'server.hello',
+        data: { seq: this.seq, server_id: 'srv_context_bar' },
+      });
+      socket.on('close', () => this.sockets.delete(socket));
+      socket.on('message', (raw) => {
+        let message;
+        try {
+          message = JSON.parse(String(raw));
+        } catch {
+          return;
+        }
+        if (message?.type === 'ping') {
+          this.send(socket, {
+            v: 1,
+            seq: this.nextSeq(),
+            ts: new Date().toISOString(),
+            type: 'pong',
+          });
+        }
+      });
+    });
+    return wss;
+  }
+
+  close() {
+    for (const socket of this.sockets) {
+      try {
+        socket.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.wss?.close();
+  }
+
+  send(socket, message) {
+    try {
+      socket.send(JSON.stringify(message));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  json(res, status, payload) {
+    const body = JSON.stringify(payload);
+    res.writeHead(status, {
+      'content-type': 'application/json',
+      'content-length': Buffer.byteLength(body),
+    });
+    res.end(body);
+  }
+}
+
+async function readJson(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  const text = Buffer.concat(chunks).toString('utf8');
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// page helpers
+// ---------------------------------------------------------------------------
+
+async function shoot(page, name) {
+  const { data } = await page.send('Page.captureScreenshot', { format: 'png' });
+  await mkdir(OUT, { recursive: true });
+  await writeFile(path.join(OUT, name), Buffer.from(data, 'base64'));
+  log(`· 截图：screenshots/${name}`);
+}
+
+async function setViewport(page, width, height, mobile) {
+  await page.send('Emulation.setDeviceMetricsOverride', {
+    width,
+    height,
+    deviceScaleFactor: mobile ? 2 : 1,
+    mobile,
+  });
+  await page.send(
+    'Emulation.setTouchEmulationEnabled',
+    mobile ? { enabled: true, maxTouchPoints: 1 } : { enabled: false },
+  );
+}
+
+async function bootConsole(page, base, theme) {
+  await page.send('Page.navigate', { url: `${base}/connect` });
+  await page.waitFor(`document.readyState === 'complete'`, 20000);
+  await page.evaluate(`(() => {
+    localStorage.setItem('nini.theme', ${JSON.stringify(theme)});
+    localStorage.setItem('nini.web.connection', JSON.stringify({
+      mode: 'direct',
+      baseUrl: location.origin,
+      token: ${JSON.stringify(TOKEN)},
+    }));
+    return true;
+  })()`);
+  await page.send('Page.navigate', { url: `${base}/` });
+  const ready = await page.waitFor(
+    `!!document.querySelector('.session-item') && !!document.querySelector('.composer textarea')`,
+    25000,
+  );
+  if (!ready) throw new Error('控制台没起来（会话列表或输入框缺失）');
+  // Open the session so the chat (and its context bar) is mounted.
+  await page.evaluate(clickExpression('.session-item'));
+  const open = await page.waitFor(`!!document.querySelector('.context-bar')`, 15000);
+  if (!open) throw new Error('上下文条没有渲染');
+  await sleep(300);
+}
+
+const CHIPS = `(() => {
+  const bar = document.querySelector('.context-bar');
+  const head = document.querySelector('.chat-head');
+  const text = (selector) => {
+    const el = document.querySelector(selector);
+    return el ? el.textContent.trim() : null;
+  };
+  return {
+    bar: Boolean(bar),
+    project: text('.context-project .context-chip-text'),
+    agent: text('.context-agent .context-chip-text'),
+    model: text('[data-context="model"] .model-trigger-name, [data-context="model"] .context-chip-text'),
+    kinds: [...document.querySelectorAll('[data-context]')].map((el) => el.getAttribute('data-context')),
+    headText: head ? head.textContent.replace(/\\s+/g, ' ').trim() : null,
+    head: {
+      hasLocation: Boolean(head && head.querySelector('[data-testid="chat-location"]')),
+      hasBadge: Boolean(head && head.querySelector('.agent-badge')),
+      hasModel: Boolean(head && head.querySelector('.model-trigger')),
+    },
+  };
+})()`;
+
+async function openProjectMenu(page) {
+  await page.evaluate(clickExpression('.context-project'));
+  const open = await page.waitFor(
+    `!!document.querySelector('.context-pop .session-project-pop')`,
+    4000,
+  );
+  if (!open) throw new Error('项目选择器没有打开');
+  await sleep(150);
+  // A zero-session project sits behind the disclosure (the same grouping the
+  // sidebar uses); open it so the empty root is selectable, exactly as there.
+  const hidden = await page.evaluate(
+    `!document.querySelector('[data-testid="project-option-prj_other"]') && !!document.querySelector('[data-testid="project-empty-toggle"]')`,
+  );
+  if (hidden) {
+    await page.evaluate(clickExpression('[data-testid="project-empty-toggle"]'));
+    const unfolded = await page.waitFor(
+      `!!document.querySelector('[data-testid="project-option-prj_other"]')`,
+      3000,
+    );
+    if (!unfolded) throw new Error('无会话分组没有展开');
+    await sleep(120);
+  }
+}
+
+async function main() {
+  const service = new FakeService();
+  const port = await freePort();
+  const server = await startStaticServer({
+    port,
+    distDir: DIST,
+    handleRequest: (req, res, url) => service.handle(req, res, url),
+  });
+  service.attachWebSocket(server);
+  const base = `http://127.0.0.1:${port}`;
+  log(`· fake service + web on ${base}`);
+
+  const chrome = await startChrome();
+  const cdp = await connectCdp(chrome.wsUrl);
+  const runner = createRunner();
+
+  let page = null;
+  try {
+    page = await openPage(cdp, 'about:blank');
+    await setViewport(page, 1280, 900, false);
+    await bootConsole(page, base, 'light');
+
+    // A. the head is title + status + actions only.
+    const chips = await page.evaluate(CHIPS);
+    runner.check(
+      'A. 上下文条存在，头部没有项目行 / agent 徽章 / 模型按钮',
+      chips.bar && !chips.head.hasLocation && !chips.head.hasBadge && !chips.head.hasModel,
+      JSON.stringify(chips.head),
+    );
+    runner.check(
+      'A. 头部只剩标题与状态（没有模型名、没有路径、没有 agent）',
+      typeof chips.headText === 'string' &&
+        chips.headText.includes('空闲') &&
+        !/nini|apps\/web|alpha-1|Claude/.test(chips.headText),
+      JSON.stringify(chips.headText),
+    );
+
+    // B. three chips, project = 项目名 · 相对路径.
+    runner.check(
+      'B. 三项都渲染：项目 · 路径 / agent / 模型',
+      chips.kinds.join(',') === 'project,agent,model',
+      JSON.stringify(chips.kinds),
+    );
+    runner.check(
+      'B. 项目 chip 是「nini · apps/web」',
+      chips.project === 'nini · apps/web',
+      String(chips.project),
+    );
+    runner.check(
+      'B. agent chip 是 Claude Code（只读）',
+      chips.agent === 'Claude Code',
+      String(chips.agent),
+    );
+    runner.check('B. 模型 chip 是 alpha-1', chips.model === 'alpha-1', String(chips.model));
+    await shoot(page, 'context-bar-desktop.png');
+
+    // C. pick → confirm dialog → cancel sends nothing.
+    await openProjectMenu(page);
+    const menu = await page.evaluate(
+      `[...document.querySelectorAll('.context-pop .session-project-option')].map((el) => el.textContent.trim())`,
+    );
+    runner.check(
+      'C. 项目选择器列出全部项目 + 两个项目（零会话项目在折叠里）',
+      menu.length === 3 &&
+        menu.some((row) => row.includes('全部项目')) &&
+        menu.some((row) => row.includes('other')),
+      JSON.stringify(menu),
+    );
+    await page.evaluate(clickExpression('[data-testid="project-option-prj_other"]'));
+    const dialog = await page.waitFor(
+      `!!document.querySelector('[data-testid="context-move-dialog"]')`,
+      4000,
+    );
+    runner.check('C. 选另一个项目 → 二次确认弹窗', dialog);
+    const question = await page.evaluate(
+      `document.querySelector('.context-dialog-text')?.textContent.trim()`,
+    );
+    runner.check(
+      'C. 弹窗文案说明「后续回合将从该目录运行」',
+      typeof question === 'string' &&
+        question.includes('other') &&
+        question.includes('后续回合将从该目录运行'),
+      String(question),
+    );
+    await shoot(page, 'context-bar-move-dialog.png');
+    await page.evaluate(
+      `[...document.querySelectorAll('.context-dialog-actions .btn')].find((el) => !el.classList.contains('primary'))?.click()`,
+    );
+    await page.waitFor(`!document.querySelector('[data-testid="context-move-dialog"]')`, 3000);
+    await sleep(200);
+    runner.check(
+      'C. 取消 → 一个 PATCH 都不发',
+      service.patches.length === 0,
+      JSON.stringify(service.patches),
+    );
+    const afterCancel = await page.evaluate(CHIPS);
+    runner.check(
+      'C. 取消后 chip 不变',
+      afterCancel.project === 'nini · apps/web',
+      String(afterCancel.project),
+    );
+
+    // D. confirm → exactly one PATCH with the project root → chip updates.
+    await openProjectMenu(page);
+    await page.evaluate(clickExpression('[data-testid="project-option-prj_other"]'));
+    await page.waitFor(`!!document.querySelector('[data-testid="context-move-confirm"]')`, 4000);
+    await page.evaluate(clickExpression('[data-testid="context-move-confirm"]'));
+    const moved = await page.waitFor(
+      `document.querySelector('.context-project .context-chip-text')?.textContent.trim() === 'other'`,
+      6000,
+    );
+    runner.check('D. 确认后 chip 立刻变成新项目（other）', moved);
+    runner.check(
+      'D. 恰好一次 PATCH {"cwd": 项目根}',
+      service.patches.length === 1 &&
+        service.patches[0]?.cwd === '/w/other' &&
+        Object.keys(service.patches[0]).join(',') === 'cwd',
+      JSON.stringify(service.patches),
+    );
+    await sleep(250);
+    await shoot(page, 'context-bar-moved.png');
+
+    // E. phone: chips are 44px touch targets and nothing overflows.
+    // Close the side panel first — on a phone it is a bottom sheet that covers
+    // the composer (and the bar) entirely.
+    await page.evaluate(`document.querySelector('.chat-panel-tab.is-active')?.click()`);
+    await page.waitFor(`!document.querySelector('.right-panel')`, 4000);
+    await sleep(250);
+    await setViewport(page, 390, 844, true);
+    await sleep(500);
+    const phone = await page.evaluate(`(() => {
+      const doc = document.documentElement;
+      const chips = [...document.querySelectorAll('.context-bar .context-chip, .context-bar .model-trigger')]
+        .map((el) => { const r = el.getBoundingClientRect(); return { w: r.width, h: r.height }; })
+        .filter((chip) => chip.w > 0 && chip.h > 0);
+      return { overflow: doc.scrollWidth <= window.innerWidth + 1, chips };
+    })()`);
+    runner.check(
+      'E. 390px 无横向溢出，chip 都是 44px 触控目标',
+      phone.overflow && phone.chips.length >= 2 && phone.chips.every((chip) => chip.h >= 43.5),
+      JSON.stringify(phone),
+    );
+    await shoot(page, 'context-bar-390.png');
+
+    // dark theme on desktop, for the brand set.
+    await setViewport(page, 1280, 900, false);
+    await page.evaluate(
+      `(() => { document.documentElement.dataset.theme = 'dark'; return true; })()`,
+    );
+    await sleep(400);
+    await shoot(page, 'context-bar-desktop-dark.png');
+  } catch (error) {
+    log(`· 场景中断：${error.message}`);
+    if (page) await captureFailure(cdp, page.sessionId);
+    runner.check('场景完整执行', false, error.message);
+  } finally {
+    cdp.close();
+    service.close();
+    await stopChrome(chrome);
+    await new Promise((resolve) => server.close(resolve));
+  }
+
+  const failed = runner.summary('会话上下文条 e2e');
+  if (failed > 0) process.exitCode = 1;
+}
+
+buildWeb({ webDir: WEB_DIR, repoRoot: REPO_ROOT });
+await main();

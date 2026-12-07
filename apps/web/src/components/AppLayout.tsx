@@ -15,7 +15,6 @@ import { InsightsPage } from './InsightsPage';
 import { LangToggle } from './LangToggle';
 import { MachineSwitcher, ModeBadge, type RemotePrefill } from './ModeBadge';
 import { ModeSwitch } from './ModeSwitch';
-import { ModelPicker } from './ModelPicker';
 import { PermissionModal } from './PermissionModal';
 import { RemoteSheet } from './RemoteSheet';
 import { SessionList } from './SessionList';
@@ -109,10 +108,6 @@ function TopbarMoreMenu({
             <div className="more-item more-item-mid more-row" role="none">
               <span className="more-row-label">{t('lang.group')}</span>
               <LangToggle />
-            </div>
-            <div className="more-item more-item-narrow more-row" role="none">
-              <span className="more-row-label">{t('app.moreModel')}</span>
-              <ModelPicker />
             </div>
             <button
               type="button"
@@ -396,9 +391,6 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
 
         {/* actions */}
         <div className="topbar-group topbar-actions">
-          <div className="topbar-action topbar-action-model">
-            <ModelPicker />
-          </div>
           <div className="topbar-action topbar-action-theme">
             <ThemeToggle />
           </div>
