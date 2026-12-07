@@ -301,6 +301,10 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
@@ -316,7 +320,9 @@ jobs:
           workspaces: apps/desktop/src-tauri -> target
 
       - name: Build installers (unsigned)
-        # TODO(release): code-sign the MSI/NSIS with a Windows certificate.
+        # TODO(release): code-sign the MSI/NSIS with a Windows certificate
+        # (signtool / Azure Trusted Signing). Until then SmartScreen warns on
+        # first run — see docs/DESKTOP-WINDOWS.md.
         env:
           CI: 'true'
         run: pnpm -C apps/desktop tauri build --bundles nsis,msi

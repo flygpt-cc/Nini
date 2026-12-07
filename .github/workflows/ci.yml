@@ -213,10 +213,16 @@ jobs:
           node-version: 24
           cache: pnpm
 
+      - name: Point pnpm at a mirror (optional)
+        if: env.NPM_REGISTRY != ''
+        run: pnpm config set registry "$NPM_REGISTRY"
+
       - name: Install dependencies (frozen lockfile)
         run: pnpm install --frozen-lockfile
 
       - name: Build web assets
+        # `beforeBuildCommand` is `pnpm -C ../web build`, but `cargo check` also
+        # validates `frontendDist`, so the console has to exist before cargo runs.
         run: pnpm -C apps/web build
 
       - name: Install Rust

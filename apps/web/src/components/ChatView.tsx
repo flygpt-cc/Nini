@@ -24,6 +24,7 @@ import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
 import { sessionHeaderLocation } from '../lib/projects';
+import { growthAction, reasoningShowsTokens, shouldStick } from '../lib/stableView';
 import {
   compactTokens,
   formatToolDuration,
@@ -58,8 +59,6 @@ const EMPTY_IDS: string[] = [];
 /** A stable empty list when the open session has no background jobs. */
 const EMPTY_JOBS: ShellJobLike[] = [];
 
-/** Under this distance from the tail the view follows new messages. */
-const BOTTOM_EPS = 32;
 /** The floating "back to bottom" button appears past this distance. */
 const JUMP_VISIBLE_AT = 240;
 /** Scrolling this close to the top pulls the previous page. */
@@ -125,6 +124,76 @@ const ImageAttachment = memo(function ImageAttachment({ part }: { part: FilePart
 });
 
 /**
+ * A reasoning part, folded by default.
+ *
+ * 2026-12-07 用户反馈：回合内每一步的推理内容不断闪现，展开后没有高度上限，
+ * summary 里的 token 数又在流式中不停跳字，整块上下闪。这里的规格：
+ *
+ *   - 折叠态正文固定最多 6 行（`.reasoning-body` 的 `max-height: 9.3em`），
+ *     超出裁剪 + 底部渐隐，并给「展开全部 / 收起」（`data-expanded` 解除上限）；
+ *   - `status === 'streaming'` 时 summary 只显示标签；完成后才追加 `· N tokens`；
+ *   - 高度由 CSS 上限兜底，流式增字只改滚动内容，不改变块的视觉高度。
+ */
+const ReasoningBlock = memo(function ReasoningBlock({
+  text,
+  tokens,
+  streaming,
+}: {
+  text: string;
+  tokens: number;
+  streaming: boolean;
+}) {
+  useLang();
+  const [open, setOpen] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [clipped, setClipped] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+
+  // Overflow is a layout fact: measure only while the block is open and folded.
+  // A streaming delta re-runs this, but the CSS cap keeps the height constant.
+  useLayoutEffect(() => {
+    const element = bodyRef.current;
+    if (!element || !open || expanded) {
+      setClipped(false);
+      return;
+    }
+    setClipped(element.scrollHeight - element.clientHeight > 1);
+  }, [open, expanded, text, streaming]);
+
+  const compact = reasoningShowsTokens(streaming, tokens) ? compactTokens(tokens) : '';
+  return (
+    <details
+      className="reasoning"
+      data-reasoning="1"
+      data-state={streaming ? 'streaming' : 'done'}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>
+        {compact ? t('chat.reasoning.tokens', { tokens: compact }) : t('chat.reasoning')}
+      </summary>
+      <div
+        className="reasoning-body"
+        ref={bodyRef}
+        data-expanded={expanded ? '1' : '0'}
+        data-clipped={clipped ? '1' : '0'}
+      >
+        <Markdown text={text} />
+      </div>
+      {open && (clipped || expanded) && (
+        <button
+          type="button"
+          className="reasoning-more"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+        >
+          {expanded ? t('chat.reasoning.collapse') : t('chat.reasoning.expand')}
+        </button>
+      )}
+    </details>
+  );
+});
+
+/**
  * Both rows subscribe to their own slice but their *parent* re-renders on every
  * `lastSeq` tick, so `memo` keeps a hot stream from re-parsing every message's
  * markdown on each delta.
@@ -141,21 +210,18 @@ const PartView = memo(function PartView({ id }: { id: string }) {
     if (!part || part.type !== 'reasoning') return 0;
     return state.messageById[part.message_id]?.usage?.reasoning_tokens ?? 0;
   });
+  /** Status gates the token label: a live count jitters every delta. */
+  const streaming = useStore((state) => {
+    if (!part) return false;
+    return state.messageById[part.message_id]?.status === 'streaming';
+  });
   if (!part) return null;
   switch (part.type) {
     case 'tool':
       return <ToolCard part={part} />;
     case 'reasoning': {
       if (!part.text || !part.text.trim()) return null;
-      const compact = compactTokens(tokens);
-      return (
-        <details className="reasoning">
-          <summary>
-            {compact ? t('chat.reasoning.tokens', { tokens: compact }) : t('chat.reasoning')}
-          </summary>
-          <Markdown text={part.text} />
-        </details>
-      );
+      return <ReasoningBlock text={part.text} tokens={tokens} streaming={streaming} />;
     }
     case 'file':
       return <ImageAttachment part={part} />;
@@ -816,17 +882,15 @@ export function ChatView({
   }, [messageIds.length]);
 
   // Any growth *after* the first page: follow if at the tail, otherwise badge it.
+  // 用户上滑看历史时，增长只允许改动徽标 —— 不碰 scrollTop（`badge` 分支）。
   useEffect(() => {
     const count = messageIds.length;
     const grew = count > prevCountRef.current;
     prevCountRef.current = count;
-    if (!grew) return;
-    if (anchorRef.current) return; // prepended page; the layout effect handles it
-    if (stickRef.current) {
-      scrollToTail();
-    } else {
-      setUnread(true);
-    }
+    const action = growthAction(grew, stickRef.current, Boolean(anchorRef.current));
+    if (action === 'prepend') return; // the layout effect restores the anchor
+    if (action === 'follow') scrollToTail();
+    else if (action === 'badge') setUnread(true);
   }, [messageIds.length, scrollToTail]);
 
   // Streaming deltas grow rows without changing the count: keep a following
@@ -857,7 +921,7 @@ export function ChatView({
     const element = scrollerRef.current;
     if (!element) return;
     const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
-    const atTail = distance < BOTTOM_EPS;
+    const atTail = shouldStick(distance);
     stickRef.current = atTail;
     if (atTail) {
       settledRef.current = true;

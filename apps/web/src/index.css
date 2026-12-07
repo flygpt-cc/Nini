@@ -2465,6 +2465,10 @@ textarea {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  /* 浏览器自带的 scroll anchoring 会在流式内容变高时**自己**改 scrollTop，
+   * 与我们「贴底才跟随、上滑不动」的逻辑叠加 → 用户看历史时被微调。
+   * 关掉它，锚点恢复只由 ChatView 的 anchorRef / visibleAnchor 负责。 */
+  overflow-anchor: none;
   /* 12px bottom = the frozen gap to the composer card (§ Layout); the card
      itself clears the window edge, so the transcript is never pinched. */
   padding: 18px 24px 12px;
@@ -2848,6 +2852,51 @@ textarea {
 
 .reasoning summary {
   cursor: pointer;
+}
+
+/* 推理展开态最大视觉高度：6 行 × 1.55 行高 = 9.3em（≈126px）。
+ * 2026-12-07 用户反馈：展开后无上限，流式增字把下面的内容顶来顶去。
+ * 字号/行高与 `.md` 对齐，em 才等于「一行」；移动端在媒体查询里同步 15px。 */
+.reasoning-body {
+  position: relative;
+  font-size: 13.5px;
+  line-height: 1.55;
+  max-height: 9.3em;
+  overflow: hidden;
+}
+
+/* 「展开全部」解除上限；此时不再裁剪，也不再需要渐隐。 */
+.reasoning-body[data-expanded='1'] {
+  max-height: none;
+  overflow: visible;
+}
+
+/* 只在真的溢出时渐隐，避免短文底部糊一层。 */
+.reasoning-body[data-clipped='1']::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 2em;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, var(--bg));
+}
+
+.reasoning-more {
+  display: block;
+  margin: 4px 0 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-muted);
+  font: inherit;
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.reasoning-more:hover,
+.reasoning-more:focus-visible {
+  color: var(--text);
 }
 
 /* 工具段：一串「只有工具调用」的 assistant 消息折叠成一行。
@@ -5003,6 +5052,11 @@ kbd {
   }
 
   .md {
+    font-size: 15px;
+  }
+
+  /* 折叠推理块的行高跟着正文走：15px × 1.55 × 6 行仍是有界高度。 */
+  .reasoning-body {
     font-size: 15px;
   }
 
