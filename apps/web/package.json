@@ -25,7 +25,11 @@
     "e2e:checkpoint": "node scripts/capture-checkpoint.mjs",
     "e2e:insights": "node scripts/e2e-insights.mjs",
     "e2e:running-motion": "node scripts/e2e-running-motion.mjs",
+<<<<<<< HEAD
     "e2e:turn-status": "node scripts/capture-turn-status.mjs",
+=======
+    "e2e:running-panel": "node scripts/capture-running-panel.mjs",
+>>>>>>> feat/running-web
     "e2e:reasoning": "node scripts/e2e-reasoning-pane.mjs",
     "e2e:restart": "node scripts/e2e-restart.mjs",
     "e2e:context-bar": "node scripts/e2e-context-bar.mjs",
