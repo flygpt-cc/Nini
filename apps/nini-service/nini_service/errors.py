@@ -126,6 +126,13 @@ def install_error_handlers(app: FastAPI) -> None:
             code = str(getattr(exc, "code", "engine_error") or "engine_error")
             message = str(exc)
             body: dict[str, Any] = {"code": code, "message": message}
+            if code == "auth_required":
+                # The client must be able to open the login link a refused
+                # `session/new` carried, not just read "failed" (ADR-0006).
+                for key in ("auth_url", "method", "available"):
+                    value = getattr(exc, key, None)
+                    if value:
+                        body[key] = value
             if code == "root_not_allowed":
                 # R4.2: a client shows one actionable line, not "HTTP 403". The
                 # hint is built by `RootNotAllowed`, so REST (`POST /api/pty`,

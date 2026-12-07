@@ -21,6 +21,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 
@@ -40,9 +41,11 @@ const {
   agentLabel,
   agentState,
   agentTooltip,
+  authUrlFromError,
   defaultAgentId,
   isMultiAgent,
   parseAgent,
+  parseAgentAuth,
   parseAgents,
   sessionAgentId,
 } = await build.load('agents.js');
@@ -140,4 +143,70 @@ test('every agents.* key has both languages', () => {
   for (const state of ['running', 'stopped', 'error']) {
     assert.ok(MESSAGES[`agents.state.${state}`], `missing agents.state.${state}`);
   }
+});
+
+test('auth.required parses the login URL; anything else is null', () => {
+  assert.deepEqual(
+    parseAgentAuth({
+      required: true,
+      url: 'https://www.workbuddy.cn/login?state=abc',
+      method: 'internal',
+      provider: 'external',
+    }),
+    {
+      required: true,
+      url: 'https://www.workbuddy.cn/login?state=abc',
+      method: 'internal',
+      provider: 'external',
+    },
+  );
+  // Missing / null / malformed auth must never paint a dead badge.
+  assert.equal(parseAgentAuth(null), null);
+  assert.equal(parseAgentAuth(undefined), null);
+  assert.equal(parseAgentAuth({}), null);
+  assert.equal(parseAgentAuth({ required: false, url: 'https://x' }), null);
+  assert.equal(parseAgentAuth({ required: true }), null);
+  assert.equal(parseAgentAuth({ required: true, url: '   ' }), null);
+  assert.equal(parseAgentAuth('nope'), null);
+
+  const row = parseAgent({ id: 'a', name: 'A', auth: { required: true, url: 'https://x' } });
+  assert.equal(row.auth.url, 'https://x');
+  assert.equal(row.auth.method, null);
+  assert.equal(parseAgent({ id: 'b' }).auth, null);
+});
+
+test('a create failure exposes the auth_required login URL only', () => {
+  assert.equal(
+    authUrlFromError({
+      code: 'auth_required',
+      body: { code: 'auth_required', auth_url: 'https://www.workbuddy.cn/login?state=abc' },
+    }),
+    'https://www.workbuddy.cn/login?state=abc',
+  );
+  // The bare `url` spelling is accepted too.
+  assert.equal(
+    authUrlFromError({ code: 'auth_required', body: { url: 'https://x/login' } }),
+    'https://x/login',
+  );
+  // Any other failure keeps the caller's generic copy: no invented link.
+  assert.equal(authUrlFromError({ code: 'cwd_outside_project', body: {} }), '');
+  assert.equal(authUrlFromError({ code: 'auth_required', body: {} }), '');
+  assert.equal(authUrlFromError(null), '');
+});
+
+test('login badge/link markup uses a real noopener link and renders only when required', () => {
+  // The component fact behind requirements 9 & 10 (no jsdom in this suite).
+  const picker = readFileSync(path.join(webDir, 'src/components/AgentPicker.tsx'), 'utf8');
+  assert.match(picker, /data-testid="agent-auth-hint"/);
+  assert.match(picker, /if \(!auth \|\| !auth\.required \|\| !auth\.url\) return null;/);
+  assert.match(picker, /href=\{auth\.url\}/);
+  assert.match(picker, /target="_blank"/);
+  assert.match(picker, /rel="noopener"/);
+  assert.match(picker, /t\('agents\.auth\.required'\)/);
+  assert.match(picker, /t\('agents\.auth\.open'\)/);
+
+  // The toast action is a real link as well.
+  const toasts = readFileSync(path.join(webDir, 'src/components/Toasts.tsx'), 'utf8');
+  assert.match(toasts, /item\.href/);
+  assert.match(toasts, /rel="noopener"/);
 });

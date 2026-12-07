@@ -99,7 +99,16 @@ DEFAULT_ABORT_TIMEOUT = 10.0
 DEFAULT_AUTH_TIMEOUT = 1800.0
 """``authenticate`` may block while a human finishes a browser login (30 min)."""
 DEFAULT_AUTH_RETRY_WAIT = 120.0
-"""How long one request waits for an in-flight login before reporting auth_required."""
+"""How long one **turn** waits for an in-flight login before reporting auth_required."""
+DEFAULT_SESSION_NEW_AUTH_WAIT = 10.0
+"""How long ``session/new`` waits for an in-flight login before failing fast.
+
+A *turn* may legitimately wait for a human (a prompt the user already sent);
+creating a *session* is the moment the UI has nothing to show but a spinner, so
+it must return the login URL quickly instead of holding ``POST /api/sessions``
+for the full :data:`DEFAULT_AUTH_RETRY_WAIT`. The background login keeps running;
+finishing it in the browser is enough for the retry.
+"""
 DEFAULT_SESSION_PAGE = 50
 MAX_SESSION_PAGE = SESSION_INDEX_CAPACITY
 """``sessions.list`` walks at most the persisted index; one page never exceeds it."""
@@ -221,6 +230,7 @@ class AcpBridge(AdapterServer):
         auth_method: str | None = None,
         auth_timeout: float = DEFAULT_AUTH_TIMEOUT,
         auth_retry_wait: float = DEFAULT_AUTH_RETRY_WAIT,
+        session_new_auth_wait: float = DEFAULT_SESSION_NEW_AUTH_WAIT,
         max_restarts: int = 3,
         restart_window: float = 300.0,
         backoff: Sequence[float] = (0.25, 0.5, 1.0),
@@ -250,6 +260,8 @@ class AcpBridge(AdapterServer):
         """``--acp-auth``: the ACP ``authMethods[].id`` to authenticate with (or None)."""
         self.auth_timeout = float(auth_timeout)
         self.auth_retry_wait = float(auth_retry_wait)
+        self.session_new_auth_wait = float(session_new_auth_wait)
+        """`session/new`'s bounded login wait; a turn keeps ``auth_retry_wait``."""
         self._auth_generation: int | None = None
         """``supervisor.generation`` of the agent process we authenticated against.
 
@@ -473,6 +485,14 @@ class AcpBridge(AdapterServer):
             user = _authenticated_user(result)
             if user:
                 log.info("ACP authenticated as %s", user)
+            # Tell the host the login it may have been showing is done. Without
+            # this event the host only learns "still required" from the next
+            # rejection and a stale login badge would outlive a successful login.
+            await self._event(
+                "adapter.auth_ok",
+                None,
+                {"method": method, **({"user": user} if user else {})},
+            )
 
     def _auth_method_ids(self) -> list[str]:
         ids: list[str] = []
@@ -482,26 +502,30 @@ class AcpBridge(AdapterServer):
                 ids.append(value)
         return ids
 
-    async def _wait_for_auth(self) -> None:
+    async def _wait_for_auth(self, *, limit: float | None = None) -> None:
         """Give the in-flight login a bounded chance, or raise ``auth_required``.
 
         Called after the agent rejected a request as unauthenticated. The login may
         legitimately be waiting for a human (``authUrl`` + browser), so this waits
-        at most ``auth_retry_wait`` and then reports the URL — **the background
-        task keeps running**, so finishing the login in the browser is enough for
-        the next turn; nothing is cancelled and nothing is lost.
+        at most ``limit`` (``auth_retry_wait`` when omitted) and then reports the
+        URL — **the background task keeps running**, so finishing the login in the
+        browser is enough for the next turn; nothing is cancelled and nothing is
+        lost. ``session/new`` passes a much shorter ``limit`` (see
+        :data:`DEFAULT_SESSION_NEW_AUTH_WAIT`): it is the call made right after
+        "new session", where the UI would otherwise spin for two minutes.
         """
         method = self.auth_method
         assert method is not None
         available = self._auth_method_ids()
+        budget = self.auth_retry_wait if limit is None else max(float(limit), 0.0)
         task = await self._start_auth_task(force=True)
         assert task is not None
         try:
-            await asyncio.wait_for(asyncio.shield(task), timeout=self.auth_retry_wait)
+            await asyncio.wait_for(asyncio.shield(task), timeout=budget)
         except TimeoutError:
             raise AcpAuthRequired(
                 f"ACP is still waiting for the {method!r} login after "
-                f"{self.auth_retry_wait:g}s"
+                f"{budget:g}s"
                 + (f"; finish it at {self._last_auth_url}" if self._last_auth_url else ""),
                 method=method,
                 available=available,
@@ -521,6 +545,7 @@ class AcpBridge(AdapterServer):
         params: Mapping[str, Any] | None = None,
         *,
         timeout: float | None = None,
+        auth_wait: float | None = None,
     ) -> Any:
         """``supervisor.call`` + one bounded login retry on an auth rejection."""
         try:
@@ -532,7 +557,7 @@ class AcpBridge(AdapterServer):
                 "ACP %s was rejected as unauthenticated; re-authenticating and retrying once",
                 method,
             )
-            await self._wait_for_auth()
+            await self._wait_for_auth(limit=auth_wait)
             try:
                 return await self.supervisor.call(method, params, timeout=timeout)
             except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as retry_exc:
@@ -656,7 +681,13 @@ class AcpBridge(AdapterServer):
         await self._ensure_agent()
         target = cwd or self.workspace or os.getcwd()
         try:
-            result = await self._call("session/new", {"cwd": target, "mcpServers": []})
+            result = await self._call(
+                "session/new",
+                {"cwd": target, "mcpServers": []},
+                # Fail fast: the client is waiting on "new session" and has no
+                # turn to keep alive. It gets the URL, not a 120s spinner.
+                auth_wait=self.session_new_auth_wait,
+            )
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
             raise self._failure("session/new", exc) from None
         session_id = mapping.session_id_of(result)
@@ -1997,6 +2028,7 @@ __all__ = [
     "DEFAULT_AUTH_RETRY_WAIT",
     "DEFAULT_AUTH_TIMEOUT",
     "DEFAULT_PERMISSION_TIMEOUT",
+    "DEFAULT_SESSION_NEW_AUTH_WAIT",
     "DEFAULT_SESSION_PAGE",
     "AcpAuthRequired",
     "AcpBridge",

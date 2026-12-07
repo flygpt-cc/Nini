@@ -26,7 +26,12 @@ import {
 } from '../lib/api';
 import { t } from '../lib/i18n';
 import { importDecision, hasAgentHistoryCapability } from '../lib/agentHistory';
-import { defaultAgentId, isMultiAgent, type AgentCatalogue } from '../lib/agents';
+import {
+  authUrlFromError,
+  defaultAgentId,
+  isMultiAgent,
+  type AgentCatalogue,
+} from '../lib/agents';
 import { imageUnsupportedCopy, promptBusyCopy } from '../lib/errorCopy';
 import { failureToast } from '../lib/feedback';
 import { MockTransport } from '../lib/mock';
@@ -433,7 +438,7 @@ export interface WebStore extends DataState {
   handleEvent(event: NiniEvent): void;
   resync(): Promise<void>;
 
-  notify(text: string, kind?: ToastKind): void;
+  notify(text: string, kind?: ToastKind, href?: string): void;
   dismissToast(id: number): void;
 }
 
@@ -2135,11 +2140,24 @@ export const useStore = create<WebStore>()((set, get) => {
               ...(bound ? { agent: bound } : {}),
             });
           } catch (retryError) {
+            const authUrl = authUrlFromError(retryError);
+            if (authUrl) {
+              get().notify(t('agents.auth.createFailed'), 'error', authUrl);
+              return;
+            }
             get().notify(`新建会话失败：${errorMessage(retryError)}`, 'error');
             return;
           }
           filed = false;
         } else {
+          // The agent refused because it still needs a browser login: the
+          // bridge now fails `session/new` fast and carries the URL, so show
+          // the link instead of a spinner-then-generic-error.
+          const authUrl = authUrlFromError(error);
+          if (authUrl) {
+            get().notify(t('agents.auth.createFailed'), 'error', authUrl);
+            return;
+          }
           // `422 cwd_outside_project` / `404 project_not_found` were refused
           // before anything was written: say it in place of the HTTP status and
           // do not touch the list.
@@ -2717,8 +2735,8 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
-    notify: (text, kind = 'info') =>
-      set((state) => ({ toasts: [...state.toasts, toast(kind, text)].slice(-4) })),
+    notify: (text, kind = 'info', href) =>
+      set((state) => ({ toasts: [...state.toasts, toast(kind, text, href)].slice(-4) })),
 
     dismissToast: (id) =>
       set((state) => ({ toasts: state.toasts.filter((item) => item.id !== id) })),

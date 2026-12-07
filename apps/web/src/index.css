@@ -7766,6 +7766,44 @@ html.nini-bg *::after {
   margin-top: 14px;
 }
 
+/* Pending login: only rendered when `/api/agents` says `auth.required`, so a
+ * healthy agent (or an older daemon) keeps this row absent entirely. */
+.agent-auth-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 100%;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 17px;
+}
+
+.agent-auth-badge {
+  flex: none;
+  padding: 0 6px;
+  border: 1px solid var(--warn-line);
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.agent-auth-link {
+  color: var(--accent);
+  text-decoration: underline;
+  white-space: nowrap;
+}
+
+.agent-auth-link:hover {
+  color: var(--accent-strong, var(--accent));
+}
+
+.toast-link {
+  flex: none;
+  color: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+}
+
 .session-empty .agent-select {
   margin-bottom: 2px;
 }

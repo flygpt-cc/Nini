@@ -29,6 +29,32 @@ import type { Session } from '../lib/types';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 
+/**
+ * Inline "this agent needs a login" row: badge + a real link to the URL the
+ * agent announced. Renders **nothing** unless `auth.required` is set, so an
+ * older daemon (no `auth` field) and a healthy agent look exactly as before.
+ */
+export function AgentAuthHint({ agentId }: { agentId?: string | null }) {
+  useLang();
+  const catalogue = useStore((state) => state.agents);
+  const agent = agentById(catalogue, agentId);
+  const auth = agent?.auth;
+  if (!auth || !auth.required || !auth.url) return null;
+  return (
+    <span className="agent-auth-hint" data-testid="agent-auth-hint" data-agent={agent.id}>
+      <span className="agent-auth-badge">{t('agents.auth.required')}</span>
+      <a
+        className="agent-auth-link"
+        href={auth.url}
+        target="_blank"
+        rel="noopener"
+      >
+        {t('agents.auth.open')}
+      </a>
+    </span>
+  );
+}
+
 /** One `<select>` for 「新会话使用哪个 agent」; `null` when single-agent. */
 export function AgentSelect({ id = 'agent-select' }: { id?: string }) {
   // Labels and the state suffix are copy: re-render on a language flip.
@@ -38,30 +64,34 @@ export function AgentSelect({ id = 'agent-select' }: { id?: string }) {
   const selectAgent = useStore((state) => state.selectAgent);
   const multi = useStore((state) => isMultiAgent(state.server?.capabilities));
   if (!multi || !catalogue || catalogue.items.length === 0) return null;
+  const current = selection ?? catalogue.default;
 
   return (
-    <label className="agent-select" htmlFor={id} title={t('agents.newSession')}>
-      <span className="agent-select-label">{t('agents.label')}</span>
-      <select
-        id={id}
-        className="agent-select-input"
-        value={selection ?? catalogue.default}
-        aria-label={t('agents.choose')}
-        onChange={(event) => selectAgent(event.target.value)}
-      >
-        {catalogue.items.map((agent) => {
-          const state = agentState(agent);
-          const suffix = state === 'running' ? '' : ` · ${t(agentStateKey(agent))}`;
-          return (
-            <option key={agent.id} value={agent.id}>
-              {agentLabel(agent)}
-              {agent.default ? ` (${t('agents.defaultTag')})` : ''}
-              {suffix}
-            </option>
-          );
-        })}
-      </select>
-    </label>
+    <>
+      <label className="agent-select" htmlFor={id} title={t('agents.newSession')}>
+        <span className="agent-select-label">{t('agents.label')}</span>
+        <select
+          id={id}
+          className="agent-select-input"
+          value={current}
+          aria-label={t('agents.choose')}
+          onChange={(event) => selectAgent(event.target.value)}
+        >
+          {catalogue.items.map((agent) => {
+            const state = agentState(agent);
+            const suffix = state === 'running' ? '' : ` · ${t(agentStateKey(agent))}`;
+            return (
+              <option key={agent.id} value={agent.id}>
+                {agentLabel(agent)}
+                {agent.default ? ` (${t('agents.defaultTag')})` : ''}
+                {suffix}
+              </option>
+            );
+          })}
+        </select>
+      </label>
+      <AgentAuthHint agentId={current} />
+    </>
   );
 }
 

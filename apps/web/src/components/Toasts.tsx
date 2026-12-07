@@ -21,6 +21,11 @@ function ToastItem({ item, dismiss }: { item: Toast; dismiss: (id: number) => vo
   return (
     <div className={clsx('toast', `toast-${item.kind}`)}>
       <span className="toast-text">{item.text}</span>
+      {item.href && (
+        <a className="toast-link" href={item.href} target="_blank" rel="noopener">
+          {t('agents.auth.open')}
+        </a>
+      )}
       <button
         type="button"
         className="toast-close"
