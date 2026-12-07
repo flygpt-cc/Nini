@@ -3,12 +3,16 @@
 One classifier decides the shape from the widget under the pointer, so the only
 way to write is a *flip*:
 
-    default → text (prompt) → default (prose) → pointer (session row)
-            → default (prose) → pointer (tool card) → default → text (prompt)
+    default → text (prompt) → default (blank tail) → pointer (session row)
+            → text (prose) → pointer (tool card) → text (prose)
 
 Sliding inside the same row/card writes nothing; opening a modal, losing app
 focus and exiting restore ``default``; closing a modal re-classifies the widget
 under the unchanged pointer position.
+
+Prose is an I-beam, not an arrow: it is selectable text, which is what Web says
+with ``cursor: text`` over a paragraph.  The arrow is the bare canvas — the
+blank tail under the last block, the status bar, a disabled row.
 """
 
 from __future__ import annotations
@@ -80,11 +84,9 @@ async def test_pointer_writes_only_on_flips_across_regions() -> None:
 
         assert app.pointer.writes == [
             TEXT_SEQUENCE,
-            DEFAULT_SEQUENCE,
             POINTER_SEQUENCE,
-            DEFAULT_SEQUENCE,
+            TEXT_SEQUENCE,
             POINTER_SEQUENCE,
-            DEFAULT_SEQUENCE,
             TEXT_SEQUENCE,
         ]
         assert app.pointer.shape == "text"

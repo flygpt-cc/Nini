@@ -26,7 +26,7 @@ from typing import Any
 import httpx
 import pytest
 from nini_cli.tui import palette as pal
-from nini_cli.tui.pointer import DEFAULT_SEQUENCE, POINTER_SEQUENCE, TEXT_SEQUENCE
+from nini_cli.tui.pointer import POINTER_SEQUENCE, TEXT_SEQUENCE
 from nini_cli.tui.widgets import PromptArea, QueueScreen, SessionList
 from rich.color import Color
 from test_tui_app import FakeClient, settle, sidebar_line, tui
@@ -403,9 +403,10 @@ async def test_hovering_the_prompt_is_an_i_beam_written_once() -> None:
         await pilot.hover(app.prompt, offset=(6, 0))
         assert len(app.pointer.writes) == written
 
-        # Leaving for read-only prose restores the arrow — never a hand.
+        # Leaving for read-only prose keeps the I-beam (selectable text), and
+        # never becomes a hand.
         await pilot.hover(app.transcript, offset=(2, 1))
-        assert app.pointer.writes[-1] == DEFAULT_SEQUENCE
+        assert app.pointer.writes[-1] == TEXT_SEQUENCE
         assert POINTER_SEQUENCE not in app.pointer.writes
 
 
