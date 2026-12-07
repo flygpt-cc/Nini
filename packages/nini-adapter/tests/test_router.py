@@ -261,14 +261,21 @@ class _FakeCore:
     capabilities: dict = {}
     runtime_error = None
 
-    def __init__(self) -> None:
+    def __init__(self, sessions: dict[str, dict] | None = None) -> None:
         self.prompts: list[tuple[str, str]] = []
+        # The core store: id → row. `None` means "core holds nothing".
+        self.sessions: dict[str, dict] | None = sessions
 
     async def start(self) -> None:
         return None
 
     async def stop(self) -> None:
         return None
+
+    async def get_session(self, session_id: str) -> dict:
+        if self.sessions is None or session_id not in self.sessions:
+            raise KeyError(session_id)
+        return self.sessions[session_id]
 
     async def prompt(self, session_id, text, *, attachments=None, client_request_id=None):
         self.prompts.append((session_id, text))
@@ -282,7 +289,7 @@ async def test_unbound_session_is_adopted_by_the_core_profile(tmp_path) -> None:
     cores: list[_FakeCore] = []
 
     def factory(_spec: AgentSpec) -> _FakeCore:
-        core = _FakeCore()
+        core = _FakeCore({"ses_from_before": {"id": "ses_from_before"}})
         cores.append(core)
         return core
 
@@ -294,6 +301,112 @@ async def test_unbound_session_is_adopted_by_the_core_profile(tmp_path) -> None:
         assert cores and cores[-1].prompts == [("ses_from_before", "still here")]
         assert router.bindings.get("ses_from_before") == "nini"
         assert json.loads(path.read_text(encoding="utf-8")) == {"ses_from_before": "nini"}
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_unbound_session_core_does_not_hold_is_a_miss(tmp_path) -> None:
+    """The guard: never adopt an id core cannot produce a row for.
+
+    Without it, an id that belongs to another agent (an ACP session whose binding
+    was lost, a typo, a deleted row) was bound to core *before* core said "no such
+    session" — and any caller holding that binding for a moment could be routed
+    into a transcript that is not its own.
+    """
+    spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    cores: list[_FakeCore] = []
+
+    def factory(_spec: AgentSpec) -> _FakeCore:
+        core = _FakeCore()  # holds nothing
+        cores.append(core)
+        return core
+
+    path = tmp_path / "agents.json"
+    router = AgentRouter(AgentRegistry([spec], factory=factory), bindings=SessionBindings(path))
+    try:
+        with pytest.raises(KeyError):
+            await router.prompt("oc_ses_elsewhere", "hi")
+        assert cores[-1].prompts == []  # no turn, no message
+        assert router.bindings.get("oc_ses_elsewhere") is None
+        # Nothing was persisted either: a 404 must not leave a routing promise.
+        assert not path.exists() or json.loads(path.read_text(encoding="utf-8")) == {}
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_an_imported_mirror_row_is_not_adopted_by_core(tmp_path) -> None:
+    """A core row with `source` is someone else's conversation, copied.
+
+    `owns_session` is what the core wrapper answers for such a row (`source` /
+    `source_id` set by the OpenCode importer); the router must treat it like any
+    other id core does not own.
+    """
+
+    class _MirrorCore(_FakeCore):
+        async def owns_sessions(self, session_ids):
+            return set()  # every row is an imported copy, none is core's own
+
+    spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    cores: list[_FakeCore] = []
+
+    def factory(_spec: AgentSpec) -> _FakeCore:
+        core = _MirrorCore({"oc_ses_imported": {"id": "oc_ses_imported"}})
+        cores.append(core)
+        return core
+
+    router = AgentRouter(
+        AgentRegistry([spec], factory=factory), bindings=SessionBindings(tmp_path / "a.json")
+    )
+    try:
+        with pytest.raises(KeyError):
+            await router.prompt("oc_ses_imported", "hi")
+        assert cores[-1].prompts == []
+        assert router.bindings.get("oc_ses_imported") is None
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_listing_does_not_claim_a_row_core_only_mirrors() -> None:
+    """Listing is the other way a mirror row used to become a core binding."""
+
+    class _MirrorCore(_FakeCore):
+        def __init__(self) -> None:
+            super().__init__(
+                {
+                    "ses_own": {
+                        "id": "ses_own",
+                        "title": "own",
+                        "status": "idle",
+                        "created_at": "2026-05-01T00:00:00Z",
+                        "updated_at": "2026-05-01T00:00:00Z",
+                    },
+                    "oc_ses_imported": {
+                        "id": "oc_ses_imported",
+                        "title": "imported",
+                        "status": "idle",
+                        "created_at": "2026-05-01T00:00:00Z",
+                        "updated_at": "2026-05-01T00:00:00Z",
+                    },
+                }
+            )
+
+        async def list_sessions(self, limit: int = 50) -> list[Session]:
+            return [Session(**row) for row in list(self.sessions.values())[:limit]]
+
+        async def owns_sessions(self, session_ids):
+            return {sid for sid in session_ids if sid == "ses_own"}
+
+    spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    router = AgentRouter(AgentRegistry([spec], factory=lambda s: _MirrorCore()))
+    try:
+        await router.start()
+        rows = await router.list_sessions()
+        assert [session.id for session in rows] == ["ses_own"]
+        assert router.bindings.get("oc_ses_imported") is None
+        assert router.bindings.get("ses_own") == "nini"
     finally:
         await router.stop()
 
@@ -334,6 +447,10 @@ class _FakePinCore:
 
     async def list_pinned_sessions(self, limit: int = 50) -> list[dict]:
         return self.pinned[:limit]
+
+    async def get_session(self, session_id: str) -> dict:
+        # Pre-switch history: this core holds every id it is asked about.
+        return row(session_id, None)
 
     async def pin_session(self, session_id: str, pinned: bool = True) -> dict:
         self.pin_calls.append((session_id, pinned))
@@ -575,6 +692,37 @@ async def test_history_listing_and_adoption_bind_the_session_to_its_agent() -> N
         again, already_again = await router.adopt_session("alpha", "ses_own_2")
         assert already_again is True
         assert again.title == "imported"
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_adoption_binds_to_the_agent_that_adopted_even_with_core_configured(
+    tmp_path,
+) -> None:
+    """The chain ``adopt_session → _claim → _remember → bindings.set`` keeps the
+    *source* agent's id; a configured core profile is not a fallback for it.
+
+    This is the regression the user data showed: ``oc_ses_*`` ids (opencode's own
+    sessions) sitting in ``agents.json`` bound to the core profile.
+    """
+    core_spec = AgentSpec(id="nini", name="Nini", transport="core", default=True)
+    agents = {"opencode": _FakeHistoryAgent("opencode")}
+    registry = AgentRegistry(
+        [core_spec, AgentSpec(id="opencode", command=["true"], restart=False)],
+        factory=lambda chosen: agents[chosen.id] if chosen.id in agents else _FakeCore(),
+    )
+    path = tmp_path / "agents.json"
+    router = AgentRouter(registry, bindings=SessionBindings(path))
+    try:
+        session, already = await router.adopt_session("opencode", "ses_own_1", title="mine")
+        assert already is False
+        assert session.agent == "opencode"
+        assert router.bindings.get(session.id) == "opencode"
+        assert json.loads(path.read_text(encoding="utf-8")) == {"ses_own_1": "opencode"}
+        # And routing follows it: reads go to opencode, never to core.
+        await router.list_messages(session.id, 10)
+        assert agents["opencode"].message_calls == ["ses_own_1"]
     finally:
         await router.stop()
 

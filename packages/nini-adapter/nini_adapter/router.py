@@ -452,6 +452,14 @@ class AgentRouter:
         the built-in runtime, so binding them to *that* profile is a fact
         recovery, not a guess. Without a core profile the old rule stands and an
         unknown session is a miss (→ 404).
+
+        The exception is narrower than "unbound ⇒ core": the built-in runtime is
+        asked whether it **owns** the id before anything is persisted. A miss
+        (no row, or a row the core store only *mirrors* from another agent, e.g.
+        a legacy ``oc_ses_*`` import) is a miss for every agent and stays a 404 —
+        otherwise a prompt to someone else's session id would land in core and
+        corrupt that history. Writing an agent's prompt into a session it does
+        not own is exactly the bug this guard exists to stop.
         """
         agent_id = self.bindings.get(session_id)
         adopted = False
@@ -459,10 +467,12 @@ class AgentRouter:
             core = self.registry.core_spec()
             if core is None:
                 raise KeyError(session_id)
+            if not await self._core_owns_session(core.id, session_id):
+                raise KeyError(session_id)
             agent_id = core.id
             adopted = True
-            # Persist before the call so a crash mid-call still routes this
-            # session here; a miss drops it again (see the except branch).
+            # Persist only after the core runtime confirmed the id: a binding is
+            # a routing promise, and a false one outlives the call that made it.
             self.bindings.set(session_id, agent_id)
         runtime = await self.registry.acquire(agent_id)
         self._ensure_pump(agent_id, runtime)
@@ -477,6 +487,45 @@ class AgentRouter:
             raise
         finally:
             self.registry.release(agent_id)
+
+    async def _core_owns_session(self, agent_id: str, session_id: str) -> bool:
+        """Does the built-in runtime really own *session_id*?
+
+        ``owns_sessions`` is the precise hook (``CoreAgentRuntime`` answers it,
+        and leaves out a row the store merely mirrors from another agent);
+        ``get_session`` is the contract-level fallback. A duck-typed core that
+        answers neither keeps the pre-guard behaviour: it was handed the id by
+        the operator, so trusting it is the only option left.
+        """
+        runtime = await self.registry.acquire(agent_id)
+        try:
+            owned = await self._owned_ids(runtime, [session_id])
+            if owned is not None:
+                return session_id in owned
+            get_session = getattr(runtime, "get_session", None)
+            if not callable(get_session):
+                return True
+            try:
+                await get_session(session_id)
+            except LookupError:
+                return False
+            return True
+        finally:
+            self.registry.release(agent_id)
+
+    async def _owned_ids(self, runtime: RemoteRuntime, session_ids: list[str]) -> set[str] | None:
+        """The subset of *session_ids* the runtime's own store originated.
+
+        ``None`` means "this runtime cannot tell" — the caller then trusts its
+        rows, which keeps every stock adapter and every pre-guard daemon working.
+        """
+        owns = getattr(runtime, "owns_sessions", None)
+        if not callable(owns):
+            return None
+        try:
+            return set(await owns(list(session_ids)))
+        except LookupError:  # pragma: no cover - a store that cannot answer
+            return set()
 
     async def list_sessions(self, limit: int = 50) -> list[WireSession]:
         """Union over the agents that are up, plus last-known rows of those that are not.
@@ -493,7 +542,14 @@ class AgentRouter:
             except Exception as exc:  # one broken agent must not blind the list
                 log.warning("agent %s did not list sessions: %s", agent_id, exc)
                 continue
+            # A row another agent's conversation was *imported* under (core
+            # keeps `oc_*` copies of opencode sessions) is not this agent's own
+            # session: listing it would bind it to core and hand it back as a
+            # core session — the very mis-routing the adoption guard stops.
+            owned = await self._owned_ids(runtime, [session.id for session in live])
             for session in live:
+                if owned is not None and session.id not in owned:
+                    continue
                 claimed = self._claim(session, agent_id=agent_id)
                 if claimed is not None:
                     rows[claimed.id] = claimed
