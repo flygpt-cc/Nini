@@ -99,6 +99,114 @@ sudo nginx -t && sudo systemctl reload nginx
 **回滚**：解压上一个版本的 tarball 覆盖 `/var/www/nini` 即可（`index.html` 不缓存，
 用户刷新即生效；旧 `/assets` 可保留一两个版本便于回滚）。
 
+### 2.1 自动部署（GitHub Actions）
+
+`.github/workflows/deploy-web.yml` 把上面的手工步骤搬进 CI。**它只部署 Web
+静态站**，不会碰 relay / 桌面 / 移动端（那些在 `release.yml`）。
+
+**触发方式**
+
+| 触发 | 用途 |
+| --- | --- |
+| push tag `v*` | 发版时随 tag 自动构建并部署（`scripts/release.sh` 推 tag 即生效） |
+| `workflow_dispatch` + `ref` | 手动部署任意分支 / tag / SHA，默认 `main` |
+| `workflow_dispatch` + `rollback: true` | 不构建，直接把服务器上最新的备份还原回去 |
+
+**需要的 Secrets**（仓库 Settings → Secrets and variables → Actions → *Secrets*）
+
+| 名称 | 必填 | 说明 |
+| --- | --- | --- |
+| `WEB_DEPLOY_HOST` | 是 | 跑 nginx 的服务器主机名 / IP |
+| `WEB_DEPLOY_USER` | 是 | SSH 用户；建议专用 `deploy` 用户，不要用 root（见下方安全提示） |
+| `WEB_DEPLOY_SSH_KEY` | 是 | 该用户私钥（PEM 全文，可多行） |
+| `WEB_DEPLOY_PATH` | 否 | 静态根目录，默认 `/var/www/nini` |
+| `WEB_DEPLOY_PORT` | 否 | SSH 端口，默认 `22` |
+
+还有一个**变量**（Variables，不是 Secret）：`WEB_DEPLOY_URL`，冒烟测试访问的公网
+地址，默认 `https://nini.flygpt.cc`。
+
+配置示例：
+
+```bash
+# 私钥：从文件读入，不要粘贴到命令历史里
+gh secret set WEB_DEPLOY_SSH_KEY < ~/.ssh/nini_deploy_ed25519
+
+gh secret set WEB_DEPLOY_HOST --body deploy.example.com
+gh secret set WEB_DEPLOY_USER --body deploy
+gh secret set WEB_DEPLOY_PATH --body /var/www/nini
+gh secret set WEB_DEPLOY_PORT --body 2222            # 可选，默认 22
+gh variable set WEB_DEPLOY_URL --body https://web.example.com   # 可选
+
+gh secret list                                       # 确认名字（值不会显示）
+```
+
+**缺 secret 时不会变红**：workflow 先跑 `preflight` job，缺 `WEB_DEPLOY_HOST` /
+`WEB_DEPLOY_USER` / `WEB_DEPLOY_SSH_KEY` 任一项就以 `enabled=false` 结束并输出一条
+notice，`deploy` 被跳过，整个 run 仍是绿的（本地 fork 通常没有这些 secret）。
+`WEB_DEPLOY_PATH` / `WEB_DEPLOY_PORT` 有默认值，可以不设。
+
+**手动触发**
+
+```bash
+# 部署 main
+gh workflow run deploy-web.yml --ref main
+
+# 部署某个 tag / 分支 / SHA
+gh workflow run deploy-web.yml --ref main -f ref=v0.4.11
+
+# 回滚（不构建，还原服务器上最新备份）
+gh workflow run deploy-web.yml --ref main -f rollback=true
+```
+
+也可以直接在 GitHub 的 **Actions → deploy-web → Run workflow** 里选 `ref` 和
+`rollback`。
+
+**同一个脚本，不是两套流程**
+
+CI 不重新实现安装逻辑：它把 `scripts/deploy-web.sh` 和 tarball scp 到服务器临时
+目录（`/tmp/nini-web-<run_id>/`），然后调用
+
+```bash
+bash deploy-web.sh <tarball> /var/www/nini
+# 或
+bash deploy-web.sh --rollback /var/www/nini
+```
+
+所以「备份 → 解包 → 权限归位 → 校验 `index.html` 引用 `/assets/`」在 CI 和手工
+部署里是同一份代码。手工部署也建议直接用它，别再手敲 `tar -xzf`：
+
+```bash
+bash scripts/deploy-web.sh nini-web-0.4.11.tar.gz /var/www/nini
+```
+
+脚本会先把现有目录复制成 `/var/www/nini.bak-YYYYmmdd-HHMMSS`，保留最近 5 份，
+并在 `/var/www/nini.deploy-last` 记录最近一次部署的 tarball 与备份路径。
+
+**部署流程与失败行为**
+
+`preflight`（查 secret）→ `build`（`pnpm install --frozen-lockfile`、`pnpm -C
+apps/web build`、打包 `nini-web-<sha>.tar.gz` 上传 artifact）→ `deploy`（scp 脚本
++ 包 → 远端执行脚本 → 从 runner 冒烟测试）：
+
+```bash
+curl -fsS https://…/ -o /tmp/index.html && grep -q '/assets/' /tmp/index.html
+# 再取 index.html 里第一个 /assets/*.js 并断言 HTTP 200
+```
+
+任一步失败 → job 变红（不会在坏站点上留一个绿 run），并在 step summary 里写明
+「已备份、备份命名规则、以及回滚命令（UI 的 `rollback: true` 或服务器上的
+`deploy-web.sh --rollback`）」。并发用 `concurrency: deploy-web` +
+`cancel-in-progress: false`：两次部署排队而不是互相覆盖。
+
+**前提**
+
+- GitHub 托管的 runner 必须能 SSH 到服务器（默认 22，或你自己设的
+  `WEB_DEPLOY_PORT`）。服务器在私网 / 只允许跳板时，改用自托管 runner 并让它与
+  目标机同网。
+- `WEB_DEPLOY_USER` 要么是静态根目录（`WEB_DEPLOY_PATH`）的属主，要么有该脚本的
+  `NOPASSWD` sudo 权限；workflow 先尝试以该用户直接写入，写不了才回退
+  `sudo -n`，两者都不行会给出明确报错。
+
 ---
 
 ## 3. Relay（Docker + Caddy）
@@ -380,7 +488,7 @@ relay 镜像（GHCR）、macOS dmg，并创建 GitHub Release。
 
 | 组件 | 回滚动作 | 影响面 | 数据风险 |
 | --- | --- | --- | --- |
-| Web | 覆盖回上一版 `dist` | 仅浏览器，刷新即生效 | 无 |
+| Web | 覆盖回上一版 `dist`；CI 用 `deploy-web --rollback`（§2.1） | 仅浏览器，刷新即生效 | 无 |
 | Relay | `RELAY_IMAGE` 改回旧 tag + `up -d` | 全部远程连接重连一次 | 无（无状态） |
 | Service | `git checkout <tag>` + `uv sync` + restart | 本机会话短暂中断 | 低；先备份 `~/.nini` |
 | macOS | 用户装回旧 dmg | 单机 | 低 |
