@@ -48,6 +48,7 @@ import { planPairingSwitch } from './src/layout/addressbook';
 import { removePairing, renamePairing } from './src/pairings/runtime';
 import { pairingById, type Pairing } from './src/pairings/store';
 import { usePairings } from './src/pairings/usePairings';
+import { servicePortFrom } from './src/service/restart';
 import { dispatchChatCommand } from './src/shortcuts/chat-commands';
 import { shortcutLabel, type ShortcutAction } from './src/shortcuts/keys';
 import { useHardwareShortcuts } from './src/shortcuts/useHardwareShortcuts';
@@ -125,6 +126,9 @@ function Shell() {
     disconnect,
     api,
     selectedProjectId,
+    canRestart,
+    restart,
+    startRestart,
   } = useStore();
   const pairingState = usePairings();
   const [screen, setScreen] = useState<Screen>({ name: 'connect' });
@@ -637,6 +641,10 @@ function Shell() {
           setManagePairing(pairing);
         }}
         onDisconnect={() => void disconnect()}
+        canRestart={canRestart}
+        restart={restart}
+        restartPort={config?.mode === 'direct' ? servicePortFrom(config.baseUrl) : null}
+        onRestart={startRestart}
         steersEvicted={
           // ADR-0007 §8: only the open chat has a turn whose steers can be
           // evicted; the session list / tools screens show nothing.

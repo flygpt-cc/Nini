@@ -10,7 +10,11 @@
  *   3. 连接   — transport, server name, address, live status (relay status)
  *   4. 工作区 — the service's project path, long-press selectable so it can be
  *              copied without adding a clipboard dependency
- *   5. 断开连接 — the *only* disconnect entry, a low-emphasis text action behind
+ *   5. 重启服务 — service-level action (only when `/api/info` advertises
+ *              `service.restart`): native confirm → `POST /api/service/restart`
+ *              → poll `/api/info` behind the sheet. It sits next to 断开连接
+ *              because both are the two deliberate ways to drop this socket.
+ *   6. 断开连接 — the *only* disconnect entry, a low-emphasis text action behind
  *              a divider at the very bottom. It asks for confirmation in a
  *              native `Alert`; nothing destructive lives in the thumb zone.
  *
@@ -20,6 +24,7 @@
  */
 
 import {
+  ActivityIndicator,
   Alert,
   Modal,
   Pressable,
@@ -35,6 +40,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { steerEvictedText } from '../composer/steer-chip';
 import { disconnectAlertButtons, disconnectCopy } from '../connection/disconnect';
+import {
+  isRestartActive,
+  restartAlertButtons,
+  restartCopy,
+  restartStatus,
+  restartWarning,
+  type RestartState,
+} from '../service/restart';
 import { PairingList } from './PairingList';
 import type { Pairing } from '../pairings/store';
 import { systemLang, t } from '../i18n';
@@ -78,6 +91,14 @@ export interface DetailsSheetProps {
   steersEvicted?: number;
   /** Confirmed disconnect — the shell drops the connection and returns to connect. */
   onDisconnect(): void;
+  /** `service.restart` advertised — without the bit the row does not exist. */
+  canRestart?: boolean;
+  /** Restart flow state (posting / polling / done / timeout / in_progress). */
+  restart?: RestartState;
+  /** Port the recovery command names: `null` (relay) falls back to 4096. */
+  restartPort?: number | null;
+  /** Confirmed restart — the shell POSTs and starts polling. */
+  onRestart?(): void;
 }
 
 /** Widest the sheet gets on an iPad; on a phone it is the full window width. */
@@ -100,8 +121,12 @@ export function DetailsSheet({
   focus = null,
   steersEvicted = 0,
   onDisconnect,
+  canRestart = false,
+  restart = { phase: 'idle' },
+  restartPort = null,
+  onRestart,
 }: DetailsSheetProps) {
-  const { pref, resolved, setPref } = useTheme();
+  const { colors, pref, resolved, setPref } = useTheme();
   const langChoice = useLangChoice();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
@@ -123,6 +148,19 @@ export function DetailsSheet({
   const sheetWidth = Math.min(width, SHEET_MAX_WIDTH);
   // ADR-0007 §7.6: the line only exists when the service counted evictions.
   const steerEvictedLine = steerEvictedText(steersEvicted);
+  // 「重启服务」: while posting/polling the row is not tappable (a second tap
+  // must not become a second POST); the status line is the only feedback.
+  const restartBusy = isRestartActive(restart.phase);
+  const restartLine = restartStatus(restart, restartPort);
+  const restartFault = restartWarning(restart.lastError, restartPort);
+  const restartToneStyle =
+    restartLine?.tone === 'ok'
+      ? styles.restartOk
+      : restartLine?.tone === 'warn'
+        ? styles.restartWarn
+        : restartLine?.tone === 'error'
+          ? styles.restartError
+          : styles.restartBusy;
 
   const pick = (next: ThemePref) => {
     // Applies immediately — the provider re-renders every screen in place, and
@@ -160,6 +198,13 @@ export function DetailsSheet({
         onDisconnect();
       }),
     );
+  };
+
+  const confirmRestart = () => {
+    if (!onRestart || restartBusy) return;
+    const copy = restartCopy();
+    // Same rule: cancel has no handler, so it cannot POST.
+    Alert.alert(copy.title, copy.message, restartAlertButtons(onRestart));
   };
 
   return (
@@ -346,6 +391,58 @@ export function DetailsSheet({
               </View>
             ) : null}
           </ScrollView>
+
+          {/* Service-level action: only exists when the daemon advertises
+              `service.restart`. Confirm → 202 → 1s polls; the row disables
+              itself while that runs and reports the outcome inline. */}
+          {canRestart && onRestart ? (
+            <>
+              <View style={styles.disconnectDivider} />
+              <Pressable
+                onPress={confirmRestart}
+                disabled={restartBusy}
+                testID="details-restart"
+                accessibilityRole="button"
+                accessibilityLabel={t('mobile.restart.action')}
+                accessibilityHint={t('mobile.restart.hint')}
+                accessibilityState={{ disabled: restartBusy, busy: restartBusy }}
+                style={({ pressed }) => [
+                  styles.disconnectAction,
+                  pressed && !restartBusy ? styles.pressedRow : null,
+                  restartBusy ? styles.restartRowBusy : null,
+                ]}
+              >
+                <View style={styles.restartTexts}>
+                  <Text style={styles.restartLabel}>{t('mobile.restart.action')}</Text>
+                  <Text style={styles.disconnectHint}>{t('mobile.restart.hint')}</Text>
+                  {restartLine ? (
+                    <Text
+                      testID="details-restart-status"
+                      style={[styles.restartStatus, restartToneStyle]}
+                    >
+                      {restartLine.text}
+                    </Text>
+                  ) : null}
+                  {restartLine?.command ? (
+                    <Text testID="details-restart-command" style={styles.restartCommand}>
+                      {t('mobile.restart.recovery', { command: restartLine.command })}
+                    </Text>
+                  ) : null}
+                  {restartFault ? (
+                    <Text testID="details-restart-warning" style={styles.restartWarn}>
+                      {restartFault.text}
+                    </Text>
+                  ) : null}
+                  {restartFault?.command && !restartLine?.command ? (
+                    <Text testID="details-restart-warning-command" style={styles.restartCommand}>
+                      {t('mobile.restart.recovery', { command: restartFault.command })}
+                    </Text>
+                  ) : null}
+                </View>
+                {restartBusy ? <ActivityIndicator size="small" color={colors.muted} /> : null}
+              </Pressable>
+            </>
+          ) : null}
 
           {/* The only disconnect entry: a text action at the very bottom,
               separated from the groups above and deliberately not a filled
@@ -559,6 +656,46 @@ const makeStyles = (colors: Palette) =>
       fontSize: 10,
       lineHeight: 15,
       color: colors.faint,
+    },
+    restartTexts: {
+      flex: 1,
+      minWidth: 0,
+      gap: 2,
+    },
+    /** Neutral ink: restarting is a service action, not a destructive one. */
+    restartLabel: {
+      fontSize: 13,
+      fontWeight: '600',
+      color: colors.text,
+    },
+    restartRowBusy: {
+      opacity: 0.85,
+    },
+    restartStatus: {
+      marginTop: 2,
+      fontSize: 11,
+      lineHeight: 16,
+    },
+    restartBusy: {
+      color: colors.muted,
+    },
+    restartOk: {
+      color: colors.mint,
+      fontWeight: '600',
+    },
+    restartWarn: {
+      color: colors.warn,
+      fontWeight: '600',
+    },
+    restartError: {
+      color: colors.error,
+      fontWeight: '600',
+    },
+    restartCommand: {
+      fontFamily: mono,
+      fontSize: 10,
+      lineHeight: 15,
+      color: colors.muted,
     },
     footer: {
       marginTop: spacing.sm,
