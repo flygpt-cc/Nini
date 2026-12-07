@@ -1,6 +1,7 @@
 # Composer: one design across TUI, web and app
 
-Status: design, 2026-12-03; layout numbers frozen 2026-12-04. The input is the
+Status: design, 2026-12-03; layout numbers frozen 2026-12-04, Web column
+re-synced with the shipped card 2026-12-07. The input is the
 product's front door: it must be the most obvious place on screen without
 becoming a heavy card. All three clients share the same anatomy, states and
 motion; only the chrome adapts to the medium.
@@ -23,13 +24,16 @@ breathing room is part of the design, not leftover space.
 | Margin, inline | 0 | **16px**, `<768px` → **12px** | 16pt, compact width → 12pt |
 | Margin, bottom | 0 | **max(16px, env(safe-area-inset-bottom) + 8px)**; `<768px` → **max(12px, env(safe-area-inset-bottom) + 8px)** | **max(12pt, safeAreaBottom + 8pt)** |
 | Gap to transcript | 1 blank line | **12px** (`chat-scroll` bottom padding) | 12pt |
-| Card radius / border | 0 / 1px hairline | **10px** / 1px `--border` | 10pt / hairline |
-| Card padding | 0 | **8px 12px** (block / inline) | 8pt / 12pt |
-| Label row (`输入` / `输入中` / hints) | 9pt, dim | **11px**, muted, key hints right-aligned | 11pt, muted |
-| Send button | `↵` 2-cell badge | **36×36**, radius **8px**; `<768px` → 44×44 | 44×44 |
-| Image button | none (`@` in the draft) | **32px** high ghost, right-aligned with send; `<768px` → 44×44 | 44×44 |
+| Card radius / border | 0 / 1px hairline | **22px** / 1px `--border` on **all four sides** | 10pt / hairline |
+| Card padding | 0 | **14px 14px 10px** (top / inline / bottom: `--dock-pad` / `--dock-pad-bottom`) | 8pt / 12pt |
+| Label row (`输入` / `输入中` / hints) | 9pt, dim | **none resident** (removed 2026-12-07); only `esc 中断` next to Stop while running | 11pt, muted |
+| Send button | `↵` 2-cell badge | **32×32 circle** (`border-radius: 50%`), one slot for send/stop; `<768px` → 44×44 | 44×44 |
+| Image button | none (`@` in the draft) | **32px** high ghost (`--dock-radius-inner` = 14px), right of the send | 44×44 |
 | Attachment chip | — | height **56px**, radius **8px**, gap **8px** | 56pt, radius 8, gap 8 |
 | Queue strip | 1 line above the card | same width + same inline gutter as the card, **8px** above it | same |
+| Context row (项目 · agent · 模型) | status line above the card | **inside the card**: 10px under the input, above a 1px `--dock-divider`, no pill / no fill at rest | inside the card |
+| Surface & elevation | flat, no shadow | `--bg-raised-2` + 2–3% top sheen; **two-layer** `--dock-shadow` (contact + ambient); dark adds a 1px inset top highlight | one plain surface |
+| Focus | brand bottom line | 1px indigo bottom border **+ a 2px indigo ring outside** the card (`--indigo-dim`); the card shadow is kept | brand border |
 
 How the inline margin is produced on Web (the formula, so nothing drifts):
 
@@ -56,13 +60,20 @@ if the CSS and this table disagree (and, with `--e2e`, if the DOM at 1280 /
 1100 / 768 / 390 disagrees), and every client is expected to point its own
 snapshot/screenshot check at the same table.
 
-Deviations from the 2026-12-04 draft, kept deliberately (both are regression-
-pinned in `apps/web/scripts/e2e-composer.mjs` and in the accessibility gate):
+Deviations from the 2026-12-04 draft, kept deliberately (all are regression-
+pinned in `apps/web/scripts/composer-state.test.mjs`,
+`apps/web/scripts/composer-margin.test.mjs`, `apps/web/scripts/context-bar.test.mjs`
+and in the accessibility gate):
 
-- Send is **36×36** on Web desktop, not 32×32 — the desktop minimum pointer
-  target is 36px (see Accessibility) and the exported e2e pins it.
+- Send is a **32×32 circle** on Web desktop, not the draft's 36×36 square: the
+  circle reads as one target with the 44px input floor it sits on, still clears
+  the 28px pointer minimum, and the phone breakpoint grows it to 44×44.
 - Image button is **32px** high (draft said 28px) so it shares the send
   button's baseline; it is still a ghost button, not a filled one.
+- The card is **four-sided 1px** with a 22px radius (draft: 10px radius + a
+  top/bottom hairline only). The context row moved *inside* the card, so the
+  separator between input and context is a 1px `--dock-divider`, not a card
+  edge.
 
 ### Why the gutter is not only cosmetic
 
@@ -102,34 +113,50 @@ the shared design does not apply to it yet.
 ## Anatomy
 
 ```
-┌─ 1px hairline (edge) ──────────────────────────────────────────────┐
-│▍ 输入                                        Enter 发送 · / 命令   │
-│▍  ›  问点什么…（ / 命令 · @ 上下文 · ! 终端 ）              [↵]   │
-└─ 1px brand line while focused ─────────────────────────────────────┘
+┌─ 1px --border, all four sides, 22px radius ────────────────────────┐
+│▍  ›  问点什么…                                               [↵]   │
+│  ──────────────────────────────────────────────────────────────── │
+│  项目 · agent · 模型                                          esc  │
+└─ 1px brand line while focused (+ 2px ring outside the card) ───────┘
    ↑ left rail: 1 column (TUI) / 2px (web, app)
 ```
 
+Web/App drop the resident `输入 / Enter 发送` label row (2026-12-07); the TUI
+keeps it. The context row lives *inside* the card on Web/App, under a 1px
+`--dock-divider`; on the TUI the same facts stay a status line above the box.
+The `/ 命令 · @ 上下文 · ! 终端` cheat sheet moved out of the placeholder and
+into the two trigger menus (`/` and `@`), so the empty state is one short line.
+
 | Part | TUI | Web | App |
 | --- | --- | --- | --- |
-| Surface | `#0D0D0D` / `#FBFBF8`, no radius | `--bg-raised-2`, 10px radius | `surface`, 14px radius |
-| Top rule | 1px `#262626` / `#E4E4DC` | 1px `--border` | hairline |
-| Left rail | 1 column, full input height | 2px, 10px radius | 3px, rounded |
-| Label | `输入` 9pt, letter-spacing .08em | `输入` 11px uppercase | `输入` 11px uppercase |
-| Hint | `enter 发送` dim | `Enter 发送 · Shift+Enter 换行` | none on phone; `⏎` on iPad |
-| Send | `↵` 2-cell badge | 36px square button | 44×44 button |
-| Attach | `@` in the text (no button) | paperclip 32px | `+` 40px |
+| Surface | `#0D0D0D` / `#FBFBF8`, no radius | `--bg-raised-2` + sheen, **22px** radius, 1px `--border` closed on four sides, two-layer shadow | `surface`, 14px radius |
+| Top rule | 1px `#262626` / `#E4E4DC` | four-side 1px `--border` (no separate top rule) | hairline |
+| Left rail | 1 column, full input height | **2px**, 2px radius, inside the 14px padding | 3px, rounded |
+| Label | `输入` 9pt, letter-spacing .08em | **—** (row removed; `esc 中断` only while running) | `输入` 11px uppercase |
+| Hint | `enter 发送` dim | **—** resident; `esc 中断` next to Stop while running | none on phone; `⏎` on iPad |
+| Send | `↵` 2-cell badge | **32px circle** (44px below 768px) | 44×44 button |
+| Attach | `@` in the text (no button) | 32px ghost, 14px radius | `+` 40px |
+| Context row | status line above the box | inside the card, 10px under the input | inside the card |
 
-The label and hint are **outside** the editable line: they frame the composer
-without adding a second border. The hairline + rail + brand bottom is the whole
-frame; never four closed borders.
+**Transcript roles are three, and only the user one is a surface:** a *user
+message* is a filled bubble (right-aligned, `--bg-raised-2` in dark / pure
+white `--bg-raised` in light, 1px `--line-strong`, 12px radius, ≤78%), an
+*assistant message* is bare text (left-aligned, no fill, no border), and the
+*context row* (项目 · agent · 模型) is type inside the composer card — never a
+pill or a second box. The card itself is the only other surface on screen.
+
+The label and hint are **outside** the editable line where they still exist
+(TUI): they frame the composer without adding a second border. On Web/App the
+closed 1px `--border` + the rail + the in-card context divider is the whole
+frame; never a second border, never a four-sided *inner* outline.
 
 ## States
 
-| State | Rail | Bottom line | Send badge | Label |
+| State | Rail | Bottom edge | Send badge | Label |
 | --- | --- | --- | --- | --- |
-| Idle, empty | `#262626` / `#E4E4DC` | edge | dim outline | dim |
-| Focused, empty | **brand**, 100% | **brand** | dim outline | brand `输入` |
-| Has text | brand | brand | **filled brand, ink glyph** | brand |
+| Idle, empty | `#262626` / `#E4E4DC` | edge | dim outline | dim (TUI) |
+| Focused, empty | **brand**, 100% | **brand** (+ 2px outside ring on Web) | dim outline | brand `输入` (TUI) |
+| Has text | brand | brand | **filled brand, ink glyph** | brand (TUI) |
 | Running | brand (pulsing 1.2s) | brand | **filled warn/err, `■`** | `esc 中断` |
 | Disabled / offline | faint | edge | disabled | `离线` |
 
@@ -148,21 +175,23 @@ badge, running turns send into stop. No state uses more than one accent.
 
 ## Copy
 
-- Placeholder: `问点什么…（ / 命令 · @ 上下文 · ! 终端 ）`; English:
-  `Ask anything… ( / commands · @ context · ! shell )`.
+- Placeholder: `问点什么…`; English: `Ask anything…`. The `/ 命令 · @ 上下文 ·
+  ! 终端` cheat sheet is not in the placeholder — it belongs to the `/` and `@`
+  menus (Web/App) and to the TUI hint line.
 - Empty-send is disabled; an image-only turn is allowed (web/app).
 - Hints mirror the real keys per client; never show a key the client does not
   bind.
 
 ## Accessibility
 
-- Focus ring is the rail + bottom line, not colour alone: the label also
-  changes from `输入` to `输入中`.
+- Focus ring is the rail + bottom line *plus* a 2px indigo ring outside the card
+  on Web (so focus reads as active, not just coloured), and the label changes
+  from `输入` to `输入中` where the label row still exists (TUI).
 - Contrast: placeholder ≥ 4.5:1 on the surface; label ≥ 4.5:1; brand on ink
   ≥ 4.5:1 (use `indigoText` for text).
-- Touch targets: **send and attach are ≥ 44 pt on phones**; on web the send
-  slot is 36 px and the attach button 32 px (both ≥ 28 px pointer targets, see
-  § Layout).
+- Touch targets: **send and attach are ≥ 44 pt on phones**; on web the send slot
+  is a **32px circle** and the attach button **32px** high (both ≥ 28 px pointer
+  targets, see § Layout).
 - The send button has `aria-label` (`发送` / `停止`), and the composer is a
   labelled region.
 

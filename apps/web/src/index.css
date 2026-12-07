@@ -2734,6 +2734,15 @@ textarea {
   border-radius: 12px;
 }
 
+/* 2026-12-07：浅色下 `--bg-raised-2`（#fafaf8）贴着页底 #f4f4f0，只差 6 个
+ * 8-bit 色阶、对比 1.055:1，气泡几乎全靠 `--line-strong` 描边撑着，扫视时和
+ * Nini 的纯文本分不开。浅色改用 `--bg-raised`（纯白）：色阶差 11、对比
+ * 1.103:1（相对亮度 0.9022 → 1.000），边框仍留着收边。深色下 raised-2
+ * （#101010）在纯黑页底上本来就分得开，不动。 */
+:root[data-theme='light'] .msg-user .msg-frame {
+  background: var(--bg-raised);
+}
+
 .msg-head {
   display: flex;
   align-items: baseline;
