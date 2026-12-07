@@ -42,6 +42,7 @@ from nini_protocol import Session as WireSession
 
 from .errors import (
     DeliveryUnsupported,
+    LoopUnsupported,
     ModelSwitchUnsupported,
     PagingUnsupported,
     PinUnsupported,
@@ -1203,6 +1204,83 @@ class AgentRouter:
                 )
             session = await hook(session_id, ref)
             return self._remember(session, agent_id=runtime.agent_id)
+
+    # ------------------------------------------------------------- loop mode
+    @property
+    def loop_supported(self) -> bool:
+        """True when **at least one** connected agent can serve ``/loop``.
+
+        Loop mode (``nini_core.loop``) is a core feature: it schedules ordinary
+        turns and flips that session's permission manager into an unconditional
+        tool bypass. Only the built-in runtime owns both, so the bit follows the
+        agents that are **up** — exactly like :meth:`model_supported`, with the
+        same rule: no cold-start guess, and ``start()`` warms a configured core
+        profile even when it is not the default (see :meth:`_warm_core`).
+
+        The bit means "**some** session can loop", not "every session can": an
+        opencode/ACP session is refused with :class:`LoopUnsupported`
+        (``501 loop_unsupported``) because its agent cannot grant the bypass, and
+        a global "nini supports it" must never authorise ``/loop`` on a
+        conversation that belongs to another agent.
+        """
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            if callable(getattr(runtime, "start_loop", None)):
+                return True
+        return False
+
+    def _loop_hook(self, runtime: Any, name: str) -> Any:
+        """The loop hook *runtime* exposes, or a typed ``501 loop_unsupported``.
+
+        Only the agent that **owns** the session is asked: the router must never
+        fall back to a core profile that happens to support loop mode, because the
+        bypass is granted to one session (and its subagent tree), not to the
+        daemon.
+        """
+        hook = getattr(runtime, name, None)
+        if not callable(hook):
+            raise LoopUnsupported(f"agent {runtime.agent_id!r} cannot run loop mode (no `{name}`)")
+        return hook
+
+    async def start_loop(
+        self,
+        session_id: str,
+        goal: str,
+        *,
+        budgets: dict[str, Any] | None = None,
+        acknowledged: bool = False,
+    ) -> dict[str, Any]:
+        """Start a supervised run on the agent that owns the session.
+
+        Validation (goal, budgets, ``acknowledged``) stays in the core
+        controller — it is the only place that may decide whether an
+        unconditional bypass is granted. The router's only job is to reach the
+        right agent and refuse an agent that cannot serve loop mode.
+        """
+        async with self._use(session_id) as runtime:
+            hook = self._loop_hook(runtime, "start_loop")
+            return await hook(session_id, goal, budgets=budgets, acknowledged=acknowledged)
+
+    async def stop_loop(self, session_id: str, reason: str = "stopped") -> dict[str, Any] | None:
+        """Stop the run on the owning agent (clears the bypass first, in core)."""
+        async with self._use(session_id) as runtime:
+            hook = self._loop_hook(runtime, "stop_loop")
+            return await hook(session_id, reason)
+
+    async def resume_loop(self, session_id: str) -> dict[str, Any]:
+        """Resume a paused run on the owning agent (never resumes by itself)."""
+        async with self._use(session_id) as runtime:
+            hook = self._loop_hook(runtime, "resume_loop")
+            return await hook(session_id)
+
+    async def loop_status(self, session_id: str) -> dict[str, Any] | None:
+        """The run's state from the owning agent, or ``None`` when there is none."""
+        async with self._use(session_id) as runtime:
+            hook = self._loop_hook(runtime, "loop_status")
+            return await hook(session_id)
 
     def _pin_capable(self) -> bool:
         """True when at least one agent behind the router can pin (§32).

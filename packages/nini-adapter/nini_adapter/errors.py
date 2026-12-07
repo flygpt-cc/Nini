@@ -125,6 +125,28 @@ class RenameUnsupported(AdapterFailed):
     http_status = 501
 
 
+class LoopUnsupported(AdapterFailed):
+    """The agent a session was routed to cannot run loop mode (``/loop``).
+
+    `AgentRouter.start_loop` / ``stop_loop`` / ``resume_loop`` / ``loop_status``
+    route to the agent that owns the session and probe it for the hook before
+    forwarding. Only a core-backed profile serves ``/loop``; an external agent
+    (an ACP bridge, a stock adapter proxy) has no such hook, so the operation is
+    refused here — **never** served by some other agent because *it* happens to
+    support loop mode. A session belongs to exactly one agent, and loop mode's
+    unconditional tool bypass (see ``nini_core.loop``) is not something a global
+    "some agent can do it" bit may grant.
+
+    It subclasses :class:`AdapterFailed` (callers catching adapter errors still
+    see it) but carries ``501`` / ``loop_unsupported``, the code `nini-service`
+    documents for a runtime without the hook — an unsupported optional capability
+    is always ``501 + <name>_unsupported``, never a 500.
+    """
+
+    code = "loop_unsupported"
+    http_status = 501
+
+
 class PagingUnsupported(_HostError):
     """The routed runtime cannot page the *merged* session list.
 
@@ -175,6 +197,7 @@ __all__ = [
     "AdapterTimeout",
     "AdapterUnavailable",
     "DeliveryUnsupported",
+    "LoopUnsupported",
     "ModelSwitchUnsupported",
     "PagingUnsupported",
     "PinUnsupported",

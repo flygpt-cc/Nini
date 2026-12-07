@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 from nini_adapter.config import AgentSpec
-from nini_adapter.errors import DeliveryUnsupported, ModelSwitchUnsupported
+from nini_adapter.errors import DeliveryUnsupported, LoopUnsupported, ModelSwitchUnsupported
 
 
 def _params(func: Any) -> frozenset[str]:
@@ -340,6 +340,44 @@ class CoreAgentRuntime:
 
     async def delete_session(self, session_id: str) -> None:
         await self.runtime.delete_session(session_id)
+
+    # ----------------------------------------------------------- loop mode
+    def _loop_hook(self, name: str) -> Any:
+        """The core loop hook, or a typed ``501 loop_unsupported`` when absent.
+
+        An older core without ``start_loop`` must answer the documented
+        ``loop_unsupported`` (the same code an ACP agent gets) instead of an
+        ``AttributeError`` 500, and the router's ``loop_supported`` probe and the
+        per-session refusal then agree.
+        """
+        hook = getattr(self.runtime, name, None)
+        if not callable(hook):
+            raise LoopUnsupported(f"the built-in runtime cannot serve loop mode (no `{name}`)")
+        return hook
+
+    async def start_loop(
+        self,
+        session_id: str,
+        goal: str,
+        *,
+        budgets: dict[str, Any] | None = None,
+        acknowledged: bool = False,
+    ) -> dict[str, Any]:
+        """Forward ``/loop`` start to the engine (it owns acknowledgement/budgets)."""
+        hook = self._loop_hook("start_loop")
+        return await hook(session_id, goal, budgets=budgets, acknowledged=acknowledged)
+
+    async def stop_loop(self, session_id: str, reason: str = "stopped") -> dict[str, Any] | None:
+        hook = self._loop_hook("stop_loop")
+        return await hook(session_id, reason)
+
+    async def resume_loop(self, session_id: str) -> dict[str, Any]:
+        hook = self._loop_hook("resume_loop")
+        return await hook(session_id)
+
+    async def loop_status(self, session_id: str) -> dict[str, Any] | None:
+        hook = self._loop_hook("loop_status")
+        return await hook(session_id)
 
     async def subagent_summaries(self, parent_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
         """Contract §33.1 aggregate, straight from the built-in store.
