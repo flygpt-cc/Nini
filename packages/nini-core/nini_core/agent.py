@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import inspect
 import json
 import logging
 import os
@@ -975,6 +976,7 @@ class Agent:
         turn_id: str | None = None,
         message_ids: set[str] | None = None,
         step: int | None = None,
+        defer_layout: bool = False,
     ) -> list[dict[str, Any]]:
         """The **only** writer of ``steer_state`` (design §6.4 rule 6).
 
@@ -983,6 +985,12 @@ class Agent:
         here. Idempotent by construction: the in-memory box is the authority and
         a terminal item is skipped by the transition table, so a timer and a
         stream-end racing on the same item produce exactly one write.
+
+        ``defer_layout=True`` (design §6.5.3 ④) migrates the state and returns
+        the settled items but publishes **nothing** and does not call
+        :attr:`on_steer_promoted`: ``runtime._break_turn`` is about to lay the
+        priority segment out itself, and one layout published twice is worse
+        than one published late.
         """
 
         legal = _STEER_TRANSITIONS.get(outcome)
@@ -1029,6 +1037,26 @@ class Agent:
                 )
             else:  # queued | discarded
                 await self._write_steer_state(session_id, item["id"], new_state)
+                if defer_layout:
+                    # §6.5.3 ④: the caller owns the layout; only the state moved.
+                    settled.append(item)
+                    continue
+                if new_state == "queued" and self.on_steer_promoted is not None:
+                    # Phase 1c: the runtime puts the item into the priority
+                    # segment and publishes `turn.steer_dropped{position}` +
+                    # `queue.reordered` in one shot (§4.3 rule 5), so this class
+                    # stays the only *state* writer while the layout lives where
+                    # the queue lives. A failing hook must not swallow the event.
+                    try:
+                        hooked = self.on_steer_promoted(
+                            session_id, item["id"], reason or "no_boundary"
+                        )
+                        if inspect.isawaitable(hooked):
+                            await hooked
+                        settled.append(item)
+                        continue
+                    except Exception:  # noqa: BLE001 - a hook must not fail a turn
+                        log.exception("steer-promoted hook failed for %s", session_id)
                 await self._publish_steer_event(
                     "turn.steer_dropped",
                     session_id,
@@ -1043,11 +1071,6 @@ class Agent:
                         "position": None,
                     },
                 )
-                if new_state == "queued" and self.on_steer_promoted is not None:
-                    try:
-                        self.on_steer_promoted(session_id, item["id"], reason or "no_boundary")
-                    except Exception:  # noqa: BLE001 - a hook must not fail a turn
-                        log.exception("steer-promoted hook failed for %s", session_id)
             settled.append(item)
         return settled
 
@@ -3157,6 +3180,38 @@ class Agent:
         except Exception:  # noqa: BLE001 - bookkeeping must not raise mid-cascade
             log.debug("could not force %s idle", session_id)
         return cancelled
+
+    async def finish_stuck_turn(
+        self,
+        session_id: str,
+        *,
+        reason: str = "aborted",
+        kept_partial: bool = True,
+    ) -> None:
+        """Close a turn whose task swallowed cancellation (design §6.5.5).
+
+        ``_turn``'s ``finally`` is the only publisher of ``turn.finished`` — and
+        "stuck" is exactly the case where it never runs. The runtime's
+        ``_break_stuck`` therefore needs the two halves separately:
+        ``_finish_aborted`` (assistant message completed as aborted, permissions
+        settled, session back to idle) plus ``_publish_turn_finished`` through
+        the same ``turn["finished"]`` gate, so a task that eventually retires
+        cannot emit a second terminal event.
+
+        It deliberately **does not** pop ``_tasks`` (v1.4 / P1-2): the task is
+        still alive, ``is_running`` must keep answering ``True``, and
+        ``force_idle`` must keep refusing with ``SessionBusy`` — the only way
+        out of a truly hung turn is a restart, never "force idle then hope".
+        """
+
+        del kept_partial  # belongs to the break response / `turn.broken`, not here
+        turn = self._turn_ctx.get(session_id)
+        await self._finish_aborted(session_id)
+        if turn is None:  # pragma: no cover - the task never got a turn context
+            return
+        if reason and not turn.get("reason"):
+            turn["reason"] = reason
+        await self._publish_turn_finished(session_id, turn)
 
     async def force_idle(self, session_id: str) -> bool:
         """Reset a session whose status row is stuck, *without* touching a live turn.
