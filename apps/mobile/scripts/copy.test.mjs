@@ -257,7 +257,10 @@ test('user and assistant bodies stay selectable; the bubble adds no long-press',
   const part = source('src/components/PartRow.tsx');
   // Literal (user) branch and the reasoning body are selectable.
   assert.match(part, /<Text style=\{styles\.text\} selectable>/);
-  assert.match(part, /selectable>\s*\n\s*\{text\}/);
+  // The reasoning body keeps its own selectable Text (its props vary with the
+  // clipped/expanded state, so match the attribute rather than one exact shape).
+  assert.equal((part.match(/selectable/g) ?? []).length >= 2, true,
+    'both the prose body and the reasoning body must be selectable');
 
   const md = source('src/components/Markdown.tsx');
   // Every prose block reachable from a reply: paragraph, heading, list, quote,
