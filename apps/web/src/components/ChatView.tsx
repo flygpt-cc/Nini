@@ -368,35 +368,43 @@ const MessageRow = memo(function MessageRow({
   const usageTotal = (message.usage?.input_tokens ?? 0) + (message.usage?.output_tokens ?? 0);
   return (
     <article className={clsx('msg', `msg-${message.role}`)} data-message-id={message.id}>
-      <header className="msg-head">
-        <span className={clsx('msg-role', `is-${message.role}`)}>{t(ROLE_KEY[message.role])}</span>
-        <time className="muted small" dateTime={message.created_at}>
-          {timeAgo(message.created_at)}
-        </time>
-        {usageTotal > 0 && (
-          <span className="muted small">
-            {message.usage?.input_tokens ?? 0} → {message.usage?.output_tokens}
-            {message.usage?.reasoning_tokens ? ` (r ${message.usage.reasoning_tokens})` : ''} tokens
-          </span>
-        )}
-        {copyText && <CopyButton text={copyText} className="msg-copy" />}
-      </header>
-      <div className="msg-body">
-        {message.role === 'user' && message.data?.steer_of && (
-          <SteerChipLine messageId={message.id} />
-        )}
-        {partIds.map((partId) => (
-          <PartView key={partId} id={partId} steps={steps} />
-        ))}
-        {message.data?.notice && (
-          <div className="msg-notice" data-notice={message.data.notice}>
-            {t(`chat.notice.${message.data.notice}`)}
-          </div>
-        )}
-        {streaming && <span className="stream-cursor" aria-label={t('chat.generating')} />}
-        {partIds.length === 0 && streaming && (
-          <span className="muted small">{t('chat.thinking')}</span>
-        )}
+      <div className="msg-frame">
+        <header className="msg-head">
+          {/* Alignment + the filled bubble already say "you" for a user row;
+              only the other roles need the label (`Nini` for the assistant). */}
+          {message.role !== 'user' && (
+            <span className={clsx('msg-role', `is-${message.role}`)}>
+              {t(ROLE_KEY[message.role])}
+            </span>
+          )}
+          <time className="muted small" dateTime={message.created_at}>
+            {timeAgo(message.created_at)}
+          </time>
+          {usageTotal > 0 && (
+            <span className="muted small">
+              {message.usage?.input_tokens ?? 0} → {message.usage?.output_tokens}
+              {message.usage?.reasoning_tokens ? ` (r ${message.usage.reasoning_tokens})` : ''} tokens
+            </span>
+          )}
+          {copyText && <CopyButton text={copyText} className="msg-copy" />}
+        </header>
+        <div className="msg-body">
+          {message.role === 'user' && message.data?.steer_of && (
+            <SteerChipLine messageId={message.id} />
+          )}
+          {partIds.map((partId) => (
+            <PartView key={partId} id={partId} steps={steps} />
+          ))}
+          {message.data?.notice && (
+            <div className="msg-notice" data-notice={message.data.notice}>
+              {t(`chat.notice.${message.data.notice}`)}
+            </div>
+          )}
+          {streaming && <span className="stream-cursor" aria-label={t('chat.generating')} />}
+          {partIds.length === 0 && streaming && (
+            <span className="muted small">{t('chat.thinking')}</span>
+          )}
+        </div>
       </div>
     </article>
   );

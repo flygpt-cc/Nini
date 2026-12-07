@@ -2654,10 +2654,41 @@ textarea {
   box-shadow: 0 0 0 2px var(--bg);
 }
 
+/* One row = one message slot inside the 880px content column. The row itself
+   carries the column; `.msg-frame` carries the message's own width. Alignment
+   is the role signal: a user row hugs the right edge as a filled bubble, an
+   assistant row starts at the left edge as bare text (三端同一套规则). */
 .msg {
+  display: flex;
   max-width: 880px;
   margin: 0 auto 14px;
   padding: 0 2px;
+}
+
+.msg-user {
+  justify-content: flex-end;
+}
+
+.msg-assistant {
+  justify-content: flex-start;
+}
+
+.msg-frame {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* The user bubble: filled + bordered + 12px radius, never wider than 78% of
+   the column. No role label — the bubble itself says "you". */
+.msg-user .msg-frame {
+  flex: 0 1 auto;
+  max-width: 78%;
+  padding: 9px 13px;
+  background: var(--bg-raised-2);
+  border: 1px solid var(--line-strong);
+  border-radius: 12px;
 }
 
 .msg-head {
@@ -2768,13 +2799,6 @@ textarea {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.msg-user .msg-body {
-  background: var(--bg-raised-2);
-  border: 1px solid var(--line-strong);
-  border-radius: 10px;
-  padding: 9px 12px;
 }
 
 .msg-system .msg-body {
@@ -5293,6 +5317,11 @@ kbd {
 
   .msg {
     max-width: none;
+  }
+
+  /* 窄屏：气泡最多 88%，正文仍有留白可读。 */
+  .msg-user .msg-frame {
+    max-width: 88%;
   }
 
   .md {

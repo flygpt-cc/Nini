@@ -78,7 +78,7 @@ async function waitConsole(page) {
   const ok = await page.waitFor(`!!document.querySelector('.topbar .lang-picker')`, 20000);
   if (!ok) throw new Error('控制台或语言切换没出现');
   await page.waitFor(`!!document.querySelector('.session-item')`, 15000);
-  await page.waitFor(`!!document.querySelector('.msg-user .msg-role')`, 15000);
+  await page.waitFor(`!!document.querySelector('.msg-user')`, 15000);
 }
 
 async function emulate(page, width, height, mobile) {
@@ -110,7 +110,17 @@ async function copySnapshot(page) {
     ),
     disconnect: await page.evaluate(textOf('.topbar-disconnect')),
     themeLabel: await page.evaluate(textOf('.theme-toggle-label')),
-    userRole: await page.evaluate(textOf('.msg-user .msg-role')),
+    userRole: await page.evaluate(
+      `(() => {
+        const rows = [...document.querySelectorAll('.msg-user')];
+        return {
+          rows: rows.length,
+          labels: rows.filter((row) => row.querySelector('.msg-role')).length,
+          assistantLabel: document.querySelector('.msg-assistant .msg-role')?.textContent ?? null,
+          copy: document.querySelector('.msg-user .msg-copy')?.textContent ?? null,
+        };
+      })()`,
+    ),
     pressedZh: await page.evaluate(pressedOf('zh')),
     pressedEn: await page.evaluate(pressedOf('en')),
   };
@@ -217,9 +227,12 @@ const main = async () => {
       JSON.stringify(en),
     );
     runner.check(
-      '历史消息（memo 行）也跟着切：user 角色「你」→「You」',
-      en.userRole === 'You',
-      `userRole=${en.userRole}`,
+      '历史消息（memo 行）也跟着切：用户行无角色标签，复制按钮「复制」→「Copy」',
+      en.userRole.rows > 0 &&
+        en.userRole.labels === 0 &&
+        en.userRole.assistantLabel === 'Nini' &&
+        en.userRole.copy === 'Copy',
+      JSON.stringify(en.userRole),
     );
     runner.check(
       '语言按钮 aria-pressed 指向 EN',
