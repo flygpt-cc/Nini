@@ -5,9 +5,10 @@ Two complaints, one contract each:
 * **A reader who scrolled up stays where they put the view.**  ``_follow`` is a
   position (the scroll offset), so growth, a structural append, or the deferred
   cold measure must never call ``scroll_end`` behind their back.
-* **A reasoning card does not flicker.**  Its header hides the ``(N lines)``
-  count while the part can still grow, and an open card is bounded to
-  ``MAX_REASONING_PREVIEW`` rows — with a third click state that shows all of it.
+* **A reasoning block does not flicker.**  It hangs under its message as one
+  collapsed row (``▸ thinking``, no line count) or a body of exactly
+  ``MAX_REASONING_PREVIEW`` rows — the live tail while the step streams, the
+  beginning once it settles, and a third click state that shows all of it.
 
 The last case pins the *distance from the end* as the fallback anchor: a
 background measure that grows the unmeasured prefix above the viewport has to
@@ -46,14 +47,17 @@ def reasoning_message(text: str, *, expanded: bool = False, expanded_all: bool =
     return message, part
 
 
-def body_rows(strips: list[Any]) -> list[str]:
-    """Rows of an open reasoning body (indented four cells, under the header)."""
+def card_rows(strips: list[Any], cards: list[tuple[str, int, int]]) -> list[str]:
+    """The rows a card owns (header + body), padding included."""
 
-    return [
-        strip.text.strip()
-        for strip in strips
-        if strip.text.startswith("    ") and strip.text.strip()
-    ]
+    ((_, start, end),) = cards
+    return [strip.text.rstrip() for strip in strips[start : end + 1]]
+
+
+def body_rows(strips: list[Any], cards: list[tuple[str, int, int]]) -> list[str]:
+    """Rows of an open reasoning body (four-cell indent, under the header)."""
+
+    return [row.strip() for row in card_rows(strips, cards)[1:]]
 
 
 def record_scroll_end(transcript: Any) -> list[str]:
@@ -160,7 +164,7 @@ async def test_a_cold_measure_keeps_the_readers_distance_from_the_end() -> None:
 
 # ----------------------------------------------------------------- reasoning
 @pytest.mark.asyncio
-async def test_reasoning_label_has_no_line_count_while_the_step_streams() -> None:
+async def test_the_collapsed_marker_never_changes_while_the_step_streams() -> None:
     fake = FakeClient(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(
@@ -184,6 +188,9 @@ async def test_reasoning_label_has_no_line_count_while_the_step_streams() -> Non
         )
         await settle(pilot)
         assert app.store.turn_is_running() is True
+        transcript = app.transcript
+        await app.wait_layout()
+        height = transcript.virtual_size.height
 
         # Every delta used to rewrite the header ("(1 lines)", "(2 lines)", …).
         for index in range(1, 5):
@@ -194,49 +201,36 @@ async def test_reasoning_label_has_no_line_count_while_the_step_streams() -> Non
                 )
             )
             await settle(pilot, 0.05)
-            text = app.transcript.visible_text(20)
+            text = transcript.visible_text(20)
             assert "▸ thinking" in text
-            assert "lines" not in text, "the streaming header still carries a live count"
+            assert "step" not in text, "a collapsed thought keeps its body hidden"
+            assert "lines" not in text, "the collapsed row never carries a count"
+            assert transcript.virtual_size.height == height
 
         fake.push(fake.make("turn.finished", {"message_id": "m_r", "reason": "completed"}))
         await settle(pilot)
         assert app.store.turn_is_running() is False
         settled = app.transcript.visible_text(20)
-        assert "▸ thinking (5 lines)" in settled
+        assert "▸ thinking" in settled
+        assert "lines" not in settled
+        assert app.transcript.virtual_size.height == height
 
 
-def test_expanded_reasoning_is_elided_past_the_preview() -> None:
-    body = "\n".join(f"thought {n}" for n in range(20))
-    message, part = reasoning_message(body, expanded=True)
-    strips, cards = render_message(message, [part], 70, console())
-    rows = body_rows(strips)
-
-    assert rows[:MAX_REASONING_PREVIEW] == [f"thought {n}" for n in range(MAX_REASONING_PREVIEW)]
-    assert rows[MAX_REASONING_PREVIEW] == f"… (+{20 - MAX_REASONING_PREVIEW} lines)"
-    assert len(rows) == MAX_REASONING_PREVIEW + 1
-    assert not any("thought 19" in row for row in rows)
-
-    # The header still names the true length, and the card is a single click
-    # target: the ``… (+N lines)`` row belongs to it, so clicking it opens more.
-    assert any(strip.text.rstrip() == "  ▾ thinking (20 lines)" for strip in strips)
-    # Card range = header (line 1) through the elision row (line 2 + 6): one
-    # click anywhere on it cycles the state.
-    assert cards == [("p_r", 1, 2 + MAX_REASONING_PREVIEW)]
-
-
-def test_an_open_reasoning_card_keeps_its_height_while_it_streams() -> None:
+@pytest.mark.asyncio
+async def test_an_open_reasoning_card_keeps_its_height_while_it_streams() -> None:
     """The live step shows a bounded tail: the row count never runs away."""
 
     for count in (3, 6, 12, 30):
         body = "\n".join(f"thought {n}" for n in range(count))
         message, part = reasoning_message(body, expanded=True)
-        strips, _ = render_message(message, [part], 70, console(), streaming=True)
-        rows = body_rows(strips)
+        strips, cards = render_message(message, [part], 70, console(), streaming=True)
+        rows = body_rows(strips, cards)
 
-        assert len(rows) == min(count, MAX_REASONING_PREVIEW)
-        assert rows == [f"thought {n}" for n in range(count - len(rows), count)]
-        assert not any(row.startswith("… (+") for row in rows)
-        assert not any("(" in strip.text and "lines" in strip.text for strip in strips)
+        assert len(rows) == MAX_REASONING_PREVIEW, count
+        tail = body.splitlines()[-MAX_REASONING_PREVIEW:]
+        assert rows[-len(tail) :] == tail
+        assert not any("…" in row for row in rows)
+        assert card_rows(strips, cards)[0].strip() == "▾ thinking"
 
 
 def test_the_third_toggle_shows_the_whole_reasoning() -> None:
@@ -259,10 +253,10 @@ def test_the_third_toggle_shows_the_whole_reasoning() -> None:
     store.toggle_part("p_r")
     assert (part.expanded, part.expanded_all) == (False, False)
 
-    # ``expanded_all`` renders every row: no elision row, the last line is there.
+    # ``expanded_all`` renders every row: no preview window, no elision hint.
     part.expanded, part.expanded_all = True, True
-    strips, _ = render_message(message, [part], 70, console())
-    rows = body_rows(strips)
+    strips, cards = render_message(message, [part], 70, console())
+    rows = body_rows(strips, cards)
     assert len(rows) == 9
     assert rows[-1] == "line"
-    assert not any(row.startswith("… (+") for row in rows)
+    assert not any("…" in row for row in rows)

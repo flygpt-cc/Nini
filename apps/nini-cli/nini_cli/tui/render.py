@@ -38,9 +38,10 @@ INDENT = "  "
 
 MAX_COLLAPSED_OUTPUT = 3
 MAX_EXPANDED_OUTPUT = 12
-#: Rows an expanded reasoning card shows before it elides the tail.  A step that
-#: grows line by line would otherwise drag the whole transcript under the
-#: reader's eyes; six rows is enough to follow the thought.
+#: Rows an open reasoning card's body **always** occupies.  The thought hangs
+#: under its message (one collapsed row, or a header + this many body rows), so
+#: a step that grows line by line can only change *which* rows the body paints —
+#: never how many.  Six rows is enough to follow the thought.
 MAX_REASONING_PREVIEW = 6
 #: At most this many tool kinds per turn; the rest folds into `… +N 类工具`.
 MAX_POLICY_ROWS = 3
@@ -643,61 +644,74 @@ def _append_tool(
     lines.add_card(part, start, len(lines.logical) - 1)
 
 
+def _reasoning_body_rows(text_lines: list[str], *, tail: bool) -> list[str]:
+    """Exactly :data:`MAX_REASONING_PREVIEW` rows of ``text_lines``.
+
+    ``tail`` keeps the **newest** lines (a live step; the padding goes on top so
+    the last thought stays on the last row, closest to the prompt), otherwise the
+    **first** lines are kept (a finished preview; the padding goes below).  Either
+    way the returned list has the same length, which is the whole contract: a
+    delta may only change *which* rows the body paints.
+    """
+
+    count = MAX_REASONING_PREVIEW
+    if tail:
+        rows = text_lines[-count:]
+        return [""] * (count - len(rows)) + rows
+    rows = text_lines[:count]
+    return rows + [""] * (count - len(rows))
+
+
 def _append_reasoning(lines: _Lines, part: PartData, *, streaming: bool = False) -> None:
-    """One thinking card: a stable header, then (when open) a bounded body.
+    """One thinking block, folded into the message it belongs to.
 
-    Two rules keep the row from flickering while a step streams:
+    The card is **one collapsed row** (``▸ thinking``) or a **fixed-height body**
+    of :data:`MAX_REASONING_PREVIEW` rows under it:
 
-    * the header only carries ``(N lines)`` **once the part stopped growing** —
-      a count that changes on every delta rewrites the row under the reader;
-    * an open card shows at most ``MAX_REASONING_PREVIEW`` rows: the live tail
-      while streaming (so the newest thought is the one on screen), the first
-      rows afterwards with ``… (+N lines)`` naming what is elided.
+    * the header never carries a line count, so it reads the same on the first
+      delta as on the last (a count that changes per token rewrites the row under
+      the reader and is what the old fixed pane existed to avoid);
+    * the body is capped at ``MAX_REASONING_PREVIEW`` rows and every row is
+      clipped instead of wrapped, so the transcript's height is a function of the
+      message and the click state — never of how long the thought is;
+    * while the step streams the body shows the **tail** (newest thought); once
+      it settles it shows the beginning, and a second click
+      (``part.expanded_all``) shows the whole text.
 
-    The third click state (``part.expanded_all``) shows everything and is how a
-    reader asks for the full text back.
+    A click on the header or anywhere in the body cycles
+    collapsed → preview → full → collapsed (see ``TuiStore._cycle_part``).
     """
 
     start = len(lines.logical)
     text_lines = (part.text or "").splitlines() or [""]
-    count = len(text_lines)
+    opening = bool(part.expanded)
     header = Text()
     header.append(INDENT)
-    header.append("▾ " if part.expanded else "▸ ", style=pal.FAINT)
+    header.append("▾ " if opening else "▸ ", style=pal.FAINT)
     header.append("thinking", style=f"italic {pal.DIM}")
-    if not streaming:
-        header.append(f" ({count} lines)", style=pal.DIM)
     lines.add(header)
-    if not (part.expanded and part.text):
+    if not opening:
         lines.add_card(part, start, len(lines.logical) - 1)
         return
 
-    if part.expanded_all:
-        _add_indented(lines, INDENT + INDENT, part.text, f"italic {pal.FAINT}")
-    elif streaming:
-        # Live tail, capped: the block keeps the same height token after token.
-        _add_indented(
-            lines,
-            INDENT + INDENT,
-            "\n".join(text_lines[-MAX_REASONING_PREVIEW:]),
-            f"italic {pal.FAINT}",
-            max_lines=MAX_REASONING_PREVIEW,
-        )
-    else:
-        shown = text_lines[:MAX_REASONING_PREVIEW]
-        _add_indented(
-            lines,
-            INDENT + INDENT,
-            "\n".join(shown),
-            f"italic {pal.FAINT}",
-            max_lines=MAX_REASONING_PREVIEW,
-        )
-        hidden = count - len(shown)
-        if hidden > 0:
-            more = Text()
-            more.append(INDENT + INDENT)
-            more.append(f"… (+{hidden} lines)", style=pal.FAINT)
-            lines.add(more)
+    if part.expanded_all and not streaming:
+        # The reader asked for everything: this is the only state whose height
+        # follows the text (and the only one that wraps).
+        _add_indented(lines, INDENT + INDENT, part.text or "", f"italic {pal.FAINT}")
+        lines.add_card(part, start, len(lines.logical) - 1)
+        return
+
+    rows = _reasoning_body_rows(text_lines, tail=streaming)
+    hidden = max(0, len(text_lines) - MAX_REASONING_PREVIEW)
+    gutter = INDENT + INDENT
+    inner = max(4, lines.width - _cells(gutter))
+    for index, row in enumerate(rows):
+        # The elision hint rides on the last row instead of adding one: the body
+        # stays MAX_REASONING_PREVIEW rows whether or not text is hidden.
+        note = f" … +{hidden}" if hidden and not streaming and index == len(rows) - 1 else ""
+        if note:
+            row = clip(row.rstrip(), max(1, inner - _cells(note)))
+        _add_clipped_line(lines, gutter, row + note, f"italic {pal.FAINT}")
     lines.add_card(part, start, len(lines.logical) - 1)
 
 
@@ -723,8 +737,8 @@ def render_message(
     tool cards; when omitted, a running card keeps the static `running` word.
     ``notice`` (§29.2) appends the turn's "why there is no prose" hint inside
     the row: an empty response / tools-only tail / step-cap tail.
-    ``streaming`` says this message is still being written, so live-only labels
-    (the reasoning line count) stay off the row.
+    ``streaming`` says this message is still being written: a reasoning body
+    then follows its *tail* (the newest thought) instead of its beginning.
     """
 
     lines = _Lines(console, width)
