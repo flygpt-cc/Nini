@@ -184,3 +184,35 @@ def test_registry_from_config_reads_the_profiles(tmp_path, monkeypatch) -> None:
 
     (home / "config.toml").write_text('[runtime]\nkind = "core"\n', encoding="utf-8")
     assert registry_from_config(home=home, environ={}) is None
+
+
+def test_describe_renders_pending_auth_for_an_external_agent_only() -> None:
+    """`/api/agents` carries the login block, and `null` for everyone else."""
+    registry = AgentRegistry([spec("alpha"), spec("beta")])
+    pending = {
+        "required": True,
+        "url": "https://www.workbuddy.cn/login?state=abc",
+        "method": "internal",
+        "provider": "external",
+        "at": "2026-12-07T10:00:00.000Z",
+    }
+    registry.auth_lookup = lambda agent_id: pending if agent_id == "alpha" else None
+    rows = {item["id"]: item for item in registry.describe()["items"]}
+    assert rows["alpha"]["auth"] == {
+        "required": True,
+        "url": "https://www.workbuddy.cn/login?state=abc",
+        "method": "internal",
+        "provider": "external",
+    }
+    assert rows["beta"]["auth"] is None
+
+
+def test_describe_core_row_is_always_null_even_with_a_lookup() -> None:
+    """The built-in runtime never needs a browser login, so its row stays `null`."""
+    registry = AgentRegistry([AgentSpec(id="nini", name="Nini", transport="core", default=True)])
+    registry.auth_lookup = lambda _agent_id: {
+        "required": True,
+        "url": "https://example.invalid/login",
+    }
+    item = registry.describe()["items"][0]
+    assert item["auth"] is None

@@ -242,6 +242,14 @@ class AgentRouter:
         self._sessions: dict[str, WireSession] = {}
         #: ``request_id → agent id``, learned from `permission.requested`.
         self._perm_agent: dict[str, str] = {}
+        #: ``agent id → pending login``. Set by an `adapter.auth_required` event
+        #: and cleared by `adapter.auth_ok` (or any successful RPC). It survives
+        #: a runtime restart: only the *agent's* process generation changes, and
+        #: the login state is the daemon's to surface until proven resolved.
+        self._auth: dict[str, dict[str, Any]] = {}
+        #: The registry renders `/api/agents` itself, so hand it the same lookup
+        #: instead of duplicating the catalogue on the router.
+        self.registry.auth_lookup = self.auth_pending
         self._started = False
 
     # ------------------------------------------------------------ properties
@@ -273,6 +281,21 @@ class AgentRouter:
     def agents(self) -> dict[str, Any]:
         """`registry.describe()` — safe to hand straight to a client."""
         return self.registry.describe()
+
+    def auth_pending(self, agent_id: str | None) -> dict[str, Any] | None:
+        """The login an agent announced and has not cleared yet, or ``None``.
+
+        The bridge emits ``adapter.auth_required`` with the URL a human must open;
+        without this record the event is pumped into the stream and then lost, and
+        a client that only polls ``/api/agents`` can never show the link.
+        """
+        if agent_id is None:
+            return None
+        return self._auth.get(agent_id)
+
+    def _clear_auth(self, agent_id: str | None) -> None:
+        if agent_id is not None:
+            self._auth.pop(agent_id, None)
 
     # -------------------------------------------------------------- lifecycle
     async def start(self) -> None:
@@ -353,6 +376,15 @@ class AgentRouter:
     async def _pump(self, agent_id: str, runtime: RemoteRuntime) -> None:
         with contextlib.suppress(asyncio.CancelledError):
             try:
+                # Events emitted during the handshake predate this subscriber
+                # (WorkBuddy's login URL is one: the bridge forwards it while
+                # `initialize` is still in flight). The runtime keeps a buffer;
+                # drain it once so the router does not miss the first event of
+                # an agent's process.
+                replay = getattr(runtime, "replay", None)
+                if callable(replay):
+                    for event in await replay(0):
+                        self._publish(agent_id, event)
                 async for event in runtime.subscribe():
                     self._publish(agent_id, event)
             except Exception as exc:  # the agent died; its sessions stay bound
@@ -413,9 +445,25 @@ class AgentRouter:
         type_ = event.get("type")
         data = event.get("data") or {}
         session = event.get("session")
+        agent_id = event.get("agent")
         if not isinstance(data, Mapping):
             return
-        if type_ in {"session.created", "session.updated"}:
+        if type_ == "adapter.auth_required":
+            url = data.get("url")
+            if isinstance(agent_id, str) and isinstance(url, str) and url.strip():
+                self._auth[agent_id] = {
+                    "required": True,
+                    "url": url,
+                    # The configured ACP method id (`--acp-auth`), not the
+                    # notification method name: that is what a client can show.
+                    "method": data.get("auth_method") or data.get("method"),
+                    "provider": data.get("provider"),
+                    "at": event.get("ts") or _iso(),
+                }
+        elif type_ == "adapter.auth_ok":
+            if isinstance(agent_id, str):
+                self._auth.pop(agent_id, None)
+        elif type_ in {"session.created", "session.updated"}:
             raw = data.get("session")
             if isinstance(raw, Mapping):
                 with contextlib.suppress(Exception):
@@ -549,6 +597,10 @@ class AgentRouter:
                 # forever instead of surfacing the miss.
                 self.bindings.drop(session_id)
             raise
+        else:
+            # A regular successful RPC is proof the agent is usable again: a
+            # stale "needs login" badge must not outlive the login it asked for.
+            self._clear_auth(agent_id)
         finally:
             self.registry.release(agent_id)
 
@@ -1150,6 +1202,9 @@ class AgentRouter:
         finally:
             if agent_id is not None:
                 self.registry.release(agent_id)
+        # Creating a session means the agent answered a real RPC: any pending
+        # login it had announced is resolved for this process generation.
+        self._clear_auth(agent_id)
         self._ensure_pump(agent_id, runtime)
         claimed = self._claim(session, agent_id=agent_id)
         return claimed if claimed is not None else session

@@ -74,6 +74,10 @@ class AgentRegistry:
         self._refs: dict[str, int] = {}
         self._last_used: dict[str, float] = {}
         self._lock = asyncio.Lock()
+        #: ``agent id → pending login`` supplied by the owner that pumps the
+        #: agents' event streams (`AgentRouter`). A bare registry has no stream
+        #: and therefore reports ``auth: null`` instead of inventing state.
+        self.auth_lookup: Callable[[str], dict[str, Any] | None] | None = None
 
     # ------------------------------------------------------------- profiles
     @property
@@ -124,9 +128,37 @@ class AgentRegistry:
                     "pid": runtime.pid if runtime is not None else None,
                     "capabilities": dict(runtime.capabilities) if runtime is not None else {},
                     "error": runtime.runtime_error if runtime is not None else None,
+                    "auth": self._auth_for(spec),
                 }
             )
         return {"items": items, "default": self.default_spec().id}
+
+    def _auth_for(self, spec: AgentSpec) -> dict[str, Any] | None:
+        """The pending-login block for one row, or ``None`` (ADR-0006 additive).
+
+        The in-process core profile can never require a browser login, so it is
+        always ``null`` even if a lookup were supplied. An external agent is only
+        ``required`` once the event stream (owned by :class:`AgentRouter`) saw an
+        ``adapter.auth_required``; otherwise the row stays ``null``.
+        """
+        if spec.transport == "core" or self.auth_lookup is None:
+            return None
+        try:
+            pending = self.auth_lookup(spec.id)
+        except Exception as exc:  # noqa: BLE001 - a catalogue read must never 500
+            log.warning("could not read auth state for %s: %s", spec.id, exc)
+            return None
+        if not isinstance(pending, Mapping) or pending.get("required") is not True:
+            return None
+        url = pending.get("url")
+        if not isinstance(url, str) or not url:
+            return None
+        return {
+            "required": True,
+            "url": url,
+            "method": pending.get("method"),
+            "provider": pending.get("provider"),
+        }
 
     # ------------------------------------------------------------ lifecycle
     def runtime(self, agent_id: str | None) -> RemoteRuntime:

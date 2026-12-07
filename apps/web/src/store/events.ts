@@ -51,6 +51,11 @@ export interface Toast {
   id: number;
   kind: ToastKind;
   text: string;
+  /**
+   * Optional action link (e.g. the login URL an agent requires). Rendered as a
+   * real `<a target="_blank" rel="noopener">`; absent on ordinary toasts.
+   */
+  href?: string;
 }
 
 /**
@@ -250,9 +255,9 @@ function acceptFileChange(path: string): boolean {
   return true;
 }
 
-export function toast(kind: ToastKind, text: string): Toast {
+export function toast(kind: ToastKind, text: string, href?: string): Toast {
   toastSeq += 1;
-  return { id: toastSeq, kind, text };
+  return href ? { id: toastSeq, kind, text, href } : { id: toastSeq, kind, text };
 }
 
 function withToast(state: DataState, kind: ToastKind, text: string): Partial<DataState> {

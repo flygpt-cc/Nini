@@ -3490,6 +3490,18 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '发送消息会由后端报错，仍可继续编辑会话。',
     en: 'Sending still goes through the daemon, which will report the error.',
   },
+  'agents.auth.required': {
+    zh: '需要登录',
+    en: 'Login required',
+  },
+  'agents.auth.open': {
+    zh: '打开登录链接',
+    en: 'Open login link',
+  },
+  'agents.auth.createFailed': {
+    zh: '该 agent 需要登录后才能新建会话，请打开登录链接完成登录后重试。',
+    en: 'This agent needs a login before a new session can start. Open the login link, then retry.',
+  },
   /* Phase 4 — browse an agent's own session log (`agents.history`). */
   'agentHistory.entry': {
     zh: 'Agent 历史',

@@ -8,6 +8,20 @@
  * look exactly like the single-agent console (nothing rendered).
  */
 
+/**
+ * A login an agent announced (`adapter.auth_required`). Additive: a daemon that
+ * never emits the event answers `auth: null` and a client renders nothing.
+ */
+export interface AgentAuth {
+  required: true;
+  /** The URL a human must open (never a token). */
+  url: string;
+  /** The agent's configured auth method id, when it named one. */
+  method: string | null;
+  /** e.g. `external` (WorkBuddy) or `null`. */
+  provider: string | null;
+}
+
 /** One row of `GET /api/agents` / `/api/info.agents`. */
 export interface AgentInfo {
   id: string;
@@ -28,6 +42,8 @@ export interface AgentInfo {
   caps: Record<string, boolean>;
   /** Why the agent cannot serve a turn (spawn/handshake failure), else `null`. */
   error: string | null;
+  /** A pending browser login, or `null` (the common case). */
+  auth: AgentAuth | null;
 }
 
 export interface AgentCatalogue {
@@ -84,6 +100,38 @@ export function isMultiAgent(capabilities: unknown): boolean {
   return Array.isArray(capabilities) && capabilities.includes(AGENTS_MULTI);
 }
 
+/**
+ * `items[].auth` → the login block, or `null`.
+ *
+ * Only an explicit `required: true` with a non-empty `url` counts: an older
+ * daemon (no field), a `null`, or a malformed object must render **no** login
+ * badge, never a dead link.
+ */
+export function parseAgentAuth(value: unknown): AgentAuth | null {
+  const r = rec(value);
+  if (r.required !== true) return null;
+  const url = str(r.url).trim();
+  if (!url) return null;
+  const method = str(r.method).trim();
+  const provider = str(r.provider).trim();
+  return { required: true, url, method: method || null, provider: provider || null };
+}
+
+/**
+ * The login URL a failed `POST /api/sessions` carried (`auth_required`), or `''`.
+ *
+ * The bridge's `AcpAuthRequired` travels as `{code:"auth_required", auth_url}`;
+ * the body may also use `url`, so both spellings are accepted. Any other error
+ * returns `''` and the caller keeps its generic copy.
+ */
+export function authUrlFromError(error: unknown): string {
+  const record = rec(error);
+  if (record.code !== 'auth_required') return '';
+  const body = rec(record.body);
+  const url = str(body.auth_url).trim() || str(body.url).trim() || str(record.auth_url).trim();
+  return url;
+}
+
 /** One catalogue row; `null` when it has no usable id. */
 export function parseAgent(raw: unknown): AgentInfo | null {
   const r = rec(raw);
@@ -109,6 +157,7 @@ export function parseAgent(raw: unknown): AgentInfo | null {
     capabilities,
     caps,
     error: error || null,
+    auth: parseAgentAuth(r.auth),
   };
 }
 

@@ -136,6 +136,15 @@ class CoreAgentRuntime:
         return 0
 
     @property
+    def auth(self) -> None:
+        """The built-in runtime can never need a browser login (ADR-0006).
+
+        `/api/agents` carries an ``auth`` block for external agents that announced
+        one; this row stays ``null`` so a client never renders a dead login link.
+        """
+        return None
+
+    @property
     def runtime_error(self) -> str | None:
         return getattr(self.runtime, "runtime_error", None)
 

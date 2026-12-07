@@ -32,6 +32,7 @@ from nini_protocol import Session as WireSession
 
 from .config import AdapterSpec
 from .errors import (
+    AdapterAuthRequired,
     AdapterFailed,
     AdapterProtocolError,
     AdapterSessionBusy,
@@ -747,6 +748,20 @@ class RemoteRuntime:
             return ValueError(exc.message)
         if exc.code == METHOD_NOT_FOUND:
             return NotImplementedError(f"adapter does not implement {exc.message}")
+        # An adapter's `auth_required` is *actionable* (open this URL), not a
+        # generic failure: carry the detail across the seam instead of dropping
+        # it, or the client can never show the login link.
+        if exc.data.get("code") == "auth_required":
+            return AdapterAuthRequired(
+                exc.message,
+                auth_url=_str_or_none(exc.data.get("auth_url")),
+                method=_str_or_none(exc.data.get("method")),
+                available=exc.data.get("available")
+                if isinstance(exc.data.get("available"), list)
+                else None,
+                acp_message=_str_or_none(exc.data.get("acp_message")),
+                data=dict(exc.data),
+            )
         return AdapterFailed(f"[{exc.name}] {exc.message}")
 
     # -------------------------------------------------------------- Runtime API
@@ -1052,6 +1067,10 @@ class RemoteRuntime:
     def wire_seq(self) -> int:
         """Last wire-ish seq stamped on `replay()`/`subscribe()` events."""
         return self._wire_seq
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 class _RemoteError(Exception):

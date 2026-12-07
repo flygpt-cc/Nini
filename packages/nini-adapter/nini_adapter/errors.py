@@ -9,6 +9,9 @@ the SDK must never hard-require nini-core.
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from typing import Any
+
 try:  # pragma: no cover - depends on the install set
     from nini_core.errors import NiniError as _HostError
 
@@ -32,6 +35,36 @@ class AdapterFailed(_HostError):
 
     code = "adapter_failed"
     http_status = 502
+
+
+class AdapterAuthRequired(AdapterFailed):
+    """The agent wants ``authenticate`` first; the login URL rides along.
+
+    An adapter reports this in ``error.data`` (``code="auth_required"`` plus
+    ``auth_url``/``method``/``available``). Without a typed host-side error the
+    proxy used to collapse it into a bare ``adapter_failed``: the client saw
+    "failed" and the login URL was gone, so "new session" could only spin.
+    """
+
+    code = "auth_required"
+    http_status = 502
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        auth_url: str | None = None,
+        method: str | None = None,
+        available: Sequence[str] | None = None,
+        acp_message: str | None = None,
+        data: Mapping[str, Any] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.auth_url = auth_url
+        self.method = method
+        self.available = list(available) if available else None
+        self.acp_message = acp_message
+        self.data: dict[str, Any] = dict(data or {})
 
 
 class AdapterUnavailable(AdapterFailed):
@@ -190,6 +223,7 @@ class PinUnsupported(_HostError):
 
 
 __all__ = [
+    "AdapterAuthRequired",
     "AdapterConfigError",
     "AdapterFailed",
     "AdapterProtocolError",

@@ -22,6 +22,7 @@ from .config import (
     resolve_spec,
 )
 from .errors import (
+    AdapterAuthRequired,
     AdapterConfigError,
     AdapterFailed,
     AdapterProtocolError,
@@ -62,6 +63,7 @@ __all__ = [
     "METHODS",
     "SESSION_BUSY",
     "SESSION_NOT_FOUND",
+    "AdapterAuthRequired",
     "AdapterConfigError",
     "AdapterError",
     "AdapterFailed",

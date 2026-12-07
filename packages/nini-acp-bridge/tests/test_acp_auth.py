@@ -12,6 +12,7 @@ These tests pin the adapter side of that contract against ``fake_agent.py``.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import signal
@@ -20,6 +21,7 @@ from pathlib import Path
 
 import pytest
 from acp_helpers import Harness, read_calls, read_log, running_bridge
+from nini_acp_bridge.bridge import DEFAULT_SESSION_NEW_AUTH_WAIT, AcpAuthRequired
 
 pytestmark = pytest.mark.asyncio
 
@@ -384,3 +386,92 @@ async def test_prompt_reports_the_url_when_the_login_is_still_pending(tmp_path: 
     assert error["data"]["code"] == "auth_required"
     assert error["data"]["auth_url"].startswith("https://www.workbuddy.cn/login")
     assert read_calls(calls).count("authenticate") == 1  # waiting ≠ re-login
+
+
+# ---------------------------------------------------------------------------
+# 11. a successful authenticate announces `adapter.auth_ok` exactly once
+# ---------------------------------------------------------------------------
+
+
+async def test_successful_authenticate_emits_auth_ok_once(tmp_path: Path, fake) -> None:
+    command, _log = fake(advertise_auth="internal", auth_url=True)
+    async with running_bridge(tmp_path, command, auth_method="internal") as (_bridge, harness):
+        await harness.result("initialize", {"protocol": 1})
+        events = await harness.wait_type("adapter.auth_ok", timeout=5.0)
+        # Give a wrong second emit a chance to land before counting.
+        await asyncio.sleep(0.1)
+        events = harness.events()
+
+    ok = [event for event in events if event["type"] == "adapter.auth_ok"]
+    assert len(ok) == 1
+    assert ok[0]["data"]["method"] == "internal"
+    # The userinfo blob the fake returns names the account.
+    assert ok[0]["data"]["user"] == "fake-user"
+
+
+# ---------------------------------------------------------------------------
+# 12. session/new fails fast (short wait) instead of holding the client 120s
+# ---------------------------------------------------------------------------
+
+
+async def test_session_new_fails_fast_when_login_is_pending(tmp_path: Path, fake) -> None:
+    command, _log = fake(
+        mode="fail",
+        advertise_auth="internal",
+        auth_url=True,
+        auth_block=True,
+        fail_new=True,
+    )
+    async with running_bridge(
+        tmp_path,
+        command,
+        auth_method="internal",
+        auth_timeout=60.0,
+        auth_retry_wait=5.0,
+        session_new_auth_wait=0.3,
+    ) as (bridge, harness):
+        await harness.result("initialize", {"protocol": 1})
+        await harness.wait_type("adapter.auth_required", timeout=5.0)
+        started = time.monotonic()
+        with pytest.raises(AcpAuthRequired) as info:
+            await bridge.create_session()
+        elapsed = time.monotonic() - started
+        # The background login keeps running for the browser to finish.
+        assert bridge._auth_task is not None and not bridge._auth_task.done()
+
+    assert elapsed < 1.5  # ~session_new_auth_wait, nowhere near auth_retry_wait
+    assert info.value.data["code"] == "auth_required"
+    assert info.value.data["auth_url"].startswith("https://www.workbuddy.cn/login")
+    # The default really is the 10s the requirement asks for.
+    assert DEFAULT_SESSION_NEW_AUTH_WAIT == 10.0
+
+
+# ---------------------------------------------------------------------------
+# 13. a turn still uses the long auth_retry_wait (regression: must not speed up)
+# ---------------------------------------------------------------------------
+
+
+async def test_session_prompt_still_waits_the_full_retry_budget(tmp_path: Path, fake) -> None:
+    command, _log = fake(
+        mode="fail",
+        advertise_auth="internal",
+        auth_url=True,
+        auth_block=True,
+    )
+    async with running_bridge(
+        tmp_path,
+        command,
+        auth_method="internal",
+        auth_timeout=60.0,
+        auth_retry_wait=0.8,
+        session_new_auth_wait=0.2,
+    ) as (bridge, harness):
+        await harness.result("initialize", {"protocol": 1})
+        await harness.wait_type("adapter.auth_required", timeout=5.0)
+        started = time.monotonic()
+        with pytest.raises(AcpAuthRequired):
+            await bridge._call("session/prompt", {"sessionId": "ses_x", "prompt": []})
+        elapsed = time.monotonic() - started
+
+    assert elapsed >= 0.6  # bounded by auth_retry_wait, not by session_new_auth_wait
+    assert elapsed < 5.0
