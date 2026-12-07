@@ -2190,6 +2190,30 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '凭据只报告 has_key，永不返回',
     en: 'Credentials are only reported as has_key, never returned',
   },
+  'mobile.modelSheet.switched': {
+    zh: '已切换当前会话的模型：{model}',
+    en: 'Switched this session to {model}',
+  },
+  'mobile.modelSheet.onlyNew': {
+    zh: '该服务不支持切换已有会话的模型，这里的选择仅对新会话生效。',
+    en: 'This service cannot switch an existing conversation; this pick applies to new sessions only.',
+  },
+  'mobile.modelSheet.switchInvalid': {
+    zh: '模型标识格式不对（应为 provider/model），请重新选择',
+    en: 'That model reference is malformed (expected provider/model); pick again',
+  },
+  'mobile.modelSheet.switchMissing': {
+    zh: '服务端模型目录里没有这个模型，刷新目录后再选',
+    en: 'The service catalogue does not list this model; refresh and pick again',
+  },
+  'mobile.modelSheet.switchUnsupported': {
+    zh: '该服务版本不支持切换已有会话的模型，请升级 service',
+    en: 'This service version cannot switch a conversation’s model; upgrade the service',
+  },
+  'mobile.modelSheet.switchFailed': {
+    zh: '切换模型失败',
+    en: 'Could not switch the model',
+  },
   'mobile.modelChip.none': {
     zh: '模型',
     en: 'Model',
@@ -2338,6 +2362,10 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.error.notConnected.rename': {
     zh: '未连接 service，无法重命名会话',
     en: 'Not connected to the service; cannot rename the session',
+  },
+  'mobile.error.notConnected.model': {
+    zh: '未连接 service，无法切换模型',
+    en: 'Not connected to the service; cannot switch the model',
   },
   'mobile.error.notConnected.prompt': {
     zh: '未连接 service，无法发送消息',
