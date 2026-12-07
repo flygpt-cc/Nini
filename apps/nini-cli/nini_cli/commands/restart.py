@@ -687,6 +687,11 @@ def run_helper(
         if attempt < max(attempts, 1):
             sleep(HELPER_RETRY_DELAY_S)
     append_log(log_path, f"restart failed: {error}")
+    append_log(
+        log_path,
+        "recover: nini serve --detach --host "
+        f"{state.host} --port {state.port} --workspace {state.workspace}",
+    )
     _mark_failure(home_path, error)
     return 1
 

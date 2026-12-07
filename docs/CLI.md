@@ -78,6 +78,13 @@
     nini-cli`）。**始终使用运行 `nini` 的那个解释器**（`sys.executable`）。
   - `--check` 只读：PyPI JSON 的版本 vs 本地；任何网络错误都非零退出，且不安装、不重启。
   - 升级后默认 `restart`（服务没在跑则跳过并提示）；`--no-restart` 只升级。
+- 远程重启（手机 / 桌面经 relay 也能触发）：`POST /api/service/restart`（与 `/api/*` 相同的 Bearer
+  token）→ `202 {"restarting":true,"pid":…,"version":…,"wait":false}`；窗口内重复请求 →
+  `409 restart_in_progress`；`/api/info.capabilities` 含 `service.restart`，
+  `/api/info.restart` 给 `{requested_at,last_error}`（都没有时省略）。服务端派生一个脱离当前进程的
+  助手（`nini restart --helper --wait-for-pid <pid>`）：等旧 pid 消失、端口释放后重新
+  `nini serve --detach`，步骤写入 `<NINI_HOME>/logs/restart.log`，失败重试一次后把
+  `last_restart_error` 落进 `service.json`。
 
 ### 会话 / 流式
 

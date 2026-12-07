@@ -28,6 +28,7 @@ from nini_service.mcp_api import McpFacade, config_path
 from nini_service.mcp_api import router as mcp_router
 from nini_service.providers_api import router as providers_router
 from nini_service.relay import RelayClient
+from nini_service.restart_api import router as restart_router
 from nini_service.routes import router as api_router
 from nini_service.runtime import DisabledPty, create_runtime, pty_manager_for
 from nini_service.security import TokenAuthMiddleware
@@ -123,6 +124,7 @@ def create_app(
     )
     app.include_router(api_router)
     app.include_router(insights_router)
+    app.include_router(restart_router)
     app.include_router(workspaces_router)
     app.include_router(providers_router)
     app.include_router(mcp_router)
