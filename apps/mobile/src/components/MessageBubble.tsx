@@ -72,6 +72,10 @@ export interface MessageBubbleProps {
   /** One-second ticker for `pending` seconds (never a local timeout). */
   steerNow?: number;
   onSteerLongPress?(chip: SteerChip): void;
+  /** `partId → 1-based reasoning step` (the marker's `第 N 步`). */
+  reasoningSteps?: Map<string, number>;
+  /** Tap on a reasoning marker → the screen's full-text sheet. */
+  onOpenReasoning?(text: string, step: number): void;
 }
 
 export function MessageBubble({
@@ -80,6 +84,8 @@ export function MessageBubble({
   chips = [],
   steerNow = 0,
   onSteerLongPress,
+  reasoningSteps,
+  onOpenReasoning,
 }: MessageBubbleProps) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -144,6 +150,8 @@ export function MessageBubble({
             frameWidth={frameWidth}
             time={message.created_at}
             streaming={message.status === 'streaming'}
+            step={reasoningSteps?.get(part.id)}
+            onOpenReasoning={onOpenReasoning}
           />
         ))}
         {tools.length > 0 ? (

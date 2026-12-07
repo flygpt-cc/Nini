@@ -46,6 +46,10 @@ export interface ToolRunRowProps {
   durationMs?: number | null;
   /** Inside a bubble (inline run): no outer margin, tighter corner. */
   inline?: boolean;
+  /** `partId → 1-based reasoning step` (marker copy, see `PartRow`). */
+  reasoningSteps?: Map<string, number>;
+  /** Tap on a reasoning marker → the screen's full-text sheet. */
+  onOpenReasoning?(text: string, step: number): void;
 }
 
 /**
@@ -61,7 +65,13 @@ const SEGMENT_TONE: Record<string, 'neutral' | 'error' | 'brand' | 'success'> = 
   'chat.tools.approved': 'success',
 };
 
-export function ToolRunRow({ parts, durationMs, inline = false }: ToolRunRowProps) {
+export function ToolRunRow({
+  parts,
+  durationMs,
+  inline = false,
+  reasoningSteps,
+  onOpenReasoning,
+}: ToolRunRowProps) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [open, setOpen] = useState(false);
@@ -80,6 +90,8 @@ export function ToolRunRow({ parts, durationMs, inline = false }: ToolRunRowProp
           time={entry.time}
           streaming={entry.streaming === true}
           frameWidth={undefined}
+          step={reasoningSteps?.get(entry.part.id)}
+          onOpenReasoning={onOpenReasoning}
         />
       ))}
     </View>

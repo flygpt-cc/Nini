@@ -1,29 +1,28 @@
 /**
- * Reasoning block geometry (design §6.3).
+ * Reasoning block geometry (design §6.3, second pass).
  *
- * 用户反馈（2026-12-07）：「回合内每一步的推理内容不断闪现，应该是设置最大视觉高度
- * 保证内容不会上下闪动，可以省略文本。」
+ * 用户反馈（2026-12-07）：「还是上下闪动，不如固定距离输入框的保留安全距离，
+ * 这个区域高度内展示推理内容，平滑的切换每步推理内容」。
  *
- * A streaming reasoning part grows line by line. If the block tracks that growth
- * the whole transcript jitters, so the visible block is capped at
- * {@link REASONING_MAX_LINES} lines while the turn is streaming; the rest is
- * clipped (with a fade) until the user expands it.
+ * 上一版把折叠块限高 6 行，但块仍在会话流里，内容一变列表就重排。这一版会话流里
+ * 只留**一行常量高度的标记**（`▸ 推理 · 第 3 步`），正文整体移到输入框上方的固定
+ * 高度区域（`transcript/reasoning-pane.ts` + `components/ReasoningPane.tsx`）。
  *
- * The folded label follows the same rule: **no count while streaming** (a number
- * that changes every delta is itself flicker), the line count only once the
- * message stopped streaming.
+ * 因此这里只剩两件事：
+ *
+ *   1. 标记的固定行高 —— 无论推理文本有多少 token，行高都不变；
+ *   2. 标记文案 —— 只带**步骤号**（步骤边界才变），不带逐 token 变化的行数。
+ *
+ * 正文的完整行数只在点击后的大块视图（`ReasoningSheet`）里显示一次。
  *
  * No React / RN imports: the node test suite imports this file directly.
  */
 
-/** Visible lines before the block clips; the "展开全部" toggle lifts the cap. */
-export const REASONING_MAX_LINES = 6;
-
-/** `reasoningText.lineHeight` in `PartRow.tsx` — keep the two in lockstep. */
-export const REASONING_LINE_HEIGHT = 19;
-
-/** 6 × 19 = 114pt: the hard visual ceiling of a folded reasoning block. */
-export const REASONING_MAX_HEIGHT = REASONING_MAX_LINES * REASONING_LINE_HEIGHT;
+/**
+ * Height of the one-line marker inside the transcript, in points.
+ * Pinned rather than derived from the font: a wrapped line must not grow the row.
+ */
+export const REASONING_MARKER_HEIGHT = 16;
 
 /** Newline-delimited line count; a blank part counts as zero lines. */
 export function reasoningLineCount(text: string): number {
@@ -32,37 +31,23 @@ export function reasoningLineCount(text: string): number {
   return value.replace(/\r\n?/g, '\n').split('\n').length;
 }
 
-/**
- * Lines the block actually shows: while streaming the count never exceeds the
- * cap, so growth cannot change the height. Once the turn ended the full count
- * comes back (the caller may still clip, but a finished block is not expected
- * to grow).
- */
-export function reasoningLines(text: string, streaming: boolean): number {
-  const lines = reasoningLineCount(text);
-  return streaming ? Math.min(lines, REASONING_MAX_LINES) : lines;
-}
-
-/** True when the text has more lines than the folded block can show. */
-export function reasoningOverflows(text: string): boolean {
-  return reasoningLineCount(text) > REASONING_MAX_LINES;
-}
-
-export interface ReasoningLabelArgs {
+export interface ReasoningMarkerArgs {
   /** Localised word (`model.reasoning` → 推理 / reasoning). */
   word: string;
-  /** Localised unit for the count (`行` / `lines`). */
-  unit: string;
-  /** Total lines (only painted when the turn is not streaming). */
-  lines: number;
-  streaming: boolean;
+  /** 1-based step within the turn (0 = unknown, the marker then drops it). */
+  step: number;
+  /** Localised step template (`mobile.reasoning.step` → `第 {n} 步`). */
+  template: string;
 }
 
 /**
- * The folded label. Stable while streaming (`▸ 推理`), counted when finished
- * (`▸ 推理 · 12 行`) — the count is derived from `lines`, never from a timer.
+ * The one-line marker: `▸ 推理 · 第 3 步`.
+ *
+ * The step changes only when the turn moves to a new reasoning part — never per
+ * delta — so the label is stable while a step streams (the old rule 「live 时不出
+ * 行数」 survives as 「不出会逐 token 变化的量」).
  */
-export function reasoningLabel({ word, unit, lines, streaming }: ReasoningLabelArgs): string {
-  if (streaming || lines <= 0) return word;
-  return `${word} · ${lines} ${unit}`;
+export function reasoningMarkerLabel({ word, step, template }: ReasoningMarkerArgs): string {
+  if (!Number.isFinite(step) || step < 1) return word;
+  return `${word} · ${template.replace('{n}', String(Math.floor(step)))}`;
 }

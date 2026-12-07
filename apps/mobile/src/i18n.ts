@@ -1154,19 +1154,17 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '推理',
     en: 'reasoning',
   },
-  // Design §6.3: the folded reasoning block. The unit only appears once the
-  // turn finished — a live count would change on every delta.
+  // Design §6.3: the transcript only paints `▸ 推理 · 第 N 步`; the full text and
+  // its line count live in the sheet, so `unit` is only used there.
   'mobile.reasoning.unit': {
     zh: '行',
     en: 'lines',
   },
-  'mobile.reasoning.expandAll': {
-    zh: '展开全部',
-    en: 'Show all',
-  },
-  'mobile.reasoning.collapse': {
-    zh: '收起',
-    en: 'Show less',
+  // Step number in the marker / pane header. It changes only at a step
+  // boundary — never per delta — so it cannot flicker.
+  'mobile.reasoning.step': {
+    zh: '第 {n} 步',
+    en: 'step {n}',
   },
   'model.noKey': {
     zh: '未配置 key',

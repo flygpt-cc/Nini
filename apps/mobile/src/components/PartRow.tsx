@@ -5,26 +5,20 @@
  * exact same widgets as prose does (design §3.3: 「展开 = 现有的单条实现原样复用」):
  *
  *   - `tool`      → `ToolCard` (its own fold + `time` from the owning message);
- *   - `reasoning` → one collapsed line (`▸ 推理`), expanded on tap — the Web
- *     console's `<details class="reasoning">` in RN form. The open block is
- *     capped at {@link REASONING_MAX_LINES} lines so a streaming part cannot
- *     keep changing its height (design §6.3); 「展开全部」 lifts the cap;
+ *   - `reasoning` → **one constant-height line** (`▸ 推理 · 第 3 步`). The body is
+ *     not inline at all any more: the live text streams in the fixed pane above
+ *     the composer (`ReasoningPane`), and a tap on the marker opens the full
+ *     text in `ReasoningSheet`. Nothing here grows with a token, which is what
+ *     keeps the transcript from re-flowing mid-turn;
  *   - `file`      → image thumbnail / filename chip (docs/UPLOADS.md);
  *   - `text`      → markdown for the assistant, literal for the user.
  */
 
-import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { TextLayoutEvent } from 'react-native';
 
 import type { Part } from '../api/types';
 import { t } from '../i18n';
-import {
-  REASONING_MAX_HEIGHT,
-  REASONING_MAX_LINES,
-  reasoningLabel,
-  reasoningLineCount,
-} from '../transcript/reasoning';
+import { REASONING_MARKER_HEIGHT, reasoningMarkerLabel } from '../transcript/reasoning';
 import { radius, spacing, useThemedStyles, type Palette } from '../theme';
 import { isImageAttachment } from '../uploads/attachment';
 import { AttachmentImage } from './AttachmentImage';
@@ -39,84 +33,54 @@ export interface PartRowProps {
   frameWidth?: number;
   /** ISO `created_at` of the owning message (§3.3: the card's own wall clock). */
   time?: string;
-  /** The owning message is still streaming (label counts stay hidden). */
+  /** The owning message is still streaming (marker copy stays step-based). */
   streaming?: boolean;
+  /** 1-based step within the turn (from `reasoningStepMap`, 0 = unknown). */
+  step?: number;
+  /** Tap on the reasoning marker → full text in the screen's sheet. */
+  onOpenReasoning?(text: string, step: number): void;
 }
 
 /**
- * Reasoning is folded by default; the label is the only thing on screen. The
- * open block never grows past {@link REASONING_MAX_HEIGHT} unless the user asked
- * for everything, and the fade + toggle appear only once the turn finished —
- * during streaming a changing control would be the same flicker we removed.
+ * The transcript's only representation of reasoning: one line, fixed height.
+ *
+ * `numberOfLines={1}` + `REASONING_MARKER_HEIGHT` are the guarantee: whatever
+ * the text length, this row measures exactly 16pt (plus the row's own padding),
+ * so a streamed delta cannot change the list's layout.
  */
-function ReasoningRow({ part, streaming = false }: { part: Part; streaming?: boolean }) {
+function ReasoningMarker({
+  part,
+  step = 0,
+  streaming = false,
+  onOpen,
+}: {
+  part: Part;
+  step?: number;
+  streaming?: boolean;
+  onOpen?: (text: string, step: number) => void;
+}) {
   const styles = useThemedStyles(makeStyles);
-  const [open, setOpen] = useState(false);
-  const [showAll, setShowAll] = useState(false);
-  // Visual lines (wrapped long lines count too) measured by the native text
-  // layout; the newline count is the floor before the first layout pass.
-  const [measuredLines, setMeasuredLines] = useState(0);
   const text = part.text ?? '';
   if (!text.trim()) return null;
-  const lines = Math.max(reasoningLineCount(text), measuredLines);
-  const overflow = lines > REASONING_MAX_LINES;
-  // While streaming the cap holds no matter what the user tapped: the block
-  // must not grow mid-turn (the toggle is hidden until the turn ends anyway).
-  const showEverything = showAll && !streaming;
-  const clipped = !showEverything;
-  const label = reasoningLabel({
+  const label = reasoningMarkerLabel({
     word: t('model.reasoning'),
-    unit: t('mobile.reasoning.unit'),
-    lines,
-    streaming,
+    step,
+    template: t('mobile.reasoning.step'),
   });
-  const onTextLayout = (event: TextLayoutEvent) => {
-    const count = event.nativeEvent.lines.length;
-    if (count !== measuredLines) setMeasuredLines(count);
-  };
   return (
-    <View style={styles.reasoning}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded: open }}
-        onPress={() => setOpen((value) => !value)}
-        hitSlop={8}
-      >
-        <Text style={styles.reasoningLabel}>
-          {open ? '▾' : '▸'} {label}
-        </Text>
-      </Pressable>
-      {open ? (
-        <>
-          <View style={clipped ? styles.reasoningCap : undefined}>
-            <Text style={styles.reasoningText} selectable onTextLayout={onTextLayout}>
-              {text}
-            </Text>
-            {clipped && overflow ? (
-              <View pointerEvents="none" style={styles.reasoningFade}>
-                <View style={[styles.fadeBand, { opacity: 0.2 }]} />
-                <View style={[styles.fadeBand, { opacity: 0.5 }]} />
-                <View style={[styles.fadeBand, { opacity: 0.8 }]} />
-              </View>
-            ) : null}
-          </View>
-          {overflow && !streaming ? (
-            <Pressable
-              accessibilityRole="button"
-              accessibilityState={{ expanded: showAll }}
-              onPress={() => setShowAll((value) => !value)}
-              hitSlop={8}
-            >
-              <Text style={styles.reasoningToggle}>
-                {showAll
-                  ? `▴ ${t('mobile.reasoning.collapse')}`
-                  : `▾ ${t('mobile.reasoning.expandAll')}`}
-              </Text>
-            </Pressable>
-          ) : null}
-        </>
-      ) : null}
-    </View>
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      accessibilityState={{ busy: streaming }}
+      testID={`reasoning-marker-${part.id}`}
+      onPress={() => onOpen?.(text, step)}
+      hitSlop={8}
+      style={styles.reasoning}
+    >
+      <Text style={styles.reasoningLabel} numberOfLines={1}>
+        ▸ {label}
+      </Text>
+    </Pressable>
   );
 }
 
@@ -126,10 +90,15 @@ export function PartRow({
   frameWidth,
   time,
   streaming = false,
+  step = 0,
+  onOpenReasoning,
 }: PartRowProps) {
   const styles = useThemedStyles(makeStyles);
   if (part.type === 'tool') return <ToolCard part={part} time={time} />;
-  if (part.type === 'reasoning') return <ReasoningRow part={part} streaming={streaming} />;
+  if (part.type === 'reasoning')
+    return (
+      <ReasoningMarker part={part} step={step} streaming={streaming} onOpen={onOpenReasoning} />
+    );
   if (part.type === 'file') {
     // docs/UPLOADS.md: image attachments render as a thumbnail that opens full
     // screen; anything else keeps the filename chip.
@@ -162,42 +131,19 @@ const makeStyles = (colors: Palette) =>
       color: colors.text,
     },
     reasoning: {
+      // A fixed 16pt row: the marker can never grow, whatever the part's text.
+      height: REASONING_MARKER_HEIGHT,
+      justifyContent: 'center',
       borderLeftWidth: 2,
       borderLeftColor: colors.lineStrong,
       paddingLeft: spacing.sm,
-      gap: 2,
+      overflow: 'hidden',
     },
     reasoningLabel: {
       fontSize: 10,
+      lineHeight: 14,
       textTransform: 'uppercase',
       letterSpacing: 0.5,
-      color: colors.faint,
-    },
-    reasoningText: {
-      fontSize: 13,
-      lineHeight: 19,
-      color: colors.muted,
-      fontStyle: 'italic',
-    },
-    /** The 6-line ceiling (`REASONING_MAX_HEIGHT`) and its bottom fade. */
-    reasoningCap: {
-      maxHeight: REASONING_MAX_HEIGHT,
-      overflow: 'hidden',
-    },
-    reasoningFade: {
-      position: 'absolute',
-      left: 0,
-      right: 0,
-      bottom: 0,
-      height: 24,
-      flexDirection: 'column',
-    },
-    fadeBand: {
-      flex: 1,
-      backgroundColor: colors.surface,
-    },
-    reasoningToggle: {
-      fontSize: 10,
       color: colors.faint,
     },
     fileChip: {
