@@ -68,6 +68,43 @@ async def seed(
     )
 
 
+async def seed_mirror(
+    runtime: Any,
+    project: str | None,
+    session_id: str,
+    *,
+    updated: float,
+    pinned: float | None = None,
+) -> None:
+    """An imported mirror (`source='opencode'`) that a project view must hide.
+
+    Production mirrors come from :meth:`import_upsert`, which stamps ``source``
+    but no ``project_id``; a mirror can still end up filed under a project (a
+    ``PATCH {"cwd"}`` re-files any row). That is precisely the row that used to
+    make a project page short: core returned it, the router then dropped it, and
+    `has_more` had already been computed on the un-dropped set.
+    """
+    await runtime.store.import_upsert(
+        source="opencode",
+        sessions=[
+            {
+                "id": session_id,
+                "source_id": session_id.removeprefix("oc_"),
+                "title": session_id,
+                "cwd": "/tmp/ws",
+                "status": "idle",
+                "created_at": stamp(updated),
+                "updated_at": stamp(updated),
+            }
+        ],
+    )
+    await runtime.store.update_session(
+        session_id,
+        project_id=project,
+        pinned_at=stamp(pinned) if pinned is not None else None,
+    )
+
+
 # ------------------------------------------------------------------- filing
 @pytest.mark.parametrize("kind", ["sqlite", "memory"])
 def test_create_session_files_it_under_its_root(kind: str, tmp_path: Path) -> None:
@@ -248,6 +285,85 @@ def test_list_projects_counts_roots_and_sorts_unused_last(tmp_path: Path) -> Non
             assert items[0]["path"] == str(used.resolve())
             assert items[-1]["path"] == str(unused.resolve())
             assert items[-1]["last_used"] is None
+        finally:
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "memory"])
+def test_project_page_is_never_short_from_imported_mirrors(kind: str, tmp_path: Path) -> None:
+    """A project page counts only core-owned rows, so `limit+1`/`has_more` agree.
+
+    The defect: core returned imported mirrors filed under the project, the
+    router dropped them afterwards, and a `limit=1` page went short (even empty)
+    while ``has_more`` still said ``True`` — a client reading "empty page = end"
+    stopped early. The filter now lives in the store, so the page length and
+    ``has_more`` are computed on the same set the client receives.
+    """
+
+    async def scenario() -> None:
+        runtime = await make_runtime(kind, tmp_path)
+        try:
+            # Two core rows and three mirrors, all filed under "pa". The mirrors
+            # are the *newest*, so an unfiltered page would serve them first and
+            # leave the core rows for later pages.
+            await seed(runtime, "pa", "ses_core1", updated=5)
+            await seed(runtime, "pa", "ses_core2", updated=4)
+            await seed_mirror(runtime, "pa", "oc_m1", updated=13)
+            await seed_mirror(runtime, "pa", "oc_m2", updated=12)
+            await seed_mirror(runtime, "pa", "oc_m3", updated=11)
+
+            # limit=1: walk the whole project. Every page is non-empty until the
+            # last one, and the two core rows come out exactly once.
+            page, has_more, cursor = await runtime.page_sessions(1, project_id="pa")
+            assert [item.id for item in page] == ["ses_core1"]
+            assert has_more is True
+            assert cursor is not None
+            seen = [item.id for item in page]
+            while has_more:
+                page, has_more, cursor = await runtime.page_sessions(1, cursor, project_id="pa")
+                assert page, "a project page before the end must never be empty"
+                seen.extend(item.id for item in page)
+            assert seen == ["ses_core1", "ses_core2"]
+            assert has_more is False
+
+            # limit=3 (> the real rows): the two core rows and a clean end.
+            page, has_more = await runtime.store.list_sessions_page(3, project_id="pa")
+            assert [row["id"] for row in page] == ["ses_core1", "ses_core2"]
+            assert has_more is False
+
+            # Regression: without `project_id` the machine-wide list is unchanged
+            # — imported mirrors are still there, newest first.
+            everything, _ = await runtime.store.list_sessions_page(10)
+            everything_ids = [row["id"] for row in everything]
+            assert everything_ids[:3] == ["oc_m1", "oc_m2", "oc_m3"]
+            assert {"ses_core1", "ses_core2"} <= set(everything_ids)
+
+            # Counting matches the page: mirrors are not project rows.
+            counts = await runtime.store.count_root_sessions(["pa"])
+            assert counts == {"pa": 2}
+        finally:
+            await runtime.stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("kind", ["sqlite", "memory"])
+def test_project_pins_exclude_imported_mirrors(kind: str, tmp_path: Path) -> None:
+    """`list_pinned_sessions(project_id=…)` returns core-held pins only."""
+
+    async def scenario() -> None:
+        runtime = await make_runtime(kind, tmp_path)
+        try:
+            await seed(runtime, "pa", "ses_core_pin", updated=2, pinned=5)
+            await seed_mirror(runtime, "pa", "oc_mirror_pin", updated=3, pinned=9)
+
+            pinned = await runtime.store.list_pinned_sessions(project_id="pa")
+            assert [row["id"] for row in pinned] == ["ses_core_pin"]
+            # Machine-wide pins still show the mirror (unchanged behaviour).
+            everything = await runtime.store.list_pinned_sessions()
+            assert [row["id"] for row in everything] == ["oc_mirror_pin", "ses_core_pin"]
         finally:
             await runtime.stop()
 

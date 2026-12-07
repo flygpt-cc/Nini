@@ -1388,7 +1388,13 @@ GET /api/sessions?project=<id | 绝对路径>&limit=&before=&include=&parent_id=
   `project_id`）。
 - **分页语义不变**：`has_more` / `next_before` 只描述**过滤后**的列表，游标在过滤条件内续页
   （`WHERE project_id = ?` 是每页查询的一部分），所以项目内翻页不重不漏，也不会把别的
-  项目的会话漏进来。"不重不漏"指行不重复、不跳过；一页的条数可能少于 `limit`，见 §37.5-3。
+  项目的会话漏进来。"不重不漏"指行不重复、不跳过；一页的条数不会因为"剔行"而短于实际
+  命中数。
+- **项目视图只含 core 自己持有的行**：导入镜像（`source` 非 NULL、属于别的 agent 的会话
+  副本）在 core 的分页 SQL 里就被排除（`WHERE project_id = ? AND source IS NULL`），
+  `limit + 1`、`has_more`、页长与 `GET /api/projects` 的 `sessions` 计数都基于同一结果集。
+  因此 `items: []` 确实表示项目里没有更多会话，客户端可以用"空页 = 到底"终止，而不必只
+  依赖 `has_more`。镜像行仍出现在不带 `project` 的全机器列表里。
 - **`include` / `parent_id` 与项目过滤正交**：`include=root`（缺省）在项目视图里仍然折叠
   子代理；`parent_id` 优先于 `include`，且子代理永远不跨项目（`?project=B&parent_id=<A 的
   父会话>` 得到空列表，而不是 A 的子代理）。
@@ -1499,10 +1505,3 @@ upsert `projects` 行并刷新 `last_used`，所以新会话立刻出现在 `GET
 2. **输入框新建会话若客户端未指定 `cwd`，会落到守护进程的 workspace 项目**。`cwd` 缺省时
    `RootSet.resolve` 回落到 `--workspace`，会话因此归档到 workspace 那个项目，而不是用户
    正在看的项目——客户端要在新建请求里显式传 `cwd` 才能落到想要的项目。
-3. **多 agent 守护进程上，项目视图的一页可能少于 `limit` 条**。分页在 core 的 SQL 里就按
-   `limit + 1` 取好（`has_more` 也是那一刻算的），之后 router 才把"导入镜像"（`source`
-   非 NULL、属于别的 agent 的副本）从 `items` 里剔掉；被剔的行不会补位，所以
-   `?project=&limit=1` 可能返回 `items: []` 而 `has_more: true`。**终止条件只能看
-   `has_more`，不能用 `items` 为空判断到底**——游标仍在推进，继续翻页最终收敛
-   （实测 16 根会话、1 条镜像时：`limit=1` 翻 15 页拿到 14 条唯一行，无重复）。
-   `sessions` 计数与这个剔除口径一致（只数 `source IS NULL` 的根会话）。

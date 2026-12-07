@@ -807,7 +807,11 @@ class AgentRouter:
                 # A core row may only *mirror* another agent's conversation (the
                 # opencode importer writes `oc_*` copies). Claiming one would
                 # bind it to core and mis-route its prompts, so it is hidden
-                # here exactly like `list_sessions` hides it.
+                # here exactly like `list_sessions` hides it. This is only a
+                # safety net now: the core store already restricts a project
+                # page to `source IS NULL` rows, so `has_more`/`limit+1` were
+                # computed on the very set returned and nothing is dropped here
+                # (a drop-after-page is what used to leave a page short).
                 owned = await self._owned_ids(runtime, [session.id for session in page])
                 tagged: list[WireSession] = []
                 for session in page:

@@ -861,6 +861,18 @@ class SqliteStore:
         lifted out of `items` and then be missing from the project's `pinned`
         block because it belonged to another project).
 
+        A project view is **core-owned rows only**: the multi-agent router serves
+        a project read from the core profile alone, and an imported mirror
+        (`source` set — e.g. an `oc_*` copy of an opencode session) is not
+        addressable there. Such rows are filtered out *inside this query*
+        (`AND source IS NULL`, only when `project_id` is set) rather than being
+        removed by the router afterwards, so `limit + 1` and `has_more` are
+        computed on the very set the caller will see. Filtering downstream would
+        leave a short — even empty — page while `has_more` still said `True`, and
+        a client that reads "empty page" as "end of list" would stop early.
+        Without `project_id` the query is byte-for-byte unchanged: the
+        machine-wide list still shows imported mirrors.
+
         `LIMIT ?` asks for `limit + 1` rows: the extra row is only there to
         answer `has_more` exactly (a page that happens to end on the last row
         must say `False`). Keyset paging (`< ts OR (= ts AND id <)`) keeps the
@@ -883,7 +895,7 @@ class SqliteStore:
         sql += "SELECT id FROM sessions WHERE pinned_at IS NOT NULL"
         args: list[Any] = []
         if project_id is not None:
-            sql += " AND project_id = ?"
+            sql += " AND source IS NULL AND project_id = ?"
             args.append(project_id)
         sql += f" ORDER BY {PINNED_ORDER_BY} LIMIT {PINNED_LIMIT})"
         if parent_id is not None:
@@ -892,7 +904,10 @@ class SqliteStore:
         elif not include_all:
             sql += " AND parent_id IS NULL"
         if project_id is not None:
-            sql += " AND project_id = ?"
+            # A project view is core-owned rows only (see the docstring): the
+            # imported mirrors the router hides live outside it, so they must
+            # never occupy one of the `limit` slots here either.
+            sql += " AND source IS NULL AND project_id = ?"
             args.append(project_id)
         if isinstance(before, datetime):
             sql += " AND updated_at < ?"
@@ -922,7 +937,9 @@ class SqliteStore:
         sql = "SELECT * FROM sessions WHERE pinned_at IS NOT NULL"
         args: list[Any] = []
         if project_id is not None:
-            sql += " AND project_id = ?"
+            # Core-owned rows only, exactly like the `items` page: an imported
+            # mirror is not a project pin (the router would hide it anyway).
+            sql += " AND source IS NULL AND project_id = ?"
             args.append(project_id)
         sql += f" ORDER BY {PINNED_ORDER_BY} LIMIT ?"
         args.append(size)
@@ -1895,7 +1912,10 @@ class MemoryStore:
             row
             for row in self.sessions.values()
             if row["id"] not in pinned_ids
-            and (project_id is None or row.get("project_id") == project_id)
+            and (
+                project_id is None
+                or (row.get("project_id") == project_id and not row.get("source"))
+            )
             and (
                 row.get("parent_id") == parent_id
                 if parent_id is not None
@@ -1930,7 +1950,11 @@ class MemoryStore:
         rows = [
             row
             for row in self.sessions.values()
-            if row.get("pinned_at") and (project_id is None or row.get("project_id") == project_id)
+            if row.get("pinned_at")
+            and (
+                project_id is None
+                or (row.get("project_id") == project_id and not row.get("source"))
+            )
         ]
         rows.sort(
             key=lambda row: (
@@ -2176,7 +2200,7 @@ class MemoryStore:
         wanted = {str(item) for item in project_ids if item}
         counts: dict[str, int] = {}
         for row in self.sessions.values():
-            if row.get("parent_id"):
+            if row.get("parent_id") or row.get("source"):
                 continue
             pid = str(row.get("project_id") or "")
             if pid in wanted:
