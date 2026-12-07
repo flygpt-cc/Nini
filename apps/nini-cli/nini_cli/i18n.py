@@ -314,6 +314,37 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.card.collapse": ("ctrl+t 折叠", "ctrl+t collapse"),
     "tui.card.expand": ("ctrl+t 展开", "ctrl+t expand"),
     "tui.card.expandCount": ("ctrl+t 展开 · {n} 行", "ctrl+t expand · {n} lines"),
+    # -- unified transcript blocks (design 2026-12-07 §3.2 / §4 / §5.2) ------
+    # The folded run header: `⚙ 12 次工具调用 · 2 失败 · 41s`. The keys are the
+    # shared `chat.tools.*` family Web uses; TUI keeps its own `tui.tools.*`
+    # entry so the two catalogs stay 1:1 without importing web copy.
+    "tui.tools.summary": ("{n} 次工具调用", "{n} tool calls"),
+    "tui.tools.failed": ("{n} 失败", "{n} failed"),
+    "tui.tools.denied": ("{n} 拒绝", "{n} denied"),
+    "tui.tools.active": ("{n} 进行中", "{n} running"),
+    "tui.tools.approved": ("{n} 次批准", "{n} approved"),
+    # A background job's state inside the tail row's expanded detail. Card rows
+    # print the ASCII token name instead (`done`/`denied`/`failed`), so the
+    # ledger reads the same in every language.
+    "tui.status.running": ("运行中", "running"),
+    # §29.2 notice: why a turn ended without prose (one line inside the row).
+    "tui.notice.empty": ("空响应 · 服务没有返回内容", "Empty response · nothing came back"),
+    "tui.notice.toolsOnly": ("只跑了工具，没有正文", "Tools only, no prose"),
+    "tui.notice.maxIterations": ("到达工具步数上限", "Tool step cap reached"),
+    # A failed turn: one terminal row with the machine code (§2.2 `error`).
+    "tui.error.line": ("失败 · {code}", "Failed · {code}"),
+    # §5.2 tail rows — aggregates only; the detail lives behind the expand.
+    "tui.subagent.row": (
+        "{total} 个子代理 · {running} 运行中",
+        "{total} subagents · {running} running",
+    ),
+    "tui.subagent.done": ("{total} 个子代理", "{total} subagents"),
+    "tui.background.row": (
+        "{total} 个后台任务 · {running} 运行中",
+        "{total} background jobs · {running} running",
+    ),
+    "tui.background.done": ("{total} 个后台任务", "{total} background jobs"),
+    "tui.background.job": ("{id} · {command} · {status}", "{id} · {command} · {status}"),
     "tui.time.now": ("刚刚", "now"),
     "tui.time.yesterday": ("昨天", "yesterday"),
     "tui.key.unbound": ("(未绑定)", "(unbound)"),

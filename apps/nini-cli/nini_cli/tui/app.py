@@ -1028,6 +1028,10 @@ class NiniTUIApp(App[None]):
             policy=change.policy_changed,
             steers=change.steer_changed,
         )
+        if change.permissions_changed:
+            # §4 `approved` is a live-only overlay on the folded rows: a decision
+            # does not change the block sequence, so only those rows repaint.
+            self.transcript.refresh_approvals()
         self._refresh_hint()
         self._refresh_approval()
         self._sync_motion()

@@ -595,6 +595,10 @@ async def test_plain_text_hover_does_not_write_or_repaint_neither() -> None:
 async def test_tool_card_hover_marks_the_card_clickable() -> None:
     async with _App(messages=_tool_history()) as (app, pilot):
         transcript = app.transcript
+        # The tool-only message folds into a run: open it so the card (local 1,
+        # under the header) is the clickable object this case is about.
+        transcript.expand_all_runs()
+        await pilot.pause()
         index = next(i for i, block in enumerate(transcript._blocks) if block.cards)
         start = transcript._starts[index]
         transcript.scroll_to(y=max(0, start - 1), animate=False)

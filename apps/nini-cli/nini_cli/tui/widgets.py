@@ -34,6 +34,7 @@ from textual.widgets.text_area import TextAreaTheme
 
 from nini_cli.config import SCROLLBAR_MODES
 from nini_cli.i18n import t
+from nini_cli.tui import blocks as tblocks
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash
 from nini_cli.tui.keymap import ACTIONS, Keymap
@@ -44,15 +45,20 @@ from nini_cli.tui.render import (
     emphasize_card,
     empty_transcript,
     relative_time,
+    render_background_block,
     render_checkpoint_marker,
     render_earlier,
+    render_error_block,
     render_loading,
     render_message,
     render_opening,
     render_policy_summary,
+    render_run,
     render_steer_chips,
+    render_subagent_block,
     render_welcome,
     strip_background,
+    time_label,
     truncate_cells,
 )
 from nini_cli.tui.session_timeline import (
@@ -1090,10 +1096,19 @@ class _Block:
     height: int | None = None
     lines: list[Strip] | None = None
     cards: list[tuple[str, int, int]] = field(default_factory=list)
-    #: "message" | "policy" | "empty" — a policy block is one folded summary row
+    #: "message" | "run" | "error" | "system" | "subagent" | "background" |
+    #: "policy" | "empty" — the transcript block model's `kind` for the first
+    #: six (design 2026-12-07 §2.2); a policy block is one folded summary row
     #: for the turn that owns it, updated in place when the count grows.
     kind: str = "message"
     turn: str = ""
+    #: The messages folded into this block (``run`` only). A touched message id
+    #: is mapped back to the block through this, so one card does not repaint
+    #: the whole run and a run does not miss a member's update.
+    member_ids: tuple[str, ...] = ()
+    #: The local line that toggles the block (a folded run's header, a tail
+    #: row). ``None`` = nothing to open here.
+    toggle_line: int | None = None
 
 
 EMPTY_BLOCK_ID = "__empty__"
@@ -1107,6 +1122,25 @@ POLICY_BLOCK_PREFIX = "policy:"
 """Pseudo message id prefix for a turn's folded policy summary."""
 STEERS_BLOCK_ID = "__steers__"
 """ADR-0007: one block holding the session's delivery chips (steer / break)."""
+TOGGLE_ROW_ID = "__toggle__"
+"""Card id a foldable *header* row answers to (expand/collapse, never a part)."""
+FOLDABLE_KINDS = frozenset({"run", "subagent", "background"})
+
+
+def _member_ids(block: tblocks.Block | None) -> tuple[str, ...]:
+    """The messages a block owns: a run folds several, everything else one."""
+
+    if block is None:
+        return ()
+    if isinstance(block, tblocks.RunBlock):
+        return tuple(block.ids)
+    ident = getattr(block, "id", "")
+    return (ident,) if isinstance(ident, str) and ident else ()
+
+
+def _text_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
+
 
 #: The reader is "near the top" of the loaded window at this many lines or less,
 #: which is when the next older page is fetched (one page per trigger).
@@ -1213,6 +1247,17 @@ class TranscriptView(ScrollView):
         self._anchor_block: tuple[str, int] | None = None
         """``(block key, local line)`` at the top of the viewport when a page was
         prepended — restored afterwards so the reading position never jumps."""
+        # -- the block model (design 2026-12-07 §7) --------------------------
+        self._model: dict[str, tblocks.Block] = {}
+        """Block key → the pure model's block (rebuild by every ``_layout``)."""
+        self._member_to_key: dict[str, str] = {}
+        """Message id → block key (a folded run owns several messages)."""
+        self._approvals_by_part: dict[str, str] = {}
+        """Part id → live permission id (§4 ``approved``; never persisted)."""
+        self._expanded_runs: set[str] = set()
+        """Run keys the reader opened. Stable keys ⇒ the state survives paging."""
+        self._expanded_tails: set[str] = set()
+        """``subagents`` / ``bgjobs`` tail rows the reader opened."""
         # -- counters (tests / benchmark read these) ----------------------
         self.lines_painted = 0
         self.reflows = 0
@@ -1354,11 +1399,16 @@ class TranscriptView(ScrollView):
         return ident
 
     def _layout(self, messages: Sequence[MessageData]) -> list[tuple[str, str, str]]:
-        """Order blocks: messages, with each turn's policy row after its reply.
+        """Order blocks from the shared block model (design 2026-12-07 §7).
 
-        ``(kind, id, turn)``; a policy block sits after the turn's *last
-        assistant* message (falling back to the turn's last message), never
-        between the user prompt and the answer.
+        ``(kind, key, turn)``; the six content kinds come straight from
+        ``tui.blocks.group()`` — a ``run`` folds a stretch of tool-only
+        assistant messages into one row, ``error`` owns a failed turn, and the
+        ``subagent`` / ``background`` tails close the sequence. A policy block
+        still sits after the turn's *last assistant* message (falling back to
+        the turn's last message), never between the user prompt and the answer:
+        the anchor is resolved through the message's own block, so a folded run
+        carries the summary row after it.
 
         When the service says older messages exist, an ``earlier`` row leads the
         transcript — that row is both the "scroll up to load" affordance and the
@@ -1366,18 +1416,16 @@ class TranscriptView(ScrollView):
         """
 
         assert self.store is not None
-        session = self.store.active_session or ""
-        if self.store.active_session is None:
+        store = self.store
+        session = store.active_session or ""
+        if store.active_session is None:
             return [("welcome", WELCOME_BLOCK_ID, "")]
         # ADR-0007: a steer's wire user row is drawn as a chip (steers block),
         # never as a normal turn — and it must not open a turn key in the fold.
-        messages = [message for message in messages if not self.store.is_steer_message(message)]
-        groups = {
-            turn: self.store.policy_groups(session, turn)
-            for turn in self.store.policy_turns(session)
-        }
+        messages = [message for message in messages if not store.is_steer_message(message)]
+        groups = {turn: store.policy_groups(session, turn) for turn in store.policy_turns(session)}
         groups = {turn: rows for turn, rows in groups.items() if rows}
-        window = self.store.window(session)
+        window = store.window(session)
         lead: list[tuple[str, str, str]] = []
         paging = self.earlier_state != "idle" or (window is not None and window.has_more)
         if paging or (window is not None and window.capped):
@@ -1385,44 +1433,165 @@ class TranscriptView(ScrollView):
         if not messages:
             return lead + [("empty", EMPTY_BLOCK_ID, "")]
 
-        last_assistant: dict[str, int] = {}
-        last_index: dict[str, int] = {}
+        # Which message belongs to which turn, so a policy row can be anchored.
+        turn_messages: dict[str, list[str]] = {}
+        last_assistant: dict[str, str] = {}
+        last_message: dict[str, str] = {}
         current = ""
-        for index, message in enumerate(messages):
+        for message in messages:
             if message.role == "user":
                 current = message.id
             if not current:
                 continue
-            last_index[current] = index
+            turn_messages.setdefault(current, []).append(message.id)
+            last_message[current] = message.id
             if message.role == "assistant":
-                last_assistant[current] = index
+                last_assistant[current] = message.id
 
-        insert_after: dict[int, list[str]] = {}
-        placed: set[str] = set()
-        for turn in groups:
-            if turn not in last_index:
-                continue
-            anchor = last_assistant.get(turn, last_index[turn])
-            insert_after.setdefault(anchor, []).append(turn)
-            placed.add(turn)
+        model = self._group_blocks(messages)
+        self._model = {block.key: block for block in model}
+        self._member_to_key = {}
+        self._approvals_by_part = self._map_approvals(model)
 
         layout: list[tuple[str, str, str]] = list(lead)
-        for index, message in enumerate(messages):
-            layout.append(("message", message.id, ""))
-            for turn in insert_after.get(index, []):
-                layout.append(("policy", turn, turn))
-        # A policy bucket without a matching message (turn key missing from the
-        # loaded page) still shows, at the end, instead of being dropped.
+        positions: dict[str, int] = {}
+        for block in model:
+            layout.append((block.kind, block.key, ""))
+            index = len(layout) - 1
+            for member in _member_ids(block):
+                self._member_to_key[member] = block.key
+                positions[member] = index
+
+        insert_after: dict[int, list[str]] = {}
+        unplaced: list[str] = []
         for turn in groups:
-            if turn not in placed:
-                layout.append(("policy", turn, turn))
-        if self.store.steer_chips(session):
-            layout.append(("steers", STEERS_BLOCK_ID, ""))
+            anchor = last_assistant.get(turn) or last_message.get(turn)
+            index = positions.get(anchor or "")
+            if index is None:
+                # The anchor produced no block (an empty Done tail): walk back to
+                # the newest message of the turn that did.
+                for candidate in reversed(turn_messages.get(turn, [])):
+                    if candidate in positions:
+                        index = positions[candidate]
+                        break
+            if index is None:
+                unplaced.append(turn)
+            else:
+                insert_after.setdefault(index, []).append(turn)
+
+        final: list[tuple[str, str, str]] = []
+        for index, row in enumerate(layout):
+            final.append(row)
+            for turn in insert_after.get(index, ()):
+                final.append(("policy", turn, turn))
+        # A policy bucket without a matching message (turn key missing from the
+        # loaded page, or only empty messages) still shows, at the end, instead
+        # of being dropped.
+        for turn in unplaced:
+            final.append(("policy", turn, turn))
+        if store.steer_chips(session):
+            final.append(("steers", STEERS_BLOCK_ID, ""))
         app = self._app_or_none()
         waiting = getattr(app, "waiting_for_first_token", None)
         if callable(waiting) and waiting():
-            layout.append(("waiting", WAITING_BLOCK_ID, ""))
-        return layout
+            final.append(("waiting", WAITING_BLOCK_ID, ""))
+        return final
+
+    def _group_blocks(self, messages: Sequence[MessageData]) -> list[tblocks.Block]:
+        """Flatten the store into the pure grouping (no store access down there).
+
+        ``show_system`` is always on here: the TUI has no "system events" switch
+        because its ``role=system`` rows are CLI feedback (`!cmd` output, errors,
+        command results) — hiding them would drop the only place a failed
+        command is reported. The Web switch exists for injected prompt context,
+        which the TUI never renders.
+        """
+
+        assert self.store is not None
+        store = self.store
+        entries = []
+        for message in messages:
+            data = message.data or {}
+            entries.append(
+                tblocks.Entry(
+                    id=message.id,
+                    role=message.role,
+                    parts=tuple(store.parts_of(message)),
+                    created_at=message.created_at or None,
+                    status=message.status,
+                    error=_text_or_none(data.get("error")),
+                    notice=_text_or_none(data.get("notice")),
+                )
+            )
+        window = store.window()
+        session = store.active
+        subagents = session.subagent_summary if session is not None else None
+        jobs = tuple(store.shell_jobs.values()) if self._shell_background() else ()
+        return tblocks.group(
+            entries,
+            subagents=subagents,
+            jobs=jobs,
+            show_system=True,
+            # The page boundary is the caller's knowledge (§2.4): a top-of-window
+            # run is keyed `run:before-window` instead of `run:first`.
+            has_older=bool(window is not None and window.has_more),
+        )
+
+    def _shell_background(self) -> bool:
+        """``shell.background`` capability (contract §32) — the tail's gate."""
+
+        if self.store is None:
+            return False
+        if self.store.shell_jobs:
+            # We only start one when the daemon advertises the capability; a
+            # job that is already streaming proves it.
+            return True
+        app = self._app_or_none()
+        capabilities = set(getattr(app, "capabilities", ()) or ())
+        advertised = (self.store.server or {}).get("capabilities")
+        if isinstance(advertised, (list, tuple)):
+            capabilities.update(str(item) for item in advertised)
+        return "shell.background" in capabilities
+
+    def _map_approvals(self, model: Sequence[tblocks.Block]) -> dict[str, str]:
+        """Live approvals (§4) → tool part ids, consumed in wire order.
+
+        A `permission.resolved` carries the tool **name**, not a part id (§2.5),
+        so the marker is best-effort: an allowed `bash` marks the oldest
+        unmarked `bash` row in the session. It is a live-only trace (reload
+        drops it) and must never be written back as a persisted fact.
+        """
+
+        assert self.store is not None
+        store = self.store
+        entries = [
+            entry
+            for entry in store.permissions
+            if entry.decision == "allow" and entry.by in {"cli", "web", "mobile"}
+        ]
+        if not entries:
+            return {}
+        used: set[str] = set()
+        mapped: dict[str, str] = {}
+        session = store.active_session or ""
+        for block in model:
+            if not isinstance(block, tblocks.RunBlock):
+                continue
+            for pid in block.part_ids:
+                part = store.parts.get(pid)
+                if part is None or part.type != "tool":
+                    continue
+                for entry in entries:
+                    if entry.id in used:
+                        continue
+                    if entry.session and session and entry.session != session:
+                        continue
+                    if entry.tool and part.tool_name and entry.tool != part.tool_name:
+                        continue
+                    used.add(entry.id)
+                    mapped[pid] = entry.id
+                    break
+        return mapped
 
     def _rebuild(self, layout: Sequence[tuple[str, str, str]]) -> None:
         """Keep every block object that survives, with its measured height."""
@@ -1434,6 +1603,8 @@ class TranscriptView(ScrollView):
             block = self._by_id.get(key) or _Block(key, kind=kind, turn=turn)
             block.kind = kind
             block.turn = turn
+            model = self._model.get(key)
+            block.member_ids = _member_ids(model) if model is not None else ()
             blocks.append(block)
             by_id[key] = block
         self._blocks = blocks
@@ -1442,6 +1613,12 @@ class TranscriptView(ScrollView):
     def _invalidate(self, ids: Iterable[str] | None) -> None:
         for ident in ids or ():
             block = self._by_id.get(ident)
+            if block is None:
+                # A message folded into a run: the touched id is a member, not a
+                # block key. Without this a streamed tool result would never
+                # repaint the row that owns it.
+                key = self._member_to_key.get(ident)
+                block = self._by_id.get(key) if key else None
             if block is not None:
                 block.lines = None
                 block.height = None
@@ -1475,6 +1652,27 @@ class TranscriptView(ScrollView):
         block.height = None
         self._reflow()
         self.refresh()
+
+    def refresh_approvals(self) -> None:
+        """Repaint the folded runs after a live approval (§4 ``approved``).
+
+        Approval is a live-only overlay: it never becomes a block, so only the
+        rows that carry the marker (the run header and its expanded cards) are
+        invalidated — a permission decision must not remeasure the whole page.
+        """
+
+        if self.store is None:
+            return
+        self._approvals_by_part = self._map_approvals(list(self._model.values()))
+        changed = False
+        for block in self._blocks:
+            if block.kind == "run":
+                block.lines = None
+                block.height = None
+                changed = True
+        if changed:
+            self._reflow()
+            self.refresh()
 
     # -- motion ----------------------------------------------------------
     def _app_or_none(self) -> Any | None:
@@ -1618,28 +1816,126 @@ class TranscriptView(ScrollView):
                 now=time.monotonic(),
                 phase=self.store.turn_state,
             )
-        message = self.store.message_by_id.get(block.message_id)
-        if message is None:
-            block.cards = []
-            return []
+        block.cards = []
+        model = self._model.get(block.message_id)
         width = self._width()
         console = self._ensure_console(width)
+        # -- the block model's own kinds (design 2026-12-07 §3–§5) -----------
+        if block.kind == "run" and isinstance(model, tblocks.RunBlock):
+            parts = [self.store.parts[pid] for pid in model.part_ids if pid in self.store.parts]
+            folded = tblocks.summarize_run(parts).calls > 0
+            lines, cards = render_run(
+                model,
+                parts,
+                width,
+                console,
+                expanded=block.message_id in self._expanded_runs,
+                now=time.monotonic(),
+                duration_ms=self._run_span(model, parts),
+                approved=[pid for pid in model.part_ids if pid in self._approvals_by_part],
+                times=self._part_times(model),
+            )
+            block.cards = cards
+            # §3.2: only a run with calls has a foldable header; a reasoning-only
+            # run renders its parts alone (`calls == 0`), so there is nothing to
+            # toggle on its first line.
+            block.toggle_line = 0 if folded else None
+            return self._with_checkpoints(lines, console, width, model.ids)
+        if block.kind == "error" and isinstance(model, tblocks.ErrorBlock):
+            block.toggle_line = None
+            return render_error_block(model.code, console, width)
+        if block.kind == "subagent" and isinstance(model, tblocks.SubagentBlock):
+            block.toggle_line = 0 if model.children else None
+            return render_subagent_block(
+                model,
+                width,
+                console,
+                expanded=block.message_id in self._expanded_tails,
+            )
+        if block.kind == "background" and isinstance(model, tblocks.BackgroundBlock):
+            block.toggle_line = 0 if model.jobs else None
+            return render_background_block(
+                model,
+                width,
+                console,
+                expanded=block.message_id in self._expanded_tails,
+            )
+        message = self.store.message_by_id.get(block.message_id)
+        if message is None:
+            block.toggle_line = None
+            return []
+        block.toggle_line = None
+        notice = (
+            model.notice
+            if isinstance(model, tblocks.MessageBlock)
+            else _text_or_none((message.data or {}).get("notice"))
+        )
         lines, cards = render_message(
             message,
             self.store.parts_of(message),
             width,
             console,
             now=time.monotonic(),
+            notice=notice,
         )
         # Contract §34: the marker belongs to the message, above the block's
         # trailing blank line — same indent as the body, muted, one row.
-        count = self.store.checkpoint_count(message.id)
-        if count > 0:
-            marker = render_checkpoint_marker(count, console, width)
-            at = len(lines) - 1 if lines and not lines[-1].text.strip() else len(lines)
-            lines[at:at] = marker
+        lines = self._with_checkpoints(lines, console, width, (message.id,))
         block.cards = cards
         return lines
+
+    def _with_checkpoints(
+        self,
+        lines: list[Strip],
+        console: Console,
+        width: int,
+        message_ids: Sequence[str],
+    ) -> list[Strip]:
+        """§34 marker under the block that owns the checkpointed message(s).
+
+        A run folds several messages: its marker is one row under the run, for
+        the highest attempt among its members (a per-message row would be a
+        line per folded message, i.e. the noise the fold exists to remove).
+        """
+
+        count = max((self.store.checkpoint_count(mid) for mid in message_ids), default=0)
+        if count <= 0:
+            return lines
+        marker = render_checkpoint_marker(count, console, width)
+        at = len(lines) - 1 if lines and not lines[-1].text.strip() else len(lines)
+        lines[at:at] = marker
+        return lines
+
+    def _part_times(self, block: tblocks.RunBlock) -> dict[str, str]:
+        """``part id → HH:MM`` of the owning message (§3.3, expanded single rows)."""
+
+        times: dict[str, str] = {}
+        assert self.store is not None
+        for pid in block.part_ids:
+            part = self.store.parts.get(pid)
+            if part is None:
+                continue
+            message = self.store.message_by_id.get(part.message_id)
+            if message is None or not message.created_at:
+                continue
+            times[pid] = time_label(message.created_at)
+        return times
+
+    def _run_span(self, block: tblocks.RunBlock, parts: Sequence[Any]) -> int | None:
+        """Raw ms span; a running run walks its clock locally from the first stamp."""
+
+        if block.duration_ms is not None:
+            return block.duration_ms
+        if not any(getattr(part, "running", False) for part in parts):
+            return None
+        assert self.store is not None
+        first = self.store.message_by_id.get(block.ids[0]) if block.ids else None
+        if first is None or not first.created_at:
+            return None
+        started = tblocks.parse_stamp(first.created_at)
+        if started is None:
+            return None
+        return max(0, int(time.time() * 1000) - started)
 
     def _block_lines(self, block: _Block) -> list[Strip]:
         if block.lines is None:
@@ -1919,7 +2215,44 @@ class TranscriptView(ScrollView):
         for part_id, start, end in block.cards:
             if start <= local < end:
                 return part_id
+        if block.toggle_line is not None and local == block.toggle_line:
+            # The header row of a folded run / tail row is itself the target:
+            # clicking it opens the block. It is *not* in ``block.cards`` — a
+            # card must stay one rendered part (tests and selection rely on it).
+            return TOGGLE_ROW_ID
         return None
+
+    def toggle_block(self, key: str) -> bool:
+        """Flip one foldable block (``run`` / ``subagent`` / ``background``)."""
+
+        block = self._by_id.get(key)
+        if block is None or block.kind not in FOLDABLE_KINDS:
+            return False
+        target = self._expanded_runs if block.kind == "run" else self._expanded_tails
+        if key in target:
+            target.discard(key)
+        else:
+            target.add(key)
+        block.lines = None
+        block.height = None
+        self._hover = None
+        self._reflow()
+        self.refresh()
+        return True
+
+    def expand_all_runs(self) -> None:
+        """Open every folded run (``ctrl+t`` on a folded row, and tests)."""
+
+        keys = {block.message_id for block in self._blocks if block.kind == "run"}
+        if keys <= self._expanded_runs:
+            return
+        self._expanded_runs |= keys
+        for block in self._blocks:
+            if block.kind == "run":
+                block.lines = None
+                block.height = None
+        self._reflow()
+        self.refresh()
 
     def render_line(self, y: int) -> Strip:
         """Paint one viewport row.
@@ -2079,7 +2412,7 @@ class TranscriptView(ScrollView):
         if found is None:
             return None
         block, block_line = found
-        if block.kind != "message":
+        if block.kind not in FOLDABLE_KINDS and block.kind != "message":
             return None
         self._block_lines(block)
         return self._card_at(block, block_line)
@@ -2100,12 +2433,17 @@ class TranscriptView(ScrollView):
             event.stop()
             self.request_earlier_now()
             return
-        if block.kind != "message":
+        if block.kind not in FOLDABLE_KINDS and block.kind != "message":
             return
         part_id = self._card_at(block, local)
         if part_id is None:
             return
         event.stop()
+        if part_id == TOGGLE_ROW_ID:
+            # A folded header opens its block: the run / tails keep their own
+            # expand state (stable keys ⇒ paging does not close them again).
+            self.toggle_block(block.message_id)
+            return
         change = self.store.toggle_part(part_id)
         self._hover = None
         if change.touched_messages:
@@ -2133,7 +2471,7 @@ class TranscriptView(ScrollView):
             found = self._block_at(self._line_offset(event))
             if found is not None:
                 block, local = found
-                if block.kind == "message":
+                if block.kind in FOLDABLE_KINDS or block.kind == "message":
                     self._block_lines(block)
                     part_id = self._card_at(block, local)
                     if part_id is not None:
@@ -2154,9 +2492,16 @@ class TranscriptView(ScrollView):
         self.refresh()
 
     def action_toggle_selected(self) -> None:
-        if self.store is not None:
-            change = self.store.toggle_last_card()
-            self.refresh_content(change.touched_messages)
+        if self.store is None:
+            return
+        change = self.store.toggle_last_card()
+        for message_id in change.touched_messages:
+            # `ctrl+t` on the newest card: if the run that owns it is folded,
+            # opening the run is what makes the toggle visible.
+            key = self._member_to_key.get(message_id)
+            if key in self._by_id and self._by_id[key].kind == "run":
+                self._expanded_runs.add(key)
+        self.refresh_content(change.touched_messages)
 
     # -- scrolling (bound from the keymap's ``messages`` scope) -----------
     def on_mount(self) -> None:

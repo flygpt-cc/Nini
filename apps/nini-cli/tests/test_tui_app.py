@@ -603,6 +603,9 @@ async def test_tool_card_is_collapsible_and_shows_result() -> None:
             ),
         )
         await settle(pilot)
+        # One folded `⚙ 1 次工具调用` row by default; open it to read the card.
+        app.transcript.expand_all_runs()
+        await pilot.pause()
         text = transcript_text(app, 40)
         assert "bash" in text
         assert "ls -la" in text
@@ -622,7 +625,7 @@ async def test_tool_card_is_collapsible_and_shows_result() -> None:
         )
         await settle(pilot)
         collapsed = transcript_text(app, 40)
-        assert "completed" in collapsed
+        assert "done" in collapsed
         assert "12ms" in collapsed
         # Collapsed cards show three lines and a plain "+N lines" tail.
         assert "line three" in collapsed

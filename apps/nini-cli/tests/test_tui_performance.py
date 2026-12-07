@@ -291,6 +291,10 @@ async def test_clicking_a_card_toggles_it_and_focuses_the_transcript() -> None:
     async with tui(FakeClient(messages=tool_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
+        # A tool-only message folds into one `⚙ …` row: open it so the card is
+        # on screen (the header line is the toggle).
+        transcript.expand_all_runs()
+        await pilot.pause()
         app.prompt.focus()
         await pilot.pause()
 
@@ -316,6 +320,7 @@ async def test_hover_only_repaints_the_card_under_the_pointer() -> None:
     async with tui(FakeClient(messages=tool_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
+        transcript.expand_all_runs()
         await pilot.pause()
         block = transcript._blocks[-1]  # noqa: SLF001
         _part_id, start, end = block.cards[0]
@@ -349,6 +354,8 @@ async def test_hover_highlight_uses_the_select_tint() -> None:
     async with tui(FakeClient(messages=tool_history())) as (app, pilot):
         transcript = app.transcript
         await app.wait_layout()
+        transcript.expand_all_runs()
+        await pilot.pause()
         block = transcript._blocks[-1]  # noqa: SLF001
         _part_id, start, _end = block.cards[0]
         transcript._hover = (block.message_id, _part_id)  # noqa: SLF001
