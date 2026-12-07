@@ -110,6 +110,21 @@ that grows without a bound is a memory leak in a long-lived daemon, so the 11th
 item is answered with ``429 queue_full`` instead of being silently accepted.
 """
 
+BREAK_ABORT_WAIT_S = 10.0
+"""Design §6.5.3: how long ``_break_turn`` waits for the old turn to retire.
+
+Equal to ``Agent.abort``'s own default timeout — the same wait, given a name so
+the retire watch can subtract it without guessing.
+"""
+
+BREAK_RETIRE_DEADLINE_S = 60.0
+"""Design §6.5.5: hard cap on the retire watch (10 s abort + 50 s margin).
+
+Past this the turn is "stuck": the runtime publishes ``turn.finished`` and
+``turn.break_failed{turn_stuck}``, keeps the break item at queue index 0 and
+leaves ``force_idle`` refusing (a live task is still live).
+"""
+
 MAX_ITERATIONS_ENV = "NINI_MAX_ITERATIONS"
 """Contract §24 / §34: the checkpoint interval (model rounds between them)."""
 
@@ -516,6 +531,16 @@ class RuntimeBase:
         self._draining: set[str] = set()
         self._aborting: set[str] = set()
         self._queue_tasks: set[asyncio.Task[None]] = set()
+        # Design §6.5.5: retire watchers of a 202 break, kept referenced so they
+        # are not GC'd mid-wait (they only *observe* — the drain stays the queue's).
+        self._break_retire_tasks: set[asyncio.Task[None]] = set()
+        # Design §4.3 rule 5 / §6.1: a steer that loses its boundary becomes a
+        # queue item; the layout (priority segment + `queue.reordered`) belongs
+        # here because this is where the queue lives. Phase 1a only marks `queued`.
+        self.agent.on_steer_promoted = self._on_steer_promoted
+        # Design §12: `NINI_STEER=off` makes `_resolve_delivery` answer `queue`
+        # for every request without touching the items already waiting.
+        self.steer_enabled = os.environ.get("NINI_STEER", "").strip().lower() != "off"
         self._stopping = False
         # Sessions whose physical delete is in flight (contract §30), so two
         # concurrent DELETE requests cannot both publish `session.deleted`.
@@ -793,6 +818,11 @@ class RuntimeBase:
         for task in list(self._queue_tasks):
             task.cancel()
         self._queue_tasks.clear()
+        # Design §6.5.5: a retire watcher outliving the daemon would keep an
+        # `agent.start` reachable after teardown; cancel them with the drains.
+        for watcher in list(self._break_retire_tasks):
+            watcher.cancel()
+        self._break_retire_tasks.clear()
         await self.agent.stop()
         if self.mcp is not None:
             await self.mcp.stop_all()
@@ -1708,6 +1738,7 @@ class RuntimeBase:
         queue: bool = False,
         priority: bool = False,
         internal: bool = False,
+        delivery: str | None = None,
     ) -> str | dict[str, Any]:
         """Create one user message and start the turn. Returns the message id.
 
@@ -1732,6 +1763,17 @@ class RuntimeBase:
         turn ends, so the running turn's transcript can never see the next
         question. ``queue=False`` keeps the old behaviour exactly: a busy session
         raises :class:`SessionBusy` (HTTP 409).
+
+        **Contract §36 / design §4 delivery** (``delivery``): omitted (``None``)
+        keeps today's behaviour byte for byte — §10's "老客户端不变". An explicit
+        value opts into the new semantics: ``auto`` resolves from the live turn
+        phase — ``tools``/``streaming`` → ``steer``, ``awaiting-subagent`` →
+        ``queue``, idle → an ordinary turn. ``steer`` accepts the message
+        mid-turn (or degrades to a normal turn when nothing is running, §4.1
+        v1.4); ``break`` aborts the turn and lets the queue take over (§6.5);
+        ``queue`` is the §28 path above. The returned shape follows §5:
+        ``delivered:"steer"`` + ``delivery_state``, ``delivered:"turn"`` for the
+        degrade, and ``aborted``/``queued_next`` for break.
         """
         # docs/IDENTITY-FILES.md: a MEMORY.md edit must apply to the *next* turn.
         # Four stats when nothing changed; a reload only when one did.
@@ -1774,6 +1816,35 @@ class RuntimeBase:
                 raise
         key = _prompt_key(client_request_id)
         normalized_attachments = [_attachment_dict(item) for item in attachments or []]
+        # Design §4/§6.1: resolve the delivery *before* the §28 interception, so
+        # an explicit `steer`/`break` never silently becomes a queued prompt.
+        # `delivery=None` is "no §36 opinion" and falls through unchanged.
+        mode = self._resolve_delivery(session_id, delivery) if delivery is not None else None
+        if mode == "steer":
+            return await self._steer_prompt(
+                session_id, text, normalized_attachments, skill_append, skill_roots
+            )
+        if mode == "break":
+            message_id = new_id("msg")
+            if key is not None:
+                claimed_at = now()
+                message_id, created = await self.store.claim_prompt_key(
+                    session=session_id,
+                    key=key,
+                    message_id=message_id,
+                    body_hash=_prompt_body_hash(text, normalized_attachments),
+                    created_at=claimed_at.isoformat(),
+                    expires_at=(claimed_at + timedelta(seconds=PROMPT_KEY_TTL_SECONDS)).isoformat(),
+                )
+                if not created:
+                    return message_id
+            return await self._break_turn(
+                session_id, text, normalized_attachments, message_id, skill_append, skill_roots
+            )
+        if mode == "queue":
+            # `awaiting-subagent` (and an explicit `delivery:"queue"`) means "run
+            # it after this turn"; an idle session still runs immediately.
+            queue = True
         # Contract §28: intercept *before* the busy check. An idle session with
         # an empty queue still runs immediately, so `queue=true` is safe to send
         # unconditionally.
@@ -1826,18 +1897,28 @@ class RuntimeBase:
         message_id: str,
         skill_append: str | None,
         skill_roots: tuple[Path, ...] = (),
+        *,
+        extra_data: dict[str, Any] | None = None,
+        apply_turn_scope: bool = True,
     ) -> dict[str, Any]:
         """Persist one user message + parts and publish ``message.created``.
 
         Shared by the immediate path and the dequeue path so a queued question
         lands in history exactly like one typed into an idle session.
+
+        ``extra_data`` (design §6.1) is merged into ``messages.data`` so a steer
+        row can carry ``steer_of`` / ``step`` / ``steer_state`` at insert time.
+        ``apply_turn_scope=False`` keeps this method from touching the running
+        turn's system append: `break` inserts while the *old* turn may still be
+        alive, and rewriting its skill body would leak the new turn's context
+        into a turn that is being torn down.
         """
         message = {
             "id": message_id,
             "session": session_id,
             "role": "user",
             "content": text,
-            "data": {"attachments": normalized_attachments},
+            "data": {"attachments": normalized_attachments, **(extra_data or {})},
             "created_at": iso_now(),
         }
         await self.store.insert_message(message)
@@ -1851,11 +1932,12 @@ class RuntimeBase:
         await self._add_part(message, 0, "text", text=text)
         for index, attachment in enumerate(normalized_attachments, start=1):
             await self._add_part(message, index, "file", state=attachment)
-        if skill_append:
-            self.agent.set_turn_system(session_id, skill_append)
-        # Set unconditionally beside the append: a turn that expands no skill
-        # must clear whatever the previous turn declared, not inherit it.
-        self.agent.set_turn_readable_roots(session_id, skill_roots)
+        if apply_turn_scope:
+            if skill_append:
+                self.agent.set_turn_system(session_id, skill_append)
+            # Set unconditionally beside the append: a turn that expands no skill
+            # must clear whatever the previous turn declared, not inherit it.
+            self.agent.set_turn_readable_roots(session_id, skill_roots)
         return message
 
     # -- prompt queue (contract §28) --------------------------------------
@@ -2103,7 +2185,20 @@ class RuntimeBase:
             self._draining.discard(session_id)
 
     async def _deliver_queued_prompt(self, session_id: str, item: dict[str, Any]) -> str:
-        """Persist a dequeued item as a normal user message; return its id."""
+        """Persist a dequeued item as a normal user message; return its id.
+
+        Design §6.4 rule 3: an item that already carries a ``message_id`` (a
+        break head or a promoted steer) was persisted when it was accepted.
+        Inserting again would put the same question into the transcript twice,
+        so this path reuses the row and only clears the steer bookkeeping before
+        handing the very same id to the turn.
+        """
+        pre_persisted = item.get("message_id")
+        if pre_persisted:
+            await self._clear_steer_marks(session_id, str(pre_persisted))
+            self.agent.set_turn_system(session_id, item.get("skill_append"))
+            self.agent.set_turn_readable_roots(session_id, item.get("skill_roots") or ())
+            return str(pre_persisted)
         text = item["text"]
         normalized_attachments = item["attachments"]
         key = item.get("client_request_id")
@@ -2136,6 +2231,485 @@ class RuntimeBase:
                 await self.store.release_prompt_key(session_id, key, message_id)
             raise
         return message_id
+
+    # -- mid-turn delivery: steer / break (contract §36, design §4–§6.5) ----
+    def _resolve_delivery(self, session_id: str, delivery: str | None) -> str:
+        """``auto`` → the concrete mode for *this* session right now (§4.1/§4.2).
+
+        ``auto`` is the only value that looks at the phase; an explicit request
+        is honoured as asked (the steer branch degrades on its own when nothing
+        runs, §4.1 v1.4). ``NINI_STEER=off`` (§12) makes everything ``queue``
+        without touching the items already waiting.
+        """
+
+        mode = (delivery or "auto").strip().lower()
+        if mode not in {"auto", "queue", "steer", "break"}:
+            raise NiniError(f"unknown delivery {delivery!r}", code="bad_request")
+        if not getattr(self, "steer_enabled", True):
+            return "queue"
+        if mode != "auto":
+            return mode
+        phase = self.agent.turn_phase(session_id)
+        if phase in {"tools", "streaming"}:
+            # `streaming` is a deferred decision: accepted now, settled at the
+            # next boundary (or the 90 s limit) — §4.3.
+            return "steer"
+        if phase == "awaiting-subagent":
+            return "queue"
+        return "auto"  # idle: an ordinary turn, exactly like today
+
+    async def _steer_prompt(
+        self,
+        session_id: str,
+        text: str,
+        normalized_attachments: list[dict[str, Any]],
+        skill_append: str | None,
+        skill_roots: tuple[Path, ...],
+    ) -> dict[str, Any]:
+        """Accept a steer, or run an ordinary turn when there is nothing to join.
+
+        §4.1 v1.4 / P1-3: ``delivery:"steer"`` on an idle session is **not** a
+        steer. This branch persists a plain user row (no ``steer_of`` /
+        ``steer_state``) and starts a turn, answering ``delivered:"turn"`` — the
+        dangling shape ``steer_of=None`` is unrepresentable at the entry point.
+
+        With a live turn the acceptance belongs to :meth:`Agent.submit_steer`
+        (phase 1a), which also owns the TOCTOU re-check and the promotion of a
+        row whose turn retired mid-write. The response is normalized to §5's
+        ``delivery_state:"accepted"`` (the agent reports the raw state, which
+        phase 2 must not leak: only `accepted` is a legal value there).
+        """
+
+        task = self.agent.current_turn_task(session_id)
+        if task is None or task.done():
+            message_id = new_id("msg")
+            await self._insert_user_message(
+                session_id, text, normalized_attachments, message_id, skill_append, skill_roots
+            )
+            self.agent.start(session_id, message_id=message_id)
+            return {"message_id": message_id, "delivered": "turn", "turn_id": message_id}
+        result = await self.agent.submit_steer(session_id, text, attachments=normalized_attachments)
+        if result.get("delivered") == "steer":
+            # A steer never rewrites the running turn's system append (§6.1).
+            return {**result, "delivery_state": "accepted"}
+        if result.get("delivered") == "turn":
+            # The turn retired between our check and the agent's own read: the
+            # agent took the ordinary-turn branch and the row is plain. The skill
+            # append could not be applied there, so apply it now — if the task is
+            # already past its first `_transcript` it only reaches the following
+            # turn (harmless, never stale).
+            if skill_append:
+                self.agent.set_turn_system(session_id, skill_append)
+            if skill_roots:
+                self.agent.set_turn_readable_roots(session_id, skill_roots)
+        return result
+
+    # -- the priority segment (§4.3 rule 5) ---------------------------------
+    @staticmethod
+    def _priority_segment_len(waiting: list[dict[str, Any]]) -> int:
+        """Length of the leading priority segment: ``[break] + [steers]``.
+
+        Design §4.3 rule 5: new steers go to the **end of the priority segment**,
+        not `insert(0)` — otherwise a steer settled after a 202 break would jump
+        ahead of the break message and `turn.broken.position:1` would be a lie.
+        """
+
+        count = 0
+        for item in waiting:
+            if not item.get("priority"):
+                break
+            count += 1
+        return count
+
+    def _queue_priority_extend(self, session_id: str, items: list[dict[str, Any]]) -> list[int]:
+        """Append ``items`` at the end of the priority segment; return positions."""
+
+        waiting = self._prompt_queues.setdefault(session_id, [])
+        index = self._priority_segment_len(waiting)
+        positions: list[int] = []
+        for item in items:
+            waiting.insert(index, item)
+            index += 1
+            positions.append(index)
+        return positions
+
+    def _enqueue_head_pre_persisted(
+        self,
+        session_id: str,
+        message_id: str,
+        text: str,
+        attachments: list[dict[str, Any]],
+        *,
+        skill_append: str | None = None,
+        skill_roots: tuple[Path, ...] = (),
+    ) -> dict[str, Any]:
+        """Put an **already persisted** message at queue index 0 (break, §6.5.3 ⑤B).
+
+        No ``prompt.queued`` is published: contract §28.1 promises
+        ``message_id: null`` before dequeue, and this row has an id already. The
+        client learns the position from ``turn.broken{queued_next:true,
+        queue_id, position:1}`` instead (§5.1).
+        """
+
+        item: dict[str, Any] = {
+            "queue_id": new_id("q"),
+            "text": text,
+            "attachments": attachments,
+            "client_request_id": None,
+            "skill_append": skill_append,
+            "skill_roots": skill_roots,
+            "created_at": iso_now(),
+            "message_id": message_id,
+            # Marks the priority segment (with the promoted steer items) — §4.3.
+            "priority": True,
+        }
+        waiting = self._prompt_queues.setdefault(session_id, [])
+        waiting.insert(0, item)
+        return item
+
+    async def _publish_queue_layout(
+        self,
+        session_id: str,
+        promoted: list[dict[str, Any]],
+        *,
+        reason: str = "aborted",
+    ) -> None:
+        """Broadcast the settled layout **once**: positions + `queue.reordered`.
+
+        Design §4.3 rule 5: "布局先定、事件后发". ``promoted`` are the queue items
+        already placed in ``_prompt_queues``; positions are counted from the head
+        *after* the whole segment is in place, so the first steer behind a break
+        head is `2`, never `1`.
+        """
+
+        waiting = self._prompt_queues.get(session_id) or []
+        index_of = {entry["queue_id"]: index + 1 for index, entry in enumerate(waiting)}
+        for item in promoted:
+            await self.bus.publish(
+                "turn.steer_dropped",
+                session_id,
+                {
+                    "message_id": item.get("message_id"),
+                    "turn_id": item.get("steer_of"),
+                    "reason": reason,
+                    "outcome": "queued",
+                    "queue_id": item["queue_id"],
+                    "position": index_of.get(item["queue_id"]),
+                },
+            )
+        if promoted:
+            await self.bus.publish(
+                "queue.reordered",
+                session_id,
+                {
+                    "items": [entry["queue_id"] for entry in waiting],
+                    "reason": "steer_promoted",
+                },
+            )
+
+    async def _queue_items_for_steers(
+        self, session_id: str, settled: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Turn settled steer box entries into queue items (row already exists).
+
+        Order is the box order (= acceptance order, §4.3 rule 5), not
+        ``requested_at``: one event loop makes them equal, and list order does
+        not depend on a clock.
+        """
+
+        items: list[dict[str, Any]] = []
+        for steer in settled:
+            message = await self.store.get_message(steer["id"])
+            data = (message or {}).get("data") or {}
+            items.append(
+                {
+                    "queue_id": new_id("q"),
+                    "text": str((message or {}).get("content") or ""),
+                    "attachments": list(data.get("attachments") or []),
+                    "client_request_id": None,
+                    "skill_append": None,
+                    "skill_roots": (),
+                    "created_at": iso_now(),
+                    # §6.4 rule 3: this row must not be inserted a second time.
+                    "message_id": steer["id"],
+                    "steer_of": steer.get("steer_of"),
+                    "priority": True,
+                }
+            )
+        return items
+
+    async def _clear_steer_marks(self, session_id: str, message_id: str) -> None:
+        """Drop ``steer_of`` / ``steer_state`` once the row becomes a real turn.
+
+        Design §6.4 rule 3: the promoted steer is delivered as an ordinary user
+        message of the next turn; leaving the marks on would make the phase 1a
+        visibility filter hide the very question the turn is answering.
+        """
+
+        message = await self.store.get_message(message_id)
+        if message is None:  # pragma: no cover - deleted between dequeue and here
+            return
+        data = dict(message.get("data") or {})
+        if "steer_of" not in data and "steer_state" not in data:
+            return
+        data.pop("steer_of", None)
+        data.pop("steer_state", None)
+        await self.store.update_message(message_id, data=data)
+        try:
+            await self.bus.publish(
+                "message.updated",
+                session_id,
+                {"message": _json(build_message(dict(message, data=data)))},
+            )
+        except Exception:  # noqa: BLE001 - the DB write is the durable part
+            log.exception("could not publish message.updated for %s", message_id)
+
+    async def _on_steer_promoted(self, session_id: str, message_id: str, reason: str) -> None:
+        """Agent hook: a steer without a boundary became a queue item (§4.3).
+
+        Called from ``Agent._settle_steers`` for every ``→ queued`` transition
+        outside the break path (timeout, no boundary at turn end, abort/failure,
+        and the TOCTOU promotion). The state is already written; this only lays
+        the item out and publishes the layout, then lets
+        :meth:`_maybe_drain_after_promote` cover the one case no done-hook sees.
+        """
+
+        message = await self.store.get_message(message_id)
+        if message is None:  # pragma: no cover - row deleted under us
+            return
+        data = message.get("data") or {}
+        item: dict[str, Any] = {
+            "queue_id": new_id("q"),
+            "text": str(message.get("content") or ""),
+            "attachments": list(data.get("attachments") or []),
+            "client_request_id": None,
+            "skill_append": None,
+            "skill_roots": (),
+            "created_at": iso_now(),
+            "message_id": message_id,
+            "steer_of": data.get("steer_of"),
+            "priority": True,
+        }
+        self._queue_priority_extend(session_id, [item])
+        # `_settle_steers` handed this promotion to us instead of publishing a
+        # position-less event, so the layout is published here, once, with the
+        # real 1-based position (§4.3 rule 5).
+        await self._publish_queue_layout(session_id, [item], reason=reason)
+        self._maybe_drain_after_promote(session_id)
+
+    def _maybe_drain_after_promote(self, session_id: str) -> None:
+        """Schedule one drain when the promotion landed *after* the done-hook.
+
+        Design §4.3 rule 6 / §6.1 v1.5-N2: the TOCTOU path enqueues after
+        ``_on_turn_end`` already ran (it returned early on an empty queue), so it
+        is the only promotion nobody else will drain. Word-for-word the same
+        check as the tail of :meth:`_enqueue_prompt`; scheduling (not running) is
+        what makes it idempotent.
+        """
+
+        if not self.agent.is_running(session_id) and self._prompt_queues.get(session_id):
+            try:
+                self._schedule_drain(session_id)
+            except RuntimeError:  # pragma: no cover - loop gone during shutdown
+                log.debug("could not schedule drain for %s", session_id)
+
+    # -- break (§6.5.3) -----------------------------------------------------
+    async def _break_turn(
+        self,
+        session_id: str,
+        text: str,
+        normalized_attachments: list[dict[str, Any]],
+        message_id: str,
+        skill_append: str | None,
+        skill_roots: tuple[Path, ...] = (),
+    ) -> dict[str, Any]:
+        """Abort the live turn and let the queue take over (design §6.5.3).
+
+        The order below is the normative ①–⑩ of §6.5.3 and must not be shuffled:
+
+        ① the break message is persisted **first**, so no exit can lose it;
+        ② ``_aborting`` opens the window (done-hook and drain are silently
+        dropped inside it); ③ ``abort(wait)`` + ``task.done()`` is the only
+        retire signal; ④ the steers are settled once, layout deferred;
+        ⑤⑥ place the priority segment; ⑦ publish ``turn.broken`` (always before
+        this break's ``turn.started``); ⑧ start the next turn (A) or publish the
+        202 head position (B); ⑨ ``finally`` closes the window — the single
+        close point; ⑩ only then is the retire watcher created (it never drains
+        itself).
+
+        Exit A is "the old turn retired during the 10 s wait": the break message
+        *is* the next turn, so it never occupies the queue. Exit B is "it did
+        not retire": the break item takes index 0 and steers follow at 2..k+1,
+        which is what makes ``turn.broken.position:1`` true by construction.
+        """
+
+        # ① persist first — a `turn.broken` without its message would be a lie.
+        # `apply_turn_scope=False`: the old turn may still be alive and must not
+        # inherit this turn's skill append (exit A sets it right before `start`).
+        await self._insert_user_message(
+            session_id,
+            text,
+            normalized_attachments,
+            message_id,
+            None,
+            (),
+            apply_turn_scope=False,
+        )
+        task = self.agent.current_turn_task(session_id)
+        live = task is not None and not task.done()
+        prior_phase = self.agent.running_info(session_id).get("phase") if live else None
+
+        if not live:
+            # Nothing to break: the message simply opens the next turn.
+            if skill_append:
+                self.agent.set_turn_system(session_id, skill_append)
+            self.agent.set_turn_readable_roots(session_id, skill_roots)
+            self.agent.start(session_id, message_id=message_id)
+            return {
+                "aborted": False,
+                "queued_next": False,
+                "message_id": message_id,
+                "cleared_queue": 0,
+                "kept_partial": False,
+            }
+
+        assert task is not None  # narrowed by `live`
+        retired = False
+        self._aborting.add(session_id)  # ②
+        try:
+            # ③ the same wait `abort()` uses by default, named (§6.5.3).
+            await self.agent.abort(session_id, wait=True, timeout=BREAK_ABORT_WAIT_S)
+            retired = task.done()
+            # ④ one settlement for both exits; the layout is ours to publish.
+            settled = await self.agent._settle_steers(
+                session_id, "queued", "aborted", defer_layout=True
+            )
+            promoted = await self._queue_items_for_steers(session_id, settled)
+            if retired:
+                # ⑤A steers → 1..k, ⑥A layout, ⑦A event, ⑧A start — all inside.
+                self._queue_priority_extend(session_id, promoted)
+                await self._publish_queue_layout(session_id, promoted, reason="aborted")
+                await self.bus.publish(
+                    "turn.broken",
+                    session_id,
+                    {
+                        "message_id": message_id,
+                        "phase": prior_phase,
+                        "kept_partial": True,
+                        "queued_next": False,
+                        "queue_id": None,
+                        "position": None,
+                    },
+                )
+                if skill_append:
+                    self.agent.set_turn_system(session_id, skill_append)
+                self.agent.set_turn_readable_roots(session_id, skill_roots)
+                self.agent.start(session_id, message_id=message_id)
+                response: dict[str, Any] = {
+                    "aborted": True,
+                    "queued_next": False,
+                    "message_id": message_id,
+                    "cleared_queue": 0,
+                    "kept_partial": True,
+                }
+            else:
+                # ⑤B break → index 0, ⑥B steers → 2..k+1, ⑦B layout, ⑧B event.
+                head = self._enqueue_head_pre_persisted(
+                    session_id,
+                    message_id,
+                    text,
+                    normalized_attachments,
+                    skill_append=skill_append,
+                    skill_roots=skill_roots,
+                )
+                self._queue_priority_extend(session_id, promoted)
+                await self._publish_queue_layout(session_id, promoted, reason="aborted")
+                await self.bus.publish(
+                    "turn.broken",
+                    session_id,
+                    {
+                        "message_id": message_id,
+                        "phase": prior_phase,
+                        "kept_partial": True,
+                        "queued_next": True,
+                        "queue_id": head["queue_id"],
+                        "position": 1,
+                    },
+                )
+                response = {
+                    "aborted": True,
+                    "queued_next": True,
+                    "message_id": message_id,
+                    "turn_id": None,
+                    "cleared_queue": 0,
+                    "kept_partial": True,
+                }
+        finally:
+            self._aborting.discard(session_id)  # ⑨ the single close point
+
+        if not retired:
+            # ⑩ outside the window: the watcher only *waits*, and the drain it
+            # schedules therefore cannot be swallowed by `_aborting`.
+            self._watch_retire_then_drain(session_id, task)
+        return response
+
+    def _watch_retire_then_drain(self, session_id: str, task: asyncio.Task[None]) -> None:
+        """Wait for the old turn, then schedule the drain (design §6.5.5)."""
+
+        async def _watch() -> None:
+            try:
+                # `agent.abort` already waited BREAK_ABORT_WAIT_S; only the rest.
+                await asyncio.wait_for(
+                    asyncio.shield(task),
+                    timeout=max(0.0, BREAK_RETIRE_DEADLINE_S - BREAK_ABORT_WAIT_S),
+                )
+            except TimeoutError:
+                await self._break_stuck(session_id, task)
+            except asyncio.CancelledError:
+                # Process shutdown: the item stays in the queue and in the DB;
+                # the session state decides after a restart (§6.5.5).
+                pass
+            except Exception:  # noqa: BLE001 - a watcher must never raise
+                log.exception("break retire watcher failed for %s", session_id)
+            if task.done():
+                try:
+                    self._schedule_drain(session_id)
+                except RuntimeError:  # pragma: no cover - loop gone at shutdown
+                    log.debug("could not schedule the break drain for %s", session_id)
+
+        watcher = asyncio.get_running_loop().create_task(
+            _watch(), name=f"nini-break-watch-{session_id}"
+        )
+        self._break_retire_tasks.add(watcher)
+        watcher.add_done_callback(self._break_retire_tasks.discard)
+
+    async def _break_stuck(self, session_id: str, task: asyncio.Task[None]) -> None:
+        """60 s and still alive: bracket the turn, keep the queue head (§6.5.5).
+
+        ``task.cancel()`` is the second cancel (the first was inside
+        ``agent.abort``); then the terminal events are published by
+        ``Agent.finish_stuck_turn``, which does **not** pop ``_tasks`` — the task
+        is still alive, so ``force_idle`` keeps answering ``SessionBusy`` and
+        only a restart clears a truly hung turn. The queue item is **not**
+        popped: it is still index 0 and will be delivered the moment the task
+        retires (its own done-hook drains).
+        """
+
+        task.cancel()
+        await asyncio.sleep(0)  # give the cancellation one scheduling turn
+        await self.agent.finish_stuck_turn(session_id, reason="aborted", kept_partial=True)
+        head = (self._prompt_queues.get(session_id) or [{}])[0]
+        if not task.done():  # it swallowed CancelledError
+            await self.bus.publish(
+                "turn.break_failed",
+                session_id,
+                {
+                    "reason": "turn_stuck",
+                    "message_id": head.get("message_id"),
+                    "queue_id": head.get("queue_id"),
+                    "retired_after_s": BREAK_RETIRE_DEADLINE_S,
+                },
+            )
 
     async def _add_part(
         self,

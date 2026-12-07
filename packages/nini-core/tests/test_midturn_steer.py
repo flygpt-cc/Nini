@@ -337,8 +337,11 @@ async def test_pending_steer_times_out_to_queue(tmp_path):
 async def test_unconsumed_steer_at_turn_end_is_queued_not_discarded(tmp_path):
     gate = asyncio.Event()
     # A text-only step: no tool calls, so there is no next boundary for the
-    # steer that arrived while it streamed.
-    provider = GatedProvider([{"events": text_turn("answer"), "wait": gate}])
+    # steer that arrived while it streamed. Phase 1c delivers it as the *next*
+    # turn (§4.3 rule 5), so the provider is scripted with a second turn.
+    provider = GatedProvider(
+        [{"events": text_turn("answer"), "wait": gate}, {"events": text_turn("later")}]
+    )
     runtime = await make_runtime(tmp_path, provider)
     session = await runtime.create_session("steer-no-boundary")
     await runtime.prompt(session.id, "start")
@@ -346,17 +349,31 @@ async def test_unconsumed_steer_at_turn_end_is_queued_not_discarded(tmp_path):
 
     accepted = await runtime.agent.submit_steer(session.id, "太晚了")
     gate.set()
-    await wait_idle(runtime, session.id)
+    # The promotion happens at turn end; the drain then delivers it (§6.1 N2).
+    await wait_until(lambda: len(provider.calls) == 2, timeout=10)
 
+    # The state machine settled it once (`queued`), never `discarded`.
     assert runtime.agent.steer_states(session.id) == {accepted["message_id"]: "queued"}
-    row = await runtime.store.get_message(accepted["message_id"])
-    assert row["data"]["steer_state"] == "queued"
     events = await runtime.replay(0)
     dropped = steer_events(events, "turn.steer_dropped")
     assert [(item["message_id"], item["reason"], item["outcome"]) for item in dropped] == [
         (accepted["message_id"], "no_boundary", "queued")
     ]
     assert steer_events(events) == []
+    # Design §6.4 rule 3: the promoted row is reused, not inserted twice — the
+    # queued turn starts on the very same message id.
+    started = [event_data(item) for item in events if event_type(item) == "turn.started"]
+    assert started[-1]["message_id"] == accepted["message_id"]
+    histories = [
+        message
+        for message in await runtime.store.list_messages(session.id)
+        if message["role"] == "user"
+    ]
+    assert [message["content"] for message in histories] == ["start", "太晚了"]
+    row = await runtime.store.get_message(accepted["message_id"])
+    # Delivered as a plain user message: the steer bookkeeping is gone.
+    assert "steer_of" not in row["data"]
+    assert "steer_state" not in row["data"]
     await runtime.stop()
 
 
