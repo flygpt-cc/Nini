@@ -43,21 +43,13 @@ import {
   type DeliveryMode,
 } from '../composer/delivery';
 import { composerLayout, chromeMaxHeight, menuWidth } from '../composer/menu-layout';
+import { composerHintKey, composerVisual, REDUCED_MOTION_RAIL_OPACITY } from '../composer/state';
 import {
-  composerHintKey,
-  composerLabelKey,
-  composerVisual,
-  REDUCED_MOTION_RAIL_OPACITY,
-} from '../composer/state';
-import {
-  COMPOSER_LABEL_HEIGHT,
   COMPOSER_PRIORITY_WIDTH,
-  COMPOSER_PROMPT_WIDTH,
   COMPOSER_RAIL_INSET_Y,
   COMPOSER_RAIL_WIDTH,
   COMPOSER_ROW_GAP,
   COMPOSER_SEND_SIZE,
-  composerRowLayout,
 } from '../composer/row-layout';
 import {
   COMPOSER_ATTACH_HEIGHT,
@@ -74,7 +66,6 @@ import {
   COMPOSER_INPUT_MAX_HEIGHT,
   COMPOSER_INPUT_PAD_V,
   COMPOSER_INNER_RADIUS,
-  COMPOSER_LABEL_SIZE,
   COMPOSER_SEND_HIT_SLOP,
   COMPOSER_SEND_RADIUS,
   composerFrame,
@@ -351,12 +342,7 @@ export function ChatScreen({
   const [aborting, setAborting] = useState(false);
   const [inputFocused, setInputFocused] = useState(false);
   const { width: windowWidth } = useWindowDimensions();
-  // One-row geometry for the current window: the 390pt phone drops the hint
-  // to a bare `⏎`; 430pt and iPad keep `⏎ 发送` (`docs/brand/COMPOSER.md`).
-  const rowLayout =
-    composerRowLayout(
-      windowWidth,
-    ); /** OS "reduce motion": skip the 120ms rail grow and freeze the pulse at 70%. */
+  /** OS "reduce motion": skip the 120ms rail grow and freeze the pulse at 70%. */
   const [reduceMotion, setReduceMotion] = useState(false);
   const railScale = useRef(new Animated.Value(0)).current;
   const railOpacity = useRef(new Animated.Value(1)).current;
@@ -692,8 +678,9 @@ export function ChatScreen({
     steer: canSteer,
   };
   const visual = composerVisual(composerInput);
-  const composerLabel = composerLabelKey(composerInput);
-  const composerHint = composerHintKey(composerInput, rowLayout.compactHint);
+  // The only standing key hint left: mid-turn steer/queue, and only with a
+  // draft. It is painted at the tail of the context row, never as its own line.
+  const steerHint = running && hasDraft ? composerHintKey(composerInput) : null;
 
   // Reduce-motion is an OS setting, read once and followed live.
   useEffect(() => {
@@ -1490,9 +1477,10 @@ export function ChatScreen({
               the transport's limit (`4 × 10 MiB` / `2 × 1.5 MiB`) visible. */}
                 <AttachmentChips api={uploads} />
 
-                {/* Label row frames the editable line from above: `+ 图片` + `输入` /
-              `输入中` on the left, `↑` priority send + the key hint on the right. */}
-                <View style={styles.labelRow} testID="composer-label-row">
+                {/* One row: `＋` attach, the editable line, `↑` priority send,
+                  `↵` send. The old label/hint line is gone; the steer hint
+                  (only while a turn runs with a draft) sits in the context row. */}
+                <View style={styles.inputRow}>
                   <Pressable
                     onPress={() => void uploads.pick()}
                     disabled={!canPick}
@@ -1512,58 +1500,7 @@ export function ChatScreen({
                     >
                       ＋
                     </Text>
-                    <Text
-                      style={[styles.attachLabel, !canPick ? styles.attachGlyphDisabled : null]}
-                    >
-                      {t('mobile.upload.addShort')}
-                    </Text>
                   </Pressable>
-                  <Text
-                    style={[styles.label, visual.railActive ? styles.labelActive : null]}
-                    numberOfLines={1}
-                    testID="composer-label"
-                  >
-                    {t(composerLabel)}
-                  </Text>
-                  <View style={styles.labelRight}>
-                    {visual.state === 'offline' ? null : (
-                      <Pressable
-                        onPress={() =>
-                          void send({
-                            priority: true,
-                            delivery: canSteer && running ? 'queue' : undefined,
-                          })
-                        }
-                        disabled={!canSend || sending}
-                        accessibilityRole="button"
-                        accessibilityLabel={t('mobile.queue.prioritySend')}
-                        accessibilityHint={t('mobile.queue.prioritySendHint')}
-                        testID="composer-priority-send"
-                        hitSlop={12}
-                        style={({ pressed }) => [
-                          styles.priority,
-                          !canSend ? styles.priorityDisabled : null,
-                          pressed ? styles.pressed : null,
-                        ]}
-                      >
-                        <Text style={styles.priorityIcon}>↑</Text>
-                      </Pressable>
-                    )}
-                    {composerHint ? (
-                      <Text style={styles.hint} numberOfLines={1} testID="composer-hint">
-                        {t(composerHint)}
-                      </Text>
-                    ) : null}
-                  </View>
-                </View>
-                <View style={styles.inputRow}>
-                  <Text
-                    style={styles.prompt}
-                    accessibilityElementsHidden
-                    importantForAccessibility="no-hide-descendants"
-                  >
-                    ›
-                  </Text>
                   <TextInput
                     value={text}
                     onChangeText={changeText}
@@ -1586,6 +1523,32 @@ export function ChatScreen({
                     }}
                     style={styles.input}
                   />
+                  {/* `↑` priority send, inline: it used to share the label row
+                      that is now gone (tap = priority; long-press on send is the
+                      queue escape hatch). */}
+                  {visual.state === 'offline' ? null : (
+                    <Pressable
+                      onPress={() =>
+                        void send({
+                          priority: true,
+                          delivery: canSteer && running ? 'queue' : undefined,
+                        })
+                      }
+                      disabled={!canSend || sending}
+                      accessibilityRole="button"
+                      accessibilityLabel={t('mobile.queue.prioritySend')}
+                      accessibilityHint={t('mobile.queue.prioritySendHint')}
+                      testID="composer-priority-send"
+                      hitSlop={12}
+                      style={({ pressed }) => [
+                        styles.priority,
+                        !canSend ? styles.priorityDisabled : null,
+                        pressed ? styles.pressed : null,
+                      ]}
+                    >
+                      <Text style={styles.priorityIcon}>↑</Text>
+                    </Pressable>
+                  )}
                   {/* One 44×44 slot. Without `prompt.steer` this is today's ladder
                 (empty = dim outline, draft = brand `↵`, running = `■` stop).
                 ADR-0007 §8: while a turn runs, a tap *steers* when there is a
@@ -1657,6 +1620,7 @@ export function ChatScreen({
                 onOpenProjects={() => setProjectSheetOpen(true)}
                 onOpenModel={onOpenModel}
                 onAgentHint={showAgentHint}
+                hint={steerHint ? t(steerHint) : null}
               />
             </View>
           </View>
@@ -1991,71 +1955,27 @@ const makeStyles = (colors: Palette) =>
       width: COMPOSER_RAIL_WIDTH,
       borderRadius: 2,
     },
-    labelRow: {
-      height: COMPOSER_LABEL_HEIGHT,
-      flexDirection: 'row',
-      alignItems: 'center',
-      justifyContent: 'flex-start',
-      gap: spacing.sm,
-      marginBottom: 2,
-    },
     attach: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 3,
+      width: COMPOSER_ATTACH_HEIGHT,
       height: COMPOSER_ATTACH_HEIGHT,
-      paddingRight: spacing.xs,
-      marginRight: spacing.xs,
+      alignItems: 'center',
+      justifyContent: 'center',
     },
     attachDisabled: {
       opacity: 0.6,
     },
     attachGlyph: {
-      fontSize: 12,
+      fontSize: 15,
       fontWeight: '700',
       color: colors.indigoText,
     },
     attachGlyphDisabled: {
       color: colors.faint,
     },
-    attachLabel: {
-      fontSize: COMPOSER_LABEL_SIZE,
-      fontWeight: '600',
-      color: colors.muted,
-    },
-    label: {
-      flexShrink: 0,
-      fontFamily: mono,
-      fontSize: COMPOSER_LABEL_SIZE,
-      letterSpacing: 1.4,
-      textTransform: 'uppercase',
-      color: colors.muted,
-    },
-    labelActive: {
-      color: colors.indigoText,
-    },
-    labelRight: {
-      marginLeft: 'auto',
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 6,
-    },
-    hint: {
-      fontFamily: mono,
-      fontSize: COMPOSER_LABEL_SIZE,
-      letterSpacing: 0.2,
-      color: colors.muted,
-    },
     inputRow: {
       flexDirection: 'row',
       alignItems: 'center',
       gap: COMPOSER_ROW_GAP,
-    },
-    prompt: {
-      width: COMPOSER_PROMPT_WIDTH,
-      fontFamily: mono,
-      fontSize: 14,
-      color: colors.faint,
     },
     input: {
       flex: 1,

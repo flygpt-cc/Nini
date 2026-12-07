@@ -57,10 +57,12 @@ execFileSync(
   tscBin,
   [
     path.join(appRoot, 'src/composer/card-layout.ts'),
+    path.join(appRoot, 'src/composer/state.ts'),
+    path.join(appRoot, 'src/i18n.ts'),
     '--outDir',
     outDir,
     '--rootDir',
-    path.join(appRoot, 'src/composer'),
+    path.join(appRoot, 'src'),
     '--module',
     'commonjs',
     '--moduleResolution',
@@ -107,7 +109,11 @@ const {
   composerShadow,
   overlayBottomInset,
   transcriptBottomInset,
-} = await import(pathToFileURL(path.join(outDir, 'card-layout.js')).href);
+} = await import(pathToFileURL(path.join(outDir, 'composer', 'card-layout.js')).href);
+const { composerHintKey } = await import(
+  pathToFileURL(path.join(outDir, 'composer', 'state.js')).href
+);
+const { MESSAGES, setLang, t } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
 
 /* ------------------------------------ 1. one card holds both rows */
 
@@ -363,4 +369,86 @@ test('dark theme gets a top highlight; focus draws a 2pt ring with a reduceMotio
   );
   // The ring never changes the card's own border width (that would reflow).
   assert.doesNotMatch(chat, /borderWidth: visual\.[\w.]*focus/i);
+});
+
+/* ------------------- 13. the standing label / hint line is gone */
+
+test('the standing label/hint line is gone, with no blank placeholder', () => {
+  const chat = source(CHAT_SRC);
+  // Removed outright: no hint node, no label row, no label copy in the screen.
+  assert.doesNotMatch(chat, /testID="composer-hint"/);
+  assert.doesNotMatch(chat, /composer-label-row/);
+  assert.doesNotMatch(chat, /composerLabelKey/);
+  assert.doesNotMatch(chat, /styles\.labelRow/);
+  assert.doesNotMatch(chat, /composerRowLayout/);
+  // The controls that shared that row moved into the input row, in order:
+  // attach → input → priority → send. Nothing was dropped, only re-homed.
+  const attach = chat.indexOf('testID="composer-attach"');
+  const input = chat.indexOf('testID="composer-input"');
+  const priority = chat.indexOf('testID="composer-priority-send"');
+  const send = chat.indexOf('testID="composer-send"');
+  assert.ok(attach > 0 && attach < input && input < priority && priority < send);
+  // The row is one measured line, so the card lost the 18pt + 2pt label row.
+});
+
+/* ---------------- 14. the steer hint lives in the context row */
+
+test('the steer hint only appears while a turn runs with a draft', () => {
+  // Pure ladder: idle / focus / typing paint nothing.
+  assert.equal(composerHintKey({}), null);
+  assert.equal(composerHintKey({ hasText: true }), null);
+  assert.equal(composerHintKey({ focused: true }), null);
+  // Running: steer copy with a draft and the capability; stop copy otherwise.
+  assert.equal(composerHintKey({ running: true, hasText: true, steer: true }), 'mobile.steer.hint');
+  assert.equal(composerHintKey({ running: true, hasText: true }), 'mobile.composer.hint.stop');
+
+  const chat = source(CHAT_SRC);
+  // The screen gates it on `running && hasDraft`, then feeds the context row.
+  assert.match(
+    chat,
+    /const steerHint = running && hasDraft \? composerHintKey\(composerInput\) : null;/,
+  );
+  assert.match(chat, /hint=\{steerHint \? t\(steerHint\) : null\}/);
+  // Rendered at the tail of the context row, after the scrollable chips.
+  const bar = source(BAR_SRC);
+  const tail = bar.indexOf('testID="context-steer-hint"');
+  assert.ok(tail > bar.indexOf('</ScrollView>'), 'hint sits after the chip scroller');
+  assert.match(bar, /fontSize: 11/);
+  assert.match(bar, /color: colors\.muted/);
+  // It is optional: no hint ⇒ no element (no reserved row).
+  assert.match(bar, /\{hint \? \(/);
+});
+
+/* --------------------------------- 15. the placeholder is short */
+
+test('placeholder is `问点什么…` / `Ask anything…`; the offline copy stays', () => {
+  setLang('zh');
+  assert.equal(t('mobile.chat.input'), '问点什么…');
+  assert.equal(t('mobile.chat.inputOffline'), '连接就绪后可发送');
+  setLang('en');
+  assert.equal(t('mobile.chat.input'), 'Ask anything…');
+  assert.equal(t('mobile.chat.inputOffline'), 'You can send once connected');
+  setLang('zh');
+  const chat = source(CHAT_SRC);
+  assert.match(
+    chat,
+    /placeholder=\{ready \? t\('mobile\.chat\.input'\) : t\('mobile\.chat\.inputOffline'\)\}/,
+  );
+});
+
+/* --------------------- 16. the hint i18n keys were cleaned up */
+
+test('orphan hint/label keys are gone; the stop + steer copy is kept', () => {
+  assert.equal(MESSAGES['mobile.composer.hint.send'], undefined);
+  assert.equal(MESSAGES['mobile.composer.hint.sendCompact'], undefined);
+  assert.equal(MESSAGES['mobile.composer.label'], undefined);
+  assert.equal(MESSAGES['mobile.composer.label.typing'], undefined);
+  assert.equal(MESSAGES['mobile.composer.label.offline'], undefined);
+  // The attach button lost its `图片` caption too (icon-only now).
+  assert.equal(MESSAGES['mobile.upload.addShort'], undefined);
+  // Still used: the abort copy (no `prompt.steer`) and the steer sentence.
+  assert.equal(MESSAGES['mobile.composer.hint.stop'].zh, '⏎ 停止');
+  assert.equal(MESSAGES['mobile.composer.hint.stop'].en, '⏎ stop');
+  assert.equal(MESSAGES['mobile.steer.hint'].zh, '⏎ 插话 · 长按 排队');
+  assert.equal(MESSAGES['mobile.steer.hint'].en, '⏎ steer · hold to queue');
 });

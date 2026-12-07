@@ -42,6 +42,11 @@ export interface ContextBarProps extends Omit<ContextBarInput, 'session'> {
   onOpenModel?(): void;
   /** Where the “agent is fixed” hint goes (the native Alert). */
   onAgentHint?(): void;
+  /**
+   * Mid-turn steer copy (`⏎ 插话 · 长按 排队`), painted at the row's tail.
+   * `null` the rest of the time: the input has no standing hint line any more.
+   */
+  hint?: string | null;
 }
 
 export function ContextBar({
@@ -53,6 +58,7 @@ export function ContextBar({
   onOpenProjects,
   onOpenModel,
   onAgentHint,
+  hint = null,
 }: ContextBarProps) {
   const styles = useThemedStyles(makeStyles);
   const chips = contextBarChips({
@@ -81,51 +87,62 @@ export function ContextBar({
       {/* The card's one internal rule. Only this row needs a divider, so it is
           painted here instead of boxing the row in a second surface. */}
       <View style={styles.divider} testID="context-divider" />
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        keyboardShouldPersistTaps="handled"
-        contentContainerStyle={styles.row}
-      >
-        {chips.map((chip, index) => {
-          const disabled = chip.kind === 'model' && !chip.interactive;
-          return (
-            <Fragment key={chip.kind}>
-              {index > 0 ? (
-                <Text style={styles.separator} accessibilityElementsHidden>
-                  ·
-                </Text>
-              ) : null}
-              <Pressable
-                testID={chip.testID}
-                accessibilityRole="button"
-                accessibilityLabel={chip.aria}
-                accessibilityState={{ disabled }}
-                disabled={disabled}
-                onPress={() => press(chip)}
-                hitSlop={10}
-                style={({ pressed }) => [
-                  styles.chip,
-                  pressed && !disabled ? styles.chipPressed : null,
-                ]}
-              >
-                <Text
-                  style={[styles.label, disabled ? styles.labelDisabled : null]}
-                  numberOfLines={1}
-                  ellipsizeMode={chip.kind === 'project' ? 'middle' : 'tail'}
+      <View style={styles.row}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+          style={styles.scroller}
+          contentContainerStyle={styles.chips}
+        >
+          {chips.map((chip, index) => {
+            const disabled = chip.kind === 'model' && !chip.interactive;
+            return (
+              <Fragment key={chip.kind}>
+                {index > 0 ? (
+                  <Text style={styles.separator} accessibilityElementsHidden>
+                    ·
+                  </Text>
+                ) : null}
+                <Pressable
+                  testID={chip.testID}
+                  accessibilityRole="button"
+                  accessibilityLabel={chip.aria}
+                  accessibilityState={{ disabled }}
+                  disabled={disabled}
+                  onPress={() => press(chip)}
+                  hitSlop={10}
+                  style={({ pressed }) => [
+                    styles.chip,
+                    pressed && !disabled ? styles.chipPressed : null,
+                  ]}
                 >
-                  {chip.label}
-                </Text>
-              </Pressable>
-              {chip.kind === 'model' && chip.interactive ? (
-                <Text style={styles.caret} accessibilityElementsHidden>
-                  ▾
-                </Text>
-              ) : null}
-            </Fragment>
-          );
-        })}
-      </ScrollView>
+                  <Text
+                    style={[styles.label, disabled ? styles.labelDisabled : null]}
+                    numberOfLines={1}
+                    ellipsizeMode={chip.kind === 'project' ? 'middle' : 'tail'}
+                  >
+                    {chip.label}
+                  </Text>
+                </Pressable>
+                {chip.kind === 'model' && chip.interactive ? (
+                  <Text style={styles.caret} accessibilityElementsHidden>
+                    ▾
+                  </Text>
+                ) : null}
+              </Fragment>
+            );
+          })}
+        </ScrollView>
+        {/* Only while a turn runs with a draft: the phone has no `ctrl`, so
+            this line is the whole steer/queue discovery. It never owns a row
+            of its own — the card is one line shorter without it. */}
+        {hint ? (
+          <Text style={styles.hint} numberOfLines={1} testID="context-steer-hint">
+            {hint}
+          </Text>
+        ) : null}
+      </View>
     </View>
   );
 }
@@ -145,9 +162,23 @@ const makeStyles = (colors: Palette) =>
       height: COMPOSER_CONTEXT_HEIGHT,
       flexDirection: 'row',
       alignItems: 'center',
-      gap: COMPOSER_CONTEXT_CHIP_GAP,
       // The card already pads inline; the divider repeats that 14pt inset.
       paddingHorizontal: COMPOSER_CONTEXT_DIVIDER_INSET,
+    },
+    scroller: {
+      flexShrink: 1,
+    },
+    chips: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: COMPOSER_CONTEXT_CHIP_GAP,
+    },
+    hint: {
+      flexShrink: 0,
+      marginLeft: COMPOSER_CONTEXT_CHIP_GAP,
+      fontFamily: mono,
+      fontSize: 11,
+      color: colors.muted,
     },
     chip: {
       flexDirection: 'row',

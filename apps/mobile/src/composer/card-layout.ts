@@ -164,10 +164,6 @@ export function overlayBottomInset(input: { bandHeight: number; keyboardInset: n
   );
 }
 
-/** `输入` / hint line: 11pt muted, 18pt tall. */
-export const COMPOSER_LABEL_SIZE = 11;
-export const COMPOSER_LABEL_HEIGHT = 18;
-
 /** Send square: 32×32 drawn, 44pt touch target via hitSlop 6. */
 export const COMPOSER_SEND_SIZE = 32;
 export const COMPOSER_SEND_HIT = 44;

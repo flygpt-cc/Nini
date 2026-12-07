@@ -2114,8 +2114,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'Commands and keys',
   },
   'mobile.chat.input': {
-    zh: '问点什么…（ / 命令 · @ 上下文 ）',
-    en: 'Ask anything… ( / commands · @ context )',
+    zh: '问点什么…',
+    en: 'Ask anything…',
   },
   // Composer frame (`docs/brand/COMPOSER.md`): the label row frames the
   // editable line, the hint mirrors keys the phone actually has.
@@ -2123,29 +2123,13 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '输入区',
     en: 'Composer',
   },
-  'mobile.composer.label': {
-    zh: '输入',
-    en: 'Input',
-  },
-  'mobile.composer.label.typing': {
-    zh: '输入中',
-    en: 'Typing',
-  },
-  'mobile.composer.label.offline': {
-    zh: '离线',
-    en: 'Offline',
-  },
-  'mobile.composer.hint.send': {
-    zh: '⏎ 发送',
-    en: '⏎ send',
-  },
-  'mobile.composer.hint.sendCompact': {
-    zh: '⏎',
-    en: '⏎',
-  },
+  // Only the running-turn hint survives: it is painted in the context row
+  // (and only while a draft exists), never as a standing line under the input.
+  // `hint.stop` covers a daemon without `prompt.steer`: a tap while a turn
+  // runs aborts, so the copy must not promise a steer.
   'mobile.composer.hint.stop': {
-    zh: '■ 停止',
-    en: '■ stop',
+    zh: '⏎ 停止',
+    en: '⏎ stop',
   },
   'mobile.composer.input.label': {
     zh: '输入消息',
@@ -2887,8 +2871,8 @@ export const MESSAGES: Record<string, Entry> = {
   },
   /** Composer key hint while a turn runs (tap steer · hold to queue). */
   'mobile.steer.hint': {
-    zh: '插话 · 长按排队',
-    en: 'Steer · hold to queue',
+    zh: '⏎ 插话 · 长按 排队',
+    en: '⏎ steer · hold to queue',
   },
   'mobile.steer.send': {
     zh: '插话发送',
@@ -2931,14 +2915,10 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'You steered: {text}',
   },
   // --- image attachments / uploads (docs/UPLOADS.md) ------------------------
-  /** Composer button in the label row. */
+  /** Composer `＋` button (the input row leads with it). */
   'mobile.upload.add': {
     zh: '添加图片',
     en: 'Add image',
-  },
-  'mobile.upload.addShort': {
-    zh: '图片',
-    en: 'Photo',
   },
   'mobile.upload.addHint': {
     zh: '从相册选择图片，上限 {limit}',

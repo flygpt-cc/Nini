@@ -97,7 +97,6 @@ const {
   COMPOSER_CHIP_SIZE,
   COMPOSER_CHIP_RADIUS,
   COMPOSER_CHIP_GAP,
-  COMPOSER_LABEL_SIZE,
   COMPOSER_INPUT_MAX_HEIGHT,
   COMPOSER_INPUT_MAX_LINES,
   COMPOSER_INPUT_FONT_SIZE,
@@ -581,7 +580,6 @@ test('element sizes match the shared spec (32 send / 28 image / 56 chip)', () =>
   assert.equal(COMPOSER_CHIP_RADIUS, 8);
   assert.equal(COMPOSER_CHIP_GAP, 8);
   assert.equal(COMPOSER_QUEUE_GAP, 8);
-  assert.equal(COMPOSER_LABEL_SIZE, 11);
   // 1–8 lines, then the input scrolls: 8 × 20 + 2 × 11.
   assert.equal(COMPOSER_INPUT_MAX_LINES, 8);
   assert.equal(COMPOSER_INPUT_FONT_SIZE, 15.5);
