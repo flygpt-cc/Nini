@@ -68,6 +68,7 @@ from nini_cli.tui.widgets import (
     HistorySearchScreen,
     LoadEarlier,
     ModelsScreen,
+    ProjectsScreen,
     PromptArea,
     PromptNotice,
     QueuePanel,
@@ -108,6 +109,37 @@ def _wire_sessions(value: Any) -> list[SessionData]:
     if not isinstance(value, list):
         return []
     return [SessionData.from_wire(item) for item in value if isinstance(item, dict)]
+
+
+def _match_project(rows: Sequence[dict[str, Any]], term: str) -> dict[str, Any] | None:
+    """Resolve ``/project <name|id|path>`` against the service's own rows.
+
+    Exact id, exact path, exact name, then a **unique** prefix of either — an
+    ambiguous prefix resolves to nothing (showing the wrong project's sessions is
+    worse than asking the user to be more specific).
+    """
+
+    needle = term.strip()
+    if not needle:
+        return None
+    for row in rows:
+        if str(row.get("id") or "") == needle:
+            return row
+    path = needle.rstrip("/")
+    for row in rows:
+        if str(row.get("path") or "").rstrip("/") == path:
+            return row
+    folded = needle.casefold()
+    for row in rows:
+        if str(row.get("name") or "").casefold() == folded:
+            return row
+    prefixed = [
+        row
+        for row in rows
+        if str(row.get("name") or "").casefold().startswith(folded)
+        or str(row.get("id") or "").casefold().startswith(folded)
+    ]
+    return prefixed[0] if len(prefixed) == 1 else None
 
 
 LOAD_EARLIER_PAGE = 50
@@ -247,6 +279,18 @@ class NiniTUIApp(App[None]):
         #: bar shows the mapping the shell resolved (they are equal when we
         #: attach, but the bar must not display *some other* tree).
         self.workspace_root = workspace_root
+        #: `/project` filter — the row ``{id, name, path, sessions}`` the TUI is
+        #: scoped to, or ``None`` for "all projects".  Independent of the CLI's
+        #: ``nini --project``: that one still only resolves the default project
+        #: context (status label / project root), and this selection wins here.
+        self.project_filter: dict[str, Any] | None = None
+        #: The rows the last ``GET /api/projects`` returned (the picker resolves
+        #: an id against these, never against the highlighted option text).
+        self._project_cache: list[dict[str, Any]] = []
+        self._project_gone_noticed = False
+        """``404 project_not_found`` is reported once, not once per page."""
+        self._project_notice_pending = False
+        """A page fell back to "all projects"; the caller reports it after the list."""
         self._reconnect_initial = reconnect_initial
         self._flush_interval = flush_interval
         #: Entry length in ms: ``NINI_SPLASH_MS`` > ``[appearance] splash_ms`` >
@@ -656,17 +700,8 @@ class NiniTUIApp(App[None]):
                 # fetching page one again. `pinned` is a separate block
                 # (contract §32): the service keeps those rows out of `items`,
                 # so merging it here is what keeps pinned sessions in the
-                # sidebar at all.
-                raw = await client.page_sessions(limit=SESSION_LIST_LIMIT)  # type: ignore[attr-defined]
-                payload = raw if isinstance(raw, dict) else {}
-                # ``set_sessions`` parses wire rows itself; pinned first so the
-                # sidebar reads like the panel even before it is opened.
-                wire = [*_raw_rows(payload.get("pinned")), *_raw_rows(payload.get("items"))]
-                rows = [item for item in wire if isinstance(item, dict)]
-                self.store.set_sessions(rows)
-                self.store.sessions_has_more = bool(payload.get("has_more"))
-                cursor = payload.get("next_before")
-                self.store.sessions_cursor = cursor if isinstance(cursor, str) and cursor else None
+                # sidebar at all. No `/project` filter exists yet at boot.
+                self._apply_session_payload(await self._page_sessions())
             else:
                 sessions = await client.list_sessions(limit=SESSION_LIST_LIMIT)
                 self.store.set_sessions(sessions)
@@ -1057,13 +1092,14 @@ class NiniTUIApp(App[None]):
         self._sync_motion()
 
     def _refresh_status(self) -> None:
-        workspace = self.workspace_root or self.store.workspace
+        workspace = self._project_path() or self.workspace_root or self.store.workspace
         if not workspace:
             session = self.store.active
             workspace = (session.cwd if session and session.cwd else "") or "(local)"
         self.status_bar.update_view(
             workspace=workspace,
             project=self.project,
+            project_filter=self._filter_label() if self.project_filter else "",
             model=self.store.model_name(),
             connection=self.connection,
             seq=self.store.last_seq,
@@ -1305,7 +1341,7 @@ class NiniTUIApp(App[None]):
         self.sidebar.update_view(
             self.store,
             self._clients,
-            workspace_root=self.workspace_root,
+            workspace_root=self._sidebar_root(),
             can_pin=self.pin_capable(),
         )
         self._sidebar_ready = True
@@ -1866,15 +1902,27 @@ class NiniTUIApp(App[None]):
         )
 
     async def _load_session_page(self, before: str | None) -> SessionPage:
-        """One ``GET /api/sessions?before=<cursor>`` page for the picker."""
+        """One ``GET /api/sessions?before=<cursor>`` page for the picker.
+
+        Scoped to the active ``/project`` filter: paging without it would walk
+        the machine-wide list from a cursor the service issued for one project,
+        i.e. silently switch scopes mid-scroll.
+        """
 
         client = self._ensure_client()
         if not supports(client, "page_sessions"):
             return SessionPage(items=[], has_more=False)
-        raw = await client.page_sessions(  # type: ignore[attr-defined]
-            limit=SESSION_LIST_LIMIT, before=before
-        )
-        payload = raw if isinstance(raw, dict) else {}
+        payload = await self._page_sessions(before)
+        if self._project_notice_pending:
+            # The filter died between pages: the payload is page one of the
+            # unfiltered list, so reset the sidebar and the picker together.
+            # Rows the timeline already holds are deduped; resuming from a cursor
+            # issued inside the dead filter is not.
+            self._apply_session_payload(payload)
+            self._consume_project_notice()
+            self._refresh_all(force=True)
+        else:
+            self._consume_project_notice()
         cursor = payload.get("next_before")
         return SessionPage(
             items=_wire_sessions(payload.get("items")),
@@ -1882,6 +1930,220 @@ class NiniTUIApp(App[None]):
             has_more=bool(payload.get("has_more")),
             cursor=cursor if isinstance(cursor, str) and cursor else None,
         )
+
+    # ---------------------------------------------------- session list / paging
+    def _apply_session_payload(self, payload: dict[str, Any]) -> None:
+        """Replace the loaded list from one page (startup and ``/project``)."""
+
+        wire = [*_raw_rows(payload.get("pinned")), *_raw_rows(payload.get("items"))]
+        rows = [item for item in wire if isinstance(item, dict)]
+        self.store.set_sessions(rows)
+        self.store.sessions_has_more = bool(payload.get("has_more"))
+        cursor = payload.get("next_before")
+        self.store.sessions_cursor = cursor if isinstance(cursor, str) and cursor else None
+        active = self.store.active_session
+        if active is not None and active not in self.store.sessions:
+            # The open transcript belongs to a project the filter just hid: go
+            # back to the welcome pane instead of showing a stale conversation.
+            self.store.active_session = None
+
+    async def _page_sessions(self, before: str | None = None) -> dict[str, Any]:
+        """One session page, scoped to the active ``/project`` filter.
+
+        The filter travels as the ``project`` keyword on **every** page (first
+        page and ``before=`` continuations alike) — the service's cursor is
+        issued *inside* the filter, so a later page without it would resume the
+        machine-wide list from a project cursor and splice two scopes together.
+
+        A ``404 project_not_found`` means the project was deleted while we were
+        looking at it: the filter drops back to "all projects" and the page is
+        re-fetched unfiltered.  The notice is queued (``_project_notice_pending``)
+        and emitted once the caller has replaced the list, so it is not wiped by
+        ``set_sessions``.
+        """
+
+        client = self._ensure_client()
+        if not supports(client, "page_sessions"):
+            return {
+                "items": list(await client.list_sessions(limit=SESSION_LIST_LIMIT)),
+                "pinned": [],
+                "has_more": False,
+                "next_before": None,
+            }
+        project = self.project_filter_id()
+        kwargs: dict[str, Any] = {"limit": SESSION_LIST_LIMIT}
+        if before:
+            kwargs["before"] = before
+        if project:
+            kwargs["project"] = project
+        try:
+            raw = await client.page_sessions(**kwargs)  # type: ignore[attr-defined]
+        except Exception as exc:
+            if project and getattr(exc, "code", None) == "project_not_found":
+                self.project_filter = None
+                self._project_notice_pending = True
+                # Page one of the machine-wide list: the old cursor was issued
+                # inside the dead filter and means nothing outside it.
+                return await self._page_sessions(None)
+            raise
+        return raw if isinstance(raw, dict) else {}
+
+    def _consume_project_notice(self) -> None:
+        """Emit the "project is gone" line once the list it describes is installed."""
+
+        if not self._project_notice_pending:
+            return
+        self._project_notice_pending = False
+        if self._project_gone_noticed:
+            return
+        self._project_gone_noticed = True
+        self.store.add_system_message("! " + t("tui.project.gone"))
+
+    async def _reload_session_list(self) -> dict[str, Any]:
+        """Re-fetch page one for the current filter, cursor reset."""
+
+        payload = await self._page_sessions()
+        self._apply_session_payload(payload)
+        self._consume_project_notice()
+        self._refresh_all(force=True)
+        return payload
+
+    # -------------------------------------------------------- /project filter
+    def project_filter_id(self) -> str | None:
+        """The active project id, or ``None`` for the machine-wide list."""
+
+        if not self.project_filter:
+            return None
+        value = str(self.project_filter.get("id") or "")
+        return value or None
+
+    def _project_path(self) -> str:
+        if not self.project_filter:
+            return ""
+        return str(self.project_filter.get("path") or "")
+
+    def _filter_label(self) -> str:
+        """``nini-6a44f17c`` / ``全部`` — the status row's ``项目：…`` value."""
+
+        if not self.project_filter:
+            return t("tui.project.all")
+        return str(self.project_filter.get("name") or self.project_filter.get("id") or "")
+
+    def _sidebar_root(self) -> str:
+        """The root the sidebar's ``当前项目`` block claims.
+
+        A TUI filter wins over the shell's launch root: when the user asked to
+        look at project X, "current project" means X, not where `nini` started.
+        """
+
+        return self._project_path() or self.workspace_root
+
+    def _default_cwd(self) -> str:
+        """Where a new session is created: the filtered project, else this shell."""
+
+        return self._project_path() or os.getcwd()
+
+    def project_capable(self) -> bool:
+        """``projects.list`` advertised **and** the client has ``list_projects``.
+
+        Same shape as `pin_capable`: on an old daemon ``/project`` still exists
+        (it is a documented command) but answers with one prompt line and sends
+        nothing — no picker that would then 404 after the user picked a row.
+        """
+
+        capabilities = set(self.capabilities)
+        server = self.store.server if isinstance(self.store.server, dict) else {}
+        advertised = server.get("capabilities")
+        if isinstance(advertised, list):
+            capabilities.update(str(item) for item in advertised if isinstance(item, str))
+        if "projects.list" not in capabilities:
+            return False
+        client = self._client
+        return client is not None and supports(client, "list_projects")
+
+    async def _project_rows(self) -> list[dict[str, Any]]:
+        """One ``GET /api/projects`` — the picker's rows and the id resolver's map."""
+
+        client = self._ensure_client()
+        raw = await client.list_projects()  # type: ignore[attr-defined]
+        rows = [dict(item) for item in raw if isinstance(item, dict) and item.get("id")]
+        self._project_cache = rows
+        return rows
+
+    async def _run_project_command(self, argument: str = "") -> None:
+        """``/project`` — picker, direct switch, or ``/project all``."""
+
+        text = argument.strip()
+        self.prompt_notice.clear()
+        if not self.project_capable():
+            # Requirement: one line, no picker, no request.
+            self.prompt_notice.show(t("tui.project.unsupported"))
+            self.prompt.focus()
+            return
+        if text.casefold() in {"all", "*"} or text == "全部":
+            await self._set_project_filter(None)
+            return
+        try:
+            projects = await self._project_rows()
+        except Exception as exc:  # noqa: BLE001 — a broken projects route is a notice
+            self.prompt_notice.show(t("tui.project.failed", detail=exc))
+            self.prompt.focus()
+            return
+        if not text:
+            self._open_project_picker(projects)
+            return
+        row = _match_project(projects, text)
+        if row is None:
+            self.prompt_notice.show(t("tui.project.unknown", value=text))
+            self.prompt.focus()
+            return
+        await self._set_project_filter(row)
+
+    def _open_project_picker(self, projects: Sequence[dict[str, Any]]) -> None:
+        if self._modal_open():
+            return
+        self.push_screen(
+            ProjectsScreen(projects, self.project_filter_id()),
+            self._project_result,
+        )
+
+    def _project_result(self, project_id: str | None) -> None:
+        if project_id is None:  # dismissed with esc / click-away
+            self.prompt.focus()
+            return
+        if not project_id:  # the 全部项目 row
+            self.run_worker(self._set_project_filter(None), name="project")
+            return
+        row = next(
+            (item for item in self._project_cache if str(item.get("id")) == project_id),
+            None,
+        )
+        if row is not None:
+            self.run_worker(self._set_project_filter(row), name="project")
+
+    async def _set_project_filter(self, row: dict[str, Any] | None) -> None:
+        """Apply one project row (or ``None``) and reload page one."""
+
+        if row is not None and not row.get("id"):
+            return
+        self.project_filter = dict(row) if row is not None else None
+        # A fresh selection may report its own disappearance again.
+        self._project_gone_noticed = False
+        try:
+            await self._reload_session_list()
+        except Exception as exc:  # noqa: BLE001 — a dead page is a notice, not a crash
+            self.prompt_notice.show(t("tui.project.failed", detail=exc))
+            self.prompt.focus()
+            return
+        notice = (
+            t("tui.project.cleared")
+            if self.project_filter is None
+            else t("tui.project.switched", name=self._filter_label())
+        )
+        self.store.add_system_message("· " + notice)
+        self._refresh_views(Change(structural=True))
+        self._refresh_status()
+        self.prompt.focus()
 
     async def _load_session_children(self, session_id: str) -> list[SubagentChild]:
         """``GET /api/sessions/{id}/children`` for an expanded parent row."""
@@ -2587,10 +2849,12 @@ class NiniTUIApp(App[None]):
     async def _new_session(self) -> None:
         client = self._ensure_client()
         model = self._new_model or None
-        cwd = os.getcwd()
+        cwd = self._default_cwd()
         # R1: the daemon writes into workspace ∪ registered roots, so register the
-        # directory this TUI was launched in before asking for a session there.
-        await self._register_root(client)
+        # directory this new session will live in before asking for it there. With
+        # no `/project` filter the root is the shell's own project root (the
+        # `host_root` seam); a filter registers that project instead.
+        await self._register_root(client, self._project_path() or None)
         try:
             if supports(client, "create_session"):
                 try:
@@ -2619,15 +2883,19 @@ class NiniTUIApp(App[None]):
         self.store.upsert_session(created)
         await self._switch_session(session_id)
 
-    async def _register_root(self, client: TuiClient) -> None:
+    async def _register_root(self, client: TuiClient, root: str | None = None) -> None:
         """Best effort R1: make this shell's project root writable on the daemon.
 
         A pre-R1 daemon answers 404, which is not an error (`nini` behaves exactly
         like today). Anything else is a warning, never a blocked new session.
+
+        ``root`` defaults to the shell's own project root; a ``/project`` filter
+        passes **its** root, so a session created "in this project" is writable
+        there even when `nini` was launched elsewhere.
         """
         from nini_cli.roots import ensure_root_registered
 
-        _, error = await ensure_root_registered(client)
+        _, error = await ensure_root_registered(client, root)
         if error:
             self._toast(t("cli.registerFailed", detail=error), severity="warning")
 
@@ -3330,6 +3598,9 @@ class NiniTUIApp(App[None]):
             return
         if name == "sessions":
             self._open_sessions()
+            return
+        if name == "project":
+            await self._run_project_command(argument)
             return
         if name == "queue":
             self._act_queue_open()
