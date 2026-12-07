@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import inspect
 import logging
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
@@ -171,6 +172,20 @@ async def _session_or_404(runtime: Runtime, session_id: str) -> Any:
         return await runtime.get_session(session_id)
     except (LookupError, KeyError):
         raise not_found(f"unknown session {session_id}") from None
+
+
+def _is_subagent(session: Any) -> bool:
+    """True when *session* is a read-only subagent (contract §33).
+
+    ``kind`` is derived from ``parent_id`` (a session with a parent is a
+    subagent), so either signal is enough; a Mapping (a raw wire row) and a
+    model object are both accepted.
+    """
+    if isinstance(session, Mapping):
+        parent_id, kind = session.get("parent_id"), session.get("kind")
+    else:
+        parent_id, kind = getattr(session, "parent_id", None), getattr(session, "kind", None)
+    return bool(parent_id) or str(kind or "") == "subagent"
 
 
 SNAPSHOT_LIMIT = 1000
@@ -378,6 +393,57 @@ def _supports_projects(runtime: Any) -> bool:
         except Exception:  # noqa: BLE001 - a capability probe must never 500
             return False
     return callable(getattr(runtime, "list_projects", None))
+
+
+def _supports_turn_events(runtime: Any, runtime_info: Mapping[str, Any]) -> bool:
+    """True when the live runtime publishes contract §29 turn events.
+
+    ``turn.events`` is a runtime feature: the single-core runtime states it in
+    its own ``info().capabilities``; a multi-agent router answers through
+    ``turn_events_supported`` because its ``info()`` is core's and never carries
+    an *agent's* capability list. Hook first, the runtime's own declaration
+    second, exactly like :func:`_supports_projects`.
+    """
+    probe = getattr(runtime, "turn_events_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return "turn.events" in (runtime_info.get("capabilities") or [])
+
+
+def _supports_turn_checkpoint(runtime: Any, runtime_info: Mapping[str, Any]) -> bool:
+    """True when the live runtime emits contract §34 ``turn.checkpoint``.
+
+    Mirrors :func:`_supports_turn_events`: a router answers from its connected
+    agents, a single runtime from its own handshake.
+    """
+    probe = getattr(runtime, "turn_checkpoint_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return "turn.checkpoint" in (runtime_info.get("capabilities") or [])
+
+
+def _supports_subagents(runtime: Any) -> bool:
+    """True when the live runtime can answer the read-only §33 subagent reads.
+
+    Mirrors :func:`_supports_session_model`: the multi-agent router reports
+    ``subagents_supported`` from its connected agents (the router itself always
+    *has* the delegate, so a ``hasattr`` check on it would lie); only without
+    such a hook does a callable ``subagent_summaries`` count, which is how the
+    single-core runtime advertises the bit.
+    """
+    probe = getattr(runtime, "subagents_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return callable(getattr(runtime, "subagent_summaries", None))
 
 
 @functools.cache
@@ -601,12 +667,15 @@ async def info(request: Request) -> dict[str, Any]:
         capabilities.append("shell.background")
     # Contract §29 is a runtime feature, not a daemon one: only advertise the
     # turn events when the live runtime says it publishes them (the in-repo stub
-    # and an adapter that does not implement §29 stay honest).
-    if "turn.events" in (runtime_info.get("capabilities") or []):
+    # and an adapter that does not implement §29 stay honest). The multi-agent
+    # router answers through its own hook — its `info()` is core's and would
+    # otherwise drop every *agent* capability bit (`turn.events`,
+    # `turn.checkpoint`, `sessions.subagents`).
+    if _supports_turn_events(runtime, runtime_info):
         capabilities.append("turn.events")
     # Contract §34: `turn.checkpoint` is a runtime feature too — a client asks
     # this before promising "自动继续" instead of guessing from the version.
-    if "turn.checkpoint" in (runtime_info.get("capabilities") or []):
+    if _supports_turn_checkpoint(runtime, runtime_info):
         capabilities.append("turn.checkpoint")
     # Contract §32 is a runtime feature too (an adapter proxy may not pin).
     if "sessions.pin" not in capabilities and callable(getattr(runtime, "pin_session", None)):
@@ -633,13 +702,22 @@ async def info(request: Request) -> dict[str, Any]:
     if "sessions.model" not in capabilities and _supports_session_model(runtime):
         capabilities.append("sessions.model")
     # Contract §33: read-only subagent listing (stub/core both implement it).
-    if callable(getattr(runtime, "subagent_summaries", None)):
+    # Probed like §35.5: the multi-agent router answers from its connected
+    # agents, because it owns the delegate whether or not an agent can serve it.
+    if _supports_subagents(runtime):
         capabilities.append("sessions.subagents")
     # Insights board: `GET /api/insights/context` reads the persisted event log.
     # Declared only when the events are on this machine (never in adapter mode,
     # where the numbers would describe someone else's log).
     if insights_available(runtime):
         capabilities.append(INSIGHTS_CONTEXT)
+    # A capability must be advertised once. Several rules above append a bit the
+    # base list already carries (background shell jobs are the historical case:
+    # `shell.background` sits in the base list *and* the `shelljobs` guard used
+    # to append it again). Collapse duplicates here, keeping the first (base-list)
+    # position so the published order does not change; the pty/shell removals
+    # below then see exactly one entry each and cannot leave a stale duplicate.
+    capabilities = list(dict.fromkeys(capabilities))
     if not getattr(request.app.state, "pty_available", True):
         capabilities.remove("pty")
         # Same rule for background jobs: `app.state.shelljobs` is None exactly
@@ -1338,7 +1416,10 @@ async def patch_session(
       otherwise ``422 invalid_model_ref`` (malformed) / ``422 model_not_found``
       (not in the catalogue), with **nothing written** — the codes
       `PUT /api/providers/default` already uses. A runtime without the hook
-      answers ``501 model_switch_unsupported``.
+      answers ``501 model_switch_unsupported``. A **subagent** session
+      (``parent_id`` set / ``kind=subagent``) is read-only, so any patch carrying
+      `model` answers ``409 subagent_read_only`` (``{"session": id}``) and writes
+      nothing; `title`/`cwd` keep their pre-§33 behaviour.
     * None of the three changes `updated_at` / `pinned_at` / `status` — an edit
       must never reorder `items`, invalidate a paging cursor, or move a pinned
       row.
@@ -1378,7 +1459,18 @@ async def patch_session(
         if not resolved.is_dir():
             raise unprocessable(f"cwd {clean_cwd!r} is not a directory")
         cwd = str(resolved)
-    await _session_or_404(runtime, session_id)
+    session = await _session_or_404(runtime, session_id)
+    if model_ref is not None and _is_subagent(session):
+        # Contract §33: a subagent session is read-only in the UI (it is part of
+        # its parent's turn, not a conversation the user drives). Switching its
+        # model would rewrite a row the user cannot otherwise edit, so the whole
+        # model field is refused — `title`/`cwd` keep their pre-§33 behaviour.
+        raise ApiError(
+            409,
+            "subagent_read_only",
+            f"session {session_id} is a read-only subagent; its model cannot be switched",
+            extra={"session": session_id},
+        )
     if model_ref is not None and not callable(getattr(runtime, "set_session_model", None)):
         raise ApiError(
             501,

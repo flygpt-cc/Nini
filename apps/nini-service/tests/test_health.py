@@ -74,3 +74,16 @@ def test_runtime_stub_is_used_until_core_lands(app_factory) -> None:
     assert isinstance(runtime, MemoryRuntime) or runtime.__class__.__module__.startswith(
         "nini_core"
     )
+
+
+def test_info_capabilities_have_no_duplicates(client: TestClient) -> None:
+    """`/api/info.capabilities` is a set in list form: every bit appears once.
+
+    Background shell jobs used to be appended twice (the base list already
+    carried `shell.background` and the `shelljobs` guard appended it again), so a
+    client that counted bits saw a duplicate. Order is preserved (first position
+    wins); this asserts the uniqueness the contract implies.
+    """
+    capabilities = client.get("/api/info").json()["capabilities"]
+    assert len(capabilities) == len(set(capabilities))
+    assert "shell.background" in capabilities

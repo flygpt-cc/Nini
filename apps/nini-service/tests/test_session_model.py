@@ -416,3 +416,73 @@ def test_running_turn_keeps_the_provider_it_bound(
             await runtime.stop()
 
     run(scenario())
+
+
+# --------------------------------- 6. a read-only subagent cannot switch models
+def test_subagent_patch_model_is_409_and_writes_nothing(model_core: LiveServer) -> None:
+    """§33: a subagent is read-only in the UI; `model` must not be a back door."""
+
+    async def scenario() -> None:
+        runtime = model_core.app.state.runtime
+        parent = await runtime.create_session("parent")
+        child = await runtime.create_session("child", parent_id=parent.id, label="explore")
+        before = await runtime.store.get_session(child.id)
+        assert before is not None
+
+        async with httpx.AsyncClient(
+            base_url=model_core.http, headers=model_core.headers, timeout=10
+        ) as api:
+            response = await api.patch(
+                f"/api/sessions/{child.id}", json={"model": "beta/beta-large"}
+            )
+            assert response.status_code == 409, response.text
+            body = response.json()
+            assert body["code"] == "subagent_read_only"
+            assert body["session"] == child.id
+
+        after = await runtime.store.get_session(child.id)
+        assert after is not None
+        assert after["model"] == before["model"]
+
+    run(scenario())
+
+
+def test_parent_patch_model_still_succeeds(model_core: LiveServer) -> None:
+    """Regression: only subagents are refused; a root session still switches."""
+
+    async def scenario() -> None:
+        runtime = model_core.app.state.runtime
+        parent = await runtime.create_session("parent")
+        await runtime.create_session("child", parent_id=parent.id, label="explore")
+
+        async with httpx.AsyncClient(
+            base_url=model_core.http, headers=model_core.headers, timeout=10
+        ) as api:
+            response = await api.patch(
+                f"/api/sessions/{parent.id}", json={"model": "beta/beta-large"}
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["session"]["model"] == "beta/beta-large"
+
+    run(scenario())
+
+
+def test_subagent_title_and_cwd_still_work(model_core: LiveServer, workspace: Path) -> None:
+    """Fact of the pre-§33 contract: only `model` is refused on a subagent."""
+
+    async def scenario() -> None:
+        runtime = model_core.app.state.runtime
+        parent = await runtime.create_session("parent")
+        child = await runtime.create_session("child", parent_id=parent.id, label="explore")
+
+        async with httpx.AsyncClient(
+            base_url=model_core.http, headers=model_core.headers, timeout=10
+        ) as api:
+            renamed = await api.patch(f"/api/sessions/{child.id}", json={"title": "renamed child"})
+            assert renamed.status_code == 200, renamed.text
+            assert renamed.json()["session"]["title"] == "renamed child"
+
+            moved = await api.patch(f"/api/sessions/{child.id}", json={"cwd": str(workspace)})
+            assert moved.status_code == 200, moved.text
+
+    run(scenario())

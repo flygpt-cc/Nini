@@ -1403,3 +1403,105 @@ async def test_without_a_core_profile_projects_are_empty_not_an_error() -> None:
         assert router.registry.running() == []
     finally:
         await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# Runtime feature bits (§29 turn events, §34 checkpoints, §33 subagents):
+# a router must forward what the agents it has **up** declare — its own `info()`
+# is core's, so before this the multi-agent daemon advertised none of them.
+# ---------------------------------------------------------------------------
+
+
+class _CapableAgent(_PlainAgent):
+    """A core-like runtime: declares §29/§34 and answers the read-only §33 reads."""
+
+    capabilities = {
+        "turn.events": True,
+        "turn.checkpoint": True,
+        "sessions.subagents": True,
+    }
+
+    async def subagent_summaries(self, parent_ids):  # type: ignore[override]
+        return {
+            str(parent_id): {
+                "total": 1,
+                "running": 0,
+                "descendants": 1,
+                "children": [{"id": f"{parent_id}_child", "status": "idle"}],
+            }
+            for parent_id in parent_ids
+        }
+
+    async def subagent_summary(self, parent_id):
+        return {
+            "total": 1,
+            "running": 0,
+            "descendants": 1,
+            "children": [{"id": f"{parent_id}_child", "status": "idle"}],
+        }
+
+
+@pytest.mark.asyncio
+async def test_runtime_feature_bits_follow_the_connected_core_profile() -> None:
+    """a) core + acp: all three bits are on, even with the ACP agent as default."""
+    router, _ = delivery_router([("acp", "stdio", _PlainAgent), ("nini", "core", _CapableAgent)])
+    try:
+        # No cold-start guess: nothing is advertised before anything is up.
+        assert router.turn_events_supported() is False
+        assert router.turn_checkpoint_supported() is False
+        assert router.subagents_supported() is False
+        # `start()` warms the default ACP agent *and* the configured core
+        # (`_warm_core`), which is where the bits come from.
+        await router.start()
+        assert "nini" in router.registry.running()
+        assert router.turn_events_supported() is True
+        assert router.turn_checkpoint_supported() is True
+        assert router.subagents_supported() is True
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_runtime_feature_bits_are_absent_without_a_core_profile() -> None:
+    """b) a plain ACP agent only: all three bits are off (no guess, no lie)."""
+    router, _ = delivery_router([("acp", "stdio", _PlainAgent)])
+    try:
+        await router.start()
+        assert router.registry.running() == ["acp"]
+        assert router.turn_events_supported() is False
+        assert router.turn_checkpoint_supported() is False
+        assert router.subagents_supported() is False
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_runtime_feature_bits_can_come_from_an_acp_agent() -> None:
+    """c) only an ACP agent that declared them: its own "yes" is the answer."""
+    router, _ = delivery_router([("acp", "stdio", _CapableAgent)])
+    try:
+        await router.start()
+        assert router.turn_events_supported() is True
+        assert router.turn_checkpoint_supported() is True
+        assert router.subagents_supported() is True
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_subagent_summaries_route_to_the_agent_that_owns_the_parent() -> None:
+    """The bit is only honest if the delegate actually reaches the owner."""
+    router, _ = delivery_router([("acp", "stdio", _PlainAgent), ("nini", "core", _CapableAgent)])
+    try:
+        await router.start()
+        core_session = await router.create_session(agent="nini", title="parent")
+        acp_session = await router.create_session(agent="acp", title="plain")
+
+        found = await router.subagent_summaries([core_session.id, acp_session.id, "ses_unbound"])
+        assert set(found) == {core_session.id}
+        assert found[core_session.id]["total"] == 1
+
+        one = await router.subagent_summary(core_session.id)
+        assert one["children"][0]["id"] == f"{core_session.id}_child"
+    finally:
+        await router.stop()

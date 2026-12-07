@@ -1130,6 +1130,10 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
   因此改名不会让会话在 `items` 里换位置，也不会让已签发的 `before` / `next_before` 游标失效。
 - 标题**真正变化**时广播一条 `session.updated`（`data.session` 是完整 Session）；改成同一个
   标题（strip 后相同）返回 `200` 且不产生事件。
+- **子会话只读（§33 一致性）**：`parent_id` 非空（`kind=subagent`）的会话在 UI 上是只读的，它只是
+  父回合的一部分，不是用户独立驱动的对话。因此 PATCH 只要带 `model` 就回
+  `409 {"code":"subagent_read_only","message":"...","session":"ses_..."}`，且**不写任何列**；
+  `title` / `cwd` 的既有行为不变（§35.1 与 R2.2 都没有排除子会话，仍可改）。
 - 运行时（adapter 代理）不支持改名 → `501 {"code":"rename_unsupported"}`；
   `GET /api/info.capabilities` 含 `sessions.rename` 时才可调用。
 
@@ -1184,6 +1188,9 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 - **能力位**：`GET /api/info.capabilities` 新增 `"sessions.model"`，与 `sessions.rename` 同样
   按运行时探测（core 实现了 `set_session_model` 才宣告）。未宣告 = 老 daemon，客户端保持
   「切换只影响新会话」的旧行为；运行时在但缺少该 hook → `501 {"code":"model_switch_unsupported"}`。
+- **子会话只读**：`parent_id` 非空（`kind=subagent`）的会话不可换模型——
+  `PATCH {"model": "..."}` → `409 {"code":"subagent_read_only","session":"ses_..."}`，行不被修改；
+  `title` / `cwd` 不受影响（见 §35.1）。
 - **存储**：`sessions.model` 从 v1 就有，无迁移；`Session` 模型不变。
 
 ## 36. 中途投递（`delivery`，增量，向后兼容）
