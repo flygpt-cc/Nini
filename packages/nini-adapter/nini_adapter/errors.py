@@ -105,6 +105,33 @@ class ModelSwitchUnsupported(AdapterFailed):
     http_status = 501
 
 
+class PagingUnsupported(_HostError):
+    """The routed runtime cannot page the *merged* session list.
+
+    Keyset paging (`GET /api/sessions?before=`) is a core-store feature: the
+    router's list is a union over agents that each keep their own timestamps, so
+    there is no cursor that resumes across them. Before this class the service
+    answered ``501 paging_unsupported`` from its "no ``page_sessions``" branch;
+    the router now *has* the method (it must, to filter by project), so the same
+    answer is raised here instead of silently replaying page one.
+    """
+
+    code = "paging_unsupported"
+    http_status = 501
+
+
+class SubagentsUnsupported(_HostError):
+    """The routed runtime cannot list a parent's subagents by ``parent_id``.
+
+    Same story as :class:`PagingUnsupported`: the union has no notion of one
+    agent's parent/child tree, so a filtered read is refused loudly rather than
+    answered with the unfiltered list (which would look filtered).
+    """
+
+    code = "subagents_unsupported"
+    http_status = 501
+
+
 class PinUnsupported(_HostError):
     """The agent a session was routed to cannot pin it (contract §32).
 
@@ -129,5 +156,7 @@ __all__ = [
     "AdapterUnavailable",
     "DeliveryUnsupported",
     "ModelSwitchUnsupported",
+    "PagingUnsupported",
     "PinUnsupported",
+    "SubagentsUnsupported",
 ]

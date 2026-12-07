@@ -40,7 +40,13 @@ from typing import Any
 from nini_protocol import Message as WireMessage
 from nini_protocol import Session as WireSession
 
-from .errors import DeliveryUnsupported, ModelSwitchUnsupported, PinUnsupported
+from .errors import (
+    DeliveryUnsupported,
+    ModelSwitchUnsupported,
+    PagingUnsupported,
+    PinUnsupported,
+    SubagentsUnsupported,
+)
 from .protocol import session_from_wire
 from .registry import AgentRegistry, UnknownAgent
 from .remote import EVENT_BUFFER, SUBSCRIBER_QUEUE, RemoteRuntime
@@ -277,6 +283,31 @@ class AgentRouter:
             self._ensure_pump(runtime.agent_id, runtime)
         finally:
             self.registry.release(core.id)
+
+    async def _core_runtime(self) -> tuple[str, RemoteRuntime] | None:
+        """Acquire the core profile for one project read, or ``None`` when absent.
+
+        Projects are a **core** concept: an ACP session belongs to no project, so
+        every project-scoped read (list, resolve, filtered page) asks the
+        built-in profile and nothing else. A daemon with no ``transport = "core"``
+        profile has no project store at all, so the answer is "none", never an
+        error the client would read as "the daemon is broken".
+
+        Starting a configured core is correct here for the same reason
+        :meth:`list_pinned_sessions` warms it: it is in-process (cheap,
+        ``start()`` is idempotent) and it owns the only project table in the
+        daemon. The caller releases in ``finally`` so idle reaping is unaffected.
+        """
+        core = self.registry.core_spec()
+        if core is None:
+            return None
+        try:
+            runtime = await self.registry.acquire(core.id)
+        except Exception as exc:  # noqa: BLE001 - a cold/broken core is "no projects"
+            log.warning("could not start core profile %s for a project read: %s", core.id, exc)
+            return None
+        self._ensure_pump(core.id, runtime)
+        return core.id, runtime
 
     def _ensure_pump(self, agent_id: str | None, runtime: RemoteRuntime) -> None:
         """Keep exactly one reader per agent, feeding the router's merged stream."""
@@ -565,7 +596,9 @@ class AgentRouter:
         ordered = sorted(rows.values(), key=lambda row: str(row.updated_at), reverse=True)
         return [row for row in ordered if row.id not in pinned_ids][: max(int(limit), 1)]
 
-    async def list_pinned_sessions(self, limit: int = 50) -> list[WireSession]:
+    async def list_pinned_sessions(
+        self, limit: int = 50, *, project_id: str | None = None
+    ) -> list[WireSession]:
         """Contract §32: the union of every live agent's `pinned` block.
 
         Pinning is per-agent state (`pinned_at` lives in the agent's own store),
@@ -575,11 +608,18 @@ class AgentRouter:
         of every session that predates the multi-agent switch, which must not
         disappear from the list just because its wrapper was never warmed.
 
+        ``project_id`` narrows the block to one project, which only the core
+        profile can answer: a project is a core concept and an ACP session
+        belongs to none, so the block is asked from core alone (an external
+        agent's pins are never mixed into a project view).
+
         Order is `pinned_at` descending, exactly what core returns (pins are
         newest-first); a duplicate id from two agents keeps the first binding,
         the same rule `list_sessions` enforces.
         """
         size = max(int(limit), 1)
+        if project_id is not None:
+            return await self._project_pins(size, project_id)
         rows: dict[str, WireSession] = {}
         candidates = list(self.registry.running())
         core = self.registry.core_spec()
@@ -617,6 +657,178 @@ class AgentRouter:
                 self.registry.release(core.id)
         ordered = sorted(rows.values(), key=lambda row: str(row.pinned_at), reverse=True)
         return ordered[:size]
+
+    async def _project_pins(self, size: int, project_id: str) -> list[WireSession]:
+        """One project's pin block, asked from the core profile alone.
+
+        A project is a core concept (an ACP session belongs to none), so an
+        external agent's pins are never mixed into a project view: that would
+        show a session under a project it was never filed in. Rows the core
+        store merely *mirrors* from another agent are dropped for the same
+        reason :meth:`list_sessions` drops them — claiming one would bind a
+        foreign id to core.
+        """
+        acquired = await self._core_runtime()
+        if acquired is None:
+            return []
+        agent_id, runtime = acquired
+        try:
+            hook = getattr(runtime, "list_pinned_sessions", None)
+            if not callable(hook):
+                return []
+            live = await hook(size, project_id=project_id)
+            owned = await self._owned_ids(runtime, [session.id for session in live])
+            rows: list[WireSession] = []
+            for session in live:
+                if owned is not None and session.id not in owned:
+                    continue
+                claimed = self._claim(session, agent_id=agent_id)
+                if claimed is not None and claimed.pinned_at is not None:
+                    rows.append(claimed)
+            return rows[:size]
+        finally:
+            self.registry.release(agent_id)
+
+    # -------------------------------------------- projects (core-only concept)
+    def projects_supported(self) -> bool:
+        """True when the daemon's core profile can answer the project API.
+
+        Phase B ("project → many sessions") is a **core** feature: the
+        `projects` table and the `sessions.project_id` column live in the
+        built-in runtime, and an ACP session never belongs to a project. So the
+        bit is answered from the core profile that is **connected** — ``start()``
+        warms it via :meth:`_warm_core` even when the default agent is external —
+        and never guessed for a cold profile. Without a core profile, or with one
+        that predates the project API, the answer is ``False`` so a client keeps
+        the flat list instead of rendering an always-empty project column.
+        """
+        core = self.registry.core_spec()
+        if core is None or core.id not in self.registry.running():
+            return False
+        try:
+            runtime = self.registry.runtime(core.id)
+        except Exception:  # noqa: BLE001 - reaped between list and lookup
+            return False
+        return callable(getattr(runtime, "list_projects", None))
+
+    async def list_projects(self) -> list[dict[str, Any]]:
+        """Every project row plus its root-session count, from the core profile.
+
+        Delegated as a block: the router has no project store of its own, and an
+        external agent's sessions are not filed anywhere. A daemon without a
+        core profile answers ``[]`` — the same shape as an empty table — never
+        a 501: "this machine has no projects" is a normal state, and
+        :meth:`projects_supported` is what tells a client whether to draw the
+        switcher at all.
+
+        A broken core is logged and reported as ``[]`` for the same reason a
+        degraded adapter is: a read model must not 500 the project column.
+        """
+        acquired = await self._core_runtime()
+        if acquired is None:
+            return []
+        agent_id, runtime = acquired
+        try:
+            hook = getattr(runtime, "list_projects", None)
+            if not callable(hook):
+                return []
+            return [dict(item) for item in await hook()]
+        except Exception as exc:  # noqa: BLE001 - a read model must not 500 the list
+            log.warning("core profile %s did not list projects: %s", agent_id, exc)
+            return []
+        finally:
+            self.registry.release(agent_id)
+
+    async def get_project(self, identifier: str) -> dict[str, Any] | None:
+        """Resolve an id-or-path to a project row through the core profile.
+
+        ``None`` means "no such project" (→ ``404 project_not_found``) and is
+        the core runtime's own answer — the router does not swallow a miss into
+        an empty row, which a client would read as a project with no fields.
+        The core runtime's errors are propagated verbatim for the same reason.
+        """
+        acquired = await self._core_runtime()
+        if acquired is None:
+            return None
+        agent_id, runtime = acquired
+        try:
+            hook = getattr(runtime, "get_project", None)
+            if not callable(hook):
+                return None
+            row = await hook(identifier)
+            if not isinstance(row, Mapping) or not row.get("id"):
+                return None
+            return dict(row)
+        finally:
+            self.registry.release(agent_id)
+
+    async def page_sessions(
+        self,
+        limit: int = 50,
+        before: Any = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+        project_id: str | None = None,
+    ) -> tuple[list[WireSession], bool, Any]:
+        """One page of sessions: core-only when filtered by project, union otherwise.
+
+        * ``project_id`` given → **only** the core profile is asked, because a
+          project belongs to the core store and an ACP session belongs to none.
+          Mixing the union into a project view would show sessions the project
+          never held. ``has_more`` / the cursor are core's own, so they resume
+          inside the filter.
+        * no ``project_id`` → exactly the pre-existing behaviour: the union from
+          :meth:`list_sessions`, ``has_more=False`` and no cursor. That is the
+          payload the service produced when this method did not exist
+          (``items`` byte-for-byte the same, ``next_before`` still ``None``).
+        * a cursor or a ``parent_id`` filter without a project stays the typed
+          501 it always was: the union has no cross-agent cursor and no notion
+          of one agent's subagent tree, and replaying page one under a
+          "resume" request is the bug this refusal exists to prevent.
+        """
+        size = max(int(limit), 1)
+        if project_id is not None:
+            acquired = await self._core_runtime()
+            if acquired is None:
+                return [], False, None
+            agent_id, runtime = acquired
+            try:
+                hook = getattr(runtime, "page_sessions", None)
+                if not callable(hook):
+                    return [], False, None
+                page, has_more, cursor = await hook(
+                    size,
+                    before,
+                    include_all=include_all,
+                    parent_id=parent_id,
+                    project_id=project_id,
+                )
+                # A core row may only *mirror* another agent's conversation (the
+                # opencode importer writes `oc_*` copies). Claiming one would
+                # bind it to core and mis-route its prompts, so it is hidden
+                # here exactly like `list_sessions` hides it.
+                owned = await self._owned_ids(runtime, [session.id for session in page])
+                tagged: list[WireSession] = []
+                for session in page:
+                    if owned is not None and session.id not in owned:
+                        continue
+                    claimed = self._claim(session, agent_id=agent_id)
+                    tagged.append(claimed if claimed is not None else session)
+                return tagged, has_more, cursor
+            finally:
+                self.registry.release(agent_id)
+        if before is not None:
+            raise PagingUnsupported(
+                "the multi-agent router cannot page the merged session list "
+                "(no cross-agent cursor); filter by project to use `before`"
+            )
+        if parent_id is not None:
+            raise SubagentsUnsupported(
+                "the multi-agent router cannot list subagents by `parent_id` "
+                "(the union has no per-agent subagent tree)"
+            )
+        return await self.list_sessions(size), False, None
 
     # ------------------------------------------------- agent history (optional)
     def history_supported(self) -> bool:
