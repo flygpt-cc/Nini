@@ -36,6 +36,10 @@ class PartData:
     #: `bash · 12s` label (the service sends only the final duration).
     started_at: float | None = None
     expanded: bool = False
+    #: Reasoning cards are three-state: collapsed → preview (``expanded``, at
+    #: most ``MAX_REASONING_PREVIEW`` rows) → full (``expanded_all``).  Tools
+    #: stay binary and never set this.
+    expanded_all: bool = False
     meta: dict = field(default_factory=dict)
 
     @property

@@ -38,6 +38,10 @@ INDENT = "  "
 
 MAX_COLLAPSED_OUTPUT = 3
 MAX_EXPANDED_OUTPUT = 12
+#: Rows an expanded reasoning card shows before it elides the tail.  A step that
+#: grows line by line would otherwise drag the whole transcript under the
+#: reader's eyes; six rows is enough to follow the thought.
+MAX_REASONING_PREVIEW = 6
 #: At most this many tool kinds per turn; the rest folds into `… +N 类工具`.
 MAX_POLICY_ROWS = 3
 
@@ -639,17 +643,61 @@ def _append_tool(
     lines.add_card(part, start, len(lines.logical) - 1)
 
 
-def _append_reasoning(lines: _Lines, part: PartData) -> None:
+def _append_reasoning(lines: _Lines, part: PartData, *, streaming: bool = False) -> None:
+    """One thinking card: a stable header, then (when open) a bounded body.
+
+    Two rules keep the row from flickering while a step streams:
+
+    * the header only carries ``(N lines)`` **once the part stopped growing** —
+      a count that changes on every delta rewrites the row under the reader;
+    * an open card shows at most ``MAX_REASONING_PREVIEW`` rows: the live tail
+      while streaming (so the newest thought is the one on screen), the first
+      rows afterwards with ``… (+N lines)`` naming what is elided.
+
+    The third click state (``part.expanded_all``) shows everything and is how a
+    reader asks for the full text back.
+    """
+
     start = len(lines.logical)
-    count = len((part.text or "").splitlines()) or 1
+    text_lines = (part.text or "").splitlines() or [""]
+    count = len(text_lines)
     header = Text()
     header.append(INDENT)
     header.append("▾ " if part.expanded else "▸ ", style=pal.FAINT)
     header.append("thinking", style=f"italic {pal.DIM}")
-    header.append(f" ({count} lines)", style=pal.DIM)
+    if not streaming:
+        header.append(f" ({count} lines)", style=pal.DIM)
     lines.add(header)
-    if part.expanded and part.text:
+    if not (part.expanded and part.text):
+        lines.add_card(part, start, len(lines.logical) - 1)
+        return
+
+    if part.expanded_all:
         _add_indented(lines, INDENT + INDENT, part.text, f"italic {pal.FAINT}")
+    elif streaming:
+        # Live tail, capped: the block keeps the same height token after token.
+        _add_indented(
+            lines,
+            INDENT + INDENT,
+            "\n".join(text_lines[-MAX_REASONING_PREVIEW:]),
+            f"italic {pal.FAINT}",
+            max_lines=MAX_REASONING_PREVIEW,
+        )
+    else:
+        shown = text_lines[:MAX_REASONING_PREVIEW]
+        _add_indented(
+            lines,
+            INDENT + INDENT,
+            "\n".join(shown),
+            f"italic {pal.FAINT}",
+            max_lines=MAX_REASONING_PREVIEW,
+        )
+        hidden = count - len(shown)
+        if hidden > 0:
+            more = Text()
+            more.append(INDENT + INDENT)
+            more.append(f"… (+{hidden} lines)", style=pal.FAINT)
+            lines.add(more)
     lines.add_card(part, start, len(lines.logical) - 1)
 
 
@@ -667,6 +715,7 @@ def render_message(
     *,
     now: float | None = None,
     notice: str | None = None,
+    streaming: bool = False,
 ) -> tuple[list[Strip], list[tuple[str, int, int]]]:
     """Render one message block; returns wrapped lines and clickable card ranges.
 
@@ -674,6 +723,8 @@ def render_message(
     tool cards; when omitted, a running card keeps the static `running` word.
     ``notice`` (§29.2) appends the turn's "why there is no prose" hint inside
     the row: an empty response / tools-only tail / step-cap tail.
+    ``streaming`` says this message is still being written, so live-only labels
+    (the reasoning line count) stay off the row.
     """
 
     lines = _Lines(console, width)
@@ -688,7 +739,7 @@ def render_message(
         if part.type == "tool":
             _append_tool(lines, part, now=now)
         elif part.type == "reasoning":
-            _append_reasoning(lines, part)
+            _append_reasoning(lines, part, streaming=streaming or part.running)
         elif part.type == "file":
             _append_file(lines, part)
         elif message.role == "assistant":
@@ -784,6 +835,7 @@ def render_run(
     approved: Iterable[str] = (),
     times: dict[str, str] | None = None,
     marker: str = "",
+    streaming: bool = False,
 ) -> tuple[list[Strip], list[tuple[str, int, int]]]:
     """One folded tool run: a header row (collapsed) or its cards (expanded).
 
@@ -847,7 +899,7 @@ def render_run(
         if part.type == "tool":
             _append_tool(lines, part, now=now, time=stamp, approved=part.id in marked)
         elif part.type == "reasoning":
-            _append_reasoning(lines, part)
+            _append_reasoning(lines, part, streaming=streaming or part.running)
         elif part.type == "file":
             _append_file(lines, part)
         else:
