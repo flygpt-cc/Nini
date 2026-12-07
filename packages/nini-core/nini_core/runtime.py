@@ -1227,6 +1227,71 @@ class RuntimeBase:
             await self.bus.publish("session.updated", session_id, {"session": _json(session)})
         return session
 
+    async def set_session_model(self, session_id: str, ref: str) -> Any:
+        """Point an **existing** session's future turns at ``provider/model``.
+
+        Every turn routes its provider from the ``model`` recorded on the session
+        row (:meth:`_route_provider`), so switching models inside a conversation
+        means rewriting that one column. :meth:`set_default_model` deliberately
+        does not do it — it only aims *new* sessions at the new default — and
+        that is why the two entry points exist side by side.
+
+        The ref is validated **read-only** against the routing catalogue before
+        anything is written: a session must never end up pinned to a model string
+        that no provider can route, because such a turn would silently fall back
+        to the default gateway (or 503 with ``model_not_found``). A malformed ref
+        is ``invalid_model_ref``; a ref the catalogue cannot route is
+        ``model_not_found`` — the same codes ``PUT /api/providers/default`` uses.
+
+        Only ``sessions.model`` changes. ``updated_at`` / ``pinned_at`` / ``status``
+        are left byte-identical, exactly like :meth:`rename_session` and
+        :meth:`update_session`: an edit must never reorder ``items``, invalidate a
+        paging cursor, or move a pinned row. A turn that is already running is
+        untouched — it bound its provider when it started (``turn["provider"]``);
+        only the *next* turn sees the new model.
+
+        One ``session.updated`` carrying the full session is published when the
+        stored model actually changed; switching to the same ref is a no-op and
+        emits nothing. Unknown session → :class:`SessionNotFound`.
+        """
+        from .providers import ProviderConfigError, split_model_ref
+
+        row = await self.store.get_session(session_id)
+        if row is None:
+            raise SessionNotFound(session_id)
+        clean = str(ref or "").strip()
+        try:
+            provider_id, model_id = split_model_ref(clean)
+        except ProviderConfigError as exc:
+            raise NiniError(str(exc), code="invalid_model_ref") from exc
+        catalog = self._catalog_for_routing()
+        entry = (getattr(catalog, "providers", None) or {}).get(provider_id)
+        if entry is None:
+            raise NiniError(
+                f"unknown provider {provider_id!r} in providers.json",
+                code="model_not_found",
+            )
+        if entry.models and entry.model(model_id) is None:
+            raise NiniError(
+                f"provider {provider_id!r} does not list model {model_id!r}",
+                code="model_not_found",
+            )
+        # Routing is the authority on "this ref can name a provider" (it also
+        # builds the instance, so a catalogue entry with no usable credentials
+        # fails here rather than on the next turn).
+        if self._route_provider(clean) is None:
+            raise NiniError(f"cannot route model {clean!r} to a provider", code="model_not_found")
+        changed = str(row.get("model") or "") != clean
+        if changed:
+            await self.store.update_session(session_id, model=clean)
+        fresh = await self.store.get_session(session_id)
+        if fresh is None:  # deleted while switching; do not publish a phantom event
+            raise SessionNotFound(session_id)
+        session = build_session(fresh)
+        if changed:
+            await self.bus.publish("session.updated", session_id, {"session": _json(session)})
+        return session
+
     async def rename_session(self, session_id: str, title: str) -> Any:
         """Rename a session (contract §35). Only the title changes.
 
