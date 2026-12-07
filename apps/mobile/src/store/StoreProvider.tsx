@@ -59,6 +59,16 @@ import { t } from '../i18n';
 import { hydratePairings, rememberPairing, touchPairing } from '../pairings/runtime';
 import { QUEUE_MAX_ITEMS, withQueueItem } from '../queue/state';
 import { notifyPermissionPending } from '../notify/local';
+import {
+  canStartRestart,
+  createRestartFlow,
+  hasRestartCapability,
+  IDLE_RESTART,
+  restartInfoOf,
+  restartSuppressesError,
+  servicePortFrom,
+  type RestartState,
+} from '../service/restart';
 import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
 import {
   applyModelSwitch,
@@ -186,6 +196,16 @@ export interface StoreValue {
   canSwitchModel: boolean;
   /** `prompt.steer` is advertised: the composer offers steer / queue / break. */
   canSteer: boolean;
+  /** `service.restart` is advertised: the details sheet offers 重启服务. */
+  canRestart: boolean;
+  /** Restart flow state (idle / posting / polling / done / timeout / …). */
+  restart: RestartState;
+  /**
+   * Ask the daemon to restart itself and poll until it answers. Re-entrant:
+   * while a restart is in flight this returns immediately and sends no second
+   * POST (the service would answer 409 anyway).
+   */
+  startRestart(): void;
   /**
    * `projects.list` is advertised: the session list can be scoped by project.
    * The rows of `GET /api/projects` (`last_used DESC`); always `[]` on an older
@@ -365,6 +385,14 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [projectNotice, setProjectNotice] = useState<string | null>(null);
   // Foreground + pending permission: highlight the bar (no APNs in V1).
   const [permissionFlash, setPermissionFlash] = useState(0);
+  // `service.restart`: the flow's state, mirrored in a ref so `reportError`
+  // (a stable callback) can tell "the link died because we asked it to".
+  const [restart, setRestart] = useState<RestartState>(IDLE_RESTART);
+  const restartRef = useRef<RestartState>(IDLE_RESTART);
+  const applyRestart = useCallback((next: RestartState) => {
+    restartRef.current = next;
+    setRestart(next);
+  }, []);
 
   const apiRef = useRef<NiniClient | null>(null);
   const streamRef = useRef<AbortController | null>(null);
@@ -413,10 +441,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
   );
 
   const reportError = useCallback((code: string, error: unknown) => {
+    const nextCode = errorCode(error) ?? code;
+    const message = errorMessage(error);
+    // A restart deliberately kills the socket, so the drop that follows is
+    // expected. Painting 「连接已断开」 here would read as "the restart broke
+    // it"; the transport's own backoff reconnects, and the restart row says
+    // what is happening. Only link errors are dropped — a real 4xx still shows.
+    if (restartSuppressesError(restartRef.current.phase, { code: nextCode, message })) return;
     dispatch({
       type: 'error',
-      code: errorCode(error) ?? code,
-      message: errorMessage(error),
+      code: nextCode,
+      message,
       retryable: errorRetryable(error),
     });
   }, []);
@@ -575,7 +610,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const loadModelInfo = useCallback(
     async (client: NiniClient) => {
       try {
-        const info = (await client.info()) as Record<string, unknown>;
+        const info = (await client.info({ cache: false })) as Record<string, unknown>;
         const nextModel = typeof info.model === 'string' && info.model ? info.model : null;
         setModel(nextModel);
         setModelSource(typeof info.model_source === 'string' ? info.model_source : 'echo');
@@ -586,6 +621,13 @@ export function StoreProvider({ children }: PropsWithChildren) {
           ? info.capabilities.filter((item): item is string => typeof item === 'string')
           : [];
         setCapabilities(capabilities);
+        // `service.restart`: keep the daemon's own report of a failed restart
+        // (written by the helper) so opening the sheet can warn + print the
+        // recovery command even before the user asks for anything.
+        applyRestart({
+          ...restartRef.current,
+          lastError: restartInfoOf(info).lastError,
+        });
         // The scope gates its requests on `capabilitiesRef`, which is synced
         // from state *after* this render — stamp it now so `start()` below
         // already sees the new daemon's bits (and drops a stale project=).
@@ -606,8 +648,40 @@ export function StoreProvider({ children }: PropsWithChildren) {
         setCapabilities(null);
       }
     },
-    [loadAgents, loadJobs],
+    [applyRestart, loadAgents, loadJobs],
   );
+
+  /**
+   * 「重启服务」: one POST, then poll `/api/info` every second for ≤30 s.
+   *
+   * The reconnect after the drop is **not** reimplemented here — the SDK
+   * transport already retries the event socket with backoff and replays from
+   * `since`. This only asks for the restart, reports it, and (on success)
+   * re-reads `/api/info` so the version and capability bits are the *new*
+   * daemon's.
+   */
+  const startRestart = useCallback(() => {
+    const client = apiRef.current;
+    if (!client) return;
+    if (!canStartRestart(capabilitiesRef.current, restartRef.current.phase)) return;
+    // A stale connection banner from before the tap is noise now; the drop we
+    // are about to cause must not leave one behind either (see `reportError`).
+    dispatch({ type: 'clear-error' });
+    const flow = createRestartFlow({
+      post: () =>
+        client.transport.request<unknown>('POST', '/api/service/restart', { wait: false }),
+      info: () => client.info({ cache: false }),
+      sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+      port: servicePortFrom(config?.mode === 'direct' ? config.baseUrl : null),
+      onState: (next) => {
+        applyRestart(next);
+        // `done`: the daemon is back, possibly a new build — refresh
+        // `/api/info` so the capability row and the version are authoritative.
+        if (next.phase === 'done') void loadModelInfo(client);
+      },
+    });
+    void flow.start();
+  }, [applyRestart, config, loadModelInfo]);
 
   const loadProviders = useCallback(async () => {
     const http = apiRef.current;
@@ -810,8 +884,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setPhase('idle');
     setPhaseDetail('');
     dispatch({ type: 'reset-all' });
+    applyRestart(IDLE_RESTART);
     await clearConnection();
-  }, [tearDown, config]);
+  }, [applyRestart, tearDown, config]);
 
   /**
    * One session page for the scope controller.
@@ -1553,6 +1628,9 @@ export function StoreProvider({ children }: PropsWithChildren) {
       canRename: hasRenameCapability(capabilities),
       canSwitchModel: hasModelCapability(capabilities),
       canSteer: steerCapable(capabilities),
+      canRestart: hasRestartCapability(capabilities),
+      restart,
+      startRestart,
       projects,
       projectFilterVisible: hasProjectsCapability(capabilities),
       selectedProjectId,
@@ -1609,6 +1687,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
       modelSource,
       providerId,
       capabilities,
+      restart,
+      startRestart,
       projects,
       selectedProjectId,
       projectNotice,

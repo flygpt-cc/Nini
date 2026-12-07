@@ -2625,6 +2625,61 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '断开',
     en: 'Disconnect',
   },
+  // --- restart the daemon (POST /api/service/restart) -----------------------
+  // A service-level action, one row above 断开连接: both end the socket on
+  // purpose, so they belong in the same bottom-of-sheet block.
+  'mobile.restart.action': {
+    zh: '重启服务',
+    en: 'Restart service',
+  },
+  'mobile.restart.hint': {
+    zh: '会断开连接，约 2–5 秒后自动恢复',
+    en: 'Drops the connection; it usually comes back in 2–5 seconds',
+  },
+  'mobile.restart.title': {
+    zh: '重启服务？',
+    en: 'Restart the service?',
+  },
+  'mobile.restart.body': {
+    zh: '当前连接会断开，通常 2–5 秒后自动重连；正在进行的回合会被中断。',
+    en: 'The connection will drop and normally reconnects in 2–5 seconds. A running turn is interrupted.',
+  },
+  'mobile.restart.confirm': {
+    zh: '重启',
+    en: 'Restart',
+  },
+  'mobile.restart.running': {
+    zh: '正在重启…',
+    en: 'Restarting…',
+  },
+  'mobile.restart.busy': {
+    zh: '另一个重启正在进行',
+    en: 'Another restart is already in progress',
+  },
+  'mobile.restart.done': {
+    zh: '已重启 · 版本 {version}',
+    en: 'Restarted · version {version}',
+  },
+  'mobile.restart.doneNoVersion': {
+    zh: '已重启',
+    en: 'Restarted',
+  },
+  'mobile.restart.timeout': {
+    zh: '服务没有在 30 秒内恢复',
+    en: 'The service did not come back within 30 seconds',
+  },
+  'mobile.restart.failed': {
+    zh: '重启请求没有成功，请检查连接后重试',
+    en: 'The restart request failed. Check the connection and retry',
+  },
+  'mobile.restart.lastErrorWarning': {
+    zh: '上次重启没有成功：{reason}',
+    en: 'The last restart did not succeed: {reason}',
+  },
+  'mobile.restart.recovery': {
+    zh: '在服务所在机器执行：{command}',
+    en: 'On the machine running the service: {command}',
+  },
   'mobile.palette.action.theme': {
     zh: '外观 / Theme',
     en: 'Appearance / Theme',
