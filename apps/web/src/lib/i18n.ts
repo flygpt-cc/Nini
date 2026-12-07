@@ -3170,6 +3170,56 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '导入失败：{message}',
     en: 'Import failed: {message}',
   },
+  // ADR-0007 mid-turn delivery: the §8 chip copy, verbatim (TUI keeps the same
+  // strings so all three clients read the same). `▸` is added by the view.
+  'steer.chip.pending': {
+    zh: '已受理 · 等待投递点 ({seconds}s)',
+    en: 'Accepted · waiting for a delivery point ({seconds}s)',
+  },
+  'steer.chip.pendingTools': {
+    zh: ' · 第 {step} 步完成后读到',
+    en: ' · read after step {step}',
+  },
+  'steer.chip.consumed': {
+    zh: '已插话 · 第 {step} 步读到',
+    en: 'Steered · read at step {step}',
+  },
+  'steer.chip.queued': {
+    zh: '已转排队 · 第 {position} 位',
+    en: 'Queued · position {position}',
+  },
+  'steer.chip.discarded': {
+    zh: '未送达 · 已撤回',
+    en: 'Not delivered · withdrawn',
+  },
+  'steer.chip.brokenKept': {
+    zh: '已打断 · 保留已完成的工作',
+    en: 'Interrupted · kept the completed work',
+  },
+  'steer.chip.brokenQueued': {
+    zh: '已打断 · 回合退场后立即发送（第 {position} 位）',
+    en: 'Interrupted · sends as soon as the turn exits (position {position})',
+  },
+  'steer.chip.evicted': {
+    zh: '{n} 条插话已滑出上下文',
+    en: '{n} steer(s) fell out of the context window',
+  },
+  'steer.action.withdraw': {
+    zh: '撤回',
+    en: 'Withdraw',
+  },
+  'steer.action.switch': {
+    zh: '改投',
+    en: 'Switch',
+  },
+  'steer.hint.switchQueued': {
+    zh: '已取回插话：按 ctrl+Enter 改为排队，或 Enter 重新插话',
+    en: 'Took the steer back: press ctrl+Enter to queue it, or Enter to steer again',
+  },
+  'steer.hint.switchSteered': {
+    zh: '已取回排队消息：按 Enter 改为插话，或 ctrl+Enter 重新排队',
+    en: 'Took the queued message back: press Enter to steer, or ctrl+Enter to queue again',
+  },
 };
 
 /** `?lang=` and the stored choice both beat the browser language. */

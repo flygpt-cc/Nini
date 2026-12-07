@@ -18,6 +18,7 @@ import type {
 } from '@nini/sdk-ts';
 
 import type { AttachmentState } from './upload';
+import type { SteerState } from './steer';
 
 export type { ConnState, EventEnvelope, FileContent, FileNode } from '@nini/sdk-ts';
 export type { PtyHandle, PtyStatus, PermissionDecision } from '@nini/sdk-ts';
@@ -245,6 +246,44 @@ export interface Message {
   status?: MessageStatus;
   usage?: Usage;
   parts?: Part[] | null;
+  /** ADR-0007: a steer row carries `steer_of`/`step`/`steer_state` in `data`. */
+  data?: MessageData;
+}
+
+/**
+ * The subset of `messages.data` the console reads.
+ *
+ * Kept tolerant on purpose: the service is the only writer, and a pre-§36
+ * message simply has no `data` at all.
+ */
+export interface MessageData {
+  /** The turn's opening user message id; present only on a steer row. */
+  steer_of?: string;
+  /** Step the steer was submitted at (used by the pending/tools suffix). */
+  step?: number;
+  /** The five-state delivery status (§4.3). */
+  steer_state?: SteerState;
+}
+
+/**
+ * Event-sourced fields the service does *not* repeat on `messages.data`:
+ * the confirmed read step (`turn.steered.step`), the queue position
+ * (`turn.steer_dropped.position`) and the drop reason. Keyed by message id.
+ */
+export interface SteerMeta {
+  /** `turn.steered.step` — the step the model actually read it at. */
+  step?: number;
+  /** `turn.steer_dropped.position` — 1-based FIFO position. */
+  position?: number;
+  /** `turn.steer_dropped.reason` (diagnostics only). */
+  reason?: string;
+}
+
+/** `turn.broken` / the break response, rendered as one transcript line. */
+export interface BreakLine {
+  queuedNext: boolean;
+  position?: number;
+  keptPartial?: boolean;
 }
 
 /** Attachment metadata exposed by the queue API/events (never base64, §28.1). */

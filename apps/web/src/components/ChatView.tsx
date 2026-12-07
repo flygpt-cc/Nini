@@ -35,7 +35,7 @@ import {
   type RunBlock,
   type TranscriptMessage,
 } from '../lib/transcript';
-import type { FilePart, Message, Part, PolicyNotice } from '../lib/types';
+import type { FilePart, Message, Part, PolicyNotice, BreakLine } from '../lib/types';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
@@ -46,6 +46,7 @@ import { Markdown } from './Markdown';
 import { PolicySummary } from './PolicySummary';
 import { QueueBar } from './QueueBar';
 import { SessionRenameDialog } from './SessionRenameDialog';
+import { BreakMark, EvictedMark, SteerChipLine } from './SteerChip';
 import { ToolCard } from './ToolCard';
 
 const EMPTY_IDS: string[] = [];
@@ -294,6 +295,9 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
         )}
       </header>
       <div className="msg-body">
+        {message.role === 'user' && message.data?.steer_of && (
+          <SteerChipLine messageId={message.id} />
+        )}
         {partIds.map((partId) => (
           <PartView key={partId} id={partId} />
         ))}
@@ -369,6 +373,14 @@ export function ChatView({
   const paused = useStore((state) =>
     state.activeSessionId ? state.checkpointExhausted?.[state.activeSessionId] : undefined,
   );
+  /** ADR-0007: locally withdrawn steer ids (hidden until a reload). */
+  const steerRetracted = useStore((state) => state.steerRetracted);
+  /** ADR-0007: break lines keyed by their message id. */
+  const breakLines = useStore((state) => state.breakLines);
+  /** §7.6: steers that slid out of the window in the last turn. */
+  const evictedCount = useStore((state) =>
+    state.activeSessionId ? (state.evicted?.[state.activeSessionId] ?? 0) : 0,
+  );
   const sendPrompt = useStore((state) => state.sendPrompt);
   const renameSession = useStore((state) => state.renameSession);
   /** Contract §35: `sessions.rename` gates the header entry (old daemon → hidden). */
@@ -409,6 +421,8 @@ export function ChatView({
     for (const id of messageIds) {
       const message = messageById[id];
       if (!message) continue;
+      // ADR-0007 stage 3: a locally withdrawn steer disappears from the page.
+      if (steerRetracted?.[id]) continue;
       const partIds = partsById[id] ?? EMPTY_IDS;
       entries.push({
         id: message.id,
@@ -423,7 +437,7 @@ export function ChatView({
     return groupTranscript(entries, { showSystem });
     // `partById` is intentionally not a dependency: deltas rewrite it on every
     // token, and only the *structure* (`parts`) can change a block's kind.
-  }, [messageIds, messageById, partsById, showSystem]);
+  }, [messageIds, messageById, partsById, showSystem, steerRetracted]);
 
   /**
    * The notice keeps the raw fields, so the banner reads in whatever language
@@ -451,6 +465,12 @@ export function ChatView({
       const message = messageById[id];
       if (!message) continue;
       if (message.role === 'user') {
+        // ADR-0007: a steer row belongs to the running turn, so it must not
+        // open a new policy bucket (`turn` stays the opening user message).
+        if (message.data?.steer_of) {
+          lastId = id;
+          continue;
+        }
         commit();
         turn = message.id;
         lastAssistantId = null;
@@ -497,6 +517,27 @@ export function ChatView({
    * is not a per-delta cost).
    */
   const checkpointAt = useMemo(() => checkpointMarkers(checkpoints), [checkpoints]);
+
+  /**
+   * ADR-0007: break lines that belong to the open session, split into those
+   * whose message row is on screen (drawn after that row) and the rest (drawn
+   * at the tail, e.g. a 202 break whose message has not been dequeued yet).
+   */
+  const { breakAt, unplacedBreak } = useMemo(() => {
+    const at = new Map<string, BreakLine>();
+    const tail: BreakLine[] = [];
+    if (!session) return { breakAt: at, unplacedBreak: tail };
+    const loaded = new Set(messageIds);
+    for (const [messageId, info] of Object.entries(breakLines ?? {})) {
+      const owner = messageById[messageId]?.session;
+      // A line with no loaded message is only ours if the store says so; keep
+      // it at the tail rather than guessing, and let the next turn clear it.
+      if (owner && owner !== session.id) continue;
+      if (owner === session.id && loaded.has(messageId)) at.set(messageId, info);
+      else if (!owner) tail.push(info);
+    }
+    return { breakAt: at, unplacedBreak: tail };
+  }, [breakLines, messageIds, messageById, session]);
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   /** True while the view sits at the tail (new messages follow). */
@@ -821,6 +862,9 @@ export function ChatView({
                   <CheckpointMark key={`${block.key}-cp-${index}`} marker={mark} />
                 ))}
                 {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
+                {breakAt.get(tailId) && (
+                  <BreakMark key={`${block.key}-break`} info={breakAt.get(tailId) as BreakLine} />
+                )}
               </Fragment>
             );
           })
@@ -828,6 +872,10 @@ export function ChatView({
         {unplaced.map((notices) => (
           <PolicySummary key={notices[0]?.turn ?? 'unplaced'} notices={notices} />
         ))}
+        {unplacedBreak.map((info, index) => (
+          <BreakMark key={`break-tail-${index}`} info={info} />
+        ))}
+        {evictedCount > 0 && <EvictedMark count={evictedCount} />}
         {history?.loading && messageIds.length > 0 && (
           <div className="muted small chat-paging" aria-live="polite">
             {t('empty.history.loading')}

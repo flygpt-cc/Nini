@@ -11,6 +11,7 @@ import type {
   FileContent,
   FileNode,
   Message,
+  MessageData,
   Part,
   PermissionRequest,
   Role,
@@ -22,6 +23,7 @@ import type {
   ToolStatus,
 } from './types';
 import type { AttachmentState } from './upload';
+import type { SteerState } from './steer';
 
 export function rec(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -106,6 +108,7 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
   const status = str(r.status);
   const usage = rec(r.usage);
   const rawParts = Array.isArray(r.parts) ? r.parts : null;
+  const data = parseMessageData(r.data);
   return {
     id,
     session,
@@ -129,7 +132,27 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
     parts: rawParts
       ? rawParts.map((item) => parsePart(item, id)).filter((part): part is Part => part !== null)
       : null,
+    ...(data ? { data } : {}),
   };
+}
+
+const STEER_STATES: SteerState[] = ['pending', 'inflight', 'consumed', 'queued', 'discarded'];
+
+/**
+ * `messages.data` (ADR-0007 §5.2). Tolerant: only known keys survive, an
+ * unknown `steer_state` is dropped rather than rendered as a bogus chip.
+ */
+function parseMessageData(raw: unknown): MessageData | undefined {
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const value = raw as Record<string, unknown>;
+  const data: MessageData = {};
+  const steerOf = str(value.steer_of);
+  if (steerOf) data.steer_of = steerOf;
+  const step = num(value.step, NaN);
+  if (Number.isFinite(step)) data.step = step;
+  const state = str(value.steer_state) as SteerState;
+  if (STEER_STATES.includes(state)) data.steer_state = state;
+  return Object.keys(data).length > 0 ? data : undefined;
 }
 
 function parseToolStatus(value: unknown): ToolStatus {

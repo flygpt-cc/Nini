@@ -1,0 +1,213 @@
+/**
+ * Mid-turn delivery (ADR-0007 / design §4.3 + §8) — pure, dependency-free.
+ *
+ * This module owns the *rules* the composer and the transcript share, so they
+ * can be asserted without a browser or a store:
+ *
+ *   1. which delivery a keystroke asks for (`resolveComposerEnter`), and that a
+ *      runtime without the `prompt.steer` capability asks for **nothing** — the
+ *      request body then keeps today's exact shape (no `delivery` key);
+ *   2. what the Stop button does (`break` on a steer-capable runtime, `abort`
+ *      otherwise — `abort` clears the FIFO, `break` does not);
+ *   3. the exact §8 chip copy for every `steer_state` (the client only renders
+ *      what the service reported, never infers a timeout);
+ *   4. the `POST /prompt` body, built here so the byte-identical claim can be
+ *      tested against a literal.
+ *
+ * Nothing in here reads React, the store, or the network.
+ */
+
+/** The five states the service writes to `messages.data.steer_state` (§4.3). */
+export type SteerState = 'pending' | 'inflight' | 'consumed' | 'queued' | 'discarded';
+
+/** The `delivery` dimension (contract §36). `auto` is resolved server-side. */
+export type Delivery = 'steer' | 'queue' | 'break';
+
+/** Turn phase the client tracks to pick the `tools` suffix (§4.3). */
+export type TurnPhase = 'idle' | 'thinking' | 'tools' | 'generating';
+
+/** `prompt.steer` is the capability bit that gates every new behaviour (§5). */
+export function supportsSteer(capabilities: readonly string[] | null | undefined): boolean {
+  return Array.isArray(capabilities) && capabilities.includes('prompt.steer');
+}
+
+/** `pending` and `inflight` share one visible state (no fifth visual state). */
+export function isPendingVisible(state: SteerState | undefined): boolean {
+  return state === 'pending' || state === 'inflight';
+}
+
+/** Only a still-pending steer can be taken back into the input box. */
+export function isRetractable(state: SteerState | undefined): boolean {
+  return isPendingVisible(state);
+}
+
+/** One key press, as the composer sees it. */
+export interface ComposerKeyInput {
+  key: string;
+  shiftKey?: boolean;
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  altKey?: boolean;
+  /** A turn is running right now (`sending` or `session.status === 'running'`). */
+  busy: boolean;
+  /** `prompt.steer` is advertised by `/api/info`. */
+  supportsSteer: boolean;
+}
+
+export interface ComposerKeyDecision {
+  /** `none` = leave the key to the browser (newline / menu navigation). */
+  action: 'none' | 'submit';
+  /** Omitted on an ordinary turn; the body then keeps today's shape. */
+  delivery?: Delivery;
+  /** Alt/⌘+Enter asks the service to jump the FIFO (contract §28 `priority`). */
+  priority?: boolean;
+}
+
+/**
+ * Enter semantics (§8 Web column):
+ *
+ * - idle (or no `prompt.steer`): the existing send, byte for byte;
+ * - busy + steer-capable: `Enter` → steer, `ctrl+Enter` → queue;
+ * - `Alt/⌘+Enter` keeps its §28 *priority* meaning (a queue that jumps ahead),
+ *   which is a subset of `queue` and never a steer.
+ *
+ * `Shift+Enter` and non-Enter keys return `none` so the caller's default
+ * (newline, menu navigation) still runs.
+ */
+export function resolveComposerEnter(input: ComposerKeyInput): ComposerKeyDecision {
+  if (input.key !== 'Enter' || input.shiftKey) return { action: 'none' };
+  if (input.busy && input.supportsSteer) {
+    if (input.ctrlKey) return { action: 'submit', delivery: 'queue' };
+    if (input.metaKey || input.altKey) {
+      return { action: 'submit', delivery: 'queue', priority: true };
+    }
+    return { action: 'submit', delivery: 'steer' };
+  }
+  // Today's behaviour, untouched: no `delivery` key on the wire.
+  return {
+    action: 'submit',
+    ...(input.metaKey || input.altKey ? { priority: true } : {}),
+  };
+}
+
+/**
+ * Stop semantics (§8): a steer-capable runtime breaks the turn so the message
+ * takes over; `abort` would clear the FIFO (contract §28.5) and is only kept for
+ * runtimes without `prompt.steer`.
+ */
+export function resolveComposerStop(supportsSteerCapability: boolean): 'break' | 'abort' {
+  return supportsSteerCapability ? 'break' : 'abort';
+}
+
+/** The exact `POST /prompt` body. `delivery` is appended **last** and only when asked. */
+export interface PromptBodyInput {
+  text: string;
+  attachments?: readonly unknown[] | undefined;
+  priority?: boolean;
+  delivery?: Delivery | undefined;
+  clientRequestId: string;
+}
+
+export function buildPromptBody(input: PromptBodyInput): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    text: input.text,
+    ...(input.attachments && input.attachments.length > 0
+      ? { attachments: input.attachments }
+      : {}),
+    client_request_id: input.clientRequestId,
+    queue: true,
+    ...(input.priority ? { priority: true } : {}),
+  };
+  // Appended last on purpose: without a delivery the serialised body is exactly
+  // the pre-§36 shape (same keys, same order) — that is the byte-identical test.
+  if (input.delivery) body.delivery = input.delivery;
+  return body;
+}
+
+/** The inputs the chip copy needs; all optional beyond `state`. */
+export interface SteerChipInput {
+  state: SteerState;
+  /** Submitted step (`data.step`) — used by the pending/tools suffix. */
+  step?: number | undefined;
+  /** Confirmed step (`turn.steered.step`) — used by `consumed`. */
+  confirmedStep?: number | undefined;
+  /** 1-based queue position (`turn.steer_dropped.position`). */
+  position?: number | undefined;
+  /** Locally ticking seconds since acceptance (pending/inflight only). */
+  elapsedSeconds?: number | undefined;
+  /** Turn phase; only `tools` appends 「第 N 步完成后读到」 (§4.3). */
+  phase?: TurnPhase | string | undefined;
+}
+
+export interface SteerChipText {
+  /** i18n key of the base line. */
+  key: string;
+  params?: Record<string, string | number>;
+  /** Optional i18n key appended to the base line (tools suffix). */
+  suffixKey?: string;
+  suffixParams?: Record<string, string | number>;
+}
+
+/**
+ * Map a chip to its copy. The *state* always comes from the service; this
+ * function never decides that a pending steer has timed out.
+ */
+export function steerChipText(input: SteerChipInput): SteerChipText {
+  const { state } = input;
+  if (isPendingVisible(state)) {
+    const seconds = Math.max(0, Math.floor(input.elapsedSeconds ?? 0));
+    const copy: SteerChipText = { key: 'steer.chip.pending', params: { seconds } };
+    // `tools` is the only phase where "第 N 步完成后读到" is promised (§4.3).
+    if (input.phase === 'tools' && input.step !== undefined && input.step > 0) {
+      copy.suffixKey = 'steer.chip.pendingTools';
+      copy.suffixParams = { step: input.step };
+    }
+    return copy;
+  }
+  if (state === 'consumed') {
+    const step = input.confirmedStep ?? input.step ?? 0;
+    return { key: 'steer.chip.consumed', params: { step } };
+  }
+  if (state === 'queued') {
+    return { key: 'steer.chip.queued', params: { position: input.position ?? 1 } };
+  }
+  return { key: 'steer.chip.discarded' };
+}
+
+/** Render the chip line (§8 copy, `▸` included) through the i18n lookup. */
+export function steerChipLabel(
+  input: SteerChipInput,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  const copy = steerChipText(input);
+  const base = t(copy.key, copy.params);
+  const suffix = copy.suffixKey ? t(copy.suffixKey, copy.suffixParams) : '';
+  return `▸ ${base}${suffix}`;
+}
+
+/** `turn.broken` / the break response, normalised for the transcript line. */
+export interface BreakInfo {
+  queuedNext: boolean;
+  /** 1-based head position on a 202 exit (always 1 by construction). */
+  position?: number | undefined;
+  keptPartial?: boolean | undefined;
+}
+
+/** The §8 break line (200 = kept work; 202 = sends after the turn exits). */
+export function breakLineLabel(
+  info: BreakInfo,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  if (info.queuedNext) {
+    return `▸ ${t('steer.chip.brokenQueued', { position: info.position ?? 1 })}`;
+  }
+  return `▸ ${t('steer.chip.brokenKept')}`;
+}
+
+/** `turn.finished.steers_evicted > 0` closes the turn with one muted line. */
+export function evictedLineLabel(
+  count: number,
+  t: (key: string, params?: Record<string, string | number>) => string,
+): string {
+  return `▸ ${t('steer.chip.evicted', { n: count })}`;
+}
