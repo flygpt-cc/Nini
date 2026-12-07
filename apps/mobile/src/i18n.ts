@@ -563,6 +563,16 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '错误',
     en: 'Error',
   },
+  // 2026-12-07 (header turn-level states): a streaming turn and a running turn
+  // are the only two live states the phone names; per-step progress is gone.
+  'mobile.turn.streaming': {
+    zh: '模型输出中',
+    en: 'Streaming',
+  },
+  'mobile.turn.running': {
+    zh: '回合进行中',
+    en: 'Turn running',
+  },
   'status.needsApproval': {
     zh: '等待审批',
     en: 'Needs approval',
@@ -1154,17 +1164,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '推理',
     en: 'reasoning',
   },
-  // Design §6.3: the transcript only paints `▸ 推理 · 第 N 步`; the full text and
-  // its line count live in the sheet, so `unit` is only used there.
+  // Design §6.3: the transcript only paints `▸ 推理`; the full text and its
+  // line count live in the sheet, so `unit` is only used there.
   'mobile.reasoning.unit': {
     zh: '行',
     en: 'lines',
-  },
-  // Step number in the marker / pane header. It changes only at a step
-  // boundary — never per delta — so it cannot flicker.
-  'mobile.reasoning.step': {
-    zh: '第 {n} 步',
-    en: 'step {n}',
   },
   'model.noKey': {
     zh: '未配置 key',
@@ -2831,14 +2835,9 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '已受理 · 等待投递点',
     en: 'Accepted · waiting for a delivery point',
   },
-  /** `tools` phase only: the chip says which step finishes before the read. */
-  'mobile.steer.pendingTools': {
-    zh: ' · 第 {step} 步完成后读到',
-    en: ' · read after step {step}',
-  },
   'mobile.steer.consumed': {
-    zh: '已插话 · 第 {step} 步读到',
-    en: 'Steered · read at step {step}',
+    zh: '已插话',
+    en: 'Steered',
   },
   'mobile.steer.queued': {
     zh: '已转排队 · 第 {position} 位',

@@ -11,7 +11,7 @@
  *      long-press = priority, Stop = abort, and the prompt body has no
  *      `delivery` key (byte-identical JSON);
  *   2. with it, a busy tap steers (`delivery:"steer"`) and draws a pending chip;
- *   3. `turn.steered` → 「已插话 · 第 N 步读到」; `pending` seconds tick from
+ *   3. `turn.steered` → 「已插话」; `pending` seconds tick from
  *      `acceptedAt` but the client never invents a timeout;
  *   4. `turn.steer_dropped{queued}` → 「已转排队 · 第 N 位」 with the position;
  *   5. `turn.steer_dropped{discarded}` → 「未送达 · 已撤回」;
@@ -193,10 +193,7 @@ test('a busy tap on send steers the running turn', async () => {
   const visual = composerVisual({ running: true, hasText: true, sendable: true, steer: true });
   assert.equal(visual.primary, 'steer');
   assert.equal(visual.tone, 'filled');
-  assert.equal(
-    composerHintKey({ running: true, hasText: true, steer: true }),
-    'mobile.steer.hint',
-  );
+  assert.equal(composerHintKey({ running: true, hasText: true, steer: true }), 'mobile.steer.hint');
 
   const client = fakeService({
     'POST /api/sessions/s1/prompt': () => ({
@@ -227,7 +224,7 @@ test('a busy tap on send steers the running turn', async () => {
 
 /* --------------------------------------------------------- 3. consumed chip */
 
-test('turn.steered turns the chip into 已插话 · 第 N 步读到 (zh + en)', () => {
+test('turn.steered turns the chip into 已插话 (zh + en)', () => {
   setLang('zh');
   let chips = [chipAccepted('m1', 'turn1', 'change the plan', 1_000_000)];
   chips = applySteerPatch(
@@ -238,11 +235,12 @@ test('turn.steered turns the chip into 已插话 · 第 N 步读到 (zh + en)', 
     }),
   );
   assert.equal(chips[0].state, 'consumed');
-  assert.equal(chips[0].step, 7);
-  assert.equal(steerChipLabel(chips[0], 1_500_000), '▸ 已插话 · 第 7 步读到');
+  assert.equal(chips[0].step, 7, 'the data still carries the step');
+  // 2026-12-07: the chip no longer prints which step read it.
+  assert.equal(steerChipLabel(chips[0], 1_500_000), '▸ 已插话');
 
   setLang('en');
-  assert.equal(steerChipLabel(chips[0], 1_500_000), '▸ Steered · read at step 7');
+  assert.equal(steerChipLabel(chips[0], 1_500_000), '▸ Steered');
   setLang('zh');
 
   // A late `pending` replay cannot walk a terminal chip backwards.
@@ -257,12 +255,9 @@ test('pending seconds tick locally and never become a timeout', () => {
   assert.equal(pendingSeconds(chip, 1_012_400), 12);
   assert.equal(steerChipLabel(chip, 1_012_400), '▸ 已受理 · 等待投递点 (12s)');
   // 200 s later the service still owns the verdict: the chip is still pending,
-  // and the copy says when the tools step will be read.
+  // and the copy no longer names the step it will be read after.
   const tools = { ...chip, step: 3 };
-  assert.equal(
-    steerChipLabel(tools, 1_200_000),
-    '▸ 已受理 · 等待投递点 · 第 3 步完成后读到 (200s)',
-  );
+  assert.equal(steerChipLabel(tools, 1_200_000), '▸ 已受理 · 等待投递点 (200s)');
   setLang('en');
   assert.equal(steerChipLabel(chip, 1_012_400), '▸ Accepted · waiting for a delivery point (12s)');
   setLang('zh');

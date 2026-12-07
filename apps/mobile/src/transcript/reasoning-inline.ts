@@ -8,7 +8,7 @@
  * 上一版把正文搬到输入框上方的常驻面板（`ReasoningPane`），推理因此离开了它所属的
  * 消息。这一版把正文放回**那条消息**里，做成一个两态块：
  *
- *   - 收起：一行常量高度的标记 `▸ 推理 · 第 3 步`（`REASONING_MARKER_HEIGHT`）；
+ *   - 收起：一行常量高度的标记 `▸ 推理`（`REASONING_MARKER_HEIGHT`）；
  *   - 展开：标记 + 一块固定 `REASONING_BODY_HEIGHT`（6 行 × 19pt = 114pt）的正文，
  *     内部 `ScrollView` 滚动，流式时贴底。
  *

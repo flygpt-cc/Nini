@@ -105,7 +105,7 @@ test('the mark breathes for 1.2 s and stops dead under reduce motion', () => {
     mark,
     /if \(reduceMotion\) \{[\s\S]{0,200}opacity\.setValue\(REDUCED_MOTION_RAIL_OPACITY\);/,
   );
-  assert.match(mark, /\}, \[reduceMotion, opacity\]\);/);
+  assert.match(mark, /\}, \[reduceMotion, opacity, delayMs\]\);/);
   // Colour survives: the dot is painted in the palette's indigo either way.
   assert.match(mark, /color: color \?\? colors\.indigo/);
 });

@@ -33,13 +33,12 @@ export function steerChipLabel(chip: SteerChip, now = 0): string {
     return `▸ ${t('mobile.steer.brokenKept')}`;
   }
   if (chipPendingVisible(chip)) {
-    let label = t('mobile.steer.pending');
-    // `tools` phase: the steer is read right after the step already running.
-    if (chip.step !== null) label += t('mobile.steer.pendingTools', { step: chip.step });
-    return `▸ ${label} (${pendingSeconds(chip, now)}s)`;
+    // 2026-12-07: no per-step status — the user asked for turn-level signal
+    // only, so the pending chip no longer names the step it waits for.
+    return `▸ ${t('mobile.steer.pending')} (${pendingSeconds(chip, now)}s)`;
   }
   if (chip.state === 'consumed') {
-    return `▸ ${t('mobile.steer.consumed', { step: chip.step ?? 0 })}`;
+    return `▸ ${t('mobile.steer.consumed')}`;
   }
   if (chip.state === 'queued') {
     return `▸ ${t('mobile.steer.queued', { position: chip.position ?? 1 })}`;

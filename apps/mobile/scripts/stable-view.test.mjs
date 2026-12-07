@@ -111,22 +111,24 @@ test('createFollowScheduler: 5 rapid content changes → exactly 1 scroll', () =
   assert.equal(scrolls, 2);
 });
 
-/* ------------------------------ 4. the marker carries a step, not a count */
+/* --------------------- 4. the marker carries no step, no count */
 
-test('reasoningMarkerLabel: the step (stable while it streams) and no line count', () => {
+test('reasoningMarkerLabel: word only — the step never reaches the marker', () => {
   assert.equal(REASONING_MARKER_HEIGHT, 16);
-  const at = (step) => reasoningMarkerLabel({ word: '推理', step, template: '第 {n} 步' });
-  assert.equal(at(3), '推理 · 第 3 步');
-  // Unknown step (a part the map could not place) still paints a readable line.
+  const at = (step) => reasoningMarkerLabel({ word: '推理', step });
+  // 2026-12-07: the marker prints 「推理」, never 「第 N 步」.
+  assert.equal(at(3), '推理');
+  // Unknown step (a part the map could not place) reads the same.
   assert.equal(at(0), '推理');
-  // Same step, arbitrary text length → byte-identical label: a delta can never
-  // change the marker's copy (the old rule was 「live 时不出行数」; the wider
-  // rule is 「不出逐 token 变化的量」).
+  // The label is constant: neither a step boundary nor a streamed delta can
+  // change its copy.
   assert.equal(at(1), at(1));
+  assert.equal(at(1), at(99));
 
   const part = source('src/components/PartRow.tsx');
-  assert.match(part, /reasoningMarkerLabel\(\{/);
-  assert.match(part, /step,/);
+  assert.match(part, /reasoningMarkerLabel\(\{ word: t\('model\.reasoning'\), step \}\)/);
+  // The step is still handed over (data), the label simply ignores it.
+  assert.doesNotMatch(part, /reasoning\.step'/);
   // The list side no longer talks about lines at all — the count lives in the
   // full-text sheet only.
   assert.doesNotMatch(part, /reasoning\.unit/);

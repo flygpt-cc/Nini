@@ -6,11 +6,11 @@
  *
  *   - `tool`      → `ToolCard` (its own fold + `time` from the owning message);
  *   - `reasoning` → **a block that belongs to this message** (design §6.3, third
- *     pass). Collapsed it is one constant-height line (`▸ 推理 · 第 3 步`);
- *     tapping it expands a fixed `REASONING_BODY_HEIGHT` body underneath (6 lines
- *     of 19pt + the marker), inside its own ScrollView that follows the tail
- *     while streaming. Both states have a constant height, so a streamed token
- *     can never re-flow the transcript;
+ *     pass). Collapsed it is one constant-height line (`▸ 推理`, no step number
+ *     since 2026-12-07); tapping it expands a fixed `REASONING_BODY_HEIGHT` body
+ *     underneath (6 lines of 19pt + the marker), inside its own ScrollView that
+ *     follows the tail while streaming. Both states have a constant height, so a
+ *     streamed token can never re-flow the transcript;
  *   - `file`      → image thumbnail / filename chip (docs/UPLOADS.md);
  *   - `text`      → markdown for the assistant, literal for the user.
  */
@@ -90,11 +90,7 @@ function ReasoningBlock({
   }, [open, reduceMotion, height]);
 
   if (!text.trim()) return null;
-  const label = reasoningMarkerLabel({
-    word: t('model.reasoning'),
-    step,
-    template: t('mobile.reasoning.step'),
-  });
+  const label = reasoningMarkerLabel({ word: t('model.reasoning'), step });
 
   return (
     <Animated.View
