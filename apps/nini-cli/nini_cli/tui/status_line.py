@@ -27,6 +27,7 @@ from rich.cells import cell_len
 from rich.text import Text
 
 from nini_cli.i18n import t
+from nini_cli.tui import motion
 from nini_cli.tui import palette as pal
 
 SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
@@ -196,7 +197,10 @@ def _checkpoint_tail(*, budget_hit: str = "", continuations: int = 0, key: str =
 
 def _glyph(state: str, frame: int, faded: bool) -> tuple[str, str]:
     if state in RUNNING_STATES:
-        return spinner_glyph(frame), pal.FAINT if faded else pal.BRAND
+        # One frame source for every running surface (§4): the status line is
+        # itself a terminal-only surface, so it animates without the pipe check
+        # that the transcript rows apply (see ``tui.motion``).
+        return motion.frame(frame), pal.FAINT if faded else pal.BRAND
     if state == "completed":
         return "✓", pal.FAINT if faded else pal.OK
     if state in {"aborted", "max_iterations"}:

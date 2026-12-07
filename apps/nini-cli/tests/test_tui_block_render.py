@@ -179,8 +179,11 @@ async def test_the_tails_close_the_transcript() -> None:
         blocks = [block.kind for block in app.transcript._blocks]
         assert blocks[-2:] == ["subagent", "background"], blocks
         text = transcript_text(app, 40)
-        assert "⇉ 3 个子代理 · 1 运行中" in text
-        assert "▣ 1 个后台任务 · 1 运行中" in text
+        # §4 running marker: the count line now carries the marker slot (a
+        # braille frame on a terminal, the static `●` on a pipe — see
+        # ``tui.motion``); the kind glyph and the counts are unchanged.
+        assert "⇉ 3 个子代理 · " in text and "1 运行中" in text
+        assert "▣ 1 个后台任务 · " in text and "1 运行中" in text
 
         # Expanding the subagent tail lists the children (read-only rows).
         app.transcript.toggle_block("subagents")
