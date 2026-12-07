@@ -34,6 +34,8 @@ Auth flags (WorkBuddy / CodeBuddy Code shape)
 ``--auth-url``             ``authenticate`` first notifies ``_codebuddy.ai/authUrl``
                            with a login URL, then succeeds
 ``--auth-block``           with ``--auth-url``: never answer ``authenticate`` (login hung)
+``--auth-delay S``         with ``--auth-url``: answer ``authenticate`` S seconds later
+                           (a browser login that completes, just not instantly)
 ``--auth-fail``            ``authenticate`` answers ``-32000`` (login rejected)
 ``--reject-prompts N``     reject the first N prompts with the auth error even when
                            authenticated (a credential that expired mid-flight)
@@ -45,6 +47,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
 from collections.abc import Mapping
 from typing import Any
 
@@ -225,6 +228,8 @@ class FakeAcpAgent:
             )
             if self.args.auth_block:
                 return  # a human is still in the browser: never answer
+        if self.args.auth_delay:
+            time.sleep(float(self.args.auth_delay))  # "browser finished after N s"
         self.authenticated = True
         self.result(
             request_id,
@@ -538,6 +543,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--require-auth", action="store_true")
     parser.add_argument("--auth-url", action="store_true")
     parser.add_argument("--auth-block", action="store_true")
+    parser.add_argument("--auth-delay", type=float, default=0.0)
     parser.add_argument("--auth-fail", action="store_true")
     parser.add_argument("--reject-prompts", type=int, default=0)
     parser.add_argument("--record-calls", default=None)

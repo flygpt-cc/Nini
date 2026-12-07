@@ -34,6 +34,7 @@ def fake_command(
     require_auth: bool = False,
     auth_url: bool = False,
     auth_block: bool = False,
+    auth_delay: float = 0.0,
     auth_fail: bool = False,
     reject_prompts: int = 0,
     record_calls: Path | None = None,
@@ -67,6 +68,8 @@ def fake_command(
         command.append("--auth-url")
     if auth_block:
         command.append("--auth-block")
+    if auth_delay:
+        command.extend(["--auth-delay", str(auth_delay)])
     if auth_fail:
         command.append("--auth-fail")
     if reject_prompts:

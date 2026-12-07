@@ -98,6 +98,8 @@ DEFAULT_PERMISSION_TIMEOUT = 120.0
 DEFAULT_ABORT_TIMEOUT = 10.0
 DEFAULT_AUTH_TIMEOUT = 1800.0
 """``authenticate`` may block while a human finishes a browser login (30 min)."""
+DEFAULT_AUTH_RETRY_WAIT = 120.0
+"""How long one request waits for an in-flight login before reporting auth_required."""
 DEFAULT_SESSION_PAGE = 50
 MAX_SESSION_PAGE = SESSION_INDEX_CAPACITY
 """``sessions.list`` walks at most the persisted index; one page never exceeds it."""
@@ -217,6 +219,7 @@ class AcpBridge(AdapterServer):
         list_remote: bool = False,
         auth_method: str | None = None,
         auth_timeout: float = DEFAULT_AUTH_TIMEOUT,
+        auth_retry_wait: float = DEFAULT_AUTH_RETRY_WAIT,
         max_restarts: int = 3,
         restart_window: float = 300.0,
         backoff: Sequence[float] = (0.25, 0.5, 1.0),
@@ -245,6 +248,7 @@ class AcpBridge(AdapterServer):
         self.auth_method = (auth_method or "").strip() or None
         """``--acp-auth``: the ACP ``authMethods[].id`` to authenticate with (or None)."""
         self.auth_timeout = float(auth_timeout)
+        self.auth_retry_wait = float(auth_retry_wait)
         self._auth_generation: int | None = None
         """``supervisor.generation`` of the agent process we authenticated against.
 
@@ -255,6 +259,14 @@ class AcpBridge(AdapterServer):
         instead of the bridge instance.
         """
         self._auth_lock = asyncio.Lock()
+        self._auth_start_lock = asyncio.Lock()
+        self._auth_task: asyncio.Task[None] | None = None
+        """The one background login for the current agent process (never awaited by
+        ``initialize``; cancelled in :meth:`on_shutdown`)."""
+        self._last_auth_error: str | None = None
+        """Why the last background ``authenticate`` failed (``None`` while it ran)."""
+        self._auth_failed_generation: int | None = None
+        """The process generation whose login already failed (no blind retries)."""
         self._last_auth_url: str | None = None
         self._seen_notifications: set[str] = set()
         self._seen_requests: set[str] = set()
@@ -336,10 +348,84 @@ class AcpBridge(AdapterServer):
         except (AcpUnavailable, AcpTimeout, AcpProcessExited, AcpError) as exc:
             raise self._failure("initialize", exc) from None
         self._capture_identity()
-        if self.auth_method:
-            await self._authenticate()
+        if not self.auth_method:
+            return
+        # A bad method id is a configuration error: fail here, loudly, forever.
+        self._require_auth_method()
+        # Anything else about logging in may involve a human and a browser, so it
+        # runs in the background: `initialize` must answer in well under the
+        # host's handshake_timeout (60s) or the agent never comes up at all and
+        # the user never gets to see the login URL.
+        await self._start_auth_task()
 
     # ------------------------------------------------------------------- auth
+    def _require_auth_method(self) -> None:
+        """Raise ``auth_required`` now when ``--acp-auth`` names an absent method."""
+        method = self.auth_method
+        assert method is not None
+        available = self._auth_method_ids()
+        if method in available:
+            return
+        # Never silently skip: an unsupported method would turn into a puzzling
+        # "-32000 Authentication required" on the first prompt instead.
+        raise AcpAuthRequired(
+            f"ACP agent does not advertise auth method {method!r}; "
+            f"available: {', '.join(available) if available else '(none)'}",
+            method=method,
+            available=available,
+        )
+
+    async def _start_auth_task(self, *, force: bool = False) -> asyncio.Task[None] | None:
+        """Create (or keep) the background ``authenticate`` task for this process.
+
+        ``force`` (an actual auth rejection) always starts a fresh attempt. Without
+        it the task starts at most once per agent process: a login that already
+        failed for generation *N* is not retried by every unrelated RPC — that
+        would only hammer the agent's login endpoint between a user's turns.
+        """
+        if not self.auth_method:
+            return None
+        async with self._auth_start_lock:
+            task = self._auth_task
+            if task is not None and not task.done():
+                return task  # one login at a time
+            generation = self.supervisor.generation
+            if not force:
+                if generation == self._auth_generation:
+                    return None  # this process is already authenticated
+                if generation == self._auth_failed_generation:
+                    return None  # this process already failed; wait for a turn
+            self._last_auth_error = None
+            self._auth_failed_generation = None
+            task = asyncio.create_task(
+                self._authenticate_guarded(force=force), name="acp-authenticate"
+            )
+            self._auth_task = task
+            # One scheduling tick: the request reaches the wire before the caller
+            # sends its own first request, so `initialize → authenticate →
+            # session/new` keeps its order without await-ing the response.
+            await asyncio.sleep(0)
+            return task
+
+    async def _authenticate_guarded(self, *, force: bool = False) -> None:
+        """Background body: never let a failed login take the bridge down."""
+        try:
+            await self._authenticate(force=force)
+        except asyncio.CancelledError:
+            raise
+        except AcpAuthRequired as exc:
+            self._last_auth_error = str(exc)
+            self._auth_failed_generation = self.supervisor.generation
+            log.warning(
+                "ACP authenticate for %r failed; turns will report auth_required: %s",
+                self.auth_method,
+                exc,
+            )
+        except Exception as exc:  # noqa: BLE001 - a login bug must not kill the bridge
+            self._last_auth_error = f"{type(exc).__name__}: {exc}"
+            self._auth_failed_generation = self.supervisor.generation
+            log.exception("ACP authenticate for %r crashed", self.auth_method)
+
     async def _authenticate(self, *, force: bool = False) -> None:
         """Run ACP ``authenticate`` for ``--acp-auth`` (once per agent process).
 
@@ -349,19 +435,15 @@ class AcpBridge(AdapterServer):
         a session) or an ``authUrl`` notification followed by a long block while
         the user finishes the browser login. So the budget is
         :data:`DEFAULT_AUTH_TIMEOUT` (30 min), not ``request_timeout``.
+
+        Only ever awaited by :meth:`_authenticate_guarded` (the background task)
+        and by :meth:`_wait_for_auth` (bounded): nothing waits on a browser login
+        with the host's handshake or turn clock.
         """
         method = self.auth_method
         assert method is not None
+        self._require_auth_method()
         available = self._auth_method_ids()
-        if method not in available:
-            # Never silently skip: an unsupported method would turn into a
-            # puzzling "-32000 Authentication required" on the first prompt.
-            raise AcpAuthRequired(
-                f"ACP agent does not advertise auth method {method!r}; "
-                f"available: {', '.join(available) if available else '(none)'}",
-                method=method,
-                available=available,
-            )
         async with self._auth_lock:
             if not force and self.supervisor.generation == self._auth_generation:
                 return  # already authenticated against this very agent process
@@ -399,6 +481,39 @@ class AcpBridge(AdapterServer):
                 ids.append(value)
         return ids
 
+    async def _wait_for_auth(self) -> None:
+        """Give the in-flight login a bounded chance, or raise ``auth_required``.
+
+        Called after the agent rejected a request as unauthenticated. The login may
+        legitimately be waiting for a human (``authUrl`` + browser), so this waits
+        at most ``auth_retry_wait`` and then reports the URL — **the background
+        task keeps running**, so finishing the login in the browser is enough for
+        the next turn; nothing is cancelled and nothing is lost.
+        """
+        method = self.auth_method
+        assert method is not None
+        available = self._auth_method_ids()
+        task = await self._start_auth_task(force=True)
+        assert task is not None
+        try:
+            await asyncio.wait_for(asyncio.shield(task), timeout=self.auth_retry_wait)
+        except TimeoutError:
+            raise AcpAuthRequired(
+                f"ACP is still waiting for the {method!r} login after "
+                f"{self.auth_retry_wait:g}s"
+                + (f"; finish it at {self._last_auth_url}" if self._last_auth_url else ""),
+                method=method,
+                available=available,
+                auth_url=self._last_auth_url,
+            ) from None
+        if self._last_auth_error:
+            raise AcpAuthRequired(
+                f"ACP authenticate {method!r} failed: {self._last_auth_error}",
+                method=method,
+                available=available,
+                auth_url=self._last_auth_url,
+            )
+
     async def _call(
         self,
         method: str,
@@ -406,17 +521,32 @@ class AcpBridge(AdapterServer):
         *,
         timeout: float | None = None,
     ) -> Any:
-        """``supervisor.call`` + one ``authenticate`` retry on an auth rejection."""
+        """``supervisor.call`` + one bounded login retry on an auth rejection."""
         try:
             return await self.supervisor.call(method, params, timeout=timeout)
         except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as exc:
             if not self.auth_method or not _is_auth_error(exc):
                 raise
             log.info(
-                "ACP %s was rejected as unauthenticated; authenticating and retrying once", method
+                "ACP %s was rejected as unauthenticated; re-authenticating and retrying once",
+                method,
             )
-            await self._authenticate(force=True)
-            return await self.supervisor.call(method, params, timeout=timeout)
+            await self._wait_for_auth()
+            try:
+                return await self.supervisor.call(method, params, timeout=timeout)
+            except (AcpError, AcpTimeout, AcpProcessExited, AcpUnavailable) as retry_exc:
+                if not _is_auth_error(retry_exc):
+                    raise
+                # Authenticated and still refused: report it once, with the URL,
+                # and stop — a loop here would hang the turn forever.
+                raise AcpAuthRequired(
+                    f"ACP {method} still requires authentication after re-authenticating",
+                    method=self.auth_method,
+                    available=self._auth_method_ids(),
+                    auth_url=self._last_auth_url,
+                    acp_code=getattr(retry_exc, "code", None),
+                    acp_message=getattr(retry_exc, "message", None),
+                ) from None
 
     def _capture_identity(self) -> None:
         result = self.supervisor.init_result or {}
@@ -1725,6 +1855,14 @@ class AcpBridge(AdapterServer):
                     }
                 )
         self._permissions.clear()
+        # A login may still be waiting for a browser; cancel it *before* closing the
+        # supervisor so the task never touches a closed transport, and await it so
+        # shutdown cannot leave a dangling task ("Task was destroyed but pending").
+        auth_task, self._auth_task = self._auth_task, None
+        if auth_task is not None and not auth_task.done():
+            auth_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await auth_task
         for task in list(self._tasks.values()):
             task.cancel()
         if self._tasks:
@@ -1855,6 +1993,7 @@ def _stop_error(stop_reason: Any) -> str | None:
 
 __all__ = [
     "AUTH_REQUIRED",
+    "DEFAULT_AUTH_RETRY_WAIT",
     "DEFAULT_AUTH_TIMEOUT",
     "DEFAULT_PERMISSION_TIMEOUT",
     "DEFAULT_SESSION_PAGE",

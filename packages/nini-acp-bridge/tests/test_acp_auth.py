@@ -15,6 +15,7 @@ from __future__ import annotations
 import logging
 import os
 import signal
+import time
 from pathlib import Path
 
 import pytest
@@ -99,19 +100,36 @@ async def test_unadvertised_auth_method_fails_with_available_ids(tmp_path: Path,
 
 
 # ---------------------------------------------------------------------------
-# 4. authenticate answers an error -> auth_required with the method
+# 4. authenticate answers an error -> the next turn reports auth_required
+#    (initialize itself must stay fast: a failed login is not a handshake failure)
 # ---------------------------------------------------------------------------
 
 
 async def test_failed_authenticate_reports_auth_required(tmp_path: Path, fake) -> None:
-    command, _log = fake(advertise_auth="internal", auth_fail=True)
+    calls = tmp_path / "calls.txt"
+    command, _log = fake(
+        advertise_auth="internal", auth_fail=True, require_auth=True, record_calls=calls
+    )
     async with running_bridge(tmp_path, command, auth_method="internal") as (_bridge, harness):
-        error = await harness.error("initialize", {"protocol": 1})
+        started = time.monotonic()
+        result = await harness.result("initialize", {"protocol": 1})
+        elapsed = time.monotonic() - started
+        session = await _create(harness, tmp_path)
+        start = len(harness.sent)
+        await harness.result("prompt", {"session": session["id"], "text": "hi"})
+        await harness.wait_type("turn.finished", start=start, timeout=10.0)
+        error = next(
+            frame["params"]
+            for frame in harness.sent[start:]
+            if frame.get("method") == "event" and frame["params"]["type"] == "error"
+        )
 
+    assert elapsed < 2.0  # a broken login never blocks the handshake
+    assert [item["id"] for item in result["auth_methods"]] == ["internal"]
     assert error["data"]["code"] == "auth_required"
     assert error["data"]["method"] == "internal"
-    assert error["data"]["acp_code"] == -32000
-    assert "Authentication failed" in error["message"]
+    assert "Authentication failed" in error["data"]["message"]
+    assert read_calls(calls).count("authenticate") <= 2
 
 
 # ---------------------------------------------------------------------------
@@ -127,7 +145,9 @@ async def test_auth_url_notification_is_forwarded(tmp_path: Path, fake, caplog) 
             harness,
         ):
             await harness.result("initialize", {"protocol": 1})
-            events = harness.events()
+            # The login runs in the background: wait for its notification instead
+            # of assuming it landed before `initialize` answered.
+            events = await harness.wait_type("adapter.auth_required", timeout=5.0)
 
     event = next(item for item in events if item["type"] == "adapter.auth_required")
     data = event["data"]
@@ -190,6 +210,11 @@ async def test_prompt_auth_error_retries_only_once(tmp_path: Path, fake) -> None
     assert order.count("session/prompt") == 2  # one retry, never a third attempt
     assert order.count("authenticate") == 2  # handshake + the single retry
     assert events[-1]["data"]["reason"] == "error"
+    # Authenticated and *still* refused: the turn says auth_required (with the
+    # method), not a generic acp_error, and it does not loop.
+    error = next(event for event in events if event["type"] == "error")["data"]
+    assert error["code"] == "auth_required"
+    assert error["method"] == "internal"
 
 
 # ---------------------------------------------------------------------------
@@ -237,3 +262,125 @@ async def test_restart_re_authenticates(tmp_path: Path, fake) -> None:
     assert bridge.supervisor.generation >= 2
     assert read_calls(calls).count("authenticate") == 2
     assert events[-1]["data"]["reason"] == "completed"
+
+
+# ---------------------------------------------------------------------------
+# Non-blocking handshake: `initialize` never waits for a browser login
+# ---------------------------------------------------------------------------
+
+
+async def test_initialize_is_not_blocked_by_a_pending_login(tmp_path: Path, fake) -> None:
+    """---[ regression: a blocked `initialize` means the agent never comes up ]---"""
+    calls = tmp_path / "calls.txt"
+    # authenticate sends the authUrl and then never answers (a human is somewhere
+    # in a browser); the host's handshake_timeout is 60s, so anything near that
+    # would mean "agent refuses to start".
+    command, _log = fake(
+        advertise_auth="internal", auth_url=True, auth_block=True, record_calls=calls
+    )
+    async with running_bridge(tmp_path, command, auth_method="internal", auth_timeout=60.0) as (
+        bridge,
+        harness,
+    ):
+        started = time.monotonic()
+        result = await harness.result("initialize", {"protocol": 1})
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 2.0
+        assert [item["id"] for item in result["auth_methods"]] == ["internal"]
+        assert result["health"]["ready"] is True
+        # The login is still running in the background and its URL still arrives.
+        events = await harness.wait_type("adapter.auth_required", timeout=5.0)
+        payload = next(item for item in events if item["type"] == "adapter.auth_required")
+        assert payload["data"]["url"].startswith("https://www.workbuddy.cn/login")
+        assert read_calls(calls).count("authenticate") == 1
+        task = bridge._auth_task
+        assert task is not None and not task.done()
+
+    # ... and shutdown cancels it instead of leaking it.
+    assert bridge._auth_task is None
+
+
+async def test_background_login_lets_the_prompt_run(tmp_path: Path, fake) -> None:
+    """authUrl → 1s later success: initialize is fast, the turn still works."""
+    calls = tmp_path / "calls.txt"
+    command, _log = fake(
+        advertise_auth="internal",
+        require_auth=True,
+        auth_url=True,
+        auth_delay=1.0,
+        record_calls=calls,
+    )
+    async with running_bridge(tmp_path, command, auth_method="internal") as (_bridge, harness):
+        started = time.monotonic()
+        await harness.result("initialize", {"protocol": 1})
+        assert time.monotonic() - started < 2.0
+        session = await _create(harness, tmp_path)
+        events = await _prompt_and_wait(harness, session["id"], "Say ok")
+
+    assert events[-1]["data"]["reason"] == "completed"
+    assert read_calls(calls).count("authenticate") == 1
+
+
+async def test_background_login_failure_surfaces_on_the_prompt(tmp_path: Path, fake) -> None:
+    """A login that keeps failing: one extra attempt, then `auth_required`."""
+    calls = tmp_path / "calls.txt"
+    command, _log = fake(
+        advertise_auth="internal", auth_fail=True, require_auth=True, record_calls=calls
+    )
+    async with running_bridge(tmp_path, command, auth_method="internal") as (_bridge, harness):
+        await harness.result("initialize", {"protocol": 1})
+        session = await _create(harness, tmp_path)
+        start = len(harness.sent)
+        await harness.result("prompt", {"session": session["id"], "text": "Say ok"})
+        await harness.wait_type("turn.finished", start=start, timeout=10.0)
+        error = next(
+            frame["params"]
+            for frame in harness.sent[start:]
+            if frame.get("method") == "event" and frame["params"]["type"] == "error"
+        )
+
+    assert error["data"]["code"] == "auth_required"
+    assert error["data"]["method"] == "internal"
+    assert error["data"]["available"] == ["internal"]
+    # one background attempt + at most one retry attempt: never a loop
+    assert read_calls(calls).count("authenticate") <= 2
+
+
+async def test_prompt_reports_the_url_when_the_login_is_still_pending(tmp_path: Path, fake) -> None:
+    """The turn waits a bounded time, then hands back the URL — login keeps running."""
+    calls = tmp_path / "calls.txt"
+    command, _log = fake(
+        advertise_auth="internal",
+        require_auth=True,
+        auth_url=True,
+        auth_block=True,
+        record_calls=calls,
+    )
+    async with running_bridge(
+        tmp_path,
+        command,
+        auth_method="internal",
+        auth_timeout=60.0,
+        auth_retry_wait=0.4,
+    ) as (bridge, harness):
+        await harness.result("initialize", {"protocol": 1})
+        session = await _create(harness, tmp_path)
+        started = time.monotonic()
+        start = len(harness.sent)
+        await harness.result("prompt", {"session": session["id"], "text": "Say ok"})
+        await harness.wait_type("turn.finished", start=start, timeout=10.0)
+        elapsed = time.monotonic() - started
+        error = next(
+            frame["params"]
+            for frame in harness.sent[start:]
+            if frame.get("method") == "event" and frame["params"]["type"] == "error"
+        )
+        # The pending login was NOT cancelled: finishing it in the browser is
+        # enough for the next turn.
+        assert bridge._auth_task is not None and not bridge._auth_task.done()
+
+    assert elapsed < 5.0  # bounded by auth_retry_wait, not by auth_timeout
+    assert error["data"]["code"] == "auth_required"
+    assert error["data"]["auth_url"].startswith("https://www.workbuddy.cn/login")
+    assert read_calls(calls).count("authenticate") == 1  # waiting ≠ re-login
