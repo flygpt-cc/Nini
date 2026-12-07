@@ -42,6 +42,8 @@ const { countsForSummary, hasSubagentsCapability } = await import(
 
 const source = (rel) => readFile(path.join(srcDir, rel), 'utf8');
 
+// Real `/api/agents` nini row (static list + `sessions.model` /
+// `sessions.subagents` / `prompt.steer`, probed by `core_agent`).
 const NINI_CAPS = {
   sessions: true,
   'prompt.queue': true,

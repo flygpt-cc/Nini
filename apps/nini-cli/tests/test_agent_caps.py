@@ -24,6 +24,7 @@ from nini_cli.tui.agent_caps import (
 from nini_cli.tui.widgets import ModelsScreen
 from test_tui_app import FakeClient, settle, transcript_text, tui
 
+# Real `/api/agents` nini row: the static core list + the three probed bits.
 NINI_CAPS: dict[str, Any] = {
     "sessions": True,
     "prompt.queue": True,

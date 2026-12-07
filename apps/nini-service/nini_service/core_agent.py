@@ -62,6 +62,41 @@ def _capability_map(info: Mapping[str, Any]) -> dict[str, Any]:
     return {str(name): True for name in capabilities or ()}
 
 
+def _steer_on(runtime: Any) -> bool:
+    """`NINI_STEER=off` wins over the method probe (core owns the kill switch)."""
+
+    enabled = getattr(runtime, "steer_enabled", None)
+    if isinstance(enabled, bool):
+        return enabled
+    if callable(getattr(runtime, "steer", None)):
+        return True
+    return False
+
+
+def _runtime_capabilities(runtime: Any) -> dict[str, Any]:
+    """The capabilities the built-in runtime **actually serves**.
+
+    `nini_core.runtime.CAPABILITIES` is a static list: it predates
+    `sessions.model`, `sessions.subagents` and `prompt.steer`, which the
+    single-agent `/api/info` adds by probing the runtime (see
+    `routes._supports_session_model` / `_supports_subagents`). `/api/agents`
+    renders this map verbatim, so without the same probes a multi-agent
+    catalogue advertised the built-in agent as *less* capable than it is —
+    clients then hid nini's own model switch, subagent panel and steer entry.
+    """
+
+    caps = _capability_map(_safe_info(runtime))
+    if callable(getattr(runtime, "set_session_model", None)):
+        caps.setdefault("sessions.model", True)
+    if callable(getattr(runtime, "subagent_summaries", None)) or callable(
+        getattr(runtime, "subagent_summary", None)
+    ):
+        caps.setdefault("sessions.subagents", True)
+    if _steer_on(runtime):
+        caps.setdefault("prompt.steer", True)
+    return caps
+
+
 class CoreAgentRuntime:
     """One configured profile backed by the daemon's in-process runtime."""
 
@@ -71,8 +106,9 @@ class CoreAgentRuntime:
         self.runtime = runtime
         self.spec = spec
         # Filled on `start()` from the core `info()` payload, so `/api/agents`
-        # can show the built-in agent's capabilities like any adapter's.
-        self.capabilities: dict[str, Any] = _capability_map(_safe_info(runtime))
+        # can show the built-in agent's capabilities like any adapter's. The
+        # static list is completed by live probes (see `_runtime_capabilities`).
+        self.capabilities: dict[str, Any] = _runtime_capabilities(runtime)
 
     # ------------------------------------------------------------ properties
     @property
@@ -119,7 +155,7 @@ class CoreAgentRuntime:
     async def start(self) -> None:
         """Start the core runtime once; further calls are the runtime's own no-op."""
         await self.runtime.start()
-        self.capabilities = _capability_map(_safe_info(self.runtime))
+        self.capabilities = _runtime_capabilities(self.runtime)
 
     async def stop(self) -> None:
         """No-op on purpose: see the module docstring.

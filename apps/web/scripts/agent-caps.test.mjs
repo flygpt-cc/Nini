@@ -49,6 +49,9 @@ const {
 } = caps;
 const { parseAgents } = agentsMod;
 
+// The real `/api/agents` nini row: the static core list plus the three bits
+// `core_agent._runtime_capabilities` probes (`sessions.model` / `sessions.subagents`
+// / `prompt.steer`). Never a hand-made subset — that is what hid nini's entries.
 const NINI_CAPS = {
   sessions: true,
   'prompt.queue': true,
