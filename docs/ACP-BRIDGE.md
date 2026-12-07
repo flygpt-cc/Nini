@@ -75,7 +75,8 @@ cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
   `authenticate`（WorkBuddy 用 `internal`）。**默认不调用** —— 不传时行为与老版本
   （`opencode acp`）逐字节一致。
 - `--acp-auth-timeout`：等待 `authenticate` 的秒数，默认 **1800**。浏览器登录可能要
-  几十分钟，所以它和 `--request-timeout` 分开；见 §2.2。
+  几十分钟，所以它和 `--request-timeout` 分开；它**不会**拖住 `initialize`（登录在后台
+  跑，见 §2.2）。
 - `--allow-fs`：是否向 agent 声明并服务 `fs/read_text_file` + `fs/write_text_file`
   （默认关闭；ACP agent 通常用自己的工具读写文件）。
 - `--list-remote`：**调试开关，默认关闭**。打开后 `sessions.list` 会额外合并 ACP
@@ -242,15 +243,27 @@ session/prompt → 正常返回文本（已 authenticate）
 
   之后桥接器**继续等** `authenticate` 的响应（预算 = `--acp-auth-timeout`），不重启 agent：
   重启就丢登录态。
+- **`initialize` 不等登录**（这是硬要求，不是优化）：`authenticate` 可能要等人去浏览器，
+  而宿主的 `handshake_timeout` 是 60s —— 如果 `initialize` 跟着等，agent 直接「起不来」，
+  用户连那个登录链接都看不到。所以登录跑在**后台 task** 里：`initialize` 只做
+  `supervisor.ensure()` + 记 `auth_methods` + 启动 task，然后立刻返回。同一份实现在真实
+  `codebuddy` 2.190.0（未登录、登录永久阻塞）上实测：修复前 `initialize` 25s 内无响应
+  （会被 60s 握手超时判死），修复后 **1.00s** 返回；`authUrl` 事件在 1.25s 到达。
+  唯一会在 `initialize` 里当场失败的是**配置错误**：`--acp-auth` 指定的 id 不在
+  `authMethods` 里。
+- **登录失败不会让桥接器崩**：后台 task 捕获失败，记 `log.warning` 并保存原因；失败只体现
+  在下一回合（prompt）上，抛 `auth_required`（带 methodId + 可用 id + 已收到的 authUrl）。
 - **登录态是进程级的**：ACP 没有持久令牌文件，凭据活在那一个进程里。所以桥接器把
   「已认证」记成 `(supervisor.generation, methodId)` —— `generation` 每成功 spawn 一次
-  `+1`（`AcpSupervisor._spawn_locked`）。**agent 崩溃/重启后 generation 变了 → 自动重新
-  `authenticate`**；同一次 `_ensure_agent` 里不会重复调。因此 daemon 重启后的第一个回合
-  可能需要重新登录一次，UI 会收到 `adapter.auth_required`（带 URL）。
+  `+1`（`AcpSupervisor._spawn_locked`）。**agent 崩溃/重启后 generation 变了 → 后台自动
+  重新 `authenticate`**；同一进程内不会重复调，也不会因为登录已经失败就每个 RPC 都重试
+  （`_auth_failed_generation`：只有 generation 变化、或真的收到 auth 拒绝才再试）。因此
+  daemon 重启后的第一个回合可能需要重新登录一次，UI 会收到 `adapter.auth_required`（带 URL）。
 - **`Authentication required` 自动补登录一次**：任何 ACP 调用失败且 message 含
   `Authentication required`（或 `data.category=="auth"`）且配了 `--acp-auth`，桥接器先
-  `authenticate` 再一次重试原请求；仍失败才抛 `auth_required`（带 methodId + 最后收到的
-  authUrl）。
+  等后台登录（上限 120s，内部参数 `auth_retry_wait`）：等到了就重试原请求**一次**；等超时
+  就把登录链接报上去，**后台 task 继续等**（用户登完，下一回合直接可用）；登录明确失败才
+  抛 `auth_required`。不无限重试。
 
 **限制：工具调用目前不可用（未定位）**。见 §7 最后一条与 §8.2。
 
@@ -259,7 +272,7 @@ session/prompt → 正常返回文本（已 authenticate）
 
 | §25 方法 | ACP 调用 | 说明 |
 |---|---|---|
-| `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true,pty:false,resume:<loadSession>,sessions.remote:<list∧load>,sessions.adopt:<list∧load>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）；只有显式给了 `--acp-auth` 才会紧接着调 ACP `authenticate`（§2.2）。 |
+| `initialize` | `initialize {protocolVersion:1, clientCapabilities}` | 拉起并初始化 ACP 子进程；返回 `capabilities:{tools:true,pty:false,resume:<loadSession>,sessions.remote:<list∧load>,sessions.adopt:<list∧load>}`，附带 `agent` / `auth_methods` / `health`。ACP 的 `authMethods` 不要求桥接器主动登录（`opencode-login` 只是提示）；只有显式给了 `--acp-auth` 才会在**后台**启动 ACP `authenticate`（握手不等登录，§2.2）。 |
 | `sessions.create` | `session/new {cwd, mcpServers:[]}`；再 `session/set_config_option {configId:"model", value}` | 会话 id **复用 ACP `sessionId`**；`title` 用参数或 cwd basename；`model` 缺省时读 `configOptions.currentValue`。 |
 | `sessions.list` | 桥接器本地索引（`sessions.json`） | **只列通过 Nini 创建的会话**，按 `updated_at desc, id desc` 分页：`limit`（默认 50，上限 = 索引容量 500）+ `before` 游标，返回 `items` / `pinned` / `has_more` / `next_before`。不合并 ACP `session/list`（那是 agent 的全局历史，会用「空消息」会话污染列表），仅 `--list-remote` 调试时合并。索引持久化在 `--state-dir`，重启后列表不丢（上限 500，按 `updated_at` 淘汰）。 |
 | `sessions.get` | 本地索引，必要时刷新 `session/list` | 未知 → `-32010 session_not_found`。 |
@@ -619,6 +632,30 @@ agentCapabilities.toolModeSupport = false
 scripts/workbuddy-cli.sh --acp        # 然后按 §8 的探针脚本 initialize → session/new
 ```
 
+### 8.3 `initialize` 不被登录阻塞（A/B 实测，2026-12-07）
+
+同一台机器、同一个 `scripts/workbuddy-cli.sh --acp`（真实 `codebuddy` 2.190.0，**未登录**，
+`authenticate internal` 会永久阻塞等浏览器），`--acp-auth internal --acp-auth-timeout 600`，
+从写入 `initialize` 帧到收到 result 的墙钟时间：
+
+```text
+修复前（1d0ef14，`authenticate` 在 `_ensure_agent` 里被 await）：
+  initialize  25s 内无响应  → 宿主持有 handshake_timeout=60 时会被判「握手失败」，agent 起不来
+  1.05s 时 authUrl 事件已经发出（但宿主永远收不到 initialize 的回包）
+
+修复后（fix/acp-auth-nonblocking，登录在后台 task）：
+  initialize  1.00s 返回（含 auth_methods，health.ready=true）
+  1.24s  stderr: ACP agent requires a browser login: https://www.workbuddy.cn/login?...&state=<uuid>
+  1.25s  event adapter.auth_required {url, provider:"external", auth_method:"internal"}
+  之后 bridge 正常服务其它方法；浏览器登完，下一回合直接可用（不重启 agent）
+
+假 agent 方向（`--auth-url --auth-block`，登录永不返回）：
+  initialize  0.15s 返回
+```
+
+`initialize` 里唯一仍会当场失败的登录相关情况是**配置错误**：`--acp-auth` 的 id 不在
+`authMethods` 里（此时立刻 `auth_required`，并列出可用 id）。
+
 ## 9. 测试
 
 ```bash
@@ -641,9 +678,12 @@ supervisor 崩溃重启与重启预算；以及：
 
 `tests/test_acp_auth.py` 专门钉 WorkBuddy 的登录契约（`--acp-auth` 默认不调用 / 顺序
 `initialize → authenticate → session/new` / 方法不存在时不发 authenticate 而是
-`auth_required` 且列出可用 id / authenticate 报错 / `authUrl` 通知转成
+`auth_required` 且列出可用 id / authenticate 报错只体现在下一回合 / `authUrl` 通知转成
 `adapter.auth_required` 事件 + stderr 行 / `Authentication required` 只自动补登录并重试一次 /
-未知通知只记一行日志 / 进程重启后重新 authenticate）。
+未知通知只记一行日志 / 进程重启后重新 authenticate / **`initialize` 不被阻塞登录拖住**
+（永不返回的登录：2s 内返回且含 `auth_methods`、随后仍收到 authUrl 事件、shutdown 取消
+后台 task）/ 后台登录成功后 prompt 正常 / 后台登录失败 → prompt 报 `auth_required` 且
+`authenticate` ≤2 次）。
 
 HTTP 传输用 `tests/test_http_transport.py` 里 stdlib `http.server` + 线程起的假 ACP
 服务（`/api/v1/acp/connect` + `/api/v1/acp`，SSE 按 chunk 分片写），断言：
