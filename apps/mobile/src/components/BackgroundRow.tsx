@@ -1,12 +1,11 @@
 /**
  * Tail `background` row (design §5.1–§5.2): `▣ 2 个后台任务 · 1 运行中`.
  *
- * Data source is `GET /api/shell/jobs`, gated by the `shell.background`
- * capability. **The phone has neither**: `blocks.ts` accepts a `jobs` argument
- * like Web does, but `ChatScreen` passes `[]` until a jobs client exists, so
- * this row does not render today (see the delivery note; the Web console is in
- * the same state). The component is here so the block type has its renderer the
- * day the query lands — and so a `background` block never crashes a list row.
+ * Data source is `GET /api/shell/jobs?session=<id>`, gated by the
+ * `shell.background` capability. The rows live in `state.jobs`, written by the
+ * store's puller (`src/sessions/jobs.ts` — open / switch, `turn.finished`,
+ * foreground resume), and `ChatScreen` hands them to `group()`. An older daemon
+ * never gets the request, so this block simply never exists there.
  */
 
 import { useState } from 'react';

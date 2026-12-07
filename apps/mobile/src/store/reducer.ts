@@ -48,6 +48,7 @@ import {
   type CheckpointRecord,
 } from './checkpoints';
 import { policyPermissionText, systemPermissionText } from './permission';
+import type { ShellJobLike } from '../transcript/blocks';
 import type {
   ErrorPayload,
   HelloPayload,
@@ -138,6 +139,13 @@ export interface ChatState {
   steerRetracted: Record<string, string[]>;
   /** ADR-0007 §7.6: `turn.finished.steers_evicted` per session (details only). */
   steerEvicted: Record<string, number>;
+  /**
+   * Design §7 / contract §25: `GET /api/shell/jobs` rows per session — the
+   * transcript's tail `background` block. Shell jobs carry **no event** on the
+   * wire, so this map is only ever written by the store's puller (`jobs`
+   * action), never by `applyEvent`.
+   */
+  jobs: Record<string, ShellJobLike[]>;
 }
 
 export type ChatAction =
@@ -170,6 +178,8 @@ export type ChatAction =
    * Local-only — the refill of the composer is the screen's business.
    */
   | { type: 'steer-retract'; sessionId: string; messageId: string }
+  /** Replace one session's background shell jobs (pull result, `[]` = none). */
+  | { type: 'jobs'; sessionId: string; items: ShellJobLike[] }
   | { type: 'permission-resolved'; id: string }
   | { type: 'resync-done' }
   | { type: 'error'; code: string; message: string; retryable?: boolean }
@@ -199,6 +209,7 @@ export const initialChatState: ChatState = {
   steers: {},
   steerRetracted: {},
   steerEvicted: {},
+  jobs: {},
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -224,7 +235,8 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     sessionId in state.checkpoints ||
     sessionId in state.checkpointExhausted ||
     sessionId in state.steers ||
-    sessionId in state.steerEvicted;
+    sessionId in state.steerEvicted ||
+    sessionId in state.jobs;
   if (!known) return state;
   const sessions = { ...state.sessions };
   delete sessions[sessionId];
@@ -248,6 +260,9 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
   delete steerRetracted[sessionId];
   const steerEvicted = { ...state.steerEvicted };
   delete steerEvicted[sessionId];
+  // §25: the tail `background` row dies with the session it describes.
+  const jobs = { ...state.jobs };
+  delete jobs[sessionId];
   // Policy-approval counters are folded under `session|turn|tool|scope`.
   const policyCounts: ChatState['policyCounts'] = {};
   for (const [key, count] of Object.entries(state.policyCounts)) {
@@ -265,6 +280,7 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     steers,
     steerRetracted,
     steerEvicted,
+    jobs,
     policyCounts,
     // §23: session scopes die with the session; its approval cards must too.
     permissions: state.permissions.filter((item) => item.session !== sessionId),
@@ -871,6 +887,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         steerRetracted: { ...state.steerRetracted, [action.sessionId]: marks },
       };
     }
+    case 'jobs':
+      return { ...state, jobs: { ...state.jobs, [action.sessionId]: action.items } };
     case 'permission-resolved':
       return { ...state, permissions: state.permissions.filter((item) => item.id !== action.id) };
     case 'resync-done':

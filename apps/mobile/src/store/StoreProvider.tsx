@@ -63,6 +63,7 @@ import {
 } from '../sessions/model';
 import type { ModelSwitchOutcome } from '../sessions/model';
 import { applyPinPage, hasPinCapability, pinSessionOnServer } from '../sessions/pin';
+import { createJobsController, hasJobsCapability, type JobsController } from '../sessions/jobs';
 import { mergeSessionPage, resetFromPage } from '../sessions/paging';
 import {
   hasRenameCapability,
@@ -268,6 +269,15 @@ export interface StoreValue {
   abort(sessionId: string): Promise<boolean>;
   /** Re-read `GET /sessions/{id}/queue` (open / reconnect / fallback). */
   refreshQueue(sessionId: string): Promise<boolean>;
+  /**
+   * Design §7: pull `GET /api/shell/jobs?session=<id>` into `state.jobs`.
+   *
+   * Gated by `shell.background` (no capability ⇒ no request), deduped while a
+   * request is in flight, silent on failure. Called by the store itself on open
+   * / `turn.finished` / foreground resume; exposed for a screen that wants to
+   * refresh the row it is showing.
+   */
+  loadJobs(sessionId: string): Promise<boolean>;
   /** `↑` on a queue row (contract §28 promote). */
   promoteQueued(sessionId: string, queueId: string): Promise<boolean>;
   /** `×` on a queue row (contract §28 remove). */
@@ -333,6 +343,38 @@ export function StoreProvider({ children }: PropsWithChildren) {
   /** Requests started by the background guard (for diagnostics/tests). */
   const canRequest = () => !pausedRef.current;
 
+  /**
+   * Design §7: background shell jobs are pull-only (`GET /api/shell/jobs`) and
+   * carry no event, so the tail row refreshes on exactly three triggers —
+   * open / switch (inside `openSession`), `turn.finished` and the foreground
+   * resume (`refreshTail` re-opens the session, which pulls again). The
+   * controller owns the capability gate, the `?session=` path, the per-session
+   * in-flight dedupe and the "switch clears the previous rows" rule; this
+   * provider only hands it the transport and the two reducer actions.
+   */
+  const capabilitiesRef = useRef<string[] | null>(null);
+  capabilitiesRef.current = capabilities;
+  const jobsRef = useRef<JobsController | null>(null);
+  if (jobsRef.current === null) {
+    jobsRef.current = createJobsController({
+      capable: () => hasJobsCapability(capabilitiesRef.current),
+      // A paused app must not start a request (`pausedRef` is read at call time).
+      canRequest,
+      fetch: (path) => {
+        const http = apiRef.current;
+        // No client ⇒ reject; the controller swallows it as "no jobs".
+        if (!http) return Promise.reject(new Error('not connected'));
+        return http.transport.request<unknown>('GET', path);
+      },
+      onJobs: (sessionId, items) => dispatch({ type: 'jobs', sessionId, items }),
+      onClear: (sessionId) => dispatch({ type: 'jobs', sessionId, items: [] }),
+    });
+  }
+  const loadJobs = useCallback(
+    (sessionId: string) => jobsRef.current?.load(sessionId) ?? Promise.resolve(false),
+    [],
+  );
+
   const reportError = useCallback((code: string, error: unknown) => {
     dispatch({
       type: 'error',
@@ -342,17 +384,34 @@ export function StoreProvider({ children }: PropsWithChildren) {
     });
   }, []);
 
-  const handleEvent = useCallback((event: EventEnvelope) => {
-    // `seqRef` is the `since=` cursor of the next resume, so it may only move
-    // from durable events. `server.heartbeat`, `ack` and `error` carry the live
-    // max seq: advancing from one while a replay is still in flight would make
-    // the next resume skip the gap (`bus.py`, `SEQ_SHARED_FRAMES`). The reducer
-    // applies the same exclusion.
-    if (typeof event.seq === 'number' && event.seq > 0 && !SEQ_SHARED_FRAMES.has(event.type)) {
-      seqRef.current = Math.max(seqRef.current, event.seq);
-    }
-    dispatch({ type: 'event', event });
-  }, []);
+  const handleEvent = useCallback(
+    (event: EventEnvelope) => {
+      // `seqRef` is the `since=` cursor of the next resume, so it may only move
+      // from durable events. `server.heartbeat`, `ack` and `error` carry the live
+      // max seq: advancing from one while a replay is still in flight would make
+      // the next resume skip the gap (`bus.py`, `SEQ_SHARED_FRAMES`). The reducer
+      // applies the same exclusion.
+      if (typeof event.seq === 'number' && event.seq > 0 && !SEQ_SHARED_FRAMES.has(event.type)) {
+        seqRef.current = Math.max(seqRef.current, event.seq);
+      }
+      dispatch({ type: 'event', event });
+      // Design §7: shell jobs have no event, and a job can appear or exit inside
+      // the turn — so the tail row is refreshed once the turn is over. Only the
+      // conversation on screen pulls: a background session's turn end must not
+      // fetch a list nobody will paint.
+      if (event.type === 'turn.finished') {
+        const data = (event.data ?? {}) as { session_id?: unknown };
+        const sessionId =
+          typeof event.session === 'string' && event.session
+            ? event.session
+            : typeof data.session_id === 'string'
+              ? data.session_id
+              : null;
+        if (sessionId !== null && sessionId === openSessionRef.current) void loadJobs(sessionId);
+      }
+    },
+    [loadJobs],
+  );
 
   const handlePhase = useCallback((next: ConnectionPhase, detail: string) => {
     setPhase(next);
@@ -436,6 +495,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSessionHasMore(false);
     setSessionLoadingMore(false);
     setSessionLoadMoreError(null);
+    // The next connection may be a different daemon: no session owns jobs.
+    jobsRef.current?.reset();
     pausedRef.current = false;
   }, []);
 
@@ -488,12 +549,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
         setCapabilities(capabilities);
         // ADR-0006: only a daemon with the bit has a catalogue to render.
         if (isMultiAgent(capabilities)) void loadAgents();
+        // §25: `/api/info` can land *after* the conversation opened (both are
+        // fired at connect). The puller is gated on this bit, so the session
+        // already on screen is asked once more now that it can be answered.
+        const open = openSessionRef.current;
+        if (open && hasJobsCapability(capabilities)) void loadJobs(open);
       } catch {
         // Keep echo (the connection bar still explains the state).
         setCapabilities(null);
       }
     },
-    [loadAgents],
+    [loadAgents, loadJobs],
   );
 
   const loadProviders = useCallback(async () => {
@@ -962,13 +1028,17 @@ export function StoreProvider({ children }: PropsWithChildren) {
         // §28: a cold open / reconnect has no queue events to replay, so the
         // strip re-reads the FIFO. Older services answer 404 — ignored.
         void refreshQueue(sessionId);
+        // Design §7 trigger 1: opening / switching a session pulls its jobs
+        // (the controller gates on `shell.background`, so an older daemon never
+        // sees the request). The foreground resume arrives here too.
+        void loadJobs(sessionId);
         return true;
       } catch (error) {
         reportError('snapshot', error);
         return false;
       }
     },
-    [refreshQueue, reportError],
+    [loadJobs, refreshQueue, reportError],
   );
 
   /* App lifecycle: background = silent, foreground = resume from `seqRef`. */
@@ -1433,6 +1503,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       sendPrompt,
       abort,
       refreshQueue,
+      loadJobs,
       promoteQueued,
       removeQueued,
       withdrawSteer,
@@ -1482,6 +1553,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       sendPrompt,
       abort,
       refreshQueue,
+      loadJobs,
       promoteQueued,
       removeQueued,
       withdrawSteer,

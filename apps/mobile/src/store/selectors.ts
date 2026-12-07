@@ -78,6 +78,16 @@ export function checkpointExhaustedFor(state: ChatState, sessionId: string | nul
   return state.checkpointExhausted[sessionId] ?? null;
 }
 
+/**
+ * Design §7 / contract §25: this session's background shell jobs (the tail
+ * `background` row's input). Empty until the store's puller answers, and empty
+ * for good on a daemon without `shell.background`.
+ */
+export function jobsFor(state: ChatState, sessionId: string | null) {
+  if (!sessionId) return [];
+  return state.jobs[sessionId] ?? [];
+}
+
 export function sessionStatusLabel(status: Session['status']): string {
   if (status === 'running') return t('status.session.running');
   if (status === 'error') return t('status.session.error');
