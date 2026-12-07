@@ -3,8 +3,14 @@
  *
  * The top bar used to show the model as plain text. It is now a button that
  * opens a grouped catalogue (`GET /api/providers`), marks the live selection,
- * and switches with `PUT /api/providers/default` — the daemon writes
- * ``providers.json`` and hot-swaps its runtime, so no restart is needed.
+ * and switches it:
+ *
+ *   - with a conversation open and the daemon advertising `sessions.model`,
+ *     the pick is `PATCH /api/sessions/{id} {model}` (contract §35.5) — the
+ *     model of the **open** conversation's future turns;
+ *   - in the new-session state (or on an older daemon) it stays
+ *     `PUT /api/providers/default`, which only aims **new** sessions at the
+ *     model. An older daemon is told so explicitly, never shown a fake success.
  *
  * Keyboard: `/` (outside a text field) or `Ctrl/Cmd+P` opens the panel, `Esc`
  * closes it, typing filters, `Enter` picks the first match. The catalogue never
@@ -17,6 +23,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import { formatTokens } from '../lib/format';
 import { t } from '../lib/i18n';
+import { hasSessionModelCapability, modelSwitchTarget } from '../lib/sessionModel';
 import type { ProviderInfo, ProviderModelInfo } from '../lib/types';
 import { useStore } from '../store/useStore';
 import { ProviderDialog } from './ProviderDialog';
@@ -44,6 +51,13 @@ export function ModelPicker() {
   const providersError = useStore((state) => state.providersError);
   const loadProviders = useStore((state) => state.loadProviders);
   const setDefaultModel = useStore((state) => state.setDefaultModel);
+  const setSessionModel = useStore((state) => state.setSessionModel);
+  const notify = useStore((state) => state.notify);
+  const activeSessionId = useStore((state) => state.activeSessionId);
+  // The row's own `model` (a `provider/model` ref) is what each turn routes on.
+  const sessionModel = useStore((state) =>
+    state.activeSessionId ? (state.sessions[state.activeSessionId]?.model ?? null) : null,
+  );
 
   const [open, setOpen] = useState(false);
   const [providerOpen, setProviderOpen] = useState(false);
@@ -52,7 +66,15 @@ export function ModelPicker() {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const model = server?.model ?? null;
+  // Contract §35.5: with an open conversation on a capable daemon, a pick is a
+  // session write; otherwise it is the default for new sessions (old behaviour).
+  const sessionSwitch = hasSessionModelCapability(server?.capabilities);
+  const target = modelSwitchTarget(server?.capabilities, activeSessionId);
+  const defaultModel = server?.model ?? null;
+  // Show what the *open conversation* uses when the daemon can switch it; the
+  // legacy daemon keeps showing `info.model` (the default) exactly as before.
+  const sessionRef: string | null = target === 'session' ? sessionModel : null;
+  const model = sessionRef ?? defaultModel;
   const source = server?.model_source ?? (model ? 'file' : 'echo');
   const isEcho = source === 'echo';
   // `provider_from_env` reports an env-resolved model with `provider_id=null`;
@@ -61,9 +83,12 @@ export function ModelPicker() {
   const shortName = model ? (model.split('/').pop() ?? model) : t('model.choose');
 
   const currentRef = useMemo(() => {
+    if (target === 'session') {
+      return sessionModel && sessionModel.includes('/') ? sessionModel : null;
+    }
     if (source !== 'file' || !server?.provider_id || !model) return null;
     return `${server.provider_id}/${model}`;
-  }, [source, server?.provider_id, model]);
+  }, [target, sessionModel, source, server?.provider_id, model]);
 
   const openPanel = useCallback(() => {
     setQuery('');
@@ -149,9 +174,20 @@ export function ModelPicker() {
   const pick = async (ref: string) => {
     if (saving) return;
     setSaving(ref);
-    const ok = await setDefaultModel(ref);
+    // §35.5: the open conversation is a session write; the new-session state (or
+    // an older daemon) keeps `PUT /api/providers/default`.
+    const ok =
+      target === 'session' && activeSessionId
+        ? (await setSessionModel(activeSessionId, ref)).ok
+        : await setDefaultModel(ref);
     setSaving(null);
-    if (ok) setOpen(false);
+    if (!ok) return;
+    setOpen(false);
+    // An older daemon can only write the default: say so instead of leaving the
+    // user believing the open conversation just changed.
+    if (target !== 'session' && activeSessionId) {
+      notify(t('model.defaultOnlyDone', { model: ref }), 'info');
+    }
   };
 
   const onSearchKey = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -216,6 +252,12 @@ export function ModelPicker() {
                 <code>nini provider import opencode</code>
                 {t('model.importProvider.after')}
               </div>
+            </div>
+          )}
+
+          {activeSessionId && !sessionSwitch && (
+            <div className="model-note" role="status" data-testid="model-session-only">
+              {t('model.sessionOnlyNote')}
             </div>
           )}
 

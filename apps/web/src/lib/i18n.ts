@@ -2073,6 +2073,42 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '当前是 echo 演示，不会真正推理。',
     en: 'This is the echo demo; it does not reason.',
   },
+  'model.switchDone': {
+    zh: '已切换到 {model}',
+    en: 'Switched to {model}',
+  },
+  'model.sessionOnlyNote': {
+    zh: '该服务不支持在已有会话里切换模型：下面的选择只影响新建会话。',
+    en: 'This service cannot switch an open conversation; picks below only affect new sessions.',
+  },
+  'model.defaultOnlyDone': {
+    zh: '已设为默认模型 {model}，仅对新建会话生效',
+    en: 'Default model set to {model}; it applies to new sessions only',
+  },
+  'model.invalidRef': {
+    zh: '模型引用格式不对，需要 provider/model。',
+    en: 'That model reference is malformed — expected provider/model.',
+  },
+  'model.notFound': {
+    zh: '模型目录里没有这个模型（或该 provider 没有列出它）。',
+    en: 'The catalogue has no such model (or the provider does not list it).',
+  },
+  'model.switchUnsupported': {
+    zh: '该服务版本不支持在已有会话里切换模型，请升级。',
+    en: 'This service cannot switch a conversation’s model; please upgrade it.',
+  },
+  'model.sessionMissing': {
+    zh: '会话已不存在。',
+    en: 'That conversation no longer exists.',
+  },
+  'model.switchFailed': {
+    zh: '切换模型失败：{message}',
+    en: 'Could not switch the model: {message}',
+  },
+  'model.switchFailedFallback': {
+    zh: '切换模型失败',
+    en: 'Could not switch the model',
+  },
   'tool.waiting': {
     zh: '等待',
     en: 'Waiting',
@@ -2764,6 +2800,14 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '默认',
     en: 'Default',
   },
+  'provider.action.useInSession': {
+    zh: '用于当前会话',
+    en: 'Use in this chat',
+  },
+  'provider.action.inSession': {
+    zh: '当前会话',
+    en: 'In use here',
+  },
   'provider.status.enabled': {
     zh: '已启用',
     en: 'Enabled',
@@ -2811,6 +2855,10 @@ export const MESSAGES: Record<string, Entry> = {
   'provider.toast.defaultSet': {
     zh: '已将 {name} 设为默认',
     en: '{name} is now the default',
+  },
+  'provider.toast.sessionModelSet': {
+    zh: '当前会话已切换到 {model}',
+    en: 'This conversation now uses {model}',
   },
   'provider.toast.deleted': {
     zh: '已删除 {name}',

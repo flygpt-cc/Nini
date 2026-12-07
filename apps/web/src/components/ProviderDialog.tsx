@@ -38,6 +38,7 @@ import {
   type ProviderFormValues,
   type PendingDelete,
 } from '../lib/providerSetup';
+import { modelSwitchTarget } from '../lib/sessionModel';
 import type {
   ProviderInfo,
   ProviderModelInput,
@@ -122,6 +123,11 @@ export function ProviderDialog({ open, onClose }: ProviderDialogProps) {
   const loadProviders = useStore((state) => state.loadProviders);
   const loadProviderPresets = useStore((state) => state.loadProviderPresets);
   const setDefaultModel = useStore((state) => state.setDefaultModel);
+  const setSessionModel = useStore((state) => state.setSessionModel);
+  const activeSessionId = useStore((state) => state.activeSessionId);
+  const sessionModel = useStore((state) =>
+    state.activeSessionId ? (state.sessions[state.activeSessionId]?.model ?? null) : null,
+  );
   const createProvider = useStore((state) => state.createProvider);
   const updateProvider = useStore((state) => state.updateProvider);
   const deleteProvider = useStore((state) => state.deleteProvider);
@@ -145,6 +151,11 @@ export function ProviderDialog({ open, onClose }: ProviderDialogProps) {
     () => providersDefault?.split('/')[0] ?? server?.provider_id ?? null,
     [providersDefault, server?.provider_id],
   );
+
+  // Contract §35.5: "use in this chat" exists only when the daemon can write a
+  // session row and a conversation is open; otherwise the row offers the
+  // default-model button only (the pre-§35.5 UI, unchanged).
+  const usesSession = modelSwitchTarget(server?.capabilities, activeSessionId) === 'session';
 
   // Opening always starts from a clean slate. The list is preferred whenever a
   // catalogue exists; first-time users land straight on the preset cards.
@@ -316,6 +327,20 @@ export function ProviderDialog({ open, onClose }: ProviderDialogProps) {
     if (ok) notify(t('provider.toast.defaultSet', { name: provider.name }), 'success');
   };
 
+  // §35.5: "use this provider here" writes the **open session's** row, so the
+  // next turn routes to it. Only offered when the daemon advertises
+  // `sessions.model` and a conversation is open; otherwise the entry stays the
+  // default-model button above (an older daemon cannot switch a row at all).
+  const applyInSession = async (provider: ProviderInfo) => {
+    if (busyId || !activeSessionId) return;
+    const ref = providerDefaultRef(provider);
+    if (!ref) return;
+    setBusyId(provider.id);
+    const ok = (await setSessionModel(activeSessionId, ref)).ok;
+    setBusyId(null);
+    if (ok) notify(t('provider.toast.sessionModelSet', { model: ref }), 'success');
+  };
+
   const toggleEnabled = async (provider: ProviderInfo) => {
     if (busyId) return;
     setBusyId(provider.id);
@@ -405,6 +430,10 @@ export function ProviderDialog({ open, onClose }: ProviderDialogProps) {
                 const isDefault = defaultProviderId === provider.id;
                 const enabled = provider.enabled !== false;
                 const confirming = pendingDelete?.id === provider.id;
+                // §35.5: with an open conversation on a capable daemon, this row
+                // can also *point the conversation at* its first model.
+                const usedHere =
+                  usesSession && Boolean(sessionModel?.startsWith(`${provider.id}/`));
                 return (
                   <div
                     className={clsx(
@@ -455,6 +484,18 @@ export function ProviderDialog({ open, onClose }: ProviderDialogProps) {
                     </div>
 
                     <div className="provider-row-actions">
+                      {usesSession && (
+                        <button
+                          type="button"
+                          className="btn small provider-session-btn"
+                          disabled={usedHere || provider.models.length === 0 || busyId !== null}
+                          onClick={() => void applyInSession(provider)}
+                        >
+                          {usedHere
+                            ? t('provider.action.inSession')
+                            : t('provider.action.useInSession')}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn small provider-default-btn"
