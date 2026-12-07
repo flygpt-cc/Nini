@@ -50,6 +50,7 @@ from nini_cli.tui.render import (
     render_message,
     render_opening,
     render_policy_summary,
+    render_steer_chips,
     render_welcome,
     strip_background,
     truncate_cells,
@@ -1104,6 +1105,8 @@ WAITING_BLOCK_ID = "__waiting__"
 """Pseudo block at the top: the "load earlier" row for a paged transcript."""
 POLICY_BLOCK_PREFIX = "policy:"
 """Pseudo message id prefix for a turn's folded policy summary."""
+STEERS_BLOCK_ID = "__steers__"
+"""ADR-0007: one block holding the session's delivery chips (steer / break)."""
 
 #: The reader is "near the top" of the loaded window at this many lines or less,
 #: which is when the next older page is fetched (one page per trigger).
@@ -1291,6 +1294,7 @@ class TranscriptView(ScrollView):
         structural: bool = False,
         force: bool = False,
         policy: bool = False,
+        steers: bool = False,
         preserve_anchor: bool = False,
     ) -> None:
         """Re-render what changed.  Called once per event batch, never per token.
@@ -1317,6 +1321,10 @@ class TranscriptView(ScrollView):
                 cold = cold or len(self._blocks) > self.COLD_LAYOUT_THRESHOLD
             if policy:
                 self._invalidate_policy()
+        # A chip state change (consumed / queued / …) is not structural: the
+        # block already exists and only its lines must be rebuilt.
+        if steers:
+            self._invalidate_steers()
         if force:
             self._invalidate_all()
         else:
@@ -1341,6 +1349,8 @@ class TranscriptView(ScrollView):
             return EARLIER_BLOCK_ID
         if kind == "waiting":
             return WAITING_BLOCK_ID
+        if kind == "steers":
+            return STEERS_BLOCK_ID
         return ident
 
     def _layout(self, messages: Sequence[MessageData]) -> list[tuple[str, str, str]]:
@@ -1359,6 +1369,9 @@ class TranscriptView(ScrollView):
         session = self.store.active_session or ""
         if self.store.active_session is None:
             return [("welcome", WELCOME_BLOCK_ID, "")]
+        # ADR-0007: a steer's wire user row is drawn as a chip (steers block),
+        # never as a normal turn — and it must not open a turn key in the fold.
+        messages = [message for message in messages if not self.store.is_steer_message(message)]
         groups = {
             turn: self.store.policy_groups(session, turn)
             for turn in self.store.policy_turns(session)
@@ -1403,6 +1416,8 @@ class TranscriptView(ScrollView):
         for turn in groups:
             if turn not in placed:
                 layout.append(("policy", turn, turn))
+        if self.store.steer_chips(session):
+            layout.append(("steers", STEERS_BLOCK_ID, ""))
         app = self._app_or_none()
         waiting = getattr(app, "waiting_for_first_token", None)
         if callable(waiting) and waiting():
@@ -1443,6 +1458,23 @@ class TranscriptView(ScrollView):
             if block.kind == "policy":
                 block.lines = None
                 block.height = None
+
+    def _invalidate_steers(self) -> None:
+        block = self._by_id.get(STEERS_BLOCK_ID)
+        if block is not None:
+            block.lines = None
+            block.height = None
+
+    def refresh_steers(self) -> None:
+        """Repaint the delivery chips (1 Hz tick: the pending seconds advance)."""
+
+        block = self._by_id.get(STEERS_BLOCK_ID)
+        if block is None:
+            return
+        block.lines = None
+        block.height = None
+        self._reflow()
+        self.refresh()
 
     # -- motion ----------------------------------------------------------
     def _app_or_none(self) -> Any | None:
@@ -1575,6 +1607,16 @@ class TranscriptView(ScrollView):
                 self.store.policy_groups(session, block.turn),
                 self._ensure_console(width),
                 width,
+            )
+        if block.kind == "steers":
+            block.cards = []
+            width = self._width()
+            return render_steer_chips(
+                self.store.steer_chips(),
+                self._ensure_console(width),
+                width,
+                now=time.monotonic(),
+                phase=self.store.turn_state,
             )
         message = self.store.message_by_id.get(block.message_id)
         if message is None:

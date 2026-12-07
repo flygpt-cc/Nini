@@ -64,6 +64,15 @@ class TuiClient(Protocol):
 
     async def prompt_priority(self, session_id: str, text: str) -> dict[str, Any]: ...
 
+    #: ADR-0007 mid-turn delivery. Present only when the daemon advertises
+    #: ``prompt.steer``; ``supports(client, "prompt_steer")`` is the client half
+    #: of the capability check.
+    async def prompt_steer(self, session_id: str, text: str) -> dict[str, Any]: ...
+
+    async def prompt_queue_delivery(self, session_id: str, text: str) -> dict[str, Any]: ...
+
+    async def prompt_break(self, session_id: str, text: str) -> dict[str, Any]: ...
+
     async def queue_list(self, session_id: str) -> list[dict[str, Any]]: ...
 
     async def queue_promote(self, session_id: str, queue_id: str) -> dict[str, Any]: ...
@@ -296,6 +305,32 @@ class NiniClientAdapter:
             json_body={"text": text, "queue": True, "priority": True},
         )
         return data if isinstance(data, dict) else {}
+
+    async def prompt_steer(self, session_id: str, text: str) -> dict[str, Any]:
+        """ADR-0007: ``POST /prompt {"delivery":"steer"}``.
+
+        The SDK's ``prompt`` returns a ``str``-compatible :class:`PromptResult`;
+        the TUI wants the whole parsed body (``delivered`` / ``delivery_state`` /
+        ``queued``/…), so it is read from the result's ``data``.
+        """
+
+        self.requests.add("prompt")
+        result = await self._client.prompt(session_id, text, delivery="steer")
+        return _prompt_payload(result)
+
+    async def prompt_queue_delivery(self, session_id: str, text: str) -> dict[str, Any]:
+        """ADR-0007: ``POST /prompt {"delivery":"queue"}`` (force queue)."""
+
+        self.requests.add("prompt")
+        result = await self._client.prompt(session_id, text, delivery="queue")
+        return _prompt_payload(result)
+
+    async def prompt_break(self, session_id: str, text: str) -> dict[str, Any]:
+        """ADR-0007: ``POST /prompt {"delivery":"break"}`` via ``break_turn``."""
+
+        self.requests.add("prompt")
+        result = await self._client.break_turn(session_id, text)
+        return _prompt_payload(result)
 
     async def queue_list(self, session_id: str) -> list[dict[str, Any]]:
         """``GET /sessions/{id}/queue`` — the waiting prompts (contract §28)."""
@@ -547,6 +582,19 @@ def _seg(value: str) -> str:
     from urllib.parse import quote
 
     return quote(str(value), safe="")
+
+
+def _prompt_payload(result: Any) -> dict[str, Any]:
+    """The full prompt response body from a ``PromptResult`` (or a bare dict)."""
+
+    if isinstance(result, Mapping):
+        return dict(result)
+    data = getattr(result, "data", None)
+    if isinstance(data, Mapping):
+        payload = dict(data)
+        payload.setdefault("message_id", str(result) if isinstance(result, str) else "")
+        return payload
+    return {"message_id": str(result) if isinstance(result, str) else ""}
 
 
 def supports(client: object, method: str) -> bool:

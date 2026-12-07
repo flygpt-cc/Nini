@@ -385,6 +385,31 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.stopped": ("已停止当前回合", "Stopped the current turn"),
     "tui.sendFailed": ("发送失败：{detail}", "Send failed: {detail}"),
     # §28 prompt queue: rows, status counter, refusals and abort hand-back.
+    # ADR-0007 mid-turn delivery: verbatim §8 chip copy (TUI must not paraphrase).
+    "tui.steer.pending": ("已受理 · 等待投递点", "Accepted · waiting for a delivery point"),
+    "tui.steer.pendingTools": (
+        " · 第 {step} 步完成后读到",
+        " · read after step {step}",
+    ),
+    "tui.steer.consumed": ("已插话 · 第 {step} 步读到", "Steered · read at step {step}"),
+    "tui.steer.queued": ("已转排队 · 第 {position} 位", "Queued · position {position}"),
+    "tui.steer.discarded": ("未送达 · 已撤回", "Not delivered · withdrawn"),
+    "tui.steer.brokenKept": (
+        "已打断 · 保留已完成的工作",
+        "Interrupted · kept the completed work",
+    ),
+    "tui.steer.brokenQueued": (
+        "已打断 · 回合退场后立即发送（第 {position} 位）",
+        "Interrupted · sends as soon as the turn exits (position {position})",
+    ),
+    "tui.steer.breakFailed": (
+        "打断失败 · {reason}（消息没有发送，请重试）",
+        "Break failed · {reason} (the message was not sent — try again)",
+    ),
+    "tui.steer.evicted": (
+        "{n} 条插话已滑出上下文",
+        "{n} steer(s) fell out of the context window",
+    ),
     "tui.queue.row": ("⏳ 已排队 #{position} · {snippet}", "⏳ Queued #{position} · {snippet}"),
     "tui.queue.status": ("队列 {n}", "queue {n}"),
     "tui.queue.full": (

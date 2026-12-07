@@ -35,6 +35,44 @@ DEFAULT_BASE_URL = "http://127.0.0.1:4096"
 MAX_RECONNECT_BACKOFF = 30.0
 
 
+class PromptResult(str):
+    """The prompt response's ``message_id`` *plus* the new delivery fields.
+
+    Backward compatible by construction: it **is** the ``message_id`` string, so
+    ``await prompt(...) == "msg_...`` keeps working for every pre-ADR-0007
+    caller, while ``.delivered`` / ``.aborted`` / ``.queued_next`` / … expose the
+    optional fields of ``POST /prompt`` without changing the return shape.
+
+    Absent fields stay ``None`` — nothing is invented for a service that never
+    sent them (ADR-0007 §5: an older service's response is byte-for-byte the
+    old one).
+    """
+
+    def __new__(cls, message_id: str = "", data: dict[str, Any] | None = None) -> PromptResult:
+        obj = super().__new__(cls, message_id or "")
+        body = dict(data or {})
+        obj.data = body
+        obj.message_id = str(body.get("message_id") or message_id or "")
+        obj.delivered = body.get("delivered")
+        obj.delivery_state = body.get("delivery_state")
+        obj.aborted = body.get("aborted")
+        obj.queued_next = body.get("queued_next")
+        obj.kept_partial = body.get("kept_partial")
+        return obj
+
+    def as_dict(self) -> dict[str, Any]:
+        """The fields the TUI renders, spelled out (no invented defaults)."""
+
+        return {
+            "message_id": self.message_id,
+            "delivered": self.delivered,
+            "delivery_state": self.delivery_state,
+            "aborted": self.aborted,
+            "queued_next": self.queued_next,
+            "kept_partial": self.kept_partial,
+        }
+
+
 def read_token(path: str | Path | None = None) -> str | None:
     token_path = Path(path).expanduser() if path else Path("~/.nini/token").expanduser()
     try:
@@ -328,23 +366,51 @@ class NiniClient:
         attachments: list[dict[str, Any]] | None = None,
         *,
         queue: bool = False,
-    ) -> str:
+        delivery: str | None = None,
+    ) -> PromptResult:
         """Send one prompt.
 
         ``queue=True`` asks the service to enqueue it when a turn is already
         running (contract §28).  A busy service then answers ``202`` with a
         queue receipt and ``message_id: null`` (this returns ``""``); a legacy
         service ignores the field and still answers ``409 session_busy``.
+
+        ``delivery`` is ADR-0007's optional mid-turn delivery mode
+        (``auto`` / ``queue`` / ``steer`` / ``break``).  It is written to the
+        body **only when given**, so a caller that never passes it sends the
+        exact same bytes it did before.  The returned :class:`PromptResult`
+        stays a ``str`` (the ``message_id``) and additionally carries
+        ``delivered`` / ``delivery_state`` / ``aborted`` / ``queued_next`` /
+        ``kept_partial`` when the service answered with them.
         """
         body: dict[str, Any] = {"text": text}
         if attachments:
             body["attachments"] = attachments
         if queue:
             body["queue"] = True
+        if delivery is not None:
+            body["delivery"] = delivery
         data = await self._request(
             "POST", f"/api/sessions/{_seg(session_id)}/prompt", json_body=body
         )
-        return str((data or {}).get("message_id") or "")
+        payload = data if isinstance(data, dict) else {}
+        return PromptResult(str(payload.get("message_id") or ""), payload)
+
+    async def break_turn(
+        self,
+        session_id: str,
+        text: str,
+        attachments: list[dict[str, Any]] | None = None,
+    ) -> PromptResult:
+        """Interrupt the running turn and let ``text`` take over (ADR-0007).
+
+        This is **not** :meth:`abort` (``POST /abort`` clears the queue): a
+        break keeps the queue and puts its own message at the head, reporting
+        ``aborted`` / ``queued_next`` / ``kept_partial`` on the response.  It is
+        the same ``POST /prompt`` verb with ``delivery="break"`` — callers must
+        not hand-build that body.
+        """
+        return await self.prompt(session_id, text, attachments, delivery="break")
 
     async def abort(self, session_id: str) -> None:
         await self._request("POST", f"/api/sessions/{_seg(session_id)}/abort", json_body={})
@@ -551,4 +617,4 @@ def _unwrap_session(data: Any) -> dict[str, Any]:
     return {}
 
 
-__all__ = ["DEFAULT_BASE_URL", "NiniClient", "PtySession", "read_token"]
+__all__ = ["DEFAULT_BASE_URL", "NiniClient", "PromptResult", "PtySession", "read_token"]

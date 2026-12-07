@@ -54,6 +54,7 @@ from nini_cli.tui.models import (
     PolicyGroup,
     QueueItem,
     SessionData,
+    SteerChip,
     TranscriptWindow,
 )
 
@@ -252,6 +253,13 @@ class TuiStore:
         #: ``session -> [QueueItem]`` — prompts waiting behind the running turn
         #: (contract §28).  Kept per session; dropped with its transcript.
         self.queues: dict[str, list[QueueItem]] = {}
+        #: ADR-0007: ``session -> [SteerChip]`` in acceptance order.  A steer's
+        #: wire user message is *not* rendered as a normal turn; its chip is the
+        #: one visible representation.  Break messages get a chip too.
+        self.steers: dict[str, list[SteerChip]] = {}
+        #: ``↑`` took these back locally: a later ``message.updated`` for one of
+        #: them must not resurrect a chip the user already pulled out.
+        self.steer_retracted: set[str] = set()
         # -- turn status (§N95) -------------------------------------------
         #: ``idle | thinking | tool | generating | completed | aborted |
         #: error | max_iterations | empty``.
@@ -348,6 +356,8 @@ class TuiStore:
         self.messages.pop(session_id, None)
         self.windows.pop(session_id, None)
         self.queues.pop(session_id, None)
+        for chip in self.steers.pop(session_id, []):
+            self.steer_retracted.discard(chip.message_id)
         for key in [item for item in self.policy_by_turn if item[0] == session_id]:
             self.policy_by_turn.pop(key, None)
         self.turn_key.pop(session_id, None)
@@ -602,6 +612,147 @@ class TuiStore:
         return all(
             a.queue_id == b.queue_id and a.position == b.position and a.text == b.text
             for a, b in zip(left, right, strict=False)
+        )
+
+    # ------------------------------------------------------------------ steers
+    def steer_chips(self, session_id: str | None = None) -> list[SteerChip]:
+        """Visible mid-turn delivery chips for one session, acceptance order."""
+
+        sid = session_id or self.active_session
+        if sid is None:
+            return []
+        return list(self.steers.get(sid, []))
+
+    def has_pending_steer(self, session_id: str | None = None) -> bool:
+        return any(chip.pending_visible for chip in self.steer_chips(session_id))
+
+    def _find_chip(self, message_id: str) -> tuple[str, SteerChip] | None:
+        if not message_id:
+            return None
+        for sid, chips in self.steers.items():
+            for chip in chips:
+                if chip.message_id == message_id:
+                    return sid, chip
+        return None
+
+    def add_steer(
+        self,
+        session_id: str,
+        message_id: str,
+        text: str = "",
+        *,
+        state: str = "pending",
+        origin: str = "steer",
+        turn_id: str = "",
+        step: int | None = None,
+        position: int | None = None,
+    ) -> Change:
+        """Add (or merge) one chip after a ``delivery:"steer"`` / break response."""
+
+        if not session_id or not message_id or message_id in self.steer_retracted:
+            return Change()
+        chips = self.steers.setdefault(session_id, [])
+        found = next((chip for chip in chips if chip.message_id == message_id), None)
+        if found is None:
+            chips.append(
+                SteerChip(
+                    message_id=message_id,
+                    text=text,
+                    state=state,
+                    origin=origin,
+                    turn_id=turn_id,
+                    step=step,
+                    position=position,
+                )
+            )
+            return Change(structural=True, steer_changed=True)
+        changed = False
+        if text and not found.text:
+            found.text = text
+            changed = True
+        if state and found.state != state:
+            found.state = state
+            changed = True
+        if step is not None and found.step != step:
+            found.step = step
+            changed = True
+        if position is not None and found.position != position:
+            found.position = position
+            changed = True
+        return Change(steer_changed=changed)
+
+    def update_steer(self, message_id: str, **fields: Any) -> Change:
+        """Patch one chip in place by ``message_id`` (event-driven transitions)."""
+
+        if not message_id or message_id in self.steer_retracted:
+            return Change()
+        located = self._find_chip(message_id)
+        if located is None:
+            return Change()
+        _, chip = located
+        changed = False
+        for key, value in fields.items():
+            if not hasattr(chip, key):
+                continue
+            if value is None:
+                continue
+            if getattr(chip, key) != value:
+                setattr(chip, key, value)
+                changed = True
+        return Change(steer_changed=changed)
+
+    def latest_pending_steer(self, session_id: str | None = None) -> SteerChip | None:
+        """The most recent still-pending steer (what ``↑`` takes back)."""
+
+        for chip in reversed(self.steer_chips(session_id)):
+            if chip.retractable:
+                return chip
+        return None
+
+    def retract_steer(self, message_id: str) -> str:
+        """Take one pending steer out of the chip list; return its body text.
+
+        Local-only: ADR-0007's contract has no client retract verb for stage 3,
+        so this drops the chip the user is editing (a later ``message.updated``
+        cannot resurrect it via :attr:`steer_retracted`).
+        """
+
+        located = self._find_chip(message_id)
+        if located is None:
+            return ""
+        sid, chip = located
+        chips = self.steers.get(sid, [])
+        self.steers[sid] = [item for item in chips if item.message_id != message_id]
+        if not self.steers[sid]:
+            self.steers.pop(sid, None)
+        self.steer_retracted.add(message_id)
+        return chip.text
+
+    def is_steer_message(self, message: MessageData) -> bool:
+        """A user message that carries ADR-0007 ``steer_of`` / ``steer_state``."""
+
+        if message.role != "user":
+            return False
+        data = message.data or {}
+        return bool(data.get("steer_of") or data.get("steer_state"))
+
+    def _upsert_steer_message(self, message: MessageData, raw: Mapping[str, Any]) -> Change:
+        """Create/refresh a chip from a steer message (snapshot or live event)."""
+
+        if not self.is_steer_message(message) or message.id in self.steer_retracted:
+            return Change()
+        data = message.data or {}
+        text = "".join(part.text for part in self.parts_of(message))
+        if not text:
+            value = raw.get("text")
+            text = value if isinstance(value, str) else ""
+        return self.add_steer(
+            message.session,
+            message.id,
+            text,
+            state=_str(data.get("steer_state")) or "pending",
+            turn_id=_str(data.get("steer_of")),
+            step=_seq_or_none(data.get("step")),
         )
 
     def pending_permission(self) -> PermissionEntry | None:
@@ -1057,6 +1208,18 @@ class TuiStore:
                 return Change()
             return Change(touched_messages={message_id})
 
+        if kind == "turn.steered":
+            return self._apply_steered(data, session_id)
+
+        if kind == "turn.steer_dropped":
+            return self._apply_steer_dropped(data, session_id)
+
+        if kind == "turn.broken":
+            return self._apply_broken(data, session_id)
+
+        if kind == "turn.break_failed":
+            return self._apply_break_failed(data, session_id)
+
         if kind in {"turn.started", "turn.finished"}:
             sid = _str(data.get("session")) or session_id
             if sid and self.active_session and sid != self.active_session:
@@ -1088,6 +1251,16 @@ class TuiStore:
                     self.checkpoint_exhausted[exhausted_session] = max(0, int(count))
                 else:
                     self.checkpoint_exhausted.pop(exhausted_session, None)
+            # ADR-0007 §7.6: steers pushed out of the context window are counted,
+            # never silently dropped — one muted tail line closes the turn.
+            evicted = _seq_or_none(data.get("steers_evicted"))
+            if evicted and evicted > 0:
+                change = change.merge(
+                    self.add_system_message(
+                        "▸ " + t("tui.steer.evicted", n=evicted),
+                        exhausted_session or self.active_session,
+                    )
+                )
             return change
 
         if kind == "server.hello":
@@ -1170,7 +1343,10 @@ class TuiStore:
                 order.append(message.id)
                 structural = True
             turn_change = Change()
-            if message.role == "user" and sid:
+            # ADR-0007: a steer user row is delivered *inside* the running turn —
+            # it must not open a new turn key or reset the status timer.
+            steer_message = self.is_steer_message(message)
+            if message.role == "user" and sid and not steer_message:
                 # A new turn starts here: policy counts bucket under its id, so
                 # the previous turn's folded line stays frozen at its count.
                 self.turn_key[sid] = message.id
@@ -1180,10 +1356,12 @@ class TuiStore:
                 self._turn_event_seen = False
                 turn_change = self.begin_turn()
             dropped = self._trim_to_limit(sid) if structural else 0
+            steer_change = self._upsert_steer_message(message, raw)
             return Change(
                 touched_messages={message.id},
-                structural=structural,
+                structural=structural or steer_change.structural,
                 turn_changed=turn_change.turn_changed,
+                steer_changed=steer_change.steer_changed,
                 notices=[t("tui.history.capped", limit=self.message_limit)] if dropped else [],
             )
 
@@ -1302,6 +1480,96 @@ class TuiStore:
         # Unknown event types are ignored, never raise (contract §7).
         return Change()
 
+    # ------------------------------------------------------------ steer events
+    def _steer_event_session(self, data: Mapping[str, Any], session_id: str | None) -> str:
+        return _str(data.get("session")) or session_id or self.active_session or ""
+
+    def _apply_steered(self, data: dict, session_id: str | None) -> Change:
+        """``turn.steered`` → the chip becomes 「已插话 · 第 N 步读到」."""
+
+        message_id = _str(data.get("message_id"))
+        if not message_id or message_id in self.steer_retracted:
+            return Change()
+        step = _seq_or_none(data.get("step"))
+        located = self._find_chip(message_id)
+        if located is None:
+            sid = self._steer_event_session(data, session_id)
+            return self.add_steer(
+                sid,
+                message_id,
+                "",
+                state="consumed",
+                turn_id=_str(data.get("turn_id")),
+                step=step,
+            )
+        return self.update_steer(message_id, state="consumed", step=step)
+
+    def _apply_steer_dropped(self, data: dict, session_id: str | None) -> Change:
+        """``turn.steer_dropped`` → queued (keeps a position) or discarded."""
+
+        message_id = _str(data.get("message_id"))
+        if not message_id or message_id in self.steer_retracted:
+            return Change()
+        outcome = _str(data.get("outcome")) or "discarded"
+        state = "queued" if outcome == "queued" else "discarded"
+        position = _seq_or_none(data.get("position"))
+        reason = _str(data.get("reason"))
+        located = self._find_chip(message_id)
+        if located is None:
+            sid = self._steer_event_session(data, session_id)
+            return self.add_steer(
+                sid,
+                message_id,
+                "",
+                state=state,
+                turn_id=_str(data.get("turn_id")),
+                position=position,
+            )
+        return self.update_steer(message_id, state=state, position=position, reason=reason)
+
+    def _apply_broken(self, data: dict, session_id: str | None) -> Change:
+        """``turn.broken`` → the break chip's authoritative state (200 / 202)."""
+
+        message_id = _str(data.get("message_id"))
+        if not message_id:
+            return Change()
+        queued_next = data.get("queued_next") is True
+        state = "broken_queued" if queued_next else "broken"
+        position = _seq_or_none(data.get("position"))
+        located = self._find_chip(message_id)
+        if located is None:
+            sid = self._steer_event_session(data, session_id)
+            return self.add_steer(
+                sid,
+                message_id,
+                "",
+                state=state,
+                origin="break",
+                turn_id=_str(data.get("turn_id")),
+                position=position,
+            )
+        return self.update_steer(message_id, state=state, position=position)
+
+    def _apply_break_failed(self, data: dict, session_id: str | None) -> Change:
+        """``turn.break_failed`` → an explicit failure chip (never "will send")."""
+
+        message_id = _str(data.get("message_id"))
+        if not message_id:
+            return Change()
+        reason = _str(data.get("reason")) or "turn_stuck"
+        located = self._find_chip(message_id)
+        if located is None:
+            sid = self._steer_event_session(data, session_id)
+            return self.add_steer(
+                sid,
+                message_id,
+                "",
+                state="break_failed",
+                origin="break",
+                reason=reason,
+            )
+        return self.update_steer(message_id, state="break_failed", reason=reason)
+
     # ------------------------------------------------------------------- parts
     def _apply_delta(self, data: dict, session_id: str | None) -> Change:
         mid = _str(data.get("message_id"))
@@ -1407,6 +1675,9 @@ class TuiStore:
                 message.session = sid
             if raw.get("role"):
                 message.role = _str(raw.get("role"), message.role)
+        raw_data = raw.get("data")
+        if isinstance(raw_data, Mapping):
+            message.data = dict(raw_data)
         return message
 
     def _ingest_block(self, raw: Any, session_id: str) -> MessageData | None:
@@ -1420,6 +1691,7 @@ class TuiStore:
         for raw_part in raw.get("parts") or []:
             if isinstance(raw_part, Mapping):
                 self._ingest_part(session_id, message.id, raw_part, structural=True)
+        self._upsert_steer_message(message, raw)
         return message
 
     def _ingest_part(

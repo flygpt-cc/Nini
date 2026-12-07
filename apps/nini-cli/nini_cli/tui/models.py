@@ -8,6 +8,7 @@ These are intentionally plain dataclasses (not pydantic): the TUI applies
 from __future__ import annotations
 
 import re
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
@@ -57,6 +58,10 @@ class MessageData:
     parts: list[str] = field(default_factory=list)
     status: str = ""
     usage: dict = field(default_factory=dict)
+    #: ADR-0007: a steer message carries ``steer_of`` / ``step`` / ``steer_state``
+    #: in the wire ``message.data`` JSON column.  Kept verbatim; the transcript
+    #: renders such a message as a delivery chip instead of a normal user turn.
+    data: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -337,6 +342,45 @@ class QueueItem:
 
 
 @dataclass
+class SteerChip:
+    """One mid-turn delivery's visible state (ADR-0007 §4.3 / §8).
+
+    The chip is keyed by the steer ``message_id`` and is the *only* thing the
+    transcript draws for that message: the wire steer row never becomes a normal
+    user turn.  ``state`` mirrors ``steer_state`` (``pending`` / ``inflight`` /
+    ``consumed`` / ``queued`` / ``discarded``) for steers, and the break states
+    (``broken`` / ``broken_queued`` / ``break_failed``) for break messages.
+
+    ``text`` is the user's intended message, kept so ``↑`` can take a still
+    pending steer back into the input box.  ``accepted_at`` is a
+    ``time.monotonic`` stamp: the pending seconds tick locally, but the client
+    never decides a timeout (the service owns the 90 s rule).
+    """
+
+    message_id: str
+    text: str = ""
+    state: str = "pending"
+    step: int | None = None
+    position: int | None = None
+    turn_id: str = ""
+    origin: str = "steer"
+    reason: str = ""
+    accepted_at: float = field(default_factory=time.monotonic)
+
+    #: ``pending`` and ``inflight`` share one visible state (ADR-0007 §4.3: no
+    #: fifth visual state, so there is no "accepted → delivering" flip).
+    @property
+    def pending_visible(self) -> bool:
+        return self.state in {"pending", "inflight"}
+
+    @property
+    def retractable(self) -> bool:
+        """Only a still-pending steer can be taken back into the input box."""
+
+        return self.origin == "steer" and self.pending_visible
+
+
+@dataclass
 class TranscriptWindow:
     """Where the loaded slice of one session's history starts and ends.
 
@@ -376,6 +420,8 @@ class Change:
     queue_changed: bool = False
     #: The turn status line changed (started / tool / generating / finished).
     turn_changed: bool = False
+    #: ADR-0007: a steer/break chip was added, retracted or retransitioned.
+    steer_changed: bool = False
     notices: list[str] = field(default_factory=list)
     new_prompt: bool = False
 
@@ -389,6 +435,7 @@ class Change:
         self.policy_changed = self.policy_changed or other.policy_changed
         self.queue_changed = self.queue_changed or other.queue_changed
         self.turn_changed = self.turn_changed or other.turn_changed
+        self.steer_changed = self.steer_changed or other.steer_changed
         self.new_prompt = self.new_prompt or other.new_prompt
         self.notices.extend(other.notices)
         return self
@@ -405,6 +452,7 @@ class Change:
             or self.policy_changed
             or self.queue_changed
             or self.turn_changed
+            or self.steer_changed
             or self.notices
         )
 
@@ -420,6 +468,7 @@ __all__ = [
     "PolicyGroup",
     "QueueItem",
     "SessionData",
+    "SteerChip",
     "SubagentChild",
     "SubagentSummary",
     "TranscriptWindow",

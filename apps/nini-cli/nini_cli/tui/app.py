@@ -880,6 +880,13 @@ class NiniTUIApp(App[None]):
         if key == self.keymap.leader:
             self._set_hint_extra(t("tui.leader.cancelled"))
             return True
+        # ADR-0007 §8: `ctrl+x enter` forces `delivery:"queue"`. It stays out
+        # of the action table on purpose — with no `prompt.steer` capability the
+        # chord resolves to nothing, so today's keymap is unchanged.
+        if key == "enter" and self.steer_capable():
+            self._set_hint_extra("")
+            self._act_submit_queue()
+            return True
         action = self.keymap.leader_bindings().get(key)
         if action is None:
             self._set_hint_extra(t("tui.leader.unbound", key=key))
@@ -1019,6 +1026,7 @@ class NiniTUIApp(App[None]):
             change.touched_messages,
             structural=change.structural,
             policy=change.policy_changed,
+            steers=change.steer_changed,
         )
         self._refresh_hint()
         self._refresh_approval()
@@ -1313,6 +1321,25 @@ class NiniTUIApp(App[None]):
         client = self._client
         return client is not None and supports(client, "set_pin")
 
+    def steer_capable(self) -> bool:
+        """ADR-0007: is mid-turn delivery available on this daemon + client?
+
+        Both halves matter: the service must advertise ``prompt.steer`` in
+        ``/api/info`` and the client seam must know the steer entry point.  When
+        either is missing the TUI keeps today's behaviour byte for byte — busy
+        Enter queues, there are no chips, no new keys, no ``delivery`` field.
+        """
+
+        capabilities = set(self.capabilities)
+        server = self.store.server if isinstance(self.store.server, dict) else {}
+        advertised = server.get("capabilities")
+        if isinstance(advertised, list):
+            capabilities.update(str(item) for item in advertised if isinstance(item, str))
+        if "prompt.steer" not in capabilities:
+            return False
+        client = self._client
+        return client is not None and supports(client, "prompt_steer")
+
     def _primary_key(self, action_id: str) -> str:
         display = self.keymap.display(action_id)
         return display.split(" / ")[0]
@@ -1488,6 +1515,10 @@ class NiniTUIApp(App[None]):
             touched = self.store.running_tool_messages()
             if touched:
                 self.transcript.refresh_content(touched)
+            # ADR-0007: a pending chip's `(Ns)` wait advances once a second —
+            # local clock only, the service still owns the 90 s timeout.
+            if self.store.has_pending_steer():
+                self.transcript.refresh_steers()
 
     def _reset_turn_status(self) -> None:
         """Session switch: forget the previous turn (and its timers)."""
@@ -1701,6 +1732,20 @@ class NiniTUIApp(App[None]):
             return
         self.action_submit(priority=True)
 
+    def _act_submit_queue(self, action_id: str = "") -> None:
+        """``ctrl+x enter``: force ``delivery:"queue"`` even when steer is on.
+
+        Only registered as a real behaviour once the daemon advertises
+        ``prompt.steer``; otherwise the chord is inert (ADR-0007 §8: no new keys
+        without the capability, so today's keymap is unchanged).
+        """
+
+        if self._modal_open():
+            return
+        if not self.steer_capable():
+            return
+        self.action_submit(queue=True)
+
     def _act_queue_open(self, action_id: str = "") -> None:
         if self._modal_open():
             return
@@ -1840,6 +1885,15 @@ class NiniTUIApp(App[None]):
             self.pop_screen()
             return
         if self.store.turn_running:
+            # ADR-0007 §8: Esc on a running turn *breaks* it (queue takeover)
+            # when the capability is present and the user has typed the message
+            # that takes over.  With an empty input (or no capability) this
+            # stays the existing abort — Esc must always stop the agent.
+            text = self._prompt_text()
+            if self.steer_capable() and text.strip():
+                self.prompt.clear()
+                self.run_worker(self._send_break(text), name="break")
+                return
             self._interrupt()
             return
         self.prompt.focus()
@@ -2020,6 +2074,15 @@ class NiniTUIApp(App[None]):
         self._toast(t("tui.draftUpdated", editor=command[0]))
 
     def _act_prompt_history_previous(self, action_id: str = "") -> None:
+        # ADR-0007 §8: with an empty input, `↑` first takes back the newest
+        # still-pending steer so it can be edited or re-sent as queue/steer.
+        if not self._prompt_text():
+            chip = self.store.latest_pending_steer()
+            if chip is not None:
+                text = self.store.retract_steer(chip.message_id)
+                self._load_history(text)
+                self._refresh_views(Change(structural=True, steer_changed=True))
+                return
         if not self._history:
             return
         if self._prompt_text() and self._history_index is None:
@@ -2067,7 +2130,7 @@ class NiniTUIApp(App[None]):
         self.transcript.go_bottom()
 
     # --------------------------------------------------------------- submit
-    def action_submit(self, *, priority: bool = False) -> None:
+    def action_submit(self, *, priority: bool = False, queue: bool = False) -> None:
         """Enter sends; Alt+Enter (``priority=True``) sends to the queue head."""
 
         if self.readonly:
@@ -2151,10 +2214,21 @@ class NiniTUIApp(App[None]):
             # the head of the queue; when idle the service just runs it.
             self.run_worker(self._send_priority(text), name="send-priority", group="send-priority")
             return
+        if queue:
+            # ctrl+x enter: force delivery:"queue" — never a steer chip.  The
+            # 202 receipt still lands in the same queue rows as before.
+            self.run_worker(self._send_queue_delivery(text), name="send-queue", group="send-queue")
+            return
         if busy:
-            # A turn is already running: ask the service to queue this prompt
-            # (contract §28) instead of surfacing a raw 409.  The input stays
-            # editable, so more prompts can be queued behind it.
+            if self.steer_capable():
+                # ADR-0007 §8: a busy Enter steers the running turn.  A
+                # `delivered:"turn"` response (the turn ended in flight) is a
+                # plain turn and draws no chip.
+                self.run_worker(self._send_steer(text), name="send-steer", group="send-steer")
+                return
+            # No `prompt.steer` capability: today's behaviour, byte for byte —
+            # ask the service to queue this prompt (contract §28) instead of a
+            # raw 409.  The input stays editable, so more prompts queue behind.
             self.run_worker(self._send_queued(text), name="send-queue", group="send-queue")
             return
         self.run_worker(self._send(text), name="turn")
@@ -2255,6 +2329,117 @@ class NiniTUIApp(App[None]):
             return
         # The turn finished between the busy check and the POST: the service
         # ran the prompt normally, and message events will render it.
+
+    async def _send_steer(self, text: str) -> None:
+        """Busy Enter with ``prompt.steer``: ``delivery:"steer"``.
+
+        ``delivered:"steer"`` (+ ``delivery_state:"accepted"``) draws the
+        pending chip; ``delivered:"turn"`` is the idle-race degradation and is
+        treated as an ordinary turn (no chip, §5).  A 202 receipt still lands in
+        the queue rows.
+        """
+
+        session_id = self.store.active_session
+        if not session_id:
+            self._restore_draft(text)
+            self.store.turn_started = False
+            self._fail_turn_without_session()
+            return
+        client = self._ensure_client()
+        try:
+            data = await client.prompt_steer(session_id, text)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            self._handle_prompt_error(exc, text, was_running=True)
+            return
+        if data.get("queued") or data.get("queue_id"):
+            self.prompt_notice.clear()
+            self.store.enqueue(session_id, data)
+            self.store.turn_started = True
+            self._refresh_queue()
+            self._refresh_status()
+            self._refresh_hint()
+            return
+        delivered = data.get("delivered")
+        message_id = str(data.get("message_id") or "")
+        if delivered == "steer" and message_id:
+            change = self.store.add_steer(
+                session_id,
+                message_id,
+                text,
+                state="pending",
+                turn_id=str(data.get("turn_id") or ""),
+                # tools 阶段：pending 芯片追加「第 N 步完成后读到」 (§4.3).
+                step=self.store.turn_steps if self.store.turn_state == "tool" else None,
+            )
+            self.store.turn_started = True
+            self._refresh_views(Change(structural=change.structural, steer_changed=True))
+            self._refresh_hint()
+            return
+        # delivered:"turn": the running turn ended between check and POST; the
+        # service runs this as a normal turn. No chip, no queue row.
+
+    async def _send_queue_delivery(self, text: str) -> None:
+        """``ctrl+x enter``: ``delivery:"queue"`` — queue even with steer on."""
+
+        session_id = self.store.active_session
+        if not session_id:
+            self._restore_draft(text)
+            self.store.turn_started = False
+            self._fail_turn_without_session()
+            return
+        client = self._ensure_client()
+        try:
+            data = await client.prompt_queue_delivery(session_id, text)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            self._handle_prompt_error(exc, text, was_running=self.store.turn_running)
+            return
+        if data.get("queued") or data.get("queue_id"):
+            self.prompt_notice.clear()
+            self.store.enqueue(session_id, data)
+            self.store.turn_started = True
+            self._refresh_queue()
+            self._refresh_status()
+            self._refresh_hint()
+
+    async def _send_break(self, text: str) -> None:
+        """Esc on a running turn: ``delivery:"break"`` and a break chip.
+
+        The response distinguishes the two exits by ``queued_next`` (no status
+        code needed): ``false`` = 200, the old turn retired and the new one is
+        running; ``true`` = 202, the message waits at the head once the turn
+        exits.  A 202 must **not** start a turn locally — the daemon is the one
+        that starts it after the old turn retires.
+        """
+
+        session_id = self.store.active_session
+        if not session_id:
+            self._restore_draft(text)
+            self.store.turn_started = False
+            self._fail_turn_without_session()
+            return
+        self._remember(text)
+        client = self._ensure_client()
+        try:
+            data = await client.prompt_break(session_id, text)  # type: ignore[attr-defined]
+        except Exception as exc:  # noqa: BLE001
+            self._restore_draft(text)
+            self.store.add_system_message("! " + t("tui.steer.breakFailed", reason=str(exc)))
+            self._refresh_views(Change(structural=True))
+            return
+        message_id = str(data.get("message_id") or "")
+        queued_next = data.get("queued_next") is True
+        state = "broken_queued" if queued_next else "broken"
+        change = self.store.add_steer(
+            session_id,
+            message_id,
+            text,
+            state=state,
+            origin="break",
+            position=1 if queued_next else None,
+        )
+        self.store.turn_started = True
+        self._refresh_views(Change(structural=change.structural, steer_changed=True))
+        self._refresh_hint()
 
     def _handle_prompt_error(self, exc: Exception, text: str, *, was_running: bool) -> None:
         """One readable outcome for every prompt refusal (429 / 409 / other)."""
@@ -3338,14 +3523,15 @@ class NiniTUIApp(App[None]):
 
         return self._hint_plain
 
-    def submit_text(self, text: str, *, priority: bool = False) -> None:
+    def submit_text(self, text: str, *, priority: bool = False, queue: bool = False) -> None:
         """Programmatic submit (screenshot capture and tests).
 
         ``priority=True`` is Alt+Enter: ``priority:true`` on the wire.
+        ``queue=True`` is ctrl+x enter: ``delivery:"queue"``.
         """
 
         self.prompt.load_text(text)
-        self.action_submit(priority=priority)
+        self.action_submit(priority=priority, queue=queue)
 
 
 __all__ = ["NiniTUIApp"]
