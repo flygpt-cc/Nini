@@ -350,6 +350,28 @@ def _supports_session_model(runtime: Any) -> bool:
     return callable(getattr(runtime, "set_session_model", None))
 
 
+def _supports_projects(runtime: Any) -> bool:
+    """True when the runtime can answer the Phase B project API.
+
+    Mirrors :func:`_supports_session_model`: an explicit ``projects_supported``
+    answer wins (the multi-agent router reports it from its *connected* core
+    profile, because a project belongs to core and an ACP agent has none — a
+    ``callable`` check on the router itself would always pass, since the router
+    must own ``list_projects`` to delegate it). Only without such a hook does a
+    callable ``list_projects`` count, which is how the single-core runtime (the
+    real engine) advertises the bit. The in-repo stub and an adapter proxy
+    without the hook answer "no", so a client keeps the flat list instead of
+    rendering an always-empty project column.
+    """
+    probe = getattr(runtime, "projects_supported", None)
+    if probe is not None:
+        try:
+            return bool(probe() if callable(probe) else probe)
+        except Exception:  # noqa: BLE001 - a capability probe must never 500
+            return False
+    return callable(getattr(runtime, "list_projects", None))
+
+
 @functools.cache
 def _accepts_agent(func: Any) -> bool:
     """Feature-detect the ADR-0006 `agent` kwarg on `create_session`."""
@@ -582,8 +604,11 @@ async def info(request: Request) -> dict[str, Any]:
     # `?project=` filter on the session list. Probed exactly like §32 — a
     # runtime that cannot answer `list_projects` (an adapter proxy, the demo
     # stub) must not advertise it, so a client keeps the flat list instead of
-    # rendering an always-empty project column.
-    if callable(getattr(runtime, "list_projects", None)):
+    # rendering an always-empty project column. The multi-agent router answers
+    # through `projects_supported`: a project belongs to its core profile, and
+    # an ACP agent has none, so the bit follows the connected core — not the
+    # router's own (always present) delegate.
+    if "projects.list" not in capabilities and _supports_projects(runtime):
         capabilities.append("projects.list")
     # Contract §35: `PATCH /api/sessions/{id}`. Same rule as §32 — the daemon
     # advertises what the live runtime can actually serve (`rename_unsupported`).

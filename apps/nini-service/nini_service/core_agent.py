@@ -206,13 +206,71 @@ class CoreAgentRuntime:
                 owned.add(str(session_id))
         return owned
 
-    async def list_pinned_sessions(self, limit: int = 50) -> list[Any]:
+    async def list_pinned_sessions(
+        self, limit: int = 50, *, project_id: str | None = None
+    ) -> list[Any]:
         """Contract §32: the built-in store owns `pinned_at`, so it answers here.
 
         Without this delegate the router's pin block stays empty after the
         multi-agent switch (the router has no pin store of its own).
+        ``project_id`` is forwarded only when the inner runtime knows it, so an
+        older core keeps serving the machine-wide block it always did.
         """
-        return await self.runtime.list_pinned_sessions(limit)
+        hook = self.runtime.list_pinned_sessions
+        if project_id is not None and "project_id" in _params(hook):
+            return await hook(limit, project_id=project_id)
+        return await hook(limit)
+
+    async def page_sessions(
+        self,
+        limit: int = 50,
+        before: Any = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+        project_id: str | None = None,
+    ) -> tuple[list[Any], bool, Any]:
+        """Keyset page from the built-in store (Phase B project filter included).
+
+        `AgentRouter.page_sessions` delegates here whenever a request names a
+        project: the `projects` table and `sessions.project_id` live in this
+        runtime, and the router has no cursor of its own. Each optional kwarg is
+        forwarded only when the inner signature names it, so an older core
+        degrades to the page it already served instead of raising `TypeError`.
+        """
+        hook = self.runtime.page_sessions
+        accepted = _params(hook)
+        kwargs: dict[str, Any] = {}
+        if "include_all" in accepted:
+            kwargs["include_all"] = include_all
+        if "parent_id" in accepted:
+            kwargs["parent_id"] = parent_id
+        if project_id is not None and "project_id" in accepted:
+            kwargs["project_id"] = project_id
+        return await hook(limit, before, **kwargs)
+
+    async def list_projects(self) -> list[dict[str, Any]]:
+        """Every project row plus its root-session count (Phase B, contract R5).
+
+        The project table is core's; the router delegates here instead of
+        pretending an ACP agent has projects. A core without the hook answers
+        ``[]`` (an empty table is the same shape), never an error.
+        """
+        hook = getattr(self.runtime, "list_projects", None)
+        if not callable(hook):
+            return []
+        return list(await hook())
+
+    async def get_project(self, identifier: str) -> dict[str, Any] | None:
+        """Resolve an id or absolute path to a project row (Phase B).
+
+        ``None`` is core's own "no such project"; `AgentRouter.get_project`
+        forwards it and the route turns it into ``404 project_not_found``.
+        """
+        hook = getattr(self.runtime, "get_project", None)
+        if not callable(hook):
+            return None
+        return await hook(identifier)
 
     async def pin_session(self, session_id: str, pinned: bool = True) -> Any:
         """Pin/unpin through the core runtime (contract §32).

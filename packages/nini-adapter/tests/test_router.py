@@ -1229,3 +1229,177 @@ async def test_set_session_model_on_an_owned_core_session_forwards_to_core(tmp_p
         assert router.bindings.get("ses_from_before") == "nini"
     finally:
         await router.stop()
+
+
+# ---------------------------------------------------------------------------
+# Projects (Phase B): a project belongs to the core profile, never to an ACP one
+# ---------------------------------------------------------------------------
+
+
+class _ProjectCore(_PlainAgent):
+    """Duck-typed core that really answers the three project reads.
+
+    Each call is recorded so a test can prove the router asked *this* profile
+    and forwarded the keyword arguments untouched.
+    """
+
+    def __init__(
+        self, projects: list[dict] | None = None, page: list[Session] | None = None
+    ) -> None:
+        super().__init__("nini")
+        self.projects = (
+            projects
+            if projects is not None
+            else [
+                {
+                    "id": "p1",
+                    "path": "/tmp/p1",
+                    "name": "p1",
+                    "remote": None,
+                    "last_used": "2026-05-01T00:00:00.000Z",
+                    "sessions": 1,
+                }
+            ]
+        )
+        self.page = page or []
+        self.project_list_calls = 0
+        self.page_calls: list[dict[str, Any]] = []
+
+    async def list_projects(self) -> list[dict]:
+        self.project_list_calls += 1
+        return list(self.projects)
+
+    async def page_sessions(
+        self,
+        limit: int = 50,
+        before: Any = None,
+        *,
+        include_all: bool = False,
+        parent_id: str | None = None,
+        project_id: str | None = None,
+    ) -> tuple[list[Session], bool, Any]:
+        self.page_calls.append(
+            {
+                "limit": limit,
+                "before": before,
+                "include_all": include_all,
+                "parent_id": parent_id,
+                "project_id": project_id,
+            }
+        )
+        return list(self.page)[:limit], False, None
+
+    async def get_project(self, identifier: str) -> dict | None:
+        return next(
+            (row for row in self.projects if identifier in (row["id"], row["path"])),
+            None,
+        )
+
+
+class _NoProjectAgent(_PlainAgent):
+    """An ACP-shaped agent: a project is not its concept, so it is never asked."""
+
+    async def list_projects(self) -> list[dict]:
+        raise AssertionError("an ACP agent must never be asked for projects")
+
+    async def page_sessions(self, *args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("an ACP agent must never page a project")
+
+    async def get_project(self, identifier: str) -> dict | None:
+        raise AssertionError("an ACP agent must never resolve a project")
+
+
+def project_router(
+    *, with_core: bool = True, page: list[Session] | None = None
+) -> tuple[AgentRouter, dict[str, Any]]:
+    """The user's shape: a core profile plus one ACP agent (core is default)."""
+    agents: dict[str, Any] = {"acp": _NoProjectAgent("acp")}
+    specs = [AgentSpec(id="acp", command=["true"], default=not with_core, restart=False)]
+    if with_core:
+        agents["nini"] = _ProjectCore(page=page)
+        specs.insert(
+            0,
+            AgentSpec(id="nini", name="Nini", transport="core", default=True, restart=False),
+        )
+    registry = AgentRegistry(specs, factory=lambda chosen: agents[chosen.id])
+    return AgentRouter(registry, bindings=SessionBindings()), agents
+
+
+@pytest.mark.asyncio
+async def test_list_projects_asks_the_core_profile_only() -> None:
+    """Delegation is a block: ACP is never started, so it cannot be asked."""
+    router, agents = project_router()
+    try:
+        await router.start()
+        assert router.projects_supported() is True
+        items = await router.list_projects()
+        assert items == agents["nini"].projects
+        assert agents["nini"].project_list_calls == 1
+        # ACP would raise if asked (see `_NoProjectAgent`); it was not even started.
+        assert router.registry.running() == ["nini"]
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_page_sessions_by_project_asks_only_core_and_forwards_kwargs() -> None:
+    """`project_id` narrows the pager to core, kwargs verbatim; ACP stays out."""
+    page = [Session(id="ses_core_1", title="core one")]
+    router, agents = project_router(page=page)
+    try:
+        await router.start()
+        rows, has_more, cursor = await router.page_sessions(
+            25, None, include_all=True, parent_id=None, project_id="p1"
+        )
+        assert [row.id for row in rows] == ["ses_core_1"]
+        assert rows[0].agent == "nini"
+        assert (has_more, cursor) == (False, None)
+        assert agents["nini"].page_calls == [
+            {
+                "limit": 25,
+                "before": None,
+                "include_all": True,
+                "parent_id": None,
+                "project_id": "p1",
+            }
+        ]
+        assert router.registry.running() == ["nini"]
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_page_sessions_without_a_project_is_the_union_it_always_was() -> None:
+    """No `project_id` → the pre-existing union, same rows and flags, no cursor."""
+    router, agents = project_router(page=[Session(id="ses_should_not_appear", title="x")])
+    try:
+        core_session = await router.create_session(agent="nini", title="core")
+        acp_session = await router.create_session(agent="acp", title="acp")
+
+        union = await router.list_sessions(50)
+        rows, has_more, cursor = await router.page_sessions(50)
+
+        assert [row.id for row in rows] == [row.id for row in union]
+        assert {row.id: row.agent for row in rows} == {
+            core_session.id: "nini",
+            acp_session.id: "acp",
+        }
+        assert (has_more, cursor) == (False, None)
+        # The project pager on core was never used for an unfiltered read.
+        assert agents["nini"].page_calls == []
+    finally:
+        await router.stop()
+
+
+@pytest.mark.asyncio
+async def test_without_a_core_profile_projects_are_empty_not_an_error() -> None:
+    """No core → no project store: `[]` and a false bit, never a 501."""
+    router, _agents = project_router(with_core=False)
+    try:
+        assert await router.list_projects() == []
+        assert router.projects_supported() is False
+        assert await router.get_project("p1") is None
+        # Nothing was cold-started just to answer "no projects".
+        assert router.registry.running() == []
+    finally:
+        await router.stop()
