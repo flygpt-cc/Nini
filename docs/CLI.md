@@ -18,6 +18,7 @@
 | 能力 | CLI 命令 | 桌面入口（Tauri 2） | Web 控制台 | 移动端（RN） |
 | --- | --- | --- | --- | --- |
 | 会话 / 流式 | ✅ `nini ls` / `new` / `run` / `attach`；`run --json` 输出 NDJSON；需要服务时自动启动（`auto_start`，见下） | ✅ 会话列表 + 对话面板（内嵌 web） | ✅ `SessionList` + `ChatView`（WS 事件流） | ✅ `SessionsScreen` + `ChatScreen`（WS 事件流） |
+| 中途投递（`queue` / `steer` / `break`，契约 §36） | ✅ 运行中 `Enter` = 插话、`ctrl+x Enter` = 强制排队、`Esc`（有文本）= 打断、`↑`（空输入）取回待投递消息；芯片五态见下 | ✅ 内嵌 web 的 `Composer`：`Enter` 插话、`ctrl+Enter` 排队、`Stop`（有文本）打断、芯片切换 / 撤回 | ✅ `Composer`：`Enter` 插话、`ctrl+Enter` 排队、`Stop` 打断、`SteerChip` 切换 / 撤回 | ✅ 点发送（有草稿）插话、长按发送排队、`Stop`（有文本）打断、`SteerChip` 切换 / 撤回 |
 | 审批 | ✅ `run` / `attach` 交互式 allow/deny，以及 `a`/`t`/`A` 三种批量授权（契约 §23）；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
@@ -62,6 +63,39 @@
   NDJSON 逐行输出，便于管道处理。首次使用不需要先跑 `nini serve`（见上方「自动启动」）。
 - 三端同一条 WS 事件流，事件带单调 `seq`，断线用 `since=seq` 重放。
 - 桌面端不重写协议，直接内嵌 `apps/web` 的控制台。
+
+### 中途投递（steer / queue / break）
+
+回合运行中想改主意，不必等回合结束再发（契约 §36，实现见 `docs/API.md` §18）：
+
+| 键位 | 语义 | 发给服务端 |
+| --- | --- | --- |
+| `Enter`（运行中） | 插话：与当前回合的下一步一起被模型读到 | `{"delivery":"steer"}` |
+| `ctrl+x Enter` | 强制排队：即使回合在跑也排到回合结束后 | `{"delivery":"queue"}` |
+| `Esc`（输入框有文本） | 打断当前回合，让这条消息接管队列 | `{"delivery":"break"}` |
+| `Esc`（输入框为空） | 维持旧行为：中止当前回合（abort） | `POST /abort` |
+| `↑`（输入框为空） | 取回最近一条仍待投递的插话，可编辑后改投 queue/steer | 本地操作 |
+
+- 只有 `/api/info.capabilities` 含 `prompt.steer` 时上述新键位才生效；缺位时 `Enter` 仍按旧逻辑
+  排队、`ctrl+x Enter` 与 `↑` 不拦截、`Esc` 仍是 abort，键位与行为逐字节不变。
+- 服务端用 `NINI_STEER=off` 关闭 steer：此时**不宣告** `prompt.steer`，客户端自动退回上面的旧键位。
+- `abort` 清空队列；`break` 不清队列，只是让新消息在旧回合退场后接管——两者不是一回事。
+
+**芯片文案**（与设计 §8 逐字一致；客户端只渲染服务端报的 `steer_state`，`turn.steered` 表示
+"真被读到"，不本地推断超时）：
+
+| 状态 | 文案 |
+| --- | --- |
+| `pending` / `inflight` | `▸ 已受理 · 等待投递点 (12s)`；`tools` 阶段追加 ` · 第 N 步完成后读到`（`inflight` 复用这一行，不新增视觉状态） |
+| `consumed` | `▸ 已插话 · 第 N 步读到` |
+| `queued` | `▸ 已转排队 · 第 N 位` |
+| `discarded` | `▸ 未送达 · 已撤回` |
+| break 出口 A（旧回合已退场） | `▸ 已打断 · 保留已完成的工作` |
+| break 出口 B（回合未退场，落队头） | `▸ 已打断 · 回合退场后立即发送（第 N 位）` |
+| break 卡死（60 s 未退场） | `▸ 打断失败 · <reason>（消息没有发送，请重试）` |
+
+`turn.finished.steers_evicted > 0` 时，回合收尾追加一行 `N 条插话已滑出上下文`。
+
 
 ### 审批
 

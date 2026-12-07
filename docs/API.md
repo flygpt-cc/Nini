@@ -135,6 +135,10 @@ GET /ws?since=L  ->  hello(seq=0)  ->  只收 seq > L 的事件
   数量级耗尽。
 - `duration_ms` 含工具执行时间；`steps` = 模型轮次（TUI「完成 · N 步」；含自动继续的轮次与收尾轮）。
 - `error` 只有 `reason="error"` 时出现，是一行摘要（`<code>: <message>`），不是堆栈。
+- 中途投递（协议 §36，见 §18）：`turn.finished` 带 `steers`（本回合被模型读到的插话数）/
+  `steers_evicted`（滑出上下文的插话数），无插话时为 `0`。另有独立事件 `turn.steered` /
+  `turn.steer_dropped` / `turn.broken` / `turn.break_failed`；`queue.reordered` 新增
+  `reason:"steer_promoted"` 取值。这两个统计字段是纯增量，老客户端忽略即可。
 - 空响应 / 只有工具 / 检查点用尽时，服务端会在 assistant 消息上追加一条可见 `text` part
   （`message.data.notice = empty|tools_only|max_iterations|checkpoint_exhausted`，
   `message.completed.notice` 同步），**不会静默结束**，也不会把「轮次用尽」写成成功。
@@ -672,6 +676,9 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 回合运行中直接再发 prompt 会 `409 session_busy`。想「等这一回合跑完自动接着跑」，
 在 body 加 `"queue": true`：服务端不写 message 行，先把问题放进会话 FIFO，返回 202。
+
+> 想「不等回合结束、立刻改主意」用 §18 的 `delivery`（`steer` / `break`）；`queue` 仍是本节的
+> 语义，`delivery:"queue"` 与 `queue:true` 等价。
 
 ```bash
 # 1) 忙时入队（202；position 从 1 开始，message_id 为 null）
@@ -1319,3 +1326,86 @@ NINI_MAX_ITERATIONS=64 nini serve     # 环境变量覆盖，默认 32
 - 客户端提示「本回合已跑满 N 个工具轮次，继续发送一条消息即可续跑」，**不要**渲染成崩溃。
 - `GET /api/info` 顶层带 `max_iterations` / `max_auto_continues` / `turn_budget_*`，便于排查
   「为什么停了」；stub 或旧适配器为 `null`（表示不支持 §34）。
+
+## 18. 中途投递（`delivery`，契约 §36）
+
+回合运行中想改主意（"先别跑测试，先改 README"），以前只能等回合结束（§10 排队）或 `abort`
+后重发。现在给 `POST /api/sessions/{id}/prompt` 的 body 加一个可选 `delivery`，一条 prompt 就能
+在**当前回合的下一个模型调用边界**被读到（`steer`），或打断当前回合让队列接手（`break`）。
+
+### 18.1 怎么发
+
+```jsonc
+{
+  "text": "先别跑测试，先改 README",
+  "delivery": "auto"   // auto | queue | steer | break；不带该键 = 旧行为，逐字节不变
+}
+```
+
+| `delivery` | 你得到的结果 |
+| --- | --- |
+| `auto`（缺省） | 按回合阶段自动判定：`tools`/`streaming`→steer，`awaiting-subagent`→queue，`idle`→普通开回合 |
+| `queue` | 等这回合跑完再跑（等价 §10 的 `queue:true`，202） |
+| `steer` | 当前回合下一步注入；打到空闲会话时降级成普通开回合 |
+| `break` | 打断当前回合，这条消息接管（必要时占队头） |
+
+- **`delivery` 非空时压过 `queue` 布尔**：带 `delivery` 时 body 里的 `queue` 被忽略而不是报错；
+  `priority` 仍按 §10 生效于排队路径。
+- **不带 `delivery` 时完全是 §10/§8 的旧行为**，老客户端无感。
+- 未知取值 → `422`，在触碰会话前就拒绝（不落库、不开回合）。
+
+最小 curl（`steer` 与 `break`）：
+
+```bash
+# 运行中插话：200，delivered:"steer"，等下一个边界被读到
+curl -s -X POST "$BASE/api/sessions/$SID/prompt" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text":"先别跑测试，先改 README","delivery":"steer"}'
+# → {"message_id":"msg_…","delivered":"steer","delivery_state":"accepted","turn_id":"msg_…"}
+
+# 打断当前回合，让这条消息接管：出口 A 立刻开新回合（200），出口 B 落队头（202）
+curl -s -X POST "$BASE/api/sessions/$SID/prompt" \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"text":"停，改做这个","delivery":"break"}'
+# 出口 A → 200 {"aborted":true,"queued_next":false,"message_id":"msg_…","cleared_queue":0,"kept_partial":true}
+# 出口 B → 202 {"aborted":true,"queued_next":true,"message_id":"msg_…","turn_id":null,"cleared_queue":0,"kept_partial":true}
+```
+
+### 18.2 拿到什么（状态码）
+
+| 场景 | 码 | 关键字段 |
+| --- | --- | --- |
+| steer 受理到存活回合 | 200 | `delivered:"steer"`、`delivery_state:"accepted"`、`turn_id` |
+| steer 打到 idle（降级） | 200 | `delivered:"turn"`、`turn_id == message_id` |
+| queue | 202 | `queued:true`、`queue_id`、`position`、`message_id:null` |
+| break 出口 A（旧回合已退场） | 200 | `aborted:true`、`queued_next:false`、`kept_partial:true` |
+| break 出口 B（≤10 s 未退场） | 202 | `aborted:true`、`queued_next:true`、`kept_partial:true` |
+
+- `delivery_state` 只有 `accepted`——它表示"已受理、等边界"，**不代表**已注入；"已读到"看 `turn.steered`。
+- break 出口 B 的 `queue_id` / `position:1` 通过 `turn.broken` 下发，响应体里没有。
+
+### 18.3 看哪些事件驱动 UI
+
+| 事件 | 用途 |
+| --- | --- |
+| `turn.steered{message_id, turn_id, step, submitted_step, requested_at, at}` | 一条插话真被模型读到（每 `message_id` 至多一次）→ 芯片从"已受理"变"已插话 · 第 N 步读到" |
+| `turn.steer_dropped{message_id, turn_id, outcome, reason, queue_id, position}` | 没在本回合被读：`outcome:"queued"`（转下一回合）或 `"discarded"`（撤回） |
+| `turn.broken{message_id, phase, kept_partial, queued_next, queue_id, position}` | break 的唯一受理事件，两个出口都发 → 渲染打断芯片 |
+| `turn.break_failed{message_id, queue_id, reason:"turn_stuck", retired_after_s}` | 60 s 未退场：消息不丢、仍在队头，提示"打断失败，请重试" |
+| `turn.finished{…, steers, steers_evicted}` | 回合收尾统计；`steers_evicted>0` 时提示"N 条插话已滑出上下文" |
+| `queue.reordered{items, reason:"steer_promoted"}` | steer 转排队、优先段布局定稿（`reason:"promote"` 的旧取值不变） |
+
+`messages.data` 上每条 steer 行带 `steer_of` / `step` / `steer_state`
+（`pending|inflight|consumed|queued|discarded`，随 `message.updated` 广播）。`inflight` 与
+`pending` 同文案，客户端不要新增第五种视觉状态；`pending`/`queued`/`discarded` 的行不进本轮 wire。
+
+### 18.4 能力位缺失怎么降级
+
+- 先看 `GET /api/info.capabilities` 是否含 `prompt.steer`。**缺位**（老服务端、adapter 代理、
+  或服务端 `NINI_STEER=off`）时：不要发 `delivery`、不要渲染 steer/break 键位与芯片，
+  一律退回 §10 的 `queue:true` / 旧行为。原因不同：`NINI_STEER=off` 是服务端把 `delivery`
+  解成 `queue`，而老服务端/旧代理会**忽略** `delivery` 键（忙时仍可能是 `409`），所以统一发
+  `queue:true` 最稳。
+- 只有 `prompt.steer` 在、才使用 `delivery:"steer"` / `"break"`；`delivery:"queue"` 可以先发，
+  但既然它就是 §10 的 202 语义，缺位时直接用 `queue:true` 更稳。
+- 老客户端忽略上述新事件即回到旧行为；不带 `delivery` 的请求输出与 §10 逐字节一致。
