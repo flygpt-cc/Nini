@@ -6,7 +6,12 @@ and hands visible lines to the compositor, so a 1000-message session renders
 exactly one screenful.
 
 Layout is the archive ledger: a thin rule, a lowercase role, a hairline to the
-timestamp, then two columns of indent — no badges, no coloured bubbles.
+timestamp — no badges, no coloured bubbles.
+
+The one asymmetry is deliberate: **your message is a quote block** (``❯ `` in
+brand, every wrapped row indented by the same two cells), Nini's is plain
+prose at column 0.  Both roles used to be the same indented paragraph with a
+different one-word label, which made the transcript unreadable while scrolling.
 """
 
 from __future__ import annotations
@@ -35,6 +40,15 @@ from nini_cli.tui.status_line import clip, spinner_glyph
 
 INDENT = "  "
 """Content indent under the role line."""
+
+USER_PREFIX = "❯ "
+"""A user message opens with this marker: brand ink, exactly two cells."""
+
+USER_WIDTH = 2
+"""Cells the quote gutter occupies — the body wraps at ``width - USER_WIDTH``."""
+
+USER_INDENT = " " * USER_WIDTH
+"""Continuation gutter: as wide as :data:`USER_PREFIX`, so wrapped rows align."""
 
 MAX_COLLAPSED_OUTPUT = 3
 MAX_EXPANDED_OUTPUT = 12
@@ -434,11 +448,6 @@ class _Lines:
     def add_card(self, part: PartData, start: int, end: int) -> None:
         self.cards.append((part.id, start, end))
 
-    def indent(self, text: Text) -> Text:
-        row = Text(INDENT, style="")
-        row.append_text(text)
-        return row
-
     def wrap(self) -> list[Strip]:
         lines: list[Strip] = []
         for text in self.logical:
@@ -450,7 +459,13 @@ class _Lines:
 
 
 def _role_header(message: MessageData, width: int) -> Text:
-    """``▏you ───────────── 10:40`` — a rule, a lowercase label, a timestamp."""
+    """``❯ ───────────── 10:40`` for you, ``▏nini ──────── 10:40`` for Nini.
+
+    A user block has no ``you`` label: the quote prefix on the body *is* the
+    identity, so a second word would say the same thing twice.  The header
+    marker matches that prefix (brand ``❯``) so header and body read as one
+    quoted object even when the first line has scrolled off.
+    """
 
     header = Text()
     if message.role == "system":
@@ -460,9 +475,13 @@ def _role_header(message: MessageData, width: int) -> Text:
         header.append("·", style=pal.DIM)
         header.append(" system", style=pal.DIM)
         label = "system"
+    elif message.role == "user":
+        header.append("❯", style=pal.BRAND)
+        label = ""
     else:
         header.append("▏", style=pal.EDGE)
-        label = "you" if message.role == "user" else "nini"
+        label = "nini"
+    if label:
         header.append(label, style=pal.DIM)
     stamp = "" if message.role == "system" else time_label(message.created_at)
     used = (2 if message.role == "system" else 1) + _cells(label)
@@ -511,8 +530,48 @@ def _add_indented(
         lines.add(wrapped)
 
 
-def _append_text(lines: _Lines, text: str, style: str | None = None) -> None:
-    _add_indented(lines, INDENT, text or "", style or pal.BODY)
+def _append_text(lines: _Lines, text: str, style: str | None = None, *, indent: str = "") -> None:
+    """Plain prose: assistant body sits at column 0, so the two roles differ."""
+
+    _add_indented(lines, indent, text or "", style or pal.BODY)
+
+
+def _append_user_text(
+    lines: _Lines,
+    text: str,
+    style: str | None = None,
+    *,
+    lead: bool = True,
+) -> None:
+    """Your prose is a **quote block**, Nini's is not.
+
+    The marker is ``❯ `` (brand, two cells) on the first row and the same-width
+    blank gutter on every wrapped continuation, so a long paragraph reads as one
+    quoted block instead of a list whose only bullet is the first line.  The
+    body wraps at ``width - USER_WIDTH`` and the gutter is then prepended to
+    each wrapped row — the width budget includes the marker instead of being
+    drawn over it, so nothing ever overflows the viewport.
+
+    ``lead=False`` keeps the marker on the message's first text part only (a
+    streamed or split user message must not open a second quote block).
+    """
+
+    inner = max(1, lines.width - USER_WIDTH)
+    rows: list[Text] = []
+    for chunk in (text or "").split("\n"):
+        row = Text(chunk, style=style or pal.BODY)
+        rows.extend(row.wrap(lines.console, inner) or [row])
+    if not rows:
+        rows = [Text("")]
+    for index, piece in enumerate(rows):
+        wrapped = Text()
+        if index == 0 and lead:
+            wrapped.append("❯", style=pal.BRAND)
+            wrapped.append(" ")
+        else:
+            wrapped.append(USER_INDENT)
+        wrapped.append_text(piece)
+        lines.add(wrapped)
 
 
 def _looks_like_markdown(text: str) -> bool:
@@ -527,16 +586,22 @@ def _looks_like_markdown(text: str) -> bool:
 
 
 def _append_markdown(lines: _Lines, part: PartData) -> None:
+    """Nini's answer: markdown at column 0, full width — the counterpart of ``❯``.
+
+    The indent is what makes the two voices tell apart (the user's block is
+    quoted two cells in), so the assistant keeps the whole viewport.
+    """
+
     text = part.text or ""
     if not text.strip():
         return
-    inner = max(8, lines.width - len(INDENT))
+    inner = max(8, lines.width)
     if not _looks_like_markdown(text):
         _append_text(lines, text)
         return
     rendered = RENDERER.render(part.id, text, inner, lines.console)
     for row in rendered:
-        lines.add(lines.indent(row))
+        lines.add(row)
 
 
 def _add_clipped_line(lines: _Lines, indent: str, text: str, style: str = "") -> None:
@@ -743,6 +808,7 @@ def render_message(
 
     lines = _Lines(console, width)
     lines.add(_role_header(message, max(1, width)))
+    quoted = False  # the quote marker opens the user block exactly once
     for index, part in enumerate(parts):
         # Cards get a blank line on either side so prose never butts against a
         # box; consecutive text parts (a streamed answer) stay glued together.
@@ -759,9 +825,12 @@ def render_message(
         elif message.role == "assistant":
             _append_markdown(lines, part)
         elif message.role == "system":
-            _append_text(lines, part.text or "", pal.DIM)
+            _append_text(lines, part.text or "", pal.DIM, indent=INDENT)
         else:
-            _append_text(lines, part.text or "")
+            # A quote line, not another paragraph: the marker and the
+            # two-cell gutter are what make the two roles tell apart.
+            _append_user_text(lines, part.text or "", lead=not quoted)
+            quoted = True
     if not parts:
         placeholder = Text()
         placeholder.append(INDENT)
@@ -1316,6 +1385,8 @@ def render_earlier(
 __all__ = [
     "ANSI_RE",
     "RUN_GLYPH",
+    "USER_PREFIX",
+    "USER_WIDTH",
     "arg_summary",
     "clean_line",
     "clean_lines",

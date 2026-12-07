@@ -1,10 +1,10 @@
 """The three-zone Nini TUI (opencode-style) built on Textual.
 
     Nini   /repo                                doubao · ● 已连接 · seq 42
-    sessions                 │  ▏you ─────────────────────── 10:40
-    ▌ ▌把 TUI 重做…           │    markdown 现在按块渲染。
+    sessions                 │  ❯ ───────────────────────── 10:40
+    ▌ ▌把 TUI 重做…           │  ❯ 把 TUI 重做…
       3m · 12 条             │  ▏nini ────────────────────── 10:41
-    · relay 断线重连          │    ## 渲染管线
+    · relay 断线重连          │    markdown 现在按块渲染。
       2h · 4 条              │      ╭ ▸ bash · completed · 12ms
     ⌁ 1 客户端               │      ╰ ctrl+t 展开 · 12 行
                              │  tokens 0 in / 0 out · enter 发送 …
