@@ -18,7 +18,7 @@
 | 能力 | CLI 命令 | 桌面入口（Tauri 2） | Web 控制台 | 移动端（RN） |
 | --- | --- | --- | --- | --- |
 | 会话 / 流式 | ✅ `nini ls` / `new` / `run` / `attach`；`run --json` 输出 NDJSON；需要服务时自动启动（`auto_start`，见下） | ✅ 会话列表 + 对话面板（内嵌 web） | ✅ `SessionList` + `ChatView`（WS 事件流） | ✅ `SessionsScreen` + `ChatScreen`（WS 事件流） |
-| 审批 | ✅ `run` / `attach` 交互式 allow/deny；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
+| 审批 | ✅ `run` / `attach` 交互式 allow/deny，以及 `a`/`t`/`A` 三种批量授权（契约 §23）；`--yes` 全放行、`--no-input` 全拒绝 | ✅ `PermissionModal` + `notification` 横幅 | ✅ `PermissionModal`（`permission.requested` → 决策） | ✅ `PermissionBar` |
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | ✅ `nini workspace ls/new/use/rm/current`（profile）；`nini workspace list/add/remove`（daemon 可写项目根，R4）；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
@@ -66,8 +66,30 @@
 ### 审批
 
 - 触发：`permission.requested`；决策：任一端发 `allow` / `deny`，落 `permission.resolved{decision, by}`。
-- `by ∈ cli | web | mobile | system`；超时是 `{"decision":"deny","by":"system","reason":"timeout"}`。
+- `by ∈ cli | web | mobile | system | policy`；超时是
+  `{"decision":"deny","by":"system","reason":"timeout"}`；`policy` 是作用域表自动放行（§23）。
 - CLI 的两条非交互路径：`--yes`（全部放行）、`--no-input`（全部拒绝，供 CI）。
+
+**批量授权（契约 §23）**：`run` / `attach` 的提示一次给全五种答案，**大小写敏感**：
+
+| 按键 | 语义 | 发给服务端 |
+| --- | --- | --- |
+| `y` | 只批这一次 | `{"decision":"allow"}`（`scope` 缺省即 `once`） |
+| `a` | 本会话内，这个工具不再问 | `{"decision":"allow","scope":"session"}` |
+| `t` | 本回合内，这个工具不再问 | `{"decision":"allow","scope":"turn"}` |
+| `A` | **本回合内所有工具**不再问 | `{"decision":"allow","scope":"turn","tool":"*"}` |
+| `N` / `n` / 其它 | 拒绝 | `{"decision":"deny"}` |
+
+- 作用域由**服务端**记住，所以 web / 手机看到的是同一套规则；命中作用域表后不再发
+  `permission.requested`，只回一条 `permission.resolved{by:"policy", scope, tool}`，
+  CLI 在回合结束时按（工具, 作用域）折叠成一行提示，不再逐条刷屏。
+- `a` 同时在本地记住该工具：旧服务端忽略 `scope` 时，本次命令里也不会再问。
+- `t` / `A` 的作用域随回合结束失效（idle / abort）；`a` 随会话删除或服务重启失效。
+- `--yes` 依旧是「全部放行、只批一次」（`scope:"once"`），与上面五种按键互不影响。
+
+**轮次上限**：`max_iterations` 默认 32（`NINI_MAX_ITERATIONS` 覆盖）。跑满后 CLI 打印
+「本回合已跑满 N 个工具轮次，继续发送一条消息即可续跑」，`nini run` 正常退出（不当作崩溃），
+完整语义见 `docs/API.md` §17.2。
 
 ### 文件
 

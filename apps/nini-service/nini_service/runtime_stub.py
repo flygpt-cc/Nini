@@ -1028,6 +1028,7 @@ class MemoryRuntime:
             return {
                 "id": request_id,
                 "session": request.session,
+                "tool": request.tool,
                 "status": "resolved",
                 "decision": already,
                 "by": self._deciders.get(request_id, by),
@@ -1050,6 +1051,7 @@ class MemoryRuntime:
         return {
             "id": request_id,
             "session": request.session,
+            "tool": request.tool,
             "status": "resolved",
             "decision": decision,
             "by": by,

@@ -214,3 +214,113 @@ def _answer(value: str):
         return value
 
     return reader
+
+
+async def test_scope_answer_travels_to_the_service(respx_mock, ws_server) -> None:
+    """Contract §23: `A` must be sent as `{scope:"turn", tool:"*"}`, not just "allow"."""
+    events = [
+        {
+            "v": 1,
+            "seq": 6,
+            "type": "permission.requested",
+            "session": "ses_1",
+            "data": {
+                "request": {
+                    "id": "perm_1",
+                    "session": "ses_1",
+                    "message_id": "msg_a",
+                    "tool": "write",
+                    "title": "write: a.txt",
+                    "payload": {"path": "a.txt"},
+                }
+            },
+        },
+        {"$gate": True},
+        {
+            "v": 1,
+            "seq": 7,
+            "type": "message.completed",
+            "session": "ses_1",
+            "data": {"message_id": "msg_b", "usage": {"input_tokens": 1, "output_tokens": 2}},
+        },
+        {
+            "v": 1,
+            "seq": 8,
+            "type": "session.updated",
+            "session": "ses_1",
+            "data": {"session": {"id": "ses_1", "status": "idle"}},
+        },
+    ]
+    server = ws_server(events)
+    base = f"http://127.0.0.1:{server.port}"
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 5})
+    )
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": "msg_user"})
+    )
+    bodies: list[dict[str, Any]] = []
+
+    def resolve(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        server.release()
+        return httpx.Response(200, json={"ok": True, "scope": "turn", "tool": "*"})
+
+    respx_mock.post(f"{base}/api/permissions/perm_1").mock(side_effect=resolve)
+
+    async with NiniClient(base, token="tok") as client:
+        result = await run_turn(
+            client,
+            "ses_1",
+            "hi",
+            EventPrinter(mode="live"),
+            permissions=PermissionBroker(
+                interactive=True, reader=_answer("A"), notice=lambda text: None
+            ),
+        )
+
+    assert bodies == [{"decision": "allow", "scope": "turn", "tool": "*"}]
+    assert result.status == "done"
+
+
+async def test_max_iterations_is_shown_not_silent(respx_mock, ws_server, monkeypatch) -> None:
+    """Contract §24/§34: the budget notice must reach the user, not vanish."""
+    events = [
+        {
+            "v": 1,
+            "seq": 6,
+            "type": "message.completed",
+            "session": "ses_1",
+            "data": {
+                "message_id": "msg_a",
+                "usage": {"input_tokens": 1, "output_tokens": 2},
+                "error": "max_iterations",
+                "iterations": 32,
+            },
+        },
+        {
+            "v": 1,
+            "seq": 7,
+            "type": "session.updated",
+            "session": "ses_1",
+            "data": {"session": {"id": "ses_1", "status": "idle"}},
+        },
+    ]
+    server = ws_server(events)
+    base = f"http://127.0.0.1:{server.port}"
+    respx_mock.get(f"{base}/api/sessions/ses_1/snapshot").mock(
+        return_value=httpx.Response(200, json={"session": SESSION, "messages": [], "last_seq": 5})
+    )
+    respx_mock.post(f"{base}/api/sessions/ses_1/prompt").mock(
+        return_value=httpx.Response(200, json={"session": "ses_1", "message_id": "msg_user"})
+    )
+    notices: list[str] = []
+    monkeypatch.setattr(EventPrinter, "notice", lambda self, text, **_: notices.append(text))
+
+    async with NiniClient(base, token="tok") as client:
+        result = await run_turn(client, "ses_1", "hi", EventPrinter(mode="live"))
+
+    assert result.status == "done"
+    assert result.limit_reached is True
+    assert notices, "§24: the budget must be announced, never a silent stop"
+    assert "32" in notices[0], notices  # the iteration count is part of the copy

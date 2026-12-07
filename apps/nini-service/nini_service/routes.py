@@ -1342,6 +1342,12 @@ async def resolve_permission(
     # §23: the effective scope is only meaningful for an allow; a deny grants
     # nothing, so its scope is not echoed as if it had been stored.
     scope = body.scope if decision == "allow" else "once"
+    # Echo the tool the grant actually covers. The caller may omit it (`null` means
+    # "this request's own tool"), so read it back from the stored row instead of
+    # answering `null` to a UI that has to render "allowed for …".
+    tool = None
+    if decision == "allow":
+        tool = body.tool or effective.get("tool") or None
     return {
         "ok": True,
         "request_id": request_id,
@@ -1349,7 +1355,7 @@ async def resolve_permission(
         "status": effective.get("status") or "resolved",
         "by": effective.get("by") or body.by,
         "scope": scope,
-        "tool": body.tool,
+        "tool": tool,
     }
 
 

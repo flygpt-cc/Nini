@@ -13,9 +13,11 @@ from typing import Any
 import pytest
 from nini_cli.i18n import t
 from nini_cli.permissions import (
+    ALL_TOOLS,
     PARAM_PREVIEW_CHARS,
     Decision,
     PermissionBroker,
+    choices,
     parameter_preview,
     request_label,
     tool_label,
@@ -200,3 +202,90 @@ def test_external_path_is_labelled_but_still_sent_as_its_wire_name() -> None:
     assert tool_label({"tool": "bash"}) == "bash"
     # A missing tool never renders as an empty label.
     assert tool_label({}) == "tool"
+
+
+# ---------------------------------------------------------------------------
+# Contract §23: one answer may cover a whole turn / session
+# ---------------------------------------------------------------------------
+
+
+async def test_t_allows_this_tool_for_the_rest_of_the_turn(notices) -> None:
+    broker = PermissionBroker(interactive=True, reader=answers("t"), notice=notices.append)
+
+    decision = await broker.decide(WRITE)
+
+    assert (decision.decision, decision.source) == ("allow", "you")
+    assert (decision.scope, decision.tool) == ("turn", "write")
+    # `t` is a *turn* grant, not a remembered tool: the next turn asks again.
+    assert broker.always == set()
+
+
+async def test_uppercase_A_allows_every_tool_for_the_turn(notices) -> None:
+    reader = answers("A")
+    broker = PermissionBroker(interactive=True, reader=reader, notice=notices.append)
+
+    decision = await broker.decide(WRITE)
+
+    assert (decision.decision, decision.scope) == ("allow", "turn")
+    assert decision.tool == ALL_TOOLS
+    # "everything this turn" is server state, not a local per-tool memory.
+    assert broker.always == set()
+    assert len(reader.calls) == 1  # type: ignore[attr-defined]
+
+
+async def test_the_scope_letters_are_case_sensitive(notices) -> None:
+    """`a` ≠ `A` and `t` ≠ `T`: a typo must never widen a grant silently."""
+    reader = answers("T", "B", "A")
+    broker = PermissionBroker(interactive=True, reader=reader, notice=notices.append)
+
+    upper_t = await broker.decide({**WRITE, "id": "perm_t"})
+    upper_b = await broker.decide({**WRITE, "id": "perm_b"})
+    upper_a = await broker.decide({**WRITE, "id": "perm_a"})
+
+    assert (upper_t.decision, upper_t.source) == ("deny", "you")
+    assert (upper_b.decision, upper_b.source) == ("deny", "you")
+    assert (upper_a.decision, upper_a.scope, upper_a.tool) == ("allow", "turn", ALL_TOOLS)
+    assert t("cli.permission.unrecognised", choice=repr("T")) in notices
+    assert t("cli.permission.unrecognised", choice=repr("B")) in notices
+
+
+async def test_uppercase_N_denies_without_a_grant(notices) -> None:
+    broker = PermissionBroker(interactive=True, reader=answers("N"), notice=notices.append)
+
+    decision = await broker.decide(WRITE)
+
+    assert (decision.decision, decision.source) == ("deny", "you")
+    assert decision.scope == "once"  # a refusal grants nothing
+    assert decision.tool is None
+
+
+async def test_yes_keeps_the_once_scope(notices) -> None:
+    broker = PermissionBroker(
+        interactive=True, allow_all=True, reader=answers(), notice=notices.append
+    )
+
+    decision = await broker.decide(WRITE)
+
+    assert (decision.decision, decision.source) == ("allow", "yes")
+    assert decision.scope == "once" and decision.tool is None
+
+
+async def test_a_remembers_the_tool_and_sends_a_session_grant(notices) -> None:
+    reader = answers("a")
+    broker = PermissionBroker(interactive=True, reader=reader, notice=notices.append)
+
+    first = await broker.decide(WRITE)
+    again = await broker.decide({**WRITE, "id": "perm_9"})
+
+    assert (first.scope, first.tool) == ("session", "write")
+    assert broker.always == {"write"}
+    # A service that predates §23 ignores `scope`; the local memory still holds.
+    assert (again.decision, again.source, again.scope) == ("allow", "always", "session")
+    assert len(reader.calls) == 1  # type: ignore[attr-defined]
+
+
+async def test_prompt_offers_every_scope() -> None:
+    rendered = choices()
+    for letter in ("[y]", "[a]", "[t]", "[A]", "[N]"):
+        assert letter in rendered, rendered
+    assert t("cli.permission.prompt", tool="write", choices=rendered).count(rendered) == 1

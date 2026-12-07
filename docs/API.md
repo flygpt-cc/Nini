@@ -1245,3 +1245,77 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/
     `GET /api/agents/{id}/sessions` 里看到并再次导入。
 - 错误：未知 agent → `404 unknown_agent`；agent 不支持 → `501
   agent_history_unsupported`；agent 不认识这个会话 id → `404 not_found`。
+
+---
+
+## 17. 授权作用域与工具轮次上限（契约 §23 / §24）
+
+一个任务里连续弹十几次审批，和「跑满 8 轮就悄悄停」，是同一类问题的两面：**服务端没有地方
+记住「你刚才已经同意过」**。§23 把同意拆成三种作用域，§24 把轮次上限从 8 提到 32 并让它
+**可见**。
+
+### 17.1 `POST /api/permissions/{id}` 的 `scope`
+
+```bash
+# 只批这一次（默认，等价于旧客户端）
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"decision":"allow"}' "$BASE/api/permissions/perm_1" | jq
+
+# 本会话内，write 这个工具不再问
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"decision":"allow","scope":"session"}' "$BASE/api/permissions/perm_1" | jq
+
+# 本回合内，write 这个工具不再问
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"decision":"allow","scope":"turn"}' "$BASE/api/permissions/perm_1" | jq
+
+# 本回合内，**所有工具**都不再问（UI 的「本轮全部允许」）
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"decision":"allow","scope":"turn","tool":"*"}' \
+  "$BASE/api/permissions/perm_1" | jq
+# → {"ok":true,"request_id":"perm_1","decision":"allow","status":"resolved",
+#    "by":"cli","scope":"turn","tool":"*"}
+```
+
+| 字段 | 取值 | 说明 |
+| --- | --- | --- |
+| `decision` | `allow` \| `deny` | 必需 |
+| `by` | `cli` \| `web` \| `mobile` | 谁点的，默认 `cli` |
+| `scope` | `once`（默认）\| `turn` \| `session` | `deny` 忽略它 |
+| `tool` | 工具名 \| `"*"` | 缺省 = 这条请求自己的工具；`"*"` 只在 `allow` 时有意义 |
+
+**生效规则**（服务端内存表，重启即失效）：
+
+| 键 | 生命周期 |
+| --- | --- |
+| `session:<会话>:<工具>` / `session:<会话>:*` | 会话删除时清（`DELETE /api/sessions/{id}`） |
+| `turn:<会话>:<回合>:<工具>` / `turn:<会话>:<回合>:*` | 回合结束（idle / abort / 失败）即清 |
+
+- 命中作用域表时**不发 `permission.requested`**，直接放行并补一条
+  `permission.resolved{decision:"allow", by:"policy", scope, tool}`。
+  `by="policy"` 表示「这是之前那个决定的延续」，**不是**某个人此刻点的。
+- `tool` 与请求本身不一致时会被忽略（给 `write` 批的 scope 不会顺手放行 `bash`）；
+  `tool="*"` 是唯一能放宽的写法。
+- `turn` 作用域需要**活跃回合**：没有回合时的 `scope:"turn"` 不落表，事件里如实回显
+  `scope:"once"`，UI 不会显示一条并不存在的规则。
+- 配置层 `auto_allow`（read / grep / glob、MCP 的 `autoApprove`）**优先**：这些工具连
+  `permission.resolved` 都不发。
+- 非法 `scope` → `422 {"code":"validation_error"}`，请求保持 pending；重复决议仍按 §2.3
+  返回库里的**当前状态**，不会因为第二次带了 `scope` 就改写已生效的决议。
+- `GET /api/info.capabilities` 含 `permission.scope`，客户端可据此决定是否渲染作用域选项；
+  `permission.requested` 里的 `request.scope_options` 固定是 `["once","turn","session"]`。
+
+### 17.2 轮次上限：`max_iterations`（默认 32）
+
+```bash
+NINI_MAX_ITERATIONS=64 nini serve     # 环境变量覆盖，默认 32
+```
+
+- 默认 **32**（旧版 8，多文件改造会在中途被切断）；`0`/负数按 1 处理，非法值回退 32 并记日志。
+- 到达上限**不是静默停止**：`turn.checkpoint` → 自动继续（默认最多 3 次，`NINI_MAX_AUTO_CONTINUES`）
+  → 仍到顶则回合以 `turn.finished{reason:"checkpoint_exhausted", iterations:32}` 收尾，
+  同时最后一条 `message.completed` 带 `error:"checkpoint_exhausted"` + `iterations`
+  （§34 引入 checkpoint 之后，§24 的 `error:"max_iterations"` 是旧事件日志的兼容值）。
+- 客户端提示「本回合已跑满 N 个工具轮次，继续发送一条消息即可续跑」，**不要**渲染成崩溃。
+- `GET /api/info` 顶层带 `max_iterations` / `max_auto_continues` / `turn_budget_*`，便于排查
+  「为什么停了」；stub 或旧适配器为 `null`（表示不支持 §34）。
