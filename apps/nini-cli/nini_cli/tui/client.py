@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import inspect
 import logging
 import re
 from collections.abc import AsyncIterator, Mapping
@@ -92,9 +93,13 @@ class TuiClient(Protocol):
 
     async def relay_status(self) -> dict[str, Any]: ...
 
-    async def files_tree(self, path: str = ".", depth: int = 1) -> Any: ...
+    async def files_tree(
+        self, path: str = ".", depth: int = 1, *, root: str | None = None
+    ) -> Any: ...
 
-    async def files_search(self, query: str, limit: int = 10) -> list[dict[str, Any]]: ...
+    async def files_search(
+        self, query: str, limit: int = 10, *, root: str | None = None
+    ) -> list[dict[str, Any]]: ...
 
     async def skills(self) -> list[dict[str, Any]]: ...
 
@@ -435,20 +440,32 @@ class NiniClientAdapter:
             return {}
         return data if isinstance(data, dict) else {}
 
-    async def files_tree(self, path: str = ".", depth: int = 1) -> Any:
-        return await self._client.files_tree(path, depth=depth)
+    async def files_tree(self, path: str = ".", depth: int = 1, *, root: str | None = None) -> Any:
+        """``?root=`` scopes relative paths (and the 403 set) to the session's cwd.
 
-    async def files_search(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        Omitted, an older daemon answers exactly as before: the workspace.
+        """
+
+        return await self._client.files_tree(path, depth=depth, root=root)
+
+    async def files_search(
+        self, query: str, limit: int = 10, *, root: str | None = None
+    ) -> list[dict[str, Any]]:
         """`GET /api/files/search` (the `@` completion backend).
 
         Not on the SDK surface yet, so this goes through the client's REST entry
         point — same token, same base URL, same error handling as every other
-        call. Older services answer 404; the caller treats that as "no matches".
+        call. ``root`` is the session's cwd (R2.1): completion lists the project
+        the user is working in, not the directory `nini` happened to start in.
+        Older services answer 404; the caller treats that as "no matches".
         """
 
+        params: dict[str, Any] = {"q": query, "limit": limit}
+        if root:
+            params["root"] = root
         try:
             data = await self._client._request(  # noqa: SLF001
-                "GET", "/api/files/search", params={"q": query, "limit": limit}
+                "GET", "/api/files/search", params=params
             )
         except Exception:  # noqa: BLE001 — completion is best-effort, never fatal
             return []
@@ -673,6 +690,23 @@ def supports(client: object, method: str) -> bool:
     return callable(getattr(client, method, None))
 
 
+def accepts_keyword(fn: object, name: str) -> bool:
+    """True when ``fn`` takes ``name=`` (explicitly or through ``**kwargs``).
+
+    Protocol doubles and the screenshot fakes predate ``root=``; asking the
+    signature keeps them working instead of a TypeError on the file path.
+    """
+
+    try:
+        parameters = inspect.signature(fn).parameters.values()  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return False
+    return any(
+        parameter.name == name or parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters
+    )
+
+
 def load_text(value: Any) -> str:
     return value if isinstance(value, str) else ""
 
@@ -685,6 +719,7 @@ __all__ = [
     "NiniClientAdapter",
     "RequestCounter",
     "TuiClient",
+    "accepts_keyword",
     "load_text",
     "make_client",
     "mapping",

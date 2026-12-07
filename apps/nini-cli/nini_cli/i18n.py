@@ -581,6 +581,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.memoryFailed": ("写入记忆失败：{detail}", "Could not write memory: {detail}"),
     "tui.shell.empty": ("`!` 后需要一条命令", "`!` needs a command"),
     "tui.shell.header": ("终端 · $ {command}", "Terminal · $ {command}"),
+    "tui.shell.cwdSuffix": (" · 在 {cwd}", " · in {cwd}"),
     "tui.shell.failed": ("命令执行失败：{detail}", "Command failed: {detail}"),
     # `!cmd` runs as a background job so the prompt stays usable while it runs.
     "tui.shell.jobHeader": ("终端 · $ {command} · 后台运行", "Terminal · $ {command} · background"),

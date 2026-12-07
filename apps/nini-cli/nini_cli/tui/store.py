@@ -57,6 +57,7 @@ from nini_cli.tui.models import (
     SteerChip,
     TranscriptWindow,
 )
+from nini_cli.tui.paths import cwd_label
 
 DEFAULT_PAGE_SIZE = 50
 """Messages per page — the same number the service's snapshot/limit and the
@@ -179,6 +180,23 @@ def _tool_input(part: Mapping[str, Any]) -> Any:
     return None
 
 
+def shell_header(command: str, *, background: bool, cwd: str | None, root: str | None) -> str:
+    """The line above a `!cmd` block: what ran, and **where** it ran.
+
+    The directory is frozen at start (see ``ShellJobView.cwd``), so a session
+    switch never relabels a job that keeps running in the old project. The
+    label is relative to the project root: ``src/api`` below it, the project
+    name on it, the absolute path outside it.
+    """
+
+    key = "tui.shell.jobHeader" if background else "tui.shell.header"
+    header = t(key, command=command)
+    label = cwd_label(cwd, root)
+    if label:
+        header += t("tui.shell.cwdSuffix", cwd=label)
+    return header
+
+
 @dataclass
 class ShellJobView:
     """One background `!cmd` as the transcript renders it.
@@ -196,6 +214,12 @@ class ShellJobView:
     status: str = "running"
     exit_code: int | None = None
     timed_out: bool = False
+    #: The directory this job was started in, captured once at start. A later
+    #: session switch must not relabel a running job: the header says where it
+    #: actually runs, not where the TUI is looking now.
+    cwd: str = ""
+    #: The project root ``cwd`` is displayed against (session cwd's ancestor).
+    root: str = ""
     #: Newest output only, capped at :data:`SHELL_TAIL_CHARS`.
     tail: str = ""
 
@@ -1792,13 +1816,25 @@ class TuiStore:
         self.permissions = pending + decided
 
     # ------------------------------------------------------- background `!cmd`
-    def begin_shell_job(self, job_id: str, command: str, session_id: str | None = None) -> Change:
+    def begin_shell_job(
+        self,
+        job_id: str,
+        command: str,
+        session_id: str | None = None,
+        *,
+        cwd: str | None = None,
+        root: str | None = None,
+    ) -> Change:
         """Start the transcript block a `!cmd` job streams into.
 
         The block is a local system message with one mutable text part, so
         every ``shell.output`` repaints one message instead of appending lines.
         Repeated calls for the same job are idempotent (a reconnect replays
         ``shell.started``).
+
+        ``cwd`` / ``root`` are frozen here (the directory the job was actually
+        started in), so switching sessions later never rewrites the header of a
+        job that is still running somewhere else.
         """
 
         view = self.shell_jobs.get(job_id)
@@ -1809,7 +1845,7 @@ class TuiStore:
             # No transcript open: keep it as chrome, like `add_system_message`.
             self.pending_notices = [
                 *self.pending_notices[-7:],
-                t("tui.shell.jobHeader", command=command),
+                shell_header(command, background=True, cwd=cwd, root=root),
             ]
             return Change(structural=True)
         self._local_seq += 1
@@ -1822,7 +1858,14 @@ class TuiStore:
         message.parts.append(pid)
         self.part_order[mid] = [pid]
         self.messages.setdefault(sid, []).append(mid)
-        view = ShellJobView(job_id=job_id, command=command, message_id=mid, part_id=pid)
+        view = ShellJobView(
+            job_id=job_id,
+            command=command,
+            message_id=mid,
+            part_id=pid,
+            cwd=str(cwd or ""),
+            root=str(root or ""),
+        )
         self.shell_jobs[job_id] = view
         self._render_shell_job(view)
         return Change(touched_messages={mid}, structural=True)
@@ -1876,7 +1919,8 @@ class TuiStore:
         if part is None:
             return
         body = view.tail.rstrip() or t("tui.shell.jobWaiting")
-        part.text = f"{t('tui.shell.jobHeader', command=view.command)}\n{body}"
+        header = shell_header(view.command, background=True, cwd=view.cwd, root=view.root)
+        part.text = f"{header}\n{body}"
         if not view.finished:
             return
         if view.timed_out:
@@ -1964,4 +2008,4 @@ class TuiStore:
             part.expanded_all = False
 
 
-__all__ = ["TuiStore"]
+__all__ = ["TuiStore", "shell_header"]

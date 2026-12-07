@@ -42,7 +42,13 @@ from textual.widgets import Input, Static
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash as motion
-from nini_cli.tui.client import ShellCwdRefused, TuiClient, make_client, supports
+from nini_cli.tui.client import (
+    ShellCwdRefused,
+    TuiClient,
+    accepts_keyword,
+    make_client,
+    supports,
+)
 from nini_cli.tui.clipboard import copy_text
 from nini_cli.tui.keymap import (
     LEADER_KEY_ACTION,
@@ -55,7 +61,7 @@ from nini_cli.tui.pointer_targets import target_at
 from nini_cli.tui.render import flatten_tree
 from nini_cli.tui.session_timeline import SessionPage
 from nini_cli.tui.status_line import FRAME_MS, StatusKeys
-from nini_cli.tui.store import TuiStore, env_max_iterations
+from nini_cli.tui.store import TuiStore, env_max_iterations, shell_header
 from nini_cli.tui.stream import EventPump
 from nini_cli.tui.widgets import (
     COMMANDS,
@@ -2021,6 +2027,41 @@ class NiniTUIApp(App[None]):
 
         return self._project_path() or self.workspace_root
 
+    def _workspace_path(self) -> str:
+        """The workspace the TUI was pointed at — the no-session fallback.
+
+        Same precedence as the status row: a ``/project`` filter, then the
+        launch root, then whatever the daemon advertises. Empty stays empty:
+        the daemon's own default is the right answer then, not ``os.getcwd()``
+        (which is the *client's* directory and usually not the project).
+        """
+
+        return (
+            self._project_path()
+            or self.workspace_root
+            or str(getattr(self.store, "workspace", "") or "")
+        ).strip()
+
+    def _session_cwd(self) -> str:
+        """The one start directory for files and shells.
+
+        ``session.cwd`` when a session is open (the user asked for the file and
+        terminal paths to follow the project path, not the launch directory);
+        otherwise the workspace, exactly like before. Empty means "let the
+        daemon decide" — never a silently substituted parent directory.
+        """
+
+        session = self.store.active
+        cwd = getattr(session, "cwd", None) if session is not None else None
+        if isinstance(cwd, str) and cwd.strip():
+            return cwd.strip()
+        return self._workspace_path()
+
+    def _shell_root(self) -> str:
+        """The root a shell header displays its cwd against (project name on it)."""
+
+        return self._workspace_path()
+
     def _default_cwd(self) -> str:
         """Where a new session is created: the filtered project, else this shell."""
 
@@ -3137,16 +3178,26 @@ class NiniTUIApp(App[None]):
             return
         query = token[1]
         client = self._ensure_client()
+        # `@` lists the session's project (the same directory `!cmd` runs in),
+        # not the directory `nini` was launched from.
+        root = self._session_cwd()
         files: list[dict[str, Any]] = []
         if supports(client, "files_search"):
             try:
-                files = await client.files_search(query, limit=10)  # type: ignore[attr-defined]
+                if accepts_keyword(client.files_search, "root"):
+                    files = await client.files_search(query, limit=10, root=root)  # type: ignore[attr-defined]
+                else:
+                    files = await client.files_search(query, limit=10)  # type: ignore[attr-defined]
             except Exception:  # noqa: BLE001 — completion is best-effort
                 files = []
         if self._skills is None:
             self._skills = await self._load_skills()
         skills = self._match_skills(query)
         if at_token(self.prompt.text) != token:
+            return
+        if self._session_cwd() != root:
+            # The user switched project while the search was in flight: rows for
+            # the old root would insert paths that do not exist here.
             return
         rows: list[dict[str, Any]] = []
         for item in files:
@@ -3434,10 +3485,11 @@ class NiniTUIApp(App[None]):
     async def _run_shell(self, command: str) -> None:
         """`!cmd` — run in the session's PTY and show the output in the main pane.
 
-        The PTY is created for the session's cwd (or the workspace) and torn down
-        right after the command: this is a one-shot run, not a live terminal.
-        Output is echoed as a normal system block, so it scrolls, copies and
-        survives the next redraw like any other message.
+        The PTY is created for the session's cwd — the path the session is bound
+        to — and torn down right after the command: this is a one-shot run, not
+        a live terminal. With no session (or a session without ``cwd``) it falls
+        back to the workspace. Output is echoed as a normal system block, so it
+        scrolls, copies and survives the next redraw like any other message.
         """
         if self.store.active_session is None:
             # Like typing a message: `!cmd` needs a session for its transcript
@@ -3450,11 +3502,15 @@ class NiniTUIApp(App[None]):
             self.prompt.focus()
             return
         session = self.store.active
-        cwd = getattr(session, "cwd", None) if session is not None else None
+        # One source for both the daemon call and the header: the session's cwd.
+        # `_session_cwd` is re-read here, after a possible `_open_recent_session`,
+        # so a just-opened session's project is the directory the command uses.
+        cwd = self._session_cwd() or None
+        root = self._shell_root()
         if supports(client, "start_shell_job"):
             # A daemon with `shell.background` does not make the prompt wait:
             # the job streams into a transcript block while typing stays live.
-            await self._start_shell_job(client, command, cwd=cwd, session=session)
+            await self._start_shell_job(client, command, cwd=cwd, root=root, session=session)
             return
         try:
             output = await client.run_shell(command, cwd=cwd)  # type: ignore[attr-defined]
@@ -3467,7 +3523,7 @@ class NiniTUIApp(App[None]):
         except Exception as exc:  # noqa: BLE001
             self.store.add_system_message("! " + t("tui.shell.failed", detail=exc))
         else:
-            header = t("tui.shell.header", command=command)
+            header = shell_header(command, background=False, cwd=cwd, root=root)
             body = str(output or "").rstrip() or "(no output)"
             self.store.add_system_message(f"{header}\n{body}")
         self._refresh_views(Change(structural=True))
@@ -3521,7 +3577,13 @@ class NiniTUIApp(App[None]):
         self.prompt.focus()
 
     async def _start_shell_job(
-        self, client: TuiClient, command: str, *, cwd: str | None, session: object
+        self,
+        client: TuiClient,
+        command: str,
+        *,
+        cwd: str | None,
+        root: str,
+        session: object,
     ) -> None:
         """`!cmd` on a daemon with `shell.background`: start it and keep typing.
 
@@ -3545,7 +3607,11 @@ class NiniTUIApp(App[None]):
             if not job_id:
                 self.store.add_system_message("! " + t("tui.shell.failed", detail="no job_id"))
             else:
-                self._refresh_views(self.store.begin_shell_job(job_id, command, session_id=sid))
+                # cwd/root are frozen with the job: a later session switch must
+                # not change where this (possibly still running) block says it ran.
+                self._refresh_views(
+                    self.store.begin_shell_job(job_id, command, session_id=sid, cwd=cwd, root=root)
+                )
         self._refresh_views(Change(structural=True))
         self._refresh_hint()
         self.prompt.focus()
@@ -3636,8 +3702,16 @@ class NiniTUIApp(App[None]):
         await self._notice(t("tui.commandNotImplemented", name=name))
 
     async def _show_files(self, path: str) -> None:
+        client = self._ensure_client()
+        # `/files` opens the session's project, like `@` and `!cmd`; a relative
+        # path is resolved there by the daemon (`root=`), never against the
+        # directory the CLI happened to be launched from.
+        root = self._session_cwd()
         try:
-            tree = await self._ensure_client().files_tree(path, depth=2)  # type: ignore[call-arg]
+            if accepts_keyword(client.files_tree, "root"):
+                tree = await client.files_tree(path, depth=2, root=root)  # type: ignore[call-arg]
+            else:
+                tree = await client.files_tree(path, depth=2)  # type: ignore[call-arg]
         except Exception as exc:  # noqa: BLE001
             await self._notice(t("tui.filesFailed", detail=exc))
             return
@@ -3651,7 +3725,12 @@ class NiniTUIApp(App[None]):
         elif isinstance(tree, list):
             nodes = [node for node in tree if isinstance(node, dict)]
         lines = flatten_tree(nodes)
-        self.push_screen(FilesScreen(lines, path or "."))
+        # The title says which directory was listed: `.` alone is ambiguous once
+        # the root can be any session's project.
+        label = path or "."
+        if root and not os.path.isabs(label):
+            label = os.path.normpath(os.path.join(root, label))
+        self.push_screen(FilesScreen(lines, label))
 
     async def _notice(self, text: str) -> None:
         self.store.add_system_message(f"· {text}")

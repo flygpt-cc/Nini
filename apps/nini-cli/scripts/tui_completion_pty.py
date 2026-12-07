@@ -282,7 +282,7 @@ def main() -> int:
         files_shown = terminal.wait_for("src/main.py", 5)
         results.append(
             {
-                "step": "@src lists workspace files",
+                "step": "@src lists session project files",
                 "ok": files_shown,
                 "excerpt": excerpt(terminal.text(), "src/main.py"),
             }

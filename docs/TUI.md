@@ -5,7 +5,7 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client,status_line}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（32）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）+ `test_tui_projects.py`（11，`/project`，见 §4.2）（整套 `uv run pytest apps/nini-cli -q` → 931 passed，2026-12-07，上面只列主要用例文件）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_session_path.py`（7，路径规则，见 §4.1.6）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（32）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）+ `test_tui_projects.py`（11，`/project`，见 §4.2）（整套 `uv run pytest apps/nini-cli -q` → 944 passed，2026-12-07，上面只列主要用例文件）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -1119,7 +1119,8 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 
 ### 4.1.3 `@` 两类候选
 
-- 「文件」：`GET /api/files/search`，与 web 端同规则；目录带「目录」标记，接受后插入 `@dir/` 继续下钻。
+- 「文件」：`GET /api/files/search?root=<session.cwd>`，与 web 端同规则；目录带「目录」标记，接受后插入 `@dir/` 继续下钻。
+  根取当前会话的 cwd（见 §4.1.6），不是 `nini` 启动目录；查询结果里的相对路径因此相对**项目**解析。
 - 「Skills」：`GET /api/skills`（首次 `@` 时**懒加载**，启动预算仍是 `info` + `sessions` 两条请求）。
   查询同时命中两类时按「文件」「Skills」分组；只命中 Skills（如 `@sk`）时只显示 Skills 组。
   Skills 排序：名字前缀命中 → `.nini` 来源 → opencode 导入来源（所以 `@sk` 一定先出现自己的 `skill-*`）。
@@ -1181,6 +1182,33 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 
 真实 pty 验收：`uv run python apps/nini-cli/scripts/tui_completion_pty.py`（真终端 + 真 daemon，8 步全 PASS），
 输出存档 `apps/nini-cli/screenshots/pty-completion.txt`。
+
+### 4.1.6 文件与终端路径：一律取会话 cwd（2026-12-07）
+
+**规则**：`!cmd`（阻塞与后台）、它背后的 PTY、`@` 补全、`/files` 的起始目录都取
+`session.cwd`——会话绑定的项目路径；没有会话或会话没有 `cwd` 时退回 workspace
+（`/project` 根的路径 → 启动解析的项目根 → daemon `info.workspace`）。两者都为空时
+传 `None`，由 daemon 用自己的 workspace，**不**用 CLI 进程的 `os.getcwd()` 顶替。
+
+| 入口 | 实际根 | 实现 |
+| --- | --- | --- |
+| `!cmd`（阻塞，旧 daemon） | `run_shell(command, cwd=session.cwd)` → `POST /api/pty {cwd}` | `app._run_shell` |
+| `!cmd`（后台，新 daemon） | `start_shell_job(command, cwd=session.cwd, session=<id>)` | `app._start_shell_job` |
+| PTY（`run_shell` 内部） | 同上 cwd，一次性 `$SHELL -i` | `client.NiniClientAdapter.run_shell` |
+| `@` 补全 | `GET /api/files/search?root=<session.cwd>` | `client.files_search(root=…)` |
+| `/files [path]` | `GET /api/files/tree?root=<session.cwd>&path=…` | `client.files_tree(root=…)` |
+
+- **切换会话**：新的 shell / 补全 / 列目录立刻用新会话的 cwd；**已在跑**的后台 job
+  保持启动时的目录（用户的工作现场）。job 的 `cwd` / 项目根在启动时冻结进
+  `ShellJobView`，之后只读它渲染头部，所以切到别的项目也不会把旧 job 写成新路径。
+- **输出头显示实际目录**：`终端 · $ <cmd> · 在 <label>`（后台为 `… · 后台运行 · 在 <label>`）。
+  `label` 相对项目根：根上显示项目名（`nini-ws`），子目录显示相对路径（`src/api`），
+  项目根之外显示绝对路径——两块的头部因此不可能看起来在同一个目录却实际不是。
+  `/files` 的标题同样把相对参数拼到根上（`/tmp/ws/src`），不再只写 `.`。
+- **授权不变**：越界仍是 daemon 的 `403 root_not_allowed`（R1/R4），TUI 只显示 hint，
+  绝不静默改写到父目录。
+- 测试：`apps/nini-cli/tests/test_session_path.py`（7 条：阻塞 / 后台 / PTY / `@` / 无会话 /
+  切换会话 / 头部标签）。
 
 ---
 
