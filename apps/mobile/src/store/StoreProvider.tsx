@@ -71,6 +71,11 @@ import {
 } from '../service/restart';
 import { deleteFailureMessage, deleteSessionOnServer } from '../sessions/delete';
 import {
+  applyMovedSession,
+  moveSessionOnServer,
+  type SessionMoveOutcome,
+} from '../sessions/context-bar';
+import {
   applyModelSwitch,
   hasModelCapability,
   planModelSwitch,
@@ -292,6 +297,14 @@ export interface StoreValue {
    * the 置顶 group stay put.
    */
   renameSession(sessionId: string, title: string): Promise<{ ok: boolean; error?: string }>;
+  /**
+   * Move an open conversation to another project (R2.2):
+   * `PATCH /api/sessions/{id}` `{"cwd": "<project root>"}`. The service's
+   * session dump replaces the cached row, so `project_id` / `path` (and the
+   * context strip) update together. A refusal changes nothing locally and
+   * returns a readable sentence for the composer notice.
+   */
+  moveSessionToProject(sessionId: string, project: ProjectInfo): Promise<SessionMoveOutcome>;
   /** v1.1: cold start = one snapshot call, then WS resumes from `last_seq`. */
   openSession(sessionId: string, options?: { fresh?: boolean }): Promise<boolean>;
   /** Pull the page before what is loaded (the inverted list's top). */
@@ -1153,6 +1166,31 @@ export function StoreProvider({ children }: PropsWithChildren) {
     }
   }, []);
 
+  /**
+   * R2.2: one project pick moves this conversation's cwd. The request is the
+   * pure plan (`PATCH /api/sessions/{id}` `{cwd}`); on success the service's
+   * dump replaces the cached row so `project_id` / `path` — and therefore the
+   * context strip — change together. A refusal dispatches nothing.
+   */
+  const moveSessionToProject = useCallback(
+    async (sessionId: string, project: ProjectInfo): Promise<SessionMoveOutcome> => {
+      const http = apiRef.current;
+      if (!http) return { ok: false, error: t('mobile.error.notConnected.move') };
+      const current = stateRef.current.sessions[sessionId];
+      if (!current) return { ok: false, error: t('mobile.context.move.notFound') };
+      const outcome = await moveSessionOnServer(http, sessionId, project);
+      if (!outcome.ok) return outcome;
+      if (apiRef.current !== http) {
+        return { ok: false, error: t('mobile.context.move.failed') };
+      }
+      const row = applyMovedSession(current, outcome.row);
+      if (!row) return { ok: false, error: t('mobile.context.move.failed') };
+      dispatch({ type: 'session', session: row as Session });
+      return { ok: true, row };
+    },
+    [],
+  );
+
   /** Re-read the waiting prompts (open / reconnect / after a queue action). */
   const refreshQueue = useCallback(async (sessionId: string) => {
     const http = apiRef.current;
@@ -1659,6 +1697,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       deleteSession,
       setPinned,
       renameSession,
+      moveSessionToProject,
       openSession,
       loadOlder,
       sendPrompt,
@@ -1716,6 +1755,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
       deleteSession,
       setPinned,
       renameSession,
+      moveSessionToProject,
       openSession,
       loadOlder,
       sendPrompt,

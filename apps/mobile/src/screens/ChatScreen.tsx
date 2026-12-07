@@ -23,10 +23,12 @@ import { BackgroundRow } from '../components/BackgroundRow';
 import { CheckpointBar } from '../components/CheckpointBar';
 import { CheckpointMarker } from '../components/CheckpointMarker';
 import { ComposerMenu, type ComposerRow } from '../components/ComposerMenu';
+import { ContextBar } from '../components/ContextBar';
 import { ErrorBanner } from '../components/ErrorBanner';
 import { ErrorRow } from '../components/ErrorRow';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
+import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
 import { QueueBar } from '../components/QueueBar';
 import { RunningMark } from '../components/RunningMark';
 import { SubagentRow } from '../components/SubagentRow';
@@ -80,15 +82,7 @@ import {
   type Trigger,
 } from '../composer/trigger';
 import { t } from '../i18n';
-import {
-  agentById,
-  agentLabel,
-  agentState,
-  agentStateKey,
-  agentTooltip,
-  isMultiAgent,
-  sessionAgentId,
-} from '../agents/agents';
+import { agentById, agentLabel, sessionAgentId } from '../agents/agents';
 import { useKeyboardInset } from '../keyboard/useKeyboardInset';
 import { useLang } from '../lang/useLang';
 import { setToastSink } from '../lib/toast';
@@ -114,7 +108,7 @@ import {
 } from '../store/selectors';
 import { checkpointContinuePrompt } from '../store/checkpoints';
 import { subagentSummaryOf } from '../sessions/subagents';
-import { sessionProjectLabel } from '../sessions/projects';
+import { sessionProjectId } from '../sessions/projects';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
 import { toTranscriptMessage } from '../transcript/entries';
 import {
@@ -123,7 +117,6 @@ import {
   shouldFollow,
 } from '../transcript/view-stability';
 import { reasoningStepMap } from '../transcript/reasoning';
-import { shortModelLabel } from '../layout/details';
 import { chatToolTabs, type ChatTool } from '../layout/chat-tools';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
 import { useImageAttachments } from '../uploads/useImageAttachments';
@@ -212,11 +205,9 @@ export function ChatScreen({
     agents: agentCatalogue,
     projects,
     selectedProjectId,
+    moveSessionToProject,
   } = useStore();
   const session = getSession(state, sessionId);
-  // Design: `项目名 · 相对路径` under the title; `null` on a daemon without
-  // projects (or a row whose project is unknown) keeps exactly today's header.
-  const projectLine = sessionProjectLabel({ session, projects, selectedProjectId });
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
   /**
    * Design §6.3 (third pass): reasoning lives inside its own message again
@@ -378,6 +369,8 @@ export function ChatScreen({
   const [searching, setSearching] = useState(false);
   const [searchFailed, setSearchFailed] = useState(false);
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
+  /** The project picker under the composer (moves this session's cwd). */
+  const [projectSheetOpen, setProjectSheetOpen] = useState(false);
   const caretRef = useRef(0);
   // docs/UPLOADS.md: direct uploads (4 × 10 MiB) or relay base64 (2 × 1.5 MiB).
   const uploadMode = transport === 'relay' ? 'relay' : 'direct';
@@ -1028,12 +1021,50 @@ export function ChatScreen({
   // for them to act on, so the header renders no tools at all. A read-only
   // sub-session also exposes no tools (terminal is writable).
   const toolTabs = readOnly ? [] : chatToolTabs(session !== null);
-  // ADR-0006: badge only when the daemon is multi-agent and the row names an
-  // agent; a single-agent daemon renders exactly the old subtitle line.
-  const boundAgent = isMultiAgent(capabilities)
-    ? agentById(agentCatalogue, sessionAgentId(session))
-    : null;
-  const boundState = boundAgent ? agentState(boundAgent) : 'running';
+  // The context strip names the bound agent; the label is the catalogue's when
+  // the daemon knows the id, otherwise the raw `sessions.agent` value. It is
+  // always rendered — an unknown agent is still context, not an absent row.
+  const boundAgent = agentById(agentCatalogue, sessionAgentId(session));
+  const agentName = agentLabel(boundAgent) || sessionAgentId(session) || '';
+  const currentProjectId = sessionProjectId(session);
+
+  /**
+   * A pick in the project sheet. `null` (全部项目) / the current project are
+   * no-ops: the sheet is shared with the list filter, but here it rebinds the
+   * session's cwd, so only a *different* project asks for confirmation.
+   */
+  const onPickProject = useCallback(
+    (pickedId: string | null) => {
+      setProjectSheetOpen(false);
+      if (!session || !pickedId || pickedId === sessionProjectId(session)) return;
+      const target = projects.find((project) => project.id === pickedId);
+      if (!target) return;
+      Alert.alert(
+        t('mobile.context.move.title'),
+        t('mobile.context.move.message', { project: target.name }),
+        [
+          { text: t('action.cancel'), style: 'cancel' },
+          {
+            text: t('mobile.context.move.confirm'),
+            onPress: () => {
+              void (async () => {
+                const outcome = await moveSessionToProject(session.id, target);
+                if (!outcome.ok) {
+                  setComposerNotice(outcome.error ?? t('mobile.context.move.failed'));
+                  return;
+                }
+                setComposerNotice(t('mobile.context.move.done', { project: target.name }));
+              })();
+            },
+          },
+        ],
+      );
+    },
+    [moveSessionToProject, projects, session],
+  );
+  const showAgentHint = useCallback(() => {
+    Alert.alert(t('mobile.context.agent.title'), t('mobile.context.agent.body'));
+  }, []);
 
   return (
     <View style={[styles.flex, { paddingBottom: keyboard.inset }]} onLayout={onPaneLayout}>
@@ -1063,52 +1094,10 @@ export function ChatScreen({
             <Text style={styles.title} numberOfLines={1}>
               {session?.title || sessionId}
             </Text>
-            {projectLine ? (
-              <Text
-                style={styles.projectLine}
-                numberOfLines={1}
-                testID="session-project-label"
-                accessibilityLabel={projectLine}
-              >
-                {projectLine}
-              </Text>
-            ) : null}
             <View style={styles.subtitleRow}>
               <Text style={styles.subtitle} numberOfLines={1}>
-                {session
-                  ? `${sessionStatusLabel(session.status)}${
-                      session.model ? ` · ${shortModelLabel(session.model)}` : ''
-                    }`
-                  : t('mobile.chat.syncing')}
+                {session ? sessionStatusLabel(session.status) : t('mobile.chat.syncing')}
               </Text>
-              {boundAgent ? (
-                <View
-                  testID="agent-badge"
-                  accessibilityLabel={t('agents.badgeAria', { name: agentLabel(boundAgent) })}
-                  style={[
-                    styles.agentBadge,
-                    boundState !== 'running' ? styles.agentBadgeWarn : null,
-                  ]}
-                >
-                  <Text
-                    style={[
-                      styles.agentBadgeText,
-                      boundState !== 'running' ? styles.agentBadgeTextWarn : null,
-                    ]}
-                    numberOfLines={1}
-                  >
-                    {agentLabel(boundAgent)}
-                  </Text>
-                  {boundState !== 'running' ? (
-                    <Text
-                      style={styles.agentBadgeWarnMark}
-                      accessibilityLabel={agentTooltip(boundAgent, t(agentStateKey(boundAgent)))}
-                    >
-                      !
-                    </Text>
-                  ) : null}
-                </View>
-              ) : null}
               {toolTabs.length > 0 ? (
                 <View style={styles.tools} testID="chat-tools">
                   {toolTabs.map((tab) => (
@@ -1574,6 +1563,21 @@ export function ChatScreen({
               </Pressable>
             </View>
           </View>
+
+          {/* Project · path | agent | model: context for this conversation,
+              directly under the input. Horizontal scroll + one truncating line
+              per chip so 390pt never squeezes; the transcript is above this
+              band and never measures it. */}
+          <ContextBar
+            capabilities={capabilities}
+            session={session}
+            projects={projects}
+            selectedProjectId={selectedProjectId}
+            agentLabel={agentName}
+            onOpenProjects={() => setProjectSheetOpen(true)}
+            onOpenModel={onOpenModel}
+            onAgentHint={showAgentHint}
+          />
         </View>
       )}
 
@@ -1609,6 +1613,17 @@ export function ChatScreen({
           </Text>
         </Pressable>
       ) : null}
+
+      {/* Reuses the list's sheet (same rows / grouping). Picking another
+          project confirms, then PATCHes this session's `cwd`; 全部项目 and the
+          current project are no-ops here. */}
+      <ProjectFilterSheet
+        visible={projectSheetOpen}
+        onClose={() => setProjectSheetOpen(false)}
+        projects={projects}
+        selected={currentProjectId}
+        onSelect={onPickProject}
+      />
     </View>
   );
 }
@@ -1671,44 +1686,10 @@ const makeStyles = (colors: Palette) =>
       fontWeight: '700',
       color: colors.text,
     },
-    /* Design: `项目名 · 相对路径` under the title (project daemons only). */
-    projectLine: {
-      fontFamily: mono,
-      fontSize: 10,
-      color: colors.muted,
-    },
     subtitle: {
       flexShrink: 1,
       fontSize: 11,
       color: colors.faint,
-    },
-    /* ADR-0006 session badge (multi-agent only). */
-    agentBadge: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      maxWidth: 120,
-      paddingHorizontal: 6,
-      borderRadius: radius.pill,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.lineStrong,
-    },
-    agentBadgeWarn: {
-      borderColor: colors.warn,
-    },
-    agentBadgeText: {
-      flexShrink: 1,
-      fontFamily: mono,
-      fontSize: 10,
-      color: colors.muted,
-    },
-    agentBadgeTextWarn: {
-      color: colors.warn,
-    },
-    agentBadgeWarnMark: {
-      fontSize: 10,
-      fontWeight: '700',
-      color: colors.warn,
     },
     tools: {
       flexDirection: 'row',

@@ -1,27 +1,26 @@
 /**
  * One-row top bar.
  *
- * Phone (< 700pt): `● Online   [model chip]   ⋯` — 50pt, nothing else. The
- * transport badge, the `nini-service · http://…` subtitle and the appearance
- * button used to share this row and made it unreadable on a 390pt screen; they
- * now live in the `⋯` details sheet (`DetailsSheet`) and the ⌘K palette.
+ * Phone (< 700pt): `● Online   ⋯` — 50pt, nothing else. The transport badge,
+ * the `nini-service · http://…` subtitle and the appearance button used to
+ * share this row and made it unreadable on a 390pt screen; they now live in the
+ * `⋯` details sheet (`DetailsSheet`) and the ⌘K palette.
  *
  * iPad (>= 700pt): the same row at 52pt, with the transport badge, the server
- * name and the 44pt appearance button back in the row. The model chip and `⋯`
- * are never dropped — if space runs out the server subtitle truncates first.
+ * name and the 44pt appearance button back in the row. `⋯` is never dropped —
+ * if space runs out the server subtitle truncates first.
+ *
+ * The model chip moved to the composer's context strip (project · agent ·
+ * model): a session's model belongs to that conversation, not to the app frame.
  */
 
 import { Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import type { ConnectionPhase } from '../api/types';
 import { t } from '../i18n';
-import {
-  composeMachineChip,
-  topBarLayout,
-  TOPBAR_CONTROL_SIZE,
-} from '../layout/topbar';
-import { connectionLabelKey, shortModelLabel, transportLabel as transportText } from '../layout/details';
-import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { composeMachineChip, topBarLayout, TOPBAR_CONTROL_SIZE } from '../layout/topbar';
+import { connectionLabelKey, transportLabel as transportText } from '../layout/details';
+import { radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import { themeGlyph } from './ThemeMenu';
 
 function statusColor(phase: ConnectionPhase, colors: Palette): string {
@@ -47,14 +46,10 @@ export interface ConnectionBarProps {
   configLabel?: string;
   /** v1.2 §15: direct = HTTP, relay = WS RPC (same write surface). */
   transport?: 'direct' | 'relay' | 'mock' | null;
-  /** Model a new session would use (from `/api/info`). */
-  model?: string | null;
-  modelSource?: string;
   /** Display name of the paired machine currently connected (relay only). */
   machineName?: string | null;
   /** Tapping `中继 · <machine>` opens the details sheet at its address book. */
   onPressAddressBook?: () => void;
-  onPressModel?: () => void;
   /** iPad-only 44pt appearance button; ignored on phones (`layout.showTheme`). */
   onPressTheme?: () => void;
   /** Opens the `⋯` details sheet (connection, workspace, appearance). */
@@ -68,11 +63,8 @@ export function ConnectionBar({
   serverName,
   configLabel,
   transport,
-  model,
-  modelSource,
   machineName,
   onPressAddressBook,
-  onPressModel,
   onPressTheme,
   onPressMenu,
   onPress,
@@ -87,7 +79,6 @@ export function ConnectionBar({
   // `—` means "no transport to name" (idle before the first handshake).
   const badge = transportText(transport);
   const transportLabel = badge === '—' ? null : badge;
-  const shortModel = model ? shortModelLabel(model) : t('mobile.modelChip.none');
   // The machine this phone is on right now, so it is never ambiguous after an
   // auto-reconnect. Relay names the machine (falls back to the server name when
   // the address book has no row yet); direct has no machine, just "直连".
@@ -113,8 +104,7 @@ export function ConnectionBar({
   const onPressStatus = onPressAddressBook ?? onPress;
   // Cool-white stroke on dark, ink stroke on light: a neutral chip, never the
   // indigo accent (focus/selected) or mint (connected dot).
-  const machineBorderColor =
-    resolved === 'dark' ? 'rgba(224,224,224,0.32)' : 'rgba(20,20,20,0.22)';
+  const machineBorderColor = resolved === 'dark' ? 'rgba(224,224,224,0.32)' : 'rgba(20,20,20,0.22)';
   const themeAria = t('mobile.theme.buttonAria', {
     pref: t(
       pref === 'light'
@@ -178,33 +168,6 @@ export function ConnectionBar({
       ) : null}
 
       <View style={styles.spacer} />
-
-      {onPressModel ? (
-        <Pressable
-          onPress={onPressModel}
-          hitSlop={8}
-          testID="model-chip"
-          accessibilityRole="button"
-          accessibilityLabel={t('model.currentAria', { model: model ?? t('model.none') })}
-          style={({ pressed }) => [
-            styles.modelChip,
-            { maxWidth: layout.chipMaxWidth },
-            pressed && styles.modelChipPressed,
-          ]}
-        >
-          <Text style={styles.modelName} numberOfLines={1}>
-            {shortModel}
-          </Text>
-          {modelSource === 'echo' ? (
-            <Text style={styles.modelDemo} numberOfLines={1}>
-              {t('model.demoTag')}
-            </Text>
-          ) : null}
-          <Text style={styles.modelCaret} numberOfLines={1}>
-            ▾
-          </Text>
-        </Pressable>
-      ) : null}
 
       {onPressTheme && layout.showTheme ? (
         <Pressable
@@ -315,40 +278,6 @@ const makeStyles = (colors: Palette) =>
     spacer: {
       flex: 1,
       minWidth: spacing.sm,
-    },
-    modelChip: {
-      flexDirection: 'row',
-      alignItems: 'center',
-      gap: 4,
-      height: TOPBAR_CONTROL_SIZE,
-      paddingHorizontal: 8,
-      borderRadius: radius.sm,
-      borderWidth: StyleSheet.hairlineWidth,
-      borderColor: colors.lineStrong,
-      backgroundColor: colors.elevated,
-    },
-    modelChipPressed: {
-      backgroundColor: colors.selected,
-    },
-    modelName: {
-      flexShrink: 1,
-      minWidth: 0,
-      fontFamily: mono,
-      fontSize: 11,
-      color: colors.text,
-    },
-    modelDemo: {
-      fontSize: 9,
-      paddingHorizontal: 4,
-      paddingVertical: 1,
-      borderRadius: radius.pill,
-      overflow: 'hidden',
-      color: colors.faint,
-      backgroundColor: colors.inlineCodeBg,
-    },
-    modelCaret: {
-      fontSize: 9,
-      color: colors.faint,
     },
     /** 30pt painted box; `hitSlop` keeps the 44pt touch target. */
     themeButton: {

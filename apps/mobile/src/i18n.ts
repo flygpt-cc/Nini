@@ -1735,6 +1735,79 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '项目「{name}」已不存在，已回到全部项目',
     en: '“{name}” no longer exists — showing all projects',
   },
+  /* Composer context strip: 项目 · 路径 | agent | 模型. */
+  'mobile.context.barAria': {
+    zh: '会话上下文：项目、agent、模型',
+    en: 'Session context: project, agent, model',
+  },
+  'mobile.context.projectAria': {
+    zh: '项目与路径：{label}，点击选择项目',
+    en: 'Project and path: {label}. Choose a project',
+  },
+  'mobile.context.project.unbound': {
+    zh: '未绑定项目',
+    en: 'No project',
+  },
+  'mobile.context.agentAria': {
+    zh: 'agent：{name}，创建会话时确定',
+    en: 'Agent: {name}, fixed when the session was created',
+  },
+  'mobile.context.agent.none': {
+    zh: 'agent',
+    en: 'agent',
+  },
+  'mobile.context.agent.title': {
+    zh: 'agent 已绑定',
+    en: 'Agent is fixed',
+  },
+  'mobile.context.agent.body': {
+    zh: 'agent 在创建会话时确定，如需换 agent 请新建会话',
+    en: 'The agent is chosen when a session is created. Start a new session to use a different agent.',
+  },
+  'mobile.context.modelAria': {
+    zh: '模型：{model}',
+    en: 'Model: {model}',
+  },
+  'mobile.context.model.none': {
+    zh: '未选模型',
+    en: 'No model',
+  },
+  'mobile.context.move.title': {
+    zh: '移动会话',
+    en: 'Move session',
+  },
+  'mobile.context.move.message': {
+    zh: '把这条会话移动到「{project}」？后续回合将从该目录运行。',
+    en: 'Move this session to “{project}”? Later turns will run from that directory.',
+  },
+  'mobile.context.move.confirm': {
+    zh: '移动',
+    en: 'Move',
+  },
+  'mobile.context.move.done': {
+    zh: '已移动到「{project}」',
+    en: 'Moved to “{project}”',
+  },
+  'mobile.context.move.rootNotAllowed': {
+    zh: '目标目录不在服务允许的范围内，请先在服务端添加该项目目录',
+    en: 'The target directory is not allowed by the service. Add it as a workspace first.',
+  },
+  'mobile.context.move.notFound': {
+    zh: '会话已不存在，无法移动',
+    en: 'This session no longer exists.',
+  },
+  'mobile.context.move.unsupported': {
+    zh: '当前服务不支持移动会话，请升级服务',
+    en: 'This service cannot move sessions yet. Upgrade it first.',
+  },
+  'mobile.context.move.invalid': {
+    zh: '目标项目目录不可用，无法移动',
+    en: 'The target project directory is unavailable.',
+  },
+  'mobile.context.move.failed': {
+    zh: '移动会话失败，请重试',
+    en: 'Could not move the session. Try again.',
+  },
   'sessions.group.pinned': {
     zh: '置顶',
     en: 'Pinned',
@@ -2442,6 +2515,10 @@ export const MESSAGES: Record<string, Entry> = {
   'mobile.error.notConnected.rename': {
     zh: '未连接 service，无法重命名会话',
     en: 'Not connected to the service; cannot rename the session',
+  },
+  'mobile.error.notConnected.move': {
+    zh: '未连接 service，无法移动会话',
+    en: 'Not connected to the service; cannot move the session',
   },
   'mobile.error.notConnected.model': {
     zh: '未连接 service，无法切换模型',

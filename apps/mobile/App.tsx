@@ -559,11 +559,8 @@ function Shell() {
             serverName={state.hello?.name ?? null}
             configLabel={headerLabel}
             transport={transport}
-            model={model}
-            modelSource={modelSource}
             machineName={currentPairing?.machine ?? null}
             onPressAddressBook={() => openDetails('addressbook')}
-            onPressModel={openModelSheet}
             onPressTheme={() => setThemeOpen(true)}
             onPressMenu={() => openDetails(null)}
             onPress={() => openDetails(null)}
