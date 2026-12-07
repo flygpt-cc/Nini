@@ -1,0 +1,397 @@
+#!/usr/bin/env node
+/**
+ * Session context strip under the composer (project · path | agent | model).
+ *
+ *   node apps/mobile/scripts/context-bar.test.mjs
+ *
+ * The user's rule (2026-12-07): the conversation's project mapping, agent and
+ * model belong *under the input*, not in the header — too much前置信息 made the
+ * top of the screen unreadable. What must hold (mirrors the web console):
+ *
+ *   1. the chat header no longer renders the project line / agent badge, and
+ *      the top bar no longer renders a model button;
+ *   2. three chips render; `sessions.path` empty ⇒ the project name alone;
+ *   3. picking another project confirms, then sends exactly one
+ *      `PATCH /api/sessions/{id}` `{"cwd": root}`; cancel / same project send 0;
+ *   4. success replaces the whole row (`project_id` / `path` change together);
+ *   5. 403 / 404 / 501 / 422 become readable sentences and the row is untouched;
+ *   6. the agent chip only explains — no request;
+ *   7. the model chip opens the existing sheet, whose pick PATCHes the session;
+ *   8. capability degradation: no `projects.list` ⇒ no project chip;
+ *      no `sessions.model` ⇒ model chip read-only; the agent chip is always on;
+ *   9. the 390pt row scrolls horizontally and every caption stays one line;
+ *  10. the move copy is present in both languages.
+ */
+
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const appRoot = path.resolve(here, '..');
+const repoRoot = path.resolve(appRoot, '..', '..');
+const tscBin = path.join(repoRoot, 'node_modules', '.bin', 'tsc');
+const outDir = mkdtempSync(path.join(tmpdir(), 'nini-mobile-context-bar-'));
+test.after(() => rmSync(outDir, { recursive: true, force: true }));
+
+const source = (relative) => readFileSync(path.join(appRoot, relative), 'utf8');
+const CHAT_SRC = 'src/screens/ChatScreen.tsx';
+const BAR_SRC = 'src/components/ContextBar.tsx';
+const TOP_SRC = 'src/components/ConnectionBar.tsx';
+
+execFileSync(
+  tscBin,
+  [
+    path.join(appRoot, 'src/sessions/context-bar.ts'),
+    path.join(appRoot, 'src/sessions/projects.ts'),
+    path.join(appRoot, 'src/sessions/model.ts'),
+    path.join(appRoot, 'src/layout/details.ts'),
+    path.join(appRoot, 'src/i18n.ts'),
+    '--outDir',
+    outDir,
+    '--rootDir',
+    path.join(appRoot, 'src'),
+    '--module',
+    'commonjs',
+    '--moduleResolution',
+    'node10',
+    '--target',
+    'es2022',
+    '--strict',
+    '--skipLibCheck',
+    '--ignoreDeprecations',
+    '6.0',
+    '--ignoreConfig',
+  ],
+  { stdio: ['ignore', 'ignore', 'inherit'] },
+);
+
+const {
+  applyMovedSession,
+  contextBarChips,
+  contextProjectLabel,
+  moveFailureMessage,
+  moveSessionOnServer,
+  movedSessionRow,
+  planSessionMove,
+  projectMoveTarget,
+} = await import(pathToFileURL(path.join(outDir, 'sessions', 'context-bar.js')).href);
+const { MODEL_CAPABILITY, planModelSwitch } = await import(
+  pathToFileURL(path.join(outDir, 'sessions', 'model.js')).href
+);
+const { setLang, t } = await import(pathToFileURL(path.join(outDir, 'i18n.js')).href);
+
+/* --------------------------------------------------------------- fixtures */
+
+const PROJECTS = [
+  {
+    id: 'p1',
+    path: '/Users/me/alpha',
+    name: 'alpha',
+    remote: null,
+    lastUsed: null,
+    sessionCount: 3,
+  },
+  {
+    id: 'p2',
+    path: '/Users/me/beta',
+    name: 'beta',
+    remote: null,
+    lastUsed: null,
+    sessionCount: 1,
+  },
+];
+
+const CAPS = ['projects.list', 'sessions.model'];
+
+function session(extra = {}) {
+  return {
+    id: 'ses_1',
+    title: 'demo',
+    cwd: '/Users/me/alpha',
+    model: 'mainland/deepseek-flash',
+    status: 'idle',
+    project_id: 'p1',
+    path: 'pkg/app.ts',
+    ...extra,
+  };
+}
+
+function apiError(status, code) {
+  const error = new Error(`${status} ${code}`);
+  error.status = status;
+  error.code = code;
+  return error;
+}
+
+function fakeClient(rows = {}) {
+  const calls = [];
+  return {
+    calls,
+    transport: {
+      async request(method, requestPath, body) {
+        calls.push({ method, path: requestPath, body });
+        const key = `${method} ${requestPath}`;
+        if (rows[key] instanceof Error) throw rows[key];
+        return rows[key] ?? { session: session() };
+      },
+    },
+  };
+}
+
+/* ------------------------------------- 1. the three items left the header */
+
+test('header: no project row / agent badge; top bar: no model button', () => {
+  const chat = source(CHAT_SRC);
+  assert.doesNotMatch(chat, /testID="session-project-label"/);
+  assert.doesNotMatch(chat, /testID="agent-badge"/);
+  assert.doesNotMatch(source(TOP_SRC), /testID="model-chip"/);
+  // The strip is part of the composer band, below the input (after the
+  // composer's measured view), never inside the transcript list.
+  assert.match(chat, /<ContextBar/);
+  assert.ok(chat.indexOf('<ContextBar') > chat.indexOf('onComposerLayout'));
+});
+
+/* -------------------------------------- 2. three chips, project · path rules */
+
+test('three chips render; empty path shows the project name alone', () => {
+  const chips = contextBarChips({
+    capabilities: CAPS,
+    session: session(),
+    projects: PROJECTS,
+    agentLabel: 'plan',
+  });
+  assert.deepEqual(
+    chips.map((chip) => chip.kind),
+    ['project', 'agent', 'model'],
+  );
+  assert.equal(chips[0].label, 'alpha · pkg/app.ts');
+  assert.equal(chips[1].label, 'plan');
+  assert.equal(chips[2].label, 'deepseek-flash');
+
+  const root = session({ path: '' });
+  assert.equal(contextProjectLabel({ session: root, projects: PROJECTS }), 'alpha');
+  assert.equal(
+    contextBarChips({
+      capabilities: CAPS,
+      session: root,
+      projects: PROJECTS,
+      agentLabel: 'plan',
+    })[0].label,
+    'alpha',
+  );
+});
+
+/* --------------------------- 3. one PATCH after confirmation, zero on cancel */
+
+test('picking another project sends exactly one PATCH {cwd}; same/cancel send none', async () => {
+  const target = projectMoveTarget({
+    projects: PROJECTS,
+    pickedId: 'p2',
+    currentProjectId: 'p1',
+  });
+  assert.equal(target?.id, 'p2');
+  assert.deepEqual(planSessionMove('ses_1', target), {
+    method: 'PATCH',
+    path: '/api/sessions/ses_1',
+    body: { cwd: '/Users/me/beta' },
+  });
+  // Cancel / 全部项目 / the current project are no-ops: no confirm, no request.
+  assert.equal(
+    projectMoveTarget({ projects: PROJECTS, pickedId: null, currentProjectId: 'p1' }),
+    null,
+  );
+  assert.equal(
+    projectMoveTarget({ projects: PROJECTS, pickedId: 'p1', currentProjectId: 'p1' }),
+    null,
+  );
+
+  const client = fakeClient({
+    'PATCH /api/sessions/ses_1': {
+      session: session({ project_id: 'p2', path: '', cwd: '/Users/me/beta' }),
+    },
+  });
+  const outcome = await moveSessionOnServer(client, 'ses_1', target);
+  assert.equal(outcome.ok, true);
+  assert.equal(client.calls.length, 1);
+  assert.deepEqual(client.calls[0], {
+    method: 'PATCH',
+    path: '/api/sessions/ses_1',
+    body: { cwd: '/Users/me/beta' },
+  });
+
+  // The native Alert has a cancel button with no handler; only 移动 dispatches.
+  const chat = source(CHAT_SRC);
+  assert.match(chat, /style: 'cancel'/);
+  assert.match(chat, /t\('mobile\.context\.move\.confirm'\)/);
+});
+
+/* ------------------------------------- 4. success replaces the whole row */
+
+test('success replaces the row: project_id and path both follow', () => {
+  const before = session();
+  const answer = {
+    session: {
+      ...before,
+      project_id: 'p2',
+      path: '',
+      cwd: '/Users/me/beta',
+      // A field the cached row did not have: the dump is authoritative.
+      last_turn: { reason: 'completed' },
+    },
+  };
+  assert.equal(movedSessionRow(answer)?.id, 'ses_1');
+  const after = applyMovedSession(before, answer);
+  assert.equal(after.id, 'ses_1');
+  assert.equal(after.title, 'demo');
+  assert.equal(after.project_id, 'p2');
+  assert.equal(after.path, '');
+  assert.equal(after.cwd, '/Users/me/beta');
+  assert.deepEqual(after.last_turn, { reason: 'completed' });
+});
+
+/* ------------------------------------ 5. refusals: readable, row untouched */
+
+test('403 / 404 / 501 / 422 are readable; a failed move returns no row', async () => {
+  setLang('zh');
+  assert.match(moveFailureMessage(apiError(403, 'root_not_allowed')), /允许/);
+  assert.match(moveFailureMessage(apiError(404, 'not_found')), /不存在/);
+  assert.match(moveFailureMessage(apiError(501, 'cwd_unsupported')), /升级/);
+  assert.match(moveFailureMessage(apiError(422, 'unprocessable')), /不可用/);
+
+  const client = fakeClient({
+    'PATCH /api/sessions/ses_1': apiError(403, 'root_not_allowed'),
+  });
+  const outcome = await moveSessionOnServer(client, 'ses_1', PROJECTS[1]);
+  assert.equal(outcome.ok, false);
+  assert.equal(outcome.row, undefined);
+  assert.match(outcome.error, /允许/);
+  // Nothing to replace ⇒ the cached row stays exactly as it was.
+  assert.equal(applyMovedSession(session(), outcome.row), null);
+});
+
+/* ------------------------------- 6. agent chip is a hint, never a request */
+
+test('agent chip only explains; it cannot send anything', () => {
+  const chips = contextBarChips({
+    capabilities: [],
+    session: session({ agent: 'plan' }),
+    projects: PROJECTS,
+    agentLabel: 'plan',
+  });
+  const agent = chips.find((chip) => chip.kind === 'agent');
+  assert.ok(agent, 'the agent chip is always rendered');
+  assert.equal(agent.label, 'plan');
+
+  const bar = source(BAR_SRC);
+  assert.match(bar, /Alert\.alert/);
+  assert.match(bar, /mobile\.context\.agent\.body/);
+  // The component has no client at all, so a tap cannot smuggle a request.
+  assert.doesNotMatch(bar, /transport\.request/);
+  assert.doesNotMatch(bar, /from '\.\.\/store/);
+});
+
+/* ----------------------------------- 7. model chip → sheet → session PATCH */
+
+test('model chip opens the sheet; its pick is PATCH sessions.model', () => {
+  const plan = planModelSwitch({
+    ref: 'mainland/deepseek-flash',
+    sessionId: 'ses_1',
+    capabilities: [MODEL_CAPABILITY],
+  });
+  assert.deepEqual(plan, {
+    scope: 'session',
+    method: 'PATCH',
+    path: '/api/sessions/ses_1',
+    body: { model: 'mainland/deepseek-flash' },
+  });
+
+  const chips = contextBarChips({
+    capabilities: CAPS,
+    session: session(),
+    projects: PROJECTS,
+    agentLabel: 'plan',
+  });
+  assert.equal(chips.find((chip) => chip.kind === 'model').interactive, true);
+
+  const chat = source(CHAT_SRC);
+  assert.match(chat, /onOpenModel=\{onOpenModel\}/);
+  assert.match(source('App.tsx'), /onSelect=\{\(ref\) => selectModel\(ref, activeSessionId\)\}/);
+});
+
+/* --------------------------------------- 8. capability degradation matrix */
+
+test('capability degradation: project hidden, model read-only, agent always', () => {
+  const none = contextBarChips({
+    capabilities: [],
+    session: session(),
+    projects: PROJECTS,
+    agentLabel: '',
+  });
+  assert.deepEqual(
+    none.map((chip) => chip.kind),
+    ['agent', 'model'],
+  );
+  assert.equal(none[0].label, t('mobile.context.agent.none'));
+  assert.equal(none.find((chip) => chip.kind === 'model').interactive, false);
+
+  const projectsOnly = contextBarChips({
+    capabilities: ['projects.list'],
+    session: session(),
+    projects: PROJECTS,
+    agentLabel: 'plan',
+  });
+  assert.ok(projectsOnly.some((chip) => chip.kind === 'project'));
+  assert.equal(projectsOnly.find((chip) => chip.kind === 'model').interactive, false);
+
+  const modelOnly = contextBarChips({
+    capabilities: ['sessions.model'],
+    session: session(),
+    projects: PROJECTS,
+    agentLabel: 'plan',
+  });
+  assert.equal(
+    modelOnly.some((chip) => chip.kind === 'project'),
+    false,
+  );
+  assert.equal(modelOnly.find((chip) => chip.kind === 'model').interactive, true);
+});
+
+/* ------------------------------------- 9. 390pt: horizontal, one line each */
+
+test('390pt row scrolls horizontally; every caption is one truncating line', () => {
+  const bar = source(BAR_SRC);
+  assert.match(bar, /<ScrollView[\s\S]*?horizontal/);
+  assert.match(bar, /numberOfLines=\{1\}/);
+  assert.match(bar, /maxWidth: 190/); // project
+  assert.match(bar, /maxWidth: 120/); // agent
+  assert.match(bar, /maxWidth: 150/); // model + default chip
+  // No wrap / no multi-line width math on the strip.
+  assert.doesNotMatch(bar, /flexWrap:\s*'wrap'/);
+});
+
+/* ------------------------------------------ 10. the move copy (both langs) */
+
+test('move copy: exact question in zh and en', () => {
+  setLang('zh');
+  assert.equal(t('mobile.context.agent.title'), 'agent 已绑定');
+  assert.equal(t('mobile.context.agent.body'), 'agent 在创建会话时确定，如需换 agent 请新建会话');
+  assert.equal(
+    t('mobile.context.move.message', { project: 'beta' }),
+    '把这条会话移动到「beta」？后续回合将从该目录运行。',
+  );
+  assert.equal(t('mobile.context.move.confirm'), '移动');
+
+  setLang('en');
+  assert.equal(t('mobile.context.agent.title'), 'Agent is fixed');
+  assert.equal(
+    t('mobile.context.move.message', { project: 'beta' }),
+    'Move this session to “beta”? Later turns will run from that directory.',
+  );
+  assert.equal(t('mobile.context.move.confirm'), 'Move');
+  setLang('zh');
+});

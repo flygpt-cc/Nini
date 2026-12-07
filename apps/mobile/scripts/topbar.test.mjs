@@ -110,10 +110,7 @@ test('the model chip + ⋯ never overflow: 320 / 375 / 390 / 430 all fit', () =>
   for (const width of [320, 375, 390, 430]) {
     const layout = topBarLayout(width);
     assert.ok(layout.chipMaxWidth >= TOPBAR_CHIP_MIN, `chip floor broken at ${width}`);
-    assert.ok(
-      layout.usedWidth <= width,
-      `row overflows at ${width}pt: used ${layout.usedWidth}pt`,
-    );
+    assert.ok(layout.usedWidth <= width, `row overflows at ${width}pt: used ${layout.usedWidth}pt`);
     assert.ok(layout.chipMaxWidth <= 180, 'the chip stays a chip, not a banner');
   }
   assert.equal(TOPBAR_MENU_SIZE, 44, '⋯ must be a 44pt touch target');
@@ -179,7 +176,10 @@ test('iPad top bar: machine + model protected, server truncates first, 52pt', ()
     assert.equal(layout.showServer, true);
     assert.equal(layout.showTheme, true);
     assert.ok(layout.machineMaxWidth <= TOPBAR_MACHINE_CAP_WIDE);
-    assert.ok(layout.serverMaxWidth <= layout.machineMaxWidth, `server must yield first at ${width}`);
+    assert.ok(
+      layout.serverMaxWidth <= layout.machineMaxWidth,
+      `server must yield first at ${width}`,
+    );
     assert.ok(layout.chipMaxWidth >= TOPBAR_CHIP_MIN);
     assert.ok(layout.usedWidth <= width, `iPad row overflows at ${width}`);
   }
@@ -206,7 +206,10 @@ test('the machine chip truncates in the middle, never wrapping', () => {
 
   // The chip keeps the `中继 · ` prefix and truncates only the machine name.
   assert.equal(composeMachineChip('Relay · ', 'MacBook Air', 16), 'Relay · MacB\u2026Air');
-  assert.equal(composeMachineChip('\u4e2d\u7ee7 \u00b7 ', 'MacBook Air', 16), '\u4e2d\u7ee7 \u00b7 MacBook Air');
+  assert.equal(
+    composeMachineChip('\u4e2d\u7ee7 \u00b7 ', 'MacBook Air', 16),
+    '\u4e2d\u7ee7 \u00b7 MacBook Air',
+  );
   assert.equal(composeMachineChip('Relay · ', 'Studio', 16), 'Relay · Studio');
   assert.equal(composeMachineChip('Relay · ', 'MacBook Air', 0), '');
 });
@@ -219,7 +222,9 @@ test('every top-bar text is single-line and every chip is 28–30pt', () => {
   // this fails the build if a later edit reintroduces a wrapping label.
   const source = readFileSync(path.join(appRoot, 'src/components/ConnectionBar.tsx'), 'utf8');
   const textTags = source.match(/<Text\b[^>]*>/g) ?? [];
-  assert.ok(textTags.length >= 8, `expected the top-bar text slots, found ${textTags.length}`);
+  // The model chip moved to the composer's context strip, so the bar itself
+  // now has six text slots (status, machine, transport, server, theme, ⋯).
+  assert.ok(textTags.length >= 6, `expected the top-bar text slots, found ${textTags.length}`);
   for (const tag of textTags) {
     assert.ok(tag.includes('numberOfLines={1}'), `top-bar text must be single-line: ${tag}`);
   }
