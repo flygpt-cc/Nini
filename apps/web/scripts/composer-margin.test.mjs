@@ -40,7 +40,11 @@ const OUT = path.join(WEB_DIR, 'screenshots');
 const NARROW_QUERY = '@media (max-width: 767px)';
 
 /** Normalise a declaration block so `a:b` and `a: b;` compare the same. */
-const norm = (text) => text.replace(/\s+/g, ' ').replace(/\s*;\s*/g, ';').trim();
+const norm = (text) =>
+  text
+    .replace(/\s+/g, ' ')
+    .replace(/\s*;\s*/g, ';')
+    .trim();
 
 function escapeRe(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -129,10 +133,7 @@ test('desktop: 16px inline gutter, 940px cap, bottom max(16px, safe-area + 8px)'
   assert.match(norm(body), /width: calc\(100% - 32px\)/);
   assert.match(norm(body), /max-width: 940px/);
   // auto inline margins ⇒ centred; the gutter is the hard 16px floor.
-  assert.match(
-    norm(body),
-    /margin: 0 auto max\(16px, env\(safe-area-inset-bottom, 0px\) \+ 8px\)/,
-  );
+  assert.match(norm(body), /margin: 0 auto max\(16px, env\(safe-area-inset-bottom, 0px\) \+ 8px\)/);
   // Card padding is part of the frozen box.
   assert.match(norm(body), /padding: 8px 12px/);
 });
@@ -142,10 +143,7 @@ test('narrow (<768px): 12px inline gutter and 12px bottom floor', () => {
   assert.ok(body, '窄屏块里没有 .composer');
 
   assert.match(norm(body), /width: calc\(100% - 24px\)/);
-  assert.match(
-    norm(body),
-    /margin: 0 auto max\(12px, env\(safe-area-inset-bottom, 0px\) \+ 8px\)/,
-  );
+  assert.match(norm(body), /margin: 0 auto max\(12px, env\(safe-area-inset-bottom, 0px\) \+ 8px\)/);
   assert.match(norm(body), /max-width: none/);
 });
 
@@ -163,7 +161,10 @@ test('the queue strip shares the card gutter (same width, 8px above the card)', 
 });
 
 test('transcript keeps a 12px gap to the card, on both layouts', () => {
-  assert.match(norm(ruleBody(CSS, '.chat-scroll', 0, { topLevel: true })), /padding: 18px 24px 12px/);
+  assert.match(
+    norm(ruleBody(CSS, '.chat-scroll', 0, { topLevel: true })),
+    /padding: 18px 24px 12px/,
+  );
   assert.match(norm(ruleBody(narrowBlock(), '.chat-scroll')), /padding: 14px 14px 12px/);
 });
 
@@ -199,9 +200,21 @@ test('spec table carries the same geometry as the CSS', () => {
   assert.match(inline, /12px/, '窄屏边距必须是 12px');
 
   const bottom = docRow('Margin, bottom');
-  assert.match(bottom, /max\(16px, env\(safe-area-inset-bottom\) \+ 8px\)/, '底部必须是 max(16px, safe+8px)');
-  assert.match(bottom, /max\(12px, env\(safe-area-inset-bottom\) \+ 8px\)/, '窄屏底部必须是 max(12px, safe+8px)');
-  assert.match(bottom, /max\(12pt, safeAreaBottom \+ 8pt\)/, 'App 底部必须是 max(12pt, safeAreaBottom + 8pt)');
+  assert.match(
+    bottom,
+    /max\(16px, env\(safe-area-inset-bottom\) \+ 8px\)/,
+    '底部必须是 max(16px, safe+8px)',
+  );
+  assert.match(
+    bottom,
+    /max\(12px, env\(safe-area-inset-bottom\) \+ 8px\)/,
+    '窄屏底部必须是 max(12px, safe+8px)',
+  );
+  assert.match(
+    bottom,
+    /max\(12pt, safeAreaBottom \+ 8pt\)/,
+    'App 底部必须是 max(12pt, safeAreaBottom + 8pt)',
+  );
 
   const gap = docRow('Gap to transcript');
   assert.match(gap, /12px/);
@@ -267,6 +280,11 @@ const MEASURE = `(() => {
   const kr = column.getBoundingClientRect();
   const cs = getComputedStyle(card);
   const bar = document.querySelector('.queue-bar');
+  // 2026-12-07: the composer block is the card **plus** the context bar under
+  // it (项目 · 路径 / agent / 模型). The 16px / 12px bottom floor belongs to the
+  // block, so it is measured from the lowest piece that is actually there.
+  const footer = document.querySelector('.context-bar-wrap');
+  const footerRect = footer ? footer.getBoundingClientRect() : null;
   return {
     viewport: window.innerWidth,
     viewportLeft: Math.round(cr.left * 10) / 10,
@@ -274,7 +292,8 @@ const MEASURE = `(() => {
     left: Math.round((cr.left - kr.left) * 10) / 10,
     right: Math.round((kr.right - cr.right) * 10) / 10,
     width: Math.round(cr.width * 10) / 10,
-    bottomGap: Math.round((window.innerHeight - cr.bottom) * 10) / 10,
+    bottomGap: Math.round((window.innerHeight - (footerRect ?? cr).bottom) * 10) / 10,
+    footerWidth: footerRect ? Math.round(footerRect.width * 10) / 10 : null,
     maxWidth: cs.maxWidth,
     marginBottom: cs.marginBottom,
     bar: bar
@@ -373,14 +392,18 @@ async function runDomE2E() {
       );
       runner.check(
         `${label} 左右边距各 ${Math.round(want.gutter)}px`,
-        Math.abs(metrics.left - want.gutter) <= 1 &&
-          Math.abs(metrics.right - want.gutter) <= 1,
+        Math.abs(metrics.left - want.gutter) <= 1 && Math.abs(metrics.right - want.gutter) <= 1,
         JSON.stringify({ left: metrics.left, right: metrics.right, want: want.gutter }),
       );
       runner.check(
-        `${label} 底部留白 ${want.bottomGap}px`,
+        `${label} 底部留白 ${want.bottomGap}px（含上下文条）`,
         Math.abs(metrics.bottomGap - want.bottomGap) <= 1,
         JSON.stringify({ bottomGap: metrics.bottomGap, want: want.bottomGap }),
+      );
+      runner.check(
+        `${label} 上下文条与卡片同宽`,
+        Math.abs(metrics.footerWidth - metrics.width) <= 1,
+        JSON.stringify({ footerWidth: metrics.footerWidth, width: metrics.width }),
       );
       runner.check(
         `${label} 卡片不贴窗口左边缘`,

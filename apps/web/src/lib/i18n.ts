@@ -1237,6 +1237,78 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '项目「{name}」已不存在，已回到全部项目',
     en: 'The project “{name}” is gone — back to all projects',
   },
+  'context.bar': {
+    zh: '会话上下文',
+    en: 'Session context',
+  },
+  'context.project.chip': {
+    zh: '项目与路径：{name}。点击切换项目',
+    en: 'Project and path: {name}. Click to switch project',
+  },
+  'context.project.choose': {
+    zh: '把会话移动到其他项目',
+    en: 'Move the session to another project',
+  },
+  'context.project.moveTitle': {
+    zh: '移动会话',
+    en: 'Move session',
+  },
+  'context.project.moveConfirm': {
+    zh: '把这条会话移动到「{project}」？后续回合将从该目录运行。',
+    en: 'Move this session to “{project}”? Later turns will run from that directory.',
+  },
+  'context.project.move': {
+    zh: '移动',
+    en: 'Move',
+  },
+  'context.project.moved': {
+    zh: '已把会话移动到「{project}」',
+    en: 'Session moved to “{project}”',
+  },
+  'context.project.missing': {
+    zh: '这条会话已不存在，可能已被删除。',
+    en: 'This session no longer exists — it may have been deleted.',
+  },
+  'context.project.rootNotAllowed': {
+    zh: '该目录不在服务允许的项目根内，无法把会话移动过去。',
+    en: 'That directory is not inside a root the service allows, so the session cannot move there.',
+  },
+  'context.project.noRoot': {
+    zh: '「{project}」没有可用的根目录，无法移动。',
+    en: '“{project}” has no root directory, so the session cannot move there.',
+  },
+  'context.project.moveFailed': {
+    zh: '移动失败：{message}',
+    en: 'Move failed: {message}',
+  },
+  'context.project.moveFailedFallback': {
+    zh: '移动失败，会话没有变化，请稍后重试。',
+    en: 'The move failed and the session is unchanged. Try again.',
+  },
+  'context.agent.title': {
+    zh: '会话绑定的 agent（只读）',
+    en: 'The agent bound to this session (read-only)',
+  },
+  'context.agent.locked': {
+    zh: 'agent 在创建会话时确定，如需换 agent 请新建会话。',
+    en: 'The agent is fixed when the session is created — start a new session to use a different agent.',
+  },
+  'context.agent.none': {
+    zh: '未记录',
+    en: 'not recorded',
+  },
+  'context.model.chip': {
+    zh: '模型：{model}',
+    en: 'Model: {model}',
+  },
+  'context.model.readonly': {
+    zh: '该服务不支持在已有会话里切换模型',
+    en: 'This service cannot switch the model of an open session',
+  },
+  'context.model.choose': {
+    zh: '切换模型',
+    en: 'Switch model',
+  },
   'session.search.placeholder': {
     zh: '搜索会话',
     en: 'Search sessions',

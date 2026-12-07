@@ -18,6 +18,10 @@
  * and a pick is still exactly one `?project=<id>` list read — the store owns
  * the request, the persistence and the `404 project_not_found` fallback; this
  * component only renders the model from `lib/projects.ts`.
+ *
+ * {@link ProjectMenu} is exported on its own: the composer's context bar
+ * (`ContextBar.tsx`) opens the *same* list from its project chip, so the two
+ * entries can never disagree about grouping, counts or the disclosure state.
  */
 
 import clsx from 'clsx';
@@ -25,6 +29,93 @@ import { useEffect, useRef, useState } from 'react';
 
 import { t } from '../lib/i18n';
 import { switcherOptions, type ProjectSwitcher as ProjectSwitcherModel } from '../lib/projects';
+
+/**
+ * The popover body: 全部项目, the 有会话 block, then the 无会话 disclosure.
+ * Owns only the disclosure state (memory-only, collapsed by default).
+ */
+export function ProjectMenu({
+  model,
+  onSelect,
+  onClose,
+}: {
+  model: ProjectSwitcherModel;
+  /** `null` selects 全部项目. */
+  onSelect: (project: string | null) => void;
+  /** Escape: the caller closes its popover (focus restoration is its job). */
+  onClose?: () => void;
+}) {
+  /** Disclosure state: memory only (no `localStorage`), collapsed by default. */
+  const [emptyOpen, setEmptyOpen] = useState(false);
+  // One row list for both disclosure states; the header + disclosure are
+  // interleaved at fixed boundaries, so the rendered rows and the tested row
+  // count can never disagree.
+  const rows = switcherOptions(model, emptyOpen);
+  const above = rows.slice(0, model.options.length); // [全部项目, ...active, ...lifted]
+  const unfolded = rows.slice(model.options.length); // the 无会话 group, when open
+  const activeRows = model.active;
+
+  const renderOption = (option: (typeof model.options)[number]) => (
+    <button
+      type="button"
+      key={option.value || 'all'}
+      aria-current={option.value === model.selected ? 'true' : undefined}
+      className={clsx('session-project-option', option.value === model.selected && 'is-current')}
+      data-testid={`project-option-${option.value || 'all'}`}
+      onClick={() => onSelect(option.value || null)}
+    >
+      <span className="session-project-option-name">{option.label}</span>
+      {option.value === model.selected && (
+        <span className="session-project-option-check" aria-hidden="true">
+          ✓
+        </span>
+      )}
+    </button>
+  );
+
+  return (
+    <div
+      className="session-project-pop"
+      role="dialog"
+      aria-label={t('project.menu')}
+      data-testid="project-switcher-menu"
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape') return;
+        event.stopPropagation();
+        onClose?.();
+      }}
+    >
+      {renderOption(above[0])}
+      {model.activeLabel && (
+        <div className="session-project-group-head" role="presentation">
+          {model.activeLabel}
+        </div>
+      )}
+      {above.slice(1, 1 + activeRows.length).map(renderOption)}
+      {above.slice(1 + activeRows.length).map(renderOption)}
+      {model.emptyLabel && (
+        <button
+          type="button"
+          className={clsx('session-project-disclosure', emptyOpen && 'is-open')}
+          aria-expanded={emptyOpen}
+          aria-label={
+            emptyOpen
+              ? t('project.group.collapse')
+              : t('project.group.expand', { count: model.empty.length })
+          }
+          data-testid="project-empty-toggle"
+          onClick={() => setEmptyOpen((value) => !value)}
+        >
+          <span className="session-project-caret" aria-hidden="true">
+            {emptyOpen ? '▾' : '▸'}
+          </span>
+          <span>{model.emptyLabel}</span>
+        </button>
+      )}
+      {emptyOpen && unfolded.map(renderOption)}
+    </div>
+  );
+}
 
 export function ProjectSwitcher({
   model,
@@ -35,8 +126,6 @@ export function ProjectSwitcher({
   onSelect: (project: string | null) => void;
 }) {
   const [open, setOpen] = useState(false);
-  /** Disclosure state: memory only (no `localStorage`), collapsed by default. */
-  const [emptyOpen, setEmptyOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -58,37 +147,12 @@ export function ProjectSwitcher({
     triggerRef.current?.focus();
   };
 
-  const pick = (value: string) => {
+  const pick = (value: string | null) => {
     close();
-    onSelect(value || null);
+    onSelect(value);
   };
 
   const current = model.options.find((option) => option.value === model.selected) ?? model.all;
-  // One row list for both disclosure states; the header + disclosure are
-  // interleaved at fixed boundaries, so the rendered rows and the tested row
-  // count can never disagree.
-  const rows = switcherOptions(model, emptyOpen);
-  const above = rows.slice(0, model.options.length); // [全部项目, ...active, ...lifted]
-  const unfolded = rows.slice(model.options.length); // the 无会话 group, when open
-  const activeRows = model.active;
-
-  const renderOption = (option: (typeof model.options)[number]) => (
-    <button
-      type="button"
-      key={option.value || 'all'}
-      aria-current={option.value === model.selected ? 'true' : undefined}
-      className={clsx('session-project-option', option.value === model.selected && 'is-current')}
-      data-testid={`project-option-${option.value || 'all'}`}
-      onClick={() => pick(option.value)}
-    >
-      <span className="session-project-option-name">{option.label}</span>
-      {option.value === model.selected && (
-        <span className="session-project-option-check" aria-hidden="true">
-          ✓
-        </span>
-      )}
-    </button>
-  );
 
   return (
     <div className="session-project-bar">
@@ -111,48 +175,7 @@ export function ProjectSwitcher({
           </span>
         </button>
 
-        {open && (
-          <div
-            className="session-project-pop"
-            role="dialog"
-            aria-label={t('project.menu')}
-            data-testid="project-switcher-menu"
-            onKeyDown={(event) => {
-              if (event.key !== 'Escape') return;
-              event.stopPropagation();
-              close();
-            }}
-          >
-            {renderOption(above[0])}
-            {model.activeLabel && (
-              <div className="session-project-group-head" role="presentation">
-                {model.activeLabel}
-              </div>
-            )}
-            {above.slice(1, 1 + activeRows.length).map(renderOption)}
-            {above.slice(1 + activeRows.length).map(renderOption)}
-            {model.emptyLabel && (
-              <button
-                type="button"
-                className={clsx('session-project-disclosure', emptyOpen && 'is-open')}
-                aria-expanded={emptyOpen}
-                aria-label={
-                  emptyOpen
-                    ? t('project.group.collapse')
-                    : t('project.group.expand', { count: model.empty.length })
-                }
-                data-testid="project-empty-toggle"
-                onClick={() => setEmptyOpen((value) => !value)}
-              >
-                <span className="session-project-caret" aria-hidden="true">
-                  {emptyOpen ? '▾' : '▸'}
-                </span>
-                <span>{model.emptyLabel}</span>
-              </button>
-            )}
-            {emptyOpen && unfolded.map(renderOption)}
-          </div>
-        )}
+        {open && <ProjectMenu model={model} onSelect={pick} onClose={close} />}
       </div>
     </div>
   );

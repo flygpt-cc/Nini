@@ -52,6 +52,7 @@ import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
 import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
 import { applyPinIntent, applyPinPage, insertByUpdatedAt } from '../lib/sessionPin';
+import { moveFailureMessage, moveSessionOnServer } from '../lib/contextBar';
 import {
   modelSwitchFailureMessage,
   normalizeModelRef,
@@ -275,6 +276,13 @@ export interface WebStore extends DataState {
    * leaves the cached row untouched and toasts one readable line.
    */
   setSessionModel(sessionId: string, ref: string): Promise<SessionModelOutcome>;
+  /**
+   * `PATCH /api/sessions/{id}` with `{"cwd": <project root>}` — move the open
+   * session to another project (the service recomputes `project_id` / `path`).
+   * The acknowledged dump **replaces** the cached row; a failure leaves it
+   * untouched and answers one readable line. No toast: the caller owns the copy.
+   */
+  moveSessionToProject(sessionId: string, cwd: string): Promise<SessionModelOutcome>;
   /** `POST /api/providers`; refreshes the catalogue before resolving. */
   createProvider(input: ProviderCreatePayload): Promise<ProviderActionResult>;
   /**
@@ -1808,6 +1816,36 @@ export const useStore = create<WebStore>()((set, get) => {
         const message = modelSwitchFailureMessage(error);
         get().notify(message, 'error');
         return { ok: false, code: errorCodeOf(error), message };
+      }
+    },
+
+    moveSessionToProject: async (id, cwd) => {
+      const transport = get().transport;
+      const root = typeof cwd === 'string' ? cwd.trim() : '';
+      const previous = get().sessions[id];
+      // A rootless `cwd` never reaches the wire (nothing to move to).
+      if (!root) {
+        return {
+          ok: false,
+          code: 'invalid_cwd',
+          message: moveFailureMessage({ code: 'root_not_allowed' }),
+        };
+      }
+      if (!transport || !previous) return { ok: false, code: 'offline' };
+      try {
+        const confirmed = await moveSessionOnServer(transport, id, root);
+        if (get().transport !== transport) return { ok: false, code: 'stale' };
+        const session = confirmed ? parseSession(confirmed, id) : null;
+        // Same rule as the model switch: the acknowledgement is the
+        // authoritative dump (`project_id` / `path` / `cwd` recomputed by the
+        // service), so the row is replaced wholesale, never hand-patched.
+        if (session) set((state) => ({ sessions: { ...state.sessions, [id]: session } }));
+        return { ok: true };
+      } catch (error) {
+        if (isAbortError(error)) return { ok: false, code: 'aborted' };
+        // No optimistic write happened: the cached row (old project, old path)
+        // stands, and the caller shows this line.
+        return { ok: false, code: errorCodeOf(error), message: moveFailureMessage(error) };
       }
     },
 
