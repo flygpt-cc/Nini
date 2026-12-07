@@ -7706,11 +7706,19 @@ html.nini-bg *::after {
   color: var(--text-faint);
 }
 
-.agent-select-input {
+.agent-select-control {
+  position: relative;
   min-width: 0;
-  max-width: 150px;
+}
+
+.agent-select-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 190px;
   height: 24px;
-  padding: 0 4px;
+  padding: 0 6px;
   border: 1px solid var(--line-strong);
   border-radius: 6px;
   background: var(--bg-raised-2);
@@ -7719,8 +7727,142 @@ html.nini-bg *::after {
   font-size: 11px;
 }
 
-.agent-select-input:hover {
+.agent-select-trigger:hover {
   color: var(--text);
+}
+
+.agent-select-trigger:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.agent-select-value {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.agent-select-caret {
+  flex: none;
+  font-size: 9px;
+  color: var(--text-faint);
+}
+
+.agent-menu {
+  position: absolute;
+  z-index: 40;
+  top: calc(100% + 4px);
+  left: 0;
+  min-width: 210px;
+  max-width: 280px;
+  padding: 4px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-raised-2);
+  box-shadow: var(--shadow-menu);
+}
+
+.agent-menu-row {
+  display: flex;
+  align-items: stretch;
+  border-radius: 6px;
+}
+
+.agent-menu-row:hover,
+.agent-menu-row:focus-within {
+  background: var(--bg-selected);
+}
+
+.agent-menu-row.is-current {
+  box-shadow: inset 2px 0 0 var(--indigo);
+}
+
+.agent-menu-pick {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 12px;
+  text-align: left;
+}
+
+.agent-menu-pick:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+  border-radius: 6px;
+}
+
+.agent-menu-name {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.agent-menu-state {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-faint);
+}
+
+.agent-menu-state.is-error {
+  color: var(--warn);
+}
+
+/* Per-row 「移除」: revealed on hover / keyboard focus, never on touch spam. */
+.agent-menu-remove {
+  flex: none;
+  width: 22px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-faint);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.agent-menu-row:hover .agent-menu-remove,
+.agent-menu-row:focus-within .agent-menu-remove {
+  opacity: 1;
+}
+
+.agent-menu-remove:hover {
+  color: var(--err);
+}
+
+.agent-menu-remove:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.agent-menu-add {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  margin-top: 4px;
+  padding: 6px 8px;
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0 0 6px 6px;
+  background: transparent;
+  color: var(--accent, var(--indigo-soft));
+  font-size: 12px;
+  text-align: left;
+}
+
+.agent-menu-add:hover {
+  background: var(--bg-selected);
+}
+
+.agent-menu-add:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
 }
 
 /* Session-head badge (chat-sub row). */
@@ -7796,6 +7938,204 @@ html.nini-bg *::after {
 .agent-auth-link:hover {
   color: var(--accent-strong, var(--accent));
 }
+
+/* --------------------------------------------- 「添加 Agent」 dialog + cards */
+
+.agent-add-dialog {
+  width: min(520px, 100%);
+  max-height: min(86vh, 760px);
+  overflow: auto;
+}
+
+.agent-add-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.agent-add-label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-faint);
+}
+
+.agent-preset-list {
+  display: grid;
+  gap: 8px;
+}
+
+.agent-preset-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  background: var(--bg-raised);
+}
+
+.agent-preset-card.is-selected {
+  border-color: var(--indigo);
+  box-shadow: inset 0 0 0 1px var(--indigo);
+}
+
+.agent-preset-card.is-disabled {
+  opacity: 0.55;
+}
+
+.agent-preset-pick {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.agent-preset-pick:disabled {
+  cursor: not-allowed;
+}
+
+.agent-preset-pick:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+  border-radius: 6px;
+}
+
+.agent-preset-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agent-preset-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.agent-preset-badge {
+  padding: 0 6px;
+  border: 1px solid var(--warn-line);
+  border-radius: 999px;
+  background: var(--warn-soft);
+  color: var(--warn);
+  font-size: 10px;
+}
+
+.agent-preset-off {
+  padding: 0 6px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  color: var(--text-faint);
+  font-size: 10px;
+}
+
+.agent-preset-detail {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.agent-preset-fix {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.agent-preset-fix-label {
+  color: var(--text-faint);
+}
+
+.agent-preset-fix a,
+.agent-preset-login {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.agent-preset-login {
+  align-self: flex-start;
+  font-size: 11px;
+}
+
+.agent-add-custom-toggle {
+  align-self: flex-start;
+  padding: 4px 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.agent-add-custom-toggle:hover {
+  color: var(--text);
+}
+
+.agent-add-custom-toggle:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.agent-add-custom {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bg-sunken);
+}
+
+.agent-add-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.agent-add-field input {
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+
+.agent-add-field input:focus-visible {
+  outline: none;
+  box-shadow: var(--ring);
+}
+
+.agent-add-hint {
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+
+.agent-add-error {
+  margin: 0;
+  font-size: 12px;
+  color: var(--err);
+}
+
+.agent-add-restarting {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg-raised-2);
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
 
 .toast-link {
   flex: none;
