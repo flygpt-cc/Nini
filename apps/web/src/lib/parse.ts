@@ -92,6 +92,12 @@ export function parseSession(raw: unknown, fallbackId = ''): Session | null {
     // when an older service omits it) so the header can badge it without the
     // store needing a second request.
     agent: typeof r.agent === 'string' && r.agent ? r.agent : undefined,
+    // Projects: the owning project and the session's directory relative to that
+    // project root. Kept verbatim (never defaulted) so a PATCH acknowledgement
+    // that only changes `cwd` still carries the row's project context and the
+    // header can re-render `项目名 · 相对路径` from the replaced row.
+    project_id: typeof r.project_id === 'string' && r.project_id ? r.project_id : undefined,
+    path: typeof r.path === 'string' && r.path ? r.path : undefined,
     subagent_summary:
       r.subagent_summary && typeof r.subagent_summary === 'object'
         ? (r.subagent_summary as Record<string, unknown>)

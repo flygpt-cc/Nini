@@ -1624,12 +1624,45 @@ textarea {
   color: var(--text-muted);
 }
 
+/* 项目切换器：一台 daemon 上的多个项目（能力位 projects.list 缺失时不渲染）。 */
+.session-project-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  padding: 0 12px 8px;
+}
+
+.session-project-label {
+  flex: none;
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  color: var(--text-faint);
+}
+
+.session-project-select {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  padding: 0 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg-raised);
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.session-project-select:focus {
+  outline: none;
+  border-color: var(--indigo);
+  box-shadow: 0 0 0 2px var(--focus-ring);
+}
+
 .session-search {
   position: relative;
   flex: none;
   padding: 0 12px 8px;
 }
-
 .session-search-input {
   width: 100%;
   height: 34px;

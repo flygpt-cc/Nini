@@ -23,6 +23,7 @@ import {
 import { imageUnsupportedCopy } from '../lib/errorCopy';
 import { t } from '../lib/i18n';
 import { panelTabs, type PanelKind } from '../lib/panelTabs';
+import { sessionHeaderLocation } from '../lib/projects';
 import {
   compactTokens,
   formatToolDuration,
@@ -515,6 +516,12 @@ export function ChatView({
   );
   const lastSeq = useStore((state) => state.lastSeq);
   const status = useStore((state) => state.status);
+  // Projects: the header line is `项目名 · 相对路径` on a daemon with
+  // `projects.list`, and stays the pre-project `· <cwd>` text otherwise. It is
+  // derived from the *store row*, so a `PATCH /api/sessions/{id}` whose
+  // acknowledgement replaces the row (cwd / path) re-renders immediately.
+  const projects = useStore((state) => state.projects);
+  const server = useStore((state) => state.server);
   const loadOlder = useStore((state) => state.loadOlder);
   const policyNotices = useStore((state) => state.policyNotices);
   const messageById = useStore((state) => state.messageById);
@@ -921,6 +928,13 @@ export function ChatView({
   /** The banner stays up until the user acts on it (or another turn starts). */
   const pauseRecord = paused && dismissedPauseAt !== paused.at ? paused : null;
 
+  // `项目名 · 相对路径` on a project-aware daemon; `null` keeps the old cwd text.
+  const location = sessionHeaderLocation({
+    capabilities: server?.capabilities,
+    projects,
+    session,
+  });
+
   return (
     <section className="chat">
       <header className="chat-head">
@@ -944,7 +958,13 @@ export function ChatView({
             <span className={clsx('dot', `dot-${session.status}`)} />{' '}
             {t(`status.session.${session.status}`)}
             {session.model ? ` · ${session.model}` : ''}
-            {session.cwd ? ` · ${session.cwd}` : ''}
+            {location ? (
+              <span className="chat-location" data-testid="chat-location">
+                {` · ${location}`}
+              </span>
+            ) : session.cwd ? (
+              ` · ${session.cwd}`
+            ) : null}
             <AgentBadge session={session} />
           </div>
         </div>

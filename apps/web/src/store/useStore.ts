@@ -38,6 +38,16 @@ import {
   type SessionsPage,
 } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
+import {
+  hasProjectsCapability,
+  isProjectGone,
+  listSessionsFor,
+  parseProjects,
+  projectQueryValue,
+  readSelectedProject,
+  writeSelectedProject,
+  type ProjectEntry,
+} from '../lib/projects';
 import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
 import { mergeModels } from '../lib/providerSetup';
 import { isSessionGoneError } from '../lib/sessionDelete';
@@ -193,6 +203,34 @@ export interface WebStore extends DataState {
   loadingMoreSessions: boolean;
   /** Why the last "load more" failed; renders an inline retry row (no toast). */
   sessionLoadError: string | null;
+  /**
+   * `GET /api/projects` — **`null` means “this daemon has no project picker”**
+   * (no `projects.list` capability, old service, or the read has not landed).
+   * The sidebar renders no switcher for `null`, and no session-list request
+   * carries `project`, so an older daemon stays byte-identical to today.
+   */
+  projects: ProjectEntry[] | null;
+  /** Why `/api/projects` failed (silent: a missing picker is not an error). */
+  projectsError?: string;
+  /**
+   * The picked project id (`null` ⇒ 全部项目). Persisted in
+   * `localStorage['nini.web.project']` and re-read on every connect, so a reload
+   * lands on the same scope. Ignored for the wire unless `projects.list` is
+   * advertised; a `404 project_not_found` clears it and says so once.
+   */
+  selectedProject: string | null;
+  /** Read the project list (capability-gated; never throws). */
+  loadProjects(): Promise<void>;
+  /**
+   * Scope the session list to one project (or 全部项目 with `null`).
+   *
+   * Clears the loaded rows and the keyset cursor, aborts the reads that belonged
+   * to the old scope, then fetches the new first page — always with
+   * `?project=<id>`. The open conversation is kept when it belongs to the new
+   * project; otherwise the project's newest session is opened (and hydrated), so
+   * the chat never shows a row the list has filtered out.
+   */
+  selectProject(id: string | null): Promise<void>;
   /**
    * ADR-0007 stage 3: a withdrawn steer's body, waiting to be loaded into the
    * composer. The store cannot reach the textarea directly, so a versioned
@@ -678,6 +716,73 @@ export const useStore = create<WebStore>()((set, get) => {
   /** Last `turn.finished` seq that refreshed jobs, so a replay cannot refetch. */
   const jobTurnSeen = new Map<string, number>();
 
+  /* ------------------------------------------------------------- projects */
+
+  /**
+   * The `?project=` scope for the next read.
+   *
+   * Two gates in one place: the daemon must advertise `projects.list` (an older
+   * service therefore never sees the parameter, even with a stale stored pick),
+   * and the pick must be a non-empty id. `bootstrap` passes the capabilities it
+   * just read because `server` is set later in the same tick.
+   */
+  const scopedProject = (
+    state: WebStore,
+    capabilities: unknown = state.server?.capabilities,
+  ): string | null =>
+    hasProjectsCapability(capabilities) ? projectQueryValue(state.selectedProject) : null;
+
+  /**
+   * The project is gone (`404 project_not_found`): drop the stored pick, empty
+   * the scope and say it **once**. Clearing the selection is what makes the
+   * notice once-only — every later read is already unscoped, so it cannot 404
+   * the same way again.
+   */
+  const forgetProject = (projectId: string): void => {
+    const name =
+      get().projects?.find((project) => project.id === projectId)?.name ??
+      projectQueryValue(projectId) ??
+      projectId;
+    writeSelectedProject(null);
+    set({
+      selectedProject: null,
+      projects: get().projects?.filter((project) => project.id !== projectId) ?? null,
+      sessions: {},
+      sessionOrder: [],
+      pinnedIds: [],
+      activeSessionId: undefined,
+      sessionHasMore: false,
+      sessionCursor: null,
+      loadingMoreSessions: false,
+      sessionLoadError: null,
+    });
+    get().notify(t('project.gone', { name }), 'info');
+  };
+
+  /**
+   * One scoped `GET /api/sessions` — the **only** place the list is read.
+   *
+   * Every entry point (cold start, refresh, older page, reconnect rebuild) goes
+   * through here, so a picked project can never leave one of them unscoped.
+   * A `404 project_not_found` is not an error screen: the pick is forgotten and
+   * the very same call is answered with the unscoped page.
+   */
+  const listScoped = async (
+    query: { limit: number; before?: string | null; signal?: AbortSignal; cache?: boolean },
+    capabilities: unknown = get().server?.capabilities,
+  ): Promise<SessionsPage> => {
+    const transport = get().transport;
+    if (!transport) throw new NiniApiError(0, 'offline', '未连接');
+    const project = scopedProject(get(), capabilities);
+    try {
+      return await listSessionsFor(transport, { ...query, project });
+    } catch (error) {
+      if (!project || !isProjectGone(error)) throw error;
+      forgetProject(project);
+      return await listSessionsFor(transport, { ...query, project: null });
+    }
+  };
+
   /** The 409 classifier for a caught send failure (`null` for other errors). */
   const busyOf = (error: unknown) =>
     error instanceof NiniApiError ? promptBusyCopy(error.body, error.code) : null;
@@ -1105,6 +1210,11 @@ export const useStore = create<WebStore>()((set, get) => {
       sessionCursor: null,
       loadingMoreSessions: false,
       sessionLoadError: null,
+      projects: null,
+      projectsError: undefined,
+      // A reload lands on the same scope: the pick is a local preference that
+      // survives reconnects (still gated by `projects.list` before it is sent).
+      selectedProject: readSelectedProject(),
       draftRefill: null,
       ...emptyData,
     });
@@ -1115,7 +1225,12 @@ export const useStore = create<WebStore>()((set, get) => {
       const info = await requests.run(() => transport.info());
       if (get().transport !== transport) return;
       const listVersion = get().pinVersion;
-      const sessions = await requests.run(() => transport.listSessions(SESSION_PAGE));
+      // The capabilities just read decide the scope for this very first page
+      // (`server` is only committed below), so an older daemon asks exactly the
+      // URL it asked before: `/api/sessions?limit=30`.
+      const sessions = await requests.run(() =>
+        listScoped({ limit: SESSION_PAGE }, info.capabilities),
+      );
       if (get().transport !== transport) return;
       const { sessionOrder } = indexSessions(sessions);
       // Cold start has no local pin intent to protect (`pinVersion` is 0), but
@@ -1151,6 +1266,9 @@ export const useStore = create<WebStore>()((set, get) => {
       if (isMultiAgent(info.capabilities) || hasAgentHistoryCapability(info.capabilities)) {
         void get().loadAgents();
       }
+      // Projects: only a daemon that advertises `projects.list` has the list;
+      // without it the sidebar stays exactly as it was (`projects: null`).
+      if (hasProjectsCapability(info.capabilities)) void get().loadProjects();
 
       // Cold start: snapshot first, then attach the event stream at `last_seq`.
       let since = 0;
@@ -1214,6 +1332,9 @@ export const useStore = create<WebStore>()((set, get) => {
     sessionCursor: null,
     loadingMoreSessions: false,
     sessionLoadError: null,
+    projects: null,
+    projectsError: undefined,
+    selectedProject: readSelectedProject(),
     draftRefill: null,
     providers: null,
     providersDefault: null,
@@ -1310,6 +1431,8 @@ export const useStore = create<WebStore>()((set, get) => {
         agents: null,
         agentsError: undefined,
         agentSelection: null,
+        projects: null,
+        projectsError: undefined,
         sessionHasMore: false,
         sessionCursor: null,
         loadingMoreSessions: false,
@@ -1384,11 +1507,18 @@ export const useStore = create<WebStore>()((set, get) => {
       // §5.1: a job may have started/finished while the page was hidden; the
       // pull is part of the same foreground refresh set (capability-gated).
       const jobsRestore = activeId ? get().loadJobs(activeId, { force: true }) : Promise.resolve();
+      // The project list is a header row, not a panel: it re-reads only on a
+      // daemon that advertises it, and it stays outside the “exactly 2 reads”
+      // promise the session list + tail keep.
+      const projectsRestore = hasProjectsCapability(get().server?.capabilities)
+        ? get().loadProjects()
+        : Promise.resolve();
       await Promise.allSettled([
         get().refreshSessions({ cache: false }),
         refreshActiveTail(),
         queueRestore,
         jobsRestore,
+        projectsRestore,
       ]);
     },
 
@@ -1725,13 +1855,87 @@ export const useStore = create<WebStore>()((set, get) => {
       }
     },
 
+    /* ---------------------------------------------------------- projects */
+
+    loadProjects: async () => {
+      const transport = get().transport;
+      if (!transport) return;
+      // No capability ⇒ no picker and no request at all: an older daemon must
+      // not see one line of traffic this feature added.
+      if (!hasProjectsCapability(get().server?.capabilities)) {
+        set({ projects: null, projectsError: undefined });
+        return;
+      }
+      try {
+        const raw = await requests.run((signal) =>
+          transport.transport.request<unknown>('GET', '/api/projects', undefined, { signal }),
+        );
+        if (get().transport !== transport) return;
+        set({ projects: parseProjects(raw), projectsError: undefined });
+      } catch (error) {
+        if (isAbortError(error)) return;
+        // Silent: a missing project list is a degraded sidebar header, not a
+        // failure the user must dismiss. `null` keeps the switcher absent.
+        set({ projects: null, projectsError: errorMessage(error) });
+      }
+    },
+
+    selectProject: async (id) => {
+      if (!get().transport) return;
+      // The control is not rendered without the capability; this also stops a
+      // stale caller from scoping a daemon that never advertised projects.
+      if (!hasProjectsCapability(get().server?.capabilities)) return;
+      const next = projectQueryValue(id);
+      if (next === get().selectedProject) return;
+      writeSelectedProject(next);
+      // A read that started in the old scope must not land in the new list.
+      requests.abortAll();
+      // The list empties immediately (rows + keyset cursor) — that is what makes
+      // the switch feel atomic. The **open conversation's row** is kept in the
+      // map so the chat does not flash its empty state while the new first page
+      // is in flight; `refreshSessions` below decides whether it stays open.
+      const previous = get().activeSessionId;
+      const previousRow = previous ? get().sessions[previous] : undefined;
+      set({
+        selectedProject: next,
+        sessions: previous && previousRow ? { [previous]: previousRow } : {},
+        sessionOrder: [],
+        pinnedIds: [],
+        activeSessionId: previous,
+        sessionHasMore: false,
+        sessionCursor: null,
+        loadingMoreSessions: false,
+        sessionLoadError: null,
+      });
+      await get().refreshSessions({ cache: false });
+      // The open conversation stays open only when the new page still lists it
+      // (the row kept above must not fool the check: an out-of-scope session is
+      // in the map but not in `sessionOrder`). Otherwise the project's newest
+      // session is opened, so the chat never shows a row this list filtered
+      // out; an empty project leaves the chat on its empty state.
+      const state = get();
+      const listed = state.sessionOrder;
+      const keep =
+        state.activeSessionId && listed.includes(state.activeSessionId)
+          ? state.activeSessionId
+          : (listed[0] ?? undefined);
+      if (previous && previous !== keep) {
+        set((current) => {
+          const sessions = { ...current.sessions };
+          delete sessions[previous];
+          return { sessions, activeSessionId: keep };
+        });
+      }
+      if (keep) await get().selectSession(keep);
+    },
+
     refreshSessions: async (options) => {
       const transport = get().transport;
       if (!transport) return;
       const listVersion = get().pinVersion;
       try {
         const sessions = await requests.run((signal) =>
-          transport.listSessions(SESSION_PAGE, null, { signal, cache: options?.cache }),
+          listScoped({ limit: SESSION_PAGE, before: null, signal, cache: options?.cache }),
         );
         if (get().transport !== transport) return;
         const { sessionOrder } = indexSessions(sessions);
@@ -1783,7 +1987,7 @@ export const useStore = create<WebStore>()((set, get) => {
       set({ loadingMoreSessions: true, sessionLoadError: null });
       try {
         const page = await requests.run((signal) =>
-          transport.listSessions(SESSION_PAGE, cursor, { signal }),
+          listScoped({ limit: SESSION_PAGE, before: cursor, signal }),
         );
         if (get().transport !== transport) return;
         const { sessionOrder: incoming } = indexSessions(page);
@@ -2328,7 +2532,7 @@ export const useStore = create<WebStore>()((set, get) => {
       try {
         const listVersion = get().pinVersion;
         const sessions = await requests.run((signal) =>
-          transport.listSessions(SESSION_PAGE, null, { signal }),
+          listScoped({ limit: SESSION_PAGE, before: null, signal }),
         );
         if (get().transport !== transport) return;
         const { sessionOrder } = indexSessions(sessions);

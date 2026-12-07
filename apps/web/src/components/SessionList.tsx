@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { formatClock } from '../lib/format';
 import { t } from '../lib/i18n';
 import { hasInsightsCapability } from '../lib/insights';
+import { projectSwitcherModel } from '../lib/projects';
 import {
   filterSessions,
   groupSessionList,
@@ -92,6 +93,16 @@ export function SessionList({
   const status = useStore((state) => state.status);
   const server = useStore((state) => state.server);
   const connected = status === 'connected';
+  // Projects: `projects` is `null` on any daemon without `projects.list`, so the
+  // switcher below simply does not exist there (and no request is scoped).
+  const projects = useStore((state) => state.projects);
+  const selectedProject = useStore((state) => state.selectedProject);
+  const selectProject = useStore((state) => state.selectProject);
+  const switcher = projectSwitcherModel({
+    capabilities: server?.capabilities,
+    projects,
+    selected: selectedProject,
+  });
   // Contract gate: a daemon without the capability never advertises the entry
   // (a direct `/insights` visit still renders the "unsupported" state).
   const canInsights = hasInsightsCapability(server?.capabilities);
@@ -344,6 +355,30 @@ export function SessionList({
           </span>
           <span>{onInsights ? t('insights.back') : t('insights.entry')}</span>
         </button>
+      )}
+
+      {/* Projects: one daemon, many projects. Absent (`null`) on a daemon
+          without `projects.list`, which is every pre-project service — the
+          sidebar then renders exactly what it always did. */}
+      {switcher && (
+        <div className="session-project-bar">
+          <label className="session-project-label" htmlFor="nini-project-switcher">
+            {switcher.label}
+          </label>
+          <select
+            id="nini-project-switcher"
+            className="session-project-select"
+            data-testid="project-switcher"
+            value={switcher.selected}
+            onChange={(event) => void selectProject(event.target.value || null)}
+          >
+            {switcher.options.map((option) => (
+              <option key={option.value || 'all'} value={option.value}>
+                {option.label}
+              </option>
+            ))}
+          </select>
+        </div>
       )}
 
       <div className="session-search">

@@ -1,0 +1,417 @@
+/**
+ * Projects (machine → 项目 → 会话) — the pure half of the sidebar's project
+ * picker (`docs/PROJECTS.md` → “Sessions”).
+ *
+ * The daemon owns the model. This module only knows the two additive wire
+ * shapes and the rules a client must not get wrong:
+ *
+ * ```jsonc
+ * // GET /api/projects            capability bit: "projects.list"
+ * { "items": [{ "id": "prj_nini", "path": "/w/nini", "name": "nini",
+ *               "remote": "origin", "last_used": "…", "sessions": 37 }] }
+ *
+ * // GET /api/sessions?project=<id | absolute path>
+ * //   items[] and pinned[] are filtered; an unknown project is
+ * //   404 { "code": "project_not_found" }; **without** `project` the response
+ * //   is byte-identical to the pre-project one.
+ * ```
+ *
+ * Three rules the views and the store rely on:
+ *
+ *   1. **Capability gate.** Without `projects.list` nothing here is used: no
+ *      switcher, and not one request carries `project`. The scope helper
+ *      returns `null`, so the list request stays byte-identical to today's
+ *      (`/api/sessions?limit=30`).
+ *   2. **One scope for every read.** First page, older page, refresh and the
+ *      reconnect rebuild all go through {@link listSessionsFor}, so a project
+ *      switch can never leave one of them unscoped.
+ *   3. **A deleted project is not an error screen.** `404 project_not_found`
+ *      is classified by {@link isProjectGone}; the store drops the stored pick,
+ *      says it once, and answers the call with the unscoped page.
+ *
+ * Dependency-light on purpose (`i18n.ts` + `sessionGroups.ts`) so the node test
+ * compiles it directly; the SDK types below are `import type` (erased before
+ * node sees the file).
+ */
+
+import type { SessionsPage } from '@nini/sdk-ts';
+
+import { t } from './i18n';
+import { projectNameOf } from './sessionGroups';
+
+/** `/api/info.capabilities` entry that advertises `GET /api/projects`. */
+export const PROJECTS_CAPABILITY = 'projects.list';
+
+/** Where the pick survives a reload (`null`/absent ⇒ 全部项目). */
+export const PROJECT_STORAGE_KEY = 'nini.web.project';
+
+/** The capability bit a pre-project daemon simply does not carry. */
+export function hasProjectsCapability(capabilities: unknown): boolean {
+  return Array.isArray(capabilities) && capabilities.includes(PROJECTS_CAPABILITY);
+}
+
+/* ------------------------------------------------------------------ parsing */
+
+function rec(value: unknown): Record<string, unknown> {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function str(value: unknown): string {
+  return typeof value === 'string' ? value : '';
+}
+
+function count(value: unknown): number {
+  const parsed = typeof value === 'number' ? value : Number(value);
+  return Number.isFinite(parsed) ? Math.max(0, Math.trunc(parsed)) : 0;
+}
+
+/** One project row (`id` is the only required field). */
+export interface ProjectEntry {
+  id: string;
+  /** The project root (absolute). Empty when the service sent none. */
+  path: string;
+  /** Display name; falls back to the path's basename, then the id. */
+  name: string;
+  /** `git remote` when the registry knows one. */
+  remote: string | null;
+  /** Sessions the project owns (the switcher's count). */
+  sessions: number;
+}
+
+/**
+ * `GET /api/projects` → rows, in service order (`last_used DESC`). A bare array
+ * and the §11.4 `{items}` envelope are both accepted; a malformed row is
+ * dropped rather than rendered as a nameless entry.
+ */
+export function parseProjects(raw: unknown): ProjectEntry[] {
+  const source = Array.isArray(raw)
+    ? raw
+    : Array.isArray(rec(raw).items)
+      ? (rec(raw).items as unknown[])
+      : [];
+  const projects: ProjectEntry[] = [];
+  for (const item of source) {
+    const row = rec(item);
+    const id = str(row.id).trim();
+    if (!id) continue;
+    const path = str(row.path).trim();
+    const name = str(row.name).trim() || projectNameOf(path) || id;
+    const remote = str(row.remote).trim();
+    projects.push({
+      id,
+      path,
+      name,
+      remote: remote || null,
+      sessions: count(row.sessions),
+    });
+  }
+  return projects;
+}
+
+/* ---------------------------------------------------------------- the scope */
+
+/**
+ * `?project=` value for one selection: the stored id, or `null` for 全部项目
+ * (an empty/blank pick is “all”, never `?project=`).
+ */
+export function projectQueryValue(project: unknown): string | null {
+  return typeof project === 'string' && project.trim() ? project.trim() : null;
+}
+
+/**
+ * The one place a session-list URL is built.
+ *
+ * Without a project the result is **byte-identical** to the URL the pre-project
+ * console sent (`/api/sessions?limit=30[&before=…]`): the parameter is only
+ * appended when a scope was picked, and it comes after `before` so the existing
+ * two-parameter string never shifts.
+ */
+export function sessionsListPath(query: {
+  limit: number;
+  before?: string | null;
+  project?: string | null;
+}): string {
+  const params = new URLSearchParams({ limit: String(query.limit) });
+  if (query.before) params.set('before', query.before);
+  const project = projectQueryValue(query.project);
+  if (project) params.set('project', project);
+  return `/api/sessions?${params.toString()}`;
+}
+
+/** The slice of `NiniClient` the scoped read needs (structural, no SDK import). */
+export interface SessionListClient {
+  listSessions(
+    limit: number,
+    before?: string | null,
+    options?: { signal?: AbortSignal; cache?: boolean },
+  ): Promise<SessionsPage>;
+  transport: {
+    request<T>(
+      method: string,
+      path: string,
+      body?: unknown,
+      options?: { signal?: AbortSignal; cache?: boolean },
+    ): Promise<T>;
+  };
+}
+
+export interface SessionListQuery {
+  /** Page size (`SESSION_PAGE`). */
+  limit: number;
+  /** Opaque keyset cursor; absent on the first page. */
+  before?: string | null;
+  /** Selected project id, or `null`/blank for 全部项目. */
+  project?: string | null;
+  signal?: AbortSignal;
+  cache?: boolean;
+}
+
+/**
+ * One `GET /api/sessions` page, scoped to the picked project.
+ *
+ * Without a project this **delegates to the SDK call** the console has always
+ * made (`client.listSessions(limit, before, …)`), so the wire stays exactly as
+ * it was — this is the “old daemon is byte-identical” guarantee, not a promise.
+ * With a project it asks the transport directly for
+ * `/api/sessions?limit=…&project=…` and folds the body with
+ * {@link parseSessionsPage} (the SDK has no scoped overload yet).
+ */
+export async function listSessionsFor(
+  client: SessionListClient,
+  query: SessionListQuery,
+): Promise<SessionsPage> {
+  const project = projectQueryValue(query.project);
+  if (!project) {
+    return client.listSessions(query.limit, query.before ?? null, {
+      signal: query.signal,
+      cache: query.cache,
+    });
+  }
+  const body = await client.transport.request<unknown>(
+    'GET',
+    sessionsListPath({ limit: query.limit, before: query.before, project }),
+    undefined,
+    { signal: query.signal, cache: query.cache },
+  );
+  return parseSessionsPage(body);
+}
+
+/**
+ * `GET /api/sessions` body → the SDK's `SessionsPage` shape.
+ *
+ * Deliberately a mirror of `NiniClient.listSessions`'s fold: the item array
+ * stands alone (`page.length`, `.map`, spread and old deep-equals keep working)
+ * and `items` / `hasMore` / `nextBefore` / `pinned` ride along **non-enumerable**
+ * — exactly the descriptors the SDK installs, so a scoped page and an unscoped
+ * one are indistinguishable downstream. `pinned` is only added when the service
+ * sent the key: absence means “no news”, never “nothing is pinned”.
+ */
+export function parseSessionsPage(raw: unknown): SessionsPage {
+  const record = rec(raw);
+  const source = Array.isArray(raw)
+    ? raw
+    : Array.isArray(record.items)
+      ? (record.items as unknown[])
+      : [];
+  const page = source.slice() as SessionsPage;
+  const descriptors: PropertyDescriptorMap = {
+    items: { value: page, enumerable: false, configurable: true },
+    hasMore: { value: record.has_more === true, enumerable: false, configurable: true },
+    nextBefore: {
+      value:
+        typeof record.next_before === 'string' && record.next_before ? record.next_before : null,
+      enumerable: false,
+      configurable: true,
+    },
+  };
+  if (Array.isArray(record.pinned)) {
+    descriptors.pinned = {
+      value: record.pinned as unknown[],
+      enumerable: false,
+      configurable: true,
+    };
+  }
+  Object.defineProperties(page, descriptors);
+  return page;
+}
+
+/**
+ * `404 project_not_found` — the project was deleted (or renamed) while it was
+ * selected. Duck-typed so this module never imports the SDK error class: the
+ * store passes a real `NiniApiError`, the node test a plain object.
+ */
+export function isProjectGone(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; status?: unknown; body?: unknown };
+  if (record.code === 'project_not_found') return true;
+  if (record.status !== 404) return false;
+  const body = rec(record.body);
+  return body.code === 'project_not_found';
+}
+
+/* -------------------------------------------------------------- persistence */
+
+function storage(): Storage | undefined {
+  try {
+    return globalThis.localStorage ?? undefined;
+  } catch {
+    // Private mode / disabled storage: the pick simply does not survive reload.
+    return undefined;
+  }
+}
+
+/** The stored project id, or `null` for 全部项目. */
+export function readSelectedProject(): string | null {
+  try {
+    return projectQueryValue(storage()?.getItem(PROJECT_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** Persist the pick (`null` clears it). Never throws. */
+export function writeSelectedProject(id: string | null): void {
+  try {
+    const store = storage();
+    if (!store) return;
+    const value = projectQueryValue(id);
+    if (value) store.setItem(PROJECT_STORAGE_KEY, value);
+    else store.removeItem(PROJECT_STORAGE_KEY);
+  } catch {
+    /* the current page still switches; only persistence is lost */
+  }
+}
+
+/* ------------------------------------------------------------ switcher model */
+
+export interface ProjectSwitcherOption {
+  /** `<option value>` — `''` means 全部项目. */
+  value: string;
+  /** Visible text: `全部项目（73）` / `nini（37）`. */
+  label: string;
+  /** Project name (`''` for 全部项目). */
+  name: string;
+  /** Sessions in scope (the sum for 全部项目). */
+  count: number;
+}
+
+export interface ProjectSwitcher {
+  /** Accessible name of the control. */
+  label: string;
+  options: ProjectSwitcherOption[];
+  /** `''` for 全部项目 — also when the stored id is no longer in the list. */
+  selected: string;
+}
+
+/**
+ * The switcher's view model, or `null` when the daemon has no `projects.list`.
+ *
+ * `null` is the whole “old daemon” story: the sidebar renders no control at
+ * all and every request stays unscoped. The 全部项目 option always comes first;
+ * a stored id that is not in the list selects 全部项目 instead of inventing an
+ * entry (the project request itself is what notices the 404).
+ */
+export function projectSwitcherModel(input: {
+  capabilities: unknown;
+  projects: readonly ProjectEntry[] | null | undefined;
+  selected?: string | null;
+}): ProjectSwitcher | null {
+  if (!hasProjectsCapability(input.capabilities)) return null;
+  const projects = input.projects ?? [];
+  const picked = projectQueryValue(input.selected);
+  const selected = picked && projects.some((project) => project.id === picked) ? picked : '';
+  const total = projects.reduce((sum, project) => sum + project.sessions, 0);
+  return {
+    label: t('project.switcher'),
+    selected,
+    options: [
+      {
+        value: '',
+        label: t('project.option', { name: t('project.all'), count: total }),
+        name: '',
+        count: total,
+      },
+      ...projects.map((project) => ({
+        value: project.id,
+        label: t('project.option', { name: project.name, count: project.sessions }),
+        name: project.name,
+        count: project.sessions,
+      })),
+    ],
+  };
+}
+
+/* ------------------------------------------------------------ session header */
+
+function normalizePath(value: unknown): string {
+  return typeof value === 'string' ? value.replace(/\\/g, '/') : '';
+}
+
+/**
+ * `sessions.path` (relative to the project root, per the model) as shown after
+ * the project name. An absolute path inside the root is shortened the same way;
+ * anything else is shown verbatim (never silently hidden).
+ */
+export function relativeSessionPath(path: unknown, projectPath?: string | null): string | null {
+  const raw = normalizePath(path).trim();
+  if (!raw) return null;
+  const clean = raw.replace(/^\.\//, '').replace(/\/+$/, '');
+  if (!clean || clean === '.') return null;
+  const root = normalizePath(projectPath).trim().replace(/\/+$/, '');
+  if (root && clean === root) return null; // a session at the project root
+  if (root && clean.startsWith(`${root}/`)) return clean.slice(root.length + 1) || null;
+  return clean;
+}
+
+/** `项目名 · 相对路径`, or just the project name when `path` is empty. */
+export function sessionLocationLine(input: {
+  path?: unknown;
+  projectName?: string | null;
+  projectPath?: string | null;
+}): string {
+  const name = (input.projectName ?? '').trim() || projectNameOf(input.projectPath) || '';
+  const relative = relativeSessionPath(input.path, input.projectPath);
+  if (!name) return relative ?? '';
+  return relative ? `${name} · ${relative}` : name;
+}
+
+/** The project a session belongs to: by `project_id`, then the row's own path. */
+export function projectOfSession(
+  projects: readonly ProjectEntry[] | null | undefined,
+  session: { project_id?: unknown; cwd?: string | null } | undefined,
+): ProjectEntry | null {
+  const id = session?.project_id;
+  if (typeof id === 'string' && id) {
+    const hit = (projects ?? []).find((project) => project.id === id);
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * The header's location line — `null` on a daemon without `projects.list`, so
+ * the view keeps rendering exactly the pre-project `· <cwd>` text it always had.
+ *
+ * The project name comes from the loaded list (`project_id`), falling back to
+ * the working directory's basename; the relative part is `session.path`. A row
+ * without a `path` (a project-root session) shows the name alone.
+ */
+export function sessionHeaderLocation(input: {
+  capabilities: unknown;
+  projects: readonly ProjectEntry[] | null | undefined;
+  session: { project_id?: unknown; path?: unknown; cwd?: string | null } | undefined;
+}): string | null {
+  if (!hasProjectsCapability(input.capabilities)) return null;
+  const session = input.session;
+  if (!session) return null;
+  const project = projectOfSession(input.projects, session);
+  const name = project?.name || projectNameOf(session.cwd) || '';
+  const line = sessionLocationLine({
+    path: session.path,
+    projectName: name,
+    projectPath: project?.path,
+  });
+  return line || null;
+}

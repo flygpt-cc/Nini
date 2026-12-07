@@ -446,6 +446,8 @@ test('成功响应 → store 里该会话行被整行替换', async () => {
       kind: undefined,
       label: null,
       parent_id: null,
+      path: undefined,
+      project_id: undefined,
       queue_len: 0,
       subagent_summary: null,
     },
