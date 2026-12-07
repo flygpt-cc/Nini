@@ -35,8 +35,8 @@ from textual.widgets.text_area import TextAreaTheme
 from nini_cli.config import SCROLLBAR_MODES
 from nini_cli.i18n import t
 from nini_cli.tui import blocks as tblocks
+from nini_cli.tui import motion, splash
 from nini_cli.tui import palette as pal
-from nini_cli.tui import splash
 from nini_cli.tui.keymap import ACTIONS, Keymap
 from nini_cli.tui.models import MessageData, PermissionEntry, SessionData, SubagentChild
 from nini_cli.tui.render import (
@@ -1706,6 +1706,59 @@ class TranscriptView(ScrollView):
         if changed:
             self._motion_repaints += 1
             self.refresh()
+        # A live marker row (a background job outliving its turn, say) keeps
+        # ticking on the same timer; there is usually nothing to repaint here.
+        self.tick_running()
+
+    # -- the running marker (10 fps while anything is live) --------------
+    def _block_live(self, block: _Block) -> bool:
+        """True when this block paints a ``running`` marker right now."""
+
+        if self.store is None:
+            return False
+        model = self._model.get(block.message_id)
+        if block.kind == "steers":
+            return self.store.has_pending_steer()
+        if block.kind == "run" and isinstance(model, tblocks.RunBlock):
+            parts = (self.store.parts.get(pid) for pid in model.part_ids)
+            return any(part is not None and part.running for part in parts)
+        if block.kind in {"subagent", "background"}:
+            return int(getattr(model, "running", 0) or 0) > 0
+        return False
+
+    def has_live_markers(self) -> bool:
+        """True while any row would animate (the app arms its motion timer)."""
+
+        return any(self._block_live(block) for block in self._blocks)
+
+    def tick_running(self) -> None:
+        """Advance the running markers on a 10 fps tick (height-neutral).
+
+        Only **collapsed** rows repaint: an expanded run would rebuild every
+        card, so there the marker keeps the existing 1 Hz cadence (the N72 CPU
+        budget — see ``_tick_turn``).  The marker is one cell wide, so a frame
+        never changes a block's height: no re-wrap, only the touched blocks are
+        measured, and the reading position is preserved.
+        """
+
+        if self.store is None:
+            return
+        changed = False
+        for block in self._blocks:
+            if block.message_id in self._expanded_runs:
+                continue
+            if block.message_id in self._expanded_tails:
+                continue
+            if not self._block_live(block):
+                continue
+            block.lines = None
+            block.height = None
+            changed = True
+        if not changed:
+            return
+        self._motion_repaints += 1
+        self._reflow()
+        self.refresh()
 
     @property
     def motion_repaints(self) -> int:
@@ -1815,6 +1868,7 @@ class TranscriptView(ScrollView):
                 width,
                 now=time.monotonic(),
                 phase=self.store.turn_state,
+                marker=motion.marker_at(),
             )
         block.cards = []
         model = self._model.get(block.message_id)
@@ -1834,6 +1888,7 @@ class TranscriptView(ScrollView):
                 duration_ms=self._run_span(model, parts),
                 approved=[pid for pid in model.part_ids if pid in self._approvals_by_part],
                 times=self._part_times(model),
+                marker=motion.marker_at(),
             )
             block.cards = cards
             # §3.2: only a run with calls has a foldable header; a reasoning-only
@@ -1851,6 +1906,7 @@ class TranscriptView(ScrollView):
                 width,
                 console,
                 expanded=block.message_id in self._expanded_tails,
+                marker=motion.marker_at(),
             )
         if block.kind == "background" and isinstance(model, tblocks.BackgroundBlock):
             block.toggle_line = 0 if model.jobs else None
@@ -1859,6 +1915,7 @@ class TranscriptView(ScrollView):
                 width,
                 console,
                 expanded=block.message_id in self._expanded_tails,
+                marker=motion.marker_at(),
             )
         message = self.store.message_by_id.get(block.message_id)
         if message is None:

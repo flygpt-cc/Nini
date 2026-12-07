@@ -579,6 +579,14 @@ class NiniTUIApp(App[None]):
             return "earlier"
         if self.waiting_for_first_token():
             return "waiting"
+        # A background job / subagent can outlive its turn: keep the marker rows
+        # moving on the motion timer when no turn timer is running.
+        if not self.store.turn_is_running():
+            try:
+                if self.transcript.has_live_markers():
+                    return "markers"
+            except Exception:  # noqa: BLE001 — transcript already unmounted
+                return None
         return None
 
     def _sync_motion(self) -> None:
@@ -1504,15 +1512,20 @@ class NiniTUIApp(App[None]):
     def _tick_turn(self) -> None:
         """One animation frame (10 fps): the status row, and cards at 1 Hz.
 
-        The transcript is *not* touched every frame: a long ``bash`` run only
-        needs its own clock to move once a second, and re-laying out a block ten
-        times a second would show up as jitter on a big transcript.
+        The transcript's *marker rows* (a folded run header, a live tail row, a
+        pending steer chip) advance with the same tick — but only while they are
+        collapsed, so the expanded cards keep their 1 Hz clock and a big
+        transcript is not re-laid out ten times a second.
         """
 
         if not self.store.turn_is_running():
             self._stop_turn_timer()
             return
         self._sync_turn_status()
+        try:
+            self.transcript.tick_running()
+        except Exception:  # noqa: BLE001 — cosmetic; can race the app teardown
+            pass
         elapsed = (self.store.turn_elapsed_ms() or 0) // 1000
         if elapsed != self._turn_second:
             self._turn_second = elapsed

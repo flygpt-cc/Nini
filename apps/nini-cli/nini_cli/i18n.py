@@ -335,13 +335,13 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.error.line": ("失败 · {code}", "Failed · {code}"),
     # §5.2 tail rows — aggregates only; the detail lives behind the expand.
     "tui.subagent.row": (
-        "{total} 个子代理 · {running} 运行中",
-        "{total} subagents · {running} running",
+        "{total} 个子代理 · {marker}{running} 运行中",
+        "{total} subagents · {marker}{running} running",
     ),
     "tui.subagent.done": ("{total} 个子代理", "{total} subagents"),
     "tui.background.row": (
-        "{total} 个后台任务 · {running} 运行中",
-        "{total} background jobs · {running} running",
+        "{total} 个后台任务 · {marker}{running} 运行中",
+        "{total} background jobs · {marker}{running} running",
     ),
     "tui.background.done": ("{total} 个后台任务", "{total} background jobs"),
     "tui.background.job": ("{id} · {command} · {status}", "{id} · {command} · {status}"),

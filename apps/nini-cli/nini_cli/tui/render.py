@@ -783,6 +783,7 @@ def render_run(
     duration_ms: int | None = None,
     approved: Iterable[str] = (),
     times: dict[str, str] | None = None,
+    marker: str = "",
 ) -> tuple[list[Strip], list[tuple[str, int, int]]]:
     """One folded tool run: a header row (collapsed) or its cards (expanded).
 
@@ -818,6 +819,9 @@ def render_run(
             copy, ink = _SUMMARY_SEGMENTS[segment.key]
             if not first:
                 head.append(" · ", style=pal.FAINT)
+            if segment.key == "chat.tools.active" and marker:
+                # §4: `running`'s icon is the spinner, painted in the brand ink.
+                head.append(f"{marker} ", style=token_ink("running"))
             head.append(t(copy, n=segment.n), style=_ink(ink))
             first = False
         span = tblocks.format_tool_duration(
@@ -858,8 +862,9 @@ def render_subagent_block(
     console: Console,
     *,
     expanded: bool = False,
+    marker: str = "",
 ) -> list[Strip]:
-    """§5.2 tail row: ``⇉ 3 个子代理 · 1 运行中`` (+ children when expanded)."""
+    """§5.2 tail row: ``⇉ 3 个子代理 · ⠋ 1 运行中`` (+ children when expanded)."""
 
     from nini_cli.tui.session_timeline import child_meta
 
@@ -871,7 +876,13 @@ def render_subagent_block(
     head.append("▾ " if expanded and block.children else "▸ ", style=pal.DIM)
     head.append(f"{tblocks.TOKEN_ICONS['subagent_running']} ", style=token_ink("subagent_running"))
     copy = "tui.subagent.row" if running > 0 else "tui.subagent.done"
-    head.append(t(copy, total=total, running=running), style=token_ink("subagent_running"))
+    # §4: the *running* count carries the spinner; a finished row keeps the kind
+    # glyph alone (`marker` is only painted while `running > 0`).
+    live = f"{marker} " if running > 0 and marker else ""
+    head.append(
+        t(copy, total=total, running=running, marker=live) if running > 0 else t(copy, total=total),
+        style=token_ink("subagent_running"),
+    )
     lines.add(head)
     if expanded:
         for child in list(block.children)[:12]:
@@ -890,8 +901,9 @@ def render_background_block(
     console: Console,
     *,
     expanded: bool = False,
+    marker: str = "",
 ) -> list[Strip]:
-    """§5.2 tail row: ``▣ 2 个后台任务 · 2 运行中`` (+ one row per job)."""
+    """§5.2 tail row: ``▣ 2 个后台任务 · ⠋ 2 运行中`` (+ one row per job)."""
 
     lines = _Lines(console, max(1, width))
     total = max(0, int(block.total))
@@ -904,7 +916,11 @@ def render_background_block(
         style=token_ink("background_running"),
     )
     copy = "tui.background.row" if running > 0 else "tui.background.done"
-    head.append(t(copy, total=total, running=running), style=token_ink("background_running"))
+    live = f"{marker} " if running > 0 and marker else ""
+    head.append(
+        t(copy, total=total, running=running, marker=live) if running > 0 else t(copy, total=total),
+        style=token_ink("background_running"),
+    )
     lines.add(head)
     if expanded:
         for job in list(block.jobs)[:12]:
@@ -989,6 +1005,7 @@ def render_steer_chips(
     *,
     now: float | None = None,
     phase: str = "",
+    marker: str = "",
 ) -> list[Strip]:
     """ADR-0007 §8 delivery chips, one status line (+ the message body) each.
 
@@ -1006,7 +1023,10 @@ def render_steer_chips(
         label.append(INDENT)
         if chip.pending_visible:
             seconds = max(0, int((now or 0.0) - chip.accepted_at))
-            label.append(f"{spinner_glyph(seconds)} ", style=pal.BRAND)
+            # §4: the pending / inflight chip carries the same running marker as
+            # the summary rows (the non-TTY `●` fallback included).
+            glyph = marker or spinner_glyph(seconds)
+            label.append(f"{glyph} ", style=pal.BRAND)
             body_label = steer_chip_label(chip, now=now, phase=phase).lstrip("▸ ").strip()
             label.append(body_label, style=_steer_chip_style(chip))
         else:
