@@ -100,6 +100,8 @@ const {
   COMPOSER_LABEL_SIZE,
   COMPOSER_INPUT_MAX_HEIGHT,
   COMPOSER_INPUT_MAX_LINES,
+  COMPOSER_INPUT_FONT_SIZE,
+  COMPOSER_INPUT_LINE_RATIO,
   COMPOSER_INPUT_LINE_HEIGHT,
   composerWide,
   composerGutter,
@@ -434,29 +436,29 @@ const ipadLandscape = (over = {}) =>
 const ipadSplit = (over = {}) =>
   composerFrame({ paneWidth: 500, windowWidth: 500, safeAreaBottom: 20, keyboardVisible: false, ...over });
 
-test('phone 390: 12pt gutter, 42pt bottom (34 home indicator + 8), card 366', () => {
+test('phone 390: 14pt gutter, 44pt bottom (34 home indicator + 10), card 362', () => {
   const f = phone();
   assert.equal(f.wide, false);
   assert.equal(f.gutter, COMPOSER_GUTTER_NARROW);
-  assert.equal(f.bottom, 34 + COMPOSER_BOTTOM_SAFE_EXTRA); // 42
-  assert.equal(f.cardWidth, 390 - 24);
-  assert.equal(f.sideSpace, 12);
+  assert.equal(f.bottom, 34 + COMPOSER_BOTTOM_SAFE_EXTRA); // 44
+  assert.equal(f.cardWidth, 390 - 28);
+  assert.equal(f.sideSpace, 14);
   assert.equal(f.capped, false);
 });
 
-test('phone 390 + keyboard: margin stays 12 (no 42pt dead gap, no 0pt jump)', () => {
+test('phone 390 + keyboard: margin stays 10 (no 44pt dead gap, no 0pt jump)', () => {
   const f = phone({ keyboardVisible: true });
   assert.equal(f.bottom, COMPOSER_BOTTOM_MIN_NARROW);
-  assert.equal(f.cardWidth, 366);
+  assert.equal(f.cardWidth, 362);
   // The pane is lifted by the keyboard separately; the two never add up.
   assert.ok(f.bottom >= COMPOSER_BOTTOM_MIN_NARROW);
 });
 
-test('iPad 834 portrait (pane 534): 16pt gutters, 28pt bottom, card 502', () => {
+test('iPad 834 portrait (pane 534): 16pt gutters, 30pt bottom, card 502', () => {
   const f = ipadPortrait();
   assert.equal(f.wide, true);
   assert.equal(f.gutter, COMPOSER_GUTTER_WIDE);
-  assert.equal(f.bottom, 20 + COMPOSER_BOTTOM_SAFE_EXTRA); // 28
+  assert.equal(f.bottom, 20 + COMPOSER_BOTTOM_SAFE_EXTRA); // 30
   assert.equal(f.cardWidth, 534 - 32);
   assert.equal(f.sideSpace, 16); // never below 16 → never flush with the sidebar
   assert.equal(f.capped, false);
@@ -468,15 +470,15 @@ test('iPad 1194 landscape (pane 884): card capped at 720 and centred, 82pt each 
   assert.equal(f.sideSpace, (884 - 720) / 2);
   assert.ok(f.sideSpace >= COMPOSER_GUTTER_WIDE);
   assert.equal(f.capped, true);
-  assert.equal(f.bottom, 28);
+  assert.equal(f.bottom, 30);
 });
 
-test('iPad Split View 500pt: phone rules — 12pt gutter, card 476', () => {
+test('iPad Split View 500pt: phone rules — 14pt gutter, card 472', () => {
   const f = ipadSplit();
   assert.equal(f.wide, false);
   assert.equal(f.gutter, COMPOSER_GUTTER_NARROW);
-  assert.equal(f.cardWidth, 500 - 24);
-  assert.equal(f.sideSpace, 12);
+  assert.equal(f.cardWidth, 500 - 28);
+  assert.equal(f.sideSpace, 14);
 });
 
 test('a full-width 834 iPad pane still caps at 720 and centres', () => {
@@ -493,7 +495,7 @@ test('rotation: the same device flips every number instead of keeping a stale on
   assert.notEqual(portrait.sideSpace, landscape.sideSpace);
   // And the gutter class comes from the window, not from a remembered value.
   assert.equal(composerGutter(1194), 16);
-  assert.equal(composerGutter(500), 12);
+  assert.equal(composerGutter(500), 14);
 });
 
 test('card width is monotonic, never flush, never over the pane', () => {
@@ -514,7 +516,7 @@ test('card width is monotonic, never flush, never over the pane', () => {
   assert.equal(composerWide(COMPOSER_WIDE_MIN_WIDTH - 0.5), false);
 });
 
-test('bottom margin: max(floor, safe + 8) hidden, floor only when the keyboard is up', () => {
+test('bottom margin: max(floor, safe + 10) hidden, floor only when the keyboard is up', () => {
   for (const width of [390, 834, 1194, 500]) {
     const wide = composerWide(width);
     const floor = wide ? COMPOSER_BOTTOM_MIN_WIDE : COMPOSER_BOTTOM_MIN_NARROW;
@@ -545,7 +547,7 @@ test('bottom margin: max(floor, safe + 8) hidden, floor only when the keyboard i
   // Landscape iPad: the same home indicator still counts.
   assert.equal(
     composerBottomMargin({ windowWidth: 1194, safeAreaBottom: 20, keyboardVisible: false }),
-    28,
+    30,
   );
 });
 
@@ -565,7 +567,7 @@ test('garbage in, finite frame out (no NaN style reaches the card)', () => {
   }
   // An unmeasured pane falls back to the window width.
   const f = composerFrame({ paneWidth: 0, windowWidth: 390, safeAreaBottom: 34, keyboardVisible: false });
-  assert.equal(f.cardWidth, 366);
+  assert.equal(f.cardWidth, 362);
 });
 
 // ------------------------------------------------------ element sizing
@@ -582,8 +584,10 @@ test('element sizes match the shared spec (32 send / 28 image / 56 chip)', () =>
   assert.equal(COMPOSER_LABEL_SIZE, 11);
   // 1–8 lines, then the input scrolls: 8 × 20 + 2 × 11.
   assert.equal(COMPOSER_INPUT_MAX_LINES, 8);
-  assert.equal(COMPOSER_INPUT_LINE_HEIGHT, 20);
-  assert.equal(COMPOSER_INPUT_MAX_HEIGHT, 8 * 20 + 22);
+  assert.equal(COMPOSER_INPUT_FONT_SIZE, 15.5);
+  assert.equal(COMPOSER_INPUT_LINE_RATIO, 1.45);
+  assert.equal(COMPOSER_INPUT_LINE_HEIGHT, 15.5 * 1.45);
+  assert.equal(COMPOSER_INPUT_MAX_HEIGHT, COMPOSER_INPUT_LINE_HEIGHT * 8 + 22);
 });
 
 test('keyboard-up never covers the card: card bottom sits above the keyboard top', () => {

@@ -104,7 +104,7 @@ const makeStyles = (colors: Palette) =>
     bar: {
       // Same width as the composer card, centred in the same column, 8pt above
       // it (`COMPOSER_QUEUE_GAP`); no horizontal margin of its own, the width
-      // already includes the 16/12pt gutters.
+      // already includes the 16/14pt gutters.
       alignSelf: 'center',
       marginBottom: COMPOSER_QUEUE_GAP,
       paddingHorizontal: spacing.md,
