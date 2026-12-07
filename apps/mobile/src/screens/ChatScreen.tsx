@@ -105,6 +105,7 @@ import {
   checkpointExhaustedFor,
   checkpointsFor,
   getSession,
+  jobsFor,
   messagesFor,
   permissionsFor,
   sessionStatusLabel,
@@ -235,6 +236,10 @@ export function ChatScreen({
    * opening message is the only representation, so the row never reaches `group()`.
    */
   const history = state.history[sessionId];
+  // Design §7: the session's background shell jobs. Pulled by the store (open /
+  // switch, `turn.finished`, foreground resume) and empty on a daemon without
+  // `shell.background` — the capability gate lives in the puller, once.
+  const jobs = useMemo(() => jobsFor(state, sessionId), [state, sessionId]);
   const blocks = useMemo(
     () =>
       group(
@@ -247,9 +252,9 @@ export function ChatScreen({
           events: [],
           // §33: the parent aggregate the session row already carries.
           subagents: subagentSummaryOf(session),
-          // `GET /api/shell/jobs` has no phone client yet — the tail
-          // `background` row stays absent, exactly like the Web console.
-          jobs: [],
+          // §7 / §25: the tail `background` row (second tail block, after
+          // `subagent`). Empty ⇒ no row at all.
+          jobs,
           // No phone switch for system events; Web's default is off (§2.4).
           showSystem: false,
           // §2.4: the pure function cannot see the page boundary — the caller
@@ -257,7 +262,7 @@ export function ChatScreen({
           hasOlder: history?.hasMore === true,
         },
       ),
-    [messages, session, history],
+    [history, jobs, messages, session],
   );
   /**
    * The list is inverted: index 0 renders at the bottom, so `data[0]` is the
