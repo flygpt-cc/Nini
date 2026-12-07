@@ -23,6 +23,7 @@
 | 文件 | ⚠️ 无独立 `nini file` 子命令；会话内由 agent 的 `read`/`write`/`edit` 工具间接读写。`TODO(N24)` 文件浏览/编辑命令 | ✅ `FilePanel`（预览 / 编辑 / diff） | ✅ `FilePanel`：树、内容、`PUT` 保存、diff | ⚠️ `FilesScreen` 只读浏览；`TODO(N24)` 移动端编辑 |
 | 终端（PTY） | `TODO(N24)` 无本地 PTY 子命令（`attach` 是对话，不是 shell） | ✅ `TerminalPanel`（直连 `/api/pty`；中继走桥接 WS 的 `pty.*`） | ✅ `TerminalPanel`：直连 `/api/pty` 或中继 WS `pty.*`（§18） | `TODO(N24)` 无终端页 |
 | 工作区 | ✅ `nini workspace ls/new/use/rm/current`（profile）；`nini workspace list/add/remove`（daemon 可写项目根，R4）；`nini identity show/edit`；与桌面共用 `$NINI_HOME/workspaces/` | ✅ 托盘「工作区」（切换 / 新建）+ 身份编辑器；`src-tauri/src/workspace.rs`，同一布局 | ⚠️ 顶栏只显示工作区名；`TODO(N24)` 切换器 | `TODO(N24)` |
+| 项目（`GET /api/projects`，契约 §37） | ⚠️ 无 `nini ls --project`；`nini --project <name\|id>` 是**全局选项**（改目标项目上下文：显示与 TUI 当前项目块，不是列表筛选）；TUI 侧边栏按 `cwd` 本地分组并显示项目标签，不读 `/api/projects` | ✅ 内嵌 web 的项目下拉（`data-testid="project-switcher"`，同 Web） | ✅ `SessionList` 的项目下拉（`projects.list` 缺位时整条不渲染） | ✅ `ProjectFilterSheet` + 会话列表按项目筛选 |
 | MCP 连接器 | ✅ `nini mcp ls/add/rm/enable/disable/start/stop/restart/tools/logs/test/reload`（走 `/api/mcp/**`） | ✅ 托盘「连接器…」= 连接器市场：列表 / 启停重启 / 工具与日志 / 模板 + JSON 校验 / 只读工具自动放行；`src-tauri/src/connectors.rs` + `connectors_ui.html`，同一份 `mcp.json` | `TODO(N24)` | `TODO(N24)` |
 | 模型 / Provider | ✅ `nini provider ls/import/add/rm/use`、`nini model ls/use`（本地 `$NINI_HOME/providers.json`，0600；导入只读 opencode / cc-switch） | ✅ 内嵌 Web 的 `ModelPicker`（`PUT /api/providers/default`，对新会话热切换） | ✅ `ModelPicker`（`PUT /api/providers/default`） | ✅ `ModelSheet`（同一接口） |
 | 从 opencode 导入 | ✅ `nini import opencode [--dry-run\|--since\|--session\|--no-config\|--json]`（走 `/api/import/opencode`）；`nini doctor` 显示 opencode 库与上次导入时间 | ✅ 托盘「导入 opencode…」= 扫描 / 勾选 / 导入三步窗口；`src-tauri/src/import_window.rs` + `import_ui.html`，同一组 API | `TODO(N24)` | `TODO(N24)` |
@@ -216,6 +217,64 @@
   非工作区模式下 `NINI_HOME/token` 仍然有效；工作区模式下 `nini` 会回退读当前工作区的 `token`。
 - token / doctor：工作区模式下 `nini token` 的展示与 `--rotate`、`nini doctor` 的 token 检查都落在
   `<root>/workspaces/<active>/token`；根目录 `token` 只在没有 active 工作区时作为 legacy 回退。
+
+### 项目（project → many sessions）
+
+一个项目可以有多个会话（契约 §37）。**CLI 目前没有"按项目列出会话"的命令**，项目视图在
+Web 与移动端；CLI 侧能做的只有「告诉这一条命令我看的是哪个项目」。
+
+- **全局选项 `nini --project <name|id>`**（写在子命令之前，如 `nini --project work-notes status`）：
+  只改这条命令的**项目上下文**——显示用的 `project · /abs/root`、以及 TUI 的「当前项目」块
+  归属——**不切换连接**（还是一个 endpoint、一个 token）。取值先查 registry
+  （`~/.nini/projects.json`），查不到再只读查 DB 的 `projects` 行；接受路径 / 完整 id /
+  完整 name / 唯一前缀，多个前缀命中时按"找不到"处理并报 `unknown project`（不猜）：
+
+  ```bash
+  nini --project 9f2c1ab34d5e status     # project 行显示为该项目的 `name · /abs/root`
+  nini --project work-notes              # 打开 TUI，状态栏与「当前项目」块用该项目
+  ```
+
+- **`--project` 不是列表筛选**：它不改变 `nini ls` 的输出内容，也不改 `nini new` 的 `cwd`
+  （`new` 用当前目录，除非显式 `--cwd`）。别把它当「只看这个项目」用。
+
+- **`nini ls` 没有 `--project`**，也不显示项目列（列固定是 `ID / TITLE / STATUS / MSGS /
+  UPDATED`，选项只有 `--limit` 与 `--no-auto-start`）。想按项目筛会话，用 Web 或移动端的
+  项目切换器；CLI 里能拿到的项目信息只有 `nini status` 的 `project · /abs/path` 那一行。
+  服务端侧的筛选入口是 `GET /api/sessions?project=<id|绝对路径>`（契约 §37.2，未知 id 是
+  `404 project_not_found`），CLI 目前没有调用它。
+
+- **TUI 侧边栏按 `cwd` 在本地分组，不查 `/api/projects`**：`cwd` 在项目根下的会话进
+  "当前项目"块，其余按置顶 / 时间线排。行上的项目标签是 `cwd` 的 basename，不是
+  `projects.name`。所以它是「同一批已加载会话的另一种排法」，不是服务端的项目过滤。
+
+- 没实现的能力别去试：`nini ls --project` 会被 Typer 当作未知选项拒绝（exit 2），不是静默
+  忽略。
+
+### 存量会话的项目回填（v5 迁移）
+
+`projects` 表与 `sessions.project_id` / `sessions.path` 是 v5 一起加的，**没有单独的
+`projects_backfill` 命令或模块**。归档发生在两个地方：会话创建 / 改 `cwd` 时在线归档；
+以及 v5 迁移时对 `--source` 指定的**旧目录**做一次项目推断（按 `cwd` 往上找最近的 `.git`
+根，找不到再退回该源的 registry 路径）。已经躺在合并后数据库里、`project_id` 仍为 NULL 的
+行，当前没有任何回填入口——它们在全量列表里在，但在任何项目视图里都不在。
+
+迁移脚本是 `scripts/migrate_v5.py`，**默认 dry-run 且严格只读**：
+
+```bash
+# 只读预演：开每个库都是 mode=ro，不建/不删任何文件；计划可落 JSON 供比对
+python scripts/migrate_v5.py --dry-run
+python scripts/migrate_v5.py --dry-run --json /tmp/plan.json
+
+# 真跑：必须显式 --yes，且目标库不能落在 ~/.nini 下（安全门，防止改写真实状态）
+python scripts/migrate_v5.py --apply --yes --target /tmp/merged/nini.db
+```
+
+- 其它参数：`--home`（默认 `$NINI_HOME` 或 `~/.nini`）、`--source <db>`（可重复，默认在
+  home 下自动发现）、`--backup-dir`、`--duplicate-limit`。
+- 拒绝条件：任一相关状态目录还有守护进程在跑（pid / lock / `/health`）、
+  `migration.json` 已存在且目标库非空（拒绝二次合并）。
+- 退出码：`0` 成功、`2` 用法/安全门拒绝、`3` 有守护进程在跑、`4` 迁移错误
+  （已迁移 / schema 不支持等）。
 
 ### 中继（relay）
 

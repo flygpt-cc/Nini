@@ -1337,3 +1337,172 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 
 
 
+## 37. 项目 → 多个会话（增量，向后兼容）
+
+v5 起「项目」是数据库里的一行，不是进程：一个项目可以有任意多个会话，会话列表能按项目
+过滤。§37 把这条关系补进契约——`GET /api/projects` 回答"有哪些项目、各自几个会话"，
+`GET /api/sessions?project=` 回答"这个项目的会话"，能力位 `projects.list` 告诉客户端
+能不能画这个入口。
+
+**不传 `project` 的会话列表逐字节不变**：`GET /api/sessions` 不带 `?project=` 时，响应
+（`items` / `pinned` / `has_more` / `next_before` / `queue_len`）与 §27 / §32 完全一致，
+老客户端读到的仍是原来那份 JSON。会话的 wire 形状也没有新增 `project_id` / `path` 键
+（§37.4 是数据库列，不是 REST 字段）。
+
+### 37.1 `GET /api/projects`
+
+```
+GET /api/projects
+→ 200 {"items": [{"id", "path", "name", "remote", "last_used", "sessions"}]}
+```
+
+| 字段 | 类型 | 语义 |
+|---|---|---|
+| `id` | string | 项目 id，**12 位十六进制**（`sha256(realpath)[:12]`）。它同时是 `sessions.project_id` 和 `?project=` 接受的值 |
+| `path` | string \| null | 归一化后的绝对根（`realpath`），也是 `projects.path` 的唯一键；同样可作为 `?project=` 的值 |
+| `name` | string | 显示名，`"<basename>-<id 前 8 位>"`；没有名字时是 `""`（不是 null） |
+| `remote` | string \| null | git `origin` 远程（读 `.git/config`，非 git 根为 null） |
+| `last_used` | string \| null | 最近一次**在线**写入（归档会话或登记根）的时间（毫秒 `Z`）；`null` = 没有记录——迁移/导入写入的行不会带这个戳，所以 `null` 不等于"从未用过" |
+| `sessions` | int | **该项目的根会话数**，口径见下 |
+
+- **`sessions` 只数根会话，且只数 core 持有的行**：`parent_id IS NULL`（子代理是父会话
+  的一部分，不是侧边栏的第二行）且 `source IS NULL`（导入镜像如 opencode 的 `oc_*` 副本
+  不算，因为项目视图只问 core，数进去会承诺列表随后拒绝显示的会话）。
+- **顺序**：`last_used DESC`；`last_used` 为 null 的项目排在所有有戳的项目之后；同一时间戳
+  再按 `path` 排，保证顺序是全序（客户端不会看到两次请求之间抖动）。
+- **空表就是 `{"items": []}`（200）**：没登记过项目、runtime 没有 `projects` 表、adapter
+  代理降级，三者同形，**永不报错**——"这台机器还没有项目"是正常状态，客户端不需要特判。
+- 该端点**没有**分页参数（`limit` / `before` 会被忽略，不报错）：项目数是一个人能手数过来的
+  量级，列表一次性返回。
+
+### 37.2 `GET /api/sessions?project=<id | 绝对路径>`
+
+在 §27 的列表上多一个可选查询参数：
+
+```
+GET /api/sessions?project=<id | 绝对路径>&limit=&before=&include=&parent_id=
+```
+
+- **过滤范围是 `items` 和 `pinned` 两块，不是只 `items`**：置顶块必须和 `items` 处在同一个
+  项目里，否则 A 项目的视图会显示 B 项目的置顶（§32 的 `pinned` 因此也接收同一个
+  `project_id`）。
+- **分页语义不变**：`has_more` / `next_before` 只描述**过滤后**的列表，游标在过滤条件内续页
+  （`WHERE project_id = ?` 是每页查询的一部分），所以项目内翻页不重不漏，也不会把别的
+  项目的会话漏进来。"不重不漏"指行不重复、不跳过；一页的条数可能少于 `limit`，见 §37.5-3。
+- **`include` / `parent_id` 与项目过滤正交**：`include=root`（缺省）在项目视图里仍然折叠
+  子代理；`parent_id` 优先于 `include`，且子代理永远不跨项目（`?project=B&parent_id=<A 的
+  父会话>` 得到空列表，而不是 A 的子代理）。
+- **值可以是 id 也可以是绝对路径**：路径先 `realpath` 归一化（`/x/../x`、软链、结尾 `/`
+  都落到同一条 `projects.path`），再匹配；id 先按 id 查，查不到才按路径查。
+- **`project=` 为空串或纯空白 = 不传**（与其它查询参数一致），请求仍是全机器列表。
+
+状态码：
+
+| 场景 | 码 | body |
+|---|---|---|
+| 命中项目 | 200 | §27 的形状，`items` / `pinned` 都在过滤内 |
+| id 或路径不指向任何项目 | 404 | `{"code": "project_not_found", "message": "…"}`，**不带 `items`** |
+| runtime 不能按项目过滤（adapter 代理 / 无 `projects` 能力的旧实现） | 501 | `{"code": "projects_unsupported", "message": "…"}` |
+
+- **404 绝不退化成"返回全部"**：一个以为自己在看某项目的客户端，拿到全机器列表比拿到错误
+  更糟。所以未知 id/路径是 404，响应体里没有 `items` 键。
+- **501 也绝不退化成"忽略参数"**：runtime 没有该能力时（`get_project` 不可调用，或有
+  `get_project` 但列表不能按项目分页），一律 501 `projects_unsupported`，而不是把过滤悄悄
+  丢掉。
+- 404 与 501 是两种不同的失败：404 说"这个项目不在"，501 说"这台守护进程不会"。客户端
+  处理也不同——404 清掉保存的选择并提示一次，501 直接退回扁平列表。
+
+兼容承诺：
+
+| 组合 | 行为 |
+|---|---|
+| 新服务端 + 不带 `?project=` 的请求 | 与 §27 / §32 逐字节一致（含 `pinned` 与 `queue_len`） |
+| 新服务端 + 带 `?project=` | 本节语义 |
+| 老服务端 + 带 `?project=` | 未知查询参数被忽略，返回全机器列表；因此客户端**必须先看能力位**（§37.3），不能盲发 |
+| 老客户端 + 新服务端 | 不发 `?project=` 即回到旧行为；项目字段不在会话 payload 里，无需迁移 |
+
+### 37.3 能力位 `projects.list` 与多 agent 口径
+
+`GET /api/info.capabilities` 增加一个布尔位 `projects.list`。
+
+- **缺该位 = 不要画项目入口**：老守护进程、adapter 代理、没有 `projects` 表的运行时都
+  不宣告它。客户端据此保持扁平列表，而不是渲染一个永远空的"项目"栏。
+- **探测规则与 §32 / §35 同构**：runtime 若显式实现 `projects_supported`，以它的答案为准；
+  没有这个钩子时，才看 `list_projects` 是否可调用。这样 adapter 代理/演示 stub 能诚实地说
+  "不支持"，而不是先宣告再 501。
+- **`/api/projects` 即使能力位缺失也会回 200 `{"items": []}`**：能力位回答的是"这份列表
+  有没有可能非空"，端点本身永远不报错。两者不要混着读。
+
+**多 agent 口径（重要）**：项目属于 **core（内建）profile**，ACP 会话不属于任何项目。
+
+- 连接了 core + ACP 时，`projects.list` 的答案来自**已连上的 core profile**，不是 router
+  自己（router 必须拥有 `list_projects` 才能转发，用它自己的 `callable` 判断会永远为真）。
+  core 没连上、或 core 版本早于项目 API → 不宣告该位。
+- **选中项目时，列表里只有 core 会话**：带 `project_id` 的 `page_sessions` /
+  `list_pinned_sessions` 只问 core，不把 ACP 的并集混进项目视图（混进去会显示这个项目从
+  没持有过的会话）。`has_more` / 游标也来自 core 自己，在过滤内续页。
+- **ACP 会话不会消失**：它们仍在**不带 `project`** 的全量列表里，也仍可按 id 深链打开
+  （`GET /api/sessions/{id}` 200，带 `agent` 字段）。项目视图是"缩小"，不是"替换"。
+- 带 `project` 的列表请求在 router 上是**唯一**能用 `before` 的路径；不带 `project` 的并集
+  列表没有跨 agent 游标，`before` 仍是既有的 501（§27 的既有行为，不是新增限制）。
+
+### 37.4 数据模型
+
+v5 迁移新增一张表与两列（`projects` 表由 `_DDL_V5` 建，`sessions` 的两列同日加入）：
+
+```sql
+CREATE TABLE projects (
+    id             TEXT PRIMARY KEY,
+    path           TEXT UNIQUE,        -- realpath 后的绝对根，唯一
+    name           TEXT NOT NULL DEFAULT '',
+    git_common_dir TEXT,
+    remote         TEXT,
+    created_at     TEXT NOT NULL,
+    last_used      TEXT                 -- 可为 NULL（迁移/导入行没有这个戳）
+);
+
+ALTER TABLE sessions ADD COLUMN project_id TEXT;  -- → projects.id
+ALTER TABLE sessions ADD COLUMN path       TEXT;  -- cwd 相对项目根
+```
+
+`sessions.project_id` 与 `sessions.path` 的语义：
+
+| 列 | 取值 | 含义 |
+|---|---|---|
+| `project_id` | 12 位十六进制 | 会话归档到的项目（= `projects.id`） |
+| `project_id` | `NULL` | **未归档**：该行建立时还不存在项目归档规则（升级前的存量会话），或运行时无法归档 |
+| `path` | `''` | 会话 `cwd` **就是**项目根本身 |
+| `path` | 相对路径 | 会话 `cwd` 在项目根之下，例如 `"packages/core"` |
+| `path` | `NULL` | `cwd` 未知，或该项目没有文件系统根（迁移里的 legacy 项目） |
+
+**归档规则**：会话创建或改 `cwd`（`PATCH /api/sessions/{id}`）时，按 `cwd` 归到**最具体**
+的已注册根（嵌套根里深者胜，与 v5 迁移同一条规则），`path` = `cwd` 相对该根；同一步
+upsert `projects` 行并刷新 `last_used`，所以新会话立刻出现在 `GET /api/projects` 里，
+其 id 也立刻能在 `?project=` 解析。根来自可写根白名单（workspace ∪ 已登记项目根），
+归档**不会扩大**守护进程可写的范围。
+
+`projects` 行还有第二个写入者：**登记一个根**（`POST /api/workspaces`，即
+`nini workspace add`）也会 upsert 该行并写 `last_used`——所以"项目存在但没有会话"
+（`sessions: 0`）是正常状态，不是脏数据。
+
+- 项目属于 **core** 的库：`projects` 表与 `sessions.project_id` 都住在内建 runtime 里，
+  ACP 会话没有这两列的值（未归档）。
+- 两个字段**不在会话的 REST/WS payload 里**：`Session` 模型没有 `project_id` / `path` 键，
+  它们是服务端内部归档状态。客户端只通过 `?project=` 与 `GET /api/projects` 使用它们。
+
+### 37.5 已知限制
+
+1. **升级前的存量会话可能 `project_id` 为 `NULL`**。归档只发生在会话创建/改 `cwd` 时，
+   以及 v5 迁移对 `--source` 旧目录的会话做一次推断（按 `cwd` 找 `.git` 根，找不到再退回
+   该源的 registry 路径）。已经躺在合并后 v5 目标库里、`project_id` 仍为 NULL 的行，
+   当前**没有**单独的"回填"命令，它们不会出现在任何项目视图里（但在全量列表里在）。
+2. **输入框新建会话若客户端未指定 `cwd`，会落到守护进程的 workspace 项目**。`cwd` 缺省时
+   `RootSet.resolve` 回落到 `--workspace`，会话因此归档到 workspace 那个项目，而不是用户
+   正在看的项目——客户端要在新建请求里显式传 `cwd` 才能落到想要的项目。
+3. **多 agent 守护进程上，项目视图的一页可能少于 `limit` 条**。分页在 core 的 SQL 里就按
+   `limit + 1` 取好（`has_more` 也是那一刻算的），之后 router 才把"导入镜像"（`source`
+   非 NULL、属于别的 agent 的副本）从 `items` 里剔掉；被剔的行不会补位，所以
+   `?project=&limit=1` 可能返回 `items: []` 而 `has_more: true`。**终止条件只能看
+   `has_more`，不能用 `items` 为空判断到底**——游标仍在推进，继续翻页最终收敛
+   （实测 16 根会话、1 条镜像时：`limit=1` 翻 15 页拿到 14 条唯一行，无重复）。
+   `sessions` 计数与这个剔除口径一致（只数 `source IS NULL` 的根会话）。

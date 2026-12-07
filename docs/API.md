@@ -1117,7 +1117,8 @@ curl -s -X PUT -H "...": -d '{"path":"notes.md","content":"hi"}' \
   - 不是目录 → `422 unprocessable`。
 - 给了 `root` 时：**相对路径**按该根解析（返回的 `path` 也是相对该根的），**绝对路径**
   必须落在该根内，否则仍是 `403 {"code":"forbidden"}`（`..`、指向根外的符号链接同理）。
-- `path` 是 cwd 相对根的写法与 `sessions.path` 一致：根自己 → `.`。
+- `path` 相对 `root` 解析，根自己写作 `.`；注意这与会话归档用的 `sessions.path` **写法不同**
+  ——后者在项目根上是空串 `""`（见 §14.3）。
 - 能力位：`GET /api/info.capabilities` 含 `files.roots`。
 
 ### 15.5 CLI 自动登记
@@ -1435,3 +1436,96 @@ curl -s -X POST "$BASE/api/sessions/$SID/prompt" \
 - 只有 `prompt.steer` 在、才使用 `delivery:"steer"` / `"break"`；`delivery:"queue"` 可以先发，
   但既然它就是 §10 的 202 语义，缺位时直接用 `queue:true` 更稳。
 - 老客户端忽略上述新事件即回到旧行为；不带 `delivery` 的请求输出与 §10 逐字节一致。
+
+---
+
+## 19. 项目 → 多个会话（`GET /api/projects` + `?project=`，契约 §37）
+
+一个项目可以有任意多个会话。客户端要做的只有两件事：**先列项目**，再**按项目取会话**。
+项目 id 由服务端分配（`GET /api/projects` 返回什么就回传什么），客户端不要自己算、不要假设
+它的格式——它是不透明标识，只是恰好长得像 12 位十六进制。
+
+### 19.1 先看能力位，再决定画不画
+
+```bash
+TOKEN=$(cat ~/.nini/workspaces/default/token)
+BASE=http://127.0.0.1:4096
+
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/info" \
+  | jq 'any(.capabilities[]; . == "projects.list")'
+# → true（有项目入口）
+# → false（老守护进程 / adapter 代理：这台服务没有项目入口）
+```
+
+- `projects.list` **在**：可以画项目列表 / 切换器。
+- `projects.list` **不在**：保持扁平会话列表。**不要发 `?project=`**——老服务端会忽略未知
+  查询参数并返回整个机器的列表，客户端会以为"过滤生效了"，实际看到的是全部。
+- 注意：`GET /api/projects` 在缺位时**也回 200 `{"items": []}`**，所以"列表是空的"不能
+  当作能力判断依据，只能读能力位。
+
+### 19.2 列项目
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/projects" \
+  | jq '.items[] | {id, name, sessions}'
+# → {"id":"9f2c1ab34d5e","name":"nini-9f2c1ab3","sessions":128}
+#   {"id":"0b7e44c9a1d2","name":"work-notes-0b7e44c9","sessions":3}
+```
+
+每一行：`id`（回传给 `?project=`）、`path`（绝对根，也能当 `?project=` 的值）、`name`、
+`remote`（git origin，非 git 为 null）、`last_used`（毫秒 `Z`；迁移/导入的行没有这个戳，
+所以 null 不等于"从未用过"）、`sessions`（该项目**根会话**数，不含子代理、不含导入镜像）。
+
+顺序是 `last_used DESC`，没有戳的项目排最后。没有项目时就是 `{"items": []}`，不是错误。
+
+### 19.3 按项目取会话
+
+```bash
+# 用 19.2 拿到的 id（用 path 也行，服务端会 realpath 归一化后匹配）
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/sessions?project=9f2c1ab34d5e&limit=30" \
+  | jq '{n:(.items|length), pins:(.pinned|length), has_more, next_before}'
+# → {"n":30,"pins":2,"has_more":true,"next_before":"MjAyNi0xMi0wN1Qw…"}
+```
+
+- 过滤同时作用于 `items` **和** `pinned`——项目 A 的视图里不会出现项目 B 的置顶。
+- `has_more` / `next_before` 只描述过滤后的列表；翻页照旧把 `next_before` 原样回传给
+  `before`（§9），游标自动在项目内续页，不重不漏。
+- **判断"到底了"只看 `has_more`，不要看 `items` 是否为空**：多 agent 守护进程会在一页取好
+  之后剔掉"导入镜像"行（别的 agent 的副本），被剔的不会补位，所以某一页可能只有
+  `limit-1` 条，极端情况下 `limit=1` 时这一页是空的但 `has_more` 仍是 `true`。游标照样推进，
+  继续翻即可收敛；用空 `items` 当终止条件会提前停止并漏掉后面所有会话。
+- 其它参数（`include`、`parent_id`）与 `project` 一起用仍然成立，子代理不跨项目。
+- 不传 `project` 的请求与 §9 / §12 逐字节一致——这是兼容承诺，不是"大致相同"。
+
+### 19.4 出错怎么处理
+
+| 码 | `code` | 客户端该做什么 |
+|---|---|---|
+| 404 | `project_not_found` | 这个项目已被删除或改名。清掉保存的选择，**只提示一次**，然后不带 `project` 重新拉列表——不要停在错误页（项目没了不是故障） |
+| 501 | `projects_unsupported` | 这台服务不会按项目过滤。退回扁平列表并隐藏项目入口；不需要重试 |
+
+404 的响应体里**没有 `items`**：服务端宁可报错，也不拿全机器列表冒充项目视图。
+
+### 19.5 老服务端怎么退化
+
+| 服务端 | `projects.list` | `/api/projects` | `?project=` |
+|---|---|---|---|
+| 当前版本（core） | 有 | 真实列表 | 过滤生效 |
+| 老守护进程（无项目 API） | 无 | 200 `{"items": []}` | 忽略参数，返回全量 |
+| adapter 代理 / 无该能力的运行时 | 无 | 200 `{"items": []}` | 501 `projects_unsupported` |
+
+所以正确姿势只有一条：**能力位在 → 用；不在 → 完全不碰 `?project=`**。这样三种服务端上
+客户端行为都正确：有入口的画入口，没入口的画扁平列表，而不会有人以为过滤生效了却看到全量。
+
+### 19.6 一个项目里有多少会话（口径）
+
+`GET /api/projects` 的 `sessions` 与 `?project=` 列表是**两套计数**，不要互相校验得太死：
+
+- `sessions` 是**根会话**数：不含子代理（`parent_id` 非 NULL），不含导入镜像
+  （`source` 非 NULL 的 `oc_*` 副本）——项目视图只问 core，数进去会承诺列表随后拒绝显示的行。
+- `?project=` 的 `items` 在缺省 `include` 下同样只含根会话，但带 `include=all` 时会把子代理
+  也列出来，此时 `items` 的条数会大于 `sessions`。这是预期行为，不是数据不一致。
+- 另外，`items` **不含置顶行**（§12.2：置顶被提到 `pinned` 块里），所以把 `items` 全程翻完
+  再数，得到的数可能略小于 `sessions`；要数"这个项目一共几个会话"用 `sessions`，不要用
+  `items` 的累计条数。
