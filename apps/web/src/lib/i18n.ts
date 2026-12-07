@@ -1316,6 +1316,10 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '该服务不支持在已有会话里切换模型',
     en: 'This service cannot switch the model of an open session',
   },
+  'context.model.agentDisabled': {
+    zh: '该 agent 不支持切换模型',
+    en: 'This agent does not support switching models',
+  },
   'context.model.choose': {
     zh: '切换模型',
     en: 'Switch model',
@@ -1323,6 +1327,10 @@ export const MESSAGES: Record<string, Entry> = {
   'context.steerHint': {
     zh: '⏎ 插话 · ⌘/Ctrl+Enter 排队',
     en: '⏎ steer · ⌘/Ctrl+Enter queue',
+  },
+  'context.steerHint.noQueue': {
+    zh: '⏎ 插话',
+    en: '⏎ steer',
   },
   'session.search.placeholder': {
     zh: '搜索会话',

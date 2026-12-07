@@ -43,6 +43,7 @@ import type { Message } from '../lib/types';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import type { NiniClient } from '../lib/api';
+import { hasSessionAgentCap } from '../lib/agentCaps';
 import { Markdown } from './Markdown';
 import { statusDotClass } from '../lib/sessions';
 import '../styles/running-tasks.css';
@@ -132,12 +133,17 @@ export function RunningTasks() {
     state.activeSessionId ? state.sessions[state.activeSessionId] : undefined,
   );
   const transport = useStore((state) => state.transport);
+  const agents = useStore((state) => state.agents);
   const subagentsEnabled = useStore((state) =>
     Boolean(state.server?.capabilities?.includes(SUBAGENTS_CAPABILITY)),
   );
   const jobsEnabled = useStore((state) =>
     Boolean(state.server?.capabilities?.includes(SHELL_JOBS_CAPABILITY)),
   );
+  // ADR-0006: the subagent段 belongs to the session's agent; the daemon union
+  // (`sessions.subagents`) is not enough. `shell.background` stays daemon-level
+  // (`▣ M` keeps showing on an opencode conversation).
+  const sessionSubagents = subagentsEnabled && hasSessionAgentCap(agents, session, 'sessions.subagents');
 
   // `runningPanelCopy()` reads the active language; this re-renders on flip.
   useLang();
@@ -147,13 +153,16 @@ export function RunningTasks() {
   const { state, controller } = useRunningPanel(
     sessionId,
     transport,
-    subagentsEnabled,
+    sessionSubagents,
     jobsEnabled,
   );
 
   const [open, setOpen] = useState(false);
   const [transcript, setTranscript] = useState<SubagentChild | null>(null);
-  const counts = state.counts;
+  // The badge only paints segments this agent can actually have.
+  const counts = sessionSubagents
+    ? state.counts
+    : { ...state.counts, subagents: 0, total: state.counts.jobs };
   const presence = usePresence(hasRunning(counts));
 
   // Switching sessions closes every surface of the previous one.
@@ -217,6 +226,7 @@ export function RunningTasks() {
         <RunningPanel
           state={state}
           copy={copy}
+          showSubagents={sessionSubagents}
           onClose={() => setOpen(false)}
           onRetry={() => void controller?.refresh()}
           onOpenChild={openTranscript}
@@ -251,6 +261,7 @@ export function RunningTasks() {
 function RunningPanel({
   state,
   copy,
+  showSubagents,
   onClose,
   onRetry,
   onOpenChild,
@@ -259,6 +270,8 @@ function RunningPanel({
 }: {
   state: RunningPanelState;
   copy: ReturnType<typeof runningPanelCopy>;
+  /** ADR-0006: the agent cannot have subagents → no section, no requests. */
+  showSubagents: boolean;
   onClose: () => void;
   onRetry: () => void;
   onOpenChild: (child: SubagentChild) => void;
@@ -270,7 +283,8 @@ function RunningPanel({
     ref.current?.focus();
   }, []);
 
-  const total = state.runningChildren.length + state.runningJobs.length;
+  const total =
+    (showSubagents ? state.runningChildren.length : 0) + state.runningJobs.length;
   const showEmpty = !state.loading && total === 0;
 
   return (
@@ -327,11 +341,12 @@ function RunningPanel({
             </p>
           )}
 
-          <section
-            className="running-section"
-            data-testid="running-section-subagents"
-            aria-label={copy.sectionSubagents(state.runningChildren.length)}
-          >
+          {showSubagents && (
+            <section
+              className="running-section"
+              data-testid="running-section-subagents"
+              aria-label={copy.sectionSubagents(state.runningChildren.length)}
+            >
             <h3 className="running-section-title">{copy.sectionSubagents(state.runningChildren.length)}</h3>
             {state.runningChildren.length === 0 ? (
               <p className="running-panel-note">—</p>
@@ -362,7 +377,8 @@ function RunningPanel({
                 ))}
               </ul>
             )}
-          </section>
+            </section>
+          )}
 
           <section
             className="running-section"

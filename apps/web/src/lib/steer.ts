@@ -52,6 +52,12 @@ export interface ComposerKeyInput {
   busy: boolean;
   /** `prompt.steer` is advertised by `/api/info`. */
   supportsSteer: boolean;
+  /**
+   * `prompt.queue` for **this agent** (`lib/agentCaps.ts`). Omitted means "yes"
+   * (pre-feature callers and the daemon default). When the agent cannot queue,
+   * `ctrl/⌘/Alt+Enter` falls back to a steer instead of promising a queue.
+   */
+  supportsQueue?: boolean;
 }
 
 export interface ComposerKeyDecision {
@@ -76,9 +82,10 @@ export interface ComposerKeyDecision {
  */
 export function resolveComposerEnter(input: ComposerKeyInput): ComposerKeyDecision {
   if (input.key !== 'Enter' || input.shiftKey) return { action: 'none' };
+  const canQueue = input.supportsQueue !== false;
   if (input.busy && input.supportsSteer) {
-    if (input.ctrlKey) return { action: 'submit', delivery: 'queue' };
-    if (input.metaKey || input.altKey) {
+    if (input.ctrlKey && canQueue) return { action: 'submit', delivery: 'queue' };
+    if ((input.metaKey || input.altKey) && canQueue) {
       return { action: 'submit', delivery: 'queue', priority: true };
     }
     return { action: 'submit', delivery: 'steer' };

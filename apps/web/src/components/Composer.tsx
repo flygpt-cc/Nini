@@ -24,6 +24,7 @@ import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
+import { hasSessionAgentCap } from '../lib/agentCaps';
 import { COMMANDS, commandSearchText, type CommandId } from '../lib/composerCommands';
 import { composerVisual, showSteerHint } from '../lib/composerState';
 import {
@@ -191,7 +192,13 @@ export function Composer() {
   const abort = useStore((state) => state.abort);
   /** `prompt.steer` gates every new key/Stop/break behaviour (§5). */
   const capabilities = useStore((state) => state.server?.capabilities);
-  const steerOn = supportsSteer(capabilities);
+  /**
+   * ADR-0006: the daemon union is not this conversation's agent. `steer` and
+   * `queue` are re-read **per session** from `/api/agents` (unknown ⇒ on).
+   */
+  const agents = useStore((state) => state.agents);
+  const steerOn = supportsSteer(capabilities) && hasSessionAgentCap(agents, session, 'prompt.steer');
+  const queueOn = hasSessionAgentCap(agents, session, 'prompt.queue');
   /** Menu copy (group titles, hints) is `t()`-built inside a memo: re-render
    *  and re-compute when the language flips. */
   const lang = useLang();
@@ -1021,6 +1028,7 @@ export function Composer() {
         altKey: event.altKey,
         busy: running,
         supportsSteer: steerOn,
+        supportsQueue: queueOn,
       });
       if (decision.action === 'submit') {
         void submit({ priority: decision.priority, delivery: decision.delivery });
@@ -1037,6 +1045,7 @@ export function Composer() {
   // 2026-12-07：常驻的键盘提示/`输入`标签整行删掉（用户反馈「输入框无用的文案也
   // 去掉」）。键盘只在**真的有用**时说一次：回合运行中且有草稿，会在上下文行尾部
   // 出现 `⏎ 插话 · ⌘/Ctrl+Enter 排队`；`esc 中断` 只在运行中贴在 Stop 旁边。
+  // 该 agent 没有 `prompt.queue` 时只留 `⏎ 插话`（不承诺一个不存在的选项）。
   const steerHint = showSteerHint({ running, hasDraft, steer: steerOn });
 
   return (
@@ -1312,7 +1321,7 @@ export function Composer() {
       {/* 项目 · 路径 / agent / 模型 —— 同一张悬浮卡的下沿（2026-12-07）：
        * 一行弱化文字，用 1px 内分隔与输入区分开，不再是自己一块的兄弟条。
        * `steerHint`：仅「运行中 && 有草稿」时在行尾补一句插话/排队快捷键。 */}
-      <ContextBar steerHint={steerHint} />
+      <ContextBar steerHint={steerHint} steerQueue={queueOn} />
     </div>
   );
 }

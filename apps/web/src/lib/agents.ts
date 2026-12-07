@@ -18,7 +18,14 @@ export interface AgentInfo {
   default: boolean;
   /** Live connection state; `true` when the service omitted the field. */
   running: boolean;
+  /** The bits this agent declared, as a list (legacy readers). */
   capabilities: string[];
+  /**
+   * The same bits as the wire map (`{"tools": true, ...}`) — the per-agent
+   * gate every feature reads (`lib/agentCaps.ts`). Empty when the row sent no
+   * usable capability map; `agentCaps` then treats it as "unknown ⇒ all on".
+   */
+  caps: Record<string, boolean>;
   /** Why the agent cannot serve a turn (spawn/handshake failure), else `null`. */
   error: string | null;
 }
@@ -43,6 +50,30 @@ function str(value: unknown, fallback = ''): string {
 }
 
 /**
+ * `items[].capabilities` as a bit→boolean map.
+ *
+ * The multi-agent wire sends an object (`{"tools": true, ...}`); an older bridge
+ * sent a bare list (every name true). Anything else is an empty map, which
+ * `agentCaps.ts` reads as "unknown — every entry stays visible".
+ */
+export function capabilityMap(value: unknown): Record<string, boolean> {
+  if (Array.isArray(value)) {
+    const map: Record<string, boolean> = {};
+    for (const item of value) if (typeof item === 'string' && item) map[item] = true;
+    return map;
+  }
+  if (value !== null && typeof value === 'object') {
+    const map: Record<string, boolean> = {};
+    for (const [key, bit] of Object.entries(value as Record<string, unknown>)) {
+      if (key && typeof bit === 'boolean') map[key] = bit;
+      else if (key && bit === 1) map[key] = true;
+    }
+    return map;
+  }
+  return {};
+}
+
+/**
  * `true` only when the daemon literally advertises the multi-agent bit.
  *
  * A missing/non-array `capabilities` (pre-capability daemon) and a daemon that
@@ -59,9 +90,12 @@ export function parseAgent(raw: unknown): AgentInfo | null {
   const id = str(r.id).trim();
   if (!id) return null;
   const name = str(r.name).trim() || id;
+  const caps = capabilityMap(r.capabilities);
   const capabilities = Array.isArray(r.capabilities)
     ? r.capabilities.filter((item): item is string => typeof item === 'string')
-    : [];
+    : Object.entries(caps)
+        .filter(([, on]) => on)
+        .map(([bit]) => bit);
   const transport = str(r.transport).trim();
   const error = str(r.error).trim();
   return {
@@ -73,6 +107,7 @@ export function parseAgent(raw: unknown): AgentInfo | null {
     // (or an error string) marks the agent as unavailable.
     running: typeof r.running === 'boolean' ? r.running : true,
     capabilities,
+    caps,
     error: error || null,
   };
 }

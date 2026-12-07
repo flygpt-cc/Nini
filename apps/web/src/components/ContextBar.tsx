@@ -25,6 +25,7 @@ import clsx from 'clsx';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { t } from '../lib/i18n';
+import { modelSwitchBlock } from '../lib/agentCaps';
 import {
   agentChip,
   modelChipLabel,
@@ -33,6 +34,7 @@ import {
   projectChip,
   runProjectMove,
   type ContextProject,
+  type ModelChipMode,
   type ProjectMoveStatus,
 } from '../lib/contextBar';
 import { projectSwitcherModel } from '../lib/projects';
@@ -41,7 +43,10 @@ import { useStore } from '../store/useStore';
 import { ModelPicker } from './ModelPicker';
 import { ProjectMenu } from './ProjectSwitcher';
 
-export function ContextBar({ steerHint = false }: { steerHint?: boolean } = {}) {
+export function ContextBar({
+  steerHint = false,
+  steerQueue = true,
+}: { steerHint?: boolean; steerQueue?: boolean } = {}) {
   // Every label here is copy (`agent 在创建会话时确定…`), so a language flip
   // must re-render the whole bar.
   useLang();
@@ -73,7 +78,19 @@ export function ContextBar({ steerHint = false }: { steerHint?: boolean } = {}) 
     [capabilities, projects, project],
   );
   const agent = useMemo(() => agentChip({ catalogue: agents, session }), [agents, session]);
-  const mode = modelChipMode({ capabilities, hasSession: Boolean(session) });
+  // §35.5 gate: a *session* switches the model only when the daemon AND this
+  // conversation's agent both declare `sessions.model`. The reason decides the
+  // read-only chip's tooltip; the picker is not mounted at all when blocked.
+  const modelBlock = useMemo(
+    () => modelSwitchBlock(capabilities, agents, session, Boolean(session)),
+    [capabilities, agents, session],
+  );
+  const mode: ModelChipMode =
+    modelChipMode({ capabilities, hasSession: Boolean(session) }) === 'switch' && !modelBlock
+      ? 'switch'
+      : 'readonly';
+  const modelTooltip =
+    modelBlock === 'agent' ? t('context.model.agentDisabled') : t('context.model.readonly');
   const readonlyModel = modelChipLabel(session?.model ?? serverModel, t('model.none'));
 
   const [picking, setPicking] = useState(false);
@@ -267,7 +284,7 @@ export function ContextBar({ steerHint = false }: { steerHint?: boolean } = {}) 
             className="context-item context-chip context-model is-readonly"
             data-context="model"
             data-testid="context-model-readonly"
-            title={t('context.model.readonly')}
+            title={modelTooltip}
             aria-label={t('context.model.chip', { model: readonlyModel })}
           >
             <span className="context-chip-text">{readonlyModel}</span>
@@ -277,7 +294,7 @@ export function ContextBar({ steerHint = false }: { steerHint?: boolean } = {}) 
         {/* 唯一保留的键盘提示：运行中 + 有草稿才出现，行尾弱化一句。 */}
         {steerHint && (
           <span className="context-steer-hint" data-composer-steer-hint="1">
-            {t('context.steerHint')}
+            {steerQueue ? t('context.steerHint') : t('context.steerHint.noQueue')}
           </span>
         )}
       </div>

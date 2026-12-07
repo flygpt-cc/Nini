@@ -232,9 +232,9 @@ test('无能力位时动作表不出现「重命名」', () => {
   const hook = readFileSync(path.join(srcDir, 'sessions', 'useSessionActions.ts'), 'utf8');
   assert.match(
     hook,
-    /const \{ deleteSession, setPinned, renameSession, canPin, canRename \} = useStore\(\);/,
+    /const \{ deleteSession, setPinned, renameSession, canPin, canRename, agents \} = useStore\(\);/,
   );
-  assert.match(hook, /const renameAction = canRename;/, '入口由能力位决定');
+  assert.match(hook, /const renameAction = canRenameRow;/, '入口由能力位决定');
   assert.match(hook, /if \(renameAction\) \{\s+buttons\.push\(\{ text: t\('session\.rename'\)/);
   assert.match(hook, /if \(renameAction\) \{\s+options\.push\(t\('session\.rename'\)\);/);
 });

@@ -37,6 +37,12 @@ export interface ComposerGesture {
   hasDraft: boolean;
   /** The press was held past the long-press delay. */
   longPress?: boolean;
+  /**
+   * `prompt.queue` for this agent (`sessions/agentCaps.ts`). Omitted = yes
+   * (pre-feature callers). `false` turns a long-press back into the plain
+   * action instead of sending `delivery:"queue"` to an agent that cannot queue.
+   */
+  queueCapable?: boolean;
 }
 
 /**
@@ -48,12 +54,14 @@ export interface ComposerGesture {
  * today's inert behaviour.
  */
 export function composerAction(input: ComposerGesture): ComposerAction {
+  // No queue for this agent: a hold is just a normal press (no false promise).
+  const longPress = input.longPress === true && input.queueCapable !== false;
   if (!input.capable) {
     if (input.running) return 'abort';
-    return input.longPress ? 'priority' : 'send';
+    return longPress ? 'priority' : 'send';
   }
-  if (!input.running) return input.longPress ? 'priority' : 'send';
-  if (input.longPress) return input.hasDraft ? 'queue' : 'abort';
+  if (!input.running) return longPress ? 'priority' : 'send';
+  if (longPress) return input.hasDraft ? 'queue' : 'abort';
   return input.hasDraft ? 'steer' : 'abort';
 }
 

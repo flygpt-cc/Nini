@@ -42,6 +42,7 @@ from textual.widgets import Input, Static
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash as motion
+from nini_cli.tui.agent_caps import agent_id_of, feature_supported
 from nini_cli.tui.client import (
     ShellCwdRefused,
     TuiClient,
@@ -351,6 +352,9 @@ class NiniTUIApp(App[None]):
         #: `server.hello`; keeping our own copy means a hello that omits the
         #: list cannot silently hide the pin entry.
         self.capabilities: list[str] = []
+        #: `/api/info.agents` — ADR-0006 per-agent capability maps. Kept here
+        #: (not on `store.server`) because `server.hello` replaces that dict.
+        self.agents: Any = None
         self._bootstrapping = False
         self._exiting = False
         self._last_change: Change | None = None
@@ -693,6 +697,10 @@ class NiniTUIApp(App[None]):
                 caps = info.get("capabilities")
                 if isinstance(caps, list):
                     self.capabilities = [str(item) for item in caps if isinstance(item, str)]
+                # ADR-0006: the per-agent maps ride on `/api/info.agents`; keep
+                # them across `server.hello` (which replaces `store.server`).
+                if isinstance(info.get("agents"), (dict, list)):
+                    self.agents = info.get("agents")
                 # `/api/info` carries the live budget (§24); the ws hello may
                 # not.  Either way the bar goes determinate only when told.
                 self.store.set_max_iterations(info.get("max_iterations"))
@@ -1341,6 +1349,41 @@ class NiniTUIApp(App[None]):
         except Exception:  # noqa: BLE001 — before mount / teardown race
             return False
 
+    # ---------------------------------------------------- per-agent capability
+    def agent_catalogue(self) -> object:
+        """`/api/info.agents` (`{items, default}`) — `None` on a single agent.
+
+        The TUI reads it from the server snapshot the stream/store already
+        holds; nothing new is fetched (an older daemon simply has no key, which
+        means "unknown ⇒ every entry stays on").
+        """
+
+        server = self.store.server if isinstance(self.store.server, dict) else {}
+        return self.agents if self.agents is not None else server.get("agents")
+
+    def active_agent(self, session: SessionData | None = None) -> str | None:
+        sess = session if session is not None else self.store.active
+        return agent_id_of(sess)
+
+    def agent_supports(self, feature: str, session: SessionData | None = None) -> bool:
+        """Per-agent gate for a named feature (`model` / `pin` / …)."""
+
+        return feature_supported(self.agent_catalogue(), self.active_agent(session), feature)
+
+    def agent_unavailable(
+        self, feature: str, session: SessionData | None = None
+    ) -> str | None:
+        """The one line a disabled entry shows, or `None` when it is available."""
+
+        if self.agent_supports(feature, session):
+            return None
+        return t("tui.agent.unsupported", feature=t(f"tui.feature.{feature}"))
+
+    def subagents_supported(self, session: SessionData | None = None) -> bool:
+        """ADR-0006: does this session's agent have `sessions.subagents`?"""
+
+        return self.agent_supports("subagents", session)
+
     def pin_capable(self) -> bool:
         """Contract §32 pin is opt-in: advertise bit *and* client method.
 
@@ -1374,6 +1417,9 @@ class NiniTUIApp(App[None]):
         if isinstance(advertised, list):
             capabilities.update(str(item) for item in advertised if isinstance(item, str))
         if "prompt.steer" not in capabilities:
+            return False
+        # ADR-0006: the union bit is not this conversation's agent.
+        if not self.agent_supports("steer"):
             return False
         client = self._client
         return client is not None and supports(client, "prompt_steer")
@@ -2236,6 +2282,10 @@ class NiniTUIApp(App[None]):
         if session is None:
             self._toast(t("tui.noSessionToRename"))
             return
+        reason = self.agent_unavailable("rename", session)
+        if reason is not None:
+            self._toast(reason, severity="warning")
+            return
         self.push_screen(RenameScreen(session.title), self._rename_result)
 
     def _act_session_delete(self, action_id: str = "") -> None:
@@ -2259,6 +2309,10 @@ class NiniTUIApp(App[None]):
         if not self.pin_capable():
             self._toast(t("tui.pinUnsupported"))
             return
+        reason = self.agent_unavailable("pin", session)
+        if reason is not None:
+            self._toast(reason, severity="warning")
+            return
         self.run_worker(self._toggle_pin(session.id), name="pin")
 
     async def _toggle_pin(self, session_id: str) -> None:
@@ -2270,6 +2324,10 @@ class NiniTUIApp(App[None]):
 
         session = self.store.sessions.get(session_id)
         if session is None:
+            return
+        reason = self.agent_unavailable("pin", session)
+        if reason is not None:
+            self._toast(reason, severity="warning")
             return
         previous = session.pinned_at
         pinned = not session.pinned
@@ -2292,12 +2350,20 @@ class NiniTUIApp(App[None]):
     def _act_model_list(self, action_id: str = "") -> None:
         if self._modal_open():
             return
+        reason = self.agent_unavailable("model")
+        if reason is not None:
+            self._toast(reason, severity="warning")
+            return
         self.push_screen(
             ModelsScreen(self._known_models(), self.store.model_name()),
             self._model_result,
         )
 
     def _act_model_cycle(self, action_id: str = "") -> None:
+        reason = self.agent_unavailable("model")
+        if reason is not None:
+            self._toast(reason, severity="warning")
+            return
         models = self._known_models()
         if not models:
             self._toast(t("tui.noModel"))
@@ -3692,7 +3758,22 @@ class NiniTUIApp(App[None]):
             await self._notice(t("tui.mcpNotice"))
             return
         if name == "model":
+            reason = self.agent_unavailable("model")
+            if reason is not None:
+                await self._notice(reason)
+                return
             self._act_model_list()
+            return
+        if name == "pin":
+            reason = self.agent_unavailable("pin")
+            if reason is not None:
+                await self._notice(reason)
+                return
+            session = self.store.active
+            if session is None:
+                await self._notice(t("tui.noSessionToPin"))
+                return
+            self.run_worker(self._toggle_pin(session.id), name="pin")
             return
         if name == "stop":
             self._interrupt()

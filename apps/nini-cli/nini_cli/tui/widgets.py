@@ -1611,6 +1611,13 @@ class TranscriptView(ScrollView):
         window = store.window()
         session = store.active
         subagents = session.subagent_summary if session is not None else None
+        if subagents is not None:
+            # ADR-0006: no `sessions.subagents` for this agent ⇒ no tail block
+            # (opencode never has children). Unknown agent keeps today's row.
+            app = self._app_or_none()
+            supported = getattr(app, "subagents_supported", None)
+            if callable(supported) and not supported(session):
+                subagents = None
         jobs = tuple(store.shell_jobs.values()) if self._shell_background() else ()
         return tblocks.group(
             entries,
@@ -3307,6 +3314,7 @@ COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("sessions", "tui.cmd.sessions"),
     PaletteCommand("project", "tui.cmd.project"),
     PaletteCommand("model", "tui.cmd.model"),
+    PaletteCommand("pin", "tui.cmd.pin"),
     PaletteCommand("queue", "tui.cmd.queue"),
     PaletteCommand("files", "tui.cmd.files"),
     PaletteCommand("terminal", "tui.cmd.terminal"),

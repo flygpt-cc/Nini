@@ -620,6 +620,17 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "Run `nini import opencode` in a terminal (interactive import is not in the TUI yet).",
     ),
     "tui.commandNotImplemented": ("命令 /{name} 尚未实现", "command /{name} is not implemented"),
+    "tui.agent.unsupported": (
+        "该 agent 不支持{feature}",
+        "this agent does not support {feature}",
+    ),
+    "tui.feature.model": ("切换模型", "switching models"),
+    "tui.feature.pin": ("置顶", "pinning"),
+    "tui.feature.rename": ("重命名", "renaming"),
+    "tui.feature.subagents": ("子代理", "subagents"),
+    "tui.feature.steer": ("中途插话", "mid-turn steering"),
+    "tui.feature.queue": ("排队", "queueing"),
+    "tui.feature.loop": ("循环模式", "loop mode"),
     # ------------------------------------------------------------ CLI: help
     "cli.help.root": (
         "Nini — 在任何地方控制你的编码 agent。",
@@ -1269,6 +1280,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.cmd.sessions": ("切换会话", "Switch session"),
     "tui.cmd.project": ("按项目筛选会话", "Filter sessions by project"),
     "tui.cmd.model": ("查看当前模型", "Model"),
+    "tui.cmd.pin": ("置顶 / 取消置顶当前会话", "Pin / unpin this session"),
     "tui.cmd.queue": ("发送队列（插队 / 删除）", "Prompt queue"),
     "tui.cmd.files": ("查看工作区文件", "Files"),
     "tui.cmd.terminal": ("内嵌终端", "Terminal"),

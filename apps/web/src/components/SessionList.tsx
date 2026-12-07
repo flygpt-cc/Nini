@@ -3,6 +3,7 @@ import { Fragment, useCallback, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 
 import { formatClock } from '../lib/format';
+import { hasSessionAgentCap } from '../lib/agentCaps';
 import { t } from '../lib/i18n';
 import { hasInsightsCapability } from '../lib/insights';
 import { projectSwitcherModel } from '../lib/projects';
@@ -93,6 +94,7 @@ export function SessionList({
   const loadError = useStore((state) => state.sessionLoadError);
   const status = useStore((state) => state.status);
   const server = useStore((state) => state.server);
+  const agents = useStore((state) => state.agents);
   const connected = status === 'connected';
   // Projects: `projects` is `null` on any daemon without `projects.list`, so the
   // switcher below simply does not exist there (and no request is scoped).
@@ -200,6 +202,12 @@ export function SessionList({
   // Contract §35: an older daemon does not advertise renaming — hide the entry
   // instead of showing a button that would 501.
   const canRename = connected && Boolean(server?.capabilities?.includes('sessions.rename'));
+  // ADR-0006: the bits above are the daemon union. A row also needs its own
+  // agent to declare the bit (unknown agent / no catalogue ⇒ keep visible).
+  const rowCanPin = (session: Session): boolean =>
+    canPin && hasSessionAgentCap(agents, session, 'sessions.pin');
+  const rowCanRename = (session: Session): boolean =>
+    canRename && hasSessionAgentCap(agents, session, 'sessions.rename');
 
   const searching = query.trim().length > 0;
   // Search filters both halves; the group builder then removes any id that the
@@ -460,7 +468,11 @@ export function SessionList({
                 const sessionProject = projectNameOf(session.cwd);
                 const pinned = isPinnedSession(session);
                 const active = session.id === activeId;
-                const summary = summaries.get(session.id) ?? null;
+                const rowPin = rowCanPin(session);
+                const rowRename = rowCanRename(session);
+                const summary = hasSessionAgentCap(agents, session, 'sessions.subagents')
+                  ? (summaries.get(session.id) ?? null)
+                  : null;
                 const unfoldedHere = Boolean(unfolded[session.id]);
                 const inlineChildren = summary ? inlineChildList(summary) : [];
                 return (
@@ -473,7 +485,7 @@ export function SessionList({
                       )}
                       data-session-id={session.id}
                       data-pinned={pinned ? 'true' : undefined}
-                      data-can-rename={canRename ? 'true' : undefined}
+                      data-can-rename={rowRename ? 'true' : undefined}
                       data-subagents={summary ? summary.total : undefined}
                     >
                       <button
@@ -505,7 +517,7 @@ export function SessionList({
                           )}
                         </span>
                       </button>
-                      {canPin && (
+                      {rowPin && (
                         <button
                           type="button"
                           className="session-action session-pin-toggle"
@@ -525,7 +537,7 @@ export function SessionList({
                           <PinIcon filled={pinned} size={14} />
                         </button>
                       )}
-                      {canRename && (
+                      {rowRename && (
                         <button
                           type="button"
                           className="session-action session-rename-toggle"

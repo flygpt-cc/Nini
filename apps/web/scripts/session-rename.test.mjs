@@ -177,11 +177,11 @@ test('无能力位时两个入口都不渲染', () => {
     list,
     /const canRename = connected && Boolean\(server\?\.capabilities\?\.includes\('sessions\.rename'\)\)/,
   );
-  assert.match(list, /\{canRename && \(/, '列表行的重命名按钮受能力位门控');
+  assert.match(list, /\{rowRename && \(/, '列表行的重命名按钮受能力位门控');
   assert.match(list, /data-testid=\{`session-rename-\$\{session\.id\}`\}/);
 
   assert.match(chat, /state\.server\?\.capabilities\?\.includes\('sessions\.rename'\)/);
-  assert.match(chat, /\{canRename && \(/, '会话头部的重命名按钮受能力位门控');
+  assert.match(chat, /\{sessionCanRename && \(/, '会话头部的重命名按钮受能力位门控');
   assert.match(chat, /data-testid="chat-rename"/);
   // Both entries open the same dialog.
   assert.match(list, /<SessionRenameDialog/);

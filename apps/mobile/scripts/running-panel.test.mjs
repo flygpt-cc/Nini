@@ -459,7 +459,11 @@ test('8. 空态：当前没有未结束的任务', async () => {
   const panel = await source(PANEL);
   assert.match(panel, /testID="running-empty"/);
   assert.match(panel, /\{loaded && empty \? \(/);
-  assert.match(panel, /const empty = data\.subagents\.length === 0 && data\.jobs\.length === 0;/);
+  // ADR-0006: an agent without subagents has no 子代理段, so only jobs count.
+  assert.match(
+    panel,
+    /const empty =\n    \(canSubagents \? data\.subagents\.length === 0 : true\) && data\.jobs\.length === 0;/,
+  );
 
   try {
     setLang('en');
