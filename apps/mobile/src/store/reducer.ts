@@ -27,6 +27,16 @@ import type {
 import { PROTOCOL_VERSION, SEQ_SHARED_FRAMES } from '../api/types';
 import { t } from '../i18n';
 import { applyQueueEventTo, normalizeQueueItems, type QueueItem } from '../queue/state';
+import {
+  applySteerPatch,
+  chipFromRow,
+  evictedFrom,
+  isSteerRow,
+  retractChip,
+  steerPatchFromEvent,
+  upsertChip,
+  type SteerChip,
+} from './steers';
 import { protectPinnedRows, withPinnedAt } from '../sessions/pin';
 import { parseSubagentSummary } from '../sessions/subagents';
 import { withSessionTitle } from '../sessions/rename';
@@ -114,6 +124,20 @@ export interface ChatState {
   checkpoints: Record<string, CheckpointRecord[]>;
   /** Contract §34: the turn of this session ended at the continuation cap. */
   checkpointExhausted: Record<string, CheckpointExhausted>;
+  /**
+   * ADR-0007: the delivery chips of each session, acceptance order. A steer's
+   * wire row is hidden from the transcript — the chip under the turn's opening
+   * user message is its only representation (§8).
+   */
+  steers: Record<string, SteerChip[]>;
+  /**
+   * ADR-0007: ids the user withdrew locally. Every upsert refuses these, so a
+   * replayed `message.updated` cannot resurrect a chip that was taken back
+   * (stage 3 has no server-side retract verb — TUI does the same).
+   */
+  steerRetracted: Record<string, string[]>;
+  /** ADR-0007 §7.6: `turn.finished.steers_evicted` per session (details only). */
+  steerEvicted: Record<string, number>;
 }
 
 export type ChatAction =
@@ -139,6 +163,13 @@ export type ChatAction =
   | { type: 'session-deleted'; sessionId: string }
   /** Replace one session's waiting prompts (202 response, GET fallback). */
   | { type: 'queue'; sessionId: string; items: QueueItem[] }
+  /** ADR-0007: one send / break response became visible (idempotent upsert). */
+  | { type: 'steer-upsert'; sessionId: string; chip: SteerChip }
+  /**
+   * ADR-0007 撤回: hide the chip and remember the id so no replay revives it.
+   * Local-only — the refill of the composer is the screen's business.
+   */
+  | { type: 'steer-retract'; sessionId: string; messageId: string }
   | { type: 'permission-resolved'; id: string }
   | { type: 'resync-done' }
   | { type: 'error'; code: string; message: string; retryable?: boolean }
@@ -165,6 +196,9 @@ export const initialChatState: ChatState = {
   queues: {},
   checkpoints: {},
   checkpointExhausted: {},
+  steers: {},
+  steerRetracted: {},
+  steerEvicted: {},
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -188,7 +222,9 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     sessionId in state.queues ||
     sessionId in state.history ||
     sessionId in state.checkpoints ||
-    sessionId in state.checkpointExhausted;
+    sessionId in state.checkpointExhausted ||
+    sessionId in state.steers ||
+    sessionId in state.steerEvicted;
   if (!known) return state;
   const sessions = { ...state.sessions };
   delete sessions[sessionId];
@@ -205,6 +241,13 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
   delete checkpoints[sessionId];
   const checkpointExhausted = { ...state.checkpointExhausted };
   delete checkpointExhausted[sessionId];
+  // ADR-0007: chips and their retraction marks die with the transcript too.
+  const steers = { ...state.steers };
+  delete steers[sessionId];
+  const steerRetracted = { ...state.steerRetracted };
+  delete steerRetracted[sessionId];
+  const steerEvicted = { ...state.steerEvicted };
+  delete steerEvicted[sessionId];
   // Policy-approval counters are folded under `session|turn|tool|scope`.
   const policyCounts: ChatState['policyCounts'] = {};
   for (const [key, count] of Object.entries(state.policyCounts)) {
@@ -219,6 +262,9 @@ export function dropSession(state: ChatState, sessionId: string): ChatState {
     turnKey,
     checkpoints,
     checkpointExhausted,
+    steers,
+    steerRetracted,
+    steerEvicted,
     policyCounts,
     // §23: session scopes die with the session; its approval cards must too.
     permissions: state.permissions.filter((item) => item.session !== sessionId),
@@ -349,6 +395,78 @@ function withToolState(
 
 /* -------------------------------------------------------------- event apply */
 
+/** Timestamp (ms) a row / event carries; `0` when unparseable. */
+function stampOf(value: unknown): number {
+  if (typeof value !== 'string') return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+/** The rows a chip can be built from (the slice `chipFromRow` reads). */
+interface SteerRowLike {
+  id: string;
+  role?: string;
+  data?: unknown;
+  parts?: Array<{ text?: string | null }> | null;
+  created_at?: unknown;
+}
+
+/**
+ * Upsert chips for the steer rows among `rows`.
+ *
+ * Idempotent by construction: `message.updated` after `turn.steered` merges into
+ * the same chip (the state never walks back), and a retracted id is refused by
+ * `upsertChip`, so a replay cannot resurrect a withdrawn chip.
+ */
+function syncSteerChips(
+  state: ChatState,
+  sessionId: string,
+  rows: ReadonlyArray<SteerRowLike>,
+): ChatState {
+  const retracted = state.steerRetracted[sessionId] ?? [];
+  let chips = state.steers[sessionId] ?? [];
+  let changed = false;
+  for (const row of rows) {
+    const chip = chipFromRow(row, stampOf(row.created_at));
+    if (!chip) continue;
+    const next = upsertChip(chips, chip, retracted);
+    if (next !== chips) {
+      chips = next;
+      changed = true;
+    }
+  }
+  if (!changed) return state;
+  return { ...state, steers: { ...state.steers, [sessionId]: chips } };
+}
+
+/** Session a `turn.*` steer event belongs to: envelope → chip owner. */
+function steerEventSession(state: ChatState, event: EventEnvelope, messageId: string): string {
+  if (typeof event.session === 'string' && event.session) return event.session;
+  const data = (event.data ?? {}) as { session_id?: unknown; session?: unknown };
+  if (typeof data.session_id === 'string' && data.session_id) return data.session_id;
+  if (typeof data.session === 'string' && data.session) return data.session;
+  for (const [sessionId, chips] of Object.entries(state.steers)) {
+    if (chips.some((chip) => chip.messageId === messageId)) return sessionId;
+  }
+  return '';
+}
+
+/** Apply one steer transition event to this session's chips. */
+function applySteerEvent(state: ChatState, event: EventEnvelope): ChatState {
+  const patch = steerPatchFromEvent(event);
+  if (!patch) return state;
+  const sessionId = steerEventSession(state, event, patch.messageId);
+  if (!sessionId) return state;
+  const chips = state.steers[sessionId] ?? [];
+  const retracted = state.steerRetracted[sessionId] ?? [];
+  // Timestamp 0: a chip created straight from an event has no acceptance
+  // instant; the message row that follows carries `created_at` and the chip
+  // keeps the earlier stamp (`upsertChip` never moves `acceptedAt` forward).
+  const next = applySteerPatch(chips, patch, retracted, 0);
+  if (next === chips) return state;
+  return { ...state, steers: { ...state.steers, [sessionId]: next } };
+}
+
 export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
   if (!event || typeof event.type !== 'string') return state;
   const version = typeof event.v === 'number' ? event.v : PROTOCOL_VERSION;
@@ -410,14 +528,22 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       const message = (event.data as MessagePayload).message;
       if (!message || !message.id || !message.session) return base;
       const next = withMessage(base, message);
+      // ADR-0007: a steer row carries `data.steer_of` — it becomes a chip on
+      // the turn's opening message, not a turn of its own.
+      const merged = next.messages[message.session]?.find((item) => item.id === message.id);
+      const withChips = merged ? syncSteerChips(next, message.session, [merged]) : next;
       // A new user message opens a turn: policy counts start over under its id.
-      if (message.role !== 'user') return next;
+      if (message.role !== 'user') return withChips;
+      // A steer row is delivered *inside* the running turn: it must not move
+      // the turn key or clear the continuation cap (TUI store does the same).
+      const steerRow = merged ? isSteerRow(merged) : false;
+      if (steerRow) return withChips;
       // Contract §34: the user resumed, so the continuation cap is behind us.
-      const checkpointExhausted = { ...next.checkpointExhausted };
+      const checkpointExhausted = { ...withChips.checkpointExhausted };
       delete checkpointExhausted[message.session];
       return {
-        ...next,
-        turnKey: { ...next.turnKey, [message.session]: message.id },
+        ...withChips,
+        turnKey: { ...withChips.turnKey, [message.session]: message.id },
         checkpointExhausted,
       };
     }
@@ -523,6 +649,12 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
         },
       };
     }
+    // ADR-0007: chips are the one visible representation of a steer / break.
+    case 'turn.steered':
+    case 'turn.steer_dropped':
+    case 'turn.broken':
+    case 'turn.break_failed':
+      return applySteerEvent(base, event);
     // Contract §34: only `checkpoint_exhausted` adds the 「继续」 action; every
     // other reason ends the turn normally and clears a stale bar.
     case 'turn.started':
@@ -535,7 +667,16 @@ export function applyEvent(state: ChatState, event: EventEnvelope): ChatState {
       const checkpointExhausted = { ...base.checkpointExhausted };
       if (exhausted) checkpointExhausted[sessionId] = exhausted;
       else delete checkpointExhausted[sessionId];
-      return { ...base, checkpointExhausted };
+      // ADR-0007 §7.6: steers pushed out of the context window are counted.
+      // §8: the phone shows the line in the details sheet, never in the chat.
+      const steerEvicted = { ...base.steerEvicted };
+      if (event.type === 'turn.started') delete steerEvicted[sessionId];
+      else {
+        const evicted = evictedFrom(event.data);
+        if (evicted > 0) steerEvicted[sessionId] = evicted;
+        else delete steerEvicted[sessionId];
+      }
+      return { ...base, checkpointExhausted, steerEvicted };
     }
     // Contract §28: the queue is authoritative on the wire, so every queue
     // event patches this session's list; an unknown `queue.*` name is ignored.
@@ -614,11 +755,17 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
     case 'session':
       return upsertSession(state, action.session);
     case 'messages':
-      return mergeMessages(state, action.sessionId, action.messages);
+      return syncSteerChips(
+        mergeMessages(state, action.sessionId, action.messages),
+        action.sessionId,
+        action.messages,
+      );
     case 'snapshot': {
       // v1.1 §11: snapshot rebuilds the session and advances the WS cursor.
       const { session, messages, last_seq } = action.snapshot;
-      const next = mergeMessages(upsertSession(state, session), session.id, messages);
+      const merged = mergeMessages(upsertSession(state, session), session.id, messages);
+      // ADR-0007: a cold start must paint the chips of steers it already has.
+      const next = syncSteerChips(merged, session.id, messages);
       const lastSeq =
         typeof last_seq === 'number' && last_seq > next.lastSeq
           ? Math.floor(last_seq)
@@ -702,6 +849,28 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
           [action.sessionId]: normalizeQueueItems(action.items),
         },
       };
+    case 'steer-upsert': {
+      const chips = state.steers[action.sessionId] ?? [];
+      const retracted = state.steerRetracted[action.sessionId] ?? [];
+      const next = upsertChip(chips, action.chip, retracted);
+      if (next === chips) return state;
+      return { ...state, steers: { ...state.steers, [action.sessionId]: next } };
+    }
+    case 'steer-retract': {
+      const chips = state.steers[action.sessionId] ?? [];
+      const result = retractChip(chips, action.messageId);
+      const retracted = state.steerRetracted[action.sessionId] ?? [];
+      const marks = retracted.includes(action.messageId)
+        ? retracted
+        : [...retracted, action.messageId];
+      // The mark is written even when the chip had already vanished: the
+      // message replay must stay hidden either way.
+      return {
+        ...state,
+        steers: { ...state.steers, [action.sessionId]: result.chips },
+        steerRetracted: { ...state.steerRetracted, [action.sessionId]: marks },
+      };
+    }
     case 'permission-resolved':
       return { ...state, permissions: state.permissions.filter((item) => item.id !== action.id) };
     case 'resync-done':

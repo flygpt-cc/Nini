@@ -3,13 +3,16 @@ import type { LayoutChangeEvent, NativeScrollEvent, NativeSyntheticEvent } from 
 import {
   AccessibilityInfo,
   ActivityIndicator,
+  Alert,
   Animated,
   FlatList,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
+  Vibration,
   View,
   useWindowDimensions,
 } from 'react-native';
@@ -23,6 +26,14 @@ import { ErrorBanner } from '../components/ErrorBanner';
 import { MessageBubble } from '../components/MessageBubble';
 import { PermissionBar } from '../components/PermissionBar';
 import { QueueBar } from '../components/QueueBar';
+import {
+  composerAction,
+  deliveryForAction,
+  sendActionLabelKey,
+  stopAction,
+  type ComposerAction,
+  type DeliveryMode,
+} from '../composer/delivery';
 import { composerLayout, chromeMaxHeight, menuWidth } from '../composer/menu-layout';
 import {
   composerHintKey,
@@ -78,6 +89,13 @@ import { queueLayout } from '../queue/layout';
 import { registerChatCommandHandler } from '../shortcuts/chat-commands';
 import { useStore } from '../store/StoreProvider';
 import type { MessageView } from '../store/reducer';
+import {
+  chipForMessage,
+  chipsForParent,
+  hasPendingChip,
+  isSteerRow,
+  type SteerChip,
+} from '../store/steers';
 import {
   checkpointExhaustedFor,
   checkpointsFor,
@@ -160,21 +178,58 @@ export function ChatScreen({
     abort,
     promoteQueued,
     removeQueued,
+    withdrawSteer,
+    switchQueuedSteer,
     resolvePermission,
     clearError,
     clearNotice,
     createSession,
     api,
     config,
+    canSteer,
     capabilities,
     agents: agentCatalogue,
   } = useStore();
   const session = getSession(state, sessionId);
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
-  // The list is inverted: index 0 renders at the bottom, so `data[0]` is the
-  // newest message and the FlatList opens *on* the latest turn (offset 0) with
-  // no `scrollToEnd` guesswork. `onEndReached` then means "scrolled to the top".
-  const newestFirst = useMemo(() => [...messages].reverse(), [messages]);
+  // ADR-0007: delivery chips of this session. Without `prompt.steer` there are
+  // none to paint (the service never writes `steer_of`), so the list and the
+  // composer stay exactly as they are today.
+  const steers = useMemo(
+    () => (canSteer ? (state.steers[sessionId] ?? []) : []),
+    [canSteer, state.steers, sessionId],
+  );
+  // `pending` chips tick their own seconds — from `acceptedAt`, never a timeout.
+  const [steerNow, setSteerNow] = useState(() => Date.now());
+  const steerTicking = hasPendingChip(steers);
+  useEffect(() => {
+    if (!steerTicking) return;
+    setSteerNow(Date.now());
+    const timer = setInterval(() => setSteerNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [steerTicking]);
+  /** Seconds resolution of the pending tick; a virtualised row repaint hook. */
+  const steerTick = steerTicking ? Math.floor(steerNow / 1000) : 0;
+  /** Virtualised rows take `extraData`: a chip transition must repaint them. */
+  const steerSignature = useMemo(
+    () =>
+      steers
+        .map((chip) => `${chip.messageId}:${chip.state}:${chip.step ?? ''}:${chip.position ?? ''}`)
+        .join(';'),
+    [steers],
+  );
+  /**
+   * The list is inverted: index 0 renders at the bottom, so `data[0]` is the
+   * newest message and the FlatList opens *on* the latest turn (offset 0) with
+   * no `scrollToEnd` guesswork. `onEndReached` then means "scrolled to the top".
+   *
+   * ADR-0007: a steer row (`data.steer_of`) is *not* a turn — its chip under the
+   * opening message is the only representation, so the row itself is skipped.
+   */
+  const newestFirst = useMemo(
+    () => [...messages].reverse().filter((item) => !isSteerRow(item)),
+    [messages],
+  );
   const history = state.history[sessionId];
   const permissions = useMemo(() => permissionsFor(state, sessionId), [state, sessionId]);
   // §28: the waiting prompts for this session, painted above the composer.
@@ -350,31 +405,43 @@ export function ChatScreen({
     void loadOlder(sessionId);
   }, [loadOlder, sessionId]);
 
+  const running = session?.status === 'running';
+  const ready = canUseRest && phase === 'online';
+  const hasDraft = text.trim().length > 0;
+  const canSend = ready && hasDraft && !uploads.busy;
+  const canPick = ready && !uploads.busy && uploads.count < uploads.maxImages;
+
   /**
-   * `priority` puts this draft at the head of the FIFO (§28). Idle sessions are
-   * unaffected: the service runs it as a normal turn either way.
+   * Send the draft. `priority` puts it at the head of the FIFO (§28); `delivery`
+   * is ADR-0007 §36 (`steer` / `queue` / `break`) and is only ever set when the
+   * daemon advertises `prompt.steer` — without it the body has no `delivery`
+   * key and this is the pre-§36 call, byte for byte.
    */
   const send = useCallback(
-    async (priority = false) => {
+    async (options: { priority?: boolean; delivery?: DeliveryMode } = {}) => {
       const value = text.trim();
-      if (sending) return;
+      if (sending) return false;
       // An upload in flight must finish before the prompt goes out: sending a
       // half-prepared attachment set would silently lose the user's pick.
       if (uploads.busy) {
         setComposerNotice(t('mobile.upload.waiting'));
-        return;
+        return false;
       }
       const attachments = uploads.ready;
       if (!value && attachments.length === 0) {
         // Nothing to send: empty text with no image is a no-op, not a request.
         setComposerNotice('');
-        return;
+        return false;
       }
       setSending(true);
-      const ok = await sendPrompt(sessionId, value, { priority, attachments });
+      const ok = await sendPrompt(sessionId, value, {
+        priority: options.priority === true,
+        delivery: options.delivery,
+        attachments,
+      });
       setSending(false);
-      // `ok` covers both "ran now" and "accepted with 202": the draft is only
-      // cleared when the service took it. 429 / 409 keep it for a retry.
+      // `ok` covers "ran now", "accepted with 202", "steered" and "broke": the
+      // draft is only cleared when the service took it (429/409 keep it).
       if (ok) {
         textRef.current = '';
         setText('');
@@ -383,16 +450,112 @@ export function ChatScreen({
         // Failed chips stay so the user can retry them; sent ones are gone.
         uploads.clearReady();
       }
+      return ok;
     },
     [sending, sendPrompt, sessionId, text, uploads],
   );
 
+  /**
+   * Stop. ADR-0007 §8: with `prompt.steer` and a draft, the takeover message
+   * *breaks* the turn (`delivery:"break"`); with nothing typed it stays today's
+   * abort (a break must carry the message that takes over — TUI's Esc does the
+   * same). Without the capability it is always the abort.
+   */
   const stop = useCallback(async () => {
     if (session?.status !== 'running') return;
+    if (stopAction({ capable: canSteer, hasDraft: text.trim().length > 0 }) === 'break') {
+      await send({ delivery: 'break' });
+      return;
+    }
     setAborting(true);
     await abort(sessionId);
     setAborting(false);
-  }, [abort, session?.status, sessionId]);
+  }, [abort, canSteer, send, session?.status, sessionId, text]);
+
+  /** One press of the send slot → the ADR-0007 action for the current state. */
+  const runAction = useCallback(
+    (action: ComposerAction) => {
+      if (action === 'abort') {
+        void stop();
+        return;
+      }
+      void send({
+        priority: action === 'priority',
+        delivery: deliveryForAction(action),
+      });
+    },
+    [send, stop],
+  );
+
+  /**
+   * Long-press feedback: the queue path has no chip of its own, so the phone
+   * buzzes and (after the 202) the queue strip paints the row immediately. iOS
+   * has no public haptic engine without a native dep, so `Vibration` is the
+   * only tool here; a failure is ignored.
+   */
+  const longPressBuzz = useCallback(() => {
+    try {
+      Vibration.vibrate(Platform.OS === 'android' ? 12 : 1);
+    } catch {
+      // Haptics are best-effort.
+    }
+  }, []);
+
+  /** Withdraw a chip: the text goes back into the composer (§8, local-only). */
+  const withdrawChip = useCallback(
+    async (chip: SteerChip) => {
+      const text = await withdrawSteer(sessionId, chip.messageId);
+      if (!text) return;
+      textRef.current = text;
+      caretRef.current = text.length;
+      setText(text);
+      setTrigger(findTrigger(text, text.length));
+    },
+    [sessionId, withdrawSteer],
+  );
+
+  /** 改投: a queued steer is pulled out of the FIFO and steers the turn now. */
+  const switchChipToSteer = useCallback(
+    async (chip: SteerChip) => {
+      const failed = await switchQueuedSteer(sessionId, chip.messageId);
+      if (!failed) return;
+      textRef.current = failed;
+      caretRef.current = failed.length;
+      setText(failed);
+      setComposerNotice(t('mobile.steer.switchFailed'));
+    },
+    [sessionId, switchQueuedSteer],
+  );
+
+  /** Long-press a chip: only the actions its state allows (§8). */
+  const openChipMenu = useCallback(
+    (chip: SteerChip) => {
+      const buttons: Array<{
+        text: string;
+        style?: 'cancel' | 'destructive' | 'default';
+        onPress?: () => void;
+      }> = [];
+      if (chip.state === 'pending' || chip.state === 'inflight') {
+        buttons.push({
+          text: t('mobile.steer.menu.withdraw'),
+          onPress: () => void withdrawChip(chip),
+        });
+      } else if (chip.state === 'queued') {
+        buttons.push({
+          text: t('mobile.steer.menu.withdraw'),
+          onPress: () => void withdrawChip(chip),
+        });
+        buttons.push({
+          text: t('mobile.steer.menu.switch'),
+          onPress: () => void switchChipToSteer(chip),
+        });
+      }
+      if (buttons.length === 0) return;
+      buttons.push({ text: t('action.cancel'), style: 'cancel' });
+      Alert.alert(t('mobile.steer.menu.title'), chip.text || undefined, buttons);
+    },
+    [switchChipToSteer, withdrawChip],
+  );
 
   /**
    * Contract §34: the turn paused at the continuation cap and the service is
@@ -410,14 +573,9 @@ export function ChatScreen({
   const abortAndResend = useCallback(async () => {
     clearError();
     await abort(sessionId);
-    if (text.trim()) await send(false);
+    if (text.trim()) await send();
   }, [abort, clearError, send, sessionId, text]);
 
-  const running = session?.status === 'running';
-  const ready = canUseRest && phase === 'online';
-  const hasDraft = text.trim().length > 0;
-  const canSend = ready && hasDraft && !uploads.busy;
-  const canPick = ready && !uploads.busy && uploads.count < uploads.maxImages;
   // One weight ladder for every client (`docs/brand/COMPOSER.md` §States).
   const composerInput = {
     offline: !ready,
@@ -425,6 +583,9 @@ export function ChatScreen({
     hasText: hasDraft,
     focused: inputFocused,
     sendable: canSend,
+    // ADR-0007 §8: with the capability a running turn's slot steers (↵) and
+    // only an empty draft keeps the ■. Absent = today's ladder, byte for byte.
+    steer: canSteer,
   };
   const visual = composerVisual(composerInput);
   const composerLabel = composerLabelKey(composerInput);
@@ -500,10 +661,12 @@ export function ChatScreen({
       registerChatCommandHandler((command) => {
         // A read-only child view must not be able to send or stop anything.
         if (readOnly) return;
-        if (command === 'send') void send(false);
-        else void stop();
+        // The keyboard shortcut runs the same ADR-0007 action as the slot.
+        if (command === 'send') {
+          runAction(composerAction({ capable: canSteer, running, hasDraft, longPress: false }));
+        } else void stop();
       }),
-    [send, stop, readOnly],
+    [canSteer, hasDraft, readOnly, runAction, running, stop],
   );
 
   // ---------------------------------------------------- completion behaviour
@@ -843,11 +1006,11 @@ export function ChatScreen({
           </View>
           {running && !readOnly ? (
             <Pressable
-              onPress={stop}
-              disabled={aborting}
+              onPress={() => void stop()}
+              disabled={aborting || sending}
               style={({ pressed }) => [styles.stop, pressed ? styles.pressed : null]}
             >
-              {aborting ? (
+              {aborting || sending ? (
                 <ActivityIndicator size="small" color={colors.error} />
               ) : (
                 <Text style={styles.stopText}>{t('action.stop')}</Text>
@@ -885,15 +1048,29 @@ export function ChatScreen({
         <FlatList
           ref={listRef}
           data={newestFirst}
-          extraData={`${lang}|${checkpointSignature}`}
+          extraData={`${lang}|${checkpointSignature}|${steerSignature}|${steerTick}`}
           inverted
           keyExtractor={(item) => item.id}
-          renderItem={({ item }) => (
-            <View>
-              <MessageBubble message={item} />
-              <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
-            </View>
-          )}
+          renderItem={({ item }) => {
+            // ADR-0007: chips for the steers this turn read (`data.steer_of`
+            // points here) plus a break takeover's own chip.
+            const own = chipForMessage(steers, item.id);
+            const chips = [
+              ...chipsForParent(steers, item.id),
+              ...(own && own.origin === 'break' ? [own] : []),
+            ];
+            return (
+              <View>
+                <MessageBubble
+                  message={item}
+                  chips={chips}
+                  steerNow={steerNow}
+                  onSteerLongPress={openChipMenu}
+                />
+                <CheckpointMarker count={checkpointCounts.get(item.id) ?? 0} />
+              </View>
+            );
+          }}
           // Tap-to-close the sheet must not also drop the keyboard.
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={
@@ -1093,7 +1270,12 @@ export function ChatScreen({
               <View style={styles.labelRight}>
                 {visual.state === 'offline' ? null : (
                   <Pressable
-                    onPress={() => void send(true)}
+                    onPress={() =>
+                      void send({
+                        priority: true,
+                        delivery: canSteer && running ? 'queue' : undefined,
+                      })
+                    }
                     disabled={!canSend || sending}
                     accessibilityRole="button"
                     accessibilityLabel={t('mobile.queue.prioritySend')}
@@ -1146,15 +1328,35 @@ export function ChatScreen({
                 }}
                 style={styles.input}
               />
-              {/* One 44×44 slot: empty = dim outline, draft = brand fill with an
-                ink `↵`, running = filled `■` that keeps the old Stop path. */}
+              {/* One 44×44 slot. Without `prompt.steer` this is today's ladder
+                (empty = dim outline, draft = brand `↵`, running = `■` stop).
+                ADR-0007 §8: while a turn runs, a tap *steers* when there is a
+                draft (`↵`), a hold forces `delivery:"queue"`, and the `■`
+                (empty draft) / the header Stop break the turn. */}
               <Pressable
-                onPress={() => (running ? void stop() : void send(false))}
-                // Long-press is the same gesture for people who never find the ↑.
-                onLongPress={running ? undefined : () => void send(true)}
-                disabled={running ? aborting : !canSend || sending}
+                onPress={() =>
+                  runAction(
+                    composerAction({ capable: canSteer, running, hasDraft, longPress: false }),
+                  )
+                }
+                // Long-press: ↑ on idle, `delivery:"queue"` while a turn runs.
+                onLongPress={() => {
+                  const action = composerAction({
+                    capable: canSteer,
+                    running,
+                    hasDraft,
+                    longPress: true,
+                  });
+                  if (action === 'abort') return;
+                  if (running) longPressBuzz();
+                  runAction(action);
+                }}
+                disabled={running ? aborting || sending : !canSend || sending}
                 accessibilityRole="button"
-                accessibilityLabel={t(running ? 'action.stop' : 'action.send')}
+                accessibilityLabel={t(sendActionLabelKey({ capable: canSteer, running, hasDraft }))}
+                accessibilityHint={
+                  running && canSteer && hasDraft ? t('mobile.steer.hint') : undefined
+                }
                 testID="composer-send"
                 hitSlop={COMPOSER_SEND_HIT_SLOP}
                 style={({ pressed }) => [
@@ -1165,7 +1367,7 @@ export function ChatScreen({
                   pressed ? styles.pressed : null,
                 ]}
               >
-                {sending && !running ? (
+                {sending ? (
                   <ActivityIndicator size="small" color={SEND_INK} />
                 ) : (
                   <Text

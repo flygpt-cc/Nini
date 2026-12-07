@@ -619,6 +619,11 @@ function Shell() {
           setManagePairing(pairing);
         }}
         onDisconnect={() => void disconnect()}
+        steersEvicted={
+          // ADR-0007 §8: only the open chat has a turn whose steers can be
+          // evicted; the session list / tools screens show nothing.
+          screen.name === 'chat' ? (state.steerEvicted[screen.sessionId] ?? 0) : 0
+        }
       />
 
       <PairingSheet

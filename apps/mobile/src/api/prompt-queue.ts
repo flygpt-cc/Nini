@@ -19,6 +19,7 @@
  */
 
 import { sessionBusyFrom } from './session-busy';
+import type { DeliveryMode } from '../composer/delivery';
 import { normalizeQueueItems, type QueueItem } from '../queue/state';
 
 /** The slice of `NiniClient` the queue calls need (easy to fake). */
@@ -37,6 +38,14 @@ export interface QueueClearedItem {
 export type PromptOutcome =
   | { kind: 'sent'; messageId: string | null }
   | { kind: 'queued'; queueId: string; position: number }
+  /** `delivered:"steer"` — a live turn accepted the message (§36). */
+  | { kind: 'steer'; messageId: string; turnId: string | null }
+  /**
+   * `aborted:true` (§36 break). `queuedNext` splits the two exits without
+   * reading the status code: `false` = 200 (the old turn retired, the new one
+   * runs), `true` = 202 (the message waits at the head of the queue).
+   */
+  | { kind: 'break'; messageId: string; queuedNext: boolean; keptPartial: boolean }
   /** `409 session_busy` from a service without §28 (or a live turn). */
   | { kind: 'busy'; seconds: number }
   /** `429 queue_full`. */
@@ -48,6 +57,11 @@ export interface SendPromptOptions {
   queue?: boolean;
   /** Front of the FIFO (the composer's `↑`). */
   priority?: boolean;
+  /**
+   * Contract §36 mid-turn delivery. Omitted = the pre-§36 body, byte for byte
+   * (that is what a service without `prompt.steer` gets).
+   */
+  delivery?: DeliveryMode;
   /** Idempotency key; generated when omitted (retry across a stale 409). */
   clientRequestId?: string;
   /**
@@ -63,6 +77,13 @@ export interface PromptResponse {
   queue_id?: unknown;
   position?: unknown;
   message_id?: unknown;
+  /** §36: `steer` | `turn` (only on a 200 that ran or steered now). */
+  delivered?: unknown;
+  delivery_state?: unknown;
+  turn_id?: unknown;
+  aborted?: unknown;
+  queued_next?: unknown;
+  kept_partial?: unknown;
 }
 
 function sessionPath(sessionId: string, suffix: string): string {
@@ -104,11 +125,30 @@ export function queueErrorCode(error: unknown): 'queue_full' | 'session_busy' | 
 
 function classify(response: PromptResponse | null | undefined): PromptOutcome {
   const record = response && typeof response === 'object' ? response : {};
+  // §36 break is the only outcome keyed on `aborted`; `queued_next` splits the
+  // 200 / 202 exits (the status code is not part of the body the caller reads).
+  if (record.aborted === true) {
+    return {
+      kind: 'break',
+      messageId: typeof record.message_id === 'string' ? record.message_id : '',
+      queuedNext: record.queued_next === true,
+      keptPartial: record.kept_partial !== false,
+    };
+  }
   if (record.queued === true) {
     return {
       kind: 'queued',
       queueId: typeof record.queue_id === 'string' ? record.queue_id : '',
       position: typeof record.position === 'number' && record.position >= 1 ? record.position : 1,
+    };
+  }
+  // `delivered:"turn"` is the idle-race degradation of a steer: an ordinary
+  // turn, no chip, no `delivery_state` (§5) — it falls through to `sent`.
+  if (record.delivered === 'steer') {
+    return {
+      kind: 'steer',
+      messageId: typeof record.message_id === 'string' ? record.message_id : '',
+      turnId: typeof record.turn_id === 'string' ? record.turn_id : null,
     };
   }
   return {
@@ -144,9 +184,11 @@ export async function sendPromptWithQueue(
   if (options.attachments && options.attachments.length > 0) {
     body.attachments = options.attachments;
   }
-  // `queue` is always sent for a normal composer send (§28): an idle service
-  // turns it into a normal turn, a busy one into a 202 instead of a 409.
-  if (options.queue !== false) body.queue = true;
+  // §36: an explicit delivery replaces the §28 queue flag (the service resolves
+  // `queue` itself for `delivery:"queue"`). Without `delivery` this function
+  // produces the exact pre-§36 body — same keys, same order, same values.
+  if (options.delivery) body.delivery = options.delivery;
+  else if (options.queue !== false) body.queue = true;
   if (options.priority) body.priority = true;
   const path = sessionPath(sessionId, '/prompt');
 
@@ -171,11 +213,17 @@ export async function sendPromptWithQueue(
 }
 
 /**
- * `true` when the service took the draft — sent now, or accepted into the FIFO.
- * The composer clears the input on this and only on this; `429` / `409` keep it.
+ * `true` when the service took the draft — ran it now, accepted the steer, took
+ * the break takeover, or accepted the draft into the FIFO. The composer clears
+ * the input on this and only on this; `429` / `409` keep it.
  */
 export function draftAccepted(outcome: PromptOutcome): boolean {
-  return outcome.kind === 'sent' || outcome.kind === 'queued';
+  return (
+    outcome.kind === 'sent' ||
+    outcome.kind === 'queued' ||
+    outcome.kind === 'steer' ||
+    outcome.kind === 'break'
+  );
 }
 
 /** `GET /sessions/{id}/queue` — the reconnect / open fallback. */

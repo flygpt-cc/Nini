@@ -1,0 +1,89 @@
+/**
+ * Mid-turn delivery from the phone composer (ADR-0007 §8) — pure, no React, no
+ * `react-native` import.
+ *
+ * The App has no `ctrl` key, so the same three intents are spread over two
+ * gestures and one button:
+ *
+ *   running + tap send (with a draft)   → `delivery:"steer"`  (Enter on TUI)
+ *   running + long-press send            → `delivery:"queue"`  (ctrl+Enter)
+ *   Stop (with a draft)                  → `delivery:"break"`  (esc)
+ *   Stop (nothing typed)                 → today's abort
+ *
+ * Everything here is gated on the `prompt.steer` capability: **without it the
+ * composer behaves byte for byte like before** — no `delivery` key on the body,
+ * no chips, no new affordances (`abort` on Stop, `priority` on long-press).
+ * That is why the gate lives in one function instead of being scattered through
+ * the screen: the byte-identity test drives the same function the screen uses.
+ */
+
+/** Contract §36 body values; `undefined` = send the pre-§36 body untouched. */
+export type DeliveryMode = 'auto' | 'queue' | 'steer' | 'break';
+
+/** `true` only when `/api/info.capabilities` advertises the wire contract. */
+export function steerCapable(capabilities: readonly string[] | null | undefined): boolean {
+  return Array.isArray(capabilities) && capabilities.includes('prompt.steer');
+}
+
+/** What the send slot does on release. */
+export type ComposerAction = 'send' | 'priority' | 'steer' | 'queue' | 'break' | 'abort';
+
+export interface ComposerGesture {
+  /** `prompt.steer` advertised (see `steerCapable`). */
+  capable: boolean;
+  /** The session's server status is `running`. */
+  running: boolean;
+  /** Non-empty draft (whitespace trimmed). */
+  hasDraft: boolean;
+  /** The press was held past the long-press delay. */
+  longPress?: boolean;
+}
+
+/**
+ * The send slot's action for one press.
+ *
+ * While running, the slot is the steer button when there is something to steer
+ * with (`↵`), and the Stop square when there is not (`■`). Long-press is the
+ * queue escape hatch; without a draft there is nothing to queue, so it keeps
+ * today's inert behaviour.
+ */
+export function composerAction(input: ComposerGesture): ComposerAction {
+  if (!input.capable) {
+    if (input.running) return 'abort';
+    return input.longPress ? 'priority' : 'send';
+  }
+  if (!input.running) return input.longPress ? 'priority' : 'send';
+  if (input.longPress) return input.hasDraft ? 'queue' : 'abort';
+  return input.hasDraft ? 'steer' : 'abort';
+}
+
+/** The header Stop button (and the empty-draft `■`): break when there is text. */
+export function stopAction(input: { capable: boolean; hasDraft: boolean }): 'break' | 'abort' {
+  return input.capable && input.hasDraft ? 'break' : 'abort';
+}
+
+/** Body mode for an action; `undefined` keeps the pre-§36 body. */
+export function deliveryForAction(action: ComposerAction): DeliveryMode | undefined {
+  switch (action) {
+    case 'steer':
+      return 'steer';
+    case 'queue':
+      return 'queue';
+    case 'break':
+      return 'break';
+    default:
+      return undefined;
+  }
+}
+
+/** Accessibility label key for the send slot (Stop / steer / send). */
+export function sendActionLabelKey(input: {
+  capable: boolean;
+  running: boolean;
+  hasDraft: boolean;
+}): string {
+  if (input.running) {
+    return input.capable && input.hasDraft ? 'mobile.steer.send' : 'action.stop';
+  }
+  return 'action.send';
+}
