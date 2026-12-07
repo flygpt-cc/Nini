@@ -18,6 +18,10 @@
  *   D. unpin — the row returns to its exact timeline position.
  *   E. desktop sidebar — the pin action follows hover, clicking it pins.
  *   F. light + dark screenshots, plus one with the row actions revealed.
+ *   G. race — a foreground resume's list read is held 800ms; a pin clicked
+ *      inside that window must survive the stale page (no dropped block, no
+ *      nulled `pinned_at`, no duplicate row), and the next authoritative page
+ *      must place the block in the service's order.
  *
  * Exit code 0 only when every check passes.
  */
@@ -85,6 +89,14 @@ class FakeService {
     this.pins = new Map();
     /** One-shot 500 on the next pin write (rollback + toast check). */
     this.failNextPin = false;
+    /** When > 0, the next `GET /api/sessions` snapshots now and answers after this many ms. */
+    this.delayNextListMs = 0;
+    /** `GET /api/sessions` requests currently held open (the race window is `1`). */
+    this.inflightLists = 0;
+    /** `GET /api/sessions` responses that actually landed (each landing is observable). */
+    this.listResponses = 0;
+    /** What the last list snapshot contained — proves a delayed body was stale. */
+    this.lastListSnapshot = null;
   }
 
   sessions() {
@@ -153,7 +165,24 @@ class FakeService {
       return true;
     }
     if (req.method === 'GET' && pathname === '/api/sessions') {
-      this.json(res, 200, this.pageOf(url.searchParams.get('limit'), url.searchParams.get('before')));
+      // Snapshot at arrival, answer later: a delayed body is the page the service
+      // computed *before* whatever the user does while the request is in flight.
+      // That is exactly the production race (a stale page landing after a pin).
+      const page = this.pageOf(url.searchParams.get('limit'), url.searchParams.get('before'));
+      const delay = Math.max(0, Number(this.delayNextListMs) || 0);
+      this.delayNextListMs = 0;
+      this.lastListSnapshot = {
+        delay,
+        pinned: page.pinned.map((session) => session.id),
+      };
+      this.inflightLists += 1;
+      const answer = () => {
+        this.inflightLists -= 1;
+        this.listResponses += 1;
+        this.json(res, 200, page);
+      };
+      if (delay > 0) setTimeout(answer, delay);
+      else answer();
       return true;
     }
 
@@ -716,6 +745,247 @@ async function lightScenario({ runner, page, base, service }) {
 }
 
 // ---------------------------------------------------------------------------
+// G. pin race: a pin made while the session list is in flight survives
+// ---------------------------------------------------------------------------
+
+/**
+ * Node-side poll for stub bookkeeping (page state uses `page.waitFor`). Returns
+ * the elapsed ms so the report can show the wait was condition-driven, not a
+ * fixed sleep.
+ */
+async function waitUntil(predicate, timeout = 8000, interval = 10) {
+  const started = Date.now();
+  for (;;) {
+    if (await predicate()) return { ok: true, elapsed: Date.now() - started };
+    if (Date.now() - started > timeout) return { ok: false, elapsed: Date.now() - started };
+    await sleep(interval);
+  }
+}
+
+/**
+ * Flip `document.visibilityState` for real product code: the console listens to
+ * `visibilitychange` and runs its background/foreground transitions, so this is
+ * the same path a tab switch takes (no store reaching-in).
+ */
+async function setVisibilityState(page, state) {
+  await page.evaluate(`(() => {
+    Object.defineProperty(Document.prototype, 'visibilityState', {
+      configurable: true,
+      get: () => ${JSON.stringify(state)},
+    });
+    Object.defineProperty(Document.prototype, 'hidden', {
+      configurable: true,
+      get: () => ${state === 'hidden'},
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    return true;
+  })()`);
+}
+
+/**
+ * A foreground resume — the product path a tab switch takes:
+ * `visibilitychange` → `resumeFromForeground` → `refreshSessions({cache:false})`.
+ * `listDelayMs` holds that one `GET /api/sessions` answer open.
+ *
+ * The page must actually be backgrounded first: `resumeFromForeground` no-ops
+ * while `visible` is already true, and `pauseForBackground` marks itself with
+ * `html.nini-bg`, which gives us a real "the pause happened" signal instead of
+ * a guessed sleep.
+ */
+async function goForeground(page, service, listDelayMs) {
+  await setVisibilityState(page, 'hidden');
+  const paused = await page.waitFor(`document.documentElement.classList.contains('nini-bg')`, 3000);
+  if (!paused) throw new Error('后台暂停没生效（html.nini-bg 缺失）');
+  service.delayNextListMs = listDelayMs;
+  const responsesBefore = service.listResponses;
+  await setVisibilityState(page, 'visible');
+  const resumed = await page.waitFor(
+    `!document.documentElement.classList.contains('nini-bg')`,
+    3000,
+  );
+  if (!resumed) throw new Error('回到前台没生效（html.nini-bg 未移除）');
+  return { responsesBefore };
+}
+
+/** Wait for two animation frames: the commit after the last store update is painted. */
+async function uiSettle(page) {
+  await page.evaluate(
+    `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)))`,
+  );
+}
+
+async function raceScenario({ runner, page, base, service }) {
+  const { evaluate } = page;
+  // Race starts from "nothing pinned", whatever the earlier passes left behind.
+  service.pins.clear();
+  service.delayNextListMs = 0;
+  service.requests.length = 0;
+  await freezeClock(page);
+  await setViewport(page, 390, 844, true);
+  await bootConsole(page, base, 'dark');
+  await openDrawer(page);
+
+  const startHeads = await evaluate(groupHeads());
+  runner.check(
+    '390 竞态起点：只有「今天」，没有置顶组',
+    JSON.stringify(startHeads) === JSON.stringify(['今天']),
+    JSON.stringify(startHeads),
+  );
+
+  // --- 1. foreground resume fires the list read; hold its answer 800ms ---------
+  const { responsesBefore } = await goForeground(page, service, 800);
+  const arrived = await waitUntil(() => service.inflightLists === 1);
+  runner.check(
+    '390 回到前台后 GET /api/sessions 在途（延迟 800ms 未落）',
+    arrived.ok,
+    `inflight=${service.inflightLists}, waited ${arrived.elapsed}ms`,
+  );
+  if (!arrived.ok) throw new Error('列表请求没有在途，竞态无法构造');
+  runner.check(
+    '390 在途响应的快照确实没有置顶（这才是「旧响应」）',
+    service.lastListSnapshot?.pinned.length === 0 && service.lastListSnapshot?.delay === 800,
+    JSON.stringify(service.lastListSnapshot),
+  );
+
+  // --- 2. pin through the same `⋯` → `置顶` path as A/E, inside the window ----
+  const postsBefore = service.requests.filter(
+    (item) => item.method === 'POST' && item.path.endsWith('/pin'),
+  ).length;
+  await togglePin(page, TARGET.id);
+  const pinnedShown = await page.waitFor(
+    `document.querySelector('.session-group[data-group="pinned"] .session-row[data-session-id="${TARGET.id}"]') !== null`,
+    5000,
+  );
+  runner.check('390 在途窗口内置顶成功（置顶块当场出现）', Boolean(pinnedShown));
+  const postsDuringFlight = service.requests.filter(
+    (item) => item.method === 'POST' && item.path.endsWith('/pin'),
+  ).length;
+  runner.check(
+    '390 置顶发生在旧响应落地之前（列表仍在途且 POST 已发出）',
+    service.inflightLists === 1 && postsDuringFlight === postsBefore + 1,
+    `inflight=${service.inflightLists}, posts ${postsBefore} → ${postsDuringFlight}`,
+  );
+  await uiSettle(page);
+  await shoot(page, 'pin-race-before-response.png');
+
+  // --- 3. let the stale page land, then look at the UI -----------------------
+  const landed = await waitUntil(
+    () => service.listResponses === responsesBefore + 1 && service.inflightLists === 0,
+  );
+  runner.check(
+    '390 旧响应落地（inflight → 0）',
+    landed.ok,
+    `responses +${service.listResponses - responsesBefore}, waited ${landed.elapsed}ms`,
+  );
+  if (!landed.ok) throw new Error('旧响应没有落地，竞态后半段无法断言');
+  if (!(await evaluate(`document.querySelector('.sessions')?.classList.contains('is-open')`))) {
+    await openDrawer(page);
+  }
+  await uiSettle(page);
+
+  const after = await evaluate(`(() => {
+    const rows = [...document.querySelectorAll('.session-row')];
+    const ids = rows.map((row) => row.getAttribute('data-session-id'));
+    const group = document.querySelector('.session-group[data-group="pinned"]');
+    const pinnedRows = group ? [...group.querySelectorAll('.session-row')] : [];
+    return {
+      heads: [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim()),
+      pinned: pinnedRows.map((row) => ({
+        id: row.getAttribute('data-session-id'),
+        flag: row.getAttribute('data-pinned'),
+        mark: Boolean(row.querySelector('.session-pin svg')),
+      })),
+      total: ids.length,
+      unique: new Set(ids).size,
+      targetRows: ids.filter((id) => id === ${JSON.stringify(TARGET.id)}).length,
+      timelineTitles: [...document.querySelectorAll('.session-group:not([data-group="pinned"]) .session-item .session-title')].map((el) => el.textContent.trim()),
+    };
+  })()`);
+  runner.check(
+    '390 旧响应落地后置顶块仍在，且就是这一条',
+    JSON.stringify(after.heads) === JSON.stringify(['置顶', '今天']) &&
+      after.pinned.length === 1 &&
+      after.pinned[0].id === TARGET.id,
+    JSON.stringify(after),
+  );
+  runner.check(
+    '390 旧响应没把行的 pinned_at 清回 null（R3：pinned 标记仍在）',
+    after.pinned[0]?.flag === 'true' && after.pinned[0]?.mark === true,
+    JSON.stringify(after.pinned),
+  );
+  runner.check(
+    '390 时间线没有重复行（8 行 / 8 个 id / 目标行只出现一次）',
+    after.total === SESSIONS.length &&
+      after.unique === SESSIONS.length &&
+      after.targetRows === 1,
+    JSON.stringify({ total: after.total, unique: after.unique, targetRows: after.targetRows }),
+  );
+  runner.check(
+    '390 时间线仍是原顺序（去掉置顶那条）',
+    JSON.stringify(after.timelineTitles) === JSON.stringify(TITLES.filter((_, i) => i !== 2)),
+    JSON.stringify(after.timelineTitles),
+  );
+  // The success toast auto-dismisses after 5s (`Toasts.tsx`). Waiting for the
+  // product to clear it is what makes the two shots distinguishable: after the
+  // stale page has landed and the toast is gone, the pin block is still there
+  // with nothing left on screen to explain it (condition wait, not a guess).
+  await page.waitFor(`!document.querySelector('.toasts')`, 8000);
+  await uiSettle(page);
+  await shoot(page, 'pin-race-after-response.png');
+
+  // --- 4. the next (undelayed) page is authoritative: it must place the block
+  // in the service's order. A second, older pin is seeded in the stub database
+  // so "order" is actually observable (pinned_at DESC ⇒ target first).
+  const OLDER = 'ses_pin_5';
+  const OLDER_PINNED_AT = '2026-12-03T11:30:00.000Z';
+  service.pins.set(OLDER, OLDER_PINNED_AT);
+  const next = await goForeground(page, service, 0);
+  const landedNext = await waitUntil(
+    () => service.listResponses === next.responsesBefore + 1 && service.inflightLists === 0,
+  );
+  runner.check(
+    '390 第二次列表响应（不延迟）正常落地',
+    landedNext.ok,
+    `waited ${landedNext.elapsed}ms`,
+  );
+  if (!landedNext.ok) throw new Error('第二次列表响应没有落地');
+  await uiSettle(page);
+
+  const fresh = await evaluate(
+    `(() => {
+      const rows = [...document.querySelectorAll('.session-row')];
+      const ids = rows.map((row) => row.getAttribute('data-session-id'));
+      const group = document.querySelector('.session-group[data-group="pinned"]');
+      const pinnedRows = group ? [...group.querySelectorAll('.session-row')] : [];
+      return {
+        heads: [...document.querySelectorAll('.session-group-head')].map((el) => el.textContent.trim()),
+        pinnedIds: pinnedRows.map((row) => row.getAttribute('data-session-id')),
+        pinnedFlags: pinnedRows.map((row) => row.getAttribute('data-pinned')),
+        total: ids.length,
+        unique: new Set(ids).size,
+      };
+    })()`,
+  );
+  runner.check(
+    '390 最新响应把置顶块按服务端顺序落位（目标在前、老 pin 在后）',
+    JSON.stringify(fresh.heads) === JSON.stringify(['置顶', '今天']) &&
+      JSON.stringify(fresh.pinnedIds) === JSON.stringify([TARGET.id, OLDER]) &&
+      fresh.pinnedFlags.every((flag) => flag === 'true'),
+    JSON.stringify(fresh),
+  );
+  runner.check(
+    '390 两条 pin 抬起后总数仍是 8、无重复',
+    fresh.total === SESSIONS.length && fresh.unique === SESSIONS.length,
+    JSON.stringify({ total: fresh.total, unique: fresh.unique }),
+  );
+  runner.check(
+    '390 服务端记录两条 pin（证据：stub 数据库）',
+    service.pins.size === 2 && service.pins.get(TARGET.id) === PINNED_AT,
+    JSON.stringify([...service.pins.entries()]),
+  );
+}
+
+// ---------------------------------------------------------------------------
 // main
 // ---------------------------------------------------------------------------
 
@@ -748,6 +1018,10 @@ async function main() {
     await cdp.send('Target.closeTarget', { targetId: page.targetId });
     page = await openPage(cdp, 'about:blank');
     await lightScenario({ runner, page, base, service });
+
+    await cdp.send('Target.closeTarget', { targetId: page.targetId });
+    page = await openPage(cdp, 'about:blank');
+    await raceScenario({ runner, page, base, service });
   } catch (error) {
     log(`· 场景中断：${error.message}`);
     if (page) await captureFailure(cdp, page.sessionId);
