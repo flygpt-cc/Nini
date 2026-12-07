@@ -54,10 +54,12 @@ from .context import (
     resolve_trigger,
 )
 from .errors import AgentFailure, SessionBusy, SessionNotFound
+from .loop import argv_digest
 from .permission import (
     CLIENT_DECIDERS,
     EXTERNAL_PATH_DENIED,
     EXTERNAL_PATH_TOOL,
+    LOOP_SCOPE,
     UNATTENDED_REASON,
     PermissionManager,
 )
@@ -837,6 +839,27 @@ class Agent:
         self._tasks[session_id] = task
         task.add_done_callback(lambda t, sid=session_id: self._forget(sid, t))
         return task
+
+    async def start_round(
+        self,
+        session_id: str,
+        text: str,
+        *,
+        message_id: str | None = None,
+        extra_data: dict[str, Any] | None = None,
+    ) -> str:
+        """Persist an engine-owned user message and start its turn.
+
+        Entry point for :class:`~nini_core.loop.LoopController`: the round prompt
+        is rendered by the engine from the loop state, so the goal can never be
+        rewritten by the model between rounds. ``extra_data`` marks the row as a
+        scheduled round (``loop_round`` / ``loop_phase``) without inventing a new
+        message shape.
+        """
+        message_id = message_id or new_id("msg")
+        await self._insert_user_message(session_id, text, [], message_id, extra_data=extra_data)
+        self.start(session_id, message_id=message_id)
+        return message_id
 
     def _forget(self, session_id: str, task: asyncio.Task[None]) -> None:
         if self._tasks.get(session_id) is task:
@@ -1630,6 +1653,8 @@ class Agent:
             "steps": steps,
             "checkpoints": int(turn.get("checkpoints") or 0),
             "budget_hit": turn.get("budget_hit"),
+            # `/loop`: successful tool calls of this turn, the progress signal.
+            "tools_ok": int(turn.get("tools_ok") or 0),
             "finished_at": iso_now(),
         }
 
@@ -2875,6 +2900,20 @@ class Agent:
             message_id=message_id,
             turn=self._turns.get(session_id),
         )
+        if outcome.allowed and outcome.by == "policy" and outcome.scope == LOOP_SCOPE:
+            # `/loop` audit (design §3.4): every auto-approved call leaves one
+            # digest, never the argv itself. Published before execution so a tool
+            # that crashes is still on the record.
+            await self.bus.publish(
+                "loop.auto_approved",
+                session_id,
+                {
+                    "message_id": message_id,
+                    "tool": call.name,
+                    "argv_digest": argv_digest(call.arguments),
+                    "at": iso_now(),
+                },
+            )
         if not outcome.allowed:
             # Contract §21: `by` alone cannot explain a refusal. "system +
             # timeout" and "cli + no" both answer `denied`, but only the second
@@ -2899,6 +2938,13 @@ class Agent:
 
         result = await self.tools.execute(call.name, call.arguments, ctx)
         status = "completed" if result.ok else "error"
+        if result.ok:
+            # `/loop` progress signal: a round made progress when at least one
+            # tool completed. Kept on the turn (reported as `last_turn.tools_ok`)
+            # so the loop does not have to re-derive it from the transcript.
+            turn_ctx = self._turn_ctx.get(session_id)
+            if turn_ctx is not None:
+                turn_ctx["tools_ok"] = int(turn_ctx.get("tools_ok") or 0) + 1
         state: dict[str, Any] = {
             "status": status,
             "output": result.output,

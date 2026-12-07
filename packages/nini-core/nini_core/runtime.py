@@ -63,6 +63,7 @@ from .errors import (
     SkillSourceUnavailable,
 )
 from .identity_prompt import IDENTITY_FILES, IdentityPrompt, load_identity_prompt
+from .loop import LoopController
 from .mcp.config import McpConfigError
 from .mcp.manager import McpManager
 from .permission import PermissionManager, normalize_decision
@@ -522,6 +523,15 @@ class RuntimeBase:
             on_turn_end=self._on_turn_end,
         )
         self.uploads_dir = self.agent.uploads_dir
+        # `/loop` phase 1: the round scheduler on top of ordinary turns. It owns
+        # no execution flow of its own; it only reacts to a finished turn and
+        # (through the permission manager) the session's memory-only bypass.
+        self.loop = LoopController(
+            agent=self.agent,
+            store=store,
+            permissions=self.permissions,
+            bus=self.bus,
+        )
         # Contract §28: prompt queue (per session, in-process only). A daemon
         # restart loses it on purpose — this is "run the next question after the
         # current turn", not a durable job store.
@@ -672,6 +682,9 @@ class RuntimeBase:
         # the permission manager deny immediately with an explicit reason
         # instead of stalling the full timeout and then blaming the user.
         self.permissions.mark_unattended(child.id)
+        # `/loop` bypass travels down the tree: a child carries its parent link so
+        # `in_bypass(child)` finds the root that started the loop.
+        self.permissions.register_child(parent_id, child.id)
         # Per-child caps travel on the agent, not on the prompt: a child that
         # auto-continues runs several turns and each must respect the same slice.
         self.agent.set_turn_budget(
@@ -1603,6 +1616,10 @@ class RuntimeBase:
         self.agent.forget_session(session_id)
         for child_id in descendants:
             self.agent.forget_session(child_id)
+        # `/loop`: a deleted session keeps neither state nor bypass.
+        self.loop.forget(session_id)
+        for child_id in descendants:
+            self.loop.forget(child_id)
         await self.store.delete_session(session_id)
         # Published *after* the rows are gone, so this is the only event each
         # session keeps: clients still learn that the id was deleted. Children
@@ -1889,6 +1906,35 @@ class RuntimeBase:
                 ) from None
             resolved.append(replace(skill, path=str(path), stale=stale))
         return resolved
+
+    # -- loop mode (phase 1) -----------------------------------------------
+    async def start_loop(
+        self,
+        session_id: str,
+        goal: str,
+        *,
+        budgets: dict[str, Any] | None = None,
+        acknowledged: bool = False,
+    ) -> dict[str, Any]:
+        """Start a supervised run; refuses without ``acknowledged=True``.
+
+        While it runs, every tool call of this session (and of its subagents) is
+        auto-approved without a dialog. The three retained behaviours are the
+        acknowledgement, the ``loop.auto_approved`` audit and ``stop_loop``.
+        """
+        return await self.loop.start(session_id, goal, budgets=budgets, acknowledged=acknowledged)
+
+    async def stop_loop(self, session_id: str, reason: str = "stopped") -> dict[str, Any] | None:
+        """Clear the bypass immediately and terminate the running turn."""
+        return await self.loop.stop(session_id, reason)
+
+    async def resume_loop(self, session_id: str) -> dict[str, Any]:
+        """Continue a paused run (a restart always restores it as paused)."""
+        return await self.loop.resume(session_id)
+
+    async def loop_status(self, session_id: str) -> dict[str, Any] | None:
+        """Current loop state, or ``None``; disk state comes back as ``paused``."""
+        return await self.loop.status(session_id)
 
     # -- prompt / abort ----------------------------------------------------
     async def prompt(
@@ -2300,6 +2346,10 @@ class RuntimeBase:
         """Agent done-hook: schedule a drain after any turn end (ok/error/abort)."""
         if self._stopping or session_id in self._aborting:
             return
+        # `/loop`: an active run owns the next round, and the §28 queue must win
+        # when the user is waiting -- starting both would race for the session.
+        if self.loop is not None and not self._prompt_queues.get(session_id):
+            self.loop.notify_turn_finished(session_id)
         if not self._prompt_queues.get(session_id):
             return
         try:
