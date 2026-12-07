@@ -5,7 +5,7 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client,status_line}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（32）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）（整套 `uv run pytest apps/nini-cli -q` → 720 passed）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（32）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）+ `test_tui_projects.py`（11，`/project`，见 §4.2）（整套 `uv run pytest apps/nini-cli -q` → 931 passed，2026-12-07，上面只列主要用例文件）
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -256,7 +256,8 @@ TextArea 的 gutter（光标 / 点击 / 换行都对齐）；TextArea 自带主�
 
 用户口径：**鼠标状态还是不对，焦点图标没出现；会话点击切换有延时**。三条一起改：
 
-**焦点始终可见**：状态栏在 workspace 后面显示 `▸ 输入 / 对话 / 会话 / 审批`（`▸` 是 `BRAND`，
+**焦点始终可见**：状态栏在 workspace 后面显示 `项目：全部` / `项目：<项目名>`（`/project` 的当前筛选，
+见 §4.2），再往后是 `▸ 输入 / 对话 / 会话 / 审批`（`▸` 是 `BRAND`，
 文字 `DIM`），由 `on_descendant_focus/blur` 即时刷新；不再只靠输入框那条 1px 底线
 （在小终端/暗色下几乎看不见）。`NiniTUIApp._focus_label()` 是唯一判定处。
 
@@ -518,6 +519,7 @@ keyboard protocol；iTerm2 在 IME 提交候选词时会发带 associated-text �
 | 时刻 | 请求 | 条数 |
 | --- | --- | --- |
 | 启动 → 可输入 | `GET /api/info` + `GET /api/sessions?limit=30` | **2**（0 次 snapshot、0 次 messages） |
+| `/project` | `GET /api/projects` + `GET /api/sessions?limit=30&project=<id>` | 2（打开选择器只发 projects 一条；之后每次切换/清空各一条列表） |
 | 打开一个会话（冷） | `GET /api/sessions/{id}/snapshot?limit=50` | 1 |
 | 打开一个会话（热，在 LRU 里） | 0（直接用缓存） | 0 |
 | 滚到顶部 | `GET /api/sessions/{id}/messages?limit=50&before=<oldest_seq>` | 1 / 页 |
@@ -922,7 +924,7 @@ hold / 溶解中）。
 
 | 规则 | 行为 | 说明 |
 | --- | --- | --- |
-| 当前项目 | `cwd` 等于项目根或位于其下（含子目录）的全部已加载会话，`updated_at` 倒序；前 3 条后折叠 `＋ 还有 N 个`，可展开 / 收起；底部固定 `＋ 在此路径新建会话` | 根取 `NiniTUIApp.workspace_root`（启动解析的项目根），**不跟随当前打开的会话**；根为空时整段隐藏（`session_timeline.build_sidebar_sections`） |
+| 当前项目 | `cwd` 等于项目根或位于其下（含子目录）的全部已加载会话，`updated_at` 倒序；前 3 条后折叠 `＋ 还有 N 个`，可展开 / 收起；底部固定 `＋ 在此路径新建会话` | 根取 `NiniTUIApp._sidebar_root()`：`/project` 选中项目时用该项目的根（TUI 内选择优先），否则用 `workspace_root`（启动解析的项目根），**不跟随当前打开的会话**；根为空时整段隐藏（`session_timeline.build_sidebar_sections`） |
 | 置顶 | `pinned_at DESC`，全部展示；空则整段不渲染 | 置顶写入走 `client.set_pin(id, pinned=)`（`NiniClientAdapter` 直接走契约 §32 的 `POST/DELETE /api/sessions/{id}/pin`，Python SDK 还没有 typed 方法），`info.capabilities` 的 `sessions.pin` **且**客户端有该方法时才有入口；乐观更新（失败回滚 + toast） |
 | 时间线 | 其余会话，分组 `今天 / 昨天 / 本周 / 更早` | 复用 `session_timeline.local_day_key` 的本地日历口径；「本周」从周一算，只覆盖昨天之前 |
 | 互斥 | 一个会话只出现一次：`当前项目 > 置顶 > 时间线` | 数据层 `store.session_order` 保持契约 §32 顺序不变，分组只在渲染层做 |
@@ -1078,7 +1080,7 @@ timeout = 1500
 - `ctrl+p`（别名 `ctrl+k`）打开；模糊过滤 ID + 描述 + 键位。输入 `/` 现在打开的是**内联**补全（见 4.1），不是这个弹窗。
 - **列出全部 action（含未绑定项）**，每行显示 `keymap.display(action.id)` 解析后的键位——leader 展开成
   `ctrl+x n`；未绑定的显示 `(未绑定)`。选中后走同一个 `dispatch()`，与快捷键完全等价。
-- 同时保留 `/new` `/sessions` `/files` `/mcp` `/model` `/import` `/lang` `/quit` 斜杠命令。
+- 同时保留 `/new` `/sessions` `/project` `/files` `/mcp` `/model` `/import` `/lang` `/quit` 斜杠命令。
 - 弹窗键位：`up/ctrl+p`、`down/ctrl+n`、`enter`、`escape`，全部来自 `keymap` 的 `dialog` scope。
 
 ---
@@ -1107,7 +1109,7 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 
 ### 4.1.2 `/` 命令（回车立即执行）
 
-`/new` `/sessions` `/model` `/files` `/copy` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal` `/lang`（外加 `/quit`、`/queue`）。
+`/new` `/sessions` `/project` `/model` `/files` `/copy` `/clear` `/stop` `/help` `/mcp` `/import` `/terminal` `/lang`（外加 `/quit`、`/queue`）。
 `/copy` 复制当前选区；没有选区时复制最后一条回复（与 `<leader>y`、`ctrl+shift+c` 同一实现）。
 命令名匹配 **前缀优先**（`/mo` → `/model`，不会被 `fuzzy` 误配到 `/import`）。
 
@@ -1178,6 +1180,46 @@ at 模式：     up/down 移动 · tab/enter 插入 @path(空格) / @dir/(保持
 
 真实 pty 验收：`uv run python apps/nini-cli/scripts/tui_completion_pty.py`（真终端 + 真 daemon，8 步全 PASS），
 输出存档 `apps/nini-cli/screenshots/pty-completion.txt`。
+
+---
+
+## 4.2 `/project`：项目 → 多个会话（2026-12-07）
+
+服务端（main 已合）提供 `GET /api/projects`（能力位 `projects.list`；行含
+`id / path / name / remote / last_used / sessions`，`id = sha256(realpath)[:12]`，
+`sessions` 只数根会话，顺序 `last_used DESC`、没用的排最后）与
+`GET /api/sessions?project=<id|路径>`（`items` 与 `pinned` 都过滤；未知 id → `404 project_not_found`）。
+TUI 侧把它做成一个斜杠命令：
+
+| 用法 | 行为 |
+| --- | --- |
+| `/project` | 打开选择器：`全部项目` + 各项目 `name (sessions)`，**顺序即服务端顺序**（不再发明第二套排序） |
+| `/project <name\|id\|路径>` | 直接切换；名称 / id 前缀需唯一，命中不到给一行提示 |
+| `/project all` | 清空筛选，回到机器级列表（`项目：全部`） |
+
+- **选中后**：`page_sessions(limit=30, project=<id>)` 重新拉第一页（游标清零）；侧栏「当前项目」
+  的根（`_sidebar_root()`）与新会话默认 cwd（`_default_cwd()`）都用该项目，新建前也会把该根
+  注册给 daemon。
+- **翻页必须带 `project`**：服务端的 `next_before` 是在筛选**内**签发的游标；选择器下滚 /
+  「搜索更早」若不带它，就会从项目游标切回机器级列表，把两个作用域拼在一起（页码对得上、
+  内容却串项目）。所以 `_page_sessions()` 把 `project` 同时加到第一页和 `before=` 续页上。
+- **状态行**：workspace 之后显示 `项目：全部` 或 `项目：nini-6a44f17c`（后者 `BRAND`，一眼看出
+  自己在一个项目视图里）；切换时另落一行「已筛选项目：…」/「已显示全部项目的会话」。
+- **能力位缺失**（无 `projects.list`）：`/project` 只在输入框上方给一行「该服务不支持项目筛选」，
+  **不弹选择器、不发请求**（与置顶同一规则：旧 daemon 不留入口）。
+- **404 `project_not_found`**（项目被删 / 移出根列表）：自动退回全部项目并提示一次
+  「项目已不存在，已退回全部项目」；同一进程内不重复刷屏，重新选一个项目后才重新计数。
+
+与 `nini --project` 的分工（两者互不覆盖）：
+
+| | `nini --project <name\|id>`（CLI） | TUI `/project` |
+| --- | --- | --- |
+| 作用 | 启动时解析项目上下文：状态栏 `name · /abs/root`、默认项目根 | 运行中按项目筛选会话列表（发服务端 `?project=`） |
+| 生效范围 | 进程级默认值 | 仅当前 TUI 进程内，`/project all` 清除 |
+| 优先级 | 兜底 | **TUI 内选择优先**：设了筛选，侧栏根与新会话 cwd 用被选项目；清除后回到 CLI 默认 |
+
+测试：`apps/nini-cli/tests/test_tui_projects.py`（11 条：选择器渲染 / 直接切换 / `all` /
+能力位缺失零请求 / 404 只提示一次 / 每页带 project / 中英状态行 / 与 CLI `--project` 的优先级）。
 
 ---
 

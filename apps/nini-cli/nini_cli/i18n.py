@@ -1263,6 +1263,7 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "cli.doctor.language": ("语言", "language"),
     "tui.cmd.new": ("新建会话", "New session"),
     "tui.cmd.sessions": ("切换会话", "Switch session"),
+    "tui.cmd.project": ("按项目筛选会话", "Filter sessions by project"),
     "tui.cmd.model": ("查看当前模型", "Model"),
     "tui.cmd.queue": ("发送队列（插队 / 删除）", "Prompt queue"),
     "tui.cmd.files": ("查看工作区文件", "Files"),
@@ -1299,6 +1300,24 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
         "未知语言 `{value}`：可用 zh / en / auto",
         "Unknown language `{value}`: use zh / en / auto",
     ),
+    # ------------------------------------------------- TUI: project filter (/project)
+    "tui.project.filter": ("项目：{name}", "Project: {name}"),
+    "tui.project.all": ("全部", "All"),
+    "tui.project.allProjects": ("全部项目", "All projects"),
+    "tui.project.title": ("项目 / Projects", "Projects"),
+    "tui.project.hint": ("enter 选择 · esc 取消", "enter select · esc cancel"),
+    "tui.project.unsupported": (
+        "该服务不支持项目筛选",
+        "This service does not support project filtering",
+    ),
+    "tui.project.unknown": ("没有名为 `{value}` 的项目", "No project named `{value}`"),
+    "tui.project.gone": (
+        "项目已不存在，已退回全部项目",
+        "That project no longer exists; showing all projects",
+    ),
+    "tui.project.switched": ("已筛选项目：{name}", "Filtering by project: {name}"),
+    "tui.project.cleared": ("已显示全部项目的会话", "Showing sessions from every project"),
+    "tui.project.failed": ("项目列表读取失败：{detail}", "Could not list projects: {detail}"),
     # --------------------------------------------- TUI help: action groups
     "tui.group.app": ("应用", "App"),
     "tui.group.session": ("会话", "Sessions"),

@@ -159,6 +159,7 @@ class StatusBar(Static):
         *,
         workspace: str,
         project: str = "",
+        project_filter: str = "",
         model: str,
         connection: str,
         seq: int,
@@ -189,6 +190,15 @@ class StatusBar(Static):
         # Cap the workspace so the focus marker and the `队列 N` counter that
         # follow it are never pushed off the right edge by a long temp path.
         left.append(compact(workspace or "(no workspace)", 40), style=pal.DIM)
+        # The `/project` filter is state the user must see without opening
+        # anything: it decides which sessions the sidebar (and the next page)
+        # shows.  `项目：全部` is the unfiltered default; a real filter is BRAND
+        # so it reads as "you are inside a project view now".
+        left.append("   ")
+        left.append(
+            t("tui.project.filter", name=project_filter or t("tui.project.all")),
+            style=pal.BRAND if project_filter else pal.FAINT,
+        )
         if focus:
             # A focus marker that survives even when the hairline under the
             # prompt is invisible on a dim terminal: brand triangle + where the
@@ -3227,6 +3237,7 @@ class PaletteCommand:
 COMMANDS: tuple[PaletteCommand, ...] = (
     PaletteCommand("new", "tui.cmd.new"),
     PaletteCommand("sessions", "tui.cmd.sessions"),
+    PaletteCommand("project", "tui.cmd.project"),
     PaletteCommand("model", "tui.cmd.model"),
     PaletteCommand("queue", "tui.cmd.queue"),
     PaletteCommand("files", "tui.cmd.files"),
@@ -4746,6 +4757,63 @@ class AgentsScreen(KeymapDialog):
         self.finish(option_id)
 
 
+class ProjectsScreen(KeymapDialog):
+    """``/project`` — pick which project filters the session list.
+
+    Rows are exactly what ``GET /api/projects`` returned, in the service's own
+    order (``last_used DESC``, unused last) — the picker never invents a sort of
+    its own, so TUI / Web / mobile agree on what "most recent" means.  The first
+    row is ``全部项目`` (the unfiltered list); option ids are project ids so the
+    app resolves the row *it* fetched, not whatever is highlighted.
+    """
+
+    ALL_ID = "__project_all__"
+
+    DEFAULT_CSS = """
+    ProjectsScreen { align: center middle; background: $nini-scrim; }
+    #projects-box {
+        width: 64;
+        height: auto;
+        max-height: 24;
+        background: $nini-overlay;
+        border: solid $nini-brand;
+        padding: 1 2;
+    }
+    #projects-list { height: auto; max-height: 18; }
+    """
+
+    def __init__(self, projects: Sequence[dict[str, Any]], current_id: str | None) -> None:
+        super().__init__()
+        self._projects = [dict(item) for item in projects]
+        self._current = current_id or ""
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="projects-box"):
+            yield Static(Text(t("tui.project.title"), style=f"bold {pal.BRAND}"))
+            yield OptionList(id="projects-list")
+            yield Static(Text(t("tui.project.hint"), style=pal.MUTED))
+
+    def on_dialog_mount(self) -> None:
+        options = self.query_one("#projects-list", OptionList)
+        all_mark = "●" if not self._current else "○"
+        options.add_option(Option(f"{all_mark} {t('tui.project.allProjects')}", id=self.ALL_ID))
+        for index, project in enumerate(self._projects, start=1):
+            name = str(project.get("name") or project.get("id") or "")
+            count = project.get("sessions")
+            label = f"{name} ({count})" if isinstance(count, int) else name
+            mark = "●" if str(project.get("id") or "") == self._current else "○"
+            options.add_option(Option(f"{mark} {label}", id=str(project.get("id") or "")))
+            if mark == "●":
+                options.highlighted = index
+        options.focus()
+
+    def select(self, option_id: str | None) -> None:
+        if option_id is None:
+            self.finish(None)
+            return
+        self.finish("" if option_id == self.ALL_ID else option_id)
+
+
 def help_keys() -> tuple[tuple[str, str], ...]:
     """``(default_chord, description)`` rows, localized on every call."""
 
@@ -4844,6 +4912,7 @@ __all__ = [
     "PaletteItem",
     "PromptArea",
     "PromptNotice",
+    "ProjectsScreen",
     "RenameScreen",
     "SessionChoice",
     "SessionPanel",

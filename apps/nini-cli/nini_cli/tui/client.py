@@ -34,7 +34,12 @@ class TuiClient(Protocol):
 
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]: ...
 
-    async def page_sessions(self, limit: int = 30, before: str | None = None) -> dict[str, Any]: ...
+    async def page_sessions(
+        self, limit: int = 30, before: str | None = None, *, project: str | None = None
+    ) -> dict[str, Any]: ...
+
+    #: Project switcher seam: ``GET /api/projects`` (capability ``projects.list``).
+    async def list_projects(self) -> list[dict[str, Any]]: ...
 
     async def create_session(
         self, title: str | None = None, *, model: str | None = None, cwd: str | None = None
@@ -168,14 +173,53 @@ class NiniClientAdapter:
         self.requests.add("sessions")
         return await self._client.list_sessions(limit=limit)
 
-    async def page_sessions(self, limit: int = 30, before: str | None = None) -> dict[str, Any]:
+    async def list_projects(self) -> list[dict[str, Any]]:
+        """``GET /api/projects`` — the ``/project`` switcher's rows.
+
+        → ``{items: [{id, path, name, remote, last_used, sessions}]}``, most
+        recently used first.  The Python SDK has no typed method yet, so this
+        speaks the documented route directly.  A service without the route
+        answers 404, which raises; the caller gates on the ``projects.list``
+        capability first, so that is a broken server rather than an old one.
+        """
+
+        self.requests.add("projects")
+        data = await self._client._request("GET", "/api/projects")  # noqa: SLF001
+        items = data.get("items") if isinstance(data, dict) else data
+        if not isinstance(items, list):
+            return []
+        return [dict(item) for item in items if isinstance(item, dict)]
+
+    async def page_sessions(
+        self,
+        limit: int = 30,
+        before: str | None = None,
+        *,
+        project: str | None = None,
+    ) -> dict[str, Any]:
         """One keyset page (contract §27/§32): ``items``, ``pinned``, has_more, cursor.
 
         The session picker resumes from ``next_before``; the startup list keeps
         using :meth:`list_sessions` so a pre-cursor service still works.
+
+        ``project`` (a project id or its absolute path) scopes **both** ``items``
+        and ``pinned`` to one project (service contract: an unknown id answers
+        ``404 project_not_found``, never the whole list).  The SDK's
+        ``list_sessions_page`` predates the filter, so the filtered page is read
+        from the same REST entry point every other paged call uses and normalised
+        here; leaving ``project`` out keeps the SDK path byte-for-byte.
         """
+
         self.requests.add("sessions")
-        return await self._client.list_sessions_page(limit=limit, before=before)
+        if not project:
+            return await self._client.list_sessions_page(limit=limit, before=before)
+        params: dict[str, Any] = {"limit": limit, "project": project}
+        if before:
+            params["before"] = before
+        data = await self._client._request(  # noqa: SLF001
+            "GET", "/api/sessions", params=params
+        )
+        return _normalize_page(data)
 
     async def create_session(
         self, title: str | None = None, *, model: str | None = None, cwd: str | None = None
@@ -582,6 +626,34 @@ def _seg(value: str) -> str:
     from urllib.parse import quote
 
     return quote(str(value), safe="")
+
+
+def _normalize_page(data: Any) -> dict[str, Any]:
+    """One ``GET /api/sessions`` body → the paged shape the TUI reads.
+
+    Mirrors ``NiniClient.list_sessions_page`` (a bare list, a pre-cursor body
+    without ``has_more`` and an older daemon that ignores ``?project=`` all
+    normalise to the same four keys), so the filter path and the unfiltered path
+    cannot drift apart.
+    """
+
+    if isinstance(data, list):
+        items = [item for item in data if isinstance(item, dict)]
+        return {"items": items, "pinned": [], "has_more": False, "next_before": None}
+    body = data if isinstance(data, dict) else {}
+    raw_items = body.get("items")
+    raw_pinned = body.get("pinned")
+    cursor = body.get("next_before")
+    return {
+        "items": [item for item in raw_items if isinstance(item, dict)]
+        if isinstance(raw_items, list)
+        else [],
+        "pinned": [item for item in raw_pinned if isinstance(item, dict)]
+        if isinstance(raw_pinned, list)
+        else [],
+        "has_more": bool(body.get("has_more")) if "has_more" in body else False,
+        "next_before": cursor if isinstance(cursor, str) and cursor else None,
+    }
 
 
 def _prompt_payload(result: Any) -> dict[str, Any]:
