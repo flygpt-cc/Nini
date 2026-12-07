@@ -269,6 +269,44 @@ const SystemPart = memo(function SystemPart({ id }: { id: string }) {
   );
 });
 
+/**
+ * A turn that died before producing any prose.
+ *
+ * 用户反馈（2026-12-07）：一整轮 20 次工具调用跑了 6 分钟，模型最后返回
+ * `http_error`，页面上只剩一行 `⚙ 20 次工具调用 · 5m59s` —— 没有任何「失败」的
+ * 痕迹，用户以为它在偷懒。失败的一轮在库里是一条**没有 part** 的消息，错误只写在
+ * `data.error` 里（`provider_id` / `model` 同在），所以这一行必须自己把话说完：
+ * 哪家 provider、哪个模型、没有产出回答。
+ *
+ * 只读 `message.data`，不发请求；`useLang` 让语言切换能重绘。
+ */
+const TurnErrorRow = memo(function TurnErrorRow({ id }: { id: string }) {
+  useLang();
+  const message = useStore((state) => state.messageById[id]);
+  if (!message) return null;
+  const data = message.data ?? {};
+  const code = data.error || 'error';
+  const model = data.model || data.provider_id || '';
+  return (
+    <div className="turn-error" data-message-id={id} data-turn-error={code} role="status">
+      <span className="turn-error-icon" aria-hidden="true">
+        ⚠
+      </span>
+      <span className="turn-error-body">
+        <span className="turn-error-title">{t('chat.turn.error.title')}</span>
+        <span className="turn-error-detail">
+          {model
+            ? t('chat.turn.error.detail', { code, model })
+            : t('chat.turn.error.detailPlain', { code })}
+        </span>
+      </span>
+      <time className="turn-error-time" dateTime={message.created_at}>
+        {timeAgo(message.created_at)}
+      </time>
+    </div>
+  );
+});
+
 const MessageRow = memo(function MessageRow({ id }: { id: string }) {
   // Role labels + relative time are copy: resubscribe so a switch updates them.
   useLang();
@@ -415,6 +453,7 @@ export function ChatView({
         role: message.role,
         created_at: message.created_at,
         status: message.status,
+        error: message.data?.error ?? null,
         parts: partIds
           .map((partId) => partById[partId])
           .filter((part): part is Part => Boolean(part)),
@@ -814,6 +853,8 @@ export function ChatView({
                   <MessageRow id={block.id} />
                 ) : block.kind === 'system' ? (
                   <SystemRow id={block.id} />
+                ) : block.kind === 'error' ? (
+                  <TurnErrorRow id={block.id} />
                 ) : (
                   <ToolRunRow block={block} />
                 )}

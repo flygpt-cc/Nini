@@ -964,6 +964,20 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{n} 失败',
     en: '{n} failed',
   },
+  // 一轮在产出任何正文前就死了（provider/transport 报错）。消息本身没有 part，
+  // 所以这行是用户唯一能看到的失败信号 —— 必须点名哪个模型、没产出回答。
+  'chat.turn.error.title': {
+    zh: '本轮失败',
+    en: 'Turn failed',
+  },
+  'chat.turn.error.detail': {
+    zh: '{code} · {model} · 未产出回答',
+    en: '{code} · {model} · no answer produced',
+  },
+  'chat.turn.error.detailPlain': {
+    zh: '{code} · 未产出回答',
+    en: '{code} · no answer produced',
+  },
   'chat.system.toggle': {
     zh: '显示系统事件',
     en: 'System events',

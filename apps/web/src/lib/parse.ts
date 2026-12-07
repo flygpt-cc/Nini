@@ -11,6 +11,7 @@ import type {
   FileContent,
   FileNode,
   Message,
+  MessageData,
   Part,
   PermissionRequest,
   Role,
@@ -126,9 +127,32 @@ export function parseMessage(raw: unknown, fallbackSession = ''): Message | null
               typeof usage.cache_write_tokens === 'number' ? usage.cache_write_tokens : undefined,
           }
         : undefined,
+    // 失败的一轮是「没有 part 的消息」：错误只写在 `data.error` 上。这里过去白名单
+    // 式重建对象，`data` 被整个丢掉，于是 provider 报错的那一轮在页面上彻底消失
+    // （只剩上一段的 `⚙ 20 次工具调用`）。保留它，并只取三个已知字段。
+    data: parseMessageData(r.data),
     parts: rawParts
       ? rawParts.map((item) => parsePart(item, id)).filter((part): part is Part => part !== null)
       : null,
+  };
+}
+
+/**
+ * `message.data` — the only carrier of a failed turn.
+ *
+ * `error` is a short machine code (`http_error`, `rate_limit`, …); `provider_id`
+ * and `model` say *who* failed. Anything else in the blob is ignored: the console
+ * has no use for the rest and a wide cast would let it leak into the DOM.
+ */
+function parseMessageData(raw: unknown): MessageData | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = rec(raw);
+  const error = str(r.error);
+  if (!error) return undefined;
+  return {
+    error,
+    provider_id: str(r.provider_id) || undefined,
+    model: str(r.model) || undefined,
   };
 }
 

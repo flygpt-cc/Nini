@@ -228,6 +228,7 @@ export class MockTransport implements Transport {
     ]);
 
     this.seedToolLoop(sessionA.id);
+    this.seedFailedTurn();
 
     this.seedSubagents();
   }
@@ -508,6 +509,77 @@ export class MockTransport implements Transport {
       '结论：慢在 `no-restricted-imports`（286 次命中，每次重建 import 图）。' +
         '把它的 `files` 收窄到 `src/**` 后，lint 从 12.2s 降到 4.1s；顺手修掉了 grep 里那条失效的旧路径。',
     );
+  }
+
+  /**
+   * N-fixture：一整轮跑到一半 provider 挂了。
+   *
+   * 形状照抄真实库（`~/.nini/workspaces/default/nini.db`，2026-12-07
+   * `ses_001a24e3d217f948ae016`）：用户问一句，助手连刷 20 次工具调用、跑了近
+   * 6 分钟，最后那条 assistant 消息 **`parts` 为空**，失败只写在
+   * `data.error="http_error"` 上（`provider_id` / `model` 同在）。
+   *
+   * 这一条在旧视图里完全看不见 —— 分组把「没有 part」当空消息丢掉，页面上只剩
+   * `⚙ 20 次工具调用 · 5m59s`，用户以为它在偷懒。新视图必须自己说「本轮失败」。
+   */
+  private seedFailedTurn(): void {
+    const sessionId = 'ses_demo_turn_error';
+    const base = Date.now() - 420_000;
+    const at = (ms: number) => new Date(base + ms).toISOString();
+
+    this.sessions.set(sessionId, {
+      id: sessionId,
+      title: '升级 auth 依赖（provider 超时）',
+      cwd: WORKSPACE,
+      model: 'deepseek-flash',
+      status: 'idle',
+      created_at: at(0),
+      updated_at: at(360_000),
+      ...(this.multiAgents ? { agent: 'alpha' } : {}),
+    });
+
+    const user = this.newMessage(sessionId, 'user', at(0));
+    this.addTextPart(user.id, '已经 gh auth login 过了，把 auth 依赖升到最新再跑一遍测试。');
+
+    for (let index = 0; index < 3; index += 1) {
+      const message = this.newMessage(
+        sessionId,
+        'assistant',
+        at(index * 60_000 + 2_000),
+        'completed',
+      );
+      this.messages.set(message.id, { ...message, usage: { reasoning_tokens: 180 } });
+      const reasoning: Part = {
+        id: uid('prt'),
+        message_id: message.id,
+        type: 'reasoning',
+        text: '先确认 token 还在，再改 package.json。',
+      };
+      this.parts.set(reasoning.id, reasoning);
+      this.appendPartId(message.id, reasoning.id);
+      const part: Part = {
+        id: uid('prt'),
+        message_id: message.id,
+        type: 'tool',
+        tool: index === 2 ? 'grep' : 'shell',
+        state: {
+          status: 'done',
+          input: index === 2 ? { pattern: 'gh auth' } : { command: 'npm test' },
+          output: 'ok',
+          duration_ms: 1_200,
+        },
+      };
+      this.parts.set(part.id, part);
+      this.appendPartId(message.id, part.id);
+    }
+
+    // 失败的那一条：一个 part 都没有，错误只写在 `data` 里。
+    const failed = this.newMessage(sessionId, 'assistant', at(359_000), 'completed');
+    this.messages.set(failed.id, {
+      ...failed,
+      usage: { input_tokens: 0, output_tokens: 0 },
+      data: { error: 'http_error', provider_id: 'deepseek-mainland', model: 'deepseek-flash' },
+    });
   }
 
   private seedExchange(

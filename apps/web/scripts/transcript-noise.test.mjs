@@ -301,3 +301,72 @@ test('零用量的消息不渲染 token 标签（`0 → 0 tokens` 是噪音）',
   // 标签本体仍打印 input → output，并有 reasoning 的括号（口径不变）。
   assert.ok(chatView.includes('{message.usage?.input_tokens ?? 0} → {message.usage?.output_tokens}'));
 });
+
+
+/* ------------------------------------------- 8. 失败的一轮必须自己成行 */
+
+test('provider 报错的一轮（0 个 part）不再是空白：独占一行 error 块', () => {
+  // 真实库 `~/.nini/workspaces/default/nini.db`（2026-12-07, ses_001a24e3d217f948ae016）：
+  // 02:17:50–02:24:26 这一轮跑了 20 次工具调用、5m59s，最后一条 assistant 消息
+  // `parts=[]`，错误只写在 `data.error="http_error"` 里。旧分组把「没有 part」当
+  // 空消息丢弃，页面上只剩 `⚙ 20 次工具调用`，用户看不出这一轮已经失败。
+  const messages = [
+    message('m1', 'user', [text('已经gh auth login')], { created_at: at(0) }),
+    message('m2', 'assistant', [tool('done')], { created_at: at(1) }),
+    message('m3', 'assistant', [tool('done')], { created_at: at(30) }),
+    message('m4', 'assistant', [], { created_at: at(359), error: 'http_error' }),
+  ];
+
+  const blocks = groupTranscript(messages, { showSystem: false });
+  assert.deepEqual(
+    blocks.map((block) => block.kind),
+    ['message', 'run', 'error'],
+    '失败的一轮必须落在工具段后面，而不是被静默丢弃',
+  );
+  const tail = blocks[2];
+  assert.equal(tail.id, 'm4');
+  assert.ok(tail.key !== blocks[1].key, 'error 块要有自己的 key');
+});
+
+test('失败的一轮会打断工具段（下一段的耗时从它自己算起）', () => {
+  const messages = [
+    message('m1', 'assistant', [tool('done')], { created_at: at(0) }),
+    message('m2', 'assistant', [], { created_at: at(10), error: 'http_error' }),
+    message('m3', 'assistant', [tool('done')], { created_at: at(100) }),
+  ];
+
+  const blocks = groupTranscript(messages, { showSystem: false });
+  assert.deepEqual(
+    blocks.map((block) => block.kind),
+    ['run', 'error', 'run'],
+  );
+  assert.equal(blocks[2].durationMs, null, '新的一段只有一条消息，没有跨度');
+});
+
+test('没有错误的消息不产生 error 行（正常路径不受影响）', () => {
+  const messages = [
+    message('m1', 'user', [text('跑一下测试')]),
+    message('m2', 'assistant', [tool('done')]),
+    message('m3', 'assistant', [text('全部通过')]),
+  ];
+  const blocks = groupTranscript(messages, { showSystem: false });
+  assert.deepEqual(
+    blocks.map((block) => block.kind),
+    ['message', 'run', 'message'],
+  );
+});
+
+test('ChatView 把 data.error 交给分组，并把 error 块渲染成 TurnErrorRow', () => {
+  const chatView = readFileSync(path.join(SRC, 'components/ChatView.tsx'), 'utf8');
+  // 分组只认 `error`：store 里的原始字段是 `message.data.error`。
+  assert.ok(
+    chatView.includes('error: message.data?.error ?? null,'),
+    '分组入参必须带上 data.error，否则后端已经返回的失败信息到不了分组',
+  );
+  assert.ok(
+    chatView.includes('block.kind === \'error\' ? (') && chatView.includes('<TurnErrorRow id={block.id} />'),
+    'error 块必须渲染成 TurnErrorRow',
+  );
+  // 文案要说出「哪个模型」「没有产出回答」——只写「失败」等于没说。
+  assert.ok(!chatView.includes('data-turn-error={message.data?.error}'));
+});

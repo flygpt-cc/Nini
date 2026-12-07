@@ -353,6 +353,51 @@ const main = async () => {
     await shoot(page, 'transcript-system-on.png');
 
     log(`· system 行首条：${system.text}`);
+
+    /* ------------------------------------- D. 失败的一轮（只有 mock 有） */
+    // 真实库形状照抄：20 次工具调用跑完，最后一条 assistant 消息没有 part，
+    // 失败只写在 `data.error`。旧视图在这里什么都不显示（用户以为它在偷懒）。
+    if (!SERVICE) {
+      await openSession(
+        page,
+        'ses_demo_turn_error',
+        `document.querySelectorAll('[data-tool-run]').length > 0`,
+      );
+      await page.evaluate(`(() => {
+        const scroll = document.querySelector('.chat-scroll');
+        if (scroll) scroll.scrollTop = scroll.scrollHeight;
+      })()`);
+      await sleep(600);
+      const turn = await page.evaluate(`(() => {
+        const row = document.querySelector('[data-turn-error]');
+        return {
+          exists: Boolean(row),
+          code: row?.dataset.turnError ?? '',
+          text: (row?.textContent ?? '').trim(),
+          heads: document.querySelectorAll('[data-turn-error] .msg-head').length,
+          inView: row
+            ? row.getBoundingClientRect().bottom < (document.querySelector('.chat-scroll')?.getBoundingClientRect().bottom ?? 0) + 4
+            : false,
+        };
+      })()`);
+      runner.check('失败的一轮渲染出 turn-error 行', turn.exists, JSON.stringify(turn));
+      runner.check(
+        'turn-error 点名错误码与模型（http_error · deepseek-flash）',
+        turn.code === 'http_error' &&
+          turn.text.includes('本轮失败') &&
+          turn.text.includes('http_error') &&
+          turn.text.includes('deepseek-flash') &&
+          turn.text.includes('未产出回答'),
+        JSON.stringify(turn),
+      );
+      runner.check(
+        'turn-error 没有消息头（不是 MessageRow）',
+        turn.heads === 0,
+        String(turn.heads),
+      );
+      runner.check('turn-error 在视口内（位于工具段之后）', turn.inView, JSON.stringify(turn));
+      await shoot(page, 'transcript-turn-error.png');
+    }
     const failed = runner.summary('transcript-noise');
     if (failed > 0) process.exitCode = 1;
   } finally {

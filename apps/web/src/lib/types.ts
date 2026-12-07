@@ -236,6 +236,22 @@ export interface FilePart {
 /** Normalised part view (the wire `Part` is intentionally loose). */
 export type Part = TextPart | ReasoningPart | ToolPart | FilePart;
 
+/**
+ * The `data` blob the service stores next to a message body.
+ *
+ * It is the **only** place a failed turn is recorded: a provider error produces
+ * a message with zero parts, so nothing else on the wire says "this turn died".
+ * `extra="allow"` on the service side keeps the field, REST and WS both carry
+ * it, and dropping it here (as the console did) renders a five-minute turn as a
+ * bare `⚙ 20 次工具调用` line with no sign of the failure.
+ */
+export interface MessageData {
+  error?: string;
+  provider_id?: string;
+  model?: string;
+  usage?: Usage;
+}
+
 /** Message + console-only status/usage extracted from events or history. */
 export interface Message {
   id: string;
@@ -244,6 +260,7 @@ export interface Message {
   created_at: string;
   status?: MessageStatus;
   usage?: Usage;
+  data?: MessageData;
   parts?: Part[] | null;
 }
 

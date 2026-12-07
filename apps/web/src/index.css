@@ -2872,6 +2872,54 @@ textarea {
   color: var(--err);
 }
 
+/* A turn that ended with no prose (provider error, empty response). It sits where
+   the assistant row would have been: same column as the tool run it follows. */
+.turn-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 880px;
+  margin: 0 auto 12px;
+  padding: 8px 10px;
+  border: 1px solid color-mix(in srgb, var(--err) 45%, var(--border));
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--err) 8%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.turn-error-icon {
+  color: var(--err);
+  font-size: 13px;
+}
+
+.turn-error-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.turn-error-title {
+  font-weight: 600;
+  color: var(--err);
+}
+
+.turn-error-detail {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.turn-error-time {
+  margin-left: auto;
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .tool-run-duration {
   margin-left: auto;
   font-family: var(--mono);

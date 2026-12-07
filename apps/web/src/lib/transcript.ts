@@ -32,6 +32,12 @@ export interface TranscriptMessage {
   role: Role;
   created_at?: string;
   status?: MessageStatus;
+  /**
+   * `message.data.error` — the provider/transport failure that ended the turn.
+   * A failed turn has **no parts at all**, so without this field the grouping
+   * above drops it silently and the page shows a tool tally with no outcome.
+   */
+  error?: string | null;
   parts: Part[];
 }
 
@@ -39,6 +45,7 @@ export interface TranscriptMessage {
 export type TranscriptBlock =
   | { kind: 'message'; key: string; id: string }
   | { kind: 'system'; key: string; id: string }
+  | { kind: 'error'; key: string; id: string }
   | RunBlock;
 
 /** A stretch of consecutive tool-only assistant messages folded into one row. */
@@ -109,6 +116,15 @@ export function groupTranscript(
     // user must see that something is happening, even before any text lands.
     if (message.role === 'user' || message.status === 'streaming') {
       blocks.push({ kind: 'message', key: message.id, id: message.id });
+      continue;
+    }
+
+    // 失败的一轮自己成行：provider 报错时消息没有任何 part（既无正文也无工具），
+    // 旧逻辑把它当「空消息」丢掉，页面上就只剩上一条的工具计数，看不出失败。
+    // 它同时打断工具段——段里的调用属于已经结束的那一轮。
+    if (message.error) {
+      blocks.push({ kind: 'error', key: `error:${message.id}`, id: message.id });
+      runStart = null;
       continue;
     }
 
