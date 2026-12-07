@@ -465,19 +465,24 @@ class AgentRouter:
                 candidates.append(core.id)
         try:
             for agent_id in candidates:
-                runtime = self.registry.runtime(agent_id)
-                hook = getattr(runtime, "list_pinned_sessions", None)
-                if not callable(hook):
-                    continue
+                # Everything below can fail because this agent is *right now*
+                # being reaped or restarted: `runtime()` raises `AdapterFailed`
+                # once the entry is gone, and the hook itself may die mid-call.
+                # One vanishing agent must cost only its own pins — an exception
+                # escaping here would make the whole block look like "no pins".
                 try:
+                    runtime = self.registry.runtime(agent_id)
+                    hook = getattr(runtime, "list_pinned_sessions", None)
+                    if not callable(hook):
+                        continue
                     live = await hook(size)
+                    for session in live:
+                        claimed = self._claim(session, agent_id=agent_id)
+                        if claimed is not None and claimed.pinned_at is not None:
+                            rows.setdefault(claimed.id, claimed)
                 except Exception as exc:  # one broken agent must not blind the block
                     log.warning("agent %s did not list pinned sessions: %s", agent_id, exc)
                     continue
-                for session in live:
-                    claimed = self._claim(session, agent_id=agent_id)
-                    if claimed is not None and claimed.pinned_at is not None:
-                        rows.setdefault(claimed.id, claimed)
         finally:
             if started_core:
                 self.registry.release(core.id)

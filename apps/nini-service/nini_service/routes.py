@@ -768,12 +768,15 @@ async def _subagent_summaries(runtime: Any, session_ids: list[str]) -> dict[str,
     return result if isinstance(result, dict) else {}
 
 
-async def _attach_summaries(runtime: Any, payloads: list[dict[str, Any]]) -> None:
+async def _attach_summaries(runtime: Any, payloads: list[dict[str, Any]] | None) -> None:
     """Attach ``subagent_summary`` to sessions that actually have children.
 
     A session with no children keeps its pre-§33 payload byte-for-byte; only a
-    parent gains the extra key.
+    parent gains the extra key. ``None`` is what a degraded ``_pinned_block``
+    returns (unknown, *not* empty), so it is simply skipped.
     """
+    if not payloads:
+        return
     summaries = await _subagent_summaries(runtime, [str(item["id"]) for item in payloads])
     for payload in payloads:
         summary = summaries.get(str(payload.get("id")))
@@ -818,25 +821,30 @@ def _sessions_limit(raw: str | None) -> int:
     return min(value, SESSIONS_MAX_LIMIT)
 
 
-async def _pinned_block(runtime: Any) -> list[dict[str, Any]]:
+async def _pinned_block(runtime: Any) -> list[dict[str, Any]] | None:
     """Contract §32: the `pinned` array for a session-list response.
 
     Additive and optional: a runtime that predates §32 (adapter/proxy) simply
-    gets an empty block, exactly like it has no pinned sessions. A failure here
-    must never break the list, so it degrades to `[]` and logs.
+    gets an empty block, exactly like it has no pinned sessions.
+
+    A *failure* is different from "there are no pins": returning `[]` for a
+    transient error would make the client clear its pin block, so the failure
+    degrades to `None` and the caller omits the `pinned` key entirely. Old
+    clients read a missing key as "no pins" (they never got it either); new
+    clients keep whatever pins they already rendered.
     """
     lister = getattr(runtime, "list_pinned_sessions", None)
     if not callable(lister):
         return []
     try:
         sessions = await lister(PINNED_LIMIT)
+        # A pin is an explicit user decision taken before §33 folding existed, so a
+        # pinned sub-session still has to come back in the pin block. Clients mark
+        # those rows with a `↳` and keep folding only in the day timeline.
+        return [_dump_session(runtime, session) for session in sessions]
     except Exception:  # noqa: BLE001 - a decorated read model must not 500 the list
         log.warning("runtime.list_pinned_sessions failed", exc_info=True)
-        return []
-    # A pin is an explicit user decision taken before §33 folding existed, so a
-    # pinned sub-session still has to come back in the pin block. Clients mark
-    # those rows with a `↳` and keep folding only in the day timeline.
-    return [_dump_session(runtime, session) for session in sessions]
+        return None
 
 
 @router.get("/sessions")
@@ -866,7 +874,9 @@ async def list_sessions(
     updated_at DESC`). Those sessions are **not** in `items`, and neither
     `has_more` nor `next_before` describes them — the pin block never paginates.
     Pinned sessions beyond the 50-item window still appear in `items` with their
-    `pinned_at` set.
+    `pinned_at` set. When the pin lookup itself fails the `pinned` key is
+    omitted (additive/optional), never `null` or `[]`: "unknown" must not read
+    as "no pins" and clear a block the client already shows.
     """
     size = _sessions_limit(limit)
     include_all = (include or "").strip().lower() == "all"
@@ -910,12 +920,15 @@ async def list_sessions(
     pinned = await _pinned_block(runtime)
     await _attach_summaries(runtime, pinned)
     next_before = encode_session_cursor(*next_cursor) if has_more and next_cursor else None
-    return {
-        "items": items,
-        "pinned": pinned,
-        "has_more": has_more,
-        "next_before": next_before,
-    }
+    payload: dict[str, Any] = {"items": items}
+    if pinned is not None:
+        # §32 is additive and optional. A failed pin lookup omits the key instead
+        # of answering `null`/`[]`, so a client that already drew the block keeps
+        # it rather than reading "this account has no pins" and clearing it.
+        payload["pinned"] = pinned
+    payload["has_more"] = has_more
+    payload["next_before"] = next_before
+    return payload
 
 
 @router.post("/sessions", status_code=201)
