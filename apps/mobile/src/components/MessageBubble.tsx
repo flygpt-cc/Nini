@@ -7,13 +7,26 @@
  * 现在气泡里只管：正文（markdown / 用户原文）、折叠的 reasoning、附件、以及
  * **就地折叠**的工具段（同一消息内的 tool part 合成一行 `⚙ N 次工具调用`，展开
  * 才出卡；设计 §2.3 第 3 条：跨消息的折叠由 `run` 块负责，消息内不跨边界）。
+ *
+ * Copy (all three clients share the semantics): a message copies its **raw**
+ * text — user literal, assistant markdown source — and a code block copies its
+ * body (`Markdown.tsx#CodeView`).
+ *
+ * Why a corner button instead of a long-press menu: long-press inside this
+ * bubble is already spoken for. The body is `selectable` (native selection needs
+ * the long-press), and the steers drawn at the bottom of a user bubble are
+ * `SteerChip`s with `delayLongPress=350`. A bubble-level long-press handler
+ * would race both, and there is no clean region to exclude — so the entry is an
+ * explicit tap target in the meta row, and long-press stays entirely native.
  */
 
 import { useState } from 'react';
-import { StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { Part } from '../api/types';
 import { t } from '../i18n';
+import { copyWithToast } from '../lib/copy-actions';
+import { messageCopyText } from '../lib/copy';
 import { formatStamp } from '../store/selectors';
 import type { MessageView } from '../store/reducer';
 import type { SteerChip } from '../store/steers';
@@ -89,6 +102,9 @@ export function MessageBubble({
   const tools: Part[] = isUser ? [] : message.parts.filter((part) => part.type === 'tool');
   const rest = message.parts.filter((part) => part.type !== 'tool');
   const hint = notice ? noticeCopy(notice) : null;
+  // Copy entry, chosen over a long-press menu on purpose (see the header
+  // comment): `null` means the turn has no prose at all, so no button renders.
+  const copyable = messageCopyText(message.parts);
 
   return (
     <View
@@ -104,6 +120,21 @@ export function MessageBubble({
             {isUser ? t('chat.role.user') : t('mobile.chat.assistant')}
           </Text>
           <Text style={styles.time}>{formatStamp(message.created_at)}</Text>
+          {copyable ? <View style={styles.metaSpacer} /> : null}
+          {copyable ? (
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={t('copy.message')}
+              hitSlop={10}
+              testID={`message-copy-${message.id}`}
+              onPress={() => {
+                void copyWithToast(copyable);
+              }}
+              style={({ pressed }) => (pressed ? styles.copyPressed : null)}
+            >
+              <Text style={styles.copy}>{t('action.copy')}</Text>
+            </Pressable>
+          ) : null}
         </View>
         {rest.map((part) => (
           <PartRow
@@ -181,6 +212,21 @@ const makeStyles = (colors: Palette) =>
       flexDirection: 'row',
       alignItems: 'center',
       gap: spacing.sm,
+    },
+    metaSpacer: {
+      flex: 1,
+    },
+    // The copy entry lives in the meta row (the bubble's top-right corner), not
+    // on the body: a Pressable over the text would swallow the long-press that
+    // native selection needs, and the bottom of a user bubble is where the steer
+    // chips own the 350 ms long-press.
+    copy: {
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.faint,
+    },
+    copyPressed: {
+      opacity: 0.6,
     },
     role: {
       fontSize: 11,
