@@ -1,0 +1,273 @@
+"""Host-side capability plumbing: ``RemoteRuntime`` must never answer 500.
+
+The regression this file guards: the router called ``runtime.rename_session``
+unconditionally, but the proxy only binds that name when the agent declared
+``sessions.rename`` — so `PATCH /api/sessions/{id}` died with ``AttributeError``
+→ HTTP 500. Every optional capability now has (a) a real public entry point and
+(b) a typed ``*_unsupported`` refusal (501) when the agent does not declare it.
+"""
+
+from __future__ import annotations
+
+import sys
+from typing import Any
+
+import pytest
+from nini_adapter.config import AgentSpec
+from nini_adapter.errors import RenameUnsupported
+from nini_adapter.registry import AgentRegistry
+from nini_adapter.remote import OPTIONAL_CAPABILITIES, RemoteRuntime, _CapabilityHook
+from nini_adapter.router import AgentRouter, SessionBindings
+
+pytestmark = pytest.mark.asyncio
+
+OLD_ADAPTER = r"""
+import asyncio, sys
+
+from nini_adapter import AdapterServer
+from nini_protocol import Session
+
+
+class Old(AdapterServer):
+    # A pre-§32/§35 proxy: nine methods, no optional hooks.
+
+    def __init__(self):
+        super().__init__(name="old", version="1.0.0")
+        self.rows = {}
+
+    async def list_sessions(self, limit=50, *, include_all=False, parent_id=None):
+        return list(self.rows.values())[:limit]
+
+    async def create_session(self, *, title=None, cwd=None, model=None):
+        row = Session(id="ses_old", title=title or "old")
+        self.rows[row.id] = row
+        return row
+
+    async def get_session(self, session_id):
+        return self.rows[session_id]
+
+    async def delete_session(self, session_id):
+        self.rows.pop(session_id, None)
+
+    async def list_messages(self, session_id, *, limit=200, before=None):
+        return []
+
+    async def prompt(self, session_id, text, *, client_request_id=None, attachments=None):
+        return "msg_1"
+
+    async def abort(self, session_id):
+        return False
+
+    async def resolve_permission(self, request_id, decision, *, scope="once", tool=None, by=None):
+        return {}
+
+
+asyncio.run(Old().run_stdio())
+"""
+
+
+def _preset(capabilities: dict[str, Any]) -> tuple[RemoteRuntime, list[tuple[str, dict]]]:
+    """A proxy with canned handshake bits and a recording ``_rpc`` (no process)."""
+    spec = AgentSpec(command=[sys.executable, "-c", "pass"], id="fake", restart=False)
+    runtime = RemoteRuntime(spec, capabilities=capabilities)
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_rpc(method: str, params: dict | None = None) -> Any:
+        calls.append((method, dict(params or {})))
+        session_id = (params or {}).get("id")
+        if method == "sessions.rename":
+            return {
+                "session": {
+                    "id": session_id,
+                    "title": (params or {})["title"],
+                    "created_at": "2026-12-07T00:00:00Z",
+                    "updated_at": "2026-12-07T00:00:00Z",
+                }
+            }
+        if method == "sessions.model":
+            return {
+                "session": {
+                    "id": session_id,
+                    "title": "t",
+                    "model": (params or {})["model"],
+                    "created_at": "2026-12-07T00:00:00Z",
+                    "updated_at": "2026-12-07T00:00:00Z",
+                }
+            }
+        if method == "sessions.pin":
+            return {
+                "ok": True,
+                "session": {
+                    "id": session_id,
+                    "title": "t",
+                    "pinned_at": "2026-12-07T00:00:00Z" if (params or {}).get("pinned") else None,
+                    "created_at": "2026-12-07T00:00:00Z",
+                    "updated_at": "2026-12-07T00:00:00Z",
+                },
+            }
+        raise AssertionError(f"unexpected RPC {method}")
+
+    runtime._rpc = fake_rpc  # type: ignore[method-assign]
+    return runtime, calls
+
+
+async def test_rename_session_exists_and_forwards_the_rpc() -> None:
+    """§35: the public writer exists once declared and forwards exactly §35's frame."""
+    runtime, calls = _preset({"sessions.rename": True})
+    assert callable(getattr(runtime, "rename_session", None))
+
+    renamed = await runtime.rename_session("ses_p1", "renamed parent")
+
+    named = [call for call in calls if call[0] == "sessions.rename"]
+    assert named[0][1] == {"id": "ses_p1", "title": "renamed parent"}
+    assert renamed.title == "renamed parent"
+    assert renamed.id == "ses_p1"
+
+
+async def test_router_rename_without_the_hook_is_a_typed_501() -> None:
+    """An old proxy has no `rename_session`: 501 rename_unsupported, never AttributeError."""
+    spec = AgentSpec(
+        command=[sys.executable, "-c", OLD_ADAPTER],
+        id="old",
+        name="Old",
+        default=True,
+        restart=False,
+    )
+    router = AgentRouter(AgentRegistry([spec]), bindings=SessionBindings())
+    try:
+        session = await router.create_session(title="x")
+        with pytest.raises(RenameUnsupported) as failure:
+            await router.rename_session(session.id, "new name")
+        assert failure.value.code == "rename_unsupported"
+        assert failure.value.http_status == 501
+        # The session row was not touched by the refused call.
+        assert (await router.get_session(session.id)).title == "x"
+    finally:
+        await router.stop()
+
+
+async def test_set_session_model_forwards_sessions_model() -> None:
+    """§35.5: `sessions.model {id, model}` → the returned effective session."""
+    runtime, calls = _preset({"sessions.model": True})
+    assert callable(getattr(runtime, "set_session_model", None))
+
+    switched = await runtime.set_session_model("ses_m1", "deepseek-mainland/deepseek-flash")
+
+    assert calls == [
+        ("sessions.model", {"id": "ses_m1", "model": "deepseek-mainland/deepseek-flash"})
+    ]
+    assert switched.model == "deepseek-mainland/deepseek-flash"
+
+
+async def test_every_capability_map_entry_has_a_public_method() -> None:
+    """Reflection guard: a `self._impl` without a public name is the next 500.
+
+    ``_apply_capabilities`` iterates :data:`OPTIONAL_CAPABILITIES`; if a future
+    entry forgets the public counterpart, `getattr(runtime, name)` raises
+    ``AttributeError`` and an unconditional caller turns that into HTTP 500.
+    Every key must therefore be (1) a real attribute of ``RemoteRuntime``, and
+    (2) delegate to the private impl it names.
+    """
+    for public, (_capability, impl) in OPTIONAL_CAPABILITIES.items():
+        assert hasattr(RemoteRuntime, public), f"{public} has no public method"
+        assert callable(getattr(RemoteRuntime, impl, None)), f"{impl} is not a method"
+        assert impl == f"_{public}", f"{public} does not delegate to {impl}"
+    # The three writers are guarded descriptors, not unconditional methods.
+    for public in ("pin_session", "rename_session", "set_session_model"):
+        assert isinstance(getattr(RemoteRuntime, public), _CapabilityHook)
+
+
+@pytest.mark.parametrize(
+    ("public", "private", "code", "args"),
+    [
+        ("pin_session", "_pin_session", "pin_unsupported", ("ses_x",)),
+        ("rename_session", "_rename_session", "rename_unsupported", ("ses_x", "t")),
+        ("set_session_model", "_set_session_model", "model_switch_unsupported", ("ses_x", "a/b")),
+    ],
+)
+async def test_unsupported_capabilities_are_typed_501_not_500(
+    public: str, private: str, code: str, args: tuple
+) -> None:
+    """Every optional writer: hidden from `getattr`, and a typed 501 if forced."""
+    runtime, _calls = _preset({})
+    assert getattr(runtime, public, None) is None
+
+    with pytest.raises(Exception) as failure:
+        await getattr(runtime, private)(*args)
+    assert str(getattr(failure.value, "code", "")) == code
+    assert getattr(failure.value, "http_status", None) == 501
+
+
+async def test_opencode_style_handshake_keeps_the_writers_honest() -> None:
+    """A handshake that declares the bits exposes the writers; one that does not hides them."""
+    declared, _ = _preset({"sessions.pin": True, "sessions.rename": True, "sessions.model": True})
+    assert callable(declared.pin_session)
+    assert callable(declared.rename_session)
+    assert callable(declared.set_session_model)
+
+    silent, _ = _preset({})
+    assert getattr(silent, "pin_session", None) is None
+    assert getattr(silent, "rename_session", None) is None
+    assert getattr(silent, "set_session_model", None) is None
+    # `list_pinned_sessions` is always bound: every agent answers the `pinned`
+    # block inside `sessions.list`, so an empty block is honest.
+    assert callable(silent.list_pinned_sessions)
+
+
+class _PinAgent:
+    """An external agent that can pin but has no core profile behind the router.
+
+    This is the opencode-first daemon: the router used to bind `pin_session` only
+    when a `transport = "core"` profile existed, so `POST /api/sessions/{id}/pin`
+    was a 501 even though the agent could do it.
+    """
+
+    agent_id = "opencode"
+    connected = True
+    pid = None
+    runtime_error = None
+    capabilities = {"sessions.pin": True}
+
+    def __init__(self) -> None:
+        self.pins: list[tuple[str, bool]] = []
+
+    async def start(self) -> None:
+        return None
+
+    async def stop(self) -> None:
+        return None
+
+    async def subscribe(self):
+        return
+        yield  # pragma: no cover - async generator that never emits
+
+    async def pin_session(self, session_id: str, pinned: bool = True):
+        from datetime import UTC, datetime
+
+        from nini_protocol import Session
+
+        self.pins.append((session_id, pinned))
+        return Session(
+            id=session_id,
+            title="t",
+            pinned_at=datetime(2026, 12, 7, tzinfo=UTC) if pinned else None,
+        )
+
+
+async def test_pin_works_for_an_external_agent_without_a_core_profile() -> None:
+    """§32 no longer requires a core profile: a capable agent's pin is enough."""
+    spec = AgentSpec(id="opencode", name="OpenCode", default=True, command=["unused"])
+    agent = _PinAgent()
+    router = AgentRouter(
+        AgentRegistry([spec], factory=lambda _spec: agent), bindings=SessionBindings()
+    )
+    try:
+        await router.start()  # warms the default agent → its caps are known
+        router.bindings.set("ses_oc", "opencode")
+        assert callable(getattr(router, "pin_session", None))
+
+        pinned = await router.pin_session("ses_oc", pinned=True)
+        assert pinned.pinned_at is not None
+        assert agent.pins == [("ses_oc", True)]
+    finally:
+        await router.stop()

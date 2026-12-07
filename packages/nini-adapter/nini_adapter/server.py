@@ -449,6 +449,27 @@ class AdapterServer(ABC):
         await self._attach_summaries([payload])
         return {"session": payload}
 
+    async def _rpc_sessions_model(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Switch one session's future turns to ``provider/model`` (contract §35.5).
+
+        ``{id, model}`` → ``{session}``. The agent owns the session row, so this
+        only validates the non-empty ref and translates; an agent that cannot
+        offer a model config option leaves :meth:`set_session_model`
+        unimplemented, keeps ``-32601``, and never advertises ``sessions.model``.
+        `updated_at` / `pinned_at` / `status` are the agent's to preserve — the
+        contract requires them byte-identical.
+        """
+        session_id = require_str(params, "id")
+        raw = params.get("model")
+        if not isinstance(raw, str):
+            raise AdapterError("model must be a string", code=INVALID_PARAMS)
+        ref = raw.strip()
+        if not ref:
+            raise AdapterError("model must be a non-empty provider/model", code=INVALID_PARAMS)
+        payload = session_to_wire(await self.set_session_model(session_id, ref))
+        await self._attach_summaries([payload])
+        return {"session": payload}
+
     async def _rpc_sessions_remote(self, params: dict[str, Any]) -> dict[str, Any]:
         """``sessions.remote``: the agent's **own** sessions, paged (additive).
 
@@ -619,6 +640,8 @@ class AdapterServer(ABC):
             caps.setdefault("sessions.pin", True)
         if _overrides(cls, "rename_session", AdapterServer):
             caps.setdefault("sessions.rename", True)
+        if _overrides(cls, "set_session_model", AdapterServer):
+            caps.setdefault("sessions.model", True)
         if _overrides(cls, "agents_list", AdapterServer):
             caps.setdefault("agents.multi", True)
         if _overrides(cls, "remote_sessions", AdapterServer):
@@ -797,6 +820,17 @@ class AdapterServer(ABC):
         """
         raise AdapterError("this adapter cannot rename sessions", code=METHOD_NOT_FOUND)
 
+    async def set_session_model(self, session_id: str, ref: str) -> WireSession:
+        """Optional hook (contract §35.5): point a session's future turns at ``ref``.
+
+        Only ``sessions.model`` may change — `updated_at`/`pinned_at`/`status`
+        must stay byte-identical (an edit must never reorder the list, move a
+        pinned row or invalidate a paging cursor). The default refuses, so an
+        agent without a model config option never advertises ``sessions.model``
+        and an in-conversation switch is a typed 501, never a silent no-op.
+        """
+        raise AdapterError("this adapter cannot switch a session's model", code=METHOD_NOT_FOUND)
+
     async def remote_sessions(
         self,
         limit: int = 50,
@@ -868,6 +902,7 @@ _HANDLERS: dict[str, str] = {
     "sessions.pinned": "_rpc_sessions_pinned",
     "sessions.pin": "_rpc_sessions_pin",
     "sessions.rename": "_rpc_sessions_rename",
+    "sessions.model": "_rpc_sessions_model",
     "sessions.remote": "_rpc_sessions_remote",
     "sessions.adopt": "_rpc_sessions_adopt",
     "messages.list": "_rpc_messages_list",

@@ -63,6 +63,11 @@ restart = true
 （§25 职责边界表）；`true` 表示终端在 agent 侧，而协议 v1 没有 PTY 方法，
 因此 Nini 对 PTY 相关请求返回 `501 pty_unsupported`，而不是另开一个无关的 shell。
 
+**不支持的扩展能力一律 `501 <名字>_unsupported`，永远不是 500**（§32/§35/§35.5/§36）。
+host 侧 `RemoteRuntime` / `AgentRouter` 在调用前用 `getattr` 探测可选 hook：没声明就把
+方法藏起来，调用方拿到 typed 错误；`rename` 曾经因为路由器无条件调用而变成
+`AttributeError` → HTTP 500，现在由 `RenameUnsupported`（`501 rename_unsupported`）兜底。
+
 ## 3. 方法表（§25 的 9 个必需方法 + 可选扩展）
 
 | 方法 | 参数 | 返回 | 说明 |
@@ -85,6 +90,7 @@ restart = true
 |---|---|---|---|---|
 | `sessions.pin` | `{id,pinned?}` | `{ok,session}` | `sessions.pin`（§32） | 覆盖 `set_pin` 才声明 |
 | `sessions.rename` | `{id,title}` | `{session}` | `sessions.rename`（§35） | 覆盖 `rename_session` 才声明；只改 title，`updated_at` 不动 |
+| `sessions.model` | `{id,model}` | `{session}` | `sessions.model`（§35.5） | 覆盖 `set_session_model` 才声明；只换后续回合的模型，时间戳/状态不动；不支持时 501 `model_switch_unsupported` |
 | `sessions.remote` | `{limit?,before?,cwd?}` | `{items,has_more,next_before}` | `sessions.remote` | 覆盖 `remote_sessions` 才声明；列 agent **自己**的会话（不是 Nini 创建的），`cwd` 给出时只留该目录（含子目录）下的行 |
 | `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | `sessions.adopt` | 覆盖 `adopt_session` 才声明；把 agent 的一个会话登记成 Nini 会话（幂等） |
 | `agents.list` | `{}` | `{items,default}` | `agents.multi`（ADR-0006） | 覆盖 `agents_list` 才声明；单 agent 适配器不实现 |
