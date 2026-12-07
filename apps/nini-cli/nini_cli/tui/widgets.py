@@ -2620,20 +2620,28 @@ class TranscriptView(ScrollView):
         padding = self.styles.padding
         return int(event.y) - int(padding.top) + int(self.scroll_offset.y)
 
+    def _screen_line(self, screen_x: float, screen_y: float) -> int | None:
+        """Screen point → transcript line, or ``None`` outside the content."""
+
+        region = self.region
+        # The scrollbar column is not content: the shape belongs to the text.
+        if not (region.x <= int(screen_x) < region.right - self._scrollbar_cols):
+            return None
+        local = int(screen_y) - region.y - int(self.styles.padding.top) + int(self.scroll_offset.y)
+        return local if local >= 0 else None
+
     def card_at_screen(self, screen_x: float, screen_y: float) -> str | None:
         """Part id of the tool/thinking card under a *screen* coordinate.
 
-        The app asks this to pick the OSC 22 pointer shape, so the answer must be
-        the same one a click would toggle (padding included, scroll applied).
+        A click uses this to toggle; :meth:`pointer_shape_at_screen` uses the
+        same hit test, so the hand is exactly where a click would act.
         """
 
         if not self._blocks or self.store is None:
             return None
-        region = self.region
-        # The scrollbar column is not a card: the hand belongs to the content.
-        if not (region.x <= int(screen_x) < region.right - self._scrollbar_cols):
+        local = self._screen_line(screen_x, screen_y)
+        if local is None:
             return None
-        local = int(screen_y) - region.y - int(self.styles.padding.top) + int(self.scroll_offset.y)
         found = self._block_at(local)
         if found is None:
             return None
@@ -2642,6 +2650,51 @@ class TranscriptView(ScrollView):
             return None
         self._block_lines(block)
         return self._card_at(block, block_line)
+
+    def block_kind_at_screen(self, screen_x: float, screen_y: float) -> str | None:
+        """Block kind under a *screen* point (``None`` outside the content)."""
+
+        if not self._blocks or self.store is None:
+            return None
+        local = self._screen_line(screen_x, screen_y)
+        if local is None:
+            return None
+        found = self._block_at(local)
+        return found[0].kind if found is not None else None
+
+    def pointer_shape_at_screen(self, screen_x: float, screen_y: float) -> str | None:
+        """``"pointer"`` / ``"text"`` / ``None`` for the transcript at a point.
+
+        One answer for one question, so the pointer table stays a table: a card
+        (or the "load earlier" row, or a steer/break chip) is a hand; any other
+        rendered line is selectable prose (I-beam); the empty tail below the
+        last block — and the scrollbar column — is the bare canvas (``None``,
+        i.e. the arrow).
+        """
+
+        if not self._blocks or self.store is None:
+            return None
+        local = self._screen_line(screen_x, screen_y)
+        if local is None:
+            return None
+        found = self._block_at(local)
+        if found is None:
+            return None
+        block, block_line = found
+        # ADR-0007 chips (steer / break) and the paging row are clickable as a
+        # whole: neither owns a per-part click target.
+        if block.kind in {"steers", "earlier"}:
+            return "pointer"
+        # The empty / welcome / waiting placeholders are decoration, not text to
+        # select: Web shows the default cursor there.
+        if block.kind in {"welcome", "empty", "waiting"}:
+            return None
+        if block.kind not in FOLDABLE_KINDS and block.kind != "message":
+            return "text"
+        self._block_lines(block)
+        if self._card_at(block, block_line) is not None:
+            return "pointer"
+        return "text"
 
     def on_click(self, event: Any) -> None:
         # A drag that just selected text also produces a Click (the pointer went
@@ -2658,6 +2711,14 @@ class TranscriptView(ScrollView):
         if block.kind == "earlier":
             event.stop()
             self.request_earlier_now()
+            return
+        if block.kind == "steers":
+            # A chip is a hand because it acts: take the newest pending steer
+            # back into the composer (the same gesture as `↑` on an empty prompt).
+            event.stop()
+            retract = getattr(self.app, "retract_latest_steer", None)
+            if callable(retract):
+                retract()
             return
         if block.kind not in FOLDABLE_KINDS and block.kind != "message":
             return
@@ -3567,6 +3628,29 @@ class QueuePanel(Static):
     @property
     def plain_text(self) -> str:
         return self._plain
+
+    def row_at_screen(self, screen_x: float, screen_y: float) -> int | None:
+        """Queued-prompt row under a *screen* coordinate (``None``: padding)."""
+
+        if not self.visible or not self._plain:
+            return None
+        region = self.region
+        if not (region.x <= int(screen_x) < region.right):
+            return None
+        local = int(screen_y) - region.y - int(self.styles.padding.top)
+        if 0 <= local < self._plain.count("\n") + 1:
+            return local
+        return None
+
+    def on_click(self, event: Any) -> None:
+        """A row is a hand because it acts: one click opens the queue dialog."""
+
+        if self.row_at_screen(event.screen_x, event.screen_y) is None:
+            return
+        open_queue = getattr(self.app, "_act_queue_open", None)
+        if callable(open_queue):
+            event.stop()
+            open_queue()
 
 
 class CompletionPanel(Vertical):

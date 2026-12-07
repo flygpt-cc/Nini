@@ -584,13 +584,16 @@ async def test_session_row_hover_writes_pointer_once_and_restores_on_leave() -> 
         assert app.status_bar._hover_hint == ""
 
 
-async def test_plain_text_hover_does_not_write_or_repaint_neither() -> None:
+async def test_plain_text_hover_is_an_i_beam_and_repaints_nothing() -> None:
     async with _App(messages=_short_history()) as (app, pilot):
         transcript = app.transcript
         before = transcript.hover_repaints
         await pilot.hover(transcript, offset=(3, 1))
         await pilot.hover(transcript, offset=(6, 1))
-        assert app.pointer.writes == []
+        # Prose is selectable text: one I-beam for the whole region, no repaint
+        # and no per-line write (Web: `cursor: text` over a paragraph).
+        assert app.pointer.writes == [TEXT_SEQUENCE]
+        assert app.pointer.shape == "text"
         assert transcript.hover_repaints == before
         assert transcript._hover is None
 
@@ -617,7 +620,9 @@ async def test_tool_card_hover_marks_the_card_clickable() -> None:
         transcript.scroll_to(y=0, animate=False)
         await pilot.pause()
         await pilot.hover(transcript, offset=(4, 1))
-        assert app.pointer.writes[-1] == DEFAULT_SEQUENCE
+        # Off the card, onto prose: the hand becomes the I-beam (not the arrow) —
+        # the prose is selectable, exactly like Web's paragraph cursor.
+        assert app.pointer.writes[-1] == TEXT_SEQUENCE
         assert transcript._hover is None
 
 

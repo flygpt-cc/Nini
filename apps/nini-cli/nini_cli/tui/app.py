@@ -37,7 +37,7 @@ from rich.text import Text
 from textual import events
 from textual.app import App, ComposeResult
 from textual.containers import Horizontal, Vertical
-from textual.widgets import Input, OptionList, Static
+from textual.widgets import Input, Static
 
 from nini_cli.i18n import t
 from nini_cli.tui import palette as pal
@@ -51,6 +51,7 @@ from nini_cli.tui.keymap import (
 )
 from nini_cli.tui.models import Change, PermissionEntry, SessionData, SubagentChild
 from nini_cli.tui.pointer import PointerCursor
+from nini_cli.tui.pointer_targets import target_at
 from nini_cli.tui.render import flatten_tree
 from nini_cli.tui.session_timeline import SessionPage
 from nini_cli.tui.status_line import FRAME_MS, StatusKeys
@@ -1202,30 +1203,13 @@ class NiniTUIApp(App[None]):
             self.hover_enter(kind, hint, shape=shape)
 
     def _pointer_target(self, widget: Any, x: float, y: float) -> tuple[str, str, str] | None:
-        """``(kind, hint, shape)`` for the widget under ``(x, y)``, or ``None``."""
+        """``(kind, hint, shape)`` for the widget under ``(x, y)``, or ``None``.
 
-        try:
-            chain = list(widget.ancestors_with_self)
-        except Exception:  # noqa: BLE001 — not a widget (should not happen)
-            return None
-        for node in chain:
-            if isinstance(node, PromptArea):
-                return "prompt", t("tui.hover.text"), "text"
-            if isinstance(node, Input):
-                return "input", t("tui.hover.text"), "text"
-            if isinstance(node, SessionList):
-                if node.row_at_screen(x, y) is None:
-                    return None
-                return "session", t("tui.hover.open"), "pointer"
-            if isinstance(node, TranscriptView):
-                if node.card_at_screen(x, y) is None:
-                    return None
-                return "card", t("tui.hover.expand"), "pointer"
-            if isinstance(node, ApprovalBar):
-                return "approval", t("tui.hover.approval"), "pointer"
-            if isinstance(node, OptionList):
-                return "panel", t("tui.hover.select"), "pointer"
-        return None
+        The decision lives in one table (``tui/pointer_targets.py``) so a new
+        panel is one row there, never another branch here.
+        """
+
+        return target_at(widget, x, y)
 
     def _restore_pointer(self) -> None:
         """Re-classify the widget under the (unchanged) pointer position.
@@ -1323,10 +1307,9 @@ class NiniTUIApp(App[None]):
             return
 
     def _clear_hover(self) -> None:
-        self._hover_kind = None
-        self._hover_shape = "default"
-        self.pointer.reset(self)
-        self._set_hover_hint("")
+        """Drop any hover state and restore the arrow (one writer: ``hover_leave``)."""
+
+        self.hover_leave()
 
     async def _on_app_blur(self, event: events.AppBlur) -> None:
         await super()._on_app_blur(event)
@@ -2371,16 +2354,28 @@ class NiniTUIApp(App[None]):
         self.prompt.focus()
         self._toast(t("tui.draftUpdated", editor=command[0]))
 
+    def retract_latest_steer(self) -> bool:
+        """Take the newest still-pending steer back into the composer.
+
+        Returns False when there is nothing to take back (the caller keeps its
+        normal behaviour — history in the prompt, nothing for a chip click).
+        Shared by `↑` on an empty prompt and a click on a steer chip (Web parity:
+        the chip's withdraw action puts the text back in the composer).
+        """
+
+        chip = self.store.latest_pending_steer()
+        if chip is None:
+            return False
+        text = self.store.retract_steer(chip.message_id)
+        self._load_history(text)
+        self._refresh_views(Change(structural=True, steer_changed=True))
+        return True
+
     def _act_prompt_history_previous(self, action_id: str = "") -> None:
         # ADR-0007 §8: with an empty input, `↑` first takes back the newest
         # still-pending steer so it can be edited or re-sent as queue/steer.
-        if not self._prompt_text():
-            chip = self.store.latest_pending_steer()
-            if chip is not None:
-                text = self.store.retract_steer(chip.message_id)
-                self._load_history(text)
-                self._refresh_views(Change(structural=True, steer_changed=True))
-                return
+        if not self._prompt_text() and self.retract_latest_steer():
+            return
         if not self._history:
             return
         if self._prompt_text() and self._history_index is None:

@@ -79,16 +79,6 @@ class PointerCursor:
         _write(app, sequence)
         return True
 
-    def set(self, app: Any, on: bool) -> bool:
-        """Back-compat helper: pointer (``on``) / default."""
-
-        return self.set_shape(app, "pointer" if on else "default")
-
-    def set_text(self, app: Any) -> bool:
-        """I-beam for a text input."""
-
-        return self.set_shape(app, "text")
-
     def reset(self, app: Any) -> bool:
         """Restore the default shape (idempotent)."""
 

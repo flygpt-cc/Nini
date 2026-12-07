@@ -251,6 +251,8 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     "tui.hover.expand": ("↗ 点击展开", "↗ click to expand"),
     "tui.hover.select": ("↗ 点击选择", "↗ click to select"),
     "tui.hover.approval": ("↗ 点击聚焦，y/a/n 选择", "↗ click to focus, y/a/n to choose"),
+    "tui.hover.queue": ("↗ 点击查看队列", "↗ click to open the queue"),
+    "tui.hover.retract": ("↗ 点击取回", "↗ click to take back"),
     "tui.opening": ("正在打开 {title}…", "Opening {title}…"),
     # Loading row after a prompt is sent and before the first token streams in.
     "tui.waiting.model": ("等待模型…", "Waiting for the model…"),
