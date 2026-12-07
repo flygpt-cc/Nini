@@ -85,7 +85,7 @@ async def test_busy_enter_steers_and_shows_the_pending_chip() -> None:
         assert "已受理 · 等待投递点" in transcript(app)
 
 
-async def test_turn_steered_marks_the_chip_consumed_with_the_step() -> None:
+async def test_turn_steered_marks_the_chip_consumed_without_a_step_ordinal() -> None:
     fake = FakeClient(auto_reply=False, capabilities=STEER)
     async with tui(fake) as (app, pilot):
         await open_busy_turn(fake, app, pilot)
@@ -107,7 +107,9 @@ async def test_turn_steered_marks_the_chip_consumed_with_the_step() -> None:
         await settle(pilot, 0.15)
 
         assert app.store.steer_chips()[0].state == "consumed"
-        assert "已插话 · 第 7 步读到" in transcript(app)
+        assert app.store.steer_chips()[0].step == 7  # the data still carries it
+        assert "已插话 · 已读到" in transcript(app)
+        assert "第 7 步" not in transcript(app)
 
 
 async def test_turn_steer_dropped_queued_keeps_the_position() -> None:

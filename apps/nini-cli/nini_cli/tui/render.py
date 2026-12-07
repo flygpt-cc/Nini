@@ -1111,11 +1111,12 @@ def steer_chip_label(chip: SteerChip, *, now: float | None = None, phase: str = 
             seconds = max(0, int(now - chip.accepted_at))
         label = t("tui.steer.pending")
         if phase == "tool" and chip.step is not None:
-            label += t("tui.steer.pendingTools", step=chip.step)
+            # The data still records the boundary step; the chip just never
+            # prints an ordinal any more (no per-step status in the UI).
+            label += t("tui.steer.pendingTools")
         return f"▸ {label} ({seconds}s)"
     if chip.state == "consumed":
-        step = chip.step if chip.step is not None else 0
-        return "▸ " + t("tui.steer.consumed", step=step)
+        return "▸ " + t("tui.steer.consumed")
     if chip.state == "queued":
         return "▸ " + t("tui.steer.queued", position=chip.position or 1)
     return "▸ " + t("tui.steer.discarded")

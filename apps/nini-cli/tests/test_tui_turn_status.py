@@ -6,7 +6,7 @@ the timer; a single 30 s one-shot then dims the line.  Idle means **no** ticking
 timer (the N72 idle-CPU budget).
 
 Old services without ``turn.*`` events fall back to ``message.completed`` so the
-line still ends instead of hanging on `● 思考中`.
+line still ends instead of hanging on `⠋ 回合进行中`.
 """
 
 from __future__ import annotations
@@ -54,18 +54,18 @@ async def assistant_message(fake: FakeClient, mid: str = "m_answer") -> list[dic
     ]
 
 
-async def test_turn_started_shows_thinking_and_starts_the_tick() -> None:
+async def test_turn_started_shows_the_running_state_and_starts_the_tick() -> None:
     fake = FakeClient(auto_reply=False)
     async with tui(fake) as (app, pilot):
         assert app.turn_timer_active is False
         fake.push(turn_started(fake))
         await settle(pilot, 0.12)
 
-        assert "思考中" in app.turn_status.plain_text
+        assert "回合进行中" in app.turn_status.plain_text
         assert app.turn_timer_active is True
 
 
-async def test_tool_running_ticks_seconds_and_step_without_touching_prose() -> None:
+async def test_tool_running_ticks_seconds_on_the_card_not_a_step_on_the_status_line() -> None:
     fake = FakeClient(auto_reply=False)
     async with tui(fake) as (app, pilot):
         fake.push(*await assistant_message(fake))
@@ -87,9 +87,10 @@ async def test_tool_running_ticks_seconds_and_step_without_touching_prose() -> N
         app.transcript.expand_all_runs()
         await pilot.pause()
 
-        assert "调用 bash" in app.turn_status.plain_text
-        assert "第 1 步" in app.turn_status.plain_text
-        assert "0s" in app.turn_status.plain_text
+        # §N98: the row is turn level — no tool name, no seconds, no step.
+        assert "回合进行中" in app.turn_status.plain_text
+        assert "调用 bash" not in app.turn_status.plain_text
+        assert "步" not in app.turn_status.plain_text
 
         # Fake clock: 12 seconds into the turn and the tool card.
         app.store.turn_started_at = time.monotonic() - 12
@@ -98,8 +99,8 @@ async def test_tool_running_ticks_seconds_and_step_without_touching_prose() -> N
         app._tick_turn()
         await pilot.pause()
 
-        assert "12s" in app.turn_status.plain_text
-        assert "第 1 步" in app.turn_status.plain_text
+        assert "回合进行中" in app.turn_status.plain_text
+        assert "步" not in app.turn_status.plain_text
         transcript = app.transcript.visible_text(60)
         assert "bash · 12s" in transcript
         # The toolbar tick did not rebuild the transcript layout.

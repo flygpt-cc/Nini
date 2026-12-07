@@ -44,8 +44,12 @@ def test_spinner_walks_the_braille_sequence_and_loops() -> None:
 
 
 def test_two_consecutive_frames_render_different_glyphs() -> None:
-    first = compose_status_line(state="generating", width=80, frame=0, elapsed_ms=100)
-    second = compose_status_line(state="generating", width=80, frame=1, elapsed_ms=200)
+    first = compose_status_line(
+        state="generating", width=80, frame=0, elapsed_ms=100, phase="running", animate=True
+    )
+    second = compose_status_line(
+        state="generating", width=80, frame=1, elapsed_ms=200, phase="running", animate=True
+    )
     assert first.plain[0] != second.plain[0]
     assert first.plain[0] in SPINNER_FRAMES
 
@@ -99,7 +103,7 @@ def test_model_tag_truncates_the_provider_before_the_model() -> None:
 
     narrow = compose_status_line(
         state="tool",
-        width=90,
+        width=78,
         elapsed_ms=12_000,
         steps=3,
         tool="bash",
@@ -110,21 +114,34 @@ def test_model_tag_truncates_the_provider_before_the_model() -> None:
     assert "deepseek-mainland" not in narrow  # provider is dropped first
 
 
-def test_running_line_carries_the_phase_the_timer_and_the_step() -> None:
-    line = compose_status_line(
+def test_running_line_carries_the_two_coarse_states_and_no_step() -> None:
+    # §N98: the row is turn level.  The tool name / seconds / step live on the
+    # card; the status line only says which coarse state the turn is in.
+    running = compose_status_line(
         state="tool",
         width=110,
         elapsed_ms=12_000,
         steps=3,
         tool="bash",
+        phase="running",
+        animate=True,
     ).plain
-    assert "调用 bash · 12s · 第 3 步" in line
+    assert "回合进行中" in running
+    assert "第 3 步" not in running
+    assert "调用 bash" not in running
 
-    generating = compose_status_line(state="generating", width=110, elapsed_ms=18_000).plain
-    assert "生成中 · 18s" in generating
+    streaming = compose_status_line(
+        state="generating", width=110, elapsed_ms=18_000, phase="streaming", animate=True
+    ).plain
+    assert "模型输出中" in streaming
+    assert "生成中" not in streaming
 
+    # An explicit phase always wins; without one the fine state implies it.
+    implied = compose_status_line(state="generating", width=110, elapsed_ms=18_000).plain
+    assert "模型输出中" in implied
     thinking = compose_status_line(state="thinking", width=110, elapsed_ms=500).plain
-    assert "思考中 · 0s" in thinking
+    assert "回合进行中" in thinking
+    assert "思考中" not in thinking
 
 
 def test_hints_follow_the_queue_and_never_advertise_a_dead_key() -> None:
@@ -267,7 +284,10 @@ async def test_idle_never_repaints_the_row() -> None:
 
 
 @pytest.mark.asyncio
-async def test_consecutive_frames_advance_the_spinner_on_a_fake_clock() -> None:
+async def test_consecutive_frames_advance_the_spinner_on_a_fake_clock(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("nini_cli.tui.motion.tty_enabled", lambda: True)
     fake = FakeClient(auto_reply=False)
     async with tui(fake) as (app, pilot):
         await running_with_tool(fake)
@@ -510,7 +530,7 @@ async def test_a_narrow_terminal_still_fits_the_status_row() -> None:
 
         width = max(1, app.turn_status.size.width)
         assert cell_len(app.turn_status.plain_text) <= width
-        assert "调用 bash" in app.turn_status.plain_text  # the phase survives
+        assert "回合进行中" in app.turn_status.plain_text  # the phase survives
 
 
 @pytest.mark.asyncio

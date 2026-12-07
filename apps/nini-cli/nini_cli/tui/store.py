@@ -264,6 +264,12 @@ class TuiStore:
         #: ``idle | thinking | tool | generating | completed | aborted |
         #: error | max_iterations | empty``.
         self.turn_state: str = "idle"
+        #: §N98: True between the first ``part.delta`` of a message and that
+        #: message's ``message.completed`` (a tool call also ends it).  The status
+        #: line reads it to pick ``模型输出中`` over ``回合进行中``.
+        self.turn_streaming: bool = False
+        #: The message whose text is currently streaming (``""`` = none).
+        self.turn_stream_message: str = ""
         self.turn_tool: str = ""
         self.turn_error: str = ""
         self.turn_steps: int = 0
@@ -824,6 +830,38 @@ class TuiStore:
     def turn_is_running(self) -> bool:
         return self.turn_state in TURN_RUNNING_STATES
 
+    def turn_is_streaming(self) -> bool:
+        """§N98: a message of the live turn is producing text right now."""
+
+        return self.turn_streaming and self.turn_is_running()
+
+    def turn_phase(self) -> str:
+        """``"streaming" | "running" | ""`` — the coarse state of the status line.
+
+        The two live states are mutually exclusive by construction: streaming
+        wins when a message is producing text, running is the rest of the turn.
+        """
+
+        if self.turn_is_streaming():
+            return "streaming"
+        if self.turn_is_running():
+            return "running"
+        return ""
+
+    def _mark_streaming(self, message_id: str) -> None:
+        if not self.turn_is_running():
+            return
+        self.turn_streaming = True
+        self.turn_stream_message = message_id
+
+    def _clear_streaming(self, message_id: str = "") -> None:
+        """Stop ``streaming``; a message id only clears its own stream."""
+
+        if message_id and self.turn_stream_message and message_id != self.turn_stream_message:
+            return
+        self.turn_streaming = False
+        self.turn_stream_message = ""
+
     def running_tool_messages(self) -> set[str]:
         """Message ids holding a running tool card (repaint targets for the tick)."""
 
@@ -842,6 +880,8 @@ class TuiStore:
             or self.turn_finished_at is not None
         )
         self.turn_state = "idle"
+        self.turn_streaming = False
+        self.turn_stream_message = ""
         self.turn_tool = ""
         self.turn_error = ""
         self.turn_steps = 0
@@ -853,9 +893,11 @@ class TuiStore:
         return Change(turn_changed=changed)
 
     def begin_turn(self) -> Change:
-        """A turn is starting: status line goes to ``● 思考中`` and ticks."""
+        """A turn is starting: the status line goes to ``⠋ 回合进行中`` and ticks."""
 
         self.turn_state = "thinking"
+        self.turn_streaming = False
+        self.turn_stream_message = ""
         self.turn_tool = ""
         self.turn_error = ""
         self.turn_steps = 0
@@ -924,6 +966,8 @@ class TuiStore:
         if isinstance(steps, int) and not isinstance(steps, bool):
             self.turn_steps = max(0, steps)
         self.turn_state = state
+        self.turn_streaming = False
+        self.turn_stream_message = ""
         self.turn_error = error
         # Contract §34: only an optional, additive field — an older service sends
         # nothing and the status line falls back to the step wording.
@@ -1378,6 +1422,10 @@ class TuiStore:
             }
             self.tokens = dict(message.usage)
             session = self.sessions.get(message.session)
+            # §N98: this message stopped streaming → back to 「回合进行中」 (the
+            # turn may still have more steps) before the extra bookkeeping.
+            was_streaming = self.turn_streaming and (not mid or mid == self.turn_stream_message)
+            self._clear_streaming(mid)
             turn_change = Change()
             if self.turn_is_running() and self._turn_event_seen:
                 # New service: `message.completed` can fire per assistant
@@ -1407,7 +1455,7 @@ class TuiStore:
                 sessions_changed=session is not None,
                 usage_changed=True,
                 permissions_changed=False,
-                turn_changed=turn_change.turn_changed,
+                turn_changed=turn_change.turn_changed or was_streaming,
             )
 
         if kind == "part.updated":
@@ -1485,7 +1533,7 @@ class TuiStore:
         return _str(data.get("session")) or session_id or self.active_session or ""
 
     def _apply_steered(self, data: dict, session_id: str | None) -> Change:
-        """``turn.steered`` → the chip becomes 「已插话 · 第 N 步读到」."""
+        """``turn.steered`` → the chip becomes 「已插话 · 已读到」."""
 
         message_id = _str(data.get("message_id"))
         if not message_id or message_id in self.steer_retracted:
@@ -1582,7 +1630,12 @@ class TuiStore:
             part = PartData(id=pid, message_id=mid, type="text", text=delta)
             self.parts[pid] = part
             self._link_part(mid, pid, session_id)
-            return Change(touched_messages={mid}, structural=True)
+            self._mark_streaming(mid)
+            return Change(
+                touched_messages={mid},
+                structural=True,
+                turn_changed=self.turn_is_streaming(),
+            )
         if part.type not in TEXT_PART_TYPES:
             return Change()
         # A part id reused by another message must never absorb this text.
@@ -1591,10 +1644,17 @@ class TuiStore:
         part.text += delta
         turn_changed = False
         if self.turn_state in {"thinking", "tool"}:
-            # Text is streaming: the status line switches from "calling bash"
-            # to "generating".
+            # Text is streaming: the coarse status flips to 「模型输出中」.
             self.turn_state = "generating"
             turn_changed = True
+        if self.turn_is_running():
+            # §N98: 「模型输出中」until this message's `message.completed` (or a
+            # tool call in the same step ends the text).
+            streaming = not self.turn_streaming or (
+                self.turn_stream_message != (mid or part.message_id)
+            )
+            self._mark_streaming(mid or part.message_id)
+            turn_changed = turn_changed or streaming
         return Change(touched_messages={part.message_id}, turn_changed=turn_changed)
 
     def _apply_tool_call(self, data: dict, session_id: str | None) -> Change:
@@ -1614,12 +1674,13 @@ class TuiStore:
         part.status = "running"
         if part.started_at is None:
             part.started_at = time.monotonic()
-        # A tool call means the turn is live: status line says
-        # `● 调用 bash · Ns · 第 K 步` and the step counter advances.
+        # A tool call means the turn is live: the status line says
+        # `回合进行中` and the step counter advances.
         self.turn_started = True
         self.turn_state = "tool"
         self.turn_tool = part.tool_name
         self.turn_steps += 1
+        self._clear_streaming()
         return Change(touched_messages={part.message_id}, structural=True, turn_changed=True)
 
     def _apply_tool_result(self, data: dict) -> Change:
