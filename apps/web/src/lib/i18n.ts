@@ -1237,6 +1237,18 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '项目「{name}」已不存在，已回到全部项目',
     en: 'The project “{name}” is gone — back to all projects',
   },
+  'project.create.unsupported': {
+    zh: '该服务不支持项目归档，已按默认目录创建',
+    en: 'This service cannot file sessions under a project — created in the default directory',
+  },
+  'project.create.outside': {
+    zh: '新会话目录不在该项目内，未创建会话',
+    en: 'The new session’s directory is outside this project — nothing was created',
+  },
+  'project.create.notFound': {
+    zh: '项目不存在或已被移除，未创建会话',
+    en: 'The project no longer exists — nothing was created',
+  },
   'context.bar': {
     zh: '会话上下文',
     en: 'Session context',

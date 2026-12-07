@@ -251,6 +251,71 @@ export function isProjectGone(error: unknown): boolean {
   return body.code === 'project_not_found';
 }
 
+/* ------------------------------------------------------- create under a scope */
+
+/**
+ * `501 projects_unsupported` — the daemon advertises `projects.list` (so the
+ * picker renders) but its `POST /api/sessions` has no `project` field yet (a
+ * stub or an adapter ahead of the real service). The client falls back to the
+ * pre-project body for the rest of the connection, so this must be cheap and
+ * duck-typed (the node test passes plain objects; the store passes
+ * `NiniApiError`).
+ */
+export function isProjectsUnsupported(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; status?: unknown; body?: unknown };
+  if (record.code === 'projects_unsupported') return true;
+  if (rec(record.body).code === 'projects_unsupported') return true;
+  return record.status === 501;
+}
+
+/** The machine code of a create refusal (`NiniApiError.code` or a body code). */
+function errorCodeOf(error: unknown): string {
+  if (!error || typeof error !== 'object') return '';
+  const record = error as { code?: unknown; body?: unknown };
+  if (typeof record.code === 'string' && record.code) return record.code;
+  return str(rec(record.body).code);
+}
+
+/**
+ * The `project` value a `POST /api/sessions` should carry, or `null` to keep the
+ * pre-project body byte-for-byte.
+ *
+ * Three gates, in order: the daemon must advertise `projects.list`; this
+ * connection must not have answered `501 projects_unsupported` earlier (then the
+ * field is dropped until the next connect); and a project must actually be
+ * picked (全部项目 never sends `project`). Without a project the created session
+ * keeps the daemon's default directory — exactly today's request.
+ */
+export function createProjectValue(input: {
+  capabilities: unknown;
+  selectedProject?: string | null;
+  unsupported?: boolean;
+}): string | null {
+  if (input.unsupported) return null;
+  if (!hasProjectsCapability(input.capabilities)) return null;
+  return projectQueryValue(input.selectedProject);
+}
+
+/**
+ * Readable copy for a create refusal that names the project, else `null`.
+ *
+ * `422 cwd_outside_project` and `404 project_not_found` are answers a user can
+ * act on (the request was refused, **nothing was created**), so they get their
+ * own line instead of `新建会话失败：…（HTTP 422）`. Anything else is `null` and
+ * keeps the generic failure toast.
+ */
+export function createProjectFailureCopy(error: unknown): string | null {
+  switch (errorCodeOf(error)) {
+    case 'cwd_outside_project':
+      return t('project.create.outside');
+    case 'project_not_found':
+      return t('project.create.notFound');
+    default:
+      return null;
+  }
+}
+
 /* -------------------------------------------------------------- persistence */
 
 function storage(): Storage | undefined {

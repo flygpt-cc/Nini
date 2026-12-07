@@ -38,16 +38,17 @@ export async function listAgents(
 }
 
 /**
- * `POST /api/sessions` with the optional `agent` binding.
+ * `POST /api/sessions` with the optional `agent` / `project` fields.
  *
- * The SDK's `CreateSessionInput` predates ADR-0006, so the extra field travels
- * through a widening cast: `NiniClient.createSession` already posts its input
- * verbatim, and widening here keeps the wire contract untouched for a
- * single-agent daemon (which never receives `agent` — see `newSession`).
+ * The SDK's `CreateSessionInput` predates ADR-0006 (`agent`) and contract §3.1
+ * (`project`), so the extra fields travel through a widening cast:
+ * `NiniClient.createSession` already posts its input verbatim, and widening here
+ * keeps the wire contract untouched for a daemon that sees neither field
+ * (single-agent runtime, no `projects.list` — see `newSession`).
  */
 export function createSessionForAgent(
   client: NiniClientType,
-  input: { title?: string; agent?: string },
+  input: { title?: string; agent?: string; project?: string },
 ): ReturnType<NiniClientType['createSession']> {
   return client.createSession(input as unknown as CreateSessionInput);
 }

@@ -39,8 +39,11 @@ import {
 } from '../lib/parse';
 import { buildPermissionBody } from '../lib/permissionScope';
 import {
+  createProjectFailureCopy,
+  createProjectValue,
   hasProjectsCapability,
   isProjectGone,
+  isProjectsUnsupported,
   listSessionsFor,
   parseProjects,
   projectQueryValue,
@@ -723,6 +726,13 @@ export const useStore = create<WebStore>()((set, get) => {
   const jobsInFlight = new Set<string>();
   /** Last `turn.finished` seq that refreshed jobs, so a replay cannot refetch. */
   const jobTurnSeen = new Map<string, number>();
+  /**
+   * `POST /api/sessions` answered `501 projects_unsupported` on **this**
+   * connection: the `project` field is dropped until the next connect (a
+   * reconnect may reach a service that supports it). The scope itself is left
+   * alone — `GET /api/sessions?project=` still worked, only create does not.
+   */
+  let createProjectUnsupported = false;
 
   /* ------------------------------------------------------------- projects */
 
@@ -1184,6 +1194,9 @@ export const useStore = create<WebStore>()((set, get) => {
     get().transport?.close();
     requests.abortAll();
     cancelFlush();
+    // A new connection is a new service: the 501 answer from the previous one
+    // must not suppress `project` here.
+    createProjectUnsupported = false;
     streamHooks = hooks;
     set({
       transport,
@@ -1419,6 +1432,7 @@ export const useStore = create<WebStore>()((set, get) => {
       get().transport?.close();
       requests.abortAll();
       cancelFlush();
+      createProjectUnsupported = false;
       set({
         transport: null,
         stream: null,
@@ -2080,20 +2094,63 @@ export const useStore = create<WebStore>()((set, get) => {
       const bound = multi
         ? (agent ?? get().agentSelection ?? defaultAgentId(get().agents) ?? undefined)
         : undefined;
+      // Contract §3.1: a picked project files the new session under it. The
+      // body then carries `project` **and no `cwd`** — the daemon fills the
+      // project root itself, so `project_id`/`path` are its answer, not ours.
+      // 全部项目 (and any daemon without `projects.list`) keeps today's body.
+      const project = createProjectValue({
+        capabilities: get().server?.capabilities,
+        selectedProject: get().selectedProject,
+        unsupported: createProjectUnsupported,
+      });
+      const body = {
+        title: title?.trim() || undefined,
+        ...(bound ? { agent: bound } : {}),
+        ...(project ? { project } : {}),
+      };
+      let session: Session;
+      /** Whether the session the service answered is actually filed (see below). */
+      let filed = Boolean(project);
       try {
-        const session = await createSessionForAgent(transport, {
-          title: title?.trim() || undefined,
-          ...(bound ? { agent: bound } : {}),
-        });
-        set((state) => ({
-          sessions: { ...state.sessions, [session.id]: session },
-          sessionOrder: [session.id, ...state.sessionOrder.filter((item) => item !== session.id)],
-          activeSessionId: session.id,
-          historyLoaded: { ...state.historyLoaded, [session.id]: true },
-        }));
+        session = await createSessionForAgent(transport, body);
       } catch (error) {
-        get().notify(`新建会话失败：${errorMessage(error)}`, 'error');
+        if (project && isProjectsUnsupported(error)) {
+          // The picker rendered (`projects.list`) but create has no `project`
+          // yet. Remember it for this connection, say what happened, and retry
+          // the pre-project request once so the user still gets a session.
+          createProjectUnsupported = true;
+          get().notify(t('project.create.unsupported'), 'info');
+          try {
+            session = await createSessionForAgent(transport, {
+              title: body.title,
+              ...(bound ? { agent: bound } : {}),
+            });
+          } catch (retryError) {
+            get().notify(`新建会话失败：${errorMessage(retryError)}`, 'error');
+            return;
+          }
+          filed = false;
+        } else {
+          // `422 cwd_outside_project` / `404 project_not_found` were refused
+          // before anything was written: say it in place of the HTTP status and
+          // do not touch the list.
+          const copy = project ? createProjectFailureCopy(error) : null;
+          get().notify(copy ?? `新建会话失败：${errorMessage(error)}`, 'error');
+          return;
+        }
       }
+      set((state) => ({
+        sessions: { ...state.sessions, [session.id]: session },
+        sessionOrder: [session.id, ...state.sessionOrder.filter((item) => item !== session.id)],
+        activeSessionId: session.id,
+        historyLoaded: { ...state.historyLoaded, [session.id]: true },
+      }));
+      // A filter is active and the session was filed under it: re-read the
+      // scoped first page. The created row is already visible (inserted above),
+      // but the response carries no `project_id`; the scoped page is the only
+      // authoritative answer that the row belongs to the list the user is
+      // reading (and it keeps the switcher's counts/order honest).
+      if (filed) await get().refreshSessions({ cache: false });
     },
 
     deleteSession: async (id) => {
