@@ -614,6 +614,8 @@ class AgentRouter:
         the operator, so trusting it is the only option left.
         """
         runtime = await self.registry.acquire(agent_id)
+        # Same rule as every acquire path: subscribe before the first RPC.
+        self._ensure_pump(agent_id, runtime)
         try:
             owned = await self._owned_ids(runtime, [session_id])
             if owned is not None:
@@ -711,10 +713,11 @@ class AgentRouter:
         started_core = False
         if core is not None and core.id not in candidates:
             try:
-                await self.registry.acquire(core.id)
+                core_runtime = await self.registry.acquire(core.id)
             except Exception as exc:  # a broken core must not 500 the list
                 log.warning("could not start core profile %s for pins: %s", core.id, exc)
             else:
+                self._ensure_pump(core.id, core_runtime)
                 started_core = True
                 candidates.append(core.id)
         try:
@@ -1095,6 +1098,8 @@ class AgentRouter:
             except Exception as exc:  # noqa: BLE001 - one agent must not blind the page
                 log.warning("agent %s did not start for subagent summaries: %s", agent_id, exc)
                 continue
+            # Subscribe before the first RPC (same rule as `create_session`).
+            self._ensure_pump(agent_id, runtime)
             try:
                 hook = getattr(runtime, "subagent_summaries", None)
                 if callable(hook):
@@ -1197,15 +1202,21 @@ class AgentRouter:
         """New session on *agent* (default when omitted), bound before it is returned."""
         runtime = await self.registry.acquire(agent)
         agent_id = runtime.agent_id
+        # Subscribe **before** the first RPC: `acquire` runs the handshake, and a
+        # WorkBuddy login URL is emitted while `initialize` is still in flight.
+        # A `session/new` that then fails with `auth_required` never reaches the
+        # post-call `_ensure_pump`, so the event would be lost and `/api/agents`
+        # would keep answering `auth: null` exactly when the client needs the URL.
+        self._ensure_pump(agent_id, runtime)
         try:
             session = await runtime.create_session(title=title, cwd=cwd, model=model)
         finally:
             if agent_id is not None:
                 self.registry.release(agent_id)
         # Creating a session means the agent answered a real RPC: any pending
-        # login it had announced is resolved for this process generation.
+        # login it had announced is resolved for this process generation. Only
+        # the *success* path clears; a failure must keep the login visible.
         self._clear_auth(agent_id)
-        self._ensure_pump(agent_id, runtime)
         claimed = self._claim(session, agent_id=agent_id)
         return claimed if claimed is not None else session
 
