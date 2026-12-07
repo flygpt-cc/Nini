@@ -1167,6 +1167,22 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{n} 个会话',
     en: '{n} sessions',
   },
+  'project.switcher': {
+    zh: '项目',
+    en: 'Project',
+  },
+  'project.all': {
+    zh: '全部项目',
+    en: 'All projects',
+  },
+  'project.option': {
+    zh: '{name}（{count}）',
+    en: '{name} ({count})',
+  },
+  'project.gone': {
+    zh: '项目「{name}」已不存在，已回到全部项目',
+    en: 'The project “{name}” is gone — back to all projects',
+  },
   'session.search.placeholder': {
     zh: '搜索会话',
     en: 'Search sessions',
