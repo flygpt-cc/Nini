@@ -31,6 +31,9 @@ import { PermissionBar } from '../components/PermissionBar';
 import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
 import { QueueBar } from '../components/QueueBar';
 import { RunningMark } from '../components/RunningMark';
+import { RunningPanel } from '../components/RunningPanel';
+import { RunningPill } from '../components/RunningPill';
+import { SubagentModal } from '../components/SubagentModal';
 import { SubagentRow } from '../components/SubagentRow';
 import { SteerChipRow } from '../components/SteerChip';
 import { ToolRunRow, type RunPartEntry } from '../components/ToolRunRow';
@@ -108,6 +111,8 @@ import {
 } from '../store/selectors';
 import { checkpointContinuePrompt } from '../store/checkpoints';
 import { subagentSummaryOf } from '../sessions/subagents';
+import type { SubagentChild } from '../sessions/subagents';
+import { countsForSummary } from '../sessions/running';
 import { sessionProjectId } from '../sessions/projects';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
 import { toTranscriptMessage } from '../transcript/entries';
@@ -193,6 +198,7 @@ export function ChatScreen({
     abort,
     promoteQueued,
     removeQueued,
+    loadJobs,
     withdrawSteer,
     switchQueuedSteer,
     resolvePermission,
@@ -259,6 +265,21 @@ export function ChatScreen({
   // switch, `turn.finished`, foreground resume) and empty on a daemon without
   // `shell.background` — the capability gate lives in the puller, once.
   const jobs = useMemo(() => jobsFor(state, sessionId), [state, sessionId]);
+  /**
+   * 头部收纳图标的计数（2026-12-07）：子代理 `running` / `streaming` + 后台任务
+   * `running`，都为 0 时组件不渲染。子代理数取会话行上已推送的 summary（实时、
+   * 无额外请求），任务数取 store 拉回的 `state.jobs`。
+   */
+  const runningCounts = useMemo(
+    () => countsForSummary(subagentSummaryOf(session), jobs),
+    [session, jobs],
+  );
+  /**
+   * 390 pt 的头部装不下四段（状态字 + 收纳 + 两个工具标签 + Stop）：
+   * 收纳图标可见时工具按钮只保留字形（文案仍是 accessibilityLabel），
+   * 否则英文 UI 在「流式中 + 子代理 + 任务」这一态下会把工具标签挤成省略号。
+   */
+  const compactTools = runningCounts.total > 0;
   const blocks = useMemo(
     () =>
       group(
@@ -370,6 +391,9 @@ export function ChatScreen({
   const [composerNotice, setComposerNotice] = useState<string | null>(null);
   /** The project picker under the composer (moves this session's cwd). */
   const [projectSheetOpen, setProjectSheetOpen] = useState(false);
+  // 「进行中」收纳入口（2026-12-07）：头部图标打开面板，面板行再打开只读弹窗。
+  const [runningPanelOpen, setRunningPanelOpen] = useState(false);
+  const [runningChild, setRunningChild] = useState<SubagentChild | null>(null);
   const caretRef = useRef(0);
   // docs/UPLOADS.md: direct uploads (4 × 10 MiB) or relay base64 (2 × 1.5 MiB).
   const uploadMode = transport === 'relay' ? 'relay' : 'direct';
@@ -1135,6 +1159,12 @@ export function ChatScreen({
               ) : (
                 <TurnStatus phase={liveTurn} />
               )}
+              {/* 收纳入口：紧邻状态区，只在有未结束项时出现（150 ms 淡入淡出）。 */}
+              <RunningPill
+                subagents={runningCounts.subagents}
+                jobs={runningCounts.jobs}
+                onPress={() => setRunningPanelOpen(true)}
+              />
               {toolTabs.length > 0 ? (
                 <View style={styles.tools} testID="chat-tools">
                   {toolTabs.map((tab) => (
@@ -1148,7 +1178,11 @@ export function ChatScreen({
                       style={({ pressed }) => [styles.toolButton, pressed ? styles.pressed : null]}
                     >
                       <Text style={styles.toolGlyph}>{tab.glyph}</Text>
-                      <Text style={styles.toolText}>{t(tab.labelKey)}</Text>
+                      {compactTools ? null : (
+                        <Text style={styles.toolText} numberOfLines={1}>
+                          {t(tab.labelKey)}
+                        </Text>
+                      )}
                     </Pressable>
                   ))}
                 </View>
@@ -1669,6 +1703,35 @@ export function ChatScreen({
         </Pressable>
       ) : null}
 
+      {/* 「进行中」收纳面板（2026-12-07）：两段未结束项 + 手动结束；可见时 2 s
+          刷新一次，关闭即停。子代理行点开只读内容弹窗（面板先收起）。 */}
+      <RunningPanel
+        visible={runningPanelOpen}
+        sessionId={sessionId}
+        client={api}
+        capabilities={capabilities}
+        jobs={jobs}
+        onRefreshJobs={() => void loadJobs(sessionId)}
+        onClose={() => setRunningPanelOpen(false)}
+        onOpenChild={(child) => {
+          // One native modal at a time (iOS presents from the root VC): close
+          // the sheet, show the child, and put the sheet back on close.
+          setRunningPanelOpen(false);
+          setRunningChild(child);
+        }}
+      />
+
+      {/* 子代理内容：全屏只读 transcript，`getSnapshot` 按需拉（不写 store）。 */}
+      <SubagentModal
+        visible={runningChild !== null}
+        child={runningChild}
+        client={api}
+        onClose={() => {
+          setRunningChild(null);
+          setRunningPanelOpen(true);
+        }}
+      />
+
       {/* Reuses the list's sheet (same rows / grouping). Picking another
           project confirms, then PATCHes this session's `cwd`; 全部项目 and the
           current project are no-ops here. */}
@@ -1730,7 +1793,9 @@ const makeStyles = (colors: Palette) =>
     subtitleRow: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: spacing.sm,
+      // 6 instead of 8: the row now also carries the running pill, and the
+      // tools keep priority on a 390 pt phone with an English UI.
+      gap: 6,
     },
     back: {
       fontSize: 14,
@@ -1751,10 +1816,13 @@ const makeStyles = (colors: Palette) =>
       alignItems: 'center',
       gap: 6,
       marginLeft: 'auto',
+      // Yield to the status word + pill before anything is clipped.
+      flexShrink: 1,
     },
     toolButton: {
       flexDirection: 'row',
       alignItems: 'center',
+      flexShrink: 1,
       gap: 4,
       paddingHorizontal: 7,
       paddingVertical: 3,
@@ -1769,6 +1837,7 @@ const makeStyles = (colors: Palette) =>
       color: colors.muted,
     },
     toolText: {
+      flexShrink: 1,
       fontSize: 11,
       fontWeight: '600',
       color: colors.muted,

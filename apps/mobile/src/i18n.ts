@@ -1965,6 +1965,103 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '未知',
     en: 'Unknown',
   },
+  // 「进行中」收纳入口：头部图标 + 底部面板 + 子代理只读弹窗（2026-12-07）。
+  'running.pill.aria': {
+    zh: '未结束：{subagents} 个子代理、{jobs} 个后台任务',
+    en: 'Unfinished: {subagents} subagents, {jobs} background jobs',
+  },
+  'running.panel.title': {
+    zh: '进行中',
+    en: 'Still running',
+  },
+  'running.panel.hint': {
+    zh: '只列未结束的子代理与后台任务，可以在这里结束。',
+    en: 'Only unfinished subagents and background jobs — end them here.',
+  },
+  'running.panel.subagents': {
+    zh: '子代理 ({count})',
+    en: 'Subagents ({count})',
+  },
+  'running.panel.jobs': {
+    zh: '后台任务 ({count})',
+    en: 'Background jobs ({count})',
+  },
+  'running.elapsed': {
+    zh: '已运行 {span}',
+    en: 'Running {span}',
+  },
+  'running.end': {
+    zh: '结束',
+    en: 'End',
+  },
+  'running.ending': {
+    zh: '结束中…',
+    en: 'Ending…',
+  },
+  'running.confirm.title': {
+    zh: '结束这个子代理？',
+    en: 'End this subagent?',
+  },
+  'running.confirm.message': {
+    zh: '「{label}」正在进行的回合会被中止，已经写下的内容保留。',
+    en: 'The running turn of “{label}” will be aborted; what it already wrote stays.',
+  },
+  'running.confirm.ok': {
+    zh: '结束',
+    en: 'End',
+  },
+  'running.empty': {
+    zh: '当前没有未结束的任务',
+    en: 'Nothing is running right now',
+  },
+  'running.loading': {
+    zh: '正在加载进行中的任务…',
+    en: 'Loading running work…',
+  },
+  'running.loadFailed': {
+    zh: '加载进行中的任务失败',
+    en: "Couldn't load the running work",
+  },
+  'running.endFailed': {
+    zh: '结束失败：{message}',
+    en: 'Could not end it: {message}',
+  },
+  'running.close': {
+    zh: '关闭',
+    en: 'Close',
+  },
+  'running.child.title': {
+    zh: '子代理 · {label}',
+    en: 'Subagent · {label}',
+  },
+  'running.child.readOnly': {
+    zh: '只读',
+    en: 'Read-only',
+  },
+  'running.child.loading': {
+    zh: '正在读取子代理记录…',
+    en: "Loading this subagent's transcript…",
+  },
+  'running.child.tools': {
+    zh: '{count} 次工具',
+    en: '{count} tool calls',
+  },
+  'running.child.loadFailed': {
+    zh: '读取这个子代理的记录失败。',
+    en: "Couldn't load this subagent's transcript.",
+  },
+  'running.child.older': {
+    zh: '加载更早',
+    en: 'Load earlier',
+  },
+  'running.child.loadingOlder': {
+    zh: '正在加载更早…',
+    en: 'Loading earlier…',
+  },
+  'running.child.noOlder': {
+    zh: '没有更早的消息了',
+    en: 'No earlier messages',
+  },
   'sessions.search.placeholder': {
     zh: '搜索会话',
     en: 'Search sessions',
