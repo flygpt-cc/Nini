@@ -35,6 +35,7 @@ from ._compat import (
     iso_now,
     new_id,
     now,
+    wire_timestamp,
 )
 from ._version import __version__
 from .agent import (
@@ -1171,9 +1172,10 @@ class RuntimeBase:
         *,
         include_all: bool = False,
         parent_id: str | None = None,
+        project_id: str | None = None,
     ) -> list[Any]:
         page, _ = await self.store.list_sessions_page(
-            limit, include_all=include_all, parent_id=parent_id
+            limit, include_all=include_all, parent_id=parent_id, project_id=project_id
         )
         return [build_session(row) for row in page]
 
@@ -1184,6 +1186,7 @@ class RuntimeBase:
         *,
         include_all: bool = False,
         parent_id: str | None = None,
+        project_id: str | None = None,
     ) -> tuple[list[Any], bool, SessionCursor | None]:
         """One page of sessions plus the cursor the next page resumes from.
 
@@ -1195,17 +1198,107 @@ class RuntimeBase:
         column (the wire timestamp is millisecond-truncated and must not be
         used to resume). A bare `datetime` is the legacy `?before=<updated_at>`
         form (no id to break ties, see :data:`nini_core.store.SessionBefore`).
+
+        `project_id` narrows both the page and its cursor to one project's row
+        set: `has_more` / `next_before` then describe the filtered list only,
+        and the cursor still resumes inside that filter (`WHERE project_id = ?`
+        is part of every page query).
         """
         rows, has_more = await self.store.list_sessions_page(
-            limit, before, include_all=include_all, parent_id=parent_id
+            limit,
+            before,
+            include_all=include_all,
+            parent_id=parent_id,
+            project_id=project_id,
         )
         cursor = (str(rows[-1].get("updated_at") or ""), str(rows[-1]["id"])) if rows else None
         return [build_session(row) for row in rows], has_more, cursor
 
-    async def list_pinned_sessions(self, limit: int = 50) -> list[Any]:
-        """Contract §32: the `pinned` block (`pinned_at DESC, updated_at DESC`)."""
-        rows = await self.store.list_pinned_sessions(limit)
+    async def list_pinned_sessions(
+        self, limit: int = 50, *, project_id: str | None = None
+    ) -> list[Any]:
+        """Contract §32: the `pinned` block (`pinned_at DESC, updated_at DESC`).
+
+        `project_id` keeps another project's pins out of this project's view.
+        """
+        rows = await self.store.list_pinned_sessions(limit, project_id=project_id)
         return [build_session(row) for row in rows]
+
+    # -- projects (Phase B: "project → many sessions") ----------------------
+    async def list_projects(self) -> list[dict[str, Any]]:
+        """Every project row plus its root-session count, most recently used first.
+
+        The service's ``GET /api/projects`` is the only caller. Order is
+        ``last_used DESC`` with an unused project (``last_used IS NULL``) after
+        every used one, then ``path`` so the order is total. ``sessions`` counts
+        **root** sessions of that project: a subagent is part of its parent's
+        conversation, not a second entry in the sidebar.
+
+        A runtime without a `projects` table answers ``[]`` (an empty table is
+        the same shape), never an error.
+        """
+        rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        stored = await self.store.list_projects()
+        merged = [*stored, *self._project_roots.values()]
+        for row in merged:
+            ident = str(row.get("id") or "")
+            if not ident or ident in seen:
+                continue
+            seen.add(ident)
+            rows.append(dict(row))
+        counts = await self.store.count_root_sessions(sorted(seen))
+        items = [
+            {
+                "id": str(row["id"]),
+                "path": row.get("path"),
+                "name": str(row.get("name") or ""),
+                "remote": row.get("remote"),
+                "last_used": wire_timestamp(row.get("last_used")),
+                "sessions": int(counts.get(str(row["id"]), 0)),
+            }
+            for row in rows
+        ]
+        items.sort(
+            key=lambda item: (
+                item["last_used"] is not None,
+                str(item["last_used"] or ""),
+                str(item["path"] or ""),
+            ),
+            reverse=True,
+        )
+        return items
+
+    async def get_project(self, identifier: str) -> dict[str, Any] | None:
+        """Resolve a project by **id or absolute path** (``GET /api/sessions?project``).
+
+        A project id is 12 hex chars, so an id lookup is tried first and a path
+        only when that misses; the path goes through
+        :func:`nini_core.roots.real_path` so ``/Users/x/../x``, a symlinked root
+        and a trailing slash all land on the same ``projects.path`` row the
+        session filter compares against. ``None`` means "no such project" and is
+        what the route turns into ``404 project_not_found``.
+        """
+        value = (identifier or "").strip()
+        if not value:
+            return None
+        row = await self.store.get_project(value)
+        if row is not None:
+            return row
+        # Stores that do not persist `projects` (the memory/runtime stub twin)
+        # still know their roots from the RootSet cache.
+        for cached in self._project_roots.values():
+            if str(cached.get("id")) == value:
+                return dict(cached)
+        if "/" in value or "\\" in value or value.startswith("~"):
+            resolved = str(real_path(value))
+            row = await self.store.find_project(resolved)
+            if row is not None:
+                return row
+            for path, cached in self._project_roots.items():
+                if str(path) == resolved:
+                    return dict(cached)
+        return None
 
     async def pin_session(self, session_id: str, pinned: bool = True) -> Any:
         """Pin or unpin a session (contract §32). Idempotent by stored state.
@@ -1358,9 +1451,11 @@ class RuntimeBase:
             resolved = self._resolve_cwd(cwd)
             if str(row.get("cwd") or "") != str(resolved):
                 updates["cwd"] = str(resolved)
-                root = self.root_set().root_for(resolved)
-                updates["project_id"] = project_id(root)
-                updates["path"] = "" if resolved == root else resolved.relative_to(root).as_posix()
+                # Same filing rule as `create_session`: the project row exists
+                # afterwards, so the moved session shows up under its project.
+                project, relative = await self._file_under_project(resolved, iso_now())
+                updates["project_id"] = project
+                updates["path"] = relative
         if updates:
             await self.store.update_session(session_id, **updates)
         fresh = await self.store.get_session(session_id)
@@ -1400,6 +1495,7 @@ class RuntimeBase:
         await self.refresh_roots()
         directory = self._resolve_cwd(cwd)
         stamp = iso_now()
+        project, relative = await self._file_under_project(directory, stamp)
         row = {
             "id": new_id("ses"),
             "title": (title or "New session").strip() or "New session",
@@ -1412,6 +1508,8 @@ class RuntimeBase:
             "kind": "subagent" if parent_id else "root",
             "label": (label or "subagent") if parent_id else None,
             "agent": agent,
+            "project_id": project,
+            "path": relative,
         }
         await self.store.insert_session(row)
         await self.bus.publish("session.created", row["id"], {"session": _json(build_session(row))})
@@ -2997,6 +3095,37 @@ class RuntimeBase:
         if not resolved.is_dir():
             raise NiniError(f"cwd is not a directory: {cwd}", code="bad_request")
         return resolved
+
+    async def _file_under_project(self, directory: Path, stamp: str) -> tuple[str, str]:
+        """``(project_id, session path)`` for a cwd — the v5 filing rule, live.
+
+        A session belongs to the most specific writable root that holds its cwd
+        (``RootSet.root_for``, the same rule `PATCH /api/sessions {"cwd"}` and
+        the v5 migration use), and ``path`` is the cwd relative to that root
+        (``""`` at the root itself).
+
+        Filing is what makes "project → many sessions" exist for a session the
+        daemon creates, not just for one the migration imported: the `projects`
+        row is upserted (idempotent by `path`) and stamped with `last_used`, so
+        the project appears in ``GET /api/projects`` and its id resolves in
+        ``GET /api/sessions?project=`` immediately.
+
+        The root comes from the allow-list, so filing can never widen what the
+        daemon may write: a project row is always a directory that was already a
+        writable root.
+        """
+        root = self.root_set().root_for(directory)
+        relative = "" if directory == root else directory.relative_to(root).as_posix()
+        ident = project_id(root)
+        row = await self.store.find_project(str(root))
+        if row is None:
+            row = project_row(root, created_at=stamp, last_used=stamp)
+        else:
+            row = {**row, "last_used": stamp}
+        await self.store.upsert_project(row)
+        # Keep the RootSet cache as fresh as the row it now serves.
+        self._project_roots[str(root)] = row
+        return str(row.get("id") or ident), relative
 
 
 class SqliteRuntime(RuntimeBase):

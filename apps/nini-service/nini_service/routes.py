@@ -578,6 +578,13 @@ async def info(request: Request) -> dict[str, Any]:
     # Contract §32 is a runtime feature too (an adapter proxy may not pin).
     if "sessions.pin" not in capabilities and callable(getattr(runtime, "pin_session", None)):
         capabilities.append("sessions.pin")
+    # Phase B ("project → many sessions"): `GET /api/projects` plus the
+    # `?project=` filter on the session list. Probed exactly like §32 — a
+    # runtime that cannot answer `list_projects` (an adapter proxy, the demo
+    # stub) must not advertise it, so a client keeps the flat list instead of
+    # rendering an always-empty project column.
+    if callable(getattr(runtime, "list_projects", None)):
+        capabilities.append("projects.list")
     # Contract §35: `PATCH /api/sessions/{id}`. Same rule as §32 — the daemon
     # advertises what the live runtime can actually serve (`rename_unsupported`).
     if "sessions.rename" not in capabilities and callable(getattr(runtime, "rename_session", None)):
@@ -923,11 +930,15 @@ def _sessions_limit(raw: str | None) -> int:
     return min(value, SESSIONS_MAX_LIMIT)
 
 
-async def _pinned_block(runtime: Any) -> list[dict[str, Any]] | None:
+async def _pinned_block(runtime: Any, project_id: str | None = None) -> list[dict[str, Any]] | None:
     """Contract §32: the `pinned` array for a session-list response.
 
     Additive and optional: a runtime that predates §32 (adapter/proxy) simply
     gets an empty block, exactly like it has no pinned sessions.
+
+    `project_id` is the filter `GET /api/sessions?project=` resolved: the pin
+    block must live in the same project as `items`, or project A's view would
+    show project B's pins.
 
     A *failure* is different from "there are no pins": returning `[]` for a
     transient error would make the client clear its pin block, so the failure
@@ -939,7 +950,10 @@ async def _pinned_block(runtime: Any) -> list[dict[str, Any]] | None:
     if not callable(lister):
         return []
     try:
-        sessions = await lister(PINNED_LIMIT)
+        if project_id is None:
+            sessions = await lister(PINNED_LIMIT)
+        else:
+            sessions = await lister(PINNED_LIMIT, project_id=project_id)
         # A pin is an explicit user decision taken before §33 folding existed, so a
         # pinned sub-session still has to come back in the pin block. Clients mark
         # those rows with a `↳` and keep folding only in the day timeline.
@@ -949,6 +963,59 @@ async def _pinned_block(runtime: Any) -> list[dict[str, Any]] | None:
         return None
 
 
+async def _resolve_project(runtime: Any, raw: str) -> dict[str, Any]:
+    """Resolve `?project=` (an id or an absolute path) to a project row.
+
+    A runtime that cannot filter by project (an adapter proxy, the demo stub)
+    answers 501 instead of silently ignoring the parameter: a client that thinks
+    it filtered must never be handed the whole machine's sessions.
+    """
+    resolver = getattr(runtime, "get_project", None)
+    if not callable(resolver):
+        raise ApiError(
+            501,
+            "projects_unsupported",
+            "this runtime cannot list projects (no `project` filter support)",
+        )
+    row = resolver(raw)
+    row = await row if inspect.isawaitable(row) else row
+    if not isinstance(row, dict) or not row.get("id"):
+        raise ApiError(
+            404,
+            "project_not_found",
+            f"no project matches {raw!r}; GET /api/projects lists the ids and paths",
+        )
+    return row
+
+
+@router.get("/projects")
+async def list_projects(request: Request) -> dict[str, Any]:
+    """Every project plus its root-session count, most recently used first.
+
+    → ``{"items": [{id, path, name, remote, last_used, sessions}]}``.
+
+    * `id` is the stable project id (`sessions.project_id`, 12 hex chars);
+      `path` is the normalised absolute root and is equally accepted as
+      ``GET /api/sessions?project=``;
+    * `sessions` counts **root** sessions only (a subagent is part of its
+      parent's conversation, not a row in the sidebar);
+    * order is `last_used DESC`, unused projects last.
+
+    Nothing to list is ``{"items": []}`` — an empty table, a runtime without a
+    `projects` table and a degraded adapter all answer the same shape, never an
+    error, so a client can render "no projects yet" without special cases. The
+    `projects.list` capability tells a client whether that list can ever be
+    non-empty (an old daemon does not advertise it).
+    """
+    runtime = runtime_of(request)
+    lister = getattr(runtime, "list_projects", None)
+    if not callable(lister):
+        return {"items": []}
+    items = lister()
+    items = await items if inspect.isawaitable(items) else items
+    return {"items": [dict(item) for item in items]}
+
+
 @router.get("/sessions")
 async def list_sessions(
     request: Request,
@@ -956,6 +1023,7 @@ async def list_sessions(
     before: str | None = None,
     include: str | None = None,
     parent_id: str | None = None,
+    project: str | None = None,
 ) -> dict[str, Any]:
     """One page of sessions, newest first (`updated_at DESC, id DESC`).
 
@@ -966,11 +1034,17 @@ async def list_sessions(
       rows in that same millisecond are skipped (never repeated); the response
       still carries a `next_before` cursor to continue exactly.
     * Neither form → `400 invalid_cursor`. Omit `before` for the first page.
+    * `?project=<id | absolute path>` → only that project's sessions, in
+      `items` **and** in `pinned`. The path is `realpath`-normalised, so it
+      matches the `projects.path` row. An id or path that names no project is
+      `404 project_not_found` (never "everything", which would look filtered).
+      Omit it for the machine-wide list — that request is unchanged.
 
     `has_more` says whether older sessions exist; `next_before` is the cursor to
     pass as `before` for the next page and `null` on the last page. The order is
     a total order (id breaks timestamp ties), so paging never skips or repeats a
-    session, even while new sessions are being created.
+    session, even while new sessions are being created. With `?project=` both
+    describe the filtered list only, and the cursor resumes inside the filter.
 
     Contract §32 adds a separate `pinned` array (up to 50, `pinned_at DESC,
     updated_at DESC`). Those sessions are **not** in `items`, and neither
@@ -994,11 +1068,21 @@ async def list_sessions(
                 "before is not a cursor issued by this server", code="invalid_cursor"
             ) from None
     runtime = runtime_of(request)
+    project_filter = (project or "").strip() or None
+    # `parent_id` wins over `include` (a subagent list is already scoped); the
+    # project filter is orthogonal and applies to both — a subagent never
+    # crosses into another project.
+    project_id = (
+        str((await _resolve_project(runtime, project_filter))["id"])
+        if project_filter is not None
+        else None
+    )
     pager = getattr(runtime, "page_sessions", None)
     if callable(pager):
-        sessions, has_more, next_cursor = await pager(
-            size, bound, include_all=include_all, parent_id=parent_filter
-        )
+        kwargs: dict[str, Any] = {"include_all": include_all, "parent_id": parent_filter}
+        if project_id is not None:
+            kwargs["project_id"] = project_id
+        sessions, has_more, next_cursor = await pager(size, bound, **kwargs)
     else:
         # A v1 runtime (adapter/proxy) has no keyset support. The first page still
         # works; asking to resume must fail loudly instead of replaying page one
@@ -1015,11 +1099,18 @@ async def list_sessions(
                 "subagents_unsupported",
                 "this runtime cannot list subagents (no `parent_id` support)",
             )
+        if project_id is not None:
+            # Never answer an unfiltered list for a filtered request.
+            raise ApiError(
+                501,
+                "projects_unsupported",
+                "this runtime cannot filter the session list by project",
+            )
         sessions = await runtime.list_sessions(limit=size)
         has_more, next_cursor = False, None
     items = [_dump_session(runtime, session) for session in sessions]
     await _attach_summaries(runtime, items)
-    pinned = await _pinned_block(runtime)
+    pinned = await _pinned_block(runtime, project_id)
     await _attach_summaries(runtime, pinned)
     next_before = encode_session_cursor(*next_cursor) if has_more and next_cursor else None
     payload: dict[str, Any] = {"items": items}
