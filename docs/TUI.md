@@ -5,7 +5,8 @@
 > 是唯一的动作注册表，组件不判断原始键，只把 `action.id` 交给 `NiniTUIApp.dispatch()`。
 
 - 代码：`apps/nini-cli/nini_cli/tui/{keymap,app,widgets,render,markdown,palette,store,client,status_line}.py`
-- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_session_path.py`（7，路径规则，见 §4.1.6）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_tui_splash.py`（32）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）+ `test_tui_projects.py`（11，`/project`，见 §4.2）（整套 `uv run pytest apps/nini-cli -q` → 944 passed，2026-12-07，上面只列主要用例文件）
+- 测试：`apps/nini-cli/tests/test_tui_keymap.py`（34）+ `test_tui_app.py`（23）+ `test_tui_at_complete.py`（8）+ `test_tui_completion.py`（16）+ `test_tui_shell_output.py`（3）+ `test_session_path.py`（7，路径规则，见 §4.1.6）+ `test_tui_markdown.py`（29）+ `test_tui_theme.py`（21）+ `test_tui_performance.py`（20）+ `test_tui_lazy_load.py`（16）+ `test_tui_store.py`（12）+ `test_tui_chrome.py`（26）+ `test_tui_queue.py`（19）+ `test_tui_turn_status.py`（13）+ `test_tui_turn_animate.py`（49）+ `test_turn_status.py`（9）+ `test_pointer_targets.py`（9）+ `test_tui_splash.py`（32）+ `test_tui_selection.py`（10）+ `test_tui_pointer_state.py`（4）+ `test_tui_modal_dismiss.py`（4）+ `test_tui_projects.py`（11，`/project`，见 §4.2）（整套 `uv run pytest apps/nini-cli -q` → 962 passed，2026-12-07，上面只列主要用例文件）
+
 - 截图：<http://127.0.0.1:8766/docs/nini/tui/tui-after.png>（视觉重做后）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-before.png>（重做前）·
   <http://127.0.0.1:8766/docs/nini/tui/keymap.png>（命令面板）·
@@ -13,8 +14,8 @@
   <http://127.0.0.1:8766/docs/assets/theme/tui-light.svg>（浅色，同一会话）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-lazy-empty.png>（启动空状态）·
   <http://127.0.0.1:8766/docs/nini/tui/tui-lazy-earlier.png>（滚到顶部「加载更早」）
-- 运行态动画（§1.6.1，N97）：<http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-a.png>（第 3 步）·
-  <http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-b.png>（第 4 步 + 队列插队提示）·
+- 运行态动画（§1.6.1，N97；回合级两态见 §1.6.2，N98）：<http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-a.png>（运行中）·
+  <http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-b.png>（运行中 + 队列插队提示）·
   <http://127.0.0.1:8766/docs/nini/tui/turn-anim-completed.png>（完成态）·
   <http://127.0.0.1:8766/docs/nini/tui/turn-anim-running-a-light.png>（浅色，同一帧）·
   <http://127.0.0.1:8766/docs/nini/tui/turn-anim-real-running.png>（真 service，不定式进度条）·
@@ -639,9 +640,9 @@ abort `cleared` 协议双；`scripts/tui_queue_real.py` 是真实 service 的 E2
 hint 上方，固定 1 行）：
 
 ```
-运行中：  ⠋ 思考中 · 3s
-          ⠹ 调用 bash · 12s · 第 3 步      ← 收到 tool.call 后
-          ⠸ 生成中 · 18s                  ← 文本开始流式
+运行中（回合级两态，互斥，同一格替换，不新增行）：
+  ⠋ 回合进行中                    ← turn.started 之后、没有文本在流
+  ⠃ 模型输出中                    ← 首个 part.delta 之后、该 message.completed 之前
 结束：    ✓ 完成 · 18.4s · 5 步
           ■ 已停止
           ! 失败: <短原因>
@@ -649,10 +650,14 @@ hint 上方，固定 1 行）：
           ! 达到 32 轮上限                 ← reason=max_iterations
 ```
 
-状态来源：`turn.started` → thinking；`tool.call` → tool（`steps += 1`）；`part.delta` →
-generating；`turn.finished{reason,duration_ms,steps,error}` → 对应终态。旧 service 没有
-turn 事件时，用 `message.created(user)` 起步、`message.completed`（含 `aborted` / `error` /
-`max_iterations`）推断结束，不会卡在 `思考中`。
+状态来源：`turn.started` → running；`part.delta` → streaming（该消息 `message.completed`
+或同一步的 `tool.call` 结束它，回到 running）；`turn.finished{reason,duration_ms,steps,error}`
+→ 对应终态。旧 service 没有 turn 事件时，用 `message.created(user)` 起步、`message.completed`
+（含 `aborted` / `error` / `max_iterations`）推断结束，不会卡在 `回合进行中`。
+
+**没有「第 N 步」**（N98）：单步进行状态由工具卡自己的秒表表达，状态行只说回合级的
+「在跑」或「在输出」。`turn_steps` 仍照常累加（进度条与 `完成 · N 步` 用），只是不再是
+用户可见的「第 N 步」文案；插话 chip 同样去掉步号（`已插话 · 已读到`）。
 
 计时纪律：
 
@@ -674,8 +679,8 @@ import，帧号是入参，可用假时钟断言）+ `widgets.py::TurnStatus`（
 
 ```
 运行中（1 行，10 fps 只重绘这一行；150 列终端）：
-  ⠹ 调用 bash · 12s · 第 3 步   ▰▰▱▱▱▱   Build · DeepSeek V4.1 Flash · deepseek-mainland   esc 中断 · ctrl+x q 队列
-  ⠴ 调用 bash · 15s · 第 4 步   ▰▰▰▱▱▱   Build · DeepSeek V4.1 Flash   esc 中断 · ctrl+x q 队列 · alt+enter 插队
+  ⠋ 回合进行中   ▰▰▱▱▱▱   Build · DeepSeek V4.1 Flash · deepseek-mainland   esc 中断 · ctrl+x q 队列
+  ⠃ 模型输出中   ▰▰▰▱▱▱   Build · DeepSeek V4.1 Flash   esc 中断 · ctrl+x q 队列 · alt+enter 插队
 完成（✓ 保持 2s，再淡出）：
   ✓ 完成 · 18.4s · 5 步
 ```
@@ -690,9 +695,13 @@ import，帧号是入参，可用假时钟断言）+ `widgets.py::TurnStatus`（
 
 规则：
 
-- **spinner**：braille `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`，帧号 = `elapsed_ms // 100`（10 fps）；
+- **spinner**：两态共用一个 10 fps tick，但节奏不同——`running` 用
+  `motion.FRAMES`（`⠋⠙⠹⠸⠼⠴⠦⠧`，125 ms/帧，由 100 ms tick 采样）；`streaming` 用
+  两帧 braille 双点 `⠃ ⇄ ⠘`（300 ms/帧）。两者都是 1 格宽，切换时同格替换、不重排、不闪烁。
   只 `update()` 状态行，不触发 transcript 重排。空闲/结束后零循环定时器；同一 100 ms
   桶内的重复 tick 直接跳过（`TurnStatus.renders` 不减）。
+- **醒目**：两态都是 brand 墨色 + bold（`status_line.live_ink()`），是整行最响的元素；
+  非 TTY / `TERM=dumb` 退化为静态 `●`，不写任何动画字符。
 - **进度条**：6 格 `▰▱`，填充格用 indigo、空格用 `FAINT`。工具轮次预算**已知**时
   （`server.hello` / `GET /api/info` 的 `max_iterations`，否则 `NINI_MAX_ITERATIONS`，
   也是 daemon 自己读的那个变量）按 `steps/max_iterations` 填充（有步数至少 1 格，
@@ -730,7 +739,36 @@ import，帧号是入参，可用假时钟断言）+ `widgets.py::TurnStatus`（
 旧 service 没有 turn 事件时仍走 §1.6 的推断路径，动画不会卡在 spinner（`message.completed`
 → 终态 → 停表）。
 
-#### 1.6.2 检查点与「哪个预算」的提示（N112，2026-12-04）
+#### 1.6.2 回合级两态：回合进行中 / 模型输出中（N98，2026-12-07）
+
+用户口径：**「不需要单步的进行状态、要有回合进行中的状态、模型对话流进行中的状态，明确
+的状态标识动效且醒目」**。原来的状态行把「第 N 步」「调用 bash · 12s」当成主文案——那是
+单步细节，而且每跑一次工具就重排一次语义。现在状态行只说两件互斥的事（同一格替换）：
+
+| 状态 | 判据 | 文案 | 动效 |
+| --- | --- | --- | --- |
+| `streaming` | 当前回合有消息在流式（`part.delta` 之后、该消息 `message.completed` 之前；同一步的 `tool.call` 也结束它） | `⠃ 模型输出中` | 双 braille 点交替 `⠃ ⇄ ⠘`，2 帧 × 300 ms |
+| `running` | `turn.started` 之后、`turn.finished` 之前，且不在 streaming | `⠋ 回合进行中` | 单字符旋转 `⠋⠙⠹⠸⠼⠴⠦⠧`，125 ms/帧 |
+| 其它 | idle / completed / aborted / error / empty / max_iterations / checkpoint_exhausted | 沿用 §1.6 的终态文案 | 无 |
+
+要点：
+
+- **位置不变**：仍是 `widgets.py::TurnStatus` 那一行（不新增行）；`StatusBar` 是顶部
+  Nini/workspace 那行，不动。
+- **两态互斥**由 store 保证：`turn_streaming` 只在 `part.delta` 置位，`message.completed`
+  （该消息）/ `tool.call` / `turn.finished` 清位；`turn_phase()` 返回
+  `streaming | running | ""`，状态行没有「两态同时出现」的中间态。
+- **帧推进复用既有 tick**：`app._tick_turn`（10 fps）是唯一定时器，纯函数
+  `status_line.turn_mark(phase, elapsed_ms=...)` 从中取帧；不新起 timer。
+- **醒目**：glyph 与文案都是 brand 墨色 + bold（`status_line.live_ink()`）。
+- **降级**：非 TTY / `TERM=dumb` → 静态 `●`（两个状态同一个 mark），不写控制字符。
+- **与工具卡的关系**：工具卡仍是各自秒表 `⠹ bash · 12s`（1 Hz 刷新）；状态行不再重复
+  工具名/秒数/步号。
+- 测试：`test_turn_status.py`（9）——无步号、running 旋转帧、首个 delta 切 streaming 与
+  双点交替、`turn.finished` 回 idle、两态互斥（`message.completed` 只结束流不结束回合）、
+  非 TTY 静态 `●`（含 `TERM=dumb`）、工具卡无步号、steer chip 无步号、brand + bold。
+
+#### 1.6.3 检查点与「哪个预算」的提示（N112，2026-12-04）
 
 用户口径：截图里显示 **「本回合已自动继续 0 次（共 18 步），达到上限」**，但生产事件是
 `{"reason":"checkpoint_exhausted","steps":18,"iterations":32,"duration_ms":44028}`——

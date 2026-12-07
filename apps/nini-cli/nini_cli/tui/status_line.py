@@ -1,12 +1,23 @@
 """The one-line turn status: spinner, progress bar and segment layout.
 
 Contract §1.6.1 ("运行态要有生命感").  Everything here is **pure**: the line is
-a function of ``(state, elapsed_ms, steps, frame)`` only, with no timer and no
-Textual widget, so a fake clock can assert the animation frame by frame.
+a function of ``(state, phase, elapsed_ms, steps, frame)`` only, with no timer
+and no Textual widget, so a fake clock can assert the animation frame by frame.
+
+The line is **turn level**, never per step (§N98: 「不需要单步的进行状态」).  While
+a turn runs it says exactly one of two coarse things — both in brand ink, both
+bold, one cell of glyph:
+
+* ``⠃ 模型输出中`` — ``streaming``: a message is producing text (after the first
+  ``part.delta``, before its ``message.completed``).  Two braille dots alternate
+  every :data:`STREAM_FRAME_MS` (300 ms, 2 frames).
+* ``⠋ 回合进行中`` — ``running``: the turn is alive (after ``turn.started``,
+  before ``turn.finished``) but no text is streaming.  The single braille cell
+  rotates through :data:`nini_cli.tui.motion.FRAMES` at 125 ms/frame.
 
 Layout while a turn runs (one row, never wrapped)::
 
-    ⠹ 调用 bash · 12s · 第 3 步  ▰▰▱▱▱▱  Build · DeepSeek V4.1 Flash · deepseek-mainland  esc 中断
+    ⠋ 回合进行中  ▰▰▱▱▱▱  Build · DeepSeek V4.1 Flash · deepseek-mainland  esc 中断
 
 The head (glyph + what is happening) is left aligned, the tail (progress bar,
 model tag, key hints) is right aligned.  When the row is too narrow the
@@ -35,6 +46,20 @@ SPINNER_FRAMES = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 FRAME_MS = 100
 """One animation frame — the status timer ticks at exactly this interval."""
+
+STATIC_MARK = "●"
+"""The non-TTY / ``TERM=dumb`` mark: no animation, no control characters."""
+
+STREAM_FRAMES = ("⠃", "⠘")
+"""``streaming`` mark: two braille dots alternating (left pair ⇄ right pair)."""
+
+STREAM_FRAME_MS = 300
+"""One ``streaming`` frame — 2 frames per 600 ms beat, well below the 1 s tick."""
+
+RUNNING_PHASE = "running"
+STREAMING_PHASE = "streaming"
+TURN_PHASES = frozenset({RUNNING_PHASE, STREAMING_PHASE})
+"""The two mutually exclusive coarse states of a live turn (§N98)."""
 
 BAR_CELLS = 6
 BAR_FILLED = "▰"
@@ -65,6 +90,56 @@ def spinner_glyph(frame: int) -> str:
     """``frame`` 0 → ``⠋``; the sequence loops every 10 frames (~1 s)."""
 
     return SPINNER_FRAMES[max(0, int(frame)) % len(SPINNER_FRAMES)]
+
+
+def stream_glyph(elapsed_ms: int) -> str:
+    """``streaming`` mark for ``elapsed_ms``: two dots, 2 frames × 300 ms."""
+
+    return STREAM_FRAMES[max(0, int(elapsed_ms)) // STREAM_FRAME_MS % len(STREAM_FRAMES)]
+
+
+def turn_mark(phase: str, *, elapsed_ms: int = 0, animate: bool = True) -> str:
+    """The one-cell mark for a live turn, or :data:`STATIC_MARK` off a terminal.
+
+    ``running`` rotates :data:`nini_cli.tui.motion.FRAMES` at 125 ms/frame (the
+    app's existing 100 ms tick samples it); ``streaming`` alternates the two
+    braille dots every 300 ms.  Both are one cell wide, so the glyph swaps in
+    place and the row never reflows between the two states.
+    """
+
+    if not animate:
+        return STATIC_MARK
+    ms = max(0, int(elapsed_ms))
+    if phase == STREAMING_PHASE:
+        return stream_glyph(ms)
+    return motion.frame(ms // motion.FRAME_MS)
+
+
+def turn_phase_text(phase: str) -> str:
+    """The words next to the mark: ``回合进行中`` / ``模型输出中``."""
+
+    if phase == STREAMING_PHASE:
+        return t("tui.turn.streaming")
+    if phase == RUNNING_PHASE:
+        return t("tui.turn.running")
+    return ""
+
+
+def resolve_phase(state: str, phase: str = "") -> str:
+    """The explicit phase, else the one implied by the store's fine state.
+
+    ``generating`` means "a text part is streaming", so a caller that only knows
+    the §N95 state still gets the right coarse mark; every other running state is
+    ``running``.  Non-running states have no phase at all.
+    """
+
+    if phase in TURN_PHASES:
+        return phase
+    if state == "generating":
+        return STREAMING_PHASE
+    if state in RUNNING_STATES:
+        return RUNNING_PHASE
+    return ""
 
 
 def progress_cells(
@@ -138,7 +213,13 @@ def phase_text(
     continuations: int = 0,
     budget_hit: str = "",
 ) -> str:
-    """The words after the glyph — one per contract state."""
+    """The words after the glyph — one per contract state.
+
+    The live states are **not** rendered from here any more: §N98 collapses them
+    into the two coarse phrases (``turn_phase_text``) before the row is built, so
+    the ``thinking`` / ``tool`` / ``generating`` branches below are only the
+    per-state vocabulary a finished line never reaches.
+    """
 
     if state == "thinking":
         return t("tui.turn.thinkingSecs", seconds=_seconds(elapsed_ms))
@@ -147,7 +228,6 @@ def phase_text(
             "tui.turn.tool",
             tool=tool or "tool",
             seconds=_seconds(elapsed_ms),
-            steps=max(0, int(steps)),
         )
     if state == "generating":
         return t("tui.turn.generating", seconds=_seconds(elapsed_ms))
@@ -197,9 +277,8 @@ def _checkpoint_tail(*, budget_hit: str = "", continuations: int = 0, key: str =
 
 def _glyph(state: str, frame: int, faded: bool) -> tuple[str, str]:
     if state in RUNNING_STATES:
-        # One frame source for every running surface (§4): the status line is
-        # itself a terminal-only surface, so it animates without the pipe check
-        # that the transcript rows apply (see ``tui.motion``).
+        # Running turns use ``turn_mark`` (called from ``compose_status_line``);
+        # this branch is only the pre-phase fallback used by older callers.
         return motion.frame(frame), pal.FAINT if faded else pal.BRAND
     if state == "completed":
         return "✓", pal.FAINT if faded else pal.OK
@@ -213,11 +292,22 @@ def _glyph(state: str, frame: int, faded: bool) -> tuple[str, str]:
     return "·", pal.FAINT
 
 
+def live_ink() -> str:
+    """The two live states are the loudest thing on the row: brand ink + bold.
+
+    A function (not a module constant) because :mod:`nini_cli.tui.palette`
+    resolves ``BRAND`` per paint — a frozen string would keep the dark theme's
+    indigo after a switch to the paper palette.
+    """
+
+    return f"bold {pal.BRAND}"
+
+
 def _body_style(state: str, faded: bool) -> str:
     if faded:
         return pal.FAINT
     if state in RUNNING_STATES:
-        return pal.TEXT
+        return live_ink()
     if state in {"error", "empty"}:
         return pal.ERR
     if state in {"aborted", "max_iterations"}:
@@ -378,10 +468,21 @@ def compose_status_line(
     continuations: int = 0,
     continue_key: str = "enter",
     budget_hit: str = "",
+    phase: str = "",
+    animate: bool | None = None,
 ) -> Text:
     """Build the one status row for ``state`` at ``width`` cells.
 
-    Deterministic: same inputs → same ``Text`` (the animation is ``frame``).
+    Deterministic: same inputs → same ``Text`` (the animation is ``elapsed_ms`` /
+    ``frame``).  A live turn gets one of the two coarse states (§N98): ``phase``
+    is ``"streaming" | "running"`` (an empty string falls back to the state's
+    implication — ``generating`` → streaming, everything else running).
+
+    ``animate=False`` (a pipe, ``TERM=dumb``) paints the static :data:`STATIC_MARK`
+    instead of a braille frame; ``None`` asks :func:`nini_cli.tui.motion.tty_enabled`
+    — the app leaves it ``None`` so the decision is taken per paint, and tests
+    drive it explicitly.
+
     Idle / unknown states return an empty ``Text`` (the row is blank, saving a
     row of chrome in the composer).
     """
@@ -402,6 +503,18 @@ def compose_status_line(
         budget_hit=budget_hit,
     )
     body_style = _body_style(state, faded)
+
+    if state in RUNNING_STATES:
+        # §N98: turn level, never per step.  The glyph is one cell wide in both
+        # states, so the two swap in place without reflow or flicker.
+        live_phase = resolve_phase(state, phase)
+        glyph = turn_mark(
+            live_phase,
+            elapsed_ms=elapsed_ms or max(0, int(frame)) * FRAME_MS,
+            animate=motion.tty_enabled() if animate is None else bool(animate),
+        )
+        glyph_style = pal.FAINT if faded else live_ink()
+        body = turn_phase_text(live_phase)
 
     if state not in RUNNING_STATES:
         tail: Text | None = None
@@ -469,14 +582,25 @@ __all__ = [
     "BAR_FILLED",
     "FINAL_STATES",
     "FRAME_MS",
+    "RUNNING_PHASE",
     "RUNNING_STATES",
     "SPINNER_FRAMES",
+    "STATIC_MARK",
+    "STREAMING_PHASE",
+    "STREAM_FRAMES",
+    "STREAM_FRAME_MS",
     "SWEEP_FRAMES_PER_CELL",
+    "TURN_PHASES",
     "StatusKeys",
     "clip",
+    "live_ink",
     "compose_status_line",
     "model_tag",
     "phase_text",
     "progress_cells",
+    "resolve_phase",
     "spinner_glyph",
+    "stream_glyph",
+    "turn_mark",
+    "turn_phase_text",
 ]

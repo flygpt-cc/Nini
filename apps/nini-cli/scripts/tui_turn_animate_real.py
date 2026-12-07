@@ -6,7 +6,7 @@ Not part of the test suite (it boots uvicorn and a Textual app), but it is the
 1. a live ``nini-service`` with a slow streamed echo provider;
 2. the TUI opens the session and sends a prompt;
 3. while the turn runs the row is sampled: braille spinner, a *different* frame
-   25 samples later, `生成中 · Ns`, and the 10 fps timer alive;
+   25 samples later, `回合进行中` / `模型输出中` (§N98), and the 10 fps timer alive;
 4. after ``turn.finished`` the tick stops, `✓ 完成` is spelled out and a single
    hold timer is pending — the still is written from that frame.
 
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-import re
 import subprocess
 import sys
 import tempfile
@@ -35,10 +34,11 @@ for key in ("NINI_BASE_URL", "NINI_API_KEY", "NINI_MODEL"):
     os.environ.pop(key, None)
 
 from live_server import LiveServer  # noqa: E402
+from nini_cli.tui import motion  # noqa: E402
 from nini_cli.tui.app import NiniTUIApp  # noqa: E402
 from nini_cli.tui.client import NiniClientAdapter  # noqa: E402
 from nini_cli.tui.keymap import Keymap  # noqa: E402
-from nini_cli.tui.status_line import SPINNER_FRAMES  # noqa: E402
+from nini_cli.tui.status_line import SPINNER_FRAMES, STREAM_FRAMES  # noqa: E402
 from nini_client import NiniClient  # noqa: E402
 from nini_core.api import SqliteRuntime  # noqa: E402
 from nini_service.app import create_app  # noqa: E402
@@ -46,8 +46,6 @@ from nini_service.config import Settings  # noqa: E402
 from tui_svg import fix_widths  # noqa: E402
 
 OUT = REPO / "apps" / "nini-cli" / "screenshots"
-
-SECOND_RE = re.compile(r"· (\d+)s")
 
 
 def save_png(app: NiniTUIApp, name: str) -> Path:
@@ -94,6 +92,10 @@ async def main() -> int:
     provider = server.app.state.runtime.provider
     provider.delay = 0.18  # ~1 chunk / 180 ms → a turn of a few seconds
     provider.chunk_size = 1
+
+    # Headless Textual has no tty; this script renders a still *of* the animated
+    # row, so opt the pure line into motion explicitly.
+    motion.tty_enabled = lambda: True
 
     adapter = NiniClientAdapter(NiniClient(server.http, token=server.token))
     app = NiniTUIApp(
@@ -148,24 +150,21 @@ async def main() -> int:
                     seen.add(text[:1])
             checks.append(("spinner advances", len(seen) >= 2, f"frames={''.join(sorted(seen))}"))
 
-            generating = await wait_until(
-                lambda: "生成中" in app.turn_status.plain_text, timeout=10
+            streaming = await wait_until(
+                lambda: "模型输出中" in app.turn_status.plain_text, timeout=10
             )
             row = app.turn_status.plain_text
-            checks.append(("phase turns to 生成中 · Ns", generating, row[:60]))
-            # Watch the clock for ~2.5 s: the whole seconds must move on their own.
-            seconds_seen: list[int] = []
-            for _ in range(50):
-                text = app.turn_status.plain_text
-                found = SECOND_RE.search(text)
-                if found and int(found.group(1)) not in seconds_seen:
-                    seconds_seen.append(int(found.group(1)))
+            checks.append(("phase turns to 模型输出中", streaming, row[:60]))
+            # §N98: two dots, 300 ms each — two different glyphs inside 0.8 s.
+            stream_seen = {row[:1]}
+            for _ in range(16):
                 await asyncio.sleep(0.05)
+                stream_seen.add(app.turn_status.plain_text[:1])
             checks.append(
                 (
-                    "elapsed seconds tick",
-                    len(seconds_seen) >= 2 and seconds_seen == sorted(seconds_seen),
-                    f"seconds={seconds_seen}",
+                    "streaming dots alternate",
+                    len(stream_seen & set(STREAM_FRAMES)) >= 2,
+                    f"frames={''.join(sorted(stream_seen))}",
                 )
             )
             # §24 budget is not advertised by this daemon and the env is unset →

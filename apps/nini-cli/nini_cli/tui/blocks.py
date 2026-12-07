@@ -427,7 +427,7 @@ def group(
             run_start = None
             continue
 
-        # A streaming assistant message keeps its own row (caret + 思考中…): the
+        # A streaming assistant message keeps its own row (caret + live text): the
         # user must see that something is happening before any text lands.
         if message.role == "user" or message.status == "streaming":
             blocks.append(MessageBlock(id=message.id, role=message.role, notice=message.notice))

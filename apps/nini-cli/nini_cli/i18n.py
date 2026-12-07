@@ -261,10 +261,11 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     # Turn status line (contract N95/N97): running states + finished reasons.
     "tui.turn.thinking": ("思考中", "Thinking"),
     "tui.turn.thinkingSecs": ("思考中 · {seconds}s", "Thinking · {seconds}s"),
-    "tui.turn.tool": (
-        "调用 {tool} · {seconds}s · 第 {steps} 步",
-        "Calling {tool} · {seconds}s · step {steps}",
-    ),
+    "tui.turn.tool": ("调用 {tool} · {seconds}s", "Calling {tool} · {seconds}s"),
+    # Coarse turn states (§N98): the status line says *one* thing per frame —
+    # the turn is alive, or the model is producing text.  No step ordinals.
+    "tui.turn.running": ("回合进行中", "Turn running"),
+    "tui.turn.streaming": ("模型输出中", "Model output"),
     "tui.turn.generating": ("生成中 · {seconds}s", "Generating · {seconds}s"),
     "tui.turn.completed": ("完成 · {seconds}s · {steps} 步", "Done · {seconds}s · {steps} steps"),
     "tui.turn.aborted": ("已停止", "Stopped"),
@@ -421,10 +422,10 @@ CATALOG: Final[dict[str, tuple[str, str]]] = {
     # ADR-0007 mid-turn delivery: verbatim §8 chip copy (TUI must not paraphrase).
     "tui.steer.pending": ("已受理 · 等待投递点", "Accepted · waiting for a delivery point"),
     "tui.steer.pendingTools": (
-        " · 第 {step} 步完成后读到",
-        " · read after step {step}",
+        " · 完成后读到",
+        " · read once this step completes",
     ),
-    "tui.steer.consumed": ("已插话 · 第 {step} 步读到", "Steered · read at step {step}"),
+    "tui.steer.consumed": ("已插话 · 已读到", "Steered · read"),
     "tui.steer.queued": ("已转排队 · 第 {position} 位", "Queued · position {position}"),
     "tui.steer.discarded": ("未送达 · 已撤回", "Not delivered · withdrawn"),
     "tui.steer.brokenKept": (

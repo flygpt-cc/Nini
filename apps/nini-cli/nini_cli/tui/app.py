@@ -1484,6 +1484,10 @@ class NiniTUIApp(App[None]):
                 continuations=store.checkpoint_exhausted_count(),
                 continue_key=self._primary_key("input.submit") or "enter",
                 budget_hit=store.turn_budget_hit,
+                # §N98: the coarse live state — 「模型输出中」while a message
+                # streams, 「回合进行中」for the rest of the turn.  Never a step
+                # ordinal: tool-level detail belongs to the tool cards.
+                phase=store.turn_phase(),
             )
         except Exception:  # noqa: BLE001 — not mounted yet / teardown
             return
@@ -2528,7 +2532,7 @@ class NiniTUIApp(App[None]):
         # caller (or `run_tui --screenshot`) starts waiting for the turn.
         self.store.turn_started = True
         if not busy:
-            # A fresh turn: show `● 思考中` immediately, before the POST lands,
+            # A fresh turn: show `⠋ 回合进行中` immediately, before the POST lands,
             # and a `等待模型…` row in the transcript until the first token.
             self.store.begin_turn()
             self._awaiting_first_token = True
@@ -2702,7 +2706,7 @@ class NiniTUIApp(App[None]):
                 text,
                 state="pending",
                 turn_id=str(data.get("turn_id") or ""),
-                # tools 阶段：pending 芯片追加「第 N 步完成后读到」 (§4.3).
+                # tools 阶段：pending 芯片追加「完成后读到」 (§4.3；不再显示步号).
                 step=self.store.turn_steps if self.store.turn_state == "tool" else None,
             )
             self.store.turn_started = True
@@ -2816,7 +2820,7 @@ class NiniTUIApp(App[None]):
         self._refresh_hint()
 
     def _fail_turn_without_session(self) -> None:
-        """A send with no session open: don't leave the line on `思考中`."""
+        """A send with no session open: don't leave the line on `回合进行中`."""
 
         if self.store.turn_is_running():
             self.store.finish_turn(

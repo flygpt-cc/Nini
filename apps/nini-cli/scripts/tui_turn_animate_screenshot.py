@@ -5,7 +5,7 @@ double (same width fix-up as the other TUI screenshot scripts), on both
 palettes:
 
 * ``turn-anim-running-a``       — 12 s in, step 3 of 8: the bar is 2/6 filled,
-  the spinner is one braille frame and a bash card streams its live tail;
+  the row says `⠋ 回合进行中` and a bash card streams its live tail;
 * ``turn-anim-running-b``       — the same turn 4 s later: step 4 (one more bar
   cell), a different spinner frame, and `alt+enter 插队` because a prompt is
   queued behind it (the queue row shows what is waiting);
@@ -35,8 +35,13 @@ os.environ.setdefault("NINI_THEME", "dark")
 OUT = REPO / "apps" / "nini-cli" / "screenshots"
 OUT.mkdir(parents=True, exist_ok=True)
 
+from nini_cli.tui import motion  # noqa: E402
 from test_tui_app import FakeClient, settle, text_part, tui  # noqa: E402
 from tui_svg import fix_widths  # noqa: E402
+
+# Headless Textual is not a tty; these stills are *of* the animated row (§N98),
+# so opt the pure status line into motion explicitly.
+motion.tty_enabled = lambda: True
 
 SIZE = (150, 36)
 """Wide enough for the whole row: phase + bar + `Build · model · provider` + hints."""

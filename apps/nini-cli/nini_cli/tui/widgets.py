@@ -269,10 +269,11 @@ class TurnStatus(Static):
     """One animated row of turn state above the hint (contract §1.6 / §1.6.1).
 
     It is **not** the transcript.  While a turn runs the app ticks at 10 fps and
-    rebuilds only this row — the braille spinner advances, the bar fills (or
-    sweeps when the tool-round budget is unknown) and the elapsed seconds tick.
-    Tool cards are repainted at 1 Hz by the same tick, so a long ``bash`` run
-    never re-lays out the transcript.
+    rebuilds only this row: §N98's two coarse states — ``⠋ 回合进行中`` (a single
+    cell rotating every 125 ms) and ``⠃ 模型输出中`` (two braille dots alternating
+    every 300 ms) — plus the bar (determinate or sweeping) on the right.  Tool
+    cards are repainted at 1 Hz by the same tick, so a long ``bash`` run never
+    re-lays out the transcript.
 
     Finished turns freeze on one line (``✓ 完成 · 18.4s · 5 步``), hold it in
     ``OK`` for two seconds and then fade to ``FAINT`` — a single one-shot timer,
@@ -335,6 +336,8 @@ class TurnStatus(Static):
         continuations: int = 0,
         continue_key: str = "enter",
         budget_hit: str = "",
+        phase: str = "",
+        animate: bool | None = None,
     ) -> None:
         if state == "idle":
             self.clear()
@@ -356,6 +359,10 @@ class TurnStatus(Static):
             "continue_key": continue_key or "enter",
             # Contract §34: "tokens" / "seconds" / "" — which budget ended it.
             "budget_hit": budget_hit if budget_hit in {"tokens", "seconds"} else "",
+            # §N98: "streaming" / "running" — the coarse state of a live turn;
+            # ``animate`` is left ``None`` so the pure line asks the terminal.
+            "phase": phase if phase in {"streaming", "running"} else "",
+            "animate": animate,
         }
         self._repaint()
 
