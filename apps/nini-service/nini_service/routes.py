@@ -6,9 +6,11 @@ import functools
 import inspect
 import logging
 from datetime import datetime
+from pathlib import Path
 from typing import Any, Literal
 
 from fastapi import APIRouter, Request, Response
+from nini_core.roots import real_path
 from nini_protocol import PROTOCOL_VERSION
 from pydantic import BaseModel, Field
 
@@ -43,6 +45,11 @@ class CreateSessionIn(BaseModel):
     # ADR-0006: bind the new session to a configured agent. Omitted => the
     # router's `default` (single-agent runtimes keep the pre-multi-agent path).
     agent: str | None = None
+    # Phase C: file the new session under a project. A project **id** or an
+    # absolute path, resolved exactly like `GET /api/sessions?project=`
+    # (id first, then `realpath` path). Omitted => the pre-Phase-C request:
+    # `cwd` (or the daemon workspace) decides the row, byte-for-byte unchanged.
+    project: str | None = None
 
 
 class PatchSessionIn(BaseModel):
@@ -1022,6 +1029,44 @@ async def _resolve_project(runtime: Any, raw: str) -> dict[str, Any]:
     return row
 
 
+def _path_within(path: Path, root: Path) -> bool:
+    """Whether `path` is `root` or below it (both already `realpath`-ed)."""
+    return path == root or root in path.parents
+
+
+async def _project_root_for_create(runtime: Any, raw: str | None) -> Path | None:
+    """``POST /api/sessions {"project": …}`` → the project's root directory.
+
+    `None` means the body carried no `project` (the request stays exactly what it
+    was before Phase C). The identifier is resolved by the same rule as
+    ``GET /api/sessions?project=`` (id first, then `realpath` path), so an id and
+    its path always name the same project.
+
+    The capability probe comes **first**: a runtime that does not advertise
+    ``projects.list`` (the demo stub, an adapter proxy without a core profile)
+    answers ``501 projects_unsupported`` instead of a misleading ``404`` — it
+    cannot resolve any project, so "no project matches" would be a lie.
+    """
+    ident = (raw or "").strip()
+    if not ident:
+        return None
+    if not _supports_projects(runtime):
+        raise ApiError(
+            501,
+            "projects_unsupported",
+            "this runtime cannot file a session under a project (no `projects.list`)",
+        )
+    row = await _resolve_project(runtime, ident)
+    path = str(row.get("path") or "").strip()
+    if not path:
+        raise ApiError(
+            404,
+            "project_not_found",
+            f"project {ident!r} has no root path; GET /api/projects lists the ids and paths",
+        )
+    return real_path(path)
+
+
 @router.get("/projects")
 async def list_projects(request: Request) -> dict[str, Any]:
     """Every project plus its root-session count, most recently used first.
@@ -1160,14 +1205,56 @@ async def list_sessions(
 
 @router.post("/sessions", status_code=201)
 async def create_session(request: Request, body: CreateSessionIn | None = None) -> dict[str, Any]:
+    """Create a session, optionally filed under a project (Phase C).
+
+    The optional `project` (id or absolute path) is resolved like
+    ``GET /api/sessions?project=`` and decides the row's project:
+
+    * `project` + no `cwd` → the new session's `cwd` **is** the project root, so
+      core's filing rule stores that `project_id` with `path == ""`;
+    * `project` + `cwd` → `cwd` must be the project root or below it
+      (`realpath` prefix), else ``422 cwd_outside_project`` with **nothing
+      written**; a valid one is kept and `path` becomes the path relative to the
+      root;
+    * no `project` → the pre-Phase-C request, byte-for-byte: `cwd` (or the
+      daemon workspace) decides the row and no new field appears anywhere.
+
+    An id/path that names no project is ``404 project_not_found``; a runtime that
+    does not advertise ``projects.list`` is ``501 projects_unsupported``.
+    """
     payload = body or CreateSessionIn()
     runtime = runtime_of(request)
     if payload.agent is not None:
         # Validate before creating, so a typo can never leave a session on the
         # default agent while the client thinks it asked for another one.
         _validate_agent(runtime, payload.agent)
+    project_root = await _project_root_for_create(runtime, payload.project)
     cwd = payload.cwd
-    if cwd is not None:
+    if cwd is None and project_root is not None:
+        # "New session in this project" means the project root *is* the cwd; core
+        # then files it under that root with an empty relative path.
+        cwd = str(project_root)
+    if cwd is not None and project_root is not None:
+        # Validate against the project first: "cwd outside this project" is a
+        # more precise answer than the generic `403 root_not_allowed`, and a
+        # rejected request must never leave a session behind. A relative `cwd`
+        # is relative to the project root — the same rule `RootSet.resolve`
+        # applies to the workspace, so `cwd:"."`/`cwd:"src"` mean what a client
+        # already believes they mean.
+        candidate = Path(cwd).expanduser()
+        if not candidate.is_absolute():
+            candidate = project_root / candidate
+        candidate = real_path(candidate)
+        if not candidate.is_dir():
+            raise unprocessable(f"cwd {cwd!r} is not a directory")
+        if not _path_within(candidate, project_root):
+            raise ApiError(
+                422,
+                "cwd_outside_project",
+                f"cwd {candidate} is outside project {project_root}",
+            )
+        cwd = str(candidate)
+    elif cwd is not None:
         # R1: the writable set is workspace ∪ registered project roots. The file
         # API keeps its own single root (FileService, R2), so this validates
         # through the registry instead of `files.resolve`.

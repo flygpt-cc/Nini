@@ -78,7 +78,7 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 | GET | `/health` | 免认证，`{ok,name,version}` |
 | GET | `/api/info` | `{server_id, version, protocol, workspace, capabilities[]}` |
 | GET | `/api/sessions?limit=30&before=<cursor>` | 列表（游标分页，§27；置顶块 §32）→ `{items, pinned, has_more, next_before}` |
-| POST | `/api/sessions` | `{title?, cwd?, model?}` → Session |
+| POST | `/api/sessions` | `{title?, cwd?, model?, agent?, project?}` → Session（`project` 见 §3.1） |
 | GET | `/api/sessions/{id}` | 详情（含 `pinned_at`） |
 | PATCH | `/api/sessions/{id}` | 改名/改目录/换模型（§35、R2.2、§35.5；均只影响后续回合）→ `{session}` |
 | DELETE | `/api/sessions/{id}` | 删除 |
@@ -94,6 +94,31 @@ PermissionRequest { id, session, message_id, tool, title, payload, created_at, e
 | GET | `/api/files/diff?path=` | 未提交 diff（git 可用时） |
 | POST | `/api/pty` | `{cwd?, cols, rows}` → `{pty_id}` |
 | WS | `/api/pty/{id}` | 双向：文本帧=输入，`{"resize":{cols,rows}}` 控制帧 |
+
+### 3.1 在项目下新建会话（`POST /api/sessions` 的可选 `project`）
+
+`POST /api/sessions` 的 body 增加**可选**字段 `project`：项目 id 或绝对路径，解析口径与
+`GET /api/sessions?project=` **完全一致**（先按 id 查，未命中再按 `realpath` 路径查）。
+
+```jsonc
+{"title": "修一下登录", "project": "3f9c1d2e7a4b"}
+```
+
+| 请求 | 结果 |
+|---|---|
+| 只传 `project` | 新会话的 `cwd` = 该项目根；会话归档到该项目（`project_id` = 该项目，`path = ""`） |
+| `project` + 落在根内的 `cwd` | 保留该 `cwd`；`path` 为相对项目根的路径（cwd 就是根时 `path = ""`） |
+| `project` + 根外 `cwd` | `422 {"code":"cwd_outside_project"}`，**不落库**（没有新会话） |
+| 未知 `project`（假 id / 不存在路径） | `404 {"code":"project_not_found"}`（与列表过滤同一错误码） |
+| 不传 `project` | 与今日**逐字节一致**：`cwd`（缺省为 daemon `--workspace`）决定归档，响应与请求都不多任何字段 |
+
+- "根内"判定用 `realpath` 前缀比较：`..` 穿越、指向根外的符号链接都算根外。
+- 相对 `cwd` 按**项目根**解析（今日相对 `cwd` 按 workspace 解析的同一规则），所以
+  `cwd:"."` 就是项目根、`cwd:"src"` 就是 `<项目根>/src`。
+- **不加新能力位**：`projects.list` 就代表 projects 可用（`GET /api/info.capabilities`）。
+  没有该位的运行时（stub、没连上 core 的代理）传 `project` → `501 {"code":"projects_unsupported"}`，
+  客户端应退回"不传 `project`"的老路径。
+- 老客户端不传 `project` 时行为不变，因此这是纯增量变更（`PROTOCOL_VERSION` 不升）。
 
 ## 4. WS 主通道
 

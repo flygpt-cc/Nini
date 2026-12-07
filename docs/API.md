@@ -1529,3 +1529,48 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 - 另外，`items` **不含置顶行**（§12.2：置顶被提到 `pinned` 块里），所以把 `items` 全程翻完
   再数，得到的数可能略小于 `sessions`；要数"这个项目一共几个会话"用 `sessions`，不要用
   `items` 的累计条数。
+
+---
+
+## 20. 在项目下新建会话（`POST /api/sessions {"project"}`，契约 §3.1）
+
+以前 `POST /api/sessions` 只有 `{title?, cwd?, model?, agent?}`：daemon 用 `cwd` 归档项目，
+客户端不传 `cwd` 时用 daemon 的 `--workspace`。于是「在项目 A 的筛选下点新建」永远落到
+workspace 项目，筛选里看不到。现在 body 多了**可选** `project`（项目 id 或绝对路径，解析口径与
+`GET /api/sessions?project=` 一致：id 优先、`realpath` 路径回退）：
+
+```bash
+curl -s -X POST -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
+  -d '{"title":"修一下登录","project":"3f9c1d2e7a4b"}' http://127.0.0.1:7654/api/sessions | jq
+# → 201 Session：cwd 已是该项目根，归档到该项目的 project_id / path=""
+```
+
+| 请求 | 结果 |
+|---|---|
+| 只传 `project` | `cwd` = 项目根；归档到该项目（`sessions.project_id` = 该项目，`path = ""`） |
+| `project` + 根内 `cwd` | 保留 `cwd`；`path` = 相对项目根（cwd 是根时 `""`） |
+| `project` + 根外 `cwd` | `422 {"code":"cwd_outside_project"}`，**不落库** |
+| 未知 `project` | `404 {"code":"project_not_found"}` |
+| 不传 `project` | 与今天逐字节一致（响应不多字段，请求语义不变） |
+
+- "根内"是 `realpath` 前缀比较（`..` 穿越、指向根外的符号链接算根外）；根外请求在校验阶段就拒绝，
+  **不会留下半条会话**。相对 `cwd` 按项目根解析（`"."` = 项目根，`"src"` = `<项目根>/src`）。
+- 能力位不新增：`GET /api/info.capabilities` 含 `projects.list` 才支持 `project`。缺位（stub /
+  未连 core 的代理）时传 `project` → `501 {"code":"projects_unsupported"}`；老 daemon 则**忽略**
+  未知字段。
+- 归档效果可查：新建后 `GET /api/projects` 里该项目的 `sessions` 计数 +1，且
+  `GET /api/sessions?project=<id>` 立刻能看到这条会话。
+
+### 20.1 客户端接线
+
+- **Web / 手机**：侧边栏有「当前项目」时，新建会话的 body 一律带 `"project": <当前项目 id>`
+  （`GET /api/projects` 的 `items[].id`）；同时传 `cwd` 时只需保证它在项目根内（默认别传，让
+  daemon 填项目根）。没有选中项目（"全部会话"视图）时**不要**传 `project`，保持老请求。
+- **创建后不要自己猜归属**：用响应里的 `cwd`，或直接刷新 `GET /api/sessions?project=<当前项目>`
+  让新会话出现在筛选里；响应本身不新增 `project_id` 字段。
+- **降级**：先看 capabilities。
+  - 没有 `projects.list` → 不要发 `project`（或收到 `501 projects_unsupported` 后记住并停发），
+    退回今天的"只用 `cwd`（或 daemon workspace）"行为，新建仍可用，只是归档到 workspace。
+  - 老 daemon（`projects.list` 不存在且不认识该字段）会忽略它——所以**不要**因为 201 就相信
+    会话落在项目里；客户端应保留"创建后按 `?project=` 复核一次"的兜底（仅老 daemon 需要）。
+
