@@ -50,7 +50,7 @@ from .remote import RemoteRuntime, probe, probe_sync
 from .router import AgentRouter, SessionBindings
 from .server import AdapterServer
 
-__version__ = "0.4.11"
+__version__ = "0.4.12"
 
 __all__ = [
     "ADAPTER_FAILED",
