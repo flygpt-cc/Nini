@@ -7,8 +7,10 @@ import { AgentSheet } from '../components/AgentSheet';
 import { agentById, agentLabel, agentState, isMultiAgent } from '../agents/agents';
 import { hasAgentHistory } from '../agents/history';
 import { RenameSessionSheet } from '../components/RenameSessionSheet';
+import { ProjectFilterSheet } from '../components/ProjectFilterSheet';
 import { Toast } from '../components/Toast';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
+import { projectById } from '../sessions/projects';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { radius, spacing, mono, useTheme, useThemedStyles, type Palette } from '../theme';
@@ -65,6 +67,12 @@ export function SessionsScreen({
     agents,
     selectedAgent,
     selectAgent,
+    projects,
+    projectFilterVisible,
+    selectedProjectId,
+    selectProject,
+    projectNotice,
+    dismissProjectNotice,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const pinned = useMemo(() => pinnedSessions(state), [state]);
@@ -82,12 +90,18 @@ export function SessionsScreen({
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
   const [agentSheet, setAgentSheet] = useState(false);
+  const [projectSheet, setProjectSheet] = useState(false);
   // v1.2 §15: relay writes go through the WS, so "online" now gates them too.
   const writable = canUseRest && phase === 'online';
 
   useEffect(() => {
     if (writable) void refreshSessions();
   }, [writable, refreshSessions]);
+
+  // Design: the chip reads `全部项目` until a project is picked; an unknown id
+  // (a project deleted elsewhere) already fell back in the store.
+  const scopeLabel =
+    projectById(projects, selectedProjectId)?.name ?? t('mobile.projects.filter.all');
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -116,6 +130,26 @@ export function SessionsScreen({
       <View style={styles.toolbar}>
         <Text style={styles.toolbarTitle}>{t('session.title')}</Text>
         <View style={styles.toolbarActions}>
+          {projectFilterVisible ? (
+            <Pressable
+              onPress={() => setProjectSheet(true)}
+              accessibilityRole="button"
+              accessibilityLabel={t('mobile.projects.chipAria', { name: scopeLabel })}
+              testID="project-filter-chip"
+              style={({ pressed }) => [
+                styles.scopeChip,
+                selectedProjectId ? styles.scopeChipActive : null,
+                pressed ? styles.toolButtonPressed : null,
+              ]}
+            >
+              <Text style={styles.scopeChipText} numberOfLines={1}>
+                {scopeLabel}
+              </Text>
+              <Text style={styles.scopeChipCaret} aria-hidden>
+                ▾
+              </Text>
+            </Pressable>
+          ) : null}
           {history ? (
             <Pressable
               onPress={onOpenHistory}
@@ -148,7 +182,7 @@ export function SessionsScreen({
               >
                 {agentLabel(picked) || t('agents.choose')}
               </Text>
-              <Text style={styles.agentChipCaret} aria-hidden>
+              <Text style={styles.scopeChipCaret} aria-hidden>
                 ▾
               </Text>
             </Pressable>
@@ -228,7 +262,19 @@ export function SessionsScreen({
         onSubmit={(title) => void submitRename(title)}
       />
 
-      <Toast message={toast} onHide={dismissToast} />
+      <Toast
+        message={projectNotice ?? toast}
+        onHide={projectNotice ? dismissProjectNotice : dismissToast}
+      />
+      {projectFilterVisible ? (
+        <ProjectFilterSheet
+          visible={projectSheet}
+          onClose={() => setProjectSheet(false)}
+          projects={projects}
+          selected={selectedProjectId}
+          onSelect={(projectId) => void selectProject(projectId)}
+        />
+      ) : null}
       {multi ? (
         <AgentSheet
           visible={agentSheet}
@@ -326,6 +372,32 @@ const makeStyles = (colors: Palette) =>
       color: colors.warn,
     },
     agentChipCaret: {
+      fontSize: 9,
+      color: colors.faint,
+    },
+    // Project scope chip: same box as the agent chip, filled when scoped so a
+    // filtered list is never mistaken for "all sessions".
+    scopeChip: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 4,
+      maxWidth: 140,
+      paddingHorizontal: spacing.sm,
+      paddingVertical: 6,
+      borderRadius: radius.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+    },
+    scopeChipActive: {
+      borderColor: colors.indigoText,
+    },
+    scopeChipText: {
+      flexShrink: 1,
+      fontSize: 11,
+      fontWeight: '600',
+      color: colors.muted,
+    },
+    scopeChipCaret: {
       fontSize: 9,
       color: colors.faint,
     },

@@ -113,6 +113,7 @@ import {
 } from '../store/selectors';
 import { checkpointContinuePrompt } from '../store/checkpoints';
 import { subagentSummaryOf } from '../sessions/subagents';
+import { sessionProjectLabel } from '../sessions/projects';
 import { group, reverseBlocks, type TranscriptBlock } from '../transcript/blocks';
 import { toTranscriptMessage } from '../transcript/entries';
 import {
@@ -204,8 +205,13 @@ export function ChatScreen({
     canSteer,
     capabilities,
     agents: agentCatalogue,
+    projects,
+    selectedProjectId,
   } = useStore();
   const session = getSession(state, sessionId);
+  // Design: `项目名 · 相对路径` under the title; `null` on a daemon without
+  // projects (or a row whose project is unknown) keeps exactly today's header.
+  const projectLine = sessionProjectLabel({ session, projects, selectedProjectId });
   const messages = useMemo(() => messagesFor(state, sessionId), [state, sessionId]);
   // ADR-0007: delivery chips of this session. Without `prompt.steer` there are
   // none to paint (the service never writes `steer_of`), so the list and the
@@ -1027,6 +1033,16 @@ export function ChatScreen({
             <Text style={styles.title} numberOfLines={1}>
               {session?.title || sessionId}
             </Text>
+            {projectLine ? (
+              <Text
+                style={styles.projectLine}
+                numberOfLines={1}
+                testID="session-project-label"
+                accessibilityLabel={projectLine}
+              >
+                {projectLine}
+              </Text>
+            ) : null}
             <View style={styles.subtitleRow}>
               <Text style={styles.subtitle} numberOfLines={1}>
                 {session
@@ -1597,6 +1613,12 @@ const makeStyles = (colors: Palette) =>
       fontSize: 15,
       fontWeight: '700',
       color: colors.text,
+    },
+    /* Design: `项目名 · 相对路径` under the title (project daemons only). */
+    projectLine: {
+      fontFamily: mono,
+      fontSize: 10,
+      color: colors.muted,
     },
     subtitle: {
       flexShrink: 1,

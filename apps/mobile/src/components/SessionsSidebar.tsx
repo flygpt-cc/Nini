@@ -4,11 +4,13 @@ import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-nati
 import { ErrorBanner } from './ErrorBanner';
 import { SessionList, sessionEmptyCopy } from './SessionList';
 import { RenameSessionSheet } from './RenameSessionSheet';
+import { ProjectFilterSheet } from './ProjectFilterSheet';
 import { Toast } from './Toast';
 import { t } from '../i18n';
 import { useStore } from '../store/StoreProvider';
 import { sortedSessions, pinnedSessions } from '../store/selectors';
 import { useSessionActions } from '../sessions/useSessionActions';
+import { projectById } from '../sessions/projects';
 import type { SubagentChild, SubagentSummary } from '../sessions/subagents';
 import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
 import type { Session } from '../api/types';
@@ -64,6 +66,12 @@ export function SessionsSidebar({
     sessionLoadMoreError,
     createSession,
     clearError,
+    projects,
+    projectFilterVisible,
+    selectedProjectId,
+    selectProject,
+    projectNotice,
+    dismissProjectNotice,
   } = useStore();
   const sessions = useMemo(() => sortedSessions(state), [state]);
   const pinned = useMemo(() => pinnedSessions(state), [state]);
@@ -79,11 +87,15 @@ export function SessionsSidebar({
   } = useSessionActions();
   const [refreshing, setRefreshing] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [projectSheet, setProjectSheet] = useState(false);
   const writable = canUseRest && phase === 'online';
 
   useEffect(() => {
     if (writable) void refreshSessions();
   }, [writable, refreshSessions]);
+
+  const scopeLabel =
+    projectById(projects, selectedProjectId)?.name ?? t('mobile.projects.filter.all');
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
@@ -164,6 +176,29 @@ export function SessionsSidebar({
 
       <Text style={styles.sectionLabel}>{t('session.title')}</Text>
 
+      {projectFilterVisible ? (
+        <View style={styles.scopeWrap}>
+          <Pressable
+            onPress={() => setProjectSheet(true)}
+            accessibilityRole="button"
+            accessibilityLabel={t('mobile.projects.chipAria', { name: scopeLabel })}
+            testID="project-filter-chip"
+            style={({ pressed }) => [
+              styles.scopeChip,
+              selectedProjectId ? styles.scopeChipActive : null,
+              pressed ? styles.pressed : null,
+            ]}
+          >
+            <Text style={styles.scopeChipText} numberOfLines={1}>
+              {scopeLabel}
+            </Text>
+            <Text style={styles.scopeChipCaret} aria-hidden>
+              ▾
+            </Text>
+          </Pressable>
+        </View>
+      ) : null}
+
       {state.lastError ? (
         <View style={styles.errorWrap}>
           <ErrorBanner
@@ -207,7 +242,19 @@ export function SessionsSidebar({
         onSubmit={(title) => void submitRename(title)}
       />
 
-      <Toast message={toast} onHide={dismissToast} />
+      <Toast
+        message={projectNotice ?? toast}
+        onHide={projectNotice ? dismissProjectNotice : dismissToast}
+      />
+      {projectFilterVisible ? (
+        <ProjectFilterSheet
+          visible={projectSheet}
+          onClose={() => setProjectSheet(false)}
+          projects={projects}
+          selected={selectedProjectId}
+          onSelect={(projectId) => void selectProject(projectId)}
+        />
+      ) : null}
     </View>
   );
 }
@@ -325,6 +372,34 @@ const makeStyles = (colors: Palette) =>
     color: colors.faint,
     paddingHorizontal: spacing.md,
     paddingBottom: spacing.xs,
+  },
+  // Project scope chip above the list (same rows as the phone toolbar).
+  scopeWrap: {
+    paddingHorizontal: spacing.sm + 2,
+    paddingBottom: spacing.xs,
+  },
+  scopeChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 6,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
+    borderColor: colors.line,
+  },
+  scopeChipActive: {
+    borderColor: colors.indigoText,
+  },
+  scopeChipText: {
+    flexShrink: 1,
+    fontSize: 11,
+    fontWeight: '600',
+    color: colors.muted,
+  },
+  scopeChipCaret: {
+    fontSize: 9,
+    color: colors.faint,
   },
   errorWrap: {
     paddingHorizontal: spacing.sm,

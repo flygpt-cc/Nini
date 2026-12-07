@@ -25,7 +25,13 @@ import {
 } from 'react';
 import type { PropsWithChildren } from 'react';
 
-import { clearClientToken, clearConnection, loadConnection, saveConnection } from '../api/config';
+import {
+  clearClientToken,
+  clearConnection,
+  loadConnection,
+  projectScopeStorage,
+  saveConnection,
+} from '../api/config';
 import {
   abortWithCleared,
   draftAccepted,
@@ -64,7 +70,17 @@ import {
 import type { ModelSwitchOutcome } from '../sessions/model';
 import { applyPinPage, hasPinCapability, pinSessionOnServer } from '../sessions/pin';
 import { createJobsController, hasJobsCapability, type JobsController } from '../sessions/jobs';
-import { mergeSessionPage, resetFromPage } from '../sessions/paging';
+import { mergeSessionPage } from '../sessions/paging';
+import {
+  createProjectScope,
+  fetchSessionsPage,
+  hasProjectsCapability,
+  type ProjectInfo,
+  type ProjectScope,
+  type SessionPage,
+  type SessionPageQuery,
+  type SessionsHttp,
+} from '../sessions/projects';
 import {
   hasRenameCapability,
   normalizeSessionTitle,
@@ -170,6 +186,24 @@ export interface StoreValue {
   canSwitchModel: boolean;
   /** `prompt.steer` is advertised: the composer offers steer / queue / break. */
   canSteer: boolean;
+  /**
+   * `projects.list` is advertised: the session list can be scoped by project.
+   * The rows of `GET /api/projects` (`last_used DESC`); always `[]` on an older
+   * daemon, which is what keeps today's flat list exactly as it was.
+   */
+  projects: ProjectInfo[];
+  /** Show the filter bar / sheet (capability only, regardless of row count). */
+  projectFilterVisible: boolean;
+  /** The scoped project (`null` = 全部项目). */
+  selectedProjectId: string | null;
+  /**
+   * Pick 全部项目 (`null`) or one project. Clears the loaded rows, resets the
+   * cursor and pulls the new scope's first page; the pick is persisted.
+   */
+  selectProject(projectId: string | null): Promise<boolean>;
+  /** One-shot line after `404 project_not_found` (the pick was dropped). */
+  projectNotice: string | null;
+  dismissProjectNotice(): void;
   /** Provider catalogue for the picker; `null` until first loaded. */
   providers: ProviderInfo[] | null;
   providersError?: string;
@@ -324,6 +358,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const [sessionHasMore, setSessionHasMore] = useState(false);
   const [sessionLoadingMore, setSessionLoadingMore] = useState(false);
   const [sessionLoadMoreError, setSessionLoadMoreError] = useState<string | null>(null);
+  // `projects.list`: the rows of `GET /api/projects` and the scoped pick.
+  const [projects, setProjects] = useState<ProjectInfo[]>([]);
+  const [selectedProjectId, setSelectedProjectId] = useState<string | null>(null);
+  // `404 project_not_found`: the list screen shows this once, then dismisses.
+  const [projectNotice, setProjectNotice] = useState<string | null>(null);
   // Foreground + pending permission: highlight the bar (no APNs in V1).
   const [permissionFlash, setPermissionFlash] = useState(0);
 
@@ -334,10 +373,8 @@ export function StoreProvider({ children }: PropsWithChildren) {
   const pairingSyncRef = useRef<(() => void) | null>(null);
   /** Conversation currently on screen (refreshed on foreground). */
   const openSessionRef = useRef<string | null>(null);
-  /** Session-list cursor + in-flight guard for `loadMoreSessions`. */
-  const sessionCursorRef = useRef<string | null>(null);
-  const sessionHasMoreRef = useRef(false);
-  const loadingMoreRef = useRef(false);
+  /** `pinVersion` when the session page was requested (see `applySessionsPage`). */
+  const requestPinVersionRef = useRef(0);
   /** Backgrounded: no new request may start until the app is active again. */
   const pausedRef = useRef(false);
   /** Requests started by the background guard (for diagnostics/tests). */
@@ -489,14 +526,16 @@ export function StoreProvider({ children }: PropsWithChildren) {
     setSelectedAgent(null);
     seqRef.current = 0;
     openSessionRef.current = null;
-    sessionCursorRef.current = null;
-    sessionHasMoreRef.current = false;
-    loadingMoreRef.current = false;
     setSessionHasMore(false);
     setSessionLoadingMore(false);
     setSessionLoadMoreError(null);
-    // The next connection may be a different daemon: no session owns jobs.
+    // The next connection may be a different daemon: no session owns jobs, and
+    // the project pick is re-read from storage by the next `start()`.
     jobsRef.current?.reset();
+    projectScopeRef.current?.reset();
+    setProjects([]);
+    setSelectedProjectId(null);
+    setProjectNotice(null);
     pausedRef.current = false;
   }, []);
 
@@ -547,8 +586,15 @@ export function StoreProvider({ children }: PropsWithChildren) {
           ? info.capabilities.filter((item): item is string => typeof item === 'string')
           : [];
         setCapabilities(capabilities);
+        // The scope gates its requests on `capabilitiesRef`, which is synced
+        // from state *after* this render — stamp it now so `start()` below
+        // already sees the new daemon's bits (and drops a stale project=).
+        capabilitiesRef.current = capabilities;
         // ADR-0006: only a daemon with the bit has a catalogue to render.
         if (isMultiAgent(capabilities)) void loadAgents();
+        // `projects.list`: restore the persisted pick and pull the projects,
+        // then the first page (the list screens join that in-flight page).
+        void projectScopeRef.current?.start();
         // §25: `/api/info` can land *after* the conversation opened (both are
         // fired at connect). The puller is gated on this bit, so the session
         // already on screen is asked once more now that it can be answered.
@@ -556,6 +602,7 @@ export function StoreProvider({ children }: PropsWithChildren) {
         if (open && hasJobsCapability(capabilities)) void loadJobs(open);
       } catch {
         // Keep echo (the connection bar still explains the state).
+        capabilitiesRef.current = null;
         setCapabilities(null);
       }
     },
@@ -766,21 +813,46 @@ export function StoreProvider({ children }: PropsWithChildren) {
     await clearConnection();
   }, [tearDown, config]);
 
-  const refreshSessions = useCallback(
-    async (options?: { fresh?: boolean }) => {
-      const http = apiRef.current;
-      if (!http || !canRequest()) return false;
-      const requestPinVersion = stateRef.current.pinVersion;
-      try {
-        const page = await http.listSessions(SESSION_PAGE, null, {
-          cache: options?.fresh ? false : undefined,
-        });
-        if (apiRef.current !== http) return false;
-        const merged = resetFromPage(page);
-        // Pinned rows are not part of the paged `items`; upsert them so the
-        // timeline can render the 置顶 section from `state.sessions`. The fold
-        // keeps a `pinned_at` the user changed while this page was in flight
-        // (R3) and never invents an empty block from a missing key (R1).
+  /**
+   * One session page for the scope controller.
+   *
+   * With no project this is the SDK call the phone has always made — same URL,
+   * same 3 s cache — so an old daemon (and 全部项目) behaves exactly as before.
+   * With a project the same path goes through the transport because
+   * `listSessions` does not know `project=` yet.
+   */
+  const loadSessionsPage = useCallback(async (query: SessionPageQuery) => {
+    const http = apiRef.current;
+    if (!http || !canRequest()) {
+      // A background pause is not a failure: the controller treats the
+      // `aborted` code as "no page", never as a banner.
+      throw Object.assign(new Error('paused'), { code: 'aborted' });
+    }
+    // Pin intent at request time, so a page that started before a local
+    // pin/unpin cannot roll it back (R3) — the rule is unchanged by scoping.
+    requestPinVersionRef.current = stateRef.current.pinVersion;
+    const page = await fetchSessionsPage<Session>(http as unknown as SessionsHttp, query);
+    // A page from a client that is already gone (reconnect mid-flight) must not
+    // land on the new connection's list — same guard the pre-scope code had.
+    if (apiRef.current !== http) {
+      throw Object.assign(new Error('stale'), { code: 'aborted' });
+    }
+    return page;
+  }, []);
+
+  /**
+   * Fold one page into `state.sessions`.
+   *
+   * Pinned rows are not part of the paged `items`; they are upserted so the
+   * timeline can render the 置顶 section. A second page only contributes the
+   * rows it actually adds (already-loaded rows must not be re-upserted from an
+   * older page), and a page that started before a local pin/unpin keeps that
+   * intent (`applyPinPage`, R3).
+   */
+  const applySessionsPage = useCallback(
+    (page: SessionPage<Session>, info: { first: boolean; hasMore: boolean }) => {
+      const requestPinVersion = requestPinVersionRef.current;
+      if (info.first) {
         const rows = applyPinPage(
           stateRef.current.sessions,
           page,
@@ -788,42 +860,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
           stateRef.current.pinVersion,
         );
         dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
-        sessionCursorRef.current = merged.cursor;
-        sessionHasMoreRef.current = merged.hasMore;
-        setSessionHasMore(merged.hasMore);
         setSessionLoadMoreError(null);
-        return true;
-      } catch (error) {
-        if (errorCode(error) === 'aborted') return false;
-        reportError('sessions', error);
-        return false;
+        return;
       }
-    },
-    [reportError],
-  );
-
-  /**
-   * Next page of sessions (`before = next_before`). The list keeps its scroll
-   * position because rows are only appended; a failure is parked in
-   * `sessionLoadMoreError` until the user taps 重试 (nothing re-requests on its
-   * own). A page with no new ids still advances the cursor, so the list can
-   * always reach `has_more=false`.
-   */
-  const loadMoreSessions = useCallback(async () => {
-    const http = apiRef.current;
-    if (!http || !canRequest()) return 0;
-    if (!sessionHasMoreRef.current || loadingMoreRef.current) return 0;
-    loadingMoreRef.current = true;
-    setSessionLoadingMore(true);
-    const requestPinVersion = stateRef.current.pinVersion;
-    try {
-      const page = await http.listSessions(SESSION_PAGE, sessionCursorRef.current);
-      if (apiRef.current !== http) return 0;
       const merged = mergeSessionPage(page, Object.keys(stateRef.current.sessions));
-      // One fold for the new rows *and* the pin block: a page that started
-      // before a local pin/unpin cannot roll that intent back (R3). Filter to
-      // the rows this page actually contributes, so already-loaded rows are not
-      // re-upserted from an older page.
       const foldIds = new Set([...merged.fresh, ...(page.pinned ?? [])].map((row) => row.id));
       const rows = applyPinPage(
         stateRef.current.sessions,
@@ -834,21 +874,69 @@ export function StoreProvider({ children }: PropsWithChildren) {
       if (rows.length > 0) {
         dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
       }
-      sessionCursorRef.current = merged.cursor;
-      sessionHasMoreRef.current = merged.hasMore;
-      setSessionHasMore(merged.hasMore);
       setSessionLoadMoreError(null);
-      return merged.fresh.length;
-    } catch (error) {
-      if (errorCode(error) !== 'aborted') {
-        // Inline retry row, not the global banner: the first page succeeded.
-        setSessionLoadMoreError(errorMessage(error));
-      }
-      return 0;
-    } finally {
-      loadingMoreRef.current = false;
-      setSessionLoadingMore(false);
-    }
+    },
+    [],
+  );
+
+  /**
+   * Projects → sessions. Created once (like the jobs puller): it owns the
+   * picked project, the list cursor and the in-flight first page, while the
+   * deps read refs so a reconnect only changes the capability and transport.
+   */
+  const projectScopeRef = useRef<ProjectScope | null>(null);
+  if (projectScopeRef.current === null) {
+    projectScopeRef.current = createProjectScope({
+      isCapable: () => hasProjectsCapability(capabilitiesRef.current),
+      limit: SESSION_PAGE,
+      storage: projectScopeStorage,
+      loadProjects: () => {
+        const http = apiRef.current;
+        if (!http) {
+          return Promise.reject(Object.assign(new Error('not connected'), { code: 'aborted' }));
+        }
+        return http.transport.request<unknown>('GET', '/api/projects');
+      },
+      loadPage: (query) => loadSessionsPage(query),
+      onProjects: (rows) => setProjects(rows),
+      onSelection: (projectId) => setSelectedProjectId(projectId),
+      // Every switch starts from an empty list: rows of the previous project
+      // must never sit under the new scope while the first page is in flight.
+      onReset: () => dispatch({ type: 'sessions-reset' }),
+      onPage: (page, info) => applySessionsPage(page as SessionPage<Session>, info),
+      onHasMore: (hasMore) => setSessionHasMore(hasMore),
+      onLoadingMore: (loading) => setSessionLoadingMore(loading),
+      onMoreError: (error) => setSessionLoadMoreError(errorMessage(error)),
+      onProjectGone: (project) =>
+        setProjectNotice(t('mobile.projects.gone', { name: project.name })),
+      onError: (error) => reportError('sessions', error),
+    });
+  }
+
+  /** Pick 全部项目 (`null`) or one project; the list is cleared and refetched. */
+  const selectProject = useCallback(async (projectId: string | null) => {
+    if (!apiRef.current || !canRequest()) return false;
+    return projectScopeRef.current?.select(projectId) ?? false;
+  }, []);
+
+  const dismissProjectNotice = useCallback(() => setProjectNotice(null), []);
+
+  const refreshSessions = useCallback(async (options?: { fresh?: boolean }) => {
+    const http = apiRef.current;
+    if (!http || !canRequest()) return false;
+    return projectScopeRef.current?.refresh({ fresh: options?.fresh === true }) ?? false;
+  }, []);
+
+  /**
+   * Next page of sessions (`before = next_before`, project scope included).
+   * The list keeps its scroll position because rows are only appended; a
+   * failure is parked in `sessionLoadMoreError` until the user taps 重试
+   * (nothing re-requests on its own). A page with no new ids still advances
+   * the cursor, so the list can always reach `has_more=false`.
+   */
+  const loadMoreSessions = useCallback(async () => {
+    if (!apiRef.current || !canRequest()) return 0;
+    return projectScopeRef.current?.more() ?? 0;
   }, []);
 
   const createSession = useCallback(
@@ -1433,21 +1521,10 @@ export function StoreProvider({ children }: PropsWithChildren) {
       return;
     }
     void (async () => {
-      const requestPinVersion = stateRef.current.pinVersion;
       try {
-        const page = await http.listSessions(SESSION_PAGE);
-        const merged = resetFromPage(page);
-        const rows = applyPinPage(
-          stateRef.current.sessions,
-          page,
-          requestPinVersion,
-          stateRef.current.pinVersion,
-        );
-        dispatch({ type: 'sessions', sessions: rows, requestPinVersion });
-        sessionCursorRef.current = merged.cursor;
-        sessionHasMoreRef.current = merged.hasMore;
-        setSessionHasMore(merged.hasMore);
-        setSessionLoadMoreError(null);
+        // The first page in the current project scope, pin fold included
+        // (`applySessionsPage`); the scope keeps its cursor authoritative.
+        await projectScopeRef.current?.refresh({ fresh: true });
       } catch (error) {
         reportError('resync', error);
       } finally {
@@ -1476,6 +1553,12 @@ export function StoreProvider({ children }: PropsWithChildren) {
       canRename: hasRenameCapability(capabilities),
       canSwitchModel: hasModelCapability(capabilities),
       canSteer: steerCapable(capabilities),
+      projects,
+      projectFilterVisible: hasProjectsCapability(capabilities),
+      selectedProjectId,
+      selectProject,
+      projectNotice,
+      dismissProjectNotice,
       providers,
       providersError,
       loadProviders,
@@ -1526,6 +1609,11 @@ export function StoreProvider({ children }: PropsWithChildren) {
       modelSource,
       providerId,
       capabilities,
+      projects,
+      selectedProjectId,
+      projectNotice,
+      selectProject,
+      dismissProjectNotice,
       providers,
       providersError,
       loadProviders,
