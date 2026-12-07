@@ -1,0 +1,188 @@
+/**
+ * A folded stretch of tool-only assistant messages (design §3.2).
+ *
+ * 用户反馈（2026-12-04）：「会话页面里充斥很多无效信息」。以前一个 12 次工具调用的
+ * 回合会铺出 12 个气泡 + 12 张 `ToolCard`（还有 12 个消息头）；现在它是**一行**：
+ *
+ *     ⚙ 12 次工具调用 · 2 失败 · 1 拒绝 · 3 进行中 · 41s
+ *
+ * 点击展开才按原顺序露出每张卡（卡自身的折叠行为不变）。摘要由 `partIds`
+ * 对应的 parts 现算（`summarizeRun`），不读 store、不缓存字符串键——手机端没有
+ * 选择器缓存，行本身只在 `group()` 结果变化时重建。
+ *
+ * - 失败数/拒绝数**必须**留在摘要行：折叠是隐藏细节，不是隐藏结局（§3.2）。
+ * - `calls === 0`（纯 reasoning 段）：不出 `⚙`、不出现「0 次工具调用」，只按序
+ *   出 parts（对齐 Web 的 `is-quiet`，fixture D）。
+ * - `approved` 是次要件（`· N 次批准`），排在耗时之前，来自 live 审批状态。
+ */
+
+import { useState } from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+
+import type { Part } from '../api/types';
+import { t } from '../i18n';
+import {
+  formatToolDuration,
+  summarizeRun,
+  summarySegments,
+  type SummarySegment,
+} from '../transcript/blocks';
+import { mono, radius, spacing, useTheme, useThemedStyles, type Palette } from '../theme';
+import { PartRow } from './PartRow';
+
+/** One part the caller resolved through its id, plus the owning message's stamp. */
+export interface RunPartEntry {
+  part: Part;
+  time?: string;
+}
+
+export interface ToolRunRowProps {
+  /** `block.partIds` resolved to parts, in wire order. */
+  parts: RunPartEntry[];
+  /** First→last span of the run (`block.durationMs`); `null` while running. */
+  durationMs?: number | null;
+  /** Inside a bubble (inline run): no outer margin, tighter corner. */
+  inline?: boolean;
+}
+
+/** `chat.tools.*` key → tone: outcomes are error/warn, the tally is neutral. */
+const SEGMENT_TONE: Record<string, 'neutral' | 'error' | 'warn' | 'success'> = {
+  'chat.tools.summary': 'neutral',
+  'chat.tools.failed': 'error',
+  'chat.tools.denied': 'error',
+  'chat.tools.active': 'warn',
+  'chat.tools.approved': 'success',
+};
+
+export function ToolRunRow({ parts, durationMs, inline = false }: ToolRunRowProps) {
+  const { colors } = useTheme();
+  const styles = useThemedStyles(makeStyles);
+  const [open, setOpen] = useState(false);
+
+  // Only tool parts feed the tally; reasoning parts still render when expanded.
+  const summary = summarizeRun(parts.map((entry) => entry.part));
+  const segments = summarySegments(summary);
+  const duration = formatToolDuration(durationMs);
+
+  const body = (
+    <View style={styles.body}>
+      {parts.map((entry, index) => (
+        <PartRow
+          key={entry.part.id ?? `${index}`}
+          part={entry.part}
+          time={entry.time}
+          frameWidth={undefined}
+        />
+      ))}
+    </View>
+  );
+
+  // Reasoning-only run: no tools to count, so no misleading `⚙ 0` (§3.2).
+  if (summary.calls === 0) {
+    return <View style={[styles.quiet, inline ? styles.quietInline : null]}>{body}</View>;
+  }
+
+  return (
+    <View
+      style={[styles.card, inline ? styles.cardInline : null]}
+      testID={`tool-run-${summary.calls}`}
+    >
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded: open }}
+        accessibilityLabel={segments.map((segment) => segmentText(segment)).join(' · ')}
+        onPress={() => setOpen((value) => !value)}
+        style={({ pressed }) => [styles.head, pressed ? styles.pressed : null]}
+      >
+        <Text style={styles.caret}>{open ? '▾' : '▸'}</Text>
+        <Text style={styles.gear}>⚙</Text>
+        {segments.map((segment, index) => (
+          <Text
+            key={segment.key}
+            style={[styles.segment, { color: toneColor(SEGMENT_TONE[segment.key], colors) }]}
+          >
+            {index > 0 ? '· ' : ''}
+            {segmentText(segment)}
+          </Text>
+        ))}
+        {duration ? <Text style={styles.duration}>{duration}</Text> : null}
+      </Pressable>
+      {open ? body : null}
+    </View>
+  );
+}
+
+/** `{ key: 'chat.tools.summary', n: 12 }` → `12 次工具调用` (i18n owns the words). */
+function segmentText(segment: SummarySegment): string {
+  return t(segment.key, { n: segment.n });
+}
+
+function toneColor(
+  tone: 'neutral' | 'error' | 'warn' | 'success' | undefined,
+  colors: Palette,
+): string {
+  if (tone === 'error') return colors.error;
+  if (tone === 'warn') return colors.warn;
+  if (tone === 'success') return colors.successMuted;
+  return colors.muted;
+}
+
+const makeStyles = (colors: Palette) =>
+  StyleSheet.create({
+    card: {
+      marginHorizontal: spacing.lg,
+      marginBottom: spacing.md,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.line,
+      borderRadius: radius.md,
+      backgroundColor: colors.surface,
+      overflow: 'hidden',
+    },
+    cardInline: {
+      marginHorizontal: 0,
+      marginBottom: 0,
+      backgroundColor: 'transparent',
+    },
+    head: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      flexWrap: 'wrap',
+      gap: spacing.xs,
+      paddingHorizontal: spacing.md,
+      paddingVertical: spacing.sm,
+    },
+    pressed: {
+      backgroundColor: colors.selected,
+    },
+    caret: {
+      fontSize: 11,
+      color: colors.faint,
+    },
+    gear: {
+      fontSize: 12,
+      color: colors.muted,
+    },
+    segment: {
+      fontSize: 12,
+      fontWeight: '600',
+    },
+    duration: {
+      fontSize: 10,
+      color: colors.faint,
+      fontFamily: mono,
+    },
+    body: {
+      paddingHorizontal: spacing.sm,
+      paddingBottom: spacing.sm,
+      gap: spacing.xs,
+    },
+    quiet: {
+      marginHorizontal: spacing.lg,
+      marginBottom: spacing.md,
+      gap: spacing.xs,
+    },
+    quietInline: {
+      marginHorizontal: 0,
+      marginBottom: 0,
+    },
+  });
