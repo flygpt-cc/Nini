@@ -65,12 +65,21 @@ class FakeClient:
         last_seq: int = 3,
         paired: int = 0,
         auto_reply: bool = True,
+        capabilities: list[str] | None = None,
     ) -> None:
         self.sessions = [dict(item) for item in (sessions or [SESSION])]
         self.messages = messages if messages is not None else history()
+        self.capabilities = list(capabilities or [])
         self._seq = last_seq
         self._message_no = 0
         self.queue: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.pushed_types: list[str] = []
+        self.prompt_delivery_calls: list[tuple[str, str, str]] = []
+        #: ADR-0007 fakes: what `prompt_steer` / `prompt_break` answer, and the
+        #: message id each accepted delivery is keyed by.
+        self.steer_receipt: dict[str, Any] | None = None
+        self.break_receipt: dict[str, Any] | None = None
+        self.break_text = ""
         self.prompts: list[tuple[str, str]] = []
         self.prompt_queue_calls: list[tuple[str, str]] = []
         self.priority_calls: list[tuple[str, str]] = []
@@ -121,6 +130,7 @@ class FakeClient:
 
     def push(self, *events: dict[str, Any]) -> None:
         for event in events:
+            self.pushed_types.append(str(event.get("type") or ""))
             self.queue.put_nowait(event)
 
     def assistant_stream(
@@ -153,7 +163,10 @@ class FakeClient:
 
     # -- protocol --------------------------------------------------------
     async def info(self) -> dict[str, Any]:
-        return {"workspace": "/tmp/nini-ws", "protocol": 1, "version": "test"}
+        info: dict[str, Any] = {"workspace": "/tmp/nini-ws", "protocol": 1, "version": "test"}
+        if self.capabilities:
+            info["capabilities"] = list(self.capabilities)
+        return info
 
     async def list_sessions(self, limit: int = 50) -> list[dict[str, Any]]:
         return [dict(item) for item in self.sessions]
@@ -321,6 +334,63 @@ class FakeClient:
         for index, item in enumerate(self.queue_items):
             item["position"] = index + 1
         return dict(receipt)
+
+    async def prompt_steer(self, session_id: str, text: str) -> dict[str, Any]:
+        """``POST /prompt {"delivery":"steer"}`` (ADR-0007)."""
+
+        self.prompt_delivery_calls.append((session_id, text, "steer"))
+        if self.steer_receipt is not None:
+            return dict(self.steer_receipt)
+        self._message_no += 1
+        mid = f"m_steer_{self._message_no}"
+        return {
+            "message_id": mid,
+            "delivered": "steer",
+            "delivery_state": "accepted",
+            "turn_id": "m_turn",
+        }
+
+    async def prompt_queue_delivery(self, session_id: str, text: str) -> dict[str, Any]:
+        """``POST /prompt {"delivery":"queue"}`` (ctrl+x enter)."""
+
+        self.prompt_delivery_calls.append((session_id, text, "queue"))
+        receipt = await self.prompt_queued(session_id, text)
+        receipt.pop("queue", None)
+        receipt["delivery"] = "queue"
+        return receipt
+
+    async def prompt_break(self, session_id: str, text: str) -> dict[str, Any]:
+        """``POST /prompt {"delivery":"break"}`` (Esc on a running turn)."""
+
+        self.prompt_delivery_calls.append((session_id, text, "break"))
+        self.break_text = text
+        if self.break_receipt is not None:
+            receipt = dict(self.break_receipt)
+        else:
+            receipt = {
+                "aborted": True,
+                "message_id": "m_break",
+                "queued_next": False,
+                "cleared_queue": 0,
+                "kept_partial": True,
+            }
+        # A cooperative server starts the new turn only on the 200 exit; on the
+        # 202 exit the message waits for the old turn to retire.
+        if not receipt.get("queued_next"):
+            self.push(
+                self.make("turn.started", {"session": session_id}),
+                self.make(
+                    "message.created",
+                    {
+                        "message": {
+                            "id": receipt["message_id"],
+                            "session": session_id,
+                            "role": "user",
+                        }
+                    },
+                ),
+            )
+        return receipt
 
     async def queue_list(self, session_id: str) -> list[dict[str, Any]]:
         from nini_client import NiniHTTPError

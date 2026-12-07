@@ -29,7 +29,7 @@ from nini_cli.policy import policy_text
 from nini_cli.tui import palette as pal
 from nini_cli.tui import splash
 from nini_cli.tui.markdown import RENDERER
-from nini_cli.tui.models import MessageData, PartData, PolicyGroup
+from nini_cli.tui.models import MessageData, PartData, PolicyGroup, SteerChip
 from nini_cli.tui.status_line import clip, spinner_glyph
 
 INDENT = "  "
@@ -641,6 +641,82 @@ def render_checkpoint_marker(count: int, console: Console, width: int) -> list[S
     row.append(INDENT, style=pal.FAINT)
     row.append(t("tui.checkpoint.marker", count=count), style=pal.DIM)
     lines.add(row)
+    return lines.wrap()
+
+
+def steer_chip_label(chip: SteerChip, *, now: float | None = None, phase: str = "") -> str:
+    """The one status line for a chip (ADR-0007 §8; copy is verbatim)."""
+
+    if chip.origin == "break":
+        if chip.state == "break_failed":
+            return "▸ " + t("tui.steer.breakFailed", reason=chip.reason or "turn_stuck")
+        if chip.state == "broken_queued":
+            return "▸ " + t("tui.steer.brokenQueued", position=chip.position or 1)
+        return "▸ " + t("tui.steer.brokenKept")
+    if chip.pending_visible:
+        seconds = 0
+        if now is not None:
+            seconds = max(0, int(now - chip.accepted_at))
+        label = t("tui.steer.pending")
+        if phase == "tool" and chip.step is not None:
+            label += t("tui.steer.pendingTools", step=chip.step)
+        return f"▸ {label} ({seconds}s)"
+    if chip.state == "consumed":
+        step = chip.step if chip.step is not None else 0
+        return "▸ " + t("tui.steer.consumed", step=step)
+    if chip.state == "queued":
+        return "▸ " + t("tui.steer.queued", position=chip.position or 1)
+    return "▸ " + t("tui.steer.discarded")
+
+
+def _steer_chip_style(chip: SteerChip) -> str:
+    if chip.origin == "break":
+        return pal.ERR if chip.state == "break_failed" else pal.WARN
+    if chip.pending_visible:
+        return pal.BRAND
+    if chip.state == "consumed":
+        return pal.DIM
+    if chip.state == "queued":
+        return pal.WARN
+    return pal.FAINT
+
+
+def render_steer_chips(
+    chips: Sequence[SteerChip],
+    console: Console,
+    width: int,
+    *,
+    now: float | None = None,
+    phase: str = "",
+) -> list[Strip]:
+    """ADR-0007 §8 delivery chips, one status line (+ the message body) each.
+
+    The client only renders the state the service reported — it never infers a
+    timeout or a "should have been read by now".  ``pending`` seconds tick from
+    ``accepted_at`` so the wait is visible without a per-frame network poll.
+    """
+
+    lines = _Lines(console, max(1, width))
+    inner = max(8, lines.width - _cells(INDENT))
+    for index, chip in enumerate(chips):
+        if index:
+            lines.blank()
+        label = Text()
+        label.append(INDENT)
+        if chip.pending_visible:
+            seconds = max(0, int((now or 0.0) - chip.accepted_at))
+            label.append(f"{spinner_glyph(seconds)} ", style=pal.BRAND)
+            body_label = steer_chip_label(chip, now=now, phase=phase).lstrip("▸ ").strip()
+            label.append(body_label, style=_steer_chip_style(chip))
+        else:
+            label.append(
+                steer_chip_label(chip, now=now, phase=phase),
+                style=_steer_chip_style(chip),
+            )
+        lines.add(label)
+        snippet = " ".join((chip.text or "").split())
+        if snippet:
+            _add_indented(lines, INDENT, truncate_cells(snippet, inner), pal.FAINT)
     return lines.wrap()
 
 
