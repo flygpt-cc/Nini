@@ -26,16 +26,19 @@ import { panelTabs, type PanelKind } from '../lib/panelTabs';
 import {
   compactTokens,
   formatToolDuration,
-  groupTranscript,
+  group,
   parseSummaryKey,
   readShowSystem,
   summarizeRun,
   summaryKey,
   writeShowSystem,
+  type BackgroundBlock,
   type RunBlock,
+  type SubagentBlock,
   type TranscriptMessage,
 } from '../lib/transcript';
 import type { FilePart, Message, Part, PolicyNotice, BreakLine } from '../lib/types';
+import { subagentSummaryOf } from '../lib/sessions';
 import { attachmentImageSrc, isRenderableImage } from '../lib/upload';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
@@ -188,7 +191,7 @@ const ToolRunRow = memo(function ToolRunRow({ block }: { block: RunBlock }) {
   const tally = useStore((state) =>
     summaryKey(summarizeRun(partIds.map((partId) => state.partById[partId]))),
   );
-  const { calls, failed } = parseSummaryKey(tally);
+  const { calls, failed, denied, active, approved } = parseSummaryKey(tally);
   const duration = formatToolDuration(block.durationMs);
 
   const body = (
@@ -226,6 +229,15 @@ const ToolRunRow = memo(function ToolRunRow({ block }: { block: RunBlock }) {
         <span className="tool-run-label">{t('chat.tools.summary', { n: calls })}</span>
         {failed > 0 && (
           <span className="tool-run-failed">{t('chat.tools.failed', { n: failed })}</span>
+        )}
+        {denied > 0 && (
+          <span className="tool-run-denied">{t('chat.tools.denied', { n: denied })}</span>
+        )}
+        {active > 0 && (
+          <span className="tool-run-active">{t('chat.tools.active', { n: active })}</span>
+        )}
+        {approved > 0 && (
+          <span className="tool-run-approved">{t('chat.tools.approved', { n: approved })}</span>
         )}
         {duration && <span className="tool-run-duration">{duration}</span>}
       </button>
@@ -339,6 +351,11 @@ const MessageRow = memo(function MessageRow({ id }: { id: string }) {
         {partIds.map((partId) => (
           <PartView key={partId} id={partId} />
         ))}
+        {message.data?.notice && (
+          <div className="msg-notice" data-notice={message.data.notice}>
+            {t(`chat.notice.${message.data.notice}`)}
+          </div>
+        )}
         {streaming && <span className="stream-cursor" aria-label={t('chat.generating')} />}
         {partIds.length === 0 && streaming && (
           <span className="muted small">{t('chat.thinking')}</span>
@@ -371,6 +388,84 @@ const CheckpointMark = memo(function CheckpointMark({ marker }: { marker: Checkp
       </span>
       <span className="checkpoint-text">{markerText(marker.n)}</span>
     </div>
+  );
+});
+
+/**
+ * §5.2 tail block: subagent aggregate, fixed at the end of the transcript
+ * (before `background`). One folded row; expanding lists the child samples.
+ * Icon `⇉` is the §4 `subagent_running` glyph (distinct from `checkpoint`'s `↳`).
+ */
+const SubagentRow = memo(function SubagentRow({ block }: { block: SubagentBlock }) {
+  useLang();
+  const done = Math.max(0, block.total - block.running);
+  return (
+    <details className="tail-block tail-subagent" data-subagent-row={block.total}>
+      <summary className="tail-row">
+        <span className="tail-icon" aria-hidden="true">
+          ⇉
+        </span>
+        <span className="tail-label" data-state="subagent_running">
+          {t('chat.subagent.row', { total: block.total, running: block.running, done })}
+        </span>
+        <span className="tail-expand" aria-hidden="true">
+          {t('chat.subagent.expand')} ▸
+        </span>
+      </summary>
+      <ul className="tail-list">
+        {block.children.map((child, index) => {
+          const c = (child ?? {}) as Record<string, unknown>;
+          const label =
+            typeof c.label === 'string'
+              ? c.label
+              : typeof c.agent === 'string'
+                ? c.agent
+                : 'subagent';
+          const status = typeof c.status === 'string' ? c.status : 'unknown';
+          const tools = typeof c.tool_calls === 'number' ? c.tool_calls : 0;
+          const id = typeof c.id === 'string' && c.id ? c.id : `child-${index}`;
+          return (
+            <li key={id} className="tail-item">
+              {t('chat.subagent.child', { label, status, tools })}
+            </li>
+          );
+        })}
+      </ul>
+    </details>
+  );
+});
+
+/**
+ * Background shell jobs (`GET /api/shell/jobs`), second and last tail block.
+ * Only appears when the caller passes jobs **and** the daemon advertises
+ * `shell.background` (a pre-§25 adapter owns its own terminal). Icon `▣`.
+ */
+const BackgroundRow = memo(function BackgroundRow({ block }: { block: BackgroundBlock }) {
+  useLang();
+  return (
+    <details className="tail-block tail-background" data-background-row={block.total}>
+      <summary className="tail-row">
+        <span className="tail-icon" aria-hidden="true">
+          ▣
+        </span>
+        <span className="tail-label" data-state="background_running">
+          {t('chat.background.row', { total: block.total, running: block.running })}
+        </span>
+        <span className="tail-expand" aria-hidden="true">
+          {t('chat.background.expand')} ▸
+        </span>
+      </summary>
+      <ul className="tail-list">
+        {block.jobs.map((job) => (
+          <li key={job.id} className="tail-item">
+            {t('chat.background.job', {
+              command: job.command ?? job.id,
+              status: job.status ?? 'unknown',
+            })}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 });
 
@@ -447,6 +542,14 @@ export function ChatView({
   }, []);
 
   /**
+   * §33/§5.2: the tail `subagent` block's input. Recomputed only when the
+   * session row changes (`subagent_summary` is patched onto it in place).
+   */
+  const subagents = useMemo(() => subagentSummaryOf(session), [session]);
+  /** True while earlier messages exist outside the loaded window (§8-7 keying). */
+  const hasOlder = Boolean(history?.hasMore);
+
+  /**
    * The visible transcript: rows, tool runs, hidden system events.
    *
    * 一个会话可能有上千条 part（真实库 `oc_ses_e0806adfffe…` 有 9697 个），所以分组
@@ -468,15 +571,18 @@ export function ChatView({
         created_at: message.created_at,
         status: message.status,
         error: message.data?.error ?? null,
+        notice: message.data?.notice ?? null,
         parts: partIds
           .map((partId) => partById[partId])
           .filter((part): part is Part => Boolean(part)),
       });
     }
-    return groupTranscript(entries, { showSystem });
+    // §5.1: background jobs have no Web client yet; `jobs` stays undefined so
+    // the block (and its contract fixture) is ready without a new fetch here.
+    return group(entries, { showSystem, subagents, hasOlder });
     // `partById` is intentionally not a dependency: deltas rewrite it on every
     // token, and only the *structure* (`parts`) can change a block's kind.
-  }, [messageIds, messageById, partsById, showSystem, steerRetracted]);
+  }, [messageIds, messageById, partsById, showSystem, steerRetracted, subagents, hasOlder]);
 
   /**
    * The notice keeps the raw fields, so the banner reads in whatever language
@@ -872,9 +978,15 @@ export function ChatView({
         ) : (
           blocks.map((block) => {
             // The policy summary follows the row that *ends* the turn; a run
-            // owns several messages, so it is looked up by its last id.
-            const tailId = block.kind === 'run' ? block.ids[block.ids.length - 1]! : block.id;
-            const turn = noticeAt.get(tailId);
+            // owns several messages, so it is looked up by its last id. Tail
+            // blocks (subagent/background) have no message id.
+            const tailId =
+              block.kind === 'run'
+                ? block.ids[block.ids.length - 1]!
+                : block.kind === 'message' || block.kind === 'system' || block.kind === 'error'
+                  ? block.id
+                  : null;
+            const turn = tailId ? noticeAt.get(tailId) : undefined;
             // §34: a checkpoint marks the message it happened on. Inside a folded
             // tool run that message has no row of its own, so its mark follows
             // the run (still "after the message", without breaking the fold).
@@ -884,7 +996,11 @@ export function ChatView({
                 const mark = checkpointAt.get(id);
                 if (mark) marks.push(mark);
               }
-            } else {
+            } else if (
+              block.kind === 'message' ||
+              block.kind === 'system' ||
+              block.kind === 'error'
+            ) {
               const mark = checkpointAt.get(block.id);
               if (mark) marks.push(mark);
             }
@@ -896,6 +1012,10 @@ export function ChatView({
                   <SystemRow id={block.id} />
                 ) : block.kind === 'error' ? (
                   <TurnErrorRow id={block.id} />
+                ) : block.kind === 'subagent' ? (
+                  <SubagentRow block={block} />
+                ) : block.kind === 'background' ? (
+                  <BackgroundRow block={block} />
                 ) : (
                   <ToolRunRow block={block} />
                 )}
@@ -903,7 +1023,7 @@ export function ChatView({
                   <CheckpointMark key={`${block.key}-cp-${index}`} marker={mark} />
                 ))}
                 {turn && <PolicySummary notices={noticesByTurn.get(turn) ?? []} />}
-                {breakAt.get(tailId) && (
+                {tailId && breakAt.get(tailId) && (
                   <BreakMark key={`${block.key}-break`} info={breakAt.get(tailId) as BreakLine} />
                 )}
               </Fragment>

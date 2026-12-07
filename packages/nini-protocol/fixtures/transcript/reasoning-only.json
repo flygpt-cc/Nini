@@ -1,0 +1,71 @@
+{
+  "$schema": "nini/transcript-fixture@1",
+  "name": "reasoning-only",
+  "options": { "showSystem": false },
+  "session": {
+    "subagent_summary": null,
+    "capabilities": []
+  },
+  "messages": [
+    {
+      "id": "m1",
+      "session": "ses_fixture_d",
+      "role": "user",
+      "created_at": "2026-12-07T02:30:00.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [{ "id": "p1", "message_id": "m1", "type": "text", "text": "解释一下这段代码" }]
+    },
+    {
+      "id": "m2",
+      "session": "ses_fixture_d",
+      "role": "assistant",
+      "created_at": "2026-12-07T02:30:01.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        {
+          "id": "p2",
+          "message_id": "m2",
+          "type": "reasoning",
+          "text": "先通读函数，再找副作用。"
+        }
+      ]
+    },
+    {
+      "id": "m3",
+      "session": "ses_fixture_d",
+      "role": "assistant",
+      "created_at": "2026-12-07T02:30:05.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        { "id": "p3", "message_id": "m3", "type": "text", "text": "它只做纯计算，没有副作用。" }
+      ]
+    }
+  ],
+  "events": [
+    {
+      "type": "turn.finished",
+      "message_id": "m3",
+      "data": { "reason": "completed", "steps": 1 }
+    }
+  ],
+  "jobs": [],
+  "expect": {
+    "blocks": [
+      { "kind": "message", "id": "m1", "role": "user", "collapsed": false },
+      {
+        "kind": "run",
+        "ids": ["m2"],
+        "partIds": ["p2"],
+        "role": "assistant",
+        "summary": [],
+        "durationMs": null,
+        "collapsed": false
+      },
+      { "kind": "message", "id": "m3", "role": "assistant", "collapsed": false }
+    ],
+    "states": []
+  }
+}

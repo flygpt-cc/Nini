@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { useState } from 'react';
 
 import { formatClock, prettyJSON, timeAgo, toolArgSummary } from '../lib/format';
+import { approvalLabelKey, APPROVED_ICON } from '../lib/approval';
 import { t } from '../lib/i18n';
 import type { ToolPart, ToolStatus } from '../lib/types';
 
@@ -26,6 +27,9 @@ export function ToolCard({ part, time }: { part: ToolPart; time?: string }) {
   const output = prettyJSON(part.state.output);
   const summary = toolArgSummary(part.state.input);
   const hasBody = Boolean(input || output || part.state.error);
+  // §4 `approved`: a human allow leaves a trace on the tool row (in-memory,
+  // lost on reload — see lib/approval.ts). Not a status: it sits beside one.
+  const approvedKey = approvalLabelKey(part.state.approved);
 
   return (
     <div className={clsx('tool', `tool-${part.state.status}`)}>
@@ -57,6 +61,15 @@ export function ToolCard({ part, time }: { part: ToolPart; time?: string }) {
         <span className={clsx('tool-status', `is-${part.state.status}`)}>
           {t(LABEL_KEY[part.state.status])}
         </span>
+        {approvedKey && part.state.approved && (
+          <span
+            className="tool-approved"
+            data-approved={part.state.approved}
+            title={t(approvedKey)}
+          >
+            <span aria-hidden="true">{APPROVED_ICON}</span> {t(approvedKey)}
+          </span>
+        )}
         {part.state.duration_ms !== undefined && (
           <span className="tool-duration">{part.state.duration_ms}ms</span>
         )}

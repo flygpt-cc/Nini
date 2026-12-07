@@ -1,0 +1,87 @@
+{
+  "$schema": "nini/transcript-fixture@1",
+  "name": "normal-tools",
+  "options": { "showSystem": false },
+  "session": {
+    "subagent_summary": null,
+    "capabilities": []
+  },
+  "messages": [
+    {
+      "id": "m1",
+      "session": "ses_fixture_a",
+      "role": "user",
+      "created_at": "2026-12-07T02:00:00.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [{ "id": "p1", "message_id": "m1", "type": "text", "text": "跑一下测试" }]
+    },
+    {
+      "id": "m2",
+      "session": "ses_fixture_a",
+      "role": "assistant",
+      "created_at": "2026-12-07T02:00:01.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        {
+          "id": "p2",
+          "message_id": "m2",
+          "type": "tool",
+          "tool": "shell",
+          "state": { "status": "done", "input": { "command": "pnpm test" }, "duration_ms": 1200 }
+        }
+      ]
+    },
+    {
+      "id": "m3",
+      "session": "ses_fixture_a",
+      "role": "assistant",
+      "created_at": "2026-12-07T02:00:21.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [
+        {
+          "id": "p3",
+          "message_id": "m3",
+          "type": "tool",
+          "tool": "shell",
+          "state": { "status": "done", "input": { "command": "pnpm build" }, "duration_ms": 800 }
+        }
+      ]
+    },
+    {
+      "id": "m4",
+      "session": "ses_fixture_a",
+      "role": "assistant",
+      "created_at": "2026-12-07T02:00:22.000Z",
+      "status": "completed",
+      "data": { "error": null, "steer_of": null, "steer_state": null, "notice": null },
+      "parts": [{ "id": "p4", "message_id": "m4", "type": "text", "text": "两组测试都通过了。" }]
+    }
+  ],
+  "events": [
+    {
+      "type": "turn.finished",
+      "message_id": "m4",
+      "data": { "reason": "completed", "steps": 2 }
+    }
+  ],
+  "jobs": [],
+  "expect": {
+    "blocks": [
+      { "kind": "message", "id": "m1", "role": "user", "collapsed": false },
+      {
+        "kind": "run",
+        "ids": ["m2", "m3"],
+        "partIds": ["p2", "p3"],
+        "role": "assistant",
+        "summary": [{ "key": "chat.tools.summary", "n": 2 }],
+        "durationMs": 20000,
+        "collapsed": true
+      },
+      { "kind": "message", "id": "m4", "role": "assistant", "collapsed": false }
+    ],
+    "states": ["done"]
+  }
+}

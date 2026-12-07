@@ -964,6 +964,69 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '{n} 失败',
     en: '{n} failed',
   },
+  'chat.tools.denied': {
+    zh: '{n} 拒绝',
+    en: '{n} denied',
+  },
+  'chat.tools.active': {
+    zh: '{n} 进行中',
+    en: '{n} running',
+  },
+  // §4 `approved`: a human allow leaves a trace (secondary run-summary segment).
+  'chat.tools.approved': {
+    zh: '{n} 次批准',
+    en: '{n} approved',
+  },
+  'chat.approved.once': {
+    zh: '已批准 · 一次',
+    en: 'Approved · once',
+  },
+  'chat.approved.turn': {
+    zh: '已批准 · 本轮',
+    en: 'Approved · this turn',
+  },
+  'chat.approved.session': {
+    zh: '已批准 · 本会话',
+    en: 'Approved · this session',
+  },
+  // §29.2 `message.data.notice`: the engine's own words for a turn with no prose.
+  'chat.notice.empty': {
+    zh: '本轮没有产出回答',
+    en: 'This turn produced no answer',
+  },
+  'chat.notice.tools_only': {
+    zh: '本轮只执行了工具调用，没有正文',
+    en: 'This turn only ran tools, no reply',
+  },
+  'chat.notice.max_iterations': {
+    zh: '本轮达到自动继续上限，已暂停',
+    en: 'Hit the auto-continue limit and paused',
+  },
+  // Tail-anchored session blocks (§5.2). Icons live in the component (§4).
+  'chat.subagent.row': {
+    zh: '{total} 个子代理 · {running} 运行中 / {done} 完成',
+    en: '{total} subagents · {running} running / {done} done',
+  },
+  'chat.subagent.expand': {
+    zh: '展开',
+    en: 'Expand',
+  },
+  'chat.subagent.child': {
+    zh: '{label} · {status} · {tools} 次工具',
+    en: '{label} · {status} · {tools} tool calls',
+  },
+  'chat.background.row': {
+    zh: '{total} 个后台任务 · {running} 运行中',
+    en: '{total} background jobs · {running} running',
+  },
+  'chat.background.expand': {
+    zh: '展开',
+    en: 'Expand',
+  },
+  'chat.background.job': {
+    zh: '{command} · {status}',
+    en: '{command} · {status}',
+  },
   // 一轮在产出任何正文前就死了（provider/transport 报错）。消息本身没有 part，
   // 所以这行是用户唯一能看到的失败信号 —— 必须点名哪个模型、没产出回答。
   'chat.turn.error.title': {

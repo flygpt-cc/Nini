@@ -196,6 +196,14 @@ export interface ToolState {
   error?: string;
   duration_ms?: number;
   title?: string;
+  /**
+   * §4 `approved` token: a **human** approved this call (`once`/`turn`/`session`).
+   * In-memory only — the wire has no permission history read route, so it is
+   * gone after reload (accepted degradation, §4.2). Set from
+   * `permission.resolved{decision:"allow"}` in the reducer; never from a policy
+   * grant (those auto-approve without asking anyone).
+   */
+  approved?: PermissionScope;
 }
 
 export interface TextPart {
@@ -259,7 +267,17 @@ export interface MessageData {
   step?: number;
   /** The five-state delivery status (§4.3). */
   steer_state?: SteerState;
+  /**
+   * Contract §29.2: the engine's own explanation for a turn that produced no
+   * prose. Rendered as one line inside the `message` block (replaces the old
+   * separate `empty_response` block); `turn-end` only falls back to it on a
+   * service that predates the field.
+   */
+  notice?: TurnNotice;
 }
+
+/** `message.data.notice` closed set (contract §29.2). */
+export type TurnNotice = 'empty' | 'tools_only' | 'max_iterations';
 
 /** Message + console-only status/usage extracted from events or history. */
 export interface Message {

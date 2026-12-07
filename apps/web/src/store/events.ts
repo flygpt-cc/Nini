@@ -278,6 +278,44 @@ function upsertPart(state: DataState, part: Part): Partial<DataState> {
 }
 
 /**
+ * §4 `approved`: a human `allow` marks the tool part it authorised so an allow
+ * leaves a trace just like a `denied` tool state does.
+ *
+ * The wire permission request only carries `message_id` + tool **name** (no
+ * tool-call id), so we anchor to the latest pending/running tool part in that
+ * message with the same name (`*` / empty matches any call — a granted scope). In-memory only: the service exposes only
+ * `POST /api/permissions/{id}` with no history read route, so the mark is gone
+ * after reload (accepted degradation, `lib/approval.ts`). Policy grants
+ * (`by="policy"`) never reach here — nobody was asked.
+ */
+function withApproval(
+  state: DataState,
+  request: PermissionRequest,
+  scope: PermissionScope,
+): Partial<DataState> | null {
+  const messageId = request.message_id;
+  if (!messageId) return null;
+  let targetId = '';
+  for (const partId of state.parts[messageId] ?? []) {
+    const part = state.partById[partId];
+    if (part?.type !== 'tool') continue;
+    // `*` (or an absent tool) is a whole-message / session scope: match any call.
+    if (request.tool && request.tool !== '*' && part.tool !== request.tool) continue;
+    if (part.state.status !== 'pending' && part.state.status !== 'running') continue;
+    targetId = partId; // the last matching pending/running call is the one asking
+  }
+  if (!targetId) return null;
+  const part = state.partById[targetId];
+  if (!part || part.type !== 'tool') return null;
+  return {
+    partById: {
+      ...state.partById,
+      [targetId]: { ...part, state: { ...part.state, approved: scope } },
+    },
+  };
+}
+
+/**
  * Record the coarse turn phase. Only `tools` matters for the pending chip
  * (`§4.3`: the "第 N 步完成后读到" suffix is promised in the tools phase only),
  * but the full ladder keeps the debug surface honest.
@@ -900,8 +938,18 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
     }
 
     case 'part.updated': {
-      const part = parsePart(data.part, str(data.message_id));
-      if (!part) return null;
+      const parsed = parsePart(data.part, str(data.message_id));
+      if (!parsed) return null;
+      // §4: the wire never carries `approved`; keep the in-memory mark when a
+      // full part snapshot lands after a human approval.
+      const existing = state.partById[parsed.id];
+      const part =
+        parsed.type === 'tool' &&
+        existing?.type === 'tool' &&
+        existing.state.approved &&
+        !parsed.state.approved
+          ? { ...parsed, state: { ...parsed.state, approved: existing.state.approved } }
+          : parsed;
       return upsertPart(state, part);
     }
 
@@ -966,6 +1014,10 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
         output: data.output,
         error: typeof data.error === 'string' ? data.error : undefined,
         duration_ms: typeof data.duration_ms === 'number' ? data.duration_ms : undefined,
+        // §4: keep a human-approval mark across the tool's completion.
+        ...(existing && existing.type === 'tool' && existing.state.approved
+          ? { approved: existing.state.approved }
+          : {}),
       };
       const tool =
         toolNameFrom(data.tool) ||
@@ -1053,7 +1105,12 @@ export function applyEvent(state: DataState, event: NiniEvent): Partial<DataStat
       const decidedEntries = resolved
         .filter((item) => item.decision)
         .slice(-MAX_DECIDED_PERMISSIONS);
+      // §4: a human `allow` leaves a mark on the tool part it authorised. A
+      // system decision (timeout/deny) is not an approval; policy was handled above.
+      const approval =
+        decision === 'allow' && by !== 'system' ? withApproval(state, entry.request, scope) : null;
       return {
+        ...(approval ?? {}),
         permissions: [...pendingEntries, ...decidedEntries],
         ...withToast(
           state,
