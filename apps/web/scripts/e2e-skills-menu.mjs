@@ -305,7 +305,7 @@ const skillRows = `Array.from(document.querySelectorAll('.composer-menu-item[dat
   icon: el.querySelector('.composer-menu-icon')?.textContent?.trim() ?? '',
 }))`;
 
-const screenshot = async (cdp, cdpPage, name) => {
+const screenshot = async (cdpPage, name) => {
   await mkdir(SHOTS, { recursive: true });
   const shot = await cdpPage.send('Page.captureScreenshot', { format: 'png' });
   await writeFile(path.join(SHOTS, name), Buffer.from(shot.data, 'base64'));
@@ -429,7 +429,7 @@ async function main() {
     await setSystemTheme('dark');
     const darkTheme = await page.evaluate(`document.documentElement.dataset.theme`);
     runner.check('深色主题生效', darkTheme === 'dark', String(darkTheme));
-    await screenshot(cdp, page, 'skills-menu-groups.png');
+    await screenshot(page, 'skills-menu-groups.png');
 
     // ---- 3. a description-less skill shows the placeholder ------------------
     await page.evaluate(typeExpression('[data-composer-input]', '@skill:silent'));
@@ -517,7 +517,7 @@ async function main() {
       overflow.scroll <= overflow.inner && overflow.menuRight <= overflow.inner,
       JSON.stringify(overflow),
     );
-    await screenshot(cdp, page, 'skills-menu-only.png');
+    await screenshot(page, 'skills-menu-only.png');
 
     // ---- 8. Esc closes, draft kept ----------------------------------------
     await page.evaluate(pressExpression('Escape'));
@@ -562,7 +562,7 @@ async function main() {
       JSON.stringify(emptyRows),
     );
     await sleep(200);
-    await screenshot(cdp, page, 'skills-menu-empty.png');
+    await screenshot(page, 'skills-menu-empty.png');
     runner.check('空态也 request 了 skills', fake.skillsRequests === 1, `${fake.skillsRequests}`);
 
     const failed = runner.summary('skills menu e2e');

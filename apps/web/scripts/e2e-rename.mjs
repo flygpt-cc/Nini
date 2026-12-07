@@ -396,7 +396,7 @@ const patchCalls = (service) =>
   );
 
 /** Rename through the row's ✎ (touch: `⋯` first). */
-async function renameThroughRow(page, service, id, title) {
+async function renameThroughRow(page, id, title) {
   await page.evaluate(`(() => {
     document.querySelector('[data-session-id="${id}"] .session-dots')?.click();
     return true;
@@ -503,7 +503,7 @@ async function phoneScenario({ runner, page, base, service, must }) {
   await shoot(page, 'rename-dialog-dark.png');
 
   // --- 成功
-  const renamed = await renameThroughRow(page, service, TARGET.id, NEW_TITLE);
+  const renamed = await renameThroughRow(page, TARGET.id, NEW_TITLE);
   runner.check('390 保存后行标题变成新标题、对话框关闭', Boolean(renamed));
   runner.check(
     '390 只发一次 PATCH 且 body 是规范化后的标题',
