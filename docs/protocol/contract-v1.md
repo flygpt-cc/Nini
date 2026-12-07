@@ -1133,3 +1133,152 @@ curl -s -X PATCH -H "Authorization: Bearer $TOKEN" -H 'content-type: application
 - 老客户端不调用 `PATCH` 时行为完全不变；老 service 收到 `PATCH` 会回 `405`，新客户端应先
   看 `/api/info.capabilities` 是否含 `sessions.rename`。
 - `Session` 模型不变（§2 已有 `title`）；存储不变（`sessions.title` 早已存在），无迁移。
+
+## 36. 中途投递（`delivery`，增量，向后兼容）
+
+回合进行中想改主意（"先别跑测试，先改 README"）以前只有两条路：等这回合跑完（§28 排队），
+或 `abort` 后重发整段上下文。§36 增加一个可选 body 字段 `delivery`，让一条 prompt 在**当前回合
+的下一个模型调用边界**注入（`steer`），或在必要时打断当前回合让队列接管（`break`）。
+同会话仍然最多一个回合：`steer` 只能落在既有回合的 step 边界上，不并发第二个回合。
+
+### 36.1 请求：`delivery`
+
+`POST /api/sessions/{id}/prompt` 在 §3 / §28.1 的 body 上多一个可选字段：
+
+```jsonc
+{
+  "text": "先别跑测试，先改 README",
+  "attachments": [],
+  "client_request_id": "01J…",
+  "delivery": "auto"   // 缺省 = 不带该键 = 旧行为，逐字节不变
+}
+```
+
+| `delivery` | 行为 | 对当前回合 |
+|---|---|---|
+| `queue` | 下一回合执行（等价 §28 `queue=true`） | 无影响 |
+| `steer` | 当前回合下一个边界注入，模型下一步读到 | 无影响（不改 transcript，等边界） |
+| `break` | 打断当前回合，消息接管（必要时占队头） | 丢弃进行中的工具/子代理 |
+| `auto`（缺省） | 按回合阶段判定：`tools`/`streaming`→`steer`，`awaiting-subagent`→`queue`，`idle`→普通开回合 | — |
+
+- **`delivery` 非空时压过 `queue` 布尔**：是否排队由 `delivery` 决定，body 里同时带的 `queue`
+  被忽略而不是报错（`delivery:"queue"` 与 `queue:true` 是同一个请求）。`priority` 仍按 §28
+  生效于排队路径。
+- **缺省 `delivery`（不带该键）逐字节保持 §28 现状**：`queue=false` 且忙仍 `409 session_busy`，
+  `queue=true` 仍是 §28 的 202 入队。
+- **未知取值** → pydantic `422`，在触碰会话之前拒绝（不落库、不开回合）。
+- `auto` 的判据是 agent 显式维护的**回合阶段**（`tools` / `streaming` / `awaiting-subagent` /
+  `idle`），不是流式期间不可判的"有没有工具在跑"。
+
+### 36.2 状态码
+
+| 场景 | 码 | body |
+|---|---|---|
+| `steer`，受理到存活回合 | 200 | `{"message_id":"msg_…","delivered":"steer","delivery_state":"accepted","turn_id":"msg_…"}` |
+| `steer`，受理时无存活回合（降级为普通开回合，不写 `steer_of`） | 200 | `{"message_id":"msg_…","delivered":"turn","turn_id":"msg_…"}` |
+| `queue`（§28 不变） | 202 | `{"queued":true,"queue_id":"q_…","position":2,"message_id":null}` |
+| `break` 出口 A：旧回合已退场，新回合立即开 | 200 | `{"aborted":true,"queued_next":false,"message_id":"msg_…","cleared_queue":0,"kept_partial":true}` |
+| `break` 出口 B：≤10 s 未退场，消息落库并占优先段 index 0 | 202 | `{"aborted":true,"queued_next":true,"message_id":"msg_…","turn_id":null,"cleared_queue":0,"kept_partial":true}` |
+
+- `delivered` 只有 `steer` / `turn` 两值；break 用 `aborted` + `queued_next` 区分，不用 `delivered`。
+- `delivery_state` **只**出现在 `delivered:"steer"`，且只有 `accepted`——响应不谎报"已注入"，
+  它只表示"已受理、等待边界"；`turn.steered` 才是"provider 已读到"。
+- `delivered:"turn"`（steer 打到 idle）不产生 `turn.steered` / `turn.steer_dropped`，与旧客户端
+  `queue=false` 路径的普通回合一致。
+- `break` 无活回合时退化为普通开回合：`aborted:false`、`kept_partial:false`。
+- break 出口 B 的 `queue_id` / `position:1` 通过 `turn.broken` 下发，不进响应体（见 §36.3）。
+
+### 36.3 新事件
+
+```jsonc
+// turn.steered —— 一条 steer 被 provider 读到（每 message_id 至多一次）
+{"message_id":"msg_…","turn_id":"msg_…","step":7,"submitted_step":6,"requested_at":"…","at":"…"}
+
+// turn.steer_dropped —— 这条 steer 没在本回合被读（转排队或撤回）
+{"message_id":"msg_…","turn_id":"msg_…","outcome":"queued|discarded",
+ "reason":"no_boundary|timeout|aborted|failed|user",
+ "queue_id":"q_…","position":1}
+
+// turn.broken —— break 的唯一受理事件，两个出口都发
+{"message_id":"msg_…","phase":"tools|streaming|awaiting-subagent",
+ "kept_partial":true,"queued_next":false,"queue_id":null,"position":null}
+
+// turn.break_failed —— 60 s 仍未退场（卡死出口），消息留在队头、只补终态事件
+{"message_id":"msg_…","queue_id":"q_…","reason":"turn_stuck","retired_after_s":60}
+```
+
+- `turn.steered` 只在 provider 确认后发布（首个 delta 或流正常 `Done`）；`consumed` 之后不再发
+  该消息的任何 `turn.steer_dropped`。
+- `turn.steer_dropped.outcome` 区分"转排队仍会送达"（`queued`）与"未送达"（`discarded`）；
+  `position` 是 1-based 定稿位置，布局未定稿前可能为 `null`（由 `queue.reordered` 一并定稿）。
+- `turn.broken` 是 break 的**唯一受理事件**，两个出口都发；出口 B 的 `position` 恒为 `1`。
+- `turn.break_failed` 只在任务吞掉取消、60 s 仍未退场时出现；消息不丢，仍在队列 index 0。
+
+### 36.4 扩展既有事件与队列事件（加可选字段）
+
+```jsonc
+// turn.finished 追加
+{"…":"…","steers":2,"steers_evicted":1}
+
+// queue.reordered 复用 §28.3 的事件与 items 字段，只新增一个 reason 取值
+{"items":["q_…","q_…"],"reason":"steer_promoted"}
+```
+
+- `steers` = 本回合真正 `consumed` 的插话次数；`steers_evicted` = 被移出上下文窗口的插话数。
+  **两者总是存在**（无插话时为 `0`），是纯增量字段，老客户端忽略即可。
+- `queue.reordered` 的既有取值 `promote`（§28.4）不变；`steer_promoted` 只在 steer 转排队、
+  优先段布局定稿时出现一次。
+- **`kept_partial` 不在 `turn.finished`**：它只出现在 break 的响应体与 `turn.broken` 里。
+
+### 36.5 `messages.data`（随 `message.updated` 广播，无协议升级）
+
+一条 steer 的 user message 行带三个新键：
+
+```jsonc
+{"steer_of":"msg_<turn 的 user message id>", "step": 7,
+ "steer_state":"pending|inflight|consumed|queued|discarded"}
+```
+
+| `steer_state` | 含义 | 是否进本轮 wire |
+|---|---|---|
+| `pending` | 已受理，等边界 | 否 |
+| `inflight` | 已进本次请求，等 provider 确认 | 是（本次请求携带） |
+| `consumed` | 已注入且 provider 已确认 | 是（后续请求携带） |
+| `queued` | 转下一回合 | 否 |
+| `discarded` | 未送达不补发 | 否 |
+
+- `inflight` 的**可见性**：它已是"本次请求在途"，对模型可见，但客户端不新增第五种视觉状态，
+  文案与 `pending` 相同（避免"已受理 → 已读到"之间的二次跳变）。
+- `pending` / `queued` / `discarded` 的 steer 行**不进**本轮 provider transcript；只有 `inflight`
+  / `consumed` 可见。未知取值按 `consumed` 读回（保守：宁可让历史插话可见，也不静默吞掉）。
+- `steer_state` 是只读投影；唯一写入者是 agent 的 `_settle_steers` 单点迁移，客户端
+  **不得**自行推断"应该已经读到了"。
+
+### 36.6 能力位与常量
+
+- `GET /api/info.capabilities` 增加布尔值 `prompt.steer`。缺该位 → 客户端应隐藏 steer、退回
+  queue / 旧行为；adapter 代理或 `NINI_STEER=off` 时该位**不出现**（而不是出现后静默降级）。
+- `NINI_STEER=off` 使服务端把每个 `delivery` 都解成 `queue`，同时不宣告 `prompt.steer`。
+- 超时：`NINI_STEER_BOUNDARY_TIMEOUT_S`（默认 90 s，夹到 `[10, 600]`）。`pending` 超过它且
+  仍在 `streaming` → 结算为 `queued`（`turn.steer_dropped{reason:"timeout"}`）；`inflight`
+  不超时（请求已发出，由 provider 自己的超时接管）。
+- 运行时（非契约）：break 退场等待 `10 s`，退场守望截止 `60 s`。
+
+### 36.7 break ≠ abort
+
+`abort`（§28.5）停止当前回合**并清空队列**；`break` 不碰队列的其余条目——它把新消息
+落到队头，旧回合退场后让**队列接管**。所以 break 之后用户排队的问题还在，只是新消息先跑。
+
+### 36.8 兼容性
+
+| 面 | 承诺 |
+|---|---|
+| §25 METHODS | 仍为 9 个、顺序不变；`prompt` 仍是 `delivery` 的载体，不新增方法 |
+| §28 `prompt.queued` / `prompt.dequeued` | 字段语义不动；steer 入队走 `turn.steer_dropped` + `queue.reordered` |
+| 老服务端 + 新客户端 | 不认 `delivery` 即忽略 → 行为等价 `queue` / 现状（服务端无该字段时按 §28 处理） |
+| 新服务端 + 老客户端 | 不发 `delivery` → 请求 / 响应逐字节不变；`turn.finished` 多两个恒为 `0` 的统计字段（`steers`/`steers_evicted`），忽略即回到旧行为 |
+| `messages.data` | 是 JSON 列，加三个键无需 schema 升级、无迁移脚本 |
+
+- 一次请求不带 `delivery` 时，§28 的入队响应与事件完全不变；§29 的 `turn.finished` 只多出
+  `steers` / `steers_evicted` 两个恒为 `0` 的统计字段，其余字段与语义不变。
+- 回退是单点的：客户端删掉 steer 入口，或服务端 `NINI_STEER=off`，都退回 §28 行为。
