@@ -420,17 +420,13 @@ def test_unknown_delivery_is_422_before_any_side_effect(client: TestClient) -> N
 
 
 # ------------------------------------------------------------------ 9) idempotency
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "phase-1a gap: nini_core.runtime.prompt() returns the steer branch before "
-        "claiming client_request_id, so a replayed steer writes a second user row. "
-        "Service phase 2 must not fork the dedupe (design §6.1: the store's prompt "
-        "key is the only authority, and `delivery` is not allowed to bypass it) — "
-        "this test flips to green when 1a claims the key on the steer path."
-    ),
-)
 def test_steer_replay_with_same_client_request_id_is_idempotent(steer_live) -> None:
+    """Design §6.1: `delivery` must not bypass the prompt key — same key, same row.
+
+    The runtime claims `client_request_id` *before* `Agent.submit_steer` writes,
+    so a replay of a steer answers with the first `message_id`, adds no second
+    user row, registers no second steer box entry, and publishes nothing.
+    """
     server = steer_live
 
     async def scenario() -> None:
@@ -448,9 +444,15 @@ def test_steer_replay_with_same_client_request_id_is_idempotent(steer_live) -> N
             first = await api.post(f"/api/sessions/{sid}/prompt", json=payload)
             second = await api.post(f"/api/sessions/{sid}/prompt", json=payload)
             assert first.status_code == 200 and second.status_code == 200
+            # A replay is the *same* steer: §5 vocabulary, first id, no new row.
+            assert second.json()["message_id"] == first.json()["message_id"]
+            assert second.json()["delivered"] == "steer"
+            assert second.json()["delivery_state"] == "accepted"
             messages = (await api.get(f"/api/sessions/{sid}/messages?limit=200")).json()["items"]
             rows = [m for m in messages if _text_of(m) == "one steer only"]
             assert len(rows) == 1
+            states = server.app.state.runtime.agent.steer_states(sid)
+            assert list(states) == [first.json()["message_id"]]
             await api.post(f"/api/sessions/{sid}/abort")
 
     asyncio.run(scenario())
