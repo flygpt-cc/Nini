@@ -344,6 +344,25 @@ export class MockTransport implements Transport {
         },
       ],
     );
+    // §4 running：运行中的会话是在**做**事。给这个回合补一条只有工具调用的
+    // assistant 消息，转录里就有 `⚙ 1 次工具调用 · 1 进行中` 这段运行标，
+    // `e2e-running-motion.mjs` 断言它真的在呼吸（reduce 下停动画但不退色）。
+    const inflight = this.newMessage(
+      'ses_demo_fanout',
+      'assistant',
+      new Date(base - 20_000).toISOString(),
+      'completed',
+    );
+    const reviewTool: Part = {
+      id: uid('prt'),
+      message_id: inflight.id,
+      type: 'tool',
+      tool: 'grep',
+      state: { status: 'running', input: { pattern: 'no-restricted-imports' } },
+    };
+    this.parts.set(reviewTool.id, reviewTool);
+    this.appendPartId(inflight.id, reviewTool.id);
+
     this.seedExchange('ses_demo_single', '顺手让子代理把 README 的脚本一节摘出来。', [
       { type: 'text', text: '`explore` 已完成，结论在子代理列表里。' },
     ]);

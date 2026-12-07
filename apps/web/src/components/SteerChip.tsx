@@ -60,7 +60,17 @@ export const SteerChipLine = memo(function SteerChipLine({ messageId }: { messag
   );
 
   return (
-    <div className="steer-chip" data-steer-message={messageId} data-steer-state={state}>
+    <div
+      className="steer-chip"
+      data-steer-message={messageId}
+      data-steer-state={state}
+      data-state={pending ? 'running' : undefined}
+    >
+      {pending && (
+        <span className="run-dot" aria-hidden="true">
+          ●
+        </span>
+      )}
       <span className="steer-chip-text">{label}</span>
       {(pending || state === 'queued') && (
         <span className="steer-chip-actions">

@@ -237,7 +237,12 @@ const ToolRunRow = memo(function ToolRunRow({ block }: { block: RunBlock }) {
           <span className="tool-run-denied">{t('chat.tools.denied', { n: denied })}</span>
         )}
         {active > 0 && (
-          <span className="tool-run-active">{t('chat.tools.active', { n: active })}</span>
+          <span className="tool-run-active" data-state="running">
+            <span className="run-dot" aria-hidden="true">
+              ●
+            </span>
+            {t('chat.tools.active', { n: active })}
+          </span>
         )}
         {approved > 0 && (
           <span className="tool-run-approved">{t('chat.tools.approved', { n: approved })}</span>
@@ -408,7 +413,16 @@ const SubagentRow = memo(function SubagentRow({ block }: { block: SubagentBlock 
         <span className="tail-icon" aria-hidden="true">
           ⇉
         </span>
-        <span className="tail-label" data-state="subagent_running">
+        <span
+          className="tail-label"
+          data-state="subagent_running"
+          data-running={block.running > 0 ? '1' : '0'}
+        >
+          {block.running > 0 && (
+            <span className="run-dot" aria-hidden="true">
+              ●
+            </span>
+          )}
           {t('chat.subagent.row', { total: block.total, running: block.running, done })}
         </span>
         <span className="tail-expand" aria-hidden="true">
@@ -451,7 +465,16 @@ const BackgroundRow = memo(function BackgroundRow({ block }: { block: Background
         <span className="tail-icon" aria-hidden="true">
           ▣
         </span>
-        <span className="tail-label" data-state="background_running">
+        <span
+          className="tail-label"
+          data-state="background_running"
+          data-running={block.running > 0 ? '1' : '0'}
+        >
+          {block.running > 0 && (
+            <span className="run-dot" aria-hidden="true">
+              ●
+            </span>
+          )}
           {t('chat.background.row', { total: block.total, running: block.running })}
         </span>
         <span className="tail-expand" aria-hidden="true">
@@ -938,10 +961,14 @@ export function ChatView({
               type="button"
               className="chat-stop-turn"
               data-chat-stop="1"
+              data-state="running"
               aria-label={t('action.stop')}
               title={t('action.stop')}
               onClick={() => void abort()}
             >
+              <span className="run-dot" aria-hidden="true">
+                ●
+              </span>
               <span aria-hidden="true">■</span> {t('action.stop')}
             </button>
           )}
