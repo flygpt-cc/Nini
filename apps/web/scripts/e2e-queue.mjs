@@ -19,6 +19,9 @@
  *      「上一回合仍在运行」 banner (no regression);
  *   8. at 390px the strip does not overflow horizontally.
  *
+ *   8b. a `↑` on a ghost (restart emptied the FIFO) answers 404 and the console
+ *      **reconciles**: the rows clear and no 「插队失败」 is painted.
+ *
  * Screenshots: `apps/web/screenshots/queue-web.png`, `queue-web-390.png`.
  */
 
@@ -168,9 +171,9 @@ class FakeQueueService {
       this.json(res, 200, { items: this.items });
       return true;
     }
-    const promote = new RegExp(
-      `^/api/sessions/${SESSION_ID}/queue/([^/]+)/promote$`,
-    ).exec(pathname);
+    const promote = new RegExp(`^/api/sessions/${SESSION_ID}/queue/([^/]+)/promote$`).exec(
+      pathname,
+    );
     if (req.method === 'POST' && promote) {
       const queueId = decodeURIComponent(promote[1]);
       this.promotes.push(queueId);
@@ -292,7 +295,11 @@ class FakeQueueService {
       socket.on('close', () => this.sockets.delete(socket));
       this.send(
         socket,
-        this.envelope('server.hello', { server_id: 'srv_queue_e2e', name: 'nini-queue-e2e', protocol: 1 }, 0),
+        this.envelope(
+          'server.hello',
+          { server_id: 'srv_queue_e2e', name: 'nini-queue-e2e', protocol: 1 },
+          0,
+        ),
       );
       for (const event of this.events) if (event.seq > since) this.send(socket, event);
     });
@@ -396,15 +403,23 @@ async function runScenario({ runner, page, service }) {
 
   // --- 1. two sends while busy → two queued rows, draft cleared ----------
   await typeDraft(evaluate, '第一条排队');
-  await must('发送按钮可用（运行中也能排队）', `!document.querySelector('.composer-actions .btn.primary')?.disabled`);
+  await must(
+    '发送按钮可用（运行中也能排队）',
+    `!document.querySelector('.composer-actions .btn.primary')?.disabled`,
+  );
   await evaluate(clickExpression('.composer-actions .btn.primary'));
   await must('第一条入队（队列 1 行）', `${ROW_COUNT} === 1`, 10000);
+  runner.check('入队后草稿清空', String(await evaluate(`${TEXTAREA}?.value || ''`)) === '');
   runner.check(
-    '入队后草稿清空',
-    String(await evaluate(`${TEXTAREA}?.value || ''`)) === '',
+    '入队后没有 409 忙回合提示',
+    (await evaluate(`!document.querySelector('.busy-turn')`)) === true,
   );
-  runner.check('入队后没有 409 忙回合提示', (await evaluate(`!document.querySelector('.busy-turn')`)) === true);
-  runner.check('标题行写明「队列 1」', String(await evaluate(`document.querySelector('.queue-bar')?.textContent || ''`)).includes('队列 1'));
+  runner.check(
+    '标题行写明「队列 1」',
+    String(await evaluate(`document.querySelector('.queue-bar')?.textContent || ''`)).includes(
+      '队列 1',
+    ),
+  );
 
   await typeDraft(evaluate, '第二条排队');
   await evaluate(clickExpression('.composer-actions .btn.primary'));
@@ -412,7 +427,11 @@ async function runScenario({ runner, page, service }) {
   // The 202 response and the prompt.queued event carry the same id: exactly 2.
   runner.check('202 响应 + 事件不产生重复行', (await evaluate(ROW_COUNT)) === 2);
   const texts = await evaluate(ROW_TEXTS);
-  runner.check('两行按 FIFO 顺序', texts[0] === '第一条排队' && texts[1] === '第二条排队', JSON.stringify(texts));
+  runner.check(
+    '两行按 FIFO 顺序',
+    texts[0] === '第一条排队' && texts[1] === '第二条排队',
+    JSON.stringify(texts),
+  );
   runner.check(
     'prompt 体带 queue:true',
     service.prompts.length >= 2 && service.prompts.every((body) => body.queue === true),
@@ -440,7 +459,11 @@ async function runScenario({ runner, page, service }) {
   // --- 2. promote the second row to the head -----------------------------
   await evaluate(clickOnRow('第二条排队', '.queue-promote'));
   await must('插队后由服务端 + 事件更新为队首', `(${ROW_TEXTS})[0] === '第二条排队'`, 10000);
-  runner.check('promote 打到服务端', service.promotes.includes('q_2'), JSON.stringify(service.promotes));
+  runner.check(
+    'promote 打到服务端',
+    service.promotes.includes('q_2'),
+    JSON.stringify(service.promotes),
+  );
   const afterPromote = await evaluate(
     `Array.from(document.querySelectorAll('.queue-row')).map((el) => [el.dataset.position, el.querySelector('.queue-text')?.textContent])`,
   );
@@ -465,10 +488,7 @@ async function runScenario({ runner, page, service }) {
   // Poll the recorded bodies for the priority flag.
   {
     const deadline = Date.now() + 10000;
-    while (
-      !service.prompts.some((body) => body.text === '插队发送') &&
-      Date.now() < deadline
-    ) {
+    while (!service.prompts.some((body) => body.text === '插队发送') && Date.now() < deadline) {
       await sleep(100);
     }
   }
@@ -481,8 +501,9 @@ async function runScenario({ runner, page, service }) {
   await must('插队发送也入队', `${ROW_COUNT} === 2`, 10000);
   runner.check(
     'priority 发送插到队首（#1）',
-    (await evaluate(`Array.from(document.querySelectorAll('.queue-row .queue-text'))[0]?.textContent`)) ===
-      '插队发送',
+    (await evaluate(
+      `Array.from(document.querySelectorAll('.queue-row .queue-text'))[0]?.textContent`,
+    )) === '插队发送',
     JSON.stringify(await evaluate(ROW_TEXTS)),
   );
 
@@ -505,7 +526,10 @@ async function runScenario({ runner, page, service }) {
     (await waitFor(`${TEXTAREA}?.value === '这条会撞满队列'`, 5000)) === true,
     String(await evaluate(`${TEXTAREA}?.value || ''`)),
   );
-  runner.check('队列满时没有忙回合提示', (await evaluate(`!document.querySelector('.busy-turn')`)) === true);
+  runner.check(
+    '队列满时没有忙回合提示',
+    (await evaluate(`!document.querySelector('.busy-turn')`)) === true,
+  );
 
   // 429 did not queue anything.
   await must('队列满时不入队', `!document.querySelector('.queue-bar')`, 5000);
@@ -591,11 +615,72 @@ async function runScenario({ runner, page, service }) {
       await sleep(100);
     }
   }
-  runner.check('回前台重新对账队列（GET /queue）', refetchedQueue, `queueGets≥${queueGetsBefore + 1}`);
+  runner.check(
+    '回前台重新对账队列（GET /queue）',
+    refetchedQueue,
+    `queueGets≥${queueGetsBefore + 1}`,
+  );
   await evaluate(`(() => {
     delete document.visibilityState;
     return true;
   })()`);
+
+  // --- 9. another restart: the `↑` on a ghost reconciles, never "插队失败" --
+  service.mode = 'queue';
+  await typeDraft(evaluate, '幽灵甲');
+  await evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must('幽灵甲入队', `${ROW_COUNT} === 1`, 10000);
+  await typeDraft(evaluate, '幽灵乙');
+  await evaluate(clickExpression('.composer-actions .btn.primary'));
+  await must('幽灵乙入队', `${ROW_COUNT} === 2`, 10000);
+  // Let the 202 receipts + `prompt.queued` events settle: a late event arriving
+  // after the restart would re-add a row the reconcile just dropped (harness
+  // timing, not the client's contract — events are id-deduped, not replayed).
+  await sleep(400);
+
+  // The daemon restarted again: its in-memory FIFO is empty, this tab still
+  // paints both rows, and row 2 still carries a real `↑` (position 2).
+  service.items = [];
+  const promoteGetsBefore = service.calls.filter(
+    (call) => call === `GET /api/sessions/${SESSION_ID}/queue`,
+  ).length;
+  const promotesBefore = service.promotes.length;
+  await evaluate(clickOnRow('幽灵乙', '.queue-promote'));
+  await must('插队幽灵行后队列清空（服务端说它不在队列里）', `${ROW_COUNT} === 0`, 10000);
+  await sleep(300);
+  runner.check(
+    '404 插队不弹「插队失败」',
+    (await evaluate(`(() => {
+      const text = document.querySelector('.toasts')?.textContent || '';
+      return !text.includes('插队失败') && !/could not jump the queue/i.test(text);
+    })()`)) === true,
+    String(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)),
+  );
+  await shoot(page, 'queue-web-ghost-promote.png');
+  runner.check(
+    '404 插队确实打到了服务端',
+    service.promotes.length === promotesBefore + 1,
+    JSON.stringify(service.promotes),
+  );
+  let promoteRefetched = false;
+  {
+    const deadline = Date.now() + 5000;
+    while (Date.now() < deadline) {
+      const now = service.calls.filter(
+        (call) => call === `GET /api/sessions/${SESSION_ID}/queue`,
+      ).length;
+      if (now > promoteGetsBefore) {
+        promoteRefetched = true;
+        break;
+      }
+      await sleep(100);
+    }
+  }
+  runner.check(
+    '404 插队后重新对账队列（GET /queue）',
+    promoteRefetched,
+    `queueGets≥${promoteGetsBefore + 1}`,
+  );
 }
 
 /** 390px: open a fresh page at phone width and prove the strip does not overflow. */
@@ -703,7 +788,11 @@ async function runSteerHintScenario({ runner, cdp, base, service }) {
     await evaluate(setterExpression('input[name="token"]', TOKEN));
     await evaluate(clickExpression('button[type="submit"]'));
     await check('steer 场景：进入控制台', `!!document.querySelector('.topbar')`, 20000);
-    await check('steer 场景：会话加载', `document.body.textContent.includes('Queue session')`, 15000);
+    await check(
+      'steer 场景：会话加载',
+      `document.body.textContent.includes('Queue session')`,
+      15000,
+    );
     return { page, evaluate, waitFor, check };
   };
 
@@ -738,7 +827,9 @@ async function runSteerHintScenario({ runner, cdp, base, service }) {
     runner.check(
       '有草稿时也不会误报「插话」',
       (await evaluate(`!document.querySelector('[data-composer-steer-hint="1"]')`)) === true,
-      String(await evaluate(`document.querySelector('[data-composer-steer-hint]')?.textContent || ''`)),
+      String(
+        await evaluate(`document.querySelector('[data-composer-steer-hint]')?.textContent || ''`),
+      ),
     );
     await shoot(page, 'queue-web-steer-unavailable.png');
   }
@@ -750,7 +841,8 @@ async function runSteerHintScenario({ runner, cdp, base, service }) {
     const { evaluate, check } = await openConsole('nini');
     runner.check(
       'nini 会话不显示「该 agent 不支持插话」',
-      (await evaluate(`!document.querySelector('[data-composer-steer-hint="unavailable"]')`)) === true,
+      (await evaluate(`!document.querySelector('[data-composer-steer-hint="unavailable"]')`)) ===
+        true,
     );
     await typeDraft(evaluate, '这条会插话');
     await check(

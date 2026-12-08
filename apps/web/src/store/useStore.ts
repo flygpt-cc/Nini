@@ -2861,6 +2861,16 @@ export const useStore = create<WebStore>()((set, get) => {
     promoteQueueItem: async (sessionId, queueId) => {
       const transport = get().transport;
       if (!transport) return;
+      /** Drop the optimistic row (the service said it does not own it). */
+      const dropLocalRow = (): void =>
+        set((state) => ({
+          queues: {
+            ...state.queues,
+            [sessionId]: normalizeQueue(
+              (state.queues[sessionId] ?? []).filter((entry) => entry.queue_id !== queueId),
+            ),
+          },
+        }));
       try {
         const raw = await transport.transport.request<unknown>(
           'POST',
@@ -2871,18 +2881,45 @@ export const useStore = create<WebStore>()((set, get) => {
         // The service answers `{ok, position, items:[queue_id…]}` — only the new
         // order, so reorder what we hold. A body without `items` re-reads.
         const items = (raw as { items?: unknown } | null)?.items;
-        const next = applyQueueOrder(get().queues[sessionId] ?? [], items);
-        if (next) {
-          set((state) => ({ queues: { ...state.queues, [sessionId]: next } }));
+        const local = get().queues[sessionId] ?? [];
+        const next = applyQueueOrder(local, items);
+        if (!next) {
+          // No order in the response (older service): the read is the only way
+          // to learn where the row landed.
+          await get().loadQueue(sessionId);
+          return;
         }
-        // Always reconcile with the service: the local order can be stale when
-        // the turn finished while the click was in flight.
-        await get().loadQueue(sessionId);
-        if (items && Array.isArray(items) && items.length > 1) {
+        set((state) => ({ queues: { ...state.queues, [sessionId]: next } }));
+        // A body that does not name exactly the rows we hold cannot be the whole
+        // truth (another client dropped or added one meanwhile): reconcile
+        // instead of keeping a row the service already forgot.
+        const ids = Array.isArray(items)
+          ? items.filter((id): id is string => typeof id === 'string')
+          : null;
+        const aligned =
+          ids !== null &&
+          ids.length === local.length &&
+          ids.every((id) => local.some((entry) => entry.queue_id === id));
+        if (!aligned) {
+          await get().loadQueue(sessionId);
+          return;
+        }
+        if (ids.length > 1) {
           get().notify(t('queue.promoted'), 'info');
         }
       } catch (error) {
         if (isAbortError(error)) return;
+        // A 404 means the row is **already gone**: the FIFO is daemon memory, so
+        // a restart emptied it and this tab was holding a ghost. Promoting a row
+        // nobody owns already has the outcome the user wanted (it is not behind
+        // anything), so drop it, reconcile and never paint `queue.promoteFailed`.
+        if (isQueueItemGone(error)) {
+          if (get().transport !== transport) return;
+          dropLocalRow();
+          await get().loadQueue(sessionId);
+          get().notify(t('queue.promoteGone'), 'info');
+          return;
+        }
         get().notify(t('queue.promoteFailed', { message: errorMessage(error) }), 'error');
       }
     },

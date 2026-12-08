@@ -3004,6 +3004,11 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '队列操作失败，请重试',
     en: 'Queue action failed — try again',
   },
+  /** Ghost row: the daemon forgot it (restart), so the tap has nothing to move. */
+  'mobile.queue.promoteGone': {
+    zh: '这条已不在队列中',
+    en: 'That prompt is no longer in the queue',
+  },
   /** Position 1: nothing to promote, so the row shows a label, not an action. */
   'mobile.queue.atHead': {
     zh: '队首',

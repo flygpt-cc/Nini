@@ -1899,7 +1899,26 @@ export function StoreProvider({ children }: PropsWithChildren) {
         await promoteQueueItem(http, sessionId, queueId);
         void refreshQueue(sessionId);
         return true;
-      } catch {
+      } catch (error) {
+        // 幽灵行：FIFO 是 daemon 内存（重启即空），所以这一行可能在点击落地
+        // 之前就没了。上面的乐观上移画出了一行没人拥有的行 —— 把它移除并重新
+        // 对账，不弹 `mobile.queue.failed`（用户要的结果已经成立）。
+        if (isQueueItemGone(error)) {
+          dispatch({
+            type: 'queue',
+            sessionId,
+            items: (stateRef.current.queues[sessionId] ?? []).filter(
+              (item) => item.queue_id !== queueId,
+            ),
+          });
+          void refreshQueue(sessionId);
+          dispatch({
+            type: 'notice',
+            text: t('mobile.queue.promoteGone'),
+            reason: 'queue_promote_gone',
+          });
+          return true;
+        }
         dispatch({
           type: 'notice',
           text: t('mobile.queue.failed'),
