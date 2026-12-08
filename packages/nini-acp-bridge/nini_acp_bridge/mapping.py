@@ -18,7 +18,7 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any
 
-from nini_protocol import Session, TurnReason, utcnow
+from nini_protocol import Session, SessionStatus, TurnReason, utcnow
 
 DEFAULT_TITLE = "New session"
 TITLE_MAX = 200
@@ -115,7 +115,14 @@ def session_from_acp(
     model: str | None = None,
     now: datetime | None = None,
 ) -> Session:
-    """One ACP session row → a Nini ``Session`` (the id is reused verbatim)."""
+    """One ACP session row → a Nini ``Session`` (the id is reused verbatim).
+
+    ``status`` is optional and only ever ``error`` / ``running`` / ``idle``: ACP
+    ``session/list`` rows do not carry one, an agent that does (read through
+    ``--session-db``) has already been normalised to that vocabulary, and
+    anything else is ``idle`` — a row is never reported as running because the
+    agent invented a word for it.
+    """
     data = raw if isinstance(raw, Mapping) else {}
     session_id = session_id_of(data) or ""
     target_cwd = _string(data.get("cwd")) or cwd
@@ -127,9 +134,20 @@ def session_from_acp(
         title=trim_title(_string(data.get("title")), target_cwd),
         cwd=target_cwd,
         model=_string(data.get("model")) or model,
+        status=_session_status_of(data.get("status")),
         created_at=created or updated or fallback,
         updated_at=updated or created or fallback,
     )
+
+
+def _session_status_of(value: Any) -> SessionStatus:
+    """Only a real failure survives; every other word (or nothing) is ``idle``.
+
+    A stale ``running`` row from a crashed process must not make a dead session
+    look alive, and an agent's own vocabulary must not reach the wire.
+    """
+    text = str(value or "").strip().lower()
+    return SessionStatus.ERROR if text == "error" else SessionStatus.IDLE
 
 
 def current_model(config_options: Any) -> str | None:

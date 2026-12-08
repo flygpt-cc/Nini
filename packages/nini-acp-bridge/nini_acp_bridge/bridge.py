@@ -43,6 +43,15 @@ default (``{include_subagents: true}`` opts back in). The filter is scoped to
 that one list: ``sessions.list`` and ``sessions.adopt`` are untouched, so a
 child id can still be imported on purpose.
 
+An agent that keeps its index in **sqlite** and answers ``session/list`` with
+``-32601`` (WorkBuddy: ``~/.workbuddy/workbuddy.db``) is not history-less: it
+still honours ``session/load``, so every id is resumable and only enumeration is
+missing. ``--session-db PATH`` points the bridge at that file and
+``sessions.remote`` / ``sessions.adopt`` turn on as if the agent listed — the
+sqlite rows are re-spelled as ``session/list`` rows and merged (ACP wins on an
+id both sides know) before the one existing paging path runs. The database is
+opened read-only and a broken one only means "empty history" plus one warning.
+
 ``messages.list`` / ``snapshot`` answer from ``transcripts.db`` (sqlite under
 ``--state-dir``). The first read of a session this bridge has no messages for
 replays ACP ``session/load`` **once** — persisting frame by frame, so a 5 000
@@ -87,6 +96,7 @@ from nini_protocol import Message, Part, Session, SessionStatus, TurnReason, utc
 
 from . import mapping, paging
 from .history import ReplayRecorder, TranscriptDB, clamp_page
+from .session_db import SessionDB
 from .session_index import SESSION_INDEX_CAPACITY, SessionIndex
 from .supervisor import AcpSupervisor
 from .transcript import SessionState, TranscriptStore
@@ -235,6 +245,7 @@ class AcpBridge(AdapterServer):
         default_model: str | None = None,
         allow_fs: bool = False,
         list_remote: bool = False,
+        session_db: str | Path | None = None,
         auth_method: str | None = None,
         auth_timeout: float = DEFAULT_AUTH_TIMEOUT,
         auth_retry_wait: float = DEFAULT_AUTH_RETRY_WAIT,
@@ -264,6 +275,11 @@ class AcpBridge(AdapterServer):
         self.default_model = default_model
         self.allow_fs = bool(allow_fs)
         self.list_remote = bool(list_remote)
+        self.session_db = SessionDB(session_db) if session_db else None
+        """``--session-db``: an agent whose own index is a sqlite file **and**
+        which does not answer ACP ``session/list`` (WorkBuddy)."""
+        self.session_db_ok = bool(self.session_db is not None and self.session_db.ok)
+        """Probed once at startup: the capability bit behind ``sessions.remote``."""
         self.auth_method = (auth_method or "").strip() or None
         """``--acp-auth``: the ACP ``authMethods[].id`` to authenticate with (or None)."""
         self.auth_timeout = float(auth_timeout)
@@ -840,8 +856,19 @@ class AcpBridge(AdapterServer):
         }
 
     async def _acp_session_rows(self) -> list[Mapping[str, Any]]:
+        """``session/list`` rows **unioned** with the ``--session-db`` index.
+
+        Both doors lead to the same shape, so every consumer (``sessions.remote``
+        paging/filtering, ``sessions.adopt`` id validation, ``_acp_list_sessions``)
+        works unchanged. Empty when the agent can neither list nor has a usable
+        index — never raises.
+        """
+        return _merge_session_rows(await self._raw_acp_rows(), self._session_db_rows())
+
+    async def _raw_acp_rows(self) -> list[Mapping[str, Any]]:
         """Raw ``session/list`` rows; empty when the agent cannot list (never raises)."""
-        if not self._list_supported():
+        # A ``--session-db`` agent answers ``-32601`` here: skip the round trip.
+        if not self._acp_list_capability():
             return []
         try:
             result = await self.supervisor.call("session/list", {})
@@ -858,7 +885,42 @@ class AcpBridge(AdapterServer):
             return []
         return [item for item in raw if isinstance(item, Mapping)]
 
+    def _session_db_rows(self) -> list[Mapping[str, Any]]:
+        """The ``--session-db`` rows, re-spelled as ACP ``session/list`` rows.
+
+        Keeping the sqlite rows in the *ACP* shape (rather than a parallel Nini
+        model) means the merge, the cwd/workspace filter, the subagent filter,
+        the ordering and the cursor are all the existing code paths — there is
+        one list implementation, not two.
+
+        ``cwd`` is the one field sqlite often leaves empty (WorkBuddy writes
+        ``''``): the bridge's workspace is the honest fallback there, otherwise
+        the row could never match the default ``scope=workspace`` filter.
+        """
+        if not self.session_db_ok or self.session_db is None:
+            return []
+        rows: list[Mapping[str, Any]] = []
+        for row in self.session_db.rows():
+            session_id = _string(row.get("id"))
+            if not session_id:
+                continue
+            rows.append(
+                {
+                    "sessionId": session_id,
+                    "title": _string(row.get("title")) or "",
+                    "cwd": _string(row.get("cwd")) or self.workspace or os.getcwd(),
+                    # ACP session/list has no status field; a sqlite agent's words
+                    # ("completed", "archived", …) must never reach the wire, so
+                    # only a real failure survives the translation.
+                    "status": _session_status(row.get("status")),
+                    "createdAt": row.get("created_at"),
+                    "updatedAt": row.get("updated_at"),
+                }
+            )
+        return rows
+
     async def _acp_list_sessions(self, *, cache: bool = False) -> list[Session]:
+        """ACP ``session/list`` + ``--session-db`` rows as Nini ``Session`` objects."""
         sessions: list[Session] = []
         for item in await self._acp_session_rows():
             session = mapping.session_from_acp(item, cwd=self.workspace)
@@ -1230,10 +1292,21 @@ class AcpBridge(AdapterServer):
     def _load_supported(self) -> bool:
         return bool(self.acp_capabilities.get("loadSession", False))
 
-    def _list_supported(self) -> bool:
+    def _acp_list_capability(self) -> bool:
         """ACP ``session/list``: the agent advertises a ``list`` session capability."""
         caps = self.acp_capabilities.get("sessionCapabilities")
         return isinstance(caps, Mapping) and "list" in caps
+
+    def _list_supported(self) -> bool:
+        """Can the agent's history be *enumerated* at all?
+
+        Either ACP advertises ``session/list`` **or** ``--session-db`` gave us a
+        readable local index. WorkBuddy is the second kind: it persists sessions
+        in ``~/.workbuddy/workbuddy.db`` but answers ``session/list`` with
+        ``-32601``. Everything downstream (``sessions.remote`` / ``sessions.adopt``
+        gating, the union in :meth:`_acp_session_rows`) keys off this one bit.
+        """
+        return self._acp_list_capability() or self.session_db_ok
 
     def _remote_supported(self) -> bool:
         """Browsing/importing the agent's own history needs list **and** load."""
@@ -2042,6 +2115,56 @@ def _string(value: Any) -> str | None:
 def _row_cwd(raw: Mapping[str, Any]) -> str | None:
     """The ACP row's own ``cwd`` — never a fallback (see ``remote_sessions``)."""
     return _string(raw.get("cwd"))
+
+
+def _row_id(raw: Mapping[str, Any]) -> str | None:
+    """The row's session id (``sessionId`` first, the shapes agents also send)."""
+    return mapping.session_id_of(raw)
+
+
+def _session_status(value: Any) -> str:
+    """A sqlite ``status`` word → the only two values the wire may see.
+
+    ACP's ``session/list`` rows carry no status, so the Nini models default to
+    ``idle``. An agent's own vocabulary (WorkBuddy writes ``completed``,
+    ``archived``, …) is not a Nini status and must never leak: only a real
+    failure maps to ``error``, everything else is ``idle``.
+    """
+    text = str(value or "").strip().lower()
+    return "error" if text in ("error", "failed", "failure", "crashed") else "idle"
+
+
+def _merge_session_rows(
+    acp_rows: Sequence[Mapping[str, Any]], db_rows: Sequence[Mapping[str, Any]]
+) -> list[Mapping[str, Any]]:
+    """Union of two lists of ACP-shaped rows, keyed by session id.
+
+    The ACP row wins whenever both describe the same id — it is the agent's own
+    live view — and the sqlite row only fills the fields ACP left blank (a title
+    or timestamp an older ``session/list`` omitted). Order is ACP rows first,
+    then the ids only sqlite knows; every consumer sorts anyway.
+    """
+    merged: list[dict[str, Any]] = [dict(row) for row in acp_rows]
+    by_id: dict[str, dict[str, Any]] = {}
+    for row in merged:
+        session_id = _row_id(row)
+        if session_id:
+            by_id.setdefault(session_id, row)
+    for row in db_rows:
+        session_id = _row_id(row)
+        if not session_id:
+            continue
+        existing = by_id.get(session_id)
+        if existing is None:
+            copy = dict(row)
+            merged.append(copy)
+            by_id[session_id] = copy
+            continue
+        for key, value in row.items():
+            current = existing.get(key)
+            if current is None or (isinstance(current, str) and not current.strip()):
+                existing[key] = value
+    return merged
 
 
 #: Keys other agents use for "this row has a parent session".

@@ -84,6 +84,10 @@ cwd = "/path/to/project"          # 新会话默认 cwd（也会成为 title）
   `session/list` 的结果 —— 那是 agent 的**全局历史**（例如本机所有 `opencode` CLI 会话，
   包括 Nini 从未创建过的），这些会话在 Nini 里没有 transcript，点开会是「还没有消息」。
   只在排查「Nini 列表 vs agent 历史」差异时临时使用。
+- `--session-db PATH`：**给「历史索引在本地 sqlite、但 ACP 不提供 `session/list`」的 agent**
+  （WorkBuddy：`~/.workbuddy/workbuddy.db`）。桥接器只读地读那张 `sessions` 表，把行当成
+  `session/list` 行合并，于是 `sessions.remote` / `sessions.adopt` 可用，续聊仍走
+  `session/load`。表结构、只读与容错承诺见 §3.5。默认关闭。
 - `--max-restarts` / `--restart-window`：默认 3 次 / 300s，超出后桥接器拒绝重启并报错。
 
 不写 `[[runtime.agents]]` 时也可以临时用环境变量：
@@ -318,7 +322,7 @@ ACP 规范里没有「改标题」和「置顶」，这两件事完全落在桥�
 | `turn.events` | `true` | 桥接器自己发 `turn.started` / `turn.finished`（§29），与 agent 无关 |
 | `sessions.rename` / `sessions.pin` | `true` | 本地元数据（见上），无条件可用 |
 | `sessions.model` | 探测结果 | 只有 agent 真的有 `model` 配置项才 `true` |
-| `sessions.remote` / `sessions.adopt` | `session/list ∧ loadSession` | 同前 |
+| `sessions.remote` / `sessions.adopt` | `(session/list ∨ --session-db) ∧ loadSession` | 同前；列表来源可以是 ACP `session/list` 或本地 sqlite 索引（§3.5） |
 | `sessions.subagents` / `turn.checkpoint` | 不出现 | ACP 无子代理；桥接器不发 checkpoint |
 
 `events.replay` 不是 adapter 能力位：桥接器的每条事件都带持久化的 adapter `seq`，
@@ -394,9 +398,10 @@ loaded_sessions(session, loaded_at, source)    -- 已重放过的会话（重启
 | `sessions.remote` | `{limit?,before?,cwd?,scope?,include_subagents?}` | `{items,has_more,next_before}` | `session/list` 减去 `sessions.json` 里的一切（Nini 创建的 + 已 adopt 的）**再减去子代理会话**，`updated_at desc, id desc`，游标与 `sessions.list` 同一套；`scope` 默认 `workspace`（按 `cwd`/桥接器 workspace 过滤），`scope=all` **不做任何目录过滤**；`include_subagents` 默认 `false`，置 `true` 才把子代理会话放回来 |
 | `sessions.adopt` | `{id,title?,cwd?}` | `{session,already}` | 把某个 ACP `sessionId` 写进 `sessions.json`（`"adopted": true`），返回 Nini `Session`；id 原样复用 |
 
-能力位：只有 agent 同时声明 ACP `session/list` 和 `loadSession` 时，握手才带
-`sessions.remote` / `sessions.adopt`（少了 list 没法浏览，少了 load 导入后读不出历史）。
-否则这两个调用返回 `-32601`，host 的 `/api/info.capabilities` 也不会出现 `agents.history`。
+能力位：只有 agent 同时声明 ACP `session/list`（**或**给了可读的 `--session-db`，见 §3.5）
+和 `loadSession` 时，握手才带 `sessions.remote` / `sessions.adopt`（少了列表来源没法浏览，
+少了 load 导入后读不出历史）。否则这两个调用返回 `-32601`，host 的
+`/api/info.capabilities` 也不会出现 `agents.history`。
 
 行形状：`{id, title, cwd, created_at, updated_at, messages?}`；`messages` 是 ACP 行里
 给了（数字）才原样带出，没有就不出现这个键。
@@ -457,6 +462,70 @@ adopt 之后它就是普通 Nini 会话：
    `sessions.delete` 交给用户；**Nini 侧删除只删自己的记录，不会调用 ACP
    `session/delete`**，所以 agent 的原生历史保持不变（删完还能在 `sessions.remote`
    里重新看到并再次导入）。
+
+### 3.5 `--session-db`：agent 不提供 `session/list`，但索引在 sqlite 里
+
+WorkBuddy（CodeBuddy CLI）是一个反例：它 `initialize` 只报 `loadSession:true`、
+**不报 `sessionCapabilities.list`** → `session/list` 直接回 `-32601 Method not found`，
+于是老版本桥接器算出 `sessions.remote = false`，host 的
+`GET /api/agents/workbuddy/sessions` 只能给 `501 agent_history_unsupported`。可是它把
+会话索引放在本地 sqlite（`~/.workbuddy/workbuddy.db`），`session/load` 认 id。
+换句话说：**缺的只是「有哪些 id」，不是「能不能读」**。
+
+`--session-db PATH` 补的就是这一块。启动时探测一次（文件存在 + `SELECT id` 成功），
+结果存成 `session_db_ok`；`_list_supported()` 变成「ACP 广告 list **或** `session_db_ok`」，
+其余判定不动：
+
+```text
+sessions.remote = sessions.adopt = (ACP 广告 session/list ∨ session_db_ok) ∧ loadSession
+```
+
+期望的表结构（只读这几列，缺列不会崩，只是那几列为空）：
+
+```sql
+sessions(id, cwd, title, custom_title, status, created_at, updated_at, deleted_at)
+```
+
+- `deleted_at`：`NULL` 与**负数**都算「未删除」（WorkBuddy 新记录写 `NULL`、旧记录写 `-1`，
+  两组都是真实会话）；只有 `>= 0` 的真实时间戳是删除。过滤条件是固定 SQL：
+  `WHERE deleted_at IS NULL OR deleted_at < 0`。
+- `created_at` / `updated_at`：**epoch 毫秒整数**，桥接器转成 ISO-8601 UTC 输出。
+- 标题：`coalesce(nullif(custom_title, ''), title)`。
+- `cwd`：常为空串（WorkBuddy 的 cloud 会话就是 `''`），空则用桥接器 `--cwd`（workspace）
+  兜底 —— 否则默认的 `scope=workspace` 会把它们全过滤掉。
+- `status`：agent 自己的状态词（`completed` / `Pending` …）**不透传**，只有
+  `error` 映射成 Nini 的 `error`，其它一律 `idle`（一条陈旧 `running` 不能让死会话看着还活着）。
+
+合并与分页：sqlite 行被重新拼成 `session/list` 行的形状，再与真正的 ACP 行做**并集**——
+同一个 id 两边都有时 **ACP 字段优先**，sqlite 只补 ACP 缺的字段；排序 / 游标 / `limit`
+沿用 `sessions.remote` 现成实现，所以混排分页不重复、不丢行。`sessions.list` 不受影响
+（仍然只列 Nini 自己的会话）。
+
+两条承诺：
+
+1. **只读**：连接串是 `file:…?mode=ro`，桥接器只 `SELECT`，永不修改 agent 的索引；
+   SQL 是模块常量，请求里的字符串一律不进 SQL。
+2. **失败只降级**：文件不存在 / 没有 `sessions` 表 → 探测失败，能力位 `false`、一次
+   `warning`、`sessions.remote` 照旧返回 `-32601`；启动后文件被删 / 被锁 → 该次列表返回
+   **空页** + 一次 `warning`，**不会**让 `sessions.list` / `sessions.remote` 报 500。
+
+续聊不需要新代码：`sessions.adopt` 本来就走 `session/load`，列表里的 id 直接可用。
+
+> 实测注意（2026-12-08，本机 WorkBuddy）：
+>
+> * **列表/导入不需要登录**：`--session-db` 的 sqlite 列表与 `sessions.adopt` 全程不碰
+>   ACP 登录，也不应该为了验证列表去传 `--acp-auth` —— 传了会让 CLI 拉起一次登录流程，
+>   给账号发「本次登录请求来自 CodeBuddy CLI」的通知（本机已踩过）。
+> * 未登录时 `session/load` 回 `-32000 Authentication required`（与 §8.2 一致），
+>   `messages.list` 因此是 `history:"failed"` + 空页，**不是** 404、也不是桥接器判定错误；
+>   不传 `--acp-auth` 时 CLI 不会自己发起登录（实测：无 `[AuthenticationManager] Start login`、
+>   无 `authUrl` 通知）。
+> * cloud 传输的会话（本机 25 行里 24 行）即使在已登录的 CLI 上也没有本地 transcript，
+>   `session/load` 会成功返回但不重放任何 `session/update` —— 列表/导入照常可用，
+>   只是「点开没有消息」。这是 WorkBuddy 的数据位置问题，不是桥接器的能力判定问题。
+> * 重放路径本身用 `opencode` 实测过（同一段 `session/load` 代码）：一次 load 收到
+>   315 条 `session/update`（`user_message_chunk` / `agent_message_chunk` / `tool_call` /
+>   `tool_call_update`）。
 
 ## 4. 事件映射（ACP `session/update` → §25 event）
 
