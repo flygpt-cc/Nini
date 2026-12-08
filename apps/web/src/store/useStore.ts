@@ -524,7 +524,13 @@ export interface WebStore extends DataState {
   dismissBusy(): void;
   /** Hide the "model cannot read images" banner (after switching model / dropping it). */
   dismissImageNotice(): void;
-  abort(): Promise<void>;
+  /**
+   * `POST /api/sessions/{id}/abort` for the active session. Clears the FIFO.
+   *
+   * `silent` only suppresses this action's own toast — the request and the
+   * queue-clearing semantics are identical (`/stop` shows its own copy).
+   */
+  abort(options?: { silent?: boolean }): Promise<void>;
   /**
    * ADR-0007 stage 3: take a steer chip back into the composer.
    *
@@ -3097,7 +3103,7 @@ export const useStore = create<WebStore>()((set, get) => {
 
     dismissImageNotice: () => set({ imageNotice: null }),
 
-    abort: async () => {
+    abort: async (options) => {
       const id = get().activeSessionId;
       const transport = get().transport;
       if (!id || !transport) return;
@@ -3126,10 +3132,10 @@ export const useStore = create<WebStore>()((set, get) => {
             ? { sessions: { ...get().sessions, [id]: { ...current, status: 'idle' } } }
             : {}),
         });
-        get().notify('已取消本轮请求', 'info');
+        if (!options?.silent) get().notify('已取消本轮请求', 'info');
         return;
       }
-      get().notify('已请求中断当前回合', 'info');
+      if (!options?.silent) get().notify('已请求中断当前回合', 'info');
       // §28.5: abort clears the FIFO. The service broadcasts
       // `queue.cleared{reason:"abort"}` (seq-ordered), which empties the strip.
     },

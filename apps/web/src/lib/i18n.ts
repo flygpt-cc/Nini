@@ -836,8 +836,16 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'No description',
   },
   'composer.help.body': {
-    zh: '/new 新建会话 · /model 切换模型 · /theme 外观 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
-    en: '/new session · /model switch model · /theme appearance · /files · /terminal · /clear · @ to reference a file',
+    zh: '/new 新建会话 · /model 切换模型 · /stop 停止 · /theme 外观 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
+    en: '/new session · /model switch model · /stop stop · /theme appearance · /files · /terminal · /clear · @ to reference a file',
+  },
+  'composer.notice.stopped': {
+    zh: '已停止当前回合；排队消息同时清空',
+    en: 'Stopped the running turn; queued messages were cleared too',
+  },
+  'composer.notice.noTurn': {
+    zh: '没有正在进行的回合',
+    en: 'No turn is running',
   },
   'composer.notice.mcp': {
     zh: 'MCP 连接器请在桌面端「连接器」窗口管理，或运行 `nini mcp`。',
@@ -918,6 +926,10 @@ export const MESSAGES: Record<string, Entry> = {
   'cmd.model.desc': {
     zh: '切换模型',
     en: 'Switch model',
+  },
+  'cmd.stop.desc': {
+    zh: '停止当前回合',
+    en: 'Stop the running turn',
   },
   'cmd.files.desc': {
     zh: '打开文件面板',

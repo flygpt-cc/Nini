@@ -46,6 +46,7 @@ import {
 } from '../lib/desktop';
 import { t } from '../lib/i18n';
 import { turnIsRunning } from '../lib/pendingTurn';
+import { isStopCommand, runStopCommand } from '../lib/slashStop';
 import {
   resolveComposerEnter,
   resolveComposerStop,
@@ -579,6 +580,16 @@ export function Composer() {
       case 'model':
         window.dispatchEvent(new CustomEvent('nini:open-model'));
         break;
+      case 'stop':
+        // 回合态：有回合在跑才 abort（store 现有动作，不新写请求）；空闲只给一条
+        // 中性 info，不发请求、不报错。`silent` 只是让 store 不再自己弹第二条
+        // toast —— 线上语义（POST …/abort + 清 FIFO）完全不变。
+        void runStopCommand({
+          running,
+          abort: () => abort({ silent: true }),
+          notify: (_notice, key) => notify(t(key), 'info'),
+        });
+        break;
       case 'files':
         window.dispatchEvent(new CustomEvent('nini:open-panel', { detail: 'files' }));
         break;
@@ -851,6 +862,13 @@ export function Composer() {
   );
 
   const submit = async (options?: { priority?: boolean; delivery?: Delivery }) => {
+    // `/stop` is a **local** command: it ends the running turn and never reaches
+    // `sendPrompt`. The check sits before every other branch so a closed `/`
+    // menu (Esc) followed by Enter cannot turn `/stop` into a prompt either.
+    if (isStopCommand(text)) {
+      runCommand('stop');
+      return;
+    }
     // `/consolelog` is a **local** command: it toggles the dev window and never
     // reaches `sendPrompt` (no POST /prompt, no message in the transcript).
     if (handleConsoleLogSubmit(text, window)) {
