@@ -1,0 +1,178 @@
+/**
+ * Session-list **agent filter** (ADR-0006) — the second dropdown under the
+ * search box, next to the project one.
+ *
+ * Wire: `GET /api/sessions?agent=<id>` (the daemon filters `items` + `pinned`
+ * exactly like `?project=`; an unknown id is `404 unknown_agent`). Everything
+ * that decides *which* id is sent lives here, so the desktop filter bar, the
+ * store and the node test share one rule:
+ *
+ *   1. **Default = the built-in engine.** The catalogue row with
+ *      `transport === 'core'` is the daemon's own runtime (`nini` on the stock
+ *      install). "Every session" is *not* the default: the machine-wide list
+ *      mixes agents, and the user asked for Nini's own conversations.
+ *   2. **No catalogue ⇒ no filter.** A single-agent daemon answers
+ *      `/api/agents` with 404 (and a brand-new daemon may have no core row), so
+ *      the default has to fall back to 所有 agent instead of emptying the list
+ *      on a `?agent=` the service cannot resolve. Same for a stored id the
+ *      catalogue no longer lists.
+ *   3. **The pick survives a reload**, in
+ *      `localStorage['nini.web.agentFilter']` — the mechanism the project pick
+ *      already uses (`lib/projects.ts`), so the two filters never behave
+ *      differently.
+ *
+ * Dependency-light on purpose: the node test compiles this file directly.
+ */
+
+import { t } from './i18n';
+import type { AgentCatalogue } from './agents';
+
+/** Where the agent pick survives a reload (`null`/absent ⇒ 所有 agent). */
+export const AGENT_FILTER_STORAGE_KEY = 'nini.web.agentFilter';
+
+/** `transport` of the daemon's own in-process runtime (ADR-0006 core profile). */
+export const CORE_TRANSPORT = 'core';
+
+/** `?agent=` value: a non-empty trimmed id, or `null` for 所有 agent. */
+export function agentQueryValue(agent: unknown): string | null {
+  return typeof agent === 'string' && agent.trim() ? agent.trim() : null;
+}
+
+/** The id of the built-in engine in this catalogue, or `null` (no core row). */
+export function coreAgentId(catalogue: AgentCatalogue | null | undefined): string | null {
+  const items = catalogue?.items ?? [];
+  const core = items.find((item) => item.transport === CORE_TRANSPORT);
+  return core && typeof core.id === 'string' && core.id ? core.id : null;
+}
+
+/**
+ * The id the next request may carry.
+ *
+ * `null` whenever the catalogue cannot vouch for it: no `/api/agents` (old or
+ * single-agent daemon), a stored id that no longer exists, or 所有 agent. That
+ * is what keeps a stale pick from turning the sidebar into an empty list on a
+ * daemon that has never heard of agents.
+ */
+export function effectiveAgentFilter(
+  catalogue: AgentCatalogue | null | undefined,
+  selected: unknown,
+): string | null {
+  const id = agentQueryValue(selected);
+  if (!id || !catalogue) return null;
+  return catalogue.items.some((item) => item.id === id) ? id : null;
+}
+
+/**
+ * The filter the store lands on after `/api/agents` answered: the stored pick
+ * when the catalogue still lists it, else the built-in engine, else 所有 agent.
+ */
+export function defaultAgentFilter(
+  catalogue: AgentCatalogue | null | undefined,
+  stored: unknown,
+): string | null {
+  const id = effectiveAgentFilter(catalogue, stored);
+  if (id) return id;
+  return coreAgentId(catalogue);
+}
+
+export interface AgentFilterOption {
+  /** Row value — `''` means 所有 agent. */
+  value: string;
+  /** Visible text: `所有 agent` / `Nini` (the agent's own name). */
+  label: string;
+  /** `主引擎` badge: the core profile. */
+  core: boolean;
+}
+
+export interface AgentFilterModel {
+  /** Accessible name of the control (`选择 Agent`). */
+  label: string;
+  /** 所有 agent, always first. */
+  all: AgentFilterOption;
+  /** The catalogue rows, in catalogue order. */
+  options: AgentFilterOption[];
+  /** The effective selection (`''` for 所有 agent). */
+  selected: string;
+}
+
+/**
+ * The dropdown's view model, or `null` when there is nothing to pick from.
+ *
+ * `null` ⇒ the control is not rendered at all: a daemon without `/api/agents`
+ * has exactly one way to list sessions, and a dropdown with a single
+ * 「所有 agent」 row would only add noise to the sidebar.
+ */
+export function agentFilterModel(
+  catalogue: AgentCatalogue | null | undefined,
+  selected?: unknown,
+): AgentFilterModel | null {
+  const items = catalogue?.items ?? [];
+  if (items.length === 0) return null;
+  const all: AgentFilterOption = {
+    value: '',
+    label: t('session.filter.allAgents'),
+    core: false,
+  };
+  const options: AgentFilterOption[] = items.map((item) => ({
+    value: item.id,
+    label: item.name || item.id,
+    core: item.transport === CORE_TRANSPORT,
+  }));
+  return {
+    label: t('session.filter.agentMenu'),
+    all,
+    options,
+    selected: effectiveAgentFilter(catalogue, selected) ?? '',
+  };
+}
+
+/**
+ * `404 unknown_agent` — the agent this filter names is gone (removed through
+ * 「添加 Agent」, or the daemon was re-configured under us).
+ *
+ * Duck-typed like `isProjectGone`, so this module never imports the SDK error
+ * class: the store passes a real `NiniApiError`, the node test a plain object.
+ */
+export function isAgentGone(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as { code?: unknown; status?: unknown; body?: unknown };
+  if (record.code === 'unknown_agent') return true;
+  if (record.status !== 404) return false;
+  const body =
+    record.body && typeof record.body === 'object'
+      ? (record.body as Record<string, unknown>)
+      : {};
+  return body.code === 'unknown_agent';
+}
+
+/* ------------------------------------------------------------- persistence */
+function storage(): Storage | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    return localStorage;
+  } catch {
+    return null;
+  }
+}
+
+/** The stored pick, or `null` (no localStorage ⇒ 所有 agent is remembered). */
+export function readAgentFilter(): string | null {
+  try {
+    return agentQueryValue(storage()?.getItem(AGENT_FILTER_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
+/** Persist the pick; 所有 agent removes the key (the default is derived). */
+export function writeAgentFilter(agent: string | null): void {
+  try {
+    const store = storage();
+    if (!store) return;
+    const value = agentQueryValue(agent);
+    if (value) store.setItem(AGENT_FILTER_STORAGE_KEY, value);
+    else store.removeItem(AGENT_FILTER_STORAGE_KEY);
+  } catch {
+    /* the current page still filters; only persistence is lost */
+  }
+}

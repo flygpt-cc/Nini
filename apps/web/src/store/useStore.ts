@@ -64,6 +64,13 @@ import {
 } from '../lib/projects';
 import { hasShellBackground, parseShellJobs } from '../lib/shellJobs';
 import {
+  defaultAgentFilter,
+  effectiveAgentFilter,
+  isAgentGone,
+  readAgentFilter,
+  writeAgentFilter,
+} from '../lib/sessionAgentFilter';
+import {
   addedProjectToast,
   addProjectFailure,
   hasWorkspacesCapability,
@@ -375,6 +382,19 @@ export interface WebStore extends DataState {
   agentsError?: string;
   /** Agent the next `newSession()` binds to (falls back to the catalogue default). */
   agentSelection: string | null;
+  /**
+   * The **session-list** agent filter (`GET /api/sessions?agent=`), `null` ⇒
+   * 所有 agent. Distinct from {@link agentSelection}, which decides what a new
+   * session binds to — filtering the list must never re-bind new sessions.
+   *
+   * Defaults to the built-in engine (`transport === "core"`), persisted in
+   * `localStorage['nini.web.agentFilter']`, and ignored on the wire whenever the
+   * catalogue cannot vouch for it (no `/api/agents`, or a stale id) — an older
+   * daemon then simply stays unfiltered instead of showing an empty list.
+   */
+  agentFilter: string | null;
+  /** Switch the list filter (persists it) and pull that filter's first page. */
+  selectAgentFilter(id: string | null): Promise<void>;
   /**
    * 「添加 Agent」 catalogue (`GET /api/agents/presets`).
    *
@@ -860,6 +880,17 @@ export const useStore = create<WebStore>()((set, get) => {
     hasProjectsCapability(capabilities) ? projectQueryValue(state.selectedProject) : null;
 
   /**
+   * The `?agent=` scope for the next read.
+   *
+   * One gate: the catalogue must list the pick (`/api/agents` answered and the
+   * id is still there). A daemon without the endpoint, or a stale stored id,
+   * therefore never sees the parameter — the list stays unfiltered instead of
+   * emptying itself against an id the service would `404 unknown_agent`.
+   */
+  const scopedAgent = (state: WebStore): string | null =>
+    effectiveAgentFilter(state.agents, state.agentFilter);
+
+  /**
    * The project is gone (`404 project_not_found`): drop the stored pick, empty
    * the scope and say it **once**. Clearing the selection is what makes the
    * notice once-only — every later read is already unscoped, so it cannot 404
@@ -890,9 +921,11 @@ export const useStore = create<WebStore>()((set, get) => {
    * One scoped `GET /api/sessions` — the **only** place the list is read.
    *
    * Every entry point (cold start, refresh, older page, reconnect rebuild) goes
-   * through here, so a picked project can never leave one of them unscoped.
-   * A `404 project_not_found` is not an error screen: the pick is forgotten and
-   * the very same call is answered with the unscoped page.
+   * through here, so a picked project / agent can never leave one of them
+   * unscoped. A `404 project_not_found` is not an error screen: the pick is
+   * forgotten and the very same call is answered with the unscoped page. A
+   * `404 unknown_agent` (the agent was removed under us) is handled the same
+   * way: the filter is dropped to 所有 agent and the read is retried once.
    */
   const listScoped = async (
     query: { limit: number; before?: string | null; signal?: AbortSignal; cache?: boolean },
@@ -901,13 +934,63 @@ export const useStore = create<WebStore>()((set, get) => {
     const transport = get().transport;
     if (!transport) throw new NiniApiError(0, 'offline', '未连接');
     const project = scopedProject(get(), capabilities);
+    const agent = scopedAgent(get());
     try {
-      return await listSessionsFor(transport, { ...query, project });
+      return await listSessionsFor(transport, { ...query, project, agent });
     } catch (error) {
-      if (!project || !isProjectGone(error)) throw error;
-      forgetProject(project);
-      return await listSessionsFor(transport, { ...query, project: null });
+      if (project && isProjectGone(error)) {
+        forgetProject(project);
+        return await listSessionsFor(transport, { ...query, project: null, agent });
+      }
+      if (agent && isAgentGone(error)) {
+        writeAgentFilter(null);
+        set({ agentFilter: null });
+        return await listSessionsFor(transport, { ...query, project, agent: null });
+      }
+      throw error;
     }
+  };
+
+  /**
+   * A filter changed (project or agent): drop the old filter's rows + keyset
+   * cursor, abort its in-flight reads and pull exactly one new first page.
+   *
+   * The **open conversation's row** is kept in the map so the chat does not
+   * flash its empty state while the new page is in flight; the row only stays
+   * open when the new page still lists it — changing the *filter* must never
+   * silently switch the conversation the user is reading (same rule as the
+   * phone). Both dropdowns share this, so they cannot drift apart.
+   */
+  const reloadListForFilterChange = async (): Promise<void> => {
+    // A read that started under the old filter must not land in the new list.
+    requests.abortAll();
+    const previous = get().activeSessionId;
+    const previousRow = previous ? get().sessions[previous] : undefined;
+    set({
+      sessions: previous && previousRow ? { [previous]: previousRow } : {},
+      sessionOrder: [],
+      pinnedIds: [],
+      activeSessionId: previous,
+      sessionHasMore: false,
+      sessionCursor: null,
+      loadingMoreSessions: false,
+      sessionLoadError: null,
+    });
+    await get().refreshSessions({ cache: false });
+    const state = get();
+    const listed = state.sessionOrder;
+    const keep =
+      state.activeSessionId && listed.includes(state.activeSessionId)
+        ? state.activeSessionId
+        : undefined;
+    if (previous && previous !== keep) {
+      set((current) => {
+        const sessions = { ...current.sessions };
+        delete sessions[previous];
+        return { sessions, activeSessionId: keep };
+      });
+    }
+    if (keep) await get().selectSession(keep);
   };
 
   /**
@@ -1430,6 +1513,7 @@ export const useStore = create<WebStore>()((set, get) => {
       agents: null,
       agentsError: undefined,
       agentSelection: null,
+      agentFilter: readAgentFilter(),
       agentPresets: null,
       agentPresetsError: undefined,
       sessionHasMore: false,
@@ -1452,6 +1536,15 @@ export const useStore = create<WebStore>()((set, get) => {
       const info = await requests.run(() => transport.info());
       if (get().transport !== transport) return;
       const listVersion = get().pinVersion;
+      // ADR-0006: the catalogue decides the *default* session filter (the
+      // built-in engine), so a multi-agent daemon reads it before the first
+      // page — that page then already carries `?agent=<core>` instead of being
+      // fetched unfiltered and immediately replaced. A single-agent daemon
+      // never asks (the endpoint would 404) and stays unfiltered.
+      if (isMultiAgent(info.capabilities)) {
+        await get().loadAgents();
+        if (get().transport !== transport) return;
+      }
       // The capabilities just read decide the scope for this very first page
       // (`server` is only committed below), so an older daemon asks exactly the
       // URL it asked before: `/api/sessions?limit=30`.
@@ -1489,8 +1582,10 @@ export const useStore = create<WebStore>()((set, get) => {
       if (activeSessionId) void get().loadJobs(activeSessionId);
       // ADR-0006: only a daemon that advertises `agents.multi` has a catalogue;
       // asking a single-agent service would only earn a 404 (and a toast-less
-      // error), so the request stays behind the capability bit.
-      if (isMultiAgent(info.capabilities) || hasAgentHistoryCapability(info.capabilities)) {
+      // error), so the request stays behind the capability bit. The multi-agent
+      // catalogue was already read above (the default list filter needs it);
+      // this covers the history-only daemon.
+      if (!isMultiAgent(info.capabilities) && hasAgentHistoryCapability(info.capabilities)) {
         void get().loadAgents();
       }
       // 「添加 Agent」: the bit gates the *attempt*; a 404 from the probe keeps
@@ -1611,6 +1706,9 @@ export const useStore = create<WebStore>()((set, get) => {
     providerPresets: null,
     agents: null,
     agentSelection: null,
+    // A reload lands on the same filter: the pick is a local preference that
+    // survives reconnects (still gated on the catalogue before it is sent).
+    agentFilter: readAgentFilter(),
     agentPresets: null,
     agentPresetsError: undefined,
 
@@ -1717,6 +1815,7 @@ export const useStore = create<WebStore>()((set, get) => {
         agents: null,
         agentsError: undefined,
         agentSelection: null,
+        agentFilter: readAgentFilter(),
         agentPresets: null,
         agentPresetsError: undefined,
         projects: null,
@@ -1841,14 +1940,21 @@ export const useStore = create<WebStore>()((set, get) => {
         // daemon's default (never an empty selection while a catalogue exists).
         const current = get().agentSelection;
         const keep = current && catalogue.items.some((item) => item.id === current);
+        // The list filter lands on the built-in engine unless the stored pick
+        // is still in the catalogue (see `lib/sessionAgentFilter.ts`).
+        const filter = defaultAgentFilter(catalogue, get().agentFilter);
+        const filterChanged = filter !== get().agentFilter;
         set({
           agents: catalogue,
           agentsError: undefined,
           agentSelection: keep ? current : defaultAgentId(catalogue),
+          agentFilter: filter,
         });
+        if (filterChanged) writeAgentFilter(filter);
       } catch (error) {
         if (isAbortError(error)) return;
         // A 404/old bridge is not fatal: no selector, same UI as single-agent.
+        // No catalogue ⇒ no `?agent=` on the wire, so the list stays unfiltered.
         set({ agents: null, agentsError: errorMessage(error) });
       }
     },
@@ -1857,6 +1963,19 @@ export const useStore = create<WebStore>()((set, get) => {
       const catalogue = get().agents;
       if (!catalogue || !catalogue.items.some((item) => item.id === id)) return;
       set({ agentSelection: id });
+    },
+
+    selectAgentFilter: async (id) => {
+      if (!get().transport) return;
+      // The control is not rendered without a catalogue; this also stops a
+      // stale caller from filtering with an id the daemon cannot resolve.
+      const catalogue = get().agents;
+      if (!catalogue) return;
+      const next = id && catalogue.items.some((item) => item.id === id) ? id : null;
+      if (next === get().agentFilter) return;
+      writeAgentFilter(next);
+      set({ agentFilter: next });
+      await reloadListForFilterChange();
     },
 
     loadAgentPresets: async () => {
@@ -2343,45 +2462,8 @@ export const useStore = create<WebStore>()((set, get) => {
       const next = projectQueryValue(id);
       if (next === get().selectedProject) return;
       writeSelectedProject(next);
-      // A read that started in the old scope must not land in the new list.
-      requests.abortAll();
-      // The list empties immediately (rows + keyset cursor) — that is what makes
-      // the switch feel atomic. The **open conversation's row** is kept in the
-      // map so the chat does not flash its empty state while the new first page
-      // is in flight; `refreshSessions` below decides whether it stays open.
-      const previous = get().activeSessionId;
-      const previousRow = previous ? get().sessions[previous] : undefined;
-      set({
-        selectedProject: next,
-        sessions: previous && previousRow ? { [previous]: previousRow } : {},
-        sessionOrder: [],
-        pinnedIds: [],
-        activeSessionId: previous,
-        sessionHasMore: false,
-        sessionCursor: null,
-        loadingMoreSessions: false,
-        sessionLoadError: null,
-      });
-      await get().refreshSessions({ cache: false });
-      // The open conversation stays open only when the new page still lists it
-      // (the row kept above must not fool the check: an out-of-scope session is
-      // in the map but not in `sessionOrder`). Otherwise the chat goes back to
-      // its empty state — the same rule as the phone: changing the *filter* must
-      // never silently switch the conversation the user is reading.
-      const state = get();
-      const listed = state.sessionOrder;
-      const keep =
-        state.activeSessionId && listed.includes(state.activeSessionId)
-          ? state.activeSessionId
-          : undefined;
-      if (previous && previous !== keep) {
-        set((current) => {
-          const sessions = { ...current.sessions };
-          delete sessions[previous];
-          return { sessions, activeSessionId: keep };
-        });
-      }
-      if (keep) await get().selectSession(keep);
+      set({ selectedProject: next });
+      await reloadListForFilterChange();
     },
 
     refreshSessions: async (options) => {

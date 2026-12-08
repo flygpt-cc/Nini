@@ -123,20 +123,23 @@ export function projectQueryValue(project: unknown): string | null {
 /**
  * The one place a session-list URL is built.
  *
- * Without a project the result is **byte-identical** to the URL the pre-project
- * console sent (`/api/sessions?limit=30[&before=…]`): the parameter is only
- * appended when a scope was picked, and it comes after `before` so the existing
- * two-parameter string never shifts.
+ * Without a filter the result is **byte-identical** to the URL the pre-project
+ * console sent (`/api/sessions?limit=30[&before=…]`): a parameter is only
+ * appended when it is set, `project` comes after `before` and `agent` after
+ * `project`, so the existing strings never shift.
  */
 export function sessionsListPath(query: {
   limit: number;
   before?: string | null;
   project?: string | null;
+  agent?: string | null;
 }): string {
   const params = new URLSearchParams({ limit: String(query.limit) });
   if (query.before) params.set('before', query.before);
   const project = projectQueryValue(query.project);
   if (project) params.set('project', project);
+  const agent = projectQueryValue(query.agent);
+  if (agent) params.set('agent', agent);
   return `/api/sessions?${params.toString()}`;
 }
 
@@ -164,26 +167,29 @@ export interface SessionListQuery {
   before?: string | null;
   /** Selected project id, or `null`/blank for 全部项目. */
   project?: string | null;
+  /** Selected agent id, or `null`/blank for 所有 agent. */
+  agent?: string | null;
   signal?: AbortSignal;
   cache?: boolean;
 }
 
 /**
- * One `GET /api/sessions` page, scoped to the picked project.
+ * One `GET /api/sessions` page, scoped to the picked project and agent.
  *
- * Without a project this **delegates to the SDK call** the console has always
- * made (`client.listSessions(limit, before, …)`), so the wire stays exactly as
- * it was — this is the “old daemon is byte-identical” guarantee, not a promise.
- * With a project it asks the transport directly for
- * `/api/sessions?limit=…&project=…` and folds the body with
- * {@link parseSessionsPage} (the SDK has no scoped overload yet).
+ * Without either filter this **delegates to the SDK call** the console has
+ * always made (`client.listSessions(limit, before, …)`), so the wire stays
+ * exactly as it was — this is the “old daemon is byte-identical” guarantee, not
+ * a promise. With a filter it asks the transport directly for
+ * `/api/sessions?limit=…[&project=…][&agent=…]` and folds the body with
+ * {@link parseSessionsPage} (the SDK has no scoped overload).
  */
 export async function listSessionsFor(
   client: SessionListClient,
   query: SessionListQuery,
 ): Promise<SessionsPage> {
   const project = projectQueryValue(query.project);
-  if (!project) {
+  const agent = projectQueryValue(query.agent);
+  if (!project && !agent) {
     return client.listSessions(query.limit, query.before ?? null, {
       signal: query.signal,
       cache: query.cache,
@@ -191,7 +197,7 @@ export async function listSessionsFor(
   }
   const body = await client.transport.request<unknown>(
     'GET',
-    sessionsListPath({ limit: query.limit, before: query.before, project }),
+    sessionsListPath({ limit: query.limit, before: query.before, project, agent }),
     undefined,
     { signal: query.signal, cache: query.cache },
   );

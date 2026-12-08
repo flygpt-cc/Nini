@@ -1699,8 +1699,29 @@ export const MESSAGES: Record<string, Entry> = {
     en: 'All projects',
   },
   'mobile.projects.sheetTitle': {
-    zh: '按项目筛选',
-    en: 'Filter by project',
+    zh: '筛选会话',
+    en: 'Filter sessions',
+  },
+  /* Agent filter — the same sheet as the project one (ADR-0006). */
+  'mobile.projects.filter.label': {
+    zh: '项目',
+    en: 'Project',
+  },
+  'mobile.agents.filter.all': {
+    zh: '所有 agent',
+    en: 'All agents',
+  },
+  'mobile.agents.filter.core': {
+    zh: '主引擎',
+    en: 'Primary',
+  },
+  'mobile.agents.filter.label': {
+    zh: 'Agent',
+    en: 'Agent',
+  },
+  'mobile.agents.filter.rowAria': {
+    zh: '{name} 的会话',
+    en: 'Sessions of {name}',
   },
   'mobile.projects.sheetClose': {
     zh: '关闭项目筛选',

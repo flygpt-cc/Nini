@@ -21,6 +21,7 @@
 import { useState } from 'react';
 import { Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
+import type { AgentInfo } from '../agents/agents';
 import { t } from '../i18n';
 import {
   groupProjectFilterOptions,
@@ -36,6 +37,15 @@ export interface ProjectFilterSheetProps {
   /** `null` = 全部项目. */
   selected: string | null;
   onSelect(projectId: string | null): void;
+  /**
+   * ADR-0006 agents, from the same sheet: 所有 agent + every catalogue row. The
+   * default pick is the built-in engine (「Nini 主引擎」); `[]` on a daemon
+   * without `/api/agents`, which then renders no agent section at all.
+   */
+  agents?: AgentInfo[];
+  /** `null` = 所有 agent. */
+  selectedAgent?: string | null;
+  onSelectAgent?(agentId: string | null): void;
   /** `workspaces` + a direct connection: the sheet grows 「＋ 新建项目…」. */
   canAddProject?: boolean;
   /**
@@ -52,6 +62,9 @@ export function ProjectFilterSheet({
   projects,
   selected,
   onSelect,
+  agents = [],
+  selectedAgent = null,
+  onSelectAgent,
   canAddProject = false,
   onAddProject,
 }: ProjectFilterSheetProps) {
@@ -103,6 +116,37 @@ export function ProjectFilterSheet({
           ) : null}
         </View>
         <Text style={styles.rowCount}>{t('mobile.projects.count', { count: option.count })}</Text>
+      </Pressable>
+    );
+  };
+
+  /** One agent row (所有 agent has no id). Mirrors a project row's shape. */
+  const renderAgentRow = (id: string | null, name: string, core = false) => {
+    const current = id === selectedAgent;
+    return (
+      <Pressable
+        key={id ?? 'all-agents'}
+        onPress={() => {
+          onSelectAgent?.(id);
+          onClose();
+        }}
+        accessibilityRole="button"
+        accessibilityLabel={t('mobile.agents.filter.rowAria', { name })}
+        accessibilityState={{ selected: current }}
+        testID={id ? `agent-row-${id}` : 'agent-row-all'}
+        style={({ pressed }) => [
+          styles.row,
+          current ? styles.rowCurrent : null,
+          pressed ? styles.rowPressed : null,
+        ]}
+      >
+        <Text style={[styles.check, current ? styles.checkOn : null]}>{current ? '✓' : ''}</Text>
+        <View style={styles.rowMain}>
+          <Text style={styles.rowName} numberOfLines={1}>
+            {name}
+          </Text>
+        </View>
+        {core ? <Text style={styles.agentBadge}>{t('mobile.agents.filter.core')}</Text> : null}
       </Pressable>
     );
   };
@@ -203,6 +247,24 @@ export function ProjectFilterSheet({
           </View>
         ) : (
           <ScrollView style={styles.body} keyboardShouldPersistTaps="handled">
+            {/* ADR-0006: the agent filter shares this sheet (same defaults as
+                the desktop row: 所有 agent + the built-in engine). Absent on a
+                daemon without `/api/agents`. */}
+            {agents.length > 0 && onSelectAgent ? (
+              <>
+                <Text style={styles.groupLabel}>{t('mobile.agents.filter.label')}</Text>
+                {renderAgentRow(null, t('mobile.agents.filter.all'))}
+                {agents.map((agent) =>
+                  renderAgentRow(
+                    agent.id,
+                    agent.name || agent.id,
+                    agent.transport === 'core',
+                  ),
+                )}
+                <View style={styles.sectionRule} />
+                <Text style={styles.groupLabel}>{t('mobile.projects.filter.label')}</Text>
+              </>
+            ) : null}
             {renderRow(all)}
             {/* The picked project when it is empty: above the fold, still ticked. */}
             {picked ? renderRow(picked) : null}
@@ -351,6 +413,24 @@ const makeStyles = (colors: Palette) =>
     rowName: { fontSize: 13, color: colors.text },
     rowPath: { fontFamily: mono, fontSize: 10, color: colors.faint },
     rowCount: { fontFamily: mono, fontSize: 11, color: colors.muted },
+    /* 「主引擎」 badge — the built-in (transport: core) engine. */
+    agentBadge: {
+      flex: 0,
+      paddingHorizontal: spacing.xs,
+      paddingVertical: 1,
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      borderRadius: radius.pill,
+      fontFamily: mono,
+      fontSize: 9,
+      color: colors.faint,
+    },
+    sectionRule: {
+      height: StyleSheet.hairlineWidth,
+      marginVertical: spacing.sm,
+      marginHorizontal: spacing.sm,
+      backgroundColor: colors.lineStrong,
+    },
     /* 「＋ 新建项目…」 — a separator, not a project row. */
     addEntry: {
       marginTop: spacing.md,

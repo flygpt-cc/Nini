@@ -1416,6 +1416,30 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '没有匹配的会话',
     en: 'No session matches',
   },
+  'session.filter.agentMenu': {
+    zh: '选择 Agent',
+    en: 'Choose an agent',
+  },
+  'session.filter.agentKey': {
+    zh: 'Agent',
+    en: 'Agent',
+  },
+  'session.filter.allAgents': {
+    zh: '所有 agent',
+    en: 'All agents',
+  },
+  'session.filter.core': {
+    zh: '主引擎',
+    en: 'Primary',
+  },
+  'session.filter.empty': {
+    zh: '该过滤条件下没有会话',
+    en: 'No sessions match these filters',
+  },
+  'session.filter.clearAll': {
+    zh: '显示全部',
+    en: 'Show all',
+  },
   'session.empty': {
     zh: '还没有会话',
     en: 'No sessions yet',

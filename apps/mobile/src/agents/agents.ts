@@ -110,6 +110,19 @@ export function defaultAgentId(catalogue: AgentCatalogue | null): string | null 
   return (flagged ?? catalogue.items[0]).id;
 }
 
+/**
+ * The daemon's **built-in** engine (`transport === "core"`), or `null`.
+ *
+ * The session-list agent filter defaults to it (「Nini 主引擎」): the
+ * machine-wide list mixes agents, and the phone should open on Nini's own
+ * conversations. A daemon without a core row (or without `/api/agents`) has no
+ * such default and the filter stays 所有 agent.
+ */
+export function coreAgentId(catalogue: AgentCatalogue | null): string | null {
+  const core = catalogue?.items.find((item) => item.transport === 'core');
+  return core && core.id ? core.id : null;
+}
+
 export function agentById(catalogue: AgentCatalogue | null, id: unknown): AgentInfo | null {
   if (!catalogue || typeof id !== 'string' || !id) return null;
   return catalogue.items.find((item) => item.id === id) ?? null;
