@@ -10,6 +10,7 @@ import { togglePanel, type PanelKind } from '../lib/panelTabs';
 import { useLang } from '../lib/useLang';
 import { useStore } from '../store/useStore';
 import { ChatView } from './ChatView';
+import { ConsoleLogWindow } from './ConsoleLogWindow';
 import { FilePanel } from './FilePanel';
 import { InsightsPage } from './InsightsPage';
 import { LangToggle } from './LangToggle';
@@ -507,6 +508,7 @@ export function AppLayout({ view = 'chat' }: { view?: 'chat' | 'insights' } = {}
       </div>
 
       <PermissionModal />
+      <ConsoleLogWindow />
       <Toasts />
       <MachineSwitcher
         open={machinesOpen}

@@ -922,6 +922,75 @@ class RuntimeBase:
             "turn_budget_tokens": self.turn_budget_tokens,
         }
 
+    # -- `/consolelog` (2026-12-08) ----------------------------------------
+    def console_log(self, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """Forward the in-memory model-call ring of the built-in agent.
+
+        Process-local by design: nothing is written to the store and a restart
+        starts empty. A runtime whose agent has no such hook answers ``[]`` so
+        the route can decide the capability bit from the same probe.
+        """
+        hook = getattr(self.agent, "console_log", None)
+        if not callable(hook):
+            return []
+        return list(hook(session_id, limit=limit))
+
+    async def console_log_page(
+        self, session_id: str, limit: int = 50, before: str | None = None
+    ) -> dict[str, Any]:
+        """One page of `/consolelog` history, newest first, plus live calls.
+
+        Finished calls come from the v9 ``console_calls`` table, so the window
+        survives a daemon restart; calls still in flight exist only in the
+        in-memory ring and are prepended (deduped by `call_id`). If the store
+        has no such table (a pre-v9 database, a test double, an I/O failure) the
+        read falls back to the ring and says ``source: "memory"`` instead of
+        failing the endpoint.
+        """
+        size = max(1, min(int(limit), 200))
+        hook = getattr(self.agent, "console_log", None)
+        memory_items: list[dict[str, Any]] = []
+        running: list[dict[str, Any]] = []
+        if callable(hook):
+            memory_items = list(hook(session_id, limit=50))
+            running = [item for item in memory_items if item.get("status") == "running"]
+            running = sorted(
+                running, key=lambda item: str(item.get("started_at") or ""), reverse=True
+            )
+        lister = getattr(self.store, "list_console_calls", None)
+        if callable(lister):
+            try:
+                rows, has_more, next_before = await lister(session_id, size, before)
+            except Exception:  # noqa: BLE001 - fall back to memory, never 500
+                log.exception("console_calls read failed for %s; using the ring", session_id)
+            else:
+                merged: list[dict[str, Any]] = []
+                seen: set[str] = set()
+                if before is None:
+                    for item in running:
+                        merged.append({**item, "source": "live"})
+                        seen.add(str(item.get("id")))
+                for row in rows:
+                    if str(row.get("id")) in seen:
+                        continue
+                    merged.append({**row, "source": "db"})
+                # A live call newer than the newest persisted row must stay on
+                # top; the ring is already newest-first.
+                merged.sort(key=lambda item: str(item.get("started_at") or ""), reverse=True)
+                page = merged[:size]
+                more = has_more or len(merged) > size
+                source = "db" if getattr(self.store, "persistent", False) else "memory"
+                if source == "memory":
+                    page = [{**item, "source": "memory"} for item in page]
+                return {
+                    "items": page,
+                    "has_more": bool(more),
+                    "next_before": page[-1]["id"] if more and page else None,
+                    "source": source,
+                }
+        page = [{**item, "source": "memory"} for item in memory_items[:size]]
+        return {"items": page, "has_more": False, "next_before": None, "source": "memory"}
+
     # -- writable roots (R1) -----------------------------------------------
     def root_set(self) -> RootSet:
         """``workspace`` ∪ every registered project root, as one value object."""

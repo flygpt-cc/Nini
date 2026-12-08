@@ -52,6 +52,9 @@ class Message(BaseModel):
     created_at: datetime = Field(default_factory=now)
     # `parts` is an additive extension: history reads need the text/tool blocks.
     parts: list[Part] = Field(default_factory=list)
+    # Additive: the turn that produced this assistant message (id only), so the
+    # `/consolelog` window can join call metrics to the transcript text.
+    turn: str | None = None
 
     @field_serializer("created_at")
     def _ts(self, value: datetime) -> str:

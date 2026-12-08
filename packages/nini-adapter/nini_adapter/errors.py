@@ -158,6 +158,22 @@ class RenameUnsupported(AdapterFailed):
     http_status = 501
 
 
+class ConsoleLogUnsupported(AdapterFailed):
+    """The agent a session was routed to has no `/consolelog` record hook.
+
+    The per-call ring lives in the built-in runtime (see
+    ``nini_core.agent.Agent.console_log``); an ACP bridge / stock adapter proxy
+    never had a model-call log and cannot answer for one. `AgentRouter` probes
+    the owning runtime and refuses here instead of letting ``AttributeError``
+    surface as a 500: `nini-service` maps this to
+    ``501 {"code": "console_log_unsupported"}``, exactly like the other optional
+    capabilities (an unsupported capability is always ``501 + <name>_unsupported``).
+    """
+
+    code = "console_log_unsupported"
+    http_status = 501
+
+
 class CwdUnsupported(AdapterFailed):
     """The agent a session was routed to cannot **move** it to another directory (R2).
 

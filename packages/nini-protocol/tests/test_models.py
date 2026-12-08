@@ -15,6 +15,12 @@ from nini_protocol import (
     PROTOCOL_VERSION,
     Attachment,
     ClientKind,
+    ConsoleCallFinishedData,
+    ConsoleCallRequestData,
+    ConsoleCallResponseData,
+    ConsoleCallStartedData,
+    ConsoleCallUsageData,
+    ConsolePrefixData,
     CreateSessionInput,
     DecidedBy,
     ErrorData,
@@ -108,6 +114,8 @@ def test_event_catalogue_covers_every_contract_type() -> None:
         "turn.started",
         "turn.checkpoint",
         "turn.finished",
+        "console.call.started",
+        "console.call.finished",
         "error",
         "resync.required",
     }
@@ -693,6 +701,20 @@ def _samples() -> dict[str, BaseModel]:
         ),
         "TurnFinishedData": TurnFinishedData(
             message_id="msg_1", reason="completed", duration_ms=12, steps=1
+        ),
+        "ConsoleCallRequestData": ConsoleCallRequestData(
+            messages=2, chars=10, tools=1, roles={"user": 1}
+        ),
+        "ConsolePrefixData": ConsolePrefixData(
+            system_hash="a1b2c3d4e5f6", tools_hash="f6e5d4c3b2a1", reason="first_call"
+        ),
+        "ConsoleCallUsageData": ConsoleCallUsageData(input=10, output=2, cached=8),
+        "ConsoleCallResponseData": ConsoleCallResponseData(text_chars=5, tool_calls=1),
+        "ConsoleCallStartedData": ConsoleCallStartedData(
+            call_id="call_1", session="ses_1", turn="turn_1", model="m"
+        ),
+        "ConsoleCallFinishedData": ConsoleCallFinishedData(
+            call_id="call_1", cache_hit_rate=0.8, duration_ms=12
         ),
         "ErrorData": ErrorData(code="e", message="m"),
         "ResyncRequiredData": ResyncRequiredData(since=1, latest=2),

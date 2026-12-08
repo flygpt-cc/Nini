@@ -124,6 +124,10 @@ class EventType(StrEnum):
     TURN_STARTED = "turn.started"
     TURN_CHECKPOINT = "turn.checkpoint"
     TURN_FINISHED = "turn.finished"
+    # `/consolelog` (2026-12-08): the dev window follows a live call. Additive
+    # frames an older client ignores (`Event.known` covers them for new ones).
+    CONSOLE_CALL_STARTED = "console.call.started"
+    CONSOLE_CALL_FINISHED = "console.call.finished"
     ERROR = "error"
     RESYNC_REQUIRED = "resync.required"
 
@@ -327,6 +331,11 @@ class Message(NiniModel):
     role: MessageRole
     created_at: Timestamp = Field(default_factory=utcnow)
     parts: list[Part] | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Additive (contract §7, `/consolelog`, 2026-12-08): the turn that produced
+    # this assistant message. Only an id — never content — so a client can join
+    # a call record (which carries `turn`) to the transcript. Omitted when the
+    # row predates the column, so an old shape stays byte-identical.
+    turn: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Attachment(NiniModel):
@@ -698,6 +707,65 @@ class PartDeltaData(NiniModel):
     delta: str
 
 
+class ConsoleCallRequestData(NiniModel):
+    """Request summary of one model call — counts only, no message content."""
+
+    messages: int = 0
+    chars: int = 0
+    tools: int = 0
+    roles: dict[str, int] = Field(default_factory=dict)
+
+
+class ConsolePrefixData(NiniModel):
+    """Why the cached prefix may have broken (hashes only, never the text)."""
+
+    system_hash: str = ""
+    tools_hash: str = ""
+    common_prefix: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    diverged_at: int | None = Field(default=None, exclude_if=lambda value: value is None)
+    reason: str = "first_call"
+
+
+class ConsoleCallStartedData(NiniModel):
+    """``console.call.started`` — one model request is about to go out."""
+
+    call_id: str
+    session: str | None = None
+    turn: str | None = None
+    model: str | None = None
+    request: ConsoleCallRequestData = Field(default_factory=ConsoleCallRequestData)
+    prefix: ConsolePrefixData = Field(default_factory=ConsolePrefixData)
+    started_at: Timestamp = Field(default_factory=utcnow)
+
+
+class ConsoleCallUsageData(NiniModel):
+    input: int = 0
+    output: int = 0
+    cached: int = 0
+    reasoning: int = 0
+
+
+class ConsoleCallResponseData(NiniModel):
+    text_chars: int = 0
+    tool_calls: int = 0
+    preview: str = ""
+
+
+class ConsoleCallFinishedData(NiniModel):
+    """``console.call.finished`` — success or failure of one model call."""
+
+    call_id: str
+    usage: ConsoleCallUsageData = Field(default_factory=ConsoleCallUsageData)
+    cache_hit_rate: float | None = None
+    duration_ms: int = 0
+    response: ConsoleCallResponseData = Field(default_factory=ConsoleCallResponseData)
+    error: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    # Additive (contract §7): the *final* attribution. `provider_cache_miss`
+    # cannot be known at `started` (it needs this call's usage), so a client
+    # that wants the settled reason reads it here.
+    prefix: ConsolePrefixData | None = None
+
+
 class ToolCallData(NiniModel):
     message_id: str
     part_id: str
@@ -791,6 +859,8 @@ EVENT_DATA_MODELS: dict[EventType, type[NiniModel]] = {
     EventType.TURN_STARTED: TurnStartedData,
     EventType.TURN_CHECKPOINT: TurnCheckpointData,
     EventType.TURN_FINISHED: TurnFinishedData,
+    EventType.CONSOLE_CALL_STARTED: ConsoleCallStartedData,
+    EventType.CONSOLE_CALL_FINISHED: ConsoleCallFinishedData,
     EventType.ERROR: ErrorData,
     EventType.RESYNC_REQUIRED: ResyncRequiredData,
 }
@@ -913,6 +983,12 @@ CORE_MODELS: tuple[type[NiniModel], ...] = (
     TurnStartedData,
     TurnCheckpointData,
     TurnFinishedData,
+    ConsoleCallStartedData,
+    ConsoleCallFinishedData,
+    ConsoleCallRequestData,
+    ConsoleCallResponseData,
+    ConsoleCallUsageData,
+    ConsolePrefixData,
     ErrorData,
     ResyncRequiredData,
     # REST shapes

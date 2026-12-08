@@ -46,7 +46,7 @@ from .errors import DuplicateEvent, PromptKeyConflict
 # single-agent install ever writes. Migrations are additive only: an existing
 # v1..v7 database opens, gains the new columns/tables/indexes and is stamped v8
 # without touching a single row (see `_migrate`).
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 #: Provenance recorded in ``sessions``/``messages``/``parts``. Local rows keep
 #: ``source = NULL`` and are invisible to the partial unique index, so nothing
@@ -250,6 +250,32 @@ _DDL_V8: list[str] = [
     "ALTER TABLE sessions ADD COLUMN agent TEXT",
 ]
 
+_DDL_V9: list[str] = [
+    # `/consolelog` history (2026-12-08): one row per **finished** model call,
+    # so the dev window survives a daemon restart (the in-memory ring keeps only
+    # the newest 50 and is empty after a restart). JSON columns store summaries
+    # and hashes only — never message content or tool arguments. `call_id` is
+    # the primary key, so a repeated `console.call.finished` is idempotent
+    # (`INSERT OR REPLACE`); `started_at` + rowid is the keyset cursor.
+    """
+    CREATE TABLE IF NOT EXISTS console_calls (
+        call_id       TEXT PRIMARY KEY,
+        session       TEXT NOT NULL,
+        turn          TEXT,
+        model         TEXT,
+        started_at    TEXT NOT NULL,
+        finished_at   TEXT,
+        request_json  TEXT NOT NULL,
+        prefix_json   TEXT NOT NULL,
+        usage_json    TEXT,
+        response_json TEXT,
+        error         TEXT
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_console_calls_session"
+    " ON console_calls(session, started_at DESC)",
+]
+
 MIGRATIONS: dict[int, list[str]] = {
     1: _DDL_V1,
     2: _DDL_V2,
@@ -259,6 +285,7 @@ MIGRATIONS: dict[int, list[str]] = {
     6: _DDL_V6,
     7: _DDL_V7,
     8: _DDL_V8,
+    9: _DDL_V9,
 }
 
 #: Indexes that must exist on any store this build opens, independent of the
@@ -270,6 +297,12 @@ _REQUIRED_INDEXES: tuple[tuple[str, str, str], ...] = (
         "parts",
         "idx_parts_session_type",
         "CREATE INDEX IF NOT EXISTS idx_parts_session_type ON parts(session, type)",
+    ),
+    (
+        "console_calls",
+        "idx_console_calls_session",
+        "CREATE INDEX IF NOT EXISTS idx_console_calls_session"
+        " ON console_calls(session, started_at DESC)",
     ),
 )
 
@@ -333,6 +366,43 @@ def _loads(raw: str | None) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return value if isinstance(value, dict) else {"value": value}
+
+
+def _console_duration_ms(started_at: Any, finished_at: Any) -> int:
+    if not started_at or not finished_at:
+        return 0
+    try:
+        delta = datetime.fromisoformat(str(finished_at)) - datetime.fromisoformat(str(started_at))
+    except (TypeError, ValueError):
+        return 0
+    return max(0, int(delta.total_seconds() * 1000))
+
+
+def _memory_console_row(row: dict[str, Any]) -> dict[str, Any]:
+    """One MemoryStore row in the same shape `SqliteStore._console_row` returns."""
+    data = dict(row)
+    usage = dict(data.get("usage") or {})
+    tokens_in = int(usage.get("input") or 0)
+    cached = int(usage.get("cached") or 0)
+    record = {
+        "id": data["id"],
+        "at": data.get("started_at"),
+        "started_at": data.get("started_at"),
+        "finished_at": data.get("finished_at"),
+        "turn": data.get("turn") or "",
+        "model": data.get("model") or "",
+        "status": "done",
+        "request": dict(data.get("request") or {}),
+        "prefix": dict(data.get("prefix") or {}),
+        "usage": usage,
+        "response": dict(data.get("response") or {}),
+        "cache_hit_rate": (cached / tokens_in) if tokens_in else None,
+        "duration_ms": _console_duration_ms(data.get("started_at"), data.get("finished_at")),
+        "source": "memory",
+    }
+    if data.get("error"):
+        record["error"] = data["error"]
+    return record
 
 
 SESSION_KIND_ROOT = "root"
@@ -646,6 +716,16 @@ class Store(Protocol):
 
     async def count_since(self, since: int, until: int | None = None) -> int: ...
 
+    # `/consolelog` history (2026-12-08): finished model calls, newest first.
+    # `save_console_call` is `INSERT OR REPLACE` + the per-session 500-row prune
+    # in one transaction; `list_console_calls` pages by `(started_at, rowid)`
+    # strictly after the row named by `before` (a `call_id`).
+    async def save_console_call(self, row: dict[str, Any], *, retain: int = 500) -> None: ...
+
+    async def list_console_calls(
+        self, session_id: str, limit: int = 50, before: str | None = None
+    ) -> tuple[list[dict[str, Any]], bool, str | None]: ...
+
     # permissions
     async def insert_permission(self, row: dict[str, Any]) -> None: ...
 
@@ -705,6 +785,9 @@ class Store(Protocol):
 
 class SqliteStore:
     """Durable store. Single writer (the service owns the file)."""
+
+    #: History survives a process restart (the `/consolelog` page says "db").
+    persistent = True
 
     def __init__(self, path: str | Path) -> None:
         self.path = Path(path).expanduser()
@@ -1016,6 +1099,7 @@ class SqliteStore:
             )
         await self.db.execute("DELETE FROM parts WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM messages WHERE session=?", (session_id,))
+        await self.db.execute("DELETE FROM console_calls WHERE session=?", (session_id,))
         await self.db.execute("DELETE FROM permissions WHERE session=?", (session_id,))
         # Contract §30: a delete is physical — no event of the dead session may
         # survive it. The runtime publishes `session.deleted` *after* this call,
@@ -1559,6 +1643,108 @@ class SqliteStore:
         data["data"] = _loads(data.get("data"))
         return data
 
+    # -- `/consolelog` history (v9) ---------------------------------------
+    async def save_console_call(self, row: dict[str, Any], *, retain: int = 500) -> None:
+        """Upsert one finished call and prune this session to *retain* rows.
+
+        One `BEGIN IMMEDIATE … COMMIT` per call: the rows and the prune must be
+        atomic, otherwise a crash between them leaves a session above the cap
+        until the next write (and a concurrent reader could see the overflow).
+        `INSERT OR REPLACE` on `call_id` makes a repeated `console.call.finished`
+        an update, not a second row.
+        """
+        await self.db.execute("BEGIN IMMEDIATE")
+        try:
+            await self.db.execute(
+                "INSERT OR REPLACE INTO console_calls(call_id, session, turn, model,"
+                " started_at, finished_at, request_json, prefix_json, usage_json,"
+                " response_json, error) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    row["id"],
+                    row["session"],
+                    row.get("turn"),
+                    row.get("model"),
+                    row["started_at"],
+                    row.get("finished_at"),
+                    _dumps(row.get("request")),
+                    _dumps(row.get("prefix")),
+                    _dumps(row.get("usage")),
+                    _dumps(row.get("response")),
+                    row.get("error"),
+                ),
+            )
+            await self.db.execute(
+                "DELETE FROM console_calls WHERE session=? AND rowid NOT IN ("
+                " SELECT rowid FROM console_calls WHERE session=?"
+                " ORDER BY started_at DESC, rowid DESC LIMIT ?)",
+                (row["session"], row["session"], max(int(retain), 1)),
+            )
+            await self.db.execute("COMMIT")
+        except BaseException:
+            await self.db.execute("ROLLBACK")
+            raise
+
+    async def list_console_calls(
+        self, session_id: str, limit: int = 50, before: str | None = None
+    ) -> tuple[list[dict[str, Any]], bool, str | None]:
+        """One keyset page of finished calls, newest first.
+
+        The cursor is compared on `(started_at, rowid)`, not `started_at` alone:
+        two calls finishing in the same millisecond would otherwise be skipped
+        (the exact bug `before=<timestamp>` has on the session list). `rowid`
+        is the insertion order tiebreaker inside one timestamp.
+        """
+        size = max(1, min(int(limit), 200))
+        args: list[Any] = [session_id]
+        where = "session=?"
+        if before:
+            cursor = await self.db.execute(
+                "SELECT started_at, rowid FROM console_calls WHERE session=? AND call_id=?",
+                (session_id, before),
+            )
+            anchor = await cursor.fetchone()
+            if anchor is not None:
+                where += " AND (started_at < ? OR (started_at = ? AND rowid < ?))"
+                args.extend([anchor["started_at"], anchor["started_at"], anchor["rowid"]])
+        cursor = await self.db.execute(
+            f"SELECT * FROM console_calls WHERE {where}"
+            " ORDER BY started_at DESC, rowid DESC LIMIT ?",
+            (*args, size + 1),
+        )
+        rows = [self._console_row(row) for row in await cursor.fetchall()]
+        has_more = len(rows) > size
+        page = rows[:size]
+        next_before = page[-1]["id"] if has_more and page else None
+        return page, has_more, next_before
+
+    @staticmethod
+    def _console_row(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        usage = _loads(data.get("usage_json")) or {}
+        tokens_in = int(usage.get("input") or 0)
+        cached = int(usage.get("cached") or 0)
+        started, finished = data.get("started_at"), data.get("finished_at")
+        duration_ms = _console_duration_ms(started, finished)
+        record: dict[str, Any] = {
+            "id": data["call_id"],
+            "at": started,
+            "started_at": started,
+            "finished_at": finished,
+            "turn": data.get("turn") or "",
+            "model": data.get("model") or "",
+            "status": "done",
+            "request": _loads(data.get("request_json")) or {},
+            "prefix": _loads(data.get("prefix_json")) or {},
+            "usage": usage,
+            "response": _loads(data.get("response_json")) or {},
+            "cache_hit_rate": (cached / tokens_in) if tokens_in else None,
+            "duration_ms": duration_ms,
+            "source": "db",
+        }
+        if data.get("error"):
+            record["error"] = data["error"]
+        return record
+
     # -- permissions -------------------------------------------------------
     async def insert_permission(self, row: dict[str, Any]) -> None:
         await self.db.execute(
@@ -1871,6 +2057,9 @@ class SqliteStore:
 class MemoryStore:
     """Volatile store with the same surface as :class:`SqliteStore`."""
 
+    #: Nothing survives a restart (the `/consolelog` page says "memory").
+    persistent = False
+
     def __init__(self) -> None:
         self.sessions: dict[str, dict[str, Any]] = {}
         self.messages: dict[str, dict[str, Any]] = {}
@@ -1889,6 +2078,10 @@ class MemoryStore:
         self._part_order: list[str] = []
         # Projects (v5): path -> row, same shape as the sqlite table.
         self.projects: dict[str, dict[str, Any]] = {}
+        # `/consolelog` history (v9): insertion order, per-session cap enforced
+        # on write exactly like the sqlite prune.
+        self.console_calls: dict[str, dict[str, Any]] = {}
+        self._console_order: list[str] = []
         self.opened = False
 
     async def open(self) -> None:
@@ -2054,6 +2247,11 @@ class MemoryStore:
             self._part_order = [x for x in self._part_order if x != pid]
         for pid in [p["id"] for p in self.permissions.values() if p.get("session") == session_id]:
             self.permissions.pop(pid, None)
+        for cid in [
+            c for c in self._console_order if self.console_calls[c].get("session") == session_id
+        ]:
+            self.console_calls.pop(cid, None)
+            self._console_order = [x for x in self._console_order if x != cid]
         # Contract §30: physical delete — no event or idempotency row survives.
         self.events = [event for event in self.events if event.get("session") != session_id]
         self.prompt_keys = {
@@ -2377,6 +2575,49 @@ class MemoryStore:
             return sum(1 for e in self.events if e["seq"] > since)
         cap = int(until)
         return sum(1 for e in self.events if since < e["seq"] <= cap)
+
+    # `/consolelog` history (v9)
+    async def save_console_call(self, row: dict[str, Any], *, retain: int = 500) -> None:
+        stored = dict(row)
+        stored["finished_at"] = stored.get("finished_at")
+        call_id = str(stored["id"])
+        self.console_calls[call_id] = stored
+        if call_id in self._console_order:
+            self._console_order.remove(call_id)
+        self._console_order.append(call_id)
+        mine = [
+            cid
+            for cid in self._console_order
+            if self.console_calls[cid].get("session") == stored["session"]
+        ]
+        overflow = len(mine) - max(int(retain), 1)
+        for cid in mine[: max(overflow, 0)]:
+            self.console_calls.pop(cid, None)
+            self._console_order.remove(cid)
+
+    async def list_console_calls(
+        self, session_id: str, limit: int = 50, before: str | None = None
+    ) -> tuple[list[dict[str, Any]], bool, str | None]:
+        size = max(1, min(int(limit), 200))
+        mine = [
+            self.console_calls[cid]
+            for cid in self._console_order
+            if self.console_calls[cid].get("session") == session_id
+        ]
+        mine.sort(key=lambda row: (str(row.get("started_at") or ""), row["id"]), reverse=True)
+        if before:
+            anchor = self.console_calls.get(before)
+            if anchor is not None:
+                mine = [
+                    row
+                    for row in mine
+                    if (str(row.get("started_at") or ""), row["id"])
+                    < (str(anchor.get("started_at") or ""), before)
+                ]
+        rows = [_memory_console_row(row) for row in mine]
+        has_more = len(rows) > size
+        page = rows[:size]
+        return page, has_more, (page[-1]["id"] if has_more and page else None)
 
     # permissions
     async def insert_permission(self, row: dict[str, Any]) -> None:

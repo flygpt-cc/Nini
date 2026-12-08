@@ -1,0 +1,27 @@
+{
+  "additionalProperties": true,
+  "properties": {
+    "cached": {
+      "default": 0,
+      "title": "Cached",
+      "type": "integer"
+    },
+    "input": {
+      "default": 0,
+      "title": "Input",
+      "type": "integer"
+    },
+    "output": {
+      "default": 0,
+      "title": "Output",
+      "type": "integer"
+    },
+    "reasoning": {
+      "default": 0,
+      "title": "Reasoning",
+      "type": "integer"
+    }
+  },
+  "title": "ConsoleCallUsageData",
+  "type": "object"
+}

@@ -1,0 +1,159 @@
+{
+  "$defs": {
+    "ConsoleCallResponseData": {
+      "additionalProperties": true,
+      "properties": {
+        "preview": {
+          "default": "",
+          "title": "Preview",
+          "type": "string"
+        },
+        "text_chars": {
+          "default": 0,
+          "title": "Text Chars",
+          "type": "integer"
+        },
+        "tool_calls": {
+          "default": 0,
+          "title": "Tool Calls",
+          "type": "integer"
+        }
+      },
+      "title": "ConsoleCallResponseData",
+      "type": "object"
+    },
+    "ConsoleCallUsageData": {
+      "additionalProperties": true,
+      "properties": {
+        "cached": {
+          "default": 0,
+          "title": "Cached",
+          "type": "integer"
+        },
+        "input": {
+          "default": 0,
+          "title": "Input",
+          "type": "integer"
+        },
+        "output": {
+          "default": 0,
+          "title": "Output",
+          "type": "integer"
+        },
+        "reasoning": {
+          "default": 0,
+          "title": "Reasoning",
+          "type": "integer"
+        }
+      },
+      "title": "ConsoleCallUsageData",
+      "type": "object"
+    },
+    "ConsolePrefixData": {
+      "additionalProperties": true,
+      "description": "Why the cached prefix may have broken (hashes only, never the text).",
+      "properties": {
+        "common_prefix": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Common Prefix"
+        },
+        "diverged_at": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Diverged At"
+        },
+        "reason": {
+          "default": "first_call",
+          "title": "Reason",
+          "type": "string"
+        },
+        "system_hash": {
+          "default": "",
+          "title": "System Hash",
+          "type": "string"
+        },
+        "tools_hash": {
+          "default": "",
+          "title": "Tools Hash",
+          "type": "string"
+        }
+      },
+      "title": "ConsolePrefixData",
+      "type": "object"
+    }
+  },
+  "additionalProperties": true,
+  "description": "``console.call.finished`` — success or failure of one model call.",
+  "properties": {
+    "cache_hit_rate": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cache Hit Rate"
+    },
+    "call_id": {
+      "title": "Call Id",
+      "type": "string"
+    },
+    "duration_ms": {
+      "default": 0,
+      "title": "Duration Ms",
+      "type": "integer"
+    },
+    "error": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Error"
+    },
+    "prefix": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConsolePrefixData"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "response": {
+      "$ref": "#/$defs/ConsoleCallResponseData"
+    },
+    "usage": {
+      "$ref": "#/$defs/ConsoleCallUsageData"
+    }
+  },
+  "required": [
+    "call_id"
+  ],
+  "title": "ConsoleCallFinishedData",
+  "type": "object"
+}

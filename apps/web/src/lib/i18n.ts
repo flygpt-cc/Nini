@@ -947,6 +947,178 @@ export const MESSAGES: Record<string, Entry> = {
     zh: '命令与快捷键',
     en: 'Commands and keys',
   },
+  'cmd.consolelog.desc': {
+    zh: '打开模型调用窗口（调试）',
+    en: 'Open the model-call window (debug)',
+  },
+  'consoleLog.title': {
+    zh: '模型调用',
+    en: 'Model calls',
+  },
+  'consoleLog.drag': {
+    zh: '拖动标题栏移动窗口',
+    en: 'Drag the header to move this window',
+  },
+  'consoleLog.refresh': {
+    zh: '刷新',
+    en: 'Refresh',
+  },
+  'consoleLog.auto': {
+    zh: '自动刷新（2s）',
+    en: 'Auto refresh (2s)',
+  },
+  'consoleLog.loading': {
+    zh: '加载中…',
+    en: 'Loading…',
+  },
+  'consoleLog.failed': {
+    zh: '读取调用记录失败',
+    en: 'Could not load the call log',
+  },
+  'consoleLog.unsupported': {
+    zh: '当前会话的 agent 不提供模型调用记录',
+    en: 'This session’s agent keeps no model-call log',
+  },
+  'consoleLog.empty': {
+    zh: '还没有模型调用',
+    en: 'No model calls yet',
+  },
+  'consoleLog.usage.in': {
+    zh: '入',
+    en: 'in',
+  },
+  'consoleLog.usage.out': {
+    zh: '出',
+    en: 'out',
+  },
+  'consoleLog.usage.cached': {
+    zh: '缓存',
+    en: 'cached',
+  },
+  'consoleLog.cacheHit': {
+    zh: '缓存命中率 {pct}',
+    en: 'Cache hit rate {pct}',
+  },
+  'consoleLog.messages': {
+    zh: '{n} 条消息',
+    en: '{n} messages',
+  },
+  'consoleLog.chars': {
+    zh: '{n} 字符',
+    en: '{n} chars',
+  },
+  'consoleLog.tools': {
+    zh: '{n} 工具',
+    en: '{n} tools',
+  },
+  'consoleLog.textChars': {
+    zh: '{n} 字符',
+    en: '{n} chars',
+  },
+  'consoleLog.toolCalls': {
+    zh: '{n} 次工具调用',
+    en: '{n} tool calls',
+  },
+  'consoleLog.error': {
+    zh: '本次调用失败：{code}',
+    en: 'This call failed: {code}',
+  },
+  'consoleLog.generating': {
+    zh: '⏳ 生成中…',
+    en: '⏳ Generating…',
+  },
+  'consoleLog.textGone': {
+    zh: '消息已不在转录中',
+    en: 'This message is no longer in the transcript',
+  },
+  'consoleLog.expand': {
+    zh: '展开全文',
+    en: 'Show full text',
+  },
+  'consoleLog.collapse': {
+    zh: '收起',
+    en: 'Collapse',
+  },
+  'consoleLog.loadOlder': {
+    zh: '加载更早',
+    en: 'Load earlier calls',
+  },
+  'consoleLog.filter': {
+    zh: '按分叉原因过滤',
+    en: 'Filter by break reason',
+  },
+  'consoleLog.filter.all': {
+    zh: '全部分叉原因',
+    en: 'All break reasons',
+  },
+  'consoleLog.summary.empty': {
+    zh: '还没有调用数据',
+    en: 'No call data yet',
+  },
+  'consoleLog.summary.hit': {
+    zh: '命中率 {rate}',
+    en: 'Hit rate {rate}',
+  },
+  'consoleLog.summary.recent': {
+    zh: '最近 5 次 {rate}',
+    en: 'Last 5: {rate}',
+  },
+  'consoleLog.summary.reason': {
+    zh: '主要分叉原因：{reason} ×{n}',
+    en: 'Top break reason: {reason} ×{n}',
+  },
+  'consoleLog.summary.stable': {
+    zh: '前缀稳定',
+    en: 'Prefix stable',
+  },
+  'consoleLog.summary.total': {
+    zh: '共 {n} 次调用 · 其中 {low} 次命中率 < 40%',
+    en: '{n} calls · {low} below 40% hit rate',
+  },
+  'consoleLog.diverged': {
+    zh: '⚠ 缓存分叉：第 {at} 条消息处 · {reason}',
+    en: '⚠ Cache broke at message {at} · {reason}',
+  },
+  'consoleLog.diverged.model': {
+    zh: '（{from} → {to}）',
+    en: '({from} → {to})',
+  },
+  'consoleLog.reason.first': {
+    zh: '首次调用',
+    en: 'First call',
+  },
+  'consoleLog.reason.none': {
+    zh: '前缀未变',
+    en: 'Prefix unchanged',
+  },
+  'consoleLog.reason.system': {
+    zh: '系统提示变化',
+    en: 'System prompt changed',
+  },
+  'consoleLog.reason.tools': {
+    zh: '工具定义变化',
+    en: 'Tool specs changed',
+  },
+  'consoleLog.reason.history': {
+    zh: '历史被裁剪',
+    en: 'History trimmed',
+  },
+  'consoleLog.reason.inserted': {
+    zh: '插入了新消息',
+    en: 'Message inserted',
+  },
+  'consoleLog.reason.model': {
+    zh: '换了模型',
+    en: 'Model changed',
+  },
+  'consoleLog.reason.provider': {
+    zh: '换了供应商',
+    en: 'Provider changed',
+  },
+  'consoleLog.reason.cacheMiss': {
+    zh: '供应商未命中缓存',
+    en: 'Provider cache miss',
+  },
   'chat.role.user': {
     zh: '你',
     en: 'You',

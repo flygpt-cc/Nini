@@ -320,6 +320,9 @@ def build_message(row: dict[str, Any], *, parts: list[dict[str, Any]] | None = N
         "content": row.get("content") or "",
         "data": row.get("data") or {},
         "created_at": row.get("created_at"),
+        # Additive: lets `/consolelog` join a call record to its transcript
+        # message by turn without exposing the rest of `data`.
+        "turn": (row.get("data") or {}).get("turn"),
     }
     if parts is not None:
         # REST payloads carry parts (contract v1.1 §11.1); WS messages do not.

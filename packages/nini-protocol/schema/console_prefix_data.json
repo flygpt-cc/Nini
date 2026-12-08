@@ -1,0 +1,47 @@
+{
+  "additionalProperties": true,
+  "description": "Why the cached prefix may have broken (hashes only, never the text).",
+  "properties": {
+    "common_prefix": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Common Prefix"
+    },
+    "diverged_at": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Diverged At"
+    },
+    "reason": {
+      "default": "first_call",
+      "title": "Reason",
+      "type": "string"
+    },
+    "system_hash": {
+      "default": "",
+      "title": "System Hash",
+      "type": "string"
+    },
+    "tools_hash": {
+      "default": "",
+      "title": "Tools Hash",
+      "type": "string"
+    }
+  },
+  "title": "ConsolePrefixData",
+  "type": "object"
+}

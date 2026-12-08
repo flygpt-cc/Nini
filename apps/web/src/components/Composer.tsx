@@ -26,6 +26,7 @@ import type { KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 import { hasSessionAgentCap } from '../lib/agentCaps';
 import { COMMANDS, commandSearchText, type CommandId } from '../lib/composerCommands';
+import { handleConsoleLogSubmit } from '../lib/consoleLog';
 import { composerVisual, showQueueFallbackHint, showSteerHint } from '../lib/composerState';
 import {
   applyCompletion,
@@ -592,6 +593,9 @@ export function Composer() {
         return;
       case 'clear':
         break;
+      case 'consolelog':
+        window.dispatchEvent(new CustomEvent('nini:toggle-console-log'));
+        break;
       case 'help':
         notify(t('composer.help.body'));
         break;
@@ -847,6 +851,15 @@ export function Composer() {
   );
 
   const submit = async (options?: { priority?: boolean; delivery?: Delivery }) => {
+    // `/consolelog` is a **local** command: it toggles the dev window and never
+    // reaches `sendPrompt` (no POST /prompt, no message in the transcript).
+    if (handleConsoleLogSubmit(text, window)) {
+      setText('');
+      setTrigger(null);
+      setMenuSuppressed(true);
+      focusEnd();
+      return;
+    }
     if (!canSend) return;
     const value = text;
     const images = readyAttachments;

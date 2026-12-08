@@ -110,6 +110,7 @@ import {
   queueNeedsReconcile,
   QUEUE_MAX,
 } from '../lib/queue';
+import { EMPTY_CONSOLE_LOG, mergeItems, type ConsoleLogRecord } from '../lib/consoleLog';
 import type { PromptAttachment } from '../lib/upload';
 import { opensTurn, PENDING_TURN_TIMEOUT_MS } from '../lib/pendingTurn';
 import { buildPromptBody, type Delivery } from '../lib/steer';
@@ -484,6 +485,12 @@ export interface WebStore extends DataState {
    * have changed a status); a failure is silent because the row is auxiliary.
    */
   loadJobs(sessionId: string, options?: { force?: boolean }): Promise<void>;
+  /** `/consolelog`: begin following `console.call.*` + `part.delta` frames. */
+  startConsoleLive(): void;
+  /** Stop following (window closed); the next open seeds from the API again. */
+  stopConsoleLive(): void;
+  /** Merge a fetched page (history or resync) by `call_id` — never duplicates. */
+  seedConsoleLog(items: ConsoleLogRecord[], sessionId: string): void;
   /**
    * Send a prompt. `text` may be empty when `attachments` is non-empty — an
    * image-only message is a valid turn (the store must not trim-drop it).
@@ -650,6 +657,8 @@ const emptyData: Omit<DataState, 'lastSeq'> = {
   turnPhase: {},
   jobs: {},
   jobsLoaded: {},
+  consoleLog: undefined,
+  consoleLive: false,
 };
 
 /**
@@ -822,6 +831,8 @@ function dataStateOf(state: WebStore): DataState {
     turnPhase: state.turnPhase,
     jobs: state.jobs,
     jobsLoaded: state.jobsLoaded,
+    consoleLog: state.consoleLog,
+    consoleLive: state.consoleLive,
   };
 }
 
@@ -2822,6 +2833,15 @@ export const useStore = create<WebStore>()((set, get) => {
         // already told us. Restoring the bar is best-effort by contract.
       }
     },
+
+    startConsoleLive: () => set({ consoleLive: true, consoleLog: EMPTY_CONSOLE_LOG }),
+
+    stopConsoleLive: () => set({ consoleLive: false, consoleLog: undefined }),
+
+    seedConsoleLog: (items, sessionId) =>
+      set((current) => ({
+        consoleLog: mergeItems(current.consoleLog ?? EMPTY_CONSOLE_LOG, items, sessionId),
+      })),
 
     loadJobs: async (sessionId, options) => {
       const transport = get().transport;

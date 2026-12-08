@@ -2073,3 +2073,114 @@ curl -s -X DELETE -H "Authorization: Bearer $TOKEN" "$BASE/api/agents/codebuddy"
 - 写失败时原文件**保持不变**（共享模块先渲染 → `tomllib` 校验 → 备份 → 原子替换）。
 - 每次成功写入记录一条事件：`agent.added` / `agent.removed`，`data` 只有 `{"id": "<id>"}`，
   **不带命令行全文**（命令可能含密钥或令牌）。
+
+## 23. `/consolelog`：每次模型调用的用量与缓存归因
+
+面向开发者的一扇只读窗口：按**会话**列出每次模型调用（请求摘要、usage、前缀指纹、响应计数），
+并给出本次调用的缓存命中率与「为什么前缀断了」的归因。它**从不发送 prompt**：
+`/consolelog` 在 Composer 的提交路径里被本地拦截（`handleConsoleLogSubmit`），
+窗口只发 `GET …/console-log` 与 `GET …/snapshot`。
+
+### 23.1 内容边界（重要）
+
+| 字段 | 来源 | 说明 |
+|---|---|---|
+| `request`（messages/chars/tools/roles） | 调用记录 | 请求负载本身不落库，只留计数 |
+| `usage`（input/output/cached/reasoning） | provider 响应 | 转录里没有，必须存 |
+| `prefix`（两个哈希 + 消息哈希 + 分叉） | 调用当时的前缀 | 转录是结果，trim/注入/steer 后会变，事后无法还原 |
+| `response`（text_chars/tool_calls） | provider 响应 | 便宜，可快速筛「空响应」 |
+| 响应正文 / 工具入参 | **转录** `messages`/`parts` | 用 `turn` 关联，console log **不复制** |
+| `preview` | — | **不存在**：窗口按 `turn` 去 `GET …/snapshot` 读正文 |
+
+一句话：**历史内容 = 转录；调用指标 = `console_calls`；两者用 `turn` 关联。**
+内存 ring 同样只留计数，不留 `preview`。
+
+### 23.2 `GET /api/sessions/{id}/console-log`
+
+```bash
+curl -s -H "Authorization: Bearer $TOKEN" \
+  "$BASE/api/sessions/ses_…/console-log?limit=50" | jq
+# → {"items":[{
+#      "id":"call_8","at":"2026-12-08T10:00:03.412Z","turn":"turn_…",
+#      "model":"deepseek-mainland/deepseek-flash","status":"done","source":"db",
+#      "request":{"messages":12,"chars":34567,"tools":9,"roles":{…}},
+#      "prefix":{"system_hash":"a1b2c3d4e5f6","tools_hash":"f6e5d4c3b2a1",
+#                "message_ids":[…],"message_hashes":[…],
+#                "common_prefix":2,"diverged_at":2,"reason":"history_trimmed"},
+#      "usage":{"input":12345,"output":678,"cached":9000,"reasoning":0},
+#      "cache_hit_rate":0.7290,"response":{"text_chars":1234,"tool_calls":2},
+#      "duration_ms":1234}, …],
+#    "has_more":true,"next_before":"call_3","source":"db"}
+```
+
+- `limit` 默认 50，上限 200；`before` 是**不含**的游标（`call_id`，按
+  `(started_at, rowid)` 定位，同一毫秒不会跳过）。
+- 已完成的调用从 v9 的 `console_calls` 表读（进程重启仍在）；仍在流式中的调用
+  只存在于内存 ring，排在页首（`source:"live"`，不落库）。
+- 库不可用 / 迁移未跑 → 退回内存 ring，整页 `source:"memory"`。
+- 运行时没有该钩子（多 agent 路由下的 ACP agent）→ `501 console_log_unsupported`。
+- `cache_hit_rate = cached / input`；`input == 0` 时为 `null`（web 显示 `—`）。
+
+### 23.3 前缀归因（`prefix.reason`）
+
+判定顺序（先命中先返回）：
+
+1. 首次调用 → `first_call`
+2. 换模型 → `model_changed`；换 provider → `provider_changed`
+3. `system_hash` 变 → `system_changed`
+4. `tools_hash` 变 → `tools_changed`
+5. 前缀在第 `diverged_at` 条断开：当前该位是新 id → `message_inserted`；上次该位 id 消失 → `history_trimmed`
+6. 前缀完全相同但命中率比上次降 > 10 个百分点 → `provider_cache_miss`
+7. 其它 → `none`
+
+`message_ids` 只保留前 10 + 后 10，`message_hashes` 前 40 + 后 20；每条记录只多约 1 KB，
+且**不存消息内容**。
+
+### 23.4 实时事件（`started` / `finished`）
+
+```text
+console.call.started {
+  call_id, session, turn, model,
+  request {messages, chars, tools, roles},
+  prefix {system_hash, tools_hash, common_prefix, diverged_at, reason},
+  started_at
+}
+console.call.finished {
+  call_id,
+  usage {input, output, cached, reasoning},
+  cache_hit_rate, duration_ms,
+  response {text_chars, tool_calls},
+  error: null | "<code>",
+  prefix {…}            // 增量字段：最终归因（started 时还无法知道 provider_cache_miss）
+}
+```
+
+两帧都已登记进 `nini-protocol`（`EventType` / `KNOWN_EVENT_TYPES` /
+`EVENT_DATA_MODELS`），老客户端忽略，新客户端用 `call_id` 原地更新；同一帧重复到达是幂等
+（只更新，不新增卡片）。窗口关闭后不再订阅；重新打开先拉一页历史，再跟增量；
+relay 重连（`connected` 状态恢复）后重新拉一页，避免漏掉断线期间的调用。
+
+### 23.5 存储与保留（schema v9）
+
+```sql
+CREATE TABLE IF NOT EXISTS console_calls (
+  call_id       TEXT PRIMARY KEY,
+  session       TEXT NOT NULL,
+  turn          TEXT,
+  model         TEXT,
+  started_at    TEXT NOT NULL,
+  finished_at   TEXT,
+  request_json  TEXT NOT NULL,   -- 计数：messages/chars/tools/roles
+  prefix_json   TEXT NOT NULL,   -- 哈希与分叉
+  usage_json    TEXT,            -- input/output/cached/reasoning
+  response_json TEXT,            -- text_chars/tool_calls（无 preview、无正文）
+  error         TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_console_calls_session
+  ON console_calls(session, started_at DESC);
+```
+
+- 只在 `console.call.finished` 落库；`INSERT OR REPLACE` 保证重试幂等。
+- 每会话最多 **500** 条，写入时在同一事务里删最旧：
+  `DELETE … WHERE session=? AND rowid NOT IN (SELECT rowid … ORDER BY started_at DESC, rowid DESC LIMIT 500)`。
+- v9 只新增表；`PRAGMA user_version` 由 8 升到 9，重复打开幂等。

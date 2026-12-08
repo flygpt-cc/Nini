@@ -18,6 +18,7 @@ export type CommandId =
   | 'import'
   | 'theme'
   | 'clear'
+  | 'consolelog'
   | 'help';
 
 export interface ComposerCommand {
@@ -38,6 +39,7 @@ export const COMMANDS: ComposerCommand[] = [
   { id: 'import', insert: '/import', descriptionKey: 'cmd.import.desc' },
   { id: 'theme', insert: '/theme', descriptionKey: 'cmd.theme.desc' },
   { id: 'clear', insert: '/clear', descriptionKey: 'cmd.clear.desc' },
+  { id: 'consolelog', insert: '/consolelog', descriptionKey: 'cmd.consolelog.desc' },
   { id: 'help', insert: '/help', descriptionKey: 'cmd.help.desc' },
 ];
 

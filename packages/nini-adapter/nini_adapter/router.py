@@ -41,6 +41,7 @@ from nini_protocol import Message as WireMessage
 from nini_protocol import Session as WireSession
 
 from .errors import (
+    ConsoleLogUnsupported,
     CwdUnsupported,
     DeliveryUnsupported,
     LoopUnsupported,
@@ -1143,6 +1144,23 @@ class AgentRouter:
                 return True
         return False
 
+    def console_log_supported(self) -> bool:
+        """True when a **connected** agent keeps the `/consolelog` per-call ring.
+
+        Probed like :meth:`subagents_supported`: a core profile always exposes
+        ``console_log``; an ACP bridge / stock adapter proxy has no such hook, so
+        it must not make the daemon advertise a window that would answer 501.
+        No cold-start guess — with nothing up the answer is ``False``.
+        """
+        for agent_id in self.registry.running():
+            try:
+                runtime = self.registry.runtime(agent_id)
+            except Exception:  # noqa: BLE001 - reaped between list and lookup
+                continue
+            if callable(getattr(runtime, "console_log", None)):
+                return True
+        return False
+
     def _any_agent_declares(self, bit: str) -> bool:
         """True when at least one connected agent's handshake declares *bit*."""
         for agent_id in self.registry.running():
@@ -1205,6 +1223,43 @@ class AgentRouter:
                 )
             summary = await hook(parent_id)
             return dict(summary) if isinstance(summary, Mapping) else {}
+
+    async def console_log(self, session_id: str, limit: int = 50) -> list[dict[str, Any]]:
+        """One session's newest model-call records, from the agent that owns it.
+
+        The ring is a process-local core feature; an ACP bridge has no such hook
+        and is refused with :class:`ConsoleLogUnsupported` (→ ``501
+        console_log_unsupported``) instead of an ``AttributeError`` 500. Routed
+        through :meth:`_use` so a bound-but-reaped core profile is cold-started
+        and an unknown id stays a 404.
+        """
+        async with self._use(session_id) as runtime:
+            hook = getattr(runtime, "console_log", None)
+            if not callable(hook):
+                raise ConsoleLogUnsupported(
+                    f"agent {runtime.agent_id!r} keeps no `/consolelog` record (no `console_log`)"
+                )
+            items = await hook(session_id, limit=limit)
+            return [dict(item) for item in items]
+
+    async def console_log_page(
+        self, session_id: str, limit: int = 50, before: str | None = None
+    ) -> dict[str, Any]:
+        """Paged `/consolelog` history from the owning agent (v9).
+
+        Same probe as :meth:`console_log`: only a core profile keeps the ring and
+        the sqlite history; an ACP agent gets the typed 501. The page shape is
+        forwarded verbatim so the route never invents `has_more`/`next_before`.
+        """
+        async with self._use(session_id) as runtime:
+            hook = getattr(runtime, "console_log_page", None)
+            if not callable(hook):
+                raise ConsoleLogUnsupported(
+                    f"agent {runtime.agent_id!r} keeps no `/consolelog` history "
+                    "(no `console_log_page`)"
+                )
+            page = await hook(session_id, limit=limit, before=before)
+            return dict(page)
 
     async def _history_runtime(self, agent_id: str) -> RemoteRuntime:
         """The runtime for *agent_id*, acquired for one history call.
