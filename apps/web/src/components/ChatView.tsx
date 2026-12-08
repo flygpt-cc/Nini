@@ -1060,9 +1060,11 @@ export function ChatView({
             )}
           </div>
           {/* 2026-12-07: the turn status is one of two coarse states — 模型输出中
-              (token stream) or 回合进行中 (tools / subagent wait). No step counters. */}
+              (token stream) or 回合进行中 (tools / subagent wait). No step counters.
+              2026-12-08: `running` 是回合级布尔（与右边的停止按钮同一个），
+              覆盖「已提交、`turn.started` 还没到」的空窗，头部不再显示空闲。 */}
           <div className="chat-sub muted small">
-            <TurnStatus sessionId={session.id} status={session.status} />
+            <TurnStatus sessionId={session.id} status={session.status} running={turnRunning} />
           </div>
         </div>
         {status === 'reconnecting' && (

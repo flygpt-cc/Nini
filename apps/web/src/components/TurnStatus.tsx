@@ -32,14 +32,21 @@ function sessionHasStreamingMessage(sessionId: string, state: ReturnType<typeof 
 export const TurnStatus = memo(function TurnStatus({
   sessionId,
   status,
+  running,
 }: {
   sessionId: string;
   status: SessionStatus;
+  /**
+   * 回合级运行态，**必填**：由调用方 `turnIsRunning({ pendingTurn, sending,
+   * status })` 合成。不给默认值——漏传就是编译错误，避免又回到「只认
+   * `session.status`、pending 窗口显示空闲」的老 bug。
+   */
+  running: boolean;
 }) {
   // Copy: resubscribe so a language flip re-renders the label.
   useLang();
   const streamingMessage = useStore((state) => sessionHasStreamingMessage(sessionId, state));
-  const view = turnStatusView({ sessionStatus: status, streamingMessage });
+  const view = turnStatusView({ sessionStatus: status, streamingMessage, running });
 
   return (
     <span

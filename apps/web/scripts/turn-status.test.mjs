@@ -228,7 +228,11 @@ test('6. 状态切换是 150ms 淡入淡出，不跳变', () => {
   assert.match(css, /animation:\s*turn-status-fade 150ms/);
   // 换态时重挂载，让 150ms fade 重新跑（否则文案会硬切）。
   assert.match(component, /key=\{view\.state\}/);
-  assert.match(chatView, /<TurnStatus sessionId=\{session\.id\} status=\{session\.status\} \/>/);
+  // 头部把回合级 `running`（不是裸 `session.status`）交给 TurnStatus（2026-12-08）。
+  assert.match(
+    chatView,
+    /<TurnStatus sessionId=\{session\.id\} status=\{session\.status\} running=\{turnRunning\} \/>/,
+  );
 });
 
 /* ------------------------------ 7. 子代理 / 后台任务行不受影响（回归） */
