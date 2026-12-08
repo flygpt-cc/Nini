@@ -284,10 +284,10 @@ test('/ 面板能搜到 /stop：`stop` 与 `停止` 都命中', () => {
   assert.equal(findCommand('/stop')?.id, 'stop');
   assert.equal(STOP_NOTICE_KEYS.stopped, 'composer.notice.stopped');
 
-  // 目录顺序：`model` 之后、`files` 之前（三端同一份心智模型）。
+  // 目录顺序：`model` 之后、`compact` 之前（三端同一份心智模型）。
   const order = COMMANDS.map((command) => command.id);
   assert.equal(order.indexOf('stop'), order.indexOf('model') + 1);
-  assert.equal(order.indexOf('files'), order.indexOf('stop') + 1);
+  assert.equal(order.indexOf('compact'), order.indexOf('stop') + 1);
 
   setLang('zh');
   assert.equal(ids('stop')[0], 'stop', '英文名可搜');

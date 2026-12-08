@@ -844,8 +844,8 @@ export const MESSAGES: Record<string, Entry> = {
     en: '{n} total',
   },
   'composer.help.body': {
-    zh: '/new 新建会话 · /model 切换模型 · /stop 停止 · /theme 外观 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
-    en: '/new session · /model switch model · /stop stop · /theme appearance · /files · /terminal · /clear · @ to reference a file',
+    zh: '/new 新建会话 · /model 切换模型 · /stop 停止 · /compact 压缩上下文 · /theme 外观 · /files 文件 · /terminal 终端 · /clear 清空 · @ 引用文件',
+    en: '/new session · /model switch model · /stop stop · /compact compact the context · /theme appearance · /files · /terminal · /clear · @ to reference a file',
   },
   'composer.notice.stopped': {
     zh: '已停止当前回合；排队消息同时清空',
@@ -854,6 +854,54 @@ export const MESSAGES: Record<string, Entry> = {
   'composer.notice.noTurn': {
     zh: '没有正在进行的回合',
     en: 'No turn is running',
+  },
+  'composer.compact.running': {
+    zh: '压缩中…',
+    en: 'Compacting…',
+  },
+  'composer.compact.done': {
+    zh: '已压缩：折叠 {n} 条，摘要 {m} 字',
+    en: 'Compacted: {n} messages folded, {m} chars of summary',
+  },
+  'composer.compact.turnRunning': {
+    zh: '回合进行中，先 /stop 再压缩',
+    en: 'A turn is running — /stop first, then /compact',
+  },
+  'composer.compact.unsupported': {
+    zh: '这个 daemon 不支持上下文压缩',
+    en: 'This daemon does not support context compaction',
+  },
+  'composer.compact.compactRunning': {
+    zh: '已有一个压缩在跑',
+    en: 'A compaction is already running',
+  },
+  'composer.compact.nothing': {
+    zh: '对话太短，不需要压缩',
+    en: 'The conversation is too short to compact',
+  },
+  'composer.compact.acp': {
+    zh: '这个 agent 的上下文不归我们管（ACP）',
+    en: 'This agent manages its own context (ACP)',
+  },
+  'composer.compact.badArg': {
+    zh: '用法：/compact [保留条数]，例如 /compact 10',
+    en: 'Usage: /compact [keep], for example /compact 10',
+  },
+  'composer.compact.noSession': {
+    zh: '先选择或新建一个会话',
+    en: 'Pick or create a session first',
+  },
+  'composer.compact.failed': {
+    zh: '压缩失败：{message}',
+    en: 'Compaction failed: {message}',
+  },
+  'compact.divider': {
+    zh: '上下文已压缩 · 更早的 {n} 条折叠为摘要',
+    en: 'Context compacted · {n} earlier messages folded into a summary',
+  },
+  'compact.dividerPlain': {
+    zh: '上下文已压缩 · 更早的对话折叠为摘要',
+    en: 'Context compacted · earlier messages folded into a summary',
   },
   'composer.notice.mcp': {
     zh: 'MCP 连接器请在桌面端「连接器」窗口管理，或运行 `nini mcp`。',
@@ -938,6 +986,10 @@ export const MESSAGES: Record<string, Entry> = {
   'cmd.stop.desc': {
     zh: '停止当前回合',
     en: 'Stop the running turn',
+  },
+  'cmd.compact.desc': {
+    zh: '压缩上下文（把更早的对话折成摘要）',
+    en: 'Compact the context (fold older turns into a summary)',
   },
   'cmd.files.desc': {
     zh: '打开文件面板',

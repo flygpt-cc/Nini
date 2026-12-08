@@ -8901,7 +8901,8 @@ button.context-chip[aria-expanded='true'] {
 }
 
 /* 转录里的轮次分隔：一条细线 + 中间文字，绝不是用户气泡。 */
-.loop-divider {
+.loop-divider,
+.compact-divider {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -8913,7 +8914,9 @@ button.context-chip[aria-expanded='true'] {
 }
 
 .loop-divider::before,
-.loop-divider::after {
+.loop-divider::after,
+.compact-divider::before,
+.compact-divider::after {
   content: '';
   flex: 1;
   height: 1px;
