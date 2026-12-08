@@ -79,7 +79,28 @@ const CHAT_SCREEN = readFileSync(path.join(srcDir, 'screens', 'ChatScreen.tsx'),
 const { composerHintKey } = await import(
   pathToFileURL(path.join(srcDir, 'composer', 'state.ts')).href
 );
-const { t } = await import(pathToFileURL(path.join(srcDir, 'i18n.ts')).href);
+/**
+ * Pin the copy layer instead of inheriting the runner's locale.
+ *
+ * `getLang()` prefers `NINI_LANG` / `NINI_UI_LANG` from the environment and
+ * otherwise the device locale, so a CI job that sets either (or a machine with
+ * an English locale) would flip every `t()` to English. Clear both and pin
+ * `zh`; the wording is then verified in **both** languages by `copyIn()`.
+ */
+delete process.env.NINI_LANG;
+delete process.env.NINI_UI_LANG;
+const { setLang, t } = await import(pathToFileURL(path.join(srcDir, 'i18n.ts')).href);
+setLang('zh');
+
+/** The expected copy in one explicit language (never the runner's). */
+function copyIn(lang, key, params) {
+  setLang(lang);
+  try {
+    return t(key, params);
+  } finally {
+    setLang('zh');
+  }
+}
 
 /** The slice of `StoreProvider.tsx` between two markers (both must exist). */
 function segment(source, start, end, label) {
@@ -199,10 +220,13 @@ test('steer_dropped queued shows a toast with the queue position', () => {
   // A replay must not repeat it.
   assert.match(PROVIDER, /steerDropToastedRef = useRef\(new Set<string>\(\)\)/);
 
-  const copy = t('mobile.steer.droppedQueued', { position: 2 });
-  assert.match(copy, /插话未能在中途送达/);
-  assert.match(copy, /第 2 位/);
-  assert.match(t('mobile.steer.droppedQueuedAny'), /已转为排队/);
+  // The notice is the product copy with the position from the event — checked in
+  // both locales so the runner's language cannot decide this test.
+  assert.match(copyIn('zh', 'mobile.steer.droppedQueued', { position: 2 }), /插话未能在中途送达/);
+  assert.match(copyIn('zh', 'mobile.steer.droppedQueued', { position: 2 }), /第 2 位/);
+  assert.match(copyIn('en', 'mobile.steer.droppedQueued', { position: 2 }), /position 2\b/i);
+  assert.match(copyIn('zh', 'mobile.steer.droppedQueuedAny'), /已转为排队/);
+  assert.match(copyIn('en', 'mobile.steer.droppedQueuedAny'), /queued/i);
 });
 
 test('the promote control at position 1 is a label, not a disabled button', () => {
@@ -219,7 +243,8 @@ test('the promote control at position 1 is a label, not a disabled button', () =
   assert.ok(style, '.queue head label has a style');
   assert.match(style[1], /width: 30/);
   assert.match(style[1], /textAlign: 'center'/);
-  assert.equal(String(t('mobile.queue.atHead')), '队首');
+  assert.equal(String(t('mobile.queue.atHead')), '队首', 'the pinned language is zh');
+  assert.equal(copyIn('en', 'mobile.queue.atHead'), 'Head');
 });
 
 test('an agent session without prompt.steer explains that Enter queues', () => {
@@ -236,9 +261,10 @@ test('an agent session without prompt.steer explains that Enter queues', () => {
   // Idle: nothing.
   assert.equal(composerHintKey({ running: false, steerUnavailable: true }), null);
 
-  const copy = t('mobile.steer.unavailableHint');
-  assert.match(copy, /该 agent 不支持运行中插话/);
-  assert.match(copy, /排队/);
+  assert.match(copyIn('zh', 'mobile.steer.unavailableHint'), /该 agent 不支持运行中插话/);
+  assert.match(copyIn('zh', 'mobile.steer.unavailableHint'), /排队/);
+  assert.match(copyIn('en', 'mobile.steer.unavailableHint'), /cannot be steered/i);
+  assert.match(copyIn('en', 'mobile.steer.unavailableHint'), /queues/i);
 
   // The screen decides per session (daemon steers, agent does not, queue is on)
   // and shows the line for the whole running turn — before the tap.

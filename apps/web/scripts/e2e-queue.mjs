@@ -546,7 +546,12 @@ async function runScenario({ runner, page, service }) {
   await sleep(300);
   runner.check(
     '404 删除不弹「删除排队项失败」',
-    (await evaluate(`!(document.querySelector('.toasts')?.textContent || '').includes('删除排队项失败')`)) === true,
+    // The harness pins Chrome to `--lang=zh-CN`; accept the English copy too so
+    // this check cannot be decided by a locale.
+    (await evaluate(`(() => {
+      const text = document.querySelector('.toasts')?.textContent || '';
+      return !text.includes('删除排队项失败') && !/could not remove the queued prompt/i.test(text);
+    })()`)) === true,
     String(await evaluate(`document.querySelector('.toasts')?.textContent || ''`)),
   );
   runner.check(
@@ -707,15 +712,22 @@ async function runSteerHintScenario({ runner, cdp, base, service }) {
     const { page, evaluate, check } = await openConsole('opencode');
     await check(
       'opencode 会话：输入框说明「该 agent 不支持运行中插话」',
+      // Chrome is pinned to zh by the harness; the English alternative keeps the
+      // check honest if that pin ever moves.
       `(() => {
         const hint = document.querySelector('[data-composer-steer-hint="unavailable"]');
-        return Boolean(hint) && (hint.textContent || '').includes('该 agent 不支持运行中插话');
+        if (!hint) return false;
+        const text = hint.textContent || '';
+        return /该 agent 不支持运行中插话/i.test(text) || /cannot be steered/i.test(text);
       })()`,
       10000,
     );
     await check(
       '同一条写明回车会排队',
-      `(document.querySelector('[data-composer-steer-hint="unavailable"]')?.textContent || '').includes('回车将排队')`,
+      `(() => {
+        const text = document.querySelector('[data-composer-steer-hint="unavailable"]')?.textContent || '';
+        return /回车将排队/i.test(text) || /enter queues/i.test(text);
+      })()`,
     );
     runner.check(
       'opencode 会话不再显示旧的「⏎ 插话」提示',
@@ -741,7 +753,10 @@ async function runSteerHintScenario({ runner, cdp, base, service }) {
     await typeDraft(evaluate, '这条会插话');
     await check(
       'nini 会话仍然是「⏎ 插话 · 排队」提示',
-      `(document.querySelector('[data-composer-steer-hint="1"]')?.textContent || '').includes('插话')`,
+      `(() => {
+        const text = document.querySelector('[data-composer-steer-hint="1"]')?.textContent || '';
+        return /插话/i.test(text) || /steer/i.test(text);
+      })()`,
       10000,
     );
   }
